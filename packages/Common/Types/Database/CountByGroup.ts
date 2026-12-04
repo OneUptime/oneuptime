@@ -1,5 +1,7 @@
 import BadDataException from "../Exception/BadDataException";
 import { JSONObject } from "../JSON";
+import type { TableColumnMetadata } from "./TableColumn";
+import TableColumnType from "./TableColumnType";
 
 /*
  * HOW MANY RECORDS THERE ARE OF EACH VALUE OF A FEW COLUMNS, IN ONE READ
@@ -29,6 +31,49 @@ export const COUNT_BY_GROUP_MAX_COLUMNS: number = 3;
  * left out (hasMore). A strip's groups are a handful: a status, a kind.
  */
 export const COUNT_BY_GROUP_MAX_GROUPS: number = 1000;
+
+/*
+ * The kinds of column a grouped count may group on: an id, a flag, a
+ * number, a short text such as a status or a kind. Never a relation, a
+ * long text, a JSON document or a date, whose groups are as many as the
+ * rows.
+ */
+export const COUNT_BY_GROUP_COLUMN_TYPES: ReadonlyArray<TableColumnType> = [
+  TableColumnType.ObjectID,
+  TableColumnType.Boolean,
+  TableColumnType.ShortText,
+  TableColumnType.MonitorType,
+  TableColumnType.WorkflowStatus,
+  TableColumnType.SmallNumber,
+  TableColumnType.Number,
+  TableColumnType.BigNumber,
+  TableColumnType.SmallPositiveNumber,
+  TableColumnType.PositiveNumber,
+  TableColumnType.BigPositiveNumber,
+];
+
+/*
+ * Whether a grouped count may group on a column: one of a kind with few
+ * values (COUNT_BY_GROUP_COLUMN_TYPES), that holds nothing secret, and is
+ * not the record's own id or a column unique to it - each would be a group
+ * a record. Whether the reader may read it, the read says
+ * (DatabaseService.countByGroup); the spec and the API reference list the
+ * columns this allows (DeveloperDocs/CountByGroupFacts).
+ */
+export function isCountByGroupColumn(
+  name: string,
+  column: TableColumnMetadata,
+): boolean {
+  return (
+    name !== "_id" &&
+    !column.unique &&
+    !column.hashed &&
+    !column.encrypted &&
+    !column.secret &&
+    !column.shownOnce &&
+    COUNT_BY_GROUP_COLUMN_TYPES.includes(column.type)
+  );
+}
 
 // A grouped column's value: what the database holds, as JSON.
 export type CountByGroupValue = string | number | boolean | null;

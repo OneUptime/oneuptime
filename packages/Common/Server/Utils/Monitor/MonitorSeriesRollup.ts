@@ -6,6 +6,11 @@ import FeedMarkdown, {
   mdText,
 } from "../../../Utils/Markdown/FeedMarkdown";
 import MetricSeriesFingerprint from "../../../Utils/Metrics/MetricSeriesFingerprint";
+import {
+  findTemplatePlaceholders,
+  hasTemplatePlaceholder,
+  TemplatePlaceholder,
+} from "../../../Utils/TemplatePlaceholders";
 import MonitorRecordText, { MaxRecordTitleLength } from "./MonitorRecordText";
 
 /*
@@ -52,6 +57,19 @@ export const ROLLED_UP_SERIES_NAMED: number = 100;
 
 // What a series' own title has before the series' name (SeriesLabelDisplay.formatTitleSuffix).
 const TITLE_SEPARATOR: string = " - ";
+
+/*
+ * The renderings of one series a template can name, other than its title
+ * suffix (MonitorTemplateUtil.setSeriesRenderings), and the series' labels
+ * and context whole: none of them has anything to say for many series.
+ */
+const SERIES_RENDERINGS: ReadonlySet<string> = new Set<string>([
+  "seriesResourceSummary",
+  "seriesResourceBlock",
+  "seriesDebugCommands",
+  "seriesLabels",
+  "seriesContext",
+]);
 
 // What is read of an incident or alert to know the series it stands for.
 export interface SeriesRollupRecord {
@@ -173,25 +191,123 @@ export default class MonitorSeriesRollup {
   }
 
   /*
+   * Whether a template, rendered for the record standing for many series,
+   * would say what only one series has (#12730). That record is rendered as
+   * if for the whole monitor - the series it opens as has no labels - so:
+   *
+   *   - a series' label ({{resource.host.name}}) has no value there, and is
+   *     left as written: braces and all, into every notification;
+   *   - one of a series' own renderings - {{seriesResourceSummary}},
+   *     {{seriesResourceBlock}}, {{seriesLabels}} - reads as nothing, and
+   *     leaves the words around it without their subject ("is down").
+   *
+   * {{seriesResourceSuffix}} is not among them: it ends a title, and reads
+   * as nothing when there is no one series, as it does on a monitor that is
+   * not grouped. A placeholder left as written for any other reason - one no
+   * check fills - is not sent either.
+   */
+  public static namesSeries(input: {
+    template: string | undefined;
+    rendered: string;
+  }): boolean {
+    if (!input.template) {
+      return false;
+    }
+
+    if (hasTemplatePlaceholder(input.rendered)) {
+      return true;
+    }
+
+    return findTemplatePlaceholders(input.template).some(
+      (placeholder: TemplatePlaceholder): boolean => {
+        return placeholder.inner
+          .split(/[\s.#/]+/)
+          .some((word: string): boolean => {
+            return SERIES_RENDERINGS.has(word);
+          });
+      },
+    );
+  }
+
+  /*
    * The title of the record standing for the rest: its template's, as it
    * reads for the whole monitor, and how many series it stands for, after
    * the separator a series' own title has before the series' name - the
    * count kept whole, the template's cut first when the two are too long
    * for a title. A title is plain text: placed into Markdown, it is placed
    * as text.
+   *
+   * When its template names what only a series has (namesSeries), the
+   * criteria's name stands for the template, saying what every one of the
+   * series met - "Container holds too many tasks - 100 more series" - or the
+   * monitor's, when the criteria has none (#12730).
    */
   public static buildTitle(input: {
     title: string;
     seriesCount: number;
+    // The template the title was rendered from, to tell whether it names a series.
+    titleTemplate?: string | undefined;
+    criteriaName?: string | undefined;
+    monitorName?: string | undefined;
   }): string {
     const count: string = `${input.seriesCount} more series`;
 
+    const base: string = MonitorSeriesRollup.namesSeries({
+      template: input.titleTemplate,
+      rendered: input.title,
+    })
+      ? input.criteriaName?.trim() ||
+        input.monitorName?.trim() ||
+        MonitorSeriesRollup.withoutPlaceholders(input.title)
+      : input.title;
+
+    if (!base.trim()) {
+      return count;
+    }
+
     const title: string = MonitorRecordText.toKeptTitle(
-      input.title,
+      base,
       MaxRecordTitleLength - TITLE_SEPARATOR.length - count.length,
     );
 
     return `${title}${TITLE_SEPARATOR}${count}`;
+  }
+
+  // Text with every placeholder left in it taken out, on one line.
+  private static withoutPlaceholders(text: string): string {
+    let result: string = "";
+    let from: number = 0;
+
+    for (const placeholder of findTemplatePlaceholders(text)) {
+      result = `${result}${text.slice(from, placeholder.start)} `;
+      from = placeholder.end;
+    }
+
+    return `${result}${text.slice(from)}`.replace(/\s+/g, " ").trim();
+  }
+
+  /*
+   * What a template that names a series says of the first of the series a
+   * record stands for, under a line that says which one it is: Markdown,
+   * the series' name placed as text. "" when it says nothing.
+   */
+  private static forTheFirstOfThem(input: {
+    text: string;
+    rolledUpSeries: ReadonlyArray<PerSeriesCriteriaMatch>;
+  }): string {
+    const first: PerSeriesCriteriaMatch | undefined = input.rolledUpSeries[0];
+
+    if (!first || !input.text.trim()) {
+      return "";
+    }
+
+    const name: string = SeriesLabelDisplay.buildInlineSummary(first.labels, {
+      context: first.context,
+    });
+
+    return mdText`The first of them, ${name ? mdText`${name}` : FeedMarkdown.code(first.fingerprint)}:
+
+${FeedMarkdown.asMarkdown(input.text)}`.toString();
   }
 
   /*
@@ -199,12 +315,20 @@ export default class MonitorSeriesRollup {
    * then how many series it stands for and why, and the first
    * ROLLED_UP_SERIES_NAMED of them by name. A name comes from the
    * telemetry, so it is placed as text.
+   *
+   * When its template names what only a series has (namesSeries), it is
+   * not said of the whole monitor: the series are named first, then what
+   * the template says of the first of them (#12730).
    */
   public static buildDescription(input: {
     description: string;
     rolledUpSeries: ReadonlyArray<PerSeriesCriteriaMatch>;
     recordKind: SeriesRollupRecordKind;
     maxRecords?: number | undefined;
+    // The template the description was rendered from, to tell whether it names a series.
+    descriptionTemplate?: string | undefined;
+    // The template, rendered for the first of the series instead.
+    descriptionForFirstSeries?: string | undefined;
   }): string {
     const count: number = input.rolledUpSeries.length;
     const maxRecords: number =
@@ -236,11 +360,54 @@ ${explanation}
 
 ${FeedMarkdown.bulletList(names)}`;
 
+    if (
+      MonitorSeriesRollup.namesSeries({
+        template: input.descriptionTemplate,
+        rendered: input.description,
+      })
+    ) {
+      const forTheFirst: string = MonitorSeriesRollup.forTheFirstOfThem({
+        text: input.descriptionForFirstSeries || "",
+        rolledUpSeries: input.rolledUpSeries,
+      });
+
+      return forTheFirst
+        ? `${block.toString()}\n\n${forTheFirst}`
+        : block.toString();
+    }
+
     if (!input.description.trim()) {
       return block.toString();
     }
 
     return `${input.description}\n\n${block.toString()}`;
+  }
+
+  /*
+   * Its remediation notes: its template's, as they read for the whole
+   * monitor - or, when the template names what only a series has
+   * (namesSeries), what it says of the first of the series, under a line
+   * saying which one (#12730). The steps are the same for each of them.
+   */
+  public static buildRemediationNotes(input: {
+    notes: string;
+    notesTemplate: string | undefined;
+    notesForFirstSeries: string;
+    rolledUpSeries: ReadonlyArray<PerSeriesCriteriaMatch>;
+  }): string {
+    if (
+      !MonitorSeriesRollup.namesSeries({
+        template: input.notesTemplate,
+        rendered: input.notes,
+      })
+    ) {
+      return input.notes;
+    }
+
+    return MonitorSeriesRollup.forTheFirstOfThem({
+      text: input.notesForFirstSeries,
+      rolledUpSeries: input.rolledUpSeries,
+    });
   }
 
   /*

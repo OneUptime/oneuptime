@@ -1174,6 +1174,8 @@ describe("the per-model retention sweep", () => {
     expect(run.mock.calls[0]![0]).toEqual({
       services: mockServices,
       deadline: deadline,
+      // OneUptime Cloud's run: the monitor status history's length only, none picked (#12211).
+      logRetention: { [LogRetentionKind.MonitorStatusHistory]: 0 },
     });
     expect((run.mock.calls[0]![0] as { services: unknown }).services).toBe(
       mockServices,
@@ -1379,9 +1381,10 @@ describe("nothing else purges soft-deleted rows", () => {
  * A SELF-HOSTED SERVER'S LENGTHS FOR ITS NOTIFICATION AND RUN LOGS (#12202):
  * where billing is off, the retention sweep reads them from the server's
  * settings every run and hands them to the purge; OneUptime Cloud's log
- * tables keep their own windows and read nothing. A read that fails is
- * logged, and the run goes on with the services' own windows - no log is
- * deleted by a length that could not be read.
+ * tables keep their own windows. The length for the monitors' status
+ * history (#12211) is handed to every run, OneUptime Cloud's included. A
+ * read that fails is logged, and the run goes on with the services' own
+ * windows - no row is deleted by a length that could not be read.
  */
 describe("the retention sweep and a self-hosted server's lengths for its logs", () => {
   const emptySummary: {
@@ -1407,6 +1410,7 @@ describe("the retention sweep and a self-hosted server's lengths for its logs", 
         [LogRetentionKind.NotificationLogs]: 30,
         [LogRetentionKind.RunLogs]: 90,
         [LogRetentionKind.AIHistory]: 90,
+        [LogRetentionKind.MonitorStatusHistory]: 730,
       });
     const run: jest.SpyInstance = jest
       .spyOn(OlderRowsPurge, "run")
@@ -1424,24 +1428,69 @@ describe("the retention sweep and a self-hosted server's lengths for its logs", 
         [LogRetentionKind.NotificationLogs]: 30,
         [LogRetentionKind.RunLogs]: 90,
         [LogRetentionKind.AIHistory]: 90,
+        [LogRetentionKind.MonitorStatusHistory]: 730,
       },
     });
   });
 
-  test("with billing on - OneUptime Cloud - it reads nothing, and the log tables keep their own windows", async () => {
+  /*
+   * OneUptime Cloud keeps its own windows for its logs, whatever its
+   * settings say; the monitors' status history is kept as long as its
+   * admin sets, there too (#12211).
+   */
+  test("with billing on - OneUptime Cloud - it hands the purge the monitor status history's length only, and the log tables keep their own windows", async () => {
     mockBillingEnabled = true;
 
-    const read: jest.SpyInstance = jest.spyOn(ServerLogRetention, "read");
+    const read: jest.SpyInstance = jest
+      .spyOn(ServerLogRetention, "read")
+      .mockResolvedValue({
+        [LogRetentionKind.NotificationLogs]: 30,
+        [LogRetentionKind.RunLogs]: 90,
+        [LogRetentionKind.AIHistory]: 90,
+        [LogRetentionKind.MonitorStatusHistory]: 1095,
+      });
     const run: jest.SpyInstance = jest
       .spyOn(OlderRowsPurge, "run")
       .mockResolvedValue(emptySummary);
 
     await runSweep(RETENTION_SWEEP);
 
-    expect(read).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(1);
     expect(
       (run.mock.calls[0]![0] as { logRetention?: unknown }).logRetention,
-    ).toBeUndefined();
+    ).toEqual({
+      [LogRetentionKind.MonitorStatusHistory]: 1095,
+    });
+  });
+
+  test("with billing on and no length picked, every status change stays and the log tables keep their own windows", async () => {
+    mockBillingEnabled = true;
+
+    const cloudFeed: FakeService = holdingLogs(
+      fakeService({
+        modelType: asModel(AlertLabelRule),
+        retentionColumn: "createdAt",
+        retentionDays: 3 * 365,
+        deletedPerCall: [4, 0],
+      }),
+      LogRetentionKind.MonitorStatusHistory,
+    );
+    const statusChanges: FakeService = holdingLogs(
+      fakeService({
+        modelType: asModel(WhatsAppLog),
+        deletedPerCall: [9, 0],
+      }),
+      LogRetentionKind.MonitorStatusHistory,
+    );
+    mockServices.push(cloudFeed, statusChanges);
+
+    await runSweep(RETENTION_SWEEP);
+
+    // The feed's own three years, as before; the status changes, never.
+    expect(boundDate(firstQuery(cloudFeed)["createdAt"])).toEqual(
+      new Date(START.getTime() - 3 * 365 * DAY_MS),
+    );
+    expect(statusChanges.hardDeleteBy).not.toHaveBeenCalled();
   });
 
   test("a read that fails is logged, and the run goes on with the services' own windows", async () => {
@@ -1469,7 +1518,7 @@ describe("the retention sweep and a self-hosted server's lengths for its logs", 
     await expect(runSweep(RETENTION_SWEEP)).resolves.toBeUndefined();
 
     expect(errorLogs()[0]).toBe(
-      "Retention: reading how long this server keeps its notification and run logs and AI history failed. They are kept this run.",
+      "Retention: reading how long this server keeps its notification and run logs, AI history and monitor status history failed. They are kept this run.",
     );
     expect((errorLogs()[1] as Error).message).toBe("Postgres is down");
     expect(session.hardDeleteBy).toHaveBeenCalledTimes(2);
@@ -1483,6 +1532,7 @@ describe("the retention sweep and a self-hosted server's lengths for its logs", 
       [LogRetentionKind.NotificationLogs]: 30,
       [LogRetentionKind.RunLogs]: 0,
       [LogRetentionKind.AIHistory]: 0,
+      [LogRetentionKind.MonitorStatusHistory]: 0,
     });
 
     const notifications: FakeService = holdingLogs(

@@ -93,6 +93,8 @@ Un campo de un registro que nombra el recurso se filtra bajo su relación: `"use
 
 Un recurso con propietarios - un monitor, un incidente, una política de guardia y cualquier otro con propietarios de usuario y de equipo - también se filtra por quién es su propietario, bajo `owners`: `"owners": { "_type": "OwnedBy", "userIds": ["..."], "teamIds": ["..."] }` encuentra los registros de los que son propietarios una o más de esas personas y equipos. `match` es `AnyOf` salvo que lo fijes: `NoneOf` encuentra los registros de los que no es propietario ninguno de ellos, incluidos los registros sin propietarios, y `AnyOwner` y `NoOwner` encuentran los registros con algún propietario o sin ninguno, sin nombrar a nadie. Los miembros de un equipo no son propietarios de lo que es del equipo. Un filtro nombra como máximo 1000 personas y equipos en total, un recurso sin propietarios lo rechaza con un `400`, y filtrar por propietarios sin permiso para leerlos se rechaza con un `422`.
 
+Un filtro también puede nombrar a la persona que lo envía, y a sus equipos, en lugar de ID: `"me": true` te representa a ti, y `"myTeams": true` a los equipos de los que eres miembro en el proyecto, así que `"owners": { "_type": "OwnedBy", "me": true, "myTeams": true }` encuentra los registros que son tuyos o de uno de tus equipos. Se leen cada vez que se hace la solicitud, así que una consulta guardada que otra persona vuelve a enviar encuentra sus registros, y `myTeams` te sigue cuando entras en equipos y sales de ellos. Se usan con `userIds`, `teamIds` y `NoneOf` igual que los ID. Una clave de API no es una persona ni tiene equipos: un filtro con cualquiera de los dos, enviado con una clave de API, se rechaza con un `400`.
+
 `select` nombra los campos que se devuelven, y `_id` siempre vuelve. `sort` los ordena, `ASC` o `DESC`; sin orden, los más recientes van primero. Una lista devuelve 10 registros salvo que fijes `limit`, hasta 10 000, y `skip` se salta antes esa cantidad: sigue aumentando `skip` en `limit` hasta tener `count` de ellos. En una lista larga, contar cada coincidencia lleva tiempo: añade `countUpTo`, por ejemplo `10000`, y el recuento se detiene ahí, o al final de la página si queda más lejos. Cuando coinciden más registros, `count` es donde se detuvo y la respuesta también lleva `"isCountCapped": true`: con `"countUpTo": 1`, eso indica si siguen más registros después de la página. Añade `?output-type=csv` a una solicitud de lista para obtener CSV en lugar de JSON. Un `select` que nombra un campo que tus permisos no te dejan leer se rechaza con un `422` que nombra el campo; añade `"readableColumnsOnly": true` a una solicitud de lista o de `get-item`, y esos campos quedan fuera de la respuesta en su lugar.
 
 El orden de un campo también puede decir adónde van los registros sin valor en él: `{ "declaredAt": { "direction": "DESC", "nulls": "LAST" } }` pone primero los más recientes y al final los que no tienen ninguno, y `FIRST` los pone primero. Una relación con un registro ordena por un campo del registro que nombra: `{ "incidentSeverity": { "order": "ASC" } }` lista los incidentes en el orden de sus gravedades. Una relación que recibe solo una dirección, como en `{ "incidentSeverity": "DESC" }`, se rechaza con un `400` que nombra un campo por el que ordenar en su lugar, y lo mismo una relación con muchos registros, como las `labels` de un incidente: cada incidente tiene una lista de ellas, y una lista no tiene un único valor por el que poner los incidentes en orden. Ordenar por un campo también requiere permiso para leerlo, a través de una relación igual que en el propio recurso: un orden por un campo que no puedes leer se rechaza con un `422`.
@@ -121,6 +123,21 @@ Cada ID por el que una solicitud filtra o que escribe - `_id`, un campo como `mo
 ```text
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
+
+### Contar por grupo
+
+`POST /api/<resource>/count-by-group` indica, en una sola solicitud, cuántos de los registros que coinciden con una `query` tienen cada valor de uno a tres campos: los monitores de cada estado, por ejemplo, y cuántos de ellos están en pausa. Nombra los campos en `groupBy`, cada uno una vez:
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+La respuesta es `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`: el valor de cada grupo en cada campo, y cuántos registros lo tienen. Un valor es JSON: un ID como texto, una fecha como texto ISO, `null` si no hay ninguno. Los grupos más grandes van primero, como mucho 1000 de ellos, y `hasMore` es `true` cuando había más.
+
+Se puede agrupar por un campo con pocos valores: el ID de otro registro, un interruptor, un texto corto como un estado o un tipo, o un número. El propio `_id` del registro, un campo único de cada registro, un secreto y una fecha no, y un `groupBy` que nombre uno de ellos se rechaza con un `400`, igual que uno que no nombre ningún campo, más de tres o uno dos veces. Un campo que no puedes leer se rechaza con un `422`, como se rechazaría una lista que lo seleccionara. Como `/count`, solo cuenta los registros que puedes leer: un incidente privado solo para quienes pueden verlo. Algunos recursos rechazan un recuento por grupo con un `400`, entre ellos las alertas: sus lecturas ocultan registros a algunos lectores de formas que un recuento por grupo no puede seguir. Cuéntalos con `/count`, un valor cada vez. La [referencia completa de la API](/reference) enumera los campos por los que se puede agrupar cada recurso.
 
 ### Códigos de estado
 

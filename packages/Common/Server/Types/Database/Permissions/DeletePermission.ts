@@ -1,4 +1,5 @@
 import DatabaseRequestType from "../../BaseDatabase/DatabaseRequestType";
+import OwnedByFilter from "../OwnedByFilter";
 import Query from "../Query";
 import AccessControlUtil from "./AccessControlPermission";
 import BasePermission from "./BasePermission";
@@ -30,6 +31,9 @@ export default class DeletePermission {
     props: DatabaseCommonInteractionProps,
   ): Promise<Query<TBaseModel>> {
     query = { ...query };
+
+    // Me and My teams name this caller, as a read's do (BasePermission).
+    query = OwnedByFilter.readForCaller(query, props);
 
     if (props.isRoot || props.isMasterAdmin) {
       query = await PermissionUtil.addTenantScopeToQueryAsRoot(

@@ -452,7 +452,11 @@
       "schemaShowFewer": "कम गुण दिखाएँ",
       "aggregateFieldsHeading": "aggregateBy फ़ील्ड",
       "responseStatusLabel": "प्रतिक्रिया स्थिति",
-      "codeLanguageSelectAria": "कोड भाषा चुनें"
+      "codeLanguageSelectAria": "कोड भाषा चुनें",
+      "countByGroupHeading": "समूह के अनुसार गणना",
+      "countByGroupIntro": "यह एंडपॉइंट एक ही अनुरोध में आपके {{title}} को एक से तीन फ़ील्ड के मानों के अनुसार गिनता है: क्वेरी से मेल खाने वालों में से कितनों में हर मान है। सबसे बड़े समूह पहले आते हैं, अधिकतम 1,000, और जब और समूह थे तो hasMore का मान true होता है। जिस फ़ील्ड को पढ़ने की आपको अनुमति नहीं है, वह अस्वीकार होता है, जैसे उसे चुनने वाली सूची होती।",
+      "groupByDescription": "एक से तीन फ़ील्ड, हर एक एक बार। इनके अनुसार समूह बनाए जा सकते हैं: {{fields}}।",
+      "countByGroupRequestTitle": "समूह के अनुसार गणना अनुरोध"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "परतें पढ़ें",

@@ -28,6 +28,7 @@ import Column from "../../../UI/Components/ModelTable/Column";
 import ActionButtonSchema from "../../../UI/Components/ActionButton/ActionButtonSchema";
 import { ComponentProps as ModalProps } from "../../../UI/Components/Modal/Modal";
 import DiscoveryImportFakeServer from "./DiscoveryImportFakeServer";
+import { tickOnTheInterval } from "./SlowLoadHarness";
 
 type TableProps = Pick<
   BaseTableProps<NetworkDeviceDiscoveryScan>,
@@ -198,10 +199,8 @@ async function poll(): Promise<void> {
 beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["performance"] });
   jest.setSystemTime(new Date("2026-09-09T12:02:00Z"));
-  Object.defineProperty(document, "hidden", {
-    configurable: true,
-    value: false,
-  });
+  // The live updates read every ten seconds exactly: their spread pinned (#12692).
+  tickOnTheInterval();
   capturedTable = null;
   mockRows = [];
   jest.spyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);

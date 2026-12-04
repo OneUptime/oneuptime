@@ -4,6 +4,7 @@ import DashboardSideMenu from "../SideMenu";
 import AIHistoryRetentionCard from "./AIHistoryRetentionCard";
 import FullCheckRetentionCard from "./FullCheckRetentionCard";
 import LogRetentionCard from "./LogRetentionCard";
+import MonitorStatusHistoryRetentionCard from "./MonitorStatusHistoryRetentionCard";
 import ResolvedRecordRetentionLimitsCard from "./ResolvedRecordRetentionLimitsCard";
 import {
   ALERT_RETENTION_LIMITS_COPY,
@@ -89,6 +90,15 @@ const Settings: FunctionComponent = (): ReactElement => {
        * Cloud.
        */}
       <AIHistoryRetentionCard />
+
+      {/*
+       * How long this server keeps every monitor's status changes and feed
+       * (issue #12211): after the projects' own work, as the history uptime
+       * and SLOs are worked out from. Kept in full until a length is picked,
+       * and drawn on OneUptime Cloud too: the length applies wherever it is
+       * set.
+       */}
+      <MonitorStatusHistoryRetentionCard />
 
       <CardModelDetail<GlobalConfig>
         name="Telemetry Data Retention Limits"

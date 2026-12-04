@@ -842,6 +842,409 @@ test.describe("an incident's Postmortem page", () => {
     await expect(editor(page)).not.toContainText("Action items");
   });
 
+  /*
+   * "Add fullscreen mode to the postmortem editor" (#12705): Full Screen
+   * puts the postmortem alone over the window - the same editor on the same
+   * live postmortem, under a bar that keeps who is there, the saving, the
+   * comments and the ⋯ - and Exit Full Screen or Esc puts it back.
+   */
+  function postmortemView(page: Page): Locator {
+    return page.getByTestId("postmortem-view");
+  }
+
+  function fullScreenButton(page: Page): Locator {
+    return page.getByRole("button", { name: "Full Screen", exact: true });
+  }
+
+  async function goFullScreen(page: Page): Promise<void> {
+    await fullScreenButton(page).click();
+    await expect(postmortemView(page)).toHaveAttribute(
+      "data-full-screen",
+      "true",
+    );
+    /*
+     * The pointer off what the view drew where Full Screen was, so no
+     * tooltip it brings up stands in the screenshots, or takes an Escape.
+     */
+    await page.mouse.move(1, (page.viewportSize()?.height || 900) - 1);
+  }
+
+  async function topOf(locator: Locator): Promise<number> {
+    return await locator.evaluate((element: Element): number => {
+      return element.getBoundingClientRect().top;
+    });
+  }
+
+  // Lines under the action items, each a short paragraph of its own.
+  async function writeLines(page: Page, count: number): Promise<void> {
+    await editor(page)
+      .getByText(/Automate WAL archiving/)
+      .click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+
+    for (let line: number = 1; line <= count; line++) {
+      await page.keyboard.insertText(`What we learned, line ${line}.`);
+      await page.keyboard.press("Enter");
+    }
+
+    await expect(editor(page)).toContainText(`What we learned, line ${count}.`);
+  }
+
+  test("Full Screen: the postmortem alone over the window, written as before, and Esc puts it back", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+
+    const view: Locator = postmortemView(page);
+    await expect(view).toHaveAttribute("data-full-screen", "false");
+    await expect(fullScreenButton(page)).toBeVisible();
+
+    // Where the card after the postmortem is on the page: it stays there, behind the view and after it.
+    const cardAfterTop: () => Promise<number> = async (): Promise<number> => {
+      return await page
+        .getByTestId("postmortem-slot")
+        .evaluate((slot: Element): number => {
+          return slot.nextElementSibling!.getBoundingClientRect().top;
+        });
+    };
+    const cardAfterAt: number = await cardAfterTop();
+
+    await goFullScreen(page);
+    expect(await cardAfterTop()).toBe(cardAfterAt);
+
+    // Over the whole window, a region named for a screen reader.
+    await expect(
+      page.getByRole("region", { name: "Full-screen postmortem" }),
+    ).toBeVisible();
+    expect(await view.boundingBox()).toEqual({
+      x: 0,
+      y: 0,
+      width: 1280,
+      height: 900,
+    });
+
+    // Its bar names the incident, and keeps the saving, the comments and the ⋯.
+    const bar: Locator = page.getByTestId("postmortem-full-screen-bar");
+    await expect(
+      bar.getByRole("heading", { name: "Postmortem" }),
+    ).toBeVisible();
+    await expect(bar.getByTestId("postmortem-full-screen-incident")).toHaveText(
+      "INC-101 · Checkout API errors after Postgres disk filled up",
+    );
+    await expect(bar.getByTestId("document-save-status")).toHaveText(/Saved/);
+    await expect(bar.getByTestId("postmortem-comments-toggle")).toBeVisible();
+    await expect(
+      bar.getByRole("button", { name: "More postmortem options" }),
+    ).toBeVisible();
+    await expect(
+      bar.getByRole("button", { name: "Exit Full Screen" }),
+    ).toHaveAttribute("aria-keyshortcuts", "Escape");
+    await expect(page.getByTestId("postmortem-comments")).toBeVisible();
+
+    // The page behind - its side menu among it - is covered, and out of reach.
+    const behind: { menus: number; inertMenus: number; isViewInert: boolean } =
+      await page.evaluate(
+        (): { menus: number; inertMenus: number; isViewInert: boolean } => {
+          const postmortem: Element = document.querySelector(
+            '[data-testid="postmortem-view"]',
+          )!;
+          const menus: Array<Element> = Array.from(
+            document.querySelectorAll("nav"),
+          ).filter((menu: Element): boolean => {
+            return !postmortem.contains(menu);
+          });
+
+          return {
+            menus: menus.length,
+            inertMenus: menus.filter((menu: Element): boolean => {
+              return Boolean(menu.closest("[inert]"));
+            }).length,
+            isViewInert: Boolean(postmortem.closest("[inert]")),
+          };
+        },
+      );
+    expect(behind.menus).toBeGreaterThan(0);
+    expect(behind.inertMenus).toBe(behind.menus);
+    expect(behind.isViewInert).toBe(false);
+    expect(
+      await page.evaluate((): boolean => {
+        return document
+          .querySelector('[data-testid="postmortem-view"]')!
+          .contains(document.elementFromPoint(120, 450));
+      }),
+    ).toBe(true);
+
+    // The caret is in the postmortem: what is typed is written, for everyone.
+    await expect(editor(page)).toBeFocused();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type(" Written full screen.");
+    await expect
+      .poll(async (): Promise<string> => {
+        return await serverMarkdown(page);
+      })
+      .toContain("Written full screen.");
+    await expect(bar.getByTestId("document-save-status")).toHaveText(/Saved/);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "tab-full-screen", false);
+
+    /*
+     * Esc, typed in the postmortem - where the editor marks every Escape as
+     * its own: back on the page, the caret still where it was writing.
+     */
+    await page.keyboard.press("Escape");
+    await expect(view).toHaveAttribute("data-full-screen", "false");
+    await expect(bar).toHaveCount(0);
+    await expect(editor(page)).toBeFocused();
+    await expect(editor(page)).toContainText("Written full screen.");
+    // Not scrolled full screen: the page just as it was left.
+    expect(await cardAfterTop()).toBe(cardAfterAt);
+    expect(
+      await page.evaluate((): number => {
+        return document.querySelectorAll("[inert]").length;
+      }),
+    ).toBe(0);
+
+    // Exit Full Screen does the same, and the focus goes back to Full Screen.
+    await goFullScreen(page);
+    await page.getByRole("button", { name: "Exit Full Screen" }).click();
+    await expect(view).toHaveAttribute("data-full-screen", "false");
+    await expect(fullScreenButton(page)).toBeFocused();
+  });
+
+  test("full screen, one Esc does one thing: the / list closes, then the ⋯, then full screen", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+    await goFullScreen(page);
+
+    const view: Locator = postmortemView(page);
+    await expect(editor(page)).toBeFocused();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("/");
+
+    const blocks: Locator = page.getByRole("listbox", { name: "Blocks" });
+    await expect(blocks).toBeVisible();
+    await screenshot(page, "tab-full-screen-slash-menu", false);
+
+    await page.keyboard.press("Escape");
+    await expect(blocks).toHaveCount(0);
+    await expect(view).toHaveAttribute("data-full-screen", "true");
+    await expect(editor(page)).toBeFocused();
+
+    await page.getByRole("button", { name: "More postmortem options" }).click();
+    await expect(
+      page.getByRole("menuitem", { name: "Exit Full Screen" }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(view).toHaveAttribute("data-full-screen", "true");
+
+    await page.keyboard.press("Escape");
+    await expect(view).toHaveAttribute("data-full-screen", "false");
+    await expect(fullScreenButton(page)).toBeFocused();
+  });
+
+  test("full screen, the comments stay beside the postmortem as it scrolls", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+    await writeLines(page, 60);
+    await goFullScreen(page);
+
+    const comments: Locator = page.locator("#postmortem-comments");
+    const postmortem: Locator = page.getByTestId("postmortem-document");
+    const [postmortemBox, commentsBox] = await boxesInOneFrame([
+      postmortem,
+      comments,
+    ]);
+    expect(commentsBox!.x).toBeGreaterThan(
+      postmortemBox!.x + postmortemBox!.width,
+    );
+
+    await page
+      .getByTestId("postmortem-scroller")
+      .evaluate((scroller: Element): void => {
+        scroller.scrollTop = scroller.scrollHeight;
+      });
+
+    // The postmortem has scrolled well up; the comments are held 24px under the 64px bar.
+    expect(await topOf(postmortem)).toBeLessThan(-500);
+    await expect
+      .poll(async (): Promise<number> => {
+        return Math.round(await topOf(comments));
+      })
+      .toBe(88);
+    await expect(
+      page.getByTestId("postmortem-comment-quote").first(),
+    ).toBeVisible();
+    await screenshot(page, "tab-full-screen-scrolled", false);
+  });
+
+  test("the words being read stay where they were on the screen, going in and coming out", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+    await writeLines(page, 60);
+
+    /*
+     * The fixture's Tailwind writes a class's rule only once the page first
+     * draws it, where the Dashboard's build ships every rule: in and out
+     * once first, so the view scrolls from the moment it is drawn, as it
+     * does in the Dashboard.
+     */
+    await goFullScreen(page);
+    await page.getByRole("button", { name: "Exit Full Screen" }).click();
+    await expect(postmortemView(page)).toHaveAttribute(
+      "data-full-screen",
+      "false",
+    );
+
+    // Read down to line 30, 300px down the window.
+    const line30: Locator = editor(page).getByText("What we learned, line 30.");
+    await line30.evaluate((element: Element): void => {
+      window.scrollBy(0, element.getBoundingClientRect().top - 300);
+    });
+    expect(Math.abs((await topOf(line30)) - 300)).toBeLessThan(2);
+
+    // Full Screen, from the keyboard where it was left: nothing scrolls it into view first.
+    await fullScreenButton(page).evaluate((button: HTMLElement): void => {
+      button.focus({ preventScroll: true });
+    });
+    await page.keyboard.press("Enter");
+    await expect(postmortemView(page)).toHaveAttribute(
+      "data-full-screen",
+      "true",
+    );
+    expect(Math.abs((await topOf(line30)) - 300)).toBeLessThan(2);
+
+    // Read on to line 50, 400px down; Esc.
+    const line50: Locator = editor(page).getByText("What we learned, line 50.");
+    await page
+      .getByTestId("postmortem-scroller")
+      .evaluate((scroller: Element): void => {
+        const line: Element = Array.from(
+          scroller.querySelectorAll(".collaborative-editor-content > p"),
+        ).find((paragraph: Element): boolean => {
+          return paragraph.textContent === "What we learned, line 50.";
+        })!;
+
+        scroller.scrollTop += line.getBoundingClientRect().top - 400;
+      });
+    expect(Math.abs((await topOf(line50)) - 400)).toBeLessThan(2);
+
+    await page.keyboard.press("Escape");
+    await expect(postmortemView(page)).toHaveAttribute(
+      "data-full-screen",
+      "false",
+    );
+    expect(Math.abs((await topOf(line50)) - 400)).toBeLessThan(2);
+  });
+
+  test("a viewer reads it full screen too: the focus on the postmortem, and back on Full Screen after Esc", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openTab(page, "&incident=1&role=viewer");
+    await expect(editor(page)).toContainText("ran out of disk space");
+
+    await goFullScreen(page);
+
+    const region: Locator = page.getByRole("region", {
+      name: "Full-screen postmortem",
+    });
+    await expect(region).toBeFocused();
+    await expect(editor(page)).toHaveAttribute("contenteditable", "false");
+    await expect(
+      page
+        .getByTestId("postmortem-full-screen-bar")
+        .getByTestId("document-save-status"),
+    ).toHaveText(/View only/);
+
+    await page.keyboard.press("Escape");
+    await expect(postmortemView(page)).toHaveAttribute(
+      "data-full-screen",
+      "false",
+    );
+    await expect(fullScreenButton(page)).toBeFocused();
+  });
+
+  test("full screen on a phone: the bar fits, Exit Full Screen by its icon, and nothing scrolls sideways", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openWritten(page);
+    await goFullScreen(page);
+
+    expect(await postmortemView(page).boundingBox()).toEqual({
+      x: 0,
+      y: 0,
+      width: 390,
+      height: 844,
+    });
+
+    // The bar across the phone; Exit Full Screen, read out by its name, a square round its icon.
+    const bar: Locator = page.getByTestId("postmortem-full-screen-bar");
+    const exit: Locator = bar.getByRole("button", { name: "Exit Full Screen" });
+    const [barBox, exitBox] = await boxesInOneFrame([bar, exit]);
+    expect(barBox!.x).toBe(0);
+    expect(barBox!.width).toBe(390);
+    expect(exitBox!.x + exitBox!.width).toBeLessThanOrEqual(390);
+    expect(Math.abs(exitBox!.width - exitBox!.height)).toBeLessThan(2);
+
+    expect(
+      await page
+        .getByTestId("postmortem-scroller")
+        .evaluate((scroller: Element): boolean => {
+          return scroller.scrollWidth <= scroller.clientWidth;
+        }),
+    ).toBe(true);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "tab-full-screen-phone", false);
+
+    await exit.click();
+    await expect(postmortemView(page)).toHaveAttribute(
+      "data-full-screen",
+      "false",
+    );
+  });
+
+  test("full screen in dark mode", async ({ page }: { page: Page }) => {
+    await openWritten(page, "&theme=dark");
+    await goFullScreen(page);
+
+    const looks: { view: string; bar: string } = await page.evaluate(
+      (): { view: string; bar: string } => {
+        return {
+          view: window.getComputedStyle(
+            document.querySelector('[data-testid="postmortem-view"]')!,
+          ).backgroundColor,
+          bar: window.getComputedStyle(
+            document.querySelector(
+              '[data-testid="postmortem-full-screen-bar"]',
+            )!,
+          ).backgroundColor,
+        };
+      },
+    );
+    expect(looks.view).not.toBe("rgb(248, 249, 251)");
+    expect(looks.bar).not.toBe("rgb(255, 255, 255)");
+    await screenshot(page, "tab-full-screen-dark", false);
+  });
+
   test("nothing written yet: the sections, a template, an AI draft or the timeline to start from", async ({
     page,
   }: {

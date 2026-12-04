@@ -89,6 +89,13 @@ export interface ComponentProps {
   resolveOptions?:
     | ((values: Array<string>) => Promise<Array<FilterChipDropdownOption>>)
     | undefined;
+  /*
+   * Options the chip knows without asking - the Owner chip's Me and My
+   * teams: a pick of one, from a link or a saved view too, is named and
+   * drawn at once, never by its key while the others are read, and is
+   * never handed to `resolveOptions`.
+   */
+  knownOptions?: Array<FilterChipDropdownOption> | undefined;
   /**
    * Selected value. For single-select pass a string (or null). For
    * multi-select pass an array of strings.
@@ -165,11 +172,33 @@ const Avatar: FunctionComponent<{
     size === "xs" ? "h-4 w-4 text-[9px]" : "h-6 w-6 text-[11px]";
 
   /*
+   * Teams rather than one team (the Owner chip's My teams): a dark tile as
+   * a team's, with a people icon where a team has its initials.
+   */
+  if (option.person?.isTeams) {
+    return (
+      <span
+        className={`inline-flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-slate-700 to-slate-900 text-white ${
+          size === "xs" ? "h-4 w-4" : "h-6 w-6 shadow-sm ring-2 ring-white"
+        }`}
+        aria-hidden="true"
+        data-testid="filter-chip-teams-avatar"
+      >
+        <Icon
+          icon={IconProp.UserGroup}
+          className={size === "xs" ? "h-2.5 w-2.5" : "h-3.5 w-3.5"}
+        />
+      </span>
+    );
+  }
+
+  /*
    * A person or a team (the Owner chip): drawn as every owners list draws
    * them (PeopleAvatar) - the same colour for the same person as in the
    * Owners column under the chip, their profile picture where they have
    * one, and a team as a dark tile with a people badge, never a coloured
-   * circle that reads as somebody.
+   * circle that reads as somebody. Me is drawn as the person signed in,
+   * from their name rather than the word Me.
    */
   if (option.person) {
     return (
@@ -179,7 +208,7 @@ const Avatar: FunctionComponent<{
             option.person.kind === "team"
               ? PeoplePickerKind.Team
               : PeoplePickerKind.User,
-          name: option.label,
+          name: option.person.name || option.label,
           userId: option.person.userId,
           hasProfilePicture: option.person.hasProfilePicture,
         }}
@@ -374,7 +403,12 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
           return o.value === v;
         },
       );
-      return !inLoaded && !resolvedSelections[v];
+      const isKnown: boolean = (props.knownOptions || []).some(
+        (o: FilterChipDropdownOption) => {
+          return o.value === v;
+        },
+      );
+      return !inLoaded && !isKnown && !resolvedSelections[v];
     });
 
     if (unresolved.length === 0) {
@@ -406,7 +440,13 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
       cancelled = true;
     };
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  }, [isAsync, props.resolveOptions, selectedValues, loadedOptions]);
+  }, [
+    isAsync,
+    props.resolveOptions,
+    props.knownOptions,
+    selectedValues,
+    loadedOptions,
+  ]);
 
   const selectedOptions: Array<FilterChipDropdownOption> =
     useMemo((): Array<FilterChipDropdownOption> => {
@@ -418,13 +458,21 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
         if (fromLoaded) {
           return fromLoaded;
         }
+        const known: FilterChipDropdownOption | undefined = (
+          props.knownOptions || []
+        ).find((o: FilterChipDropdownOption) => {
+          return o.value === v;
+        });
+        if (known) {
+          return known;
+        }
         if (resolvedSelections[v]) {
           return resolvedSelections[v]!;
         }
         // Fallback so the chip still renders something usable.
         return { value: v, label: v };
       });
-    }, [selectedValues, loadedOptions, resolvedSelections]);
+    }, [selectedValues, loadedOptions, props.knownOptions, resolvedSelections]);
 
   const displayValue: string = useMemo((): string => {
     if (selectedOptions.length === 0) {

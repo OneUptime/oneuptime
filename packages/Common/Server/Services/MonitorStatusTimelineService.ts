@@ -14,7 +14,11 @@ import logger, { LogAttributes } from "../Utils/Logger";
 import ProjectScopedReferenceValidator from "../Utils/Database/ProjectScopedReferenceValidator";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import ProjectReferencesService from "./ProjectReferencesService";
-import { WorkflowEventOfRow } from "./DatabaseService";
+import {
+  ServerLogRetentionOfTable,
+  WorkflowEventOfRow,
+} from "./DatabaseService";
+import { LogRetentionKind } from "../../Types/Retention/LogRetention";
 import MonitorService from "./MonitorService";
 import NetworkSiteService from "./NetworkSiteService";
 import UserService from "./UserService";
@@ -388,6 +392,20 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
     this.keepRowsOnDeleteByQuery(
       StateTimelineRowsKept.forTable("MonitorStatusTimeline"),
     );
+  }
+
+  /*
+   * Kept as long as the server's master admin sets for monitor status
+   * history, on every installation; all of it until one is set (#12211,
+   * Types/Retention/MonitorStatusHistoryRetention). By when a status
+   * ended: a monitor's current status has not, so it is never taken, and
+   * the rows kept from every delete by query (above) stay too.
+   */
+  public override get serverLogRetention(): ServerLogRetentionOfTable {
+    return {
+      kind: LogRetentionKind.MonitorStatusHistory,
+      columnName: "endsAt",
+    };
   }
 
   /**

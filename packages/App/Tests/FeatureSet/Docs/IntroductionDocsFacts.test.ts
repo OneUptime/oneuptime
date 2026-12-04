@@ -1727,8 +1727,14 @@ const CHECKLIST_CATALOG_SOURCE: string = dashboard(
   "Components/Home/WelcomeChecklist/WelcomeChecklistCatalog.ts",
 );
 const TILES_SOURCE: string = dashboard("Components/Home/OverviewStats.tsx");
-const OVERVIEW_DATA_SOURCE: string = dashboard(
-  "Components/Home/HomeOverviewData.ts",
+// What reads Home's parts and totals, on the server, in one request (#12710).
+const OVERVIEW_SERVER_SOURCE: string = readSource(
+  COMMON_DIR,
+  "Server/API/DashboardHomeOverviewAPI.ts",
+);
+const OVERVIEW_TYPES_SOURCE: string = readSource(
+  COMMON_DIR,
+  "Types/Dashboard/DashboardHomeOverview.ts",
 );
 const HEALTH_SOURCE: string = dashboard("Components/Home/ProjectHealth.ts");
 const COMMAND_BAR_SOURCE: string = dashboard(
@@ -1913,10 +1919,19 @@ function stepDestinations(task: ChecklistTask): StepDestinations {
 
 const ROUTES_DIR: string = path.join(DASHBOARD_DIR, "Routes");
 const PAGE_TITLE_PROP: RegExp = /title=\{(\w+)\.(\w+)\}/;
-const PAGE_ONLY_CHILD: RegExp = /<(\w+) \/>/;
+/*
+ * The setup a guided setup page draws: the last element of its Page. A
+ * stand-in's skeleton may come earlier in the file (Pages/Service/
+ * GuidedSetup.tsx's, #12704).
+ */
+const PAGE_ONLY_CHILD: RegExp = /<(\w+) \/>\s*<\/Page>/;
 const MODEL_PLURAL_NAME: RegExp = /pluralName: "([^"]+)"/;
 
-// The file a default, named, or lazy dynamic import of a source file brings in.
+/*
+ * The file a default, named, or lazy dynamic import of a source file brings
+ * in: React's lazy(), or a stand-in loaded when drawn (loadedWhenDrawn,
+ * #12704).
+ */
 function importedFile(
   fromFile: string,
   name: string,
@@ -1931,7 +1946,7 @@ function importedFile(
     ) ||
     source.match(
       new RegExp(
-        `const ${named}[^=]*=\\s*lazy\\([\\s\\S]*?import\\("([^"]+)"\\)`,
+        `const ${named}[^=]*=\\s*(?:lazy|loadedWhenDrawn)\\([\\s\\S]*?import\\(\\s*"([^"]+)",?\\s*\\)`,
       ),
     );
 
@@ -3394,11 +3409,12 @@ describe("Home Page & Shortcuts", () => {
   });
 
   it("counts what the numbers count: archived monitors and monitors with monitoring off left out, turned-on SLOs at risk or out of budget", () => {
-    const counting: string = oneLine(OVERVIEW_DATA_SOURCE);
+    // Counted on the server, in Home's one request (#12710).
+    const counting: string = oneLine(OVERVIEW_SERVER_SOURCE);
 
     // The Not Operational list's own query (#6400).
-    expect(counting).toContain(
-      "projectId: projectId, ...NotOperationalMonitorQuery.getQuery(projectId),",
+    expect(counting).toMatch(
+      /projectId: data\.projectId, \.\.\.\(NotOperationalMonitorQuery\.getQuery\( ?data\.projectId,? ?\) as Query<Monitor>\),/,
     );
     expect(NotOperationalMonitorQuery.getQuery()).toEqual({
       isArchived: false,
@@ -3430,8 +3446,12 @@ describe("Home Page & Shortcuts", () => {
     const section: string = sectionOf(HOME, "### Needs attention");
 
     expect(
-      numberConstant(OVERVIEW_DATA_SOURCE, "HOME_ATTENTION_LIST_LIMIT"),
+      numberConstant(OVERVIEW_TYPES_SOURCE, "HOME_ATTENTION_LIST_LIMIT"),
     ).toBe(5);
+    // Every part the server reads shows its first HOME_ATTENTION_LIST_LIMIT.
+    expect(oneLine(OVERVIEW_SERVER_SOURCE)).toContain(
+      "limit: HOME_ATTENTION_LIST_LIMIT,",
+    );
     expect(section).toContain("Each kind shows up to five");
     expect(section).toContain("**View all**");
     expect(section).toContain(

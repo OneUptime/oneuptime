@@ -113,6 +113,7 @@ import WorkspaceNotificationSummaryAPI from "Common/Server/API/WorkspaceNotifica
 import DashboardAPI from "Common/Server/API/DashboardAPI";
 import DashboardDomainAPI from "Common/Server/API/DashboardDomainAPI";
 import DashboardHeaderCountsAPI from "Common/Server/API/DashboardHeaderCountsAPI";
+import DashboardHomeOverviewAPI from "Common/Server/API/DashboardHomeOverviewAPI";
 import StatusPageDomainAPI from "Common/Server/API/StatusPageDomainAPI";
 import DomainAPI from "Common/Server/API/DomainAPI";
 import ApiKeyAPI from "Common/Server/API/ApiKeyAPI";
@@ -8820,6 +8821,12 @@ const BaseAPIFeatureSet: FeatureSet = {
      * in a single HTTP request.
      */
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, DashboardHeaderCountsAPI);
+    /*
+     * Home's open work in one request (#12710): POST
+     * /api/dashboard/home-overview reads the parts and totals it names, each
+     * as its list reads it, with the reader's own permissions.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, DashboardHomeOverviewAPI);
   },
 };
 

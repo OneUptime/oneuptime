@@ -1,4 +1,5 @@
 import DatabaseRequestType from "../../BaseDatabase/DatabaseRequestType";
+import OwnedByFilter from "../OwnedByFilter";
 import Query from "../Query";
 import QueryHelper from "../QueryHelper";
 import QueryUtil from "../QueryUtil";
@@ -96,6 +97,14 @@ export default class BasePermission {
      * for list and count, so work on a fresh top-level object.
      */
     query = { ...query };
+
+    /*
+     * A filter by owners that says me or myTeams, read for this caller
+     * before anything else reads the query (OwnedByFilter.readForCaller,
+     * #12702): the owner tables it reads are held to the caller's read
+     * below (QueryPermission), whoever it names.
+     */
+    query = OwnedByFilter.readForCaller(query, props);
 
     if (props.isRoot || props.isMasterAdmin) {
       query = await PermissionUtil.addTenantScopeToQueryAsRoot(

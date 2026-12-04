@@ -101,6 +101,16 @@ Tjenester, verter, Kubernetes-klynger, Docker- og Podman-verter, Docker Swarm-, 
 | Kjøringslogger: arbeidsflytkjøringer, kjøringer av vaktpolicyer og varslingene de sendte, datapipelinekjøringer og AI-logger | 90 dager, med mindre det endres; på OneUptime Cloud 30 dager, og 90 for datapipelinekjøringer | På en selvhostet installasjon, **Kjøringslogger** i Admin Dashboard |
 | Kontrollen bak hver hendelse, hvert varsel og hver statusendring for en monitor, slik **Vis logger** viser den | I sin helhet i 90 dager, med mindre det endres, 90 dager på OneUptime Cloud; deretter bare sammendraget: statuskode, responstid og kriteriene den oppfylte | På en selvhostet installasjon, **Fullstendige kontroller** i Admin Dashboard |
 | OneUptime AIs kodeoppgaver, undersøkelser av hendelser og varsler og chatter, med hvert steg KI tok | 90 dager, med mindre det endres, 90 dager på OneUptime Cloud, regnet fra den siste meldingen i en oppgave eller chat; det som fortsatt pågår, beholdes, og det samme gjør en oppgave med en åpen pull-forespørsel eller en sammenslått rettelse som fortsatt kontrolleres i produksjon | På en selvhostet installasjon, **Oppgaver, undersøkelser og chatter** i Admin Dashboard |
+| Hver monitors statusendringer, med kontrollen bak hver av dem, og feeden | Alle, med mindre det endres; på OneUptime Cloud feed-elementer i 3 år | På en selvhostet installasjon, **Statusskifter** i Admin Dashboard |
+
+### Statushistorikk for monitorer
+
+Oppetid, statussider og SLO-er beregnes ut fra hver monitors statusendringer, så alle beholdes til en administrator velger en lengde under **Statushistorikk for monitorer** i Admin Dashboard: 400 dager, eller 2, 3 eller 5 år. Deretter, hver dag:
+
+- Hver statusendring som sluttet lenger tilbake enn det, slettes sammen med kontrollen bak den, og det samme gjør hvert eldre element i en monitors feed.
+- En monitors nåværende status, og hver endring som dekker en del av de siste 90 dagene, beholdes alltid, slik at statussider, monitoroversikter og monitorgrupper aldri mister en dag de viser.
+- Hver lengde er lengre enn de 366 dagene en SLO kan se tilbake, så en SLO måler det samme.
+- Oppetid over et tidsrom som starter før den eldste beholdte endringen, teller bare tiden de beholdte endringene dekker, og en monitors statustidslinje starter ved den endringen.
 
 ## Hva oppbevaring koster
 

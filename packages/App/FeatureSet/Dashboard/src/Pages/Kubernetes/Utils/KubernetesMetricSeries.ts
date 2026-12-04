@@ -45,6 +45,25 @@ export const CONTAINER_CPU_SERIES_KEYS: Array<string> = [
 // One pod's own CPU, as a share of its node's: the node is all it reads.
 export const NODE_OF_SERIES_KEYS: Array<string> = [NODE_NAME_ATTRIBUTE];
 
+/*
+ * A cluster's charts (#12713): a line a node, and a line a pod of the
+ * cluster - by its namespace and its name, as two namespaces may each have
+ * a "web-0" - with its node for CPU.
+ */
+export const NAMESPACE_NAME_ATTRIBUTE: string = "resource.k8s.namespace.name";
+
+export const NODE_SERIES_KEYS: Array<string> = [NODE_NAME_ATTRIBUTE];
+
+export const CLUSTER_POD_SERIES_KEYS: Array<string> = [
+  NAMESPACE_NAME_ATTRIBUTE,
+  POD_NAME_ATTRIBUTE,
+];
+
+export const CLUSTER_POD_CPU_SERIES_KEYS: Array<string> = [
+  ...CLUSTER_POD_SERIES_KEYS,
+  NODE_NAME_ATTRIBUTE,
+];
+
 function attributesOf(data: AggregateModel): Record<string, unknown> {
   return (
     ((data as unknown as Record<string, unknown>)["attributes"] as
@@ -61,6 +80,30 @@ export const getPodSeries: (data: AggregateModel) => ChartSeries = (
     (attributesOf(data)[POD_NAME_ATTRIBUTE] as string) || "Unknown Pod";
 
   return { title: podName };
+};
+
+// A line a node, named for it.
+export const getNodeSeries: (data: AggregateModel) => ChartSeries = (
+  data: AggregateModel,
+): ChartSeries => {
+  // A series name, as getPodSeries' is: the node's own, never translated.
+  const nodeName: string =
+    (attributesOf(data)[NODE_NAME_ATTRIBUTE] as string) || "Unknown Node";
+
+  return { title: nodeName };
+};
+
+// A line a pod of the cluster, named "namespace/pod".
+export const getClusterPodSeries: (data: AggregateModel) => ChartSeries = (
+  data: AggregateModel,
+): ChartSeries => {
+  const attributes: Record<string, unknown> = attributesOf(data);
+  const podName: string =
+    (attributes[POD_NAME_ATTRIBUTE] as string) || "Unknown Pod";
+  const namespaceName: string =
+    (attributes[NAMESPACE_NAME_ATTRIBUTE] as string) || "";
+
+  return { title: namespaceName ? `${namespaceName}/${podName}` : podName };
 };
 
 // A line a container, named for it.

@@ -22,6 +22,11 @@ import {
   LOG_RETENTION_POLICIES,
   LogRetentionKind,
 } from "../../../../Types/Retention/LogRetention";
+import { MONITOR_STATUS_HISTORY_RETENTION } from "../../../../Types/Retention/MonitorStatusHistoryRetention";
+import MonitorFeed from "../../../../Models/DatabaseModels/MonitorFeed";
+import MonitorStatusTimeline from "../../../../Models/DatabaseModels/MonitorStatusTimeline";
+import MonitorFeedService from "../../../../Server/Services/MonitorFeedService";
+import MonitorStatusTimelineService from "../../../../Server/Services/MonitorStatusTimelineService";
 import WorkflowStatus from "../../../../Types/Workflow/WorkflowStatus";
 import JobDeadline from "../../../../Server/Utils/JobDeadline";
 import logger from "../../../../Server/Utils/Logger";
@@ -150,10 +155,11 @@ function windowed(
 function holdingLogs(
   service: FakeService,
   kind: LogRetentionKind,
+  columnName: string = "createdAt",
 ): FakeService {
   const declared: ServerLogRetentionOfTable = {
     kind: kind,
-    columnName: "createdAt",
+    columnName: columnName,
   };
 
   Object.defineProperty(service, "serverLogRetention", {
@@ -929,6 +935,7 @@ describe("a self-hosted server's lengths for its logs", () => {
 
   test("every log service the job walks says its kind, as Types/Retention/LogRetention lists it", () => {
     const declared: Map<string, LogRetentionKind> = new Map();
+    const columns: Map<string, string> = new Map();
 
     for (const service of Services) {
       if (!(service instanceof DatabaseService)) {
@@ -942,19 +949,209 @@ describe("a self-hosted server's lengths for its logs", () => {
         continue;
       }
 
-      expect(typed.serverLogRetention.columnName).toBe("createdAt");
       declared.set(typed.getModel().tableName!, typed.serverLogRetention.kind);
+      columns.set(
+        typed.getModel().tableName!,
+        typed.serverLogRetention.columnName,
+      );
     }
 
     const listed: Map<string, LogRetentionKind> = new Map();
 
-    for (const policy of LOG_RETENTION_POLICIES) {
+    for (const policy of [
+      ...LOG_RETENTION_POLICIES,
+      MONITOR_STATUS_HISTORY_RETENTION,
+    ]) {
       for (const table of policy.tables) {
         listed.set(table, policy.kind);
       }
     }
 
     expect(Object.fromEntries(declared)).toEqual(Object.fromEntries(listed));
+
+    // By when each row was written; a status change, by when it ended (#12211).
+    for (const [table, column] of columns) {
+      expect({ table, column }).toEqual({
+        table,
+        column: table === "MonitorStatusTimeline" ? "endsAt" : "createdAt",
+      });
+    }
+  });
+});
+
+/*
+ * HOW LONG A SERVER KEEPS ITS MONITORS' STATUS HISTORY (issue #12211): each
+ * monitor's status changes, by when each ended, and its feed, by when each
+ * item was written. No installation has a window for the status changes;
+ * OneUptime Cloud keeps the feed three years. The server's length applies
+ * on every installation, and where it is the shorter it shortens the
+ * feed's own window - the one kind of length that ever does.
+ */
+describe("a server's length for its monitors' status history", () => {
+  const statusChanges: (
+    options?: Parameters<typeof fakeService>[0],
+  ) => FakeService = (
+    options: Parameters<typeof fakeService>[0] = {},
+  ): FakeService => {
+    return holdingLogs(
+      fakeService({
+        model: MonitorStatusTimeline as unknown as { new (): BaseModel },
+        ...options,
+      }),
+      LogRetentionKind.MonitorStatusHistory,
+      "endsAt",
+    );
+  };
+
+  const feed: (options?: Parameters<typeof fakeService>[0]) => FakeService = (
+    options: Parameters<typeof fakeService>[0] = {},
+  ): FakeService => {
+    return holdingLogs(
+      fakeService({
+        model: MonitorFeed as unknown as { new (): BaseModel },
+        ...options,
+      }),
+      LogRetentionKind.MonitorStatusHistory,
+    );
+  };
+
+  test("the status changes and the feed say so, by when a change ended and when an item was written", () => {
+    expect(MonitorStatusTimelineService.serverLogRetention).toEqual({
+      kind: LogRetentionKind.MonitorStatusHistory,
+      columnName: "endsAt",
+    });
+    expect(MonitorFeedService.serverLogRetention).toEqual({
+      kind: LogRetentionKind.MonitorStatusHistory,
+      columnName: "createdAt",
+    });
+    expect(MONITOR_STATUS_HISTORY_RETENTION.tables).toEqual([
+      "MonitorStatusTimeline",
+      "MonitorFeed",
+    ]);
+  });
+
+  test("with no length, every status change and feed item stays", () => {
+    expect(OlderRowsPurge.isPurged(statusChanges())).toBe(false);
+    expect(
+      OlderRowsPurge.isPurged(statusChanges(), {
+        [LogRetentionKind.MonitorStatusHistory]: 0,
+      }),
+    ).toBe(false);
+    expect(OlderRowsPurge.isPurged(feed())).toBe(false);
+  });
+
+  test("with one, a status change is purged by when it ended, and a feed item by when it was written", () => {
+    expect(
+      OlderRowsPurge.getWindow(statusChanges(), {
+        [LogRetentionKind.MonitorStatusHistory]: 400,
+      }),
+    ).toEqual({ columnName: "endsAt", days: 400 });
+    expect(
+      OlderRowsPurge.getWindow(feed(), {
+        [LogRetentionKind.MonitorStatusHistory]: 730,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 730 });
+  });
+
+  test("a batch asks for the status changes that ended before the cutoff, as OneUptime, 1000 at most", async () => {
+    const service: FakeService = statusChanges({ answers: [7] });
+
+    expect(
+      await OlderRowsPurge.purgeBatch(service, {
+        [LogRetentionKind.MonitorStatusHistory]: 400,
+      }),
+    ).toBe(7);
+
+    const request: DeleteBy<BaseModel> = requestOf(service);
+
+    expect(Object.keys(request.query)).toEqual(["endsAt"]);
+    expect(cutoffOf(request, "endsAt")).toEqual(
+      new Date(START.getTime() - 400 * DAY_MS),
+    );
+    expect(request.props.isRoot).toBe(true);
+    expect(request.limit).toBe(OLDER_ROWS_PURGE_BATCH_SIZE);
+  });
+
+  test("on OneUptime Cloud, a length shorter than the feed's own three years shortens it; a longer one leaves it", () => {
+    const cloudFeed: () => FakeService = (): FakeService => {
+      return feed({ column: "createdAt", days: 3 * 365 });
+    };
+
+    expect(
+      OlderRowsPurge.getWindow(cloudFeed(), {
+        [LogRetentionKind.MonitorStatusHistory]: 400,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 400 });
+    expect(
+      OlderRowsPurge.getWindow(cloudFeed(), {
+        [LogRetentionKind.MonitorStatusHistory]: 1825,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 1095 });
+    expect(
+      OlderRowsPurge.getWindow(cloudFeed(), {
+        [LogRetentionKind.MonitorStatusHistory]: 0,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 1095 });
+    expect(OlderRowsPurge.getWindow(cloudFeed())).toEqual({
+      columnName: "createdAt",
+      days: 1095,
+    });
+  });
+
+  test("a log length never shortens a window of the table's own, even a shorter one handed in", () => {
+    const cloudAiHistory: FakeService = holdingLogs(
+      fakeService({ column: "createdAt", days: 90 }),
+      LogRetentionKind.AIHistory,
+    );
+
+    expect(
+      OlderRowsPurge.getWindow(cloudAiHistory, {
+        [LogRetentionKind.AIHistory]: 30,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 90 });
+  });
+
+  test("a length by another column never stands in for the table's own window", () => {
+    const odd: FakeService = holdingLogs(
+      fakeService({ column: "createdAt", days: 1095 }),
+      LogRetentionKind.MonitorStatusHistory,
+      "endsAt",
+    );
+
+    expect(
+      OlderRowsPurge.getWindow(odd, {
+        [LogRetentionKind.MonitorStatusHistory]: 400,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 1095 });
+  });
+
+  test("a run purges the status changes and the feed by the length, and the other tables as before", async () => {
+    const changes: FakeService = statusChanges({ answers: [3, 0] });
+    const items: FakeService = feed({ answers: [5, 0] });
+    const rules: FakeService = fakeService({ answers: [9] });
+
+    const summary: OlderRowsPurgeSummary = await OlderRowsPurge.run({
+      services: [rules, changes, items],
+      logRetention: { [LogRetentionKind.MonitorStatusHistory]: 730 },
+    });
+
+    expect(rules.hardDeleteBy).not.toHaveBeenCalled();
+    expect(cutoffOf(requestOf(changes), "endsAt")).toEqual(
+      new Date(START.getTime() - 730 * DAY_MS),
+    );
+    expect(cutoffOf(requestOf(items), "createdAt")).toEqual(
+      new Date(START.getTime() - 730 * DAY_MS),
+    );
+    expect(summary).toEqual({
+      tables: 2,
+      purged: 8,
+      purgedTables: [
+        { table: "MonitorStatusTimeline", purged: 3 },
+        { table: "MonitorFeed", purged: 5 },
+      ],
+      failedTables: 0,
+      isCutShort: false,
+    });
   });
 });
 

@@ -1426,11 +1426,12 @@ describe("the pages' ceilings", () => {
       routes["Dashboard: a project's home (/dashboard/:projectId/home)"],
     ).toBeUndefined();
     expect(routes["AdminDashboard: any page (/admin)"]).toBeUndefined();
+    // The list, a page App.tsx loads itself (#12722).
     expect(
       routes[
         "Dashboard: a project's monitors (/dashboard/:projectId/monitors)"
       ],
-    ).toBe("src/Routes/MonitorsRoutes.tsx");
+    ).toBe("src/Pages/Monitor/Monitors.tsx");
     expect(
       routes[
         "Dashboard: a new monitor (/dashboard/:projectId/monitors/create)"
@@ -1450,6 +1451,51 @@ describe("the pages' ceilings", () => {
 
     for (const page of publicPages) {
       expect(page.route).toMatch(/^src\/Pages\/.+\.tsx$/);
+    }
+  });
+
+  test("the monitors' list, a new monitor and a monitor's criteria each say beside them what the routes no longer bringing the list took off them, their ceilings lowered with it (#12722)", () => {
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+    // Each page, and the least its note may say came off it.
+    const PAGES_AND_LEAST: Array<[string, number]> = [
+      // The routes' own code and a monitor's frame, which the list does not draw.
+      ["a project's monitors (/dashboard/:projectId/monitors)", 8 * 1024],
+      // The list's, which these pages never drew.
+      ["a new monitor (/dashboard/:projectId/monitors/create)", 80 * 1024],
+      [
+        "a monitor's criteria (/dashboard/:projectId/monitors/:id/criteria)",
+        80 * 1024,
+      ],
+    ];
+
+    for (const [name, least] of PAGES_AND_LEAST) {
+      const page: Page | undefined = Budgets.PAGES.find(
+        (each: Page): boolean => {
+          return each.page === name;
+        },
+      );
+      const start: number = source.indexOf(`page: "${name}"`);
+      const notes: string = source.slice(
+        start,
+        source.indexOf("ceiling:", start),
+      );
+      const note: RegExpMatchArray | null = notes.match(
+        /\/\/ 2026-12-04: ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files, [^\n]*\(#12722\): ([\d,]+) bytes and [\d,]+ files less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\.\n((?:\s*\/\/ [^\n]*\n)*)\s*$/,
+      );
+
+      expect([name, note !== null]).toEqual([name, true]);
+      expect([name, bytes(note![2]!) >= least]).toEqual([name, true]);
+
+      const twoPercentAbove: number =
+        Math.ceil((bytes(note![1]!) * 1.02) / 1024) * 1024;
+
+      expect([name, page!.ceiling <= twoPercentAbove]).toEqual([name, true]);
+      // A later change's note between it and the ceiling may lower it further.
+      if (note![3]!.trim().length === 0) {
+        expect([name, page!.ceiling]).toEqual([name, twoPercentAbove]);
+      }
     }
   });
 

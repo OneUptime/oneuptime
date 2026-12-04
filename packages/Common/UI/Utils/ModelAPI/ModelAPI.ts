@@ -804,7 +804,13 @@ export default class ModelAPI {
     throw result;
   }
 
-  private static checkStatusCode<TBaseModel extends BaseModel>(
+  /*
+   * What an answer that was refused asks of the page: a project that needs
+   * SSO the session has not signed in with (406) opens its SSO page. Public
+   * for the requests the Dashboard sends past ModelAPI to a route of its own
+   * (Home's overview), so they send the person there too.
+   */
+  public static checkStatusCode<TBaseModel extends BaseModel>(
     result:
       | HTTPResponse<TBaseModel | JSONObject | JSONArray | Array<TBaseModel>>
       | HTTPErrorResponse,

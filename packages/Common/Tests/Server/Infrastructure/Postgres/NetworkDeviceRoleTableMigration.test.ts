@@ -170,7 +170,9 @@ describe("the NetworkDeviceRole table it creates", () => {
           type !== TableColumnType.Entity &&
           type !== TableColumnType.EntityArray &&
           // Added to every table later (AddRecordCreatedByAndLastModifiedColumns, #10290).
-          !RecordActorUtil.isColumn(columnName)
+          !RecordActorUtil.isColumn(columnName) &&
+          // Added to this table later (AddNetworkDeviceRoleTopologyIcon1809188792555, #12630).
+          columnName !== "topologyIcon"
         );
       },
     );

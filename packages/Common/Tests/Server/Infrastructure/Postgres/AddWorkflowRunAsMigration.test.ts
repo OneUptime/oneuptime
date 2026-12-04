@@ -165,25 +165,34 @@ describe("AddWorkflowRunAsKeys1809185100100: the keys", () => {
     }
   });
 
-  test("the model's relations are the keys': SET NULL, to CustomRole and User", () => {
-    const expected: Array<{
-      target: unknown;
-      property: string;
-      type: unknown;
-    }> = [
-      { target: Workflow, property: "runAsCustomRole", type: CustomRole },
-      { target: Workflow, property: "runAsGivenByUser", type: User },
-      { target: WorkflowLog, property: "runAsGivenByUser", type: User },
-    ];
+  test("the model's relation to CustomRole is its key's: SET NULL", () => {
+    const found: RelationMetadataArgs | undefined = relationOf(
+      Workflow,
+      "runAsCustomRole",
+    );
 
-    for (const relation of expected) {
+    expect(found?.options?.onDelete).toBe("SET NULL");
+    expect((found?.type as () => unknown)()).toBe(CustomRole);
+  });
+
+  /*
+   * The two keys to User are dropped since
+   * (DropWhoDidItKeysToUser1809189200000, #12212): a workflow and its runs
+   * keep naming who gave them their Run As after that account goes, as
+   * every record keeps naming who did what (KeysToUser.test.ts holds every
+   * model to it). A run as that person is refused then: UserService finds
+   * no such account.
+   */
+  test("the model's relations to User keep naming the person when the account goes: no key", () => {
+    for (const target of [Workflow, WorkflowLog]) {
       const found: RelationMetadataArgs | undefined = relationOf(
-        relation.target,
-        relation.property,
+        target,
+        "runAsGivenByUser",
       );
 
-      expect(found?.options?.onDelete).toBe("SET NULL");
-      expect((found?.type as () => unknown)()).toBe(relation.type);
+      expect(found?.options?.createForeignKeyConstraints).toBe(false);
+      expect(found?.options?.onDelete).toBeUndefined();
+      expect((found?.type as () => unknown)()).toBe(User);
     }
   });
 

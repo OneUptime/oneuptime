@@ -452,7 +452,11 @@
       "schemaShowFewer": "Показать меньше свойств",
       "aggregateFieldsHeading": "Поля aggregateBy",
       "responseStatusLabel": "Статус ответа",
-      "codeLanguageSelectAria": "Выберите язык кода"
+      "codeLanguageSelectAria": "Выберите язык кода",
+      "countByGroupHeading": "Количество по группам",
+      "countByGroupIntro": "Эта конечная точка за один запрос считает ваши {{title}} по значениям от одного до трёх полей: сколько из тех, что совпадают с запросом, имеют каждое значение. Самые большие группы идут первыми, не больше 1 000, а hasMore равно true, когда групп было больше. Поле, которое вам нельзя читать, отклоняется, как было бы отклонено в списке, который его выбирает.",
+      "groupByDescription": "От одного до трёх полей, каждое один раз. Группировать можно по: {{fields}}.",
+      "countByGroupRequestTitle": "Запрос количества по группам"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "Чтение слоёв",

@@ -491,6 +491,124 @@ export default class PostgresListRouteHarness {
   }
 
   /*
+   * A grouped count, through POST <path>/count-by-group, as
+   * ModelAPI.countByGroup sends it (#12436): the query serialized for the
+   * wire, and the columns grouped on. In the project named, or - with no
+   * project - across every project the person is a member of. The groups it
+   * answers, each with its values and how many records hold them. Throws
+   * with the server's answer when the count is refused.
+   */
+  public async countByGroup(request: {
+    // The route the count is read from, without "/count-by-group": "/monitor".
+    path: string;
+    query: Dictionary<unknown>;
+    groupBy: Array<string>;
+    userId: ObjectID;
+    projectId?: ObjectID | undefined;
+  }): Promise<Array<{ values: JSONObject; count: number }>> {
+    jest.mocked(Response.sendJsonObjectResponse).mockClear();
+    jest.mocked(Response.sendErrorResponse).mockClear();
+
+    const body: JSONObject = JSON.parse(
+      JSON.stringify({
+        query: JSONFunctions.serialize(request.query as JSONObject),
+        groupBy: request.groupBy,
+      }),
+    );
+
+    await this.answer({
+      uri: `${request.path}/count-by-group`,
+      what: "The grouped count",
+      req: {
+        method: "POST",
+        params: {},
+        query: {},
+        cookies: {},
+        headers: request.projectId
+          ? {
+              authorization: `Bearer ${request.userId.toString()}`,
+              tenantid: request.projectId.toString(),
+            }
+          : {
+              authorization: `Bearer ${request.userId.toString()}`,
+              [MultiTenantQuery.HEADER]: "true",
+            },
+        body: body,
+      } as unknown as ExpressRequest,
+    });
+
+    const call: Array<unknown> | undefined = jest.mocked(
+      Response.sendJsonObjectResponse,
+    ).mock.calls[0];
+
+    if (!call) {
+      throw new Error(
+        `${request.path}/count-by-group answered nothing: ${String(
+          jest.mocked(Response.sendErrorResponse).mock.calls[0]?.[2],
+        )}`,
+      );
+    }
+
+    return (((call[2] as JSONObject)["groups"] as Array<JSONObject>) || []).map(
+      (group: JSONObject): { values: JSONObject; count: number } => {
+        return {
+          values: group["values"] as JSONObject,
+          count: Number(group["count"]),
+        };
+      },
+    );
+  }
+
+  /*
+   * A POST to one of the server's own routes that answers one JSON object
+   * (Response.sendJsonObjectResponse), as the Dashboard sends it: its body
+   * as JSON, as the member, in the project named. The answer as the browser
+   * gets it. Throws with the server's answer when the route refuses it.
+   * Home's one request reads through it (#12710).
+   */
+  public async postJsonObject(request: {
+    // The route as its router registers it: "/dashboard/home-overview".
+    uri: string;
+    body: JSONObject;
+    userId: ObjectID;
+    projectId: ObjectID;
+  }): Promise<JSONObject> {
+    jest.mocked(Response.sendJsonObjectResponse).mockClear();
+    jest.mocked(Response.sendErrorResponse).mockClear();
+
+    await this.answer({
+      uri: request.uri,
+      what: `POST ${request.uri}`,
+      req: {
+        method: "POST",
+        params: {},
+        query: {},
+        cookies: {},
+        headers: {
+          authorization: `Bearer ${request.userId.toString()}`,
+          tenantid: request.projectId.toString(),
+        },
+        body: JSON.parse(JSON.stringify(request.body)),
+      } as unknown as ExpressRequest,
+    });
+
+    const call: Array<unknown> | undefined = jest.mocked(
+      Response.sendJsonObjectResponse,
+    ).mock.calls[0];
+
+    if (!call) {
+      throw new Error(
+        `POST ${request.uri} answered nothing: ${String(
+          jest.mocked(Response.sendErrorResponse).mock.calls[0]?.[2],
+        )}`,
+      );
+    }
+
+    // Through JSON, as the browser gets it.
+    return JSON.parse(JSON.stringify(call[2])) as JSONObject;
+  }
+
+  /*
    * The Dashboard's project list, POST /project/list-user-projects, as its
    * App sends it - across projects - and read as root by the route (#11653).
    * The projects it answers, as the browser gets them.

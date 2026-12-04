@@ -1060,6 +1060,23 @@ export default class MonitorIncident {
           );
 
           const incident: Incident = new Incident();
+          /*
+           * What an Exceptions monitor's incident can say of the
+           * exceptions it is about (#12517): read now that it is really
+           * opened, only when its templates name them, once for every
+           * record of this check. [] for any other monitor.
+           */
+          const exceptions: Awaited<
+            ReturnType<typeof ExceptionMonitorTemplateExceptions.read>
+          > = await ExceptionMonitorTemplateExceptions.read({
+            dataToProcess: input.dataToProcess,
+            criteriaInstance: input.criteriaInstance,
+            templates: [
+              criteriaIncident.title,
+              criteriaIncident.description,
+              criteriaIncident.remediationNotes,
+            ],
+          });
           const storageMap: JSONObject =
             MonitorTemplateUtil.buildTemplateStorageMap({
               monitorType: input.monitor.monitorType!,
@@ -1067,22 +1084,27 @@ export default class MonitorIncident {
               monitor: input.monitor,
               seriesLabels,
               seriesContext,
-              /*
-               * What an Exceptions monitor's incident can say of the
-               * exceptions it is about (#12517): read now that it is
-               * really opened, only when its templates name them, once
-               * for every record of this check. [] for any other monitor.
-               */
-              exceptions: await ExceptionMonitorTemplateExceptions.read({
-                dataToProcess: input.dataToProcess,
-                criteriaInstance: input.criteriaInstance,
-                templates: [
-                  criteriaIncident.title,
-                  criteriaIncident.description,
-                  criteriaIncident.remediationNotes,
-                ],
-              }),
+              exceptions: exceptions,
             });
+          /*
+           * The incident for the series held back is rendered as if for
+           * the whole monitor. What its templates would say only of one
+           * series is said of the first of them instead
+           * (MonitorSeriesRollup, #12730), from what that series' own
+           * incident would be rendered with.
+           */
+          const firstRolledUpSeries: PerSeriesCriteriaMatch | undefined =
+            rolledUpSeries?.[0];
+          const firstSeriesStorageMap: JSONObject | null = firstRolledUpSeries
+            ? MonitorTemplateUtil.buildTemplateStorageMap({
+                monitorType: input.monitor.monitorType!,
+                dataToProcess: input.dataToProcess,
+                monitor: input.monitor,
+                seriesLabels: firstRolledUpSeries.labels,
+                seriesContext: firstRolledUpSeries.context,
+                exceptions: exceptions,
+              })
+            : null;
 
           /*
            * Render the criteria's template, then make it say WHICH
@@ -1134,11 +1156,17 @@ export default class MonitorIncident {
             continue;
           }
 
-          // The incident for the series held back says how many, and names them.
+          /*
+           * The incident for the series held back says how many, and names
+           * them - never a series' placeholder as written (#12730).
+           */
           incident.title = rolledUpSeries
             ? MonitorSeriesRollup.buildTitle({
                 title: text.title,
                 seriesCount: rolledUpSeries.length,
+                titleTemplate: criteriaIncident.title,
+                criteriaName: input.criteriaInstance.data?.name,
+                monitorName: input.monitor.name,
               })
             : text.title;
           incident.description = rolledUpSeries
@@ -1146,6 +1174,13 @@ export default class MonitorIncident {
                 description: text.description,
                 rolledUpSeries: rolledUpSeries,
                 recordKind: "incident",
+                descriptionTemplate: criteriaIncident.description,
+                descriptionForFirstSeries: firstSeriesStorageMap
+                  ? MonitorTemplateUtil.processMarkdownTemplateString({
+                      value: criteriaIncident.description,
+                      storageMap: firstSeriesStorageMap,
+                    })
+                  : "",
               })
             : text.description;
 
@@ -1462,11 +1497,25 @@ export default class MonitorIncident {
           }
 
           if (criteriaIncident.remediationNotes) {
-            incident.remediationNotes =
+            const notes: string =
               MonitorTemplateUtil.processMarkdownTemplateString({
                 value: criteriaIncident.remediationNotes,
                 storageMap,
               });
+
+            incident.remediationNotes = rolledUpSeries
+              ? MonitorSeriesRollup.buildRemediationNotes({
+                  notes: notes,
+                  notesTemplate: criteriaIncident.remediationNotes,
+                  notesForFirstSeries: firstSeriesStorageMap
+                    ? MonitorTemplateUtil.processMarkdownTemplateString({
+                        value: criteriaIncident.remediationNotes,
+                        storageMap: firstSeriesStorageMap,
+                      })
+                    : "",
+                  rolledUpSeries: rolledUpSeries,
+                })
+              : notes;
           }
 
           /*

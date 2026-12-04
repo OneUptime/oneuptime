@@ -452,7 +452,11 @@
       "schemaShowFewer": "Minder eigenschappen tonen",
       "aggregateFieldsHeading": "aggregateBy-velden",
       "responseStatusLabel": "Antwoordstatus",
-      "codeLanguageSelectAria": "Selecteer codetaal"
+      "codeLanguageSelectAria": "Selecteer codetaal",
+      "countByGroupHeading": "Aantal per groep",
+      "countByGroupIntro": "Met dit endpoint telt u uw {{title}} per waarde van één tot drie velden, in één verzoek: hoeveel van de records waarmee de query overeenkomt elke waarde hebben. De grootste groepen komen eerst, hooguit 1.000, en hasMore is true als er meer waren. Een veld dat u niet mag lezen, wordt geweigerd, zoals een lijst die het selecteert zou worden.",
+      "groupByDescription": "Eén tot drie velden, elk één keer. Hierop kan worden gegroepeerd: {{fields}}.",
+      "countByGroupRequestTitle": "Aantal-per-groep-verzoek"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "Lagen lezen",

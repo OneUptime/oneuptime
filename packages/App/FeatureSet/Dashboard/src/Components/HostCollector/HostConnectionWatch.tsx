@@ -34,6 +34,7 @@ import { getConfiguredOneUptimeUrl } from "../SetupGuide/ConfiguredOneUptimeUrl"
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageMap from "../../Utils/PageMap";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import {
@@ -238,82 +239,94 @@ const HostConnectionWatch: FunctionComponent<ComponentProps> = (
   // Done once its data is in, and nothing its collector says holds it back.
   const isDone: boolean = stage === HostConnectionStage.Reporting;
 
+  /*
+   * Bumped when the checks the step runs change - the guide's start or
+   * host changed, the host's data is in, or the step went away: a check
+   * asked before then is dropped when it answers.
+   */
+  const checkRun: MutableRefObject<number> = useRef<number>(0);
+
+  const check: () => Promise<void> = async (): Promise<void> => {
+    const run: number = checkRun.current;
+
+    try {
+      const hostId: string | null = followedHostId.current;
+      const query: Query<Host> = hostId
+        ? { _id: new ObjectID(hostId) }
+        : {
+            ...(props.hostId ? { _id: props.hostId } : {}),
+            collectorRegisteredAt: new GreaterThanOrEqual<Date>(
+              getHostConnectionWatchStart(props.since),
+            ),
+          };
+
+      const result: ListResult<Host> = await ModelAPI.getList<Host>({
+        modelType: Host,
+        query: query,
+        select: HOST_CONNECTION_SELECT,
+        sort: {
+          collectorRegisteredAt: SortOrder.Descending,
+        },
+        limit: 1,
+        skip: 0,
+      });
+
+      if (run !== checkRun.current) {
+        return;
+      }
+
+      setNow(Date.now());
+
+      const found: Host | undefined = result.data[0];
+
+      if (!found) {
+        return;
+      }
+
+      if (!followedHostId.current) {
+        followedHostId.current = found._id?.toString() || null;
+        setConnectedAt(Date.now());
+      }
+
+      setHost(found);
+
+      if (!hasToldConnected.current) {
+        hasToldConnected.current = true;
+        callbacks.current.onHostConnected?.(found);
+      }
+
+      if (!hasToldReporting.current && hasHostReportedSinceRegistering(found)) {
+        hasToldReporting.current = true;
+        callbacks.current.onHostReporting?.(found);
+      }
+    } catch {
+      // A failed check waits for the next one; the step keeps waiting.
+    }
+  };
+
+  // A check at once, and again whenever the guide's start or host changes.
   useEffect(() => {
     if (isDone) {
       return;
     }
 
-    let isMounted: boolean = true;
-
-    const check: () => Promise<void> = async (): Promise<void> => {
-      try {
-        const hostId: string | null = followedHostId.current;
-        const query: Query<Host> = hostId
-          ? { _id: new ObjectID(hostId) }
-          : {
-              ...(props.hostId ? { _id: props.hostId } : {}),
-              collectorRegisteredAt: new GreaterThanOrEqual<Date>(
-                getHostConnectionWatchStart(props.since),
-              ),
-            };
-
-        const result: ListResult<Host> = await ModelAPI.getList<Host>({
-          modelType: Host,
-          query: query,
-          select: HOST_CONNECTION_SELECT,
-          sort: {
-            collectorRegisteredAt: SortOrder.Descending,
-          },
-          limit: 1,
-          skip: 0,
-        });
-
-        if (!isMounted) {
-          return;
-        }
-
-        setNow(Date.now());
-
-        const found: Host | undefined = result.data[0];
-
-        if (!found) {
-          return;
-        }
-
-        if (!followedHostId.current) {
-          followedHostId.current = found._id?.toString() || null;
-          setConnectedAt(Date.now());
-        }
-
-        setHost(found);
-
-        if (!hasToldConnected.current) {
-          hasToldConnected.current = true;
-          callbacks.current.onHostConnected?.(found);
-        }
-
-        if (
-          !hasToldReporting.current &&
-          hasHostReportedSinceRegistering(found)
-        ) {
-          hasToldReporting.current = true;
-          callbacks.current.onHostReporting?.(found);
-        }
-      } catch {
-        // A failed check waits for the next one; the step keeps waiting.
-      }
-    };
-
     void check();
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      void check();
-    }, HOST_CONNECTION_POLL_INTERVAL_MS);
 
     return () => {
-      isMounted = false;
-      clearInterval(timer);
+      checkRun.current += 1;
     };
   }, [isDone, props.since, props.hostId?.toString()]);
+
+  /*
+   * Then a check every HOST_CONNECTION_POLL_INTERVAL_MS until the host's
+   * data is in, paused while the tab is hidden (#12692): none while it is
+   * hidden, one on coming back, and none while the last check is still
+   * running.
+   */
+  useVisibilityAwareInterval(
+    check,
+    isDone ? null : HOST_CONNECTION_POLL_INTERVAL_MS,
+  );
 
   const oneuptimeUrl: string = trimHostCollectorUrl(
     getConfiguredOneUptimeUrl(),

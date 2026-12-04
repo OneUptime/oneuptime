@@ -840,6 +840,8 @@ describe("On-Call Schedules: the Owner chip's people and teams", () => {
     "Grace Hopper",
     "SRE",
     "Payments",
+    // The person reading, above them all (#12702: OwnerChipMeAndMyTeams).
+    "Me",
   ];
 
   // The names the open chip lists, in its order (not its operator's).
@@ -879,7 +881,9 @@ describe("On-Call Schedules: the Owner chip's people and teams", () => {
 
     await within(dialog).findByText("Ada Lovelace");
 
+    // Me first, then the people by name, then the teams.
     expect(listedOwners(dialog)).toEqual([
+      "Me",
       "Ada Lovelace",
       "Grace Hopper",
       "SRE",

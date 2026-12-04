@@ -306,8 +306,9 @@ describe("Routes.ts wiring for the reader", () => {
     expect(routesSource).toContain(
       'import { DefaultBookStore } from "./Utils/Books/BookStore";',
     );
-    expect(routesSource).toContain(
-      'import { getBookPageAssets } from "./Utils/StaticAssets";',
+    // Beside what the Static mount and the pages' scripts read of the module (#12711).
+    expect(routesSource).toMatch(
+      /import \{[^}]*\bgetBookPageAssets\b[^}]*\} from "\.\/Utils\/StaticAssets";/,
     );
   });
 

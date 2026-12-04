@@ -452,7 +452,11 @@
       "schemaShowFewer": "일부 속성만 표시",
       "aggregateFieldsHeading": "aggregateBy 필드",
       "responseStatusLabel": "응답 상태",
-      "codeLanguageSelectAria": "코드 언어 선택"
+      "codeLanguageSelectAria": "코드 언어 선택",
+      "countByGroupHeading": "그룹별 개수",
+      "countByGroupIntro": "이 엔드포인트는 한 번의 요청으로 {{title}}을(를) 한 개에서 세 개까지 필드의 값별로 셉니다. 쿼리와 일치하는 항목 가운데 각 값을 가진 항목의 수입니다. 가장 큰 그룹부터 최대 1,000개가 오며, 더 많았으면 hasMore가 true입니다. 읽을 권한이 없는 필드는 그 필드를 선택하는 목록처럼 거부됩니다.",
+      "groupByDescription": "필드 한 개에서 세 개까지, 각각 한 번씩. 그룹으로 나눌 수 있는 필드: {{fields}}.",
+      "countByGroupRequestTitle": "그룹별 개수 요청"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "레이어 읽기",

@@ -41,6 +41,18 @@ const DASHBOARD_SRC: string = path.join(
   "src",
 );
 
+// What reads Home's parts and totals, on the server (#12710).
+const HOME_OVERVIEW_SERVER: string = path.join(
+  __dirname,
+  "..",
+  "..",
+  "..",
+  "Common",
+  "Server",
+  "API",
+  "DashboardHomeOverviewAPI.ts",
+);
+
 function squash(text: string): string {
   return text.replace(/\s+/g, " ");
 }
@@ -346,13 +358,14 @@ describe("the Archived SLOs page", () => {
 describe("surfaces that count or offer SLOs leave archived ones out", () => {
   test("the Home page's 'SLOs at risk' number and list leave archived SLOs out", () => {
     /*
-     * Home's batch (HomeOverviewData) reads the burning SLOs as one list:
-     * its rows are the attention list, its total the strip's number.
+     * Home's batch reads the burning SLOs as one page, on the server
+     * (DashboardHomeOverviewAPI, #12710): its rows are the attention list,
+     * its count the strip's number.
      */
     const sloList: string = between(
-      readCode("Components", "Home", "HomeOverviewData.ts"),
-      "ModelAPI.getList<ServiceLevelObjective>({",
-      "}),",
+      readCodeAt(HOME_OVERVIEW_SERVER),
+      "readPage<ServiceLevelObjective>({",
+      "props: data.props",
     );
 
     expect(sloList).toContain("isEnabled: true,");
@@ -360,11 +373,11 @@ describe("surfaces that count or offer SLOs leave archived ones out", () => {
   });
 
   test("the Home page's SLO total, which tells 'no SLOs yet', leaves archived SLOs out", () => {
-    // Its own reader (fetchTotalSlos), which the batch and a change both read (#12439).
+    // Read on the server, by the batch and by a change of its kind (#12439, #12710).
     const sloTotal: string = between(
-      readCode("Components", "Home", "HomeOverviewData.ts"),
-      "ModelAPI.count<ServiceLevelObjective>({",
-      "});",
+      readCodeAt(HOME_OVERVIEW_SERVER),
+      "readTotal<ServiceLevelObjective>({",
+      "props: data.props",
     );
 
     expect(sloTotal).toContain("isArchived: false,");

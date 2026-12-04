@@ -452,7 +452,11 @@
       "schemaShowFewer": "Mostrar menos propriedades",
       "aggregateFieldsHeading": "Campos de aggregateBy",
       "responseStatusLabel": "Status da resposta",
-      "codeLanguageSelectAria": "Selecionar linguagem de código"
+      "codeLanguageSelectAria": "Selecionar linguagem de código",
+      "countByGroupHeading": "Contagem por grupo",
+      "countByGroupIntro": "Este endpoint conta os seus {{title}} pelos valores de um a três campos, em uma só requisição: quantos dos que a query encontra têm cada valor. Os maiores grupos vêm primeiro, no máximo 1.000 deles, e hasMore é true quando havia mais. Um campo que você não pode ler é recusado, como seria uma lista que o selecionasse.",
+      "groupByDescription": "De um a três campos, cada um uma vez. É possível agrupar por: {{fields}}.",
+      "countByGroupRequestTitle": "Requisição de contagem por grupo"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "Ler camadas",

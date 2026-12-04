@@ -113,6 +113,13 @@ export const ADMIN_DASHBOARD_LABELS: Readonly<
     "Full Checks",
     // How long the server keeps OneUptime AI's tasks, investigations and chats (#12205).
     "Tasks, Investigations and Chats",
+    /*
+     * How long the server keeps its monitors' status changes and feed
+     * (#12211). Its Status Changes field is named as the Dashboard names a
+     * monitor's status changes, worded alike in every language, so it is a
+     * Dashboard label.
+     */
+    "Monitor Status History",
   ],
 };
 

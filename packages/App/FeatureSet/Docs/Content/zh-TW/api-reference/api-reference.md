@@ -93,6 +93,8 @@ OneUptime 儀表板中的每個資源在側邊選單中都有一個 **開發者*
 
 有擁有者的資源——監測器、事件、待命策略以及其他任何有使用者和團隊擁有者的資源——也可以在 `owners` 下依擁有者篩選：`"owners": { "_type": "OwnedBy", "userIds": ["..."], "teamIds": ["..."] }` 會找出由這些使用者和團隊中任一個或多個擁有的記錄。`match` 未設定時為 `AnyOf`：`NoneOf` 找出不屬於其中任何一個的記錄，包括沒有擁有者的記錄；`AnyOwner` 和 `NoOwner` 不指定任何人，分別找出有擁有者和沒有擁有者的記錄。團隊的成員不是團隊所擁有內容的擁有者。一個篩選條件合計最多指定 1,000 個使用者和團隊；沒有擁有者的資源會以 `400` 拒絕該篩選，沒有讀取擁有者的權限而依擁有者篩選會被拒絕，傳回 `422`。
 
+篩選條件也可以不寫 ID，而是指定送出請求的人及其團隊：`"me": true` 代表你自己，`"myTeams": true` 代表你在專案中所屬的團隊，因此 `"owners": { "_type": "OwnedBy", "me": true, "myTeams": true }` 會找出由你或你的某個團隊擁有的記錄。它們在每次請求時讀取，所以儲存下來的查詢由其他人再次送出時，找出的是那個人的記錄；`myTeams` 也會隨你加入和離開團隊而變化。它們和 ID 一樣，可以與 `userIds`、`teamIds` 和 `NoneOf` 一起使用。API 金鑰不是人，也沒有團隊：用 API 金鑰送出帶有其中任一個的篩選條件，會以 `400` 被拒絕。
+
 `select` 指明要傳回的欄位，`_id` 一律會傳回。`sort` 依 `ASC` 或 `DESC` 排序；未指定時，最新的記錄排在最前。除非設定 `limit`，清單會傳回 10 筆記錄，最多可達 10,000 筆；`skip` 會先略過這麼多筆：持續依 `limit` 增加 `skip`，直到取得 `count` 筆為止。清單很長時，統計每一筆相符的記錄需要時間：加上 `countUpTo`，例如 `10000`，統計就停在這裡；如果本頁的末尾更遠，就停在本頁末尾。相符的記錄更多時，`count` 是統計停下的數目，回應還會帶上 `"isCountCapped": true`：設為 `"countUpTo": 1` 時，它表示本頁之後是否還有記錄。在清單請求中加上 `?output-type=csv` 即可取得 CSV 而不是 JSON。若 `select` 指明了你的權限不允許你讀取的欄位，請求會被拒絕，回傳指明該欄位的 `422`；在清單或 `get-item` 請求中加上 `"readableColumnsOnly": true`，則改為在回應中略去這些欄位。
 
 欄位的排序還可以指定該欄位沒有值的記錄放在哪裡：`{ "declaredAt": { "direction": "DESC", "nulls": "LAST" } }` 把最新的放在最前，把沒有值的放在最後，而 `FIRST` 把它們放在最前。指向一筆記錄的關聯依其所指定記錄的某個欄位排序：`{ "incidentSeverity": { "order": "ASC" } }` 依嚴重程度的順序列出事件。只給出方向的關聯，如 `{ "incidentSeverity": "DESC" }`，會被拒絕，回傳指明可改用哪個欄位排序的 `400`；指向多筆記錄的關聯也是如此，例如事件的 `labels`：每個事件都有一個它們的清單，而清單沒有一個可用來為事件排序的值。依某個欄位排序同樣需要讀取該欄位的權限，經由關聯時與在資源本身上一樣：依你無權讀取的欄位排序會被拒絕，回傳 `422`。
@@ -121,6 +123,21 @@ curl -X POST 'https://oneuptime.com/api/monitor/get-list' \
 ```text
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
+
+### 依群組計數
+
+`POST /api/<resource>/count-by-group` 以一次請求說明 `query` 比對到的記錄中，一到三個欄位的每個值各有多少筆：例如每種狀態的監測器有多少個，其中有多少個已暫停。在 `groupBy` 中列出這些欄位，每個只列一次：
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+回應為 `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`：每個群組在每個欄位上的值，以及有多少筆記錄具有這些值。值是 JSON：ID 為文字，日期為 ISO 文字，沒有值時為 `null`。最大的群組排在最前，最多 1,000 個；還有更多群組時，`hasMore` 為 `true`。
+
+值較少的欄位可以分組：另一筆記錄的 ID、開關、狀態或類型之類的短文字，或數字。記錄本身的 `_id`、每筆記錄唯一的欄位、機密和日期不行，列出其中之一的 `groupBy` 會以 `400` 被拒絕，沒有列出欄位、列出超過三個或把一個欄位列了兩次的也一樣。你無權讀取的欄位會以 `422` 被拒絕，就像選取它的清單會被拒絕一樣。與 `/count` 一樣，它只計數你可以讀取的記錄：私人事件只對可以看到它的人計數。一些資源會以 `400` 拒絕依群組計數，警示就是其中之一：它們的讀取以依群組計數無法跟隨的方式對部分讀者隱藏記錄。請用 `/count` 一次一個值地計數。[完整的 API 參考](/reference)列出了每個資源可以依哪些欄位分組。
 
 ### 狀態碼
 

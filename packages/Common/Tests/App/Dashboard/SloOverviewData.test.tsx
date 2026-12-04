@@ -9,6 +9,12 @@ import {
 } from "@jest/globals";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * useSloOverviewData — the SLO overview's single poll.
@@ -18,6 +24,11 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * in a hidden tab, and a background failure that keeps the last numbers
  * instead of blanking the page. The notice fingerprint that decides when the
  * banner re-reads is covered too.
+ *
+ * #12692: the poll runs through useVisibilityAwareInterval. Its own
+ * setInterval skipped hidden ticks by hand, read on every return to the tab
+ * however short the glance away, and started a read on every tick, one
+ * still running or not.
  */
 
 const getItemMock: MockFunction = getJestMockFunction();
@@ -198,15 +209,7 @@ const stubApi: StubApiFunction = (options: {
   });
 };
 
-/*
- * The poll's own interval is captured rather than faked: real timers keep
- * Testing Library's waitFor honest, and invoking the callback by hand makes
- * "one tick" exact.
- */
-const pollCallbacks: Array<() => void> = [];
-const realSetInterval: typeof setInterval = global.setInterval;
-
-let visibilityState: DocumentVisibilityState = "visible";
+const MINUTE_MS: number = 60 * 1000;
 
 type RenderDataHookFunction = () => {
   result: { current: UseSloOverviewDataResult };
@@ -222,14 +225,14 @@ const renderDataHook: RenderDataHookFunction = (): {
   });
 };
 
-type TickFunction = () => void;
+/*
+ * One tick of the poll: a minute on the fake clock. The jitter is pinned
+ * (tickOnTheInterval), so the minute is exact.
+ */
+type TickFunction = () => Promise<void>;
 
-const tick: TickFunction = (): void => {
-  act(() => {
-    for (const callback of pollCallbacks) {
-      callback();
-    }
-  });
+const tick: TickFunction = async (): Promise<void> => {
+  await advance(SLO_OVERVIEW_REFRESH_INTERVAL_MS);
 };
 
 beforeEach(() => {
@@ -241,32 +244,15 @@ beforeEach(() => {
   getItemMock.mockReset();
   getListMock.mockReset();
   countMock.mockReset();
-  pollCallbacks.length = 0;
-  visibilityState = "visible";
-
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    get: (): DocumentVisibilityState => {
-      return visibilityState;
-    },
-  });
-
-  global.setInterval = ((
-    callback: () => void,
-    milliseconds?: number,
-  ): ReturnType<typeof setInterval> => {
-    if (milliseconds === SLO_OVERVIEW_REFRESH_INTERVAL_MS) {
-      pollCallbacks.push(callback);
-      return 0 as unknown as ReturnType<typeof setInterval>;
-    }
-
-    return realSetInterval(callback, milliseconds);
-  }) as typeof setInterval;
+  jest.useFakeTimers();
+  tickOnTheInterval();
 });
 
 afterEach(() => {
   cleanup();
-  global.setInterval = realSetInterval;
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 describe("useSloOverviewData", () => {
@@ -368,10 +354,8 @@ describe("useSloOverviewData", () => {
       expect(result.current.refreshCount).toBe(1);
     });
 
-    expect(pollCallbacks).toHaveLength(1);
-
     getItemMock.mockResolvedValue(buildSlo({ sloStatus: SloStatus.AtRisk }));
-    tick();
+    await tick();
 
     await waitFor(() => {
       expect(result.current.refreshCount).toBe(2);
@@ -388,7 +372,7 @@ describe("useSloOverviewData", () => {
     ).toHaveLength(1);
   });
 
-  test("a hidden tab skips the poll and catches up when shown again", async () => {
+  test("hidden for an hour it reads nothing; shown again, once at once, and again a minute later", async () => {
     stubApi({});
 
     const { result } = renderDataHook();
@@ -397,18 +381,84 @@ describe("useSloOverviewData", () => {
       expect(result.current.refreshCount).toBe(1);
     });
 
-    visibilityState = "hidden";
-    tick();
+    await setTabVisibility("hidden");
+    await advance(60 * MINUTE_MS);
     expect(getItemMock).toHaveBeenCalledTimes(1);
 
-    visibilityState = "visible";
-    act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
+    getItemMock.mockResolvedValue(buildSlo({ sloStatus: SloStatus.AtRisk }));
+    await setTabVisibility("visible");
+    expect(getItemMock).toHaveBeenCalledTimes(2);
+    expect(result.current.refreshCount).toBe(2);
+    expect(result.current.slo!.sloStatus).toBe(SloStatus.AtRisk);
+
+    await advance(MINUTE_MS - 1_000);
+    expect(getItemMock).toHaveBeenCalledTimes(2);
+    await advance(1_000);
+    expect(getItemMock).toHaveBeenCalledTimes(3);
+  });
+
+  test("shown again within the minute it reads nothing extra: the poll keeps its minute", async () => {
+    stubApi({});
+
+    const { result } = renderDataHook();
 
     await waitFor(() => {
-      expect(result.current.refreshCount).toBe(2);
+      expect(result.current.refreshCount).toBe(1);
     });
+
+    // Away for twenty seconds, twenty seconds into the minute.
+    await advance(20 * 1000);
+    await setTabVisibility("hidden");
+    await advance(20 * 1000);
+    await setTabVisibility("visible");
+    expect(getItemMock).toHaveBeenCalledTimes(1);
+
+    // The minute's read still comes when the minute is up.
+    await advance(20 * 1000 - 1_000);
+    expect(getItemMock).toHaveBeenCalledTimes(1);
+    await advance(1_000);
+    expect(getItemMock).toHaveBeenCalledTimes(2);
+  });
+
+  test("a read that outlasts the minute is left to land: no read starts on top of it", async () => {
+    stubApi({});
+
+    const { result } = renderDataHook();
+
+    await waitFor(() => {
+      expect(result.current.refreshCount).toBe(1);
+    });
+
+    let release: () => void = (): void => {};
+
+    getItemMock.mockReturnValueOnce(
+      new Promise<ServiceLevelObjective>(
+        (resolve: (slo: ServiceLevelObjective) => void) => {
+          release = (): void => {
+            resolve(buildSlo({ sloStatus: SloStatus.AtRisk }));
+          };
+        },
+      ),
+    );
+
+    await tick();
+    expect(getItemMock).toHaveBeenCalledTimes(2);
+    expect(result.current.isRefreshing).toBe(true);
+
+    // Three minutes go by while it runs: not a read among them.
+    await advance(3 * MINUTE_MS);
+    expect(getItemMock).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      release();
+    });
+    await advance(0);
+    expect(result.current.slo!.sloStatus).toBe(SloStatus.AtRisk);
+    expect(result.current.isRefreshing).toBe(false);
+
+    // The next minute reads once more, not the three it skipped.
+    await tick();
+    expect(getItemMock).toHaveBeenCalledTimes(3);
   });
 
   test("a failed background refresh keeps the last numbers and reports itself", async () => {
@@ -421,7 +471,7 @@ describe("useSloOverviewData", () => {
     });
 
     getItemMock.mockRejectedValue(new Error("Network error."));
-    tick();
+    await tick();
 
     await waitFor(() => {
       expect(result.current.refreshError).toBe("Network error.");
@@ -538,7 +588,7 @@ describe("useSloOverviewData", () => {
       ]),
     );
 
-    tick();
+    await tick();
 
     await waitFor(() => {
       expect(result.current.refreshCount).toBe(2);
@@ -615,7 +665,7 @@ describe("useSloOverviewData", () => {
     expect(result.current.slo!.sloStatus).toBe(SloStatus.BudgetExhausted);
   });
 
-  test("unmounting stops the poll's listeners", async () => {
+  test("unmounting stops the poll", async () => {
     stubApi({});
 
     const { result, unmount } = renderDataHook();
@@ -626,9 +676,9 @@ describe("useSloOverviewData", () => {
 
     unmount();
 
-    act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
+    await advance(10 * MINUTE_MS);
+    await setTabVisibility("hidden");
+    await setTabVisibility("visible");
 
     expect(getItemMock).toHaveBeenCalledTimes(1);
   });
@@ -701,7 +751,10 @@ describe("useSloOverviewData hears evaluation switched on or off", () => {
     expect(getItemMock).toHaveBeenCalledTimes(2);
     // Not a fresh load: the page keeps its numbers while it reads.
     expect(result.current.hasLoaded).toBe(true);
-    expect(pollCallbacks).toHaveLength(1);
+
+    // Nor a new poll: the minute's read comes once, when the minute is up.
+    await tick();
+    expect(getItemMock).toHaveBeenCalledTimes(3);
   });
 
   test("another SLO's, another column's or another table's save reads nothing", async () => {

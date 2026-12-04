@@ -586,7 +586,7 @@ describe("the Kubernetes detail pages read through these keys", () => {
     }
   });
 
-  test.each(["ControlPlane", "ServiceMesh", "Insights"])(
+  test.each(["ControlPlane", "ServiceMesh"])(
     "%s still groups by the whole map, until #12713 decides what it draws",
     (page: string) => {
       const source: string = read(page);
@@ -595,4 +595,12 @@ describe("the Kubernetes detail pages read through these keys", () => {
       expect(source).toContain("#12713");
     },
   );
+
+  // Its charts are drawn in KubernetesInsightsDrawsWhatItSays (#12713).
+  test("Insights groups each chart by what it draws, never the whole map", () => {
+    const source: string = read("Insights");
+
+    expect(source.match(WHOLE_MAP)).toBeNull();
+    expect(source).toContain("groupByAttributeKeys: spec.seriesKeys,");
+  });
 });

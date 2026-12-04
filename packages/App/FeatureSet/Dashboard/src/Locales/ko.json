@@ -68998,6 +68998,10 @@
   "Profile Stack": "프로파일 스택",
   "Profile Stacks": "프로파일 스택",
   "Saved view: {{name}} (unsaved changes)": "저장된 보기: {{name}} (저장되지 않은 변경 사항)",
+  "Full-screen postmortem": "전체 화면 포스트모템",
+  "Monitor Status History Retention (Days)": "모니터 상태 기록 보존 기간(일)",
+  "Me": "나",
   "Whose holidays these are, for whoever reads it later.": "누구의 휴일인지, 나중에 읽는 사람을 위해 적어 둡니다.",
-  "Final day": "마지막 날"
+  "Final day": "마지막 날",
+  "You are not in any team": "속한 팀이 없습니다"
 }

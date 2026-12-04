@@ -68998,6 +68998,10 @@
   "Profile Stack": "Profilstack",
   "Profile Stacks": "Profilstackar",
   "Saved view: {{name}} (unsaved changes)": "Sparad vy: {{name}} (osparade ändringar)",
+  "Full-screen postmortem": "Efteranalys i helskärm",
+  "Monitor Status History Retention (Days)": "Lagring av statushistorik för monitorer (dagar)",
+  "Me": "Jag",
   "Whose holidays these are, for whoever reads it later.": "Vems helgdagar det här är, för den som läser det senare.",
-  "Final day": "Sista dagen"
+  "Final day": "Sista dagen",
+  "You are not in any team": "Du är inte med i något team"
 }

@@ -154,9 +154,8 @@ const CephClusterPools: FunctionComponent<
         endTimestamp: endDate,
         limit: LIMIT_PER_PROJECT,
         skip: 0,
-        groupBy: {
-          attributes: true,
-        },
+        // Grouped by the `pool_id` each rate is taken per (#12507).
+        groupByAttributeKeys: ["pool_id"],
       },
     });
 

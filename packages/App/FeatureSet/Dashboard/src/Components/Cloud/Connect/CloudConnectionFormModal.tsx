@@ -52,7 +52,6 @@ import React, {
   useState,
 } from "react";
 import FleetBaselineAlertsPanel from "../../Recommendations/FleetBaselineAlertsPanel";
-import { enableMissingFleetBaselineAlerts } from "../../Recommendations/FleetBaselineAlertsUtil";
 import { runCloudConnectionTest } from "./CloudConnectApi";
 import { isCloudConnectionIdInLink } from "./CloudConnectRoutes";
 import {
@@ -892,6 +891,14 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
 
             if (enableBaselineAlerts) {
               try {
+                /*
+                 * Loaded when they are created, not with the page that
+                 * holds the dialog (#12704): they are built from every
+                 * monitor type's alert templates.
+                 */
+                const { enableMissingFleetBaselineAlerts } = await import(
+                  "../../Recommendations/FleetBaselineAlertsUtil"
+                );
                 await enableMissingFleetBaselineAlerts({
                   resourceType: MonitorRecommendationResourceType.CloudResource,
                   context: { cloudProvider: definition.provider },

@@ -68998,6 +68998,10 @@
   "Profile Stack": "Stack de profil",
   "Profile Stacks": "Stacks de profil",
   "Saved view: {{name}} (unsaved changes)": "Vue enregistrée : {{name}} (modifications non enregistrées)",
+  "Full-screen postmortem": "Post-mortem en plein écran",
+  "Monitor Status History Retention (Days)": "Rétention de l'historique de statut des moniteurs (jours)",
+  "Me": "Moi",
   "Whose holidays these are, for whoever reads it later.": "À qui s'appliquent ces jours fériés, pour qui le lira plus tard.",
-  "Final day": "Dernier jour"
+  "Final day": "Dernier jour",
+  "You are not in any team": "Vous n'êtes dans aucune équipe"
 }

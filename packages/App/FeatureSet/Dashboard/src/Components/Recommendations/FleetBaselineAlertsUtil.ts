@@ -107,6 +107,23 @@ export function buildDefaultFleetNotificationSettings(data: {
   };
 }
 
+/*
+ * Whether a resource of this type, in this context, has fleet baseline
+ * alerts to offer: what the Databases and Cloud resources lists ask of
+ * their rows before they draw the banner (FleetBaselineDetection, #12704).
+ */
+export function hasFleetBaselines(data: {
+  resourceType: MonitorRecommendationResourceType;
+  context: MonitorRecommendationContext;
+}): boolean {
+  return (
+    FleetAlertPolicyBuilder.getBaselineRecommendations({
+      resourceType: data.resourceType,
+      context: data.context,
+    }).length > 0
+  );
+}
+
 export function computeFleetBaselineStatus(data: {
   recommendations: Array<MonitorRecommendation>;
   coveredMonitorIds: Map<string, ObjectID>;

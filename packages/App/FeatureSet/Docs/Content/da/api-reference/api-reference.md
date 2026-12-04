@@ -93,6 +93,8 @@ Et felt i en post, som ressourcen nævner, filtreres under dens relation: `"user
 
 En ressource med ejere - en monitor, en hændelse, en vagtpolitik og enhver anden med bruger- og teamejere - filtreres også efter, hvem der ejer den, under `owners`: `"owners": { "_type": "OwnedBy", "userIds": ["..."], "teamIds": ["..."] }` finder de poster, som en eller flere af de personer og teams ejer. `match` er `AnyOf`, medmindre du sætter den: `NoneOf` finder de poster, som ingen af dem ejer, også poster uden ejere, og `AnyOwner` og `NoOwner` finder de poster, der har en ejer eller ingen, uden at nævne nogen. Et teams medlemmer er ikke ejere af det, teamet ejer. Ét filter nævner højst 1.000 personer og teams i alt, en ressource uden ejere afviser det med en `400`, og at filtrere efter ejere uden tilladelse til at læse dem afvises med en `422`.
 
+Et filter kan også nævne den person, der sender det, og vedkommendes teams, i stedet for ID'er: `"me": true` står for dig, og `"myTeams": true` for de teams, du er medlem af i projektet, så `"owners": { "_type": "OwnedBy", "me": true, "myTeams": true }` finder de poster, som du eller et af dine teams ejer. De læses, hver gang forespørgslen sendes, så en gemt forespørgsel, som en anden sender igen, finder vedkommendes poster, og `myTeams` følger dig, når du kommer med i og forlader teams. De bruges sammen med `userIds`, `teamIds` og `NoneOf` ligesom ID'er. En API-nøgle er ingen person og har ingen teams: et filter med en af dem, sendt med en API-nøgle, afvises med en `400`.
+
 `select` nævner de felter, der skal returneres, og `_id` kommer altid med. `sort` ordner dem, `ASC` eller `DESC`; uden sortering kommer de nyeste først. En liste returnerer 10 poster, medmindre du sætter `limit`, op til 10.000, og `skip` springer først så mange over: bliv ved med at hæve `skip` med `limit`, indtil du har `count` af dem. På en lang liste tager det tid at tælle hvert match: tilføj `countUpTo`, for eksempel `10000`, så stopper optællingen der, eller ved sidens slutning, hvis den ligger længere fremme. Når flere poster matcher, er `count` der, hvor optællingen stoppede, og svaret har også `"isCountCapped": true`: med `"countUpTo": 1` fortæller det, om der kommer flere poster efter siden. Tilføj `?output-type=csv` til en listeforespørgsel for at få CSV i stedet for JSON. Et `select`, der nævner et felt, dine tilladelser ikke lader dig læse, afvises med en `422`, der nævner feltet; tilføj `"readableColumnsOnly": true` til en liste- eller `get-item`-forespørgsel, så udelades de felter i stedet fra svaret.
 
 Et felts rækkefølge kan også sige, hvor posterne uden en værdi i det kommer hen: `{ "declaredAt": { "direction": "DESC", "nulls": "LAST" } }` sætter de seneste først og dem uden værdi sidst, og `FIRST` sætter dem først. En relation til én post sorterer efter et felt i den post, den nævner: `{ "incidentSeverity": { "order": "ASC" } }` viser hændelser i rækkefølgen af deres alvorligheder. En relation, der kun får en retning, som i `{ "incidentSeverity": "DESC" }`, afvises med en `400`, der i stedet nævner et felt at sortere efter, og det samme gør en relation til mange poster, såsom en hændelses `labels`: hver hændelse har en liste af dem, og en liste har ikke én værdi at sætte hændelser i rækkefølge efter. At sortere efter et felt kræver også tilladelse til at læse det, gennem en relation som på selve ressourcen: en sortering efter et felt, du ikke må læse, afvises med en `422`.
@@ -121,6 +123,21 @@ Hvert id, en anmodning filtrerer efter eller skriver - `_id`, et felt som `monit
 ```text
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
+
+### Optælling efter gruppe
+
+`POST /api/<resource>/count-by-group` fortæller i én anmodning, hvor mange af de poster, en `query` matcher, der har hver værdi af ét til tre felter: monitorerne med hver status, for eksempel, og hvor mange af dem der er sat på pause. Angiv felterne i `groupBy`, hvert én gang:
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+Svaret er `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`: hver gruppes værdi af hvert felt, og hvor mange poster der har dem. En værdi er JSON: et ID som tekst, en dato som ISO-tekst, `null` for ingen. De største grupper kommer først, højst 1.000 af dem, og `hasMore` er `true`, når der var flere.
+
+Et felt med få værdier kan grupperes: ID'et på en anden post, en kontakt, kort tekst som en status eller en type, eller et tal. Postens eget `_id`, et felt, der er unikt for hver post, en hemmelighed og en dato kan ikke, og en `groupBy`, der nævner et af dem, afvises med en `400`, ligesom en, der nævner intet felt, mere end tre eller et felt to gange. Et felt, du ikke må læse, afvises med en `422`, som en liste, der vælger det, ville blive. Ligesom `/count` tæller den kun de poster, du må læse: en privat hændelse kun for dem, der må se den. Nogle ressourcer afviser en optælling efter gruppe med en `400`, blandt dem advarsler: deres læsninger holder poster skjult for nogle læsere på måder, en optælling efter gruppe ikke kan følge. Tæl dem med `/count`, én værdi ad gangen. Den [fulde API-reference](/reference) viser de felter, hver ressource kan grupperes efter.
 
 ### Statuskoder
 

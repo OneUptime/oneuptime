@@ -103,6 +103,12 @@ import ProjectUtil from "../../../UI/Utils/Project";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 interface CapturedAction {
   title: string;
@@ -174,6 +180,8 @@ function readResult(data: JSONObject): JSONObject {
 
 beforeEach(() => {
   mockCapturedTableProps.length = 0;
+  // The read watch's looks come exactly on their interval.
+  tickOnTheInterval();
   goTo(`/dashboard/${PROJECT_ID}/cloud/connect`);
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
@@ -194,6 +202,7 @@ afterEach(() => {
   cleanup();
   jest.useRealTimers();
   jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 // The promises a tick of the read watch awaits.
@@ -974,11 +983,114 @@ describe("its actions", () => {
     await tick(READ_NOW_GIVE_UP_MS - READ_NOW_POLL_MS);
     expect(action("Read now").getDisabledReason!(item)).toBe("Reading now…");
 
-    await tick(READ_NOW_POLL_MS * 2);
+    // A look at a time, each answered before the next is due (#12692).
+    await tick(READ_NOW_POLL_MS);
+    await tick(READ_NOW_POLL_MS);
 
     expect(action("Read now").getDisabledReason!(item)).toBeUndefined();
     // The list loads again: whatever it now holds is what is shown.
     expect(tableProps()["refreshToggle"]).not.toBe(toggleBefore);
+  });
+
+  /*
+   * #12692: the watch looks every five seconds only while the tab is
+   * shown - none while it is hidden, one on coming back - and never starts
+   * a look on top of one still running. A read is given up on by the
+   * clock, so one that ran out while the tab was hidden is let go on the
+   * look on coming back.
+   */
+  test("hidden for five minutes the watch asks nothing; shown again, once at once, and again five seconds later", async () => {
+    jest.useFakeTimers();
+    renderTable();
+    const item: CloudConnection = connection({
+      lastPulledAt: READ_AT,
+      lastSuccessfulPullAt: READ_AT,
+    });
+
+    await act(async () => {
+      await action("Read now").onClick(item, getJestMockFunction());
+    });
+
+    await setTabVisibility("hidden");
+    await advance(5 * 60 * 1000);
+
+    expect(getItemSpy).not.toHaveBeenCalled();
+    expect(action("Read now").getDisabledReason!(item)).toBe("Reading now…");
+
+    await setTabVisibility("visible");
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    await advance(READ_NOW_POLL_MS - 1);
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+  });
+
+  test("a read that ran out while the tab was hidden is let go on coming back, without asking: the list loads again", async () => {
+    jest.useFakeTimers();
+    renderTable();
+    const item: CloudConnection = connection({ lastPulledAt: READ_AT });
+
+    await act(async () => {
+      await action("Read now").onClick(item, getJestMockFunction());
+    });
+
+    const toggleBefore: unknown = tableProps()["refreshToggle"];
+
+    await setTabVisibility("hidden");
+    await advance(READ_NOW_GIVE_UP_MS + 3 * 60 * 1000);
+
+    expect(getItemSpy).not.toHaveBeenCalled();
+    expect(tableProps()["refreshToggle"]).toBe(toggleBefore);
+
+    await setTabVisibility("visible");
+
+    expect(getItemSpy).not.toHaveBeenCalled();
+    expect(action("Read now").getDisabledReason!(item)).toBeUndefined();
+    expect(tableProps()["refreshToggle"]).not.toBe(toggleBefore);
+
+    // Nothing more to watch.
+    await advance(READ_NOW_POLL_MS * 3);
+    expect(getItemSpy).not.toHaveBeenCalled();
+  });
+
+  test("a look that outlasts five seconds is left to land: no look starts on top of it", async () => {
+    jest.useFakeTimers();
+    const answers: Array<() => void> = [];
+    getItemSpy.mockImplementation((): Promise<CloudConnection> => {
+      return new Promise<CloudConnection>(
+        (resolve: (value: CloudConnection) => void) => {
+          answers.push(() => {
+            resolve(connection({ lastPulledAt: READ_AT }));
+          });
+        },
+      );
+    });
+    renderTable();
+    const item: CloudConnection = connection({ lastPulledAt: READ_AT });
+
+    await act(async () => {
+      await action("Read now").onClick(item, getJestMockFunction());
+    });
+
+    await advance(READ_NOW_POLL_MS);
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    // Half a minute goes by while it runs: not a look among them.
+    await advance(6 * READ_NOW_POLL_MS);
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      for (const answer of answers.splice(0)) {
+        answer();
+      }
+    });
+    await settle();
+
+    // Not ended yet: the next look comes on the next tick, not the six it skipped.
+    await advance(READ_NOW_POLL_MS);
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+    expect(action("Read now").getDisabledReason!(item)).toBe("Reading now…");
   });
 
   test("a connection waiting for its first read is watched quietly, once: its row shows the read when it ends", async () => {

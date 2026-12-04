@@ -292,6 +292,8 @@ describe("a page's measure", () => {
       headroom: 0,
       nearCeiling: true,
       heaviest: [],
+      // What it loads of the modules it leaves out: none it names (#12645).
+      leftOutLoaded: [],
     });
     // The ceiling holds the brotli, which is less (#12520).
     expect(bytes).toBeLessThan(gzipBytes);
@@ -844,10 +846,13 @@ describe("the frontends the run checks for their copies", () => {
 });
 
 describe("the pages the budget holds", () => {
-  test("are the public frontends' sign-in and sign-up, a status page and a public dashboard, a project's home and monitors, and the Admin Dashboard (#12415)", () => {
+  test("are the public frontends' sign-in and sign-up, a status page and a public dashboard, a project's home, monitors, a new monitor and a monitor's criteria, and the Admin Dashboard (#12415, #12633)", () => {
     expect(
       PAGES.map((page) => {
-        return `${page.frontend} ${page.route || "(its entry)"}`;
+        // A page a route of another page loads names each route on the way (#12633).
+        const route = [].concat(page.route || []).join(" -> ");
+
+        return `${page.frontend} ${route || "(its entry)"}`;
       }),
     ).toEqual([
       "Accounts src/Pages/Login.tsx",
@@ -855,7 +860,10 @@ describe("the pages the budget holds", () => {
       "StatusPage src/Pages/Overview/Overview.tsx",
       "PublicDashboard src/Pages/AllPages.tsx",
       "Dashboard (its entry)",
-      "Dashboard src/Routes/MonitorsRoutes.tsx",
+      // The list, which App.tsx loads as a page of its own (#12722).
+      "Dashboard src/Pages/Monitor/Monitors.tsx",
+      "Dashboard src/Routes/MonitorsRoutes.tsx -> src/Pages/Monitor/Create.tsx",
+      "Dashboard src/Routes/MonitorsRoutes.tsx -> src/Pages/Monitor/View/Criteria.tsx",
       "AdminDashboard (its entry)",
     ]);
   });
@@ -872,8 +880,15 @@ describe("the pages the budget holds", () => {
     );
 
     expect(app).toMatch(/^import Home from "\.\/Pages\/Home\/Home";$/m);
+    // The monitors' list, and the routes a new monitor and a monitor's tabs load, each lazily (#12722).
     expect(app).toMatch(
-      /^const MonitorsRoutes: LazyRoutes = lazy\(\(\) => \{\n\s+return withLocaleArea\("\.\/Routes\/MonitorsRoutes", \(\) => \{\n\s+return import\("\.\/Routes\/MonitorsRoutes"\);/m,
+      /^const MonitorsList: LazyRoutes = lazy\(\(\) => \{\n\s+return withLocaleArea\("\.\/Pages\/Monitor\/Monitors", \(\) => \{\n\s+return import\("\.\/Pages\/Monitor\/Monitors"\);/m,
+    );
+    expect(app).toMatch(
+      /\{\n\s+return withLocaleArea\("\.\/Routes\/MonitorsRoutes", \(\) => \{\n\s+return import\("\.\/Routes\/MonitorsRoutes"\);/m,
+    );
+    expect(app).toMatch(
+      /^const MonitorsRoutes: LazyRoutes = lazy\(loadMonitorsRoutes\);$/m,
     );
   });
 
@@ -892,8 +907,12 @@ describe("the pages the budget holds", () => {
     (_name, page) => {
       const folder = path.join(FEATURE_SETS, page.frontend);
 
-      if (page.route) {
-        expect(fs.existsSync(path.join(folder, page.route))).toBe(true);
+      // Each route on the way, for a page a route of another page loads (#12633).
+      for (const route of [].concat(page.route || [])) {
+        expect([route, fs.existsSync(path.join(folder, route))]).toEqual([
+          route,
+          true,
+        ]);
       }
       expect(fs.existsSync(path.join(folder, "src", "Index.tsx"))).toBe(true);
       expect(

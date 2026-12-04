@@ -1325,8 +1325,9 @@ import { SwapInventoryLastSeenIndexes1809189410000 } from "./1809189410000-SwapI
 import { DropOpenStackResourceLastSeenIndex1809189420000 } from "./1809189420000-DropOpenStackResourceLastSeenIndex";
 import { SetOpenStackResourceFillfactor1809189430000 } from "./1809189430000-SetOpenStackResourceFillfactor";
 import { DropCloudAppLastSeenIndex1809189440000 } from "./1809189440000-DropCloudAppLastSeenIndex";
-import { AddHolidayCalendars1809189450000 } from "./1809189450000-AddHolidayCalendars";
-import { AddHolidayCalendarKeys1809189460000 } from "./1809189460000-AddHolidayCalendarKeys";
+import { AddMonitorStatusHistoryRetention1809189450000 } from "./1809189450000-AddMonitorStatusHistoryRetention";
+import { AddHolidayCalendars1809189460000 } from "./1809189460000-AddHolidayCalendars";
+import { AddHolidayCalendarKeys1809189470000 } from "./1809189470000-AddHolidayCalendarKeys";
 
 export default [
   InitialMigration,
@@ -2656,6 +2657,7 @@ export default [
   DropOpenStackResourceLastSeenIndex1809189420000,
   SetOpenStackResourceFillfactor1809189430000,
   DropCloudAppLastSeenIndex1809189440000,
-  AddHolidayCalendars1809189450000,
-  AddHolidayCalendarKeys1809189460000,
+  AddMonitorStatusHistoryRetention1809189450000,
+  AddHolidayCalendars1809189460000,
+  AddHolidayCalendarKeys1809189470000,
 ];

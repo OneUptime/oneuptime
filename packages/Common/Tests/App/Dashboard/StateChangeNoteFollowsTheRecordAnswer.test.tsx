@@ -427,7 +427,7 @@ const INCIDENT: DialogCase = {
         eventNumber="INC-42"
         title={TITLE}
         eventStartsAt={START}
-        onActionComplete={jest.fn()}
+        onActionComplete={jest.fn<() => void>()}
         notifyStatusPageSubscribersByDefault={true}
       />
     );
@@ -449,7 +449,7 @@ const PRIVATE_INCIDENT: DialogCase = {
         eventNumber="INC-42"
         title={TITLE}
         eventStartsAt={START}
-        onActionComplete={jest.fn()}
+        onActionComplete={jest.fn<() => void>()}
         isPrivate={true}
         notifyStatusPageSubscribersByDefault={true}
       />
@@ -484,7 +484,7 @@ const ALERT: DialogCase = {
         eventNumber="ALT-7"
         title={TITLE}
         eventStartsAt={START}
-        onActionComplete={jest.fn()}
+        onActionComplete={jest.fn<() => void>()}
       />
     );
   },

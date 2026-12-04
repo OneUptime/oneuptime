@@ -265,154 +265,206 @@ const ACTIVE_INCIDENTS_SOURCE: string = readDashboardCode(
   "Unresolved.tsx",
 );
 
+// The colon: fetchHomeOverviewParts, defined first, starts with the same name.
 const BATCH_BODY: string = arrowFunctionBody(
   OVERVIEW_DATA_SOURCE,
-  "export const fetchHomeOverview",
+  "export const fetchHomeOverview:",
 );
 
+/*
+ * What answers Home's one request (#12710): the server reads each part and
+ * total there, in Common.
+ */
+const SERVER_SOURCE: string = stripComments(
+  fs.readFileSync(
+    path.join(
+      APP_ROOT,
+      "..",
+      "Common",
+      "Server",
+      "API",
+      "DashboardHomeOverviewAPI.ts",
+    ),
+    "utf8",
+  ),
+);
+
+/*
+ * The body of one read in the server's table of reads - `[marker]: (...)
+ * => {` - for a part or a total.
+ */
+function entryBody(source: string, marker: string): string {
+  const markerIndex: number = source.indexOf(marker);
+
+  expect({ marker, found: markerIndex >= 0 }).toEqual({ marker, found: true });
+
+  const arrowIndex: number = source.indexOf("=> {", markerIndex);
+
+  expect(arrowIndex).toBeGreaterThan(markerIndex);
+
+  return balancedBlock(source, source.indexOf("{", arrowIndex), "{", "}");
+}
+
+const PART_READS: Array<string> = [
+  "[HomeOverviewPart.ActiveIncidents]",
+  "[HomeOverviewPart.ActiveAlerts]",
+  "[HomeOverviewPart.NotOperationalMonitors]",
+  "[HomeOverviewPart.OngoingMaintenance]",
+  "[HomeOverviewPart.SlosNeedingAttention]",
+];
+
 describe("Home's one batch", () => {
-  test("fetchHomeOverview awaits exactly one thing: the Promise.all of every read", () => {
+  test("fetchHomeOverview awaits exactly one thing: the Promise.all of its two reads", () => {
     const awaits: Array<string> = BATCH_BODY.match(/\bawait\b/g) || [];
 
     expect(awaits.length).toBe(1);
     expect(BATCH_BODY).toMatch(/await\s+Promise\.all/);
-    expect(promiseAllEntries(BATCH_BODY)).toHaveLength(8);
+    expect(promiseAllEntries(BATCH_BODY)).toHaveLength(2);
   });
 
-  test("the batch's results are destructured in the order the reads are issued", () => {
-    /*
-     * Promise.all answers positionally. A destructuring list out of step
-     * with the batch would hand the monitor total to the SLO cell (or a
-     * list to a total) - two of the slots are plain numbers.
-     */
+  test("every part and both totals are one request, and the product signals are read beside it, not behind it", () => {
     const destructuring: RegExpMatchArray | null = BATCH_BODY.match(
       /const\s*\[([^\]]*)\]\s*:/,
     );
 
     expect(destructuring).not.toBeNull();
-
-    const names: Array<string> = destructuring![1]!
-      .split(",")
-      .map((name: string): string => {
-        return name.trim();
-      })
-      .filter((name: string): boolean => {
-        return name.length > 0;
-      });
-
-    expect(names).toEqual([
-      "activeIncidents",
-      "activeAlerts",
-      "notOperationalMonitors",
-      "ongoingMaintenance",
-      "slosNeedingAttention",
-      "totalMonitors",
-      "totalSlos",
-      "productSignals",
-    ]);
+    expect(
+      destructuring![1]!
+        .split(",")
+        .map((name: string): string => {
+          return name.trim();
+        })
+        .filter((name: string): boolean => {
+          return name.length > 0;
+        }),
+    ).toEqual(["core", "productSignals"]);
 
     const entries: Array<string> = promiseAllEntries(BATCH_BODY);
 
-    expect(entries[0]).toContain("fetchActiveIncidents(");
-    expect(entries[1]).toContain("fetchActiveAlerts(");
-    expect(entries[2]).toContain("fetchNotOperationalMonitors(");
-    expect(entries[3]).toContain("fetchOngoingMaintenance(");
-    expect(entries[4]).toContain("fetchSlosNeedingAttention(");
-    expect(entries[5]).toContain("fetchTotalMonitors(");
-    expect(entries[6]).toContain("fetchTotalSlos(");
-    expect(entries[7]).toContain("fetchProductAttentionSignals(");
+    expect(entries[0]).toContain("fetchWholeHomeOverview(projectId)");
+    expect(entries[1]).toContain("fetchProductAttentionSignals(");
+
+    // The whole of it: every part and both totals.
+    const whole: string = balancedBlock(
+      OVERVIEW_DATA_SOURCE,
+      OVERVIEW_DATA_SOURCE.indexOf(
+        "{",
+        OVERVIEW_DATA_SOURCE.indexOf("export const WHOLE_HOME_OVERVIEW"),
+      ),
+      "{",
+      "}",
+    );
+
+    expect(whole).toContain("parts: HOME_OVERVIEW_PARTS");
+    expect(whole).toContain("totals: HOME_OVERVIEW_TOTALS");
+    expect(
+      arrowFunctionBody(
+        OVERVIEW_DATA_SOURCE,
+        "export const fetchWholeHomeOverview",
+      ),
+    ).toContain("fetchHomeOverviewParts(");
+
+    // And it is one request: one POST to the server's route.
+    const request: string = arrowFunctionBody(
+      OVERVIEW_DATA_SOURCE,
+      "export const fetchHomeOverviewParts",
+    );
+
+    expect(request.match(/API\.post</g) || []).toHaveLength(1);
+    expect(request).toContain("DASHBOARD_HOME_OVERVIEW_ROUTE");
+    expect(request).not.toContain("ModelAPI.getList");
+    expect(request).not.toContain("ModelAPI.count");
   });
 
-  test("the two set-up totals count everything not archived, in the same batch", () => {
-    const entries: Array<string> = promiseAllEntries(BATCH_BODY);
-
-    /*
-     * Each total has a reader of its own, which Home also reads after a
-     * change of its kind (#12439); the batch reads both through them.
-     */
-    expect(entries[5]).toContain("fetchTotalMonitors(projectId)");
-    expect(entries[6]).toContain("fetchTotalSlos(projectId)");
-
-    const monitors: string = arrowFunctionBody(
-      OVERVIEW_DATA_SOURCE,
-      "export const fetchTotalMonitors",
+  test("the server reads every part and total it is asked for side by side", () => {
+    const read: string = arrowFunctionBody(
+      SERVER_SOURCE,
+      "export const readDashboardHomeOverview",
     );
-    const slos: string = arrowFunctionBody(
-      OVERVIEW_DATA_SOURCE,
-      "export const fetchTotalSlos",
+    const reads: Array<string> = promiseAllEntries(read);
+
+    expect(reads).toHaveLength(2);
+    expect(reads[0]).toMatch(/Promise\.all\(\s*data\.request\.parts\.map/);
+    expect(reads[1]).toMatch(/Promise\.all\(\s*data\.request\.totals\.map/);
+  });
+
+  test("the two set-up totals count everything not archived", () => {
+    const monitors: string = entryBody(
+      SERVER_SOURCE,
+      "[HomeOverviewTotal.TotalMonitors]",
+    );
+    const slos: string = entryBody(
+      SERVER_SOURCE,
+      "[HomeOverviewTotal.TotalSlos]",
     );
 
-    expect(monitors).toContain("ModelAPI.count<Monitor>");
-    expect(slos).toContain("ModelAPI.count<ServiceLevelObjective>");
+    expect(monitors).toContain("readTotal<Monitor>");
+    expect(monitors).toContain("service: MonitorService");
+    expect(slos).toContain("readTotal<ServiceLevelObjective>");
+    expect(slos).toContain("service: ServiceLevelObjectiveService");
 
     /*
      * Every monitor that is not archived, whatever its status or whether it
      * is enabled: zero means the project has none in its Monitors list.
      */
     expect(queryOf(monitors)).toBe(
-      "{ projectId: projectId, isArchived: false }",
+      "{ projectId: data.projectId, isArchived: false }",
     );
 
     // Archived SLOs are gone from the SLOs list; disabled ones are set up.
-    expect(queryOf(slos)).toBe("{ projectId: projectId, isArchived: false }");
+    expect(queryOf(slos)).toBe(
+      "{ projectId: data.projectId, isArchived: false }",
+    );
   });
 
-  test("the batch never waits on a state list itself", () => {
-    /*
-     * The shared state utils are still the source of the lists (a caching
-     * layer lives inside them), but the batch must never await them: the
-     * moment it does, the monitor and SLO reads are back behind them.
-     */
-    expect(BATCH_BODY).not.toContain("getUnresolvedIncidentStates");
-    expect(BATCH_BODY).not.toContain("getUnresolvedAlertStates");
-    expect(BATCH_BODY).not.toContain("getInProgressScheduledMaintenanceStates");
+  test("the Dashboard never reads a state list for Home: the server works out the states", () => {
+    for (const source of [OVERVIEW_DATA_SOURCE, OVERVIEW_HOOK_SOURCE]) {
+      expect(source).not.toContain("getUnresolvedIncidentStates");
+      expect(source).not.toContain("getUnresolvedAlertStates");
+      expect(source).not.toContain("getInProgressScheduledMaintenanceStates");
+      expect(source).not.toContain("ModelListCache");
+    }
   });
 
-  test("each state-scoped read fetches its own states, and asks nothing when there are none", () => {
+  test("each state-scoped part works out its own states on the server, and asks nothing when there are none", () => {
     const chains: Array<[string, string]> = [
-      ["export const fetchActiveIncidents", "getUnresolvedIncidentStates"],
-      ["export const fetchActiveAlerts", "getUnresolvedAlertStates"],
+      ["[HomeOverviewPart.ActiveIncidents]", "getUnresolvedIncidentStateIds"],
+      ["[HomeOverviewPart.ActiveAlerts]", "getUnresolvedAlertStateIds"],
       [
-        "export const fetchOngoingMaintenance",
-        "getInProgressScheduledMaintenanceStates",
+        "[HomeOverviewPart.OngoingMaintenance]",
+        "getInProgressScheduledMaintenanceStateIds",
       ],
     ];
 
     for (const [marker, stateRead] of chains) {
-      const body: string = arrowFunctionBody(OVERVIEW_DATA_SOURCE, marker);
+      const body: string = entryBody(SERVER_SOURCE, marker);
 
       expect({ marker, reads: body.includes(stateRead) }).toEqual({
         marker,
         reads: true,
       });
-      // No open (or in-progress) state: an empty list, and no request.
-      expect(body).toMatch(/\.length === 0\)\s*\{\s*return emptyList/);
-      expect(body.indexOf(stateRead)).toBeLessThan(
-        body.indexOf("ModelAPI.getList"),
-      );
+      // No open (or in-progress) state: an empty part, and no read.
+      expect(body).toMatch(/\.length === 0\)\s*\{\s*return EMPTY_PART/);
+      expect(body.indexOf(stateRead)).toBeLessThan(body.indexOf("readPage<"));
     }
   });
 
-  test("every list in the batch reads the first few rows: its total is the number", () => {
-    const firstFewRows: RegExp = /limit: HOME_ATTENTION_LIST_LIMIT/;
-
-    for (const marker of [
-      "export const fetchActiveIncidents",
-      "export const fetchActiveAlerts",
-      "export const fetchNotOperationalMonitors",
-      "export const fetchOngoingMaintenance",
-      "export const fetchSlosNeedingAttention",
-    ]) {
-      const body: string = arrowFunctionBody(OVERVIEW_DATA_SOURCE, marker);
-
-      expect({ marker, limit: firstFewRows.test(body) }).toEqual({
+  test("every part reads its first few rows and the count of all of them, as one page", () => {
+    for (const marker of PART_READS) {
+      expect({ marker, page: entryBody(SERVER_SOURCE, marker) }).toEqual({
         marker,
-        limit: true,
+        page: expect.stringContaining("readPage<"),
       });
-      expect(body).toContain("toHomeList");
-      // Not a separate count beside the list: the list answers with both.
-      expect(body).not.toContain("ModelAPI.count");
     }
+
+    const page: string = arrowFunctionBody(
+      SERVER_SOURCE,
+      "export const readPage",
+    );
+
+    expect(page).toMatch(/limit: HOME_ATTENTION_LIST_LIMIT/);
+    expect(page).toContain("data.service.findBy(");
+    expect(page).toContain("data.service.countBy(");
   });
 
   test("the strip makes no request of its own", () => {

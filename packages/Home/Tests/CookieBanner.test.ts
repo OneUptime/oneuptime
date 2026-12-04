@@ -1,4 +1,5 @@
 import { getPageSEO, PageSEOData } from "../Utils/PageSEO";
+import { withSharedScriptsInline } from "./Helpers/SharedScripts";
 import ejs from "ejs";
 import { DOMWindow, JSDOM, VirtualConsole } from "jsdom";
 import path from "path";
@@ -79,7 +80,8 @@ const open: (visit: Visit) => Promise<OpenedPage> = async (
     errors.push(error.message);
   });
 
-  const dom: JSDOM = new JSDOM(await renderDemo(), {
+  // PostHog's loader is a file the page loads (#12711): run where it is loaded.
+  const dom: JSDOM = new JSDOM(withSharedScriptsInline(await renderDemo()), {
     url: visit.url || PAGE_URL,
     runScripts: "dangerously",
     pretendToBeVisual: true,

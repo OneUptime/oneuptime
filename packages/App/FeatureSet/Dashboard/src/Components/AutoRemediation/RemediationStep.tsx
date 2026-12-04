@@ -46,6 +46,7 @@ import PermissionGate, {
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
 import { usePrivateRecordGateOptions } from "Common/UI/Utils/PrivateRecordScope";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import RunbookExecution from "Common/Models/DatabaseModels/RunbookExecution";
 import {
   InvestigationCodeFixSuggestion,
@@ -1178,21 +1179,19 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
   const isCodeFixInProgress: boolean =
     codeFix?.offer === SuggestionOffer.InProgress;
 
-  useEffect(() => {
-    if (!isCodeFixInProgress) {
-      return;
-    }
-
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      loadCodeFix().catch(() => {
+  /*
+   * While its pull request is being written, the fix in the code is read
+   * again every 15 seconds - paused while the tab is hidden, and read once
+   * on coming back (#12692). A read still on its way is left to land.
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
+      return loadCodeFix().catch(() => {
         // handled inside loadCodeFix
       });
-    }, CODE_FIX_POLL_INTERVAL_MS);
-
-    return () => {
-      clearInterval(interval);
-    };
-  }, [isCodeFixInProgress, loadCodeFix]);
+    },
+    isCodeFixInProgress ? CODE_FIX_POLL_INTERVAL_MS : null,
+  );
 
   // Poll while an AI plan is still in flight so the pick lands live.
   const hasPlanning: boolean =
@@ -1244,19 +1243,21 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
       return false;
     });
 
-  useEffect(() => {
-    if (!hasPlanning) {
-      return;
-    }
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      load().catch(() => {
+  /*
+   * While a plan or its outcome is still on its way, the fixes and the
+   * decision are read again every 15 seconds - paused while the tab is
+   * hidden, and read once on coming back (#12692). A read still on its way
+   * is left to land, and while an approve or dismiss is in flight a read
+   * leaves the list alone (load).
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
+      return load().catch(() => {
         // handled inside load
       });
-    }, POLL_INTERVAL_MS);
-    return () => {
-      clearInterval(interval);
-    };
-  }, [hasPlanning, load]);
+    },
+    hasPlanning ? POLL_INTERVAL_MS : null,
+  );
 
   const toggleExpanded: (key: string) => void = (key: string): void => {
     setExpandedIds((prev: Set<string>): Set<string> => {

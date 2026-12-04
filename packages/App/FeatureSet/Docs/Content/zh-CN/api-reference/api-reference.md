@@ -93,6 +93,8 @@ OneUptime 仪表板中的每个资源在侧边菜单中都有一个 **开发者*
 
 有所有者的资源——监视器、事件、值班策略以及其他任何有用户和团队所有者的资源——也可以在 `owners` 下按所有者筛选：`"owners": { "_type": "OwnedBy", "userIds": ["..."], "teamIds": ["..."] }` 会找出由这些用户和团队中任意一个或多个拥有的记录。`match` 不设置时为 `AnyOf`：`NoneOf` 找出不归其中任何一个所有的记录，包括没有所有者的记录；`AnyOwner` 和 `NoOwner` 不指定任何人，分别找出有所有者和没有所有者的记录。团队的成员不是团队所拥有内容的所有者。一个筛选条件合计最多指定 1,000 个用户和团队；没有所有者的资源会以 `400` 拒绝该筛选，没有读取所有者的权限而按所有者筛选会被拒绝，返回 `422`。
 
+筛选条件也可以不写 ID，而是指定发送请求的人及其团队：`"me": true` 代表你自己，`"myTeams": true` 代表你在项目中所属的团队，因此 `"owners": { "_type": "OwnedBy", "me": true, "myTeams": true }` 会找出由你或你的某个团队拥有的记录。它们在每次请求时读取，所以保存下来的查询由其他人再次发送时，找出的是那个人的记录；`myTeams` 也会随你加入和离开团队而变化。它们和 ID 一样，可以与 `userIds`、`teamIds` 和 `NoneOf` 一起使用。API 密钥不是人，也没有团队：用 API 密钥发送带有其中任意一个的筛选条件，会以 `400` 被拒绝。
+
 `select` 指明要返回的字段，`_id` 总会返回。`sort` 按 `ASC` 或 `DESC` 排序；不指定时，最新的记录排在最前。除非设置 `limit`，列表返回 10 条记录，最多可达 10,000 条；`skip` 会先跳过这么多条：不断按 `limit` 增加 `skip`，直到取到 `count` 条为止。列表很长时，统计每一条匹配的记录需要时间：加上 `countUpTo`，例如 `10000`，统计就停在这里；如果本页的末尾更远，就停在本页末尾。匹配的记录更多时，`count` 是统计停下的数目，应答还会带上 `"isCountCapped": true`：设为 `"countUpTo": 1` 时，它表示本页之后是否还有记录。在列表请求中加上 `?output-type=csv` 即可得到 CSV 而不是 JSON。若 `select` 指明了你的权限不允许你读取的字段，请求会被拒绝，返回指明该字段的 `422`；在列表或 `get-item` 请求中加上 `"readableColumnsOnly": true`，则改为在响应中略去这些字段。
 
 字段的排序还可以指定该字段没有值的记录放在哪里：`{ "declaredAt": { "direction": "DESC", "nulls": "LAST" } }` 把最新的放在最前，把没有值的放在最后，而 `FIRST` 把它们放在最前。指向一条记录的关系按其所指定记录的某个字段排序：`{ "incidentSeverity": { "order": "ASC" } }` 按严重程度的顺序列出事件。只给出方向的关系，如 `{ "incidentSeverity": "DESC" }`，会被拒绝，返回指明可改用哪个字段排序的 `400`；指向多条记录的关系也是如此，例如事件的 `labels`：每个事件都有一个它们的列表，而列表没有一个可用来给事件排序的值。按某个字段排序同样需要读取该字段的权限，经由关系时与在资源本身上一样：按你无权读取的字段排序会被拒绝，返回 `422`。
@@ -121,6 +123,21 @@ curl -X POST 'https://oneuptime.com/api/monitor/get-list' \
 ```text
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
+
+### 按组计数
+
+`POST /api/<resource>/count-by-group` 用一次请求说明 `query` 匹配的记录中，一到三个字段的每个值各有多少条：例如每种状态的监视器有多少个，其中有多少个已暂停。在 `groupBy` 中列出这些字段，每个只列一次：
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+响应为 `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`：每个组在每个字段上的值，以及有多少条记录具有这些值。值是 JSON：ID 为文本，日期为 ISO 文本，没有值时为 `null`。最大的组排在最前，最多 1,000 个；还有更多组时，`hasMore` 为 `true`。
+
+值较少的字段可以分组：另一条记录的 ID、开关、状态或类型之类的短文本，或数字。记录自己的 `_id`、每条记录唯一的字段、机密和日期不行，列出其中之一的 `groupBy` 会以 `400` 被拒绝，没有列出字段、列出超过三个或把一个字段列了两次的也一样。你无权读取的字段会以 `422` 被拒绝，就像选择它的列表会被拒绝一样。与 `/count` 一样，它只计数你可以读取的记录：私有事件只对可以看到它的人计数。一些资源会以 `400` 拒绝按组计数，警报就是其中之一：它们的读取以按组计数无法跟随的方式对部分读者隐藏记录。请用 `/count` 逐个值地计数。[完整的 API 参考](/reference)列出了每个资源可以按哪些字段分组。
 
 ### 状态码
 

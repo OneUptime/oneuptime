@@ -95,8 +95,11 @@ upstream backend_ingest_grpc {
 ## Edge micro-cache for truly public GET status-page endpoints
 ## (NGINX_STATUS_PAGE_PROXY_CACHE=true). Stripped by envsubst-on-templates.sh
 ## unless enabled; Docker Compose and the Helm chart enable it unless told
-## otherwise (#12394). Honors upstream Cache-Control so private or restricted
-## status pages (which send no-store) are never cached.
+## otherwise (#12394). Keeps only what the app's own Cache-Control says any
+## cache may keep: private or restricted status pages (which send no-store)
+## are never cached, and neither is an answer that says nothing - its
+## locations have no proxy_cache_valid of their own, so a route that forgot
+## its Cache-Control is not kept for every visitor of its address.
 ##
 ## What the status page app reads of a page: its overview (one copy per
 ## ?timezone=), summary, settings, SEO data and badge, and - read with GET
@@ -661,7 +664,6 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_cache_lock_timeout 5s;
         proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
         proxy_cache_background_update on;
-        proxy_cache_valid 200 10s;
         proxy_cache_key "$scheme$host$request_uri";
         proxy_cache_bypass $http_authorization;
         proxy_no_cache $http_authorization;
@@ -1191,7 +1193,6 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_cache_lock_timeout 5s;
         proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
         proxy_cache_background_update on;
-        proxy_cache_valid 200 10s;
         proxy_cache_key "$scheme$host$request_uri";
         proxy_cache_bypass $http_authorization;
         proxy_no_cache $http_authorization;
@@ -1567,7 +1568,6 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_cache_lock_timeout 5s;
         proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
         proxy_cache_background_update on;
-        proxy_cache_valid 200 10s;
         proxy_cache_key "$scheme$host$request_uri";
         proxy_cache_bypass $http_authorization;
         proxy_no_cache $http_authorization;

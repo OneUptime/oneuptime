@@ -160,9 +160,6 @@ const IoTFleetDeviceDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
     },
   };
 
@@ -183,9 +180,6 @@ const IoTFleetDeviceDetail: FunctionComponent<
         attributes: idAttributes,
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
-      },
-      groupBy: {
-        attributes: true,
       },
     },
   };
@@ -208,9 +202,6 @@ const IoTFleetDeviceDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
     },
   };
 
@@ -231,9 +222,6 @@ const IoTFleetDeviceDetail: FunctionComponent<
         attributes: idAttributes,
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
-      },
-      groupBy: {
-        attributes: true,
       },
     },
     yAxisValueFormatter: formatBytes,

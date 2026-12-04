@@ -3,6 +3,7 @@ import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBa
 import Query from "Common/Types/BaseDatabase/Query";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import {
   FIRST_RECORD_POLL_INTERVAL_MS,
   getCountAfterCheck,
@@ -86,20 +87,34 @@ export default function useFirstRecordWatch<
     };
   }, [attempts]);
 
+  /*
+   * Bumped whenever the count changes and when the page goes away: a check
+   * asked before then - one still out when a record is created here, say -
+   * is dropped when it answers.
+   */
+  const watchRun: MutableRefObject<number> = useRef<number>(0);
+
   useEffect(() => {
-    if (!isWatchingForFirstRecord(count)) {
-      return undefined;
-    }
+    return () => {
+      watchRun.current += 1;
+    };
+  }, [count]);
 
-    let isMounted: boolean = true;
+  /*
+   * While the list is empty, a check every FIRST_RECORD_POLL_INTERVAL_MS,
+   * paused while the tab is hidden (#12692): none while it is hidden, one
+   * on coming back, and none while the last check is still running.
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
+      const run: number = watchRun.current;
 
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      ModelAPI.count<TBaseModel>({
+      return ModelAPI.count<TBaseModel>({
         modelType: data.modelType,
         query: queryRef.current,
       })
         .then((checked: number) => {
-          if (!isMounted) {
+          if (run !== watchRun.current) {
             return;
           }
 
@@ -122,13 +137,9 @@ export default function useFirstRecordWatch<
         .catch(() => {
           // A transient failure: keep the showcase, and keep watching.
         });
-    }, FIRST_RECORD_POLL_INTERVAL_MS);
-
-    return () => {
-      isMounted = false;
-      clearInterval(timer);
-    };
-  }, [count]);
+    },
+    isWatchingForFirstRecord(count) ? FIRST_RECORD_POLL_INTERVAL_MS : null,
+  );
 
   return {
     count,

@@ -68998,6 +68998,10 @@
   "Profile Stack": "性能剖析堆栈",
   "Profile Stacks": "性能剖析堆栈",
   "Saved view: {{name}} (unsaved changes)": "已保存的视图：{{name}}（未保存的更改）",
+  "Full-screen postmortem": "全屏事后分析",
+  "Monitor Status History Retention (Days)": "监视器状态历史保留期（天）",
+  "Me": "我",
   "Whose holidays these are, for whoever reads it later.": "这些是谁的节假日，供以后阅读的人参考。",
-  "Final day": "最后一天"
+  "Final day": "最后一天",
+  "You are not in any team": "您不在任何团队中"
 }
