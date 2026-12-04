@@ -2171,6 +2171,56 @@ describe("the overview, the lists and an item of each, as the app reads them: GE
     expect(builds).toContain("history:Asia/Shanghai");
     expect(JSON.stringify(answer.body)).toContain("Asia/Shanghai");
   });
+
+  /*
+   * A cache in front of OneUptime - the ingress's micro-cache, a CDN -
+   * keeps a GET's answer by its URL. A GET sent with a body naming a zone,
+   * or asking for no timeline rows, was answered for that body, and the
+   * answer kept for every visitor of the URL: anyone could choose what a
+   * page's visitors were served for a while.
+   */
+  test("the overview's GET answers for its URL alone: a body sent with it changes nothing a cache keeps by the URL", async () => {
+    const acme: PageState = addPage();
+    const read: (body?: JSONObject) => Promise<Answer> = async (
+      body?: JSONObject,
+    ): Promise<Answer> => {
+      return await call({
+        route: ROUTES["overview"]!,
+        method: "get",
+        params: page("overview", acme.id.toString()),
+        host: acme.domain,
+        body: body,
+      });
+    };
+
+    const plain: Answer = await read();
+    const withBody: Answer = await read({
+      timezone: "Pacific/Kiritimati",
+      monitorStatusTimelines: false,
+    });
+
+    for (const answer of [plain, withBody]) {
+      expect(answer.error).toBeUndefined();
+      expect(answer.headers["cache-control"]).toBe(
+        PUBLIC_STATUS_PAGE_CACHE_CONTROL,
+      );
+    }
+    expect(withBody.headers["etag"]).toBe(plain.headers["etag"]);
+    expect(JSON.stringify(withBody.body)).not.toContain("Pacific/Kiritimati");
+    expect(builds).not.toContain("history:Pacific/Kiritimati");
+
+    // A POST, which no cache keeps, still reads its body.
+    const posted: Answer = await call({
+      route: ROUTES["overview"]!,
+      method: "post",
+      params: page("overview", acme.id.toString()),
+      host: acme.domain,
+      body: { timezone: "Pacific/Kiritimati" },
+    });
+
+    expect(posted.headers["cache-control"]).toBe(NO_STORE);
+    expect(JSON.stringify(posted.body)).toContain("Pacific/Kiritimati");
+  });
 });
 
 /*
