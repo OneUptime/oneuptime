@@ -1,5 +1,6 @@
 import { mockRouter } from "./Helpers";
 import PostgresListRouteHarness from "./PostgresListRouteHarness";
+import DashboardHomeOverviewAPI from "../../../Server/API/DashboardHomeOverviewAPI";
 import DataObservabilityAPI from "../../../Server/API/DataObservabilityAPI";
 import DataAssetService from "../../../Server/Services/DataAssetService";
 import DataObservabilityAttentionCount from "../../../Server/Utils/DataObservability/DataObservabilityAttentionCount";
@@ -13,6 +14,13 @@ import DataObservabilityReadScope, {
 import DataAsset from "../../../Models/DatabaseModels/DataAsset";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import OneUptimeDate from "../../../Types/Date";
+import {
+  DASHBOARD_HOME_OVERVIEW_ROUTE,
+  HOME_ATTENTION_LIST_LIMIT,
+  HOME_OVERVIEW_PARTS,
+  HOME_OVERVIEW_TOTALS,
+  HomeOverviewSignal,
+} from "../../../Types/Dashboard/DashboardHomeOverview";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import DataAssetKind from "../../../Types/DataObservability/DataAssetKind";
 import {
@@ -84,7 +92,9 @@ import {
  * it out before: every readable table read, the late ones worked out in
  * memory. The same items, in the same order, with the same counts, owners
  * and databases; and the route reads none of the tables that are not late.
- * Its time, and today's, are printed.
+ * Home reads them in its one request now: its signal is set against the
+ * Issues route, for every reader. The times - the route's, today's, and
+ * Home's request with them and without - are printed.
  *
  * Opt in with RUN_POSTGRES_PICKER_SEARCH_TESTS=true against a database the
  * registered migrations have been applied to (see PostgresListRouteHarness):
@@ -244,8 +254,9 @@ describePostgres(
       ],
     });
 
-    // The routes, as the app registers them.
+    // The routes, as the app registers them; Home's as its module is read.
     new DataObservabilityAPI();
+    expect(DashboardHomeOverviewAPI).toBeDefined();
 
     const project: ObjectID = ObjectID.generate();
     const finance: ObjectID = ObjectID.generate();
@@ -1392,6 +1403,79 @@ describePostgres(
         expect(today.tablesRead).toBeGreaterThan(lateTables * 2);
       }
     }, 300_000);
+
+    // Home's one request, as the Dashboard sends it.
+    const readHome: (
+      reader: Reader,
+      body: JSONObject,
+    ) => Promise<JSONObject> = async (
+      reader: Reader,
+      body: JSONObject,
+    ): Promise<JSONObject> => {
+      return await harness.postJsonObject({
+        uri: DASHBOARD_HOME_OVERVIEW_ROUTE,
+        body,
+        userId: reader.userId,
+        projectId: project,
+      });
+    };
+
+    test("Home's one request reads Data Observability's issues as the Issues page reads them, for every reader: its first five, and how many", async () => {
+      for (const reader of READERS) {
+        const home: JSONObject = await readHome(reader, {
+          signals: [HomeOverviewSignal.OpenDataObservabilityIssues],
+        });
+        const issues: DataObservabilityIssuesResponse = await readIssues(
+          reader,
+          { skip: 0, limit: HOME_ATTENTION_LIST_LIMIT },
+        );
+
+        expect(issues.items).toHaveLength(HOME_ATTENTION_LIST_LIMIT);
+        expect({
+          reader: reader.name,
+          signal: home[HomeOverviewSignal.OpenDataObservabilityIssues],
+        }).toEqual({
+          reader: reader.name,
+          signal: {
+            items: JSON.parse(JSON.stringify(issues.items)),
+            count: issues.totalCount,
+          },
+        });
+      }
+    }, 300_000);
+
+    test("timing: Home's whole request, with Data Observability's issues among its signals and without", async () => {
+      // A project member reads every part and total, as Home asks for them.
+      const whole: JSONObject = {
+        parts: [...HOME_OVERVIEW_PARTS],
+        totals: [...HOME_OVERVIEW_TOTALS],
+      };
+      const withIssues: JSONObject = {
+        ...whole,
+        signals: [HomeOverviewSignal.OpenDataObservabilityIssues],
+      };
+
+      // Read in time: never answered late, for the Dashboard to read again.
+      expect(
+        (await readHome(member, withIssues))[
+          HomeOverviewSignal.OpenDataObservabilityIssues
+        ],
+      ).toEqual({ items: expect.any(Array), count: expect.any(Number) });
+
+      const without: Timing = await time(async () => {
+        await readHome(member, whole);
+      });
+      const withThem: Timing = await time(async () => {
+        await readHome(member, withIssues);
+      });
+
+      // eslint-disable-next-line no-console
+      console.log(
+        `Home's one request as a project member, ${TABLE_COUNT} tables (${TABLE_COUNT / 10} late), ${CHECK_COUNT} checks, median of ${TIMED_READS}: without Data Observability's issues ${without.median.toFixed(1)} ms (slowest ${without.slowest.toFixed(1)}), with them ${withThem.median.toFixed(1)} ms (slowest ${withThem.slowest.toFixed(1)})`,
+      );
+
+      expect(withThem.median).toBeGreaterThan(0);
+    }, 600_000);
 
     test("timing: Home's first five, and the Issues page's first page, against today's computation", async () => {
       const lines: Array<string> = [];

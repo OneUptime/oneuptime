@@ -5,6 +5,7 @@ import PostgresListRouteHarness, {
 } from "./PostgresListRouteHarness";
 import BaseAPI from "../../../Server/API/BaseAPI";
 import DashboardHomeOverviewAPI from "../../../Server/API/DashboardHomeOverviewAPI";
+import DataObservabilityAPI from "../../../Server/API/DataObservabilityAPI";
 import SecurityCaseAPI from "../../../Server/API/SecurityCaseAPI";
 import SecurityPlaybookRunAPI from "../../../Server/API/SecurityPlaybookRunAPI";
 import TelemetryExceptionAPI from "../../../Server/API/TelemetryExceptionAPI";
@@ -35,6 +36,7 @@ import {
   HomeOverviewSignal,
 } from "../../../Types/Dashboard/DashboardHomeOverview";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
+import { DATA_OBSERVABILITY_API_ROUTES } from "../../../Types/DataObservability/DataObservabilityApiTypes";
 import DataSecurityIssueStatus from "../../../Types/DataSecurity/DataSecurityIssueStatus";
 import Dictionary from "../../../Types/Dictionary";
 import { JSONArray, JSONObject } from "../../../Types/JSON";
@@ -153,6 +155,14 @@ interface SignalSeen {
 
 const NONE: SignalSeen = { ids: [], count: 0 };
 
+/*
+ * A row of a signal, by its id - or, for Data Observability's issues
+ * (#12739), items of no record of their own, by all they hold.
+ */
+const rowIdOf: (row: JSONObject) => string = (row: JSONObject): string => {
+  return row["_id"] !== undefined ? String(row["_id"]) : JSON.stringify(row);
+};
+
 describePostgres(
   "Home's product signals in its one request, through the real server on Postgres (#12726)",
   () => {
@@ -183,6 +193,8 @@ describePostgres(
       DataSecurityIssueService,
     );
     new BaseAPI<AIInsight, AIInsightServiceType>(AIInsight, AIInsightService);
+    // Data Observability's Issues route, which the Dashboard read its issues from (#12739).
+    new DataObservabilityAPI();
 
     const project: ObjectID = ObjectID.generate();
 
@@ -399,6 +411,10 @@ describePostgres(
       openStatusIds: Array<ObjectID>,
     ): StockRead => {
       switch (signal) {
+        case HomeOverviewSignal.OpenDataObservabilityIssues:
+          throw new Error(
+            "Data Observability's issues were read from their Issues route, not a list route.",
+          );
         case HomeOverviewSignal.OpenSecurityCases:
           return {
             path: "/security-case",
@@ -519,6 +535,27 @@ describePostgres(
       }
 
       try {
+        /*
+         * Data Observability's issues, as the Dashboard read them beside its
+         * request before #12739: the Issues route's first five, and how many
+         * in all.
+         */
+        if (signal === HomeOverviewSignal.OpenDataObservabilityIssues) {
+          const issues: JSONObject = await harness.postJsonObject({
+            uri: DATA_OBSERVABILITY_API_ROUTES.issues,
+            body: { skip: 0, limit: HOME_ATTENTION_LIST_LIMIT },
+            userId: userId,
+            projectId: project,
+          });
+          const rows: Array<JSONObject> = issues["items"] as Array<JSONObject>;
+
+          return {
+            ids: rows.map(rowIdOf),
+            count: issues["totalCount"] as number,
+            rows: rows,
+          };
+        }
+
         let openStatusIds: Array<ObjectID> = [];
 
         if (signal === HomeOverviewSignal.OpenSecurityCases) {
@@ -611,9 +648,7 @@ describePostgres(
       ] as JSONArray as Array<JSONObject>;
 
       return {
-        ids: rows.map((row: JSONObject): string => {
-          return String(row["_id"]);
-        }),
+        ids: rows.map(rowIdOf),
         count: value["count"] as number,
         rows: rows,
         isLate: value["isLate"],

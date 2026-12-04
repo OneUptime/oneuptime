@@ -20,9 +20,10 @@ import ProductKey from "../Product/ProductKey";
  * none holds the rest back: the answer waits for them at most
  * HOME_OVERVIEW_SIGNAL_GRACE_IN_MS once the parts and totals are read, and
  * a signal still being read then is answered late, for the Dashboard to read
- * again on its own. Data Observability's issues are not one of them: worked
- * out from every table a project watches (half a second and more for twenty
- * thousand tables), they are read beside this request, never in it.
+ * again on its own. Data Observability's issues are one of them (#12739):
+ * they were worked out from every table a project watches - half a second
+ * and more for twenty thousand tables - and were read beside this request;
+ * its late tables are read by an index now, in tens of milliseconds.
  */
 export const DASHBOARD_HOME_OVERVIEW_ROUTE: string = "/dashboard/home-overview";
 
@@ -73,6 +74,8 @@ export enum HomeOverviewSignal {
   PendingSecurityApprovals = "pendingSecurityApprovals",
   // Data security issues still open.
   OpenDataSecurityIssues = "openDataSecurityIssues",
+  // What needs someone in Data Observability, worst first: its Issues page.
+  OpenDataObservabilityIssues = "openDataObservabilityIssues",
   // Exceptions not resolved, archived or merged into another.
   UnresolvedExceptions = "unresolvedExceptions",
   // AI insights detected, or that need someone to act.
@@ -83,6 +86,7 @@ export const HOME_OVERVIEW_SIGNALS: ReadonlyArray<HomeOverviewSignal> = [
   HomeOverviewSignal.OpenSecurityCases,
   HomeOverviewSignal.PendingSecurityApprovals,
   HomeOverviewSignal.OpenDataSecurityIssues,
+  HomeOverviewSignal.OpenDataObservabilityIssues,
   HomeOverviewSignal.UnresolvedExceptions,
   HomeOverviewSignal.NewAiInsights,
 ];
@@ -94,6 +98,8 @@ export const HOME_OVERVIEW_SIGNAL_PRODUCTS: Readonly<
   [HomeOverviewSignal.OpenSecurityCases]: ProductKey.SecurityEvents,
   [HomeOverviewSignal.PendingSecurityApprovals]: ProductKey.SecurityEvents,
   [HomeOverviewSignal.OpenDataSecurityIssues]: ProductKey.DataSecurity,
+  [HomeOverviewSignal.OpenDataObservabilityIssues]:
+    ProductKey.DataObservability,
   [HomeOverviewSignal.UnresolvedExceptions]: ProductKey.Exceptions,
   [HomeOverviewSignal.NewAiInsights]: ProductKey.AIInsights,
 };
@@ -112,9 +118,11 @@ export const getHomeOverviewSignalsOf: (
 /*
  * How long the answer waits for the signals once the parts and totals are
  * read. Each signal is one indexed page and its count - a few milliseconds,
- * fifteen for a hundred thousand exceptions - so one still being read then
- * is stuck behind something, and is answered late: the Dashboard reads it
- * again on its own, and shows the rest meanwhile.
+ * fifteen for a hundred thousand exceptions - and Data Observability's
+ * issues a few indexed reads, some 70 for twenty thousand tables, two
+ * thousand of them late (#12739). So one still being read then is stuck
+ * behind something, and is answered late: the Dashboard reads it again on
+ * its own, and shows the rest meanwhile.
  */
 export const HOME_OVERVIEW_SIGNAL_GRACE_IN_MS: number = 250;
 

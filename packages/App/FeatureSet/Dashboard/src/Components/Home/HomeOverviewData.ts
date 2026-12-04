@@ -1,4 +1,3 @@
-import DataObservabilityApi from "../DataObservability/DataObservabilityApi";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
@@ -29,7 +28,6 @@ import SecurityCase from "Common/Models/DatabaseModels/SecurityCase";
 import SecurityPlaybookRun from "Common/Models/DatabaseModels/SecurityPlaybookRun";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
-import { DataObservabilityIssuesResponse } from "Common/Types/DataObservability/DataObservabilityApiTypes";
 import { DataAttentionItem } from "Common/Types/DataObservability/DataObservabilityAttention";
 import ProductKey from "Common/Types/Product/ProductKey";
 
@@ -53,18 +51,19 @@ import ProductKey from "Common/Types/Product/ProductKey";
  *
  * The open work of the products the project uses - its signals: security
  * cases and the playbook runs waiting for approval, data security issues,
- * unresolved exceptions, AI insights - is read in the same request (#12726),
- * for those products alone. They were up to six more requests on every load,
- * Security Events' case list waiting on the status list read before it.
- * Each is kept apart on the server - one its reader may not read, or that
- * fails, is none - and none holds Home back: one still being read when the
- * parts are comes back late, and is read again on its own while Home shows
- * the rest.
+ * Data Observability's issues, unresolved exceptions, AI insights - is read
+ * in the same request (#12726), for those products alone. They were up to
+ * seven more requests on every load, Security Events' case list waiting on
+ * the status list read before it. Each is kept apart on the server - one its
+ * reader may not read, or that fails, is none - and none holds Home back:
+ * one still being read when the parts are comes back late, and is read again
+ * on its own while Home shows the rest.
  *
- * Data Observability's issues are read beside the request, never in it:
- * worked out from every table the project watches, they take half a second
- * and more for twenty thousand tables, against some 25 milliseconds for
- * everything else - so they follow, and Home does not wait for them.
+ * Data Observability's issues joined last (#12739): they were worked out
+ * from every table the project watches - half a second and more for twenty
+ * thousand tables - and were read beside the request. Their late tables are
+ * read by an index now, some 70 milliseconds for twenty thousand tables, two
+ * thousand of them late, and a few for most projects.
  */
 
 // How many rows of each part the attention list shows before "View all".
@@ -168,17 +167,65 @@ export interface HomeOverviewSignals {
   openSecurityCases: HomeList<SecurityCase>;
   pendingSecurityApprovals: HomeList<SecurityPlaybookRun>;
   openDataSecurityIssues: HomeList<DataSecurityIssue>;
+  openDataObservabilityIssues: HomeList<DataAttentionItem>;
   unresolvedExceptions: HomeList<TelemetryException>;
   newAiInsights: HomeList<AIInsight>;
 }
 
-// What each signal's rows are read back as.
-const SIGNAL_MODEL_TYPES: Record<HomeOverviewSignal, { new (): BaseModel }> = {
+// The signals whose rows are records, read back as models.
+type HomeOverviewModelSignal = Exclude<
+  HomeOverviewSignal,
+  HomeOverviewSignal.OpenDataObservabilityIssues
+>;
+
+// What each of those signals' rows are read back as.
+const SIGNAL_MODEL_TYPES: Record<
+  HomeOverviewModelSignal,
+  { new (): BaseModel }
+> = {
   [HomeOverviewSignal.OpenSecurityCases]: SecurityCase,
   [HomeOverviewSignal.PendingSecurityApprovals]: SecurityPlaybookRun,
   [HomeOverviewSignal.OpenDataSecurityIssues]: DataSecurityIssue,
   [HomeOverviewSignal.UnresolvedExceptions]: TelemetryException,
   [HomeOverviewSignal.NewAiInsights]: AIInsight,
+};
+
+/*
+ * A Data Observability issue as it travels: an item of what needs someone
+ * (DataAttentionItem), no record of its own. One that is not an item -
+ * without a kind or a name - makes the signal one Home cannot read.
+ */
+const isDataAttentionItem: (row: unknown) => row is DataAttentionItem = (
+  row: unknown,
+): row is DataAttentionItem => {
+  return (
+    Boolean(row) &&
+    typeof row === "object" &&
+    !Array.isArray(row) &&
+    typeof (row as JSONObject)["kind"] === "string" &&
+    typeof (row as JSONObject)["name"] === "string"
+  );
+};
+
+// A signal's rows as Home shows them: models, or Data Observability's items.
+const readSignalRows: (
+  signal: HomeOverviewSignal,
+  items: JSONArray,
+) => Array<BaseModel | DataAttentionItem> = (
+  signal: HomeOverviewSignal,
+  items: JSONArray,
+): Array<BaseModel | DataAttentionItem> => {
+  if (signal === HomeOverviewSignal.OpenDataObservabilityIssues) {
+    if (!items.every(isDataAttentionItem)) {
+      throw new BadDataException(
+        "Home could not read Data Observability's issues from the server's answer.",
+      );
+    }
+
+    return items as unknown as Array<DataAttentionItem>;
+  }
+
+  return BaseModel.fromJSONArray(items, SIGNAL_MODEL_TYPES[signal]);
 };
 
 // What one read of the server asks for: some parts, totals and signals.
@@ -256,18 +303,19 @@ const readTotalAnswer: (
 };
 
 /*
- * A signal of the answer: its rows read back as models, or null when it was
- * still being read as the answer went (late). A signal the answer has none
- * of that reads - a server of another version that read none - is none:
- * signals are kept apart, never a Home that cannot be read.
+ * A signal of the answer: its rows read back as models - Data
+ * Observability's as its items - or null when it was still being read as
+ * the answer went (late). A signal the answer has none of that reads - a
+ * server of another version that read none - is none: signals are kept
+ * apart, never a Home that cannot be read.
  */
 const readSignalAnswer: (
   answer: JSONObject,
   signal: HomeOverviewSignal,
-) => HomeList<BaseModel> | null = (
+) => HomeList<BaseModel | DataAttentionItem> | null = (
   answer: JSONObject,
   signal: HomeOverviewSignal,
-): HomeList<BaseModel> | null => {
+): HomeList<BaseModel | DataAttentionItem> | null => {
   const value: unknown = answer[signal];
 
   if (!value || typeof value !== "object") {
@@ -287,10 +335,7 @@ const readSignalAnswer: (
 
   try {
     return {
-      items: BaseModel.fromJSONArray(
-        items as JSONArray,
-        SIGNAL_MODEL_TYPES[signal],
-      ),
+      items: readSignalRows(signal, items as JSONArray),
       count: count,
     };
   } catch {
@@ -399,10 +444,13 @@ export const fetchHomeOverviewRead: (
   const late: Array<HomeOverviewSignal> = [];
 
   for (const signal of signals) {
-    const list: HomeList<BaseModel> | null = readSignalAnswer(answer, signal);
+    const list: HomeList<BaseModel | DataAttentionItem> | null =
+      readSignalAnswer(answer, signal);
 
     if (list) {
-      (signalResult as Record<string, HomeList<BaseModel>>)[signal] = list;
+      (signalResult as Record<string, HomeList<BaseModel | DataAttentionItem>>)[
+        signal
+      ] = list;
     } else {
       late.push(signal);
     }
@@ -478,32 +526,8 @@ export const fetchHomeOverviewSignals: (
   }
 };
 
-/*
- * Data Observability's issues: the first rows of what needs someone, worst
- * first, and how many - read on their own (DataObservabilityApi), never in
- * Home's request.
- */
-export const fetchOpenDataObservabilityIssues: () => Promise<
-  HomeList<DataAttentionItem>
-> = async (): Promise<HomeList<DataAttentionItem>> => {
-  try {
-    const response: DataObservabilityIssuesResponse =
-      await DataObservabilityApi.getIssues({
-        skip: 0,
-        limit: HOME_ATTENTION_LIST_LIMIT,
-      });
-
-    return {
-      items: response.items.slice(0, HOME_ATTENTION_LIST_LIMIT),
-      count: response.totalCount,
-    };
-  } catch {
-    return emptyList<DataAttentionItem>();
-  }
-};
-
-// Home's name for each signal that can land after the rest.
-export type HomeLaterField = HomeOverviewSignal | "openDataObservabilityIssues";
+// Home's name for each signal that can land after the rest: a signal still being read.
+export type HomeLaterField = HomeOverviewSignal;
 
 /*
  * What lands after Home shows the rest, each on its own: what it brings,
@@ -514,18 +538,6 @@ export interface HomeOverviewLater {
   fields: Array<HomeLaterField>;
   read: Promise<Partial<HomeOverviewData>>;
 }
-
-const readDataObservabilityLater: () => HomeOverviewLater =
-  (): HomeOverviewLater => {
-    return {
-      fields: ["openDataObservabilityIssues"],
-      read: fetchOpenDataObservabilityIssues().then(
-        (list: HomeList<DataAttentionItem>): Partial<HomeOverviewData> => {
-          return { openDataObservabilityIssues: list };
-        },
-      ),
-    };
-  };
 
 const readSignalsLater: (
   projectId: ObjectID,
@@ -542,9 +554,8 @@ const readSignalsLater: (
 
 /*
  * The signals of products found in use after Home's load - their list came
- * later than Home - read without the parts: those Home's request reads in
- * one request, Data Observability's on its own. Nothing, and no request, for
- * none of them.
+ * later than Home - read without the parts, in one request. Nothing, and no
+ * request, for none of them.
  */
 export const readProductSignals: (
   projectId: ObjectID,
@@ -553,18 +564,9 @@ export const readProductSignals: (
   projectId: ObjectID,
   products: ReadonlyArray<ProductKey>,
 ): Array<HomeOverviewLater> => {
-  const later: Array<HomeOverviewLater> = [];
   const signals: Array<HomeOverviewSignal> = getHomeOverviewSignalsOf(products);
 
-  if (signals.length > 0) {
-    later.push(readSignalsLater(projectId, signals));
-  }
-
-  if (products.includes(ProductKey.DataObservability)) {
-    later.push(readDataObservabilityLater());
-  }
-
-  return later;
+  return signals.length > 0 ? [readSignalsLater(projectId, signals)] : [];
 };
 
 /*
@@ -574,17 +576,14 @@ export const readProductSignals: (
 export interface HomeOverviewLoad {
   // The parts, the totals, and the signals read in time.
   data: HomeOverviewData;
-  /*
-   * Data Observability's issues, read beside the request; and the signals
-   * still being read when it was answered, read again together.
-   */
+  // The signals still being read when it was answered, read again together.
   later: Array<HomeOverviewLater>;
 }
 
 /*
  * Home's whole batch: every part, both totals and the signals of the
- * products the project uses, in ONE request - and beside it, for a project
- * that uses Data Observability, its issues, which Home does not wait for.
+ * products the project uses - Data Observability's issues among them
+ * (#12739) - in ONE request.
  */
 export const fetchHomeOverview: (
   projectId: ObjectID,
@@ -593,13 +592,6 @@ export const fetchHomeOverview: (
   projectId: ObjectID,
   activeProducts: ReadonlyArray<ProductKey> = [],
 ): Promise<HomeOverviewLoad> => {
-  // Set out at once, beside the request: it never rejects.
-  const dataObservability: HomeOverviewLater | null = activeProducts.includes(
-    ProductKey.DataObservability,
-  )
-    ? readDataObservabilityLater()
-    : null;
-
   const answer: HomeOverviewAnswer = await fetchHomeOverviewRead(projectId, {
     ...WHOLE_HOME_OVERVIEW,
     signals: getHomeOverviewSignalsOf(activeProducts),
@@ -609,10 +601,6 @@ export const fetchHomeOverview: (
 
   if (answer.late.length > 0) {
     later.push(readSignalsLater(projectId, answer.late));
-  }
-
-  if (dataObservability) {
-    later.push(dataObservability);
   }
 
   return {

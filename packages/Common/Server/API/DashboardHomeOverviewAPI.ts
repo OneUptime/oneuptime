@@ -28,6 +28,8 @@ import Query from "../Types/Database/Query";
 import Select from "../Types/Database/Select";
 import Sort from "../Types/Database/Sort";
 import CommonAPI from "./CommonAPI";
+import DataObservabilityAPI from "./DataObservabilityAPI";
+import { DATA_OBSERVABILITY_READ_PERMISSIONS } from "../Utils/DataObservability/DataObservabilityPermissions";
 import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import AIInsight from "../../Models/DatabaseModels/AIInsight";
 import Alert from "../../Models/DatabaseModels/Alert";
@@ -45,6 +47,8 @@ import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCom
 import Includes from "../../Types/BaseDatabase/Includes";
 import IsNull from "../../Types/BaseDatabase/IsNull";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
+import OneUptimeDate from "../../Types/Date";
+import { DataAttentionItem } from "../../Types/DataObservability/DataObservabilityAttention";
 import {
   DASHBOARD_HOME_OVERVIEW_ROUTE,
   DashboardHomeOverviewPartJSON,
@@ -66,7 +70,7 @@ import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import DataSecurityIssueStatus from "../../Types/DataSecurity/DataSecurityIssueStatus";
 import BadDataException from "../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
-import { JSONObject } from "../../Types/JSON";
+import { JSONArray, JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import PositiveNumber from "../../Types/PositiveNumber";
 import SecurityPlaybookRunStatus from "../../Types/SecurityPlaybook/SecurityPlaybookRunStatus";
@@ -111,7 +115,9 @@ import SecurityCaseStatuses from "../../Utils/SecurityCase/SecurityCaseStatuses"
  * six more requests on every load (one Security Events read waiting on the
  * status list another read first), read only for the products in use. The
  * Dashboard now names them in the same request, and they are read here
- * beside the parts, each as Home's own read of it was:
+ * beside the parts, each as Home's own read of it was. Data Observability's
+ * issues joined them (#12739), read as its Issues page reads them, once
+ * their late tables were read by an index rather than from every table:
  *
  *   - Kept apart from the rest: a signal the reader may not read - a
  *     project member without a Security role reads no security case - or
@@ -120,10 +126,12 @@ import SecurityCaseStatuses from "../../Utils/SecurityCase/SecurityCaseStatuses"
  *   - Never holding the rest back: once the parts and totals are read, the
  *     answer waits for the signals at most HOME_OVERVIEW_SIGNAL_GRACE_IN_MS.
  *     Each is one indexed page and its count (1 to 16 milliseconds measured,
- *     a hundred thousand exceptions included), so one still being read then
- *     is stuck behind something: it is answered late, the Dashboard shows
- *     the rest and reads it again on its own - a request naming signals
- *     alone, which waits for every one.
+ *     a hundred thousand exceptions included) - Data Observability's issues
+ *     a few indexed reads, some 70 for twenty thousand tables, two thousand
+ *     of them late - so one still being read then is stuck behind
+ *     something: it is answered late, the Dashboard shows the rest and reads
+ *     it again on its own - a request naming signals alone, which waits for
+ *     every one.
  */
 
 // A part with nothing to show, without asking the database.
@@ -690,6 +698,40 @@ export const HOME_OVERVIEW_SIGNAL_READS: Record<
       },
       props: data.props,
     });
+  },
+
+  /*
+   * What needs someone in Data Observability, worst first (#12739): the
+   * Issues page's first rows and how many there are, worked out as that
+   * page works them out (DataObservabilityAPI.readAttentionState), and only
+   * for whom its route answers - a member of the project who may read Data
+   * Observability. Its late tables are read by the index on lateAt, so it
+   * costs tens of milliseconds for a project of 20,000 tables, where it
+   * cost half a second and was read beside this request.
+   */
+  [HomeOverviewSignal.OpenDataObservabilityIssues]: async (data: {
+    projectId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<DashboardHomeOverviewPartJSON> => {
+    CommonAPI.assertAuthenticatedProjectMember(data.props);
+    CommonAPI.assertPermittedInProject({
+      databaseProps: data.props,
+      allowedPermissions: DATA_OBSERVABILITY_READ_PERMISSIONS,
+      errorMessage: "You do not have permission to read Data Observability.",
+    });
+
+    const items: Array<DataAttentionItem> = (
+      await DataObservabilityAPI.readAttentionState({
+        projectId: data.projectId,
+        now: OneUptimeDate.getCurrentDate(),
+        reader: data.props,
+      })
+    ).attention.items;
+
+    return {
+      items: items.slice(0, HOME_ATTENTION_LIST_LIMIT) as unknown as JSONArray,
+      count: items.length,
+    };
   },
 
   /*
