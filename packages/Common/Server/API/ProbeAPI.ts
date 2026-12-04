@@ -51,6 +51,11 @@ import NetworkDevice from "../../Models/DatabaseModels/NetworkDevice";
 import ObjectID from "../../Types/ObjectID";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import CommonAPI from "./CommonAPI";
+import ProbeReplicaDiagnosticsStore from "../Utils/Probe/ProbeReplicaDiagnosticsStore";
+import { ProbeReplicaDiagnostics } from "../../Types/Probe/ProbeReplicaDiagnostics";
+import ProbeSelfChecksUtil, {
+  PROBE_SELF_CHECKS_ROUTE,
+} from "../../Types/Probe/ProbeSelfChecks";
 
 // What a caller that asks for no fields in particular gets back.
 const DEFAULT_GLOBAL_PROBE_SELECT: Select<Probe> = {
@@ -309,6 +314,74 @@ export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
             res,
             ProbeDevicePollCapacityUtil.toJSON(
               capacity || UNKNOWN_DEVICE_POLL_CAPACITY,
+            ),
+          );
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    /*
+     * What a custom probe's own self-checks found (#12955,
+     * Types/Probe/ProbeSelfChecks): whether each of its replicas can send
+     * ICMP pings - or checks ping monitors over TCP port 80, and why - and
+     * run the synthetic browser, with /dev/shm's free space. For the
+     * members of the probe's own project who can read its probes; the
+     * probe is read as they would read it, so another project's probe, or
+     * a global probe - no project's row - is not answered for, and its
+     * diagnostics are never read for them. No replica when none reported
+     * in the last five minutes, or Valkey could not be read.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/:id${PROBE_SELF_CHECKS_ROUTE}`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+
+          CommonAPI.assertCanReadTable({
+            modelType: Probe,
+            props,
+            errorMessage:
+              "A probe's self-checks take a role that can read probes.",
+          });
+
+          const idParam: string = String(req.params["id"] || "").trim();
+
+          if (!ObjectID.isValidUUID(idParam)) {
+            throw new BadDataException("Probe ID is not valid.");
+          }
+
+          const probeId: ObjectID = new ObjectID(idParam);
+
+          const probe: Probe | null = await ProbeService.findOneById({
+            id: probeId,
+            select: {
+              projectId: true,
+            },
+            props,
+          });
+
+          CommonAPI.assertResourceBelongsToProject({
+            resourceProjectId: probe?.projectId,
+            projectId,
+          });
+
+          const replicas: Array<ProbeReplicaDiagnostics> =
+            await ProbeReplicaDiagnosticsStore.getProbeReplicaDiagnostics(
+              probeId,
+            );
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            ProbeSelfChecksUtil.toJSON(
+              ProbeSelfChecksUtil.fromReplicaDiagnostics(replicas),
             ),
           );
         } catch (err) {

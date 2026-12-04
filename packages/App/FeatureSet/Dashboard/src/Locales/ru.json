@@ -69003,5 +69003,22 @@
   "Me": "Я",
   "Whose holidays these are, for whoever reads it later.": "Чьи это праздники — для тех, кто прочитает это позже.",
   "Final day": "Последний день",
-  "You are not in any team": "Вы не состоите ни в одной команде"
+  "You are not in any team": "Вы не состоите ни в одной команде",
+  "/dev/shm: {{size}} free.": "/dev/shm: {{size}} free.",
+  "A TCP connection to port {{port}}, not a ping: this probe cannot send ICMP pings. A host that answers pings but has nothing on port {{port}} reads Offline.": "A TCP connection to port {{port}}, not a ping: this probe cannot send ICMP pings. A host that answers pings but has nothing on port {{port}} reads Offline.",
+  "Checked With": "Checked With",
+  "Grant CAP_NET_RAW or set net.ipv4.ping_group_range on the probe container so ping monitors use native ICMP.": "Grant CAP_NET_RAW or set net.ipv4.ping_group_range on the probe container so ping monitors use native ICMP.",
+  "Grant CAP_NET_RAW or set net.ipv4.ping_group_range on the probe container, or allow outbound ICMP from its network, so ping monitors use native ICMP.": "Grant CAP_NET_RAW or set net.ipv4.ping_group_range on the probe container, or allow outbound ICMP from its network, so ping monitors use native ICMP.",
+  "ICMP Ping": "ICMP Ping",
+  "ICMP is blocked on the probe's network. Allow outbound ICMP from the probe so ping monitors use native ICMP.": "ICMP is blocked on the probe's network. Allow outbound ICMP from the probe so ping monitors use native ICMP.",
+  "Native": "Native",
+  "Not reported in the last five minutes. A probe reports its self-checks each time it checks in; one that is out of date does not.": "Not reported in the last five minutes. A probe reports its self-checks each time it checks in; one that is out of date does not.",
+  "On {{failing}} of its {{total}} replicas.": "On {{failing}} of its {{total}} replicas.",
+  "Ping and IP monitors are checked with a TCP connection to port 80 instead, so a host that answers pings but has nothing on port 80 reads Offline.": "Ping and IP monitors are checked with a TCP connection to port 80 instead, so a host that answers pings but has nothing on port 80 reads Offline.",
+  "Ping and IP monitors cannot be checked on this probe.": "Ping and IP monitors cannot be checked on this probe.",
+  "Self-Checks": "Self-Checks",
+  "Synthetic Browser": "Synthetic Browser",
+  "Synthetic monitors may fail or time out on this probe.": "Synthetic monitors may fail or time out on this probe.",
+  "Verify Chromium is installed under PLAYWRIGHT_BROWSERS_PATH and ensure /dev/shm is at least 512 MiB.": "Verify Chromium is installed under PLAYWRIGHT_BROWSERS_PATH and ensure /dev/shm is at least 512 MiB.",
+  "What this probe found when it tested itself: whether it can send ICMP pings, and run the browser synthetic monitors use.": "What this probe found when it tested itself: whether it can send ICMP pings, and run the browser synthetic monitors use."
 }

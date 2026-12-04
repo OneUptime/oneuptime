@@ -41,6 +41,9 @@ import ProbeBehindUtil, {
 import CustomProbeDocumentation from "../../../Components/Probe/CustomProbeDocumentation";
 import ProbePacketCaptures from "../../../Components/PacketCapture/ProbePacketCaptures";
 import ProbeSnmpTraps from "../../../Components/Probe/ProbeSnmpTraps";
+import ProbeSelfChecksElement, {
+  PROBE_SELF_CHECKS_COPY,
+} from "../../../Components/Probe/ProbeSelfChecks";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { CardButtonSchema } from "Common/UI/Components/Card/Card";
@@ -391,6 +394,29 @@ const ProbeView: FunctionComponent<PageComponentProps> = (
                     work={ProbeBehindWork.DevicePolls}
                   />
                 );
+              },
+            },
+            {
+              /*
+               * What its replicas' own self-checks found (#12955): whether
+               * it can send ICMP pings - or checks ping monitors over TCP
+               * port 80, and why - and run the synthetic browser, with
+               * /dev/shm's free space. Only while it is connected: a probe
+               * that is not reports none.
+               */
+              field: {
+                connectionStatus: true,
+              },
+              title: PROBE_SELF_CHECKS_COPY.title,
+              description: PROBE_SELF_CHECKS_COPY.description,
+              fieldType: FieldType.Element,
+              showIf: (item: Probe): boolean => {
+                return (
+                  item.connectionStatus === ProbeConnectionStatus.Connected
+                );
+              },
+              getElement: (): ReactElement => {
+                return <ProbeSelfChecksElement probeId={modelId} />;
               },
             },
           ],
