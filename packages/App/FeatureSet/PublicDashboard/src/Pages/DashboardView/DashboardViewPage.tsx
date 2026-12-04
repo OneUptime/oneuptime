@@ -19,6 +19,11 @@ import { JSONObject, ObjectType } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import API from "../../Utils/API";
 import { PUBLIC_DASHBOARD_API_URL } from "../../Utils/Config";
+import { getDashboardImageUrl } from "../../Utils/DashboardImages";
+import {
+  PUBLIC_DASHBOARD_IMAGES_BY_ROUTE,
+  PUBLIC_DASHBOARD_IMAGES_FIELD,
+} from "Common/Types/Dashboard/PublicDashboardImages";
 import PublicDashboardWidgetContext from "../../Utils/WidgetContext";
 import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -98,33 +103,6 @@ export interface ComponentProps {
    */
   signedIn?: DashboardSignedInVisitor | null | undefined;
 }
-
-/*
- * An image the public dashboard API sends ({ file: base64, fileType }) as a
- * data: URL, or null when there is none - the API sends null for an image
- * the dashboard does not have, or that is not a file of its own project.
- */
-export const getImageDataUrl: (value: unknown) => string | null = (
-  value: unknown,
-): string | null => {
-  if (!value || typeof value !== "object") {
-    return null;
-  }
-
-  const image: JSONObject = value as JSONObject;
-  const file: unknown = image["file"];
-
-  if (typeof file !== "string" || !file) {
-    return null;
-  }
-
-  const fileType: string =
-    typeof image["fileType"] === "string" && image["fileType"]
-      ? (image["fileType"] as string)
-      : "image/png";
-
-  return `data:${fileType};base64,${file}`;
-};
 
 interface DashboardLoadError {
   kind: "not-found" | "forbidden" | "load-failed";
@@ -288,7 +266,10 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
           url: URL.fromString(PUBLIC_DASHBOARD_API_URL.toString()).addRoute(
             `/view-config/${props.dashboardId.toString()}`,
           ),
-          data: {},
+          // The logos named by their files, each drawn from its own route.
+          data: {
+            [PUBLIC_DASHBOARD_IMAGES_FIELD]: PUBLIC_DASHBOARD_IMAGES_BY_ROUTE,
+          },
         });
 
       if (response instanceof HTTPErrorResponse || response.isFailure()) {
@@ -321,9 +302,24 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
       );
       setPageDescription((response.data["pageDescription"] as string) || "");
 
-      // The logos, as data: URLs.
-      setLogoUrl(getImageDataUrl(response.data["logoFile"]));
-      setDarkThemeLogoUrl(getImageDataUrl(response.data["darkThemeLogoFile"]));
+      /*
+       * The logos, from their own routes (#12479): the browser keeps each,
+       * and the board no longer waits for their bytes inside this answer.
+       */
+      setLogoUrl(
+        getDashboardImageUrl({
+          route: "logo",
+          dashboardId: props.dashboardId.toString(),
+          fileId: response.data["logoFileId"],
+        }),
+      );
+      setDarkThemeLogoUrl(
+        getDashboardImageUrl({
+          route: "dark-theme-logo",
+          dashboardId: props.dashboardId.toString(),
+          fileId: response.data["darkThemeLogoFileId"],
+        }),
+      );
 
       /*
        * The dashboard's own default time range and auto-refresh, for a

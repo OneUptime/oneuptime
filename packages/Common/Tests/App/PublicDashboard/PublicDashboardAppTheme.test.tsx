@@ -131,10 +131,10 @@ const metadata: (theme?: unknown) => JSONObject = (
     isPublicDashboard: true,
     enableMasterPassword: false,
     pageTitle: "",
-    faviconFile: null,
+    faviconFileId: null,
     description: "",
     pageDescription: "",
-    logoFile: null,
+    logoFileId: null,
   };
 
   if (theme !== undefined) {
