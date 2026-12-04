@@ -7,7 +7,8 @@
 # CloneBlog.sh performs a fresh full clone; in CI build_docker_images.sh can
 # override it via `--build-context blog-seed=docker-image://ghcr.io/oneuptime/home:release`
 # so CloneBlog.sh seeds from the previous release's full git history and
-# fetches only new commits.
+# fetches only new commits, and ReadBlogHistory.sh starts from the history that
+# release read and reads only the commits after it.
 FROM scratch AS blog-seed
 
 # Pull base image nodejs image.
@@ -110,6 +111,19 @@ COPY --chown=1000:1000 ./packages/Home/Scripts/CloneBlog.sh /tmp/CloneBlog.sh
 ARG BLOG_HEAD_SHA=latest
 USER node
 RUN --mount=from=blog-seed,source=/,target=/tmp/blog-seed BLOG_SEED_DIR=/tmp/blog-seed/usr/src/blog bash /tmp/CloneBlog.sh /usr/src/blog
+
+# ---------------------------------------------------------------------------
+# blog-history: the blog's git history, which Home shows each post's
+# contributors and last update from, read once here rather than by every Home
+# server as it starts (Scripts/ReadBlogHistory.sh, Utils/ShippedBlogHistory.ts).
+# A release build mounts the previous release's image as blog-seed: its history
+# is read to that release's blog, so only the commits after it are read. With
+# none, the whole history is read, in parts at once. It runs beside the build
+# stage, once the blog is cloned.
+# ---------------------------------------------------------------------------
+FROM blog AS blog-history
+COPY --chown=1000:1000 ./packages/Home/Scripts/ReadBlogHistory.sh /tmp/ReadBlogHistory.sh
+RUN --mount=from=blog-seed,source=/,target=/tmp/blog-seed bash /tmp/ReadBlogHistory.sh /usr/src/blog /usr/src/blog-history /tmp/blog-seed/usr/src/blog-history
 
 # ---------------------------------------------------------------------------
 # build: installs Home's packages and Common's, type-checks Home, compiles
@@ -219,9 +233,10 @@ ENV PRODUCTION=true
 #   - 1444: OneUptime-home
 EXPOSE 1444
 
-# The blog cloned as node (UID 1000), before Home so its ~4 GB layer stays
-# cached across code commits.
+# The blog cloned as node (UID 1000), and its history read to the blog's
+# commit, before Home so their layers stay cached across code commits.
 COPY --from=blog --chown=1000:1000 /usr/src/blog /usr/src/blog
+COPY --from=blog-history /usr/src/blog-history /usr/src/blog-history
 COPY --from=build /usr/src /usr/src
 # Give node ownership of /usr/src itself (non-recursive — instant) so the
 # runtime UpdateBlog git operations can write inside /usr/src if needed.

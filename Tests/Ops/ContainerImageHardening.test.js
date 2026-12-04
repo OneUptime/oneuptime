@@ -2494,6 +2494,8 @@ describe("Home", () => {
   };
   const base = stageNamed("base");
   const blog = stageNamed("blog");
+  // The blog's history, read once (Tests/Ops/HomeBlogHistory.test.js).
+  const blogHistory = stageNamed("blog-history");
   const build = stageNamed("build");
   const TOOLCHAIN = "RUN apk add --no-cache python3 make g++";
   const TOOLCHAIN_PACKAGES = ["python3", "make", "g++", "gcc"];
@@ -2504,11 +2506,13 @@ describe("Home", () => {
     return index;
   }
 
-  test("has a base stage, a blog stage and a build stage, and an image that starts from the base", () => {
+  test("has a base stage, a blog stage with one for its history, a build stage, and an image that starts from the base", () => {
     expect(base).toBeDefined();
     expect(blog).toBeDefined();
+    expect(blogHistory).toBeDefined();
     expect(build).toBeDefined();
     expect(blog.from).toBe("base");
+    expect(blogHistory.from).toBe("blog");
     expect(build.from).toBe("base");
     expect(final.from).toBe("base");
     expect(final.name).toBeNull();
@@ -2521,7 +2525,7 @@ describe("Home", () => {
     });
     expect(firstInstall).toBeGreaterThan(toolchain);
 
-    for (const stage of [base, blog, final]) {
+    for (const stage of [base, blog, blogHistory, final]) {
       const compilers = stage.instructions
         .filter((line) => {
           return /\bapk add\b/.test(line);
@@ -2562,7 +2566,7 @@ describe("Home", () => {
     const COMPRESS =
       "RUN node /usr/src/Common/UI/esbuild-precompress.js --write Static build/tailwind";
 
-    test("the image installs nothing, and takes only the blog and /usr/src from the stages before it", () => {
+    test("the image installs nothing, and takes only the blog, its history and /usr/src from the stages before it", () => {
       expect(
         final.instructions.filter((line) => {
           return NPM_INSTALLS.test(line) || /\bapk add\b/.test(line);
@@ -2574,6 +2578,7 @@ describe("Home", () => {
         }),
       ).toEqual([
         "COPY --from=blog --chown=1000:1000 /usr/src/blog /usr/src/blog",
+        "COPY --from=blog-history /usr/src/blog-history /usr/src/blog-history",
         "COPY --from=build /usr/src /usr/src",
       ]);
     });

@@ -955,7 +955,7 @@ describe("the Home image clones the blog with the script", () => {
     expect(endAt).toBeGreaterThan(elseAt);
   });
 
-  test("production clones the blog in an isolated blog stage as node, builds the stylesheet from it, and copies it in before Home", () => {
+  test("production clones the blog in an isolated blog stage as node, reads its history and builds the stylesheet from it, and copies it in before Home", () => {
     const lines = instructions(production);
     const blogStage = lines.indexOf("FROM base AS blog");
     const run = lines.findIndex((line) => {
@@ -963,6 +963,10 @@ describe("the Home image clones the blog with the script", () => {
         line.includes("CloneBlog.sh /usr/src/blog") && line.startsWith("RUN ")
       );
     });
+    // Tests/Ops/HomeBlogHistory.test.js holds the history's stage to the rest.
+    const history = lines.indexOf(
+      "RUN --mount=from=blog-seed,source=/,target=/tmp/blog-seed bash /tmp/ReadBlogHistory.sh /usr/src/blog /usr/src/blog-history /tmp/blog-seed/usr/src/blog-history",
+    );
     const buildStage = lines.indexOf("FROM base AS build");
     const stylesheet = lines.indexOf(
       "RUN --mount=from=blog,source=/usr/src/blog,target=/tmp/blog TAILWIND_BLOG_ROOT=/tmp/blog npm run build:css -- --require-blog",
@@ -979,6 +983,7 @@ describe("the Home image clones the blog with the script", () => {
     const blogStageUserNode = lines.indexOf("USER node", blogStage);
     expect(blogStageUserNode).toBeGreaterThan(blogStage);
     expect(blogStageUserNode).toBeLessThan(run);
+    expect(history).toBeGreaterThan(run);
     // The build stage's stylesheet reads the posts where it mounts the clone.
     expect(buildStage).toBeGreaterThan(run);
     expect(stylesheet).toBeGreaterThan(buildStage);
@@ -986,11 +991,12 @@ describe("the Home image clones the blog with the script", () => {
     // Copied into the image before Home (cache-friendly), once.
     expect(copyBlog).toBeGreaterThan(finalStage);
     expect(copyHome).toBeGreaterThan(copyBlog);
+    // Every line that names the clone (and not only its history's folder).
     expect(
       lines.filter((line) => {
-        return line.includes("/usr/src/blog");
+        return /\/usr\/src\/blog(?![\w-])/.test(line);
       }),
-    ).toEqual([lines[run], lines[stylesheet], lines[copyBlog]]);
+    ).toEqual([lines[run], lines[history], lines[stylesheet], lines[copyBlog]]);
   });
 
   test("development copies the script in, runs it into /usr/src/blog and removes it", () => {
@@ -1052,5 +1058,6 @@ describe("the Home image clones the blog with the script", () => {
     expect(ignored("Scripts/Install/configure.sh")).toBe(true);
     expect(ignored("packages/Home/node_modules/x/index.js")).toBe(true);
     expect(ignored("packages/Home/Scripts/CloneBlog.sh")).toBe(false);
+    expect(ignored("packages/Home/Scripts/ReadBlogHistory.sh")).toBe(false);
   });
 });
