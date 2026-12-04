@@ -12,6 +12,7 @@ import {
 } from "../../Utils/OneUptimeHealthLink";
 import { Translator } from "../../Utils/TranslateTemplate";
 import User from "../../Utils/User";
+import { getPageServerInstallKind } from "../../Utils/ServerInstallKind";
 import useTranslator from "../../Utils/UseTranslator";
 import {
   getSentenceSeparator,
@@ -101,6 +102,7 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
     isCloud: BILLING_ENABLED,
     isMasterAdmin: isMasterAdmin,
     isVisitor: isVisitor,
+    installKind: getPageServerInstallKind(),
   });
 
   /*
@@ -154,7 +156,10 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
       {words.whereToLook && (
         <span className="mt-2 block" data-testid="error-where-to-look">
           {/* The command in it drawn as a command, with a copy button (#7539). */}
-          <WhereToLookWords text={say(words.whereToLook)} />
+          <WhereToLookWords
+            text={say(words.whereToLook)}
+            reference={error.reference}
+          />
           {showHealthLink && (
             <>
               {" "}

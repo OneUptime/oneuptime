@@ -502,10 +502,10 @@ describe("npm start runs it", () => {
     expect(commands.slice(0, at)).toContain(
       "node ./Scripts/Install/ReplacePlaceholderSecrets.js",
     );
-    // Compose starts next, with config.env's settings (WithConfig.sh).
+    // Compose starts next, with config.env's settings (WithConfig.sh), and the doctor when it fails (DoctorOnFailure.sh).
     expect(
       commands[at + 1].startsWith(
-        "sh ./Scripts/Install/WithConfig.sh docker compose up ",
+        "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ",
       ),
     ).toBe(true);
     expect(ROOT_PACKAGE.scripts.update).toMatch(/&& npm run start$/);

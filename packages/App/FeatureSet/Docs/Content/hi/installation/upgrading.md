@@ -61,7 +61,7 @@ npm run update
 helm repo update
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
-अपने रिलीज़ नाम और values फ़ाइल का उपयोग करें। नए पॉड के ट्रैफ़िक सँभालने से पहले, चार्ट डेटाबेस माइग्रेशन अपने एक अलग Job में चलाता है।
+अपने रिलीज़ नाम और values फ़ाइल का उपयोग करें। नए पॉड के ट्रैफ़िक सँभालने से पहले, चार्ट डेटाबेस माइग्रेशन अपने एक अलग Job में चलाता है। `helm upgrade` ऐसे अपग्रेड को अस्वीकार करता है जो किसी मेजर संस्करण को छोड़ता है, और माइग्रेशन Job भी: हर मेजर संस्करण का नवीनतम चार्ट बारी-बारी से `--version` के साथ लें। फिर भी किसी को छोड़ना हो, तो जाँचे हुए बैकअप के साथ, उसी अपग्रेड के लिए `migrate.allowMajorSkip: true` सेट करें।
 :::
 
 ### नया संस्करण जाँचें
@@ -73,6 +73,28 @@ kubectl get pods -n <namespace>
 ```
 
 फिर पहले कदम की तरह अपना संस्करण दोबारा जाँचें। अगर आप अभी अपने लक्ष्य संस्करण तक नहीं पहुँचे हैं, तो [अपने डेटा का बैकअप लें](#अपने-डेटा-का-बैकअप-लें) पर वापस जाएँ और अगला मेजर संस्करण लें।
+:::
+
+### Run the migrations again
+
+A new version brings your database up to date with migrations. When one fails, or they do not finish, **Admin Dashboard → OneUptime Health** says so, with the error. Fix what the error names, then run the migrations again:
+
+:::tabs
+@tab Docker Compose
+The app runs the migrations as it starts. Read its log, then restart OneUptime:
+```bash
+npm run logs --services=app
+npm stop
+npm start
+```
+@tab Kubernetes
+A Job of the chart's runs the migrations, once for each `helm upgrade`, so restarting the pods does not run them again. Read the Job's log, delete the Job, and upgrade the release again with the values and the chart version it runs:
+```bash
+kubectl logs -n <namespace> -l app=<release>-migrate --prefix --tail=-1
+kubectl delete job -n <namespace> -l app=<release>-migrate
+helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart version> --reset-then-reuse-values
+```
+`helm list -n <namespace>` shows the release and its chart, such as `oneuptime-18.4.0` for version `18.4.0`. Under Argo CD, delete the Job and sync. With `migrate.enabled: false` the pods run the migrations as they start: restart them instead.
 :::
 
 ### अपने संस्करण के नोट्स खोजें

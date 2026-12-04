@@ -83,9 +83,9 @@ const ROOT_PACKAGE = JSON.parse(
 const INSTALL_STEP_IN_SCRIPT = /node (\.\/Scripts\/Install\/[\w.-]+\.js)/g;
 // The shell scripts a script runs: WithConfig.sh, which loads config.env.
 const SHELL_STEP_IN_SCRIPT = /sh (\.\/Scripts\/Install\/[\w.-]+\.sh)/g;
-// The step that starts Compose, with config.env's settings loaded.
+// The step that starts Compose, with config.env's settings loaded, and the doctor when it fails.
 const COMPOSE_UP_STEP =
-  "sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d $npm_config_services";
+  "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d $npm_config_services";
 
 const GB = 1000 * 1000 * 1000;
 

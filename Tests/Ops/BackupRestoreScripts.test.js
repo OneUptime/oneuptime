@@ -45,6 +45,12 @@ const CLEAR_CACHES_PATH = path.join(
   "Install",
   "ClearPermissionCaches.sh",
 );
+const OFFSITE_LIBRARY_PATH = path.join(
+  REPO_ROOT,
+  "Scripts",
+  "Install",
+  "BackupOffsite.sh",
+);
 const CONFIG_EXAMPLE_PATH = path.join(REPO_ROOT, "config.example.env");
 
 const CONTAINER_DATA_DIR = "/var/lib/postgresql/data";
@@ -352,7 +358,28 @@ describe("backup.sh and restore.sh agree on the artifact name", () => {
  * ("fail-after-writing") or come out empty ("empty").
  * STUB_RESTORE="fail" makes pg_restore fail with exit code 2.
  * STUB_APP_VERSION is the version the running app answers with, and
- * STUB_DF_AVAILABLE_KB the room `df` says the folder has (#12903).
+ * STUB_DF_AVAILABLE_KB the room `df` says the folder has (#12903), on a disk
+ * of STUB_DF_TOTAL_KB (100 GB unless set); STUB_PG_DATABASE_SIZE is the
+ * database's size psql answers with (#12897).
+ *
+ * The script runs from the copy's folder, as `bash backup.sh`, unless `from`
+ * names another folder to start it in ("/", or a folder of the copy's): then
+ * it is run by its absolute path. `onlyPath` runs it as cron would, with no
+ * environment but PATH - the stubs' folder, /usr/bin and /bin - and `wrap`
+ * is a command to run it under (flock, to hold the copy's lock). `backupLog`
+ * is what Backups/backup.log holds after it ran (#12897).
+ *
+ * The copy off the server (#12899): `docker run ... rclone/rclone:<tag>`
+ * runs rclone's copyto, rcat, cat, lsf and deletefile against a folder of
+ * the copy's that stands for the destination: `remote` fills it before the
+ * run (a path under it, and the file's contents), and is what it holds
+ * after the run (a path, and the file's bytes). STUB_RCLONE_FAIL names a
+ * command that fails, saying the keys rclone was given, and
+ * STUB_RCLONE_SHORT="true" makes copyto write two bytes of the file.
+ * `rcloneEnvironment` is the RCLONE_CONFIG_* environment rclone last ran
+ * with. openssl, run in the postgres image, is the server's own. `runPath`
+ * runs another of the copy's scripts, such as
+ * Scripts/Install/BackupOffsite.sh, in place of the one copied.
  *
  * The scripts source Scripts/Install/BackupDumps.sh, so the copy has it too.
  * `files` writes files into the copy before it runs - a path under it, and
@@ -374,8 +401,32 @@ describe("backup.sh and restore.sh agree on the artifact name", () => {
  * what the Valkey container was given to run.
  *
  * @param {string} scriptPath
- * @param {{input?: string, env?: object, config?: Array<string>, args?: Array<string>, withoutNode?: boolean, skipDumpFixture?: boolean, createDumpAt?: string, files?: object, extraConfig?: Array<string>}} [options]
+ * @param {{input?: string, env?: object, config?: Array<string>, args?: Array<string>, withoutNode?: boolean, skipDumpFixture?: boolean, createDumpAt?: string, files?: object, extraConfig?: Array<string>, from?: string, onlyPath?: boolean, wrap?: Array<string>, remote?: object, runPath?: string}} [options]
  */
+/** Every file under `folder`, by its path there, with its bytes (#12899). */
+function filesUnder(folder) {
+  const files = {};
+  const walk = (relative) => {
+    for (const entry of fs.readdirSync(path.join(folder, relative), {
+      withFileTypes: true,
+    })) {
+      const entryPath = relative ? `${relative}/${entry.name}` : entry.name;
+
+      if (entry.isDirectory()) {
+        walk(entryPath);
+      } else {
+        files[entryPath] = fs.readFileSync(path.join(folder, entryPath));
+      }
+    }
+  };
+
+  if (fs.existsSync(folder)) {
+    walk("");
+  }
+
+  return files;
+}
+
 function runScript(scriptPath, options) {
   const settings = options || {};
   const script = path.basename(scriptPath);
@@ -389,6 +440,7 @@ function runScript(scriptPath, options) {
     for (const file of [
       "WithConfig.sh",
       "BackupDumps.sh",
+      "BackupOffsite.sh",
       "ClearPermissionCaches.sh",
     ]) {
       fs.copyFileSync(
@@ -475,6 +527,78 @@ function runScript(scriptPath, options) {
       };
     };
 
+    // The destination of the copy off the server (#12899), and rclone against it.
+    const remoteDirectory = path.join(directory, "remote");
+    const rcloneEnvironmentLog = path.join(directory, "rclone.environment");
+    fs.mkdirSync(remoteDirectory);
+    for (const [relativePath, content] of Object.entries(
+      settings.remote || {},
+    )) {
+      const target = path.join(remoteDirectory, relativePath);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content);
+    }
+    const rcloneStub = path.join(directory, "rclone-stub.sh");
+    fs.writeFileSync(
+      rcloneStub,
+      [
+        "# docker run [options] rclone/rclone:<tag> --config=/dev/null <command> [arguments]",
+        `remote=${JSON.stringify(remoteDirectory)}`,
+        'backups=""; offsite=""',
+        'while [ "$#" -gt 0 ]; do',
+        '  case "$1" in',
+        '    --volume=*:/backups:ro) backups="${1#--volume=}"; backups="${backups%:/backups:ro}" ;;',
+        '    --volume=*:/offsite) offsite="${1#--volume=}"; offsite="${offsite%:/offsite}" ;;',
+        "    rclone/rclone:*) shift; break ;;",
+        "  esac",
+        "  shift",
+        "done",
+        'if [ "${1:-}" = "--config=/dev/null" ]; then shift; fi',
+        'command="${1:-}"; shift',
+        `env | grep '^RCLONE_CONFIG_OFFSITE_' | sort > ${JSON.stringify(rcloneEnvironmentLog)}`,
+        "place() {",
+        '  case "$1" in',
+        '    offsite:*) printf \'%s/%s\\n\' "$remote" "${1#offsite:}" ;;',
+        '    /offsite*) printf \'%s%s\\n\' "$offsite" "${1#/offsite}" ;;',
+        '    /backups/*) printf \'%s/%s\\n\' "$backups" "${1#/backups/}" ;;',
+        "  esac",
+        "}",
+        'if [ "${STUB_RCLONE_FAIL:-}" = "$command" ]; then',
+        '  printf \'ERROR : %s failed: AccessDenied for %s and %s\\n\' "$command" "${RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID:-}" "${RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY:-}" >&2',
+        "  exit 1",
+        "fi",
+        'case "$command" in',
+        "  copyto)",
+        '    mkdir -p "$(dirname "$(place "$2")")"',
+        '    if [ "${STUB_RCLONE_SHORT:-}" = "true" ]; then head -c 2 "$(place "$1")" > "$(place "$2")"; else cp "$(place "$1")" "$(place "$2")"; fi',
+        "    ;;",
+        '  rcat) mkdir -p "$(dirname "$(place "$1")")"; cat > "$(place "$1")" ;;',
+        '  cat) cat "$(place "$1")" ;;',
+        '  deletefile) rm "$(place "$1")" ;;',
+        "  lsf)",
+        '    folder=""; format=""',
+        '    for argument in "$@"; do case "$argument" in --format=*) format="${argument#--format=}" ;; --*) ;; *) folder="$argument" ;; esac; done',
+        '    found="$(place "$folder")"',
+        '    if [ -d "$found" ]; then',
+        '      for file in "$found"/*; do',
+        '        if [ ! -f "$file" ]; then continue; fi',
+        '        if [ "$format" = "ps" ]; then printf \'%s;%s\\n\' "${file##*/}" "$(wc -c < "$file" | tr -d \' \')"; else printf \'%s\\n\' "${file##*/}"; fi',
+        "      done",
+        "    fi",
+        "    ;;",
+        '  *) echo "rclone stub: no $command" >&2; exit 2 ;;',
+        "esac",
+      ].join("\n"),
+    );
+    // openssl, in the postgres image (#12899): the server's own, where it has one.
+    const realOpenssl = spawnSync(
+      "bash",
+      ["--norc", "-c", "command -v openssl"],
+      {
+        encoding: "utf8",
+      },
+    ).stdout.trim();
+
     /*
      * `docker run ... pg_dump --file=...` writes the dump into the
      * mounted folder, as the container would, unless STUB_DUMP says it
@@ -491,6 +615,15 @@ function runScript(scriptPath, options) {
     const dockerLog = stub(
       "docker",
       [
+        `for argument in "$@"; do case "$argument" in rclone/rclone:*) exec bash ${JSON.stringify(rcloneStub)} "$@" ;; esac; done`,
+        'is_openssl=0; for argument in "$@"; do if [ "$argument" = "openssl" ]; then is_openssl=1; fi; done',
+        'if [ "$is_openssl" -eq 1 ]; then',
+        '  while [ "$1" != "openssl" ]; do shift; done',
+        "  shift",
+        realOpenssl
+          ? `  exec ${JSON.stringify(realOpenssl)} "$@"`
+          : "  printf 'Salted__'; exec cat",
+        "fi",
         'if [ "$1" = "compose" ]; then',
         '  case "$*" in',
         '    *"BACKUP DATABASE"*) if [ "${STUB_CH_NATIVE:-ok}" = "fail" ]; then exit 3; fi; printf "id\\tBACKUP_CREATED\\n" ;;',
@@ -524,6 +657,7 @@ function runScript(scriptPath, options) {
         '      "CREATE DATABASE "*) if [ -n "${STUB_PG_CREATE_EXIT:-}" ]; then exit "$STUB_PG_CREATE_EXIT"; fi ;;',
         '      *" RENAME TO "*) if [ -n "${STUB_PG_RENAME_EXIT:-}" ]; then exit "$STUB_PG_RENAME_EXIT"; fi ;;',
         '      "SELECT NOT EXISTS "*) printf "false\\n" ;;',
+        '      *pg_database_size*) printf "%s\\n" "${STUB_PG_DATABASE_SIZE:-}" ;;',
         "    esac",
         "  done",
         "  exit 0",
@@ -559,7 +693,7 @@ function runScript(scriptPath, options) {
       [
         'if [ -n "${STUB_DF_AVAILABLE_KB:-}" ]; then',
         "  printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n'",
-        "  printf '/dev/stub 104857600 0 %s 1%% /\\n' \"$STUB_DF_AVAILABLE_KB\"",
+        '  printf \'/dev/stub %s 0 %s 1%% /\\n\' "${STUB_DF_TOTAL_KB:-104857600}" "$STUB_DF_AVAILABLE_KB"',
         "  exit 0",
         "fi",
         `exec ${JSON.stringify(realDf)} "$@"`,
@@ -604,19 +738,37 @@ function runScript(scriptPath, options) {
       pathValue = binDirectory;
     }
 
-    const result = spawnSync("bash", [script, ...(settings.args || [])], {
-      cwd: directory,
+    // Where it starts (#12897): its own folder, or another, by its absolute path.
+    const startIn = settings.from
+      ? path.resolve(directory, settings.from)
+      : directory;
+    fs.mkdirSync(startIn, { recursive: true });
+    const command = (settings.wrap || []).concat([
+      "bash",
+      settings.runPath ||
+        (settings.from ? path.join(directory, script) : script),
+      ...(settings.args || []),
+    ]);
+
+    const result = spawnSync(command[0], command.slice(1), {
+      cwd: startIn,
       encoding: "utf8",
       input: settings.input === undefined ? "" : settings.input,
-      env: Object.assign(
-        {},
-        process.env,
-        { PATH: pathValue },
-        settings.env || {},
-      ),
+      env: settings.onlyPath
+        ? Object.assign(
+            { PATH: `${binDirectory}:/usr/bin:/bin` },
+            settings.env || {},
+          )
+        : Object.assign(
+            {},
+            process.env,
+            { PATH: pathValue },
+            settings.env || {},
+          ),
     });
 
     const backupsFolder = path.join(directory, "Backups");
+    const backupLog = path.join(backupsFolder, "backup.log");
 
     return {
       status: result.status,
@@ -639,6 +791,14 @@ function runScript(scriptPath, options) {
       backups: fs.existsSync(backupsFolder)
         ? fs.readdirSync(backupsFolder).sort()
         : [],
+      backupLog:
+        fs.existsSync(backupLog) && fs.statSync(backupLog).isFile()
+          ? fs.readFileSync(backupLog, "utf8")
+          : undefined,
+      remote: filesUnder(remoteDirectory),
+      rcloneEnvironment: fs.existsSync(rcloneEnvironmentLog)
+        ? fs.readFileSync(rcloneEnvironmentLog, "utf8")
+        : "",
     };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
@@ -862,7 +1022,8 @@ describe("backup.sh and restore.sh read config.env's values as written", () => {
   ])("%s no longer exports config.env with xargs", (_name, code) => {
     expect(code).not.toContain("xargs");
     expect(code).toContain(
-      'exec sh ./Scripts/Install/WithConfig.sh bash "$0" "$@"',
+      // From its own folder, wherever it was started (#12897).
+      'exec sh ./Scripts/Install/WithConfig.sh bash "./${0##*/}" "$@"',
     );
   });
 });
@@ -872,6 +1033,7 @@ describe("shell syntax", () => {
     ["backup.sh", BACKUP_PATH],
     ["restore.sh", RESTORE_PATH],
     ["Scripts/Install/BackupDumps.sh", DUMPS_LIBRARY_PATH],
+    ["Scripts/Install/BackupOffsite.sh", OFFSITE_LIBRARY_PATH],
   ])("%s parses under bash -n", (_name, filePath) => {
     const result = spawnSync("bash", ["-n", filePath], { encoding: "utf8" });
     expect(result.stderr.trim()).toBe("");
@@ -903,6 +1065,7 @@ describe("shell syntax", () => {
     ["backup.sh", BACKUP_PATH, "bash"],
     ["restore.sh", RESTORE_PATH, "bash"],
     ["Scripts/Install/BackupDumps.sh", DUMPS_LIBRARY_PATH, "bash"],
+    ["Scripts/Install/BackupOffsite.sh", OFFSITE_LIBRARY_PATH, "bash"],
     ["Scripts/Install/ClearPermissionCaches.sh", CLEAR_CACHES_PATH, "sh"],
   ])("%s has no shellcheck errors", (_name, filePath, shell) => {
     // Severity "error" only: these scripts predate shellcheck and are full of
@@ -942,7 +1105,9 @@ describe("backup.sh tells OneUptime how it went", () => {
     expect(run.nodeArguments[2]).toMatch(DUMP_NAME);
     // ClickHouse was not asked for (#12910).
     expect(run.nodeArguments[3]).toBe("--clickhouse=skipped");
-    expect(run.nodeArguments).toHaveLength(4);
+    // Nor a copy off the server (#12899).
+    expect(run.nodeArguments[4]).toBe("--offsite=skipped");
+    expect(run.nodeArguments).toHaveLength(5);
   });
 
   test("pg_dump failed: said, reported with its exit status, and the script ends with an error", () => {
@@ -999,8 +1164,12 @@ describe("backup.sh tells OneUptime how it went", () => {
 
   test("the report reads nothing of the key or the database password from the command line", () => {
     expect(backupCode).toContain(
-      'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" --clickhouse="$CLICKHOUSE_OUTCOME" || true',
+      'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" "${BACKUP_REPORT_OPTIONS[@]}" || true',
     );
+    expect(backupCode).toContain(
+      'BACKUP_REPORT_OPTIONS=(--clickhouse="$CLICKHOUSE_OUTCOME" --offsite="$OFFSITE_OUTCOME")',
+    );
+    expect(backupCode).toContain("BACKUP_REPORT_OPTIONS+=(--refused=no-room)");
 
     const reportLine = backupCode.split("\n").find((line) => {
       return line.includes("BackupScriptRun.js");
@@ -1739,6 +1908,810 @@ describe("backup.sh checks for room first (#12903)", () => {
 
     expect(run.status).toBe(0);
     expect(run.databaseCommand).toMatch(/pg_dump\b/);
+  });
+});
+
+/*
+ * #12897: npm start schedules `bash <folder>/backup.sh --scheduled`, which
+ * cron or systemd start in $HOME or /, with no environment but PATH. The
+ * script runs from its own folder; a scheduled run writes what it said to
+ * Backups/backup.log, leaves 2 GB free on the disk besides its dump (a tenth
+ * of a smaller disk), goes by the database's size before its first dump,
+ * and tells OneUptime a refused run failed for lack of disk space.
+ */
+describe("backup.sh runs every night with nobody watching (#12897)", () => {
+  const lastDump = dumpName(daysAgo(1), "18.3.0");
+  const tenKilobytes = { [`Backups/${lastDump}`]: "x".repeat(10240) };
+  const GB_IN_KB = 1024 * 1024;
+
+  test("started from /, by its absolute path, with nothing but PATH, it reads its own config.env and writes into its own Backups", () => {
+    const run = runScript(BACKUP_PATH, { from: "/", onlyPath: true });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("Backup completed successfully");
+    expect(run.pgPassword).toBe("notarealpassword");
+    expect(
+      run.backups.filter((file) => {
+        return DATED_DUMP_NAME.test(file);
+      }),
+    ).toHaveLength(1);
+  });
+
+  test("--scheduled writes what it says to Backups/backup.log, after the time it started, and says nothing", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      from: "/",
+      onlyPath: true,
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toBe("");
+    expect(run.backupLog).toMatch(
+      /^\n\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z The backup npm start scheduled \(BACKUP_SCHEDULE in config\.env\):\nStarting backup\.\.\.\./,
+    );
+    expect(run.backupLog).toContain("Backup completed successfully");
+    expect(run.nodeArguments[1]).toBe("0");
+  });
+
+  test("the log is added to, and starts again as backup.log.1 past a megabyte", () => {
+    const kept = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      files: { "Backups/backup.log": "the night before\n" },
+    });
+
+    expect(kept.backupLog.startsWith("the night before\n\n")).toBe(true);
+
+    const rotated = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      files: { "Backups/backup.log": "x".repeat(1048577) },
+    });
+
+    expect(rotated.backups).toContain("backup.log.1");
+    expect(rotated.backupLog.startsWith("\n")).toBe(true);
+  });
+
+  test("a log it cannot write never stops the run before it has told OneUptime", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      // A folder where the log goes: every write to it fails, as on a full disk.
+      files: { "Backups/backup.log/kept": "" },
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.databaseCommand).toMatch(/pg_dump\b/);
+    expect(run.nodeArguments[1]).toBe("0");
+  });
+
+  test("a scheduled run leaves 2 GB free on the disk besides its dump: refused, nothing written, and OneUptime told it failed for lack of disk space", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      files: tenKilobytes,
+      env: { STUB_DF_AVAILABLE_KB: String(GB_IN_KB) },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.databaseCommand).not.toMatch(/pg_dump\b/);
+    expect(run.backupLog).toContain("Backup refused: ");
+    expect(run.backupLog).toContain(
+      `has 1.0 GB free, and the last dump, ${lastDump}, is 10.0 KB, so the next one needs about 12.0 KB: its size and a fifth more, and a scheduled backup leaves 2.0 GB free on the disk besides`,
+    );
+    expect(run.backups).toEqual(["backup.log", lastDump]);
+    expect(run.nodeArguments.slice(1)).toEqual([
+      "1",
+      expect.stringMatching(/\/Backups\/db-.*\.backup$/),
+      "--clickhouse=skipped",
+      "--offsite=skipped",
+      "--refused=no-room",
+    ]);
+  });
+
+  test("the same room is enough for a run by hand, which keeps no more than its dump needs", () => {
+    const run = runScript(BACKUP_PATH, {
+      files: tenKilobytes,
+      env: { STUB_DF_AVAILABLE_KB: String(GB_IN_KB) },
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.nodeArguments).not.toContain("--refused=no-room");
+  });
+
+  test("on a disk smaller than 20 GB, a tenth of it is kept free", () => {
+    const smallDisk = { STUB_DF_TOTAL_KB: String(10 * GB_IN_KB) };
+    const enough = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      files: tenKilobytes,
+      env: Object.assign(
+        { STUB_DF_AVAILABLE_KB: String(GB_IN_KB + 12) },
+        smallDisk,
+      ),
+    });
+    const short = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      files: tenKilobytes,
+      env: Object.assign({ STUB_DF_AVAILABLE_KB: String(GB_IN_KB) }, smallDisk),
+    });
+
+    expect(enough.status).toBe(0);
+    expect(short.status).toBe(1);
+    expect(short.backupLog).toContain(
+      "and a scheduled backup leaves 1.0 GB free on the disk besides",
+    );
+  });
+
+  test("before its first dump, a scheduled run goes by the database's size", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      env: {
+        STUB_DF_AVAILABLE_KB: String(6 * GB_IN_KB),
+        STUB_PG_DATABASE_SIZE: String(5 * 1024 * 1024 * 1024),
+      },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.backupLog).toContain(
+      "has 6.0 GB free, and the database is 5.0 GB, which its first dump could need, and a scheduled backup leaves 2.0 GB free on the disk besides",
+    );
+    expect(run.nodeArguments).toContain("--refused=no-room");
+
+    const roomy = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      env: {
+        STUB_DF_AVAILABLE_KB: String(8 * GB_IN_KB),
+        STUB_PG_DATABASE_SIZE: String(5 * 1024 * 1024 * 1024),
+      },
+    });
+
+    expect(roomy.status).toBe(0);
+  });
+
+  test("a scheduled run asks PostgreSQL first, as the night a server was off is backed up when it boots; a run by hand does not", () => {
+    const asksFirst = (run) => {
+      const asked = run.calls.findIndex((call) => {
+        return call.includes("--command=SELECT 1");
+      });
+      const dumped = run.calls.findIndex((call) => {
+        return /\/usr\/bin\/pg_dump /.test(call);
+      });
+
+      return asked !== -1 && asked < dumped;
+    };
+
+    expect(asksFirst(runScript(BACKUP_PATH, { args: ["--scheduled"] }))).toBe(
+      true,
+    );
+    expect(asksFirst(runScript(BACKUP_PATH))).toBe(false);
+  });
+
+  test("a failed dump is not a refusal: OneUptime is told it failed, not why", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      env: { STUB_DUMP: "fail" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.nodeArguments).not.toContain("--refused=no-room");
+  });
+
+  const flock = spawnSync("bash", ["--norc", "-c", "command -v flock"], {
+    encoding: "utf8",
+  }).stdout.trim();
+
+  (flock ? test : test.skip)(
+    "one backup at a time: a run while another holds the script is not started",
+    () => {
+      const run = runScript(BACKUP_PATH, {
+        wrap: [flock, "-n", "backup.sh"],
+      });
+
+      expect(run.status).toBe(1);
+      expect(run.stdout).toContain(
+        "Backup not started: another backup of this OneUptime is running.",
+      );
+      expect(run.databaseCommand).not.toMatch(/pg_dump\b/);
+      expect(run.nodeArguments).toEqual([]);
+    },
+  );
+});
+
+/*
+ * #12899: with BACKUP_OFFSITE_DESTINATION set, each good dump is copied off
+ * the server - to S3 or storage that speaks S3, over SFTP, or to a mounted
+ * folder - by rclone, in a container of its pinned image; the copy's size is
+ * checked against the dump's, and the copies there made more than
+ * BACKUP_KEEP_DAYS days before it are deleted, never the newest. A copy that
+ * fails leaves the backup as it is, ends the run with an error, and is
+ * reported apart from the backup, which succeeded. No key is ever on a
+ * command line, or in what the run prints.
+ */
+describe("backup.sh copies each backup off the server (#12899)", () => {
+  const S3 = [
+    "BACKUP_OFFSITE_DESTINATION=s3://my-bucket/oneuptime",
+    "BACKUP_OFFSITE_ACCESS_KEY_ID=AKIAOFFSITEEXAMPLE",
+    "BACKUP_OFFSITE_SECRET_ACCESS_KEY=offsite/secret+key",
+    "BACKUP_OFFSITE_REGION=eu-west-1",
+  ];
+  const KEYS = ["AKIAOFFSITEEXAMPLE", "offsite/secret+key"];
+  const hasOpenssl =
+    spawnSync("bash", ["--norc", "-c", "command -v openssl"], {
+      encoding: "utf8",
+    }).stdout.trim() !== "";
+
+  // The dump the run made.
+  const dumpOf = (run) => {
+    return run.backups.find((name) => {
+      return DATED_DUMP_NAME.test(name);
+    });
+  };
+
+  // The files there, in `folder`, by name.
+  const copiedTo = (run, folder) => {
+    return Object.keys(run.remote)
+      .filter((file) => {
+        return file.startsWith(`${folder}/`);
+      })
+      .map((file) => {
+        return file.slice(folder.length + 1);
+      })
+      .sort();
+  };
+
+  // Every run of rclone's container.
+  const rcloneCalls = (run) => {
+    return run.calls.filter((call) => {
+      return call.includes(" rclone/rclone:");
+    });
+  };
+
+  // What the run printed, and every argument docker was given.
+  const shown = (run) => {
+    return `${run.stdout}\n${run.stderr}\n${run.backupLog || ""}`;
+  };
+
+  test("with BACKUP_OFFSITE_DESTINATION empty, nothing is copied, and the run is as it was", () => {
+    const run = runScript(BACKUP_PATH);
+
+    expect(run.status).toBe(0);
+    expect(rcloneCalls(run)).toEqual([]);
+    expect(run.stdout).not.toContain("off this server");
+    expect(run.stdout).toContain("Reminder: back up config.env");
+    expect(run.remote).toEqual({});
+    expect(run.nodeArguments.slice(3)).toEqual([
+      "--clickhouse=skipped",
+      "--offsite=skipped",
+    ]);
+  });
+
+  test("a bucket: the dump is there at its size, the run ends well, and OneUptime is told it was copied", () => {
+    const run = runScript(BACKUP_PATH, { extraConfig: S3 });
+    const dump = dumpOf(run);
+
+    expect(run.status).toBe(0);
+    expect(copiedTo(run, "my-bucket/oneuptime")).toEqual([dump]);
+    expect(run.remote[`my-bucket/oneuptime/${dump}`].toString()).toBe("PGDMP");
+    expect(run.backups).toContain(dump);
+    expect(run.stdout).toContain(
+      `Copying ${dump} off this server, to s3://my-bucket/oneuptime....`,
+    );
+    expect(run.stdout).toContain(
+      `Copied off this server: s3://my-bucket/oneuptime/${dump}, 5 bytes, the backup's size.`,
+    );
+    expect(run.nodeArguments.slice(1)).toEqual([
+      "0",
+      expect.stringMatching(/\/Backups\/db-.*\.backup$/),
+      "--clickhouse=skipped",
+      "--offsite=ok",
+    ]);
+  });
+
+  test("rclone runs in its pinned image, given its keys in its environment by name, never on a command line or in what the run prints", () => {
+    const run = runScript(BACKUP_PATH, { extraConfig: S3 });
+    const image =
+      /^BACKUP_OFFSITE_IMAGE="(rclone\/rclone:\d+\.\d+\.\d+)"$/m.exec(
+        read(OFFSITE_LIBRARY_PATH),
+      );
+
+    expect(image).not.toBeNull();
+    expect(rcloneCalls(run).length).toBeGreaterThan(0);
+
+    for (const call of rcloneCalls(run)) {
+      expect(call).toContain(` ${image[1]} --config=/dev/null `);
+      expect(call).toContain(" -e RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY ");
+    }
+
+    for (const key of KEYS) {
+      expect(run.databaseArguments.join("\n")).not.toContain(key);
+      expect(shown(run)).not.toContain(key);
+    }
+
+    expect(run.rcloneEnvironment.split("\n")).toEqual(
+      expect.arrayContaining([
+        "RCLONE_CONFIG_OFFSITE_TYPE=s3",
+        "RCLONE_CONFIG_OFFSITE_PROVIDER=AWS",
+        "RCLONE_CONFIG_OFFSITE_REGION=eu-west-1",
+        "RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID=AKIAOFFSITEEXAMPLE",
+        "RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY=offsite/secret+key",
+        "RCLONE_CONFIG_OFFSITE_NO_CHECK_BUCKET=true",
+      ]),
+    );
+    expect(run.rcloneEnvironment).not.toContain("ENV_AUTH");
+  });
+
+  test("with neither key, the server's instance role, which rclone reaches on the host's network", () => {
+    const run = runScript(BACKUP_PATH, {
+      extraConfig: ["BACKUP_OFFSITE_DESTINATION=s3://my-bucket"],
+    });
+
+    expect(run.status).toBe(0);
+    expect(copiedTo(run, "my-bucket")).toEqual([dumpOf(run)]);
+    expect(run.rcloneEnvironment).toContain(
+      "RCLONE_CONFIG_OFFSITE_ENV_AUTH=true",
+    );
+    expect(run.rcloneEnvironment).not.toContain("ACCESS_KEY_ID");
+
+    for (const call of rcloneCalls(run)) {
+      expect(call).toMatch(/^docker run --rm --net=host /);
+    }
+  });
+
+  test("storage that speaks S3, at BACKUP_OFFSITE_ENDPOINT", () => {
+    const run = runScript(BACKUP_PATH, {
+      extraConfig: S3.concat([
+        "BACKUP_OFFSITE_ENDPOINT=https://account.r2.cloudflarestorage.com",
+      ]),
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.rcloneEnvironment.split("\n")).toEqual(
+      expect.arrayContaining([
+        "RCLONE_CONFIG_OFFSITE_PROVIDER=Other",
+        "RCLONE_CONFIG_OFFSITE_ENDPOINT=https://account.r2.cloudflarestorage.com",
+      ]),
+    );
+  });
+
+  test("one key without the other is refused, and the copy reported as failed", () => {
+    const run = runScript(BACKUP_PATH, {
+      extraConfig: [
+        "BACKUP_OFFSITE_DESTINATION=s3://my-bucket/oneuptime",
+        "BACKUP_OFFSITE_ACCESS_KEY_ID=AKIAOFFSITEEXAMPLE",
+      ],
+    });
+
+    expect(run.status).toBe(1);
+    expect(rcloneCalls(run)).toEqual([]);
+    expect(run.stdout).toContain(
+      "BACKUP_OFFSITE_ACCESS_KEY_ID and BACKUP_OFFSITE_SECRET_ACCESS_KEY go together: set both, or neither to sign in as the server's instance role.",
+    );
+    expect(run.nodeArguments[1]).toBe("0");
+    expect(run.nodeArguments).toContain("--offsite=failed");
+  });
+
+  test("an upload that fails: the backup is kept and reported as made, the copy as failed, the run ends with an error, and rclone's words are shown without the keys", () => {
+    const run = runScript(BACKUP_PATH, {
+      extraConfig: S3,
+      env: { STUB_RCLONE_FAIL: "copyto" },
+    });
+    const dump = dumpOf(run);
+
+    expect(run.status).toBe(1);
+    expect(run.backups).toContain(dump);
+    expect(run.stdout).toContain("Backup completed successfully:");
+    expect(run.stderr).toContain(
+      "ERROR : copyto failed: AccessDenied for [hidden] and [hidden]",
+    );
+    expect(run.stdout).toContain(
+      "Copying the backup off this server failed: rclone could not write it to s3://my-bucket/oneuptime (what it said is above). The backup is still in ",
+    );
+
+    for (const key of KEYS) {
+      expect(shown(run)).not.toContain(key);
+    }
+
+    expect(run.remote).toEqual({});
+    expect(run.nodeArguments.slice(1)).toEqual([
+      "0",
+      expect.stringMatching(/\/Backups\/db-.*\.backup$/),
+      "--clickhouse=skipped",
+      "--offsite=failed",
+    ]);
+  });
+
+  test("a copy that is not the dump's size is a copy that failed", () => {
+    const run = runScript(BACKUP_PATH, {
+      extraConfig: S3,
+      env: { STUB_RCLONE_SHORT: "true" },
+    });
+    const dump = dumpOf(run);
+
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain(
+      `Copying the backup off this server failed: s3://my-bucket/oneuptime/${dump} is 2 bytes, and the backup 5.`,
+    );
+    expect(run.nodeArguments).toContain("--offsite=failed");
+  });
+
+  test("after a good copy, the copies there made more than BACKUP_KEEP_DAYS days before it are deleted; newer ones, the copy just made and files backup.sh did not name are kept", () => {
+    const old = dumpName(daysAgo(20), "18.2.0");
+    const oldConfig = old
+      .replace(/^db-/, "config-")
+      .replace(/\.backup$/, ".env.enc");
+    const recent = dumpName(daysAgo(3), "18.2.0");
+    // Dated after this run: a clock ahead of this one's.
+    const later = dumpName(daysAgo(-2), "18.3.0");
+    const run = runScript(BACKUP_PATH, {
+      extraConfig: S3,
+      remote: {
+        [`my-bucket/oneuptime/${old}`]: "PGDMP",
+        [`my-bucket/oneuptime/${oldConfig}`]: "Salted__",
+        [`my-bucket/oneuptime/${recent}`]: "PGDMP",
+        [`my-bucket/oneuptime/${later}`]: "PGDMP",
+        // Named as backup.sh named dumps before #12903: no date to go by.
+        "my-bucket/oneuptime/db-17.backup": "PGDMP",
+        "my-bucket/oneuptime/notes.txt": "the operator's",
+      },
+    });
+    const dump = dumpOf(run);
+
+    expect(run.status).toBe(0);
+    expect(copiedTo(run, "my-bucket/oneuptime")).toEqual(
+      [dump, recent, later, "db-17.backup", "notes.txt"].sort(),
+    );
+    expect(run.stdout).toContain(
+      `Deleted s3://my-bucket/oneuptime/${old}: from more than BACKUP_KEEP_DAYS (14) days before this backup.`,
+    );
+    expect(run.stdout).toContain(
+      `Deleted s3://my-bucket/oneuptime/${oldConfig}: from more than BACKUP_KEEP_DAYS (14) days before this backup.`,
+    );
+  });
+
+  test("BACKUP_KEEP_DAYS=0 keeps every copy there, and a copy that failed deletes none", () => {
+    const old = dumpName(daysAgo(400), "17.0.0");
+    const remote = { [`my-bucket/oneuptime/${old}`]: "PGDMP" };
+    const keepAll = runScript(BACKUP_PATH, {
+      extraConfig: S3.concat(["BACKUP_KEEP_DAYS=0"]),
+      remote: remote,
+    });
+    const failed = runScript(BACKUP_PATH, {
+      extraConfig: S3,
+      remote: remote,
+      env: { STUB_RCLONE_FAIL: "copyto" },
+    });
+
+    expect(keepAll.status).toBe(0);
+    expect(copiedTo(keepAll, "my-bucket/oneuptime")).toEqual(
+      [old, dumpOf(keepAll)].sort(),
+    );
+    expect(failed.status).toBe(1);
+    expect(copiedTo(failed, "my-bucket/oneuptime")).toEqual([old]);
+  });
+
+  test("a dump that failed is not copied: the copy is skipped, and the dump's failure is what is said", () => {
+    const run = runScript(BACKUP_PATH, {
+      extraConfig: S3,
+      env: { STUB_DUMP: "fail" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(rcloneCalls(run)).toEqual([]);
+    expect(run.nodeArguments[1]).toBe("1");
+    expect(run.nodeArguments).toContain("--offsite=skipped");
+  });
+
+  (hasOpenssl ? test : test.skip)(
+    "config.env, when asked for: encrypted with BACKUP_OFFSITE_PASSPHRASE beside the dump, read back with the command the run prints, and the passphrase on no command line",
+    () => {
+      const passphrase = "correct horse battery staple";
+      const run = runScript(BACKUP_PATH, {
+        extraConfig: S3.concat([
+          "BACKUP_OFFSITE_INCLUDE_CONFIG=true",
+          `BACKUP_OFFSITE_PASSPHRASE=${passphrase}`,
+        ]),
+      });
+      const dump = dumpOf(run);
+      const configCopy = dump
+        .replace(/^db-/, "config-")
+        .replace(/\.backup$/, ".env.enc");
+      const encrypted = run.remote[`my-bucket/oneuptime/${configCopy}`];
+
+      expect(run.status).toBe(0);
+      expect(copiedTo(run, "my-bucket/oneuptime")).toEqual(
+        [configCopy, dump].sort(),
+      );
+      expect(run.stdout).toContain(
+        `Copied config.env off this server, encrypted with BACKUP_OFFSITE_PASSPHRASE: s3://my-bucket/oneuptime/${configCopy}. To read it: openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 600000 -in ${configCopy} -out config.env`,
+      );
+      // The reminder to copy config.env yourself is left out: it is copied.
+      expect(run.stdout).not.toContain("Reminder: back up config.env");
+      expect(encrypted.toString("latin1")).not.toContain("DATABASE_PASSWORD");
+      expect(run.databaseArguments.join("\n")).not.toContain(passphrase);
+      expect(shown(run)).not.toContain(passphrase);
+
+      const decrypted = spawnSync(
+        "openssl",
+        [
+          "enc",
+          "-d",
+          "-aes-256-cbc",
+          "-md",
+          "sha256",
+          "-pbkdf2",
+          "-iter",
+          "600000",
+          "-pass",
+          "env:PASSPHRASE",
+        ],
+        {
+          input: encrypted,
+          env: Object.assign({}, process.env, { PASSPHRASE: passphrase }),
+        },
+      );
+
+      expect(decrypted.status).toBe(0);
+      expect(decrypted.stdout.toString()).toContain(
+        "DATABASE_PASSWORD=notarealpassword",
+      );
+      expect(decrypted.stdout.toString()).toContain(
+        "BACKUP_OFFSITE_DESTINATION=s3://my-bucket/oneuptime",
+      );
+    },
+  );
+
+  test("config.env asked for without a passphrase: not copied, and said; the dump is, and the copy is reported as failed", () => {
+    const run = runScript(BACKUP_PATH, {
+      extraConfig: S3.concat(["BACKUP_OFFSITE_INCLUDE_CONFIG=true"]),
+    });
+
+    expect(run.status).toBe(1);
+    expect(copiedTo(run, "my-bucket/oneuptime")).toEqual([dumpOf(run)]);
+    expect(run.stdout).toContain(
+      "config.env was not copied off this server: BACKUP_OFFSITE_INCLUDE_CONFIG is true, and BACKUP_OFFSITE_PASSPHRASE, the passphrase it is encrypted with, is empty.",
+    );
+    expect(run.nodeArguments).toContain("--offsite=failed");
+  });
+
+  test("SFTP: signed in with the user's key, the server known by known_hosts, both mounted read-only", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-home-"));
+
+    try {
+      fs.mkdirSync(path.join(home, ".ssh"));
+      fs.writeFileSync(path.join(home, ".ssh", "id_ed25519"), "KEY");
+      fs.writeFileSync(
+        path.join(home, ".ssh", "known_hosts"),
+        "[nas.example.com]:2222 ssh-ed25519 AAAA\n",
+      );
+
+      const run = runScript(BACKUP_PATH, {
+        extraConfig: [
+          "BACKUP_OFFSITE_DESTINATION=sftp://backup@nas.example.com:2222/srv/oneuptime",
+        ],
+        env: { HOME: home },
+      });
+      const dump = dumpOf(run);
+
+      expect(run.status).toBe(0);
+      expect(copiedTo(run, "srv/oneuptime")).toEqual([dump]);
+      expect(run.stdout).toContain(
+        `Copied off this server: sftp://backup@nas.example.com:2222/srv/oneuptime/${dump}, 5 bytes, the backup's size.`,
+      );
+      expect(run.rcloneEnvironment.split("\n")).toEqual(
+        expect.arrayContaining([
+          "RCLONE_CONFIG_OFFSITE_TYPE=sftp",
+          "RCLONE_CONFIG_OFFSITE_HOST=nas.example.com",
+          "RCLONE_CONFIG_OFFSITE_USER=backup",
+          "RCLONE_CONFIG_OFFSITE_PORT=2222",
+          "RCLONE_CONFIG_OFFSITE_KEY_FILE=/run/offsite/key",
+          "RCLONE_CONFIG_OFFSITE_KNOWN_HOSTS_FILE=/run/offsite/known_hosts",
+        ]),
+      );
+      expect(run.databaseArguments).toEqual(
+        expect.arrayContaining([
+          `--volume=${home}/.ssh/id_ed25519:/run/offsite/key:ro`,
+          `--volume=${home}/.ssh/known_hosts:/run/offsite/known_hosts:ro`,
+        ]),
+      );
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("SFTP to a server known_hosts does not hold yet: nothing is sent, and the run says how to add it", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-home-"));
+
+    try {
+      fs.mkdirSync(path.join(home, ".ssh"));
+      fs.writeFileSync(path.join(home, ".ssh", "id_ed25519"), "KEY");
+
+      const run = runScript(BACKUP_PATH, {
+        extraConfig: [
+          "BACKUP_OFFSITE_DESTINATION=sftp://backup@nas.example.com/srv/oneuptime",
+        ],
+        env: { HOME: home },
+      });
+
+      expect(run.status).toBe(1);
+      expect(rcloneCalls(run)).toEqual([]);
+      expect(run.stdout).toContain(
+        `${home}/.ssh/known_hosts is not there to say which server nas.example.com is. Connect to it once with ssh -p 22 backup@nas.example.com, which writes its key there, and run the backup again.`,
+      );
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("a destination with a password in it is refused, and the password never shown", () => {
+    const run = runScript(BACKUP_PATH, {
+      extraConfig: [
+        "BACKUP_OFFSITE_DESTINATION=sftp://backup:hunter2@nas.example.com/srv",
+      ],
+    });
+
+    expect(run.status).toBe(1);
+    expect(rcloneCalls(run)).toEqual([]);
+    expect(run.stdout).toContain(
+      "BACKUP_OFFSITE_DESTINATION has a password in it, so it was not read",
+    );
+    expect(shown(run)).not.toContain("hunter2");
+    expect(run.nodeArguments[1]).toBe("0");
+    expect(run.nodeArguments).toContain("--offsite=failed");
+  });
+
+  test("a destination it cannot copy to is refused, and not shown", () => {
+    const run = runScript(BACKUP_PATH, {
+      extraConfig: [
+        "BACKUP_OFFSITE_DESTINATION=ftp://user:pa55@ftp.example.com/x",
+      ],
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain(
+      "BACKUP_OFFSITE_DESTINATION is not a place npm run backup can copy to: it takes s3://<bucket>/<folder>, sftp://<user>@<host>/<folder>, or the absolute path of a folder, such as /mnt/nas/oneuptime.",
+    );
+    expect(shown(run)).not.toContain("pa55");
+  });
+
+  test("a folder on this server: copied there, as the user that backs up", () => {
+    const nas = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-nas-"));
+
+    try {
+      const run = runScript(BACKUP_PATH, {
+        extraConfig: [`BACKUP_OFFSITE_DESTINATION=${nas}/`],
+      });
+
+      expect(run.status).toBe(0);
+      expect(fs.readdirSync(nas)).toEqual([dumpOf(run)]);
+      expect(run.stdout).toContain(`Copied off this server: ${nas}/`);
+      expect(run.databaseArguments).toEqual(
+        expect.arrayContaining([
+          `--volume=${nas}:/offsite`,
+          `--user=${process.getuid()}:${process.getgid()}`,
+        ]),
+      );
+    } finally {
+      fs.rmSync(nas, { recursive: true, force: true });
+    }
+  });
+
+  test("a folder that is not there: nothing is copied, and the run says to mount it", () => {
+    const run = runScript(BACKUP_PATH, {
+      extraConfig: [
+        "BACKUP_OFFSITE_DESTINATION=/nonexistent/oneuptime-offsite-test",
+      ],
+    });
+
+    expect(run.status).toBe(1);
+    expect(rcloneCalls(run)).toEqual([]);
+    expect(run.stdout).toContain(
+      "BACKUP_OFFSITE_DESTINATION is /nonexistent/oneuptime-offsite-test, which is not a folder on this server: mount the share there, or make the folder, and run the backup again.",
+    );
+  });
+});
+
+/*
+ * #12899: npm run doctor tries the destination before a night's copy does:
+ * Scripts/Install/BackupOffsite.sh --test writes, reads, lists and deletes
+ * a test file there, as the Enterprise Edition's destination test does.
+ */
+describe("Scripts/Install/BackupOffsite.sh --test (#12899)", () => {
+  const S3 = [
+    "BACKUP_OFFSITE_DESTINATION=s3://my-bucket/oneuptime",
+    "BACKUP_OFFSITE_ACCESS_KEY_ID=AKIAOFFSITEEXAMPLE",
+    "BACKUP_OFFSITE_SECRET_ACCESS_KEY=offsite/secret+key",
+  ];
+
+  const tryDestination = (extraConfig, env) => {
+    return runScript(BACKUP_PATH, {
+      runPath: "Scripts/Install/BackupOffsite.sh",
+      args: ["--test"],
+      extraConfig: extraConfig,
+      env: env,
+    });
+  };
+
+  // rclone's commands, in the order they ran.
+  const commandsOf = (run) => {
+    return run.calls
+      .map((call) => {
+        return / rclone\/rclone:\S+ --config=\/dev\/null (\S+)/.exec(call);
+      })
+      .filter(Boolean)
+      .map((match) => {
+        return match[1];
+      });
+  };
+
+  test("it writes, reads, lists and deletes a test file there, says so, and leaves nothing behind", () => {
+    const run = tryDestination(S3);
+
+    expect(run.status).toBe(0);
+    expect(commandsOf(run)).toEqual(["rcat", "cat", "lsf", "deletefile"]);
+    expect(run.stdout).toContain(
+      "npm run backup wrote, read, listed and deleted a test file at s3://my-bucket/oneuptime.",
+    );
+    expect(run.remote).toEqual({});
+    expect(run.nodeArguments).toEqual([]);
+    expect(run.databaseCommand).not.toMatch(/pg_dump\b/);
+  });
+
+  test("a write that fails: 1, with rclone's words, without the keys", () => {
+    const run = tryDestination(S3, { STUB_RCLONE_FAIL: "rcat" });
+
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain(
+      "npm run backup could not write a test file to s3://my-bucket/oneuptime (what rclone said is above).",
+    );
+    expect(run.stderr).toContain("AccessDenied for [hidden] and [hidden]");
+    expect(`${run.stdout}${run.stderr}`).not.toContain("offsite/secret+key");
+  });
+
+  test("a delete that fails: 1, and it names the test file left there", () => {
+    const run = tryDestination(S3, { STUB_RCLONE_FAIL: "deletefile" });
+
+    expect(run.status).toBe(1);
+    expect(run.stdout).toMatch(
+      /could not delete its test file at s3:\/\/my-bucket\/oneuptime, as it does to delete copies older than BACKUP_KEEP_DAYS \(what rclone said is above\)\. Delete oneuptime-offsite-test-\S+\.txt there\./,
+    );
+  });
+
+  test("config.env asked for without a passphrase: 1, though the destination takes files", () => {
+    const run = tryDestination(
+      S3.concat(["BACKUP_OFFSITE_INCLUDE_CONFIG=true"]),
+    );
+
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain(
+      "npm run backup can copy backups to s3://my-bucket/oneuptime, but not config.env: BACKUP_OFFSITE_INCLUDE_CONFIG is true, and BACKUP_OFFSITE_PASSPHRASE, the passphrase it is encrypted with, is empty.",
+    );
+  });
+
+  test("a destination it cannot read: 1, before anything is sent", () => {
+    const run = tryDestination(["BACKUP_OFFSITE_DESTINATION=s3://"]);
+
+    expect(run.status).toBe(1);
+    expect(commandsOf(run)).toEqual([]);
+    expect(run.stdout).toContain(
+      "BACKUP_OFFSITE_DESTINATION is not s3://<bucket>/<folder>",
+    );
+  });
+});
+
+describe("restore.sh runs from its own folder (#12897)", () => {
+  test("a backup named by a path is read from where it was started; the rest is the installation's", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      skipDumpFixture: true,
+      from: "Backups",
+      args: ["./db-2026-12-01T0215Z-v18.3.0.backup"],
+      files: { "Backups/db-2026-12-01T0215Z-v18.3.0.backup": "PGDMP" },
+      env: { STUB_APP_VERSION: "18.3.0" },
+    });
+
+    expect(run.stdout).toContain("db-2026-12-01T0215Z-v18.3.0.backup");
+    expect(run.status).toBe(0);
+    expect(
+      run.calls.some((call) => {
+        return RESTORE_INTO.test(call);
+      }),
+    ).toBe(true);
   });
 });
 

@@ -61,7 +61,7 @@ npm run update
 helm repo update
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
-Gebruik uw eigen releasenaam en waardenbestand. De chart voert de databasemigraties uit in een eigen Job voordat de nieuwe pods verkeer afhandelen.
+Gebruik uw eigen releasenaam en waardenbestand. De chart voert de databasemigraties uit in een eigen Job voordat de nieuwe pods verkeer afhandelen. `helm upgrade` weigert een upgrade die een hoofdversie overslaat, en de migratie-Job ook: neem om de beurt de nieuwste chart van elke hoofdversie, met `--version`. Wilt u er toch een overslaan, stel dan met een back-up die u hebt gecontroleerd `migrate.allowMajorSkip: true` in voor die upgrade.
 :::
 
 ### Controleer de nieuwe versie
@@ -73,6 +73,28 @@ kubectl get pods -n <namespace>
 ```
 
 Controleer daarna opnieuw uw versie, zoals in de eerste stap. Hebt u uw doelversie nog niet bereikt, ga dan terug naar [Maak een back-up van uw gegevens](#maak-een-back-up-van-uw-gegevens) en ga naar de volgende hoofdversie.
+:::
+
+### Run the migrations again
+
+A new version brings your database up to date with migrations. When one fails, or they do not finish, **Admin Dashboard → OneUptime Health** says so, with the error. Fix what the error names, then run the migrations again:
+
+:::tabs
+@tab Docker Compose
+The app runs the migrations as it starts. Read its log, then restart OneUptime:
+```bash
+npm run logs --services=app
+npm stop
+npm start
+```
+@tab Kubernetes
+A Job of the chart's runs the migrations, once for each `helm upgrade`, so restarting the pods does not run them again. Read the Job's log, delete the Job, and upgrade the release again with the values and the chart version it runs:
+```bash
+kubectl logs -n <namespace> -l app=<release>-migrate --prefix --tail=-1
+kubectl delete job -n <namespace> -l app=<release>-migrate
+helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart version> --reset-then-reuse-values
+```
+`helm list -n <namespace>` shows the release and its chart, such as `oneuptime-18.4.0` for version `18.4.0`. Under Argo CD, delete the Job and sync. With `migrate.enabled: false` the pods run the migrations as they start: restart them instead.
 :::
 
 ### De notities voor uw versie vinden

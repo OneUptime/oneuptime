@@ -61,7 +61,7 @@ npm run update
 helm repo update
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
-자신의 릴리스 이름과 값 파일을 사용하십시오. 차트는 새 Pod가 트래픽을 처리하기 전에 별도의 Job에서 데이터베이스 마이그레이션을 실행합니다.
+자신의 릴리스 이름과 값 파일을 사용하십시오. 차트는 새 Pod가 트래픽을 처리하기 전에 별도의 Job에서 데이터베이스 마이그레이션을 실행합니다. `helm upgrade`는 메이저 버전을 건너뛰는 업그레이드를 거부하며, 마이그레이션 Job도 마찬가지입니다. 각 메이저 버전의 최신 차트를 `--version`으로 차례로 적용하십시오. 그래도 건너뛰려면, 확인한 백업을 갖춘 상태에서 해당 업그레이드에 한해 `migrate.allowMajorSkip: true`를 설정하십시오.
 :::
 
 ### 새 버전 확인하기
@@ -73,6 +73,28 @@ kubectl get pods -n <namespace>
 ```
 
 그런 다음 첫 단계처럼 버전을 다시 확인하십시오. 아직 목표 버전에 도달하지 않았다면 [데이터 백업하기](#데이터-백업하기) 로 돌아가 다음 메이저 버전으로 진행하십시오.
+:::
+
+### Run the migrations again
+
+A new version brings your database up to date with migrations. When one fails, or they do not finish, **Admin Dashboard → OneUptime Health** says so, with the error. Fix what the error names, then run the migrations again:
+
+:::tabs
+@tab Docker Compose
+The app runs the migrations as it starts. Read its log, then restart OneUptime:
+```bash
+npm run logs --services=app
+npm stop
+npm start
+```
+@tab Kubernetes
+A Job of the chart's runs the migrations, once for each `helm upgrade`, so restarting the pods does not run them again. Read the Job's log, delete the Job, and upgrade the release again with the values and the chart version it runs:
+```bash
+kubectl logs -n <namespace> -l app=<release>-migrate --prefix --tail=-1
+kubectl delete job -n <namespace> -l app=<release>-migrate
+helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart version> --reset-then-reuse-values
+```
+`helm list -n <namespace>` shows the release and its chart, such as `oneuptime-18.4.0` for version `18.4.0`. Under Argo CD, delete the Job and sync. With `migrate.enabled: false` the pods run the migrations as they start: restart them instead.
 :::
 
 ### 버전별 노트 찾기

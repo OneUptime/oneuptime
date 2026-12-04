@@ -16,12 +16,33 @@
 #   ./diagnose.sh                                # auto-detect namespace
 #   ./diagnose.sh -n my-namespace                # specify namespace
 #   ./diagnose.sh -n my-namespace -r my-release  # specify helm release name
+#   ./diagnose.sh --context staging              # a kubectl context, not the current one
 #   ./diagnose.sh --no-color                     # disable color output
 #   ./diagnose.sh --output report.txt            # custom report file
+#   ./diagnose.sh --exit-zero                    # exit 0 whatever it finds
 #
-# Requirements: kubectl with access to the cluster. jq and curl are optional.
+# Exit codes, the same as npm run doctor's on Docker Compose:
+#   0  every check ran, and none found anything CRITICAL
+#   1  something needs fixing: at least one CRITICAL finding
+#   2  it could not run its checks, or some of them (the summary lists
+#      those under COULD NOT CHECK): no kubectl, no cluster, or a
+#      permission Kubernetes did not give
+# With --exit-zero it exits 0 in each case. An option it does not know
+# still exits 2.
+#
+# Requirements: kubectl with access to the cluster, and bash 3.2 or later:
+# the /bin/bash macOS ships runs it. jq and curl are optional.
+# In OneUptime's namespace Kubernetes has to let you get and list pods,
+# pods/log, events, persistentvolumeclaims, horizontalpodautoscalers and
+# pod metrics, create pods/exec, and get the Secrets that hold the
+# databases' passwords. It names each check it skips for want of one, and
+# why. The chart's docs/troubleshooting.md has a Role that gives just that.
 # The script only runs read queries; it does not modify cluster state.
 
+# nounset catches typos. Before bash 4.4 it also refuses "${list[@]}" of an
+# empty array, so every array here is expanded as ${list[@]+"${list[@]}"}
+# (Tests/Ops/DiagnoseOldBash.test.js holds the script to that, and runs it
+# under bash 3.2 and 4.2).
 set -u
 set -o pipefail
 
@@ -31,21 +52,34 @@ set -o pipefail
 
 NAMESPACE=""
 RELEASE=""
+KUBE_CONTEXT=""
 USE_COLOR=1
 REPORT_FILE=""
 LOG_LOOKBACK_LINES=500
+EXIT_ZERO=0
 
+# The comment block at the top of this file, without its "# ".
 usage() {
-  sed -n '2,23p' "$0"
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
   exit 0
+}
+
+# An option's value, or a usage error when it has none.
+option_value() {
+  if [ $# -lt 2 ] || [ -z "$2" ]; then
+    echo "$1 needs a value. Run $0 --help for the options." >&2
+    exit 2
+  fi
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    -n|--namespace) NAMESPACE="$2"; shift 2 ;;
-    -r|--release)   RELEASE="$2"; shift 2 ;;
-    --output)       REPORT_FILE="$2"; shift 2 ;;
+    -n|--namespace) option_value "$@"; NAMESPACE="$2"; shift 2 ;;
+    -r|--release)   option_value "$@"; RELEASE="$2"; shift 2 ;;
+    --context)      option_value "$@"; KUBE_CONTEXT="$2"; shift 2 ;;
+    --output)       option_value "$@"; REPORT_FILE="$2"; shift 2 ;;
     --no-color)     USE_COLOR=0; shift ;;
+    --exit-zero)    EXIT_ZERO=1; shift ;;
     -h|--help)      usage ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -74,7 +108,8 @@ fi
 FINDINGS=()
 
 add_finding() {
-  # $1=severity (CRIT|WARN|INFO|OK)  $2=component  $3=message  $4=action
+  # $1=severity (CRIT|WARN|SKIP|INFO|OK)  $2=component  $3=message  $4=action
+  # SKIP is a check that could not run: the run then exits 2, not 0.
   FINDINGS+=("$1|$2|$3|$4")
 }
 
@@ -87,6 +122,7 @@ step()      { printf "%s\n" "$*"; }
 ok()        { printf "  ${C_GRN}OK${C_RST}    %s\n" "$*"; }
 warn()      { printf "  ${C_YEL}WARN${C_RST}  %s\n" "$*"; }
 crit()      { printf "  ${C_RED}CRIT${C_RST}  %s\n" "$*"; }
+skipped()   { printf "  ${C_YEL}SKIP${C_RST}  %s\n" "$*"; }
 info()      { printf "  ${C_DIM}info${C_RST}  %s\n" "$*"; }
 note()      { printf "  ${C_DIM}%s${C_RST}\n" "$*"; }
 
@@ -102,64 +138,311 @@ trap 'echo; echo "Report saved to: $REPORT_FILE"' EXIT
 require_kubectl() {
   if ! command -v kubectl >/dev/null 2>&1; then
     echo "ERROR: kubectl not found on PATH" >&2
-    exit 1
+    finish 2
   fi
-  if ! kubectl version --client=true --output=json >/dev/null 2>&1 && \
-     ! kubectl version --client >/dev/null 2>&1; then
+  if ! kube version --client=true --output=json >/dev/null 2>&1 && \
+     ! kube version --client >/dev/null 2>&1; then
     echo "ERROR: kubectl is not working" >&2
-    exit 1
+    finish 2
   fi
 }
 
-kc() { kubectl -n "$NAMESPACE" "$@"; }
+# Every kubectl call: with --context when one was given, and with nothing on
+# stdin, so a kubeconfig without credentials fails rather than waiting for a
+# user name nobody types.
+kube() {
+  if [ -n "$KUBE_CONTEXT" ]; then
+    kubectl --context "$KUBE_CONTEXT" "$@" </dev/null
+  else
+    kubectl "$@" </dev/null
+  fi
+}
 
-# Run a command inside a pod, suppress stderr unless it failed.
+kc() { kube -n "$NAMESPACE" "$@"; }
+
+# What kubectl said on stderr the last time a check kept it, so a check that
+# could not run can say why. start_kube_errors points it at a file of the
+# run's own; until then, and when the tests source this script, it is
+# /dev/null and the checks give no reason.
+KUBE_ERR_FILE=/dev/null
+WORK_DIR=""
+
+start_kube_errors() {
+  WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/oneuptime-diagnose.XXXXXX" 2>/dev/null) || WORK_DIR=""
+  if [ -n "$WORK_DIR" ]; then
+    KUBE_ERR_FILE="$WORK_DIR/kubectl-error"
+    trap 'rm -rf "$WORK_DIR"; echo; echo "Report saved to: $REPORT_FILE"' EXIT
+  fi
+}
+
+# The line of kubectl's last error that says why: its own error rather than
+# the client-go log lines, "Defaulted container" notices and warnings before
+# it, or else the last thing the command in the pod said.
+kube_error() {
+  local said
+  said=$(grep -E '^(Error from server|error: |Unable to connect to the server|The connection to the server)' "$KUBE_ERR_FILE" 2>/dev/null | tail -n 1)
+  if [ -z "$said" ]; then
+    said=$(grep -vE '^[IWEF][0-9]{4} |^Defaulted container|^Warning: |^command terminated with exit code|^[[:space:]]*$' "$KUBE_ERR_FILE" 2>/dev/null | tail -n 1)
+  fi
+  printf '%s' "$said" | cut -c1-300
+}
+
+# Run a command inside a pod; kubectl's stderr is kept for kube_error. Two
+# calls rather than an optional "-c <container>" array: before bash 4.4 an
+# empty array under set -u stops the script (#12805).
 kc_exec() {
   local pod="$1"; shift
-  local container_flag=()
   if [ -n "${EXEC_CONTAINER:-}" ]; then
-    container_flag=(-c "$EXEC_CONTAINER")
+    kube -n "$NAMESPACE" exec "$pod" -c "$EXEC_CONTAINER" -- "$@" 2>"$KUBE_ERR_FILE"
+  else
+    kube -n "$NAMESPACE" exec "$pod" -- "$@" 2>"$KUBE_ERR_FILE"
   fi
-  kubectl -n "$NAMESPACE" exec "$pod" "${container_flag[@]}" -- "$@" 2>/dev/null
 }
 
-# Return the first ready pod matching a label selector, or empty.
+# What Kubernetes lets this kubeconfig do in the namespace, as check_access
+# asked it: yes, no, or unknown when it would not say (and the check tries).
+# A check that meets a refusal it was not warned of sets its own to no.
+# Until check_access runs, and when the tests source this script,
+# everything is tried.
+ACCESS_EXEC=yes
+ACCESS_LOGS=yes
+ACCESS_EVENTS=yes
+ACCESS_PVCS=yes
+
+# What each needs, for the checks that skip without it.
+EXEC_CHECKS="OneUptime's own checks, the address people open, PostgreSQL, ClickHouse, Valkey, and how full their volumes are"
+LOGS_CHECKS="the app, worker and probe logs, nginx's access log, and the log of a container that stopped"
+EVENTS_CHECKS="the namespace's recent warning events"
+PVCS_CHECKS="the PersistentVolumeClaims, and how full they are"
+
+# Whether Kubernetes lets this kubeconfig do something in the namespace:
+# yes, no or unknown, from kubectl auth can-i <verb> <resource> [flags].
+can_i() {
+  local answer
+  answer=$(kube auth can-i "$@" -n "$NAMESPACE" 2>/dev/null)
+  case "$answer" in
+    yes*) echo yes ;;
+    no*)  echo no ;;
+    *)    echo unknown ;;
+  esac
+}
+
+# Whether kubectl's last error, as kube_error reads it, is Kubernetes saying
+# no: RBAC, or an admission policy that turns exec away.
+kube_refused() {
+  case "$(kube_error)" in
+    *"(Forbidden)"*) return 0 ;;
+  esac
+  return 1
+}
+
+# The kubectl command a person types against this cluster, for the commands
+# this suggests.
+kubectl_words() {
+  if [ -n "$KUBE_CONTEXT" ]; then
+    printf 'kubectl --context %s' "$KUBE_CONTEXT"
+  else
+    printf 'kubectl'
+  fi
+}
+
+# Kubernetes does not let this kubeconfig do something the checks need:
+# said once, in the summary, as checks that could not run, and which.
+# $1 = what it may not do ("exec into pods"), $2 = what to ask kubectl auth
+# can-i, $3 = the checks it leaves out, $4 = kubectl's refusal, when a
+# check met one rather than asking first.
+refused_access() {
+  local what="$1" asked="$2" checks="$3" why="${4:-}"
+  skipped "Kubernetes does not let you $what in $NAMESPACE${why:+ ($why)}, so these are not checked: $checks"
+  add_finding "SKIP" "access" \
+    "Kubernetes does not let you $what in namespace $NAMESPACE${why:+ ($why)}, so these were not checked: $checks" \
+    "Ask your cluster's admin to let you $what in $NAMESPACE (the Role in the chart's docs/troubleshooting.md gives all this script needs), then run it again. To see what you may do: $(kubectl_words) auth can-i $asked -n $NAMESPACE"
+}
+
+# What a check prints when Kubernetes did not let it run.
+not_allowed() {
+  skipped "Not checked: Kubernetes does not let you $1 in $NAMESPACE."
+}
+
+# A check's kubectl call failed, and not because Kubernetes refused it: said,
+# with kubectl's error, as a check that could not run. $1 = component,
+# $2 = what it could not do.
+could_not() {
+  local why
+  why=$(kube_error)
+  why="${why:-kubectl gave no reason}"
+  skipped "Could not $2: $why"
+  add_finding "SKIP" "$1" "Could not $2 ($why)" \
+    "Run this again. If it fails the same way, kubectl's error says what stopped it."
+}
+
+# A check that read an object with its error captured ($3, kubectl's first
+# line) could not read it, and not because it is not there: said as a check
+# that could not run, as could_not does. $1 = component, $2 = what it could
+# not read and what is left unchecked.
+could_not_read() {
+  local why="${3:-kubectl gave no reason}"
+  skipped "Could not read $2: $why"
+  add_finding "SKIP" "$1" "Could not read $2 ($why)" \
+    "Run this again. If kubectl's error says Kubernetes refused it, the Role in the chart's docs/troubleshooting.md gives all this script needs."
+}
+
+# The first pod of a label selector whose Ready condition is True, else the
+# first Running one, or empty. A pod in CrashLoopBackOff stays Running: the
+# checks that run in a pod run in a healthy replica when there is one.
 first_ready_pod() {
-  local selector="$1"
-  kc get pod -l "$selector" \
-    -o jsonpath='{range .items[?(@.status.phase=="Running")]}{.metadata.name}{"\n"}{end}' \
-    2>/dev/null | head -n1
+  local selector="$1" pods
+  pods=$(kc get pod -l "$selector" \
+    -o jsonpath='{range .items[?(@.status.phase=="Running")]}{.metadata.name}{range .status.conditions[?(@.type=="Ready")]}|{.status}{end}{"\n"}{end}' \
+    2>/dev/null)
+  {
+    printf '%s\n' "$pods" | grep '|True$'
+    printf '%s\n' "$pods"
+  } | grep -v '^$' | head -n 1 | cut -d '|' -f 1
 }
 
-# Get a secret value (b64 decoded) safely.
+# Get a secret value (b64 decoded) safely. Fails, with kubectl's error kept
+# for kube_error, when the Secret could not be read; a Secret without the
+# key reads as empty.
 secret_value() {
   local name="$1" key="$2"
-  kc get secret "$name" -o jsonpath="{.data.$key}" 2>/dev/null | base64 -d 2>/dev/null
+  local encoded
+  encoded=$(kc get secret "$name" -o jsonpath="{.data.$key}" 2>"$KUBE_ERR_FILE") || return 1
+  [ -n "$encoded" ] || return 0
+  b64decode "$encoded"
+}
+
+# Whether the Secret secret_value last failed on was not there, rather than
+# refused or out of reach.
+secret_not_found() {
+  kube_error | grep -q 'NotFound'
+}
+
+# Every macOS base64 decodes with --decode, as GNU's does; only macOS 13 and
+# later take -d. BusyBox's takes -d and no long option.
+b64decode() {
+  printf '%s' "$1" | base64 --decode 2>/dev/null || printf '%s' "$1" | base64 -d 2>/dev/null
 }
 
 # ---------------------------------------------------------------------------
 # Discovery
 # ---------------------------------------------------------------------------
 
+# Whether the cluster answers at all, before anything is asked of it: a VPN
+# that is down, an expired token or a context kubectl does not have would
+# otherwise read as no OneUptime there. $1 = the context, as printed.
+require_cluster() {
+  local ctx="$1" said
+  if kube get --raw /version --request-timeout=10s >/dev/null 2>"$KUBE_ERR_FILE"; then
+    return 0
+  fi
+  said=$(kube_error)
+  said="${said:-kubectl gave no reason}"
+  case "$said" in
+    *"context \""*"\" does not exist"*)
+      echo "ERROR: kubectl has no context named ${KUBE_CONTEXT}: $said" >&2
+      echo "kubectl config get-contexts lists the ones it has." >&2
+      ;;
+    *Unauthorized*|*"must be logged in"*|*"getting credentials"*|"error: EOF")
+      echo "ERROR: the cluster of context $ctx did not accept your credentials: $said" >&2
+      echo "Sign in to it again, or renew the token your kubeconfig holds, and run this again." >&2
+      ;;
+    *)
+      echo "ERROR: the cluster of context $ctx cannot be reached: $said" >&2
+      echo "Check that its address is right and reachable from here (a VPN, a bastion), and run this again." >&2
+      ;;
+  esac
+  finish 2
+}
+
+# The namespace OneUptime runs in, when -n named none: the one whose pods
+# carry OneUptime's label. With none, or more than one (staging beside
+# production), it stops and asks for -n rather than pick. When Kubernetes
+# does not let this kubeconfig list pods in every namespace, it looks in
+# the namespace of the context.
+find_namespace() {
+  local found why="" own="" count
+  if found=$(kube get pods -A -l appname=oneuptime \
+      -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' 2>"$KUBE_ERR_FILE"); then
+    found=$(printf '%s\n' "$found" | grep -v '^$' | sort -u)
+  else
+    why=$(kube_error)
+    own=$(kube config view --minify -o jsonpath='{..namespace}' 2>/dev/null)
+    own="${own:-default}"
+    # Read whole, not piped to grep -q: kubectl writes a line at a time, and
+    # one written after grep has quit fails the pipe under pipefail.
+    found=$(kube -n "$own" get pods -l appname=oneuptime -o name 2>/dev/null)
+    if [ -n "$found" ]; then
+      found="$own"
+      NAMESPACE_NOTE="the context's: Kubernetes does not let you list pods in every namespace"
+    fi
+  fi
+  count=$(printf '%s\n' "$found" | grep -c .)
+  if [ "$count" -gt 1 ]; then
+    echo "ERROR: OneUptime runs in more than one namespace:" >&2
+    printf '%s\n' "$found" | sed 's/^/  /' >&2
+    echo "Pass the one to check: ./diagnose.sh --namespace <name>" >&2
+    finish 2
+  fi
+  NAMESPACE="$found"
+  if [ -z "$NAMESPACE" ]; then
+    echo "ERROR: could not auto-detect OneUptime namespace." >&2
+    if [ -n "$why" ]; then
+      echo "Kubernetes did not let you list pods in every namespace ($why), and the context's namespace, $own, runs none of OneUptime's." >&2
+    fi
+    echo "Pass --namespace <name>." >&2
+    finish 2
+  fi
+}
+
+# Why the namespace is the one it is, when that is not plain.
+NAMESPACE_NOTE=""
+
+# What Kubernetes lets this kubeconfig do in the namespace, asked before any
+# check (kubectl auth can-i), so a check it may not run is skipped and named
+# rather than failing in silence. Nothing can be checked without listing
+# pods, so it stops there.
+check_access() {
+  if [ "$(can_i list pods)" = "no" ]; then
+    echo "ERROR: Kubernetes does not let you list pods in namespace $NAMESPACE, so nothing here can be checked." >&2
+    echo "Ask your cluster's admin for the Role in the chart's docs/troubleshooting.md, which gives all this script needs. To see what you may do: $(kubectl_words) auth can-i --list -n $NAMESPACE" >&2
+    finish 2
+  fi
+  ACCESS_EXEC=$(can_i create pods --subresource=exec)
+  ACCESS_LOGS=$(can_i get pods --subresource=log)
+  ACCESS_EVENTS=$(can_i list events)
+  ACCESS_PVCS=$(can_i list persistentvolumeclaims)
+
+  [ "$ACCESS_EXEC" = "no" ] && refused_access "exec into pods" "create pods --subresource=exec" "$EXEC_CHECKS"
+  [ "$ACCESS_LOGS" = "no" ] && refused_access "read pod logs" "get pods --subresource=log" "$LOGS_CHECKS"
+  [ "$ACCESS_EVENTS" = "no" ] && refused_access "list events" "list events" "$EVENTS_CHECKS"
+  [ "$ACCESS_PVCS" = "no" ] && refused_access "list PersistentVolumeClaims" "list persistentvolumeclaims" "$PVCS_CHECKS"
+  # Secrets are not asked about here: a Role may name the few it gives
+  # (resourceNames), which kubectl auth can-i get secrets answers no to.
+  # The PostgreSQL, ClickHouse and Valkey checks each say whether they could
+  # read their password, and what kubectl said when they could not.
+  return 0
+}
+
 discover() {
   section "Discovery"
   require_kubectl
 
   local ctx
-  ctx=$(kubectl config current-context 2>/dev/null || echo "unknown")
+  if [ -n "$KUBE_CONTEXT" ]; then
+    ctx="$KUBE_CONTEXT"
+  else
+    ctx=$(kube config current-context 2>/dev/null || echo "unknown")
+  fi
   step "kube context : $ctx"
   step "started at   : $TS"
+  step "bash         : ${BASH_VERSION}"
+  require_cluster "$ctx"
 
   if [ -z "$NAMESPACE" ]; then
-    NAMESPACE=$(kubectl get pods -A -l appname=oneuptime \
-      -o jsonpath='{.items[0].metadata.namespace}' 2>/dev/null)
-    if [ -z "$NAMESPACE" ]; then
-      echo "ERROR: could not auto-detect OneUptime namespace." >&2
-      echo "Pass --namespace <name>." >&2
-      exit 1
-    fi
+    find_namespace
   fi
-  step "namespace    : $NAMESPACE"
+  step "namespace    : $NAMESPACE${NAMESPACE_NOTE:+ ($NAMESPACE_NOTE)}"
 
   if [ -z "$RELEASE" ]; then
     # Release name is the prefix of "<release>-app" pod's `app` label.
@@ -177,6 +460,7 @@ discover() {
   fi
   step "release      : $RELEASE"
   step "report file  : $REPORT_FILE"
+  check_access
 }
 
 # ---------------------------------------------------------------------------
@@ -186,7 +470,16 @@ discover() {
 check_pod_health() {
   section "Pod health"
   local all_pods
-  all_pods=$(kc get pods -l appname=oneuptime -o wide 2>/dev/null)
+  if ! all_pods=$(kc get pods -l appname=oneuptime -o wide 2>"$KUBE_ERR_FILE"); then
+    local why
+    why=$(kube_error)
+    why="${why:-kubectl gave no reason}"
+    skipped "Could not list the pods: $why"
+    add_finding "SKIP" "cluster" \
+      "Could not list OneUptime's pods in namespace $NAMESPACE ($why), so their health was not checked" \
+      "Run '$(kubectl_words) -n $NAMESPACE get pods' and fix what it says, then run this again."
+    return
+  fi
   if [ -z "$all_pods" ]; then
     crit "No OneUptime pods found in namespace $NAMESPACE."
     add_finding "CRIT" "cluster" \
@@ -195,54 +488,34 @@ check_pod_health() {
     return
   fi
   echo "$all_pods" | sed 's/^/    /'
+  read_events
 
-  # Pending pods.
+  # Pending pods no node was found for. (One with a node waits for its init
+  # containers, its image or its volumes: check_pod_signals says which.)
   local pending
   pending=$(kc get pods -l appname=oneuptime \
-    --field-selector=status.phase=Pending \
+    --field-selector=status.phase=Pending,spec.nodeName= \
     -o jsonpath='{range .items[*]}{.metadata.name}{" "}{end}' 2>/dev/null)
   if [ -n "$pending" ]; then
+    local scheduler
+    scheduler=$(latest_event Pod "${pending%% *}" FailedScheduling)
     crit "Pods stuck Pending: $pending"
     add_finding "CRIT" "scheduler" \
-      "Pods are Pending and not scheduled: $pending" \
+      "Pods are Pending and not scheduled: $pending${scheduler:+(the scheduler says: $scheduler)}" \
       "Run 'kubectl -n $NAMESPACE describe pod <name>' for each; common causes are insufficient CPU/memory in the cluster or PVCs that cannot bind. Add nodes or relax resource requests in values.yaml."
   fi
 
-  # CrashLoopBackOff / Error.
-  local bad
-  bad=$(kc get pods -l appname=oneuptime \
-    -o jsonpath='{range .items[*]}{.metadata.name}={.status.containerStatuses[*].state.waiting.reason}{"\n"}{end}' \
-    2>/dev/null | grep -E "CrashLoopBackOff|Error|ImagePullBackOff|CreateContainerConfigError" || true)
-  if [ -n "$bad" ]; then
-    crit "Pods in error state:"
-    echo "$bad" | sed 's/^/      /'
-    add_finding "CRIT" "pods" \
-      "Pods in CrashLoopBackOff or error state" \
-      "Run 'kubectl -n $NAMESPACE logs <pod> --previous' and 'kubectl -n $NAMESPACE describe pod <pod>'. CrashLoopBackOff typically means missing config/secret, failed migration, or a database the app cannot reach."
-  fi
-
-  # Restart counts and OOMKilled.
-  local restarts_out
-  restarts_out=$(kc get pods -l appname=oneuptime \
-    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.containerStatuses[0].restartCount}{" "}{.status.containerStatuses[0].lastState.terminated.reason}{"\n"}{end}' \
-    2>/dev/null)
-  while IFS=' ' read -r pod restarts last_reason; do
-    [ -z "$pod" ] && continue
-    if [ "${restarts:-0}" -ge 5 ]; then
-      warn "$pod restarted ${restarts} times (last: ${last_reason:-unknown})"
-      if [ "${last_reason:-}" = "OOMKilled" ]; then
-        add_finding "CRIT" "$pod" \
-          "OOMKilled — container memory limit too low (restarted ${restarts}x)" \
-          "Raise the container's memory limit in values.yaml for this component and run 'helm upgrade'. For clickhouse/postgresql/valkey, also raise the JVM/buffer-cache settings if applicable."
-      else
-        add_finding "WARN" "$pod" \
-          "Restarted ${restarts} times (last reason: ${last_reason:-unknown})" \
-          "Check 'kubectl -n $NAMESPACE logs $pod --previous' and 'kubectl -n $NAMESPACE describe pod $pod' for the termination cause."
-      fi
-    fi
-  done <<< "$restarts_out"
+  # Containers and init containers that cannot start, restarts and
+  # OOMKilled, pods Running but not Ready, evictions and volumes that would
+  # not mount, in every pod of the namespace; then the nodes they run on.
+  check_pod_signals
+  check_node_conditions
 
   # Recent events that look bad.
+  if [ "$ACCESS_EVENTS" = "no" ]; then
+    not_allowed "list events"
+    return
+  fi
   local events
   events=$(kc get events --sort-by=.lastTimestamp 2>/dev/null \
     | grep -E "Warning|Error|Failed|Evicted|FailedScheduling|OOM" \
@@ -263,6 +536,11 @@ ENCRYPTION_SECRET_MISMATCH_LINE="ENCRYPTION_SECRET is not the key this database 
 # The pods that are not running well - not ready, restarted, or failed (a
 # Job's) - whose log, or whose log before their last restart, says so.
 check_encryption_secret_logs() {
+  # Without leave to read logs, check_access has said what is not checked.
+  if [ "$ACCESS_LOGS" = "no" ]; then
+    return
+  fi
+
   local pods
   pods=$(kc get pods -l appname=oneuptime \
     -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{" "}{.status.containerStatuses[0].ready}{" "}{.status.containerStatuses[0].restartCount}{"\n"}{end}' \
@@ -291,6 +569,449 @@ check_encryption_secret_logs() {
   fi
 }
 
+# Seconds since 1970 of a time as the API server writes it, in UTC
+# ("2026-12-04T10:00:00Z", or with fractions of a second), in bash
+# arithmetic alone: date reads such a time differently on GNU, macOS and
+# BusyBox. Prints nothing for anything else.
+iso_epoch() {
+  local t="${1%%.*}"
+  t="${t%Z}"
+  case "$t" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]) ;;
+    *) return 0 ;;
+  esac
+  local y m d era yoe doy
+  y=$((10#${t:0:4})); m=$((10#${t:5:2})); d=$((10#${t:8:2}))
+  # Days from 1970-01-01 (Howard Hinnant's days_from_civil).
+  if [ "$m" -le 2 ]; then
+    y=$((y - 1))
+  fi
+  era=$((y / 400))
+  yoe=$((y - era * 400))
+  doy=$(( (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1 ))
+  echo $(( (era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468) * 86400 \
+    + 10#${t:11:2} * 3600 + 10#${t:14:2} * 60 + 10#${t:17:2} ))
+}
+
+# How long a number of seconds is, for a person: "12 minutes", "3 hours".
+span_words() {
+  local s="$1"
+  if [ "$s" -lt 120 ]; then
+    echo "$s seconds"
+  elif [ "$s" -lt 7200 ]; then
+    echo "$((s / 60)) minutes"
+  elif [ "$s" -lt 172800 ]; then
+    echo "$((s / 3600)) hours"
+  else
+    echo "$((s / 86400)) days"
+  fi
+}
+
+# The namespace's events, a line each and the latest first:
+# E|kind|name|reason|time|message. read_events reads them once, for the
+# checks that quote one; empty when Kubernetes does not let this kubeconfig
+# list events.
+POD_EVENTS=""
+
+# The lines of read_events from kubectl's, with one time each: the events
+# the scheduler writes have an eventTime and no lastTimestamp. A function of
+# its own, as a case statement inside $(...) is not: bash 3.2 ends a $(...)
+# at the ) of a case pattern.
+event_lines() {
+  local tag kind name reason last at message
+  while IFS='|' read -r tag kind name reason last at message; do
+    [ "$tag" = "E" ] || continue
+    case "$last" in
+      ""|null|"<nil>") last="$at" ;;
+    esac
+    last="${last%%.*}"
+    printf 'E|%s|%s|%s|%sZ|%s\n' "$kind" "$name" "$reason" "${last%Z}" "$message"
+  done
+}
+
+read_events() {
+  local raw
+  POD_EVENTS=""
+  [ "$ACCESS_EVENTS" = "no" ] && return 0
+  raw=$(kc get events \
+    -o jsonpath='{range .items[*]}E|{.involvedObject.kind}|{.involvedObject.name}|{.reason}|{.lastTimestamp}|{.eventTime}|{.message}{"\n"}{end}' \
+    2>/dev/null) || return 0
+  POD_EVENTS=$(printf '%s\n' "$raw" | event_lines | sort -t '|' -k 5,5r)
+}
+
+# The message of the latest event about the $1 (a kind) named $2, with the
+# reason $3 when given, and whose message holds $4 when given. Empty when
+# there is none.
+latest_event() {
+  local prefix="E|$1|$2|" found
+  if [ -n "${3:-}" ]; then
+    prefix="$prefix$3|"
+  fi
+  found=$(printf '%s\n' "$POD_EVENTS" | grep -F -- "$prefix")
+  if [ -n "${4:-}" ]; then
+    found=$(printf '%s\n' "$found" | grep -F -- "$4")
+  fi
+  printf '%s\n' "$found" | head -n 1 | cut -d '|' -f 6- | cut -c 1-300
+}
+
+# Every pod in the namespace, a line each (P), then one per init container
+# (I) and container (C), then its Ready condition (R). The namespace whole:
+# ClickHouse's pods and CloudNativePG's carry no appname label.
+POD_SIGNALS_JSONPATH='{range .items[*]}P|{.metadata.name}|{.status.phase}|{.status.reason}|{.spec.nodeName}|{.metadata.deletionTimestamp}|{.status.message}{"\n"}{range .status.initContainerStatuses[*]}I|{.name}|{.restartCount}|{.state.waiting.reason}|{.state.terminated.reason}|{.lastState.terminated.reason}|{.lastState.terminated.finishedAt}|{.lastState.terminated.exitCode}|{.state.waiting.message}{"\n"}{end}{range .status.containerStatuses[*]}C|{.name}|{.restartCount}|{.state.waiting.reason}|{.state.terminated.reason}|{.lastState.terminated.reason}|{.lastState.terminated.finishedAt}|{.lastState.terminated.exitCode}|{.state.waiting.message}{"\n"}{end}{range .status.conditions[?(@.type=="Ready")]}R|{.status}|{.lastTransitionTime}{"\n"}{end}{end}'
+
+# The nodes the namespace's pods run on, space-separated, as
+# check_pod_signals found them.
+POD_NODES=""
+
+# A line of a log that reports an error, as npm run doctor finds one: one of
+# these words, whole.
+ERROR_WORDS='(^|[^[:alnum:]_])(error|fatal|exception|panic|failed|unhandled)([^[:alnum:]_]|$)'
+
+# How many lines of a stopped container's log are shown under its finding.
+CRASH_LOG_LINES=20
+
+# Why a container stopped, printed under its finding as npm run doctor
+# prints a restarting service's last lines: how its last run ended, the
+# message it left, and the last lines of that run's log, its error lines
+# first. The first error line, of the log or else of the message, is put in
+# CRASH_LINE for the finding to quote. $1 = pod, $2 = container, $3 = I for
+# an init container, $4 = the seconds since its last run ended, $5 = how
+# it ended ("exit code 1").
+CRASH_LINE=""
+
+crash_cause() {
+  local pod="$1" container="$2" statuses="containerStatuses" ended="" left log="" errors=""
+  CRASH_LINE=""
+  if [ "$3" = "I" ]; then
+    statuses="initContainerStatuses"
+  fi
+  if [ -n "$4" ]; then
+    ended=" $(span_words "$4") ago"
+  fi
+  if [ -n "$ended" ] || [ -n "$5" ]; then
+    step "        Its last run ended$ended${5:+ with $5}."
+  fi
+  # What it wrote to its termination message file (or, with
+  # FallbackToLogsOnError, its log's end): kept in the pod's status, it reads
+  # without pods/log.
+  left=$(kc get pod "$pod" \
+    -o jsonpath="{.status.${statuses}[?(@.name==\"${container}\")].lastState.terminated.message}" \
+    2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 5 | cut -c 1-300)
+  if [ -n "$left" ]; then
+    step "        The message it left:"
+    printf '%s\n' "$left" | sed 's/^/          /'
+  fi
+  if [ "$ACCESS_LOGS" = "no" ]; then
+    step "        Its log was not read: Kubernetes does not let you read pod logs in $NAMESPACE."
+  elif ! log=$(kc logs "$pod" -c "$container" --previous --tail=200 2>"$KUBE_ERR_FILE"); then
+    log=""
+    if kube_refused; then
+      ACCESS_LOGS=no
+      refused_access "read pod logs" "get pods --subresource=log" "$LOGS_CHECKS" "$(kube_error)"
+    else
+      step "        Its log could not be read: $(kube_error)"
+    fi
+  fi
+  log=$(printf '%s\n' "$log" | grep -v '^[[:space:]]*$')
+  if [ -n "$log" ]; then
+    # Its error lines, without the stack frames under them.
+    errors=$(printf '%s\n' "$log" | grep -iE "$ERROR_WORDS" | grep -vE '^[[:space:]]+at ')
+    step "        Its last lines, errors first (kubectl -n $NAMESPACE logs $pod -c $container --previous):"
+    {
+      printf '%s\n' "$errors" | head -n 5
+      printf '%s\n' "$log" | tail -n "$CRASH_LOG_LINES"
+    } | grep -v '^$' | awk '!seen[$0]++' | head -n "$CRASH_LOG_LINES" | cut -c 1-300 | sed 's/^/          /'
+  fi
+  if [ -z "$errors" ]; then
+    errors=$(printf '%s\n' "$left" | grep -iE "$ERROR_WORDS")
+  fi
+  # A finding is one line, its fields split by |.
+  CRASH_LINE=$(printf '%s\n' "$errors" | grep -v '^$' | head -n 1 | sed 's/^[[:space:]]*//' | tr '|' '/' | cut -c 1-300)
+}
+
+# What stops OneUptime's pods, container by container: a container or init
+# container that cannot start (CrashLoopBackOff, an image it cannot pull, a
+# Secret it cannot find), restarts, OOMKilled in the last day whatever the
+# restart count, a pod Running but not Ready for over five minutes (with its
+# readiness probe's last failure), evicted pods, and volumes that would not
+# mount in the last hour.
+check_pod_signals() {
+  local signals now
+  if ! signals=$(kc get pods -o jsonpath="$POD_SIGNALS_JSONPATH" 2>"$KUBE_ERR_FILE"); then
+    could_not "pods" "read the pods' containers"
+    return
+  fi
+  now=$(date -u +%s)
+  POD_NODES=""
+
+  local line tag pod="" phase reason node deleting message flagged=0 waiting_pods=" "
+  local kind name restarts waiting terminated last_reason last_finished last_exit waiting_message
+  local at since killed ready since_ready probe evicted="" n_evicted=0
+  local how ended crashing recent times last_run
+  while IFS= read -r line; do
+    tag="${line%%|*}"
+    case "$tag" in
+      P)
+        IFS='|' read -r tag pod phase reason node deleting message <<< "$line"
+        flagged=0
+        if [ "$phase" = "Failed" ] && [ "$reason" = "Evicted" ]; then
+          n_evicted=$((n_evicted + 1))
+          if [ "$n_evicted" -le 3 ]; then
+            evicted="${evicted}${evicted:+; }$pod (${message:-evicted})"
+          fi
+        fi
+        # Finished, failed or going away: nothing of it to fix.
+        if [ "$phase" = "Succeeded" ] || [ "$phase" = "Failed" ] || [ -n "$deleting" ]; then
+          pod=""
+          continue
+        fi
+        if [ "$phase" = "Pending" ]; then
+          waiting_pods="$waiting_pods$pod "
+        fi
+        if [ -n "$node" ]; then
+          case " $POD_NODES " in
+            *" $node "*) ;;
+            *) POD_NODES="${POD_NODES:+$POD_NODES }$node" ;;
+          esac
+        fi
+        ;;
+      I|C)
+        [ -n "$pod" ] || continue
+        IFS='|' read -r tag name restarts waiting terminated last_reason last_finished last_exit waiting_message <<< "$line"
+        kind="Container"
+        if [ "$tag" = "I" ]; then
+          kind="Init container"
+          # An init container that failed holds the pod before it starts.
+          case "$terminated" in
+            ""|Completed) ;;
+            *) [ -z "$waiting" ] && waiting="$terminated" ;;
+          esac
+        fi
+        # How its last run ended ("exit code 137 (OOMKilled)"), and how many
+        # seconds ago.
+        how=""
+        if [ -n "$last_exit" ]; then
+          how="exit code $last_exit"
+        fi
+        case "$last_reason" in
+          ""|Error) ;;
+          *)
+            if [ -n "$how" ]; then
+              how="$how ($last_reason)"
+            else
+              how="$last_reason"
+            fi
+            ;;
+        esac
+        ended=""
+        at=$(iso_epoch "$last_finished")
+        if [ -n "$at" ]; then
+          # A clock behind the API server's would make it negative.
+          ended=$((now > at ? now - at : 0))
+        fi
+        times="${restarts:-0} times"
+        if [ "${restarts:-0}" = 1 ]; then
+          times="once"
+        fi
+        crashing=0
+        case "$waiting" in
+          CrashLoopBackOff|RunContainerError|Error|OOMKilled|ContainerCannotRun|StartError)
+            flagged=1
+            crashing=1
+            # One killed for its memory gets the OOMKilled finding below.
+            if [ "$last_reason" != "OOMKilled" ]; then
+              crit "$pod: $kind $name is in $waiting"
+              crash_cause "$pod" "$name" "$tag" "$ended" "$how"
+              if [ "$tag" = "I" ]; then
+                add_finding "CRIT" "$pod" \
+                  "$kind $name is in $waiting, so the pod never starts${how:+: its last run ended with $how}${CRASH_LINE:+. Its log says: $CRASH_LINE}" \
+                  "Read why it stopped: kubectl -n $NAMESPACE logs $pod -c $name --previous. OneUptime's init containers wait for PostgreSQL, ClickHouse or Valkey: one that keeps failing has not reached them."
+              else
+                add_finding "CRIT" "$pod" \
+                  "$kind $name is in $waiting${how:+: its last run ended with $how}${CRASH_LINE:+. Its log says: $CRASH_LINE}" \
+                  "Read why it stopped: kubectl -n $NAMESPACE logs $pod -c $name --previous, and kubectl -n $NAMESPACE describe pod $pod. It is usually a setting or Secret it needs, a migration that failed, or a database it cannot reach."
+              fi
+              continue
+            fi
+            ;;
+          ErrImagePull|ImagePullBackOff|ErrImageNeverPull|InvalidImageName)
+            flagged=1
+            crit "$pod: $kind $name cannot pull its image ($waiting)"
+            add_finding "CRIT" "$pod" \
+              "$kind $name cannot pull its image ($waiting)${waiting_message:+: $waiting_message}" \
+              "Check the image it names: image.tag and image.registry in values.yaml (global.imageRegistry when you mirror images, as an air-gapped install does), and that its node may pull from that registry (imagePullSecrets for a private one). kubectl -n $NAMESPACE describe pod $pod shows the pull error."
+            continue
+            ;;
+          CreateContainerConfigError|CreateContainerError|PreCreateHookError|PreStartHookError|PostStartHookError)
+            flagged=1
+            crit "$pod: $kind $name could not be created ($waiting)"
+            add_finding "CRIT" "$pod" \
+              "$kind $name could not be created ($waiting)${waiting_message:+: $waiting_message}" \
+              "The message names what it lacks, often a Secret or ConfigMap key: kubectl -n $NAMESPACE describe pod $pod shows it."
+            continue
+            ;;
+        esac
+        # OOMKilled in the last day, whatever the restart count, or earlier
+        # with 5 restarts or more.
+        since=""
+        if [ "$last_reason" = "OOMKilled" ]; then
+          at=$(iso_epoch "$last_finished")
+          if [ -n "$at" ]; then
+            since=$((now - at))
+          fi
+          if { [ -n "$since" ] && [ "$since" -le 86400 ]; } || [ "${restarts:-0}" -ge 5 ] || [ "$crashing" = 1 ]; then
+            killed=""
+            if [ -n "$since" ]; then
+              killed=", killed $(span_words "$since") ago"
+            fi
+            crit "$pod: OOMKilled ($kind $name${killed}, restarted $times)"
+            add_finding "CRIT" "$pod" \
+              "OOMKilled — container memory limit too low ($kind $name${killed}, restarted ${restarts:-0}x)" \
+              "Raise the container's memory limit in values.yaml for this component and run 'helm upgrade'. For clickhouse/postgresql/valkey, also raise the JVM/buffer-cache settings if applicable."
+            continue
+          fi
+        fi
+        # Restarted often, or in the last hour: then why it stopped, too.
+        recent=""
+        if [ "${restarts:-0}" -ge 1 ] && [ -n "$ended" ] && [ "$ended" -le 3600 ]; then
+          recent=$(span_words "$ended")
+        fi
+        if [ "${restarts:-0}" -ge 5 ] || [ -n "$recent" ]; then
+          last_run=""
+          if [ -n "$recent" ]; then
+            last_run="; it last stopped $recent ago${how:+ with $how}"
+          fi
+          warn "$pod: $kind $name restarted $times (last: ${last_reason:-unknown})"
+          CRASH_LINE=""
+          if [ -n "$recent" ]; then
+            crash_cause "$pod" "$name" "$tag" "$ended" "$how"
+          fi
+          add_finding "WARN" "$pod" \
+            "$kind $name restarted $times (last reason: ${last_reason:-unknown})$last_run${CRASH_LINE:+. Its log says: $CRASH_LINE}" \
+            "Check 'kubectl -n $NAMESPACE logs $pod -c $name --previous' and 'kubectl -n $NAMESPACE describe pod $pod' for the termination cause."
+        fi
+        ;;
+      R)
+        [ -n "$pod" ] && [ "$phase" = "Running" ] && [ "$flagged" = 0 ] || continue
+        IFS='|' read -r tag ready since_ready <<< "$line"
+        [ "$ready" = "False" ] || continue
+        at=$(iso_epoch "$since_ready")
+        [ -n "$at" ] && [ $((now - at)) -gt 300 ] || continue
+        since=$(span_words $((now - at)))
+        probe=$(latest_event Pod "$pod" Unhealthy "Readiness probe")
+        if [ -z "$probe" ]; then
+          if [ "$ACCESS_EVENTS" = "no" ]; then
+            probe="its readiness probe's failures are in its events, which Kubernetes does not let you list"
+          else
+            probe="no event says why: kubectl -n $NAMESPACE describe pod $pod shows its readiness probe"
+          fi
+        fi
+        crit "$pod is Running but not Ready for $since: $probe"
+        add_finding "CRIT" "$pod" \
+          "Running but not Ready for $since: $probe" \
+          "It gets no traffic until its readiness probe passes. Its log says why: kubectl -n $NAMESPACE logs $pod. OneUptime's pods are not ready while PostgreSQL, ClickHouse or Valkey cannot be reached."
+        ;;
+    esac
+  done <<< "$signals"
+
+  if [ "$n_evicted" -gt 0 ]; then
+    local were="pods were" nodes="their nodes"
+    if [ "$n_evicted" -eq 1 ]; then
+      were="pod was"
+      nodes="its node"
+    elif [ "$n_evicted" -gt 3 ]; then
+      evicted="$evicted; and $((n_evicted - 3)) more"
+    fi
+    warn "$n_evicted $were evicted"
+    add_finding "WARN" "pods" \
+      "$n_evicted $were evicted from $nodes: $evicted" \
+      "Kubernetes evicts pods when a node runs short of memory or disk: give OneUptime's components memory requests near what they use (resources.requests in values.yaml), or add nodes. Evicted pods stay listed until deleted: kubectl -n $NAMESPACE delete pod --field-selector=status.phase=Failed"
+  fi
+
+  # Volumes that would not mount or attach in the last hour: critical while
+  # the pod still waits for them.
+  local seen="|" event_reason event_time event_message severity
+  while IFS='|' read -r tag kind name event_reason event_time event_message; do
+    [ "$tag" = "E" ] && [ "$kind" = "Pod" ] || continue
+    case "$event_reason" in
+      FailedMount|FailedAttachVolume) ;;
+      *) continue ;;
+    esac
+    case "$seen" in
+      *"|$name/$event_reason|"*) continue ;;
+    esac
+    seen="$seen$name/$event_reason|"
+    at=$(iso_epoch "$event_time")
+    [ -n "$at" ] && [ $((now - at)) -le 3600 ] || continue
+    severity="WARN"
+    case "$waiting_pods" in
+      *" $name "*) severity="CRIT" ;;
+    esac
+    warn "$name: $event_reason: $event_message"
+    add_finding "$severity" "$name" \
+      "$event_reason $(span_words $((now - at))) ago: $(printf '%s' "$event_message" | cut -c 1-300)" \
+      "kubectl -n $NAMESPACE describe pod $name names the volume, and kubectl -n $NAMESPACE describe pvc its claim. A volume still attached to a node that went away, or a storage driver in trouble, are the usual causes."
+  done <<< "$POD_EVENTS"
+}
+
+# The conditions of the nodes OneUptime's pods run on: NotReady is critical,
+# memory, disk or process ID pressure a warning. Nodes are the cluster's, so
+# a kubeconfig of one namespace usually may not read them; that is said, not
+# counted as a check that could not run.
+check_node_conditions() {
+  [ -n "$POD_NODES" ] || return 0
+  local conditions
+  if ! conditions=$(kube get nodes \
+      -o jsonpath='{range .items[*]}{.metadata.name}{range .status.conditions[*]}|{.type}={.status}{end}{"\n"}{end}' \
+      2>"$KUBE_ERR_FILE"); then
+    info "The nodes' conditions were not read: $(kube_error)"
+    return 0
+  fi
+  local line node all ready condition
+  while IFS= read -r line; do
+    node="${line%%|*}"
+    case " $POD_NODES " in
+      *" $node "*) ;;
+      *) continue ;;
+    esac
+    all="|${line#*|}|"
+    case "$all" in
+      *"|Ready=True|"*) ;;
+      *)
+        ready=$(printf '%s' "$all" | sed -n 's/.*|Ready=\([^|]*\)|.*/\1/p')
+        crit "Node $node is NotReady (Ready=${ready:-missing})"
+        add_finding "CRIT" "node/$node" \
+          "Node $node, which runs OneUptime's pods, is NotReady (Ready=${ready:-missing})" \
+          "kubectl describe node $node says why: its kubelet stopped, its network, or its own memory or disk. Its pods are moved after about five minutes; until then they cannot be reached."
+        ;;
+    esac
+    for condition in MemoryPressure DiskPressure PIDPressure; do
+      case "$all" in
+        *"|$condition=True|"*) ;;
+        *) continue ;;
+      esac
+      warn "Node $node has $condition"
+      case "$condition" in
+        MemoryPressure)
+          add_finding "WARN" "node/$node" \
+            "Node $node, which runs OneUptime's pods, has MemoryPressure: it evicts pods to free memory" \
+            "Give OneUptime's components memory requests near what they use (resources.requests in values.yaml), move the databases to nodes of their own, or add nodes."
+          ;;
+        DiskPressure)
+          add_finding "WARN" "node/$node" \
+            "Node $node, which runs OneUptime's pods, has DiskPressure: it evicts pods and removes images to free its disk" \
+            "Free space on the node's own disk (images, container logs, emptyDir volumes: kubectl describe node $node), or give it a larger one. Volumes of PersistentVolumeClaims are not on it."
+          ;;
+        PIDPressure)
+          add_finding "WARN" "node/$node" \
+            "Node $node, which runs OneUptime's pods, has PIDPressure: it is short of process IDs" \
+            "kubectl describe node $node; find the pod that starts processes without end, or raise the node's pid limit."
+          ;;
+      esac
+    done
+  done <<< "$conditions"
+}
+
 # ---------------------------------------------------------------------------
 # 2. Resource usage (CPU/memory)
 # ---------------------------------------------------------------------------
@@ -300,6 +1021,17 @@ check_resources() {
 
   local top_out
   top_out=$(kc top pods -l appname=oneuptime --no-headers 2>&1)
+  case "$top_out" in
+    *"(Forbidden)"*)
+      local why
+      why=$(printf '%s\n' "$top_out" | grep '(Forbidden)' | tail -n 1 | cut -c1-300)
+      skipped "Could not read the pods' CPU and memory: $why"
+      add_finding "SKIP" "metrics" \
+        "Could not read the pods' CPU and memory ($why), so their use against their limits was not checked" \
+        "Ask your cluster's admin to let you get and list pods.metrics.k8s.io in $NAMESPACE (the Role in the chart's docs/troubleshooting.md gives all this script needs). To see what you may do: $(kubectl_words) auth can-i list pods.metrics.k8s.io -n $NAMESPACE"
+      return
+      ;;
+  esac
   if echo "$top_out" | grep -qiE "metrics.*not available|metrics-server|error"; then
     warn "kubectl top is unavailable (metrics-server not installed?)"
     add_finding "WARN" "cluster" \
@@ -354,7 +1086,7 @@ check_resources() {
 
   # Node pressure.
   local nodes
-  nodes=$(kubectl top nodes --no-headers 2>/dev/null || true)
+  nodes=$(kube top nodes --no-headers 2>/dev/null || true)
   if [ -n "$nodes" ]; then
     info "Node resource usage:"
     echo "$nodes" | sed 's/^/      /'
@@ -427,16 +1159,23 @@ check_postgres() {
     return
   fi
   step "pod: $pod"
+  if [ "$ACCESS_EXEC" = "no" ]; then
+    not_allowed "exec into pods"
+    return
+  fi
 
-  local pw db user
-  pw=$(secret_value "$secret" "$secret_key")
+  local pw db user why=""
+  if ! pw=$(secret_value "$secret" "$secret_key"); then
+    why=$(kube_error)
+    pw=""
+  fi
   db="oneuptimedb"
   user="postgres"
   if [ -z "$pw" ]; then
-    warn "Could not read postgres password from secret ${secret}"
-    add_finding "WARN" "postgresql" \
-      "Could not read postgres password — DB checks skipped" \
-      "Verify secret '${secret}' exists and your kubeconfig can read it."
+    skipped "Could not read postgres password from secret ${secret}${why:+: $why}"
+    add_finding "SKIP" "postgresql" \
+      "Could not read postgres password from Secret ${secret}${why:+ ($why)}, so its connections, queries, size and cache were not checked" \
+      "Verify secret '${secret}' exists, holds ${secret_key}, and your kubeconfig can read it (kubectl auth can-i get secrets -n $NAMESPACE)."
     return
   fi
 
@@ -530,9 +1269,27 @@ check_clickhouse() {
     return
   fi
   step "pod: $pod"
+  if [ "$ACCESS_EXEC" = "no" ]; then
+    not_allowed "exec into pods"
+    return
+  fi
 
   local pw user db
-  pw=$(secret_value "${RELEASE}-clickhouse" "admin-password")
+  if ! pw=$(secret_value "${RELEASE}-clickhouse" "admin-password"); then
+    pw=""
+    # Not there is a ClickHouse the chart made no Secret for: asked with no
+    # password, as before. Refused or out of reach, its queries cannot run
+    # (Storage / PVCs still checks its disk).
+    if ! secret_not_found; then
+      local why
+      why=$(kube_error)
+      skipped "Could not read ClickHouse's password from secret ${RELEASE}-clickhouse${why:+: $why}"
+      add_finding "SKIP" "clickhouse" \
+        "Could not read ClickHouse's password from Secret ${RELEASE}-clickhouse${why:+ ($why)}, so its queries, tables, slow queries and merges were not checked" \
+        "Run this with a kubeconfig that can read Secrets in $NAMESPACE (kubectl auth can-i get secrets -n $NAMESPACE)."
+      return
+    fi
+  fi
   user="oneuptime"
   db="default"
   local ch_args=(--user "$user" --database "$db")
@@ -542,7 +1299,7 @@ check_clickhouse() {
 
   # In-flight queries.
   local procs
-  procs=$(kc_exec "$pod" clickhouse-client "${ch_args[@]}" \
+  procs=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
     --query "SELECT round(elapsed,1) AS secs, formatReadableSize(memory_usage) AS mem, left(query, 160) FROM system.processes ORDER BY elapsed DESC LIMIT 5 FORMAT TabSeparated")
   if [ -n "$procs" ]; then
     info "Top in-flight Clickhouse queries (secs | memory | query):"
@@ -579,7 +1336,7 @@ check_clickhouse() {
 
   # Top tables by size.
   local tables
-  tables=$(kc_exec "$pod" clickhouse-client "${ch_args[@]}" \
+  tables=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
     --query "SELECT table, formatReadableSize(sum(bytes_on_disk)) AS size, sum(rows) AS rows FROM system.parts WHERE active GROUP BY table ORDER BY sum(bytes_on_disk) DESC LIMIT 10 FORMAT PrettyCompactNoEscapes")
   if [ -n "$tables" ]; then
     info "Top Clickhouse tables by size:"
@@ -588,7 +1345,7 @@ check_clickhouse() {
 
   # Slow queries from query_log.
   local slow
-  slow=$(kc_exec "$pod" clickhouse-client "${ch_args[@]}" \
+  slow=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
     --query "SELECT round(query_duration_ms/1000,1) AS secs, formatReadableSize(memory_usage) AS mem, read_rows, left(query, 160) FROM system.query_log WHERE event_time > now()-3600 AND type='QueryFinish' AND query_duration_ms > 5000 ORDER BY query_duration_ms DESC LIMIT 5 FORMAT TabSeparated")
   if [ -n "$slow" ]; then
     warn "Slow Clickhouse queries in the last hour (>5s):"
@@ -600,7 +1357,7 @@ check_clickhouse() {
 
   # Merge backlog.
   local merges
-  merges=$(kc_exec "$pod" clickhouse-client "${ch_args[@]}" \
+  merges=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
     --query "SELECT count() FROM system.merges" | tr -d ' \r')
   if [ -n "$merges" ] && [ "$merges" -ge 10 ] 2>/dev/null; then
     warn "Clickhouse merge backlog: $merges in-flight merges"
@@ -621,12 +1378,14 @@ check_valkey() {
   # Detect split Queue Valkey (VALKEY_QUEUE_HOST / VALKEY_QUEUE_SENTINELS or
   # legacy REDIS_QUEUE_*) from the running app or worker pod so operators know
   # when BullMQ queues live on a dedicated Valkey separate from the primary cache.
-  local queue_env_pod queue_valkey_host queue_valkey_port queue_valkey_sentinels
+  # Empty, not unset: with no app or worker pod running they are never
+  # assigned, and set -u stops the script at the first one read.
+  local queue_env_pod="" queue_valkey_host="" queue_valkey_port="" queue_valkey_sentinels=""
   queue_env_pod=$(first_ready_pod "app=${RELEASE}-app")
   if [ -z "$queue_env_pod" ]; then
     queue_env_pod=$(first_ready_pod "app=${RELEASE}-worker")
   fi
-  if [ -n "$queue_env_pod" ]; then
+  if [ -n "$queue_env_pod" ] && [ "$ACCESS_EXEC" != "no" ]; then
     queue_valkey_host=$(kc_exec "$queue_env_pod" printenv VALKEY_QUEUE_HOST 2>/dev/null | tr -d '\r')
     [ -z "$queue_valkey_host" ] && queue_valkey_host=$(kc_exec "$queue_env_pod" printenv REDIS_QUEUE_HOST 2>/dev/null | tr -d '\r')
     queue_valkey_port=$(kc_exec "$queue_env_pod" printenv VALKEY_QUEUE_PORT 2>/dev/null | tr -d '\r')
@@ -659,6 +1418,10 @@ check_valkey() {
     return
   fi
   step "pod: $pod"
+  if [ "$ACCESS_EXEC" = "no" ]; then
+    not_allowed "exec into pods"
+    return
+  fi
 
   # The valkey image ships a redis-cli symlink, but not the reverse.
   local cli="valkey-cli"
@@ -666,10 +1429,22 @@ check_valkey() {
     cli="redis-cli"
   fi
 
-  local pw
-  pw=$(secret_value "${RELEASE}-valkey" "valkey-password")
+  local pw why=""
+  if ! pw=$(secret_value "${RELEASE}-valkey" "valkey-password"); then
+    pw=""
+    secret_not_found || why=$(kube_error)
+  fi
   if [ -z "$pw" ]; then
     pw=$(secret_value "${RELEASE}-redis" "redis-password")
+  fi
+  # Neither Secret is a cache with no password, asked as before; a refused
+  # one is a password this could not get.
+  if [ -z "$pw" ] && [ -n "$why" ]; then
+    skipped "Could not read the cache's password from secret ${RELEASE}-valkey: $why"
+    add_finding "SKIP" "valkey" \
+      "Could not read the cache's password from Secret ${RELEASE}-valkey ($why), so its memory, evictions and queues were not checked" \
+      "Run this with a kubeconfig that can read Secrets in $NAMESPACE (kubectl auth can-i get secrets -n $NAMESPACE)."
+    return
   fi
   local auth_arg=()
   if [ -n "$pw" ]; then
@@ -677,8 +1452,8 @@ check_valkey() {
   fi
 
   local info_mem info_stats
-  info_mem=$(kc_exec "$pod" "$cli" "${auth_arg[@]}" INFO memory 2>/dev/null)
-  info_stats=$(kc_exec "$pod" "$cli" "${auth_arg[@]}" INFO stats 2>/dev/null)
+  info_mem=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} INFO memory 2>/dev/null)
+  info_stats=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} INFO stats 2>/dev/null)
 
   if [ -z "$info_mem" ]; then
     warn "Could not query the cache (auth failed or pod not ready)"
@@ -721,20 +1496,17 @@ check_valkey() {
       qpw=$(secret_value "${RELEASE}-valkey-queue" "valkey-password")
       [ -n "$qpw" ] && qauth_arg=(-a "$qpw" --no-auth-warning)
       local q_keys
-      q_keys=$(kc_exec "$qpod" "$cli" "${qauth_arg[@]}" --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
+      q_keys=$(kc_exec "$qpod" "$cli" ${qauth_arg[@]+"${qauth_arg[@]}"} --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
       if [ -n "$q_keys" ]; then
         info "BullMQ wait queues on dedicated Queue Valkey ($qpod):"
         while IFS= read -r k; do
           [ -z "$k" ] && continue
           local depth
-          depth=$(kc_exec "$qpod" "$cli" "${qauth_arg[@]}" LLEN "$k" 2>/dev/null | tr -d ' \r')
+          depth=$(kc_exec "$qpod" "$cli" ${qauth_arg[@]+"${qauth_arg[@]}"} LLEN "$k" 2>/dev/null | tr -d ' \r')
           echo "      $k -> $depth"
-          if [ -n "$depth" ] && [ "$depth" -ge 1000 ] 2>/dev/null; then
-            add_finding "WARN" "worker" \
-              "Queue $k has $depth jobs waiting" \
-              "Scale up the worker deployment (replicaCount in values.yaml) or check worker logs for stuck/failed jobs."
-          fi
+          report_queue_depth "$k" "$depth" "$queue_env_pod"
         done <<< "$q_keys"
+        report_queue_depths_judged
       fi
     else
       info "Skipping primary-cache bull:* scan because BullMQ uses the dedicated external Queue Valkey (${queue_valkey_sentinels:-$queue_valkey_host}); check its memory and queue depths there."
@@ -743,20 +1515,70 @@ check_valkey() {
   fi
 
   local queue_keys
-  queue_keys=$(kc_exec "$pod" "$cli" "${auth_arg[@]}" --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
+  queue_keys=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
   if [ -n "$queue_keys" ]; then
     info "BullMQ wait queues found (showing depth):"
     while IFS= read -r k; do
       [ -z "$k" ] && continue
       local depth
-      depth=$(kc_exec "$pod" "$cli" "${auth_arg[@]}" LLEN "$k" 2>/dev/null | tr -d ' \r')
+      depth=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} LLEN "$k" 2>/dev/null | tr -d ' \r')
       echo "      $k -> $depth"
-      if [ -n "$depth" ] && [ "$depth" -ge 1000 ] 2>/dev/null; then
-        add_finding "WARN" "worker" \
-          "Queue $k has $depth jobs waiting" \
-          "Scale up the worker deployment (replicaCount in values.yaml) or check worker logs for stuck/failed jobs."
-      fi
+      report_queue_depth "$k" "$depth" "$queue_env_pod"
     done <<< "$queue_keys"
+    report_queue_depths_judged
+  fi
+}
+
+# Who runs the background jobs, as OneUptime reads it of itself
+# (QueueWait's readQueueJobsRunBy, #12931): "workers" while the worker tier
+# does (worker.enabled: its pods are APP_ROLE=worker and take no ingress
+# traffic, and the app pods set DISABLE_QUEUE_WORKERS), "app" while the app
+# pods do, and nothing when no pod could be asked.
+queue_jobs_run_by() {
+  local pod="$1" role="" ingress="" disable=""
+  if [ -z "$pod" ]; then
+    return
+  fi
+  role=$(kc_exec "$pod" printenv APP_ROLE 2>/dev/null | tr -d ' \r' | tr '[:upper:]' '[:lower:]')
+  ingress=$(kc_exec "$pod" printenv RECEIVES_INGRESS_TRAFFIC 2>/dev/null | tr -d ' \r')
+  disable=$(kc_exec "$pod" printenv DISABLE_QUEUE_WORKERS 2>/dev/null | tr -d ' \r')
+  if [ "$role" = "worker" ] || [ "$ingress" = "false" ] || [ "$disable" = "true" ]; then
+    echo "workers"
+  else
+    echo "app"
+  fi
+}
+
+# A queue with 1000 jobs or more waiting. OneUptime's own checks, above,
+# judge every queue by how long its oldest job has waited, with the fix for
+# this install (QueueBacklog, #12931): when they answered, the depth is
+# only listed, so both name the same queues in the same words. When they
+# could not be asked, the count is all there is, with their fix: never
+# worker.replicaCount while the app pods run the jobs.
+report_queue_depth() {
+  local key="$1" depth="$2" pod="${3:-}" fix=""
+  if [ "$SERVER_FINDINGS_ANSWERED" = "true" ]; then
+    return
+  fi
+  if [ -n "$depth" ] && [ "$depth" -ge 1000 ] 2>/dev/null; then
+    case "$(queue_jobs_run_by "$pod")" in
+      workers)
+        fix="Let more workers run: raise worker.keda.maxReplicas with KEDA, or worker.replicaCount."
+        ;;
+      app)
+        fix="The app pods run the background jobs while worker.enabled is false: raise app.replicaCount (app.keda.maxReplicas with KEDA), or turn the worker tier on."
+        ;;
+      *)
+        fix="Let more workers run: raise worker.keda.maxReplicas with KEDA, or worker.replicaCount. While worker.enabled is false, the app pods run the jobs: raise app.replicaCount, or turn the worker tier on."
+        ;;
+    esac
+    add_finding "WARN" "worker" "Queue $key has $depth jobs waiting" "$fix"
+  fi
+}
+
+report_queue_depths_judged() {
+  if [ "$SERVER_FINDINGS_ANSWERED" = "true" ]; then
+    info "OneUptime's own checks above name each queue the workers are behind on, by how long its oldest job has waited."
   fi
 }
 
@@ -764,15 +1586,85 @@ check_valkey() {
 # 6. Storage / PVCs
 # ---------------------------------------------------------------------------
 
+# How full a datastore's volume is, from the kubelet of its pod's node, for
+# a pod df cannot be run in. It sets KUBELET_VOLUME to a line laid out as
+# df's is (claim, size, used, available, use%), or says why it could not:
+# asking a kubelet needs nodes/proxy, which a cluster's admins have, and jq
+# to read its answer. Nothing when no pod has the selector's labels (that
+# database is not in the cluster).
+KUBELET_VOLUME=""
+
+volume_from_kubelet() {
+  local comp="$1" selector="$2"
+  local found pod node summary volumes
+  KUBELET_VOLUME=""
+  found=$(kc get pod -l "$selector" \
+    -o jsonpath='{range .items[*]}{.metadata.name}|{.spec.nodeName}{"\n"}{end}' 2>/dev/null | head -n 1)
+  [ -n "$found" ] || return 0
+  pod="${found%%|*}"
+  node="${found#*|}"
+  if [ -z "$node" ]; then
+    skipped "How full the $comp volume is was not checked: its pod $pod is not on a node."
+    return 0
+  fi
+  if ! command -v jq >/dev/null 2>&1; then
+    skipped "How full the $comp volume is was not checked: df could not run in its pod $pod, and reading it from the kubelet of $node needs jq."
+    return 0
+  fi
+  if ! summary=$(kube get --raw "/api/v1/nodes/$node/proxy/stats/summary" 2>"$KUBE_ERR_FILE"); then
+    skipped "How full the $comp volume is was not checked: df could not run in its pod $pod, and the kubelet of $node could not be asked: $(kube_error)"
+    return 0
+  fi
+  # The fullest of the pod's claims.
+  volumes=$(printf '%s' "$summary" | jq -r --arg ns "$NAMESPACE" --arg pod "$pod" '
+    [.pods[]? | select(.podRef.namespace == $ns and .podRef.name == $pod)
+      | .volume[]? | select(.pvcRef != null and (.capacityBytes // 0) > 0)
+      | {claim: .pvcRef.name, size: .capacityBytes, used: (.usedBytes // 0),
+         free: (.availableBytes // 0)}]
+    | sort_by(.used * 100 / .size) | last // empty
+    | [.claim, (.size / 1073741824 * 10 | floor / 10 | tostring) + "G",
+       (.used / 1073741824 * 10 | floor / 10 | tostring) + "G",
+       (.free / 1073741824 * 10 | floor / 10 | tostring) + "G",
+       ((.used * 100 / .size | floor | tostring) + "%")] | join(" ")' 2>/dev/null)
+  if [ -z "$volumes" ]; then
+    skipped "How full the $comp volume is was not checked: df could not run in its pod $pod, and the kubelet of $node has no figures for its volume."
+    return 0
+  fi
+  KUBELET_VOLUME="$volumes (from the kubelet of $node: df could not run in $pod)"
+}
+
 check_storage() {
   section "Storage / PVCs"
   local pvcs
-  pvcs=$(kc get pvc 2>/dev/null)
+  if [ "$ACCESS_PVCS" = "no" ]; then
+    not_allowed "list PersistentVolumeClaims"
+    return
+  fi
+  if ! pvcs=$(kc get pvc 2>"$KUBE_ERR_FILE"); then
+    if kube_refused; then
+      refused_access "list PersistentVolumeClaims" "list persistentvolumeclaims" "$PVCS_CHECKS" "$(kube_error)"
+    else
+      could_not "storage" "list the PersistentVolumeClaims"
+    fi
+    return
+  fi
   if [ -z "$pvcs" ]; then
     info "No PVCs in namespace."
     return
   fi
   echo "$pvcs" | sed 's/^/    /'
+
+  # A claim that never bound: the pod that mounts it cannot start.
+  local claims claim claim_phase claim_event
+  claims=$(kc get pvc -o jsonpath='{range .items[*]}{.metadata.name}|{.status.phase}{"\n"}{end}' 2>/dev/null)
+  while IFS='|' read -r claim claim_phase; do
+    [ "$claim_phase" = "Pending" ] || continue
+    claim_event=$(latest_event PersistentVolumeClaim "$claim")
+    crit "PVC $claim is Pending${claim_event:+: $claim_event}"
+    add_finding "CRIT" "storage" \
+      "PersistentVolumeClaim $claim is Pending${claim_event:+: $claim_event}" \
+      "kubectl -n $NAMESPACE describe pvc $claim says why: often no default StorageClass (set global.storageClass in values.yaml), a provisioner that failed, or no volume in the zone of the pod's node. The pod that mounts it cannot start until it binds."
+  done <<< "$claims"
 
   # PVC fullness — only meaningful for pods we can exec into. Each entry:
   # component|label selector|data path|the setting that sizes the volume.
@@ -788,15 +1680,26 @@ check_storage() {
     "redis|app=${RELEASE}-redis|/data|redis.master.persistence.size"
   )
 
+  if [ "$ACCESS_EXEC" = "no" ]; then
+    skipped "How full the volumes are is not checked: Kubernetes does not let you exec into pods in $NAMESPACE."
+    return
+  fi
   local entry
-  for entry in "${mounts[@]}"; do
+  for entry in ${mounts[@]+"${mounts[@]}"}; do
     local comp selector path size_key
     IFS='|' read -r comp selector path size_key <<<"$entry"
     local pod
     pod=$(first_ready_pod "$selector")
-    [ -z "$pod" ] && continue
-    local df_line
-    df_line=$(kc_exec "$pod" df -h "$path" 2>/dev/null | tail -n1)
+    local df_line=""
+    if [ -n "$pod" ]; then
+      df_line=$(kc_exec "$pod" df -h "$path" 2>/dev/null | tail -n1)
+    fi
+    # Not running, or df would not run in it (a database whose volume
+    # filled up crashes): the kubelet of its node keeps the volume's figures.
+    if [ -z "$df_line" ]; then
+      volume_from_kubelet "$comp" "$selector"
+      df_line="$KUBELET_VOLUME"
+    fi
     [ -z "$df_line" ] && continue
     local pct
     pct=$(echo "$df_line" | awk '{print $5}' | tr -d '%')
@@ -832,6 +1735,10 @@ strip_log_prefix() {
 
 check_logs() {
   section "Application logs (last ${LOG_LOOKBACK_LINES} lines)"
+  if [ "$ACCESS_LOGS" = "no" ]; then
+    not_allowed "read pod logs"
+    return
+  fi
   local components="app worker probe global-runner home"
   for comp in $components; do
     local pod
@@ -844,8 +1751,18 @@ check_logs() {
     fi
     [ -z "$pod" ] && continue
 
-    local errs
-    errs=$(kc logs "$pod" --tail="$LOG_LOOKBACK_LINES" 2>/dev/null \
+    # A log that could not be read is not a log without errors.
+    local log errs
+    if ! log=$(kc logs "$pod" --tail="$LOG_LOOKBACK_LINES" 2>"$KUBE_ERR_FILE"); then
+      if kube_refused; then
+        ACCESS_LOGS=no
+        refused_access "read pod logs" "get pods --subresource=log" "$LOGS_CHECKS" "$(kube_error)"
+        return
+      fi
+      could_not "$comp" "read the $comp log ($pod)"
+      continue
+    fi
+    errs=$(printf '%s\n' "$log" \
       | strip_log_prefix \
       | grep -iE "error|timeout|econnrefused|slow query|stalled|out of memory" \
       | grep -viE "no error|errorhandler|errorboundary" \
@@ -872,7 +1789,7 @@ check_logs() {
           "Slow query warnings in $comp logs" \
           "Cross-reference timestamps with the Postgres pg_stat_activity or Clickhouse query_log output above to identify the offending query."
       fi
-      if echo "$errs" | grep -qi "out of memory\|JavaScript heap"; then
+      if echo "$errs" | grep -qiE "out of memory|JavaScript heap"; then
         add_finding "CRIT" "$comp" \
           "Out-of-memory errors in $comp logs" \
           "Raise the memory limit for $comp in values.yaml (resources.limits.memory): its Node.js heap follows it, at three quarters of the limit. A --max-old-space-size set in its NODE_OPTIONS (extraEnv) overrides that."
@@ -888,7 +1805,14 @@ check_logs() {
 check_autoscaling() {
   section "Autoscaling (HPA / KEDA)"
   local hpa
-  hpa=$(kc get hpa 2>/dev/null)
+  if ! hpa=$(kc get hpa 2>"$KUBE_ERR_FILE"); then
+    if kube_refused; then
+      refused_access "list HorizontalPodAutoscalers" "list horizontalpodautoscalers.autoscaling" "the HorizontalPodAutoscalers" "$(kube_error)"
+    else
+      could_not "autoscaling" "list the HorizontalPodAutoscalers"
+    fi
+    hpa=""
+  fi
   if [ -n "$hpa" ]; then
     echo "$hpa" | sed 's/^/    /'
     # Look for HPAs at maxReplicas.
@@ -935,7 +1859,7 @@ check_gateway_address() {
         info "No Service ${RELEASE}-nginx: the chart's gateway is off (nginx.enabled), so it has no address to check."
         ;;
       *)
-        info "Could not read the Service ${RELEASE}-nginx, so this does not check its address: $(printf '%s\n' "$service" | head -n1)"
+        could_not_read "nginx" "the Service ${RELEASE}-nginx, so this does not check its address" "$(printf '%s\n' "$service" | head -n1)"
         ;;
     esac
     return
@@ -1099,7 +2023,7 @@ check_routing() {
         info "No Ingress ${RELEASE}-ingress: visitors come in through the gateway's Service, ${RELEASE}-nginx."
         ;;
       *)
-        info "Could not read the Ingress ${RELEASE}-ingress, so this does not check it: $(printf '%s\n' "$ingress" | head -n1)"
+        could_not_read "ingress" "the Ingress ${RELEASE}-ingress, so this does not check it" "$(printf '%s\n' "$ingress" | head -n1)"
         ;;
     esac
     return
@@ -1199,7 +2123,7 @@ check_route_status() {
         fi
         ;;
       *)
-        info "Could not read the ${label} ${name}, so this does not check it: $(printf '%s\n' "$parents" | head -n1)"
+        could_not_read "gateway-api" "the ${label} ${name}, so this does not check it" "$(printf '%s\n' "$parents" | head -n1)"
         ;;
     esac
     return
@@ -1253,7 +2177,7 @@ check_gateway_routes() {
         info "No HTTPRoute ${RELEASE}-http: people do not come in through Gateway API routes (gatewayApi.enabled)."
         ;;
       *)
-        info "Could not read the HTTPRoute ${RELEASE}-http, so this does not check the routes: $(printf '%s\n' "$backend" | head -n1)"
+        could_not_read "gateway-api" "the HTTPRoute ${RELEASE}-http, so this does not check the routes" "$(printf '%s\n' "$backend" | head -n1)"
         ;;
     esac
     return
@@ -1284,9 +2208,22 @@ check_ingress() {
     return
   fi
   step "pod: $pod"
+  if [ "$ACCESS_LOGS" = "no" ]; then
+    not_allowed "read pod logs"
+    return
+  fi
 
-  local errs
-  errs=$(kc logs "$pod" --tail=2000 2>/dev/null \
+  local log errs
+  if ! log=$(kc logs "$pod" --tail=2000 2>"$KUBE_ERR_FILE"); then
+    if kube_refused; then
+      ACCESS_LOGS=no
+      refused_access "read pod logs" "get pods --subresource=log" "$LOGS_CHECKS" "$(kube_error)"
+    else
+      could_not "nginx" "read nginx's access log ($pod)"
+    fi
+    return
+  fi
+  errs=$(printf '%s\n' "$log" \
     | grep -E "\" 5[0-9]{2} | \" 499 " \
     | awk '{print $9}' | sort | uniq -c | sort -rn | head -n 5)
   if [ -n "$errs" ]; then
@@ -1408,6 +2345,11 @@ if (!isShippedSecretValue(secret)) {
 # Set from the script's PROOF line, for check_external_address.
 SERVER_ADDRESS_PROOF=""
 
+# Whether OneUptime answered its own checks (its VERSION line), for
+# check_valkey: those judge every queue, so the shell's count of them
+# then adds no finding of its own (#12931).
+SERVER_FINDINGS_ANSWERED=false
+
 # Turns the script's lines into findings: fix is CRIT, warn is WARN.
 report_server_findings() {
   local output="$1"
@@ -1430,6 +2372,7 @@ report_server_findings() {
         fi
         ;;
       VERSION\|*)
+        SERVER_FINDINGS_ANSWERED=true
         [ -n "${line#VERSION|}" ] && info "OneUptime ${line#VERSION|}"
         ;;
       PRODUCT_NOTE\|*)
@@ -1486,16 +2429,36 @@ check_server_findings() {
     return
   fi
   step "pod: $pod"
+  if [ "$ACCESS_EXEC" = "no" ]; then
+    not_allowed "exec into pods"
+    return
+  fi
 
   local output
   output=$(kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT")
   if [ -z "$output" ]; then
-    info "Could not run node in $pod; skipping OneUptime's own checks."
+    APP_EXEC_ERROR=$(kube_error)
+    APP_EXEC_ERROR="${APP_EXEC_ERROR:-kubectl exec gave no output}"
+    # Refused (RBAC, or a policy that turns exec away): every check that
+    # runs something in a pod would be, so they are named once and skipped.
+    if kube_refused; then
+      ACCESS_EXEC=no
+      refused_access "exec into pods" "create pods --subresource=exec" "$EXEC_CHECKS" "$APP_EXEC_ERROR"
+      return
+    fi
+    skipped "Could not run node in $pod, so OneUptime's own checks did not run: $APP_EXEC_ERROR"
+    add_finding "SKIP" "app" \
+      "Could not run node in the app pod $pod ($APP_EXEC_ERROR), so OneUptime could not say how its databases, migrations, queues and setup are" \
+      "Run this with a kubeconfig that can exec into pods in $NAMESPACE (kubectl auth can-i create pods --subresource=exec -n $NAMESPACE), or see Admin > OneUptime Health."
     return
   fi
 
   report_server_findings "$output"
 }
+
+# Why check_server_findings could not run node in the app pod, so the
+# address check, which runs node there too, does not say so twice.
+APP_EXEC_ERROR=""
 
 # ---------------------------------------------------------------------------
 # 11. The address people open, and its certificate (#7051)
@@ -1832,11 +2795,25 @@ check_external_address() {
     info "No running app pod, so the address people open was not checked."
     return
   fi
+  if [ "$ACCESS_EXEC" = "no" ]; then
+    not_allowed "exec into pods"
+    return
+  fi
 
   local output
   output=$(kc_exec "$pod" node -e "$EXTERNAL_ADDRESS_SCRIPT" "$SERVER_ADDRESS_PROOF")
   if [ -z "$output" ]; then
-    info "Could not run node in $pod; skipping the address check."
+    if [ -n "$APP_EXEC_ERROR" ]; then
+      skipped "Could not run node in $pod, so the address was not checked either."
+      return
+    fi
+    local why
+    why=$(kube_error)
+    why="${why:-kubectl exec gave no output}"
+    skipped "Could not run node in $pod, so the address was not checked: $why"
+    add_finding "SKIP" "Address" \
+      "Could not run node in the app pod $pod ($why), so the address people open was not checked" \
+      "Run this with a kubeconfig that can exec into pods in $NAMESPACE (kubectl auth can-i create pods --subresource=exec -n $NAMESPACE)."
     return
   fi
 
@@ -1864,21 +2841,24 @@ print_summary() {
   echo "${C_BOLD}  SUMMARY${C_RST}"
   echo "${C_BOLD}========================================================================${C_RST}"
 
-  local n_crit=0 n_warn=0 n_info=0
+  local n_crit=0 n_warn=0 n_skip=0 n_info=0 n_all=0
   local idx
-  for idx in "${FINDINGS[@]}"; do
+  for idx in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
+    n_all=$((n_all+1))
     case "$idx" in
       CRIT\|*) n_crit=$((n_crit+1)) ;;
       WARN\|*) n_warn=$((n_warn+1)) ;;
+      SKIP\|*) n_skip=$((n_skip+1)) ;;
       INFO\|*) n_info=$((n_info+1)) ;;
     esac
   done
 
   printf "  ${C_RED}critical${C_RST} : %d\n" "$n_crit"
   printf "  ${C_YEL}warning${C_RST}  : %d\n" "$n_warn"
+  printf "  ${C_YEL}skipped${C_RST}  : %d\n" "$n_skip"
   printf "  ${C_DIM}info${C_RST}     : %d\n" "$n_info"
 
-  if [ ${#FINDINGS[@]} -eq 0 ]; then
+  if [ "$n_all" -eq 0 ]; then
     echo
     echo "${C_GRN}No issues detected by automated checks.${C_RST}"
     echo
@@ -1889,23 +2869,24 @@ print_summary() {
     return
   fi
 
-  local sev_order="CRIT WARN INFO"
+  local sev_order="CRIT WARN SKIP INFO"
   local sev_label
   for sev in $sev_order; do
     case "$sev" in
       CRIT) sev_label="${C_RED}CRITICAL${C_RST}" ;;
       WARN) sev_label="${C_YEL}WARNING${C_RST}"  ;;
+      SKIP) sev_label="${C_YEL}COULD NOT CHECK${C_RST}" ;;
       INFO) sev_label="${C_DIM}INFO${C_RST}"     ;;
     esac
     local n=0
-    for f in "${FINDINGS[@]}"; do
+    for f in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
       [ "${f%%|*}" = "$sev" ] && n=$((n+1))
     done
     [ "$n" -eq 0 ] && continue
     echo
     echo "${C_BOLD}-- ${sev_label} (${n}) --${C_RST}"
     local i=1
-    for f in "${FINDINGS[@]}"; do
+    for f in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
       [ "${f%%|*}" = "$sev" ] || continue
       # Split: SEV|COMP|MSG|ACTION
       local rest="${f#*|}"
@@ -1926,11 +2907,41 @@ print_summary() {
   echo
   echo "1. Address ${C_RED}CRITICAL${C_RST} findings first — they cause data loss or outages."
   echo "2. Most changes are made in your helm values.yaml, then:"
-  echo "     helm upgrade ${RELEASE} oneuptime/oneuptime -n ${NAMESPACE} -f values.yaml"
+  echo "     helm upgrade ${RELEASE} oneuptime/oneuptime -n ${NAMESPACE} -f values.yaml${KUBE_CONTEXT:+ --kube-context $KUBE_CONTEXT}"
   echo "3. After each change, re-run this script to confirm the issue is gone:"
-  echo "     ./diagnose.sh -n ${NAMESPACE} -r ${RELEASE}"
+  echo "     ./diagnose.sh${KUBE_CONTEXT:+ --context $KUBE_CONTEXT} -n ${NAMESPACE} -r ${RELEASE}"
   echo "4. If issues persist, attach ${REPORT_FILE}"
   echo "   to a support ticket at https://oneuptime.com/support"
+  if [ "$n_skip" -gt 0 ]; then
+    echo "5. The checks under ${C_YEL}COULD NOT CHECK${C_RST} did not run, so this report cannot say"
+    echo "   whether those parts are healthy. Each says what stopped it."
+  fi
+  if [ -n "$KUBE_CONTEXT" ]; then
+    echo
+    echo "This checked the cluster of context ${KUBE_CONTEXT}. The kubectl commands in the"
+    echo "findings use your current context: add --context ${KUBE_CONTEXT} to them."
+  fi
+}
+
+# npm run doctor's exit codes: 1 when a finding is critical, else 2 when a
+# check could not run, else 0.
+exit_code() {
+  local f code=0
+  for f in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
+    case "$f" in
+      CRIT\|*) code=1 ;;
+      SKIP\|*) [ "$code" -eq 0 ] && code=2 ;;
+    esac
+  done
+  echo "$code"
+}
+
+# Ends the run with this code, or 0 with --exit-zero.
+finish() {
+  if [ "$EXIT_ZERO" = "1" ]; then
+    exit 0
+  fi
+  exit "$1"
 }
 
 # ---------------------------------------------------------------------------
@@ -1941,6 +2952,8 @@ print_summary() {
 if [ "${DIAGNOSE_SOURCE_ONLY:-}" = "1" ]; then
   return 0 2>/dev/null || exit 0
 fi
+
+start_kube_errors
 
 discover
 check_pod_health
@@ -1959,3 +2972,4 @@ check_routing
 check_gateway_routes
 check_ingress
 print_summary
+finish "$(exit_code)"

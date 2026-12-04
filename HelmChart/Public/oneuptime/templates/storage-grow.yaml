@@ -17,7 +17,9 @@
   Rendered only when a claim is smaller than an explicitly set size: never on
   a new install (there is no claim yet), never under `helm template` (lookup
   returns nothing), and never for a scale profile's size alone (see
-  oneuptime.persistence.state).
+  oneuptime.persistence.state). Under gitops: argocd, which renders with
+  `helm template`, templates/storage-sync-job.yaml grows the claims in the
+  cluster instead (#12861).
 */}}
 {{- $grow := list }}
 {{- range $volume := ((include "oneuptime.persistence.volumes" . | fromYaml).volumes) }}

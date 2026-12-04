@@ -117,6 +117,15 @@ function attribute(key: string, value: string): JSONObject {
   return { key, value: { stringValue: value } };
 }
 
+/*
+ * The version the XCP-ng Agent reports (oneuptime.agent.version), as its
+ * otel-collector-config.yaml sets it: the collector it pins, 0.165.0, its
+ * last number raised as the agent's files change on it - 0.165.1 since
+ * #12456. Its recorded exports (AgentOtlpScrape1.json and 2.json) carry it,
+ * held to the config by Tests/Ops/XcpNgAgentScrapeFixtures.test.js.
+ */
+export const XCP_NG_AGENT_VERSION: string = "0.165.1";
+
 export interface AgentOtlpOptions {
   // When the scrape happened: the time of a sample that carries none.
   scrapeSeconds: number;
@@ -180,7 +189,10 @@ export function toAgentResourceMetrics(
       ),
     );
     resourceAttributes.push(
-      attribute("oneuptime.agent.version", options.agentVersion || "0.165.0"),
+      attribute(
+        "oneuptime.agent.version",
+        options.agentVersion || XCP_NG_AGENT_VERSION,
+      ),
     );
 
     const metrics: Array<JSONObject> = [];

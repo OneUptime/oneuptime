@@ -161,7 +161,12 @@ describeWithBash("diagnose.sh checks the release's Gateway API routes", () => {
       },
     });
 
-    expect(result.findings).toEqual([]);
+    // Listed under COULD NOT CHECK (#12816).
+    expect(result.findings).toEqual([
+      expect.stringMatching(
+        /^SKIP\|gateway-api\|Could not read the HTTPRoute oneuptime-http, so this does not check the routes \(Error from server \(Forbidden\)/,
+      ),
+    ]);
     expect(result.stdout).toContain(
       "Could not read the HTTPRoute oneuptime-http, so this does not check the routes: Error from server (Forbidden)",
     );

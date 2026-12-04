@@ -123,7 +123,12 @@ describeWithBash("diagnose.sh says how visitors reach OneUptime", () => {
         'Error from server (Forbidden): ingresses.networking.k8s.io "oneuptime-ingress" is forbidden: User "x" cannot get resource "ingresses"',
     });
 
-    expect(result.findings).toEqual([]);
+    // Listed under COULD NOT CHECK (#12816).
+    expect(result.findings).toEqual([
+      expect.stringMatching(
+        /^SKIP\|ingress\|Could not read the Ingress oneuptime-ingress, so this does not check it \(Error from server \(Forbidden\)/,
+      ),
+    ]);
     expect(result.stdout).toContain(
       "Could not read the Ingress oneuptime-ingress, so this does not check it: Error from server (Forbidden)",
     );

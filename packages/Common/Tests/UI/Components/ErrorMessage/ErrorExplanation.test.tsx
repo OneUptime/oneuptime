@@ -27,6 +27,7 @@ import {
   UnexplainedErrorWords,
 } from "../../../../Types/Exception/UnexplainedError";
 import getJestMockFunction, { MockFunction } from "../../../MockType";
+import { withReferenceInCommand } from "../../../Helpers/WhereToLookWithReference";
 import "@testing-library/jest-dom";
 import {
   cleanup,
@@ -281,8 +282,12 @@ describe("ErrorExplanation", () => {
 
     render(<ErrorExplanation message={WITH_REFERENCE} />);
 
+    // The logs command with the reference filled in (#12824).
     expect(screen.getByTestId("error-where-to-look")).toHaveTextContent(
-      UnexplainedErrorWords.adminWhereToLookWithReference,
+      withReferenceInCommand(
+        UnexplainedErrorWords.adminWhereToLookWithReference,
+        REFERENCE,
+      ),
     );
     expect(screen.getByTestId("error-open-health")).toHaveAttribute(
       "href",

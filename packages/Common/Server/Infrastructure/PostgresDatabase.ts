@@ -23,6 +23,7 @@ import SchemaMigrationRunner, {
 import SchemaMigrationWait, {
   SchemaMigrationWaitTimeoutError,
 } from "./Postgres/SchemaMigrationWait";
+import { SchemaMigrationRunnerLockTimeoutError } from "./Postgres/SchemaMigrationRunnerLock";
 import { recordSchemaMigrationFailureBestEffort } from "../Utils/Database/MigrationFailureLog";
 import Exception from "../../Types/Exception/Exception";
 import Sleep from "../../Types/Sleep";
@@ -476,13 +477,15 @@ export default class Database {
 
             /*
              * The runner already spent its whole retry window on a lock, or
-             * the wait its whole timeout; three more rounds of either would
-             * only hold the deploy longer.
+             * the wait its whole timeout - for the migrate Job, or for its
+             * turn while another process applied the migrations; three more
+             * rounds of either would only hold the deploy longer.
              */
             if (
               retry < 3 &&
               !(err instanceof SchemaMigrationLockTimeoutError) &&
-              !(err instanceof SchemaMigrationWaitTimeoutError)
+              !(err instanceof SchemaMigrationWaitTimeoutError) &&
+              !(err instanceof SchemaMigrationRunnerLockTimeoutError)
             ) {
               logger.debug(
                 "Cannot connect to Postgres. Retrying again in 5 seconds",

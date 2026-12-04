@@ -3,6 +3,7 @@ import {
   readProviderDeliveryStatusMessage,
 } from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
 import WhatsAppService from "../Services/WhatsAppService";
+import ServerDeliveryReports from "../Utils/ServerDeliveryReports";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
@@ -660,6 +661,16 @@ export const updateWhatsAppLogStatus: (
       timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
         whatsAppLog.createdAt,
       ),
+    });
+
+    /*
+     * Whether the server's WhatsApp messages arrive (#12936) - every one
+     * goes out through the server's own WhatsApp Business account - once,
+     * as the metric is counted.
+     */
+    await ServerDeliveryReports.recordWhatsApp({
+      status: derivedStatus,
+      statusPayload: statusPayload,
     });
   }
 

@@ -66,6 +66,7 @@ jest.mock("../../../UI/Config", () => {
 import InstallationHealthSummary, {
   INSTALLATION_HEALTH_API_ROUTE,
   INSTALLATION_HEALTH_COPY,
+  INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstallationHealthSummary";
 import HealthIndex from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Index";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
@@ -74,6 +75,7 @@ import URL from "../../../Types/API/URL";
 import InstallationHealthUtil, {
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
+  INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_SETUP_FIX,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
@@ -84,6 +86,7 @@ import InstallationHealthUtil, {
   InstallationHealthFindingId,
   InstallationHealthLevel,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import { INSTALLATION_HEALTH_SETUP_REASON_WORDS } from "../../../Types/InstallationHealth/InstallationHealthSetupReason";
 import { JSONObject } from "../../../Types/JSON";
 import {
   ServerSendingChannel,
@@ -92,6 +95,7 @@ import {
 import ServerSetupChecklistUtil, {
   SERVER_SETUP_CHECKS,
   SERVER_SETUP_STATUS_WORDS,
+  ServerInstallKind,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import {
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
@@ -104,6 +108,7 @@ import {
   INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE,
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
 } from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
+import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../../Types/InstallationHealth/InstallKindWords";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import {
   getUnexplainedServerErrorMessage,
@@ -428,6 +433,72 @@ describe("the card", () => {
     expect(description.textContent).toBe(INSTALLATION_HEALTH_COPY.description);
   });
 
+  /*
+   * #12793: a Kubernetes install has no npm run doctor; its check is
+   * diagnose.sh. A server that cannot tell names both, each with its install.
+   */
+  test.each([
+    {
+      installKind: ServerInstallKind.Kubernetes as const,
+      commands: ["./diagnose.sh"],
+    },
+    {
+      installKind: ServerInstallKind.Unknown as const,
+      commands: ["npm run doctor", "./diagnose.sh"],
+    },
+  ])(
+    "on $installKind, its description names the check of that install",
+    async ({
+      installKind,
+      commands,
+    }: {
+      installKind: ServerInstallKind.Kubernetes | ServerInstallKind.Unknown;
+      commands: Array<string>;
+    }) => {
+      process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] = installKind;
+
+      try {
+        respond(answerOf(busyFacts()));
+
+        await renderIn("en");
+
+        const description: HTMLElement = screen.getByTestId(
+          "installation-health-description",
+        );
+
+        expect(
+          within(description)
+            .getAllByTestId("error-where-to-look-command")
+            .map((command: HTMLElement): string => {
+              return command.querySelector("code")?.textContent || "";
+            }),
+        ).toEqual(commands);
+        expect(description.textContent).toBe(
+          INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL[installKind],
+        );
+      } finally {
+        delete process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY];
+      }
+    },
+  );
+
+  test("on Docker Compose, its description is as it was", async () => {
+    process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] =
+      ServerInstallKind.DockerCompose;
+
+    try {
+      respond(answerOf(busyFacts()));
+
+      await renderIn("en");
+
+      expect(
+        screen.getByTestId("installation-health-description").textContent,
+      ).toBe(INSTALLATION_HEALTH_COPY.description);
+    } finally {
+      delete process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY];
+    }
+  });
+
   test("a step of the server setup checklist, in its own words, sends the admin to Server setup", async () => {
     respond(answerOf(busyFacts()));
 
@@ -718,6 +789,9 @@ const CARD_WORDS: Array<string> = [
   // The heartbeat someone outside watches (#12784).
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
   ...Object.values(INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE),
+  INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
+  // A failing channel's words with why (#12942).
+  ...Object.values(INSTALLATION_HEALTH_SETUP_REASON_WORDS),
   ...Object.values(INSTALLATION_HEALTH_WORDS).flatMap(
     (words: { title: string; words: string; fix: string }): Array<string> => {
       return [words.title, words.words, words.fix];

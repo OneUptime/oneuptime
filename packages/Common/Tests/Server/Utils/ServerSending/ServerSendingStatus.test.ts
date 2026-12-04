@@ -71,9 +71,11 @@ import GlobalConfig, {
 } from "../../../../Models/DatabaseModels/GlobalConfig";
 import { ProbeConnectionStatus } from "../../../../Models/DatabaseModels/Probe";
 import PositiveNumber from "../../../../Types/PositiveNumber";
+import Phone from "../../../../Types/Phone";
 import ServerSendingStatusUtil, {
   SERVER_SENDING_THROTTLE_SUSTAINED_MS,
   ServerChannelStatus,
+  ServerExtendedSendingChannel,
   ServerSendingChannel,
   ServerSendingFailureScope,
   ServerSendingHealth,
@@ -85,6 +87,19 @@ const EMAIL_SET_UP: Record<string, unknown> = {
   emailServerType: EmailServerType.Resend,
   resendApiKey: "re_key",
   resendFromEmail: "alerts@example.com",
+};
+
+// The server's own Twilio account, saved in the Admin Dashboard.
+const TWILIO_SET_UP: Record<string, unknown> = {
+  twilioAccountSID: "AC11111111111111111111111111111111",
+  twilioAuthToken: "server-auth-token",
+  twilioPrimaryPhoneNumber: new Phone("+14155550100"),
+};
+
+// The server's own Telegram bot.
+const TELEGRAM_SET_UP: Record<string, unknown> = {
+  telegramBotToken: "1234567890:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi",
+  telegramBotUsername: "oneuptime_bot",
 };
 
 function row(
@@ -676,5 +691,105 @@ describe("whose failure it is (#9217)", () => {
 
     expect(emailStatus().state).toBe(ServerSendingState.Failing);
     expect(emailStatus().failingSince).toBe("2026-11-17T09:00:00.000Z");
+  });
+});
+
+describe("one recipient's refusal of SMS, calls or Telegram (#12941)", () => {
+  const STOP_REASON: string =
+    "Twilio error 21610: The recipient replied STOP, so Twilio no longer sends them SMS from this number.";
+
+  function smsStatus(): ServerChannelStatus {
+    return ServerSendingStatus.getStatusFrom(
+      storedConfig as unknown as GlobalConfig,
+      ServerSendingChannel.SMS,
+    );
+  }
+
+  test("an SMS refused with 21610 leaves SMS working, and the number is listed under the recipient refusals", async () => {
+    storedConfig = row(TWILIO_SET_UP);
+
+    await ServerSendingStatus.recordOutcome({
+      channel: ServerSendingChannel.SMS,
+      succeeded: true,
+      recipient: "+15555550100",
+    });
+    await ServerSendingStatus.recordOutcome({
+      channel: ServerSendingChannel.SMS,
+      succeeded: false,
+      reason: STOP_REASON,
+      scope: ServerSendingFailureScope.Recipient,
+      recipient: "+15555550123",
+    });
+
+    const status: ServerChannelStatus = smsStatus();
+
+    expect(status.state).toBe(ServerSendingState.Working);
+    expect(status.failingSince).toBeNull();
+    // What each project is told: the server can send SMS (ProjectCanSend, WhoIsTold).
+    expect(ServerSendingStatusUtil.canSendNow(status)).toBe(true);
+    expect(status.recipientRefusals).toEqual([
+      expect.objectContaining({
+        recipient: "+15555550123",
+        reason: STOP_REASON,
+      }),
+    ]);
+
+    // An SMS to that number that goes out takes it off.
+    await ServerSendingStatus.recordOutcome({
+      channel: ServerSendingChannel.SMS,
+      succeeded: true,
+      recipient: "+15555550123",
+    });
+
+    expect(smsStatus().recipientRefusals).toBeUndefined();
+  });
+
+  test("an SMS refused with 20003 still puts SMS in Failing", async () => {
+    storedConfig = row(TWILIO_SET_UP);
+
+    await ServerSendingStatus.recordOutcome({
+      channel: ServerSendingChannel.SMS,
+      succeeded: false,
+      reason: "Authenticate (Twilio error 20003)",
+      scope: ServerSendingFailureScope.Server,
+    });
+
+    expect(smsStatus().state).toBe(ServerSendingState.Failing);
+    expect(smsStatus().lastFailure).toBe("Authenticate (Twilio error 20003)");
+    expect(ServerSendingStatusUtil.canSendNow(smsStatus())).toBe(false);
+  });
+
+  test("a Telegram chat that blocked the bot leaves Telegram working; a bot token refused puts it in Failing", async () => {
+    storedConfig = row(TELEGRAM_SET_UP);
+
+    const telegram: () => string = (): string => {
+      return ServerSendingStatus.getExtendedChannelStatusFrom(
+        storedConfig as unknown as GlobalConfig,
+        ServerExtendedSendingChannel.Telegram,
+      ).state;
+    };
+
+    await ServerSendingStatus.recordOutcome({
+      channel: ServerExtendedSendingChannel.Telegram,
+      succeeded: true,
+    });
+    await ServerSendingStatus.recordOutcome({
+      channel: ServerExtendedSendingChannel.Telegram,
+      succeeded: false,
+      reason: "Forbidden: bot was blocked by the user",
+      scope: ServerSendingFailureScope.Recipient,
+      recipient: "123456789",
+    });
+
+    expect(telegram()).toBe(ServerSendingState.Working);
+
+    await ServerSendingStatus.recordOutcome({
+      channel: ServerExtendedSendingChannel.Telegram,
+      succeeded: false,
+      reason: "Unauthorized",
+      scope: ServerSendingFailureScope.Server,
+    });
+
+    expect(telegram()).toBe(ServerSendingState.Failing);
   });
 });
