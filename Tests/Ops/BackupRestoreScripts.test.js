@@ -1422,6 +1422,7 @@ function withDumpsLibrary(script, env) {
   const result = spawnSync(
     "bash",
     [
+      "--norc",
       "-c",
       `set -euo pipefail\n. ${JSON.stringify(DUMPS_LIBRARY_PATH)}\n${script}`,
     ],
