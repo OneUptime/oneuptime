@@ -39,6 +39,7 @@ import Telemetry from "../../../../Server/Utils/Telemetry";
 import logger from "../../../../Server/Utils/Logger";
 import Dictionary from "../../../../Types/Dictionary";
 import { JSONObject } from "../../../../Types/JSON";
+import { SELF_TELEMETRY_HEADER } from "../../../../Types/SelfMonitoring/SelfMonitoring";
 import {
   ExpressRequest,
   ExpressResponse,
@@ -434,6 +435,83 @@ describe("telemetry ingest requests", () => {
     await serve({
       path: "/probe/vmware/collection",
       headers: { traceparent: sampledTraceparent() },
+      work: apiRequestWork,
+    });
+
+    expect(serverRoots()).toHaveLength(1);
+  });
+});
+
+/*
+ * OneUptime sending its own telemetry to the project that watches it
+ * (#12833): each request is marked, and tracing one would be more telemetry
+ * to send, as another request.
+ */
+describe("OneUptime's own telemetry, sent to itself", () => {
+  const SELF: Dictionary<string> = { [SELF_TELEMETRY_HEADER]: "true" };
+
+  test("is never traced, at any ratio, nor is the job it queues", async () => {
+    sampleAt({
+      OPENTELEMETRY_TRACES_SAMPLE_RATIO: "1",
+      OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: "1",
+    });
+
+    const queued: Array<JSONObject> = [];
+    const queueAJob: () => Promise<void> = async (): Promise<void> => {
+      await apiRequestWork();
+      queued.push(QueueJobTraceContext.addToJobData({ projectId: "p" }));
+    };
+
+    await serve({ path: "/otlp/v1/traces", headers: SELF, work: queueAJob });
+    await serve({
+      path: "/telemetry/otlp/v1/logs",
+      headers: SELF,
+      work: queueAJob,
+    });
+
+    expect(queued).toHaveLength(2);
+
+    for (const jobData of queued) {
+      const enqueuedBy: Link | null =
+        QueueJobTraceContext.takeFromJobData(jobData);
+
+      await Telemetry.startActiveSpan<Promise<void>>({
+        name: "worker.job Telemetry/ProcessTelemetry",
+        options: {
+          root: true,
+          kind: SpanKind.CONSUMER,
+          ...(enqueuedBy ? { links: [enqueuedBy] } : {}),
+        },
+        fn: async (span: Span): Promise<void> => {
+          span.end();
+        },
+      });
+    }
+
+    expect(spans()).toEqual([]);
+  });
+
+  test("the mark changes nothing outside telemetry ingest", async () => {
+    sampleAt({ OPENTELEMETRY_TRACES_SAMPLE_RATIO: "1" });
+
+    await serve({
+      path: "/api/monitor/get-list",
+      headers: SELF,
+      work: apiRequestWork,
+    });
+
+    expect(serverRoots()).toHaveLength(1);
+  });
+
+  test("any other ingest request is kept at the ingest ratio, as before", async () => {
+    sampleAt({
+      OPENTELEMETRY_TRACES_SAMPLE_RATIO: "1",
+      OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: "1",
+    });
+
+    await serve({
+      path: "/otlp/v1/traces",
+      headers: { [SELF_TELEMETRY_HEADER]: "false" },
       work: apiRequestWork,
     });
 

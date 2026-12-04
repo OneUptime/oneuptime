@@ -1745,7 +1745,7 @@ export default class Queue {
       return;
     }
 
-    if (!Telemetry.isMetricsEnabled()) {
+    if (!Telemetry.isMetricsRegistrationEnabled()) {
       return;
     }
 
