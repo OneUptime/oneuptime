@@ -129,6 +129,15 @@ import DatabaseServer from "./DatabaseServer";
   where: '"splitFromTelemetryExceptionId" IS NOT NULL',
 })
 /*
+ * Deleting a user unassigns the exceptions assigned to them (ON DELETE SET
+ * NULL), and the database finds those by this: without an index it read
+ * every exception, inside the delete (#12212). Partial, so an exception
+ * assigned to no one costs no entry.
+ */
+@Index(["assignToUserId"], {
+  where: '"assignToUserId" IS NOT NULL',
+})
+/*
  * What an exception group's first occurrence gives it - its type, message
  * and stack trace, when and in which release and environment it was first
  * and last seen, how many times - a create gives (ServerOwned.AfterCreate):
@@ -710,6 +719,11 @@ export default class TelemetryException extends DatabaseBaseModel {
     description: "Relation to User who this exception is assigned to.",
     example: "e5f6a7b8-c9d0-1234-efgh-234567890124",
   })
+  /*
+   * Deleting the person leaves the exception, assigned to no one: it was
+   * ON DELETE CASCADE, so deleting the account of someone who had left the
+   * project deleted every exception still assigned to them (#12212).
+   */
   @ManyToOne(
     () => {
       return User;
@@ -718,7 +732,7 @@ export default class TelemetryException extends DatabaseBaseModel {
       cascade: false,
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )

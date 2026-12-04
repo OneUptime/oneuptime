@@ -3,6 +3,8 @@ import {
   WHO_DID_IT_KEYS,
   WHO_DID_IT_KEYS_THAT_CASCADED,
 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189200000-DropWhoDidItKeysToUser";
+import { KeepExceptionsOfADeletedAssignee1809189210000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189210000-KeepExceptionsOfADeletedAssignee";
+import { JSONObject } from "../../../../Types/JSON";
 import { afterAll, beforeAll, describe, expect, test } from "@jest/globals";
 import { DataSource, DefaultNamingStrategy, QueryRunner } from "typeorm";
 
@@ -23,7 +25,10 @@ import { DataSource, DefaultNamingStrategy, QueryRunner } from "typeorm";
  *     too, which their delete took with it. Run again, or after a stop part
  *     way, or behind a reader of "User", it finishes what is left. down()
  *     puts the keys back, clearing first a column that names an account
- *     deleted since.
+ *     deleted since;
+ *   - KeepExceptionsOfADeletedAssignee: deleting an account deleted the
+ *     exceptions assigned to it; now the key clears the assignee, by an
+ *     index.
  *
  * Opt in with RUN_POSTGRES_KEYS_TO_USER_TESTS=true and the normal database
  * credentials; KEYS_TO_USER_TEST_DATABASE_HOST / _PORT / _NAME point it at
@@ -105,6 +110,25 @@ function labelsOf(keys: Array<KeyRow>): Array<string> {
   return keys.map((key: KeyRow): string => {
     return `${key.table}.${key.column} ${key.name} ${key.onDelete}`;
   });
+}
+
+// A schema's indexes, by name: valid or not, and what they say.
+async function indexesIn(
+  database: DataSource,
+  schema: string,
+): Promise<
+  Array<{ name: string; isValid: boolean; definition: string; oid: number }>
+> {
+  return await database.query(
+    `SELECT c.relname AS "name", x.indisvalid AS "isValid",
+            pg_get_indexdef(x.indexrelid) AS "definition", x.indexrelid::int AS "oid"
+       FROM pg_index x
+       JOIN pg_class c ON c.oid = x.indexrelid
+       JOIN pg_namespace ns ON ns.oid = c.relnamespace
+      WHERE ns.nspname = $1 AND NOT x.indisprimary
+      ORDER BY 1`,
+    [schema],
+  );
 }
 
 const SCHEMA_CHANGE: RegExp = /^\s*(CREATE|ALTER|DROP|UPDATE|DELETE)\b/i;
@@ -200,6 +224,74 @@ async function runMigration(
   }
 
   return changes;
+}
+
+/*
+ * The plan of a key's own statement when the person it names is deleted -
+ * delete their rows (CASCADE) or clear the column (SET NULL) - generic, as
+ * the database plans it, with a scan of the whole table made the last
+ * resort: an index it can use, it uses.
+ */
+async function planOfTheKeysStatement(
+  database: DataSource,
+  schema: string,
+  key: { table: string; column: string; onDelete: string },
+): Promise<JSONObject> {
+  const statement: string =
+    key.onDelete === "CASCADE"
+      ? `DELETE FROM ONLY "${schema}"."${key.table}" WHERE $1 OPERATOR(pg_catalog.=) "${key.column}"`
+      : `UPDATE ONLY "${schema}"."${key.table}" SET "${key.column}" = NULL WHERE $1 OPERATOR(pg_catalog.=) "${key.column}"`;
+
+  const runner: QueryRunner = database.createQueryRunner();
+
+  try {
+    await runner.query("SET plan_cache_mode = force_generic_plan");
+    await runner.query("SET enable_seqscan = off");
+    await runner.query(`PREPARE key_of_delete(uuid) AS ${statement}`);
+
+    try {
+      const rows: Array<{ "QUERY PLAN": Array<{ Plan: JSONObject }> }> =
+        await runner.query(
+          `EXPLAIN (FORMAT JSON) EXECUTE key_of_delete('00000000-0000-4000-8000-000000000000')`,
+        );
+
+      return rows[0]!["QUERY PLAN"][0]!.Plan;
+    } finally {
+      await runner.query("DEALLOCATE key_of_delete");
+    }
+  } finally {
+    await runner.query("RESET enable_seqscan");
+    await runner.query("RESET plan_cache_mode");
+    await runner.release();
+  }
+}
+
+// Every index a plan reads, and whether it reads a table from end to end.
+function readsOf(plan: JSONObject): {
+  indexes: Array<string>;
+  scansATable: boolean;
+} {
+  const indexes: Array<string> = [];
+  let scansATable: boolean = false;
+
+  const visit: (node: JSONObject) => void = (node: JSONObject): void => {
+    if (typeof node["Index Name"] === "string") {
+      indexes.push(node["Index Name"]);
+    }
+
+    if (node["Node Type"] === "Seq Scan") {
+      scansATable = true;
+    }
+
+    for (const child of (node["Plans"] as Array<JSONObject> | undefined) ||
+      []) {
+      visit(child);
+    }
+  };
+
+  visit(plan);
+
+  return { indexes: [...new Set(indexes)].sort(), scansATable };
 }
 
 async function createUserTable(
@@ -659,6 +751,205 @@ describePostgres(
           });
         }
       }
+    });
+  },
+);
+
+/*
+ * PART 2 - AN EXCEPTION ASSIGNED TO SOMEONE WHOSE ACCOUNT GOES STAYS.
+ */
+
+const ASSIGNEE_INDEX: string = "IDX_9e063cb026d0fa4d791ab5e160";
+const ASSIGNEE_KEY: string = "FK_f7ec3f51dae2b4963cfb8fe5c46";
+
+describePostgres(
+  "KeepExceptionsOfADeletedAssignee1809189210000: deleting an assignee's account (Postgres)",
+  () => {
+    const schema: string = schemaFor("assignee");
+
+    let database: DataSource;
+    let alexId: string = "";
+    let samId: string = "";
+
+    const up: () => Promise<Array<string>> = async (): Promise<
+      Array<string>
+    > => {
+      return await runMigration(database, schema, (runner: QueryRunner) => {
+        return new KeepExceptionsOfADeletedAssignee1809189210000().up(runner);
+      });
+    };
+
+    const assignees: () => Promise<Array<string | null>> = async (): Promise<
+      Array<string | null>
+    > => {
+      const rows: Array<{ assignToUserId: string | null }> =
+        await database.query(
+          `SELECT "assignToUserId" FROM "${schema}"."TelemetryException" WHERE "name" LIKE 'assigned%' ORDER BY "name"`,
+        );
+
+      return rows.map((row: { assignToUserId: string | null }) => {
+        return row.assignToUserId;
+      });
+    };
+
+    const exceptionCount: () => Promise<number> = async (): Promise<number> => {
+      const rows: Array<{ count: number }> = await database.query(
+        `SELECT COUNT(*)::int AS "count" FROM "${schema}"."TelemetryException"`,
+      );
+
+      return rows[0]!.count;
+    };
+
+    beforeAll(async () => {
+      database = connect(schema);
+      await database.initialize();
+
+      ({ alexId, samId } = await createUserTable(database, schema));
+
+      await database.query(
+        `CREATE TABLE "${schema}"."TelemetryException" ("_id" uuid NOT NULL DEFAULT gen_random_uuid(), "name" character varying, "assignToUserId" uuid, CONSTRAINT "PK_${schema}_exception" PRIMARY KEY ("_id"))`,
+      );
+      // Most exceptions are assigned to no one.
+      await database.query(
+        `INSERT INTO "${schema}"."TelemetryException" ("name") SELECT 'unassigned ' || g FROM generate_series(1, 500) g`,
+      );
+      await database.query(
+        `INSERT INTO "${schema}"."TelemetryException" ("name", "assignToUserId") VALUES ('assigned 1', $1), ('assigned 2', $1), ('assigned 3', $2)`,
+        [alexId, samId],
+      );
+      // As the migrations made it: the exception goes with its assignee.
+      await database.query(
+        `ALTER TABLE "${schema}"."TelemetryException" ADD CONSTRAINT "${ASSIGNEE_KEY}" FOREIGN KEY ("assignToUserId") REFERENCES "${schema}"."User"("_id") ON DELETE CASCADE ON UPDATE NO ACTION`,
+      );
+    });
+
+    afterAll(async () => {
+      if (database?.isInitialized) {
+        await database.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+        await database.destroy();
+      }
+    });
+
+    test("before it, deleting the account deleted every exception still assigned to them, reading every exception to find them", async () => {
+      const plan: JSONObject = await planOfTheKeysStatement(database, schema, {
+        table: "TelemetryException",
+        column: "assignToUserId",
+        onDelete: "CASCADE",
+      });
+
+      expect(readsOf(plan)).toEqual({ indexes: [], scansATable: true });
+
+      const runner: QueryRunner = database.createQueryRunner();
+      let left: number = 0;
+
+      try {
+        await runner.startTransaction();
+        await runner.query(`DELETE FROM "${schema}"."User" WHERE "_id" = $1`, [
+          alexId,
+        ]);
+
+        const rows: Array<{ count: number }> = await runner.query(
+          `SELECT COUNT(*)::int AS "count" FROM "${schema}"."TelemetryException"`,
+        );
+
+        left = rows[0]!.count;
+      } finally {
+        await runner.rollbackTransaction();
+        await runner.release();
+      }
+
+      expect(left).toBe(503 - 2);
+      expect(await exceptionCount()).toBe(503);
+    });
+
+    test("up() builds the index online, then swaps the key in one statement for one that clears the assignee, and validates it", async () => {
+      expect(await up()).toEqual([
+        `CREATE INDEX CONCURRENTLY IF NOT EXISTS "${ASSIGNEE_INDEX}" ON "TelemetryException" ("assignToUserId") WHERE "assignToUserId" IS NOT NULL`,
+        `ALTER TABLE "TelemetryException" DROP CONSTRAINT IF EXISTS "${ASSIGNEE_KEY}", ADD CONSTRAINT "${ASSIGNEE_KEY}" FOREIGN KEY ("assignToUserId") REFERENCES "User"("_id") ON DELETE SET NULL ON UPDATE NO ACTION NOT VALID`,
+        `ALTER TABLE "TelemetryException" VALIDATE CONSTRAINT "${ASSIGNEE_KEY}"`,
+      ]);
+
+      expect(
+        (await indexesIn(database, schema)).map(
+          (index: { name: string; isValid: boolean; definition: string }) => {
+            return { name: index.name, isValid: index.isValid };
+          },
+        ),
+      ).toEqual([{ name: ASSIGNEE_INDEX, isValid: true }]);
+      expect((await indexesIn(database, schema))[0]!.definition).toContain(
+        'WHERE ("assignToUserId" IS NOT NULL)',
+      );
+
+      expect(await keysToUserIn(database, schema)).toEqual([
+        {
+          table: "TelemetryException",
+          column: "assignToUserId",
+          name: ASSIGNEE_KEY,
+          onDelete: "n",
+          isValidated: true,
+        },
+      ]);
+    });
+
+    test("the key's statement - clear the column where it names the person - reads the index, generic as it is planned", async () => {
+      const plan: JSONObject = await planOfTheKeysStatement(database, schema, {
+        table: "TelemetryException",
+        column: "assignToUserId",
+        onDelete: "SET NULL",
+      });
+
+      expect(readsOf(plan)).toEqual({
+        indexes: [ASSIGNEE_INDEX],
+        scansATable: false,
+      });
+    });
+
+    test("deleting the account leaves the exceptions assigned to them, assigned to no one", async () => {
+      await database.query(`DELETE FROM "${schema}"."User" WHERE "_id" = $1`, [
+        alexId,
+      ]);
+
+      expect(await exceptionCount()).toBe(503);
+      expect(await assignees()).toEqual([null, null, samId]);
+    });
+
+    test("up() again changes nothing: the index and the key stay as they are", async () => {
+      const before: Array<{ oid: number }> = await indexesIn(database, schema);
+      const keyBefore: Array<{ oid: number }> = await database.query(
+        `SELECT oid::int AS "oid" FROM pg_constraint WHERE conname = $1 AND connamespace = $2::regnamespace`,
+        [ASSIGNEE_KEY, schema],
+      );
+
+      expect(await up()).toEqual([]);
+
+      expect(await indexesIn(database, schema)).toEqual(before);
+      expect(
+        await database.query(
+          `SELECT oid::int AS "oid" FROM pg_constraint WHERE conname = $1 AND connamespace = $2::regnamespace`,
+          [ASSIGNEE_KEY, schema],
+        ),
+      ).toEqual(keyBefore);
+    });
+
+    test("down() puts the key back as it was, and drops the index", async () => {
+      expect(
+        await runMigration(database, schema, (runner: QueryRunner) => {
+          return new KeepExceptionsOfADeletedAssignee1809189210000().down(
+            runner,
+          );
+        }),
+      ).toHaveLength(3);
+
+      expect(await keysToUserIn(database, schema)).toEqual([
+        {
+          table: "TelemetryException",
+          column: "assignToUserId",
+          name: ASSIGNEE_KEY,
+          onDelete: "c",
+          isValidated: true,
+        },
+      ]);
+      expect(await indexesIn(database, schema)).toEqual([]);
     });
   },
 );

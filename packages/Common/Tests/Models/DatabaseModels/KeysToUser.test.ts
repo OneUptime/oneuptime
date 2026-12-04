@@ -322,4 +322,22 @@ describe("every key to User that stays", () => {
 
     expect(blocking).toEqual([]);
   });
+
+  test("an exception assigned to someone whose account goes stays, assigned to no one", () => {
+    const entity: EntityMetadata = dataSource.getMetadata(TelemetryException);
+
+    const keys: Array<ForeignKeyMetadata> = entity.foreignKeys.filter(
+      (foreignKey: ForeignKeyMetadata): boolean => {
+        return foreignKey.columnNames.join(",") === "assignToUserId";
+      },
+    );
+
+    expect(
+      keys.map((foreignKey: ForeignKeyMetadata) => {
+        return { name: foreignKey.name, onDelete: foreignKey.onDelete };
+      }),
+    ).toEqual([
+      { name: "FK_f7ec3f51dae2b4963cfb8fe5c46", onDelete: "SET NULL" },
+    ]);
+  });
 });
