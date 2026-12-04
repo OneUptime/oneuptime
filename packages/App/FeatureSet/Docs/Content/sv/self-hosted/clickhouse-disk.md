@@ -1,0 +1,87 @@
+# ClickHouse Disk
+
+ClickHouse keeps all of a server's telemetry: its logs, metrics, traces, exceptions and profiles. When one of its disks fills, ClickHouse stops saving telemetry. OneUptime checks every ClickHouse disk every five minutes, and tells the master admins before one fills.
+
+:::cards
+- [What you are told](#what-you-are-told): An email, then an outage notification.
+- [Change or turn off the notification](#change-or-turn-off-the-notification): One switch on the ClickHouse page.
+- [Give ClickHouse more room](#give-clickhouse-more-room): A bigger disk, or less telemetry.
+- [Automatic pruning](#automatic-pruning): Delete the oldest telemetry to make room.
+- [Set them from your configuration](#set-them-from-your-configuration): Helm values or `config.env`, for a new server.
+:::
+
+## What You Are Told
+
+The fullest disk counts: on a cluster, that is the fullest disk of any shard or replica.
+
+| Disk used | What happens |
+| --- | --- |
+| 80%, the notification threshold | **OneUptime Health > Capacity** shows **ClickHouse disk** as near its limit, with the setting that gives it more room. Every master admin gets an email. |
+| 90% | Every master admin gets a second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
+| 5 points under the threshold (75%) | Healthy again. The next time the disk fills, you are told again. |
+| Under 85% after an outage notification | An outage notification says the disk has room again. |
+
+Each email goes out once. An outage notification goes out at most once an hour.
+
+This is on for every server, new or upgraded. A server upgraded from a release that had it off turns it on: see [Upgrading](/docs/installation/upgrading#andra-ändringar-i-18).
+
+## Change or Turn Off the Notification
+
+:::steps
+### Open the ClickHouse page
+In the Admin Dashboard, open **OneUptime Health**, then **ClickHouse**.
+
+### Edit the capacity policy
+Select **Edit capacity policy**. Turn **Notify on high capacity** off, or change **Notification threshold (%)**, then save.
+:::
+
+- Turned off, no email and no outage notification is sent about ClickHouse's disk. **OneUptime Health > Capacity** still shows how full it is.
+- With a threshold above 90%, the second email and the outage notification go out at the threshold instead.
+
+## Give ClickHouse More Room
+
+| Install | What to do |
+| --- | --- |
+| Kubernetes (Helm) | Raise `clickhouse.persistence.size`, or `clickhouseOperator.altinity.persistence.size` with the Altinity operator, and run `helm upgrade`. The chart grows the volume in place when its storage class allows it. |
+| Docker Compose | Grow the disk of the server Docker Compose runs on. ClickHouse keeps its data in the `clickhouse` volume, on that disk. |
+| Any | Keep less telemetry: lower its retention under **Project Settings > Telemetry & APM > Data Retention**. See [Data Retention](/docs/telemetry/data-retention). |
+
+## Automatic Pruning
+
+Automatic pruning is off unless you turn it on, on the ClickHouse page.
+
+When it is on, OneUptime permanently deletes the oldest telemetry partitions across the cluster once a disk reaches the pruning trigger (90% unless changed), until every disk is back to the pruning target (80% unless changed). Deleted telemetry cannot be brought back unless you have a backup.
+
+## Set Them From Your Configuration
+
+A server installed from Helm or Docker Compose can start with these settings already made. Set them in the Helm chart's `clickhouseCapacity` values, or in `config.env` for Docker Compose:
+
+```yaml
+clickhouseCapacity:
+  notifications:
+    thresholdPercent: 75
+  pruning:
+    enabled: true
+    thresholdPercent: 90
+    targetPercent: 80
+```
+
+| Helm value | `config.env` | What it takes |
+| --- | --- | --- |
+| `notifications.enabled` | `CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED` | `true` or `false`. On unless `false` |
+| `notifications.thresholdPercent` | `CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT` | A whole percent from 1 to 100. 80 unless set |
+| `pruning.enabled` | `CLICKHOUSE_DATA_PRUNING_ENABLED` | `true` or `false`. Off unless `true` |
+| `pruning.thresholdPercent` | `CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT` | A whole percent from 1 to 100. 90 unless set |
+| `pruning.targetPercent` | `CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT` | A whole percent from 1 to 100, lower than the trigger. 80 unless set |
+
+- They are read once, when the server is new. From then on the ClickHouse page holds the settings and shows the ones in force.
+- A value changed in the configuration later is not applied. Change it on the page.
+- Each value is checked as the page checks it. One that would be refused, such as a target above the trigger, is left out, and the server's log says why. The others are still set.
+- Leave a value empty to keep OneUptime's default.
+
+## Next Steps
+
+:::cards
+- [Sizing](/docs/installation/sizing): How much disk ClickHouse needs.
+- [Data Retention](/docs/telemetry/data-retention): How long telemetry is kept.
+:::

@@ -305,6 +305,8 @@ const ADMIN_KEYS: Record<string, string> = {
   Disconnected: "common.disconnected",
   // The Health page, which says when several people sign in from one address.
   "OneUptime Health": "OneUptime Health",
+  // Its Capacity page, which shows how full ClickHouse's disk is (#12783).
+  Capacity: "Capacity",
   // Settings > Products: the products every project on the server offers (#6815).
   Products: "sideMenu.settingsProducts",
   "Monitoring and status pages": "Monitoring and status pages",
@@ -350,6 +352,7 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
   [SIZING]: [
     "Keep for at most",
     "Admin Dashboard → Settings → Server → Data Retention",
+    "Admin Dashboard → OneUptime Health → Capacity",
   ],
 };
 

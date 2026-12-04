@@ -72,6 +72,8 @@ ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × retention days ×
 
 스토리지는 **보존 기간에 비례해** 늘어납니다. 90일 기간은 30일 기간의 약 세 배가 듭니다.
 
+Once the server runs, **Admin Dashboard → OneUptime 상태 → 용량** shows how full ClickHouse's disk is, and the master admins get an email at 80% and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+
 ### 메모리와 디스크 종류
 
 - **NVMe나 SSD를 사용하세요.** 텔레메트리는 쓰기가 많고 집계 읽기가 몰려서 발생합니다. 회전식 디스크에서는 ClickHouse가 버거워합니다.

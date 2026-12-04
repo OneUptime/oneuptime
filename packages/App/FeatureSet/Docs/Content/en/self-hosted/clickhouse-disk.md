@@ -16,8 +16,8 @@ The fullest disk counts: on a cluster, that is the fullest disk of any shard or 
 
 | Disk used | What happens |
 | --- | --- |
-| 80%, the notification threshold | **Health > Capacity** shows **ClickHouse disk** as near its limit, with the setting that gives it more room. Every master admin gets an email. |
-| 90% | Every master admin gets a second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Emails**. |
+| 80%, the notification threshold | **OneUptime Health > Capacity** shows **ClickHouse disk** as near its limit, with the setting that gives it more room. Every master admin gets an email. |
+| 90% | Every master admin gets a second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
 | 5 points under the threshold (75%) | Healthy again. The next time the disk fills, you are told again. |
 | Under 85% after an outage notification | An outage notification says the disk has room again. |
 
@@ -35,7 +35,7 @@ In the Admin Dashboard, open **OneUptime Health**, then **ClickHouse**.
 Select **Edit capacity policy**. Turn **Notify on high capacity** off, or change **Notification threshold (%)**, then save.
 :::
 
-- Turned off, no email and no outage notification is sent about ClickHouse's disk. **Health > Capacity** still shows how full it is.
+- Turned off, no email and no outage notification is sent about ClickHouse's disk. **OneUptime Health > Capacity** still shows how full it is.
 - With a threshold above 90%, the second email and the outage notification go out at the threshold instead.
 
 ## Give ClickHouse More Room

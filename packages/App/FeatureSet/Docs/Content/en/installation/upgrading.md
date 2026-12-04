@@ -234,12 +234,14 @@ master admin turned off ClickHouse's disk notification.
   opened the page. Master admins get an email when a ClickHouse disk reaches
   the page's threshold (80% unless changed), another at 90%, and an outage
   notification by push and SMS at 90%, through the channels chosen under
-  **Settings > Emails**. **Health > Capacity** lists ClickHouse's disk with
-  the other limits. To stay unnotified, turn **Notify on high capacity** off
-  again after the upgrade: it turns off the emails and the outage
-  notification, and the disk still shows on **Health > Capacity**. Automatic
-  pruning stays off unless you turn it on. A new server can start with these
-  set: see [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+  **Admin Dashboard → Settings → Notifications → Emails**. ClickHouse's disk
+  is listed with the other limits under
+  **Admin Dashboard → OneUptime Health → Capacity**. To stay unnotified, turn
+  **Notify on high capacity** off again after the upgrade: it turns off the
+  emails and the outage notification, and the disk still shows on the
+  Capacity page. Automatic pruning stays off unless you turn it on. A new
+  server can start with these set: see
+  [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
 - **A self-hosted server deletes notification logs after 30 days and run logs
   after 90 days, unless its admin keeps them longer.** Before 18, a
   self-hosted server kept for good every log of what its projects sent and

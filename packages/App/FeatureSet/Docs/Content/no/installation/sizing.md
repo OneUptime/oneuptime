@@ -72,6 +72,8 @@ En flåte på **10 clustere**, hvert med rundt 10 noder og 100 poder som logger 
 
 Lagringen vokser **lineært med oppbevaringen**: Et vindu på 90 dager koster omtrent tre ganger så mye som et på 30.
 
+Once the server runs, **Admin Dashboard → OneUptime-tilstand → Kapasitet** shows how full ClickHouse's disk is, and the master admins get an email at 80% and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+
 ### Minne og disktype
 
 - **Bruk NVMe eller SSD.** Telemetri er skrivetung med utbrudd av aggregeringslesinger; ClickHouse sliter på roterende disker.

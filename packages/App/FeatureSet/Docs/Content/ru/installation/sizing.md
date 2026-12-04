@@ -72,6 +72,8 @@ ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × retention days ×
 
 Объём хранения растёт **линейно со сроком хранения**: окно в 90 дней стоит примерно втрое больше, чем окно в 30.
 
+Once the server runs, **Admin Dashboard → Состояние OneUptime → Ёмкость** shows how full ClickHouse's disk is, and the master admins get an email at 80% and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+
 ### Память и тип диска
 
 - **Используйте NVMe или SSD.** Телеметрия даёт много записи со всплесками агрегирующих чтений; на вращающихся дисках ClickHouse не справляется.
