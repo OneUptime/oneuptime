@@ -1,5 +1,5 @@
 {{- if eq (include "oneuptime.pgbouncer.enabled" .) "true" }}
-{{- $isExternal := and (not .Values.postgresql.enabled) (not .Values.postgresOperator.cnpg.enabled) }}
+{{- $isExternal := and (not .Values.postgresql.enabled) (not (include "oneuptime.cnpg.on" .)) }}
 {{- $externalSsl := and $isExternal .Values.externalPostgres.ssl.enabled }}
 {{- $pgbEffPoolSize := include "oneuptime.pgbouncer.effectiveDefaultPoolSize" . | int }}
 {{- $pgbEffMaxDbConn := include "oneuptime.pgbouncer.effectiveMaxDbConnections" . | int }}

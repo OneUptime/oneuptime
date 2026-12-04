@@ -9,12 +9,81 @@ OneUptime uses three databases:
 Each one ships **built-in** (a single, standalone instance — great for getting
 started) and can instead point at an **external** database you manage. For
 production high availability, PostgreSQL and ClickHouse can run under a
-**bundled operator**.
+**bundled operator**, which `highAvailability: true` turns on for a new install
+([High availability](#high-availability)).
 
 > **Migrating an existing install** from a standalone database to its operator?
-> Follow the runbooks:
+> The chart moves it in two upgrades, with `migrateFrom: standalone`:
 > [PostgreSQL: Standalone → CloudNativePG](../../../Docs/MigratePostgresStandaloneToOperator.md) ·
 > [ClickHouse: Standalone → Altinity](../../../Docs/MigrateClickhouseStandaloneToOperator.md).
+
+---
+
+## High availability
+
+One setting runs PostgreSQL and ClickHouse highly available on a new install:
+
+```yaml
+highAvailability: true
+```
+
+It installs both bundled operators and runs:
+
+- **PostgreSQL** on CloudNativePG: a primary and two hot standbys, with
+  automatic failover
+  ([Operator-managed PostgreSQL](#operator-managed-high-availability));
+- **ClickHouse** on the Altinity operator: two replicas per shard and a
+  three-node ClickHouse Keeper
+  ([Operator-managed ClickHouse](#operator-managed-high-availability-1));
+- **the queue Valkey**, so a restart of the cache Valkey drops no queued job
+  ([A separate queue Valkey](#a-separate-queue-valkey)).
+
+PostgreSQL, ClickHouse and the Keeper each get a PodDisruptionBudget, so a
+node drain takes down one copy at a time. Instances and replicas you set
+yourself win
+(`postgresOperator.cnpg.instances`,
+`clickhouseOperator.altinity.cluster.replicasCount`), and so does a larger
+number from a `scale` profile. Pair it with a profile from `medium` up, which
+runs the stateless services with two or more replicas too
+([Sizing](sizing.md)).
+
+**What stays a single pod.** The cache Valkey: the chart does not replicate
+it, and OneUptime waits for it while it restarts. For a cache that fails over,
+point OneUptime at a replicated Valkey of your own with Sentinel
+(`valkey.enabled: false` and `externalValkey.sentinel`, see
+[External](#external-1)).
+
+**It moves no data.** On an install whose data is in the built-in PostgreSQL
+and ClickHouse, `highAvailability: true` switches nothing: the databases stay
+where they are, and the install notes print the upgrade that starts moving
+each one (`migrateFrom: standalone`, linked above). Its queues stay in the
+cache Valkey until you set `valkey.queue.enabled: true`, which is safe on a
+running install. A new install whose name finds the volume of an earlier one
+keeps that database on its built-in StatefulSet too.
+
+**Under `helm template`** (Argo CD, Flux), the chart cannot look at the cluster
+to tell a new install from one with data, so it asks for the operator values
+beside `highAvailability`:
+
+```yaml
+highAvailability: true
+postgresOperator:
+  cnpg:
+    enabled: true   # false for an install with data in the built-in PostgreSQL
+clickhouseOperator:
+  altinity:
+    enabled: true   # false for an install with data in the built-in ClickHouse
+```
+
+Either value, once set, decides for its database, and `highAvailability` then
+only sizes it. The queue Valkey comes on there as for a new install, which is
+safe on a running one; `valkey.queue.enabled: false` keeps the queues in the
+cache Valkey.
+
+Turning `highAvailability` off later moves nothing back: while the data is on
+the operators, the chart refuses the upgrade unless those two values are set
+`true`, and the queue Valkey stays only with `valkey.queue.enabled: true`
+(turned off, it strands what is queued in it).
 
 ---
 
@@ -143,7 +212,13 @@ postgresOperator:
 ```
 
 Keep `instances >= synchronousReplicas + 2` so writes don't block when a single
-standby is briefly unavailable.
+standby is briefly unavailable. The chart refuses `synchronousReplicas` at or
+above the cluster's `instances` (counted after the scale profile), since no
+commit could finish, and `helm upgrade` warns when there is exactly one
+instance more: every standby restart (a node drain, a minor upgrade) then stops
+all writes until the standby is back. `dataDurability: preferred` keeps taking
+writes while standbys are missing, on fewer copies; the default (CloudNativePG's
+`required`) waits for them.
 
 **Read scaling.** The operator also creates `<release>-postgresql-cnpg-ro`
 (load-balanced across replicas) and `<release>-postgresql-cnpg-r` (any instance).
@@ -191,10 +266,11 @@ Enabling the operator bootstraps a **fresh, empty** cluster — it does not migr
 data from an existing StatefulSet. So on an install whose data is in the
 built-in Postgres, the chart refuses to turn the operator on (and, the other
 way round, to turn it off while the data is in its cluster) rather than point
-OneUptime at an empty database. Follow the
-[migration runbook](../../../Docs/MigratePostgresStandaloneToOperator.md) to move
-your data; its last step passes that check by itself. `allowDatabaseLayoutChange: true`
-lets one upgrade through on purpose. See [Docs/Postgres.md](../../../Docs/Postgres.md) for day-2
+OneUptime at an empty database. To move your data, set
+`postgresOperator.cnpg.migrateFrom: standalone` with the operator: the chart
+copies the data and switches OneUptime over in two upgrades
+([migration guide](../../../Docs/MigratePostgresStandaloneToOperator.md)).
+`allowDatabaseLayoutChange: true` lets one upgrade through on purpose. See [Docs/Postgres.md](../../../Docs/Postgres.md) for day-2
 operations (including [PgBouncer connection pooling](../../../Docs/Postgres.md)).
 
 ---
@@ -466,9 +542,12 @@ StatefulSet/Service/ConfigMap are not rendered, and OneUptime connects (as the
 `<release>-clickhouse-altinity` on port `8123`. A ClickHouse Keeper ensemble
 (`<release>-clickhouse-keeper`) is created to coordinate replication; bring your
 own ZooKeeper/Keeper instead with `clickhouseOperator.altinity.zookeeper.nodes`.
-Follow the [migration runbook](../../../Docs/MigrateClickhouseStandaloneToOperator.md)
-to move your data, and see [Docs/Clickhouse.md](../../../Docs/Clickhouse.md) for
-scaling and backups (via [clickhouse-backup](https://github.com/Altinity/clickhouse-backup)).
+To switch an existing install, set `clickhouseOperator.altinity.migrateFrom: standalone`
+with the operator: the chart switches OneUptime over in two upgrades, and keeps
+the built-in ClickHouse running in between for you to copy its telemetry
+([migration guide](../../../Docs/MigrateClickhouseStandaloneToOperator.md)).
+See [Docs/Clickhouse.md](../../../Docs/Clickhouse.md) for scaling and backups
+(via [clickhouse-backup](https://github.com/Altinity/clickhouse-backup)).
 
 > **Bundled-operator notes.** The Altinity operator is cluster-scoped and owns
 > the ClickHouse CRDs. Do not enable it in more than one OneUptime release per

@@ -3027,7 +3027,7 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     );
   });
 
-  it("both operators are bundled, start as single instances, and take the keys the page names", () => {
+  it("both operators are bundled, off unless highAvailability or their own key turns them on, start as single instances, and take the keys the page names", () => {
     const dependencies: Array<{ name: string; condition?: string }> = (
       yamlOf("chartManifest") as {
         dependencies: Array<{ name: string; condition?: string }>;
@@ -3041,13 +3041,23 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
       })?.condition;
     };
 
-    expect(conditionOf("cloudnative-pg")).toBe("postgresOperator.cnpg.enabled");
-    expect(conditionOf("altinity-clickhouse-operator")).toBe(
-      "clickhouseOperator.altinity.enabled",
+    /*
+     * Each operator's own key decides when it is set, and values.yaml leaves
+     * it unset, so the condition falls through to highAvailability, off by
+     * default.
+     */
+    expect(conditionOf("cloudnative-pg")).toBe(
+      "postgresOperator.cnpg.enabled,highAvailability",
     );
-    expect(valueAt(values, "postgresOperator.cnpg.enabled")).toBe(false);
+    expect(conditionOf("altinity-clickhouse-operator")).toBe(
+      "clickhouseOperator.altinity.enabled,highAvailability",
+    );
+    expect(valueAt(values, "highAvailability")).toBe(false);
+    expect(valueAt(values, "postgresOperator.cnpg.enabled")).toBeUndefined();
     expect(valueAt(values, "postgresOperator.cnpg.instances")).toBe(1);
-    expect(valueAt(values, "clickhouseOperator.altinity.enabled")).toBe(false);
+    expect(
+      valueAt(values, "clickhouseOperator.altinity.enabled"),
+    ).toBeUndefined();
     expect(
       valueAt(values, "clickhouseOperator.altinity.cluster.replicasCount"),
     ).toBe(1);
@@ -3060,12 +3070,14 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     expect(valueAt(values, "externalValkey.host")).toBeNull();
 
     for (const key of [
+      "highAvailability: true",
       "postgresOperator.cnpg.enabled",
       "postgresOperator.cnpg.instances",
       "clickhouseOperator.altinity.enabled",
       "clickhouseOperator.altinity.cluster.replicasCount",
       "shardsCount",
       "externalValkey",
+      "externalValkey.sentinel",
     ]) {
       expect({ key, onPage: page.includes(`\`${key}\``) }).toEqual({
         key,
@@ -3074,8 +3086,13 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     }
 
     expect(page).toContain(
-      "The chart's built-in datastores run as **single instances** by default.",
+      "The chart's built-in datastores run as **single instances** by default, under every `scale` profile.",
     );
+    // The cache Valkey stays one pod, highAvailability or not, and says so.
+    expect(page).toContain(
+      "the chart does not replicate Valkey: the cache stays a **single pod**.",
+    );
+    expect(page).not.toContain("OneUptime connects to a single host and port");
     expect(page).toContain(
       "Its bundled ClickHouse Keeper runs **3 nodes** for quorum.",
     );

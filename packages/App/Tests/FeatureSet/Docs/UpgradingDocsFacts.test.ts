@@ -377,7 +377,7 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
 
     expect(scheduledBackup).toContain("kind: ScheduledBackup");
     expect(scheduledBackup).toContain(
-      "{{- if and $cnpg.enabled $backup.enabled }}",
+      '{{- if and (include "oneuptime.postgres.onCnpg" .) $backup.enabled }}',
     );
   });
 });

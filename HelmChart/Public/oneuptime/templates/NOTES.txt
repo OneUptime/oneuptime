@@ -81,10 +81,10 @@ To start fresh instead, with new keys and empty databases, uninstall, then delet
   kubectl delete secret --namespace {{ $namespace }} {{ join " " $names }}
 {{- end }}
   kubectl get pvc --namespace {{ $.Release.Namespace }} -o name | grep -E '/data-{{ $.Release.Name }}-(postgresql|clickhouse-shard0|clickhouse-keeper|valkey|valkey-queue|vllm)-[0-9]+$' | xargs kubectl delete --namespace {{ $.Release.Namespace }}
-{{- if $.Values.postgresOperator.cnpg.enabled }}
+{{- if include "oneuptime.cnpg.on" $ }}
   kubectl delete cluster --namespace {{ $.Release.Namespace }} {{ $.Release.Name }}-postgresql-cnpg
 {{- end }}
-{{- if $.Values.clickhouseOperator.altinity.enabled }}
+{{- if include "oneuptime.altinity.on" $ }}
   kubectl delete clickhouseinstallation --namespace {{ $.Release.Namespace }} {{ $.Release.Name }}-clickhouse-altinity
   kubectl delete pvc --namespace {{ $.Release.Namespace }} -l clickhouse.altinity.com/chi={{ $.Release.Name }}-clickhouse-altinity
 {{- end }}
@@ -207,7 +207,7 @@ network addresses (RFC-1918, CGNAT, IPv6 unique-local) through them. Loopback,
 link-local and cloud metadata addresses stay blocked.
 {{- end }}
 {{- end }}
-{{- if .Values.clickhouseOperator.altinity.enabled }}
+{{- if include "oneuptime.altinity.operatorInstalled" . }}
 {{- if eq (include "oneuptime.altinityOperator.password" .) (include "oneuptime.altinityOperator.shippedPassword" .) }}
 
 ACTION RECOMMENDED -- the ClickHouse operator's own user still has the password
@@ -224,6 +224,11 @@ kubectl rollout restart deployment/{{ include "oneuptime.altinityOperator.fullna
 A new installation gets a random password of its own. Details: HelmChart/Docs/Clickhouse.md
 {{- end }}
 {{- end }}
+{{- /*
+  The operator-managed databases: their replication, and moving an install's
+  data onto them (oneuptime.databaseOperators.notes, _database-operators.tpl).
+*/}}
+{{- include "oneuptime.databaseOperators.notes" . }}
 {{- /*
   Incoming email is on (inboundEmail.domain) with no webhook secret of the
   installation's own: the app refuses every email SendGrid delivers until

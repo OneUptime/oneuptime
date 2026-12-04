@@ -217,7 +217,7 @@ spec:
               value: {{ include "oneuptime.envValue" (include "oneuptime.postgres.backendHost" .) }}
             - name: PGPORT
               value: {{ include "oneuptime.postgres.backendPort" . | quote }}
-        {{- if or .Values.clickhouse.enabled .Values.clickhouseOperator.altinity.enabled }}
+        {{- if or .Values.clickhouse.enabled (include "oneuptime.altinity.on" .) }}
         # Wait for bundled or Altinity-managed ClickHouse to accept TCP
         # connections before migrating so fresh installs do not burn through
         # backoffLimit racing ClickHouse startup.
@@ -244,13 +244,13 @@ spec:
               echo "clickhouse reachable at $CHHOST:$CHPORT"
           env:
             - name: CHHOST
-              {{- if .Values.clickhouseOperator.altinity.enabled }}
+              {{- if include "oneuptime.clickhouse.onAltinity" . }}
               value: {{ .Release.Name }}-clickhouse-altinity.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}
               {{- else }}
               value: {{ .Release.Name }}-clickhouse.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}
               {{- end }}
             - name: CHPORT
-              {{- if .Values.clickhouseOperator.altinity.enabled }}
+              {{- if include "oneuptime.clickhouse.onAltinity" . }}
               value: "8123"
               {{- else }}
               value: {{ .Values.clickhouse.service.ports.http | quote }}
