@@ -3758,13 +3758,20 @@ describe("settings still at a default a release changed on purpose (#12836)", ()
     });
     const template = readSettings(TEMPLATE);
     const lines = warned(result.output);
+    /*
+     * Its warnings, and its notes: a check that names the old value already
+     * (saidBy) may say it as a note, as LogLevel.js does LOG_LEVEL=ERROR.
+     */
+    const said = result.output.split("\n").filter((line) => {
+      return line.startsWith("  ! ") || line.startsWith("  • ");
+    });
 
     expect(result.code).toBe(0);
 
     for (const entry of CHANGED_DEFAULTS) {
       expect({
         key: entry.key,
-        named: lines.some((line) => {
+        named: said.some((line) => {
           return line.indexOf(entry.key) !== -1;
         }),
       }).toEqual({

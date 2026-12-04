@@ -46,7 +46,7 @@ const runShell = (command, log) => {
       'first_ready_pod() { printf "%s" "oneuptime-app-abc"; }',
       command,
     ].join("\n");
-    const result = spawnSync("bash", ["-c", script], {
+    const result = spawnSync("bash", ["--norc", "-c", script], {
       cwd: directory,
       encoding: "utf8",
     });
