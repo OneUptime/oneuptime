@@ -56,18 +56,59 @@ import fs from "fs";
 import zlib from "zlib";
 
 /*
- * readableColumnsOnly (BaseAPI.readsOnlyReadableColumns, #12183), described
- * once. Every database model's list and get-item takes it, with the same
- * type and words: written out on each, it was 0.2 MB of a spec held to a
- * budget (OpenAPISpecBudget). Each refers to it by this name.
+ * THE FIELDS EVERY LIST OR GET-ITEM TAKES OR ANSWERS, DESCRIBED ONCE.
+ *
+ * Each has the same type and words on every resource. Written out on each
+ * endpoint, they took 0.4 MB more of a spec held to a budget
+ * (OpenAPISpecBudget). So each is a schema of its own, published once by
+ * these names, that each endpoint refers to:
+ * - readableColumnsOnly (BaseAPI.readsOnlyReadableColumns, #12183), on
+ *   every database model's list and get-item;
+ * - a list's limit and skip, on every resource's list (#12677);
+ * - countUpTo (BaseAPI.getCountUpTo; the cap is getList's countCap) and
+ *   the answer's isCountCapped, on every database model's list (#12677).
  */
 export const READABLE_COLUMNS_ONLY_SCHEMA_NAME: string = "ReadableColumnsOnly";
+export const LIST_LIMIT_SCHEMA_NAME: string = "ListLimit";
+export const LIST_SKIP_SCHEMA_NAME: string = "ListSkip";
+export const LIST_COUNT_UP_TO_SCHEMA_NAME: string = "ListCountUpTo";
+export const LIST_IS_COUNT_CAPPED_SCHEMA_NAME: string = "ListIsCountCapped";
 
-const READABLE_COLUMNS_ONLY_SCHEMA: SchemaObject = {
-  type: "boolean",
-  description:
-    "Leave the selected fields your permissions do not let you read out of the answer, rather than refuse the request for the first of them.",
+const SHARED_FIELD_SCHEMAS: Readonly<Record<string, SchemaObject>> = {
+  [READABLE_COLUMNS_ONLY_SCHEMA_NAME]: {
+    type: "boolean",
+    description:
+      "Leave the selected fields your permissions do not let you read out of the answer, rather than refuse the request for the first of them.",
+  },
+  [LIST_LIMIT_SCHEMA_NAME]: {
+    type: "number",
+    description: "Maximum number of items to return. Defaults to 10.",
+    default: 10,
+    minimum: 1,
+  },
+  [LIST_SKIP_SCHEMA_NAME]: {
+    type: "number",
+    description: "Number of items to skip for pagination. Defaults to 0.",
+    default: 0,
+    minimum: 0,
+  },
+  [LIST_COUNT_UP_TO_SCHEMA_NAME]: {
+    type: "integer",
+    description:
+      "Count the matching items no further than this, or than the end of the page if that is further. When more match, count is where it stopped and isCountCapped is true. Leave it out to count every matching item.",
+    minimum: 1,
+  },
+  [LIST_IS_COUNT_CAPPED_SCHEMA_NAME]: {
+    type: "boolean",
+    description:
+      "True when the request set countUpTo and more items match than were counted: count is where the count stopped. Absent when count is exact.",
+  },
 };
+
+// A field's shared schema (SHARED_FIELD_SCHEMAS), as an endpoint refers to it.
+function sharedField(name: string): ReferenceObject {
+  return { $ref: `#/components/schemas/${name}` };
+}
 
 /*
  * The spec as GET /api/openapi/spec serves it: its JSON, gzipped, with an
@@ -349,12 +390,10 @@ export default class OpenAPIUtil {
     const isScoped: boolean = requestedGroups.length > 0;
     const registry: OpenAPIRegistry = new OpenAPIRegistry();
 
-    // Published once; every database model's list and get-item refers to it.
-    registry.registerComponent(
-      "schemas",
-      READABLE_COLUMNS_ONLY_SCHEMA_NAME,
-      READABLE_COLUMNS_ONLY_SCHEMA,
-    );
+    // Published once; the lists and get-items refer to them.
+    for (const [name, schema] of Object.entries(SHARED_FIELD_SCHEMAS)) {
+      registry.registerComponent("schemas", name, schema);
+    }
 
     const tags: Array<{
       name: string;
@@ -615,31 +654,13 @@ export default class OpenAPIUtil {
                 query: { $ref: `#/components/schemas/${querySchemaName}` },
                 select: { $ref: `#/components/schemas/${selectSchemaName}` },
                 sort: { $ref: `#/components/schemas/${sortSchemaName}` },
-                limit: {
-                  type: "number",
-                  description:
-                    "Maximum number of items to return. Defaults to 10.",
-                  default: 10,
-                  minimum: 1,
-                },
-                skip: {
-                  type: "number",
-                  description:
-                    "Number of items to skip for pagination. Defaults to 0.",
-                  default: 0,
-                  minimum: 0,
-                },
-                // BaseAPI.getCountUpTo; the cap is getList's countCap.
-                countUpTo: {
-                  type: "integer",
-                  description:
-                    "Count the matching items no further than this, or than the end of the page if that is further. When more match, count is where it stopped and isCountCapped is true. Leave it out to count every matching item.",
-                  minimum: 1,
-                },
-                // BaseAPI.readsOnlyReadableColumns (#12183), described once.
-                readableColumnsOnly: {
-                  $ref: `#/components/schemas/${READABLE_COLUMNS_ONLY_SCHEMA_NAME}`,
-                },
+                // Each described once (SHARED_FIELD_SCHEMAS).
+                limit: sharedField(LIST_LIMIT_SCHEMA_NAME),
+                skip: sharedField(LIST_SKIP_SCHEMA_NAME),
+                countUpTo: sharedField(LIST_COUNT_UP_TO_SCHEMA_NAME),
+                readableColumnsOnly: sharedField(
+                  READABLE_COLUMNS_ONLY_SCHEMA_NAME,
+                ),
               },
             },
           },
@@ -660,11 +681,7 @@ export default class OpenAPIUtil {
                     },
                   },
                   count: { type: "number" },
-                  isCountCapped: {
-                    type: "boolean",
-                    description:
-                      "True when the request set countUpTo and more items match than were counted: count is where the count stopped. Absent when count is exact.",
-                  },
+                  isCountCapped: sharedField(LIST_IS_COUNT_CAPPED_SCHEMA_NAME),
                 },
               },
             },
@@ -920,10 +937,10 @@ export default class OpenAPIUtil {
               type: "object",
               properties: {
                 select: { $ref: `#/components/schemas/${selectSchemaName}` },
-                // BaseAPI.readsOnlyReadableColumns (#12183), described once.
-                readableColumnsOnly: {
-                  $ref: `#/components/schemas/${READABLE_COLUMNS_ONLY_SCHEMA_NAME}`,
-                },
+                // Described once (SHARED_FIELD_SCHEMAS).
+                readableColumnsOnly: sharedField(
+                  READABLE_COLUMNS_ONLY_SCHEMA_NAME,
+                ),
               },
             },
           },
@@ -1476,20 +1493,9 @@ export default class OpenAPIUtil {
                 select: { $ref: `#/components/schemas/${selectSchemaName}` },
                 sort: { $ref: `#/components/schemas/${sortSchemaName}` },
                 groupBy: { $ref: `#/components/schemas/${groupBySchemaName}` },
-                limit: {
-                  type: "number",
-                  description:
-                    "Maximum number of items to return. Defaults to 10.",
-                  default: 10,
-                  minimum: 1,
-                },
-                skip: {
-                  type: "number",
-                  description:
-                    "Number of items to skip for pagination. Defaults to 0.",
-                  default: 0,
-                  minimum: 0,
-                },
+                // Each described once (SHARED_FIELD_SCHEMAS).
+                limit: sharedField(LIST_LIMIT_SCHEMA_NAME),
+                skip: sharedField(LIST_SKIP_SCHEMA_NAME),
               },
             },
           },

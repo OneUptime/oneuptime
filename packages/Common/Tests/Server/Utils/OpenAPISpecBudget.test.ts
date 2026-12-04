@@ -68,6 +68,12 @@ import { JSONObject, JSONValue } from "../../../Types/JSON";
  * It is now described once, as a schema of its own each refers to
  * (OpenAPI.ts, READABLE_COLUMNS_ONLY_SCHEMA_NAME): 24,882,228 bytes. This
  * leaves room for about 0.5% more.
+ *
+ * Kept on 2026-12-04, when the spec had reached 24,888,126 bytes: a list's
+ * limit, skip and countUpTo, and its answer's isCountCapped, are now
+ * described once too, as schemas of their own every list refers to
+ * (OpenAPI.ts, SHARED_FIELD_SCHEMAS), where each was written out on every
+ * list (#12677): 24,628,552 bytes. This leaves room for about 1.5% more.
  */
 const MAX_SPEC_BYTES: number = 25_000_000;
 
@@ -90,6 +96,10 @@ const MAX_SPEC_BYTES: number = 25_000_000;
  * Kept on 2026-12-03: 1,174,980 bytes gzipped, and 1,175,896 with
  * readableColumnsOnly described once (above) - its words, the same 1,087
  * times, had compressed well. This leaves room for about 2% more.
+ *
+ * Kept on 2026-12-04: 1,177,331 bytes gzipped, and 1,173,515 with a list's
+ * limit, skip, countUpTo and isCountCapped described once (above). This
+ * leaves room for about 2.3% more.
  */
 const MAX_SPEC_GZIP_BYTES: number = 1_200_000;
 

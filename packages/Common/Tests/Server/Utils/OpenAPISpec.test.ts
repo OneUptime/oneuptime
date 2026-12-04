@@ -1074,7 +1074,8 @@ describe("OpenAPI specification", () => {
    * A LIST'S COUNT UP TO A CAP (#8114). A database model's list takes
    * countUpTo (BaseAPI.getCountUpTo) and answers isCountCapped when more
    * match than it counted; a telemetry list counts every row and takes
-   * neither (AnalyticsBaseAPI).
+   * neither (AnalyticsBaseAPI). Each is described once, as a schema of its
+   * own every list refers to (#12677).
    */
   describe("a list's count up to a cap", () => {
     function listOperation(path: string): JSONObject {
@@ -1135,14 +1136,16 @@ describe("OpenAPI specification", () => {
         )["isCountCapped"] as JSONObject | undefined;
 
         if (
-          !countUpTo ||
-          countUpTo["type"] !== "integer" ||
-          countUpTo["minimum"] !== 1
+          JSON.stringify(countUpTo) !==
+          JSON.stringify({ $ref: "#/components/schemas/ListCountUpTo" })
         ) {
           problems.push(`${path}: countUpTo ${JSON.stringify(countUpTo)}`);
         }
 
-        if (!isCountCapped || isCountCapped["type"] !== "boolean") {
+        if (
+          JSON.stringify(isCountCapped) !==
+          JSON.stringify({ $ref: "#/components/schemas/ListIsCountCapped" })
+        ) {
           problems.push(
             `${path}: isCountCapped ${JSON.stringify(isCountCapped)}`,
           );
@@ -1151,25 +1154,78 @@ describe("OpenAPI specification", () => {
 
       expect(problems).toEqual([]);
       expect(lists).toBeGreaterThan(100);
+      // A whole number of at least 1, and a yes or no.
+      expect(schemas["ListCountUpTo"]).toMatchObject({
+        type: "integer",
+        minimum: 1,
+      });
+      expect(schemas["ListIsCountCapped"]).toMatchObject({ type: "boolean" });
     });
 
     it("says what the cap is and what the answer says when more match", () => {
-      const operation: JSONObject = listOperation("/monitor/get-list");
-
-      expect(
-        (requestProperties(operation)["countUpTo"] as JSONObject)[
-          "description"
-        ],
-      ).toBe(
+      expect((schemas["ListCountUpTo"] as JSONObject)["description"]).toBe(
         "Count the matching items no further than this, or than the end of the page if that is further. When more match, count is where it stopped and isCountCapped is true. Leave it out to count every matching item.",
       );
-      expect(
-        (answerProperties(operation)["isCountCapped"] as JSONObject)[
-          "description"
-        ],
-      ).toBe(
+      expect((schemas["ListIsCountCapped"] as JSONObject)["description"]).toBe(
         "True when the request set countUpTo and more items match than were counted: count is where the count stopped. Absent when count is exact.",
       );
+    });
+
+    /*
+     * A list's limit and skip are the same on every resource's list, a
+     * telemetry table's too: described once, as schemas of their own every
+     * list refers to (#12677).
+     */
+    it("pages every list by the one limit and skip, described once", () => {
+      const problems: Array<string> = [];
+      let lists: number = 0;
+
+      for (const modelType of [...Models, ...AnalyticsModels]) {
+        const model: DatabaseBaseModel | AnalyticsBaseModel = new modelType();
+
+        if (!model.crudApiPath) {
+          continue;
+        }
+
+        const path: string = `${model.crudApiPath.toString()}/get-list`;
+
+        if (!paths[path]) {
+          continue;
+        }
+
+        lists++;
+
+        const properties: JSONObject = requestProperties(listOperation(path));
+
+        for (const [field, schemaName] of [
+          ["limit", "ListLimit"],
+          ["skip", "ListSkip"],
+        ] as const) {
+          if (
+            JSON.stringify(properties[field]) !==
+            JSON.stringify({ $ref: `#/components/schemas/${schemaName}` })
+          ) {
+            problems.push(
+              `${path}: ${field} ${JSON.stringify(properties[field])}`,
+            );
+          }
+        }
+      }
+
+      expect(problems).toEqual([]);
+      expect(lists).toBeGreaterThan(100);
+      expect(schemas["ListLimit"]).toEqual({
+        type: "number",
+        description: "Maximum number of items to return. Defaults to 10.",
+        default: 10,
+        minimum: 1,
+      });
+      expect(schemas["ListSkip"]).toEqual({
+        type: "number",
+        description: "Number of items to skip for pagination. Defaults to 0.",
+        default: 0,
+        minimum: 0,
+      });
     });
 
     it("leaves both off a telemetry table's list, which counts every row", () => {
