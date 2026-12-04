@@ -351,6 +351,7 @@ export const NOT_PAGED_SENTENCES: Readonly<{
   teamHasNoMembers: string;
   nobodyNextInRotation: string;
   nobodyOnCall: string;
+  offHours: string;
   awayWithNobodyCovering: string;
   notProjectMember: string;
 }> = {
@@ -368,6 +369,10 @@ export const NOT_PAGED_SENTENCES: Readonly<{
     "Nobody is next in the rotation of schedule {{name}}.",
   ),
   nobodyOnCall: translationKey("Nobody is on call in schedule {{name}} now."),
+  // A schedule in its off hours (#12654): nobody is meant to be on call.
+  offHours: translationKey(
+    "Schedule {{name}} is off hours until {{time}}: nobody is meant to be on call in it now.",
+  ),
   awayWithNobodyCovering: translationKey(
     "{{name}} is away until {{time}}, with nobody covering.",
   ),
@@ -758,6 +763,19 @@ export function getNotPagedSentence(
         { name: notPaged.scheduleName || "" },
         { setsValuesApart: true },
       );
+    case OnCallTestPageNotPagedCode.OffHours:
+      return notPaged.onCallHoursBeginAt
+        ? translator.translateTemplate(
+            NOT_PAGED_SENTENCES.offHours,
+            {
+              name: notPaged.scheduleName || "",
+              time: OneUptimeDate.getDateAsUserFriendlyFormattedString(
+                OneUptimeDate.fromString(notPaged.onCallHoursBeginAt),
+              ),
+            },
+            { setsValuesApart: true },
+          )
+        : notPaged.message;
     case OnCallTestPageNotPagedCode.AwayWithNobodyCovering:
       return notPaged.awayUntil
         ? translator.translateTemplate(

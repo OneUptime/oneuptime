@@ -10,6 +10,9 @@ import Queue, {
   QueueName,
   QueueStats,
 } from "Common/Server/Infrastructure/Queue";
+import QueueLiveness, {
+  QueueLivenessAnswer,
+} from "Common/Server/Infrastructure/QueueLiveness";
 import Redis from "Common/Server/Infrastructure/Redis";
 import logger from "Common/Server/Utils/Logger";
 import * as CoreRedisHealth from "Common/Server/Utils/InstanceHealth/RedisHealth";
@@ -85,6 +88,10 @@ describe("AdminHealthProbes — all 13 BullMQ queues & split Queue Valkey (#1202
       delayed: 128,
       repeatable: 127,
       total: 136,
+      // With no Valkey here, whether a server works it is unknown (#12927).
+      workers: null,
+      workerReleases: [],
+      overdue: null,
       error: false,
     });
 
@@ -92,6 +99,89 @@ describe("AdminHealthProbes — all 13 BullMQ queues & split Queue Valkey (#1202
       return (row as JSONObject)["name"] === QueueName.WorkerCritical;
     }) as JSONObject | undefined;
     expect(criticalRow?.["repeatable"]).toBe(12);
+  });
+
+  test("getQueueStats says how many workers take each queue's jobs, their releases, and its overdue scheduled jobs (#12927)", async () => {
+    const readSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(QueueLiveness, "read")
+      .mockImplementation(
+        async (data: {
+          queueNames: Array<QueueName>;
+        }): Promise<Array<QueueLivenessAnswer>> => {
+          return data.queueNames.map(
+            (queueName: QueueName): QueueLivenessAnswer => {
+              return queueName === QueueName.WorkerCritical
+                ? { queueName, workers: 0, releases: [], overdue: 18 }
+                : {
+                    queueName,
+                    workers: 3,
+                    releases: [
+                      { release: "14.0.108", workers: 2 },
+                      { release: null, workers: 1 },
+                    ],
+                    overdue: 0,
+                  };
+            },
+          );
+        },
+      );
+    jest
+      .spyOn(Queue, "getQueueStats")
+      .mockImplementation(async (queueName: QueueName): Promise<QueueStats> => {
+        if (queueName === QueueName.Telemetry) {
+          throw new Error("Connection is closed.");
+        }
+
+        return {
+          waiting: 0,
+          active: 0,
+          completed: 0,
+          failed: 0,
+          delayed: 12,
+          repeatable: 12,
+          total: 12,
+        };
+      });
+
+    const stats: JSONArray = await getQueueStats();
+
+    // One read of Valkey for every queue.
+    expect(readSpy).toHaveBeenCalledTimes(1);
+
+    const rowOf: (queueName: QueueName) => JSONObject = (
+      queueName: QueueName,
+    ): JSONObject => {
+      return stats.find((row: unknown) => {
+        return (row as JSONObject)["name"] === queueName;
+      }) as JSONObject;
+    };
+
+    expect(rowOf(QueueName.WorkerCritical)).toMatchObject({
+      waiting: 0,
+      workers: 0,
+      workerReleases: [],
+      overdue: 18,
+      error: false,
+    });
+    expect(rowOf(QueueName.Worker)).toMatchObject({
+      workers: 3,
+      workerReleases: [
+        { release: "14.0.108", workers: 2 },
+        { release: null, workers: 1 },
+      ],
+      overdue: 0,
+    });
+    // A queue whose counts could not be read still says what was read of its workers.
+    expect(rowOf(QueueName.Telemetry)).toEqual({
+      name: QueueName.Telemetry,
+      workers: 3,
+      workerReleases: [
+        { release: "14.0.108", workers: 2 },
+        { release: null, workers: 1 },
+      ],
+      overdue: 0,
+      error: true,
+    });
   });
 
   test("getQueueDiagnostics reports all 13 queues including repeatable counts", async () => {

@@ -72,6 +72,10 @@ const READERS = [
   "docker-compose.yml",
   "backup.sh",
   "restore.sh",
+  // BACKUP_SCHEDULE and BACKUP_AT: the nightly backup npm start schedules (#12897).
+  "Scripts/Install/BackupSchedule.js",
+  // BACKUP_OFFSITE_*: where each backup is copied off the server (#12899).
+  "Scripts/Install/BackupOffsite.sh",
 ];
 
 function read(relativePath) {

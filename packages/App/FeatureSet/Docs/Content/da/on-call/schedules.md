@@ -10,6 +10,7 @@ En vagtplan bestemmer, hvem der har vagt på ethvert tidspunkt. Folk skiftes i d
 - [Lag](#lag): Stabl rotationer, begræns vagttimerne, og tilføj reservedækning.
 - [Når nogen er fraværende](#når-nogen-er-fraværende): Spring nogen over i rotationen, til de er tilbage.
 - [Helligdage](#helligdage): Registrér dit teams helligdage én gang, og tag et lag af vagt på dem.
+- [Vagttider](#vagttider): Angiv, at en vagtplan kun skal have nogen på vagt i lagenes aktive timer.
 - [API og Terraform](#opret-vagtplaner-med-apiet-eller-terraform): Opret vagtplaner og deres rotationer som kode.
 :::
 
@@ -132,6 +133,21 @@ På hver helligdag har ingen i laget vagt, fra dagens start til dens slutning ef
 
 Et lag, der har vagt mandag til fredag fra 08:00 til 16:00 i Europe/Copenhagen og fri på helligdagene i en kalender med 25. december, har for eksempel ingen på vagt fredag den 25. december 2026 og har vagt igen fra kl. 08:00 mandag den 28. december. En vagtregel, der kun tilkalder i arbejdstiden, kan udelade de samme helligdage: se [Advarselsregler og indstillinger](/docs/alerts/settings) og [Hændelsesindstillinger og automatisering](/docs/incidents/settings).
 
+## Vagttider
+
+En vagtplan dækker døgnet rundt, medmindre andet er angivet: Al tid, hvor ingen har vagt i den, er et hul i dækningen. For et team, der kun har vagt i kontortiden, og hvis lag er aktive mandag til fredag fra 08:00 til 16:00, bliver hver aften og hver weekend dermed et hul.
+
+For kun at have nogen på vagt i lagenes aktive timer skal du åbne vagtplanens **Oversigt** og slå **Kun i lagenes aktive timer** til på kortet **Vagttider**. Indstillingen gemmes, så snart du slår den om, og den er slået fra for alle vagtplaner, indtil du slår den til. Vagtplanens vagttider er så de timer, hvor mindst ét af dens lag er aktivt: hvert lags **Aktive timer**, fra lagets start, uden dets **Helligdage**. Uden for dem er der ikke vagttid, og ingen skal have vagt:
+
+- Den endelige vagtplan viser **Uden for vagttid** og indtil hvornår i stedet for et hul, og tæller kun vagttiderne med, når den siger, hvor meget der er dækket.
+- **Tidslinje for vagtplaner** tegner intet hul uden for vagttiderne og viser **Uden for vagttid** under vagtplanens navn.
+- Listen **Vagtplaner** og de vagtpolitikker, der tilkalder via vagtplanen, viser også **Uden for vagttid**, og opsætningens tilstand tæller den ikke som en vagtplan uden nogen på vagt.
+- Et hul inden for vagttiderne er stadig et hul og bliver advaret om som før.
+
+Intet tilkald går tabt på grund af tid uden for vagttid. Når et tilkald går gennem alle eskaleringsregler uden at nå nogen, mens en vagtplan, som dets regler tilkalder via, er uden for vagttid, venter kørslen som **Venter**, siger, hvornår tilkaldelsen starter, og tilkalder igen fra den første eskaleringsregel, når vagtplanens vagttid begynder. Bliver hændelsen eller advarslen bekræftet eller løst først, slutter kørslen uden at tilkalde. Et testtilkald venter ikke: Det viser, hvad et tilkald ville gøre nu.
+
+Vagttider, der ikke begynder igen inden for 62 dage, er ikke tid uden for vagttid: Har ingen vagt da, er det et hul. Så længe en vagtplan dækker døgnet rundt, siger dens endelige vagtplan og dens side **Lag**, når dens huller ligger uden for lagenes aktive timer, med et link til kontakten.
+
 ## Opret vagtplaner med API'et eller Terraform
 
 Vagtplaner er ressourcen `/api/on-call-duty-policy-schedule`; deres lag og personerne i dem er ressourcerne `/api/on-call-duty-schedule-layer` og `/api/on-call-duty-schedule-layer-user`.
@@ -140,6 +156,7 @@ Vagtplaner er ressourcen `/api/on-call-duty-policy-schedule`; deres lag og perso
 - En vagtplan, der oprettes uden dem, har ingen lag, som før; Terraforms ressource for vagtplaner sender dem ikke.
 - Et lag, der oprettes uden `rotation`, overdrager hver uge, og et lag uden `restrictionTimes` har vagt døgnet rundt, som et nyt lag i dashboardet begynder.
 - Helligdagskalendere er ressourcen `/api/holiday-calendar`, og deres helligdage ressourcen `/api/holiday`: en helligdags `startsOn` og `endsOn` er datoer som `2026-12-25`, og en kalenders `calendarUrl`, dens iCal-link, kan skrives, men læses aldrig tilbage. Et lags `holidayCalendarId` er den kalender, det har fri på; `null` sætter det på vagt på helligdage igen.
+- En vagtplans `coversOnlyActiveHours`, `false` medmindre den sættes, er `true`, når nogen kun skal have vagt i dens lags aktive timer. `rosterOffHoursUntil` er skrivebeskyttet: Mens vagtplanen er uden for vagttid, er det tidspunktet, hvor dens vagttid begynder.
 - Et lags `restrictionTimes`, dets aktive timer, angiver typen under `restrictionType`: `None` (vagt døgnet rundt), `Daily` eller `Weekly`. `restictionType`, den ældre stavemåde uden det andet "r", læses også, og hvert svar angiver typen under begge, så en klient eller en Terraform-konfiguration skrevet med en af dem fortsat virker; laget gemmes med `restrictionType`. `restictionType` i svar er forældet: svar angiver det indtil den første hovedversion, der udgives den 1. juni 2027 eller senere, og skrivninger vil altid læse det. Skriv `restrictionType`.
 - Et `Weekly`-tidsrum, `{"startDay", "startTime", "endDay", "endTime"}`, har vagt de dage, det nævner: dets `startTime` og `endTime` skal falde på dets `startDay` og `endDay` i vagtplanens tidszone. Et tidsrum, hvis tid falder på en anden dag, afvises med en `400`, der nævner tidsrummet, den dag, tiden falder på, og et tidspunkt på den nævnte dag, der kan sendes i stedet. En dag, der udelades, er den dag, tiden falder på. Et tidsrum, der sendes tilbage præcis, som laget har det, vurderes ikke igen, så en klient, der læser et lag og skriver det tilbage, afvises ikke af den grund. I en vagtplan uden tidszone, hvis tider læses i serverens, afvises et tidspunkt kun, når det ikke falder på sin dag i nogen tidszone.
 - En opgradering af OneUptime flytter hvert gemt tidsrum, hvis tider falder på andre dage end dem, det nævner, og ikke på de dage i nogen tidszone, over på de dage, det nævner, på samme klokkeslæt, og finder igen ud af, hvem der har vagt. Et tidsrum, hvis tider falder på dets dage i en anden tidszone, som de kan for et tidsrum, der er sat i en anden zone eller gemt, før vagtplanens tidszone blev ændret, lades uændret, så det tilkalder som hidtil, og markeres med **Aktive timer at tjekke**.

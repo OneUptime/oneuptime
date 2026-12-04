@@ -1189,9 +1189,10 @@ describeWithBash(
     test("the main run checks the address right after OneUptime's own checks, whose proof it uses", () => {
       const main = SOURCE.slice(SOURCE.lastIndexOf("\ndiscover\n"));
 
-      expect(main.split("\n").slice(1, 5)).toEqual([
+      expect(main.split("\n").slice(1, 6)).toEqual([
         "discover",
         "check_pod_health",
+        "check_encryption_secret_logs",
         "check_server_findings",
         "check_external_address",
       ]);

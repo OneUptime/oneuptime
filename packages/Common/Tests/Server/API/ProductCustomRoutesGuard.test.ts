@@ -1474,7 +1474,8 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/Common/Server/API/ProbeAPI.ts": 2,
         "packages/Common/Server/API/RunnerAPI.ts": 1,
         "packages/Common/Server/API/OpenSourceDeploymentAPI.ts": 2,
-        "packages/App/API/AdminHealth.ts": 3,
+        // #12778: a master admin running the Network check from the Health page.
+        "packages/App/API/AdminHealth.ts": 4,
         "packages/App/FeatureSet/Notification/API/BroadcastEmail.ts": 2,
         /*
          * #7380: Notification/API/ServerAwsIdentity.ts, beside it, registers

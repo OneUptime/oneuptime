@@ -10,6 +10,7 @@ Um agendamento de plantão decide quem está de plantão a cada momento. As pess
 - [Camadas](#camadas): Empilhe rotações, limite os horários de plantão e adicione uma cobertura de reserva.
 - [Quando alguém está ausente](#quando-alguém-está-ausente): Pular alguém na rotação até a pessoa voltar.
 - [Feriados](#feriados): Guarde os feriados da sua equipe uma única vez e deixe uma camada sem plantão neles.
+- [Horário de plantão](#horário-de-plantão): Indique que um agendamento deve ter alguém de plantão somente durante o horário ativo das camadas.
 - [API e Terraform](#criar-agendamentos-com-a-api-ou-o-terraform): Crie agendamentos e rotações como código.
 :::
 
@@ -132,6 +133,21 @@ Em cada feriado, do início do dia até o fim dele no relógio do agendamento, n
 
 Por exemplo, uma camada de plantão de segunda a sexta, das 08:00 às 16:00, em Europe/Copenhagen, sem plantão nos feriados de um calendário com 25 de dezembro, não tem ninguém de plantão na sexta-feira, 25 de dezembro de 2026, e volta a ficar de plantão a partir das 08:00 de segunda-feira, 28 de dezembro. Uma regra de plantão que aciona somente em horário comercial pode deixar de fora os mesmos feriados: veja [Regras e configurações de alertas](/docs/alerts/settings) e [Configurações e automação de incidentes](/docs/incidents/settings).
 
+## Horário de plantão
+
+Um agendamento cobre 24 horas por dia, a menos que se diga o contrário: qualquer momento sem ninguém de plantão nele é uma lacuna de cobertura. Para uma equipe de plantão só em horário comercial, cujas camadas ficam ativas de segunda a sexta, das 08:00 às 16:00, isso faz de toda noite e todo fim de semana uma lacuna.
+
+Para ter alguém de plantão somente durante o horário ativo das camadas, abra a **Visão geral** do agendamento e ative **Somente durante o horário ativo das camadas** no cartão **Horário de plantão**. A opção é salva assim que você a muda, e fica desativada em todos os agendamentos até você ativá-la. O horário de plantão do agendamento passa a ser as horas em que pelo menos uma das camadas está ativa: o **Horário ativo** de cada camada, a partir do início dela, sem os **Feriados** dela. Fora dele é fora do horário, quando ninguém deve estar de plantão:
+
+- O agendamento final mostra **Fora do horário** e até quando, em vez de uma lacuna, e conta só o horário de plantão quando diz quanto está coberto.
+- A **Linha do tempo de plantões** não desenha lacunas fora do horário de plantão, e mostra **Fora do horário** abaixo do nome do agendamento.
+- A lista **Agendamentos de plantão** e as políticas de plantão que acionam pelo agendamento também mostram **Fora do horário**, e a saúde da configuração não o conta como um agendamento sem ninguém de plantão.
+- Uma lacuna dentro do horário de plantão continua sendo uma lacuna, avisada como antes.
+
+Nenhum acionamento se perde por estar fora do horário. Quando um acionamento passa por todas as regras de escalonamento sem alcançar ninguém enquanto um agendamento acionado pelas regras dele está fora do horário, a execução aguarda como **Aguardando**, diz quando o acionamento começa e aciona de novo a partir da primeira regra de escalonamento quando o horário de plantão do agendamento começa. Se o incidente ou o alerta for confirmado ou resolvido antes, a execução termina sem acionar. Um acionamento de teste não aguarda: mostra o que um acionamento faria agora.
+
+Um horário de plantão que não recomeça em até 62 dias não é fora do horário: se ninguém estiver de plantão nesse momento, é uma lacuna. Enquanto um agendamento cobre 24 horas por dia, o agendamento final e a página **Camadas** dele dizem quando as lacunas ficam fora do horário ativo das camadas, com um link para a opção.
+
 ## Criar agendamentos com a API ou o Terraform
 
 Os agendamentos de plantão são o recurso `/api/on-call-duty-policy-schedule`; as camadas deles e as pessoas nelas são os recursos `/api/on-call-duty-schedule-layer` e `/api/on-call-duty-schedule-layer-user`.
@@ -140,6 +156,7 @@ Os agendamentos de plantão são o recurso `/api/on-call-duty-policy-schedule`; 
 - Um agendamento criado sem eles não tem camadas, como antes; o recurso de agendamento do Terraform não os envia.
 - Uma camada criada sem `rotation` passa o turno toda semana, e uma sem `restrictionTimes` fica de plantão 24 horas por dia, como começa uma camada nova no painel.
 - Os calendários de feriados são o recurso `/api/holiday-calendar`, e os feriados deles, o recurso `/api/holiday`: os `startsOn` e `endsOn` de um feriado são datas como `2026-12-25`, e o `calendarUrl` de um calendário, o link iCal dele, pode ser escrito, mas nunca é devolvido na leitura. O `holidayCalendarId` de uma camada é o calendário em cujos feriados ela fica sem plantão; `null` a coloca de plantão nos feriados de novo.
+- O `coversOnlyActiveHours` de um agendamento, `false` se não for definido, é `true` quando alguém deve estar de plantão somente durante o horário ativo das camadas dele. `rosterOffHoursUntil` é somente leitura: enquanto o agendamento está fora do horário, diz quando o horário de plantão dele começa.
 - Os `restrictionTimes` de uma camada, o seu horário ativo, indicam o tipo em `restrictionType`: `None` (de plantão 24 horas por dia), `Daily` ou `Weekly`. `restictionType`, a grafia antiga sem o segundo "r", também é lido, e toda resposta traz o tipo nas duas, de modo que um cliente ou uma configuração do Terraform escritos com qualquer uma continuam funcionando; a camada é salva com `restrictionType`. `restictionType` nas respostas está obsoleto: as respostas o trazem até a primeira versão principal lançada em 1º de junho de 2027 ou depois, e as escritas sempre o lerão. Escreva `restrictionType`.
 - Uma janela `Weekly`, `{"startDay", "startTime", "endDay", "endTime"}`, fica de plantão nos dias que nomeia: seus `startTime` e `endTime` devem cair em seus `startDay` e `endDay` no fuso horário do agendamento. Uma janela cujo horário cai em outro dia é recusada com um `400` que nomeia a janela, o dia em que o horário cai e um horário no dia nomeado para enviar no lugar. Um dia omitido é o dia em que o horário cai. Uma janela enviada de volta exatamente como a camada a guarda não é julgada de novo, então um cliente que lê uma camada e a escreve de volta não é recusado por isso. Em um agendamento sem fuso horário, cujos horários são lidos no do servidor, um horário só é recusado quando não cai no seu dia em nenhum fuso horário.
 - Ao atualizar o OneUptime, cada janela guardada cujos horários caem em dias diferentes dos que nomeia, e em nenhum fuso horário nesses dias, é movida para os dias que nomeia, no mesmo horário do dia, e quem está de plantão é calculado de novo. Uma janela cujos horários caem nos seus dias em outro fuso horário, como pode acontecer com uma definida em outro fuso ou salva antes de o fuso horário do seu agendamento mudar, é deixada como está, acionando como antes, e marcada com **Horário ativo a verificar**.

@@ -75,6 +75,7 @@ const SNAPSHOT_SQL: string = [
   `"schedule"."projectId" AS "schedule_projectId",`,
   `"schedule"."name" AS "schedule_name",`,
   `"schedule"."timezone" AS "schedule_timezone",`,
+  `"schedule"."coversOnlyActiveHours" AS "schedule_coversOnlyActiveHours",`,
   `"schedule"."shiftConfigVersion" AS "schedule_shiftConfigVersion",`,
   `"schedule"."createdAt" AS "schedule_createdAt",`,
   `"layer"."_id" AS "layer_id",`,
@@ -397,6 +398,17 @@ export default class ScheduleLayersSnapshot {
     if (timezone) {
       schedule.timezone = timezone as Timezone;
     }
+
+    /*
+     * Whether it is meant to have somebody on call only in its layers'
+     * active hours (#12654): read with its layers, so whoever works out who
+     * is on call from them works out its on-call hours from the same read.
+     * Only true is on; anything else covers around the clock.
+     */
+    const coversOnlyActiveHours: unknown =
+      row["schedule_coversOnlyActiveHours"];
+    schedule.coversOnlyActiveHours =
+      coversOnlyActiveHours === true || coversOnlyActiveHours === "true";
 
     const shiftConfigVersion: number | undefined = readNumber(
       row,

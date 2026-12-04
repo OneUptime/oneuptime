@@ -70,6 +70,7 @@ const {
   hasDockerCompose,
   renderCompose,
 } = require("./Utils/ComposePorts");
+const { installModulesRequiredBy } = require("./Utils/InstallModules");
 
 const SCRIPT_PATH = "./Scripts/Install/Preflight.js";
 const TEMPLATE = fs.readFileSync(
@@ -82,9 +83,9 @@ const ROOT_PACKAGE = JSON.parse(
 const INSTALL_STEP_IN_SCRIPT = /node (\.\/Scripts\/Install\/[\w.-]+\.js)/g;
 // The shell scripts a script runs: WithConfig.sh, which loads config.env.
 const SHELL_STEP_IN_SCRIPT = /sh (\.\/Scripts\/Install\/[\w.-]+\.sh)/g;
-// The step that starts Compose, with config.env's settings loaded.
+// The step that starts Compose, with config.env's settings loaded, and the doctor when it fails.
 const COMPOSE_UP_STEP =
-  "sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d $npm_config_services";
+  "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d $npm_config_services";
 
 const GB = 1000 * 1000 * 1000;
 
@@ -2780,14 +2781,10 @@ describe("npm start", () => {
           );
         }
       }
-      // The modules the steps require besides one another.
-      for (const file of [
-        "StartOutput.js",
-        "MemoryBudget.js",
-        "ScaleTiers.js",
-        "ChangedDefaults.js",
-        "EditConfig.js",
-      ]) {
+      // The modules the steps require besides one another (Utils/InstallModules.js).
+      for (const file of installModulesRequiredBy(
+        fs.readdirSync(path.join(directory, "Scripts", "Install")),
+      )) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),
           path.join(directory, "Scripts", "Install", file),
@@ -2914,9 +2911,10 @@ describe("the scripts run on an older Node.js", () => {
   scripts.push("./Scripts/Install/StartOutput.js");
   scripts.push("./Scripts/Install/MergeEnvTemplate.js");
   scripts.push("./Scripts/Install/MemoryBudget.js");
-  scripts.push("./Scripts/Install/ScaleTiers.js");
-  scripts.push("./Scripts/Install/EditConfig.js");
-  scripts.push("./Scripts/Install/ChangedDefaults.js");
+  // And the others the steps require, npm run doctor's among them.
+  for (const file of installModulesRequiredBy(scripts)) {
+    scripts.push(`./Scripts/Install/${file}`);
+  }
 
   // Code without its comments and string literals.
   function codeOf(source) {

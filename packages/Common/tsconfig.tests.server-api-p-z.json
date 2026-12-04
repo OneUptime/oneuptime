@@ -1,0 +1,70 @@
+{
+  /*
+   * A part of tsconfig.tests.json that `npm run compile-tests`
+   * (Scripts/compile-tests.js) type-checks on its own: the tests in
+   * Tests/Server/API whose names start with P to Z, and the sources they
+   * import; a folder there goes by its name too. The other letters are
+   * tsconfig.tests.server-api-a-o.json, and tsconfig.tests.server-api.json
+   * is the whole folder, the program editors and ESLint use for it. Split
+   * from tsconfig.tests.server.json on 2026-12-04 (#12701), when that part
+   * used 91% of its heap; the folder as one part used 79% to 85%.
+   * TypeScript's globs know * and ?, not ranges, so each letter is listed.
+   * Why the program is checked in parts: Scripts/compile-tests.js.
+   *
+   * Everything but "include" is inherited, so these tests are held to
+   * exactly the rules of the whole program.
+   */
+  "extends": "./tsconfig.tests.json",
+  "include": [
+    "Tests/Server/API/P*.ts",
+    "Tests/Server/API/P*.tsx",
+    "Tests/Server/API/P*/**/*.ts",
+    "Tests/Server/API/P*/**/*.tsx",
+    "Tests/Server/API/Q*.ts",
+    "Tests/Server/API/Q*.tsx",
+    "Tests/Server/API/Q*/**/*.ts",
+    "Tests/Server/API/Q*/**/*.tsx",
+    "Tests/Server/API/R*.ts",
+    "Tests/Server/API/R*.tsx",
+    "Tests/Server/API/R*/**/*.ts",
+    "Tests/Server/API/R*/**/*.tsx",
+    "Tests/Server/API/S*.ts",
+    "Tests/Server/API/S*.tsx",
+    "Tests/Server/API/S*/**/*.ts",
+    "Tests/Server/API/S*/**/*.tsx",
+    "Tests/Server/API/T*.ts",
+    "Tests/Server/API/T*.tsx",
+    "Tests/Server/API/T*/**/*.ts",
+    "Tests/Server/API/T*/**/*.tsx",
+    "Tests/Server/API/U*.ts",
+    "Tests/Server/API/U*.tsx",
+    "Tests/Server/API/U*/**/*.ts",
+    "Tests/Server/API/U*/**/*.tsx",
+    "Tests/Server/API/V*.ts",
+    "Tests/Server/API/V*.tsx",
+    "Tests/Server/API/V*/**/*.ts",
+    "Tests/Server/API/V*/**/*.tsx",
+    "Tests/Server/API/W*.ts",
+    "Tests/Server/API/W*.tsx",
+    "Tests/Server/API/W*/**/*.ts",
+    "Tests/Server/API/W*/**/*.tsx",
+    "Tests/Server/API/X*.ts",
+    "Tests/Server/API/X*.tsx",
+    "Tests/Server/API/X*/**/*.ts",
+    "Tests/Server/API/X*/**/*.tsx",
+    "Tests/Server/API/Y*.ts",
+    "Tests/Server/API/Y*.tsx",
+    "Tests/Server/API/Y*/**/*.ts",
+    "Tests/Server/API/Y*/**/*.tsx",
+    "Tests/Server/API/Z*.ts",
+    "Tests/Server/API/Z*.tsx",
+    "Tests/Server/API/Z*/**/*.ts",
+    "Tests/Server/API/Z*/**/*.tsx",
+    // jest runs it before every test file (setupFilesAfterEnv), so the
+    // global types it brings in belong to every part, not only to the one
+    // whose include happens to match it.
+    "Tests/jest.setup.ts",
+    "Typings/**/*.d.ts",
+    "UI/index.d.ts"
+  ]
+}

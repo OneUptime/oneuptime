@@ -2,6 +2,7 @@ import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
 import { readProbeBatchBody } from "../../Middleware/ProbeBatchBody";
 import { ProbeExpressRequest } from "../../Types/Request";
 import ProbeRequest from "../../Utils/ProbeRequest";
+import ProbeRaisedLogLevel from "../../Utils/ProbeRaisedLogLevel";
 import Email from "Common/Types/Email";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -275,12 +276,23 @@ router.post(
         ? await ProbePendingWorkHints.getPendingWorkForProbe(probeId)
         : null;
 
+      /*
+       * The global probes' log level, while a master admin has raised it
+       * (#12835): told to a global probe only, beside the hints or alone.
+       */
+      const raisedLogLevel: JSONObject = probeId
+        ? await ProbeRaisedLogLevel.answerFor(probeId)
+        : {};
+
       if (pendingWork) {
-        return Response.sendJsonObjectResponse(
-          req,
-          res,
-          ProbePendingWorkState.toResponse(pendingWork, Date.now()),
-        );
+        return Response.sendJsonObjectResponse(req, res, {
+          ...ProbePendingWorkState.toResponse(pendingWork, Date.now()),
+          ...raisedLogLevel,
+        });
+      }
+
+      if (Object.keys(raisedLogLevel).length > 0) {
+        return Response.sendJsonObjectResponse(req, res, raisedLogLevel);
       }
 
       return Response.sendEmptySuccessResponse(req, res);

@@ -31,11 +31,36 @@ Then open {{ $openAt }}. On a new install, create its admin account with the sig
   echo "{{ $openAt }}/accounts/register?setup=$(kubectl get secret {{ $setupTokenSecret }} --namespace {{ $.Release.Namespace }} -o jsonpath='{.data.{{ $setupTokenKey }}}' | base64 -d)"
 {{- end }}
 {{- if has (lower (toString $.Values.host)) (list "localhost" "127.0.0.1" "[::1]") }}
+{{- if eq (include "oneuptime.ingress.rendered" $) "true" }}
+
+host is {{ $.Values.host }}, so only this computer can open OneUptime. To open it from other computers, set host to the domain name people will use, and point that name at your ingress controller, whose address this shows once it has one:
+
+  kubectl get ingress --namespace {{ $.Release.Namespace }} {{ $.Release.Name }}-ingress
+  helm upgrade {{ $.Release.Name }} oneuptime/oneuptime --namespace {{ $.Release.Namespace }} --reset-then-reuse-values --set host=<that name>
+{{- else if eq (include "oneuptime.gatewayApi.rendered" $) "true" }}
+{{- $gatewayRef := first $.Values.gatewayApi.parentRefs | default dict }}
+
+host is {{ $.Values.host }}, so only this computer can open OneUptime. To open it from other computers, set host to the domain name people will use, and point that name at your Gateway, whose address this shows once it has one:
+
+  kubectl get gateway --namespace {{ $gatewayRef.namespace | default $.Release.Namespace }} {{ $gatewayRef.name }}
+  helm upgrade {{ $.Release.Name }} oneuptime/oneuptime --namespace {{ $.Release.Namespace }} --reset-then-reuse-values --set host=<that name>
+{{- else }}
 
 host is {{ $.Values.host }}, so only this computer can open OneUptime. To open it from other computers, set host to the address people will use: a domain name that points at the nginx service, or the service's external IP address, which this shows once it has one:
 
   kubectl get svc --namespace {{ $.Release.Namespace }} {{ $.Release.Name }}-nginx
   helm upgrade {{ $.Release.Name }} oneuptime/oneuptime --namespace {{ $.Release.Namespace }} --reset-then-reuse-values --set host=<that address>
+{{- end }}
+{{- end }}
+{{- /*
+  helm test (templates/tests/test.yaml, #12858) asks OneUptime what is wrong
+  with itself, from inside the cluster (tests/helm-test-hook_test.yaml).
+*/}}
+{{- if and (ne (($.Values.testHook).enabled) false) $.Values.app.enabled (not $.Values.deployment.disableDeployments) }}
+
+Once the pods are running, this checks OneUptime from inside the cluster, and prints anything wrong with its fix:
+
+  helm test {{ $.Release.Name }} --namespace {{ $.Release.Namespace }} --logs
 {{- end }}
 {{- /*
   `helm uninstall` keeps the Secrets of the keys and database passwords, and
@@ -66,10 +91,10 @@ To start fresh instead, with new keys and empty databases, uninstall, then delet
   kubectl delete secret --namespace {{ $namespace }} {{ join " " $names }}
 {{- end }}
   kubectl get pvc --namespace {{ $.Release.Namespace }} -o name | grep -E '/data-{{ $.Release.Name }}-(postgresql|clickhouse-shard0|clickhouse-keeper|valkey|valkey-queue|vllm)-[0-9]+$' | xargs kubectl delete --namespace {{ $.Release.Namespace }}
-{{- if $.Values.postgresOperator.cnpg.enabled }}
+{{- if include "oneuptime.cnpg.on" $ }}
   kubectl delete cluster --namespace {{ $.Release.Namespace }} {{ $.Release.Name }}-postgresql-cnpg
 {{- end }}
-{{- if $.Values.clickhouseOperator.altinity.enabled }}
+{{- if include "oneuptime.altinity.on" $ }}
   kubectl delete clickhouseinstallation --namespace {{ $.Release.Namespace }} {{ $.Release.Name }}-clickhouse-altinity
   kubectl delete pvc --namespace {{ $.Release.Namespace }} -l clickhouse.altinity.com/chi={{ $.Release.Name }}-clickhouse-altinity
 {{- end }}
@@ -86,6 +111,16 @@ The cache and queue tier runs Valkey, and its values moved from `redis:` /
 the old keys. They still work -- anything you set under them is layered on top
 of the new defaults, and the legacy name WINS where you have set the same
 setting under both. Rename them when convenient; nothing breaks until you do.
+{{- end }}
+{{- if (.Values.metalLb).enabled }}
+
+DEPRECATED VALUE: metalLb.enabled
+
+metalLb.enabled turns on metalLb.ipAddressPool, so the chart creates the
+MetalLB address pool {{ .Release.Name }}-metallb-address-pool of
+metalLb.ipAddressPool.addresses for the gateway's Service. Set
+metalLb.ipAddressPool.enabled: true in its place when convenient; nothing
+changes when you do.
 {{- end }}
 {{- $legacyCacheEnv := list }}
 {{- range (.Values.extraEnv | default list) }}
@@ -182,7 +217,7 @@ network addresses (RFC-1918, CGNAT, IPv6 unique-local) through them. Loopback,
 link-local and cloud metadata addresses stay blocked.
 {{- end }}
 {{- end }}
-{{- if .Values.clickhouseOperator.altinity.enabled }}
+{{- if include "oneuptime.altinity.operatorInstalled" . }}
 {{- if eq (include "oneuptime.altinityOperator.password" .) (include "oneuptime.altinityOperator.shippedPassword" .) }}
 
 ACTION RECOMMENDED -- the ClickHouse operator's own user still has the password
@@ -200,13 +235,20 @@ A new installation gets a random password of its own. Details: HelmChart/Docs/Cl
 {{- end }}
 {{- end }}
 {{- /*
+  The operator-managed databases: their replication, and moving an install's
+  data onto them (oneuptime.databaseOperators.notes, _database-operators.tpl).
+*/}}
+{{- include "oneuptime.databaseOperators.notes" . }}
+{{- /*
   Incoming email is on (inboundEmail.domain) with no webhook secret of the
   installation's own: the app refuses every email SendGrid delivers until
   there is one (EnvironmentConfig.getUsableInboundEmailWebhookSecret holds the
   same values to be none: blank, "secret", a config.example.env placeholder,
-  or a placeholder the setup guide prints, in any case).
+  or a placeholder the setup guide prints, in any case). Not when
+  inboundEmail.existingSecret names a Secret of the operator's, which the pods
+  read in its place (#12865).
 */}}
-{{- if and .Values.inboundEmail .Values.inboundEmail.domain }}
+{{- if and .Values.inboundEmail .Values.inboundEmail.domain (not (trim (toString (default "" ((.Values.inboundEmail.existingSecret | default dict).name))))) }}
 {{- $inboundEmailSecret := trim (toString (default "" .Values.inboundEmail.webhookSecret)) }}
 {{- $guidePlaceholders := list "your_secret" "your-secret" "replace-with-a-strong-random-secret" }}
 {{- if or (eq $inboundEmailSecret "") (eq $inboundEmailSecret "secret") (contains "please-change-this" $inboundEmailSecret) (has (lower $inboundEmailSecret) $guidePlaceholders) }}
@@ -381,6 +423,153 @@ These are ceilings it is set up for, not measured throughput: see docs/sizing.md
 Note: image.tag is {{ $imageTag }}, which moves to every new OneUptime release. A pod that restarts - a node drain, an eviction - can come back on a newer version than the others before helm upgrade has run that version's migrations, and helm rollback cannot take the code back. To change versions only when you run helm upgrade, set image.tag to a version (the published chart sets the one it was released with) and image.pullPolicy: IfNotPresent.
 {{- end }}
 {{- /*
+  People come in through an ingress controller of yours (ingress.enabled,
+  #12855) or a Gateway of yours (gatewayApi.enabled, #12867): a new install's
+  gateway Service is internal, and trustedProxyHops follows the controller's
+  class, or is 2 behind a Gateway (_edge.tpl). This says what is in effect.
+  While the gateway's own Service still takes visitors from outside the
+  cluster - an upgrade keeps a LoadBalancer or NodePort Service as it is, and
+  nginx.service.type can ask for one - it says so instead of the
+  externalTrafficPolicy note below: that Service is a way in around the
+  controller, and the chart keeps trustedProxyHops at 1 while it is open,
+  since with the count behind a controller whoever comes in there would write
+  the address OneUptime reads. And a trustedProxyHops set below what the
+  controller needs - a values file copied from an older chart says 1 - makes
+  every visitor one visitor (tests/ingress-fronted-gateway_test.yaml,
+  tests/gateway-api-routes_test.yaml).
+*/}}
+{{- $gatewayService := include "oneuptime.gateway.service" . | fromYaml }}
+{{- $gatewayFronted := eq (include "oneuptime.edge.fronted" .) "true" }}
+{{- if and $gatewayFronted (not .Values.deployment.disableDeployments) }}
+{{- $ingressOn := eq (include "oneuptime.ingress.rendered" .) "true" }}
+{{- $routesOn := eq (include "oneuptime.gatewayApi.rendered" .) "true" }}
+{{- $ingressClass := include "oneuptime.ingress.class" . }}
+{{- $ingressBackend := include "oneuptime.ingress.backend" . | fromYaml }}
+{{- $hops := int (include "oneuptime.trustedProxyHops" .) }}
+{{- $hopsSet := not (kindIs "invalid" .Values.trustedProxyHops) }}
+{{- $derivedHops := include "oneuptime.edge.derivedHops" . | fromYaml }}
+{{- $externalIPs := not (empty .Values.nginx.service.externalIPs) }}
+{{- /* The words for the way in: an ingress controller, a Gateway, or both. */}}
+{{- $front := "your ingress controller" }}
+{{- $frontShort := "your controller" }}
+{{- $frontIt := "it" }}
+{{- $frontNeeds := "needs" }}
+{{- $frontSetting := "ingress.enabled" }}
+{{- $frontGuide := "Use your own ingress controller" }}
+{{- $frontAdds := "Your controller adds each visitor's address to X-Forwarded-For" }}
+{{- $frontAddsThen := ", and the gateway then adds the controller's" }}
+{{- $hopsFor := "that class" }}
+{{- $throughGateway := eq $ingressBackend.via "gateway" }}
+{{- if $routesOn }}
+{{- $throughGateway = eq (include "oneuptime.gatewayApi.backend" . | fromYaml).via "gateway" }}
+{{- $frontGuide = "Use Gateway API" }}
+{{- if $ingressOn }}
+{{- $front = "your ingress controller and your Gateway" }}
+{{- $frontShort = "your controller and Gateway" }}
+{{- $frontIt = "them" }}
+{{- $frontNeeds = "need" }}
+{{- $frontSetting = "ingress.enabled or gatewayApi.enabled" }}
+{{- $frontAdds = "Your controller and your Gateway each add the visitor's address to X-Forwarded-For" }}
+{{- $frontAddsThen = ", and the chart's gateway then adds theirs" }}
+{{- $hopsFor = "that class and a Gateway" }}
+{{- else }}
+{{- $front = "your Gateway" }}
+{{- $frontShort = "your Gateway" }}
+{{- $frontSetting = "gatewayApi.enabled" }}
+{{- $frontAdds = "Your Gateway adds each visitor's address to X-Forwarded-For" }}
+{{- $frontAddsThen = ", and the chart's gateway then adds your Gateway's" }}
+{{- $hopsFor = "a Gateway" }}
+{{- end }}
+{{- end }}
+{{- $extraHops := list }}
+{{- if and $ingressOn .Values.ingress.extraProxyHops }}
+{{- $extraHops = append $extraHops "ingress.extraProxyHops" }}
+{{- end }}
+{{- if and $routesOn (.Values.gatewayApi).extraProxyHops }}
+{{- $extraHops = append $extraHops "gatewayApi.extraProxyHops" }}
+{{- end }}
+{{- $gatewayNames := list }}
+{{- if $routesOn }}
+{{- range .Values.gatewayApi.parentRefs }}
+{{- $gatewayNames = append $gatewayNames (ternary (printf "%s/%s" .namespace .name) .name (not (empty .namespace))) }}
+{{- end }}
+{{- end }}
+{{- if $derivedHops.exposed }}
+
+ACTION REQUIRED -- {{ .Release.Name }}-nginx is a second way in to OneUptime, around {{ $front }}.
+
+People come in through {{ $front }}, and the gateway's own Service, {{ .Release.Name }}-nginx ({{ $gatewayService.type }}{{ if $externalIPs }}, with externalIPs{{ end }}), takes visitors from outside the cluster too: around {{ $frontShort }}'s TLS and any firewall in front of {{ $frontIt }}.
+{{- if ge $hops 2 }} With trustedProxyHops at {{ $hops }}, whoever comes in that way writes the X-Forwarded-For entry OneUptime reads as their address, so they choose the address it sees.
+{{- else }} With trustedProxyHops at {{ $hops }}{{ if not $hopsSet }}, where the chart keeps it while that Service is open{{ end }}, OneUptime sees everyone who comes through {{ $frontShort }} at one address{{ if not $hopsSet }}: {{ if $derivedHops.needs }}the {{ $derivedHops.needs }} {{ $frontShort }} {{ $frontNeeds }}{{ else }}the count {{ $frontShort }} {{ $frontNeeds }}{{ end }} would let whoever comes in through that Service choose the address OneUptime sees{{ end }}.
+{{- end }}
+{{- if $gatewayService.kept }}
+
+A new install with {{ $frontSetting }} gets an internal (ClusterIP) gateway Service. This upgrade kept the type the Service already has: a change releases its external address, and whatever still uses that address stops working.
+{{- end }}
+
+To close it, first point everything that still uses that address at {{ $front }}: DNS records, the CNAME records of status pages and dashboards on custom domains, probes and OpenTelemetry exporters. Then run helm upgrade{{ if has $gatewayService.type (list "LoadBalancer" "NodePort") }} with nginx.service.type=ClusterIP{{ if $externalIPs }} and{{ end }}{{ end }}{{ if $externalIPs }} without nginx.service.externalIPs{{ end }}{{ if not $hopsSet }}{{ if $derivedHops.needs }}: the chart then sets trustedProxyHops to {{ $derivedHops.needs }}.{{ else }}, and set trustedProxyHops for {{ $frontShort }}: see "{{ $frontGuide }}" in the chart's docs/configuration.md.{{ end }}{{ else if and $derivedHops.needs (lt $hops (int $derivedHops.needs)) }}, and without trustedProxyHops, so the chart sets it to {{ $derivedHops.needs }}.{{ else }}.{{ end }}
+{{- else }}
+
+People reach OneUptime through {{ if $ingressOn }}your ingress controller ({{ if $ingressClass }}ingress class {{ $ingressClass }}{{ else }}the cluster's default ingress class{{ end }}){{ end }}{{ if and $ingressOn $routesOn }} and {{ end }}{{ if $routesOn }}your Gateway ({{ join ", " $gatewayNames }}){{ end }}{{ if $throughGateway }}, and the gateway's Service, {{ .Release.Name }}-nginx, is internal (ClusterIP){{ end }}. trustedProxyHops is {{ $hops }}{{ if $hopsSet }}, as your values set it{{ else }}, which the chart set for {{ $hopsFor }}{{ range $extraHops }} and {{ . }}{{ end }}{{ end }}.
+{{- if and .Values.nginx.enabled .Values.nginx.service.externalTrafficPolicy (not $gatewayService.explicit) (not $gatewayService.external) }}
+
+nginx.service.externalTrafficPolicy is left out of that Service, since it applies only to a Service visitors reach from outside the cluster: whether visitors keep their own address is now up to {{ $frontShort }}'s own Service.
+{{- end }}
+{{- if and $derivedHops.needs (lt $hops (int $derivedHops.needs)) }}
+
+WARNING -- trustedProxyHops is {{ $hops }}, below the {{ $derivedHops.needs }} {{ $front }} {{ $frontNeeds }}, so OneUptime sees everyone who comes through {{ $frontIt }} at one address.
+
+{{ $frontAdds }}{{ if $throughGateway }}{{ $frontAddsThen }}{{ end }}. With {{ $hops }}, OneUptime reads one of your own proxies' addresses for everyone: one visitor's failed sign-ins lock the others out, and IP allowlists match nobody. Remove trustedProxyHops from your values so the chart sets it, or set it to {{ $derivedHops.needs }}, and run helm upgrade.
+{{- end }}
+{{- end }}
+{{- if or (.Values.statusPage).cnameRecord (.Values.dashboard).cnameRecord }}
+{{- if $ingressOn }}
+{{- $everyName := not (include "oneuptime.edge.hostName" .) }}
+{{- if .Values.ingress.hosts }}
+{{- $everyName = false }}
+{{- range .Values.ingress.hosts }}
+{{- if not .host }}{{- $everyName = true }}{{- end }}
+{{- end }}
+{{- end }}
+{{- if not $everyName }}
+
+Status pages and dashboards on custom domains reach OneUptime through the Ingress only with a rule for their names: add an entry without host to ingress.hosts, and give your controller their certificates for HTTPS. See "Use your own ingress controller" in the chart's docs/configuration.md.
+{{- end }}
+{{- end }}
+{{- if and $routesOn (not .Values.gatewayApi.customDomains) (include "oneuptime.gatewayApi.hostnames" . | fromYamlArray) }}
+
+Status pages and dashboards on custom domains reach OneUptime through your Gateway only with a route for their names: set gatewayApi.customDomains: true, and give your Gateway a listener that takes those names, with their certificates for HTTPS. See "Use Gateway API" in the chart's docs/configuration.md.
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /*
+  An upgrade that kept an older chart's defaults, as `helm upgrade
+  --reuse-values` does: that chart's image.tag comes along, so OneUptime stays
+  on the version it ran under this chart's templates (#12863,
+  templates/_stale-defaults.tpl, tests/stale-defaults_test.yaml).
+*/}}
+{{- $defaults := include "oneuptime.staleDefaults" . | fromJson }}
+{{- if $defaults.stale }}
+{{- $helmUpgrade := printf "helm upgrade %s oneuptime/oneuptime --namespace %s --version %s" .Release.Name .Release.Namespace .Chart.Version }}
+
+WARNING: this release did not get the defaults of this chart, {{ .Chart.Version }}.
+{{- if $defaults.from }} It renders with those of chart {{ $defaults.from }} (chartDefaultsVersion).
+{{- else }} It renders with an older chart's (its values have no chartDefaultsVersion).
+{{- end }} `helm upgrade --reuse-values` does that: it keeps the previous release's values, that chart's defaults included, so a default this chart added or changed never applies.
+{{- if $defaults.imageTagStale }}
+image.tag is still {{ $defaults.imageTag | quote }}, so OneUptime still runs that version, not {{ $defaults.defaultImageTag | quote }}, the version of this chart. If you set image.tag yourself, the upgrade below keeps it.
+{{- end }}
+To apply this chart's defaults and keep the values you set (Helm 3.14+):
+
+  helm repo update
+  {{ $helmUpgrade }} --reset-then-reuse-values
+
+Helm before 3.14:
+
+  helm get values {{ .Release.Name }} --namespace {{ .Release.Namespace }} -o yaml > values.yaml
+  {{ $helmUpgrade }} -f values.yaml
+{{- end }}
+{{- /*
   The gateway's Service is one visitors reach from outside the cluster, and
   nothing says whether kube-proxy hands them to the gateway from their own
   address (externalTrafficPolicy Local) or from a node's (Cluster, Kubernetes'
@@ -388,10 +577,11 @@ Note: image.tag is {{ $imageTag }}, which moves to every new OneUptime release. 
   node as one visitor. The chart cannot switch an existing Service safely by
   itself: under Local a node without a gateway pod refuses visitors until the
   load balancer's health check stops sending them there. So it says so, until
-  nginx.service.externalTrafficPolicy names a choice.
+  nginx.service.externalTrafficPolicy names a choice. Not while an ingress
+  controller of yours fronts the gateway: the note above says what matters
+  then.
 */}}
-{{- $gatewayServiceType := default "ClusterIP" .Values.nginx.service.type }}
-{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) (or (has $gatewayServiceType (list "LoadBalancer" "NodePort")) .Values.nginx.service.externalIPs) (not .Values.nginx.service.externalTrafficPolicy) }}
+{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) $gatewayService.external (not $gatewayFronted) (not .Values.nginx.service.externalTrafficPolicy) }}
 
 ACTION RECOMMENDED -- OneUptime sees visitors at a node's address.
 

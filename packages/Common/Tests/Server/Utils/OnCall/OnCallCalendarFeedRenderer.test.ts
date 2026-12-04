@@ -119,6 +119,7 @@ import { OnCallCalendarFeedKind } from "../../../../Types/OnCallDutyPolicy/OnCal
 import {
   DASHBOARD_URL,
   at,
+  businessHoursRestriction,
   eventBlocks,
   noRestriction,
   property,
@@ -2204,5 +2205,94 @@ describe("OnCallCalendarFeedRenderer.materializeUserShifts", () => {
 
     expect(materializeForSchedules).toHaveBeenCalledTimes(1);
     expect(result.shifts).toHaveLength(2);
+  });
+});
+
+/*
+ * THE ON-CALL HOURS THE SCHEDULE TIMELINE READS (#12654).
+ *
+ * Each schedule's cached segments carry its on-call hours over the window:
+ * its layers' active hours, from when each layer starts, as paging reads
+ * them (ScheduleOnCallHours). The envelope the calendar feeds read for their
+ * gap events reads every layer from the window's start instead, so it is no
+ * stand-in for a layer that has not started yet.
+ */
+describe("OnCallCalendarFeedRenderer.loadScheduleSegmentsBatch (on-call hours)", () => {
+  test("a schedule's segments carry its on-call hours: its layers' active hours, from when each starts", async () => {
+    const schedule: ScheduleFixture = scheduleFixture({
+      projectId,
+      name: "Office hours",
+      timezone: "Europe/Copenhagen",
+    });
+
+    // Monday to Friday, 09:00 to 17:00 in Copenhagen; starts on Wednesday.
+    const office: LayerProps = {
+      users: [user("user-a")],
+      startDateTimeOfLayer: at("2026-09-02T00:00:00Z"),
+      restrictionTimes: businessHoursRestriction("Europe/Copenhagen"),
+      handOffTime: at("2026-08-31T07:00:00Z"),
+      rotation: rotation(EventInterval.Week, 1),
+      timezone: "Europe/Copenhagen",
+      layerId: "layer-office",
+      layerName: "Office",
+    };
+
+    materializeForSchedules.mockResolvedValue(
+      materialization({ schedule, shifts: [], layerProps: [office] }),
+    );
+
+    const segments: Array<CachedScheduleSegments> =
+      await OnCallCalendarFeedRenderer.loadScheduleSegmentsBatch({
+        schedules: [
+          {
+            id: schedule.id,
+            name: schedule.name,
+            timezone: schedule.timezone,
+            projectId: schedule.projectId,
+            shiftConfigVersion: schedule.shiftConfigVersion,
+          },
+        ],
+        // Monday 31 August to Monday 7 September.
+        windowStart: at("2026-08-31T00:00:00Z"),
+        windowEnd: at("2026-09-07T00:00:00Z"),
+        now: NOW,
+      });
+
+    expect(segments).toHaveLength(1);
+
+    // Wednesday to Friday, 09:00 to 17:00 CEST: 07:00 to 15:00 UTC.
+    expect(segments[0]?.onCallHours).toEqual([
+      { start: "2026-09-02T07:00:00.000Z", end: "2026-09-02T15:00:00.000Z" },
+      { start: "2026-09-03T07:00:00.000Z", end: "2026-09-03T15:00:00.000Z" },
+      { start: "2026-09-04T07:00:00.000Z", end: "2026-09-04T15:00:00.000Z" },
+    ]);
+
+    // The envelope reads the layer from the window's start: Monday too.
+    expect(segments[0]?.envelope[0]?.start).toBe("2026-08-31T07:00:00.000Z");
+  });
+
+  test("a schedule with no layers has no on-call hours", async () => {
+    const schedule: ScheduleFixture = scheduleFixture({ projectId });
+
+    materializeForSchedules.mockResolvedValue(
+      materialization({ schedule, shifts: [], layerProps: [] }),
+    );
+
+    const segments: Array<CachedScheduleSegments> =
+      await OnCallCalendarFeedRenderer.loadScheduleSegmentsBatch({
+        schedules: [
+          {
+            id: schedule.id,
+            name: schedule.name,
+            projectId: schedule.projectId,
+            shiftConfigVersion: schedule.shiftConfigVersion,
+          },
+        ],
+        windowStart: at("2026-08-31T00:00:00Z"),
+        windowEnd: at("2026-09-07T00:00:00Z"),
+        now: NOW,
+      });
+
+    expect(segments[0]?.onCallHours).toEqual([]);
   });
 });

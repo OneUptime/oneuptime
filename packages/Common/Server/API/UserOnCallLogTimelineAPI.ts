@@ -121,9 +121,11 @@ import {
 } from "../../Types/OnCallDutyPolicy/OnCallPagePassOn";
 import {
   findTwilioAccountThatSigned,
-  getTwilioCallbackRefusedMessage,
   TwilioSignatureCheck,
 } from "../Utils/TwilioWebhookSignature";
+import TwilioCallbackRefusalLog, {
+  TwilioCallbackKind,
+} from "../Utils/TwilioCallbackRefusalLog";
 import { WebhookRequest } from "../../Types/Call/CallProvider";
 import { OnCallInputRequest } from "../../Types/Call/CallRequest";
 import logger from "../Utils/Logger";
@@ -350,12 +352,11 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
             });
 
           if (!signed.account) {
-            logger.warn(
-              getTwilioCallbackRefusedMessage({
-                callback: `the keypad callback for on-call notification ${itemId.toString()}`,
-                reason: signed.refusalReason,
-              }),
-            );
+            TwilioCallbackRefusalLog.record({
+              kind: TwilioCallbackKind.Keypad,
+              callback: `the keypad callback for on-call notification ${itemId.toString()}`,
+              reason: signed.refusalReason,
+            });
             res.status(403).send("Forbidden");
             return;
           }

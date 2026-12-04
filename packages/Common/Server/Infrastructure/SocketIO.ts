@@ -1,6 +1,7 @@
 import { ReceivesIngressTraffic } from "../EnvironmentConfig";
 import Express from "../Utils/Express";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
+import RealtimeConnectionErrors from "../Utils/Realtime/RealtimeConnectionErrors";
 import Redis from "./Redis";
 import {
   ValkeySocketIOClusterBus,
@@ -43,6 +44,14 @@ export default abstract class IO {
         advertiseMember: ReceivesIngressTraffic,
       }) as unknown as SocketIO.ServerOptions["adapter"],
     });
+
+    /*
+     * The live updates connections this server refuses, by why (#12776): a
+     * proxy that drops WebSockets' Upgrade header, a load balancer that
+     * sends long-polling requests to another App server. The doctor says so
+     * when there are many.
+     */
+    RealtimeConnectionErrors.watch(this.socketServer.engine);
 
     /*
      * Broadcast ADAPTER_CLOSE immediately on SIGTERM so peers drop this pod

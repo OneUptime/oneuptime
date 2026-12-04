@@ -8,7 +8,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { SpyInstance } from "jest-mock";
+import { Mock, SpyInstance } from "jest-mock";
 import { createServer, Server } from "http";
 import { AddressInfo } from "net";
 import AdminHealthRouter, {
@@ -74,7 +74,26 @@ import {
   ServerProductsAnswer,
   ServerProductsSource,
 } from "Common/Types/Product/ServerProductsAnswer";
-import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
+import {
+  ServerInstallKind,
+  ServerSetupChecklistAnswer,
+  ServerSetupCheckId,
+  ServerSetupCheckTier,
+  ServerSetupStatus,
+} from "Common/Types/ServerSetup/ServerSetupChecklist";
+import {
+  INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
+  InstallationHealthOwnChecks,
+  InstallationHealthQueueWorkers,
+} from "Common/Types/InstallationHealth/QueueWorkersHealth";
+import { QueueWaitReading } from "Common/Types/InstallationHealth/QueueBacklog";
+import ServerSetupChecklist from "Common/Server/Utils/ServerSetup/ServerSetupChecklist";
+import {
+  ServerExtendedSendingChannel,
+  ServerSendingChannel,
+  ServerSendingState,
+} from "Common/Types/ServerSending/ServerSendingStatus";
+import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
 
 /*
  * /api/admin/health/doctor (#6826): what is wrong with this installation,
@@ -202,9 +221,10 @@ describe("the facts", () => {
 
     expect(facts.isPostgresConnected).toBe(true);
     expect(facts.migrations).toEqual({ pending: 0, failure: null });
+    // Whether a server works them, not read here, is unknown: never none (#12927).
     expect(facts.queues).toEqual([
-      { name: "Worker", waiting: 2 },
-      { name: "Telemetry", waiting: 0 },
+      { name: "Worker", waiting: 2, workers: null, overdue: null },
+      { name: "Telemetry", waiting: 0, workers: null, overdue: null },
     ]);
     expect(facts.serverSetup).toEqual(EMPTY_CHECKLIST);
     expect(facts.serverProducts).toEqual(MONITORING_ONLY);
@@ -266,6 +286,104 @@ describe("the facts", () => {
     },
   );
 
+  /*
+   * #12927: with no consumer, a scheduled-job queue shows nothing waiting
+   * while nothing runs: each queue's workers say it instead, with the fix
+   * for how the server was installed, and OneUptime's own checks that have
+   * not run for 15 minutes.
+   */
+  test("a queue no server works, and OneUptime's own checks not run, are things to fix, the fix for the install", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        queues: async (): Promise<JSONArray> => {
+          return [
+            { name: "WorkerCritical", waiting: 0, workers: 0, overdue: 12 },
+            { name: "Telemetry", waiting: 0, workers: 3, overdue: 0 },
+          ];
+        },
+        queueWorkers: (): InstallationHealthQueueWorkers => {
+          return {
+            installKind: ServerInstallKind.DockerCompose,
+            queuesWorkedHere: [],
+            workerDeployment: null,
+            hasTelemetryWriters: false,
+          };
+        },
+        ownChecks: async (): Promise<InstallationHealthOwnChecks | null> => {
+          return {
+            alertsLateSince: "2026-11-18T09:40:00.000Z",
+            capacityLateSince: null,
+          };
+        },
+      }),
+    );
+
+    expect(facts.queues).toEqual([
+      { name: "WorkerCritical", waiting: 0, workers: 0, overdue: 12 },
+      { name: "Telemetry", waiting: 0, workers: 3, overdue: 0 },
+    ]);
+
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate(facts);
+
+    expect(
+      findings.map(
+        (
+          finding: InstallationHealthFinding,
+        ): [string, string, string | null] => {
+          return [finding.id, finding.level, finding.fix];
+        },
+      ),
+    ).toEqual([
+      [
+        InstallationHealthFindingId.NoQueueWorkers,
+        InstallationHealthLevel.Fix,
+        INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.dockerCompose,
+      ],
+      [
+        InstallationHealthFindingId.OwnChecksNotRunning,
+        InstallationHealthLevel.Fix,
+        expect.any(String) as unknown as string,
+      ],
+    ]);
+  });
+
+  test("who works the queues and OneUptime's own checks, unread, leave the answer as it was", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        queueWorkers: (): InstallationHealthQueueWorkers => {
+          throw new Error("not a Kubernetes pod");
+        },
+        ownChecks: async (): Promise<InstallationHealthOwnChecks | null> => {
+          throw new Error("ETIMEDOUT");
+        },
+      }),
+    );
+
+    expect(facts.queueWorkers).toBe(null);
+    expect(facts.ownChecks).toBe(null);
+    expect(InstallationHealthUtil.evaluate(facts)).toEqual([]);
+
+    // With Valkey down, its runs are not asked for.
+    const ownChecks: Mock<() => Promise<InstallationHealthOwnChecks | null>> =
+      jest.fn(async (): Promise<InstallationHealthOwnChecks | null> => {
+        return { alertsLateSince: null, capacityLateSince: null };
+      });
+
+    const withoutValkey: InstallationHealthFacts =
+      await getInstallationHealthFacts(
+        readers({
+          isValkeyConnected: async (): Promise<boolean> => {
+            return false;
+          },
+          ownChecks: ownChecks,
+        }),
+      );
+
+    expect(ownChecks).not.toHaveBeenCalled();
+    expect(withoutValkey.ownChecks).toBe(null);
+  });
+
   test("the products switched off on the server are read, and are no finding: a choice is not a fault (#7481)", async () => {
     const facts: InstallationHealthFacts =
       await getInstallationHealthFacts(readers());
@@ -299,6 +417,117 @@ describe("the facts", () => {
     expect(facts.serverProducts).toBe(null);
     expect(facts.serverSetup).toEqual(EMPTY_CHECKLIST);
     expect(logger.error).toHaveBeenCalled();
+  });
+
+  /*
+   * #12897: whether the Enterprise Edition's scheduled backups are on, for
+   * npm start, which then schedules no npm run backup beside them. A fact
+   * the doctor's answer carries, never a finding.
+   */
+  test("whether scheduled backups are on is read while PostgreSQL answers, carried in the answer, and is no finding", async () => {
+    for (const isOn of [true, false]) {
+      const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+        readers({
+          areScheduledBackupsOn: async (): Promise<boolean> => {
+            return isOn;
+          },
+        }),
+      );
+
+      expect(facts.areScheduledBackupsOn).toBe(isOn);
+      expect(InstallationHealthUtil.evaluate(facts)).toEqual([]);
+      expect(
+        InstallationHealthUtil.getAnswer({
+          facts: facts,
+          addressProof: null,
+          checkedAt: "2026-11-18T10:00:00.000Z",
+        }).areScheduledBackupsOn,
+      ).toBe(isOn);
+    }
+  });
+
+  test("whether scheduled backups are on is not asked while PostgreSQL is down, and a failed read is none", async () => {
+    const asked: Array<string> = [];
+    const down: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isPostgresConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        areScheduledBackupsOn: async (): Promise<boolean> => {
+          asked.push("areScheduledBackupsOn");
+          return true;
+        },
+      }),
+    );
+
+    expect(asked).toEqual([]);
+    expect(down.areScheduledBackupsOn).toBe(null);
+
+    const failed: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        areScheduledBackupsOn: async (): Promise<boolean> => {
+          throw new Error("relation does not exist");
+        },
+      }),
+    );
+
+    expect(failed.areScheduledBackupsOn).toBe(null);
+    expect(InstallationHealthUtil.evaluate(failed)).toEqual([]);
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  test("each queue is judged by how long its oldest job has waited, not by how many wait (#12931)", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        queues: async (): Promise<JSONArray> => {
+          return [
+            { name: "Runbook", waiting: 50 },
+            { name: "Telemetry", waiting: 1500 },
+          ];
+        },
+        queueWaits: async (): Promise<Array<QueueWaitReading>> => {
+          return [
+            { queue: "Runbook", oldestWaitingMs: 15 * 60 * 1000 },
+            { queue: "Telemetry", oldestWaitingMs: 40 * 1000 },
+          ];
+        },
+      }),
+    );
+
+    expect(
+      InstallationHealthUtil.evaluate(facts).map(
+        (finding: InstallationHealthFinding): Array<string> => {
+          return [finding.id, finding.sentence];
+        },
+      ),
+    ).toEqual([
+      [
+        `${InstallationHealthFindingId.QueueBacklog}-Runbook`,
+        "The oldest job in the Runbook queue has waited 15 minutes (50 waiting), so the workers are behind.",
+      ],
+    ]);
+  });
+
+  test("waits that could not be read leave the count to judge the queues, as before (#12931)", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        queues: async (): Promise<JSONArray> => {
+          return [{ name: "Telemetry", waiting: 1500 }];
+        },
+        queueWaits: async (): Promise<Array<QueueWaitReading>> => {
+          throw new Error("NOSCRIPT");
+        },
+      }),
+    );
+
+    expect(facts.queueWaits).toBe(null);
+    expect(
+      InstallationHealthUtil.evaluate(facts).map(
+        (finding: InstallationHealthFinding): string => {
+          return finding.id;
+        },
+      ),
+    ).toEqual([InstallationHealthFindingId.QueueBacklog]);
   });
 
   test("a global probe that is behind is a finding to look at, with when it fell behind and where to fix it (#9488)", async () => {
@@ -1319,5 +1548,113 @@ describe("Day 2 readers & secret scrubbing (#12025)", () => {
     expect(second["envVar"]).toBe("DATABASE_PORT");
     expect(String(second["rawValue"])).not.toContain("leaked-pass");
     expect(String(second["message"])).not.toContain("leaked-pass");
+  });
+});
+
+/*
+ * What each provider said, as Admin Health, `npm run doctor` and the
+ * support bundle read it (#12942): scrubbed of what looks like a secret
+ * where the server reads it.
+ */
+describe("what each provider said, where the doctor reads it (#12942)", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("the setup checklist's reasons come scrubbed: a check's and its channels'", async () => {
+    const leaked: string =
+      "Connection refused by smtps://ops:hunter2@smtp.example.com:465";
+
+    jest.spyOn(ServerSetupChecklist, "getAnswer").mockResolvedValue({
+      checks: [
+        {
+          id: ServerSetupCheckId.Email,
+          tier: ServerSetupCheckTier.Required,
+          status: ServerSetupStatus.Failing,
+          isFinished: false,
+          time: "2026-11-10T09:30:00.000Z",
+          sentThrough: "smtp.example.com",
+          reason: leaked,
+          channels: [
+            {
+              channel: ServerSendingChannel.Email,
+              state: ServerSendingState.Failing,
+              hasWorked: true,
+              lastWorkedAt: null,
+              failingSince: "2026-11-10T09:30:00.000Z",
+              lastFailure: leaked,
+              setUpProblem: null,
+              sentThrough: "smtp.example.com",
+            },
+          ],
+          choice: null,
+          canChoose: null,
+          tests: [ServerSendingChannel.Email],
+        },
+      ],
+      openRequired: [ServerSetupCheckId.Email],
+      isHiddenForReader: false,
+    });
+
+    const answer: ServerSetupChecklistAnswer =
+      await DEFAULT_INSTALLATION_HEALTH_READERS.serverSetup();
+
+    expect(JSON.stringify(answer)).not.toContain("hunter2");
+    expect(answer.checks[0]!.reason).toContain("Connection refused by");
+    expect(answer.checks[0]!.channels[0]!.lastFailure).toContain(
+      "Connection refused by",
+    );
+    // Nothing else changes.
+    expect(answer.checks[0]!.status).toBe(ServerSetupStatus.Failing);
+    expect(answer.openRequired).toEqual([ServerSetupCheckId.Email]);
+  });
+});
+
+// Since when a messaging channel fails, as the doctor reads it (#12951).
+describe("a messaging channel's since when, where the doctor reads it (#12951)", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("is read beside what it answered", async () => {
+    jest
+      .spyOn(ServerSendingStatus, "getExtendedChannelStatuses")
+      .mockResolvedValue([
+        {
+          channel: ServerExtendedSendingChannel.Telegram,
+          state: ServerSendingState.Failing,
+          hasWorked: true,
+          lastWorkedAt: "2026-11-09T09:30:00.000Z",
+          failingSince: "2026-11-10T09:30:00.000Z",
+          lastFailure: "Unauthorized",
+          setUpProblem: null,
+        },
+        {
+          channel: ServerExtendedSendingChannel.WhatsApp,
+          state: ServerSendingState.NotSetUp,
+          hasWorked: false,
+          lastWorkedAt: null,
+          failingSince: null,
+          lastFailure: null,
+          setUpProblem: "Meta WhatsApp access token is not configured.",
+        },
+      ]);
+
+    expect(
+      await DEFAULT_INSTALLATION_HEALTH_READERS.extendedSendingChannels!(),
+    ).toEqual([
+      {
+        channel: ServerExtendedSendingChannel.Telegram,
+        state: ServerSendingState.Failing,
+        lastFailure: "Unauthorized",
+        failingSince: "2026-11-10T09:30:00.000Z",
+      },
+      {
+        channel: ServerExtendedSendingChannel.WhatsApp,
+        state: ServerSendingState.NotSetUp,
+        lastFailure: null,
+        failingSince: null,
+      },
+    ]);
   });
 });

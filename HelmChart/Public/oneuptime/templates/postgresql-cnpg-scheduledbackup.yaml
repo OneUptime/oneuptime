@@ -1,7 +1,7 @@
 {{- define "oneuptime.cnpg.scheduledBackup" }}
 {{- $cnpg := .Values.postgresOperator.cnpg }}
 {{- $backup := $cnpg.backup | default dict }}
-{{- if and $cnpg.enabled $backup.enabled }}
+{{- if and (include "oneuptime.postgres.onCnpg" .) $backup.enabled }}
 apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
 metadata:
