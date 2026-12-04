@@ -54,17 +54,16 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.clamav.podSecurityContext }}
-      securityContext:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "Own" .Values.clamav.podSecurityContext "Inherit" false "User" "clamav" "Indent" 6) }}
       containers:
       - name: clamav
         image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "clamav" "Default" (printf "%s:%s" .Values.clamav.image.repository (toString .Values.clamav.image.tag))) | quote }}
         imagePullPolicy: {{ .Values.clamav.image.pullPolicy }}
-        {{- with .Values.clamav.containerSecurityContext }}
-        securityContext:
-          {{- toYaml . | nindent 10 }}
+        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" .Values.clamav.containerSecurityContext "Inherit" false "Indent" 8) }}
+        {{- if include "oneuptime.platformPreset" . }}
+        # Under platform.preset, as a user other than root: the image's
+        # entrypoint for that, which starts freshclam and clamd as that user.
+        command: ["/init-unprivileged"]
         {{- end }}
         ports:
         - name: clamd
@@ -91,9 +90,19 @@ spec:
         volumeMounts:
         - name: signatures
           mountPath: /var/lib/clamav
+        {{- if include "oneuptime.platformPreset" . }}
+        # clamd's and freshclam's logs, which the image's own folder keeps for
+        # its clamav user only: OpenShift runs the pod as a user of its own.
+        - name: logs
+          mountPath: /var/log/clamav
+        {{- end }}
       volumes:
       - name: signatures
         emptyDir: {}
+      {{- if include "oneuptime.platformPreset" . }}
+      - name: logs
+        emptyDir: {}
+      {{- end }}
 ---
 apiVersion: v1
 kind: Service

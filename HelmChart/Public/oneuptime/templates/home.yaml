@@ -45,13 +45,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- if $.Values.home.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.home.podSecurityContext | nindent 8 }}
-      {{- else if $.Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
-      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.home.podSecurityContext "User" "node" "Indent" 6) }}
       {{- if $.Values.home.hostAliases }}
       hostAliases:
         {{- toYaml $.Values.home.hostAliases | nindent 8 }}
@@ -109,13 +103,7 @@ spec:
             timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
             failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
           {{- end }}
-          {{- if $.Values.home.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.home.containerSecurityContext | nindent 12 }}
-          {{- else if $.Values.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
-          {{- end }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.home.containerSecurityContext "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             {{- include "oneuptime.env.common" . | nindent 12 }}

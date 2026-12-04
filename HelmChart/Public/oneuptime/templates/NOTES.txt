@@ -404,6 +404,8 @@ Note: the {{ include "oneuptime.scale" $ }} profile gives {{ $volume.service }} 
 Note: {{ $volume.sizeKey }} is {{ $state.shrink }}, below the {{ $state.live }} {{ $volume.service }}'s volume already has. A volume cannot shrink, so it stays {{ $state.live }}.
 {{- end }}
 {{- end }}
+{{- /* A namespace whose Pod Security refuses the pods, or OpenShift, without platform.preset (#12859). */}}
+{{- include "oneuptime.platformPreset.notes" . }}
 {{- if (.Values.sizing).report }}
 
 Sizing - what this configuration runs, from the chart's own numbers (sizing.report: true).

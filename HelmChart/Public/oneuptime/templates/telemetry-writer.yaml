@@ -75,13 +75,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- if $.Values.telemetryWriter.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.telemetryWriter.podSecurityContext | nindent 8 }}
-      {{- else if $.Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
-      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.telemetryWriter.podSecurityContext "User" "node" "Indent" 6) }}
       {{- if $.Values.telemetryWriter.hostAliases }}
       hostAliases:
         {{- toYaml $.Values.telemetryWriter.hostAliases | nindent 8 }}
@@ -148,13 +142,7 @@ spec:
             timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
             failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
           {{- end }}
-          {{- if $.Values.telemetryWriter.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.telemetryWriter.containerSecurityContext | nindent 12 }}
-          {{- else if $.Values.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
-          {{- end }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.telemetryWriter.containerSecurityContext "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "LogLevel" $.Values.telemetryWriter.logLevel) | nindent 12 }}

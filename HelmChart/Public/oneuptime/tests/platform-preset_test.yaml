@@ -1,0 +1,935 @@
+# platform.preset (#12859). A namespace that enforces Pod Security restricted
+# refused every pod the chart ran, and even baseline, the level many platforms
+# apply by default, refused the probe, which adds NET_RAW for ping: the probe
+# Deployment then made no pod, and monitors stopped being checked, with only a
+# FailedCreate event to say so. platform.preset gives every pod the chart
+# renders what restricted, OpenShift's restricted-v2 SCC or GKE Autopilot ask
+# for (templates/_security-context.tpl), refuses while rendering what it
+# cannot give, and NOTES says when a namespace would refuse the pods without
+# it. Tests/Ops/HelmPodSecurityPresets.test.js checks every pod spec of whole
+# renders against the restricted rules.
+suite: platform.preset runs every pod under Pod Security restricted, OpenShift's restricted-v2 or GKE Autopilot
+release:
+  name: ou
+  namespace: oneuptime
+templates:
+  - templates/app.yaml
+  - templates/nginx.yaml
+  - templates/probe.yaml
+  - templates/postgresql-statefulset.yaml
+  - templates/postgresql-primary-configmap.yaml
+  - templates/postgresql-primary-hba-configmap.yaml
+  - templates/clickhouse-statefulset.yaml
+  - templates/clickhouse-configmap.yaml
+  - templates/valkey-statefulset.yaml
+  - templates/migrate-job.yaml
+  - templates/tests/test.yaml
+  - templates/clamav.yaml
+  - templates/cleanup-cron-job.yaml
+  - templates/storage-grow.yaml
+  - templates/keda-scaledobjects.yaml
+  - templates/platform-preset-guard.yaml
+  - templates/NOTES.txt
+tests:
+  # ---------------------------------------------------------------- restricted
+
+  - it: runs OneUptime's services as node, with no capability and no privilege escalation, their init containers too
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      platform.preset: restricted
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+  - it: runs nginx as its image's nginx user
+    template: templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      platform.preset: restricted
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 101
+            runAsGroup: 101
+            fsGroup: 101
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+  - it: runs the probe as node, without the supervisor's capabilities, and opens unprivileged ICMP to it
+    template: templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      platform.preset: restricted
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+            sysctls:
+              - name: net.ipv4.ping_group_range
+                value: "0 2147483647"
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+  - it: runs PostgreSQL as its Debian image's postgres user, and gives its volume to that group once
+    template: templates/postgresql-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    set:
+      platform.preset: restricted
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            fsGroup: 999
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+  - it: runs PostgreSQL's Alpine image as its postgres user, 70
+    template: templates/postgresql-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    set:
+      platform.preset: restricted
+      postgresql.image.tag: 15-alpine
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.runAsUser
+          value: 70
+      - equal:
+          path: spec.template.spec.securityContext.fsGroup
+          value: 70
+
+  - it: runs ClickHouse as its clickhouse user, the config init container too
+    template: templates/clickhouse-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    set:
+      platform.preset: restricted
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 101
+            runAsGroup: 101
+            fsGroup: 101
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: clickhouse-config-init
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+  - it: runs Valkey's Alpine image as valkey, in its group 1000
+    template: templates/valkey-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    set:
+      platform.preset: restricted
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 1000
+            fsGroup: 1000
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+  - it: runs Valkey's Debian image in its group, 999
+    template: templates/valkey-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    set:
+      platform.preset: restricted
+      valkey.image.tag: "9.1"
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.runAsUser
+          value: 999
+      - equal:
+          path: spec.template.spec.securityContext.fsGroup
+          value: 999
+
+  - it: runs the migrate Job as node, its wait containers too
+    template: templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set:
+      platform.preset: restricted
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext.capabilities.drop
+          value: ["ALL"]
+      - equal:
+          path: spec.template.spec.initContainers[1].securityContext.capabilities.drop
+          value: ["ALL"]
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation
+          value: false
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.capabilities.drop
+          value: ["ALL"]
+
+  # The kubelet checks runAsNonRoot against a number: the test image's USER
+  # is node, a name, so without one the pod would not start.
+  - it: runs the helm test pod as node, by number
+    template: templates/tests/test.yaml
+    set:
+      platform.preset: restricted
+    asserts:
+      - equal:
+          path: spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.containers[0].securityContext.allowPrivilegeEscalation
+          value: false
+      - equal:
+          path: spec.containers[0].securityContext.capabilities.drop
+          value: ["ALL"]
+
+  - it: runs ClamAV as its clamav user, with the image's entrypoint for that and a folder for its logs
+    template: templates/clamav.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      platform.preset: restricted
+      clamav.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 100
+            runAsGroup: 101
+            fsGroup: 101
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value: ["/init-unprivileged"]
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: logs
+            mountPath: /var/log/clamav
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: logs
+            emptyDir: {}
+
+  - it: runs the cleanup CronJobs as the kubectl image's user
+    template: templates/cleanup-cron-job.yaml
+    documentSelector:
+      path: kind
+      value: CronJob
+      matchMany: true
+    set:
+      platform.preset: restricted
+      cronJobs.cleanup.enabled: true
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 1001
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+  - it: runs the storage-grow Job as the kubectl image's user
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-postgresql
+            namespace: oneuptime
+          spec:
+            volumeClaimTemplates:
+              - metadata:
+                  name: data
+                spec:
+                  accessModes: ["ReadWriteOnce"]
+                  resources:
+                    requests:
+                      storage: 25Gi
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-postgresql-0
+            namespace: oneuptime
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            resources:
+              requests:
+                storage: 25Gi
+    set:
+      platform.preset: restricted
+      postgresql.primary.persistence.size: 40Gi
+    template: templates/storage-grow.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 1001
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+  - it: runs the Job that applies the ScaledObjects in one install as the kubectl image's user
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      platform.preset: restricted
+      keda.enabled: true
+      worker.enabled: true
+      worker.keda.enabled: true
+    template: templates/keda-scaledobjects.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 1001
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+  # ---------------------------------------------------- gke-autopilot, openshift
+
+  - it: gives GKE Autopilot the restricted contexts
+    template: templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      platform.preset: gke-autopilot
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+            sysctls:
+              - name: net.ipv4.ping_group_range
+                value: "0 2147483647"
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+  - it: leaves each pod's user, group and fsGroup to OpenShift's restricted-v2
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      platform.preset: openshift
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+  - it: leaves the datastores' users to OpenShift too, and still gives their volumes to the pod's group once
+    template: templates/postgresql-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    set:
+      platform.preset: openshift
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile:
+              type: RuntimeDefault
+
+  - it: leaves the helm test pod's user to OpenShift
+    template: templates/tests/test.yaml
+    set:
+      platform.preset: openshift
+    asserts:
+      - equal:
+          path: spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+      - notExists:
+          path: spec.containers[0].securityContext.runAsUser
+
+  # The SCC docs/configuration.md describes, under "Pod Security", for the
+  # probe's root supervisor: what is set is laid over the preset's.
+  - it: keeps the probe's root supervisor with a service account and contexts of its own
+    template: templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      platform.preset: openshift
+      probes.one.serviceAccountName: oneuptime-probe
+      probes.one.podSecurityContext:
+        runAsNonRoot: false
+        runAsUser: 0
+      probes.one.containerSecurityContext:
+        capabilities:
+          add: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_RAW", "SETGID", "SETUID"]
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: oneuptime-probe
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: false
+            runAsUser: 0
+            seccompProfile:
+              type: RuntimeDefault
+            sysctls:
+              - name: net.ipv4.ping_group_range
+                value: "0 2147483647"
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              add: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_RAW", "SETGID", "SETUID"]
+              drop: ["ALL"]
+
+  # ------------------------------------------------------ what is set wins
+
+  - it: lays a service's own context over the preset's, key by key, a seccomp profile whole
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      platform.preset: restricted
+      app.podSecurityContext:
+        runAsUser: 2000
+        seccompProfile:
+          type: Localhost
+          localhostProfile: profiles/app.json
+      app.containerSecurityContext:
+        readOnlyRootFilesystem: true
+        capabilities:
+          add: ["NET_BIND_SERVICE"]
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 2000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: Localhost
+              localhostProfile: profiles/app.json
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              add: ["NET_BIND_SERVICE"]
+              drop: ["ALL"]
+
+  - it: lays the chart-wide contexts over the preset's where a service has none
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      platform.preset: restricted
+      podSecurityContext:
+        fsGroupChangePolicy: OnRootMismatch
+      containerSecurityContext:
+        readOnlyRootFilesystem: true
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+
+  # ----------------------------------------------------------- without a preset
+
+  - it: renders no context without a preset, as before
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notExists:
+          path: spec.template.spec.securityContext
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext
+
+  - it: renders the chart-wide contexts as they are without a preset
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      podSecurityContext:
+        runAsUser: 1234
+      containerSecurityContext:
+        privileged: false
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsUser: 1234
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            privileged: false
+
+  - it: keeps the probe's root supervisor and its capabilities without a preset
+    template: templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notExists:
+          path: spec.template.spec.securityContext
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.capabilities.add
+          value: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_RAW", "SETGID", "SETUID"]
+      - notExists:
+          path: spec.template.spec.serviceAccountName
+
+  # -------------------------------------------------------- what it refuses
+
+  - it: refuses nginx's privileged sysctl init container under a preset
+    template: templates/platform-preset-guard.yaml
+    set:
+      platform.preset: restricted
+      nginx.sysctlTuning.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "nginx.sysctlTuning.enabled runs a privileged init container, and platform.preset=restricted runs none: Pod Security restricted, OpenShift's restricted-v2 SCC and GKE Autopilot each refuse one. Turn nginx.sysctlTuning off, and set those sysctls on the nodes instead."
+
+  - it: refuses vLLM, which runs as root, without a security context of its own
+    template: templates/platform-preset-guard.yaml
+    set:
+      platform.preset: gke-autopilot
+      vllm.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "vllm.enabled runs the vLLM image, which runs as root, and platform.preset=gke-autopilot runs every pod as a user other than root. Set vllm.podSecurityContext to the user your vLLM image can run as (runAsUser, runAsGroup and fsGroup; on OpenShift, runAsNonRoot: true lets the SCC assign them), or run vLLM outside this release."
+
+  - it: runs vLLM with a security context of its own
+    template: templates/platform-preset-guard.yaml
+    set:
+      platform.preset: restricted
+      vllm.enabled: true
+      vllm.podSecurityContext:
+        runAsUser: 2000
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses the development-only browser tests CronJob under a preset
+    template: templates/platform-preset-guard.yaml
+    set:
+      platform.preset: openshift
+      cronJobs.e2e.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "cronJobs.e2e runs OneUptime's browser tests, as root, and is for development only; platform.preset=openshift runs every pod as a user other than root. Turn cronJobs.e2e off."
+
+  - it: refuses the Altinity operator under restricted without the contexts it needs
+    template: templates/platform-preset-guard.yaml
+    set:
+      platform.preset: restricted
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "platform.preset=restricted runs every pod as a user other than root, and the ClickHouse operator this release installs (highAvailability, clickhouseOperator.altinity.enabled) runs as its image's user, nobody, which Kubernetes cannot check by name, with its own security contexts. Give it the ones docs/configuration.md lists under \"Pod Security\": altinity-clickhouse-operator.podSecurityContext with runAsNonRoot: true and runAsUser: 65534, and the operator's, metrics' and crdHook's containerSecurityContext."
+
+  - it: refuses the Altinity operator's CRD hook under restricted without a context of its own
+    template: templates/platform-preset-guard.yaml
+    set:
+      platform.preset: restricted
+      clickhouseOperator.altinity.enabled: true
+      altinity-clickhouse-operator.podSecurityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+    asserts:
+      - failedTemplate:
+          errorMessage: "platform.preset=restricted runs every pod as a user other than root, and the ClickHouse operator this release installs (highAvailability, clickhouseOperator.altinity.enabled) runs as its image's user, nobody, which Kubernetes cannot check by name, with its own security contexts. Give it the ones docs/configuration.md lists under \"Pod Security\": altinity-clickhouse-operator.podSecurityContext with runAsNonRoot: true and runAsUser: 65534, and the operator's, metrics' and crdHook's containerSecurityContext."
+
+  - it: installs the Altinity operator under restricted with the contexts docs/configuration.md gives
+    template: templates/platform-preset-guard.yaml
+    set:
+      platform.preset: restricted
+      clickhouseOperator.altinity.enabled: true
+      altinity-clickhouse-operator.podSecurityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+      altinity-clickhouse-operator.crdHook.containerSecurityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: leaves the Altinity operator's contexts to OpenShift
+    template: templates/platform-preset-guard.yaml
+    set:
+      platform.preset: openshift
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: leaves the Altinity operator's contexts to GKE Autopilot
+    template: templates/platform-preset-guard.yaml
+    set:
+      platform.preset: gke-autopilot
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses CloudNativePG's fixed user under openshift
+    template: templates/platform-preset-guard.yaml
+    set:
+      platform.preset: openshift
+      postgresOperator.cnpg.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "platform.preset=openshift lets OpenShift's restricted-v2 SCC give each pod a user from the namespace's range, and the CloudNativePG operator this release installs (highAvailability, postgresOperator.cnpg.enabled) asks for user 10001, which restricted-v2 refuses. Set cloudnative-pg.containerSecurityContext.runAsUser and runAsGroup to null."
+
+  - it: installs CloudNativePG under openshift once its user is left to the SCC
+    template: templates/platform-preset-guard.yaml
+    set:
+      platform.preset: openshift
+      postgresOperator.cnpg.enabled: true
+      cloudnative-pg.containerSecurityContext.runAsUser: null
+      cloudnative-pg.containerSecurityContext.runAsGroup: null
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses nothing without a preset
+    template: templates/platform-preset-guard.yaml
+    set:
+      nginx.sysctlTuning.enabled: true
+      vllm.enabled: true
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - notFailedTemplate: {}
+
+  # ----------------------------------------------------------------- NOTES
+
+  - it: warns in NOTES that a namespace enforcing restricted refuses every pod without a preset
+    template: templates/NOTES.txt
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: oneuptime
+            labels:
+              pod-security.kubernetes.io/enforce: restricted
+    asserts:
+      - matchRegexRaw:
+          pattern: "\n\nWARNING: namespace oneuptime enforces Pod Security restricted, which refuses a pod unless it runs as a user other than root, with a seccomp profile, no privilege escalation and every capability dropped\\. Without platform\\.preset the pods this chart runs set none of that, and the probe adds the NET_RAW capability for ping, so Kubernetes creates none of them: the only trace is a FailedCreate event on each ReplicaSet and StatefulSet\\. Set platform\\.preset: restricted and run helm upgrade again\\.\n"
+
+  - it: warns in NOTES that a namespace enforcing baseline refuses the probe, and names the value that runs it
+    template: templates/NOTES.txt
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: oneuptime
+            labels:
+              pod-security.kubernetes.io/enforce: baseline
+    asserts:
+      - matchRegexRaw:
+          pattern: "\n\nWARNING: namespace oneuptime enforces Pod Security baseline, which refuses the NET_RAW capability the probe adds for ping and traceroute, so Kubernetes creates no probe pod and no monitor is checked\\. Set platform\\.preset: restricted and run helm upgrade again: the probe then runs as a user other than root, with no added capability, and pings over unprivileged ICMP sockets\\.\n"
+
+  - it: says nothing of baseline when no probe runs
+    template: templates/NOTES.txt
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: oneuptime
+            labels:
+              pod-security.kubernetes.io/enforce: baseline
+    set:
+      probes.one.enabled: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "enforces Pod Security"
+
+  - it: says nothing with the preset set
+    template: templates/NOTES.txt
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: oneuptime
+            labels:
+              pod-security.kubernetes.io/enforce: restricted
+    set:
+      platform.preset: restricted
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "enforces Pod Security"
+
+  - it: says nothing of a namespace that enforces privileged, or nothing
+    template: templates/NOTES.txt
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: oneuptime
+            labels:
+              pod-security.kubernetes.io/enforce: privileged
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "Pod Security|OpenShift"
+
+  - it: tells an OpenShift install about the openshift preset
+    template: templates/NOTES.txt
+    capabilities:
+      apiVersions:
+        - security.openshift.io/v1
+    asserts:
+      - matchRegexRaw:
+          pattern: "\n\nNote: this is an OpenShift cluster\\. Its default SCC, restricted-v2, refuses the capabilities the probe adds for ping, NET_RAW among them, so no probe pod starts, and runs the other pods as users it picks from the namespace's range\\. Set platform\\.preset: openshift and run helm upgrade again; docs/configuration\\.md says, under \"Pod Security\", how to keep the probe's root supervisor with an SCC of its own\\.\n"
+
+  - it: names the openshift preset on OpenShift when its namespace enforces Pod Security
+    template: templates/NOTES.txt
+    capabilities:
+      apiVersions:
+        - security.openshift.io/v1
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: oneuptime
+            labels:
+              pod-security.kubernetes.io/enforce: baseline
+    asserts:
+      - matchRegexRaw:
+          pattern: "enforces Pod Security baseline, .* Set platform\\.preset: openshift and run helm upgrade again"

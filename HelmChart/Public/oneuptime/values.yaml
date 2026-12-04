@@ -1362,7 +1362,8 @@ clickhouseOperator:
     tolerations: []
     # Advanced: a Kubernetes Affinity merged into the ClickHouse pod template.
     affinity: {}
-    # Optional: override global security contexts just for the ClickHouse pod/container.
+    # Optional: override global security contexts just for the ClickHouse pod/container,
+    # and the bundled Keeper's (keeper, below), whose image runs as the same user.
     podSecurityContext: {}
     containerSecurityContext: {}
     # Grace period (seconds) for ClickHouse pods to finish in-flight merges and
@@ -2961,6 +2962,10 @@ probes:
     nodeMaxHeapMb:
     nodeSelector: {}
     podSecurityContext: {}
+    # The service account the probe's pods run as; empty, the namespace's
+    # default. On OpenShift, one with an SCC of its own keeps the probe's root
+    # supervisor (docs/configuration.md, "Pod Security").
+    serviceAccountName: ""
     hostAliases: []
     # Affinity and topology spread for this service only. Each replaces the
     # chart-wide value (they are not merged).
@@ -3159,6 +3164,26 @@ openTelemetryExporter:
 browserOpenTelemetryExporter:
   endpoint:
   browserIngestionKey:
+
+# Pod Security for every pod the chart renders: the services, the datastores,
+# init containers, hook Jobs, CronJobs and the `helm test` pod (#12859).
+#   restricted     Kubernetes Pod Security "restricted". Each pod runs as the
+#                  user its image's own processes run as, never root, with the
+#                  RuntimeDefault seccomp profile, no privilege escalation and
+#                  every capability dropped. The probe then pings over
+#                  unprivileged ICMP sockets, and its synthetic workers share
+#                  its user.
+#   openshift      The same, leaving each pod's user, group and fsGroup to
+#                  OpenShift's restricted-v2 SCC.
+#   gke-autopilot  The same as restricted, for GKE Autopilot.
+# Empty runs the pods as before: the probe as root, with the capabilities
+# probeContainerSecurityContext adds, which Pod Security baseline refuses.
+# A context you set (podSecurityContext, containerSecurityContext or a
+# service's own) is laid over the preset's, key by key. docs/configuration.md
+# ("Pod Security") says what each preset needs of vLLM and of the operators
+# highAvailability installs.
+platform:
+  preset: ""
 
 containerSecurityContext:
 podSecurityContext:

@@ -2440,10 +2440,7 @@ ServiceName and ImageName are oneuptime.image's; SecurityContext is optional.
 - name: wait-for-postgres
   image: {{ include "oneuptime.image" (dict "Values" .Values "ServiceName" .ServiceName "ImageName" .ImageName) }}
   imagePullPolicy: {{ .Values.image.pullPolicy }}
-  {{- with .SecurityContext }}
-  securityContext:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
+  {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" .SecurityContext "Indent" 2) }}
   {{- /* The migrate Job's wait-for-postgres resources: the same bash loop. */}}
   {{- with ((.Values.migrate).waitForPostgres).resources }}
   resources:
@@ -4994,13 +4991,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- if $.PodSecurityContext }}
-      securityContext:
-        {{- toYaml $.PodSecurityContext | nindent 8 }}
-      {{- else if $.Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
-      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.PodSecurityContext "User" "node" "Indent" 6) }}
       {{- if $.hostAliases }}
       hostAliases:
         {{- toYaml $.hostAliases | nindent 8 }}
@@ -5032,13 +5023,7 @@ spec:
         - image: {{ include "oneuptime.image" (dict "Values" .Values "ServiceName" $.ServiceName) }}
         {{- end}}
           name: {{ printf "%s-%s" $.Release.Name $.ServiceName  }}
-          {{- if $.ContainerSecurityContext }}
-          securityContext:
-            {{- toYaml $.ContainerSecurityContext | nindent 12 }}
-          {{- else if $.Values.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
-          {{- end }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.ContainerSecurityContext "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             {{- include "oneuptime.env.common" . | nindent 12 }}
@@ -6034,6 +6019,7 @@ spec:
     spec:
       serviceAccountName: {{ $name }}
       restartPolicy: Never
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $root.Values "User" "kubectl" "Indent" 6) }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" (dict) | nindent 8 }}
       {{- if $root.Values.imagePullSecrets }}
@@ -6044,6 +6030,7 @@ spec:
         - name: apply
           image: {{ include "oneuptime.imageReference" (dict "Values" $root.Values "Key" "kubectl" "Default" "bitnami/kubectl:latest") | quote }}
           imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $root.Values "Indent" 10) }}
           command:
             - /bin/bash
             - -c

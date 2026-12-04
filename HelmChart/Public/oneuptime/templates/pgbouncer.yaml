@@ -129,33 +129,13 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- if .Values.pgbouncer.podSecurityContext }}
-      {{- with .Values.pgbouncer.podSecurityContext }}
-      securityContext:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- else if .Values.podSecurityContext }}
-      {{- with .Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "Own" .Values.pgbouncer.podSecurityContext "User" "pgbouncer" "Indent" 6) }}
       containers:
       - name: pgbouncer
         image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "pgbouncer" "Default" (printf "%s:%s" .Values.pgbouncer.image.repository (toString .Values.pgbouncer.image.tag))) | quote }}
         imagePullPolicy: {{ .Values.pgbouncer.image.pullPolicy }}
         {{- include "oneuptime.preStopLifecycle" (dict "ServiceSeconds" .Values.pgbouncer.preStopSleepSeconds "DefaultSeconds" (.Values.deployment.preStopSleepSeconds | default 10)) | nindent 8 }}
-        {{- if .Values.pgbouncer.containerSecurityContext }}
-        securityContext:
-          {{- with .Values.pgbouncer.containerSecurityContext }}
-          {{- toYaml . | nindent 10 }}
-          {{- end }}
-        {{- else if .Values.containerSecurityContext }}
-        securityContext:
-          {{- with .Values.containerSecurityContext }}
-          {{- toYaml . | nindent 10 }}
-          {{- end }}
-        {{- end }}
+        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" .Values.pgbouncer.containerSecurityContext "Indent" 8) }}
         command:
           - /bin/sh
           - -c
