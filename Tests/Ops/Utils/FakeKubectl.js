@@ -45,11 +45,14 @@ const TOOLS = [
   "wc",
 ];
 
-const NOW = Date.now();
-
-// An RFC 3339 time `seconds` ago, as the API server writes one.
+// An RFC 3339 time `seconds` ago, as the API server writes one. Ago from
+// when it is asked, as a test makes its cluster just before it runs the
+// script: from when this file loaded, a long run of tests would make a
+// pod's "5 minutes ago" 6 by the time the script reads it.
 const ago = (seconds) => {
-  return new Date(NOW - seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  return new Date(Date.now() - seconds * 1000)
+    .toISOString()
+    .replace(/\.\d{3}Z$/, "Z");
 };
 
 const MINUTE = 60;
