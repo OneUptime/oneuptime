@@ -25,6 +25,7 @@ import ObjectID from "Common/Types/ObjectID";
 import RaisedLogLevelStore from "Common/Server/Utils/RaisedLogLevelStore";
 import { RaisedLogLevelService } from "Common/Types/AdminDashboard/RaisedLogLevel";
 import FleetLogStream from "Common/Server/Utils/Fleet/FleetLogStream";
+import FleetProcessRegistry from "Common/Server/Utils/Fleet/FleetProcessRegistry";
 import { CHECK_IN_LOG_LINES_FIELD } from "Common/Types/Fleet/FleetLog";
 import { FleetRole } from "Common/Types/Fleet/FleetRole";
 import RunnerJobOrigin, {
@@ -371,6 +372,20 @@ export default class RunnerIngressAPI {
           FleetRole.Runner,
           body[CHECK_IN_LOG_LINES_FIELD],
         );
+
+        /*
+         * And it is a running OneUptime process, listed under its host
+         * with its release (#12796): never awaited.
+         */
+        const hostname: unknown = hostInfoValue?.["hostname"];
+
+        if (typeof hostname === "string") {
+          void FleetProcessRegistry.record({
+            role: FleetRole.Runner,
+            hostname: hostname,
+            version: typeof versionRaw === "string" ? versionRaw : null,
+          });
+        }
       }
 
       return Response.sendJsonObjectResponse(

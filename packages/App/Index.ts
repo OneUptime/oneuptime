@@ -22,6 +22,7 @@ import RaisedLogLevelStore, {
   raisedLogLevelServicesOf,
 } from "Common/Server/Utils/RaisedLogLevelStore";
 import FleetLogStream from "Common/Server/Utils/Fleet/FleetLogStream";
+import FleetProcessRegistry from "Common/Server/Utils/Fleet/FleetProcessRegistry";
 import { fleetRoleOfAppRole } from "Common/Types/Fleet/FleetRole";
 import os from "os";
 import IngressCertificatesAPI from "./API/IngressCertificates";
@@ -74,9 +75,11 @@ import WorkspaceCreatedMessageFirst from "Common/Server/Utils/Workspace/Workspac
 import WorkspaceNotificationRuleService from "Common/Server/Services/WorkspaceNotificationRuleService";
 import { JSONObject } from "Common/Types/JSON";
 import {
+  AppVersion,
   ClusterKeyWarning,
   DatastorePasswordWarning,
   DisableQueueWorkers,
+  GitSha,
   InboundEmailWebhookSecretWarning,
   ReceivesIngressTraffic,
   RegisterProbeKeyWarning,
@@ -400,6 +403,19 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     FleetLogStream.start({
       role: fleetRoleOfAppRole(APP_ROLE_SETTINGS.role),
       replica: os.hostname(),
+    });
+
+    /*
+     * That this process runs, with its role, its hostname and its release,
+     * said every minute in Valkey: OneUptime Health > Support Bundle and
+     * the support bundle list every running process, and say when they do
+     * not all run one release (#12796).
+     */
+    FleetProcessRegistry.start({
+      role: fleetRoleOfAppRole(APP_ROLE_SETTINGS.role),
+      hostname: os.hostname(),
+      version: AppVersion,
+      gitSha: GitSha,
     });
 
     /*

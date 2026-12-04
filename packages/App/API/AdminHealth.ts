@@ -134,6 +134,10 @@ import {
   SUPPORT_BUNDLE_LOG_LINES_PER_ROLE,
 } from "Common/Types/Fleet/FleetLog";
 import { answerNetworkCheck } from "./AdminHealthNetwork";
+import { getFleetProcesses } from "./AdminHealthProcesses";
+import { getSupportBundleHistory } from "./SupportBundleHistory";
+import { getSupportBundleSettings } from "./SupportBundleSettings";
+import { sendSupportBundle } from "./SupportBundleResponse";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import {
   ClickhouseDoctorHealthSnapshot,
@@ -2317,6 +2321,34 @@ router.post(
 );
 
 /*
+ * Every running OneUptime process (#12796): each process of the App image,
+ * the global probes and the global Runner, with its role, its host and the
+ * release it runs, whether they all run one, and Valkey's release
+ * (AdminHealthProcesses). OneUptime Health > Support Bundle lists them; the
+ * bundle's `processes` is the same answer. A master admin's session only,
+ * as the page's other reads.
+ */
+router.get(
+  "/processes",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        await getFleetProcesses(),
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
  * Support bundle: a single JSON document with the instance version & runtime,
  * redacted (non-secret) configuration, component health, migration status,
  * Postgres + ClickHouse runtime diagnostics, full schema, deep failed-job
@@ -2327,6 +2359,13 @@ router.post(
  * longer guaranteed free of customer data: it should be reviewed before being
  * shared externally. Like the migration status above, it is available on every
  * edition for master admins.
+ *
+ * It also lists every running OneUptime process and Valkey's release
+ * (`processes`), the Admin Dashboard's settings as switches, kinds and
+ * numbers only (`settings`, SupportBundleSettings) and the last 30 days of
+ * health history (`history`, SupportBundleHistory) (#12796), and goes out
+ * gzipped, never cached (SupportBundleResponse). OneUptime Health > Support
+ * Bundle lists each of its sections (SupportBundleContents).
  */
 router.get(
   "/support-bundle",
@@ -2347,6 +2386,32 @@ router.get(
           null,
           "the last Network check for support bundle",
         );
+      /*
+       * Every running OneUptime process and Valkey's release, the Admin
+       * Dashboard's settings and the last 30 days of health history
+       * (#12796): each read on its own, so one that fails is null.
+       */
+      const processesRead: Promise<JSONObject | null> =
+        readOr<JSONObject | null>(
+          getFleetProcesses,
+          null,
+          "the running processes for support bundle",
+        );
+      const settingsRead: Promise<JSONObject | null> =
+        PostgresAppInstance.getDataSource()
+          ? readOr<JSONObject | null>(
+              getSupportBundleSettings,
+              null,
+              "the Admin Dashboard's settings for support bundle",
+            )
+          : Promise.resolve(null);
+      const historyRead: Promise<JSONObject | null> = readOr<JSONObject | null>(
+        (): Promise<JSONObject> => {
+          return getSupportBundleHistory();
+        },
+        null,
+        "the health history for support bundle",
+      );
       const [
         migrations,
         postgresSchema,
@@ -2473,9 +2538,11 @@ router.get(
           host: Host,
           nodeVersion: process.version,
         },
+        processes: await processesRead,
         runtime: getRuntimeInfo(),
         config: getRedactedConfig(),
         configWarnings: getRedactedConfigWarnings(),
+        settings: await settingsRead,
         doctor: doctorAnswer
           ? (JSON.parse(JSON.stringify(doctorAnswer)) as JSONObject)
           : null,
@@ -2515,11 +2582,12 @@ router.get(
         clickhouseDiagnostics,
         clickhouseTelemetryIngestion,
         logs,
+        history: await historyRead,
         postgres: postgresSchema,
         clickhouse: clickhouseSchema,
       };
 
-      return Response.sendJsonObjectResponse(req, res, bundle);
+      return await sendSupportBundle(req, res, bundle);
     } catch (err) {
       return next(err);
     }

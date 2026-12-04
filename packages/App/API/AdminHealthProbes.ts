@@ -666,6 +666,21 @@ function capSerializedSize(
   return value;
 }
 
+/*
+ * Any value for the support bundle, redacted as a failed job's body is and
+ * capped at its size: an instance health log entry's metadata (#12796).
+ */
+export function redactValueForSupportBundle(
+  value: unknown,
+  label: string,
+): JSONValue {
+  return capSerializedSize(
+    deepRedactValue(value, 0),
+    MAX_JOB_VALUE_BYTES,
+    label,
+  );
+}
+
 // Redacted, size-capped representation of one BullMQ failed job (with body).
 function redactFullFailedJob(job: {
   id: string;

@@ -149,6 +149,10 @@ import AdminHealthRouter, {
 } from "../../API/AdminHealth";
 import { SUPPORT_QUEUE_NAMES } from "../../API/AdminHealthProbes";
 import { MasterAdminApis } from "../../FeatureSet/APIReference/Service/MasterAdminApis";
+import {
+  SUPPORT_BUNDLE_CONTENTS,
+  SupportBundleContent,
+} from "../../FeatureSet/AdminDashboard/src/Pages/Health/SupportBundleContents";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
 import { EnterpriseServerModuleShape } from "Common/Server/Enterprise/EnterpriseServerModule";
@@ -209,7 +213,8 @@ const ENTERPRISE_ROUTES: Array<string> = [
  * which takes the cluster key instead, for `npm run doctor` and diagnose.sh
  * (InstallationHealthRoute.test.ts). /network (what the last Network check
  * found, #12778) takes a master admin's session only too, and answers a
- * POST that runs one (AdminHealthNetwork.test.ts).
+ * POST that runs one (AdminHealthNetwork.test.ts). So does /processes
+ * (every running OneUptime process, #12796: AdminHealthProcesses.test.ts).
  */
 const COMMUNITY_ROUTES: Array<string> = [
   "/capacity",
@@ -218,6 +223,7 @@ const COMMUNITY_ROUTES: Array<string> = [
   "/instance-health-logs",
   "/migrations",
   "/network",
+  "/processes",
   "/support-bundle",
   "/visitor-addresses",
 ];
@@ -955,6 +961,7 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "doctor",
           "generatedAt",
           "globalProbesBehind",
+          "history",
           "instance",
           "logs",
           "migrations",
@@ -966,8 +973,10 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "postgresSessionDiagnostics",
           "probeFleetDiagnostics",
           "probeWorkRefusals",
+          "processes",
           "queueDiagnostics",
           "runtime",
+          "settings",
           "tlsCertificates",
           "visitorAddresses",
         ].sort(),
@@ -1015,6 +1024,25 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
         found: false,
       });
     }
+  });
+
+  /*
+   * OneUptime Health > Support Bundle lists what the bundle holds before
+   * it is downloaded (SupportBundleContents, #12796): each of its sections
+   * is on that list, once, so nothing leaves the install unnamed - and the
+   * list names nothing the bundle does not hold.
+   */
+  test("every section of the bundle is on the page's list of what it holds, once", async () => {
+    const result: HttpResult = await get("/support-bundle");
+    const listed: Array<string> = SUPPORT_BUNDLE_CONTENTS.flatMap(
+      (content: SupportBundleContent): Array<string> => {
+        return [...content.keys];
+      },
+    );
+
+    expect(result.status).toBe(200);
+    expect(new Set(listed).size).toBe(listed.length);
+    expect([...listed].sort()).toEqual(Object.keys(result.body).sort());
   });
 });
 

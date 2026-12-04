@@ -1,0 +1,102 @@
+import { translationKey } from "Common/Types/Translator";
+
+/*
+ * WHAT THE SUPPORT BUNDLE HOLDS, AS OneUptime Health > Support Bundle
+ * LISTS IT BEFORE IT IS DOWNLOADED (#12796).
+ *
+ * Each line stands for one or more of the bundle's top-level keys (GET
+ * /admin/health/support-bundle, App/API/AdminHealth.ts), so an admin knows
+ * exactly what leaves the install. A test reads the bundle the route
+ * answers and holds each of its keys to exactly one line here: a section
+ * added to the bundle is listed here, or the test fails. What can hold
+ * personal data says so - the visitor addresses by name.
+ */
+export interface SupportBundleContent {
+  // The bundle's top-level keys this line stands for.
+  keys: ReadonlyArray<string>;
+  title: string;
+}
+
+export const SUPPORT_BUNDLE_CONTENTS: ReadonlyArray<SupportBundleContent> = [
+  {
+    keys: ["generatedAt", "instance"],
+    title: translationKey("Instance version & build"),
+  },
+  {
+    keys: ["processes"],
+    title: translationKey(
+      "Every running OneUptime process with its host & version, and Valkey's version",
+    ),
+  },
+  {
+    keys: ["runtime"],
+    title: translationKey("Runtime & resource usage"),
+  },
+  {
+    keys: ["config", "configWarnings"],
+    title: translationKey("Effective configuration (secrets redacted)"),
+  },
+  {
+    keys: ["settings"],
+    title: translationKey(
+      "Admin Dashboard settings: switches, kinds & numbers, never addresses or secrets",
+    ),
+  },
+  {
+    keys: ["doctor", "network", "tlsCertificates"],
+    title: translationKey(
+      "Health checks, the last Network check & TLS certificates",
+    ),
+  },
+  {
+    keys: ["visitorAddresses"],
+    title: translationKey(
+      "Visitor IP addresses that several people signed in from",
+    ),
+  },
+  {
+    keys: ["globalProbesBehind", "probeWorkRefusals", "probeFleetDiagnostics"],
+    title: translationKey("Global probes' lag, refused work & diagnostics"),
+  },
+  {
+    keys: ["components"],
+    title: translationKey("Component health & datastore capacity"),
+  },
+  {
+    keys: ["migrations"],
+    title: translationKey("Database migration status"),
+  },
+  {
+    keys: ["queueDiagnostics"],
+    title: translationKey(
+      "Queue stats & failed jobs (full body, options & logs)",
+    ),
+  },
+  {
+    keys: ["logs"],
+    title: translationKey("Application, Postgres, ClickHouse & Valkey logs"),
+  },
+  {
+    keys: ["history"],
+    title: translationKey(
+      "The last 30 days of health history: instance logs, outages & lost telemetry",
+    ),
+  },
+  {
+    keys: [
+      "postgresDiagnostics",
+      "postgresClusterHealth",
+      "postgresSessionDiagnostics",
+      "postgresReadReplica",
+    ],
+    title: translationKey("Postgres diagnostics (connections, table stats)"),
+  },
+  {
+    keys: ["clickhouseDiagnostics", "clickhouseTelemetryIngestion"],
+    title: translationKey("ClickHouse diagnostics (mutations, parts)"),
+  },
+  {
+    keys: ["postgres", "clickhouse"],
+    title: translationKey("Postgres & ClickHouse schema (structure only)"),
+  },
+];
