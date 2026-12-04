@@ -56,7 +56,18 @@ metadata:
   # ready, under `helm install --wait` and Argo CD), so on an install those pods
   # do not wait for it (DATABASE_MIGRATION_WAIT_TIMEOUT_MS=0, see _helpers.tpl).
   {{- end }}
-  {{- if or $useHook $annotations }}
+  {{- /*
+    gitops: argocd makes the Job an Argo CD Sync hook, which Argo CD deletes and
+    creates again on each sync (#12853): `helm template` names it
+    <release>-migrate-1 on every render, and the pod template of a Job cannot
+    change, so the sync of a new version failed on it. Sync, not PreSync, which
+    runs before the Secrets and the database it needs exist on a first sync, nor
+    PostSync, which waits for pods that wait for the migrations. Not with
+    migrate.hook (a Helm hook, which Argo CD maps itself), nor when
+    migrate.annotations names an Argo CD hook of its own.
+  */ -}}
+  {{- $argocdHook := and (eq (toString (.Values.gitops | default "")) "argocd") (not $useHook) (not (hasKey $annotations "argocd.argoproj.io/hook")) }}
+  {{- if or $useHook $annotations $argocdHook }}
   annotations:
     {{- if $useHook }}
     "helm.sh/hook": {{ ternary "post-install" "pre-upgrade" .Release.IsInstall }}
@@ -65,6 +76,12 @@ metadata:
     {{- end }}
     {{- if not (hasKey $annotations "helm.sh/hook-delete-policy") }}
     "helm.sh/hook-delete-policy": before-hook-creation
+    {{- end }}
+    {{- end }}
+    {{- if $argocdHook }}
+    argocd.argoproj.io/hook: Sync
+    {{- if not (hasKey $annotations "argocd.argoproj.io/hook-delete-policy") }}
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
     {{- end }}
     {{- end }}
     {{- with $annotations }}

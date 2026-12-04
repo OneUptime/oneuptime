@@ -119,7 +119,7 @@ describe("the note is true to the install", () => {
       "HelmChart/Public/oneuptime/templates/_secrets.tpl",
     );
     expect(generated).toContain(
-      '{{- $keys = append $keys (dict "key" "global-runner-key") -}}',
+      '{{- $keys = append $keys (dict "key" "global-runner-key" "setting" "globalRunner.key") -}}',
     );
     expect(generated).toContain("{{- randAlphaNum 32 | quote -}}");
   });

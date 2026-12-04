@@ -70,6 +70,11 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 of this OneUptime. For the full list of settings you can put in `values.yaml`,
 see the [Configuration reference](configuration.md).
 
+Installing with Argo CD instead? Add `gitops: argocd` to the values, so that
+OneUptime's keys and database passwords are made once in the cluster rather
+than anew on every render: see
+[Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
+
 ## Serve OneUptime on another port
 
 The chart's gateway Service, `my-oneuptime-nginx`, listens on ports 80 and

@@ -11,6 +11,17 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — **With Argo CD, set `gitops: argocd`.**
+  Argo CD renders the chart with `helm template`, which cannot read the keys
+  and database passwords the chart generated back from the cluster, so each
+  render made new ones, and the next sync applied them. With `gitops: argocd`
+  a hook Job makes them in the cluster and never changes one, the manifest
+  holds none, and the migrate Job is an Argo CD `Sync` hook, so a new version
+  syncs without annotations of your own. An application that already runs
+  keeps the Secrets it has: the hook marks them for Argo CD to keep before
+  they leave the manifest. Nothing changes without the setting. See
+  [Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
+
 - **Unreleased (after 18.3.0)** — Without a `scale` profile,
   every pod requests CPU and memory, and each Node.js service gets a
   memory limit ([Resources](configuration.md#resources)). Before, a service

@@ -525,7 +525,7 @@ describe("Upgrading from 12 → 13: the cache rename, held to the code", () => {
     const generated: string = source(`${CHART}/templates/_secrets.tpl`);
 
     expect(generated).toContain(
-      '{{- $entry := dict "key" "valkey-password" "fallback" (dict "secret" (printf "%s-redis" $release) "key" "redis-password") -}}',
+      '{{- $entry := dict "key" "valkey-password" "setting" "valkey.auth.password" "fallback" (dict "secret" (printf "%s-redis" $release) "key" "redis-password") -}}',
     );
     expect(generated).toContain(
       '{{- $data = index (((lookup "v1" "Secret" .Namespace $entry.fallback.secret).data) | default dict) $entry.fallback.key -}}',

@@ -32,6 +32,21 @@ global:
 host: localhost
 httpProtocol: http
 
+# Set to argocd when Argo CD installs this chart. Argo CD renders the chart
+# with `helm template`, which cannot read the cluster, so a key the chart
+# generates into the manifests would be a new random one on every render: a
+# new encryption key, database passwords the databases refuse, new probes.
+# With argocd:
+#   - a hook Job makes the keys and the database passwords in the cluster
+#     (secrets.generateInCluster below) and never changes one that exists;
+#   - the migrate Job is an Argo CD Sync hook, so a new version syncs.
+# An application that already runs keeps its keys: the hook marks its Secrets
+# for Argo CD to keep (Prune=false) before they leave the manifest. Leave it
+# empty for helm install / helm upgrade, and for Flux, which installs through
+# Helm itself and keeps the keys as helm upgrade does. See "Argo CD and helm
+# template" in docs/configuration.md.
+gitops: ""
+
 # One-flag sizing profile: "" (stock single-node defaults), "small", "medium",
 # "large", or "petabyte".
 #
@@ -216,6 +231,18 @@ externalSecrets:
     existingSecret:
       name:
       passwordKey:
+
+secrets:
+  # true: make the keys and database passwords the chart generates in the
+  # cluster, with a pre-install/pre-upgrade hook Job, instead of in the
+  # rendered manifests. The Job creates each Secret that is missing
+  # (<release>-secrets and the databases' password Secrets), writes a key only
+  # when it is missing or set in these values, and never changes one that
+  # exists; keys you serve from Secrets of your own are left alone. Two renders
+  # of the same values are then the same, byte for byte. It needs Helm's
+  # pre-install and pre-upgrade hooks, which helm install, helm upgrade and
+  # Argo CD run. gitops: argocd turns it on.
+  generateInCluster: false
 
 deployment:
   # When set to true, no OneUptime deployments are provisioned. Only databases (Valkey, ClickHouse, Postgres) will be running.
@@ -1407,9 +1434,10 @@ migrate:
   # Optional PriorityClass so the migration run isn't preempted under pressure.
   priorityClassName: ""
   # Annotations for the migrate Job itself, for example
-  # argocd.argoproj.io/hook: Sync under Argo CD (see "Migration Job annotations"
-  # in docs/configuration.md). With hook: true the chart writes the Job's
-  # helm.sh/hook annotations itself; a helm.sh/hook-weight ("-5") or
+  # argocd.argoproj.io/hook: Sync under Argo CD, which gitops: argocd writes
+  # itself (see "Migration Job annotations" in docs/configuration.md). With
+  # hook: true the chart writes the Job's helm.sh/hook annotations itself; a
+  # helm.sh/hook-weight ("-5") or
   # helm.sh/hook-delete-policy (before-hook-creation) here replaces the chart's.
   # helm.sh/hook itself is refused here: it comes from `hook`, which also
   # decides whether the pods wait for the Job.

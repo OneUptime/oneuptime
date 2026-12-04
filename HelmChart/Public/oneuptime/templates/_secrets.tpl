@@ -12,6 +12,7 @@ their metadata and the order a key's value is chosen in:
       fixed: { key: value }      # keys with a set value, such as a username
       keys:
         - key: <key>
+          setting: <the value that sets it, such as encryptionSecret>
           value: <value>         # only when set in the values
           fallback:              # only where an older Secret may hold it
             secret: <name>
@@ -32,7 +33,10 @@ passwords the databases were set up with. Until #12852 an install made new
 ones regardless, which locked OneUptime out of its own databases and data.
 
 templates/secrets.yaml renders them, and NOTES.txt says which ones an install
-reused (oneuptime.reusedSecrets).
+reused (oneuptime.reusedSecrets). With secrets.generateInCluster, or gitops:
+argocd, none is rendered: the hook Job of templates/secrets-generate-job.yaml
+makes them in the cluster, in the same order, because `helm template`, which
+Argo CD renders with, cannot read the copies the cluster keeps (#12853).
 */}}
 {{- define "oneuptime.generatedSecrets" -}}
 {{- $secrets := list -}}
@@ -45,22 +49,22 @@ reused (oneuptime.reusedSecrets).
 {{- range $setting := list (list "oneuptimeSecret" "oneuptime-secret") (list "registerProbeKey" "register-probe-key") (list "encryptionSecret" "encryption-secret") -}}
 {{- $value := index $.Values (index $setting 0) -}}
 {{- if $value -}}
-{{- $keys = append $keys (dict "key" (index $setting 1) "value" (toString $value | trim)) -}}
+{{- $keys = append $keys (dict "key" (index $setting 1) "setting" (index $setting 0) "value" (toString $value | trim)) -}}
 {{- else if not (((index $externalSecrets (index $setting 0)) | default dict).existingSecret | default dict).name -}}
-{{- $keys = append $keys (dict "key" (index $setting 1)) -}}
+{{- $keys = append $keys (dict "key" (index $setting 1) "setting" (index $setting 0)) -}}
 {{- end -}}
 {{- end -}}
 {{- range $name, $probe := .Values.probes -}}
 {{- $probe = $probe | default dict -}}
 {{- if $probe.key -}}
-{{- $keys = append $keys (dict "key" (printf "probe-%s" $name) "value" (toString $probe.key | trim)) -}}
+{{- $keys = append $keys (dict "key" (printf "probe-%s" $name) "setting" (printf "probes.%s.key" $name) "value" (toString $probe.key | trim)) -}}
 {{- else if not (($probe.existingSecret | default dict).name) -}}
-{{- $keys = append $keys (dict "key" (printf "probe-%s" $name)) -}}
+{{- $keys = append $keys (dict "key" (printf "probe-%s" $name) "setting" (printf "probes.%s.key" $name)) -}}
 {{- end -}}
 {{- end -}}
 {{- $globalRunner := .Values.globalRunner | default dict -}}
 {{- if and $globalRunner.enabled (not $globalRunner.key) (not (($globalRunner.existingSecret | default dict).name)) -}}
-{{- $keys = append $keys (dict "key" "global-runner-key") -}}
+{{- $keys = append $keys (dict "key" "global-runner-key" "setting" "globalRunner.key") -}}
 {{- end -}}
 {{- $secrets = append $secrets (dict "name" (printf "%s-secrets" $release) "namespace" $namespace "type" "Opaque" "labels" dict "fixed" dict "keys" $keys) -}}
 
@@ -70,7 +74,7 @@ reused (oneuptime.reusedSecrets).
 */ -}}
 {{- $valkey := include "oneuptime.valkey" . | fromYaml -}}
 {{- if and $valkey.enabled (not $valkey.auth.existingSecret.name) -}}
-{{- $entry := dict "key" "valkey-password" "fallback" (dict "secret" (printf "%s-redis" $release) "key" "redis-password") -}}
+{{- $entry := dict "key" "valkey-password" "setting" "valkey.auth.password" "fallback" (dict "secret" (printf "%s-redis" $release) "key" "redis-password") -}}
 {{- if $valkey.auth.password -}}
 {{- $_ := set $entry "value" (toString $valkey.auth.password) -}}
 {{- end -}}
@@ -81,7 +85,7 @@ reused (oneuptime.reusedSecrets).
 {{- /* The queue Valkey's password (valkey.queue). */ -}}
 {{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml -}}
 {{- if and $queueValkey.enabled (not $queueValkey.auth.existingSecret.name) -}}
-{{- $entry := dict "key" "valkey-password" -}}
+{{- $entry := dict "key" "valkey-password" "setting" "valkey.queue.auth.password" -}}
 {{- if $queueValkey.auth.password -}}
 {{- $_ := set $entry "value" (toString $queueValkey.auth.password) -}}
 {{- end -}}
@@ -91,7 +95,7 @@ reused (oneuptime.reusedSecrets).
 
 {{- /* The built-in PostgreSQL's password. */ -}}
 {{- if and .Values.postgresql.enabled (not .Values.postgresOperator.cnpg.enabled) (not (include "oneuptime.postgresql.existingSecretName" .)) -}}
-{{- $entry := dict "key" "postgres-password" -}}
+{{- $entry := dict "key" "postgres-password" "setting" "postgresql.auth.postgresPassword" -}}
 {{- $password := .Values.postgresql.auth.postgresPassword | default .Values.postgresql.auth.password -}}
 {{- if $password -}}
 {{- $_ := set $entry "value" (toString $password) -}}
@@ -103,7 +107,7 @@ reused (oneuptime.reusedSecrets).
 {{- /* The superuser of the CloudNativePG cluster (postgresOperator.cnpg). */ -}}
 {{- $cnpg := .Values.postgresOperator.cnpg -}}
 {{- if $cnpg.enabled -}}
-{{- $entry := dict "key" "password" -}}
+{{- $entry := dict "key" "password" "setting" "postgresOperator.cnpg.postgresPassword" -}}
 {{- if $cnpg.postgresPassword -}}
 {{- $_ := set $entry "value" (toString $cnpg.postgresPassword) -}}
 {{- end -}}
@@ -114,7 +118,7 @@ reused (oneuptime.reusedSecrets).
 {{- /* The built-in ClickHouse's password. */ -}}
 {{- $altinity := .Values.clickhouseOperator.altinity -}}
 {{- if and .Values.clickhouse.enabled (not .Values.clickhouse.auth.existingSecret.name) (not $altinity.enabled) -}}
-{{- $entry := dict "key" "admin-password" -}}
+{{- $entry := dict "key" "admin-password" "setting" "clickhouse.auth.password" -}}
 {{- if .Values.clickhouse.auth.password -}}
 {{- $_ := set $entry "value" (toString .Values.clickhouse.auth.password) -}}
 {{- end -}}
@@ -126,7 +130,7 @@ reused (oneuptime.reusedSecrets).
 
 {{- /* The ClickHouse installation the Altinity operator runs, and the operator's own user. */ -}}
 {{- if $altinity.enabled -}}
-{{- $entry := dict "key" "admin-password" -}}
+{{- $entry := dict "key" "admin-password" "setting" "clickhouseOperator.altinity.auth.password" -}}
 {{- if ($altinity.auth).password -}}
 {{- $_ := set $entry "value" (toString $altinity.auth.password) -}}
 {{- end -}}
@@ -141,7 +145,7 @@ reused (oneuptime.reusedSecrets).
 */ -}}
 {{- $operatorSecret := ((index .Values "altinity-clickhouse-operator") | default dict).secret | default dict -}}
 {{- if not $operatorSecret.create -}}
-{{- $entry := dict "key" "password" -}}
+{{- $entry := dict "key" "password" "setting" "altinity-clickhouse-operator.secret.password" -}}
 {{- if $operatorSecret.password -}}
 {{- $_ := set $entry "value" (toString $operatorSecret.password) -}}
 {{- end -}}
@@ -221,4 +225,15 @@ template`, where lookup reads nothing. NOTES.txt names them.
 {{- end -}}
 {{- end -}}
 {{- toYaml (dict "secrets" $reused) -}}
+{{- end -}}
+
+{{/*
+"true" when the generated Secrets are made in the cluster, by the hook Job of
+templates/secrets-generate-job.yaml, instead of rendered into the manifests:
+with secrets.generateInCluster, or gitops: argocd. Empty otherwise.
+*/}}
+{{- define "oneuptime.secrets.generateInCluster" -}}
+{{- if or ((.Values.secrets | default dict).generateInCluster) (eq (toString (.Values.gitops | default "")) "argocd") -}}
+true
+{{- end -}}
 {{- end -}}

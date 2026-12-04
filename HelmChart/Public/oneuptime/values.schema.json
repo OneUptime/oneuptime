@@ -37,6 +37,18 @@
                 "https"
             ]
         },
+        "gitops": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "enum": [
+                "",
+                "argocd",
+                null
+            ],
+            "description": "argocd when Argo CD installs the chart: the keys and database passwords are made in the cluster by a hook Job (secrets.generateInCluster), and the migrate Job is an Argo CD Sync hook. Empty for helm install / helm upgrade and Flux."
+        },
         "ssl": {
             "type": "object",
             "properties": {
@@ -150,6 +162,16 @@
                         }
                     },
                     "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
+        "secrets": {
+            "type": "object",
+            "properties": {
+                "generateInCluster": {
+                    "type": "boolean",
+                    "description": "Make the keys and database passwords the chart generates in the cluster, with a hook Job that never changes one that exists, instead of in the rendered manifests. gitops: argocd turns it on."
                 }
             },
             "additionalProperties": false

@@ -27,9 +27,17 @@
 #      the Secrets deleted, it makes new ones (#12852). That OneUptime then
 #      starts on its kept data is HelmChart/Tests/index.sh's to check: it runs
 #      the images.
+#   8. gitops: argocd (#12853): the manifest holds no key, two renders are the
+#      same, and the hook makes the Secrets in the cluster: every key once,
+#      then never changed, a value set in the values written, a Secret of the
+#      user's never touched, and an install that switches to it keeps its
+#      keys, marked for Argo CD to keep. Its Role reads no other Secret.
 #
 # No container images are pulled: the release is installed without --wait and
-# without hooks, so only the manifests have to apply.
+# without hooks, so only the manifests have to apply. The hook of gitops:
+# argocd runs its script on this machine's kubectl instead, as the hook's own
+# ServiceAccount (kubectl --as), so the API server and the hook's Role decide
+# what it may do.
 
 # shellcheck source=../lib/harness.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/harness.sh"
@@ -392,6 +400,138 @@ else
 fi
 assert_absent "and its notes reuse nothing" "$FRESH_OUTPUT" "Reused the keys"
 
+echo
+echo "=== 9. gitops: argocd makes the keys in the cluster, and never changes one (#12853) ==="
+# Argo CD renders the chart with helm template, which cannot read the cluster:
+# every render made new keys, and a sync applied them. With gitops: argocd the
+# manifest holds none, and a pre-install/pre-upgrade hook (PreSync under Argo
+# CD) writes them. Here the hook's ServiceAccount, Role, RoleBinding and seed
+# Secret are applied as Helm and Argo CD create them, before the Job, and the
+# Job's script runs on this machine as that ServiceAccount.
+ARGOCD_ARGS=(--set gitops=argocd)
+HOOK_SA="system:serviceaccount:${NAMESPACE}:${RELEASE}-secrets-generate"
+HOOK_DIR="$(mktemp -d)"
+mkdir -p "${HOOK_DIR}/bin"
+printf '#!/usr/bin/env bash\nexec %q --as=%q "$@"\n' "$(command -v kubectl)" "$HOOK_SA" >"${HOOK_DIR}/bin/kubectl"
+chmod +x "${HOOK_DIR}/bin/kubectl"
+
+# run_secrets_hook <helm flags>...: runs the hook those values render, and
+# prints what it printed, then "The hook exited with <status>." when it failed.
+run_secrets_hook() {
+    local file script="" status=0
+    rm -f "${HOOK_DIR}"/*.yaml
+    kubectl -n "$NAMESPACE" delete serviceaccount,role,rolebinding "${RELEASE}-secrets-generate" --ignore-not-found >/dev/null 2>&1 || true
+    kubectl -n "$NAMESPACE" delete secret "${RELEASE}-secrets-seed" --ignore-not-found >/dev/null 2>&1 || true
+    helm template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" --set keda.enabled=false "$@" \
+        --show-only templates/secrets-generate-job.yaml |
+        awk -v dir="$HOOK_DIR" '/^---$/ { n++; next } { print > (dir "/" n ".yaml") }'
+    for file in "${HOOK_DIR}"/*.yaml; do
+        if grep -q '^kind: Job$' "$file"; then
+            script=$(kubectl create --dry-run=client -f "$file" -o 'jsonpath={.spec.template.spec.containers[0].command[2]}')
+        else
+            kubectl apply -f "$file" >/dev/null
+        fi
+    done
+    PATH="${HOOK_DIR}/bin:${PATH}" bash --norc -c "$script" 2>&1 || status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "The hook exited with ${status}."
+    fi
+}
+
+render_argocd() {
+    helm template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" --set keda.enabled=false "${ARGOCD_ARGS[@]}" "$@"
+}
+if [ "$(render_argocd | sha256sum)" = "$(render_argocd | sha256sum)" ]; then
+    pass "two renders with gitops: argocd are the same, byte for byte"
+else
+    fail "two renders with gitops: argocd differ"
+fi
+# The lines that name a document <release>-secrets (not -secrets-seed).
+names_chart_secret() {
+    grep -x "  name: ${CHART_SECRET}" || true
+}
+assert_eq "the render holds none of the chart's Secrets" "" "$(render_argocd | names_chart_secret)"
+
+reset_release
+HOOK_OUTPUT=$(run_secrets_hook "${ARGOCD_ARGS[@]}")
+helm install "$RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}" "${ARGOCD_ARGS[@]}" >/dev/null
+ARGOCD_VALUES=$(generated_values)
+for entry in "${GENERATED[@]}"; do
+    value=$(secret_value "${entry%%:*}" "${entry#*:}")
+    if [ ${#value} -eq 32 ]; then
+        pass "the hook makes ${entry} (32 chars)"
+    else
+        fail "the hook should make ${entry} as a 32 char value, got ${#value} chars"
+    fi
+done
+assert_absent "the hook succeeds on an empty namespace" "$HOOK_OUTPUT" "The hook exited with"
+assert_present "it says what it made" "$HOOK_OUTPUT" "Created the Secret ${CHART_SECRET} in ${NAMESPACE}, with"
+assert_absent "and prints no value" "$HOOK_OUTPUT" "$(secret_value "$CHART_SECRET" 'encryption-secret')"
+assert_eq "the release's manifest holds no generated Secret" "" \
+    "$(helm get manifest "$RELEASE" -n "$NAMESPACE" | names_chart_secret)"
+assert_eq "the Secrets are marked for Argo CD to keep" "Prune=false,Delete=false IgnoreExtraneous" \
+    "$(kubectl -n "$NAMESPACE" get secret "$CHART_SECRET" -o 'jsonpath={.metadata.annotations.argocd\.argoproj\.io/sync-options} {.metadata.annotations.argocd\.argoproj\.io/compare-options}')"
+assert_eq "and kept on helm uninstall" "resource-policy: keep" \
+    "resource-policy: $(kubectl -n "$NAMESPACE" get secret "$CHART_SECRET" -o 'jsonpath={.metadata.annotations.helm\.sh/resource-policy}')"
+
+# A sync after a hard refresh: rendered again, the hook runs again.
+HOOK_OUTPUT=$(run_secrets_hook "${ARGOCD_ARGS[@]}")
+helm upgrade "$RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}" "${ARGOCD_ARGS[@]}" >/dev/null
+assert_eq "the next sync changes no key nor password" "$ARGOCD_VALUES" "$(generated_values)"
+assert_present "and says it kept them" "$HOOK_OUTPUT" "Kept the Secret ${CHART_SECRET} in ${NAMESPACE} as it is."
+assert_absent "without an error" "$HOOK_OUTPUT" "The hook exited with"
+
+# The hook's Role reads and patches the release's own Secrets only.
+kubectl -n "$NAMESPACE" create secret generic one-uptime \
+    --from-literal=one-uptime-secret=own-cluster-key \
+    --from-literal=encryption-secret=own-encryption-key \
+    --from-literal=register-probe-key=own-register-key >/dev/null 2>&1 || true
+assert_eq "its Role cannot read a Secret of the user's" "no" \
+    "$(kubectl auth can-i get secret/one-uptime --namespace "$NAMESPACE" --as="$HOOK_SA" 2>/dev/null || true)"
+assert_eq "it can read the release's own" "yes" \
+    "$(kubectl auth can-i get "secret/${CHART_SECRET}" --namespace "$NAMESPACE" --as="$HOOK_SA" 2>/dev/null || true)"
+
+# A value set in the values replaces the one the Secret holds; a key a Secret
+# of the user's serves is neither written nor read.
+OWN_ONE_UPTIME=$(kubectl -n "$NAMESPACE" get secret one-uptime -o jsonpath='{.data}')
+HOOK_OUTPUT=$(run_secrets_hook "${ARGOCD_ARGS[@]}" \
+    --set externalSecrets.encryptionSecret.existingSecret.name=one-uptime \
+    --set externalSecrets.encryptionSecret.existingSecret.passwordKey=encryption-secret \
+    --set registerProbeKey=register-key-set-in-the-values)
+assert_absent "the hook succeeds with a value set and a Secret of the user's" "$HOOK_OUTPUT" "The hook exited with"
+assert_eq "a value set in the values is written" "register-key-set-in-the-values" \
+    "$(secret_value "$CHART_SECRET" 'register-probe-key')"
+assert_eq "a key the user's Secret serves keeps what the chart's Secret held" \
+    "$(grep -F "${CHART_SECRET}:encryption-secret " <<<"$ARGOCD_VALUES" | cut -d' ' -f2)" \
+    "$(secret_value "$CHART_SECRET" 'encryption-secret')"
+assert_eq "the user's Secret is untouched" "$OWN_ONE_UPTIME" \
+    "$(kubectl -n "$NAMESPACE" get secret one-uptime -o jsonpath='{.data}')"
+
+# The CloudNativePG superuser's basic-auth Secret needs its keys when it is
+# created: the API server refuses one without.
+CNPG_OUTPUT=$(run_secrets_hook "${ARGOCD_ARGS[@]}" --set postgresOperator.cnpg.enabled=true)
+assert_eq "the hook creates the CloudNativePG superuser's Secret" "postgres kubernetes.io/basic-auth" \
+    "$(secret_value "${RELEASE}-postgresql-cnpg-superuser" 'username') $(kubectl -n "$NAMESPACE" get secret "${RELEASE}-postgresql-cnpg-superuser" -o jsonpath='{.type}' 2>/dev/null)"
+assert_absent "without an error" "$CNPG_OUTPUT" "The hook exited with"
+kubectl -n "$NAMESPACE" delete secret "${RELEASE}-postgresql-cnpg-superuser" one-uptime --ignore-not-found >/dev/null 2>&1 || true
+
+# An install whose Secrets Helm rendered switches to gitops: argocd: the
+# upgrade leaves them out of the manifest, and Helm keeps them (resource-policy
+# keep), as Argo CD does once the hook has marked them.
+reset_release
+helm install "$RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}" >/dev/null
+RENDERED_VALUES=$(generated_values)
+HOOK_OUTPUT=$(run_secrets_hook "${ARGOCD_ARGS[@]}")
+helm upgrade "$RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}" "${ARGOCD_ARGS[@]}" >/dev/null
+assert_absent "the hook succeeds on the Secrets Helm rendered" "$HOOK_OUTPUT" "The hook exited with"
+assert_present "and says it marked them" "$HOOK_OUTPUT" "Marked the Secret ${RELEASE}-postgresql in ${NAMESPACE} for Argo CD to keep"
+assert_eq "switching to gitops: argocd keeps every key and password" "$RENDERED_VALUES" "$(generated_values)"
+assert_eq "and marks the Secrets for Argo CD to keep" "Prune=false,Delete=false" \
+    "$(kubectl -n "$NAMESPACE" get secret "${RELEASE}-postgresql" -o 'jsonpath={.metadata.annotations.argocd\.argoproj\.io/sync-options}')"
+
+kubectl -n "$NAMESPACE" delete serviceaccount,role,rolebinding "${RELEASE}-secrets-generate" --ignore-not-found >/dev/null 2>&1 || true
+kubectl -n "$NAMESPACE" delete secret "${RELEASE}-secrets-seed" --ignore-not-found >/dev/null 2>&1 || true
+rm -rf "$HOOK_DIR"
 reset_release
 
 harness_report
