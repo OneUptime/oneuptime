@@ -543,10 +543,14 @@ describe("Health > Overview (the landing page)", () => {
 
     await screen.findByText("Available on every edition");
     await waitFor(() => {
-      expect(apiGet).toHaveBeenCalledTimes(3);
+      expect(apiGet).toHaveBeenCalledTimes(4);
     });
 
-    // What needs attention (#6826), ClickHouse capacity, and where people sign in from.
+    /*
+     * What needs attention (#6826), ClickHouse capacity, where people sign
+     * in from, and what the last Network check found (#12778) - never a
+     * new one: only its button runs one.
+     */
     const routes: Array<string> = apiGet.mock.calls
       .map((call: Array<unknown>): string => {
         const pathname: string = new URL(
@@ -560,6 +564,7 @@ describe("Health > Overview (the landing page)", () => {
     expect(routes).toEqual([
       "/admin/health/clickhouse-capacity",
       "/admin/health/doctor",
+      "/admin/health/network",
       "/admin/health/visitor-addresses",
     ]);
   });

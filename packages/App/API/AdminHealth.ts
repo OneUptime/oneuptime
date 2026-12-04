@@ -109,6 +109,9 @@ import { ProbeFleetDiagnosticsSummary } from "Common/Types/Probe/ProbeReplicaDia
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
 import RealtimeConnectionErrors from "Common/Server/Utils/Realtime/RealtimeConnectionErrors";
 import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeConnectionErrors";
+import NetworkCheckStore from "Common/Server/Utils/Network/NetworkCheckStore";
+import { NetworkCheckResult } from "Common/Types/InstallationHealth/NetworkCheck";
+import { answerNetworkCheck } from "./AdminHealthNetwork";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import {
   ClickhouseDoctorHealthSnapshot,
@@ -1152,6 +1155,11 @@ export interface InstallationHealthReaders {
    * not be read.
    */
   realtimeConnectionErrors?: () => Promise<RealtimeConnectionErrorCounts | null>;
+  /*
+   * What the last Network check found, while it is fresh (#12778): never a
+   * new check. Null when none ran in the last day.
+   */
+  networkCheck?: () => Promise<NetworkCheckResult | null>;
   probeFleetDiagnostics?: () => Promise<ProbeFleetDiagnosticsSummary | null>;
   sharedVisitorAddresses?: () => Promise<Array<InstallationHealthSharedVisitorAddress> | null>;
   runtimeConfig?: () => Promise<InstallationHealthRuntimeConfig | null>;
@@ -1549,6 +1557,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
     (): Promise<RealtimeConnectionErrorCounts | null> => {
       return RealtimeConnectionErrors.read();
     },
+  networkCheck: (): Promise<NetworkCheckResult | null> => {
+    return NetworkCheckStore.read();
+  },
   probeFleetDiagnostics:
     async (): Promise<ProbeFleetDiagnosticsSummary | null> => {
       return await readProbeFleetDiagnostics();
@@ -1781,6 +1792,16 @@ export async function getInstallationHealthFacts(
         )
       : Promise.resolve(null);
 
+  // What the last Network check found (#12778), kept in Valkey or this process.
+  const networkCheckRead: Promise<NetworkCheckResult | null> =
+    readers.networkCheck
+      ? readOr<NetworkCheckResult | null>(
+          readers.networkCheck,
+          null,
+          "the last Network check",
+        )
+      : Promise.resolve(null);
+
   const [
     migrations,
     clickhouseDisks,
@@ -1965,6 +1986,7 @@ export async function getInstallationHealthFacts(
     globalProbesBehind: globalProbesBehind,
     probeWorkRefusals: probeWorkRefusals,
     realtimeConnectionErrors: await realtimeConnectionErrorsRead,
+    networkCheck: await networkCheckRead,
     probeFleetDiagnostics: probeFleetDiagnostics,
     sharedVisitorAddresses: sharedVisitorAddresses,
     runtimeConfig: runtimeConfig,
@@ -2079,6 +2101,24 @@ router.post(
 );
 
 /*
+ * The Health page's Network check (#12778, AdminHealthNetwork): what the
+ * last one found, kept for a day, and a new one when the admin asks for
+ * it - only the POST runs one, never loading the page. A master admin's
+ * session only.
+ */
+router.get(
+  "/network",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  answerNetworkCheck({ runsCheck: false }),
+);
+
+router.post(
+  "/network",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  answerNetworkCheck({ runsCheck: true }),
+);
+
+/*
  * ---------------------------------------------------------------------------
  * `npm run backup` says it ran (#7026)
  *
@@ -2157,6 +2197,15 @@ router.get(
   ): Promise<void> => {
     try {
       const generatedAt: string = OneUptimeDate.getCurrentDate().toISOString();
+      // What the last Network check found (#12778): the bundle runs none.
+      const networkCheckRead: Promise<NetworkCheckResult | null> =
+        readOr<NetworkCheckResult | null>(
+          (): Promise<NetworkCheckResult | null> => {
+            return NetworkCheckStore.read();
+          },
+          null,
+          "the last Network check for support bundle",
+        );
       const [
         migrations,
         postgresSchema,
@@ -2286,6 +2335,9 @@ router.get(
         doctor: doctorAnswer
           ? (JSON.parse(JSON.stringify(doctorAnswer)) as JSONObject)
           : null,
+        network: JSON.parse(
+          JSON.stringify(await networkCheckRead),
+        ) as JSONObject | null,
         visitorAddresses,
         globalProbesBehind: JSON.parse(
           JSON.stringify(globalProbesBehind),

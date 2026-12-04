@@ -49,6 +49,12 @@ import RealtimeConnectionErrorsUtil, {
   RealtimeConnectionErrorCounts,
   RealtimeConnectionErrorKind,
 } from "../Realtime/RealtimeConnectionErrors";
+import NetworkCheckUtil, {
+  NetworkCheckHostResult,
+  NetworkCheckOutcome,
+  NetworkCheckResult,
+  NetworkCheckService,
+} from "./NetworkCheck";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -168,6 +174,16 @@ export enum InstallationHealthFindingId {
    * (#12776, Types/Realtime/RealtimeConnectionErrors).
    */
   RealtimeConnectionErrors = "realtime-connection-errors",
+  /*
+   * What the last Network check found (#12778, NetworkCheck): names that do
+   * not resolve, a host that cannot be connected to, a certificate that is
+   * not trusted, a proxy that does not open the way. A host's own carries
+   * `-<service>-<host>-<port>`.
+   */
+  NetworkDnsFailed = "network-dns-failed",
+  NetworkUnreachable = "network-unreachable",
+  NetworkTlsFailed = "network-tls-failed",
+  NetworkProxyFailed = "network-proxy-failed",
   InsecureTlsBypass = "insecure-tls-bypass",
   ShippedEncryptionSecret = "shipped-encryption-secret",
   InvalidEnvironmentConfig = "invalid-environment-config",
@@ -233,6 +249,7 @@ export const INSTALLATION_HEALTH_GUIDES: {
   upgrading: string;
   address: string;
   proxy: string;
+  network: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
   upgrading: "/docs/installation/upgrading",
@@ -240,6 +257,9 @@ export const INSTALLATION_HEALTH_GUIDES: {
   address: SERVER_SETUP_GUIDES.https,
   // What a proxy in front of OneUptime passes on, live updates' included.
   proxy: "/docs/installation/docker-compose#configure-the-proxy",
+  // What OneUptime's server connects to, and through which proxy (#12778).
+  network:
+    "/docs/self-hosted/private-network-access#other-outbound-connections",
 };
 
 /*
@@ -607,6 +627,47 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Check the proxy in front of OneUptime against the proxy guide: it forwards the Upgrade and Connection headers for {{path}}, and keeps each page's long-polling requests on one App server.",
     ),
   },
+  /*
+   * The Network check's findings (#12778). A host's title is the feature
+   * it is for (INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES), and its words
+   * say why, by what happened (INSTALLATION_HEALTH_NETWORK_WORDS).
+   */
+  [InstallationHealthFindingId.NetworkDnsFailed]: {
+    title: translationKey("DNS"),
+    words: translationKey(
+      "The DNS servers this server uses ({{resolvers}}) gave no address for {{hosts}}, so OneUptime cannot connect there.",
+    ),
+    fix: translationKey(
+      "Check that the DNS servers OneUptime's containers ask ({{resolvers}}, from /etc/resolv.conf) can resolve {{hosts}}.",
+    ),
+  },
+  [InstallationHealthFindingId.NetworkUnreachable]: {
+    title: translationKey("Network"),
+    words: translationKey(
+      "OneUptime could not connect to {{host}} on port {{port}} ({{error}}).",
+    ),
+    fix: translationKey(
+      "Allow OneUptime's server to connect to {{host}} on port {{port}} in the firewall, the security group or the Kubernetes NetworkPolicy, or set HTTPS_PROXY to the outbound proxy this network requires.",
+    ),
+  },
+  [InstallationHealthFindingId.NetworkTlsFailed]: {
+    title: translationKey("Network"),
+    words: translationKey(
+      "OneUptime reached {{host}}, but does not trust the certificate it was shown, issued by {{issuer}}: something on this network, such as a proxy, may be intercepting TLS.",
+    ),
+    fix: translationKey(
+      "If this network inspects TLS, have OneUptime trust its certificate authority with NODE_EXTRA_CA_CERTS; otherwise check that {{host}} is the right address.",
+    ),
+  },
+  [InstallationHealthFindingId.NetworkProxyFailed]: {
+    title: translationKey("Network"),
+    words: translationKey(
+      "The outbound proxy did not connect OneUptime to {{host}} on port {{port}} ({{error}}).",
+    ),
+    fix: translationKey(
+      "Check that the outbound proxy set in HTTPS_PROXY lets OneUptime's server reach {{host}} on port {{port}}.",
+    ),
+  },
   [InstallationHealthFindingId.InsecureTlsBypass]: {
     title: translationKey("TLS certificate verification"),
     words: translationKey(
@@ -887,6 +948,70 @@ export const INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS: Readonly<{
 };
 
 /*
+ * A host the Network check found something wrong with (#12778), titled by
+ * the feature it is for.
+ */
+export const INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES: Readonly<
+  Record<NetworkCheckService, string>
+> = {
+  [NetworkCheckService.Email]: translationKey("Email"),
+  [NetworkCheckService.SmsAndCalls]: translationKey("SMS and calls"),
+  [NetworkCheckService.WhatsApp]: translationKey("WhatsApp"),
+  [NetworkCheckService.Telegram]: translationKey("Telegram"),
+  [NetworkCheckService.Slack]: translationKey("Slack"),
+  [NetworkCheckService.MicrosoftTeams]: translationKey("Microsoft Teams"),
+  [NetworkCheckService.Certificates]: translationKey("Let's Encrypt"),
+  [NetworkCheckService.Updates]: translationKey("Update check"),
+  [NetworkCheckService.Ai]: translationKey("AI provider"),
+  [NetworkCheckService.License]: translationKey("License server"),
+};
+
+/*
+ * What the Network check found, by what happened (#12778): the words of a
+ * connection refused, dropped, with no route or failed otherwise, of a
+ * TLS handshake that failed with no certificate to show, and of names
+ * that do not resolve when no resolver could be read; the fix of SMTP,
+ * which never goes through an outbound proxy.
+ */
+export const INSTALLATION_HEALTH_NETWORK_WORDS: Readonly<{
+  refused: string;
+  timedOut: string;
+  noRoute: string;
+  directFix: string;
+  tlsHandshake: { words: string; fix: string };
+  dnsWithoutResolvers: { words: string; fix: string };
+}> = {
+  refused: translationKey(
+    "OneUptime could not connect to {{host}} on port {{port}}: the connection was refused.",
+  ),
+  timedOut: translationKey(
+    "OneUptime could not connect to {{host}} on port {{port}}: nothing answered in time, as when a firewall drops the connection.",
+  ),
+  noRoute: translationKey(
+    "OneUptime could not connect to {{host}} on port {{port}}: this server has no network route to it.",
+  ),
+  directFix: translationKey(
+    "Allow OneUptime's server to connect to {{host}} on port {{port}} in the firewall, the security group or the Kubernetes NetworkPolicy: email over SMTP never goes through an outbound proxy.",
+  ),
+  tlsHandshake: {
+    words: translationKey(
+      "OneUptime reached {{host}} on port {{port}}, but the TLS handshake failed ({{error}}).",
+    ),
+    fix: translationKey(
+      "Check that {{host}} speaks TLS on port {{port}}, and that nothing on this network interrupts the connection.",
+    ),
+  },
+  dnsWithoutResolvers: {
+    words: translationKey(
+      "The DNS servers this server uses gave no address for {{hosts}}, so OneUptime cannot connect there.",
+    ),
+    fix: translationKey(
+      "Check that the DNS servers OneUptime's containers ask, in /etc/resolv.conf, can resolve {{hosts}}.",
+    ),
+  },
+};
+
+/*
  * A count's two English sentences, as a PluralTemplate holds them: `other`
  * is the translation key, and `one` is read for the counts a language calls
  * one. {{count}} is the count.
@@ -1126,6 +1251,12 @@ export interface InstallationHealthFacts {
    * be read; left out by a reader that does not ask.
    */
   realtimeConnectionErrors?: RealtimeConnectionErrorCounts | null | undefined;
+  /*
+   * What the last Network check found, while it is fresh (#12778,
+   * NetworkCheck): an admin runs it, the doctor only reads it. Null when
+   * none ran in the last day; left out by a reader that does not ask.
+   */
+  networkCheck?: NetworkCheckResult | null | undefined;
   runtimeConfig?: InstallationHealthRuntimeConfig | null | undefined;
   tlsCertificateIssues?:
     | Array<InstallationHealthTlsCertificateIssue>
@@ -2145,6 +2276,128 @@ export default class InstallationHealthUtil {
     ];
   }
 
+  /*
+   * What the last Network check found (#12778): the names that do not
+   * resolve, in one finding with the resolvers asked, then each host that
+   * could not be connected to, whose certificate is not trusted, or that
+   * the proxy did not open the way to - titled by the feature it is for.
+   * The check asks only about features that are set up (NetworkCheckTargets).
+   */
+  public static networkFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const result: NetworkCheckResult | null | undefined = facts.networkCheck;
+
+    if (!result) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+    const unresolved: Array<string> = Array.from(
+      new Set(
+        result.hosts
+          .filter((host: NetworkCheckHostResult): boolean => {
+            return host.outcome === NetworkCheckOutcome.DnsFailed;
+          })
+          .map((host: NetworkCheckHostResult): string => {
+            return host.host;
+          }),
+      ),
+    );
+
+    if (unresolved.length > 0) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.NetworkDnsFailed];
+      const words: { words: string; fix: string } =
+        result.resolvers.length > 0
+          ? catalogue
+          : INSTALLATION_HEALTH_NETWORK_WORDS.dnsWithoutResolvers;
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.NetworkDnsFailed,
+          level: InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: words.words,
+          fix: words.fix,
+          values: {
+            hosts: unresolved.join(", "),
+            resolvers: result.resolvers.join(", "),
+          },
+          guidePath: INSTALLATION_HEALTH_GUIDES.network,
+        }),
+      );
+    }
+
+    for (const host of result.hosts) {
+      const id: InstallationHealthFindingId | null =
+        NetworkCheckUtil.isFailure(host.outcome) &&
+        host.outcome !== NetworkCheckOutcome.DnsFailed
+          ? host.outcome === NetworkCheckOutcome.TlsFailed
+            ? InstallationHealthFindingId.NetworkTlsFailed
+            : host.outcome === NetworkCheckOutcome.ProxyFailed
+              ? InstallationHealthFindingId.NetworkProxyFailed
+              : InstallationHealthFindingId.NetworkUnreachable
+          : null;
+
+      if (!id) {
+        continue;
+      }
+
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[id];
+      let words: string = catalogue.words;
+      let fix: string = catalogue.fix;
+
+      if (id === InstallationHealthFindingId.NetworkUnreachable) {
+        words =
+          host.outcome === NetworkCheckOutcome.Refused
+            ? INSTALLATION_HEALTH_NETWORK_WORDS.refused
+            : host.outcome === NetworkCheckOutcome.TimedOut
+              ? INSTALLATION_HEALTH_NETWORK_WORDS.timedOut
+              : host.outcome === NetworkCheckOutcome.NoRoute
+                ? INSTALLATION_HEALTH_NETWORK_WORDS.noRoute
+                : catalogue.words;
+        fix = host.usesProxy
+          ? catalogue.fix
+          : INSTALLATION_HEALTH_NETWORK_WORDS.directFix;
+      } else if (
+        id === InstallationHealthFindingId.NetworkTlsFailed &&
+        !host.issuer
+      ) {
+        words = INSTALLATION_HEALTH_NETWORK_WORDS.tlsHandshake.words;
+        fix = INSTALLATION_HEALTH_NETWORK_WORDS.tlsHandshake.fix;
+      }
+
+      const values: Record<string, string> = {
+        host: host.host,
+        port: String(host.port),
+      };
+
+      if (words.includes("{{error}}")) {
+        values["error"] = host.error || "-";
+      }
+
+      if (words.includes("{{issuer}}")) {
+        values["issuer"] = host.issuer || "-";
+      }
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: `${id}-${host.service}-${host.host}-${host.port}`,
+          level: InstallationHealthLevel.Warn,
+          title: INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES[host.service],
+          words: words,
+          fix: fix,
+          values: values,
+          guidePath: INSTALLATION_HEALTH_GUIDES.network,
+        }),
+      );
+    }
+
+    return findings;
+  }
+
   public static tlsCertificateFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
@@ -2833,6 +3086,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.runtimeConfigFindings(facts),
       ...InstallationHealthUtil.addressFindings(facts),
       ...InstallationHealthUtil.realtimeConnectionFindings(facts),
+      ...InstallationHealthUtil.networkFindings(facts),
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
