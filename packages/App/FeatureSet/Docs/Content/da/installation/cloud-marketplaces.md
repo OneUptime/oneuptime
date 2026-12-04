@@ -102,7 +102,13 @@ OneUptime starter med at migrere sin database, hvilket tager et par minutter på
 kubectl get service --namespace <namespace>
 ```
 
-Den tjeneste, hvis navn ender på `-nginx`, har en `EXTERNAL-IP`: Opret en DNS-post for dit domænenavn, der peger på den. Åbn domænenavnet, og tilmeld dig. Den første konto på en ny installation bliver dens masteradministrator, som kan åbne Admin-dashboardet på `/admin`.
+Den tjeneste, hvis navn ender på `-nginx`, har en `EXTERNAL-IP`: Opret en DNS-post for dit domænenavn, der peger på den. Den første konto på en ny installation bliver dens masteradministrator, som kan åbne Admin-dashboardet på `/admin`. Only the sign-up link that holds the installation's setup token can create it. This prints the link, with the name you gave the installation in place of `<name>`:
+
+```bash
+echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+Open it and sign up.
 
 Inden for en time viser udgavemærket Enterprise Edition, licenseret gennem din markedsplads. Masteradministratorer ser udgavemærket i headeren på Admin-dashboardet og i bunden af Dashboardet.
 

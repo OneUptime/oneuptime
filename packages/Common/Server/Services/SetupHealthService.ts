@@ -105,6 +105,9 @@ import MonitorType, {
   MonitorTypeHelper,
 } from "../../Types/Monitor/MonitorType";
 import ObjectID from "../../Types/ObjectID";
+import ScheduleOnCallHours, {
+  ON_CALL_HOURS_LOOKAHEAD_DAYS,
+} from "../../Types/OnCallDutyPolicy/ScheduleOnCallHours";
 import ScheduleShiftUtil, {
   OnCallShift,
   ScheduleCoverageState,
@@ -280,6 +283,9 @@ function isoOf(date: Date | string | null | undefined): string | null {
  * (ScheduleShiftUtil.getCoverageState) over the days ahead, or null when
  * somebody always is. A gap is said only when the engine read every shift
  * of the window: a truncated expansion would show gaps that are not there.
+ * A schedule that covers only its layers' active hours is read against
+ * them (#12654): in its off hours nobody is meant to be on call, so only a
+ * gap inside the hours is said.
  */
 export function getScheduleReason(data: {
   coverage: ScheduleCoverageState;
@@ -298,6 +304,7 @@ export function getScheduleReason(data: {
       };
     case ScheduleCoverageStatus.UncoveredNow:
       return { reason: SetupHealthScheduleReason.NobodyNow, gapStartsAt: null };
+    case ScheduleCoverageStatus.OffHours:
     case ScheduleCoverageStatus.Covered: {
       const gap: { start: Date } | undefined = data.coverage.gaps[0];
 
@@ -1048,6 +1055,16 @@ export default class SetupHealthService {
             shifts: shifts,
             now: data.now,
             windowEnd: windowEnd,
+            // Its on-call hours, when it covers only those (#12654).
+            onCallHours: ScheduleOnCallHours.getWindowsOfSchedule({
+              coversOnlyActiveHours: schedule.schedule.coversOnlyActiveHours,
+              layers: schedule.layerProps,
+              from: data.now,
+              until: OneUptimeDate.addRemoveDays(
+                data.now,
+                ON_CALL_HOURS_LOOKAHEAD_DAYS,
+              ),
+            }),
           });
 
         const why: {

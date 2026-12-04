@@ -66,7 +66,7 @@ Den frågar efter ditt sudo-lösenord, bygger sedan images och startar containra
 
 ### Öppna OneUptime
 
-Öppna `http://localhost` och registrera dig. Det första kontot blir master admin, som kan öppna Admin Dashboard på `http://localhost/admin`.
+Open the sign-up link the App writes to its log as it starts, on the line that begins with `Create the admin account at`, and sign up. Only a link that holds the setup token in `config.env` can create the first account. Det första kontot blir master admin, som kan öppna Admin Dashboard på `http://localhost/admin`.
 :::
 
 ## Arbeta med koden

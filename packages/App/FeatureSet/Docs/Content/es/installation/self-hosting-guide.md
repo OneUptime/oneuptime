@@ -91,14 +91,14 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-Para terminar TLS en un controlador de ingress propio, deja `ssl.provision` desactivado y define solo `httpProtocol: https`.
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
 **Ha funcionado cuando** `https://oneuptime.example.com` se abre sin aviso de certificado. El primer certificado suele llegar en pocos minutos. ¿Pruebas OneUptime en `localhost`? Sáltate este paso: un certificado necesita un nombre de dominio.
 
 ## Crear la cuenta de administrador
 
-Abre tu dirección, como `https://oneuptime.example.com`, y regístrate. La primera cuenta de un servidor nuevo se convierte en su administrador principal, que puede abrir el Admin Dashboard en `/admin`.
+Open the sign-up link that holds your server's setup token, and sign up. La primera cuenta de un servidor nuevo se convierte en su administrador principal, que puede abrir el Admin Dashboard en `/admin`. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **Ha funcionado cuando** `/admin` abre el Admin Dashboard. Mientras el correo, HTTPS o la decisión sobre los registros sigan pendientes, se abre en **Termine de configurar este servidor**.
 
@@ -143,7 +143,7 @@ Comprueba cada contenedor, `config.env`, que `HOST` llegue a este servidor, el c
 Ejecuta el script de diagnóstico del chart contra tu clúster, como muestra la [guía de solución de problemas del chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it). Solo lee, y termina con un resumen de lo que encontró, lo peor primero.
 :::
 
-**Ha funcionado cuando** el doctor termina con **Everything looks right.** y sale con `0`. Sale con `1` cuando hay algo que arreglar, y con `2` cuando no pudo hacer sus comprobaciones. En Kubernetes, el resumen no tiene ningún hallazgo `CRITICAL`.
+**Ha funcionado cuando** el doctor termina con **Everything looks right.** y sale con `0`. Sale con `1` cuando hay algo que arreglar, y con `2` cuando no pudo hacer sus comprobaciones. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## Monitorizar algo y recibir avisos
 

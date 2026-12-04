@@ -63,11 +63,15 @@ function readSource(...parts: Array<string>): string {
   return fs.readFileSync(path.join(DASHBOARD_SRC, ...parts), "utf8");
 }
 
-// A string constant a page names a table by, from the file that exports it.
+/*
+ * A string constant a page names a table by, from the file that exports it
+ * (ListUrlStateKeys since #12729): its value on the same line, or on the
+ * next where a long name wraps it.
+ */
 function constantValue(name: string): string {
   for (const { source } of FILES) {
     const match: RegExpMatchArray | null = source.match(
-      new RegExp(`export const ${name}: string = "([^"]+)"`),
+      new RegExp(`export const ${name}: string =\\s*"([^"]+)"`),
     );
 
     if (match) {

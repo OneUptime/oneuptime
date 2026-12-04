@@ -378,7 +378,7 @@ describe("every root script that reads config.env reads it through the loader", 
 
       expect(code).not.toContain("xargs");
       expect(code).toContain(
-        'ONEUPTIME_WITH_CONFIG=1 exec sh ./Scripts/Install/WithConfig.sh bash "$0" "$@"',
+        'ONEUPTIME_WITH_CONFIG=1 exec sh ./Scripts/Install/WithConfig.sh bash "./${0##*/}" "$@"',
       );
     }
   });

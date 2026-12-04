@@ -18,6 +18,39 @@ const {
 } = require("./ReplacePlaceholderSecrets");
 const { ingressRequestOf } = require("./FollowIngressPort");
 const {
+  APP_SERVICE,
+  FREE_DISK_FIX,
+  askTheApp,
+  datastoreFindings,
+  diskOf,
+  volumeDiskFindings,
+  volumeDisksOf,
+} = require("./DoctorInContainers");
+const {
+  DEFAULT_REFERENCE_SINCE,
+  DEFAULT_SINCE,
+  ERRORS_PER_SERVICE,
+  LINES_BEFORE_REFERENCE,
+  LOG_READ_TIMEOUT_MS,
+  defaultStreamCommand,
+  logSearchOf,
+  referenceOf,
+  shownLineOf,
+  sinceOf,
+  streamOverRunCommand,
+  windowWordsOf,
+} = require("./DoctorLogs");
+const {
+  NEVER_CHANGED_BY_FIX,
+  changedSettingsOf,
+  defaultAsk,
+  fixesOf,
+  makeFixes,
+  probeUrlFindings,
+  withLinesKept,
+} = require("./DoctorFixes");
+const { rewriteConfig } = require("./WriteConfig");
+const {
   CONFIG_FILE,
   dockerFindings,
   freeDiskBytes,
@@ -31,6 +64,20 @@ const {
 } = require("./Preflight");
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
+const { runningFindings, hasOverrideFileIn } = require("./ScaleTiers");
+const {
+  changedDefaultFindings,
+  readTemplateSettings,
+  withoutFindingsSaid,
+} = require("./ChangedDefaults");
+const { logLevelFindings } = require("./LogLevel");
+const { readableLogLine } = require("./LogLineText");
+const {
+  migrationInProgressOf,
+  migrationInProgressFinding,
+} = require("./MigrationProgress");
+const { scheduleBackups } = require("./BackupSchedule");
+const { checkOffsite } = require("./BackupOffsiteCheck");
 
 /*
  * WHY
@@ -51,8 +98,21 @@ const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
  *     pick (Preflight's own checks), a secret still at the placeholder
  *     config.example.env ships, and HTTP/2 turned off for HOST
  *     (NGINX_HTTP2=off), which is meant to last only until an upgrade.
+ *   - Settings still at a default a release has since changed on purpose,
+ *     or at a value OneUptime reads as one (ChangedDefaults.js), unless
+ *     ONEUPTIME_KEEP_OLD_DEFAULTS keeps them: not after `npm start`, as they
+ *     are choices to make, not faults. Its line is said in place of the
+ *     server's finding on the same setting.
+ *   - LOG_LEVEL in config.env at ERROR or OFF, which keeps warnings, or
+ *     every line, out of the logs: a note (LogLevel.js, #12762).
  *   - Docker, and every service of this install: running and healthy, or
  *     which one is not, with the last lines of its log.
+ *   - A service starting, or failing its health check, while it applies a
+ *     database migration: which one, and to let it finish
+ *     (MigrationProgress.js, #12884).
+ *   - The scale overlay's tiers config.env hands work to (a worker for
+ *     DISABLE_QUEUE_WORKERS=true, ...): in the Compose project COMPOSE_FILE
+ *     and COMPOSE_PROFILES make, or at least running (ScaleTiers.js).
  *   - OneUptime answers at the ingress on this server.
  *   - HOST reaches this OneUptime from outside the containers: it asks HOST
  *     for a proof the server signed, so another server at that address is
@@ -61,7 +121,9 @@ const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
  *     used: the server says how that request reached it.
  *   - The certificate, when PROVISION_SSL is on: issued, for which name,
  *     expiring when; when not, the reason from the app's log.
- *   - Free disk where Docker keeps its images and volumes.
+ *   - Free disk where Docker keeps its images and volumes, and where each
+ *     database's volume is, read inside its container: a volume on another
+ *     disk, or Docker Desktop's virtual machine (DoctorInContainers.js).
  *
  * What the server sees of itself, asked of the ingress with the cluster key
  * from config.env (ONEUPTIME_SECRET), never of HOST, so the key does not
@@ -74,6 +136,13 @@ const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
  * nothing.
  * The Admin Dashboard's OneUptime Health page shows the same answer in
  * every edition, and on Kubernetes HelmChart/Public/diagnose.sh prints it.
+ *
+ * When OneUptime is not ready at the ingress, or the ingress does not
+ * answer, the doctor asks the app inside its container instead, with the
+ * key the container runs with, which never leaves it; and when the app
+ * cannot answer, it checks each datastore from its own container: whether
+ * PostgreSQL accepts config.env's DATABASE_PASSWORD, and whether Valkey and
+ * ClickHouse answer (DoctorInContainers.js, #12808).
  *
  * The server's answer also says which products it switches off for every
  * project, and what SERVER_PRODUCTS held that it did not know (#7481).
@@ -89,8 +158,18 @@ const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
  * something is, 2 when the doctor itself failed.
  *
  *   npm run doctor               the list
- *   npm run doctor -- --logs     and recent errors from every service
+ *   npm run doctor -- --logs     and the errors every service logged in the
+ *                                last hour, each with its time (--since 6h,
+ *                                2d or a date: another window)
+ *   npm run doctor -- --logs --reference 1a2b3c4d
+ *                                and the lines that name the reference an
+ *                                error message gave (DoctorLogs.js, #12824)
  *   npm run doctor -- --all      and what passed, marked ✓
+ *   npm run doctor -- --fix      and fixes config.env's placeholders
+ *                                (WriteConfig.js keeps a copy, and writes
+ *                                it whole or not at all), then offers each
+ *                                fix it can make, made on a yes: --yes says
+ *                                yes to all (DoctorFixes.js, #12826)
  *
  * `npm start` ends with `--after-start`: the configuration checks and the
  * server's answer (its preflight checked Docker and the disk, and the
@@ -98,6 +177,11 @@ const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
  * something needs attention, and never a failed start. Of the notes it
  * says only the reminders: a setting that restarts and upgrades keep until
  * someone sets it back, said at the start that follows each upgrade.
+ *
+ * When a step of `npm start` fails - `docker compose up`, or the status
+ * check - DoctorOnFailure.sh runs the doctor with `--after-failure`: every
+ * check, as `npm run doctor` runs them, then what is wrong, worst first,
+ * without the notes, and what to do next. npm start still fails (#12806).
  *
  * CommonJS with no dependencies and no syntax newer than Node.js 12, as the
  * other install scripts. Every effect is passed in to run(), so the tests
@@ -116,10 +200,9 @@ const COMMAND_TIMEOUT_MS = 30 * 1000;
 
 // How many lines of a service's log a finding shows.
 const LOG_LINES = 12;
-// How far back --logs reads each service's log, and how many errors it shows.
-const ERROR_SCAN_LINES = 500;
-const ERRORS_PER_SERVICE = 5;
-
+// How far back a finding looks for the line that says what failed, and how many frames of a stack trace it shows.
+const ERROR_SEARCH_LINES = 200;
+const STACK_FRAMES_SHOWN = 3;
 // A certificate that expires sooner than this is worth a look.
 const CERTIFICATE_WARN_DAYS = 14;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -129,6 +212,8 @@ const MINIMUM_FREE_DISK_TO_RUN_BYTES = 2 * 1000 * 1000 * 1000;
 
 // A line of a log that reports an error, for --logs.
 const ERROR_LINE = /\b(error|fatal|exception|panic|failed|unhandled)\b/i;
+// A line of a Node.js stack trace: "    at Object.<anonymous> (/usr/src/app/Index.js:10:5)".
+const STACK_FRAME_LINE = /^\s+at\s/;
 
 /*
  * Every entry of the Docker Compose guide's troubleshooting list, and what
@@ -143,7 +228,7 @@ const TROUBLESHOOTING_COVERAGE = {
   "The ingress cannot start because port 80 or 443 is in use":
     "Detected: the ingress service has no container or stopped, with the last lines of its log, which name the port.",
   'npm start ends with "Maximum retries reached"':
-    "Detected: every service that is not running or healthy, with its log, and whether OneUptime answers at the ingress.",
+    "Detected, and npm start runs the doctor itself when it ends this way (#12806): every service that is not running or healthy, with its log, and whether OneUptime answers at the ingress.",
   'The browser says "OneUptime is not set up for this address"':
     "Partly: HOST left at localhost or at a listening address, whether HOST reaches this OneUptime, and whether a proxy in front passes on the host name, from the doctor's own request through it. Not the address someone typed, which only their browser knows.",
   "Some pages load, but live updates or uploads fail":
@@ -154,6 +239,8 @@ const TROUBLESHOOTING_COVERAGE = {
     "Detected: the certificate HOST presents, and the app's CoreSSL lines when it is not issued.",
   "The bundled probe shows Disconnected after you moved the ingress port":
     "Detected: probe-1 not running, and the server's probe check (no global probe reporting).",
+  "You need one service's DEBUG lines":
+    "Not: there is nothing to detect. The Admin Dashboard raises one service's log level for a while, in OneUptime Health > Diagnostic Logs.",
 };
 
 /*
@@ -289,6 +376,49 @@ const heapOutOfMemoryHint = (service, serviceLogs, settings) => {
   return ` Its Node.js heap ran out of memory: raise ${setting} in ${CONFIG_FILE} (${now}), then run npm start. A container memory limit, such as docker-compose.low-ram.yml's, holds the heap to three quarters of it whatever ${setting} says.`;
 };
 
+/*
+ * What OneUptime logs, whatever LOG_LEVEL is but OFF, when ENCRYPTION_SECRET
+ * is not the key its database was encrypted with (#12874,
+ * Common/Server/Utils/EncryptionKeyCheck.ts). It then stops at start, rather
+ * than write anything with the wrong key, so the server cannot say it.
+ */
+const ENCRYPTION_SECRET_MISMATCH_LINE =
+  "ENCRYPTION_SECRET is not the key this database was encrypted with";
+
+/*
+ * Pure: one finding when a service that is not running says, in its last
+ * lines, that ENCRYPTION_SECRET is not the key the database was encrypted
+ * with - the app and every service of its image stop at start - or none.
+ */
+const encryptionSecretMismatchFindings = (services, containers, logsOf) => {
+  const stopped = services.filter((service) => {
+    const container = containers.find((entry) => {
+      return entry.Service === service;
+    });
+    const state = String((container && container.State) || "").toLowerCase();
+
+    // A container that was created and never started has no log to read.
+    return (
+      Boolean(container) &&
+      state !== "running" &&
+      state !== "created" &&
+      logsOf(service).join("\n").indexOf(ENCRYPTION_SECRET_MISMATCH_LINE) !== -1
+    );
+  });
+
+  if (stopped.length === 0) {
+    return [];
+  }
+
+  return [
+    finding(
+      "fix",
+      `ENCRYPTION_SECRET in ${CONFIG_FILE} is not the key this database was encrypted with, so ${stopped.join(", ")} stopped at start: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.`,
+      `Set ENCRYPTION_SECRET in ${CONFIG_FILE} back to the value it had when the data was written (your config.env backup or your secret store), then run npm start. ${GUIDES_ORIGIN}/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database`,
+    ),
+  ];
+};
+
 const isUnexpandedDatabasePassword = (value) => {
   const trimmed = String(value || "").trim();
   return trimmed === "${DATABASE_PASSWORD}" || trimmed === "$DATABASE_PASSWORD";
@@ -308,7 +438,10 @@ const isUnexpandedDatabasePassword = (value) => {
  *     when HOST is a real non-loopback domain.
  *
  * Deliberately NEVER rotates DATABASE_PASSWORD or ENCRYPTION_SECRET, which
- * would break access to an existing database or existing encrypted rows.
+ * would break access to an existing database or existing encrypted rows,
+ * nor ONEUPTIME_SECRET, which every service has to take together: npm start
+ * gives it a value of its own and recreates them all with it. Nor any other
+ * of NEVER_CHANGED_BY_FIX (DoctorFixes.js, #12826).
  */
 const applySafeConfigFixes = (contents, options) => {
   const given = options || {};
@@ -317,12 +450,19 @@ const applySafeConfigFixes = (contents, options) => {
     given.makeSecret,
     given.makeLetsEncryptKey,
   );
-  let nextContents = secretResult.contents;
+  let nextContents = withLinesKept(
+    contents,
+    secretResult.contents,
+    NEVER_CHANGED_BY_FIX,
+  );
+  const replaced = secretResult.replaced.filter((name) => {
+    return NEVER_CHANGED_BY_FIX.indexOf(name) === -1;
+  });
   const fixes = [];
 
-  if (secretResult.replaced.length > 0) {
+  if (replaced.length > 0) {
     fixes.push(
-      `Generated values for ${secretResult.replaced.join(", ")} in ${CONFIG_FILE}.`,
+      `Generated values for ${replaced.join(", ")} in ${CONFIG_FILE}.`,
     );
   }
 
@@ -401,6 +541,33 @@ const applySafeConfigFixes = (contents, options) => {
     contents: nextContents,
     fixes: fixes,
   };
+};
+
+/*
+ * What --fix says when it could not write config.env, which is then as it
+ * was (WriteConfig.js, #12826): why, in words, and what to do.
+ */
+const configNotWrittenFinding = (error) => {
+  const code = String((error && error.code) || "");
+  const why = {
+    ENOSPC: "the disk it is on is full",
+    EDQUOT: "the disk quota of this user is used up",
+    EACCES: "this user may not write it",
+    EPERM: "this user may not write it",
+    EROFS: "it is on a file system that is read-only",
+  }[code];
+  const fix =
+    code === "ENOSPC" || code === "EDQUOT"
+      ? "Free up space on that disk, then run npm run doctor -- --fix again."
+      : code === "EACCES" || code === "EPERM"
+        ? `Run npm run doctor -- --fix again as the user that owns ${CONFIG_FILE} and its folder.`
+        : `Make ${CONFIG_FILE} writable, then run npm run doctor -- --fix again.`;
+
+  return finding(
+    "fix",
+    `${CONFIG_FILE} could not be changed, so it is as it was: ${why || String((error && error.message) || error)}${why ? ` (${code})` : ""}.`,
+    fix,
+  );
 };
 
 /*
@@ -522,7 +689,7 @@ const configFindings = (settings, interfaces) => {
       finding(
         "warn",
         `ENCRYPTION_SECRET in ${CONFIG_FILE} is still the placeholder config.example.env ships, which everybody knows.`,
-        `On a brand-new install before creating data, set ENCRYPTION_SECRET to a long random value (openssl rand -hex 32) and run npm start. Do not rotate ENCRYPTION_SECRET on an existing database without re-encrypting stored secrets first.`,
+        `On a brand-new install before creating data, set ENCRYPTION_SECRET to a long random value (openssl rand -hex 32) and run npm start. On an install that already stores credentials, rotate it with npm run rotate-encryption-secret: changing the value alone makes stored credentials unreadable. ${GUIDES_ORIGIN}/docs/self-hosted/secrets#rotate-encryption_secret`,
       ),
     );
   }
@@ -582,7 +749,8 @@ const configFindings = (settings, interfaces) => {
 
   return findings
     .concat(http2Findings(settings))
-    .concat(day2ConfigFindings(settings));
+    .concat(day2ConfigFindings(settings))
+    .concat(logLevelFindings(settings, finding));
 };
 
 const LOOPBACK_HOSTNAMES = ["localhost", "127.0.0.1", "::1"];
@@ -663,7 +831,9 @@ const day2ConfigFindings = (settings) => {
   }
 
   // 2. Global TLS verification bypass.
-  if (String(settings.get("NODE_TLS_REJECT_UNAUTHORIZED") || "").trim() === "0") {
+  if (
+    String(settings.get("NODE_TLS_REJECT_UNAUTHORIZED") || "").trim() === "0"
+  ) {
     findings.push(
       finding(
         "warn",
@@ -760,20 +930,92 @@ const containersOf = (output) => {
 
 /*
  * A log's lines without Compose's "service-1  | " prefix and without the
- * blank ones: what a finding shows under it.
+ * blank ones: what a finding shows under it. A JSON line (LOG_FORMAT=json)
+ * reads as the text format prints it (LogLineText.js, #12829).
  */
 const logLinesOf = (output, limit) => {
   const lines = String(output || "")
     .split("\n")
     .map((line) => {
       const bar = line.indexOf(" | ");
-      return (bar !== -1 && bar < 60 ? line.slice(bar + 3) : line).trimEnd();
+      return readableLogLine(
+        (bar !== -1 && bar < 60 ? line.slice(bar + 3) : line).trimEnd(),
+      );
     })
     .filter((line) => {
       return line.trim().length > 0;
     });
 
   return lines.slice(-limit);
+};
+
+/*
+ * Pure: a log's lines with each run of stack frames cut to its first
+ * three, and a line that says how many more there were.
+ */
+const withFewerFramesOf = (lines) => {
+  const shown = [];
+  let frames = 0;
+  let hidden = 0;
+  const sayHidden = () => {
+    if (hidden > 0) {
+      shown.push(`    ... ${hidden} more ${hidden === 1 ? "frame" : "frames"}`);
+      hidden = 0;
+    }
+  };
+
+  for (const line of lines) {
+    if (STACK_FRAME_LINE.test(line)) {
+      frames += 1;
+
+      if (frames <= STACK_FRAMES_SHOWN) {
+        shown.push(line);
+      } else {
+        hidden += 1;
+      }
+    } else {
+      sayHidden();
+      frames = 0;
+      shown.push(line);
+    }
+  }
+
+  sayHidden();
+
+  return shown;
+};
+
+/*
+ * Pure: what a finding shows of a service's log, from its last lines (as
+ * logLinesOf reads them): the last LOG_LINES, with runs of stack frames cut
+ * short, and before them, when they do not show it, the last line that says
+ * what failed and the two after it (#12823). A Node.js crash ends with a
+ * stack trace that alone fills the lines a finding shows, and the error
+ * above it is what says why.
+ */
+const logDetailsOf = (lines) => {
+  const shown = withFewerFramesOf(lines);
+  const tailStart = Math.max(0, shown.length - LOG_LINES);
+  let errorAt = -1;
+
+  for (let index = shown.length - 1; index >= 0; index -= 1) {
+    if (ERROR_LINE.test(shown[index]) && !STACK_FRAME_LINE.test(shown[index])) {
+      errorAt = index;
+      break;
+    }
+  }
+
+  if (errorAt === -1 || errorAt >= tailStart) {
+    return shown.slice(tailStart);
+  }
+
+  if (errorAt + 3 >= tailStart) {
+    return shown.slice(errorAt);
+  }
+
+  return shown
+    .slice(errorAt, errorAt + 3)
+    .concat(["..."], shown.slice(tailStart));
 };
 
 /*
@@ -832,6 +1074,15 @@ const coreSslReasonOf = (sslLog) => {
 const serviceFindings = (services, containers, logsOf, settings) => {
   const findings = [];
   const healthy = [];
+  // Each service's log is read once, however many checks look at it.
+  const readLogsOf = logsOf;
+  const logsRead = new Map();
+  logsOf = (service) => {
+    if (!logsRead.has(service)) {
+      logsRead.set(service, readLogsOf(service));
+    }
+    return logsRead.get(service);
+  };
 
   for (const service of services) {
     const container = containers.find((entry) => {
@@ -905,6 +1156,14 @@ const serviceFindings = (services, containers, logsOf, settings) => {
           serviceLogs,
         ),
       );
+    } else if (
+      (health === "starting" || health === "unhealthy") &&
+      migrationInProgressOf(logsOf(service))
+    ) {
+      // Busy with a migration, not hung: restarting it would start it over.
+      findings.push(
+        migrationInProgressFinding(service, logsOf(service), finding),
+      );
     } else if (health === "unhealthy") {
       const serviceLogs = logsOf(service);
       findings.push(
@@ -938,44 +1197,321 @@ const serviceFindings = (services, containers, logsOf, settings) => {
 };
 
 /*
+ * What each service depends on (depends_on), from `docker compose config
+ * --format json`: { service: [services] }, {} when it says nothing.
+ */
+const dependsOnOf = (output) => {
+  let config;
+
+  try {
+    config = JSON.parse(String(output || ""));
+  } catch (_error) {
+    return {};
+  }
+
+  const rendered = (config && config.services) || {};
+  const dependsOn = {};
+
+  for (const service of Object.keys(rendered)) {
+    const given = (rendered[service] && rendered[service].depends_on) || {};
+
+    dependsOn[service] = Array.isArray(given)
+      ? given.slice()
+      : Object.keys(given);
+  }
+
+  return dependsOn;
+};
+
+/*
+ * Pure: the services that wait for one that fails, by the one they wait
+ * for: { app: ["ingress", "probe-1", "global-runner"] } (#12823). Compose
+ * starts a service only once those it depends on are healthy: while app
+ * keeps restarting, it never starts ingress, probe-1 and global-runner,
+ * which are left created, or with no container when it gave up on them.
+ * That is no fault of theirs, and npm start would only wait for app again.
+ * A service waits through others that wait in turn (probe-1 for ingress,
+ * which waits for app). `readDependsOn()` gives what each service depends
+ * on, and is asked only when a service has not started while another
+ * fails.
+ */
+const waitingServicesOf = (services, containers, readDependsOn) => {
+  const conditionOf = (service) => {
+    const container = containers.find((entry) => {
+      return entry.Service === service;
+    });
+
+    if (!container) {
+      return "waiting";
+    }
+
+    const state = String(container.State || "").toLowerCase();
+    const health = String(container.Health || "").toLowerCase();
+
+    if (state === "created") {
+      return "waiting";
+    }
+
+    if (
+      state === "running" &&
+      health !== "unhealthy" &&
+      health !== "starting"
+    ) {
+      return "up";
+    }
+
+    return "failing";
+  };
+  const conditions = {};
+
+  for (const service of services) {
+    conditions[service] = conditionOf(service);
+  }
+
+  const has = (condition) => {
+    return services.some((service) => {
+      return conditions[service] === condition;
+    });
+  };
+
+  if (!has("waiting") || !has("failing")) {
+    return {};
+  }
+
+  const dependsOn = readDependsOn() || {};
+  // The first service that fails that `service` waits for, through those that wait in turn.
+  const failingOf = (service, seen) => {
+    for (const dependency of dependsOn[service] || []) {
+      if (seen.indexOf(dependency) !== -1) {
+        continue;
+      }
+
+      if (conditions[dependency] === "failing") {
+        return dependency;
+      }
+
+      if (conditions[dependency] === "waiting") {
+        const failing = failingOf(dependency, seen.concat([dependency]));
+
+        if (failing) {
+          return failing;
+        }
+      }
+    }
+
+    return null;
+  };
+  const waiting = {};
+
+  for (const service of services) {
+    const failing =
+      conditions[service] === "waiting" ? failingOf(service, [service]) : null;
+
+    if (failing) {
+      waiting[failing] = (waiting[failing] || []).concat([service]);
+    }
+  }
+
+  return waiting;
+};
+
+/*
+ * Pure: the services check's findings, the finding of each service that
+ * others wait for naming them (waitingServicesOf). Each finding of that
+ * check starts "The <service> service".
+ */
+const withWaitingServices = (findings, waiting) => {
+  const named = [];
+
+  return findings.map((entry) => {
+    const service = Object.keys(waiting).find((name) => {
+      return (
+        named.indexOf(name) === -1 &&
+        entry.message.indexOf(`The ${name} service `) === 0
+      );
+    });
+
+    if (!service) {
+      return entry;
+    }
+
+    named.push(service);
+
+    const others = waiting[service];
+    const note =
+      others.length === 1
+        ? `The ${others[0]} service waits for it, so it has not started.`
+        : `The ${listed(others)} services wait for it, so they have not started.`;
+    const lastLines = " Its last lines:";
+    const message = entry.message.endsWith(lastLines)
+      ? `${entry.message.slice(0, -lastLines.length)} ${note}${lastLines}`
+      : `${entry.message} ${note}`;
+
+    return Object.assign({}, entry, { message: message });
+  });
+};
+
+/*
+ * What --logs reads of the logs (DoctorLogs.js): the errors of each
+ * service, a line that reports one and is no stack frame; or, given a
+ * reference, the places that name it.
+ */
+const logSearchFor = (reference) => {
+  return logSearchOf({
+    reference: reference,
+    // A JSON line's level and message, never its keys (#12829).
+    textOf: readableLogLine,
+    isErrorLine: (text) => {
+      return ERROR_LINE.test(text) && !STACK_FRAME_LINE.test(text);
+    },
+    isFrame: (text) => {
+      return STACK_FRAME_LINE.test(text);
+    },
+  });
+};
+
+/*
  * Pure: the recent errors of every service, from `docker compose logs`
- * (each line "service-1  | ..."), the last few of each, with the service
- * named. For --logs.
+ * (each line "service-1  | ...", with its time first under --timestamps),
+ * the last few of each, with the service named and each line's time. For
+ * --logs.
  */
 const recentErrorsOf = (output) => {
-  const byService = new Map();
+  const search = logSearchFor(null);
 
   for (const rawLine of String(output || "").split("\n")) {
-    const bar = rawLine.indexOf(" | ");
-
-    if (bar === -1 || bar > 60) {
-      continue;
-    }
-
-    const service = rawLine.slice(0, bar).trim().replace(/-\d+$/, "");
-    const line = rawLine.slice(bar + 3).trimEnd();
-
-    if (!service || !ERROR_LINE.test(line)) {
-      continue;
-    }
-
-    if (!byService.has(service)) {
-      byService.set(service, []);
-    }
-
-    byService.get(service).push(line);
+    search.add(rawLine);
   }
 
-  const errors = [];
+  return search.errors().map((entry) => {
+    return { service: entry.service, lines: entry.lines.map(shownLineOf) };
+  });
+};
 
-  for (const entry of byService.entries()) {
-    errors.push({
-      service: entry[0],
-      lines: entry[1].slice(-ERRORS_PER_SERVICE),
-    });
+/*
+ * A place a reference is named (DoctorLogs.js's places()), as --reference
+ * shows it: the last LINES_BEFORE_REFERENCE lines its container logged
+ * before, then the lines from the first that names it. Each line with its
+ * time; a stack frame without, its run cut to its first few.
+ */
+const referencePlaceLinesOf = (place) => {
+  const lineOf = (entry) => {
+    return STACK_FRAME_LINE.test(entry.text) ? entry.text : shownLineOf(entry);
+  };
+
+  return withFewerFramesOf(place.before.map(lineOf))
+    .slice(-LINES_BEFORE_REFERENCE)
+    .concat(withFewerFramesOf(place.lines.map(lineOf)));
+};
+
+/*
+ * An option's value in argv, "--since 6h" or "--since=6h": undefined when
+ * the option is not there, "" when it is with no value.
+ */
+const optionValueOf = (argv, name) => {
+  for (let index = 0; index < argv.length; index += 1) {
+    if (argv[index] === name) {
+      const next = argv[index + 1];
+
+      return next === undefined || next.startsWith("--") ? "" : next;
+    }
+
+    if (argv[index].startsWith(`${name}=`)) {
+      return argv[index].slice(name.length + 1);
+    }
   }
 
-  return errors;
+  return undefined;
+};
+
+/*
+ * What --logs prints after the findings: the errors of every service in
+ * the window, each with its time, or the places that name the reference.
+ * Reads `docker compose logs --timestamps --since <window>` a line at a
+ * time (streamInCwd), so a busy server's long window fills no buffer.
+ */
+const logsSectionOf = async (streamInCwd, since, reference) => {
+  const search = logSearchFor(reference);
+  const window = windowWordsOf(since);
+  const result = await streamInCwd(
+    "docker",
+    ["compose", "logs", "--no-color", "--timestamps", "--since", since],
+    search.add,
+  );
+  const lines = [""];
+  const timedOut = Boolean(
+    result && result.error && result.error.code === "ETIMEDOUT",
+  );
+
+  if (!timedOut && !succeeded(result)) {
+    const said = String((result && result.stderr) || "")
+      .split("\n")
+      .filter((line) => {
+        return line.trim().length > 0;
+      })[0];
+    const reason =
+      said ||
+      (result && result.error && (result.error.code || result.error.message)) ||
+      `exit code ${result ? result.status : "unknown"}`;
+
+    lines.push(`The services' logs could not be read (${reason}).`);
+    return lines;
+  }
+
+  if (reference) {
+    const places = search.places();
+
+    if (places.length === 0) {
+      lines.push(
+        `No service logged a line that names reference ${reference} ${window}.`,
+        `If the error is older, say how far back to look, such as npm run doctor -- --logs --reference ${reference} --since 7d.`,
+      );
+    } else {
+      lines.push(`Lines that name reference ${reference}, ${window}:`);
+
+      for (const place of places) {
+        lines.push(`  ${place.service}`);
+
+        for (const line of referencePlaceLinesOf(place)) {
+          lines.push(`    ${line}`);
+        }
+      }
+
+      const hidden = search.found() - search.shown();
+
+      if (hidden > 0) {
+        lines.push(
+          `${hidden} more ${hidden === 1 ? "line names" : "lines name"} it after these.`,
+        );
+      }
+    }
+  } else {
+    const errors = search.errors();
+
+    if (errors.length === 0) {
+      lines.push(`No service logged an error ${window}.`);
+    } else {
+      lines.push(
+        `Errors ${window}, the last ${ERRORS_PER_SERVICE} of each service:`,
+      );
+
+      for (const entry of errors) {
+        lines.push(`  ${entry.service}`);
+
+        for (const line of entry.lines) {
+          lines.push(`    ${shownLineOf(line)}`);
+        }
+      }
+    }
+  }
+
+  if (timedOut) {
+    lines.push(
+      `Reading the logs took more than ${Math.round(LOG_READ_TIMEOUT_MS / 60000)} minutes, so only part of the window was read: a shorter --since reads less.`,
+    );
+  }
+
+  return lines;
 };
 
 // The address the server is opened at, from HOST and HTTP_PROTOCOL.
@@ -1028,18 +1564,51 @@ const answerOf = (response) => {
 };
 
 /*
+ * What the app said is not ready, from /status/ready's JSON body, which
+ * names the check that failed ("Postgres is not connected", "Valkey is not
+ * connected", "OneUptime is starting..."). Null for any other answer: the
+ * ingress's own error pages are not JSON.
+ */
+const notReadyReasonOf = (response) => {
+  if (
+    !response ||
+    response.error ||
+    response.status === 200 ||
+    !response.json ||
+    typeof response.json.message !== "string"
+  ) {
+    return null;
+  }
+
+  const message = response.json.message
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/\.$/, "");
+
+  if (!message) {
+    return null;
+  }
+
+  return message.length > 200 ? `${message.slice(0, 200)}...` : message;
+};
+
+/*
  * Pure: whether OneUptime answers at the ingress on this server, from the
- * answer to GET <ingress>/status/ready.
+ * answer to GET <ingress>/status/ready, and what the app said is not ready.
  */
 const ingressFindings = (ingressUrl, response) => {
   if (response && response.status === 200) {
     return [finding("ok", `OneUptime answers at ${ingressUrl}.`)];
   }
 
+  const reason = notReadyReasonOf(response);
+
   return [
     finding(
       "fix",
-      `OneUptime does not answer at ${ingressUrl} on this server (${answerOf(response)}), so nobody can use it.`,
+      reason
+        ? `OneUptime is not ready at ${ingressUrl} on this server (${answerOf(response)}: ${reason}), so nobody can use it.`
+        : `OneUptime does not answer at ${ingressUrl} on this server (${answerOf(response)}), so nobody can use it.`,
       "Check the services above. While OneUptime starts, this takes a few minutes; then run npm run doctor again.",
     ),
   ];
@@ -1126,12 +1695,33 @@ const serverFindings = (response, publicUrl) => {
   }
 
   if (findings.length === 0) {
+    /*
+     * The queues are moving only when the server read that a server takes
+     * jobs from each of them and their scheduled jobs are on time (#12927):
+     * it lists "queue-workers" as checked. Where Valkey refuses CLIENT
+     * LIST, or from a server older than that check, nobody knows.
+     */
+    const isQueueWorkersChecked =
+      Array.isArray(answer.checked) &&
+      answer.checked.indexOf("queue-workers") !== -1;
+
     findings.push(
       finding(
         "ok",
-        "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up.",
+        isQueueWorkersChecked
+          ? "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up."
+          : "PostgreSQL, ClickHouse and Valkey answer, migrations are complete and the server is set up.",
       ),
     );
+
+    if (!isQueueWorkersChecked) {
+      findings.push(
+        finding(
+          "note",
+          "Whether a server takes jobs from the background queues could not be read: Valkey may not list its connections (CLIENT LIST), or OneUptime is older than this check.",
+        ),
+      );
+    }
   }
 
   const version = answer.version || {};
@@ -1464,7 +2054,7 @@ const diskFindings = (freeBytes, rootDirectory) => {
       finding(
         "fix",
         `The disk at ${rootDirectory}, where Docker keeps OneUptime's images and databases, is nearly full: ${Math.round(freeBytes / (1000 * 1000))} MB free. The databases stop when it fills.`,
-        "Free up space: docker system prune removes images no container uses.",
+        FREE_DISK_FIX,
       ),
     ];
   }
@@ -1526,12 +2116,17 @@ const linesOf = (entry) => {
 };
 
 const defaultRunCommand = (command, args, options) => {
+  // Standard input only for a command given some: a secret it reads there.
+  const input = options ? options.input : undefined;
+
   return spawnSync(command, args, {
     cwd: (options && options.cwd) || process.cwd(),
     env: (options && options.env) || process.env,
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    timeout: COMMAND_TIMEOUT_MS,
+    input: input,
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+    // A fix's command may wait longer (DoctorFixes.js).
+    timeout: (options && options.timeout) || COMMAND_TIMEOUT_MS,
     maxBuffer: 64 * 1024 * 1024,
   });
 };
@@ -1670,8 +2265,14 @@ const succeeded = (result) => {
  * Runs every check and prints what it found. Returns the exit code: 1 when
  * something is marked ✗, 0 otherwise (always 0 after `npm start`).
  * Options, every effect passed in: cwd, env, log, argv, runCommand
- * (spawnSync's signature), request(url, { method, headers }),
- * certificate(hostname, port), interfaces, now.
+ * (spawnSync's signature; its options may hold `input`, for standard
+ * input), streamCommand(command, args, options, onLine) for the logs
+ * (runCommand's output, a line at a time, when not given),
+ * request(url, { method, headers }), certificate(hostname, port),
+ * interfaces, now, backupSchedule (BackupSchedule.js's scheduleBackups'
+ * signature), offsiteCheck (BackupOffsiteCheck.js's checkOffsite's), and
+ * for --fix: ask(question) (resolves the answer, or null when no one can
+ * answer), fileSystem (config.env's writes).
  */
 const run = async (options) => {
   const given = options || {};
@@ -1686,9 +2287,62 @@ const run = async (options) => {
     given.interfaces === undefined ? os.networkInterfaces() : given.interfaces;
 
   const afterStart = argv.indexOf("--after-start") !== -1;
+  // After a step of npm start failed (DoctorOnFailure.sh, #12806).
+  const afterFailure = argv.indexOf("--after-failure") !== -1;
   const showAll = argv.indexOf("--all") !== -1;
-  const showLogs = argv.indexOf("--logs") !== -1;
   const shouldFix = argv.indexOf("--fix") !== -1;
+  // Yes to every fix --fix offers, without asking: for scripts (#12826).
+  const answerYes = argv.indexOf("--yes") !== -1;
+  // --since and --reference read the logs too, as --logs does (#12824).
+  const givenSince = optionValueOf(argv, "--since");
+  const givenReference = optionValueOf(argv, "--reference");
+  const showLogs =
+    argv.indexOf("--logs") !== -1 ||
+    givenSince !== undefined ||
+    givenReference !== undefined;
+  const reference =
+    givenReference === undefined ? null : referenceOf(givenReference);
+  const since =
+    givenSince === undefined
+      ? reference
+        ? DEFAULT_REFERENCE_SINCE
+        : DEFAULT_SINCE
+      : sinceOf(givenSince);
+
+  if (since === null) {
+    log(
+      linesOf(
+        finding(
+          "fix",
+          givenSince
+            ? `--since ${givenSince} is not a time to read the logs from.`
+            : "--since needs how far back to read the logs.",
+          "Give how far back to read, such as --since 30m, --since 6h or --since 2d, or a date, such as --since 2026-12-04.",
+        ),
+      ).join("\n"),
+    );
+    return 2;
+  }
+
+  if (givenReference !== undefined && reference === null) {
+    log(
+      linesOf(
+        finding(
+          "fix",
+          givenReference
+            ? `--reference ${givenReference} is not a reference.`
+            : "--reference needs the reference to look for.",
+          "Give the reference the error message shows, such as --reference 1a2b3c4d.",
+        ),
+      ).join("\n"),
+    );
+    return 2;
+  }
+
+  // Said before the checks, which take a few seconds, under what npm start printed.
+  if (afterFailure) {
+    log("npm start did not finish. Running npm run doctor to see why:");
+  }
 
   const findings = [];
   const add = (list) => {
@@ -1713,6 +2367,8 @@ const run = async (options) => {
   }
 
   let rawConfig = fs.readFileSync(configPath, "utf8");
+  // What --fix changed in config.env, for the services that use it (DoctorFixes.js).
+  let configChanges = [];
 
   if (shouldFix) {
     const fixed = applySafeConfigFixes(rawConfig, {
@@ -1721,14 +2377,34 @@ const run = async (options) => {
     });
 
     if (fixed.fixes.length > 0) {
-      fs.writeFileSync(configPath, fixed.contents);
-      rawConfig = fixed.contents;
-      for (const summaryLine of fixed.fixes) {
-        log(`  ${MARKS.ok} Fixed: ${summaryLine}`);
+      /*
+       * A copy first, then the new text whole or not at all: never a
+       * config.env cut short on a full disk (WriteConfig.js, #12826).
+       */
+      let written = null;
+
+      try {
+        written = rewriteConfig(configPath, fixed.contents, {
+          fileSystem: given.fileSystem,
+          now: now,
+        });
+      } catch (error) {
+        add([configNotWrittenFinding(error)]);
       }
-      log(
-        `  ${MARKS.note} Run npm start so running containers pick up the updated ${CONFIG_FILE}.`,
-      );
+
+      if (written) {
+        configChanges = changedSettingsOf(rawConfig, fixed.contents);
+        rawConfig = fixed.contents;
+        for (const summaryLine of fixed.fixes) {
+          log(`  ${MARKS.ok} Fixed: ${summaryLine}`);
+        }
+        log(
+          `  ${NOTE_MARK} Kept ${CONFIG_FILE} as it was in ${path.basename(written.backupPath)}: copy it back to undo this.`,
+        );
+        log(
+          `  ${NOTE_MARK} Run npm start so running containers pick up the updated ${CONFIG_FILE}.`,
+        );
+      }
     } else {
       log(
         `  ${MARKS.ok} No safe automatic fixes were needed in ${CONFIG_FILE}.`,
@@ -1739,28 +2415,53 @@ const run = async (options) => {
   const settings = readSettings(rawConfig);
   // Compose gets config.env's settings over the shell's, as npm start exports them.
   const composeEnv = Object.assign({}, env, Object.fromEntries(settings));
-  const runInCwd = (command, args) => {
-    return (given.runCommand || defaultRunCommand)(command, args, {
-      cwd: cwd,
-      env: composeEnv,
-    });
+  const runInCwd = (command, args, extra) => {
+    return (given.runCommand || defaultRunCommand)(
+      command,
+      args,
+      Object.assign({ cwd: cwd, env: composeEnv }, extra || {}),
+    );
   };
+  // A command's output a line at a time, for --logs.
+  const streamInCwd = (command, args, onLine) => {
+    const stream =
+      given.streamCommand ||
+      (given.runCommand
+        ? streamOverRunCommand(given.runCommand)
+        : defaultStreamCommand);
+
+    return stream(command, args, { cwd: cwd, env: composeEnv }, onLine);
+  };
+  // What a finding shows of a service's log (logDetailsOf).
   const logsOf = (service, lines) => {
     const result = runInCwd("docker", [
       "compose",
       "logs",
       "--no-color",
       "--tail",
-      String(lines || LOG_LINES),
+      String(lines || ERROR_SEARCH_LINES),
       service,
     ]);
 
     return succeeded(result)
-      ? logLinesOf(result.stdout, lines || LOG_LINES)
+      ? logDetailsOf(logLinesOf(result.stdout, lines || ERROR_SEARCH_LINES))
       : [];
   };
 
   add(configFindings(settings, interfaces));
+
+  // Settings still at a default a release changed on purpose (ChangedDefaults.js).
+  if (!afterStart) {
+    add(
+      changedDefaultFindings(rawConfig, readTemplateSettings(cwd)).map(
+        (entry) => {
+          return Object.assign(finding(entry.level, entry.message, entry.fix), {
+            covers: entry.covers,
+          });
+        },
+      ),
+    );
+  }
 
   /*
    * Docker, and every service of this install. Not after `npm start`: its
@@ -1777,6 +2478,14 @@ const run = async (options) => {
     !docker.findings.some((entry) => {
       return entry.level === "stop";
     });
+  // The install's services, those whose container runs, and of those the ones that pass their health check.
+  let serviceNames = [];
+  let runningServices = [];
+  let healthyServices = [];
+  // For --fix (DoctorFixes.js): the containers, who waits for whom, and whether a disk is nearly full.
+  let containersSeen = [];
+  let waitingSeen = {};
+  let diskIsLow = false;
 
   if (dockerWorks) {
     const services = runInCwd("docker", ["compose", "config", "--services"]);
@@ -1817,29 +2526,133 @@ const run = async (options) => {
         return entry;
       });
 
+      serviceNames = String(services.stdout || "")
+        .split("\n")
+        .map((line) => {
+          return line.trim();
+        })
+        .filter(Boolean);
+      runningServices = parsedContainers
+        .filter((entry) => {
+          return String(entry.State || "").toLowerCase() === "running";
+        })
+        .map((entry) => {
+          return entry.Service;
+        });
+      healthyServices = parsedContainers
+        .filter((entry) => {
+          const health = String(entry.Health || "").toLowerCase();
+
+          return (
+            runningServices.indexOf(entry.Service) !== -1 &&
+            health !== "unhealthy" &&
+            health !== "starting"
+          );
+        })
+        .map((entry) => {
+          return entry.Service;
+        });
+
+      // A service that waits for one that fails is named in that one's finding (#12823).
+      const waiting = waitingServicesOf(serviceNames, parsedContainers, () => {
+        const rendered = runInCwd("docker", [
+          "compose",
+          "config",
+          "--format",
+          "json",
+        ]);
+
+        return succeeded(rendered) ? dependsOnOf(rendered.stdout) : {};
+      });
+      const waitingNames = Object.keys(waiting).reduce((names, service) => {
+        return names.concat(waiting[service]);
+      }, []);
+
+      containersSeen = parsedContainers;
+      waitingSeen = waiting;
+
+      // Each service's log is read once, however many checks look at it.
+      const logsRead = new Map();
+      const logsOnce = (service) => {
+        if (!logsRead.has(service)) {
+          logsRead.set(service, logsOf(service));
+        }
+
+        return logsRead.get(service);
+      };
+      const notWaiting = (service) => {
+        return waitingNames.indexOf(service) === -1;
+      };
+
       add(
-        serviceFindings(
+        withWaitingServices(
+          serviceFindings(
+            serviceNames.filter(notWaiting),
+            parsedContainers,
+            logsOnce,
+            settings,
+          ),
+          waiting,
+        ),
+      );
+
+      // The scale overlay's tiers config.env hands work to (ScaleTiers.js).
+      add(
+        runningFindings({
+          values: composeEnv,
+          servicesOutput: services.stdout,
+          containers: parsedContainers,
+          runCommand: runInCwd,
+          cwd: cwd,
+          hasOverrideFile: hasOverrideFileIn(cwd, fs),
+        }).map((entry) => {
+          return finding(entry.level, entry.message, entry.fix);
+        }),
+      );
+
+      // The cause, when the app stopped at start over ENCRYPTION_SECRET (#12874).
+      add(
+        encryptionSecretMismatchFindings(
           String(services.stdout || "")
             .split("\n")
             .map((line) => {
               return line.trim();
             })
-            .filter(Boolean),
+            .filter(Boolean)
+            .filter(notWaiting),
           parsedContainers,
-          (service) => {
-            return logsOf(service);
-          },
-          settings,
+          logsOnce,
         ),
       );
+
+      // The bundled probes' URL in config.env, and where the ingress is (#12826).
+      add(probeUrlFindings(rawConfig, parsedContainers, finding));
     }
 
-    add(
-      diskFindings(
-        freeDiskBytes(runInCwd, docker.docker.rootDirectory),
-        docker.docker.rootDirectory,
-      ),
+    const rootDisk = diskFindings(
+      freeDiskBytes(runInCwd, docker.docker.rootDirectory),
+      docker.docker.rootDirectory,
     );
+
+    add(rootDisk);
+
+    // The disk each database's volume is on, read inside its container (#12825).
+    const rootDf = docker.docker.rootDirectory
+      ? runInCwd("df", ["-Pk", docker.docker.rootDirectory])
+      : null;
+
+    const volumeDisks = volumeDiskFindings(
+      succeeded(rootDf) ? diskOf(rootDf.stdout) : null,
+      docker.docker.rootDirectory,
+      volumeDisksOf(runInCwd, runningServices),
+      MINIMUM_FREE_DISK_TO_RUN_BYTES,
+      finding,
+    );
+
+    add(volumeDisks);
+    diskIsLow = rootDisk.concat(volumeDisks).some((entry) => {
+      return entry.level === "fix";
+    });
   }
 
   /*
@@ -1867,6 +2680,8 @@ const run = async (options) => {
   const publicUrl = hostIsAnAddress ? publicUrlOf(settings) : null;
   const secret = String(settings.get("ONEUPTIME_SECRET") || "").trim();
   let addressProof = null;
+  // Whether the Enterprise Edition's scheduled backups are on (#12897); undefined when not asked.
+  let areScheduledBackupsOn;
 
   if (ready && ready.status === 200 && secret && !isPlaceholderValue(secret)) {
     /*
@@ -1880,13 +2695,85 @@ const run = async (options) => {
       headers: { Host: ingressHost, clusterkey: encodeURIComponent(secret) },
     });
 
-    add(serverFindings(answer, publicUrl));
+    add(serverFindings(withoutFindingsSaid(answer, findings), publicUrl));
 
     if (answer && answer.status === 200 && answer.json) {
       addressProof = answer.json.addressProof || null;
+      areScheduledBackupsOn = answer.json.areScheduledBackupsOn;
       // Which products the server switches off (#7481).
       add(productsFindings(answer.json.products, publicUrl));
     }
+  } else if (dockerWorks && !(ready && ready.status === 200)) {
+    /*
+     * Not ready at the ingress, or no ingress to answer: the app's own
+     * diagnosis, asked inside its container with the key it runs with,
+     * which never leaves it; and each datastore's, asked inside theirs,
+     * when the app cannot give it (DoctorInContainers.js, #12808).
+     */
+    const inside =
+      runningServices.indexOf(APP_SERVICE) !== -1 &&
+      secret &&
+      !isPlaceholderValue(secret)
+        ? askTheApp(runInCwd, DOCTOR_PATH)
+        : null;
+
+    if (inside && inside.status === 200 && inside.json) {
+      add(serverFindings(inside, publicUrl));
+      add(productsFindings(inside.json.products, publicUrl));
+    } else {
+      if (inside && (inside.skipped || inside.status === 404)) {
+        // It runs with a key it refuses from everyone, or has no doctor's endpoint.
+        add(
+          serverFindings(inside.skipped ? { status: 401 } : inside, publicUrl),
+        );
+      }
+
+      add(
+        datastoreFindings(
+          runInCwd,
+          settings,
+          serviceNames,
+          healthyServices,
+          finding,
+        ),
+      );
+    }
+  }
+
+  /*
+   * The nightly `npm run backup` (#12897, BackupSchedule.js): npm start and
+   * --fix put it in place as BACKUP_SCHEDULE and BACKUP_AT say, unless the
+   * Enterprise Edition's scheduled backups are on; the doctor says what is
+   * missing. What it changed is said at once.
+   */
+  const backups = (given.backupSchedule || scheduleBackups)({
+    folder: cwd,
+    settings: settings,
+    env: composeEnv,
+    apply: afterStart || shouldFix,
+    areScheduledBackupsOn: areScheduledBackupsOn,
+  });
+
+  for (const line of backups.lines) {
+    log(line);
+  }
+
+  add(backups.findings);
+
+  /*
+   * The copy of each backup off this server (#12899, BackupOffsiteCheck.js):
+   * a test file written, read, listed and deleted at
+   * BACKUP_OFFSITE_DESTINATION. Only while Docker works, and not after
+   * `npm start`, which does not wait on the destination.
+   */
+  if (!afterStart && dockerWorks) {
+    add(
+      (given.offsiteCheck || checkOffsite)({
+        folder: cwd,
+        settings: settings,
+        env: composeEnv,
+      }).findings,
+    );
   }
 
   // HOST, from outside the containers, and its certificate.
@@ -1946,7 +2833,7 @@ const run = async (options) => {
   /*
    * What to print: what needs attention, worst first, then what is worth
    * knowing (after `npm start`, which says only what needs attention, only
-   * the reminders), and what passed when asked.
+   * the reminders; after a failed step, none), and what passed when asked.
    */
   const ofLevel = (level) => {
     return findings.filter((entry) => {
@@ -1955,7 +2842,7 @@ const run = async (options) => {
   };
   const problems = ofLevel("fix").concat(ofLevel("warn"));
   const notes = ofLevel("note").filter((entry) => {
-    return !afterStart || entry.isReminder === true;
+    return !afterFailure && (!afterStart || entry.isReminder === true);
   });
   const shown = problems.concat(notes).concat(showAll ? ofLevel("ok") : []);
   const summary = summaryOf(findings);
@@ -1972,7 +2859,7 @@ const run = async (options) => {
     }
 
     log("What needs attention on this server:");
-  } else {
+  } else if (!afterFailure) {
     log("Checking this OneUptime:");
   }
 
@@ -1981,31 +2868,8 @@ const run = async (options) => {
   }
 
   if (showLogs && dockerWorks) {
-    const result = runInCwd("docker", [
-      "compose",
-      "logs",
-      "--no-color",
-      "--tail",
-      String(ERROR_SCAN_LINES),
-    ]);
-    const errors = succeeded(result) ? recentErrorsOf(result.stdout) : [];
-
-    log("");
-
-    if (errors.length === 0) {
-      log(
-        `No errors in the last ${ERROR_SCAN_LINES} lines of any service's log.`,
-      );
-    } else {
-      log("Recent errors, by service:");
-
-      for (const entry of errors) {
-        log(`  ${entry.service}`);
-
-        for (const line of entry.lines) {
-          log(`    ${line}`);
-        }
-      }
+    for (const line of await logsSectionOf(streamInCwd, since, reference)) {
+      log(line);
     }
   }
 
@@ -2019,6 +2883,44 @@ const run = async (options) => {
 
   if (problems.length > 0) {
     log(`The Docker Compose guide has more: ${DOCS_URL}#troubleshooting`);
+  }
+
+  // What to do next, after a failed step of npm start (#12806).
+  if (afterFailure) {
+    log(
+      problems.some((entry) => {
+        return entry.level === "fix";
+      })
+        ? `Fix what is marked ${MARKS.stop}, then run npm start again.`
+        : `Nothing marked ${MARKS.stop} is in the way now: OneUptime may only have needed more time to start. Run npm start again.`,
+    );
+  }
+
+  // Each fix --fix can make besides config.env's, named, and made on a yes (#12826).
+  if (shouldFix && dockerWorks) {
+    await makeFixes(
+      fixesOf({
+        cwd: cwd,
+        env: composeEnv,
+        run: runInCwd,
+        settings: settings,
+        rawConfig: rawConfig,
+        configPath: configPath,
+        fileSystem: given.fileSystem,
+        now: now,
+        serviceNames: serviceNames,
+        containers: containersSeen,
+        waiting: waitingSeen,
+        configChanges: configChanges,
+        diskIsLow: diskIsLow,
+      }),
+      {
+        run: runInCwd,
+        ask: given.ask || defaultAsk,
+        yes: answerYes,
+        log: log,
+      },
+    );
   }
 
   return problems.some((entry) => {
@@ -2063,11 +2965,21 @@ module.exports = {
   configFindings,
   containersOf,
   logLinesOf,
+  withFewerFramesOf,
+  logDetailsOf,
   coreSslLogLinesOf,
   coreSslReasonOf,
   serviceFindings,
+  dependsOnOf,
+  waitingServicesOf,
+  withWaitingServices,
   heapOutOfMemoryHint,
+  ENCRYPTION_SECRET_MISMATCH_LINE,
+  encryptionSecretMismatchFindings,
   recentErrorsOf,
+  referencePlaceLinesOf,
+  optionValueOf,
+  logsSectionOf,
   publicUrlOf,
   ingressFindings,
   serverFixOf,

@@ -13,6 +13,7 @@ import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
 import {
   ServerExtendedSendingChannel,
+  ServerSendingFailureScope,
   ServerSendingState,
 } from "Common/Types/ServerSending/ServerSendingStatus";
 import API from "Common/Utils/API";
@@ -195,11 +196,13 @@ describe("WhatsAppService timeouts and ServerSendingOutcomes (#12031)", () => {
       ),
     ).rejects.toThrow(/Session has expired/);
 
+    // Meta named no code: the server's (#12941).
     expect(outcomes).toEqual([
       {
         channel: ServerExtendedSendingChannel.WhatsApp,
         succeeded: false,
         reason: "Error validating access token: Session has expired",
+        scope: ServerSendingFailureScope.Server,
       },
     ]);
   });

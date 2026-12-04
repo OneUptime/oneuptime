@@ -6,9 +6,10 @@
 #
 # It installs what is missing (Git, Node.js, Docker with its Compose plugin),
 # fetches the latest release into ./oneuptime, asks which address people will
-# open OneUptime at (HOST in config.env), and starts it with npm start - which
-# checks the server, gives every secret its own random value, starts
-# OneUptime and waits until it answers.
+# open OneUptime at (HOST in config.env) and, if you like, the admin account's
+# email and password, and starts it with npm start - which checks the server,
+# gives every secret its own random value, starts OneUptime, waits until it
+# answers and prints the sign-up link that creates the admin account.
 #
 # Run it again to pick up where it stopped: an existing ./oneuptime is
 # updated in place, and its config.env is kept.
@@ -20,6 +21,12 @@
 #   ONEUPTIME_LETS_ENCRYPT_EMAIL=ops@example.com  contact email for Let's Encrypt
 #   ONEUPTIME_PROFILE=full|monitoring-and-status-pages|incident-response
 #                                                 product preset (default: full)
+#   ONEUPTIME_FIRST_ADMIN_EMAIL=you@example.com   the admin account, which
+#   ONEUPTIME_FIRST_ADMIN_PASSWORD=...            OneUptime creates as it starts
+#                                                 (a password of 15 characters
+#                                                 or more); without them, npm
+#                                                 start prints the sign-up link
+#                                                 that creates it
 #   ONEUPTIME_DIR=/opt/oneuptime                  where to install (./oneuptime)
 #   ONEUPTIME_BRANCH=release                      what to fetch (release)
 #
@@ -337,6 +344,32 @@ set_host() {
     set_config_value "HOST" "$1"
 }
 
+# Sets KEY ($1) to VALUE ($2) in config.env exactly as given, which
+# set_config_value's sed does not do for every character: for a password.
+set_config_literal() {
+    local key="$1"
+    local value="$2"
+    local temporary
+    local line
+    local found="false"
+
+    temporary=$(mktemp "config.env.XXXXXX")
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            "${key}="*)
+                printf '%s=%s\n' "$key" "$value" >> "$temporary"
+                found="true"
+                ;;
+            *) printf '%s\n' "$line" >> "$temporary" ;;
+        esac
+    done < config.env
+    if [ "$found" != "true" ]; then
+        printf '%s=%s\n' "$key" "$value" >> "$temporary"
+    fi
+    cat "$temporary" > config.env
+    rm -f "$temporary"
+}
+
 # Reads one line from the open interactive input descriptor (fd 3), returning
 # "" on EOF so non-interactive or single-line inputs fall through cleanly to
 # safe defaults.
@@ -345,6 +378,74 @@ read_wizard_line() {
     if read -r line <&3 2>/dev/null; then
         printf '%s' "$line"
     fi
+}
+
+# As read_wizard_line, without showing what is typed and keeping every
+# character of it, the spaces at its ends too: for a password.
+read_wizard_secret() {
+    local line=""
+    if IFS= read -r -s line <&3 2>/dev/null; then
+        printf '%s' "$line"
+    fi
+}
+
+# The admin account (#1358, #12837): created as OneUptime starts, from
+# ONEUPTIME_FIRST_ADMIN_EMAIL and ONEUPTIME_FIRST_ADMIN_PASSWORD in
+# config.env, so nobody else can sign up first. Asked when there is someone
+# to ask ($1 is "true"), or taken from the environment's
+# ONEUPTIME_FIRST_ADMIN_EMAIL and ONEUPTIME_FIRST_ADMIN_PASSWORD. Without
+# them, npm start prints the sign-up link that creates the account.
+configure_first_admin() {
+    local interactive="$1"
+    local email="${ONEUPTIME_FIRST_ADMIN_EMAIL:-}"
+    local password="${ONEUPTIME_FIRST_ADMIN_PASSWORD:-}"
+
+    if [ -z "$email" ] && [ "$interactive" = "true" ]; then
+        say ""
+        say "Create the admin account now? OneUptime creates it as it starts, so nobody else can sign up first."
+        say "  Type the admin's email address, or press Enter to create it in your browser with the sign-up link npm start prints."
+        printf 'Admin email: '
+        email=$(read_wizard_line | tr -d '[:space:]')
+
+        if [ -n "$email" ] && [ -z "$password" ]; then
+            printf 'Admin password (15 to 100 characters, not shown): '
+            password=$(read_wizard_secret)
+            say ""
+        fi
+    fi
+
+    if [ -z "$email" ]; then
+        return 0
+    fi
+
+    if ! printf '%s' "$email" | grep -Eq '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'; then
+        warn "\"$email\" is not an email address, so the admin account was not set up. Create it with the sign-up link npm start prints."
+        return 0
+    fi
+
+    if [ -z "$password" ]; then
+        warn "No password was given for the admin account $email, so it was not set up. Create it with the sign-up link npm start prints."
+        return 0
+    fi
+
+    # OneUptime's password rule (Common/Types/Password.ts) on its length; the
+    # server says in its log if the password breaks the rest of it.
+    if [ "${#password}" -lt 15 ] || [ "${#password}" -gt 100 ]; then
+        warn "The admin's password needs 15 to 100 characters, so the admin account was not set up. Create it with the sign-up link npm start prints."
+        return 0
+    fi
+
+    # config.env drops the spaces around a value, and quotes around it.
+    case "$password" in
+        [[:space:]]* | *[[:space:]] | \"*\" | \'*\')
+            warn "A password that starts or ends with a space, or is in quotes, cannot be kept in config.env as typed, so the admin account was not set up. Create it with the sign-up link npm start prints."
+            return 0
+            ;;
+    esac
+
+    set_config_literal "ONEUPTIME_FIRST_ADMIN_EMAIL" "$email"
+    set_config_literal "ONEUPTIME_FIRST_ADMIN_PASSWORD" "$password"
+    done_line "OneUptime creates the admin account $email as it starts, unless it already has an account. You can then delete ONEUPTIME_FIRST_ADMIN_PASSWORD from config.env."
 }
 
 configure_host() {
@@ -495,24 +596,55 @@ configure_host() {
             ;;
     esac
 
+    configure_first_admin "$wizard_interactive"
+
     if [ "$wizard_interactive" = "true" ]; then
         exec 3<&-
     fi
 
     if [ "$is_fresh_config" = "true" ]; then
         say ""
-        say "Tip: schedule daily backups with 'npm run backup' (and back up config.env / ENCRYPTION_SECRET separately)."
+        say "Tip: npm start schedules 'npm run backup' every night into ./Backups (BACKUP_SCHEDULE and BACKUP_AT in config.env). Set BACKUP_OFFSITE_DESTINATION in config.env to copy each backup off this server, and keep a copy of config.env (ENCRYPTION_SECRET) off it too."
     fi
 }
 
 start_oneuptime() {
     step "Starting OneUptime. The first start downloads the images and takes a few minutes."
 
+    local status=0
+
     if [ "$DOCKER_ACCESS" = "sg" ]; then
-        sg docker -c "npm start"
+        sg docker -c "npm start" || status=$?
     else
-        npm start
+        npm start || status=$?
     fi
+
+    if [ "$status" -ne 0 ]; then
+        start_failed "$status"
+    fi
+}
+
+# When npm start fails: the exact command that says what is wrong, in the
+# folder OneUptime is in (#12806), then npm start's own exit status. npm start
+# has run the doctor itself when Compose or its status check failed; this is
+# how to run it again, from whichever folder the person is in.
+start_failed() {
+    local doctor="npm run doctor"
+    local start="npm start"
+
+    # A user just added to the docker group has it only through sg until they sign in again.
+    if [ "$DOCKER_ACCESS" = "sg" ]; then
+        doctor="sg docker -c \"npm run doctor\""
+        start="sg docker -c \"npm start\""
+    fi
+
+    say "" >&2
+    say "${RED}✗${NC} OneUptime did not start. To see what is wrong and how to fix it, run the doctor in the folder it is in:" >&2
+    say "" >&2
+    printf '    %s\n' "cd $(printf '%q' "$(pwd)") && $doctor" >&2
+    say "" >&2
+    say "  Fix what it names, then run $start in that folder, or this installer again." >&2
+    exit "$1"
 }
 
 main() {

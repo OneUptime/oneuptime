@@ -42,6 +42,12 @@ export const CRITICAL_CRON_JOB_NAMES: ReadonlySet<string> = new Set<string>([
   "ScheduledMaintenance:ChangeStateToOngoing",
   "ScheduledMaintenance:ChangeStateToEnded",
   "TelemetryMonitor:MonitorTelemetryMonitor",
+  /*
+   * The capacity check that tells the master admins the background jobs
+   * are falling behind (#12931): on the Worker queue, its own warning
+   * waited in the backlog it was about.
+   */
+  "InstanceHealth:EvaluateInstanceCapacity",
 ]);
 
 /*

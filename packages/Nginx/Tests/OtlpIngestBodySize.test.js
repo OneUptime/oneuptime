@@ -56,6 +56,7 @@ const {
   resolveLocation,
   stripComments,
 } = require("./NginxConfigParser");
+const { defaultConfInPrefix } = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
 /*
  * The shared escape. Its module imports nothing, so the Node.js these tests
@@ -1880,6 +1881,8 @@ async function startIngress({
     "/var/log/nginx/",
     `${prefix}/logs/`,
   );
+  // And its caches the image's /var/cache/nginx, which another nginx may lack.
+  rendered = defaultConfInPrefix(rendered, prefix);
 
   const temporaryPaths = [
     "client_body_temp_path",

@@ -8,6 +8,7 @@ import {
   buildAzureInventoryQuery,
   getAzureOwningResourceId,
   getAzureParentResourceId,
+  getAzureResourcesWithoutMetrics,
   getAzureVirtualNetworkOfSubnet,
 } from "../../../../Server/Utils/CloudConnection/Azure/AzureInventory";
 import { CloudInventoryItem } from "../../../../Server/Utils/CloudConnection/CloudConnectorTypes";
@@ -956,5 +957,62 @@ describe("what the rows say read together", () => {
         "agw-shop routes-to shop",
       ].sort(),
     );
+  });
+});
+
+describe("a private endpoint's own network interface (#12990)", () => {
+  const ENDPOINT: string = `${RG}/providers/Microsoft.Network/privateEndpoints/pe-orders-db`;
+  const ENDPOINT_NIC: string = `${RG}/providers/Microsoft.Network/networkInterfaces/pe-orders-db.nic.0f3c5d2e-7a41-4b8e-9c6d-2e1f0a9b8c7d`;
+  const VM_NIC: string = `${RG}/providers/Microsoft.Network/networkInterfaces/vm-web-1-nic`;
+
+  test("the query reads which private endpoint a network interface is the endpoint's own of", () => {
+    expect(buildAzureInventoryQuery().toString()).toContain(
+      "privateEndpointId = tostring(properties.privateEndpoint.id)",
+    );
+  });
+
+  test("is attached to its private endpoint, and runs in the endpoint's subnet", () => {
+    expect(
+      relationshipsOf({
+        id: ENDPOINT_NIC,
+        type: "microsoft.network/networkinterfaces",
+        privateEndpointId: ENDPOINT,
+        ipConfigurations: [{ properties: { subnet: { id: DATA_SUBNET } } }],
+      }),
+    ).toEqual([
+      {
+        kind: CloudRelationshipKind.AttachedTo,
+        target: ENDPOINT,
+        targetType: "Microsoft.Network/privateEndpoints",
+      },
+      ...runsIn(DATA_SUBNET),
+    ]);
+  });
+
+  test("is the one resource of a listing Azure Monitor keeps no metrics of - not a VM's network interface, nor the private endpoint itself", () => {
+    expect(
+      getAzureResourcesWithoutMetrics([
+        {
+          id: VM_NIC,
+          type: "microsoft.network/networkinterfaces",
+          virtualMachineId: VM_ID,
+        },
+        {
+          id: ENDPOINT_NIC,
+          type: "microsoft.network/networkinterfaces",
+          privateEndpointId: ENDPOINT,
+        },
+        {
+          id: ENDPOINT,
+          type: "microsoft.network/privateendpoints",
+          subnetId: DATA_SUBNET,
+        },
+        // A row that names no resource names none.
+        {
+          type: "microsoft.network/networkinterfaces",
+          privateEndpointId: ENDPOINT,
+        },
+      ]),
+    ).toEqual([ENDPOINT_NIC.toLowerCase()]);
   });
 });

@@ -524,6 +524,7 @@ tests:
           enabled: false
       externalPostgres:
         host: postgres.example.com
+        password: postgres-password
         ssl:
           enabled: true
           ca: |

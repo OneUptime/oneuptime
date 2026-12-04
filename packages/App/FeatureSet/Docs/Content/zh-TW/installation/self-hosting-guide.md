@@ -91,14 +91,14 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-如果想改在你自己的 Ingress 控制器上終止 TLS，就讓 `ssl.provision` 保持關閉，只設定 `httpProtocol: https`。
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
 **已生效的標誌：** `https://oneuptime.example.com` 開啟時沒有憑證警告。第一張憑證通常幾分鐘內就會到位。在 `localhost` 上試用 OneUptime？跳過這一步：憑證需要網域名稱。
 
 ## 建立管理員帳號
 
-開啟你的位址，例如 `https://oneuptime.example.com`，然後註冊。新伺服器上的第一個帳號會成為它的主要管理員，可以在 `/admin` 開啟 Admin Dashboard。
+Open the sign-up link that holds your server's setup token, and sign up. 新伺服器上的第一個帳號會成為它的主要管理員，可以在 `/admin` 開啟 Admin Dashboard。Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **已生效的標誌：** `/admin` 開啟 Admin Dashboard。在電子郵件、HTTPS 或關於註冊的選擇還沒完成時，它會開在 **完成此伺服器的設定** 上。
 
@@ -143,7 +143,7 @@ npm run doctor
 依 [chart 的疑難排解指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)中的步驟，針對你的叢集執行 chart 的診斷指令碼。它只讀取，最後依嚴重程度列出它發現的問題摘要。
 :::
 
-**已生效的標誌：** doctor 以 **Everything looks right.** 結束，並以 `0` 結束執行。有需要修正的問題時以 `1` 結束，無法執行檢查時以 `2` 結束。在 Kubernetes 上，摘要中沒有任何 `CRITICAL` 發現。
+**已生效的標誌：** doctor 以 **Everything looks right.** 結束，並以 `0` 結束執行。有需要修正的問題時以 `1` 結束，無法執行檢查時以 `2` 結束。On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## 監控些什麼並接收告警
 

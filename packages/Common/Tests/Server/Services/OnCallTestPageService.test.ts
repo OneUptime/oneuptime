@@ -84,6 +84,7 @@ import {
   OnCallTestPageFix,
   OnCallTestPageKind,
   OnCallTestPageLineCode,
+  OnCallTestPageNotPaged,
   OnCallTestPageNotPagedCode,
   OnCallTestPagePreview,
   OnCallTestPagePreviewMethod,
@@ -1489,6 +1490,62 @@ describe("who a policy's first level pages right now", () => {
           message: "Nobody is on call in schedule Primary rotation now.",
         },
       ]),
+    );
+  });
+
+  test("REGRESSION (#12654): a schedule in its off hours is said as off hours until when - not as nobody on call", async () => {
+    jest
+      .spyOn(OnCallDutyPolicyScheduleService, "getCurrentOnCallInSchedule")
+      .mockResolvedValue(null as never);
+    jest
+      .spyOn(OnCallDutyPolicyScheduleService, "getOffHoursInSchedule")
+      .mockResolvedValue({
+        isOffHours: true,
+        onCallHoursBeginAt: new Date("2026-12-07T07:00:00.000Z"),
+      } as never);
+
+    const level: Awaited<
+      ReturnType<typeof OnCallTestPageService.readFirstLevel>
+    > = await OnCallTestPageService.readFirstLevel({
+      projectId: PROJECT,
+      policyId: POLICY,
+    });
+
+    const offHours: OnCallTestPageNotPaged | undefined =
+      level.notPagedCodes.find((notPaged: OnCallTestPageNotPaged) => {
+        return notPaged.code === OnCallTestPageNotPagedCode.OffHours;
+      });
+
+    expect(offHours).toEqual({
+      code: OnCallTestPageNotPagedCode.OffHours,
+      scheduleName: "Primary rotation",
+      onCallHoursBeginAt: "2026-12-07T07:00:00.000Z",
+      message: expect.stringMatching(
+        /^Schedule Primary rotation is off hours until .+: nobody is meant to be on call in it now\.$/,
+      ),
+    });
+    expect(level.notPaged).not.toContain(
+      "Nobody is on call in schedule Primary rotation now.",
+    );
+  });
+
+  test("a schedule whose off hours cannot be read: nobody on call, as before", async () => {
+    jest
+      .spyOn(OnCallDutyPolicyScheduleService, "getCurrentOnCallInSchedule")
+      .mockResolvedValue(null as never);
+    jest
+      .spyOn(OnCallDutyPolicyScheduleService, "getOffHoursInSchedule")
+      .mockRejectedValue(new Error("the database is away") as never);
+
+    const level: Awaited<
+      ReturnType<typeof OnCallTestPageService.readFirstLevel>
+    > = await OnCallTestPageService.readFirstLevel({
+      projectId: PROJECT,
+      policyId: POLICY,
+    });
+
+    expect(level.notPaged).toContain(
+      "Nobody is on call in schedule Primary rotation now.",
     );
   });
 

@@ -455,20 +455,37 @@ describePostgres(
       });
     }
 
+    /*
+     * AddIndexesForIncidentAndAlertDeletes built these, one a column a
+     * cascaded delete follows. The six on the on-call logs are partial
+     * since MakeSparseLogKeyIndexesPartial (#12207): each holds only the
+     * rows that name a record, under a new name, and still serves the
+     * cascade's read of one id.
+     */
     test("the indexes the cascades lean on were built", async () => {
       const rows: Array<{ indexname: string }> = await database.query(
         `SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname = ANY($1)`,
         [
           [
+            // RumSessionReplayView.linkedIncidentId
             "IDX_4215567ecaeb1db1ef3d6cc2e6",
+            // RumSessionPin.incidentId
             "IDX_336ded09ba7bfaab73f0d05850",
+            // RumSessionPin.alertId
             "IDX_e0815e51bbeb69666c0030d256",
-            "IDX_a230899d6c2b16621954c46fb1",
-            "IDX_b495684ae5b9c2a5b8dba6c1d4",
-            "IDX_eeb0dd05d1dec542c3de5fb507",
-            "IDX_0ee3711cdc64957845d9d028c3",
-            "IDX_114aa962f2bc3c6736a1469df3",
-            "IDX_587fec46a331e53d72bb6c72fd",
+            // OnCallDutyPolicyExecutionLog.triggeredByIncidentId, partial
+            "IDX_46f8b9b469ffdeb2b9dd20b209",
+            // OnCallDutyPolicyExecutionLog.triggeredByAlertId, partial
+            "IDX_01e818639cb76de8718be81466",
+            // UserOnCallLog.triggeredByIncidentId, partial
+            "IDX_40f13efabc946f616f07d0529b",
+            // UserOnCallLog.triggeredByAlertId, partial
+            "IDX_80b372399b3feae59d3a66c68c",
+            // UserOnCallLog.triggeredByAlertEpisodeId, partial
+            "IDX_a5d62882c48f7d66734831cbc2",
+            // UserOnCallLog.triggeredByIncidentEpisodeId, partial
+            "IDX_1c8db7816e3a818e972d336af0",
+            // SecurityCase.incidentId
             "IDX_cdb94d76dcf480f39d0785a9fc",
           ],
         ],

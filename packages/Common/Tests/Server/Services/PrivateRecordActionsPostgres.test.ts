@@ -447,6 +447,9 @@ describePostgres(
         case "jsonb":
         case "json":
           return "{}";
+        // A file, or a postmortem's live document edit (yjsUpdate).
+        case "bytea":
+          return Buffer.alloc(1);
         default:
           throw new Error(
             `${table}.${column.name} must be given a value: this suite has no filler for a ${column.type}.`,

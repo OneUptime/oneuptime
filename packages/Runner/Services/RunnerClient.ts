@@ -4,6 +4,10 @@ import RunnerIdentity from "../Utils/RunnerIdentity";
 import KubernetesAgentMode from "../Utils/KubernetesAgentMode";
 import GlobalRunnerMode from "../Utils/GlobalRunnerMode";
 import { JSONObject } from "Common/Types/JSON";
+import {
+  RaisedLogLevel,
+  readRaisedLogLevelFromAnswer,
+} from "Common/Types/AdminDashboard/RaisedLogLevel";
 import { RUNNER_FEATURES } from "Common/Types/Runbook/RunnerFeatures";
 import logger from "Common/Server/Utils/Logger";
 import OutboundProxyAgents from "Common/Server/Utils/OutboundProxyAgents";
@@ -234,6 +238,11 @@ export interface HeartbeatResult {
    * Absent from a server that predates global Runners.
    */
   isGlobalRunner?: boolean | undefined;
+  /*
+   * The log level a master admin raised for the global Runner for a while
+   * (#12835), or null: LOG_LEVEL. A project's own Runner is never told one.
+   */
+  raisedLogLevel?: RaisedLogLevel | null | undefined;
 }
 
 export default class AgentClient {
@@ -266,6 +275,9 @@ export default class AgentClient {
         "isGlobalRunner"
       ];
 
+      const raisedLogLevel: RaisedLogLevel | null =
+        readRaisedLogLevelFromAnswer(res.data);
+
       return {
         ok: true,
         statusCode: res.status,
@@ -279,6 +291,7 @@ export default class AgentClient {
             }
           : {}),
         ...(typeof isGlobalRunner === "boolean" ? { isGlobalRunner } : {}),
+        ...(raisedLogLevel ? { raisedLogLevel } : {}),
       };
     }
     logger.error(

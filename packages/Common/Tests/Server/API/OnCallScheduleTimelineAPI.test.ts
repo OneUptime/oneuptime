@@ -330,6 +330,8 @@ function segment(data: {
   shifts?: Array<MaterializedShift>;
   truncated?: boolean;
   timezone?: string | null;
+  envelope?: Array<{ start: string; end: string }>;
+  onCallHours?: Array<{ start: string; end: string }>;
 }): CachedScheduleSegments {
   return {
     scheduleId: data.scheduleId,
@@ -342,16 +344,29 @@ function segment(data: {
     lastModifiedAt: NOW.toISOString(),
     truncated: Boolean(data.truncated),
     shifts: MaterializedShiftUtil.toJSONArray(data.shifts || []),
-    envelope: [],
+    envelope: data.envelope || [],
     envelopeTruncated: false,
+    ...(data.onCallHours ? { onCallHours: data.onCallHours } : {}),
   };
 }
 
 function scheduleRow(
   id: ObjectID,
   name: string,
-): { id: ObjectID; name: string } {
-  return { id, name };
+  coversOnlyActiveHours?: boolean,
+  rosterOffHoursUntil?: Date,
+): {
+  id: ObjectID;
+  name: string;
+  coversOnlyActiveHours?: boolean;
+  rosterOffHoursUntil?: Date;
+} {
+  return {
+    id,
+    name,
+    ...(coversOnlyActiveHours === undefined ? {} : { coversOnlyActiveHours }),
+    ...(rosterOffHoursUntil ? { rosterOffHoursUntil } : {}),
+  };
 }
 
 beforeAll(async () => {
@@ -1163,7 +1178,17 @@ describe("GET /on-call-schedule-timeline: the gate", () => {
     expect(args.props["userId"]?.toString()).toBe(userId.toString());
     expect(args.query["projectId"]?.toString()).toBe(projectId.toString());
     expect(args.query["_id"]).toBeUndefined();
-    expect(args.select).toEqual({ _id: true, name: true });
+    /*
+     * Whether each covers only its layers' active hours is read here, with
+     * the schedule, never from the cache: flipping it shows at once. So is
+     * when its off hours end, as paging reads them.
+     */
+    expect(args.select).toEqual({
+      _id: true,
+      name: true,
+      coversOnlyActiveHours: true,
+      rosterOffHoursUntil: true,
+    });
     expect(args.sort).toEqual({ name: SortOrder.Ascending });
     expect(args.limit).toBe(TIMELINE_MAX_SCHEDULES + 1);
   });
@@ -1644,5 +1669,241 @@ describe("GET /on-call-schedule-timeline: the payload", () => {
       "userId",
       "userName",
     ]);
+  });
+});
+
+/*
+ * A SCHEDULE THAT COVERS ONLY ITS LAYERS' ACTIVE HOURS (#12654).
+ *
+ * The timeline drew every evening and weekend of an office-hours schedule
+ * as an amber "No one on call" gap, and counted it under "with coverage
+ * gaps". A schedule that covers only its layers' active hours now carries
+ * its on-call hours in the week, and the page counts only the gaps inside
+ * them. One that covers around the clock carries none, and reads as before.
+ */
+describe("the on-call hours of a schedule that covers only its layers' active hours", () => {
+  const window: TimelineWindow = {
+    from: at(WEEK_FROM),
+    to: at(WEEK_TO),
+  };
+
+  // Mon 2026-09-14 to Fri 2026-09-18, 08:00 to 16:00 in Copenhagen (UTC+2).
+  const OFFICE_HOURS: Array<{ start: string; end: string }> = [
+    { start: "2026-09-14T06:00:00.000Z", end: "2026-09-14T14:00:00.000Z" },
+    { start: "2026-09-15T06:00:00.000Z", end: "2026-09-15T14:00:00.000Z" },
+    { start: "2026-09-16T06:00:00.000Z", end: "2026-09-16T14:00:00.000Z" },
+    { start: "2026-09-17T06:00:00.000Z", end: "2026-09-17T14:00:00.000Z" },
+    { start: "2026-09-18T06:00:00.000Z", end: "2026-09-18T14:00:00.000Z" },
+  ];
+
+  function build(data: {
+    coversOnlyActiveHours?: boolean;
+    offHoursUntil?: Date | string | null;
+    segments: Array<CachedScheduleSegments>;
+  }): ScheduleTimelineResponse {
+    return buildTimelineResponse({
+      window,
+      now: NOW,
+      schedules: [
+        {
+          id: "s-1",
+          name: "Office hours",
+          ...(data.coversOnlyActiveHours === undefined
+            ? {}
+            : { coversOnlyActiveHours: data.coversOnlyActiveHours }),
+          ...(data.offHoursUntil === undefined
+            ? {}
+            : { offHoursUntil: data.offHoursUntil }),
+        },
+      ],
+      segments: data.segments,
+      ownerTeamIdsBySchedule: new Map(),
+      rosterScheduleIds: new Set(),
+      teamNames: new Map(),
+      memberTeamIds: new Set(),
+      totalScheduleCount: 1,
+      includeOverrides: true,
+    });
+  }
+
+  test("REGRESSION (#12654): set to cover only them, a schedule carries its on-call hours in the week", () => {
+    const response: ScheduleTimelineResponse = build({
+      coversOnlyActiveHours: true,
+      segments: [segment({ scheduleId: "s-1", onCallHours: OFFICE_HOURS })],
+    });
+
+    expect(response.schedules[0]?.onCallHours).toEqual(OFFICE_HOURS);
+  });
+
+  test("around the clock - set so, or from a gate that does not say - a schedule carries none, as before", () => {
+    for (const coversOnlyActiveHours of [false, undefined]) {
+      const response: ScheduleTimelineResponse = build({
+        ...(coversOnlyActiveHours === undefined
+          ? {}
+          : { coversOnlyActiveHours }),
+        segments: [segment({ scheduleId: "s-1", onCallHours: OFFICE_HOURS })],
+      });
+
+      expect(response.schedules[0]).not.toHaveProperty("onCallHours");
+    }
+  });
+
+  test("on-call hours are cut to the served week, in order", () => {
+    const response: ScheduleTimelineResponse = build({
+      coversOnlyActiveHours: true,
+      segments: [
+        segment({
+          scheduleId: "s-1",
+          onCallHours: [
+            // Inside the week, out of order.
+            {
+              start: "2026-09-16T06:00:00.000Z",
+              end: "2026-09-16T14:00:00.000Z",
+            },
+            // Across the week's start (Monday 04:00 UTC).
+            {
+              start: "2026-09-13T22:00:00.000Z",
+              end: "2026-09-14T14:00:00.000Z",
+            },
+            // Wholly after it: the cache window is a little wider.
+            {
+              start: "2026-09-21T06:00:00.000Z",
+              end: "2026-09-21T14:00:00.000Z",
+            },
+          ],
+        }),
+      ],
+    });
+
+    expect(response.schedules[0]?.onCallHours).toEqual([
+      { start: WEEK_FROM, end: "2026-09-14T14:00:00.000Z" },
+      { start: "2026-09-16T06:00:00.000Z", end: "2026-09-16T14:00:00.000Z" },
+    ]);
+  });
+
+  test("a schedule with no on-call hours in the week carries an empty list: nothing in it is a gap", () => {
+    const response: ScheduleTimelineResponse = build({
+      coversOnlyActiveHours: true,
+      segments: [segment({ scheduleId: "s-1", onCallHours: [] })],
+    });
+
+    expect(response.schedules[0]?.onCallHours).toEqual([]);
+  });
+
+  test("an entry cached before on-call hours were: where its layers intend to cover stands in", () => {
+    const response: ScheduleTimelineResponse = build({
+      coversOnlyActiveHours: true,
+      segments: [segment({ scheduleId: "s-1", envelope: OFFICE_HOURS })],
+    });
+
+    expect(response.schedules[0]?.onCallHours).toEqual(OFFICE_HOURS);
+  });
+
+  test("a schedule the cache produced nothing for carries none: its row reads around the clock", () => {
+    const response: ScheduleTimelineResponse = build({
+      coversOnlyActiveHours: true,
+      segments: [],
+    });
+
+    expect(response.schedules[0]).not.toHaveProperty("onCallHours");
+  });
+
+  test("the route reads the switch with the schedule and sends each its own on-call hours", async () => {
+    scheduleFindBy.mockResolvedValue([
+      scheduleRow(scheduleA, "Payments primary", true),
+      scheduleRow(scheduleB, "SRE primary", false),
+    ]);
+    loadSegments.mockResolvedValue([
+      segment({ scheduleId: scheduleA.toString(), onCallHours: OFFICE_HOURS }),
+      segment({ scheduleId: scheduleB.toString(), onCallHours: OFFICE_HOURS }),
+    ]);
+
+    const payload: ScheduleTimelineResponse = json(
+      await request(timelinePath()),
+    );
+
+    const byId: Map<string, ScheduleTimelineScheduleJson> = new Map(
+      payload.schedules.map((schedule: ScheduleTimelineScheduleJson) => {
+        return [schedule.scheduleId, schedule];
+      }),
+    );
+
+    expect(byId.get(scheduleA.toString())?.onCallHours).toEqual(OFFICE_HOURS);
+    expect(byId.get(scheduleB.toString())).not.toHaveProperty("onCallHours");
+  });
+
+  /*
+   * When its off hours end, as its roster has them - paging's own reading -
+   * so a Friday evening whose hours begin on Monday, past the window, reads
+   * as off hours, and hours that never come do not.
+   */
+  test("a schedule in its off hours says when they end, as its roster has them", () => {
+    const response: ScheduleTimelineResponse = build({
+      coversOnlyActiveHours: true,
+      offHoursUntil: at("2026-09-21T06:00:00.000Z"),
+      segments: [segment({ scheduleId: "s-1", onCallHours: OFFICE_HOURS })],
+    });
+
+    expect(response.schedules[0]?.offHoursUntil).toBe(
+      "2026-09-21T06:00:00.000Z",
+    );
+  });
+
+  test("a moment the roster gives that has passed is not sent", () => {
+    const response: ScheduleTimelineResponse = build({
+      coversOnlyActiveHours: true,
+      offHoursUntil: at("2026-09-17T11:59:00.000Z"),
+      segments: [segment({ scheduleId: "s-1", onCallHours: OFFICE_HOURS })],
+    });
+
+    expect(response.schedules[0]).not.toHaveProperty("offHoursUntil");
+  });
+
+  test("a schedule around the clock, or one the cache produced nothing for, sends none", () => {
+    for (const data of [
+      {
+        coversOnlyActiveHours: false,
+        segments: [segment({ scheduleId: "s-1", onCallHours: OFFICE_HOURS })],
+      },
+      { coversOnlyActiveHours: true, segments: [] },
+    ]) {
+      const response: ScheduleTimelineResponse = build({
+        ...data,
+        offHoursUntil: at("2026-09-21T06:00:00.000Z"),
+      });
+
+      expect(response.schedules[0]).not.toHaveProperty("offHoursUntil");
+    }
+  });
+
+  test("the route reads when each schedule's off hours end with it, and sends it", async () => {
+    scheduleFindBy.mockResolvedValue([
+      scheduleRow(
+        scheduleA,
+        "Payments primary",
+        true,
+        at("2026-09-21T06:00:00.000Z"),
+      ),
+      scheduleRow(scheduleB, "SRE primary", true),
+    ]);
+    loadSegments.mockResolvedValue([
+      segment({ scheduleId: scheduleA.toString(), onCallHours: OFFICE_HOURS }),
+      segment({ scheduleId: scheduleB.toString(), onCallHours: OFFICE_HOURS }),
+    ]);
+
+    const payload: ScheduleTimelineResponse = json(
+      await request(timelinePath()),
+    );
+
+    const byId: Map<string, ScheduleTimelineScheduleJson> = new Map(
+      payload.schedules.map((schedule: ScheduleTimelineScheduleJson) => {
+        return [schedule.scheduleId, schedule];
+      }),
+    );
+
+    expect(byId.get(scheduleA.toString())?.offHoursUntil).toBe(
+      "2026-09-21T06:00:00.000Z",
+    );
+    expect(byId.get(scheduleB.toString())).not.toHaveProperty("offHoursUntil");
   });
 });

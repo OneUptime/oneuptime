@@ -391,6 +391,67 @@ export default class OnCallDutyPolicySchedule extends BaseModel {
   })
   public timezone?: Timezone = undefined;
 
+  /*
+   * WHETHER THE SCHEDULE IS MEANT TO HAVE SOMEBODY ON CALL ONLY IN ITS
+   * LAYERS' ACTIVE HOURS (#12654).
+   *
+   * Off by default: a schedule covers around the clock, and any moment
+   * nobody is on call in it is a coverage gap. On, its on-call hours are its
+   * layers' active hours - their restriction times, from when each starts,
+   * off its holidays (ScheduleOnCallHours) - and outside them are its off
+   * hours: nobody is meant to be on call, so they are no gap on its Final
+   * schedule, the Schedule Timeline or Setup health, and a page that finds
+   * nobody on call in them waits until the hours begin
+   * (OnCallEscalationAdvance), rather than ending having notified nobody.
+   * A moment inside the hours with nobody on call is a gap as before.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.CreateProjectOnCallDutyPolicySchedule,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.OnCallViewer,
+      Permission.ReadProjectOnCallDutyPolicySchedule,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.EditProjectOnCallDutyPolicySchedule,
+    ],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    required: true,
+    type: TableColumnType.Boolean,
+    title: "Covers Only Active Hours",
+    description:
+      "Whether somebody is meant to be on call only during the active hours of the schedule's layers. Outside them are off hours: not coverage gaps, and a page that finds nobody on call then waits until on-call hours begin. Off by default: the schedule covers around the clock.",
+    defaultValue: false,
+    example: true,
+    // Read with a schedule joined to an escalation rule, as its roster is.
+    canReadOnRelationQuery: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: false,
+  })
+  public coversOnlyActiveHours?: boolean = undefined;
+
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -759,6 +820,47 @@ export default class OnCallDutyPolicySchedule extends BaseModel {
     nullable: true,
   })
   public rosterStartAt?: Date = undefined;
+
+  /*
+   * WHEN THE SCHEDULE'S OFF HOURS END, WHILE NOBODY IS ON CALL IN THEM
+   * (#12654): the moment its on-call hours begin, for a schedule that
+   * covers only its layers' active hours (coversOnlyActiveHours) with
+   * nobody on call because it is outside them. Null when somebody is on
+   * call, when the schedule covers around the clock, and when nobody is on
+   * call inside its on-call hours - a coverage gap. Written with the roster
+   * by its refresh, so whatever reads the roster - the schedules list, a
+   * policy's levels - tells off hours from a gap; once the moment has
+   * passed it says nothing, so a refresh that has not run yet never makes a
+   * gap look like off hours.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.OnCallViewer,
+      Permission.ReadProjectOnCallDutyPolicySchedule,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Date,
+    title: "Roster Off Hours Until",
+    description:
+      "While nobody is on call because the schedule is outside its on-call hours: when those hours begin. Empty when somebody is on call, when the schedule covers around the clock, and when nobody is on call inside its on-call hours.",
+    example: "2026-12-07T07:00:00.000Z",
+    // Read with a schedule joined to an escalation rule, as its roster is.
+    canReadOnRelationQuery: true,
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public rosterOffHoursUntil?: Date = undefined;
 
   /*
    * Monotone counter of the schedule's shift-producing configuration: bumped

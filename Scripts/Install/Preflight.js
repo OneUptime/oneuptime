@@ -20,6 +20,7 @@ const {
   applyMemoryBudget,
   usesLowRamOverride,
 } = require("./MemoryBudget");
+const { startFindings, hasOverrideFileIn } = require("./ScaleTiers");
 
 /*
  * WHY
@@ -44,6 +45,10 @@ const {
  *     and --services included), is free or held by this install's own
  *     containers, and the ingress's are not left to Docker to pick
  *     (ONEUPTIME_HTTP_PORT=127.0.0.1: names no port).
+ *   - The scale overlay's tiers: each one config.env hands work to
+ *     (DISABLE_QUEUE_WORKERS=true, DATABASE_HOST=pgbouncer, ...) is a service
+ *     of the Compose project, as COMPOSE_FILE and COMPOSE_PROFILES in
+ *     config.env make it (Scripts/Install/ScaleTiers.js says why).
  *   - HOST, HTTP_PROTOCOL and PROVISION_SSL: the shapes that break sign-in or
  *     certificates, an IPv6 HOST without brackets, a name with a character
  *     no domain name has, and HOST's DNS.
@@ -53,7 +58,8 @@ const {
  * program holds, an ingress port Docker would pick, so that nothing here
  * could find it, a HOST no browser can open (such as 2001:db8::1, which a web
  * address writes as [2001:db8::1]) or the app stops at (such as
- * oneuptime,example.com). The rest is said and OneUptime starts. A check
+ * oneuptime,example.com), a tier config.env hands work to that would not
+ * run. The rest is said and OneUptime starts. A check
  * that cannot tell says nothing. ONEUPTIME_SKIP_PREFLIGHT=true skips every
  * check, and a fault of this script's own never stops a start.
  *
@@ -1287,16 +1293,12 @@ const portInUseMessage = (published, holders) => {
 };
 
 /*
- * Every port the stack publishes is free, or held by this install's own
- * running containers. Needs Docker: Compose renders the files with
- * config.env's settings, overrides and --services as `npm start` will.
+ * The Compose project as `npm start` will start it: `docker compose config
+ * --format json` with config.env's settings, COMPOSE_FILE and
+ * COMPOSE_PROFILES among them. null when Compose cannot render it: Compose
+ * itself says what is wrong with the files when it starts them.
  */
-const portFindings = async (options) => {
-  const runCommand = options.runCommand;
-  const isPortInUse = options.isPortInUse || defaultIsPortInUse;
-  const env = options.env;
-  const findings = [];
-
+const renderedComposeConfig = (runCommand, env) => {
   const rendered = runCommand(
     "docker",
     ["compose", "config", "--format", "json"],
@@ -1306,15 +1308,33 @@ const portFindings = async (options) => {
   );
 
   if (!rendered || rendered.error || rendered.status !== 0) {
-    // Compose itself says what is wrong with the files when it starts them.
-    return findings;
+    return null;
   }
 
-  let config;
-
   try {
-    config = JSON.parse(String(rendered.stdout || ""));
+    return JSON.parse(String(rendered.stdout || ""));
   } catch (_error) {
+    return null;
+  }
+};
+
+/*
+ * Every port the stack publishes is free, or held by this install's own
+ * running containers. Needs Docker: Compose renders the files with
+ * config.env's settings, overrides and --services as `npm start` will
+ * (options.config, when run() has rendered them already).
+ */
+const portFindings = async (options) => {
+  const runCommand = options.runCommand;
+  const isPortInUse = options.isPortInUse || defaultIsPortInUse;
+  const env = options.env;
+  const findings = [];
+  const config =
+    options.config !== undefined
+      ? options.config
+      : renderedComposeConfig(runCommand, env);
+
+  if (!config) {
     return findings;
   }
 
@@ -1615,13 +1635,25 @@ const run = async (options) => {
   }
 
   if (dockerWorks && settings.size > 0) {
+    const composeConfig = renderedComposeConfig(runInCwd, composeEnv);
+
     report(
       await portFindings({
         runCommand: runInCwd,
         isPortInUse: given.isPortInUse,
         env: composeEnv,
+        config: composeConfig,
       }),
     );
+
+    // The scale overlay's tiers config.env hands work to (ScaleTiers.js).
+    if (composeConfig) {
+      report(
+        startFindings(composeEnv, composeConfig, {
+          hasOverrideFile: hasOverrideFileIn(cwd, fs),
+        }),
+      );
+    }
   }
 
   if (settings.size > 0) {
@@ -1709,6 +1741,7 @@ module.exports = {
   runningServicesOf,
   addressesToTry,
   portInUseMessage,
+  renderedComposeConfig,
   portFindings,
   dnsFindings,
   prepareConfig,

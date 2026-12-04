@@ -114,6 +114,9 @@ tests:
             name: CUSTOM_DOMAIN_CERTIFICATE_EMAILS
             value: "false"
 
+  # An account key set in the values lives in <release>-integrations since
+  # #12865, and the pods read it from there rather than from a plain value:
+  # the operator's own key is still the one the server orders with.
   - it: keeps an account key of the operator's own alongside letsEncrypt.enabled
     templates:
       - templates/app.yaml
@@ -128,9 +131,28 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: LETS_ENCRYPT_ACCOUNT_KEY
-            value: pinned-key
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: LETS_ENCRYPT_ACCOUNT_KEY
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: CUSTOM_DOMAIN_CERTIFICATES
             value: letsencrypt
+
+  - it: keeps that key, as written, in <release>-integrations
+    templates:
+      - templates/integrations-secret.yaml
+    set:
+      letsEncrypt.enabled: true
+      letsEncrypt.accountKey: pinned-key
+    asserts:
+      - isKind:
+          of: Secret
+      - equal:
+          path: metadata.name
+          value: oneuptime-integrations
+      - equal:
+          path: stringData.LETS_ENCRYPT_ACCOUNT_KEY
+          value: pinned-key

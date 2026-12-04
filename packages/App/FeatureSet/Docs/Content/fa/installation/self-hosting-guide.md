@@ -91,14 +91,14 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-برای این‌که TLS را به جای آن روی کنترل‌گر ingress خودتان پایان دهید، `ssl.provision` را خاموش بگذارید و فقط `httpProtocol: https` را تنظیم کنید.
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
 **درست کار کرده وقتی** `https://oneuptime.example.com` بدون هشدار گواهی باز شود. نخستین گواهی معمولاً در چند دقیقه می‌رسد. OneUptime را روی `localhost` امتحان می‌کنید؟ از این گام بگذرید: گواهی به نام دامنه نیاز دارد.
 
 ## حساب مدیر را بسازید
 
-نشانی خود را باز کنید، مانند `https://oneuptime.example.com`، و ثبت‌نام کنید. نخستین حساب روی یک سرور تازه مدیر اصلی آن می‌شود و می‌تواند Admin Dashboard را در `/admin` باز کند.
+Open the sign-up link that holds your server's setup token, and sign up. نخستین حساب روی یک سرور تازه مدیر اصلی آن می‌شود و می‌تواند Admin Dashboard را در `/admin` باز کند. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **درست کار کرده وقتی** `/admin` صفحهٔ Admin Dashboard را باز کند. تا وقتی ایمیل، HTTPS یا تصمیم دربارهٔ ثبت‌نام باز مانده است، روی **راه‌اندازی این سرور را تمام کنید** باز می‌شود.
 
@@ -143,7 +143,7 @@ npm run doctor
 اسکریپت عیب‌یابی چارت را، همان‌طور که [راهنمای عیب‌یابی چارت](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) نشان می‌دهد، روی خوشهٔ خود اجرا کنید. فقط می‌خواند، و با خلاصه‌ای از آنچه پیدا کرد تمام می‌شود، بدترین اول.
 :::
 
-**درست کار کرده وقتی** doctor با **Everything looks right.** تمام شود و با `0` خارج شود. وقتی چیزی باید درست شود با `1`، و وقتی نتواند بررسی‌هایش را اجرا کند با `2` خارج می‌شود. روی Kubernetes، خلاصه هیچ یافتهٔ `CRITICAL` ندارد.
+**درست کار کرده وقتی** doctor با **Everything looks right.** تمام شود و با `0` خارج شود. وقتی چیزی باید درست شود با `1`، و وقتی نتواند بررسی‌هایش را اجرا کند با `2` خارج می‌شود. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## چیزی را پایش کنید و هشدار بگیرید
 

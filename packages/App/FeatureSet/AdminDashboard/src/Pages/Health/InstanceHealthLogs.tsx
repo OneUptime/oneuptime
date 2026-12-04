@@ -137,6 +137,10 @@ const EVENT_TYPE_NAMES: Record<string, string> = {
   ServedCertificateNotification: translationKey(
     "HTTPS Certificate Notification",
   ),
+  // A log level raised for a while in Diagnostic Logs (#12835).
+  LogLevelRaised: translationKey("Log Level Raised"),
+  LogLevelRaiseEnded: translationKey("Raised Log Level Ended"),
+  LogLevelRaiseRanOut: translationKey("Raised Log Level Ran Out"),
 };
 
 const STATUS_NAMES: Record<string, string> = {

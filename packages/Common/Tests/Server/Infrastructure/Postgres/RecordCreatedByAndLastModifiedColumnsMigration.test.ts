@@ -290,6 +290,16 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
       };
     },
   ),
+  // Which ENCRYPTION_SECRET the database was encrypted with (#12874).
+  {
+    table: "InstanceEncryptionKeyCheck",
+    migration: "1809260000000-AddInstanceEncryptionKeyCheck.ts",
+  },
+  // The credentials still to hash again since ENCRYPTION_SECRET was rotated (#12875).
+  {
+    table: "EncryptionSecretPendingRehash",
+    migration: "1809260010000-AddEncryptionSecretRotation.ts",
+  },
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(
