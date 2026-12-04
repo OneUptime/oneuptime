@@ -137,12 +137,26 @@ type AnswerHeadersHandler = {
   ) => Promise<Dictionary<string>>;
 };
 
+export interface CountRequest {
+  // The model's route, as its crudApiPath names it: "/monitor".
+  path: string;
+  query: Dictionary<unknown>;
+  userId: ObjectID;
+  projectId: ObjectID;
+}
+
 export default class PostgresListRouteHarness {
   public readonly schema: string;
   private readonly tables: Array<string>;
   private dataSource: DataSource | null = null;
   // The headers the last answer set (res.set), by name.
   private lastAnswerHeaders: Dictionary<string> = {};
+  /*
+   * The dashboard's reads routed through the server (routeModelAPIReads,
+   * routeModelAPICounts), in the order they were sent: each waits for the
+   * one before it, answered or refused.
+   */
+  private readsInLine: Promise<unknown> = Promise.resolve();
 
   public constructor(data: { schemaPrefix: string; tables: Array<string> }) {
     this.schema = `${data.schemaPrefix}_${ObjectID.generate()
@@ -735,7 +749,6 @@ export default class PostgresListRouteHarness {
     projectId: ObjectID;
   }): Array<ListRequest> {
     const reads: Array<ListRequest> = [];
-    let previous: Promise<unknown> = Promise.resolve();
 
     getJestSpyOn(ModelAPI, "getList").mockImplementation((async (options: {
       modelType: { new (): BaseModel };
@@ -759,16 +772,9 @@ export default class PostgresListRouteHarness {
 
       reads.push(request);
 
-      const answered: Promise<ListedPage> = previous.then(() => {
+      const page: ListedPage = await this.inLine((): Promise<ListedPage> => {
         return this.list(request);
       });
-
-      // The next read waits for this one, answered or refused.
-      previous = answered.catch(() => {
-        return undefined;
-      });
-
-      const page: ListedPage = await answered;
 
       return {
         data: page.rows,
@@ -779,6 +785,61 @@ export default class PostgresListRouteHarness {
     }) as never);
 
     return reads;
+  }
+
+  /*
+   * The dashboard's own counts, through the real count routes: every
+   * ModelAPI.count answered by count(), as the member, in one line with the
+   * lists routeModelAPIReads answers - one read at a time, for the same
+   * reason - so a page that counts beside its lists (Home's totals) runs as
+   * it runs in the browser. Restored with the other mocks (tearDown). The
+   * counts are kept, in order.
+   */
+  public routeModelAPICounts(data: {
+    userId: ObjectID;
+    projectId: ObjectID;
+  }): Array<CountRequest> {
+    const counts: Array<CountRequest> = [];
+
+    getJestSpyOn(ModelAPI, "count").mockImplementation((async (options: {
+      modelType: { new (): BaseModel };
+      query: Dictionary<unknown>;
+    }): Promise<number> => {
+      const request: CountRequest = {
+        path: new options.modelType().crudApiPath!.toString(),
+        query: options.query,
+        userId: data.userId,
+        projectId: data.projectId,
+      };
+
+      counts.push(request);
+
+      return await this.inLine((): Promise<number> => {
+        return this.count(request);
+      });
+    }) as never);
+
+    return counts;
+  }
+
+  /*
+   * Once every routed read sent so far is answered or refused: a page whose
+   * batch was refused part way still sends the reads it had started.
+   */
+  public async readsSettled(): Promise<void> {
+    await this.readsInLine;
+  }
+
+  // A routed read, sent once every read sent before it is answered or refused.
+  private inLine<T>(read: () => Promise<T>): Promise<T> {
+    const answered: Promise<T> = this.readsInLine.then(read);
+
+    // The next read waits for this one, answered or refused.
+    this.readsInLine = answered.catch(() => {
+      return undefined;
+    });
+
+    return answered;
   }
 
   /*
