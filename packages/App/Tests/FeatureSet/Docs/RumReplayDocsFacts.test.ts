@@ -1250,7 +1250,9 @@ describe("Session Replay: the session list's filters", () => {
      * The option list and the chosen value both show the option's own label,
      * through getFilterChipOptionLabel (#11170): a record's name as written,
      * never looked up - only a pick whose record is gone ("No longer
-     * available") or archived ("{{name}} (archived)") is put in words.
+     * available") or archived ("{{name}} (archived)") is put in words, and
+     * a label OneUptime writes itself and marks translatesLabel (the Owner
+     * chip's Me and My teams, #12702). The Session Replay chips mark none.
      */
     expect(chip).toContain("{getFilterChipOptionLabel(option, translator)}");
     expect(chip).toContain(
@@ -1261,7 +1263,14 @@ describe("Session Replay: the session list's filters", () => {
     expect(chipLabel).toMatch(
       /export const getFilterChipOptionLabel[\s\S]*?\n {2}return option\.label;\n\};/,
     );
-    expect(chipLabel).not.toMatch(/translate\w*\(\s*option\.label/);
+    // The one label it looks up is one its option marks translatesLabel.
+    expect(chipLabel.match(/translate\w*\(\s*option\.label/g)).toEqual([
+      "translateText(option.label",
+    ]);
+    expect(chipLabel).toMatch(
+      /\n {2}if \(option\.translatesLabel\) \{\n {4}return translator\.translateText\(option\.label\) \|\| option\.label;\n {2}\}\n/,
+    );
+    expect(source("listFacets")).not.toContain("translatesLabel");
     // The order is a ticked item per option in the Sort section of the ⋯.
     expect(table).toContain('<MoreMenuSection key="sort" title="Sort">');
     expect(table).toContain("{SESSION_REPLAY_SORT_OPTIONS.map(");
