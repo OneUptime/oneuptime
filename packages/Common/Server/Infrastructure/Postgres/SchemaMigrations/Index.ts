@@ -1345,6 +1345,7 @@ import { AddWorkspaceAppHealth1809311030000 } from "./1809311030000-AddWorkspace
 import { AddRunnerMarkedOfflineAt1809323000000 } from "./1809323000000-AddRunnerMarkedOfflineAt";
 import { AddCustomCertificateExpiresAt1809330000000 } from "./1809330000000-AddCustomCertificateExpiresAt";
 import { AddCustomDomainCertificateNotice1809330010000 } from "./1809330010000-AddCustomDomainCertificateNotice";
+import { AddSelfMonitoringToGlobalConfig1809233000000 } from "./1809233000000-AddSelfMonitoringToGlobalConfig";
 
 export default [
   InitialMigration,
@@ -2694,4 +2695,5 @@ export default [
   AddRunnerMarkedOfflineAt1809323000000,
   AddCustomCertificateExpiresAt1809330000000,
   AddCustomDomainCertificateNotice1809330010000,
+  AddSelfMonitoringToGlobalConfig1809233000000,
 ];

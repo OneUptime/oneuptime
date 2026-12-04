@@ -3498,6 +3498,34 @@ export default class GlobalConfig extends GlobalConfigModel {
   public helpAndSupport?: JSONObject = undefined;
 
   /*
+   * Whether this OneUptime sends its own metrics, traces and logs to a
+   * project of its own (issue #12833, Types/SelfMonitoring/SelfMonitoring):
+   * { enabled, projectId, telemetryIngestionKeyId, dashboardId, monitorIds,
+   * changedAt, changedByUserId }. Null until a master admin turns on Admin
+   * Dashboard > Settings > Monitor This OneUptime; what was made is kept
+   * while it is off. The App's services read it every minute, and tell the
+   * global probes. Written by OneUptime only (isRoot), through the page's
+   * own route, which makes the project, its key, dashboard and monitors:
+   * GlobalConfigService refuses a write through the CRUD API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Self Monitoring",
+    description:
+      "Whether this OneUptime sends its own metrics, traces and logs to a project of its own, which project, and who turned it on or off.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public selfMonitoring?: JSONObject = undefined;
+
+  /*
    * Self-hosted opt-in (issue #11265): whether SMS and voice call notifications
    * may be delivered to phone numbers added by an administrator before the
    * recipient completes OTP verification. Never enabled on OneUptime Cloud
