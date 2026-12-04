@@ -65,6 +65,8 @@ jest.mock("../../../Server/Utils/Telemetry", () => {
 import logger, {
   getLogAttributesFromRequest,
   LogAttributes,
+  OPERATOR_NOTICE,
+  OPERATOR_NOTICE_ATTRIBUTE_KEY,
   RecentLogEntry,
 } from "../../../Server/Utils/Logger";
 import TelemetryContext from "../../../Server/Utils/Telemetry/TelemetryContext";
@@ -447,6 +449,72 @@ describe("Logger recent-log ring buffer", () => {
     expect(entries.length).toBe(1000);
     expect(entries[0]!.message).toBe("m257");
     expect(entries[entries.length - 1]!.message).toBe("m1256");
+  });
+});
+
+describe("Logger OPERATOR_NOTICE", () => {
+  /*
+   * A line an operator must see whatever LOG_LEVEL says, at its own level:
+   * only OFF silences it (#12873, #12762, #12884).
+   */
+  const quietLevels: Array<{
+    level: ConfigLogLevel;
+    method: "info" | "warn" | "debug";
+  }> = [
+    { level: ConfigLogLevel.ERROR, method: "info" },
+    { level: ConfigLogLevel.ERROR, method: "warn" },
+    { level: ConfigLogLevel.WARN, method: "info" },
+    { level: ConfigLogLevel.INFO, method: "debug" },
+  ];
+
+  test.each(quietLevels)(
+    "at LOG_LEVEL=$level, $method() with OPERATOR_NOTICE is written, recorded and exported at its own level",
+    (row: { level: ConfigLogLevel; method: "info" | "warn" | "debug" }) => {
+      setLevel(row.level);
+
+      logger[row.method]("an operator must see this", OPERATOR_NOTICE);
+
+      expect(consoleSpies[row.method].mock.calls.length).toBe(1);
+      expect(totalConsoleCalls()).toBe(1);
+      expect(
+        logger.getRecentLogs().map((entry: RecentLogEntry) => {
+          return entry.level;
+        }),
+      ).toEqual([row.method.toUpperCase()]);
+      expect(lastEmitted().severityText).toBe(row.method.toUpperCase());
+    },
+  );
+
+  test("at LOG_LEVEL=OFF, OPERATOR_NOTICE writes nothing", () => {
+    setLevel(ConfigLogLevel.OFF);
+
+    logger.info("quiet", OPERATOR_NOTICE);
+    logger.warn("quiet", OPERATOR_NOTICE);
+    logger.error("quiet", OPERATOR_NOTICE);
+
+    expect(totalConsoleCalls()).toBe(0);
+    expect(logger.getRecentLogs()).toEqual([]);
+    expect(mockTelemetryState.emitted).toEqual([]);
+  });
+
+  test("the switch is never written to a sink, and the line's own attributes are", () => {
+    setLevel(ConfigLogLevel.ERROR);
+
+    logger.warn("refused", { ...OPERATOR_NOTICE, requestId: "req-1" });
+
+    expect(lastEmitted().attributes).toEqual({ requestId: "req-1" });
+    expect(Object.keys(lastEmitted().attributes || {})).not.toContain(
+      OPERATOR_NOTICE_ATTRIBUTE_KEY,
+    );
+  });
+
+  test("without the switch, a line below the level is still dropped", () => {
+    setLevel(ConfigLogLevel.ERROR);
+
+    logger.info("routine");
+
+    expect(totalConsoleCalls()).toBe(0);
+    expect(mockTelemetryState.emitted).toEqual([]);
   });
 });
 

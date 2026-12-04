@@ -12,7 +12,10 @@ import { ERROR_CLASS_ATTRIBUTE_KEY } from "../../Types/Telemetry/UnitOfWork";
 import { SeverityNumber } from "@opentelemetry/api-logs";
 import Exception from "../../Types/Exception/Exception";
 import { JSONObject } from "../../Types/JSON";
-import ConfigLogLevel from "../Types/ConfigLogLevel";
+import ConfigLogLevel, {
+  isConfigLogLevelEnabled,
+  parseConfigLogLevel,
+} from "../Types/ConfigLogLevel";
 import {
   REDACTED,
   isSensitiveLogKey,
@@ -53,6 +56,45 @@ export interface LogAttributes {
 export const EXTERNAL_FAULT: LogAttributes = {
   [ERROR_CLASS_ATTRIBUTE_KEY]: ErrorClass.UserError,
 };
+
+// The attribute OPERATOR_NOTICE sets. A switch: it is never written to a sink.
+export const OPERATOR_NOTICE_ATTRIBUTE_KEY: string = "oneuptime.log.notice";
+
+/**
+ * Attach to a line an operator must see whatever LOG_LEVEL says, at the
+ * level it is logged at: a crash of the process, a migration's progress, a
+ * refused callback the docs tell operators to look for.
+ *
+ *   logger.info(`Applying schema migration ${name} (3 of 12)`, OPERATOR_NOTICE);
+ *
+ * Only LOG_LEVEL=OFF silences such a line. Docker Compose ran at ERROR for
+ * years, and a line meant for the operator that logger.info or logger.warn
+ * wrote there was printed nowhere. Use it for lines that are few by nature
+ * or limited in number by their caller: it is no way around LOG_LEVEL for
+ * the ordinary flow of a busy server.
+ */
+export const OPERATOR_NOTICE: LogAttributes = {
+  [OPERATOR_NOTICE_ATTRIBUTE_KEY]: true,
+};
+
+const isOperatorNotice: (attributes?: LogAttributes) => boolean = (
+  attributes?: LogAttributes,
+): boolean => {
+  try {
+    return attributes?.[OPERATOR_NOTICE_ATTRIBUTE_KEY] === true;
+  } catch {
+    return false;
+  }
+};
+
+/*
+ * The level this process was started with, read once: EnvironmentConfig
+ * accepts LOG_LEVEL in any case already, and this is the last guard. A
+ * value that names no level logs at INFO, never as if OFF had been chosen
+ * (#12873): that turned off every line, crashes included.
+ */
+const CONFIGURED_LOG_LEVEL: ConfigLogLevel =
+  parseConfigLogLevel(LogLevel) || ConfigLogLevel.INFO;
 
 export interface RequestLike {
   requestId?: string;
@@ -189,40 +231,31 @@ export default class logger {
     return this.recentLogs.slice(this.recentLogs.length - limit);
   }
 
+  // The level this process logs at.
   public static getLogLevel(): ConfigLogLevel {
-    if (!LogLevel) {
-      return ConfigLogLevel.INFO;
-    }
-
-    return LogLevel;
+    return CONFIGURED_LOG_LEVEL;
   }
 
+  // Whether a line logged at `level` is written.
   public static isLevelEnabled(level: ConfigLogLevel): boolean {
-    const current: ConfigLogLevel = this.getLogLevel();
+    return isConfigLogLevelEnabled(this.getLogLevel(), level);
+  }
 
-    switch (level) {
-      case ConfigLogLevel.DEBUG:
-        return current === ConfigLogLevel.DEBUG;
-      case ConfigLogLevel.INFO:
-        return (
-          current === ConfigLogLevel.DEBUG || current === ConfigLogLevel.INFO
-        );
-      case ConfigLogLevel.WARN:
-        return (
-          current === ConfigLogLevel.DEBUG ||
-          current === ConfigLogLevel.INFO ||
-          current === ConfigLogLevel.WARN
-        );
-      case ConfigLogLevel.ERROR:
-        return (
-          current === ConfigLogLevel.DEBUG ||
-          current === ConfigLogLevel.INFO ||
-          current === ConfigLogLevel.WARN ||
-          current === ConfigLogLevel.ERROR
-        );
-      default:
-        return false;
+  /*
+   * Whether a line logged at `level` with these attributes is written: when
+   * its level is on, and, for an OPERATOR_NOTICE, at every level but OFF.
+   */
+  private static isWritten(
+    level: ConfigLogLevel,
+    attributes?: LogAttributes,
+  ): boolean {
+    if (this.isLevelEnabled(level)) {
+      return true;
     }
+
+    return (
+      isOperatorNotice(attributes) && this.getLogLevel() !== ConfigLogLevel.OFF
+    );
   }
 
   /*
@@ -337,6 +370,11 @@ export default class logger {
       }
 
       for (const key of keys) {
+        // A switch for this logger, not a fact about the line.
+        if (key === OPERATOR_NOTICE_ATTRIBUTE_KEY) {
+          continue;
+        }
+
         try {
           const value: string | number | boolean | undefined = source[key];
 
@@ -366,9 +404,7 @@ export default class logger {
   }
 
   public static info(message: LogBody, attributes?: LogAttributes): void {
-    const logLevel: ConfigLogLevel = this.getLogLevel();
-
-    if (logLevel === ConfigLogLevel.DEBUG || logLevel === ConfigLogLevel.INFO) {
+    if (this.isWritten(ConfigLogLevel.INFO, attributes)) {
       const body: LogBody = this.redactBody(message);
 
       // eslint-disable-next-line no-console
@@ -381,14 +417,7 @@ export default class logger {
   }
 
   public static error(message: LogBody, attributes?: LogAttributes): void {
-    const logLevel: ConfigLogLevel = this.getLogLevel();
-
-    if (
-      logLevel === ConfigLogLevel.DEBUG ||
-      logLevel === ConfigLogLevel.INFO ||
-      logLevel === ConfigLogLevel.WARN ||
-      logLevel === ConfigLogLevel.ERROR
-    ) {
+    if (this.isWritten(ConfigLogLevel.ERROR, attributes)) {
       const body: LogBody = this.redactBody(message);
       /*
        * An explicit `error.class` attribute is a site-level declaration and is
@@ -496,13 +525,7 @@ export default class logger {
   }
 
   public static warn(message: LogBody, attributes?: LogAttributes): void {
-    const logLevel: ConfigLogLevel = this.getLogLevel();
-
-    if (
-      logLevel === ConfigLogLevel.DEBUG ||
-      logLevel === ConfigLogLevel.INFO ||
-      logLevel === ConfigLogLevel.WARN
-    ) {
+    if (this.isWritten(ConfigLogLevel.WARN, attributes)) {
       const body: LogBody = this.redactBody(message);
 
       // eslint-disable-next-line no-console
@@ -515,9 +538,7 @@ export default class logger {
   }
 
   public static debug(message: LogBody, attributes?: LogAttributes): void {
-    const logLevel: ConfigLogLevel = this.getLogLevel();
-
-    if (logLevel === ConfigLogLevel.DEBUG) {
+    if (this.isWritten(ConfigLogLevel.DEBUG, attributes)) {
       const body: LogBody = this.redactBody(message);
 
       // eslint-disable-next-line no-console
@@ -591,9 +612,7 @@ export default class logger {
   }
 
   public static trace(message: LogBody, attributes?: LogAttributes): void {
-    const logLevel: ConfigLogLevel = this.getLogLevel();
-
-    if (logLevel === ConfigLogLevel.DEBUG) {
+    if (this.isWritten(ConfigLogLevel.DEBUG, attributes)) {
       const body: LogBody = this.redactBody(message);
 
       // eslint-disable-next-line no-console
