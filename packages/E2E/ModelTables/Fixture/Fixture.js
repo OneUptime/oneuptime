@@ -195,6 +195,7 @@ import Name from "Common/Types/Name";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import MonitorType from "Common/Types/Monitor/MonitorType";
+import { MONITOR_LIST_TELEMETRY_PATH } from "Common/Types/Monitor/MonitorListTelemetry";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import MultiSearch from "Common/Types/BaseDatabase/MultiSearch";
@@ -1931,6 +1932,17 @@ API.post = async (options) => {
    */
   if (address.endsWith(DATA_OBSERVABILITY_API_ROUTES.attentionCount)) {
     return { data: { count: 0 } };
+  }
+
+  /*
+   * The Monitors list's Last checked and Response time (#12427): the page's
+   * monitor ids, sent to POST /monitor/list-telemetry, which the server
+   * answers with an entry for each monitor that has a probe row. These
+   * monitors have none (MonitorProbe is empty), so the answer holds no
+   * entry and the cells show dashes.
+   */
+  if (address.endsWith(`/monitor${MONITOR_LIST_TELEMETRY_PATH}`)) {
+    return { data: { monitors: [] } };
   }
 
   window.__fixture.unmodelled.push(
