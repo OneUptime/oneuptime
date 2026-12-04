@@ -22,6 +22,29 @@ export const MAX_REPLICA_DIAGNOSTICS_VERSION_LENGTH: number = 100;
 export const MAX_REPLICA_DIAGNOSTICS_ERROR_LENGTH: number = 500;
 
 /*
+ * Whose settings a probe that Docker Compose runs is set by (#11880): the
+ * prefix of its settings in config.env - GLOBAL_PROBE_1 for probe-1,
+ * GLOBAL_PROBE_2 for probe-2 - which docker-compose.base.yml hands it as
+ * PROBE_CONFIG_ENV_PREFIX. OneUptime Health's fix for a probe that is
+ * behind names that probe's own setting, such as
+ * GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY, rather than probe-1's.
+ * Nothing but this shape is read, so what a probe reports can never make
+ * the fix say anything else.
+ */
+export const PROBE_CONFIG_ENV_PREFIX_PATTERN: RegExp =
+  /^GLOBAL_PROBE_[1-9][0-9]{0,2}$/;
+
+export function readProbeConfigEnvPrefix(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const trimmed: string = value.trim();
+
+  return PROBE_CONFIG_ENV_PREFIX_PATTERN.test(trimmed) ? trimmed : null;
+}
+
+/*
  * Classic monitor batching is inverted when a probe spawns many concurrent
  * fetch workers that each claim tiny batches (#11924): for the same total
  * concurrency (workers * fetchLimit), it multiplies HTTP /monitor/list
@@ -56,6 +79,13 @@ export interface ProbeReplicaDiagnostics {
   monitoringWorkers: number;
   monitorFetchLimit: number;
   invertedBatching: boolean;
+  /*
+   * Whose settings in config.env it is set by, when Docker Compose runs it:
+   * GLOBAL_PROBE_2 for probe-2 (readProbeConfigEnvPrefix). Left out
+   * otherwise - the Helm chart's probes, a probe run by hand - and by a
+   * probe from before it was reported.
+   */
+  configEnvPrefix?: string | undefined;
   monitorSlotsUsed: number;
   monitorSlotsTotal: number;
   syntheticSlotsUsed: number;
@@ -234,6 +264,10 @@ export function parseProbeReplicaDiagnostics(
       ? record["playwrightReady"]
       : !playwrightError;
 
+  const configEnvPrefix: string | null = readProbeConfigEnvPrefix(
+    record["configEnvPrefix"],
+  );
+
   return {
     instanceId,
     hostname,
@@ -249,6 +283,7 @@ export function parseProbeReplicaDiagnostics(
       typeof record["invertedBatching"] === "boolean"
         ? record["invertedBatching"] || computedInverted
         : computedInverted,
+    ...(configEnvPrefix ? { configEnvPrefix: configEnvPrefix } : {}),
     monitorSlotsUsed: readNonNegativeInteger(record["monitorSlotsUsed"], 0),
     monitorSlotsTotal: readNonNegativeInteger(record["monitorSlotsTotal"], 0),
     syntheticSlotsUsed: readNonNegativeInteger(record["syntheticSlotsUsed"], 0),
@@ -302,6 +337,44 @@ export function parseProbeReplicaDiagnostics(
     playwrightError,
     devShmFreeBytes: readNullableNonNegativeInteger(record["devShmFreeBytes"]),
   };
+}
+
+/*
+ * Whose settings a probe's copies heard from within `withinMs` of `now` are
+ * set by (configEnvPrefix): the one they all report. Null when none was
+ * heard from, or when one reports none or another - a copy run by hand
+ * beside probe-2's, one from before it was reported - since a fix names a
+ * probe's own setting only when it is the one every copy is set by.
+ */
+export function getProbeConfigEnvPrefix(data: {
+  replicas: ReadonlyArray<ProbeReplicaDiagnostics>;
+  now: Date;
+  withinMs: number;
+}): string | null {
+  let prefix: string | null = null;
+
+  for (const replica of data.replicas) {
+    const reportedAtMs: number = new Date(replica.reportedAt).getTime();
+
+    if (
+      !Number.isFinite(reportedAtMs) ||
+      data.now.getTime() - reportedAtMs > data.withinMs
+    ) {
+      continue;
+    }
+
+    const replicaPrefix: string | null = readProbeConfigEnvPrefix(
+      replica.configEnvPrefix,
+    );
+
+    if (!replicaPrefix || (prefix !== null && replicaPrefix !== prefix)) {
+      return null;
+    }
+
+    prefix = replicaPrefix;
+  }
+
+  return prefix;
 }
 
 function formatMiB(bytes: number): string {

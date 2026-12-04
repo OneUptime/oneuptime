@@ -1367,12 +1367,17 @@ async function getRedactedPostgresReadReplicaDiagnostics(): Promise<JSONObject> 
  * by what Probe:UpdateBehind keeps on each (Types/Probe/ProbeBehind). The
  * master admins' notifications read the same (Common's GlobalProbesBehind).
  * One behind on its network devices comes with what it needs to keep up,
- * when OneUptime can tell, so its finding says what to set (#11880).
+ * when OneUptime can tell, so its finding says what to set (#11880); and
+ * each with whose settings in config.env it is set by, when Docker Compose
+ * runs it, so the finding names that probe's own: probe-2's, not probe-1's.
  */
 export async function readGlobalProbesBehind(): Promise<
   Array<InstallationHealthProbeBehind>
 > {
-  return await GlobalProbesBehind.read({ withDevicePollCapacity: true });
+  return await GlobalProbesBehind.read({
+    withDevicePollCapacity: true,
+    withConfigEnvPrefix: true,
+  });
 }
 
 /*

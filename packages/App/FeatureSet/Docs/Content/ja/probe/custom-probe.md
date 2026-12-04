@@ -466,13 +466,13 @@ OneUptime がプローブに作業を渡していないために、プローブ�
 プローブは一度に最大 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 件 (既定では 10 件) のモニターをチェックし、空きができるとすぐに次のモニターを求めます。プローブは毎分同じ時点でモニターを求め、時刻が来たものを片付けるのが次の 1 分にかかったときは、それ以降は 1 分のうちのより早い時点で求めるため、モニターは引き続き毎分チェックされます。チェックできる数より多くのモニターの時刻が来たとき、たとえば多くのチェックがタイムアウトまでかかるときに遅れます。遅れを取り戻すには:
 
 - プローブを更新します。古いプローブは 1 分に 1 回しかモニターを求めないため、1 分に最大 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 件しかチェックしません。
-- 一度にチェックするモニターを増やします。`PROBE_MONITORING_WORKERS` を引き上げてから、プローブを再起動します。セルフホストの OneUptime が動かすプローブでは、Docker Compose なら `config.env` の `GLOBAL_PROBE_1_MONITORING_WORKERS`、Helm チャートなら値のプローブの `monitoringWorkers` です。
+- 一度にチェックするモニターを増やします。`PROBE_MONITORING_WORKERS` を引き上げてから、プローブを再起動します。セルフホストの OneUptime が動かすプローブでは、Docker Compose なら `config.env` の `GLOBAL_PROBE_1_MONITORING_WORKERS`（`GLOBAL_PROBE_2_NAME` で名前を付けたプローブでは `GLOBAL_PROBE_2_MONITORING_WORKERS`）、Helm チャートなら値のプローブの `monitoringWorkers` です。
 - CPU とメモリを増やすか、同じ `PROBE_ID` と `PROBE_KEY` でプローブをもう 1 つ動かします。コピー同士でモニターを分け合います。
 
 プローブは一度に最大 `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` 台 (既定では 25 台) のネットワークデバイスをポーリングし、空きができるとすぐに次のデバイスを求めます。ポーリングできる数より多くのデバイスの時刻が来たとき、たとえば多くのデバイスが応答せず、ポーリングがタイムアウトまでかかるときに遅れます。遅れを取り戻すには:
 
 - プローブを更新します。古いプローブは 1 分に 1 回しかデバイスを求めないため、1 分あたり最大 `NETWORK_DEVICE_POLL_FETCH_LIMIT` 台 (既定では 250 台) しかポーリングしません。
-- 一度にポーリングするデバイスを増やします。`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` を引き上げてから、プローブを再起動します。セルフホストの OneUptime が動かすプローブでは、Docker Compose なら `config.env` の `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY`、Helm チャートならプローブの値の `networkDevicePollConcurrency` です。
+- 一度にポーリングするデバイスを増やします。`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` を引き上げてから、プローブを再起動します。セルフホストの OneUptime が動かすプローブでは、Docker Compose なら `config.env` の `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY`（`GLOBAL_PROBE_2_NAME` で名前を付けたプローブでは `GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY`）、Helm チャートならプローブの値の `networkDevicePollConcurrency` です。
 - CPU とメモリを増やすか、同じ `PROBE_ID` と `PROBE_KEY` でプローブをもう 1 つ動かします。コピー同士でデバイスを分け合います。
 - デバイスの一部を別のプローブに移します。
 

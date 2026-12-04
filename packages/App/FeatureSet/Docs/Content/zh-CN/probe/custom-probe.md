@@ -466,13 +466,13 @@ Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条�
 探测器一次最多检查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 个监视器（默认 10 个），一有空位就会请求更多。它在每分钟的同一时刻请求监视器；当处理到期的监视器拖到下一分钟时，它此后会在每分钟中更早的时刻请求，因此它的监视器仍会每分钟检查一次。当到期的监视器多于它能检查的数量时，例如很多检查一直运行到超时，它就会滞后。要让它赶上来：
 
 - 更新探测器。较旧的探测器每分钟只请求一次监视器，因此每分钟最多检查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 个监视器。
-- 让它一次检查更多监视器：调高 `PROBE_MONITORING_WORKERS`，然后重启探测器。对于自托管 OneUptime 运行的探测器，在 Docker Compose 中是 `config.env` 里的 `GLOBAL_PROBE_1_MONITORING_WORKERS`，在 Helm chart 中是值里该探测器的 `monitoringWorkers`。
+- 让它一次检查更多监视器：调高 `PROBE_MONITORING_WORKERS`，然后重启探测器。对于自托管 OneUptime 运行的探测器，在 Docker Compose 中是 `config.env` 里的 `GLOBAL_PROBE_1_MONITORING_WORKERS`（名称由 `GLOBAL_PROBE_2_NAME` 设定的探测器则是 `GLOBAL_PROBE_2_MONITORING_WORKERS`），在 Helm chart 中是值里该探测器的 `monitoringWorkers`。
 - 给它更多 CPU 和内存，或用相同的 `PROBE_ID` 和 `PROBE_KEY` 再运行一个副本：副本会分担它的监视器。
 
 探测器一次最多轮询 `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` 台网络设备（默认 25 台），一有空位就会请求更多。当到期的设备多于它能轮询的数量时，例如很多设备没有响应、轮询一直运行到超时，它就会滞后。要让它赶上来：
 
 - 更新探测器。旧版探测器每分钟只请求一次设备，因此每分钟最多轮询 `NETWORK_DEVICE_POLL_FETCH_LIMIT` 台设备（默认 250 台）。
-- 让它一次轮询更多设备：调高 `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`，然后重启探测器。对于自托管 OneUptime 运行的探测器，使用 Docker Compose 时是 `config.env` 中的 `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY`，使用 Helm chart 时是 values 中该探测器的 `networkDevicePollConcurrency`。
+- 让它一次轮询更多设备：调高 `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`，然后重启探测器。对于自托管 OneUptime 运行的探测器，使用 Docker Compose 时是 `config.env` 中的 `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY`（名称由 `GLOBAL_PROBE_2_NAME` 设定的探测器则是 `GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY`），使用 Helm chart 时是 values 中该探测器的 `networkDevicePollConcurrency`。
 - 给它更多 CPU 和内存，或用相同的 `PROBE_ID` 和 `PROBE_KEY` 再运行一个副本：副本会分担它的设备。
 - 把它的一部分设备移到另一个探测器。
 
