@@ -30,8 +30,11 @@ import ProbeAlarmLog, {
 } from "Common/Server/Utils/Probe/ProbeAlarmLog";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
+import CustomChannelHealthReader from "Common/Server/Utils/Notification/CustomChannelHealthReader";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import EmptyResponseData from "Common/Types/API/EmptyResponse";
+import { ServerAlertCustomChannelsSignal } from "Common/Types/CustomNotificationChannel/CustomChannelAlerts";
+import { CustomChannelHealthFact } from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
@@ -87,6 +90,10 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  * writes to Valkey (ProbeSchedulingFleetMetrics.readWorkRefusals): the
  * episode of each replica's refusal alarm (#11321). With Valkey unreadable
  * nothing is said of them this time.
+ *
+ * How the custom notification channels' pages go (#12943) is read as
+ * OneUptime Health reads it (CustomChannelHealthReader): a channel that is
+ * on and failing is told, and all of them delivering again.
  *
  * While one has been behind for minutes, every run also raises an alarm in
  * the server log (GlobalProbesBehind.getAlarmText, ProbeAlarmLog): an error
@@ -451,6 +458,27 @@ const readClickhouseBackpressure: () => Promise<ServerAlertClickhouseBackpressur
     }
   };
 
+/*
+ * The custom notification channels that are on, and how their pages go
+ * (#12943), or null when custom channels are not active or could not be
+ * read: nothing is said of them this time.
+ */
+const readCustomChannels: () => Promise<ServerAlertCustomChannelsSignal | null> =
+  async (): Promise<ServerAlertCustomChannelsSignal | null> => {
+    try {
+      const channels: Array<CustomChannelHealthFact> | null =
+        await CustomChannelHealthReader.readChannelsThatAreOn();
+
+      return channels ? { channels: channels } : null;
+    } catch (err) {
+      logger.warn(
+        "Could not read how the custom channels' pages go; master admins are told nothing of them this time.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  };
+
 export const tellMasterAdmins: (options?: {
   now?: Date;
   senders?: ServerAlertSenders;
@@ -502,20 +530,28 @@ export const tellMasterAdmins: (options?: {
   if (options?.clusterSignals !== undefined) {
     clusterSignals = options.clusterSignals;
   } else {
-    const [valkeyPressure, postgresConnections, clickhouseBackpressure]: [
+    const [
+      valkeyPressure,
+      postgresConnections,
+      clickhouseBackpressure,
+      customChannels,
+    ]: [
       ServerAlertValkeySignal | null,
       ServerAlertPostgresConnectionsSignal | null,
       ServerAlertClickhouseBackpressureSignal | null,
+      ServerAlertCustomChannelsSignal | null,
     ] = await Promise.all([
       readValkeyPressure(),
       readPostgresConnections(),
       readClickhouseBackpressure(),
+      readCustomChannels(),
     ]);
 
     clusterSignals = {
       valkeyPressure,
       postgresConnections,
       clickhouseBackpressure,
+      customChannels,
     };
   }
 

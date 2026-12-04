@@ -244,6 +244,8 @@ En besked går aldrig gennem den kanal, der stoppede, så en besked om e-mail se
 
 En besked om App-replikaerne nævner dem, siger, hvor længe de har afvist sondernes arbejde, og hvor mange sonder. At de deler arbejdet ud igen, meldes først, når ingen har afvist i en halv time, så en replika, der bliver ved med at stoppe og starte, kun meldes én gang. OneUptime-tilstand i Admin-dashboardet viser dem under **Arbejdsfordeling til sonder**, med hvornår det begyndte, i din tidszone og i dit tidsformat.
 
+A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **Admin-notifikations-e-mail** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+
 ## Fejlfinding
 
 En test-e-mail, der ikke bliver sendt, siger hvorfor. For enhver anden e-mail åbner du fanen **E-mail** under **Projektindstillinger > Notifikationer > Notifikationslogs** og vælger **Vis statusbesked** i dens række.

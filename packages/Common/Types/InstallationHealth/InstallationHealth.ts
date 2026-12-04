@@ -33,6 +33,9 @@ import {
   readProbeConfigEnvPrefix,
 } from "../Probe/ProbeReplicaDiagnostics";
 import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
+import CustomChannelHealthUtil, {
+  CustomChannelHealthFact,
+} from "../CustomNotificationChannel/CustomChannelHealth";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
   ServerSetupCheckResult,
@@ -148,6 +151,11 @@ export enum InstallationHealthFindingId {
   TlsCertificateExpiry = "tls-certificate-expiry",
   EnterpriseLicenseExpiring = "enterprise-license-expiring",
   ExtendedSendingChannelFailing = "extended-sending-channel-failing",
+  /*
+   * A custom notification channel whose pages fail (#12943):
+   * "custom-channel-failing-<id>", one finding a channel.
+   */
+  CustomChannelFailing = "custom-channel-failing",
   UpdateAvailable = "update-available",
 }
 
@@ -169,6 +177,7 @@ export enum InstallationHealthCheck {
   TlsCertificates = "tls-certificates",
   EnterpriseLicense = "enterprise-license",
   ExtendedSendingChannels = "extended-sending-channels",
+  CustomChannels = "custom-channels",
   Version = "version",
   ServerSetup = "server-setup",
 }
@@ -185,6 +194,7 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   license: string;
   whatsapp: string;
   telegram: string;
+  customChannels: string;
   setup: string;
 } = {
   postgres: "/admin/health/postgres",
@@ -197,6 +207,7 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   license: "/admin/settings/license",
   whatsapp: "/admin/settings/whatsapp",
   telegram: "/admin/settings/telegram",
+  customChannels: "/admin/settings/custom-channels",
   setup: SERVER_SETUP_ADMIN_PATHS.setup,
 };
 
@@ -572,6 +583,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Verify the {{channel}} credentials and configuration in the Admin Dashboard under Settings.",
     ),
   },
+  [InstallationHealthFindingId.CustomChannelFailing]: {
+    title: translationKey("Custom channel"),
+    words: translationKey(
+      "Pages through custom channel {{name}} have failed since {{since}} ({{reason}}), so they don't arrive.",
+    ),
+    fix: translationKey(
+      "Check the service at the channel's URL, then select Send test on the Custom Channels page in the Admin Dashboard, under Settings.",
+    ),
+  },
   [InstallationHealthFindingId.UpdateAvailable]: {
     title: translationKey("Version"),
     words: translationKey(
@@ -741,6 +761,16 @@ export const INSTALLATION_HEALTH_LICENSE_GRACE_WORDS: string = translationKey(
 // Variant wording for an Enterprise license expiring within the warning window.
 export const INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS: string =
   translationKey("The OneUptime Enterprise license expires in {{expiresIn}}.");
+
+/*
+ * Variant wording for a failing custom channel that pages everyone
+ * (#12943): every member's on-call rules page through it, and it is the
+ * fallback, so on-call pages may reach nobody - something to fix.
+ */
+export const INSTALLATION_HEALTH_CUSTOM_CHANNEL_PAGES_EVERYONE_WORDS: string =
+  translationKey(
+    "Custom channel {{name}} pages everyone, and its pages have failed since {{since}} ({{reason}}), so on-call pages may reach nobody.",
+  );
 
 /*
  * A count's two English sentences, as a PluralTemplate holds them: `other`
@@ -980,6 +1010,13 @@ export interface InstallationHealthFacts {
     | Array<InstallationHealthExtendedSendingChannel>
     | null
     | undefined;
+  /*
+   * The custom notification channels that are on, and how their pages go
+   * (#12943, CustomChannelHealthReader): null while custom channels are
+   * not active, or when they could not be read; left out by a reader that
+   * does not ask.
+   */
+  customChannels?: Array<CustomChannelHealthFact> | null | undefined;
   version: {
     current: string;
     latest: string | null;
@@ -2124,6 +2161,45 @@ export default class InstallationHealthUtil {
   }
 
   /*
+   * A custom notification channel whose pages fail (#12943), since when
+   * and why: something to fix when it pages everyone - everybody's rules
+   * page through it, and it is the fallback - and worth a look when people
+   * add it themselves. Fixed on the Custom Channels page.
+   */
+  public static customChannelFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.CustomChannelFailing
+      ];
+
+    return CustomChannelHealthUtil.getFailing(facts.customChannels).map(
+      (channel: CustomChannelHealthFact): InstallationHealthFinding => {
+        return InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.CustomChannelFailing}-${channel.id}`,
+          level: channel.pagesEveryone
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: channel.pagesEveryone
+            ? INSTALLATION_HEALTH_CUSTOM_CHANNEL_PAGES_EVERYONE_WORDS
+            : catalogue.words,
+          fix: catalogue.fix,
+          values: {
+            name: channel.name,
+            reason: channel.reason || "no answer",
+          },
+          times: channel.failingSince
+            ? { since: channel.failingSince }
+            : undefined,
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.customChannels,
+        });
+      },
+    );
+  }
+
+  /*
    * The migrations: one that failed and is still pending is something to
    * fix; pending ones alone are worth a look (they run while the app
    * starts).
@@ -2579,6 +2655,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.runtimeConfigFindings(facts),
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
+      ...InstallationHealthUtil.customChannelFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
       ...InstallationHealthUtil.probeWorkFindings(facts),
       ...InstallationHealthUtil.probeFindings(facts),

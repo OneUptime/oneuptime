@@ -1333,6 +1333,7 @@ import { ReplacePurgeBrinIndexesWithBTrees1809189500000 } from "./1809189500000-
 import { IndexDataAssetLateTables1809189510000 } from "./1809189510000-IndexDataAssetLateTables";
 import { AddProjectSenderSendingHealth1809311000000 } from "./1809311000000-AddProjectSenderSendingHealth";
 import { AddWorkspaceBrokenState1809311010000 } from "./1809311010000-AddWorkspaceBrokenState";
+import { AddCustomChannelDeliveryHealth1809311020000 } from "./1809311020000-AddCustomChannelDeliveryHealth";
 
 export default [
   InitialMigration,
@@ -2670,4 +2671,5 @@ export default [
   IndexDataAssetLateTables1809189510000,
   AddProjectSenderSendingHealth1809311000000,
   AddWorkspaceBrokenState1809311010000,
+  AddCustomChannelDeliveryHealth1809311020000,
 ];

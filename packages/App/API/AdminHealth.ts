@@ -44,6 +44,8 @@ import GreenlockUtil, {
 import ServerSendingStatus, {
   ServerExtendedChannelHealthStatus,
 } from "Common/Server/Utils/ServerSending/ServerSendingStatus";
+import CustomChannelHealthReader from "Common/Server/Utils/Notification/CustomChannelHealthReader";
+import { CustomChannelHealthFact } from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
 import ProbeService from "Common/Server/Services/ProbeService";
 import Probe, {
   ProbeConnectionStatus,
@@ -1144,6 +1146,8 @@ export interface InstallationHealthReaders {
   tlsCertificateIssues?: () => Promise<Array<InstallationHealthTlsCertificateIssue> | null>;
   enterpriseLicense?: () => Promise<InstallationHealthEnterpriseLicense | null>;
   extendedSendingChannels?: () => Promise<Array<InstallationHealthExtendedSendingChannel> | null>;
+  // The custom notification channels that are on, and how their pages go (#12943).
+  customChannels?: () => Promise<Array<CustomChannelHealthFact> | null>;
 }
 
 const MAX_FLEET_PROBES_FOR_DIAGNOSTICS: number = 200;
@@ -1658,6 +1662,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
         },
       );
     },
+  customChannels: async (): Promise<Array<CustomChannelHealthFact> | null> => {
+    return await CustomChannelHealthReader.readChannelsThatAreOn();
+  },
 };
 
 // A reader that fails answers its fallback: one datastore down must not hide the rest.
@@ -1772,6 +1779,7 @@ export async function getInstallationHealthFacts(
     tlsCertificateIssues,
     enterpriseLicense,
     extendedSendingChannels,
+    customChannels,
   ] = await Promise.all([
     isPostgresConnected
       ? readOr<JSONObject | null>(readers.migrations, null, "migrations")
@@ -1887,6 +1895,13 @@ export async function getInstallationHealthFacts(
           "extended sending channels",
         )
       : Promise.resolve(null),
+    isPostgresConnected && readers.customChannels
+      ? readOr<Array<CustomChannelHealthFact> | null>(
+          readers.customChannels,
+          null,
+          "custom channels",
+        )
+      : Promise.resolve(null),
   ]);
 
   const postgresMigrations: JSONObject | undefined = migrations?.[
@@ -1942,6 +1957,7 @@ export async function getInstallationHealthFacts(
     tlsCertificateIssues: tlsCertificateIssues,
     enterpriseLicense: enterpriseLicense,
     extendedSendingChannels: extendedSendingChannels,
+    customChannels: customChannels,
     version: {
       current: AppVersion,
       latest: latestVersion,

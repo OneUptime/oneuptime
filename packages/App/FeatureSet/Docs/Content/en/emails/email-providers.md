@@ -244,6 +244,8 @@ A message never goes through the channel that stopped, so a message about email 
 
 A message about the App replicas names them, says for how long they have refused the probes their work, and how many probes they refused. They are said to hand the work out again only once none has refused for half an hour, so a replica that keeps stopping and starting is told of once. OneUptime Health in the Admin Dashboard lists them under **Probe scheduling**, with when they began, in your time zone and on your clock.
 
+A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **Admin Notification Email** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+
 ## Troubleshooting
 
 A test email that does not go says why. For any other email, open the **Email** tab of **Project Settings > Notifications > Notification Logs** and select **View Status Message** on its row.
