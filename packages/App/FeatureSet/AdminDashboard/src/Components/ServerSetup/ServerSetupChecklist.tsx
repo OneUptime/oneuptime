@@ -28,6 +28,7 @@ import ServerSetupChecklistUtil, {
   ServerSetupChoiceKind,
   ServerSetupStatus,
 } from "Common/Types/ServerSetup/ServerSetupChecklist";
+import { SERVER_SETUP_CREDENTIALS_WORDS } from "Common/Types/ServerSetup/ServerSetupCredentialsWords";
 import { ServerTestSendAnswer } from "Common/Types/ServerSetup/ServerTestSend";
 import ServerSetUpProblem from "Common/Types/ServerSending/ServerSetUpProblem";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
@@ -355,7 +356,16 @@ export const getServerSetupRow: (data: {
 
   let status: ServerSetupRow["status"] = {
     template: ServerSetupChecklistUtil.getStatusWords(check),
-    values: { time: time },
+    values: {
+      time: time,
+      // Who refused the credentials when they were checked (#12949).
+      ...(check.isCredentialsRefused
+        ? {
+            sentThrough:
+              check.sentThrough || (translateText("The provider") as string),
+          }
+        : {}),
+    },
   };
   let isFinished: boolean = check.isFinished;
 
@@ -371,6 +381,52 @@ export const getServerSetupRow: (data: {
           reason: reason,
         },
       });
+    }
+  };
+
+  /*
+   * When a channel's credentials were last checked, without sending
+   * (#12949): taken, or why the check could not tell. A refusal is said by
+   * the status line, and what the provider said under it. SMS and calls
+   * share their Twilio account, and so one check: said once.
+   */
+  const credentialsChecked: (
+    channel: ServerSetupCheckResult["channels"][number],
+  ) => void = (channel: ServerSetupCheckResult["channels"][number]): void => {
+    if (
+      !channel.credentialsCheckedAt ||
+      channel.isCredentialsRefused ||
+      channel.state === ServerSendingState.NotSetUp
+    ) {
+      return;
+    }
+
+    const checkedAt: string = data.formatTime(channel.credentialsCheckedAt);
+    const line: ServerSetupRow["checked"][number] = channel.credentialsUnchecked
+      ? {
+          template: SERVER_SETUP_CREDENTIALS_WORDS.unchecked,
+          values: { time: checkedAt, reason: channel.credentialsUnchecked },
+        }
+      : {
+          template: SERVER_SETUP_CREDENTIALS_WORDS.accepted,
+          values: {
+            sentThrough:
+              channel.sentThrough || (translateText("The provider") as string),
+            time: checkedAt,
+          },
+        };
+
+    const isSaid: boolean = checked.some(
+      (said: ServerSetupRow["checked"][number]): boolean => {
+        return (
+          said.template === line.template &&
+          JSON.stringify(said.values) === JSON.stringify(line.values)
+        );
+      },
+    );
+
+    if (!isSaid) {
+      checked.push(line);
     }
   };
 
@@ -401,6 +457,10 @@ export const getServerSetupRow: (data: {
               }
             : { template: check.reason, values: {} },
         );
+      }
+
+      for (const channel of check.channels) {
+        credentialsChecked(channel);
       }
 
       if (check.status === ServerSetupStatus.NotSetUp) {
@@ -499,6 +559,10 @@ export const getServerSetupRow: (data: {
 
       if (check.status === ServerSetupStatus.Failing) {
         providerSaid(check.sentThrough, check.reason);
+      }
+
+      for (const channel of check.channels) {
+        credentialsChecked(channel);
       }
 
       /*

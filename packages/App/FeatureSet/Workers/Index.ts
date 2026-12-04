@@ -259,6 +259,13 @@ import "./Jobs/PushNotification/CheckExpoPushReceipts";
  * can link a Telegram account.
  */
 import "./Jobs/Telegram/PollUpdates";
+
+/*
+ * The server's own credentials - its Twilio account, mail provider,
+ * WhatsApp and Telegram - checked once a day without sending (#12949).
+ * Without it, a revoked token reads "Working" until a page fails.
+ */
+import "./Jobs/ServerSending/CheckServerCredentials";
 import "./Jobs/Workflow/TimeoutJobs";
 
 /*

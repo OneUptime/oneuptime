@@ -2586,3 +2586,131 @@ describe("a row whose messages went out and were not delivered", () => {
     expect(done!.checks[0]!.isUndelivered).toBeUndefined();
   });
 });
+
+/*
+ * #12949: a channel whose provider refused the server's credentials when
+ * they were checked, without sending, says that, and when they were
+ * checked - nothing may have been sent, so "have not gone out since" would
+ * say what did not happen.
+ */
+describe("a row whose credentials were refused when they were checked", () => {
+  const CHECKED: string = "2026-11-11T07:00:00.000Z";
+  const TWILIO_REFUSED: string =
+    "Twilio error 20003: Twilio did not accept the account's credentials.";
+
+  function refused(name: ServerSendingChannel): ServerChannelStatus {
+    return channel(name, ServerSendingState.Failing, {
+      failingSince: EARLIER,
+      lastFailure: TWILIO_REFUSED,
+      credentialsCheckedAt: CHECKED,
+      isCredentialsRefused: true,
+    });
+  }
+
+  test("SMS and calls: failing, when they were checked, and in Twilio's words", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: refused(ServerSendingChannel.SMS),
+        call: refused(ServerSendingChannel.Call),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(sms.status).toBe(ServerSetupStatus.Failing);
+    expect(sms.time).toBe(CHECKED);
+    expect(sms.reason).toBe(TWILIO_REFUSED);
+    expect(sms.sentThrough).toBe("Twilio");
+    expect(sms.isCredentialsRefused).toBe(true);
+    expect(ServerSetupChecklistUtil.getStatusWords(sms)).toBe(
+      "Failing: {{sentThrough}} refused this server's credentials when they were checked on {{time}}.",
+    );
+  });
+
+  test("Email: the same, through the mail server it names", () => {
+    const email: ServerSetupCheckResult = check(
+      freshFacts({
+        email: channel(ServerSendingChannel.Email, ServerSendingState.Failing, {
+          lastFailure:
+            "SendGrid did not accept the API key (HTTP 401): authorization required",
+          credentialsCheckedAt: CHECKED,
+          isCredentialsRefused: true,
+        }),
+        emailSentThrough: "SendGrid",
+      }),
+      ServerSetupCheckId.Email,
+    );
+
+    expect(email.status).toBe(ServerSetupStatus.Failing);
+    expect(email.time).toBe(CHECKED);
+    expect(email.isCredentialsRefused).toBe(true);
+    expect(ServerSetupChecklistUtil.getStatusWords(email)).toBe(
+      "Failing: {{sentThrough}} refused this server's credentials when they were checked on {{time}}.",
+    );
+  });
+
+  test("a channel whose sends are refused keeps the words it had, and its time", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: channel(ServerSendingChannel.SMS, ServerSendingState.Failing, {
+          credentialsCheckedAt: CHECKED,
+        }),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(sms.time).toBe(EARLIER);
+    expect(sms.isCredentialsRefused).toBeUndefined();
+    expect(ServerSetupChecklistUtil.getStatusWords(sms)).toBe(
+      "Failing: SMS or calls have not gone out since {{time}}.",
+    );
+  });
+
+  test("a browser reads it back as it was said, with when each channel was checked; on a row that does not fail, it is not read", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: refused(ServerSendingChannel.SMS),
+        call: refused(ServerSendingChannel.Call),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(JSON.stringify({ checks: [sms] })),
+      );
+
+    expect(read!.checks[0]!.isCredentialsRefused).toBe(true);
+    expect(read!.checks[0]!.time).toBe(CHECKED);
+    expect(
+      read!.checks[0]!.channels.map(
+        (status: ServerSetupCheckResult["channels"][number]) => {
+          return [
+            status.channel,
+            status.credentialsCheckedAt,
+            status.isCredentialsRefused,
+          ];
+        },
+      ),
+    ).toEqual([
+      [ServerSendingChannel.SMS, CHECKED, true],
+      [ServerSendingChannel.Call, CHECKED, true],
+    ]);
+
+    const done: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(
+          JSON.stringify({
+            checks: [
+              {
+                ...check(finishedFacts(), ServerSetupCheckId.SmsAndCalls),
+                isCredentialsRefused: true,
+              },
+            ],
+          }),
+        ),
+      );
+
+    expect(done!.checks[0]!.status).toBe(ServerSetupStatus.Done);
+    expect(done!.checks[0]!.isCredentialsRefused).toBeUndefined();
+  });
+});

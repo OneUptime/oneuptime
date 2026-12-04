@@ -1875,6 +1875,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
               : null,
             // Since when it fails, for Admin Health and the doctor (#12951).
             failingSince: entry.failingSince,
+            // Refused when its credentials were last checked (#12949).
+            isCredentialsRefused: entry.isCredentialsRefused === true,
+            credentialsCheckedAt: entry.credentialsCheckedAt || null,
           };
         },
       );

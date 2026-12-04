@@ -33,6 +33,7 @@ import {
   ServerSendingState,
 } from "../../../Types/ServerSending/ServerSendingStatus";
 import { SERVER_SETUP_CHECKED_WORDS } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import { SERVER_SETUP_CREDENTIALS_WORDS } from "../../../Types/ServerSetup/ServerSetupCredentialsWords";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import API from "../../../UI/Utils/API/API";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
@@ -339,6 +340,106 @@ describe("what the card says, by where the channel stands", () => {
       },
     ]);
   });
+
+  /*
+   * #12949: when the credentials were last checked, without sending -
+   * refused, the status line says so and when; taken, or a check that
+   * could not tell, a line under it.
+   */
+  test("refused when the credentials were checked: failing, when they were checked, and what Telegram said", () => {
+    const refusal: string =
+      "Telegram did not accept the bot token (HTTP 401: Unauthorized).";
+
+    expect(
+      getServerMessagingChannelStatusLines(
+        status(
+          ServerExtendedSendingChannel.Telegram,
+          ServerSendingState.Failing,
+          {
+            failingSince: EARLIER,
+            lastFailure: refusal,
+            credentialsCheckedAt: LATER,
+            isCredentialsRefused: true,
+          },
+        ),
+      ),
+    ).toEqual({
+      isFinished: false,
+      isFailing: true,
+      status: {
+        template: SERVER_SETUP_CREDENTIALS_WORDS.refused,
+        values: {
+          sentThrough: "Telegram",
+          time: formatServerSetupTime(LATER),
+        },
+      },
+      checked: [
+        {
+          template: SERVER_SETUP_CHECKED_WORDS.providerSaid,
+          values: { sentThrough: "Telegram", reason: refusal },
+        },
+      ],
+    });
+  });
+
+  test("working, and the credentials taken when they were last checked", () => {
+    expect(
+      getServerMessagingChannelStatusLines({
+        ...WHATSAPP_WORKING,
+        credentialsCheckedAt: LATER,
+      }).checked,
+    ).toEqual([
+      {
+        template: SERVER_MESSAGING_CHANNEL_STATUS_WORDS.acceptedOn,
+        values: {
+          channel: "WhatsApp",
+          time: formatServerSetupTime(EARLIER),
+        },
+      },
+      {
+        template: SERVER_SETUP_CREDENTIALS_WORDS.accepted,
+        values: {
+          sentThrough: "WhatsApp",
+          time: formatServerSetupTime(LATER),
+        },
+      },
+    ]);
+  });
+
+  test("set up and not tried yet, and a check that could not tell: still untested, and why the check could not tell", () => {
+    const why: string =
+      "Meta answered the check with HTTP 403: Meta error 200: Permissions error";
+    const lines: ReturnType<typeof getServerMessagingChannelStatusLines> =
+      getServerMessagingChannelStatusLines(
+        status(
+          ServerExtendedSendingChannel.WhatsApp,
+          ServerSendingState.Untested,
+          { credentialsCheckedAt: LATER, credentialsUnchecked: why },
+        ),
+      );
+
+    expect(lines.status.template).toBe(
+      SERVER_MESSAGING_CHANNEL_STATUS_WORDS.untested,
+    );
+    expect(lines.checked).toEqual([
+      {
+        template: SERVER_SETUP_CREDENTIALS_WORDS.unchecked,
+        values: { time: formatServerSetupTime(LATER), reason: why },
+      },
+    ]);
+  });
+
+  test("not set up: says nothing of a check", () => {
+    expect(
+      getServerMessagingChannelStatusLines(
+        status(
+          ServerExtendedSendingChannel.Telegram,
+          ServerSendingState.NotSetUp,
+          { credentialsCheckedAt: LATER },
+        ),
+      ).checked,
+    ).toEqual([]);
+  });
 });
 
 describe("the answer, as a browser reads it", () => {
@@ -378,6 +479,58 @@ describe("the answer, as a browser reads it", () => {
     });
   });
 
+  test("keeps when the credentials were checked and what was found; a refusal only of a channel that fails (#12949)", () => {
+    const refused: ServerMessagingChannelStatus = status(
+      ServerExtendedSendingChannel.Telegram,
+      ServerSendingState.Failing,
+      {
+        failingSince: LATER,
+        lastFailure: "Unauthorized",
+        credentialsCheckedAt: LATER,
+        isCredentialsRefused: true,
+      },
+    );
+    const unchecked: ServerMessagingChannelStatus = status(
+      ServerExtendedSendingChannel.WhatsApp,
+      ServerSendingState.Working,
+      {
+        lastWorkedAt: EARLIER,
+        credentialsCheckedAt: LATER,
+        credentialsUnchecked: "Meta did not answer within 20 seconds.",
+      },
+    );
+
+    expect(
+      parseServerMessagingChannelStatusAnswer(
+        JSON.parse(JSON.stringify({ channels: [refused, unchecked] })),
+      ),
+    ).toEqual({ channels: [refused, unchecked] });
+
+    expect(
+      parseServerMessagingChannelStatusAnswer({
+        channels: [
+          {
+            ...WHATSAPP_WORKING,
+            credentialsCheckedAt: "not a time",
+            credentialsUnchecked: "no time, no reason",
+            isCredentialsRefused: true,
+          },
+          {
+            ...WHATSAPP_WORKING,
+            credentialsCheckedAt: LATER,
+            credentialsUnchecked: null,
+            isCredentialsRefused: true,
+          },
+        ],
+      }),
+    ).toEqual({
+      channels: [
+        WHATSAPP_WORKING,
+        { ...WHATSAPP_WORKING, credentialsCheckedAt: LATER },
+      ],
+    });
+  });
+
   test("is none when it is not an answer at all", () => {
     expect(parseServerMessagingChannelStatusAnswer(null)).toBeNull();
     expect(
@@ -393,9 +546,11 @@ describe("in every language the Admin Dashboard speaks", () => {
     (language: string) => {
       const locale: Locale = readLocale(language);
 
-      for (const words of Object.values(
-        SERVER_MESSAGING_CHANNEL_STATUS_WORDS,
-      )) {
+      for (const words of [
+        ...Object.values(SERVER_MESSAGING_CHANNEL_STATUS_WORDS),
+        // What the card says of the last check of the credentials (#12949).
+        ...Object.values(SERVER_SETUP_CREDENTIALS_WORDS),
+      ]) {
         expect({ language, words, has: typeof locale[words] }).toEqual({
           language,
           words,

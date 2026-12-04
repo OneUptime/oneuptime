@@ -1393,6 +1393,15 @@ export const INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS: string =
   );
 
 /*
+ * Variant wording for a messaging channel whose credentials were refused
+ * when they were last checked, without sending ({{checkedAt}}, #12949).
+ */
+export const INSTALLATION_HEALTH_MESSAGING_CHANNEL_CREDENTIALS_REFUSED_WORDS: string =
+  translationKey(
+    "{{channel}} refused this server's credentials when they were checked on {{checkedAt}}: {{error}}",
+  );
+
+/*
  * The fix of an address mismatch (#12777) on a server that can tell how it
  * was installed (ServerInstallKind): its own settings, and how to apply them.
  */
@@ -1694,6 +1703,13 @@ export interface InstallationHealthExtendedSendingChannel {
   lastFailure?: string | null | undefined;
   // Since when it fails, ISO (#12951). Left out by a server from before it.
   failingSince?: string | null | undefined;
+  /*
+   * Failing because the credentials were refused when they were last
+   * checked, and when that was, ISO (#12949). Left out by a server from
+   * before it.
+   */
+  isCredentialsRefused?: boolean | undefined;
+  credentialsCheckedAt?: string | null | undefined;
 }
 
 // The facts the server reads to answer.
@@ -3340,20 +3356,37 @@ export default class InstallationHealthUtil {
           ? entry.failingSince
           : null;
 
+      /*
+       * The credentials refused when they were last checked (#12949): when
+       * that was, in the reader's zone, rather than since when.
+       */
+      const checkedAt: string | null =
+        entry.isCredentialsRefused &&
+        entry.credentialsCheckedAt &&
+        !Number.isNaN(new Date(entry.credentialsCheckedAt).getTime())
+          ? entry.credentialsCheckedAt
+          : null;
+
       findings.push(
         InstallationHealthUtil.finding({
           id: `${InstallationHealthFindingId.ExtendedSendingChannelFailing}-${key}`,
           level: InstallationHealthLevel.Warn,
           title: catalogue.title,
-          words: since
-            ? INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS
-            : catalogue.words,
+          words: checkedAt
+            ? INSTALLATION_HEALTH_MESSAGING_CHANNEL_CREDENTIALS_REFUSED_WORDS
+            : since
+              ? INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS
+              : catalogue.words,
           fix: catalogue.fix,
           values: {
             channel: displayChannel,
             error: entry.lastFailure?.trim() || "Unknown error.",
           },
-          ...(since ? { times: { since: since } } : {}),
+          ...(checkedAt
+            ? { times: { checkedAt: checkedAt } }
+            : since
+              ? { times: { since: since } }
+              : {}),
           adminPath: adminPath,
         }),
       );
