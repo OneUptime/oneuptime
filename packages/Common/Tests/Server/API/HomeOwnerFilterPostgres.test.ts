@@ -508,7 +508,8 @@ describePostgres(
     ): Promise<void> => {
       await insertRow("User", {
         _id: reader.userId,
-        name: reader.name,
+        // A person's name is at most 50 characters; the role says who they are.
+        name: "Home reader",
         email: `${reader.userId.toString()}@example.com`,
         slug: reader.userId.toString(),
         version: 1,
@@ -556,11 +557,11 @@ describePostgres(
     ): Promise<ObjectID> => {
       const id: ObjectID = ObjectID.generate();
 
+      // A slug, where the table has one, is filled in as every required column is.
       await insertRow(table, {
         _id: id,
         projectId: projectId,
         name: name,
-        slug: `${name.toLowerCase()}-${id.toString()}`,
         color: "#16a34a",
         isArchived: false,
         version: 1,
@@ -624,11 +625,11 @@ describePostgres(
       const id: ObjectID = ObjectID.generate();
       const inProject: ObjectID = data.inProject || projectId;
 
+      // A slug, where the kind has one, is filled in as every required column is.
       await insertRow(data.kind.table, {
         _id: id,
         projectId: inProject,
         [data.kind.nameColumn]: data.name,
-        slug: `${data.name.toLowerCase().split(" ").join("-")}-${id.toString()}`,
         version: 1,
         ...data.columns,
       });
@@ -1111,7 +1112,9 @@ describePostgres(
 
     afterEach(() => {
       // Only this suite's own: the harness's mocks stay until tearDown.
-      jest.mocked(ProjectUtil.getCurrentProjectId).mockRestore();
+      if (jest.isMockFunction(ProjectUtil.getCurrentProjectId)) {
+        jest.mocked(ProjectUtil.getCurrentProjectId).mockRestore();
+      }
     });
 
     afterAll(async () => {
@@ -1229,7 +1232,11 @@ describePostgres(
         ].sort(),
       );
 
-      // The state lists, read first, are the project's.
+      /*
+       * The state lists, read first, are the project's. The maintenance
+       * states once: what is in progress and what is coming up are found in
+       * the same list, which the list cache hands to both.
+       */
       expect(
         home.reads
           .filter((read: ListRequest): boolean => {
@@ -1243,8 +1250,6 @@ describePostgres(
         [
           pathOf(IncidentState),
           pathOf(AlertState),
-          // In progress and waiting to start: one list, read once each.
-          pathOf(ScheduledMaintenanceState),
           pathOf(ScheduledMaintenanceState),
         ].sort(),
       );
