@@ -64,6 +64,13 @@ const HANDLES_ARCHIVED: Array<string> = [
  * itself: it searches them on the server as it is typed in, through
  * Common's useLabelSearch (#10646), by name alone, so a label still on a
  * monitor finds it, archived or not, as it did.
+ *
+ * An incident's and an alert's page no longer read their project's states
+ * themselves either: they take them from IncidentStateUtil's and
+ * AlertStateUtil's getIncidentStatesToDraw / getAlertStatesToDraw, through
+ * the cache, and hand them to the header (#12443). Those read the archive
+ * switch too, so the header's state menu still leaves archived states out
+ * - which is why neither util is listed here any more.
  */
 const READS_EVERY_VALUE: Record<string, string> = {
   "Components/Postmortem/Document/usePostmortemIncidentFacts.ts":
@@ -101,8 +108,6 @@ const READS_EVERY_VALUE: Record<string, string> = {
   "Pages/Alerts/EpisodeView/Index.tsx":
     "works out an episode's times from its state timeline",
   "Pages/Alerts/View/Incidents.tsx": "shows the states of an alert's incidents",
-  "Pages/Alerts/View/Index.tsx":
-    "works out an alert's times from its state timeline",
   "Pages/Incidents/EpisodeCreate.tsx":
     "an episode's role cards are drawn by the role picker, which leaves archived roles out (getPickableIncidentRoleChoices)",
   "Pages/Incidents/EpisodeView/Incidents.tsx":
@@ -110,16 +115,10 @@ const READS_EVERY_VALUE: Record<string, string> = {
   "Pages/Incidents/EpisodeView/Index.tsx":
     "works out an episode's times from its state timeline",
   "Pages/Incidents/View/Alerts.tsx": "shows the states of an incident's alerts",
-  "Pages/Incidents/View/Index.tsx":
-    "works out an incident's times from its state timeline",
   "Pages/MonitorGroup/View/Index.tsx":
     "works out a group's status from the statuses its monitors are in",
   "Pages/ScheduledMaintenanceEvents/View/Index.tsx":
     "works out an event's times from its state timeline",
-  "Utils/AlertState.ts":
-    "the project's states in order, for where a record is and has been",
-  "Utils/IncidentState.ts":
-    "the project's states in order, for where a record is and has been",
   "Utils/ScheduledMaintenanceState.ts":
     "the project's states in order, for where a record is and has been",
 };

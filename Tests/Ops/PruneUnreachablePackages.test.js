@@ -55,6 +55,17 @@
  *    unreached package goes with the dependency only it needed and the
  *    development packages, a reached package keeps a dependency of its own
  *    the walk never saw used, and nothing is downloaded.
+ *  - --source, on a program compiled by Precompile.js's own compileFiles():
+ *    every compiled module of the folder the program never loads goes - its
+ *    TypeScript, JavaScript and source map - with the folders that leaves
+ *    empty, and the program runs as before. A module its JavaScript requires
+ *    for a decorated property's type, which esbuild drops from the
+ *    TypeScript, stays: the JavaScript is walked too, and without that
+ *    module the program does not run. What only that walk reads is checked
+ *    for computed loads. Hand-written JavaScript, declaration files, data,
+ *    templates, images and packages stay. It refuses a folder the walks read
+ *    nothing in, an entry with no JavaScript beside it and a folder that is
+ *    not there, and refusing changes nothing.
  *  - The real programs, where their packages are installed (a developer's
  *    checkout, and for the sidecar Ops Config Test's ingress-prune job, which
  *    installs them and sets RUN_REAL_SIDECAR_PRUNE_TESTS=1 so its walk fails
@@ -83,14 +94,20 @@ const typescript = require("typescript");
 const {
   NOT_CODE,
   PROCESS_STARTS,
+  REQUIRE_EXTENSIONS,
+  compiledEntryOf,
   computedImportsIn,
   directorySize,
   findComputedImports,
+  moduleOf,
   packageDirectoryOf,
   parseArguments,
   pruneUnreachablePackages,
   reachedPackagesNothingKeeps,
+  removeModules,
+  typeScriptOf,
   unreachedDependencies,
+  unreachedModules,
   walkImports,
   withDependencies,
   withoutDependencies,
@@ -361,6 +378,7 @@ describe("parseArguments", () => {
       entries: ["/usr/src/app/Index.ts"],
       entryLoaders: [],
       packageDirectory: "/usr/src/Common",
+      sourceDirectories: [],
       dryRun: false,
     });
     expect(
@@ -370,8 +388,39 @@ describe("parseArguments", () => {
       entries: [path.resolve("b")],
       entryLoaders: [],
       packageDirectory: path.resolve("a"),
+      sourceDirectories: [],
       dryRun: true,
     });
+  });
+
+  test("reads every --source, in order and once each", () => {
+    expect(
+      parseArguments([
+        "--entry",
+        "/usr/src/app/Index.ts",
+        "--source",
+        "/usr/src/Common",
+        "--package",
+        "/usr/src/Common",
+        "--source",
+        "app",
+        "--source",
+        "/usr/src/Common",
+      ]),
+    ).toEqual({
+      entry: "/usr/src/app/Index.ts",
+      entries: ["/usr/src/app/Index.ts"],
+      entryLoaders: [],
+      packageDirectory: "/usr/src/Common",
+      sourceDirectories: ["/usr/src/Common", path.resolve("app")],
+      dryRun: false,
+    });
+    expect(() => {
+      return parseArguments(["--entry", "x", "--package", "y", "--source"]);
+    }).toThrow("--source needs a value");
+    expect(() => {
+      return parseArguments(["--entry", "x", "--source", "--package", "y"]);
+    }).toThrow("--source needs a value");
   });
 
   test("reads every --entry and --entry-loader, in order and once each; the first entry is the entry", () => {
@@ -406,6 +455,7 @@ describe("parseArguments", () => {
         "/usr/src/Common/Starter.ts",
       ],
       packageDirectory: "/usr/src/Common",
+      sourceDirectories: [],
       dryRun: false,
     });
   });
@@ -1873,6 +1923,655 @@ describe("several entries and entry loaders", () => {
     ).rejects.toThrow(
       `The entry point ${path.join(root, "shared", "Gone.cjs")} does not exist`,
     );
+  });
+});
+
+/*
+ * A program laid out as an image's build stage leaves it after
+ * Common/Server/Utils/TsNode/Precompile.js: app/ imports shared/, a linked
+ * local package, as the probe imports Common, and beside every TypeScript file
+ * are the JavaScript and source map Precompile.js wrote, compiled here by its
+ * own compileFiles() with what the images' tsconfigs turn on (decorators, and
+ * the design:type metadata TypeORM's entities read).
+ *
+ * Model.ts names Kind only as its decorated property's type. esbuild, reading
+ * the TypeScript, drops that import as a type's; TypeScript keeps it for the
+ * metadata, so Model.js requires ./Kind: the probe's models require four of
+ * Common's modules so. Index.ts imports Store by its package name, which goes
+ * through node_modules, where esbuild reads JavaScript before TypeScript: the
+ * walk of the TypeScript reads Store.js (as it reads the Common modules the
+ * probe's own files import), and Store's relative import of ./Model the
+ * TypeScript, as the probe's models are read. What else is in shared/:
+ * modules nothing imports (one a
+ * page in folders of its own, one beside a JSON file that stays), a
+ * declaration file, hand-written JavaScript, files code reads rather than
+ * requires, a TypeScript file whose JavaScript Precompile.js did not write
+ * (no map: somebody else's, as in a folder it skips), and packages with
+ * TypeScript of their own.
+ */
+const PRECOMPILE = path.join(
+  REPO_ROOT,
+  "packages",
+  "Common",
+  "Server",
+  "Utils",
+  "TsNode",
+  "Precompile.js",
+);
+
+function compiledProgram() {
+  const root = temporaryDirectory("prune-source-");
+  writeTree(root, {
+    // What esbuild reads of the images' tsconfigs.
+    "tsconfig.json": {
+      compilerOptions: {
+        experimentalDecorators: true,
+        emitDecoratorMetadata: true,
+        jsx: "react",
+        esModuleInterop: true,
+      },
+    },
+    "app/package.json": packageJson("app"),
+    "app/Index.ts": [
+      'import { makeModel } from "shared/Store";',
+      'import { greet } from "shared/Greeting";',
+      'import list from "shared/Data/list.json";',
+      "export const later = (): Promise<unknown> => {",
+      '  return import("shared/Later");',
+      "};",
+      "const model = makeModel();",
+      "later().then((loaded: unknown) => {",
+      "  console.log(",
+      "    JSON.stringify({",
+      "      greeting: greet(),",
+      '      kind: model.kind || "none",',
+      "      list,",
+      "      later: (loaded as { default: string }).default,",
+      "    }),",
+      "  );",
+      "});",
+      "",
+    ].join("\n"),
+    "shared/package.json": packageJson("shared"),
+    "shared/Decorators.ts": [
+      "export const Column = (): PropertyDecorator => {",
+      "  return (): void => {};",
+      "};",
+      "",
+    ].join("\n"),
+    "shared/Kind.ts": [
+      "enum Kind {",
+      '  Plain = "plain",',
+      "}",
+      "export default Kind;",
+      "",
+    ].join("\n"),
+    "shared/Model.ts": [
+      'import { Column } from "./Decorators";',
+      'import Kind from "./Kind";',
+      "export default class Model {",
+      "  @Column()",
+      "  public kind?: Kind = undefined;",
+      "}",
+      "",
+    ].join("\n"),
+    "shared/Store.ts": [
+      'import Model from "./Model";',
+      "export const makeModel = (): Model => {",
+      "  return new Model();",
+      "};",
+      "",
+    ].join("\n"),
+    "shared/Greeting/index.ts": [
+      'import alpha from "alpha";',
+      "export const greet = (): string => {",
+      "  return `hello ${alpha}`;",
+      "};",
+      "",
+    ].join("\n"),
+    "shared/Later.ts": 'export default "later";\n',
+    "shared/Unused.ts": 'import gamma from "gamma";\nexport default gamma;\n',
+    "shared/Ui/Pages/Page.tsx": [
+      "export const Page = (): unknown => {",
+      "  return <div>page</div>;",
+      "};",
+      "",
+    ].join("\n"),
+    "shared/Partly/Lonely.ts": "export default 1;\n",
+    "shared/Partly/kept.json": "{}\n",
+    "shared/Types.d.ts": "export declare const typed: number;\n",
+    "shared/Handwritten.js": 'module.exports = "by hand";\n',
+    "shared/Static/logo.png": "not really an image",
+    "shared/Templates/mail.ejs": "<p><%= name %></p>\n",
+    "shared/Data/list.json": ["one"],
+    "shared/Fixtures/Sample.ts": "export default 1;\n",
+    "shared/Fixtures/Sample.js": 'module.exports = "somebody else\'s";\n',
+    "shared/node_modules/alpha/package.json": packageJson("alpha", {
+      main: "index.js",
+    }),
+    "shared/node_modules/alpha/index.js": 'module.exports = "alpha";\n',
+    "shared/node_modules/alpha/src/index.ts": 'export default "alpha";\n',
+    "shared/node_modules/gamma/package.json": packageJson("gamma", {
+      main: "index.js",
+    }),
+    "shared/node_modules/gamma/index.js": 'module.exports = "gamma";\n',
+    "shared/node_modules/gamma/src/index.ts": 'export default "gamma";\n',
+  });
+  fs.writeFileSync(
+    path.join(root, "shared", "package.json"),
+    JSON.stringify(
+      {
+        ...packageJson("shared"),
+        dependencies: { alpha: "^1.0.0", gamma: "^1.0.0" },
+      },
+      null,
+      2,
+    ),
+  );
+  fs.mkdirSync(path.join(root, "app", "node_modules"));
+  fs.symlinkSync(
+    path.join(root, "shared"),
+    path.join(root, "app", "node_modules", "shared"),
+    "dir",
+  );
+
+  const { compileFiles } = require(PRECOMPILE);
+  const compiled = [
+    "app/Index.ts",
+    "shared/Decorators.ts",
+    "shared/Kind.ts",
+    "shared/Model.ts",
+    "shared/Store.ts",
+    "shared/Greeting/index.ts",
+    "shared/Later.ts",
+    "shared/Unused.ts",
+    "shared/Ui/Pages/Page.tsx",
+    "shared/Partly/Lonely.ts",
+  ].map((file) => {
+    return path.join(root, file);
+  });
+  const result = compileFiles(
+    typescript,
+    compiled,
+    {
+      module: typescript.ModuleKind.CommonJS,
+      target: typescript.ScriptTarget.ES2018,
+      jsx: typescript.JsxEmit.React,
+      esModuleInterop: true,
+      experimentalDecorators: true,
+      emitDecoratorMetadata: true,
+      sourceMap: true,
+      inlineSources: false,
+      removeComments: true,
+    },
+    [],
+  );
+  if (result.failures.length > 0) {
+    throw new Error(result.failures.join("\n"));
+  }
+  return root;
+}
+
+// Every file under a folder, packages left out, as sorted relative paths.
+function filesUnder(directory) {
+  const found = [];
+  const pending = [directory];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== "node_modules") {
+          pending.push(full);
+        }
+      } else {
+        found.push(path.relative(directory, full).split(path.sep).join("/"));
+      }
+    }
+  }
+  return found.sort();
+}
+
+// Runs the compiled program as an image runs it: its JavaScript, with node.
+function runCompiled(root) {
+  return spawnSync(process.execPath, [path.join(root, "app", "Index.js")], {
+    cwd: path.join(root, "app"),
+    encoding: "utf8",
+  });
+}
+
+const RAN = {
+  greeting: "hello alpha",
+  kind: "none",
+  list: ["one"],
+  later: "later",
+};
+
+describe("--source: the compiled modules the program never loads go", () => {
+  function npmPruneThatRemoves(directories) {
+    const calls = [];
+    const run = (command, args, options) => {
+      calls.push({ command, args, cwd: options.cwd });
+      for (const directory of directories) {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    };
+    return { calls, run };
+  }
+
+  function pruneOptions(root, extra = {}) {
+    return {
+      entries: [path.join(root, "app", "Index.ts")],
+      packageDirectory: path.join(root, "shared"),
+      sourceDirectories: [path.join(root, "shared")],
+      esbuild,
+      typescript,
+      log: () => {},
+      ...extra,
+    };
+  }
+
+  // What stays of shared/ (packages left out) when the program is pruned.
+  const KEPT = [
+    "Data/list.json",
+    "Decorators.js",
+    "Decorators.js.map",
+    "Decorators.ts",
+    "Fixtures/Sample.js",
+    "Greeting/index.js",
+    "Greeting/index.js.map",
+    "Greeting/index.ts",
+    "Handwritten.js",
+    "Kind.js",
+    "Kind.js.map",
+    "Kind.ts",
+    "Later.js",
+    "Later.js.map",
+    "Later.ts",
+    "Model.js",
+    "Model.js.map",
+    "Model.ts",
+    "Partly/kept.json",
+    "Static/logo.png",
+    "Store.js",
+    "Store.js.map",
+    "Store.ts",
+    "Templates/mail.ejs",
+    "Types.d.ts",
+    "package.json",
+  ];
+
+  test("the fixture runs, and its Model.js requires the Kind its TypeScript names only as a type, which only a walk of the JavaScript reads", async () => {
+    const root = compiledProgram();
+    expect(runCompiled(root).stdout.trim()).toBe(JSON.stringify(RAN));
+    expect(
+      fs.readFileSync(path.join(root, "shared", "Model.js"), "utf8"),
+    ).toContain('require("./Kind")');
+
+    const fromTypeScript = await walkImports({
+      entries: [path.join(root, "app", "Index.ts")],
+      esbuild,
+    });
+    const fromJavaScript = await walkImports({
+      entries: [path.join(root, "app", "Index.js")],
+      esbuild,
+      resolveExtensions: REQUIRE_EXTENSIONS,
+    });
+    const relative = (files) => {
+      return files.map((file) => {
+        return path.relative(root, file).split(path.sep).join("/");
+      });
+    };
+    expect(relative(fromTypeScript.ownFiles)).toEqual([
+      "app/Index.ts",
+      "shared/Data/list.json",
+      "shared/Decorators.ts",
+      "shared/Greeting/index.js",
+      "shared/Later.js",
+      "shared/Model.ts",
+      "shared/Store.js",
+    ]);
+    expect(relative(fromJavaScript.ownFiles)).toEqual([
+      "app/Index.js",
+      "shared/Data/list.json",
+      "shared/Decorators.js",
+      "shared/Greeting/index.js",
+      "shared/Kind.js",
+      "shared/Later.js",
+      "shared/Model.js",
+      "shared/Store.js",
+    ]);
+    expect(relativeTo(root, fromJavaScript.reached)).toEqual(
+      relativeTo(root, fromTypeScript.reached),
+    );
+
+    // A prune that went by the TypeScript alone would have taken Kind.
+    for (const file of ["Kind.ts", "Kind.js", "Kind.js.map"]) {
+      fs.rmSync(path.join(root, "shared", file));
+    }
+    const broken = runCompiled(root);
+    expect(broken.status).not.toBe(0);
+    expect(broken.stderr).toContain("Cannot find module './Kind'");
+  });
+
+  test("removes the TypeScript, JavaScript and source map of every compiled module nothing loads, and the folders that leaves empty; the program runs as before", async () => {
+    const root = compiledProgram();
+    const shared = path.join(root, "shared");
+    const appBefore = filesUnder(path.join(root, "app"));
+    const npm = npmPruneThatRemoves([
+      path.join(shared, "node_modules", "gamma"),
+    ]);
+    const lines = [];
+    const result = await pruneUnreachablePackages(
+      pruneOptions(root, {
+        run: npm.run,
+        log: (line) => {
+          lines.push(line);
+        },
+      }),
+    );
+
+    expect(filesUnder(shared)).toEqual(KEPT);
+    expect(fs.existsSync(path.join(shared, "Ui"))).toBe(false);
+    // The program's own folder is not a source folder here: all of it stays.
+    expect(filesUnder(path.join(root, "app"))).toEqual(appBefore);
+    // A package's TypeScript is the package's.
+    expect(
+      fs.existsSync(
+        path.join(shared, "node_modules", "alpha", "src", "index.ts"),
+      ),
+    ).toBe(true);
+    expect(runCompiled(root).stdout.trim()).toBe(JSON.stringify(RAN));
+
+    expect(result.removed).toEqual(["gamma"]);
+    expect(result.loadedOnlyAsCompiled).toEqual([path.join(shared, "Kind.js")]);
+    expect(result.sources).toHaveLength(1);
+    expect(result.sources[0].directory).toBe(shared);
+    expect(result.sources[0].modules).toBe(10);
+    expect(result.sources[0].unreached).toEqual([
+      {
+        module: path.join(shared, "Fixtures", "Sample"),
+        files: [path.join(shared, "Fixtures", "Sample.ts")],
+      },
+      {
+        module: path.join(shared, "Partly", "Lonely"),
+        files: ["Lonely.js", "Lonely.js.map", "Lonely.ts"].map((file) => {
+          return path.join(shared, "Partly", file);
+        }),
+      },
+      {
+        module: path.join(shared, "Ui", "Pages", "Page"),
+        files: ["Page.js", "Page.js.map", "Page.tsx"].map((file) => {
+          return path.join(shared, "Ui", "Pages", file);
+        }),
+      },
+      {
+        module: path.join(shared, "Unused"),
+        files: ["Unused.js", "Unused.js.map", "Unused.ts"].map((file) => {
+          return path.join(shared, file);
+        }),
+      },
+    ]);
+    expect(result.sources[0].bytes).toBeGreaterThan(0);
+    expect(npm.calls).toHaveLength(1);
+
+    const log = lines.join("\n");
+    expect(log).toContain(
+      `walked again from the JavaScript the program runs, as require() resolves names, it reaches 1 installed packages through 8 of its own files. Only that walk reads 1 of those files (${path.join(shared, "Kind.js")}) and reaches 0 of the packages (none): they stay too.`,
+    );
+    expect(log).toContain(
+      `the program loads 6 of the 10 compiled modules in ${shared}; the TypeScript, JavaScript and source maps of the other 4 go: `,
+    );
+    expect(log).toContain(
+      `removed 10 files (0 MB) and the 2 folders that left empty from ${shared}.`,
+    );
+  });
+
+  test("--dry-run says what would go and removes nothing", async () => {
+    const root = compiledProgram();
+    const shared = path.join(root, "shared");
+    const before = filesUnder(shared);
+    const npm = npmPruneThatRemoves([]);
+    const lines = [];
+    const result = await pruneUnreachablePackages(
+      pruneOptions(root, {
+        dryRun: true,
+        run: npm.run,
+        log: (line) => {
+          lines.push(line);
+        },
+      }),
+    );
+    expect(
+      result.sources[0].unreached.map((item) => {
+        return path.relative(shared, item.module).split(path.sep).join("/");
+      }),
+    ).toEqual(["Fixtures/Sample", "Partly/Lonely", "Ui/Pages/Page", "Unused"]);
+    expect(lines.join("\n")).toContain(
+      "the TypeScript, JavaScript and source maps of the other 4 would go: ",
+    );
+    expect(filesUnder(shared)).toEqual(before);
+    expect(npm.calls).toEqual([]);
+  });
+
+  test("the files only the walk of the JavaScript reads are checked for computed loads, in their TypeScript", async () => {
+    const root = compiledProgram();
+    const kind = path.join(root, "shared", "Kind.ts");
+    fs.writeFileSync(
+      kind,
+      [
+        "enum Kind {",
+        '  Plain = "plain",',
+        "}",
+        "export const load = (name: string): unknown => {",
+        "  return require(name);",
+        "};",
+        "export default Kind;",
+        "",
+      ].join("\n"),
+    );
+    for (const file of ["Kind.js", "Kind.js.map"]) {
+      fs.rmSync(path.join(root, "shared", file));
+    }
+    const { compileFiles } = require(PRECOMPILE);
+    compileFiles(
+      typescript,
+      [kind],
+      {
+        module: typescript.ModuleKind.CommonJS,
+        target: typescript.ScriptTarget.ES2018,
+        sourceMap: true,
+      },
+      [],
+    );
+    const before = filesUnder(path.join(root, "shared"));
+    const npm = npmPruneThatRemoves([]);
+
+    // Without --source, the walk of the TypeScript never reads Kind.ts.
+    await expect(
+      pruneUnreachablePackages(
+        pruneOptions(root, {
+          sourceDirectories: [],
+          dryRun: true,
+          run: npm.run,
+        }),
+      ),
+    ).resolves.toBeDefined();
+    await expect(
+      pruneUnreachablePackages(pruneOptions(root, { run: npm.run })),
+    ).rejects.toThrow(`  ${kind}:5: require(name)`);
+    expect(npm.calls).toEqual([]);
+    expect(filesUnder(path.join(root, "shared"))).toEqual(before);
+  });
+
+  test("refuses a source folder the walks read nothing in, which would go whole, and changes nothing", async () => {
+    const root = compiledProgram();
+    writeTree(root, { "other/Alone.ts": "export default 1;\n" });
+    const other = path.join(root, "other");
+    const before = filesUnder(root);
+    const npm = npmPruneThatRemoves([]);
+    await expect(
+      pruneUnreachablePackages(
+        pruneOptions(root, { sourceDirectories: [other], run: npm.run }),
+      ),
+    ).rejects.toThrow(
+      `The walks read none of the files in the source folder ${other}: --source would remove every module in it`,
+    );
+    expect(npm.calls).toEqual([]);
+    expect(filesUnder(root)).toEqual(before);
+  });
+
+  test("refuses an entry whose JavaScript is not beside it, and a source folder that does not exist, and changes nothing", async () => {
+    const root = compiledProgram();
+    const npm = npmPruneThatRemoves([]);
+    await expect(
+      pruneUnreachablePackages(
+        pruneOptions(root, {
+          sourceDirectories: [path.join(root, "missing")],
+          run: npm.run,
+        }),
+      ),
+    ).rejects.toThrow(
+      `The source folder ${path.join(root, "missing")} does not exist`,
+    );
+
+    fs.rmSync(path.join(root, "app", "Index.js"));
+    const before = filesUnder(root);
+    await expect(
+      pruneUnreachablePackages(pruneOptions(root, { run: npm.run })),
+    ).rejects.toThrow(
+      `--source removes the modules the program's JavaScript never loads, and ${path.join(root, "app", "Index.ts")} has none beside it: run Common/Server/Utils/TsNode/Precompile.js first`,
+    );
+    expect(npm.calls).toEqual([]);
+    expect(filesUnder(root)).toEqual(before);
+  });
+});
+
+describe("the parts of --source", () => {
+  test("moduleOf: Foo.ts, Foo.tsx and Foo.js are the one module Foo", () => {
+    expect(moduleOf("/s/Foo.ts")).toBe("/s/Foo");
+    expect(moduleOf("/s/Foo.tsx")).toBe("/s/Foo");
+    expect(moduleOf("/s/Foo.js")).toBe("/s/Foo");
+    expect(moduleOf("/s/Dir/index.js")).toBe("/s/Dir/index");
+    expect(moduleOf("/s/list.json")).toBe("/s/list.json");
+    expect(moduleOf("/s/Worker.cjs")).toBe("/s/Worker.cjs");
+  });
+
+  test("compiledEntryOf and typeScriptOf: from a module's TypeScript to its JavaScript and back", () => {
+    const root = temporaryDirectory("prune-source-parts-");
+    writeTree(root, {
+      "Index.ts": "",
+      "Index.js": "",
+      "Page.tsx": "",
+      "Page.js": "",
+      "Worker.cjs": "",
+      "Support.js": "",
+      "list.json": "[]",
+      "Alone.ts": "",
+    });
+    const at = (file) => {
+      return path.join(root, file);
+    };
+    expect(compiledEntryOf(at("Index.ts"))).toBe(at("Index.js"));
+    expect(compiledEntryOf(at("Page.tsx"))).toBe(at("Page.js"));
+    expect(compiledEntryOf(at("Worker.cjs"))).toBe(at("Worker.cjs"));
+    expect(compiledEntryOf(at("Support.js"))).toBe(at("Support.js"));
+    expect(() => {
+      return compiledEntryOf(at("Alone.ts"));
+    }).toThrow(`${at("Alone.ts")} has none beside it`);
+
+    expect(typeScriptOf(at("Index.js"))).toBe(at("Index.ts"));
+    expect(typeScriptOf(at("Page.js"))).toBe(at("Page.tsx"));
+    expect(typeScriptOf(at("Support.js"))).toBe(at("Support.js"));
+    expect(typeScriptOf(at("list.json"))).toBe(at("list.json"));
+  });
+
+  test("unreachedModules: a module read as any of its files is loaded; declarations, packages and links are not modules", () => {
+    const root = temporaryDirectory("prune-source-modules-");
+    writeTree(root, {
+      "ReadAsTypeScript.ts": "",
+      "ReadAsTypeScript.js": "",
+      "ReadAsTypeScript.js.map": "",
+      "ReadAsJavaScript.ts": "",
+      "ReadAsJavaScript.js": "",
+      "ReadAsJavaScript.js.map": "",
+      "Page.tsx": "",
+      "Page.js": "",
+      "Page.js.map": "",
+      "Dir/index.ts": "",
+      "Dir/index.js": "",
+      "Dir/index.js.map": "",
+      "Gone.ts": "",
+      "Gone.js": "",
+      "Gone.js.map": "",
+      "Types.d.ts": "",
+      "Hand.js": "",
+      "node_modules/pkg/Inner.ts": "",
+      "elsewhere/Linked.ts": "",
+    });
+    fs.symlinkSync(
+      path.join(root, "elsewhere"),
+      path.join(root, "Dir", "linked"),
+      "dir",
+    );
+    const at = (file) => {
+      return path.join(root, file);
+    };
+    const found = unreachedModules({
+      directory: root,
+      loadedFiles: [
+        at("ReadAsTypeScript.ts"),
+        at("ReadAsJavaScript.js"),
+        at("Page.tsx"),
+        at("Dir/index.js"),
+        at("Hand.js"),
+      ],
+    });
+    expect(found.modules).toBe(6);
+    expect(found.unreached).toEqual([
+      {
+        module: at("Gone"),
+        files: [at("Gone.js"), at("Gone.js.map"), at("Gone.ts")],
+      },
+      { module: at("elsewhere/Linked"), files: [at("elsewhere/Linked.ts")] },
+    ]);
+  });
+
+  test("removeModules: the folders the files leave empty go, deepest first; the source folder and a folder holding anything else stay", () => {
+    const root = temporaryDirectory("prune-source-remove-");
+    writeTree(root, {
+      "Deep/Er/Page.tsx": "page",
+      "Deep/Er/Page.js": "page",
+      "Deep/Er/Page.js.map": "{}",
+      "Kept/Lonely.ts": "1",
+      "Kept/data.json": "{}",
+      "Top.ts": "top",
+    });
+    fs.mkdirSync(path.join(root, "EmptyBefore"));
+    const at = (file) => {
+      return path.join(root, file);
+    };
+    const went = removeModules({
+      directory: root,
+      unreached: [
+        {
+          module: at("Deep/Er/Page"),
+          files: [
+            at("Deep/Er/Page.js"),
+            at("Deep/Er/Page.js.map"),
+            at("Deep/Er/Page.tsx"),
+          ],
+        },
+        { module: at("Kept/Lonely"), files: [at("Kept/Lonely.ts")] },
+        { module: at("Top"), files: [at("Top.ts")] },
+      ],
+    });
+    expect(went).toEqual({ files: 5, bytes: 14, folders: 2 });
+    expect(filesUnder(root)).toEqual(["Kept/data.json"]);
+    expect(fs.existsSync(at("Deep"))).toBe(false);
+    // Empty before the prune: not the prune's to remove.
+    expect(fs.existsSync(at("EmptyBefore"))).toBe(true);
+    expect(fs.existsSync(root)).toBe(true);
   });
 });
 

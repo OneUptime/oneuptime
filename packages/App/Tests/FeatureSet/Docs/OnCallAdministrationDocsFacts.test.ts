@@ -3535,12 +3535,21 @@ describe("User On-Call Time", () => {
     const timeInRange: string = readCommonSource(
       "Types/OnCallDutyPolicy/OnCallTimeInRange.ts",
     );
+    // Added up on the server since #12444: the report asks for each person's minutes.
+    const timeByUser: string = readCommonSource(
+      "Types/OnCallDutyPolicy/OnCallTimeByUser.ts",
+    );
+    const timeByUserQuery: string = readCommonSource(
+      "Server/Utils/OnCall/OnCallTimeByUserQuery.ts",
+    );
 
-    expect(report).toContain("getMinutesOnCallInRange({");
-    expect(report).toContain("now: now,");
-    expect(report).toContain(
+    expect(report).toContain("OnCallTimeByUserApi.fetchMinutesByUser({");
+    expect(timeByUser).toContain("minutes: getMinutesOnCallInRange({");
+    expect(timeByUser).toContain("now: this.now,");
+    expect(timeByUserQuery).toContain(
       "const now: Date = OneUptimeDate.getCurrentDate();",
     );
+    expect(timeByUserQuery).toContain("now: now,");
     expect(timeInRange).toContain(
       "// Merge overlapping time periods: time on call through two policies at once counts once.",
     );

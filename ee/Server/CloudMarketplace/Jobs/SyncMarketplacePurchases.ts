@@ -5,6 +5,7 @@ import {
   IsBillingEnabled,
   IsDevelopment,
 } from "Common/Server/EnvironmentConfig";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import MarketplacePurchaseSync from "../MarketplacePurchaseSync";
 
@@ -20,7 +21,7 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(120),
   },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     if (!IsBillingEnabled) {
       logger.debug(
         "Marketplace:SyncPurchases Billing is not enabled. Skipping job.",
@@ -28,6 +29,10 @@ RunCron(
       return;
     }
 
-    await MarketplacePurchaseSync.syncAll();
+    // Starts no purchase past its time limit; the next run carries on (#12556).
+    await MarketplacePurchaseSync.syncAll({
+      jobName: "Marketplace:SyncPurchases",
+      deadline: deadline,
+    });
   },
 );

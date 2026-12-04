@@ -4,6 +4,8 @@ import {
 } from "../Middleware/CompatibleQueryAuthorization";
 import CompatibleQueryRateLimit, {
   CompatibleQueryApi,
+  CompatibleQueryRateLimitedException,
+  CompatibleQueryRefusal,
 } from "../Middleware/CompatibleQueryRateLimit";
 import UserMiddleware from "../Middleware/UserAuthorization";
 import Express, {
@@ -75,8 +77,8 @@ import { PromQLLabels } from "../../Utils/PromQL/PromQLLabels";
  * A project API key is accepted in the `ApiKey` header, as everywhere in the
  * API, and also as a bearer token or a basic-auth password, because that is
  * what Prometheus clients know how to send (CompatibleQueryAuthorization).
- * Each project's queries are held to a rate (CompatibleQueryRateLimit,
- * issue #7700).
+ * Each project's requests, and the queries they have worked out, are held
+ * to a rate (CompatibleQueryRateLimit, issues #7700 and #12690).
  */
 
 // Read here by the tests and the clients' docs, written once for Loki too.
@@ -97,11 +99,25 @@ export const PROMETHEUS_BUILD_INFO: JSONObject = {
 // How long evaluating a query may take, after its series are read.
 const QUERY_EVALUATION_TIMEOUT_MS: number = 30000;
 
+// A project over its rate: 429, in Prometheus' error envelope, unavailable for now.
+const refuseTooMany: CompatibleQueryRefusal = (data: {
+  req: ExpressRequest;
+  res: ExpressResponse;
+  message: string;
+}): void => {
+  Response.sendJsonObjectResponse(
+    data.req,
+    data.res,
+    { status: "error", errorType: "unavailable", error: data.message },
+    { statusCode: new StatusCode(429) },
+  );
+};
+
 /*
  * The metric read access the Metric model declares, so these routes let in
  * exactly who the Metrics explorer lets read metrics.
  */
-const requireMetricReadAccess: Array<RequestHandler> = [
+const metricReadAccess: Array<RequestHandler> = [
   apiKeyFromAuthorizationHeader,
   UserMiddleware.getUserMiddleware,
   UserMiddleware.requireUserAuthentication,
@@ -109,21 +125,27 @@ const requireMetricReadAccess: Array<RequestHandler> = [
     permissions: getMetricReadPermissions(),
     wildcard: Permission.ReadAllOperationalResources,
   }),
+];
+
+// Then the project's rate: each request is a query too.
+const requireMetricReadAccess: Array<RequestHandler> = [
+  ...metricReadAccess,
   CompatibleQueryRateLimit.getMiddleware({
     api: CompatibleQueryApi.Prometheus,
-    refuse: (data: {
-      req: ExpressRequest;
-      res: ExpressResponse;
-      message: string;
-    }): void => {
-      // 429, in Prometheus' error envelope: unavailable, for now.
-      Response.sendJsonObjectResponse(
-        data.req,
-        data.res,
-        { status: "error", errorType: "unavailable", error: data.message },
-        { statusCode: new StatusCode(429) },
-      );
-    },
+    refuse: refuseTooMany,
+  }),
+];
+
+/*
+ * query and query_range: the request is counted here, and a query only
+ * when its answer is worked out rather than kept (keptAnswer, #12690).
+ */
+const requireMetricQueryAccess: Array<RequestHandler> = [
+  ...metricReadAccess,
+  CompatibleQueryRateLimit.getMiddleware({
+    api: CompatibleQueryApi.Prometheus,
+    refuse: refuseTooMany,
+    countsQueryInRoute: true,
   }),
 ];
 
@@ -218,6 +240,15 @@ const handle: (
 
       Response.sendJsonObjectResponse(req, res, body);
     } catch (error: unknown) {
+      if (error instanceof CompatibleQueryRateLimitedException) {
+        return CompatibleQueryRateLimit.answerRefusal({
+          req,
+          res,
+          retryAfterSeconds: error.retryAfterSeconds,
+          refuse: refuseTooMany,
+        });
+      }
+
       const answer: PrometheusErrorAnswer | undefined =
         toPrometheusErrorAnswer(error);
 
@@ -247,7 +278,9 @@ const router: ExpressRouter = Express.getRouter();
 
 /*
  * A query's answer, kept for a few seconds for the next caller who asks
- * the same of the same services (CompatibleQueryAnswerCache, #12266).
+ * the same of the same services (CompatibleQueryAnswerCache, #12266). One
+ * worked out is a query of the project's minute; one answered from what
+ * was kept is not (#12690).
  */
 const keptAnswer: (data: {
   context: PrometheusRequestContext;
@@ -267,7 +300,14 @@ const keptAnswer: (data: {
     serviceFilter: data.context.serviceFilter,
     nowMs: data.context.nowMs,
     readKey: data.readKey,
-    work: data.work,
+    work: async (): Promise<JSONObject> => {
+      await CompatibleQueryRateLimit.countQuery({
+        api: CompatibleQueryApi.Prometheus,
+        projectId: data.context.projectId,
+      });
+
+      return await data.work();
+    },
   });
 };
 
@@ -448,23 +488,23 @@ const answering: (data: JSONObject | Array<never>) => RequestHandler = (
  */
 router.get(
   `${PROMETHEUS_API_PATH}/query`,
-  ...requireMetricReadAccess,
+  ...requireMetricQueryAccess,
   instantQuery,
 );
 router.post(
   `${PROMETHEUS_API_PATH}/query`,
-  ...requireMetricReadAccess,
+  ...requireMetricQueryAccess,
   instantQuery,
 );
 
 router.get(
   `${PROMETHEUS_API_PATH}/query_range`,
-  ...requireMetricReadAccess,
+  ...requireMetricQueryAccess,
   rangeQuery,
 );
 router.post(
   `${PROMETHEUS_API_PATH}/query_range`,
-  ...requireMetricReadAccess,
+  ...requireMetricQueryAccess,
   rangeQuery,
 );
 

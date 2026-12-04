@@ -96,7 +96,12 @@ const SERVERS = [
     prunes: true,
     typeCheckCommand: "RUN npm run compile-server",
   },
-  { name: "Home", scripts: { start: "Index" }, finalStages: [null] },
+  {
+    name: "Home",
+    scripts: { start: "Index" },
+    finalStages: [null],
+    prunes: true,
+  },
   {
     name: "Nginx",
     scripts: { start: "Index" },
@@ -224,7 +229,8 @@ describe.each(SERVERS)("packages/$name", (server) => {
         stage: stage.name,
         compiles: [stage.name === "enterprise" ? PRECOMPILE_EE : PRECOMPILE],
       });
-      const expectedTypeCheck = server.typeCheckCommand || "RUN npm run compile";
+      const expectedTypeCheck =
+        server.typeCheckCommand || "RUN npm run compile";
       const typeCheck = lines.indexOf(expectedTypeCheck);
       expect(typeCheck).toBeGreaterThanOrEqual(0);
       expect(lines.findIndex(isPrecompile)).toBeGreaterThan(typeCheck);

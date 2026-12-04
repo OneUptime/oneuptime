@@ -1,4 +1,7 @@
 import Alert from "../../../Models/DatabaseModels/Alert";
+import GroupingRuleEpisodeAdditionsUtil from "../../../Server/Utils/Episode/GroupingRuleEpisodeAdditions";
+import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import { JSONObject } from "../../../Types/JSON";
 import AlertEpisode from "../../../Models/DatabaseModels/AlertEpisode";
 import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
 import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
@@ -364,11 +367,29 @@ describe.each(ENGINES)("the $noun grouping engine", (engine: EngineCase) => {
       .spyOn(engine.episodeService as Record<string, AnyFunction>, "create")
       .mockImplementation((async (data: {
         data: Episode;
+        miscDataProps?: JSONObject;
+        props: DatabaseCommonInteractionProps;
       }): Promise<Episode> => {
         // The first episode the engine opens is EPISODE_ID.
         data.data.id = created === 0 ? EPISODE_ID : ObjectID.generate();
         created++;
         episodes.push(data.data);
+
+        /*
+         * Its "Episode Created by grouping rule" entry goes with the create,
+         * and the episode's own first steps write it to its feed
+         * (GroupingRuleEpisodeAdditions, #12693).
+         */
+        const entry: FeedItem | undefined =
+          GroupingRuleEpisodeAdditionsUtil.fromCreate({
+            miscDataProps: data.miscDataProps,
+            props: data.props,
+          })?.createdEntry;
+
+        if (entry) {
+          feed.push(entry);
+        }
+
         return data.data;
       }) as never);
 

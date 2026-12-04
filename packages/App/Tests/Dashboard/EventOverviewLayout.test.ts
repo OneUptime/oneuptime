@@ -346,9 +346,10 @@ describe.each(PAGES)(
     });
 
     test("a refresh is a background refresh", () => {
+      // Returned, for the header to wait on after its own action (#12443).
       const refreshBody: string = arrowBodyAfter(
         page.view,
-        "const refreshData: () => void =",
+        "const refreshData: () => Promise<void> =",
       );
 
       expect(refreshBody).toContain("fetchData({ isBackgroundRefresh: true })");
@@ -391,6 +392,8 @@ describe.each(PAGES)(
       expect(actionBody).toContain("refreshData();");
       expect(actionBody).toContain("refreshFeed();");
       expect(actionBody).not.toContain("fetchData(");
+      // The header waits for the page's read again of the timeline it hands down (#12443).
+      expect(actionBody).toContain("return refreshed;");
     });
 
     test("saving the details card refreshes in the background", () => {
@@ -726,8 +729,13 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
 
   test("the header never flashes a full-page loader of its own", () => {
     expect(page.changeState).not.toContain("PageLoader");
-    expect(page.changeState).toContain(
-      "const [isLoading, setIsLoading] = useState<boolean>(true);",
+    /*
+     * It starts on its placeholder while it reads its states and timeline;
+     * handed them by the page, it has nothing to read and starts drawn
+     * (#12443).
+     */
+    expect(tight(page.changeState)).toContain(
+      "const [isLoading, setIsLoading] = useState<boolean>(!(props.states && props.stateTimeline));",
     );
     expect(page.changeState).toContain("StatePlaceholder />");
   });

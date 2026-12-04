@@ -2842,7 +2842,6 @@
   "Add at least one rule, or close without saving.": "请至少添加一条规则，或不保存直接关闭。",
   "Add attribute": "Add attribute",
   "Add balance": "充值余额",
-  "Add both records, then click Check now. As soon as the TXT record is found, we add this domain and check its CNAME record, and after that we keep checking every 15 minutes.": "添加这两条记录，然后点击“立即检查”。一旦找到 TXT 记录，我们就会添加此域名并检查它的 CNAME 记录，之后每 15 分钟检查一次。",
   "Add call": "Add call",
   "Add case": "添加分支",
   "Add charts, values, tables and logs": "添加图表、数值、表格和日志",
@@ -56812,9 +56811,6 @@
   "We are investigating a security issue": "We are investigating a security issue",
   "We are issuing a free SSL certificate for {{domain}}. It is usually live within 15 minutes.": "我们正在为 {{domain}} 签发免费的 SSL 证书，通常会在 15 分钟内生效。",
   "We called {{destination}} at {{sentAt}} and read out a 6-digit code.": "我们已于 {{sentAt}} 致电 {{destination}} 并读出 6 位验证码。",
-  "We check for this record every 15 minutes, and once it is live we issue a free SSL certificate for this domain. Added it already? Click Check now.": "我们每 15 分钟检查一次此记录，一旦生效，就会为此域名签发免费的 SSL 证书。已经添加了？请点击“立即检查”。",
-  "We check for this record every 15 minutes, and once it is live we serve this domain with the certificate you uploaded. Added it already? Click Check now.": "我们每 15 分钟检查一次此记录，一旦生效，就会使用您上传的证书为此域名提供服务。已经添加了？请点击“立即检查”。",
-  "We check for this record every 15 minutes. Added it already? Click Check now.": "我们每 15 分钟检查一次此记录。已经添加了？请点击“立即检查”。",
   "We checked from this server. People outside your network must reach {{target}} on the same ports.": "我们是从此服务器检查的。您网络之外的人也必须能通过相同的端口访问 {{target}}。",
   "We could not check paid feature access. Try again before continuing.": "We could not check paid feature access. Try again before continuing.",
   "We could not check what this deletes: {{error}} Deleting a notification method also deletes every notification rule that uses it.": "无法检查将删除哪些内容：{{error}} 删除通知方式也会删除使用它的所有通知规则。",
@@ -68949,6 +68945,10 @@
   "Its probe, {{probe}}, is {{count}} hours behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "其探测器 {{probe}} 的网络设备轮询滞后 {{count}} 小时，因此该设备正在排队等待轮询。在被轮询之前，其监视器会保留上次轮询的状态。",
   "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "其探测器 {{probe}} 的网络设备轮询滞后 {{count}} 分钟，因此该设备正在排队等待轮询。在被轮询之前，其监视器会保留上次轮询的状态。",
   "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "其探测器 {{probe}} 的网络设备轮询滞后 {{count}} 分钟，因此该设备正在排队等待轮询。在被轮询之前，其监视器会保留上次轮询的状态。",
+  "Add both records, then click Check now. As soon as the TXT record is found, we add this domain and check its CNAME record. After that we keep checking it every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that.": "添加这两条记录，然后点击“立即检查”。一旦找到 TXT 记录，我们就会添加此域名并检查它的 CNAME 记录。此后，我们会在第一个小时内每 15 分钟检查一次，第一天内每小时一次，前 30 天内每天一次，之后每周一次。",
+  "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Added it already? Click Check now.": "我们会在第一个小时内每 15 分钟检查一次此记录，第一天内每小时一次，前 30 天内每天一次，之后每周一次。已经添加了？请点击“立即检查”。",
+  "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we issue a free SSL certificate for this domain. Added it already? Click Check now.": "我们会在第一个小时内每 15 分钟检查一次此记录，第一天内每小时一次，前 30 天内每天一次，之后每周一次。一旦生效，就会为此域名签发免费的 SSL 证书。已经添加了？请点击“立即检查”。",
+  "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we serve this domain with the certificate you uploaded. Added it already? Click Check now.": "我们会在第一个小时内每 15 分钟检查一次此记录，第一天内每小时一次，前 30 天内每天一次，之后每周一次。一旦生效，就会使用您上传的证书为此域名提供服务。已经添加了？请点击“立即检查”。",
   "Me": "我",
   "You are not in any team": "您不在任何团队中"
 }

@@ -334,7 +334,7 @@ describe("#1692: 'Error connecting to server' when verifying (self-hosted)", () 
 
     expect(check.outcome).toBe(DnsRecordCheckOutcome.LookupFailed);
     expect(CustomDomainRoutes.getNotVerifiedMessage(check)).toBe(
-      "We could not look up the CNAME record of status1.example.com: the DNS server did not answer. Try again in a few minutes. We keep checking every 15 minutes.",
+      "We could not look up the CNAME record of status1.example.com: the DNS server did not answer. Try again in a few minutes. We keep checking every 15 minutes for the next hour, and less often after that.",
     );
   });
 

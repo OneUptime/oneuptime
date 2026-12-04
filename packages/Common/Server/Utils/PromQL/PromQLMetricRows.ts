@@ -31,22 +31,38 @@ import { assignOwnValues } from "../../../Utils/LookupTable";
  *
  * Pure, so the ClickHouse reader (PromQLMetricSeriesSource) and its tests
  * share it.
+ *
+ * A series' labels are made once, not once a point (#12691). The reader
+ * hands every point of a series the series' one attributes object
+ * (parsePromQLMetricRows), and promQLSeriesFromRows keeps what it made from
+ * each attributes object - its labels, and the series each of its rows went
+ * to - for the next row that carries it. A 3-hour range query over 768
+ * request counters reads 568,320 points: their labels were made 740 times
+ * each.
  */
 
 export interface PromQLMetricRow {
   name: string;
   metricPointType: string | undefined;
   aggregationTemporality: string | undefined;
+  /*
+   * Shared by every point of a series the grouped read answers, so it is
+   * read, never changed.
+   */
   attributes: Record<string, unknown>;
   timestampMs: number;
   value: number | undefined;
   count: number | undefined;
   sum: number | undefined;
-  bucketCounts: Array<number>;
-  explicitBounds: Array<number>;
-  summaryQuantiles: Array<number>;
-  summaryValues: Array<number>;
+  // Read, never changed: a point with none shares one empty list.
+  bucketCounts: ReadonlyArray<number>;
+  explicitBounds: ReadonlyArray<number>;
+  summaryQuantiles: ReadonlyArray<number>;
+  summaryValues: ReadonlyArray<number>;
 }
+
+// The list of a point that has none: most points, a gauge's or a sum's.
+const NO_NUMBERS: ReadonlyArray<number> = Object.freeze([]);
 
 const toNumber: (value: unknown) => number | undefined = (
   value: unknown,
@@ -59,16 +75,31 @@ const toNumber: (value: unknown) => number | undefined = (
   return Number.isNaN(number) && value !== "NaN" ? undefined : number;
 };
 
-const toNumberArray: (value: unknown) => Array<number> = (
+const toNumberArray: (value: unknown) => ReadonlyArray<number> = (
   value: unknown,
-): Array<number> => {
-  if (!Array.isArray(value)) {
-    return [];
+): ReadonlyArray<number> => {
+  if (!Array.isArray(value) || value.length === 0) {
+    return NO_NUMBERS;
   }
 
   return value.map((item: unknown): number => {
     return toNumber(item) ?? 0;
   });
+};
+
+// A column of a series' points, or no points' worth when it is not a list.
+const toList: (value: unknown) => ReadonlyArray<unknown> = (
+  value: unknown,
+): ReadonlyArray<unknown> => {
+  return Array.isArray(value) ? value : NO_NUMBERS;
+};
+
+const toAttributes: (value: unknown) => Record<string, unknown> = (
+  value: unknown,
+): Record<string, unknown> => {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
 };
 
 const toText: (value: unknown) => string | undefined = (
@@ -85,16 +116,11 @@ const toText: (value: unknown) => string | undefined = (
 export const parsePromQLMetricRow: (
   row: Record<string, unknown>,
 ) => PromQLMetricRow = (row: Record<string, unknown>): PromQLMetricRow => {
-  const attributes: unknown = row["attributes"];
-
   return {
     name: toText(row["name"]) || "",
     metricPointType: toText(row["metricPointType"]),
     aggregationTemporality: toText(row["aggregationTemporality"]),
-    attributes:
-      attributes && typeof attributes === "object" && !Array.isArray(attributes)
-        ? (attributes as Record<string, unknown>)
-        : {},
+    attributes: toAttributes(row["attributes"]),
     timestampMs: toNumber(row["timestampMs"]) ?? 0,
     value: toNumber(row["value"]),
     count: toNumber(row["count"]),
@@ -104,6 +130,65 @@ export const parsePromQLMetricRow: (
     summaryQuantiles: toNumberArray(row["summaryQuantiles"]),
     summaryValues: toNumberArray(row["summaryValues"]),
   };
+};
+
+/*
+ * The points one row of an answer holds, each read as parsePromQLMetricRow
+ * reads a point (#12691). The metric table's read
+ * (buildPromQLMetricRowsStatement) answers a row per series: its name,
+ * point type, temporality and attributes once, and each column of its
+ * points as a list - `timestampsMs`, `values`, `counts`, `sums`, and a list
+ * a point for the histogram's and summary's columns, which are empty when
+ * none of its points has one. Every point shares the series' one
+ * attributes object. Any other row is one point (the mutable metrics'
+ * read, a test's).
+ */
+export const parsePromQLMetricRows: (
+  row: Record<string, unknown>,
+) => Array<PromQLMetricRow> = (
+  row: Record<string, unknown>,
+): Array<PromQLMetricRow> => {
+  const timestamps: unknown = row["timestampsMs"];
+
+  if (!Array.isArray(timestamps)) {
+    return [parsePromQLMetricRow(row)];
+  }
+
+  const name: string = toText(row["name"]) || "";
+  const metricPointType: string | undefined = toText(row["metricPointType"]);
+  const aggregationTemporality: string | undefined = toText(
+    row["aggregationTemporality"],
+  );
+  const attributes: Record<string, unknown> = toAttributes(row["attributes"]);
+  const values: ReadonlyArray<unknown> = toList(row["values"]);
+  const counts: ReadonlyArray<unknown> = toList(row["counts"]);
+  const sums: ReadonlyArray<unknown> = toList(row["sums"]);
+  const bucketCounts: ReadonlyArray<unknown> = toList(row["bucketCounts"]);
+  const explicitBounds: ReadonlyArray<unknown> = toList(row["explicitBounds"]);
+  const summaryQuantiles: ReadonlyArray<unknown> = toList(
+    row["summaryQuantiles"],
+  );
+  const summaryValues: ReadonlyArray<unknown> = toList(row["summaryValues"]);
+  const points: Array<PromQLMetricRow> = [];
+
+  for (let index: number = 0; index < timestamps.length; index++) {
+    points.push({
+      name,
+      metricPointType,
+      aggregationTemporality,
+      attributes,
+      timestampMs: toNumber(timestamps[index]) ?? 0,
+      value: toNumber(values[index]),
+      count: toNumber(counts[index]),
+      sum: toNumber(sums[index]),
+      bucketCounts: toNumberArray(bucketCounts[index]),
+      explicitBounds: toNumberArray(explicitBounds[index]),
+      summaryQuantiles: toNumberArray(summaryQuantiles[index]),
+      summaryValues: toNumberArray(summaryValues[index]),
+    });
+  }
+
+  return points;
 };
 
 interface SeriesBuilder {
@@ -146,17 +231,17 @@ const isDelta: (row: PromQLMetricRow) => boolean = (
  */
 const OWN_SERIES_LABELS: ReadonlyArray<string> = ["le", "quantile"];
 
-const ownSeriesLabels: (row: PromQLMetricRow) => PromQLLabels = (
-  row: PromQLMetricRow,
+const ownSeriesLabels: (attributes: Record<string, unknown>) => PromQLLabels = (
+  attributes: Record<string, unknown>,
 ): PromQLLabels => {
   const labels: PromQLLabels = {};
 
   for (const label of OWN_SERIES_LABELS) {
-    if (!Object.prototype.hasOwnProperty.call(row.attributes, label)) {
+    if (!Object.prototype.hasOwnProperty.call(attributes, label)) {
       continue;
     }
 
-    const value: unknown = row.attributes[label];
+    const value: unknown = attributes[label];
 
     if (value === null || value === undefined) {
       continue;
@@ -170,6 +255,94 @@ const ownSeriesLabels: (row: PromQLMetricRow) => PromQLLabels = (
   }
 
   return labels;
+};
+
+/*
+ * What the rows that carry one attributes object share (#12691), made the
+ * first time one of them is read: the labels the attributes make (with
+ * their origins, when asked), and the series - or null where the matchers
+ * drop it - each series name and extra labels of its rows went to. Labels
+ * are made from the attributes, the series name and the extra labels only,
+ * so a series found once is the series every later row of the same object
+ * goes to.
+ */
+interface AttributesLabels {
+  labels: PromQLLabels;
+  withOrigins: PromQLLabelsWithOrigins | null;
+  // The `le` and `quantile` the attributes carry (ownSeriesLabels), with their key.
+  ownLabels: PromQLLabels;
+  ownLabelsKey: string;
+  /*
+   * Whether its labels' origins are recorded: once is all it takes, as
+   * recording the same labels and origins again changes nothing.
+   */
+  isRecorded: boolean;
+  // By series name, then by the extra labels' key (promQLLabelsKey).
+  builders: Map<string, Map<string, SeriesBuilder | null>>;
+}
+
+/*
+ * Rows oldest first, rows of one time in the order they came - as a stable
+ * sort by time leaves them: delta totals add up in time order, the later
+ * of two rows at one time wins, and series are listed in the order their
+ * first rows came.
+ *
+ * Sorting the rows themselves calls back into JavaScript for every
+ * comparison, and reads both rows wherever they lie in memory: 3.9 million
+ * times for the 568,320 points of a 3-hour query over 768 series, a
+ * quarter of a second longer than this (#12691). So a read's rows are
+ * sorted as numbers, which sort natively: each row's key is its time after
+ * the oldest row's, times the number of rows, plus its place - one key a
+ * row, in the order the stable sort gives, and exact while the largest is
+ * a safe integer, for a million rows over 104 days. Rows with a time that
+ * is no whole number, or too many over too long, are sorted the way they
+ * always were.
+ */
+const inTimeOrder: (
+  rows: ReadonlyArray<PromQLMetricRow>,
+) => Array<PromQLMetricRow> = (
+  rows: ReadonlyArray<PromQLMetricRow>,
+): Array<PromQLMetricRow> => {
+  const count: number = rows.length;
+  let oldest: number = Infinity;
+  let newest: number = -Infinity;
+
+  for (const row of rows) {
+    if (!Number.isSafeInteger(row.timestampMs)) {
+      oldest = NaN;
+      break;
+    }
+
+    oldest = Math.min(oldest, row.timestampMs);
+    newest = Math.max(newest, row.timestampMs);
+  }
+
+  if (
+    count === 0 ||
+    Number.isNaN(oldest) ||
+    (newest - oldest + 1) * count > Number.MAX_SAFE_INTEGER
+  ) {
+    return [...rows].sort((a: PromQLMetricRow, b: PromQLMetricRow): number => {
+      return a.timestampMs - b.timestampMs;
+    });
+  }
+
+  const keys: Float64Array = new Float64Array(count);
+
+  for (let index: number = 0; index < count; index++) {
+    keys[index] = (rows[index]!.timestampMs - oldest) * count + index;
+  }
+
+  // A typed array sorts by value, without a comparison function.
+  keys.sort();
+
+  const sorted: Array<PromQLMetricRow> = [];
+
+  for (const key of keys) {
+    sorted.push(rows[key % count]!);
+  }
+
+  return sorted;
 };
 
 /*
@@ -204,32 +377,82 @@ export const promQLSeriesFromRows: (data: {
   }
 
   // Oldest first: delta totals add up in time order.
-  const rows: Array<PromQLMetricRow> = [...data.rows].sort(
-    (a: PromQLMetricRow, b: PromQLMetricRow): number => {
-      return a.timestampMs - b.timestampMs;
-    },
-  );
+  const rows: Array<PromQLMetricRow> = inTimeOrder(data.rows);
 
   const builders: Map<string, SeriesBuilder> = new Map();
   // The matchers' patterns, compiled once for every label set below.
   const accepts: PromQLLabelsTest = compilePromQLMatchers(data.matchers);
   // Label sets already checked against the matchers, by key.
   const accepted: Map<string, boolean> = new Map();
+  // What each attributes object's rows share (AttributesLabels).
+  const attributesLabels: Map<
+    Record<string, unknown>,
+    AttributesLabels
+  > = new Map();
+
+  // The labels a row's attributes make, made once for its attributes object.
+  const attributesLabelsOf: (
+    attributes: Record<string, unknown>,
+  ) => AttributesLabels = (
+    attributes: Record<string, unknown>,
+  ): AttributesLabels => {
+    let known: AttributesLabels | undefined = attributesLabels.get(attributes);
+
+    if (!known) {
+      // With their origins only when asked: the PromQL tab and Grafana read none.
+      const withOrigins: PromQLLabelsWithOrigins | null = data.labelOrigins
+        ? attributesToPromQLLabelsWithOrigins(attributes)
+        : null;
+      const ownLabels: PromQLLabels = ownSeriesLabels(attributes);
+
+      known = {
+        labels: withOrigins
+          ? withOrigins.labels
+          : attributesToPromQLLabels(attributes),
+        withOrigins,
+        ownLabels,
+        ownLabelsKey: promQLLabelsKey(ownLabels),
+        isRecorded: false,
+        builders: new Map(),
+      };
+      attributesLabels.set(attributes, known);
+    }
+
+    return known;
+  };
 
   // The series a row's labels name, or null when the matchers drop it.
   const builderFor: (
     seriesName: string,
-    baseLabels: PromQLLabels,
+    base: AttributesLabels,
     extraLabels: PromQLLabels,
   ) => SeriesBuilder | null = (
     seriesName: string,
-    baseLabels: PromQLLabels,
+    base: AttributesLabels,
     extraLabels: PromQLLabels,
   ): SeriesBuilder | null => {
+    let byExtraLabels: Map<string, SeriesBuilder | null> | undefined =
+      base.builders.get(seriesName);
+
+    if (!byExtraLabels) {
+      byExtraLabels = new Map();
+      base.builders.set(seriesName, byExtraLabels);
+    }
+
+    const extraKey: string =
+      extraLabels === base.ownLabels
+        ? base.ownLabelsKey
+        : promQLLabelsKey(extraLabels);
+    const known: SeriesBuilder | null | undefined = byExtraLabels.get(extraKey);
+
+    if (known !== undefined) {
+      return known;
+    }
+
     // Own keys: a row's attribute may be a label named __proto__.
     const labels: PromQLLabels = assignOwnValues<string>(
       {},
-      baseLabels,
+      base.labels,
       extraLabels,
     );
     labels[PROMQL_METRIC_NAME_LABEL] = seriesName;
@@ -241,23 +464,24 @@ export const promQLSeriesFromRows: (data: {
       accepted.set(key, isAccepted);
     }
 
-    if (!isAccepted) {
-      return null;
+    let builder: SeriesBuilder | null = null;
+
+    if (isAccepted) {
+      builder = builders.get(key) || null;
+
+      if (!builder) {
+        builder = {
+          labels,
+          timestampsMs: [],
+          values: [],
+          staleTimestampsMs: [],
+          total: 0,
+        };
+        builders.set(key, builder);
+      }
     }
 
-    let builder: SeriesBuilder | undefined = builders.get(key);
-
-    if (!builder) {
-      builder = {
-        labels,
-        timestampsMs: [],
-        values: [],
-        staleTimestampsMs: [],
-        total: 0,
-      };
-      builders.set(key, builder);
-    }
-
+    byExtraLabels.set(extraKey, builder);
     return builder;
   };
 
@@ -274,14 +498,14 @@ export const promQLSeriesFromRows: (data: {
    */
   const push: (
     seriesName: string,
-    baseLabels: PromQLLabels,
+    base: AttributesLabels,
     extraLabels: PromQLLabels,
     timestampMs: number,
     value: number,
     accumulate: boolean,
   ) => boolean = (
     seriesName: string,
-    baseLabels: PromQLLabels,
+    base: AttributesLabels,
     extraLabels: PromQLLabels,
     timestampMs: number,
     value: number,
@@ -289,7 +513,7 @@ export const promQLSeriesFromRows: (data: {
   ): boolean => {
     const builder: SeriesBuilder | null = builderFor(
       seriesName,
-      baseLabels,
+      base,
       extraLabels,
     );
 
@@ -339,18 +563,18 @@ export const promQLSeriesFromRows: (data: {
    */
   const markStale: (
     seriesName: string,
-    baseLabels: PromQLLabels,
+    base: AttributesLabels,
     extraLabels: PromQLLabels,
     timestampMs: number,
   ) => boolean = (
     seriesName: string,
-    baseLabels: PromQLLabels,
+    base: AttributesLabels,
     extraLabels: PromQLLabels,
     timestampMs: number,
   ): boolean => {
     const builder: SeriesBuilder | null = builderFor(
       seriesName,
-      baseLabels,
+      base,
       extraLabels,
     );
 
@@ -386,12 +610,12 @@ export const promQLSeriesFromRows: (data: {
   const markRowStale: (
     row: PromQLMetricRow,
     requests: Array<PromQLMetricRequest>,
-    baseLabels: PromQLLabels,
+    base: AttributesLabels,
     pointType: string,
   ) => boolean = (
     row: PromQLMetricRow,
     requests: Array<PromQLMetricRequest>,
-    baseLabels: PromQLLabels,
+    base: AttributesLabels,
     pointType: string,
   ): boolean => {
     const isDistribution: boolean =
@@ -407,8 +631,8 @@ export const promQLSeriesFromRows: (data: {
             isKept =
               markStale(
                 request.seriesName,
-                baseLabels,
-                ownSeriesLabels(row),
+                base,
+                base.ownLabels,
                 row.timestampMs,
               ) || isKept;
           } else if (pointType === "Summary") {
@@ -416,7 +640,7 @@ export const promQLSeriesFromRows: (data: {
               isKept =
                 markStale(
                   request.seriesName,
-                  baseLabels,
+                  base,
                   { quantile: formatPromQLValue(quantile) },
                   row.timestampMs,
                 ) || isKept;
@@ -437,12 +661,8 @@ export const promQLSeriesFromRows: (data: {
 
           for (const le of [...bounds, "+Inf"]) {
             isKept =
-              markStale(
-                request.seriesName,
-                baseLabels,
-                { le },
-                row.timestampMs,
-              ) || isKept;
+              markStale(request.seriesName, base, { le }, row.timestampMs) ||
+              isKept;
           }
           break;
         }
@@ -450,7 +670,7 @@ export const promQLSeriesFromRows: (data: {
         case PromQLSeriesKind.Sum: {
           if (isDistribution) {
             isKept =
-              markStale(request.seriesName, baseLabels, {}, row.timestampMs) ||
+              markStale(request.seriesName, base, {}, row.timestampMs) ||
               isKept;
           }
           break;
@@ -459,6 +679,21 @@ export const promQLSeriesFromRows: (data: {
     }
 
     return isKept;
+  };
+
+  /*
+   * Only the rows of series the selector keeps: what the expression read.
+   * Once for each attributes object: its labels and origins are the same
+   * for every row that carries it.
+   */
+  const recordOrigins: (base: AttributesLabels, isKept: boolean) => void = (
+    base: AttributesLabels,
+    isKept: boolean,
+  ): void => {
+    if (base.withOrigins && isKept && !base.isRecorded) {
+      data.labelOrigins!.record(base.withOrigins);
+      base.isRecorded = true;
+    }
   };
 
   for (const row of rows) {
@@ -470,25 +705,13 @@ export const promQLSeriesFromRows: (data: {
       continue;
     }
 
-    // With their origins only when asked: the PromQL tab and Grafana read none.
-    const withOrigins: PromQLLabelsWithOrigins | null = data.labelOrigins
-      ? attributesToPromQLLabelsWithOrigins(row.attributes)
-      : null;
-    const baseLabels: PromQLLabels = withOrigins
-      ? withOrigins.labels
-      : attributesToPromQLLabels(row.attributes);
+    const base: AttributesLabels = attributesLabelsOf(row.attributes);
     const pointType: string = row.metricPointType || "Gauge";
     const delta: boolean = isDelta(row);
     let isKept: boolean = false;
 
     if (isStaleMarkerRow(row)) {
-      isKept = markRowStale(row, requests, baseLabels, pointType);
-
-      // Only the rows of series the selector keeps: what the expression read.
-      if (withOrigins && isKept) {
-        data.labelOrigins!.record(withOrigins);
-      }
-
+      recordOrigins(base, markRowStale(row, requests, base, pointType));
       continue;
     }
 
@@ -500,8 +723,8 @@ export const promQLSeriesFromRows: (data: {
               isKept =
                 push(
                   request.seriesName,
-                  baseLabels,
-                  ownSeriesLabels(row),
+                  base,
+                  base.ownLabels,
                   row.timestampMs,
                   row.value,
                   pointType === "Sum" && delta,
@@ -520,7 +743,7 @@ export const promQLSeriesFromRows: (data: {
                 isKept =
                   push(
                     request.seriesName,
-                    baseLabels,
+                    base,
                     { quantile: formatPromQLValue(quantile) },
                     row.timestampMs,
                     value,
@@ -554,7 +777,7 @@ export const promQLSeriesFromRows: (data: {
             isKept =
               push(
                 request.seriesName,
-                baseLabels,
+                base,
                 { le },
                 row.timestampMs,
                 cumulative,
@@ -567,7 +790,7 @@ export const promQLSeriesFromRows: (data: {
             isKept =
               push(
                 request.seriesName,
-                baseLabels,
+                base,
                 { le: "+Inf" },
                 row.timestampMs,
                 row.count ?? cumulative,
@@ -586,7 +809,7 @@ export const promQLSeriesFromRows: (data: {
             isKept =
               push(
                 request.seriesName,
-                baseLabels,
+                base,
                 {},
                 row.timestampMs,
                 row.count,
@@ -607,7 +830,7 @@ export const promQLSeriesFromRows: (data: {
               isKept =
                 push(
                   request.seriesName,
-                  baseLabels,
+                  base,
                   {},
                   row.timestampMs,
                   sum,
@@ -620,10 +843,7 @@ export const promQLSeriesFromRows: (data: {
       }
     }
 
-    // Only the rows of series the selector keeps: what the expression read.
-    if (withOrigins && isKept) {
-      data.labelOrigins!.record(withOrigins);
-    }
+    recordOrigins(base, isKept);
   }
 
   const series: Array<PromQLSeries> = [];

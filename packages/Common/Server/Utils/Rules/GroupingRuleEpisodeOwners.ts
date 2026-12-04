@@ -1,14 +1,12 @@
-import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Team from "../../../Models/DatabaseModels/Team";
 import ObjectID from "../../../Types/ObjectID";
-import DatabaseService from "../../Services/DatabaseService";
 import TeamMemberService from "../../Services/TeamMemberService";
 import ProjectScopedReferenceValidator, {
   resolveReferenceId,
   resolveReferenceIds,
 } from "../Database/ProjectScopedReferenceValidator";
 import logger, { LogAttributes } from "../Logger";
-import OwnerRuleAssignment, { OwnersToAssign } from "./OwnerRuleAssignment";
+import { OwnersToAssign } from "./OwnerRuleAssignment";
 
 /*
  * An incident or alert grouping rule names people and teams -
@@ -31,12 +29,13 @@ import OwnerRuleAssignment, { OwnersToAssign } from "./OwnerRuleAssignment";
  *     ProjectReferencesServices (see ProjectReferenceCheck). An update
  *     checks only the ids it adds, so a rule that already names someone who
  *     has left can still be edited;
- *   - the engine, when it opens an episode, adds only the project's own
- *     teams (addOwnersToEpisode), and OwnerRuleAssignment.createOwner adds
- *     only users who are members by then. A rule can outlive a member who
- *     left, name someone whose invitation is still pending (they become an
- *     owner of the episodes opened once they have joined), or have been
- *     saved before the check above existed.
+ *   - the engine, when it opens an episode, hands over only the project's
+ *     own teams with its create (getOwnersToHandOver), and
+ *     OwnerRuleAssignment.createOwner adds only users who are members by
+ *     then. A rule can outlive a member who left, name someone whose
+ *     invitation is still pending (they become an owner of the episodes
+ *     opened once they have joined), or have been saved before the check
+ *     above existed.
  *
  * The rule's old default assignee (defaultAssignToTeamId,
  * defaultAssignToUserId), which the engines still copy to the episode's
@@ -113,86 +112,42 @@ export default class GroupingRuleEpisodeOwners {
   }
 
   /*
-   * Makes the rule's people and teams owners of the episode it just opened,
-   * as root. Each is added once. A user who is not a member by now is
-   * skipped by createOwner, and a team from another project is skipped and
-   * logged. One owner that cannot be added never stops the others: people
-   * are added before the teams are looked up, and a failed lookup costs the
-   * teams only. Resolves to the owners actually added.
+   * The rule's people and teams, to hand over with the create of the
+   * episode it opens (HandedOverOwners, #12693). The episode's own first
+   * steps make them owners, told they were added, before its owner rules run
+   * and its channels open - in the server that opened it, or in its
+   * follow-up job when that server stops first. Added once the create had
+   * returned, they were lost when the server stopped right then.
+   *
+   * Each once, in any case, in the order the rule names them. Only the
+   * project's own teams: one read pinned to the project, and a team from
+   * another project is left out and logged by id. A user who is not a member
+   * by then is skipped as the owners are added (OwnerRuleAssignment
+   * .createOwner). A failed team lookup costs the teams only: the people are
+   * still handed over, and the episode still opens.
    */
-  public static async addOwnersToEpisode<
-    TOwnerUser extends BaseModel,
-    TOwnerTeam extends BaseModel,
-  >(data: {
+  public static async getOwnersToHandOver(data: {
     projectId: ObjectID;
-    episodeId: ObjectID;
-    // The owner rows' column holding the episode id: "incidentEpisodeId".
-    episodeIdColumn: string;
-    ownerUserService: DatabaseService<TOwnerUser>;
-    ownerTeamService: DatabaseService<TOwnerTeam>;
     // The rule's episodeOwnerUsers and episodeOwnerTeams.
     users: unknown;
     teams: unknown;
     // For the log: the rule's name, or its id.
     ruleName?: string | undefined;
   }): Promise<OwnersToAssign> {
-    const added: OwnersToAssign = { userIds: [], teamIds: [] };
+    const owners: OwnersToAssign = {
+      userIds: uniqueIds(data.users).map((id: string): ObjectID => {
+        return new ObjectID(id);
+      }),
+      teamIds: [],
+    };
     const logAttributes: LogAttributes = {
       projectId: data.projectId.toString(),
     };
 
-    type AddOwnerFunction = <TOwner extends BaseModel>(owner: {
-      ownerService: DatabaseService<TOwner>;
-      ownerColumn: "userId" | "teamId";
-      ownerId: string;
-    }) => Promise<boolean>;
-
-    const addOwner: AddOwnerFunction = async <TOwner extends BaseModel>(owner: {
-      ownerService: DatabaseService<TOwner>;
-      ownerColumn: "userId" | "teamId";
-      ownerId: string;
-    }): Promise<boolean> => {
-      try {
-        return await OwnerRuleAssignment.createOwner({
-          ownerService: owner.ownerService,
-          owner: OwnerRuleAssignment.buildOwner({
-            ownerService: owner.ownerService,
-            ownerColumn: owner.ownerColumn,
-            ownerId: new ObjectID(owner.ownerId),
-            resourceIdColumn: data.episodeIdColumn,
-            resourceId: data.episodeId,
-            projectId: data.projectId,
-          }),
-          props: {
-            isRoot: true,
-          },
-        });
-      } catch (error) {
-        logger.error(
-          `Error adding owner ${owner.ownerColumn === "userId" ? "user" : "team"} ${owner.ownerId} to episode ${data.episodeId.toString()}: ${error}`,
-          logAttributes,
-        );
-
-        return false;
-      }
-    };
-
-    for (const userId of uniqueIds(data.users)) {
-      if (
-        await addOwner({
-          ownerService: data.ownerUserService,
-          ownerColumn: "userId",
-          ownerId: userId,
-        })
-      ) {
-        added.userIds.push(new ObjectID(userId));
-      }
-    }
-
     const namedTeamIds: Array<string> = uniqueIds(data.teams);
 
     if (namedTeamIds.length === 0) {
-      return added;
+      return owners;
     }
 
     let teamIds: Array<string> = [];
@@ -204,11 +159,11 @@ export default class GroupingRuleEpisodeOwners {
       });
     } catch (error) {
       logger.error(
-        `Error reading the teams grouping rule ${data.ruleName || ""} names, so no team was made an owner of episode ${data.episodeId.toString()}: ${error}`,
+        `Error reading the teams grouping rule ${data.ruleName || ""} names, so no team was made an owner of the episode it opens: ${error}`,
         logAttributes,
       );
 
-      return added;
+      return owners;
     }
 
     const skippedTeamIds: Array<string> = namedTeamIds.filter(
@@ -219,24 +174,16 @@ export default class GroupingRuleEpisodeOwners {
 
     if (skippedTeamIds.length > 0) {
       logger.warn(
-        `Grouping rule ${data.ruleName || ""} names teams that are not in this project; they were not made owners of episode ${data.episodeId.toString()}: ${describeIds(skippedTeamIds)}`,
+        `Grouping rule ${data.ruleName || ""} names teams that are not in this project; they were not made owners of the episode it opens: ${describeIds(skippedTeamIds)}`,
         logAttributes,
       );
     }
 
-    for (const teamId of teamIds) {
-      if (
-        await addOwner({
-          ownerService: data.ownerTeamService,
-          ownerColumn: "teamId",
-          ownerId: teamId,
-        })
-      ) {
-        added.teamIds.push(new ObjectID(teamId));
-      }
-    }
+    owners.teamIds = teamIds.map((id: string): ObjectID => {
+      return new ObjectID(id);
+    });
 
-    return added;
+    return owners;
   }
 
   /*

@@ -38,7 +38,7 @@ Linjen øverst nævner det mest presserende, der er åbent, i en tilsvarende far
 | Monitorer kører, og intet er åbent | **Alle systemer er i drift** |
 | Projektet har ingen monitorer endnu | **Der overvåges ikke noget endnu** |
 
-Ved siden af siger Hjem, hvornår den sidst læste projektet, og **Opdater** læser det igen. Hjem følger også med, når det, den tæller, ændrer sig: når en hændelse, en advarsel, en monitor, en vedligeholdelseshændelse eller et SLO oprettes, ændres eller slettes, følger linjen, tallene, **Kræver opmærksomhed** og **Kommende vedligeholdelse** med inden for få sekunder, uden at du skal genindlæse. Når du vender tilbage til en fane med Hjem efter et minut eller mere, opdaterer den sig selv.
+Ved siden af siger Hjem, hvornår den sidst læste projektet, og **Opdater** læser det igen. Hjem følger også med, når det, den tæller, ændrer sig: når en hændelse, en advarsel, en monitor, en vedligeholdelseshændelse eller et SLO oprettes, ændres eller slettes, følger linjen, tallene, **Kræver opmærksomhed** og **Kommende vedligeholdelse** med, uden at du skal genindlæse: inden for få sekunder efter en ændring og højst et halvt minut bagefter, mens ændringerne bliver ved med at komme. Hvor mange monitorer og SLO'er projektet har, følger med inden for fem minutter, og med det samme for den første. Når du vender tilbage til en fane med Hjem efter et minut eller mere, opdaterer den sig selv.
 
 Så længe intet overvåges endnu, slutter linjen med knappen **Opret din første monitor**, som åbner den guidede opsætning **Vide, når mit website eller API er nede**, medmindre tjeklisten under den allerede tilbyder det trin. Kun personer, der har lov til at oprette monitorer, ser den.
 

@@ -3516,8 +3516,15 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
    * the local table (the Distributed table holds no data, so the replace is cheap
    * and lossless). The Distributed engine routes writes by the model's sharding
    * key and scatter-gathers reads across all shards.
+   *
+   * ifNotExists: `CREATE TABLE IF NOT EXISTS` instead, for a host of the cluster
+   * that lacks the table (#12657). It makes the table there and does nothing on
+   * the hosts that have it, where `CREATE OR REPLACE` would give each of their
+   * copies a new UUID under its in-flight async inserts.
    */
-  public toDistributedTableCreateStatement(): Statement {
+  public toDistributedTableCreateStatement(data?: {
+    ifNotExists?: boolean | undefined;
+  }): Statement {
     const databaseName: string = this.database.getDatasourceOptions().database!;
     const distributedTableName: string = this.model.tableName;
     const localTableName: string = getStorageTableName(this.model.tableName);
@@ -3526,10 +3533,13 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
       localTableName,
       this.model.shardingKey,
     );
+    const create: string = data?.ifNotExists
+      ? "CREATE TABLE IF NOT EXISTS"
+      : "CREATE OR REPLACE TABLE";
 
     const statement: Statement = new Statement();
     statement.append(
-      `CREATE OR REPLACE TABLE ${databaseName}.${distributedTableName}${onCluster} AS ${databaseName}.${localTableName} ENGINE = ${distributedEngine}`,
+      `${create} ${databaseName}.${distributedTableName}${onCluster} AS ${databaseName}.${localTableName} ENGINE = ${distributedEngine}`,
     );
 
     logger.debug(`${this.model.tableName} Distributed Table Create Statement`);

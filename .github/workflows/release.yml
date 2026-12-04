@@ -3817,6 +3817,11 @@ jobs:
             echo "publish=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Every folder the script and the build read from. The Antigravity logo
+      # is made from OneUptime's own icon, in Common's favicons: without that
+      # folder 18.3.0's run failed (#12565).
+      # Tests/Ops/CodingAgentPluginRelease.test.js publishes from a copy of
+      # only these folders.
       - uses: actions/checkout@v4
         if: steps.secrets.outputs.publish == 'true'
         with:
@@ -3824,6 +3829,7 @@ jobs:
             Scripts/MCP
             Scripts/PackageManagers
             packages/App/FeatureSet/MCP
+            packages/Common/Server/Static/Brand/favicons
 
       # The build is plain Node.js, which the runner has, with no packages.
       - name: Publish the plugin to its repository

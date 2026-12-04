@@ -327,10 +327,11 @@ describe("surfaces that count or offer SLOs leave archived ones out", () => {
   });
 
   test("the Home page's SLO total, which tells 'no SLOs yet', leaves archived SLOs out", () => {
+    // Its own reader (fetchTotalSlos), which the batch and a change both read (#12439).
     const sloTotal: string = between(
       readCode("Components", "Home", "HomeOverviewData.ts"),
       "ModelAPI.count<ServiceLevelObjective>({",
-      "}),",
+      "});",
     );
 
     expect(sloTotal).toContain("isArchived: false,");

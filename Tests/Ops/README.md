@@ -1882,6 +1882,12 @@ What keeps the images free of the rest of what scanners reported, for every
   anything it installs, and none installs npm with `npm install -g npm`;
 - `.dockerignore` lets that one script into the build context, and still keeps
   the rest of `Scripts/` out;
+- `.dockerignore` leaves out Common/UI's component screenshots
+  (`Components/<Name>/Screenshots`, which only their READMEs show) and any
+  other picture under `Common/UI` outside its `Images` folder: every image that
+  copies `packages/Common` carried their 1.8 MB (#12658). No file an image runs
+  or serves names one, the E2E image's specs and the docs the App serves
+  included;
 - no image starts `FROM` a full Debian node image (buildpack-deps: compilers,
   kernel headers and ~70 `-dev` libraries), only alpine or slim;
 - a production image that installs a compiler removes it after the last step
@@ -1921,20 +1927,27 @@ What keeps the images free of the rest of what scanners reported, for every
   Runner, Nginx). Only the two images that exist to run tests keep them: the
   suite's own and the E2E image, whose fixtures import Common's test helpers,
   which is also why `.dockerignore` cannot leave them out. Where docker answers,
-  BuildKit builds the Probe's copies through the real `.dockerignore`;
+  BuildKit builds the Probe's copies through the real `.dockerignore`, Common's
+  component screenshots left out too;
 - the collector version is the same everywhere the container agents run it or
   it is validated.
 
 ### `PruneUnreachablePackages.test.js`
 
-`Scripts/Docker/PruneUnreachablePackages.js`, which the Nginx, Runner and
-App images' build stages run: it walks a program's imports with esbuild, from
-every `--entry`, refuses what it cannot follow in the program's own files (a
-`require()` of a computed name, a worker thread's `new Worker()`, a `fork()`)
-unless the file doing it is an `--entry-loader` whose code is another entry,
-and prunes the package to what the walk reached with `npm prune --omit=dev
---offline`. With real esbuild, TypeScript and npm on fixture programs, and
-the real sidecar's, Runner's and App's walks where their packages are
+`Scripts/Docker/PruneUnreachablePackages.js`, which the Nginx, Runner, Probe
+and App images' build stages run: it walks a program's imports with esbuild,
+from every `--entry`, refuses what it cannot follow in the program's own files
+(a `require()` of a computed name, a worker thread's `new Worker()`, a
+`fork()`) unless the file doing it is an `--entry-loader` whose code is
+another entry, and prunes the package to what the walk reached with `npm prune
+--omit=dev --offline`. With `--source` (the Nginx, Runner and Probe images
+give Common), it also walks the program's compiled JavaScript as `require()`
+loads it, and removes from the folder every module Precompile.js compiled that
+neither walk read: its TypeScript, JavaScript and source map. The suite
+compiles a fixture with Precompile.js's own `compileFiles()` and runs it before
+and after, including a module only its JavaScript requires (a decorated
+property's type). With real esbuild, TypeScript and npm on fixture programs,
+and the real sidecar's, Runner's and App's walks where their packages are
 installed (a developer's checkout; the image build is the check elsewhere).
 
 ### `AppImageRuntime.test.js`

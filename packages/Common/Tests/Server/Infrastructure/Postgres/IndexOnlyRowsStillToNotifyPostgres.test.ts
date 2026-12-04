@@ -1,6 +1,7 @@
 import Entities from "../../../../Models/DatabaseModels/Index";
 import OnlineDdl from "../../../../Server/Infrastructure/Postgres/OnlineDdl";
 import { IndexOnlyRowsStillToNotify1809188880000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188880000-IndexOnlyRowsStillToNotify";
+import { IndexIncidentEpisodePublicNotesStillToTell1809189250000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189250000-IndexIncidentEpisodePublicNotesStillToTell";
 import QueryHelper from "../../../../Server/Types/Database/QueryHelper";
 import logger from "../../../../Server/Utils/Logger";
 import LIMIT_MAX from "../../../../Types/Database/LimitMax";
@@ -34,7 +35,7 @@ import {
  * job reads - a state change's, a note's, an announcement's, a record's
  * creation, a member's addition - with ("createdAt", "_id") WHERE the flag
  * is false AND "deletedAt" IS NULL, and drops the full B-tree on the one
- * flag no job reads (an episode's public note's) for nothing. On copies of
+ * flag no job read then (an episode's public note's) for nothing. On copies of
  * the 23 tables - public's columns and indexes, with the full ones built
  * again by the migration's own down() - each holding rows told of long ago
  * and a backlog still to tell, before and after it runs:
@@ -54,7 +55,9 @@ import {
  *     NOTIFY_ONCE_INDEX_TEST_NOTIFIED_ROWS rows told of (a million by
  *     default), where the full one was many times that, and rows told of
  *     after it was built leave it at the next vacuum;
- *   - the flag no job reads is left with no index at all.
+ *   - the flag no job read then is left with no index at all. (#12667's
+ *     job reads it now, and a later migration builds its backlog index:
+ *     not there when this one ran, so not copied.)
  *
  * Opt in with RUN_POSTGRES_NOTIFY_ONCE_INDEX_TESTS=true against a Postgres
  * migrated to the current head, e.g.
@@ -134,7 +137,7 @@ interface Flag extends FullIndex {
   backlog: string;
 }
 
-// Rows of the table of a flag no job reads: none is ever told of.
+// Rows of the table of the flag no job read then: none was ever told of.
 const ROWS_OF_UNREAD_TABLE: number = 20_000;
 
 interface Plan {
@@ -227,7 +230,7 @@ describePostgres(
       .replace(/-/g, "")}`;
     let database: DataSource;
     let flags: Array<Flag> = [];
-    // The flags no job reads: up() drops their full index and builds nothing.
+    // The flags no job read then: up() drops their full index and builds nothing.
     let unreadFlags: Array<FullIndex> = [];
     // The indexes up() drops.
     const droppedNames: Set<string> = new Set();
@@ -616,11 +619,34 @@ describePostgres(
         });
       });
 
+      /*
+       * The indexes later migrations build on these tables: not there when
+       * this one ran, so not copied - the backlog index of an episode's
+       * public notes, which #12667's job reads.
+       */
+      const builtLater: Array<string> = [];
+
+      for (const statement of await statementsOf((runner: QueryRunner) => {
+        return new IndexIncidentEpisodePublicNotesStillToTell1809189250000().up(
+          runner,
+        );
+      })) {
+        const build: RegExpExecArray | null =
+          CREATE_BACKLOG_INDEX.exec(statement);
+
+        if (!build) {
+          throw new Error(`A later migration runs ${statement}`);
+        }
+
+        builtLater.push(build[1]!);
+      }
+
       const migrationsIndexes: Set<string> = new Set([
         ...drops,
         ...flags.map((flag: Flag): string => {
           return flag.backlog;
         }),
+        ...builtLater,
       ]);
 
       for (const flag of flags) {
@@ -774,7 +800,7 @@ describePostgres(
       );
     }
 
-    // The table of a flag no job reads: every row as written, its flag never set.
+    // The table of the flag no job read then: every row as written, its flag never set.
     async function fillUnread(unread: FullIndex): Promise<void> {
       await query(
         `INSERT INTO ${copyOf(unread.table)} ("_id", "createdAt", "updatedAt", "${unread.column}")
@@ -798,7 +824,7 @@ describePostgres(
       }
     });
 
-    test("the migration drops the full index of the flag no job reads, an episode's public note's, and builds nothing in its place", () => {
+    test("the migration drops the full index of the flag no job read then, an episode's public note's, and builds nothing in its place", () => {
       expect(unreadFlags).toEqual([
         {
           table: "IncidentEpisodePublicNote",
@@ -874,7 +900,7 @@ describePostgres(
       }
     });
 
-    test("migrates: the flag no job reads is left in no index", async () => {
+    test("migrates: the flag no job read then is left in no index", async () => {
       await migrateOnce();
 
       for (const unread of unreadFlags) {

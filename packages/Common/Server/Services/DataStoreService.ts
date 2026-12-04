@@ -465,8 +465,8 @@ export class Service extends ProjectReferencesService<Model> {
    * scan it (Utils/Probe/ClaimSetAside), and turning it back on must not
    * wait for that. Table health watched again, content scanning turned back
    * on, the store unarchived, or given a probe or the variable its probe
-   * reads. A project served again is picked up when its stores next come
-   * due.
+   * reads. A project served again has its stores made due by
+   * ProjectsServedAgain (#12697).
    */
   public static getDueColumnsMadeClaimable(data: unknown): Array<string> {
     if (!data || typeof data !== "object") {

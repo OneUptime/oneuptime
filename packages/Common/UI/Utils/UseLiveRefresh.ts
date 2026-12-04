@@ -70,7 +70,10 @@ export interface UseLiveRefreshOptions {
   getTenantId: () => ObjectID | null | undefined;
   // Reads again, keeping what is on show while it does.
   refresh: () => Promise<void>;
-  // For tests: how close together two reads may come.
+  /*
+   * How close together two reads may come: LIVE_ROWS_MIN_INTERVAL_IN_MS,
+   * unless the part asks for a calmer pace, as Home's summary does (#12439).
+   */
   minIntervalInMs?: number | undefined;
 }
 

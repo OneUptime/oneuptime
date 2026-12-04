@@ -38,7 +38,7 @@ La riga in alto nomina la cosa più urgente tra quelle aperte, in un colore corr
 | I monitor sono attivi e non c'è nulla di aperto | **Tutti i sistemi sono operativi** |
 | Il progetto non ha ancora monitor | **Non c'è ancora nulla sotto monitoraggio** |
 
-Accanto, la home dice quando ha caricato il progetto l'ultima volta, e **Aggiorna** lo ricarica. La home segue anche ciò che conta mentre cambia: quando un incidente, un avviso, un monitor, un evento di manutenzione o uno SLO viene creato, modificato o eliminato, la riga, i numeri, **Richiede attenzione** e **Prossime manutenzioni** si aggiornano in pochi secondi, senza ricaricare. Quando torni a una scheda della home dopo un minuto o più, si aggiorna da sola.
+Accanto, la home dice quando ha caricato il progetto l'ultima volta, e **Aggiorna** lo ricarica. La home segue anche ciò che conta mentre cambia: quando un incidente, un avviso, un monitor, un evento di manutenzione o uno SLO viene creato, modificato o eliminato, la riga, i numeri, **Richiede attenzione** e **Prossime manutenzioni** si aggiornano senza ricaricare: in pochi secondi dopo una modifica e, finché le modifiche continuano ad arrivare, con al massimo mezzo minuto di ritardo. Il numero di monitor e di SLO del progetto si aggiorna entro cinque minuti, e subito per il primo. Quando torni a una scheda della home dopo un minuto o più, si aggiorna da sola.
 
 Finché non c'è ancora nulla sotto monitoraggio, la riga termina con il pulsante **Crea il tuo primo monitor**, che apre la configurazione guidata **Sapere quando il mio sito web o la mia API non funziona**, a meno che la checklist sotto offra già quel passaggio. Lo vede solo chi può creare monitor.
 

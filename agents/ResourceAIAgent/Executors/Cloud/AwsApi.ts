@@ -22,15 +22,28 @@ import { XmlElement, parseXml, xmlFind, xmlText } from "./CloudXml";
  * Calls to AWS's APIs, signed with SigV4, in the three protocols the
  * agent's operations use:
  *
- *   query  STS, EC2, RDS, Auto Scaling: a form POST of Action, Version and
- *          the parameters; the answer is XML (CloudXml reads it).
- *   json   ECS and Application Auto Scaling (JSON 1.1), SQS (JSON 1.0): a
- *          POST of a JSON body naming the operation in X-Amz-Target.
+ *   query  STS, EC2, RDS, Auto Scaling, Elastic Beanstalk: a form POST of
+ *          Action, Version and the parameters; the answer is XML (CloudXml
+ *          reads it).
+ *   json   ECS and Application Auto Scaling (JSON 1.1), SQS and App Runner
+ *          (JSON 1.0): a POST of a JSON body naming the operation in
+ *          X-Amz-Target.
  *   rest   Lambda: a method and a path, JSON in and out.
+ *
+ * Every call asks for its protocol's format in Accept (signed with its
+ * other headers): a Query service asked for JSON answers in JSON (STS
+ * does), which CloudXml cannot read, so a Query call asks for XML. EC2
+ * answers in XML whatever it is asked.
  *
  * Every call names the IAM action it needs, so an error answer can say
  * exactly which permission the agent's role lacks.
  */
+
+// The formats the agent reads AWS's answers in, as a call asks for them in Accept.
+export type AwsAnswerFormat = "application/xml" | "application/json";
+
+export const AWS_QUERY_ACCEPT: AwsAnswerFormat = "application/xml";
+export const AWS_JSON_ACCEPT: AwsAnswerFormat = "application/json";
 
 export const STS_API_VERSION: string = "2011-06-15";
 export const EC2_API_VERSION: string = "2016-11-15";
@@ -151,6 +164,33 @@ export function readAwsError(response: CloudHttpResponse): {
   return { code: type ? bareCode(type) : null, message };
 }
 
+// The end of a sentence: what an AWS error message may already end with.
+const SENTENCE_END_PATTERN: RegExp = /[.!?]$/;
+
+// Text as one sentence: ended with a period, unless it already ends one.
+function asSentence(text: string): string {
+  return SENTENCE_END_PATTERN.test(text) ? text : `${text}.`;
+}
+
+/*
+ * What an answer the agent cannot read was, when its Content-Type says it
+ * is not the format asked for: " (it answered application/json)".
+ */
+function describeOtherFormat(
+  response: CloudHttpResponse,
+  expected: "xml" | "json",
+): string {
+  if (response.truncated) {
+    return " (the answer is too large)";
+  }
+
+  const type: string = shortenCloudText(
+    (response.headers["content-type"] || "").split(";")[0] || "",
+  ).toLowerCase();
+
+  return type && !type.includes(expected) ? ` (it answered ${type})` : "";
+}
+
 export interface AwsCallNames {
   // The IAM action the call needs: "ecs:UpdateService".
   permission: string;
@@ -173,7 +213,7 @@ export interface AwsClientOptions {
 export class AwsClient {
   public constructor(private readonly options: AwsClientOptions) {}
 
-  // A Query-protocol call (STS, EC2, RDS, Auto Scaling): the answer's root element.
+  // A Query-protocol call (STS, EC2, RDS, Auto Scaling, Elastic Beanstalk): the answer's root element.
   public async query(data: {
     endpointPrefix: string;
     signingName: string;
@@ -194,6 +234,7 @@ export class AwsClient {
       host: data.host || awsHost(data.endpointPrefix, data.region),
       path: "/",
       query: {},
+      accept: AWS_QUERY_ACCEPT,
       headers: {
         "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
       },
@@ -210,9 +251,10 @@ export class AwsClient {
       throw new CloudApiError({
         status: response.status,
         code: null,
-        description: `AWS answered ${data.permission}, but not with XML the agent can read${
-          response.truncated ? " (the answer is too large)" : ""
-        }.`,
+        description: `AWS answered ${data.permission}, but not with XML the agent can read${describeOtherFormat(
+          response,
+          "xml",
+        )}.`,
         isAccessDenied: false,
       });
     }
@@ -220,7 +262,7 @@ export class AwsClient {
     return root;
   }
 
-  // A JSON 1.0 / 1.1 call (ECS, Application Auto Scaling, SQS): the answer's object.
+  // A JSON 1.0 / 1.1 call (ECS, Application Auto Scaling, SQS, App Runner): the answer's object.
   public async json(data: {
     endpointPrefix: string;
     signingName: string;
@@ -235,6 +277,7 @@ export class AwsClient {
       host: awsHost(data.endpointPrefix, data.region),
       path: "/",
       query: {},
+      accept: AWS_JSON_ACCEPT,
       headers: {
         "Content-Type": `application/x-amz-json-${data.jsonVersion}`,
         "X-Amz-Target": data.target,
@@ -273,6 +316,7 @@ export class AwsClient {
       host: awsHost(data.endpointPrefix, data.region),
       path: buildAwsPath(data.segments),
       query: data.query || {},
+      accept: AWS_JSON_ACCEPT,
       headers,
       body,
       signingName: data.signingName,
@@ -298,9 +342,10 @@ export class AwsClient {
       throw new CloudApiError({
         status: response.status,
         code: null,
-        description: `AWS answered ${permission}, but not with JSON the agent can read${
-          response.truncated ? " (the answer is too large)" : ""
-        }.`,
+        description: `AWS answered ${permission}, but not with JSON the agent can read${describeOtherFormat(
+          response,
+          "json",
+        )}.`,
         isAccessDenied: false,
       });
     }
@@ -314,6 +359,8 @@ export class AwsClient {
     host: string;
     path: string;
     query: Record<string, string>;
+    // The format the answer is read in: what Accept asks for.
+    accept: AwsAnswerFormat;
     headers: Record<string, string>;
     body: string;
     signingName: string;
@@ -326,7 +373,7 @@ export class AwsClient {
       path: data.path,
       query: data.query,
       host: data.host,
-      headers: { ...data.headers },
+      headers: { ...data.headers, Accept: data.accept },
       body: data.body,
       service: data.signingName,
       region: data.region,
@@ -344,7 +391,6 @@ export class AwsClient {
         url,
         headers: {
           ...signed.headers,
-          Accept: "application/json",
           "User-Agent": this.options.userAgent,
         },
         body:
@@ -379,9 +425,12 @@ export class AwsClient {
       readAwsError(response);
     const said: string = shortenCloudText(error.message);
     const code: string | null = error.code;
-    const head: string = `AWS refused ${permission} (HTTP ${response.status}${
-      code ? ` ${code}` : ""
-    })${said ? `: ${said}` : ""}`;
+    // One sentence, whether AWS ended its message with a period (STS often does) or not.
+    const head: string = asSentence(
+      `AWS refused ${permission} (HTTP ${response.status}${
+        code ? ` ${code}` : ""
+      })${said ? `: ${said}` : ""}`,
+    );
     const isRedirect: boolean = response.status >= 300 && response.status < 400;
     const isAccessDenied: boolean =
       (code !== null && ACCESS_DENIED_CODES.includes(code)) ||
@@ -401,7 +450,7 @@ export class AwsClient {
       return new CloudApiError({
         status: response.status,
         code,
-        description: `${head}. AWS did not accept the credentials of ${this.options.identityName}: they may have expired, or the agent's clock may be off.`,
+        description: `${head} AWS did not accept the credentials of ${this.options.identityName}: they may have expired, or the agent's clock may be off.`,
         isAccessDenied: false,
       });
     }
@@ -410,8 +459,8 @@ export class AwsClient {
       status: response.status,
       code,
       description: isAccessDenied
-        ? `${head}. ${this.options.describeMissingPermission(permission)}`
-        : `${head}.`,
+        ? `${head} ${this.options.describeMissingPermission(permission)}`
+        : head,
       isAccessDenied,
     });
   }

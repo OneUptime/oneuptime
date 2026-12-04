@@ -5,9 +5,17 @@ import { Black } from "Common/Types/BrandColors";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ModelListCache from "Common/UI/Utils/ModelListCache";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { EventSeverityOption } from "./EventSeverityPicker";
+
+/*
+ * Each read through ModelListCache (#12443): the severity picker reads the
+ * project's severities each time it opens, and they change ~never - one
+ * request per project per minute. The severity settings pages drop them
+ * when they change one.
+ */
 
 export async function loadIncidentSeverityOptions(): Promise<
   Array<EventSeverityOption>
@@ -19,7 +27,7 @@ export async function loadIncidentSeverityOptions(): Promise<
   }
 
   const result: ListResult<IncidentSeverity> =
-    await ModelAPI.getList<IncidentSeverity>({
+    await ModelListCache.getList<IncidentSeverity>({
       modelType: IncidentSeverity,
       query: {
         projectId: projectId,
@@ -37,6 +45,7 @@ export async function loadIncidentSeverityOptions(): Promise<
       sort: {
         order: SortOrder.Ascending,
       },
+      projectId: projectId,
     });
 
   return result.data
@@ -63,7 +72,7 @@ export async function loadAlertSeverityOptions(): Promise<
   }
 
   const result: ListResult<AlertSeverity> =
-    await ModelAPI.getList<AlertSeverity>({
+    await ModelListCache.getList<AlertSeverity>({
       modelType: AlertSeverity,
       query: {
         projectId: projectId,
@@ -81,6 +90,7 @@ export async function loadAlertSeverityOptions(): Promise<
       sort: {
         order: SortOrder.Ascending,
       },
+      projectId: projectId,
     });
 
   return result.data

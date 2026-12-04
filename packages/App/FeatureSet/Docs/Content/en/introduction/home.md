@@ -38,7 +38,7 @@ The line at the top names the most urgent thing that is open, in a matching colo
 | Monitors are running and nothing is open | **All systems operational** |
 | The project has no monitors yet | **Nothing is being monitored yet** |
 
-Beside it, Home says when it last read the project, and **Refresh** reads it again. Home also follows what it counts as it changes: when an incident, alert, monitor, maintenance event or SLO is created, changed or deleted, the line, the numbers, **Needs attention** and **Upcoming maintenance** catch up within seconds, without a refresh. When you come back to a Home tab after a minute or more, it refreshes by itself.
+Beside it, Home says when it last read the project, and **Refresh** reads it again. Home also follows what it counts as it changes: when an incident, alert, monitor, maintenance event or SLO is created, changed or deleted, the line, the numbers, **Needs attention** and **Upcoming maintenance** catch up without a refresh, within seconds of a change and no more than half a minute behind while changes keep coming. How many monitors and SLOs the project has catches up within five minutes, and at once for the first one. When you come back to a Home tab after a minute or more, it refreshes by itself.
 
 While nothing is monitored yet, the line ends on **Create your first monitor**, which opens the guided setup **Know when my website or API is down**, unless the welcome checklist under it offers that step already. Only people who are allowed to create monitors see it.
 

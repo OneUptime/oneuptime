@@ -1,6 +1,13 @@
 import {
+  fetchActiveAlerts,
+  fetchActiveIncidents,
   fetchHomeOverview,
+  fetchNotOperationalMonitors,
+  fetchOngoingMaintenance,
   fetchProductAttentionSignals,
+  fetchSlosNeedingAttention,
+  fetchTotalMonitors,
+  fetchTotalSlos,
   HOME_ATTENTION_SIGNAL_PRODUCTS,
   HomeOverviewData,
   HomeProductAttentionSignals,
@@ -8,6 +15,7 @@ import {
 import ObjectID from "Common/Types/ObjectID";
 import ProductKey from "Common/Types/Product/ProductKey";
 import API from "Common/UI/Utils/API/API";
+import CoalescedRefresh from "Common/UI/Utils/CoalescedRefresh";
 import useLiveRefresh from "Common/UI/Utils/UseLiveRefresh";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Alert from "Common/Models/DatabaseModels/Alert";
@@ -31,22 +39,48 @@ import {
  * - A response that arrives after the project changed, or after a newer
  *   request went out, is dropped: it would show one project's incidents
  *   under another project's name.
- * - It follows what it counts as it changes (#8963): an incident opened, an
- *   alert resolved, a monitor going offline, a maintenance event starting,
- *   an SLO at risk - anywhere in the project, by anyone - reads the batch
- *   again, quietly: what is on screen stays, the refresh button stays still,
- *   and a read that fails keeps it. At once for the first change, then at
- *   most once every LIVE_ROWS_MIN_INTERVAL_IN_MS however many follow
- *   (UseLiveRefresh), never while the tab is hidden, and only on the app's
- *   live connection. What each change says is only that a record changed:
- *   the batch is read again with the reader's own permissions.
- * - A Home tab left in the background is refreshed when it is looked at
- *   again, once what it shows is older than STALE_AFTER_MS, or at once when
- *   something it counts changed meanwhile - once either way. Nothing polls:
- *   a tab nobody reads makes no requests.
+ * - It follows what it counts as it changes (#8963), one part at a time
+ *   (#12439): an incident opened reads the open incidents again, a monitor
+ *   going offline the monitors that are not operational, an SLO at risk the
+ *   SLOs - anywhere in the project, by anyone - and nothing else. Quietly:
+ *   what is on screen stays, the refresh button stays still, and a read
+ *   that fails keeps it. At once for the first change of a kind, then at
+ *   most once every HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS however many of
+ *   that kind follow (UseLiveRefresh), never while the tab is hidden, and
+ *   only on the app's live connection. What each change says is only that
+ *   a record changed: the part is read again with the reader's own
+ *   permissions.
+ *
+ *   Each change used to read the whole batch again - 7 to 13 requests -
+ *   at most every five seconds: in an outage, when incidents, alerts and
+ *   monitors change every second, 84 to 156 requests a minute from every
+ *   open Home tab, most of them answering what had not changed.
+ * - The two totals (monitors, SLOs) move only when one is created, archived
+ *   or deleted. A change of their kind reads them again at most once every
+ *   HOME_OVERVIEW_TOTALS_MIN_INTERVAL_IN_MS after they were last read (the
+ *   batch's read included), and the last change is always read. While there
+ *   are none, a change reads them with their part at once: the first one
+ *   created shows straight away, and a project with none sends no flood of
+ *   changes.
+ * - A Home tab left in the background reads nothing while it is hidden.
+ *   Looked at again, it reads at once the parts whose kind changed
+ *   meanwhile, and the whole batch once what it shows is older than
+ *   STALE_AFTER_MS - the batch's answer then stands for every part. Nothing
+ *   polls: a tab nobody reads makes no requests.
  */
 
 export const HOME_OVERVIEW_STALE_AFTER_MS: number = 60 * 1000;
+
+/*
+ * How close together two reads of one part may come while changes of its
+ * kind keep coming. Home is a summary, not a queue: in an outage it reads
+ * its incidents, alerts and monitors twice a minute each, not every five
+ * seconds (LIVE_ROWS_MIN_INTERVAL_IN_MS, the lists' pace).
+ */
+export const HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS: number = 30 * 1000;
+
+// How close together two reads of a total may come, the batch's included.
+export const HOME_OVERVIEW_TOTALS_MIN_INTERVAL_IN_MS: number = 5 * 60 * 1000;
 
 /*
  * The kinds of record the batch counts (HomeOverviewData): a change to any
@@ -55,6 +89,115 @@ export const HOME_OVERVIEW_STALE_AFTER_MS: number = 60 * 1000;
 export const HOME_OVERVIEW_LIVE_MODEL_TYPES: ReadonlyArray<{
   new (): BaseModel;
 }> = [Incident, Alert, Monitor, ScheduledMaintenance, ServiceLevelObjective];
+
+// The two totals the batch reads beside the parts.
+export type HomeOverviewTotal = "totalMonitors" | "totalSlos";
+
+const TOTAL_READS: Record<
+  HomeOverviewTotal,
+  (projectId: ObjectID) => Promise<number>
+> = {
+  totalMonitors: (projectId: ObjectID): Promise<number> => {
+    return fetchTotalMonitors(projectId);
+  },
+  totalSlos: (projectId: ObjectID): Promise<number> => {
+    return fetchTotalSlos(projectId);
+  },
+};
+
+const TOTALS: ReadonlyArray<HomeOverviewTotal> = ["totalMonitors", "totalSlos"];
+
+// One part of the batch, and the kind of record whose changes move it.
+export interface HomeOverviewSection {
+  modelType: { new (): BaseModel };
+  // Reads the part alone, as the batch reads it.
+  read: (projectId: ObjectID) => Promise<Partial<HomeOverviewData>>;
+  // The total a change of the same kind can move, if any.
+  total?: HomeOverviewTotal | undefined;
+}
+
+const INCIDENTS_SECTION: HomeOverviewSection = {
+  modelType: Incident,
+  read: async (projectId: ObjectID): Promise<Partial<HomeOverviewData>> => {
+    return { activeIncidents: await fetchActiveIncidents(projectId) };
+  },
+};
+
+const ALERTS_SECTION: HomeOverviewSection = {
+  modelType: Alert,
+  read: async (projectId: ObjectID): Promise<Partial<HomeOverviewData>> => {
+    return { activeAlerts: await fetchActiveAlerts(projectId) };
+  },
+};
+
+const MONITORS_SECTION: HomeOverviewSection = {
+  modelType: Monitor,
+  read: async (projectId: ObjectID): Promise<Partial<HomeOverviewData>> => {
+    return {
+      notOperationalMonitors: await fetchNotOperationalMonitors(projectId),
+    };
+  },
+  total: "totalMonitors",
+};
+
+const MAINTENANCE_SECTION: HomeOverviewSection = {
+  modelType: ScheduledMaintenance,
+  read: async (projectId: ObjectID): Promise<Partial<HomeOverviewData>> => {
+    return { ongoingMaintenance: await fetchOngoingMaintenance(projectId) };
+  },
+};
+
+const SLOS_SECTION: HomeOverviewSection = {
+  modelType: ServiceLevelObjective,
+  read: async (projectId: ObjectID): Promise<Partial<HomeOverviewData>> => {
+    return {
+      slosNeedingAttention: await fetchSlosNeedingAttention(projectId),
+    };
+  },
+  total: "totalSlos",
+};
+
+// The parts that follow their changes, one for each kind the batch counts.
+export const HOME_OVERVIEW_SECTIONS: ReadonlyArray<HomeOverviewSection> = [
+  INCIDENTS_SECTION,
+  ALERTS_SECTION,
+  MONITORS_SECTION,
+  MAINTENANCE_SECTION,
+  SLOS_SECTION,
+];
+
+const isPageHidden: () => boolean = (): boolean => {
+  return (
+    typeof document !== "undefined" && document.visibilityState === "hidden"
+  );
+};
+
+/*
+ * One part following the changes of its kind in the project on show: read
+ * alone, at once for the first change, then at most once every
+ * HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS however many follow.
+ */
+const useSectionFollowsChanges: (data: {
+  section: HomeOverviewSection;
+  projectIdString: string | null;
+  readAfterChange: (section: HomeOverviewSection) => Promise<void>;
+}) => void = (data: {
+  section: HomeOverviewSection;
+  projectIdString: string | null;
+  readAfterChange: (section: HomeOverviewSection) => Promise<void>;
+}): void => {
+  useLiveRefresh({
+    modelTypes: [data.section.modelType],
+    isEnabled: Boolean(data.projectIdString),
+    getTenantId: (): ObjectID | null => {
+      return data.projectIdString ? new ObjectID(data.projectIdString) : null;
+    },
+    refresh: (): Promise<void> => {
+      return data.readAfterChange(data.section);
+    },
+    minIntervalInMs: HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS,
+  });
+};
 
 export interface UseHomeOverviewResult {
   data: HomeOverviewData | null;
@@ -128,6 +271,32 @@ const useHomeOverview: (
   const fetchedSignalKeyRef: MutableRefObject<string> = useRef<string>("");
   const pendingSignalsRef: MutableRefObject<HomeProductAttentionSignals | null> =
     useRef<HomeProductAttentionSignals | null>(null);
+  // What is on screen, for a change to ask whether a total is still none.
+  const dataRef: MutableRefObject<HomeOverviewData | null> =
+    useRef<HomeOverviewData | null>(data);
+  dataRef.current = data;
+  // Each total's reads after a change, for the project on show.
+  const totalRefreshes: MutableRefObject<
+    Partial<Record<HomeOverviewTotal, CoalescedRefresh>>
+  > = useRef<Partial<Record<HomeOverviewTotal, CoalescedRefresh>>>({});
+
+  /*
+   * Puts what was read on its own - a part, a total - on screen beside the
+   * rest. Kept in dataRef at once as well: a change heard before React draws
+   * it asks of it whether a total is still none.
+   */
+  const showPart: (update: Partial<HomeOverviewData>) => void = useCallback(
+    (update: Partial<HomeOverviewData>): void => {
+      if (dataRef.current) {
+        dataRef.current = { ...dataRef.current, ...update };
+      }
+
+      setData((previous: HomeOverviewData | null): HomeOverviewData | null => {
+        return previous ? { ...previous, ...update } : previous;
+      });
+    },
+    [],
+  );
 
   const load: (options: LoadOptions) => Promise<void> = useCallback(
     async (options: LoadOptions): Promise<void> => {
@@ -181,9 +350,15 @@ const useHomeOverview: (
         const now: Date = new Date();
         loadedAtRef.current = now;
         hasData.current = true;
+        dataRef.current = mergedResult;
         setData(mergedResult);
         setLoadedAt(now);
         setError("");
+
+        // The batch read the totals: their next read after a change waits.
+        for (const total of TOTALS) {
+          totalRefreshes.current[total]?.restartInterval();
+        }
       } catch (err) {
         if (requestNumber !== latestRequest.current) {
           return;
@@ -214,6 +389,7 @@ const useHomeOverview: (
   useEffect(() => {
     // A new project: nothing of the last one may stay on screen.
     setData(null);
+    dataRef.current = null;
     hasData.current = false;
     setLoadedAt(null);
     loadedAtRef.current = null;
@@ -284,12 +460,59 @@ const useHomeOverview: (
   }, [projectIdString, signalProductsKey]);
 
   /*
-   * A change to what the batch counts: read it again, quietly. A read
-   * already out - the first load, Refresh - may have started before the
-   * change, so it is waited for, never dropped, and the batch read after it.
+   * A total read again after a change of its kind, quietly. A batch that
+   * went out since answers for it, so this read gives way to it.
    */
-  const readAfterChange: () => Promise<void> =
-    useCallback(async (): Promise<void> => {
+  const readTotal: (total: HomeOverviewTotal) => Promise<void> = useCallback(
+    async (total: HomeOverviewTotal): Promise<void> => {
+      if (
+        !projectIdString ||
+        projectIdString !== shownProjectId.current ||
+        !hasData.current
+      ) {
+        return;
+      }
+
+      const batch: number = latestRequest.current;
+
+      try {
+        const value: number = await TOTAL_READS[total](
+          new ObjectID(projectIdString),
+        );
+
+        if (
+          batch !== latestRequest.current ||
+          projectIdString !== shownProjectId.current
+        ) {
+          return;
+        }
+
+        const update: Partial<HomeOverviewData> = {};
+        update[total] = value;
+        showPart(update);
+      } catch {
+        // What is on screen stays; the next change of its kind asks again.
+      }
+    },
+    [projectIdString, showPart],
+  );
+
+  const readTotalRef: MutableRefObject<
+    (total: HomeOverviewTotal) => Promise<void>
+  > = useRef<(total: HomeOverviewTotal) => Promise<void>>(readTotal);
+  readTotalRef.current = readTotal;
+
+  /*
+   * A change to one part of what the batch counts: that part is read again,
+   * alone and quietly. A batch already out - the first load, Refresh - may
+   * have started before the change, so it is waited for, never dropped, and
+   * the part read after it. A batch that goes out while the part is read
+   * answers for it: the part's answer gives way to it.
+   */
+  const readSectionAfterChange: (
+    section: HomeOverviewSection,
+  ) => Promise<void> = useCallback(
+    async (section: HomeOverviewSection): Promise<void> => {
       const reading: Promise<HomeOverviewData> | null = isLoadInFlight.current
         ? readInFlight.current
         : null;
@@ -301,21 +524,107 @@ const useHomeOverview: (
         });
       }
 
-      await load({ isRefresh: true, isBackground: true });
-    }, [load]);
+      if (!projectIdString || projectIdString !== shownProjectId.current) {
+        return;
+      }
+
+      // Nothing on screen to update (the first load failed): the batch, quietly.
+      if (!hasData.current) {
+        await load({ isRefresh: true, isBackground: true });
+        return;
+      }
+
+      const batch: number = latestRequest.current;
+      const projectId: ObjectID = new ObjectID(projectIdString);
+      const total: HomeOverviewTotal | undefined = section.total;
+      /*
+       * None yet: the change may be the first one, so its total is read
+       * with it - and a project with none sends no flood of their changes.
+       */
+      const isTotalRead: boolean = Boolean(
+        total && dataRef.current && dataRef.current[total] === 0,
+      );
+      let isTotalFresh: boolean = false;
+
+      try {
+        const [part, totalValue]: [Partial<HomeOverviewData>, number | null] =
+          await Promise.all([
+            section.read(projectId),
+            total && isTotalRead
+              ? TOTAL_READS[total](projectId)
+              : Promise.resolve(null),
+          ]);
+
+        if (
+          batch === latestRequest.current &&
+          projectIdString === shownProjectId.current
+        ) {
+          const update: Partial<HomeOverviewData> = { ...part };
+
+          if (total && totalValue !== null) {
+            update[total] = totalValue;
+            isTotalFresh = true;
+          }
+
+          showPart(update);
+
+          const now: Date = new Date();
+          loadedAtRef.current = now;
+          setLoadedAt(now);
+          setError("");
+        }
+      } catch {
+        /*
+         * A read nobody asked for: what is on screen stays, and the next
+         * change of its kind reads again.
+         */
+      }
+
+      if (total) {
+        const totalRefresh: CoalescedRefresh | undefined =
+          totalRefreshes.current[total];
+
+        // Read now: the next one waits. Not read: it follows, in its time.
+        if (isTotalFresh) {
+          totalRefresh?.restartInterval();
+        } else {
+          totalRefresh?.request();
+        }
+      }
+    },
+    [projectIdString, load, showPart],
+  );
 
   /*
-   * Heard before the stale check below (effects run in order), so a tab
-   * that comes back with a change pending reads once: this read is in
-   * flight by the time the stale check asks.
+   * Each part hears the changes of its own kind. Heard before the stale
+   * check below (effects run in order), so a tab that comes back with a
+   * change pending reads that part at once; a batch the stale check sends
+   * then answers for every part, and the part's answer gives way to it.
    */
-  useLiveRefresh({
-    modelTypes: HOME_OVERVIEW_LIVE_MODEL_TYPES,
-    isEnabled: Boolean(projectIdString),
-    getTenantId: (): ObjectID | null => {
-      return projectIdString ? new ObjectID(projectIdString) : null;
-    },
-    refresh: readAfterChange,
+  useSectionFollowsChanges({
+    section: INCIDENTS_SECTION,
+    projectIdString,
+    readAfterChange: readSectionAfterChange,
+  });
+  useSectionFollowsChanges({
+    section: ALERTS_SECTION,
+    projectIdString,
+    readAfterChange: readSectionAfterChange,
+  });
+  useSectionFollowsChanges({
+    section: MONITORS_SECTION,
+    projectIdString,
+    readAfterChange: readSectionAfterChange,
+  });
+  useSectionFollowsChanges({
+    section: MAINTENANCE_SECTION,
+    projectIdString,
+    readAfterChange: readSectionAfterChange,
+  });
+  useSectionFollowsChanges({
+    section: SLOS_SECTION,
+    projectIdString,
+    readAfterChange: readSectionAfterChange,
   });
 
   useEffect(() => {
@@ -346,6 +655,85 @@ const useHomeOverview: (
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [projectIdString, load]);
+
+  /*
+   * The totals' reads after a change, for the project on show: at most once
+   * every HOME_OVERVIEW_TOTALS_MIN_INTERVAL_IN_MS after they were last read,
+   * the batch's read included. Never while the tab is hidden: one due then
+   * is read when the tab is looked at again, unless a batch is going out -
+   * heard after the stale check above, so the batch it sends is out by then.
+   */
+  useEffect(() => {
+    if (!projectIdString) {
+      return undefined;
+    }
+
+    const pending: Set<HomeOverviewTotal> = new Set<HomeOverviewTotal>();
+    const refreshes: Partial<Record<HomeOverviewTotal, CoalescedRefresh>> = {};
+
+    for (const total of TOTALS) {
+      const totalRefresh: CoalescedRefresh = new CoalescedRefresh({
+        minIntervalInMs: HOME_OVERVIEW_TOTALS_MIN_INTERVAL_IN_MS,
+        refresh: async (): Promise<void> => {
+          if (isPageHidden()) {
+            pending.add(total);
+            return;
+          }
+
+          await readTotalRef.current(total);
+        },
+      });
+
+      // The batch for this project is out, or read already.
+      totalRefresh.restartInterval();
+      refreshes[total] = totalRefresh;
+    }
+
+    totalRefreshes.current = refreshes;
+
+    const onVisibilityChange: () => void = (): void => {
+      if (isPageHidden() || pending.size === 0) {
+        return;
+      }
+
+      const due: Array<HomeOverviewTotal> = Array.from(pending);
+      pending.clear();
+
+      // A batch going out reads them.
+      if (isLoadInFlight.current) {
+        return;
+      }
+
+      for (const total of due) {
+        readTotalRef
+          .current(total)
+          .then((): void => {
+            refreshes[total]?.restartInterval();
+          })
+          .catch(() => {
+            // handled in readTotal.
+          });
+      }
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+
+    return () => {
+      for (const total of TOTALS) {
+        refreshes[total]?.stop();
+      }
+
+      if (totalRefreshes.current === refreshes) {
+        totalRefreshes.current = {};
+      }
+
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
+  }, [projectIdString]);
 
   const refresh: () => void = useCallback((): void => {
     load({ isRefresh: true }).catch(() => {

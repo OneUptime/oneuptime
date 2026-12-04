@@ -122,9 +122,9 @@ Klik på **Fortsæt**. Hvis projektet har bekræftet det domæne, adressen ligge
 
 Dialogen **DNS-opsætning** viser hver post, du skal tilføje hos din DNS-udbyder, ét felt pr. række, hvert med en kopiknap: **Type** `CNAME`, **Navn** det fulde domæne, du tilføjede, og **Værdi** din installations CNAME-post til dashboards, efter domænets TXT-post, så længe projektet ikke har bekræftet det. For et roddomæne, uden underdomæne, tilføjer dialogen en bemærkning: mange DNS-udbydere tillader ikke en CNAME-post dér, så brug i stedet din udbyders ALIAS-, ANAME- eller CNAME-flattening-post med den samme værdi.
 
-OneUptime tjekker hvert ubekræftet domæne hvert 15. minut, og når tjekket finder posten, bestiller det domænets gratis Let's Encrypt-certifikat i samme tjek, uanset om du kommer tilbage. For at tjekke med det samme klikker du på **Tjek nu**:
+OneUptime tjekker hvert ubekræftet domæne, og når tjekket finder posten, bestiller det domænets gratis Let's Encrypt-certifikat i samme tjek, uanset om du kommer tilbage. Det tjekker hvert 15. minut den første time efter, at domænet er tilføjet, hver time det første døgn, dagligt de første 30 dage og ugentligt derefter. Hvis du redigerer domænet, eller et **Tjek nu** ikke finder nogen post, begynder det forfra. For at tjekke med det samme klikker du på **Tjek nu**:
 
-- **Posten er ikke fundet endnu.** Dialogen forbliver åben og siger under hver post, hvad OneUptime slog op, og hvad der kom tilbage: intet, en anden værdi eller en adresse, hvor der var forventet en CNAME-post. En ny DNS-post kan tage et stykke tid om at dukke op. Klik på **Tjek nu** igen senere, eller overlad det til tjekket hvert 15. minut.
+- **Posten er ikke fundet endnu.** Dialogen forbliver åben og siger under hver post, hvad OneUptime slog op, og hvad der kom tilbage: intet, en anden værdi eller en adresse, hvor der var forventet en CNAME-post. En ny DNS-post kan tage et stykke tid om at dukke op. Klik på **Tjek nu** igen senere, eller overlad det til de planlagte tjek.
 - **Posten er fundet.** Dialogen siger "Din CNAME-post er bekræftet." og hvad der derefter sker med certifikatet. Det gratis certifikat bestilles i det øjeblik og er som regel aktivt inden for 15 minutter.
 
 Indtil et domæne er bekræftet og dets certifikat er på plads, har dets række en handling **DNS-opsætning**, der åbner den samme dialog. På et bekræftet domæne, hvis certifikatbestilling bliver ved med at fejle, eller hvis certifikat er udløbet, bestiller **Tjek nu** dér igen og viser, hvorfor den seneste bestilling fejlede. Den bestiller højst én gang pr. domæne hvert 15. minut; ind imellem bliver OneUptime selv ved med at prøve igen og venter lidt længere efter hver fejl i træk. Fornyelse sker automatisk, i god tid før certifikatet udløber, og et mislykket DNS-tjek fjerner aldrig et certifikat, der stadig er gyldigt.
@@ -135,7 +135,7 @@ Kolonnen **Status** fortæller, hvor hvert domæne er på vejen mod HTTPS, i én
 
 | Hvad kolonnen Status siger | Hvad det betyder |
 | --- | --- |
-| Venter på DNS: tilføj CNAME-posten. | CNAME-posten er ikke fundet endnu. Åbn **DNS-opsætning** for at se posten, tilføj den hos din DNS-udbyder, og klik derefter på **Tjek nu**, eller vent på tjekket hvert 15. minut. |
+| Venter på DNS: tilføj CNAME-posten. | CNAME-posten er ikke fundet endnu. Åbn **DNS-opsætning** for at se posten, tilføj den hos din DNS-udbyder, og klik derefter på **Tjek nu**, eller vent på det næste planlagte tjek. |
 | Udsteder et gratis certifikat, normalt inden for 15 minutter. | Posten er bekræftet, og certifikatet er ved at blive bestilt eller skrevet. Der er intet at gøre. |
 | Kunne endnu ikke udstede et gratis certifikat. Vi bliver ved med at prøve. | Posten er bekræftet, men bestillingen af dens certifikat fejlede, af årsagen på linjen nedenunder. Ret årsagen, åbn derefter **DNS-opsætning**, og klik på **Tjek nu** for at bestille igen med det samme. |
 | Certifikatet er udløbet. Vi bliver ved med at prøve at forny det. | Domænets certifikat er udløbet, fordi fornyelserne fejlede. Åbn **DNS-opsætning**, og klik på **Tjek nu** for at forny det med det samme og se hvorfor. |

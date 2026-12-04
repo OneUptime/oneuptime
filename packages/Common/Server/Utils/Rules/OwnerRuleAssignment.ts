@@ -556,8 +556,10 @@ export default class OwnerRuleAssignment {
    * (checkOwnersPickedOnCreate) - added once it exists, for its creator
    * (onCreatorsBehalf: see createOwner), and quietly: a person's create
    * never asks for the owners it names to be told they were added, as the
-   * incident and alert forms never did. Nothing when none were picked.
-   * Resolves to the owners added.
+   * incident and alert forms never did. Only OneUptime's own create, handing
+   * over the owners it gives the resource (a grouping rule's Episode
+   * Owners: HandedOverOwners), has them told (notifyOwners), as any owner
+   * added is. Nothing when none were picked. Resolves to the owners added.
    */
   public static async addOwnersPickedOnCreate<
     TOwnerUser extends BaseModel,
@@ -571,6 +573,8 @@ export default class OwnerRuleAssignment {
     projectId: ObjectID;
     miscDataProps?: JSONObject | undefined;
     props: DatabaseCommonInteractionProps;
+    // The owner-added notification tells them: the caller checks it is root's ask.
+    notifyOwners?: boolean | undefined;
   }): Promise<OwnersAdded> {
     const picked: JSONObject = OwnerRuleAssignment.getOwnersPicked(
       data.miscDataProps,
@@ -593,7 +597,7 @@ export default class OwnerRuleAssignment {
       projectId: data.projectId,
       userIds: userIds,
       teamIds: teamIds,
-      isOwnerNotified: true,
+      isOwnerNotified: data.notifyOwners !== true,
       props: data.props,
       onCreatorsBehalf: true,
     });
@@ -728,9 +732,9 @@ export default class OwnerRuleAssignment {
   /*
    * One owner row of the resource, for createOwner: the resource, the
    * project and the user or team, and the notified flag and creator when
-   * given. Public so a caller that adds owners one at a time, each failure
-   * on its own (the grouping rule engines), builds the same rows addOwners
-   * does.
+   * given. Public so code that builds an owner row on its own builds the
+   * same row addOwners does (a grouping rule's Episode Owners now go
+   * through addOwners: HandedOverOwners, #12693).
    */
   public static buildOwner<TOwner extends BaseModel>(data: {
     ownerService: DatabaseService<TOwner>;

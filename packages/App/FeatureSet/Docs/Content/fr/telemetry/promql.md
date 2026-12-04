@@ -125,7 +125,7 @@ L'API répond aux routes de l'API HTTP de Prometheus, en `GET` ou en `POST`, sou
 
 Les instants s'écrivent en secondes Unix ou en RFC 3339, les durées en secondes ou sous forme de durée comme `15s`, et les réponses sont au format de Prometheus. `/api/v1/status/buildinfo` répond comme un serveur Prometheus 3 ; les règles et les alertes sont vides, car OneUptime alerte avec des [moniteurs](/docs/monitor/metrics-monitor).
 
-Les réponses sont conservées quelques secondes. Une requête dont l'instant est maintenant, ou dont la plage se termine maintenant, est calculée au plus une fois toutes les 15 secondes et partagée par tous ceux qui la posent et peuvent lire les mêmes services ; une plage de plus d'une heure est calculée au plus toutes les 30 secondes, de plus d'un jour toutes les 45, et d'une semaine ou plus toutes les 60. Ainsi, ceux qui regardent un tableau de bord partagent une même réponse, et son point le plus récent peut dater d'autant de secondes. Une requête sur un instant ou une plage antérieurs répond pour exactement l'instant qu'elle demande. Chaque requête compte dans les 1 200 par minute.
+Les réponses sont conservées quelques secondes. Une requête dont l'instant est maintenant, ou dont la plage se termine maintenant, est calculée au plus une fois toutes les 15 secondes et partagée par tous ceux qui la posent et peuvent lire les mêmes services ; une plage de plus d'une heure est calculée au plus toutes les 30 secondes, de plus d'un jour toutes les 45, et d'une semaine ou plus toutes les 60. Ainsi, ceux qui regardent un tableau de bord partagent une même réponse, et son point le plus récent peut dater d'autant de secondes. Une requête sur un instant ou une plage antérieurs répond pour exactement l'instant qu'elle demande. Une requête servie par une réponse conservée compte dans les 12 000 appels par minute, mais pas dans les 1 200.
 
 ## Ce que couvre PromQL
 
@@ -149,7 +149,8 @@ Chaque requête est bornée, pour qu'un tableau de bord aux nombreux panneaux ne
 | Durée maximale de l'évaluation | 30 secondes |
 | Jusqu'où un sélecteur remonte pour trouver le dernier échantillon d'une série | 5 minutes |
 | Le pas d'une sous-requête, quand la requête l'omet | 1 minute |
-| Requêtes qu'un projet peut envoyer chaque minute | 1 200 |
+| Appels qu'un projet peut envoyer chaque minute | 12 000 |
+| Appels par minute qui ne sont pas servis par une réponse conservée | 1 200 |
 
 ## Dépannage
 
@@ -166,7 +167,7 @@ La requête demande plus qu'une lecture ne peut en contenir. Ajoutez des compara
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Les tableaux de bord, Grafana et les scripts du projet ont envoyé ensemble plus de 1 200 requêtes à l'API cette minute. Les panneaux se rechargent à la minute suivante ; actualisez les tableaux de bord moins souvent pour rester en dessous.
+Les tableaux de bord, Grafana et les scripts du projet ont envoyé ensemble cette minute plus de 1 200 appels qui n'ont pas été servis par une réponse conservée, ou plus de 12 000 en tout. Les panneaux se rechargent à la minute suivante ; actualisez les tableaux de bord moins souvent pour rester en dessous.
 :::
 
 ## Étapes suivantes
