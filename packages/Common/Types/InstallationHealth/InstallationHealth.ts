@@ -56,7 +56,6 @@ import ServerSetupChecklistUtil, {
   ServerSetupChecklistAnswer,
   ServerSetupStatus,
   SERVER_SETUP_ADMIN_PATHS,
-  ServerInstallKind,
   SERVER_SETUP_GUIDES,
 } from "../ServerSetup/ServerSetupChecklist";
 import {
@@ -887,6 +886,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "On an install that already stores credentials, rotate it with npm run rotate-encryption-secret (Docker Compose) or the rotation Job (Kubernetes): changing the value alone makes stored credentials unreadable.",
     ),
+    // Each install's own rotation (#12793, #12875).
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Run npm run rotate-encryption-secret -- --apply: it sets a new random ENCRYPTION_SECRET in config.env and encrypts what is stored again with it. Changing the value by hand makes stored credentials unreadable.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Set encryptionSecret to a new random key and encryptionSecretRotation.previousSecret to a Secret that holds the old one, upgrade, then set encryptionSecretRotation.runJob to true and upgrade again. Changing encryptionSecret alone makes stored credentials unreadable.",
+      ),
+    },
   },
   [InstallationHealthFindingId.EncryptionSecretMismatch]: {
     title: translationKey("Encryption secret"),
@@ -916,10 +924,10 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fixOn: {
       [ServerInstallKind.DockerCompose]: translationKey(
-        "Generate a unique random ENCRYPTION_SECRET in config.env before storing production credentials.",
+        "Set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in config.env and run npm start, so each write is acknowledged once ClickHouse has stored it.",
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
-        "Generate a unique random encryptionSecret in your Helm values before storing production credentials.",
+        "Set telemetryWaitForAsyncInsert to true in your Helm values and run helm upgrade, so each write is acknowledged once ClickHouse has stored it.",
       ),
     },
   },
@@ -2527,6 +2535,7 @@ export default class InstallationHealthUtil {
             id: InstallationHealthFindingId.TelemetryFireAndForget,
             level: InstallationHealthLevel.Warn,
             guidePath: INSTALLATION_HEALTH_GUIDES.changedDefaults,
+            installKind: facts.installKind,
           }),
         );
       }

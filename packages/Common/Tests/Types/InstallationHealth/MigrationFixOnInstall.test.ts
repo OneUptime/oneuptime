@@ -342,9 +342,17 @@ describe("what the fix names is what the chart and the guide have", () => {
     expect(app).toContain(
       `- name: ${HELM_RELEASE_NAME_ENVIRONMENT_KEY}\n              value: {{ $.Release.Name | quote }}`,
     );
-    // On the Job, and on the pods of its template.
+    // On the Job, and on the pods of its template (the file's other documents, such as its keys' Secret, aside).
+    const jobDocument: string | undefined = job
+      .split(/\n---\n/)
+      .find((document: string): boolean => {
+        return /^kind: Job$/m.test(document);
+      });
+
     expect(
-      job.match(/^\s+app: \{\{ \.Release\.Name \}\}-migrate$/gm),
+      (jobDocument || "").match(
+        /^\s+app: \{\{ \.Release\.Name \}\}-migrate$/gm,
+      ),
     ).toHaveLength(2);
   });
 
