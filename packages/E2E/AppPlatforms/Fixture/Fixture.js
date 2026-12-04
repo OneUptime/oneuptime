@@ -35,6 +35,7 @@ import { initReactI18next } from "react-i18next";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
+import { countByGroupOf } from "../../SuiteHelpers/CountByGroupAnswers";
 import AppPlatformsRoutes from "../../../App/FeatureSet/Dashboard/src/Routes/AppPlatformsRoutes";
 import CloudResourceViewLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Cloud/View/Layout";
 import RouteMap from "../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
@@ -1027,6 +1028,30 @@ ModelAPI.count = async (options) => {
   }
 
   return rowsOf(options.modelType, options.query).length;
+};
+
+/*
+ * A grouped count (count-by-group, #12436): the Cloud Account chips of All
+ * Environments and All Apps offer the accounts of the environments, by
+ * cloud and account, from one (#12685) - the rows the query keeps,
+ * grouped and counted, the largest first, as the server answers.
+ */
+ModelAPI.countByGroup = async (options) => {
+  const name = tableName(options.modelType);
+  fixture.countRequests.push({
+    modelName: name,
+    query: serialize(options.query),
+    groupBy: [...(options.groupBy || [])],
+  });
+
+  if (!isModelled(options.modelType)) {
+    fixture.unhandled.push({ kind: "countByGroup", modelName: name });
+  }
+
+  return countByGroupOf({
+    records: rowsOf(options.modelType, options.query),
+    groupBy: options.groupBy,
+  });
 };
 
 ModelAPI.getItem = async (options) => {
