@@ -20,7 +20,7 @@ Op iPhones en iPads met iOS of iPadOS 16.4 of nieuwer, en op Android-telefoons e
 :::
 
 :::details Werkt hij met een zelf gehost OneUptime?
-Ja. Voer het `https://`-adres van uw OneUptime in wanneer de app start, of tik op het aanmeldscherm op **Change Server**. Standaard stuurt uw server oproepen naar telefoons via de push-relay van OneUptime, en heeft dus geen account bij Apple, Google of Expo nodig: zie [Pushmeldingen](/docs/self-hosted/push-notifications).
+Ja. Tik op het aanmeldscherm op **Using self-hosted? Change server**, en voer het `https://`-adres van uw OneUptime in. Standaard stuurt uw server oproepen naar telefoons via de push-relay van OneUptime, en heeft dus geen account bij Apple, Google of Expo nodig: zie [Pushmeldingen](/docs/self-hosted/push-notifications).
 :::
 
 :::details Kan ik hem met meerdere projecten gebruiken?

@@ -399,27 +399,62 @@ describe("where the pages send people for the mobile app", () => {
 });
 
 describe("signing in to the mobile app", () => {
-  it("starts on the screen, address and button the app shows", () => {
+  /*
+   * Since 1.8.0 a new install opens on OneUptime Cloud's sign-in screen:
+   * nothing asks for a server until "Using self-hosted? Change server" does,
+   * and a server other than OneUptime Cloud is named under "Connected server".
+   */
+  it("opens on OneUptime Cloud's sign-in screen, and a self-hosted OneUptime is one tap away", () => {
+    const serverUrl: string = mobile("src/storage/serverUrl.ts");
+    const login: string = mobile("src/screens/auth/LoginScreen.tsx");
     const serverUrlScreen: string = mobile(
       "src/screens/auth/ServerUrlScreen.tsx",
     );
 
-    expect(serverUrlScreen).toContain('title="Connect your workspace"');
-    expect(serverUrlScreen).toContain('label="Connect"');
-    expect(serverUrlScreen).toContain(
-      'useState(prefillServerUrl || "https://oneuptime.com")',
+    expect(mobile("src/hooks/useAuth.tsx")).toContain(
+      "const [needsServerUrl, setNeedsServerUrl] = useState<boolean>(false);",
     );
-    expect(mobile("src/storage/serverUrl.ts")).toContain(
+    expect(mobile("src/navigation/RootNavigator.tsx")).toContain(
+      'initialRoute={needsServerUrl ? "ServerUrl" : "Login"}',
+    );
+    expect(serverUrl).toContain(
       'const DEFAULT_SERVER_URL: string = "https://oneuptime.com";',
     );
+    expect(serverUrl).toContain("return stored || DEFAULT_SERVER_URL;");
+    expect(login).toContain('title="Welcome back"');
+    expect(login).toContain('description="Sign in to your workspace."');
+    expect(login).toContain('label="Using self-hosted? Change server"');
+    expect(login).toContain("Connected server");
+    expect(login).toContain('navigation.navigate("ServerUrl");');
+    expect(serverUrlScreen).toContain('title="Connect your workspace"');
+    expect(serverUrlScreen).toContain('label="Connect"');
 
     for (const page of MOBILE_PAGES) {
-      expect(
-        englishSection(page, "### Enter your OneUptime's address"),
-      ).toContain(
-        "On **Connect your workspace**, keep `https://oneuptime.com` for OneUptime Cloud, or enter your own OneUptime's address, and tap **Connect**.",
+      const step: string = flat(
+        englishSection(page, "### Connect to your OneUptime"),
+      );
+
+      expect(step).toContain(
+        "It opens on **Welcome back**, the sign-in screen for OneUptime Cloud, `https://oneuptime.com`: on OneUptime Cloud there is nothing to change.",
+      );
+      expect(step).toContain(
+        "On a self-hosted OneUptime, tap **Using self-hosted? Change server** at the bottom, enter your OneUptime's address on **Connect your workspace**, and tap **Connect**.",
+      );
+      expect(step).toContain(
+        "The sign-in screen then shows your OneUptime under **Connected server**.",
       );
     }
+
+    expect(
+      flat(detailsBlock(FAQ, "Does it work with a self-hosted OneUptime?")),
+    ).toContain(
+      "On the sign-in screen, tap **Using self-hosted? Change server** and enter your OneUptime's `https://` address.",
+    );
+    expect(
+      flat(englishSection(APPS_OVERVIEW, "## Get the mobile app")),
+    ).toContain(
+      "On a self-hosted OneUptime, tap **Using self-hosted? Change server** and enter your own OneUptime's address.",
+    );
   });
 
   it('goes on once /api/status answers, and the server answers it with {"status":"ok"}', () => {
@@ -439,9 +474,7 @@ describe("signing in to the mobile app", () => {
     );
 
     for (const page of MOBILE_PAGES) {
-      expect(
-        englishSection(page, "### Enter your OneUptime's address"),
-      ).toContain(
+      expect(englishSection(page, "### Connect to your OneUptime")).toContain(
         "The app goes on once `https://<your-oneuptime>/api/status` answers.",
       );
       expect(detailsBlock(page, '"Could not connect to the server"')).toContain(
@@ -501,6 +534,9 @@ describe("signing in to the mobile app", () => {
       "Sign In",
       "Forgot password?",
       "Sign in with SSO",
+      "Continue with Google",
+      "Sign in with Microsoft",
+      "Using self-hosted? Change server",
       "Change Server",
     ]) {
       expect(login).toContain(`label="${label}"`);
@@ -516,12 +552,52 @@ describe("signing in to the mobile app", () => {
         "Sign in with a passkey",
         "Sign in with SSO",
         "Continue",
+        "Continue with Google",
+        "Sign in with Microsoft",
+        "Using self-hosted? Change server",
       ]) {
         expect(boldOnPage(page)).toContain(label);
       }
     }
 
+    expect(boldOnPage(FAQ)).toContain("Using self-hosted? Change server");
     expect(boldOnPage(FAQ)).toContain("Change Server");
+  });
+
+  /*
+   * The app asks the server which of the two it offers, and draws a button
+   * only for those (and for neither when the server requires single
+   * sign-on). OneUptime Cloud offers both.
+   */
+  it("offers Continue with Google and Sign in with Microsoft when the server does", () => {
+    const login: string = flat(mobile("src/screens/auth/LoginScreen.tsx"));
+    const signInMethods: string = flat(
+      readRepoFile("App/FeatureSet/Identity/API/SignInMethods.ts"),
+    );
+
+    expect(flat(mobile("src/api/sso.ts"))).toContain(
+      "`${base}/identity/sign-in-methods`",
+    );
+    expect(login).toContain(
+      "signInMethods.isGoogleSignInEnabled && !signInMethods.isSsoRequired",
+    );
+    expect(login).toContain(
+      "signInMethods.isMicrosoftSignInEnabled && !signInMethods.isSsoRequired",
+    );
+    expect(signInMethods).toContain(
+      "isGoogleSignInEnabled: Boolean( GoogleSignInClientId && GoogleSignInClientSecret, )",
+    );
+    expect(signInMethods).toContain(
+      "isMicrosoftSignInEnabled: Boolean( MicrosoftSignInClientId && MicrosoftSignInClientSecret, )",
+    );
+
+    for (const page of MOBILE_PAGES) {
+      expect(
+        flat(englishSection(page, "### Sign in to your account")),
+      ).toContain(
+        "- **Continue with Google** or **Sign in with Microsoft**, when your OneUptime offers them, as OneUptime Cloud does. A secure browser opens, and you are back in the app once you have signed in.",
+      );
+    }
   });
 
   it("with a passkey needs an https:// address, and Change Server changes it", () => {

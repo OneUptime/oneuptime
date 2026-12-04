@@ -54,7 +54,7 @@ De desktop-app is het dashboard zelf, in een eigen venster. Het toont meldingen 
 Download de app uit de [App Store](https://apps.apple.com/us/app/oneuptime-on-call/id6759615391) op een iPhone of iPad, of van [Google Play](https://play.google.com/store/apps/details?id=com.oneuptime.oncall) op Android. Installeer voor een Android-telefoon zonder Google Play in plaats daarvan de [APK](https://github.com/OneUptime/oneuptime/releases/latest/download/oneuptime-on-call-android-app.apk). Dezelfde links staan in het dashboard, onder **Projectinstellingen → Meldingen → Mobiele apps**.
 
 ### Verbinden met uw OneUptime
-Open de app, houd `https://oneuptime.com` voor OneUptime Cloud of voer het adres van uw eigen OneUptime in, en meld u aan met uw wachtwoord, een passkey of single sign-on.
+Open de app: die opent op het aanmeldscherm van OneUptime Cloud, `https://oneuptime.com`. Tik bij een zelf gehost OneUptime op **Using self-hosted? Change server** en voer het adres van uw eigen OneUptime in. Meld u daarna aan met uw wachtwoord, een passkey of single sign-on, of met Google of Microsoft als uw OneUptime ze aanbiedt.
 
 ### Meldingen toestaan
 Sta ze toe wanneer de telefoon erom vraagt. De app registreert de telefoon in elk van uw projecten, en uw dienstoproepen bereiken hem vanaf dan.

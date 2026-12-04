@@ -4,7 +4,7 @@ App Store에서 iPhone이나 iPad에 **OneUptime On-Call**을 설치하고, 사�
 
 :::cards
 - [앱 설치하기](#앱-설치하기): App Store에서.
-- [로그인하기](#로그인하기): 사용 중인 OneUptime의 주소, 그다음 계정.
+- [로그인하기](#로그인하기): OneUptime Cloud 또는 사용 중인 OneUptime, 그다음 계정.
 - [호출이 기기에 도착하는지 확인하기](#호출이-기기에-도착하는지-확인하기): 대시보드에서 기기를 찾아 테스트합니다.
 - [무음 모드에서도 울리게 하기](#무음-모드에서도-울리게-하기): 중요 알림, 알람 소리와 음량.
 - [문제 해결](#문제-해결): 로그인, 알림, 중요 알림 문제.
@@ -28,24 +28,25 @@ App Store에서 iPhone이나 iPad에 **OneUptime On-Call**을 설치하고, 사�
 
 ```mermaid title="로그인할 때 앱이 하는 일"
 flowchart TB
-    Address["사용 중인 OneUptime의<br/>주소를 입력합니다"]
-    Check["앱이 OneUptime의<br/>응답을 확인합니다"]
-    SignIn["로그인합니다: 비밀번호,<br/>패스키 또는 SSO"]
+    Cloud["앱이 OneUptime Cloud의<br/>로그인 화면으로<br/>열립니다"]
+    Server["자체 호스팅이면 서버를<br/>바꾸고, 앱이 OneUptime의<br/>응답을 확인합니다"]
+    SignIn["로그인합니다: 비밀번호,<br/>Google, Microsoft,<br/>패스키 또는 SSO"]
     Allow["알림을 허용합니다"]
     Register["앱이 각 프로젝트에<br/>기기를 등록합니다"]
     Rules["각 프로젝트에 기본 온콜<br/>규칙과 함께 기기가<br/>표시됩니다"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### 사용 중인 OneUptime의 주소 입력하기
-앱을 엽니다. **Connect your workspace**에서 OneUptime Cloud라면 `https://oneuptime.com`을 그대로 두고, 아니면 사용 중인 OneUptime의 주소를 입력한 다음 **Connect**를 탭합니다. `https://<your-oneuptime>/api/status`가 응답하면 앱이 다음으로 넘어갑니다.
+### 사용 중인 OneUptime에 연결하기
+앱을 엽니다. 앱은 OneUptime Cloud(`https://oneuptime.com`)의 로그인 화면인 **Welcome back**으로 열리므로, OneUptime Cloud라면 바꿀 것이 없습니다. 자체 호스팅 OneUptime이라면 아래쪽의 **Using self-hosted? Change server**를 탭하고, **Connect your workspace**에서 사용 중인 OneUptime의 주소를 입력한 다음 **Connect**를 탭합니다. `https://<your-oneuptime>/api/status`가 응답하면 앱이 다음으로 넘어갑니다. 그러면 로그인 화면의 **Connected server** 아래에 사용 중인 OneUptime이 표시됩니다.
 
 ### 계정에 로그인하기
 계정의 로그인 방식에 맞는 방법을 사용하세요.
 
 - 이메일과 비밀번호를 입력한 다음 **Sign In**. **Forgot password?** 버튼은 새 비밀번호를 설정할 링크를 이메일로 보냅니다.
 - 조직에서 싱글 사인온을 사용한다면 **Sign in with SSO**. 공급자를 선택하거나 회사 이메일을 입력하고 **Continue**를 탭합니다. 보안 브라우저가 열리고, 로그인하면 앱으로 돌아옵니다.
+- 사용 중인 OneUptime이 제공한다면 **Continue with Google** 또는 **Sign in with Microsoft**. OneUptime Cloud는 둘 다 제공합니다. 보안 브라우저가 열리고, 로그인하면 앱으로 돌아옵니다.
 - 대시보드에서 패스키를 추가했다면 **Sign in with a passkey**. [패스키 추가](/docs/introduction/your-account#패스키-추가)를 참고하세요. 브라우저 시트가 열려 패스키를 확인한 다음 앱으로 돌아옵니다.
 
 2단계 인증이 켜져 있으면 인증 앱의 6자리 코드나 백업 코드 중 하나를 입력합니다. 보안 키는 앱에서 사용할 수 없습니다. 관리자가 2단계 인증을 요구하는데 아직 설정하지 않았다면, 앱이 먼저 인증 앱 설정을 함께 진행합니다.

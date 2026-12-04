@@ -4,7 +4,7 @@
 
 :::cards
 - [安裝應用程式](#安裝應用程式): 從 Google Play 安裝，或在沒有 Google Play 的手機上安裝 APK。
-- [登入](#登入): 先輸入你的 OneUptime 網址，再登入帳號。
+- [登入](#登入): 先選 OneUptime Cloud 或你自己的 OneUptime，再登入帳號。
 - [確認呼叫能送達手機](#確認呼叫能送達手機): 在儀表板中找到這部手機並測試。
 - [穿透靜音模式](#穿透靜音模式): 重大警示和警示音。
 - [疑難排解](#疑難排解): 登入、通知和安裝問題。
@@ -38,24 +38,25 @@ APK 不會自動更新：請不時在其上覆蓋安裝最新的 APK。你的登
 
 ```mermaid title="你登入時應用程式會做什麼"
 flowchart TB
-    Address["你輸入你的<br/>OneUptime 網址"]
-    Check["應用程式檢查你的<br/>OneUptime 是否回應"]
-    SignIn["你登入：密碼、<br/>通行密鑰或 SSO"]
+    Cloud["應用程式開啟<br/>OneUptime Cloud<br/>的登入畫面"]
+    Server["自架時：你更換<br/>伺服器，應用程式檢查<br/>你的 OneUptime 是否回應"]
+    SignIn["你登入：密碼、<br/>Google、Microsoft、<br/>通行密鑰或 SSO"]
     Allow["你允許通知"]
     Register["應用程式在你的每個<br/>專案中註冊這部手機"]
     Rules["每個專案都列出這部手機，<br/>並帶有預設待命規則"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### 輸入你的 OneUptime 網址
-開啟應用程式。在 **Connect your workspace** 上，使用 OneUptime Cloud 時保留 `https://oneuptime.com`，否則輸入你自己的 OneUptime 網址，然後輕觸 **Connect**。`https://<your-oneuptime>/api/status` 回應後，應用程式就會繼續。
+### 連線到你的 OneUptime
+開啟應用程式。應用程式會開啟 **Welcome back**，也就是 OneUptime Cloud（`https://oneuptime.com`）的登入畫面：使用 OneUptime Cloud 時不需要變更。使用自架的 OneUptime 時，輕觸底部的 **Using self-hosted? Change server**，在 **Connect your workspace** 上輸入你的 OneUptime 網址，然後輕觸 **Connect**。`https://<your-oneuptime>/api/status` 回應後，應用程式就會繼續。之後，登入畫面會在 **Connected server** 下顯示你的 OneUptime。
 
 ### 登入你的帳號
 使用你的帳號支援的登入方式：
 
 - 你的電子郵件和密碼，然後輕觸 **Sign In**。**Forgot password?** 會透過電子郵件給你傳送一個設定新密碼的連結。
 - **Sign in with SSO**，如果你的組織使用單一登入。選擇你的身分識別提供者，或輸入你的工作電子郵件並輕觸 **Continue**。會開啟一個安全瀏覽器，登入後你會回到應用程式。
+- **Continue with Google** 或 **Sign in with Microsoft**，如果你的 OneUptime 提供它們（OneUptime Cloud 就有提供）。會開啟一個安全瀏覽器，登入後你會回到應用程式。
 - **Sign in with a passkey**，前提是你已在儀表板中新增了通行密鑰：請參閱 [加入通行密鑰](/docs/introduction/your-account#加入通行密鑰)。瀏覽器會開啟以確認它，然後把你帶回應用程式。
 
 開啟雙重驗證後，輸入驗證器應用程式中的六位數驗證碼，或你的一個備用代碼。應用程式中無法使用安全金鑰。如果管理員要求雙重驗證而你還沒有設定，應用程式會先和你一起設定驗證器應用程式。

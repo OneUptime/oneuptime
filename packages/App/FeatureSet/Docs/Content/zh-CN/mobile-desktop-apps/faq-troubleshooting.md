@@ -20,7 +20,7 @@
 :::
 
 :::details 它适用于自托管的 OneUptime 吗？
-适用。在应用启动时输入你的 OneUptime 的 `https://` 地址，或在登录屏幕上点按 **Change Server**。默认情况下，你的服务器通过 OneUptime 推送中继向手机发送呼叫，因此它不需要 Apple、Google 或 Expo 账号：参见 [推送通知](/docs/self-hosted/push-notifications)。
+适用。在登录屏幕上点按 **Using self-hosted? Change server**，然后输入你的 OneUptime 的 `https://` 地址。默认情况下，你的服务器通过 OneUptime 推送中继向手机发送呼叫，因此它不需要 Apple、Google 或 Expo 账号：参见 [推送通知](/docs/self-hosted/push-notifications)。
 :::
 
 :::details 我可以在多个项目中使用它吗？

@@ -54,7 +54,7 @@ Desktop-appen er selve dashboardet i sit eget vindue. Den viser notifikationer, 
 Hent den fra [App Store](https://apps.apple.com/us/app/oneuptime-on-call/id6759615391) på en iPhone eller iPad, eller fra [Google Play](https://play.google.com/store/apps/details?id=com.oneuptime.oncall) på Android. Til en Android-telefon uden Google Play installerer du i stedet [APK'en](https://github.com/OneUptime/oneuptime/releases/latest/download/oneuptime-on-call-android-app.apk). De samme links står i dashboardet under **Projektindstillinger → Notifikationer → Mobilapps**.
 
 ### Forbind den med dit OneUptime
-Åbn appen, behold `https://oneuptime.com` til OneUptime Cloud eller indtast adressen på dit eget OneUptime, og log ind med din adgangskode, en adgangsnøgle eller single sign-on.
+Åbn appen: den åbner på loginskærmen for OneUptime Cloud, `https://oneuptime.com`. På et selv-hostet OneUptime skal du trykke på **Using self-hosted? Change server** og indtaste adressen på dit eget OneUptime. Log derefter ind med din adgangskode, en adgangsnøgle eller single sign-on, eller med Google eller Microsoft, når dit OneUptime tilbyder dem.
 
 ### Tillad notifikationer
 Tillad dem, når telefonen spørger. Appen registrerer telefonen i hvert af dine projekter, og dine vagtalarmer når den fra da af.

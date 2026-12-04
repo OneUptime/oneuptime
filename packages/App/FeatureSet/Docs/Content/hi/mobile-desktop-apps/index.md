@@ -54,7 +54,7 @@ flowchart TB
 iPhone या iPad पर इसे [App Store](https://apps.apple.com/us/app/oneuptime-on-call/id6759615391) से, या Android पर [Google Play](https://play.google.com/store/apps/details?id=com.oneuptime.oncall) से पाएँ। जिस Android फ़ोन पर Google Play नहीं है, उस पर इसके बजाय [APK](https://github.com/OneUptime/oneuptime/releases/latest/download/oneuptime-on-call-android-app.apk) इंस्टॉल करें। यही लिंक डैशबोर्ड में **प्रोजेक्ट सेटिंग्स → सूचनाएं → मोबाइल ऐप्स** के तहत भी हैं।
 
 ### इसे अपने OneUptime से कनेक्ट करें
-ऐप खोलें, OneUptime Cloud के लिए `https://oneuptime.com` रहने दें या अपने OneUptime का पता डालें, और पासवर्ड, पासकी या सिंगल साइन-ऑन से साइन इन करें।
+ऐप खोलें: यह OneUptime Cloud (`https://oneuptime.com`) की साइन-इन स्क्रीन पर खुलता है। सेल्फ-होस्टेड OneUptime पर, **Using self-hosted? Change server** पर टैप करें और अपने OneUptime का पता डालें। फिर पासवर्ड, पासकी या सिंगल साइन-ऑन से साइन इन करें, या Google या Microsoft से, जब आपका OneUptime इन्हें देता है।
 
 ### सूचनाओं की अनुमति दें
 जब फ़ोन पूछे, तो उन्हें अनुमति दें। ऐप फ़ोन को आपके हर प्रोजेक्ट में पंजीकृत करता है, और ऑन-कॉल पेज उस पर आने लगते हैं।
