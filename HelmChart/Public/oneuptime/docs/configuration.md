@@ -215,12 +215,17 @@ second one behind.
 chart with, cannot read back the key the cluster keeps, so without
 `gitops: argocd` a chart-generated key is a new random value on every render.
 For an identity key that means a new probe is registered each time and the
-previous one is orphaned. Because a monitor's probe list is fixed when the
-monitor is created and never back-filled, the monitor keeps pointing at a probe
-that no longer runs and **monitoring stops with no error anywhere**. Set
-`gitops: argocd` (see [Argo CD and `helm template`](#argo-cd-and-helm-template)),
-or point these at Secrets you own to pin the identities. Flux installs through
-Helm, which reads the kept keys back, so it keeps them as `helm upgrade` does.
+previous one is orphaned. A monitor's probe list is fixed when the monitor is
+created, so the monitor keeps pointing at a probe that no longer runs, and is
+no longer checked from there. OneUptime never hands the old probe's monitors to
+the new one by its name, which anyone with `REGISTER_PROBE_KEY` can send: the
+server's log names the new probe, and in the Admin Dashboard, **Settings >
+Global Probes > Move Monitors** on the old probe moves every monitor of it to
+the new one in one step. New monitors are no longer given a global probe that
+has been Disconnected for more than a day. Set `gitops: argocd` (see
+[Argo CD and `helm template`](#argo-cd-and-helm-template)), or point these at
+Secrets you own to pin the identities. Flux installs through Helm, which reads
+the kept keys back, so it keeps them as `helm upgrade` does.
 
 ```yaml
 probes:

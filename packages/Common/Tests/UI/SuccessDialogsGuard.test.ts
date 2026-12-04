@@ -77,6 +77,9 @@ const NOTICES: Record<string, NoticeEntry> = {
     count: 1,
     why: WHY.details,
   },
+  // Move Monitors with no other global probe to move them to (#12952).
+  "packages/App/FeatureSet/AdminDashboard/src/Components/Probe/MoveGlobalProbeMonitors.tsx":
+    { count: 1, why: WHY.nothingHappened },
   "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/CallSMS/CallAndSmsGatewayCard.tsx":
     { count: 1, why: WHY.testRun },
   "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Probes/Index.tsx":
