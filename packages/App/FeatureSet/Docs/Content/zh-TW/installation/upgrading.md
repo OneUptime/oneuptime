@@ -53,7 +53,6 @@ curl http://localhost/version
 @tab Docker Compose
 ```bash
 git checkout release
-git pull
 npm run update
 ```
 `npm run update` 會把新設定加入您的 `config.env`，而不變更您已有的設定，接著拉取新的映像檔並重新啟動 OneUptime。

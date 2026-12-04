@@ -53,7 +53,6 @@ Sie finden sie in [der Tabelle unten](#hinweise-für-ihre-version-finden). Erled
 @tab Docker Compose
 ```bash
 git checkout release
-git pull
 npm run update
 ```
 `npm run update` ergänzt Ihre `config.env` um neue Einstellungen, ohne Ihre zu ändern, zieht die neuen Images und startet OneUptime neu.

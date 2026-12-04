@@ -251,10 +251,19 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
   });
 
   it("updates Docker Compose with npm run update: settings merged in, images pulled, the stack restarted with --remove-orphans, ending with OneUptime is up!", () => {
-    expect(page).toContain("git checkout release\ngit pull\nnpm run update");
+    // npm run update fetches and moves the checkout itself, after its guard (#12882).
+    expect(page).toContain("git checkout release\nnpm run update\n");
     expect(page).toContain(
-      "`npm run update` adds new settings to your `config.env` without changing yours, pulls the new images and restarts OneUptime.",
+      "`npm run update` adds new settings to your `config.env` without changing yours, pulls the new images and restarts OneUptime. It updates this folder's files too, once it has checked the version that runs: when the update would skip a major version, it stops before it changes anything and prints the command for each major version in turn.",
     );
+    const update: string = source("Scripts/Install/Update.js");
+
+    expect(update).toContain('} = require("./RunningVersion");');
+    expect(update).toMatch(/runGit\(\["fetch"\]/);
+    expect(update).toMatch(/\["merge",\s*"--ff-only"/);
+    expect(
+      update.indexOf("const backupResult = handlePreUpdateBackup("),
+    ).toBeLessThan(update.indexOf("if (!moveCheckout(plan,"));
     expect(page).toContain(
       "On Docker Compose, `npm run update` ends with **OneUptime is up!**",
     );

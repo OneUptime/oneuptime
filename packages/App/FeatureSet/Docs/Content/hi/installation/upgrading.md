@@ -53,7 +53,6 @@ PostgreSQL का बैकअप लें, और अगर आपको Click
 @tab Docker Compose
 ```bash
 git checkout release
-git pull
 npm run update
 ```
 `npm run update` आपकी मौजूदा सेटिंग्स बदले बिना आपकी `config.env` में नई सेटिंग्स जोड़ता है, नई इमेज पुल करता है और OneUptime को रीस्टार्ट करता है।

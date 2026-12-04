@@ -53,7 +53,6 @@ PostgreSQL을 백업하고, ClickHouse의 텔레메트리가 필요하면 ClickH
 @tab Docker Compose
 ```bash
 git checkout release
-git pull
 npm run update
 ```
 `npm run update` 는 기존 설정은 바꾸지 않고 새 설정을 `config.env` 에 추가하고, 새 이미지를 가져온 뒤 OneUptime을 다시 시작합니다.

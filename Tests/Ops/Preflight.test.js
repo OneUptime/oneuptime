@@ -2838,8 +2838,13 @@ describe("npm start", () => {
         placeholder: value.includes("please-change-this"),
       }).toEqual({ key, placeholder: false });
     }
-    expect(result.calls.slice(-2)).toEqual([
+    // Compose starts; npm start records the release the app runs (RunningVersion.js).
+    expect(result.calls.slice(-4)).toEqual([
       "compose up --remove-orphans -d",
+      "compose ps --all --quiet app",
+      expect.stringMatching(
+        /^ps --all --quiet --filter label=com\.docker\.compose\.project\.working_dir=/,
+      ),
       "status-check",
     ]);
   });
