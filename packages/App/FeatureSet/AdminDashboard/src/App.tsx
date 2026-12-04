@@ -6,6 +6,7 @@ import Init from "./Pages/Init/Init";
 import ServerSetup from "./Pages/Setup/Index";
 import Feedback from "./Pages/Feedback/Index";
 import Health from "./Pages/Health/Index";
+import HealthHistory from "./Pages/Health/History";
 import HealthCapacity from "./Pages/Health/Capacity";
 import HealthQueues from "./Pages/Health/Queues";
 import HealthScheduledJobs from "./Pages/Health/ScheduledJobs";
@@ -143,6 +144,11 @@ const App: () => JSX.Element = () => {
         <PageRoute
           path={RouteMap[PageMap.HEALTH]?.toString() || ""}
           element={<Health />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.HEALTH_HISTORY]?.toString() || ""}
+          element={<HealthHistory />}
         />
 
         <PageRoute

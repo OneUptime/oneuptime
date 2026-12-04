@@ -143,7 +143,7 @@ Er prüft jeden Container, `config.env`, ob `HOST` diesen Server erreicht, das Z
 Führen Sie das Diagnoseskript des Charts gegen Ihren Cluster aus, wie die [Fehlerbehebungsanleitung des Charts](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) zeigt. Es liest nur und endet mit einer Zusammenfassung dessen, was es gefunden hat, das Schlimmste zuerst.
 :::
 
-**Es hat funktioniert, wenn** der Doctor mit **Everything looks right.** endet und mit `0` beendet. Er beendet sich mit `1`, wenn etwas zu beheben ist, und mit `2`, wenn er seine Prüfungen nicht ausführen konnte. Auf Kubernetes enthält die Zusammenfassung keinen Befund `CRITICAL`.
+**Es hat funktioniert, wenn** der Doctor mit **Everything looks right.** endet und mit `0` beendet. Er beendet sich mit `1`, wenn etwas zu beheben ist, und mit `2`, wenn er seine Prüfungen nicht ausführen konnte. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## Etwas überwachen und alarmiert werden
 

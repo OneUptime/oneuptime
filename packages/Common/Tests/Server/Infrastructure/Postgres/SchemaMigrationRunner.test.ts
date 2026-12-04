@@ -6,6 +6,9 @@ import SchemaMigrationRunner, {
   SchemaMigrationLockPolicy,
   SchemaMigrationLockTimeoutError,
 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrationRunner";
+import SchemaMigrationRunnerLock, {
+  SchemaMigrationTurn,
+} from "../../../../Server/Infrastructure/Postgres/SchemaMigrationRunnerLock";
 import logger from "../../../../Server/Utils/Logger";
 import Sleep from "../../../../Types/Sleep";
 import {
@@ -559,6 +562,14 @@ describe("SchemaMigrationRunner", () => {
       load = jest
         .spyOn(SchemaMigrationList, "loadClasses")
         .mockResolvedValue(CODE_MIGRATIONS);
+      // Taking turns is SchemaMigrationRunnerLock's own suite's (#12890): here the turn is this process's at once.
+      jest
+        .spyOn(SchemaMigrationRunnerLock, "applyInTurn")
+        .mockImplementation(
+          async (turn: SchemaMigrationTurn): Promise<Array<string>> => {
+            return await turn.apply();
+          },
+        );
     });
 
     test("opens it with the bound, applies, and closes it - also when applying fails", async () => {

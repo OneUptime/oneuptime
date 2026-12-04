@@ -63,7 +63,19 @@ export interface PendingExpoPushReceipt {
    * is read again, and not counted again (ExpoPushReceiptService).
    */
   isDeliveryCounted?: boolean | undefined;
+  /*
+   * The kind of phone it went to (PushDeviceType: ios, android), for what
+   * its receipt says of the server's pushes on that kind (#12936): Apple's
+   * credentials and Google's fail apart. Left out by an older version.
+   */
+  deviceType?: string | undefined;
 }
+
+// The kinds of phone a pending receipt may name.
+const EXPO_PUSH_RECEIPT_DEVICE_TYPES: ReadonlyArray<string> = [
+  "ios",
+  "android",
+];
 
 // Expo's advice: read a push's receipt 15 minutes after sending it.
 export const EXPO_PUSH_RECEIPT_FIRST_CHECK_AFTER_MS: number = 15 * 60 * 1000;
@@ -229,6 +241,13 @@ export class ExpoPushReceiptQueue {
       receipt.isDeliveryCounted = true;
     }
 
+    if (
+      typeof entry["deviceType"] === "string" &&
+      EXPO_PUSH_RECEIPT_DEVICE_TYPES.includes(entry["deviceType"])
+    ) {
+      receipt.deviceType = entry["deviceType"];
+    }
+
     return receipt;
   }
 
@@ -248,6 +267,7 @@ export class ExpoPushReceiptQueue {
         : {}),
       ...(receipt.isOnCallPage ? { isOnCallPage: true } : {}),
       ...(receipt.isDeliveryCounted ? { isDeliveryCounted: true } : {}),
+      ...(receipt.deviceType ? { deviceType: receipt.deviceType } : {}),
     });
   }
 

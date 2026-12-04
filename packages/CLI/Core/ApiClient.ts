@@ -243,7 +243,16 @@ export async function getAdminDoctorHealth(options: {
   const url: URL = URL.fromString(options.apiUrl);
   const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
     await API.get<JSONObject>({
-      url: new URL(url.protocol, url.hostname, new Route(ADMIN_DOCTOR_PATH)),
+      /*
+       * live=true: checked now, as npm run doctor does, rather than the
+       * answer the Workers stored up to 5 minutes ago (#12786). A server
+       * older than that ignores it.
+       */
+      url: new URL(
+        url.protocol,
+        url.hostname,
+        new Route(ADMIN_DOCTOR_PATH),
+      ).addQueryParam("live", "true"),
       headers: buildHeaders(options.apiKey),
       options: { sameServerRedirectsOnly: true },
     });

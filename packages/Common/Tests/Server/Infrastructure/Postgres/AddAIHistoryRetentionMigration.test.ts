@@ -110,9 +110,7 @@ describe("AddAIHistoryRetention1809188800000", () => {
       }).length,
     ).toBe(1);
     expect(index).toBeGreaterThan(
-      migrations.indexOf(
-        AddNetworkDeviceRoleTopologyIcon1809188792555,
-      ),
+      migrations.indexOf(AddNetworkDeviceRoleTopologyIcon1809188792555),
     );
 
     // Every migration registered before it has an earlier timestamp.

@@ -121,6 +121,8 @@ import { ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE } from "../../Types/UserNot
 import NotificationGlobalConfigCacheGeneration, {
   isNotificationGlobalConfigTouched,
 } from "../Utils/Notification/NotificationGlobalConfigCacheGeneration";
+import InstanceChangeRecorder from "../Utils/InstanceHealth/InstanceChangeRecorder";
+import Select from "../Types/Database/Select";
 
 // The server's two limits for each kind of resolved record (issue #6941).
 export interface ResolvedRecordRetentionLimitColumns {
@@ -281,6 +283,16 @@ export const ROOT_ONLY_UPDATE_CHECK_COLUMNS: ReadonlyArray<keyof Model> = [
   "securityAdvisoriesEmailed",
   "updateCheckLastAttemptAt",
   "updateCheckLastFailure",
+];
+
+/*
+ * The version the database is migrated to (Utils/Database/
+ * MigratedVersion), written as the data migrations finish. The migrate Job
+ * compares the next upgrade with it: through the CRUD API a master admin
+ * could let an upgrade skip major versions, or refuse one that skips none.
+ */
+export const ROOT_ONLY_MIGRATED_VERSION_COLUMNS: ReadonlyArray<keyof Model> = [
+  "lastMigratedVersion",
 ];
 
 /*
@@ -1610,6 +1622,37 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * Refuses any write to ROOT_ONLY_MIGRATED_VERSION_COLUMNS that does not
+   * come from OneUptime itself. An explicit null counts as a write: it lets
+   * the next upgrade through unchecked.
+   */
+  public assertMigratedVersionWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_MIGRATED_VERSION_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(
+      "The version this database is migrated to (lastMigratedVersion) is written by OneUptime as its migrations complete, and cannot be changed.",
+    );
+  }
+
+  /*
    * Refuses any write to ROOT_ONLY_SENDING_HEALTH_COLUMNS that does not come
    * from OneUptime itself. An explicit null counts as a write.
    */
@@ -2478,6 +2521,7 @@ export class Service extends DatabaseService<Model> {
       createBy.data,
       createBy.props,
     );
+    this.assertMigratedVersionWrittenByRootOnly(createBy.data, createBy.props);
     this.assertSendingHealthWrittenByRootOnly(createBy.data, createBy.props);
     this.assertServerSetupChoicesWrittenByRootOnly(
       createBy.data,
@@ -2540,6 +2584,7 @@ export class Service extends DatabaseService<Model> {
       updateBy.data,
       updateBy.props,
     );
+    this.assertMigratedVersionWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertSendingHealthWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertServerSetupChoicesWrittenByRootOnly(
       updateBy.data,
@@ -2766,6 +2811,20 @@ export class Service extends DatabaseService<Model> {
   protected override async onUpdatePermitted(
     updateBy: UpdateBy<Model>,
   ): Promise<void> {
+    /*
+     * The settings a master admin saves, as they are before the save, so
+     * OneUptime Health records the names of those it changes and who
+     * changed them, never their values (#12800).
+     */
+    await InstanceChangeRecorder.rememberSettingsBefore({
+      save: updateBy,
+      read: async (select: Select<Model>): Promise<Model | null> => {
+        return (
+          (await this.findRowsAndHoldUpdateToThem(updateBy, select))[0] || null
+        );
+      },
+    });
+
     await SsoRequirementChanges.beforeServerUpdate({ updateBy });
 
     // What the rule is now, so turning it off is told only when it was on.
@@ -2799,7 +2858,7 @@ export class Service extends DatabaseService<Model> {
   @CaptureSpan()
   protected override async onUpdateSuccess(
     onUpdate: OnUpdate<Model>,
-    _updatedItemIds: Array<ObjectID>,
+    updatedItemIds: Array<ObjectID>,
   ): Promise<OnUpdate<Model>> {
     await SsoRequirementChanges.afterUpdate(onUpdate.updateBy);
 
@@ -2959,6 +3018,23 @@ export class Service extends DatabaseService<Model> {
         logger.warn(err);
       }
     }
+
+    // The settings a master admin changed, by name, for OneUptime Health (#12800).
+    await InstanceChangeRecorder.recordSettingsSaved({
+      save: onUpdate.updateBy,
+      writtenRowIds: updatedItemIds,
+      read: async (
+        rowId: ObjectID,
+        select: Select<Model>,
+      ): Promise<Model | null> => {
+        return await this.findOneById({
+          id: rowId,
+          select: select,
+          props: { isRoot: true },
+          useReadReplica: false,
+        });
+      },
+    });
 
     return onUpdate;
   }

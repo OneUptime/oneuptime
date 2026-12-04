@@ -205,7 +205,7 @@ A restore runs step by step, and the page shows each one:
 OneUptime keeps running on the current data until the switch, and nothing it uses changes before then. A restore that fails or is cancelled before the switch leaves everything as it was, and one that fails during the switch puts back what it set aside. Telemetry that arrives while ClickHouse is restored is not stored. After PostgreSQL is restored you may be signed out: sign in with an account that is in the backup.
 
 :::details The restore says the backup was made with another ENCRYPTION_SECRET
-The credentials OneUptime stores, such as a destination's key, are encrypted with `ENCRYPTION_SECRET`. Set the `ENCRYPTION_SECRET` the backup was made with before you restore, or those credentials cannot be read afterwards.
+The credentials OneUptime stores, such as a destination's key, are encrypted with `ENCRYPTION_SECRET`. Set the `ENCRYPTION_SECRET` the backup was made with before you restore, or those credentials cannot be read afterwards, password sign-ins fail, and OneUptime may not start again until you do. To restore it anyway, tick the box that says so in the restore dialog.
 :::
 
 ## Move to a new server

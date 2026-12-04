@@ -38,6 +38,13 @@ const { ingressRequestOf } = require("./FollowIngressPort");
  * None of them reads the checkout. A build without a version (a local
  * development build) says nothing, and the caller is told it could not tell.
  *
+ * When the release npm start records is not the one recorded before, the
+ * one before goes to .oneuptime/previous-version: the release that ran here
+ * before this one, which `npm run rollback` goes back to (#12887).
+ * `npm run update` writes the release that runs, as read from it, before it
+ * hands over to npm start, so that works after an update from a release
+ * whose npm start recorded nothing too.
+ *
  * CommonJS with no dependencies and no syntax newer than Node.js 12, as the
  * other install scripts.
  */
@@ -47,6 +54,8 @@ const APP_SERVICE = "app";
 // What npm start records, relative to the oneuptime folder (.gitignore lists it).
 const STATE_DIRECTORY = ".oneuptime";
 const STATE_FILE = path.join(STATE_DIRECTORY, "running-version");
+// The release that ran before it, which npm run rollback goes back to.
+const PREVIOUS_FILE = path.join(STATE_DIRECTORY, "previous-version");
 
 const CONFIG_FILE = "config.env";
 
@@ -341,15 +350,49 @@ const serverVersion = (options) => {
     });
 };
 
-// The release npm start last recorded, or null.
-const recordedVersion = (cwd, fileSystem) => {
+// The version a file of .oneuptime holds, or null.
+const versionInFile = (cwd, file, fileSystem) => {
   try {
     return parseVersion(
-      fileSystem.readFileSync(path.join(cwd, STATE_FILE), "utf8"),
+      (fileSystem || fs).readFileSync(path.join(cwd, file), "utf8"),
     );
   } catch (_error) {
     return null;
   }
+};
+
+// The release npm start last recorded, or null.
+const recordedVersion = (cwd, fileSystem) => {
+  return versionInFile(cwd, STATE_FILE, fileSystem);
+};
+
+/*
+ * The release that ran here before the one npm start last recorded, or null
+ * while no start has recorded a change of release.
+ */
+const previousVersion = (cwd, fileSystem) => {
+  return versionInFile(cwd, PREVIOUS_FILE, fileSystem);
+};
+
+/*
+ * Writes `version` to .oneuptime/running-version as the release that runs
+ * here, and the release written there before, when it was another, to
+ * .oneuptime/previous-version. npm start writes the release it started;
+ * `npm run update` the one that ran until it, read from what runs, so the
+ * start after it moves that one to previous-version even when no start
+ * recorded it (#12887).
+ */
+const writeRunningVersion = (cwd, version, fileSystem) => {
+  const files = fileSystem || fs;
+  const before = recordedVersion(cwd, files);
+
+  files.mkdirSync(path.join(cwd, STATE_DIRECTORY), { recursive: true });
+
+  if (before && compareVersions(before, version) !== 0) {
+    files.writeFileSync(path.join(cwd, PREVIOUS_FILE), `${before}\n`);
+  }
+
+  files.writeFileSync(path.join(cwd, STATE_FILE), `${version}\n`);
 };
 
 /*
@@ -401,9 +444,11 @@ const readRunningVersion = async (options) => {
 
 /*
  * What `npm start` runs once Compose has started the app: writes the release
- * the app container runs to .oneuptime/running-version. A container that
- * runs a build without a version removes what an earlier start wrote, which
- * no longer says what ran last. Returns the version written, or null.
+ * the app container runs to .oneuptime/running-version, and the release
+ * recorded there before, when it was another, to
+ * .oneuptime/previous-version. A container that runs a build without a
+ * version removes what an earlier start wrote, which no longer says what ran
+ * last. Returns the version written, or null.
  */
 const recordRunningVersion = (options) => {
   const given = options || {};
@@ -420,8 +465,7 @@ const recordRunningVersion = (options) => {
   const file = path.join(cwd, STATE_FILE);
 
   if (found.version) {
-    fileSystem.mkdirSync(path.join(cwd, STATE_DIRECTORY), { recursive: true });
-    fileSystem.writeFileSync(file, `${found.version}\n`);
+    writeRunningVersion(cwd, found.version, fileSystem);
 
     return found.version;
   }
@@ -463,6 +507,7 @@ if (require.main === module) {
 module.exports = {
   APP_SERVICE,
   STATE_FILE,
+  PREVIOUS_FILE,
   VERSION_LABEL,
   SOURCES,
   parseVersion,
@@ -472,6 +517,8 @@ module.exports = {
   containerVersion,
   serverVersion,
   recordedVersion,
+  previousVersion,
+  writeRunningVersion,
   readRunningVersion,
   recordRunningVersion,
 };

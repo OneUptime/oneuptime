@@ -36,6 +36,21 @@ in three ways, in this order of precedence:
    With Argo CD, set `gitops: argocd` so that it is made in the cluster
    instead: see [Argo CD and `helm template`](#argo-cd-and-helm-template).
 
+A key set inline is kept in `<release>-secrets` too, and every pod reads it
+from there, as it reads a generated one. No Deployment, StatefulSet, Job or
+CronJob spec holds it, so whoever can read those and not Secrets (Kubernetes'
+`view` role, `kubectl describe`, Argo CD's UI) cannot read the key. The same
+goes for each probe's `key`, `globalRunner.key` and the secret of ClickHouse's
+cold tier (see [Databases](databases.md#s3--gcs--azure-cold-tiering)). A pod
+that reads such a key restarts when you change it, as it did while the key was
+in its spec. With `migrate.hook: true`, the migrate Job of an upgrade runs
+before Helm writes `<release>-secrets`, so it reads the keys it takes
+(`oneuptimeSecret`, `encryptionSecret`, `globalRunner.key`) from
+`<release>-migrate-keys`, a Secret Helm makes just before the Job and deletes
+once the upgrade's hooks succeed. `helm uninstall` leaves `<release>-secrets`
+in place, with the keys set inline in it: delete it yourself if you want them
+gone, once you no longer need the encrypted data or the keys.
+
 | Parameter                                              | Description                                                       | Default |
 |--------------------------------------------------------|-------------------------------------------------------------------|---------|
 | `externalSecrets.oneuptimeSecret.existingSecret.name`  | Name of an existing Secret holding `ONEUPTIME_SECRET`.             | `nil`   |
@@ -95,6 +110,19 @@ externalSecrets:
       passwordKey: register-probe-key
 ```
 
+### Rotating encryptionSecret
+
+A new `encryptionSecret` alone cannot read what the old one encrypted. On an
+install that holds data, run the pods with both keys, then the rotation Job,
+as [Rotate ENCRYPTION_SECRET](https://oneuptime.com/docs/self-hosted/secrets#rotate-encryption_secret)
+describes:
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `encryptionSecretRotation.previousSecret.existingSecret.name` | Name of a Secret you made holding the key `encryptionSecret` replaces. Every pod gets it as `ENCRYPTION_SECRET_PREVIOUS`: it reads what either key encrypted, and writes with the new one. | `nil` |
+| `encryptionSecretRotation.previousSecret.existingSecret.passwordKey` | Key inside that Secret. | `encryption-secret` |
+| `encryptionSecretRotation.runJob` | Run the `<release>-rotate-encryption-secret-<revision>` Job, which encrypts every stored value again with `encryptionSecret`. Set it on an upgrade after the one that rolled the pods with both keys; it needs `previousSecret`. | `false` |
+
 ### Keys read from a file
 
 An inline key is used without the whitespace around it, so a key read from a
@@ -117,6 +145,46 @@ ends with a space keeps it. Older charts stored it with that line ending, which
 the database refused. The passwords of the built-in databases are stored as
 written: their server and the pods read the same Secret.
 
+### Secrets mounted as files
+
+A pod can also read a secret from a file, such as one the Secrets Store CSI
+Driver mounts from HashiCorp Vault, AWS Secrets Manager, Azure Key Vault or
+Google Secret Manager. Set `NAME_FILE` to the file's path, and OneUptime reads
+`NAME` from it, without the spaces and line breaks around it. That works for
+`ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`,
+`CLICKHOUSE_PASSWORD`, Valkey's passwords, the server's `GLOBAL_EMAIL_` and
+`GLOBAL_TWILIO_AUTH_TOKEN` secrets, `VAPID_PRIVATE_KEY` and
+`LETS_ENCRYPT_ACCOUNT_KEY`, as it did for `DATABASE_PASSWORD`.
+
+Mount the files and set `NAME_FILE` with the top-level `extraVolumes`,
+`extraVolumeMounts` and `extraEnv`, which reach every service that reads
+these secrets:
+
+```yaml
+extraVolumes:
+  - name: oneuptime-secrets
+    csi:
+      driver: secrets-store.csi.k8s.io
+      readOnly: true
+      volumeAttributes:
+        secretProviderClass: oneuptime-secrets
+extraVolumeMounts:
+  - name: oneuptime-secrets
+    mountPath: /mnt/secrets
+    readOnly: true
+extraEnv:
+  - name: ENCRYPTION_SECRET_FILE
+    value: /mnt/secrets/encryption-secret
+```
+
+The chart still sets `ENCRYPTION_SECRET` from its Secret. The file wins, and
+each pod's log names the file as it starts. Put the key the install runs with in
+the file: a new key cannot read what OneUptime has encrypted. A file a pod
+cannot read, or an empty one, stops the pod, and its log names the setting and
+the file. The passwords of the built-in databases stay in the chart's Secrets,
+which the databases read. See the
+[Hardening Guide](https://oneuptime.com/docs/self-hosted/hardening#kubernetes).
+
 ### Probe and Runner identity keys
 
 `PROBE_KEY` and the bundled global Runner's key (`GLOBAL_RUNNER_KEY`) are not
@@ -132,8 +200,9 @@ a key it does not recognise. They are configured per component rather than in
 | `globalRunner.existingSecret.name`           | Name of an existing Secret holding the bundled global Runner's key (`GLOBAL_RUNNER_KEY`). | `nil`   |
 | `globalRunner.existingSecret.passwordKey`    | Key inside that Secret.                                             | `nil`   |
 
-An inline `probes.<key>.key` / `globalRunner.key` still wins; with neither set,
-the chart generates the value into `<release>-secrets` as before. As with
+An inline `probes.<key>.key` / `globalRunner.key` still wins, and is kept in
+`<release>-secrets`, which the pods read it from; with neither set, the chart
+generates the value into `<release>-secrets` as before. As with
 `externalSecrets`, a key you serve yourself is not written into the
 chart-managed Secret at all.
 
@@ -194,12 +263,39 @@ gitops: argocd
 - **The migrate Job is an Argo CD `Sync` hook,** which Argo CD deletes and
   creates again on each sync, so a new version syncs without annotations of
   your own (see [Migration Job annotations](#migration-job-annotations)).
+- **Disks grow, and the database-layout check runs, in the cluster.**
+  `helm upgrade` reads the live StatefulSets: it keeps each data volume's
+  template as it is, grows the claims when you raise a size, and refuses to
+  move OneUptime to an operator's empty database while the data is in the
+  built-in one. Under `helm template` it could do none of that: raising
+  `clickhouse.persistence.size` or changing `global.storageClass` failed the
+  sync with "updates to statefulset spec ... are forbidden". A second
+  `PreSync` hook Job, `<release>-storage-sync`, now does it before the sync
+  applies anything:
+  - it fails the sync with the message `helm upgrade` gives when
+    `postgresOperator.cnpg` or `clickhouseOperator.altinity` would be turned
+    on or off while the data is on the other side
+    (`allowDatabaseLayoutChange` lets one sync through);
+  - it grows each claim to the size you set, as
+    [Growing a data volume](databases.md#growing-a-data-volume) describes.
+    When a claim cannot grow, the sync stops before anything changes, and the
+    Job's log says what to do;
+  - when the data volume template of the built-in PostgreSQL, ClickHouse or
+    Valkey StatefulSet changes (its size, its storage class, or Valkey's
+    `persistence.enabled`), it deletes that StatefulSet with
+    `--cascade=orphan`, and the sync creates it again with the new template.
+    Its pod keeps running and its claim keeps its data; a claim that exists
+    keeps its size and storage class, and the new template applies to claims
+    made from then on. It deletes no pod and no claim, and no StatefulSet
+    whose template stays the same.
 
-The Job runs the chart's `kubectl` image (`image.overrides.kubectl` replaces
-it), as a ServiceAccount whose Role reads and patches only these Secrets, by
-name. Kubernetes cannot limit creating to names, so it may also create Secrets
-in their namespace. Argo CD and Helm delete the Job, its ServiceAccount and its
-Role once it succeeds.
+The Jobs run the chart's `kubectl` image (`image.overrides.kubectl` replaces
+it). The keys Job runs as a ServiceAccount whose Role reads and patches only
+these Secrets, by name. Kubernetes cannot limit creating to names, so it may
+also create Secrets in their namespace. The storage Job's Role reads only the
+release's database StatefulSets, their claims and the operators' databases,
+by name, and deletes and patches only those StatefulSets and claims. Argo CD
+and Helm delete each Job, its ServiceAccount and its Role once it succeeds.
 
 **An application that already runs** keeps its keys when you set
 `gitops: argocd`. The chart's Secrets then leave the manifest, and Argo CD
@@ -906,7 +1002,8 @@ every boot.
 | Parameter                | Description                                                                                                        | Default |
 |--------------------------|--------------------------------------------------------------------------------------------------------------------|---------|
 | `queueDashboard.enabled` | Mount the BullMQ (Bull Board) queue inspector UI at `/worker/inspect/queue/<queueDashboard.secret>`. Requires a non-empty `secret`. | `false` |
-| `queueDashboard.secret`  | URL path segment used to reach the queue dashboard. Set to a long random string. Not mounted while empty.         | `nil`   |
+| `queueDashboard.secret`  | URL path segment used to reach the queue dashboard. Set to a long random string. Not mounted while empty. Kept in the Secret `<release>-integrations`, which the pods read. | `nil`   |
+| `queueDashboard.existingSecret.name` | A Secret of yours that holds it instead, under `existingSecret.secretKey` (empty: `secret`). Takes the place of `secret`. See [Integration credentials](#integration-credentials). | `nil`   |
 
 ## Security & scheduling
 
@@ -1362,6 +1459,36 @@ Also:
   before OneUptime 18.1.0, so a values file copied from it then may still hold
   it; OneUptime Health warns while it does.
 
+## Session replay
+
+Session replay records what end users do on the pages and apps a project sets
+it up on. It is off until you turn it on, as on Docker Compose: recordings are
+the largest table OneUptime writes, so size ClickHouse's disk and
+`sessionReplay.maxBytesPerProjectPerDay` first. Then set:
+
+```yaml
+sessionReplay:
+  enabledByDefault: true
+```
+
+Every pod of OneUptime's server gets the same values: the `app` pods that
+answer the recorders, the `ingest` pods that take their uploads, and the
+`worker` and `telemetryWriter` pods that store them. An `extraEnv` entry of the
+same name still wins, as [Extra environment variables and volumes](#extra-environment-variables-and-volumes)
+says. See [Session Replay](https://oneuptime.com/docs/telemetry/session-replay#self-hosted-notes)
+for what each setting does.
+
+| Parameter                                    | Description                                                                                          | Default |
+|----------------------------------------------|------------------------------------------------------------------------------------------------------|---------|
+| `sessionReplay.enabledByDefault`             | Offer session replay on this server. Off, every recorder is told to stop, whatever a project's own settings say (`SESSION_REPLAY_ENABLED_BY_DEFAULT`). | `false` |
+| `sessionReplay.ingestEnabled`                | `false` refuses every recording from every project at once, without changing a project's settings (`SESSION_REPLAY_INGEST_ENABLED`). | `true` |
+| `sessionReplay.maxBytesPerProjectPerDay`     | Bytes of recordings one project may upload in a day. Past it, its recorders are told to stop until the next day. | `1073741824` (1 GiB) |
+| `sessionReplay.maxChunksPerProjectPerMinute` | Chunks one project may upload in a minute. Past it, uploads are answered `429` with a `Retry-After`. | `20000` |
+| `sessionReplay.debug`                        | Make every recorder this server serves print its decisions to the browser console. Turn it on, collect one reload, and turn it off. | `false` |
+| `sessionReplay.trustedGeoHeader`             | The one request header, lowercased, whose country is recorded with a session, such as `cf-ipcountry` behind Cloudflare. Name it only when your edge always writes it itself. | `""` (no country) |
+| `sessionReplay.inlineStagingMaxBytes`        | Chunks up to this many bytes ride in the queue job; a larger one waits in Valkey until a worker stores it. | `65536` |
+| `sessionReplay.workerConcurrency`            | Chunks one pod decodes and stores at once.                                                           | `20` |
+
 ## Private network access
 
 Two instance-wide gates decide whether outbound requests a project member
@@ -1607,7 +1734,7 @@ switch is flipped in the Admin Dashboard. See
 | Parameter                      | Description                                                                                       | Default |
 |--------------------------------|---------------------------------------------------------------------------------------------------|---------|
 | `twilio.accountSid`            | The Account SID (it starts with `AC`). Setting it makes OneUptime read the account's other values.  | `nil`   |
-| `twilio.authToken`             | The account's auth token. Or leave it empty and name a Secret in `twilio.existingSecret.name`.   | `nil`   |
+| `twilio.authToken`             | The account's auth token, kept in the Secret `<release>-integrations`, which the pods read. Or leave it empty and name a Secret in `twilio.existingSecret.name`. | `nil`   |
 | `twilio.existingSecret.name`   | A Secret of your own that holds the auth token, under `twilio.existingSecret.authTokenKey`.      | `nil`   |
 | `twilio.usedFor`               | `calls-and-sms` (what empty means), `sms-only` or `calls-only`.                                  | `nil`   |
 | `twilio.primaryPhoneNumber`    | The number calls go out from, with its country code, quoted: `"+14155550100"`.                     | `nil`   |
@@ -1642,9 +1769,12 @@ it changes. See
 | `vapid.existingSecret.name`          | Read the private key from a Secret you manage instead of `vapid.privateKey`.     | `nil`                          |
 | `vapid.existingSecret.privateKeyKey` | The key of that Secret that holds the private key.                               | `privateKey`                   |
 
-`vapid.privateKey` keeps the key in the release's values, which Helm stores with
-every revision. To keep it out of them, put the key in a Secret in the
-release's namespace and name that Secret instead:
+Set in `vapid.privateKey`, the key is kept in the Secret
+`<release>-integrations`, which the pods read, and in no pod spec (see
+[Integration credentials](#integration-credentials)). It is still in the
+release's values, which Helm stores with every revision. To keep it out of
+them, put the key in a Secret in the release's namespace and name that Secret
+instead:
 
 ```console
 kubectl create secret generic oneuptime-vapid -n oneuptime --from-literal=privateKey=<private key>
@@ -1658,8 +1788,8 @@ vapid:
 ```
 
 Every pod that is given `VAPID_PRIVATE_KEY` (app, worker, telemetry writer,
-nginx, home, test server and the migrate Job) then reads it from that Secret,
-and the chart writes no copy of it. Set `vapid.privateKey` or
+home, test server and the migrate Job; not the nginx gateway, which sends no
+web push) then reads it from that Secret, and the chart writes no copy of it. Set `vapid.privateKey` or
 `vapid.existingSecret.name`, not both: the chart refuses the two together and
 says which to clear. The public key stays in `vapid.publicKey`.
 
@@ -1743,7 +1873,7 @@ settings. See
 |-----------|-------------|---------|
 | `openTelemetryExporter.endpoint` | The OTLP endpoint, such as `https://oneuptime.example.com/otlp`. OneUptime adds `/v1/traces`, `/v1/metrics` and `/v1/logs` itself. | `nil` |
 | `openTelemetryExporter.headers` | The headers it is sent with, each `name=value`, separated by `;`, or by `,` as in `OTEL_EXPORTER_OTLP_HEADERS`, such as `x-oneuptime-token=<a Server ingestion key>`. A signal is sent only with a header: one set here, or one set in `OTEL_EXPORTER_OTLP_HEADERS` or that signal's `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (with `extraEnv`), which the exporters send as well. | `nil` |
-| `openTelemetryExporter.existingSecret.name` | A Secret of yours that holds the headers, under `existingSecret.headersKey` (empty: `headers`), so the token they carry is in no pod spec. Takes the place of `headers`. | `nil` |
+| `openTelemetryExporter.existingSecret.name` | A Secret of yours that holds the headers, under `existingSecret.headersKey` (empty: `headers`), so the token they carry is not in the values Helm stores either. Takes the place of `headers`, which are otherwise kept in the Secret `<release>-integrations`, in no pod spec. | `nil` |
 | `openTelemetryExporter.metricsTemporality` | How its counters and histograms are sent: empty, the OpenTelemetry default, for running totals; `delta` for what happened since the last point, which a OneUptime project reads exactly. Sets `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`. Keep it empty for a backend that reads running totals itself, such as Prometheus. | `nil` |
 | `openTelemetryExporter.tracesSampleRatio` | The share of its own requests, jobs and cron runs whose traces are sent, from `0` to `1` (`OPENTELEMETRY_TRACES_SAMPLE_RATIO`). Empty sends them all. A trace is sent whole or not at all, decided alike in every pod; a job is traced when the request that queued it was, and OneUptime AI's own calls are always sent. Lower it on a busy installation to spend less CPU and memory on tracing; errors are still logged and counted. `OTEL_TRACES_SAMPLER`, set with `extraEnv`, replaces both ratios. | `nil` (`1`) |
 | `openTelemetryExporter.ingestTracesSampleRatio` | The share of telemetry ingest requests (OTLP, logs, the compatible endpoints, uploads, probe collections) whose traces are sent, from `0` to `1` (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`). Empty sends one in ten: they are most of the requests, and all alike. | `nil` (`0.1`) |
@@ -1752,28 +1882,82 @@ settings. See
 
 ## Integration credentials
 
-The GitHub App's `clientSecret`, `privateKey` and `webhookSecret`, and
-billing's `privateKey` and `webhookSecret`, set in your values, are kept in
-the Secret `<release>-integrations`, which the pods read: none is in a pod
-spec, where anyone who can read a Deployment could read it. The Secret is kept
-on `helm uninstall`, as the chart's other Secrets are, and the pods restart
-when one of them changes. Or keep them in a Secret of yours:
+The credentials you set in your values are kept in the Secret
+`<release>-integrations`, each under the name of the variable that reads it,
+and the pods read them there: none is in a pod spec, where anyone who can read
+a Deployment, a Job or a CronJob could read it (Kubernetes' `view` role, which
+cannot read Secrets, `kubectl describe`, Argo CD's UI). They are:
+
+- the integrations' secrets: `gitHubApp`, `slackApp`, `microsoftTeamsApp`,
+  `zoomApp`, `googleMeetApp`, `microsoftTeamsMeetingsApp`,
+  `microsoftSignInApp`, `googleSignInApp`, `cloudConnect.aws`, each of
+  `cloudMarketplace`'s, `twilio.authToken`, the password or key of `email`,
+  and `billing`'s;
+- `openTelemetryExporter.headers`, the token of OneUptime's own telemetry;
+- `vapid.privateKey`, `letsEncrypt.accountKey`, `captcha.secretKey`,
+  `analytics.googleAnalytics.measurementProtocolApiSecret`,
+  `marketing.webhook.secret`, `inboundEmail.webhookSecret`,
+  `expo.accessToken`, `queueDashboard.secret` and
+  `cronJobs.e2e.registeredUserPassword`.
+
+The LLM's `vllm.apiKey` and `vllm.huggingFace.token` are kept in
+`<release>-vllm` the same way. A pod restarts when a credential it reads
+changes, as it did while the credential was in its spec. The Secret is kept on
+`helm uninstall`, as the chart's other Secrets are. A credential you clear, or
+move to a Secret of yours, can stay in it unread: to drop it, delete the
+Secret (`kubectl delete secret <release>-integrations`) and run `helm upgrade`
+right after, which writes it again with what is still set. With
+`migrate.hook: true`, the migrate Job of an upgrade runs before Helm writes
+the Secret: it reads the credentials as they were before that upgrade, and
+none that the upgrade adds.
+
+The nginx gateway gets only the two it reads, from the Secret: the telemetry
+headers and the Let's Encrypt account key. It checks no CAPTCHA and sends no
+web push, mobile push or analytics, so it gets no CAPTCHA secret key, VAPID
+private key, Expo token or Google Analytics secret, nor any integration's
+settings, the Global LLM Provider, or the marketing, inbound email and queue
+dashboard secrets. The CAPTCHA site key and the VAPID public key, which every
+browser is given, stay plain values.
+
+Or keep any of them in a Secret of yours, in the release's namespace, and name
+it in the block's `existingSecret`: the pods read it there, and the chart
+keeps no copy. They read it when they start, so restart them after you change
+it.
 
 ```yaml
 gitHubApp:
   existingSecret:
     name: github-app            # keys: clientSecret, privateKey, webhookSecret
     privateKeyKey: private-key.pem   # a key of another name, for any of them
-billing:
+captcha:
   existingSecret:
-    name: stripe                # keys: privateKey, webhookSecret
+    name: hcaptcha              # key: secretKey
 ```
 
-The other integrations take an `existingSecret` of their own (`slackApp`,
-`microsoftTeamsApp`, `zoomApp`, `googleMeetApp`, `microsoftTeamsMeetingsApp`,
-`microsoftSignInApp`, `googleSignInApp`, `twilio`, `email`): set inline, their
-credentials are still plain values in the pods' spec. The nginx gateway gets
-no integration's settings or credentials.
+| `existingSecret` of         | The keys it reads, unless you name others                                        |
+|-----------------------------|----------------------------------------------------------------------------------|
+| `gitHubApp`                 | `clientSecret`, `privateKey`, `webhookSecret` (`clientSecretKey`, `privateKeyKey`, `webhookSecretKey`) |
+| `billing`                   | `privateKey`, `webhookSecret` (`privateKeyKey`, `webhookSecretKey`)              |
+| `openTelemetryExporter`     | `headers` (`headersKey`)                                                         |
+| `captcha`                   | `secretKey` (`secretKeyKey`)                                                     |
+| `analytics.googleAnalytics` | `measurementProtocolApiSecret` (`measurementProtocolApiSecretKey`)               |
+| `marketing.webhook`         | `secret` (`secretKey`)                                                           |
+| `inboundEmail`              | `webhookSecret` (`webhookSecretKey`)                                             |
+| `expo`                      | `accessToken` (`accessTokenKey`)                                                 |
+| `queueDashboard`            | `secret` (`secretKey`)                                                           |
+| `cronJobs.e2e`              | `registeredUserPassword` (`registeredUserPasswordKey`)                           |
+| `vapid`                     | `privateKey` (`privateKeyKey`): see [Web push notifications](#web-push-notifications) |
+| `letsEncrypt`               | `accountKey` (`accountKeyKey`)                                                   |
+| `twilio`                    | `authToken` (`authTokenKey`): see [SMS and calls (Twilio)](#sms-and-calls-twilio) |
+| `email`                     | the one password or key the settings read: `smtpPassword`, `smtpOAuthClientSecret`, `sendgridApiKey`, `amazonSesSecretAccessKey`, `mailgunApiKey`, `postmarkServerToken` or `resendApiKey` (`key`) |
+
+The Secret takes the place of the value: set in both, the value is not read.
+For `vapid`, `letsEncrypt`, `twilio` and `email`, the chart refuses the two
+together and says which to clear. `slackApp`, `microsoftTeamsApp`, `zoomApp`,
+`googleMeetApp`, `microsoftTeamsMeetingsApp`, `microsoftSignInApp`,
+`googleSignInApp`, `cloudConnect.aws` and each of `cloudMarketplace`'s take an
+`existingSecret` too, with every key named, as the comment of each block in
+`values.yaml` shows.
 
 ## Other
 

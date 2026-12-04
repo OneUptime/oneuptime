@@ -47,14 +47,14 @@ flowchart TB
 | 상태 페이지, 공개 대시보드, 양식의 IP 허용 목록 | 아니요 | 예 | Scale 요금제 이상 |
 | 상태 페이지 접근 제어: 비공개 상태 페이지의 독자가 로그인 상태를 유지하는 기간과 구독할 수 있는 사람 | 아니요 | 예 | Scale 요금제 이상 |
 | 상태 페이지에서 "Powered by OneUptime" 숨기기 | 아니요 | 예 | Scale 요금제 이상 |
-| 관리 화면의 **Health** 대시보드: 인스턴스 개요, 백그라운드 큐, 인스턴스 로그, PostgreSQL, Valkey, ClickHouse 클러스터, 진단 로그, 텔레메트리 수집 | 아니요 | 예 | 해당 없음 |
+| 관리 화면의 **Health** 대시보드: 인스턴스 개요, 백그라운드 큐, PostgreSQL, Valkey, ClickHouse 클러스터, 진단 로그, 텔레메트리 수집 | 아니요 | 예 | 해당 없음 |
 | 관리 화면의 **Query Console** | 아니요 | 예 | 사용할 수 없음 |
 | PostgreSQL 및 Valkey(Redis) 상태 경고 | 아니요 | 예 | 해당 없음 |
 | 자체 스토리지로의 PostgreSQL 및 ClickHouse 예약 [백업](/docs/installation/backups)과 복원 | 아니요 | 예 | 해당 없음 |
 | [사용자 지정 알림 채널](/docs/self-hosted/custom-notification-channels): 회사 앱 같은 자체 서비스를 통한 호출 | 아니요 | 예 | 해당 없음 |
 | [세션 길이](/docs/self-hosted/session-length): 로그인 상태가 유지되는 시간과 OneUptime을 사용하지 않고 유지되는 시간 | 아니요 | 예 | 해당 없음 |
 | ClickHouse 용량 보기, 용량 경고, 디스크 자동 정리 | 예 | 예 | 해당 없음 |
-| 관리자 대시보드의 마이그레이션 상태, 지원 번들, 전역 프로브 | 예 | 예 | 해당 없음 |
+| Migration status, support bundle, global probes, what needed attention and when, and what changed on the server, in the Admin Dashboard | 예 | 예 | 해당 없음 |
 | Enterprise 라이선스, 좌석, 인스턴스 관리 | 아니요 | 예 | 해당 없음 |
 
 두 에디션 모두에서 싱글 사인온에는 프로젝트, 비공개 상태 페이지, 인스턴스 전체에 대한 "Require SSO to sign in"이 포함됩니다.

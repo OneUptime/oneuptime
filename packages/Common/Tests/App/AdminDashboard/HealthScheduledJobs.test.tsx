@@ -58,7 +58,6 @@ jest.mock("../../../UI/Config", () => {
 
 import HealthScheduledJobs from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ScheduledJobs";
 import HealthSideMenu from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/SideMenu";
-import { EVERY_EDITION_HEALTH_TOOLS } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview";
 import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
@@ -355,7 +354,12 @@ describe("the scheduled jobs", () => {
 });
 
 describe("the page", () => {
-  test("is OneUptime Health > Scheduled Jobs, and the Health menu and the tools of every edition open it", async () => {
+  /*
+   * The Health menu is the way to it on every edition: the landing page
+   * links no other page, since its grid of the same links was a second
+   * menu (#12795).
+   */
+  test("is OneUptime Health > Scheduled Jobs, and the Health menu opens it", async () => {
     expect((RouteMap[PageMap.HEALTH_SCHEDULED_JOBS] as Route).toString()).toBe(
       "/admin/health/scheduled-jobs",
     );
@@ -366,11 +370,6 @@ describe("the page", () => {
       "href",
       "/admin/health/scheduled-jobs",
     );
-    expect(
-      EVERY_EDITION_HEALTH_TOOLS.some((tool: { page: PageMap }): boolean => {
-        return tool.page === PageMap.HEALTH_SCHEDULED_JOBS;
-      }),
-    ).toBe(true);
   });
 });
 
@@ -382,7 +381,6 @@ describe("the page", () => {
 const PAGE_WORDS: Array<string> = [
   "Scheduled Jobs",
   "Scheduled Job",
-  "Each scheduled job's last run, how it ended, and the jobs that keep failing.",
   "Every job this server runs on a schedule, and how its last run went.",
   "Every job this server runs on a schedule, and how its last run went. The jobs that need a look come first.",
   "The server that answered does not run the background jobs' code, so it cannot list them. Open OneUptime Health on a server that runs every feature, such as the app.",

@@ -3,6 +3,7 @@ import { DataSource, DataSourceOptions } from "typeorm";
 import logger from "../Logger";
 import { AppVersion } from "../../EnvironmentConfig";
 import SchemaMigrationList from "../../Infrastructure/Postgres/SchemaMigrationList";
+import { SchemaMigrationRunnerLockTimeoutError } from "../../Infrastructure/Postgres/SchemaMigrationRunnerLock";
 
 /*
  * Records migrations that FAILED to apply into the "MigrationFailure" table so
@@ -142,6 +143,15 @@ export async function recordSchemaMigrationFailureBestEffort(
   if (
     (dataSourceOptions as { migrationsRun?: boolean }).migrationsRun !== true
   ) {
+    return;
+  }
+
+  /*
+   * Nor when this process never got its turn at the migrations: another one
+   * applied them the whole time it waited (SchemaMigrationRunnerLock), and no
+   * migration failed.
+   */
+  if (originalError instanceof SchemaMigrationRunnerLockTimeoutError) {
     return;
   }
 

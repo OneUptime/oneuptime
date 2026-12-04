@@ -1,6 +1,8 @@
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import DashboardSideMenu from "../SideMenu";
+import ServerMessagingChannelStatusCard from "../../../Components/ServerSetup/ServerMessagingChannelStatusCard";
+import { ServerExtendedSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
 import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
@@ -77,6 +79,8 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
     translator,
   );
   const [isSendingTest, setIsSendingTest] = useState<boolean>(false);
+  // Changed after each test message: the status card reads again (#12951).
+  const [statusReloadKey, setStatusReloadKey] = useState<number>(0);
   const [testError, setTestError] = useState<string>("");
   const [testSuccess, setTestSuccess] = useState<string>("");
 
@@ -107,6 +111,12 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
       ]}
       sideMenu={<DashboardSideMenu />}
     >
+      {/* Whether its messages go out, and why not (#12951). */}
+      <ServerMessagingChannelStatusCard
+        channel={ServerExtendedSendingChannel.Telegram}
+        reloadKey={statusReloadKey}
+      />
+
       <Card
         title={t("pages.settings.telegram.setupCardTitle")}
         description={t("pages.settings.telegram.setupCardDescription")}
@@ -323,6 +333,9 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
               setTestError(API.getFriendlyMessage(err));
             } finally {
               setIsSendingTest(false);
+              setStatusReloadKey((key: number): number => {
+                return key + 1;
+              });
             }
           }}
         />

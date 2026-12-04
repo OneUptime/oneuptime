@@ -1,0 +1,76 @@
+suite: OneUptime Health names the commands that run the migrate Job again
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  # A runtime pod skips migrations (RUN_DATABASE_MIGRATIONS_ON_BOOT=false), so
+  # restarting it runs none: only a new migrate Job does (#12889). The app
+  # tells OneUptime Health's fix the release, to name `helm upgrade <release>`
+  # and the Job's label, app: <release>-migrate. Kubernetes gives it the
+  # namespace (POD_NAMESPACE).
+  - it: tells the app its release
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HELM_RELEASE_NAME
+            value: ou
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUN_DATABASE_MIGRATIONS_ON_BOOT
+            value: "false"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POD_NAMESPACE
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace
+
+  # The label the fix selects the Job and its pods by.
+  - it: labels the migrate Job and its pods app=<release>-migrate
+    templates:
+      - templates/migrate-job.yaml
+    asserts:
+      - equal:
+          path: metadata.labels.app
+          value: ou-migrate
+      - equal:
+          path: spec.template.metadata.labels.app
+          value: ou-migrate
+
+  - it: keeps that label when the Job is named for GitOps
+    templates:
+      - templates/migrate-job.yaml
+    set:
+      migrate.gitopsSafeNaming: true
+    asserts:
+      - equal:
+          path: metadata.labels.app
+          value: ou-migrate
+      - equal:
+          path: spec.template.metadata.labels.app
+          value: ou-migrate
+
+  # With migrate.enabled false the pods migrate as they start, and the server
+  # names a restart: it reads that from RUN_DATABASE_MIGRATIONS_ON_BOOT.
+  - it: leaves the app migrating as it starts without the Job
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      migrate.enabled: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUN_DATABASE_MIGRATIONS_ON_BOOT
+            value: "false"
