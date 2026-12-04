@@ -344,6 +344,9 @@ function lambdaAction(method: string, path: string): string {
   return `lambda:${method} ${path}`;
 }
 
+// An Accept that names JSON anywhere, which a Query service answers in JSON.
+const JSON_FORMAT_PATTERN: RegExp = /json/i;
+
 const TARGET_SERVICES: Readonly<Record<string, string>> = {
   AmazonEC2ContainerServiceV20141113: "ecs",
   AnyScaleFrontendService: "application-autoscaling",
@@ -447,7 +450,7 @@ export class FakeAws {
       answer instanceof Error ||
       awsProtocolOf(request) !== "query" ||
       url.hostname.split(".")[0] === "ec2" ||
-      !/json/i.test(header(request, "Accept") || "")
+      !JSON_FORMAT_PATTERN.test(header(request, "Accept") || "")
     ) {
       return answer;
     }

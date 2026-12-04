@@ -164,9 +164,12 @@ export function readAwsError(response: CloudHttpResponse): {
   return { code: type ? bareCode(type) : null, message };
 }
 
+// The end of a sentence: what an AWS error message may already end with.
+const SENTENCE_END_PATTERN: RegExp = /[.!?]$/;
+
 // Text as one sentence: ended with a period, unless it already ends one.
 function asSentence(text: string): string {
-  return /[.!?]$/.test(text) ? text : `${text}.`;
+  return SENTENCE_END_PATTERN.test(text) ? text : `${text}.`;
 }
 
 /*
