@@ -23,9 +23,10 @@ import { Column, Entity } from "typeorm";
  * Written once, and never through the API: an installation older than this
  * table writes it only once a sample of the values it encrypted reads with
  * the key (EncryptionKeyCheck), so a key that is already wrong is never
- * written down as the right one. A rotation of ENCRYPTION_SECRET (#12875)
- * writes it again with the new key, in the transaction that re-encrypts the
- * values.
+ * written down as the right one. A rotation of ENCRYPTION_SECRET (#12875,
+ * EncryptionSecretRotation) writes it again with the new key once every
+ * value is re-encrypted with it; meanwhile rotationKeyCheck says which key
+ * it rotates to.
  *
  * Not `encrypted: true`, though it is a ciphertext: the services' encrypt and
  * decrypt never touch it, and neither does a rotation's walk of the encrypted
@@ -71,4 +72,30 @@ export default class InstanceEncryptionKeyCheck extends BaseModel {
     length: ColumnLength.LongText,
   })
   public keyCheck?: string = undefined;
+
+  /*
+   * The known text, encrypted with the key a rotation of ENCRYPTION_SECRET
+   * rotates to (#12875): written when it begins, so a rotation run again,
+   * after an interruption, carries on the one begun - and leaves alone the
+   * list it made of the credentials still to hash again
+   * (EncryptionSecretPendingRehash). Null before any rotation.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.LongText,
+    title: "Rotation Key Check",
+    description:
+      "The known text, encrypted with the key a rotation of ENCRYPTION_SECRET rotates to. Never returned by any API.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
+  })
+  public rotationKeyCheck?: string = undefined;
 }

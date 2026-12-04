@@ -4,6 +4,9 @@ import {
   ENCRYPTED_VALUE_PREFIX,
   isEncryptedValue,
 } from "../../Types/Database/EncryptedValue";
+import ObjectID from "../../Types/ObjectID";
+import KeyOfCiphertext from "./EncryptionSecretRotation/KeyOfCiphertext";
+import PreviousEncryptionSecret from "./EncryptionSecretRotation/PreviousEncryptionSecret";
 import SaltedAES from "./SaltedAES";
 import CaptureSpan from "./Telemetry/CaptureSpan";
 
@@ -17,6 +20,10 @@ const MAX_KEPT_PASSPHRASES: number = 4;
  * and ran AES in crypto-js, in JavaScript on the event loop: 70-220 us a
  * value. SaltedAES runs it in Node's OpenSSL, in the same format, and the
  * passphrase is hashed once per secret, so a value costs 6-14 us.
+ *
+ * While ENCRYPTION_SECRET is rotated (#12875), ENCRYPTION_SECRET_PREVIOUS
+ * set, decrypt reads a value with the key that wrote it (KeyOfCiphertext),
+ * and encrypt writes with ENCRYPTION_SECRET only.
  */
 export default class Encryption {
   /*
@@ -64,7 +71,35 @@ export default class Encryption {
       return "";
     }
 
+    /*
+     * While ENCRYPTION_SECRET is rotated: a value either key wrote, read
+     * with the key that wrote it. One neither reads is read as before.
+     */
+    const previousSecret: string | null = Encryption.getPreviousSecret();
+
+    if (previousSecret !== null) {
+      const text: string | null = KeyOfCiphertext.textOf({
+        ciphertext: encryptedText,
+        current: Encryption.getPassphrase(),
+        previous: Encryption.passphraseOf(previousSecret),
+      });
+
+      if (text !== null) {
+        return text;
+      }
+    }
+
     return SaltedAES.decrypt(encryptedText, Encryption.getPassphrase());
+  }
+
+  /*
+   * ENCRYPTION_SECRET_PREVIOUS while a rotation is under way (#12875); null
+   * when unset, empty, or ENCRYPTION_SECRET itself.
+   */
+  public static getPreviousSecret(): string | null {
+    const previousSecret: ObjectID | null = PreviousEncryptionSecret.get();
+
+    return previousSecret ? previousSecret.toString() : null;
   }
 
   /*

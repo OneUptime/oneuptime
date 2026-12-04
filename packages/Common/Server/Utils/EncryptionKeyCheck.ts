@@ -31,7 +31,9 @@ import Encryption from "./Encryption";
  * (Encryption.readsWith: a wrong key reads as null, never as ""):
  *
  *   SampleMatches       every value sampled reads - or there are none, a
- *                       new installation: the check is written with the key.
+ *                       new installation: the check is written with the key
+ *                       (not while ENCRYPTION_SECRET is rotated: the
+ *                       rotation writes it).
  *   SampleDoesNotMatch  a value does not: the Health page says the key is
  *                       wrong, the log says it once, and no check is
  *                       written, so a key that is already wrong is never
@@ -40,8 +42,10 @@ import Encryption from "./Encryption";
  *   Unknown             the check could not be read: said so, never taken
  *                       for a match.
  *
- * A rotation of ENCRYPTION_SECRET (#12875) writes the check again, with the
- * new key, in the transaction that re-encrypts the values.
+ * A rotation of ENCRYPTION_SECRET (#12875, EncryptionSecretRotation) writes
+ * the check again with the new key once every value is re-encrypted with it.
+ * Until then, with ENCRYPTION_SECRET_PREVIOUS set, a check or a value the
+ * previous key wrote reads as the database's too, and no boot writes one.
  */
 
 // What the check value holds once decrypted.
@@ -93,18 +97,35 @@ export default class EncryptionKeyCheck {
     return await Encryption.encrypt(ENCRYPTION_KEY_CHECK_TEXT);
   }
 
-  // What a stored check value says of ENCRYPTION_SECRET (or `secret`).
+  /*
+   * What a stored check value says of ENCRYPTION_SECRET (or `secret`) - and,
+   * with no `secret` given, of ENCRYPTION_SECRET_PREVIOUS while it is set:
+   * until a rotation has re-encrypted every value, the check is the
+   * previous key's.
+   */
   public static readStoredCheck(
     checkValue: string,
     secret?: string | undefined,
   ): EncryptionKeyCheckResult {
-    return {
-      verdict:
+    const isReadWith: (key: string | undefined) => boolean = (
+      key: string | undefined,
+    ): boolean => {
+      return (
         Encryption.readsCheckValue({
           checkValue,
           checkText: ENCRYPTION_KEY_CHECK_TEXT,
-          secret,
+          secret: key,
         }) === true
+      );
+    };
+
+    const previousSecret: string | null =
+      secret === undefined ? Encryption.getPreviousSecret() : null;
+
+    return {
+      verdict:
+        isReadWith(secret) ||
+        (previousSecret !== null && isReadWith(previousSecret))
           ? EncryptionKeyCheckVerdict.Matches
           : EncryptionKeyCheckVerdict.DoesNotMatch,
     };
@@ -115,7 +136,9 @@ export default class EncryptionKeyCheck {
    * `secret`), with no check stored. A value reads when the key reads it
    * strictly, as a value it wrote, and to text that is not empty: Encryption
    * never writes a ciphertext for "", so "" is a wrong key's answer, not a
-   * value. No sample at all - nothing encrypted yet - matches.
+   * value. No sample at all - nothing encrypted yet - matches. With no
+   * `secret` given, a value ENCRYPTION_SECRET_PREVIOUS reads, while it is
+   * set, reads too.
    */
   public static judgeSample(
     ciphertexts: ReadonlyArray<string>,
@@ -124,8 +147,15 @@ export default class EncryptionKeyCheck {
     let read: number = 0;
     let unread: number = 0;
 
+    const previousSecret: string | null =
+      secret === undefined ? Encryption.getPreviousSecret() : null;
+
     for (const ciphertext of ciphertexts) {
-      const text: string | null = Encryption.readsWith(ciphertext, secret);
+      const text: string | null =
+        Encryption.readsWith(ciphertext, secret) ||
+        (previousSecret !== null
+          ? Encryption.readsWith(ciphertext, previousSecret)
+          : null);
 
       if (text) {
         read++;

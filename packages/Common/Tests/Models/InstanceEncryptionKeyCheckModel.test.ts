@@ -117,7 +117,7 @@ describe("InstanceEncryptionKeyCheck", () => {
       model.getTableColumns().columns.filter((column: string): boolean => {
         return !BASE_COLUMNS.includes(column);
       }),
-    ).toEqual(["keyCheck"]);
+    ).toEqual(["keyCheck", "rotationKeyCheck"]);
 
     expect(model.getTableColumnMetadata("keyCheck").type).toBe(
       TableColumnType.LongText,
@@ -131,9 +131,28 @@ describe("InstanceEncryptionKeyCheck", () => {
   });
 
   test("is not encrypted by the services: the check is a ciphertext already", () => {
-    expect(model.getTableColumnMetadata("keyCheck").encrypted).toBeFalsy();
-    expect(model.getTableColumnMetadata("keyCheck").type).not.toBe(
-      TableColumnType.HashedString,
+    for (const column of ["keyCheck", "rotationKeyCheck"]) {
+      expect(model.getTableColumnMetadata(column).encrypted).toBeFalsy();
+      expect(model.getTableColumnMetadata(column).type).not.toBe(
+        TableColumnType.HashedString,
+      );
+    }
+  });
+
+  /*
+   * The check encrypted with the key a rotation of ENCRYPTION_SECRET rotates
+   * to (#12875): empty until a rotation begins, and as long as the check.
+   */
+  test("holds the rotation's check too, empty until a rotation begins", () => {
+    expect(model.getTableColumnMetadata("rotationKeyCheck").type).toBe(
+      TableColumnType.LongText,
+    );
+    expect(model.getTableColumnMetadata("rotationKeyCheck").required).toBe(
+      false,
+    );
+    expect(typeormColumn("rotationKeyCheck").options.nullable).toBe(true);
+    expect(Number(typeormColumn("rotationKeyCheck").options.length)).toBe(
+      Number(typeormColumn("keyCheck").options.length),
     );
   });
 });

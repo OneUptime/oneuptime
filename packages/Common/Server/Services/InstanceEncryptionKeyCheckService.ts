@@ -3,6 +3,7 @@ import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBas
 import Model from "../../Models/DatabaseModels/InstanceEncryptionKeyCheck";
 import { AllowEncryptionSecretMismatch } from "../EnvironmentConfig";
 import PostgresAppInstance from "../Infrastructure/PostgresDatabase";
+import Encryption from "../Utils/Encryption";
 import EncryptionKeyCheck, {
   EncryptionKeyCheckBootAction,
   EncryptionKeyCheckResult,
@@ -181,7 +182,9 @@ export class Service extends DatabaseService<Model> {
    * a sample; and when the sample matches and `writesCheckWhenSampleMatches`,
    * the check is written - unless another process wrote one first, which is
    * then read instead, so two processes started with two keys at once cannot
-   * both be taken for right.
+   * both be taken for right. Never while ENCRYPTION_SECRET is rotated
+   * (ENCRYPTION_SECRET_PREVIOUS set, #12875): the rotation writes it, with
+   * the key it began from, and then with the new one once every value is.
    */
   public async check(options: {
     writesCheckWhenSampleMatches: boolean;
@@ -201,7 +204,8 @@ export class Service extends DatabaseService<Model> {
 
     if (
       sampled.verdict !== EncryptionKeyCheckVerdict.SampleMatches ||
-      !options.writesCheckWhenSampleMatches
+      !options.writesCheckWhenSampleMatches ||
+      Encryption.getPreviousSecret() !== null
     ) {
       return sampled;
     }
