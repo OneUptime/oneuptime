@@ -27,6 +27,7 @@ const {
 const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const { installModulesRequiredBy } = require("./Utils/InstallModules");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const ROOT_PACKAGE = JSON.parse(
@@ -305,6 +306,10 @@ describe("npm run update", () => {
         "StartOutput.js",
         "MergeEnvTemplate.js",
         "MemoryBudget.js",
+        // And the others the steps require (Utils/InstallModules.js).
+        ...installModulesRequiredBy(
+          fs.readdirSync(path.join(directory, "Scripts", "Install")),
+        ),
       ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),
