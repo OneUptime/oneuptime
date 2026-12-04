@@ -83,8 +83,12 @@ export enum ServerSendingState {
  * the record that sent it, never in the banner; or the provider asking to
  * slow down, which is the server's only once it has lasted
  * (SERVER_SENDING_THROTTLE_SUSTAINED_MS). Email works it out from what the
- * mail service said (Types/Email/EmailSendFailure); SMS and calls say
- * nothing, and every failure of theirs is the server's, as it always was.
+ * mail service said (Types/Email/EmailSendFailure); SMS and calls from
+ * Twilio's code (Types/CallAndSMS/TwilioSendFailure), WhatsApp from Meta's
+ * (Types/WhatsApp/WhatsAppSendFailure) and Telegram from the Bot API's
+ * status (Types/Telegram/TelegramSendFailure) (#12941). A failure that
+ * says nothing of whose it is - a gateway's, a push service's that is not
+ * told apart - is the server's, as it always was.
  */
 export enum ServerSendingFailureScope {
   Server = "server",

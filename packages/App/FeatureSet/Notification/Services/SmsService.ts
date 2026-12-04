@@ -64,6 +64,7 @@ import {
   TwilioMessageKind,
 } from "Common/Utils/Project/TwilioAccount";
 import TwilioSendError, { TwilioSendKind } from "../Utils/TwilioSendError";
+import { TwilioSendFailureOutcome } from "Common/Types/CallAndSMS/TwilioSendFailure";
 import { withProviderConfig } from "../Utils/StatusCallbackProviderConfig";
 import { withRetryOnServerError } from "../Utils/StatusCallbackRetry";
 import { recordSendResult } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
@@ -658,8 +659,14 @@ export default class SmsService {
 
         dispatch.markSucceeded();
 
-        // The server's own SMS went out (ServerSendingStatus).
-        await ServerSendingOutcomes.recordSucceeded(ServerSendingChannel.SMS);
+        /*
+         * The server's own SMS went out (ServerSendingStatus): to this
+         * number too, so a refusal of it kept before is taken off (#12941).
+         */
+        await ServerSendingOutcomes.recordSucceeded(
+          ServerSendingChannel.SMS,
+          to.toString(),
+        );
 
         smsLog.status = SmsStatus.Sent;
         smsLog.statusMessage = result.message;
@@ -700,10 +707,11 @@ export default class SmsService {
         } else {
           dispatch.markSucceeded();
 
-          // The server's own Twilio account took it (ServerSendingStatus).
+          // The server's own Twilio account took it (ServerSendingStatus), to this number too.
           if (!customTwilioConfig) {
             await ServerSendingOutcomes.recordSucceeded(
               ServerSendingChannel.SMS,
+              to.toString(),
             );
           }
         }
@@ -739,11 +747,23 @@ export default class SmsService {
       logger.error("SMS message failed to send.");
       logger.error(smsLog.statusMessage);
 
-      // The server's own gateway or Twilio account refused it, or was not reached.
+      /*
+       * The server's own gateway or Twilio account refused it, or was not
+       * reached: whose it is by Twilio's code, so one number's refusal is
+       * kept with that number and never says SMS fails (#12941).
+       */
       if (hasReachedProvider && isServersOwnSms) {
+        const failure: TwilioSendFailureOutcome =
+          TwilioSendError.getServerSendFailure({
+            error: e,
+            statusMessage: smsLog.statusMessage!,
+            recipient: to.toString(),
+          });
+
         await ServerSendingOutcomes.recordFailed(
           ServerSendingChannel.SMS,
-          smsLog.statusMessage,
+          failure.reason,
+          { scope: failure.scope, recipient: failure.recipient },
         );
       }
 
