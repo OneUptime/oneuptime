@@ -80,6 +80,40 @@ account as it starts instead, set `firstAdmin`: see
 settings you can put in `values.yaml`, see the
 [Configuration reference](configuration.md).
 
+## On bare metal
+
+The chart's gateway Service, `my-oneuptime-nginx`, is a `LoadBalancer`
+Service, which a cloud gives an address. On bare metal, or any cluster
+without a load balancer of its own, it shows `EXTERNAL-IP <pending>` until
+something gives it one:
+
+```console
+kubectl get service my-oneuptime-nginx
+```
+
+Either:
+
+- **Give it an address with MetalLB.** Install
+  [MetalLB](https://metallb.io/installation/), then give the chart addresses
+  on your nodes' network that nothing else uses, not even a node:
+
+  ```yaml
+  metalLb:
+    ipAddressPool:
+      enabled: true
+      addresses:
+        - 192.0.2.10/32
+  ```
+
+  The chart creates a MetalLB address pool of them, has MetalLB announce it,
+  and the gateway Service takes its address from it. Point `host`'s DNS
+  record at that address. See [MetalLB](configuration.md#metallb).
+- **Or use a node port.** With `nginx.service.type: NodePort`, people reach
+  OneUptime on a port of every node, from 30000 to 32767 by default: see
+  [Serve OneUptime on another port](#serve-oneuptime-on-another-port). An
+  ingress controller of your own also works: see
+  [Use your own ingress controller](configuration.md#use-your-own-ingress-controller).
+
 ## Serve OneUptime on another port
 
 The chart's gateway Service, `my-oneuptime-nginx`, listens on ports 80 and

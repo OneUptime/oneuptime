@@ -65,6 +65,16 @@ the old keys. They still work -- anything you set under them is layered on top
 of the new defaults, and the legacy name WINS where you have set the same
 setting under both. Rename them when convenient; nothing breaks until you do.
 {{- end }}
+{{- if (.Values.metalLb).enabled }}
+
+DEPRECATED VALUE: metalLb.enabled
+
+metalLb.enabled turns on metalLb.ipAddressPool, so the chart creates the
+MetalLB address pool {{ .Release.Name }}-metallb-address-pool of
+metalLb.ipAddressPool.addresses for the gateway's Service. Set
+metalLb.ipAddressPool.enabled: true in its place when convenient; nothing
+changes when you do.
+{{- end }}
 {{- $legacyCacheEnv := list }}
 {{- range (.Values.extraEnv | default list) }}
 {{- if hasPrefix "REDIS_" .name }}{{- $legacyCacheEnv = append $legacyCacheEnv .name }}{{- end }}

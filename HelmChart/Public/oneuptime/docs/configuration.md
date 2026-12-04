@@ -227,6 +227,12 @@ Secret. The pods start without it.
 | `gatewayApi.grpcRoute.hostnames` | The GRPCRoute's own names, such as `otlp.example.com`. Empty: the HTTPRoute's, on a listener of its own. | `[]` |
 | `gatewayApi.grpcRoute.parentRefs` | The GRPCRoute's own listener, named by its `sectionName`. Empty: `gatewayApi.parentRefs`. | `[]` |
 | `gatewayApi.extraProxyHops`  | Proxies in front of your Gateway that add to `X-Forwarded-For`, such as a CDN, and `1` for GKE's Gateways: added to the `trustedProxyHops` the chart sets. | `0` |
+| `metalLb.ipAddressPool.enabled` | A MetalLB address pool for the gateway's Service, on a cluster without a cloud load balancer: the chart creates the pool and an advertisement that announces it, and the Service takes its address from the pool. See [MetalLB](#metallb). | `false` |
+| `metalLb.ipAddressPool.addresses` | The pool's addresses, which nothing else on your network may use: one address (`192.0.2.10/32`), a range (`192.0.2.10-192.0.2.20`) or a CIDR (`192.0.2.0/28`). Required with the pool on. | `nil` |
+| `metalLb.ipAddressPool.namespace` | The namespace MetalLB runs in, where the pool and its advertisement go. | `metallb-system` |
+| `metalLb.ipAddressPool.advertisement` | How MetalLB announces the pool: `l2`, `bgp` or `none`. See [MetalLB](#metallb). | `l2` |
+| `metalLb.enabled`            | Deprecated: turns the pool on, as `metalLb.ipAddressPool.enabled` does. | `false` |
+| `metalLb.ipAdddressPool`     | Deprecated, misspelt: its `enabled` turns the pool on, and its `addresses` count while `metalLb.ipAddressPool.addresses` is empty. | `nil` |
 | `statusPage.cnameRecord`     | CNAME record for the status page. See [Custom domains](custom-domains.md). | `nil`    |
 
 ## Use your own ingress controller
@@ -508,6 +514,86 @@ of its own.
   It adds the visitor's address to `X-Forwarded-For`, as its default
   `forwardedHeaderPolicy`, `Append`, says, so set `trustedProxyHops: 2`, and
   `nginx.service.type: ClusterIP` with a Route of your own.
+
+## MetalLB
+
+The gateway's Service is a `LoadBalancer` Service, which a cloud gives an
+address. On bare metal, or any cluster without a load balancer of its own,
+nothing does, and `kubectl get service my-oneuptime-nginx` shows
+`EXTERNAL-IP <pending>` for good. [MetalLB](https://metallb.io) gives such
+Services addresses from pools of addresses you own. Install it (0.13 or
+later, see [its installation guide](https://metallb.io/installation/)), and
+give the chart addresses on your network that nothing else uses:
+
+```yaml
+metalLb:
+  ipAddressPool:
+    enabled: true
+    addresses:
+      - 192.0.2.10/32
+```
+
+In `metalLb.ipAddressPool.namespace`, `metallb-system` by default, the chart
+then creates:
+
+- `my-oneuptime-metallb-address-pool`, an `IPAddressPool` of those
+  addresses;
+- `my-oneuptime-metallb-advertisement`, which announces that pool and no
+  other. MetalLB gives out a pool's addresses but answers on them only once
+  an advertisement covers the pool: without one, the Service gets an address
+  that nothing answers on.
+
+The gateway's Service then asks MetalLB for its address from the pool, with
+the annotation `metallb.io/address-pool` and its older name,
+`metallb.universe.tf/address-pool`. `kubectl get service my-oneuptime-nginx`
+shows the address as its `EXTERNAL-IP`: point `host`'s DNS record at it.
+Whoever runs `helm install` needs the rights to create the pool and its
+advertisement in MetalLB's namespace.
+
+**The addresses** may be one address (`192.0.2.10/32`), a range
+(`192.0.2.10-192.0.2.20`) or a CIDR (`192.0.2.0/28`). No machine, router or
+DHCP server may use them, your nodes included: with `l2`, a node MetalLB
+picks answers for each address it gives out, whoever else has it. With
+`l2`, they must also be on the network your nodes are on.
+
+**How MetalLB announces them**, `metalLb.ipAddressPool.advertisement`:
+
+- `l2`, the default: an `L2Advertisement`. One node answers for the address
+  on its network (ARP, or NDP for IPv6), and another takes over when it
+  fails, so every visitor comes in through that node.
+- `bgp`: a `BGPAdvertisement`, which tells your routers about the address
+  through the BGP peers (`BGPPeer`) you set up in MetalLB.
+- `none`: no advertisement, for when one of yours covers the pool (an
+  advertisement without `ipAddressPools` or `ipAddressPoolSelectors` covers
+  every pool). Beside one of yours of the same kind, the chart's changes
+  nothing, so you can keep `l2` or `bgp` too.
+
+**Visitor addresses.** MetalLB passes each visitor's address through. Set
+`nginx.service.externalTrafficPolicy: Local` to keep it on the way to the
+gateway (see [Visitor addresses](#visitor-addresses)); with `l2`, MetalLB then
+answers from a node that runs a gateway pod.
+
+**A pool of your own.** To have the gateway's Service take its address from
+a pool you made yourself, leave `metalLb.ipAddressPool` off and name your
+pool in the Service's annotations:
+
+```yaml
+nginx:
+  service:
+    annotations:
+      metallb.io/address-pool: my-pool
+```
+
+**`metalLb.enabled`** is deprecated. It used to have the Service ask for the
+chart's pool without creating it, unless `metalLb.ipAddressPool.enabled` was
+on too, and the Service then waited for an address for good. It now turns
+the pool on, as `metalLb.ipAddressPool.enabled` does. `helm install` and
+`helm upgrade` stop when the pool has no addresses, and say to set
+`metalLb.ipAddressPool.addresses`.
+
+If the Service still shows `EXTERNAL-IP <pending>`,
+`kubectl describe service my-oneuptime-nginx` shows MetalLB's reason in its
+events, and the chart's `diagnose.sh` says what to check.
 
 ## Status page micro-cache
 

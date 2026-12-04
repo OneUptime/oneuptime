@@ -310,14 +310,19 @@ spec:
   on keeps a LoadBalancer or NodePort Service as it is. When the chart made
   it internal itself, what only a Service visitors reach from outside the
   cluster takes is left out: a values file can carry it for the LoadBalancer
-  it had before. A GKE Ingress
-  reaches an internal Service only through network endpoint groups
-  (cloud.google.com/neg).
+  it had before. A GKE Ingress reaches an internal Service only through
+  network endpoint groups (cloud.google.com/neg). On bare metal, the Service
+  asks MetalLB for its address from the pool the chart creates
+  (oneuptime.metalLb.pool, in _metallb.tpl), under the annotation's name and
+  its older one, unless nginx.service.annotations names a pool itself.
 */}}
 {{- $gatewayService := include "oneuptime.gateway.service" $ | fromYaml }}
 {{- $gatewayFronted := eq (include "oneuptime.edge.fronted" $) "true" }}
 {{- $madeInternal := and $gatewayFronted (not $gatewayService.explicit) (not $gatewayService.external) }}
 {{- $gkeIngress := and (eq (include "oneuptime.ingress.rendered" $) "true") (has (include "oneuptime.ingress.class" $) (list "gce" "gce-internal")) (eq (include "oneuptime.ingress.backend" $ | fromYaml).via "gateway") }}
+{{- $metalLbPool := include "oneuptime.metalLb.pool" $ | fromYaml }}
+{{- $ownAnnotations := $.Values.nginx.service.annotations | default dict }}
+{{- $poolNamed := or (hasKey $ownAnnotations "metallb.io/address-pool") (hasKey $ownAnnotations "metallb.universe.tf/address-pool") }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -329,8 +334,9 @@ metadata:
   name: {{ printf "%s-%s" $.Release.Name "nginx"  }}
   namespace: {{ $.Release.Namespace }}
   annotations:
-  {{- if $.Values.metalLb.enabled }}
-    metallb.universe.tf/address-pool: {{ printf "%s-%s" $.Release.Name "metallb-address-pool"  }}
+  {{- if and $metalLbPool.name (not $poolNamed) }}
+    metallb.io/address-pool: {{ $metalLbPool.name }}
+    metallb.universe.tf/address-pool: {{ $metalLbPool.name }}
   {{- end }}
   {{- if and $gkeIngress (eq $gatewayService.type "ClusterIP") (not (hasKey ($.Values.nginx.service.annotations | default dict) "cloud.google.com/neg")) }}
     cloud.google.com/neg: '{"ingress": true}'

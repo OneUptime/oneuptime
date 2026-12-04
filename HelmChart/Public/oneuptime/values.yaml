@@ -288,12 +288,29 @@ deployment:
   # run more than one replica; pair it with podDisruptionBudget.enabled.
   spreadReplicasAcrossNodes: true
 
+# MetalLB gives the gateway's LoadBalancer Service an address on a cluster
+# without a cloud load balancer, such as bare metal. Install MetalLB (0.13 or
+# later) first: https://metallb.io/installation/. See "MetalLB" in the
+# chart's docs/configuration.md.
 metalLb:
+  # Deprecated: turns on ipAddressPool below, as ipAddressPool.enabled does.
   enabled: false
   ipAddressPool:
+    # Creates a MetalLB address pool of the addresses below, and an
+    # advertisement that announces it, and has the gateway Service take its
+    # address from that pool.
     enabled: false
+    # Addresses on your network that nothing else uses, not even your nodes:
+    # one address (192.0.2.10/32), a range (192.0.2.10-192.0.2.20) or a CIDR
+    # (192.0.2.0/28). Required with the pool on.
     addresses:
-      # - 51.158.55.153/32 # List of IP addresses of all the servers in the cluster.
+      # - 192.0.2.10/32
+    # The namespace MetalLB runs in, where the pool and its advertisement go.
+    namespace: metallb-system
+    # How MetalLB announces the pool: l2 (a node answers for its addresses on
+    # the nodes' network), bgp (to the BGP peers you set up in MetalLB), or
+    # none (an advertisement of yours covers the pool).
+    advertisement: l2
 
 nginx:
   # OneUptime ships with its own ingress gateway container, so Kubernetes Ingress resources are not required.

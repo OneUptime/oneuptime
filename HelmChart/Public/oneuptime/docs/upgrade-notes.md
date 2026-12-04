@@ -11,6 +11,33 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — **The `metalLb` values create an address
+  pool that MetalLB announces** ([MetalLB](configuration.md#metallb)).
+  Without `metalLb` values nothing changes. With them:
+
+  - **`metalLb.enabled` turns the pool on**, and `helm upgrade` stops when
+    `metalLb.ipAddressPool.addresses` is empty. Before, it only had the
+    gateway's Service ask for the pool `<release>-metallb-address-pool`
+    without creating it. If you created that pool yourself, set
+    `metalLb.enabled: false` before you upgrade, and name your pool in
+    `nginx.service.annotations` (`metallb.io/address-pool`); otherwise set
+    `metalLb.ipAddressPool.addresses`.
+  - **The pool gets an `L2Advertisement`** that announces it and no other
+    pool. Before, MetalLB gave the Service an address from the pool but
+    answered on it only if an advertisement of yours covered the pool. If
+    MetalLB announces your addresses over BGP, set
+    `metalLb.ipAddressPool.advertisement: bgp`, or `none` to keep only your
+    own advertisements. If the pool holds your nodes' own addresses, set it
+    to `none` before you upgrade: with `l2`, the node MetalLB picks would
+    answer for another node's address.
+  - **The gateway's Service asks for the pool whenever the chart creates
+    it**, with `metallb.io/address-pool` as well as
+    `metallb.universe.tf/address-pool`. Before,
+    `metalLb.ipAddressPool.enabled` alone created the pool without asking
+    for it. If MetalLB gave the Service an address from another pool, it
+    now gives it one from the chart's pool instead, which changes the
+    Service's address.
+
 - **Unreleased (after 18.3.0)** — **`ingress.enabled` now sets up the gateway
   and `trustedProxyHops` for your ingress controller**
   ([Use your own ingress controller](configuration.md#use-your-own-ingress-controller)).
