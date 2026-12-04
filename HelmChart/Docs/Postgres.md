@@ -1058,7 +1058,19 @@ needs; see the notes above for why. Its log says so once a minute, whatever
 error naming the migrations still missing, is restarted, and waits again: it
 never serves on the older schema. Look at the migrate Job then
 (`kubectl logs job/<release>-migrate-<revision>`), which has failed or is still
-retrying a migration that cannot get its locks.
+retrying a migration that cannot get its locks. The chart's diagnostic
+script, `./diagnose.sh`, says which: a migrate Job that failed, or has run for
+more than 15 minutes, with its log's last lines, and each Deployment whose new
+pods wait, with the images of its new and old ReplicaSets.
+
+Once the schema is there, the pod also waits, within what is left of that
+time, for the ClickHouse schema of its release, which the migrate Job syncs
+right after the schema migrations: while the Job's run of its release (on the
+Admin Dashboard's **OneUptime Health > Migrations** page) has not got past
+that step, and its heartbeat is less than two minutes old. When the time runs
+out, it starts anyway and says so: until the sync is through, what the release
+adds to ClickHouse, such as a table or a column, fails, and the Migrations
+page lists what the sync could not do.
 
 A waiting pod has not started, so its startup probe fails until the wait ends,
 and Kubernetes runs no liveness or readiness probe before the startup probe

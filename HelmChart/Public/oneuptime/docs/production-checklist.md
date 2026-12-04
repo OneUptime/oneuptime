@@ -230,6 +230,12 @@ PostgreSQL, Valkey or the worker pods stop, nothing inside it can tell anyone.
   whatever `logLevel` says. See
   [New pods and pending schema migrations](../../../Docs/Postgres.md#new-pods-and-pending-schema-migrations).
 
+  The chart's diagnostic script, `./diagnose.sh`, checks this for you: a
+  migrate Job that failed is critical, with its log's last lines and how to
+  run it again, and so is a rollout whose new pods have not been ready for
+  five minutes while the old ones serve, with the images of both. See
+  [Troubleshooting](troubleshooting.md).
+
 ## 2. Stay up through failures
 
 The chart runs one copy of each service and each database. Draining a node or

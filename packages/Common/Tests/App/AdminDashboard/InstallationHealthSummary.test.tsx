@@ -174,6 +174,16 @@ import {
   INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE,
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
 } from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
+import {
+  INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS,
+  INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX,
+  INSTALLATION_HEALTH_UPGRADE_STUCK_FIX,
+  INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS,
+} from "../../../Types/InstallationHealth/UpgradeHealth";
+import {
+  INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_WORDS,
+} from "../../../Types/InstallationHealth/MigrationStepsHealth";
 import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../../Types/InstallationHealth/InstallKindWords";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import { withPlainSpaces } from "../../../Types/NoBreakSpaces";
@@ -1841,6 +1851,15 @@ const CARD_WORDS: Array<string> = [
   // The heartbeat someone outside watches (#12784).
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
   ...Object.values(INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE),
+  // An upgrade that stopped, and its fix for the install (#12883).
+  ...Object.values(INSTALLATION_HEALTH_UPGRADE_STUCK_FIX),
+  // An upgrade under way, or whose runner went silent (#12883).
+  ...Object.values(INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS),
+  ...Object.values(INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS),
+  ...Object.values(INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX),
+  // What the ClickHouse schema sync could not do, and its fix (#12891).
+  ...Object.values(INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_WORDS),
+  ...Object.values(INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX),
   // The checks that could not run, by name, and why (#12759).
   UNCHECKED_COPY.summary.other,
   ...Object.values(INSTALLATION_HEALTH_CHECK_TITLES),

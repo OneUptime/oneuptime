@@ -215,6 +215,8 @@ export const TABLES_OF_NO_PRODUCT: Readonly<Record<string, string>> =
         "BackupSetting",
         "DataMigration",
         "MigrationFailure",
+        "MigrationRun",
+        "ClickhouseSchemaSync",
         "InstanceHealthLog",
         "InstanceCapacitySample",
         "InstanceHealthFindingPeriod",

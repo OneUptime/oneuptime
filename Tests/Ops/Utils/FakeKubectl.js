@@ -162,6 +162,19 @@ const pod = (data) => {
     metadata.deletionTimestamp = data.deletionTimestamp;
   }
 
+  // What made it: { kind, name }, a ReplicaSet's or a Job's.
+  if (data.owner) {
+    metadata.ownerReferences = [
+      {
+        apiVersion: data.owner.kind === "Job" ? "batch/v1" : "apps/v1",
+        kind: data.owner.kind,
+        name: data.owner.name,
+        controller: true,
+        blockOwnerDeletion: true,
+      },
+    ];
+  }
+
   const result = {
     apiVersion: "v1",
     kind: "Pod",
@@ -328,6 +341,214 @@ const component = (release, name, data) => {
       given,
     ),
   );
+};
+
+// The API server leaves out a count that is 0.
+const counted = (fields) => {
+  return Object.fromEntries(
+    Object.entries(fields).filter(([, value]) => {
+      return value;
+    }),
+  );
+};
+
+/*
+ * A Deployment as the chart makes one and its controller reports it, rolled
+ * out unless told otherwise. data: { name, namespace, replicas, revision,
+ * updated, ready, available, total (the pods of all its ReplicaSets),
+ * progressing (its Progressing condition's reason) }.
+ */
+const deployment = (data) => {
+  const replicas = data.replicas === undefined ? 1 : data.replicas;
+  const updated = data.updated === undefined ? replicas : data.updated;
+  const ready = data.ready === undefined ? replicas : data.ready;
+  const available = data.available === undefined ? ready : data.available;
+  const progressing = data.progressing || "NewReplicaSetAvailable";
+
+  return {
+    apiVersion: "apps/v1",
+    kind: "Deployment",
+    metadata: {
+      name: data.name,
+      namespace: data.namespace || "oneuptime",
+      labels: { app: data.name, appname: "oneuptime" },
+      annotations: {
+        "deployment.kubernetes.io/revision": String(data.revision || 1),
+      },
+      generation: data.revision || 1,
+      creationTimestamp: ago(30 * DAY),
+    },
+    spec: {
+      replicas: replicas,
+      selector: { matchLabels: { app: data.name } },
+    },
+    status: Object.assign(
+      { observedGeneration: data.revision || 1 },
+      counted({
+        replicas: data.total === undefined ? replicas : data.total,
+        updatedReplicas: updated,
+        readyReplicas: ready,
+        availableReplicas: available,
+        unavailableReplicas: Math.max(0, replicas - available),
+      }),
+      {
+        conditions: [
+          {
+            type: "Available",
+            status: available >= replicas ? "True" : "False",
+            reason:
+              available >= replicas
+                ? "MinimumReplicasAvailable"
+                : "MinimumReplicasUnavailable",
+          },
+          {
+            type: "Progressing",
+            status:
+              progressing === "ProgressDeadlineExceeded" ? "False" : "True",
+            reason: progressing,
+          },
+        ],
+      },
+    ),
+  };
+};
+
+/*
+ * A ReplicaSet of the Deployment named `owner`, its pods labelled as the
+ * Deployment's pod template labels them, with pod-template-hash `hash`.
+ * data: { hash, revision, replicas, ready, image, namespace, created }.
+ */
+const replicaSet = (owner, data) => {
+  const labels = {
+    app: owner,
+    appname: "oneuptime",
+    "pod-template-hash": data.hash,
+  };
+
+  return {
+    apiVersion: "apps/v1",
+    kind: "ReplicaSet",
+    metadata: {
+      name: `${owner}-${data.hash}`,
+      namespace: data.namespace || "oneuptime",
+      labels: labels,
+      annotations: {
+        "deployment.kubernetes.io/revision": String(data.revision),
+      },
+      ownerReferences: [
+        {
+          apiVersion: "apps/v1",
+          kind: "Deployment",
+          name: owner,
+          controller: true,
+          blockOwnerDeletion: true,
+        },
+      ],
+      creationTimestamp: data.created || ago(DAY),
+    },
+    spec: {
+      replicas: data.replicas,
+      template: {
+        metadata: { labels: labels },
+        spec: { containers: [{ name: owner, image: data.image }] },
+      },
+    },
+    status: counted({
+      replicas: data.replicas,
+      readyReplicas: data.ready,
+      availableReplicas: data.ready,
+    }),
+  };
+};
+
+/*
+ * The migrate Job of release `release`, as the chart makes it and the Job
+ * controller reports it. data: { name, namespace, state (Running, Complete
+ * or Failed), reason (a Failed Job's: BackoffLimitExceeded,
+ * DeadlineExceeded), started (seconds ago), failed (its pods that failed),
+ * created, hook (its helm.sh/hook, with migrate.hook: true), image (its
+ * release's app image: the fake cluster's, oneuptime/app:18.4.0, when not
+ * given) }.
+ */
+const migrateJob = (release, data) => {
+  const started = ago(data.started === undefined ? 10 * MINUTE : data.started);
+  const jobStatus = Object.assign(
+    { startTime: started },
+    counted({
+      active: data.state === "Running" ? 1 : 0,
+      succeeded: data.state === "Complete" ? 1 : 0,
+      failed: data.failed || 0,
+    }),
+  );
+
+  if (data.state === "Complete") {
+    jobStatus.completionTime = ago(MINUTE);
+    jobStatus.conditions = [
+      {
+        type: "SuccessCriteriaMet",
+        status: "True",
+        reason: "CompletionsReached",
+      },
+      { type: "Complete", status: "True", reason: "CompletionsReached" },
+    ];
+  } else if (data.state === "Failed") {
+    const reason = data.reason || "BackoffLimitExceeded";
+    const message =
+      reason === "DeadlineExceeded"
+        ? "Job was active longer than specified deadline"
+        : "Job has reached the specified backoff limit";
+
+    jobStatus.conditions = [
+      {
+        type: "FailureTarget",
+        status: "True",
+        reason: reason,
+        message: message,
+      },
+      { type: "Failed", status: "True", reason: reason, message: message },
+    ];
+  }
+
+  return {
+    apiVersion: "batch/v1",
+    kind: "Job",
+    metadata: {
+      name: data.name,
+      namespace: data.namespace || "oneuptime",
+      labels: {
+        app: `${release}-migrate`,
+        "app.kubernetes.io/component": "migrate",
+        appname: "oneuptime",
+      },
+      annotations: data.hook
+        ? {
+            "helm.sh/hook": data.hook,
+            "helm.sh/hook-weight": "-5",
+            "helm.sh/hook-delete-policy": "before-hook-creation",
+          }
+        : {},
+      creationTimestamp: data.created || started,
+    },
+    spec: Object.assign(
+      data.hook
+        ? { backoffLimit: 6 }
+        : { backoffLimit: 6, ttlSecondsAfterFinished: 86400 },
+      {
+        template: {
+          spec: {
+            restartPolicy: "Never",
+            containers: [
+              {
+                name: `${release}-migrate`,
+                image: data.image || "oneuptime/app:18.4.0",
+              },
+            ],
+          },
+        },
+      },
+    ),
+    status: jobStatus,
+  };
 };
 
 /*
@@ -764,12 +985,15 @@ module.exports = {
   MINUTE,
   ago,
   component,
+  deployment,
   event,
   healthyCluster,
+  migrateJob,
   node,
   pod,
   podOf,
   pvc,
+  replicaSet,
   runDiagnose,
   running,
   status,
