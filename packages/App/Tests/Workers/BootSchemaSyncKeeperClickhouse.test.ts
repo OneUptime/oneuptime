@@ -36,7 +36,14 @@ import {
  *     the replica boot reads has (#12657) - where a read by the table's
  *     name fails and a row inserted never reaches the table the view
  *     fills - gets both from the next boot's CREATE ... IF NOT EXISTS ...
- *     ON CLUSTER, and the replica that had them keeps them as they were.
+ *     ON CLUSTER, and the replica that had them keeps them as they were;
+ *   - the table, which has projections, is given
+ *     lightweight_mutation_projection_mode = 'rebuild' on every replica by
+ *     the boot that finds a replica without it, where the server has the
+ *     setting (#12235): a host new to the cluster, and an install that
+ *     ran its migration on ClickHouse 24.8, which has none. Without it
+ *     26.7 refuses a lightweight DELETE on the table, and its rows are
+ *     deleted by rewriting their parts. The boot after sends nothing.
  *
  * Each of the App's three pools connected with CREATE DATABASE IF NOT
  * EXISTS ... ON CLUSTER on every start, as well. connect() now sends it
@@ -337,7 +344,7 @@ integration("boot's schema sync on a cluster of two replicas (#12138)", () => {
     return sent.map((row: JSONObject): string => {
       const text: string = String(row["query"]).replace(/\s+/g, " ").trim();
       const what: RegExpMatchArray | null = text.match(
-        /(CREATE TABLE IF NOT EXISTS \S+|CREATE OR REPLACE TABLE \S+|CREATE MATERIALIZED VIEW IF NOT EXISTS \S+|ADD (?:COLUMN|INDEX|PROJECTION) IF NOT EXISTS `?\w+|MATERIALIZE PROJECTION `?\w+)/,
+        /(CREATE TABLE IF NOT EXISTS \S+|CREATE OR REPLACE TABLE \S+|CREATE MATERIALIZED VIEW IF NOT EXISTS \S+|ADD (?:COLUMN|INDEX|PROJECTION) IF NOT EXISTS `?\w+|MATERIALIZE PROJECTION `?\w+|MODIFY SETTING \w+)/,
       );
 
       return what
@@ -381,6 +388,37 @@ integration("boot's schema sync on a cluster of two replicas (#12138)", () => {
       )
     ).map((row: JSONObject): string => {
       return String(row["held"]);
+    });
+  }
+
+  /*
+   * What boot sends so a lightweight DELETE can run on the table, which has
+   * projections (#12235). On a server with the setting, it sends the ALTER
+   * that sets the mode on every host; on ClickHouse 24.8, which has no such
+   * setting, nothing.
+   */
+  async function modeSetByBoot(): Promise<Array<string>> {
+    const found: number = Number(
+      (
+        await rows(
+          "SELECT count() AS found FROM system.merge_tree_settings WHERE name = 'lightweight_mutation_projection_mode'",
+        )
+      )[0]!["found"],
+    );
+
+    return found > 0
+      ? ["MODIFY SETTING lightweight_mutation_projection_mode"]
+      : [];
+  }
+
+  // The lightweight DELETE mode each replica's copy of a table has, "none" for none.
+  async function modeOnEachReplica(table: string): Promise<Array<string>> {
+    return (
+      await rows(
+        `SELECT hostName() AS host, extract(create_table_query, 'lightweight_mutation_projection_mode = \\'(\\\\w+)\\'') AS mode FROM clusterAllReplicas('${CLUSTER}', system.tables) WHERE database = '${database}' AND name = '${table}' ORDER BY host`,
+      )
+    ).map((row: JSONObject): string => {
+      return `${String(row["host"])} ${String(row["mode"]) || "none"}`;
     });
   }
 
@@ -489,6 +527,7 @@ integration("boot's schema sync on a cluster of two replicas (#12138)", () => {
     expect(await bootWith(released)).toEqual([
       `CREATE TABLE IF NOT EXISTS ${LOCAL_TABLE}`,
       `CREATE OR REPLACE TABLE ${TABLE}`,
+      ...(await modeSetByBoot()),
     ]);
 
     await waitUntil("both replicas hold both tables", bothTablesOnEveryReplica);
@@ -583,11 +622,48 @@ integration("boot's schema sync on a cluster of two replicas (#12138)", () => {
         }),
     ).toEqual(["replica-1"]);
 
+    // The table made from the model lacks the lightweight DELETE mode, which boot then sets.
     expect(await bootWith(grown)).toEqual([
       `CREATE TABLE IF NOT EXISTS ${LOCAL_TABLE}`,
+      ...(await modeSetByBoot()),
     ]);
 
     await waitUntil("both replicas hold both tables", bothTablesOnEveryReplica);
+  });
+
+  test("a table whose lightweight DELETE mode a replica lacks - a host new to the cluster, or an install that ran its migration on ClickHouse 24.8 and moved on - gets it from the next boot, on every replica; the boot after sends nothing (#12235)", async () => {
+    const modeSet: Array<string> = await modeSetByBoot();
+
+    if (modeSet.length === 0) {
+      // ClickHouse 24.8: there is no mode to set, and boot sends nothing for it.
+      expect(await bootWith(grown)).toEqual([]);
+      return;
+    }
+
+    await client.command({
+      query: `ALTER TABLE ${database}.${LOCAL_TABLE} ON CLUSTER '${CLUSTER}' RESET SETTING lightweight_mutation_projection_mode`,
+    });
+
+    await waitUntil("neither replica has the mode", async () => {
+      return (
+        JSON.stringify(await modeOnEachReplica(LOCAL_TABLE)) ===
+        JSON.stringify(["replica-1 none", "replica-2 none"])
+      );
+    });
+
+    expect(await bootWith(grown)).toEqual(modeSet);
+
+    await waitUntil(
+      "both replicas rebuild projections on a DELETE",
+      async () => {
+        return (
+          JSON.stringify(await modeOnEachReplica(LOCAL_TABLE)) ===
+          JSON.stringify(["replica-1 rebuild", "replica-2 rebuild"])
+        );
+      },
+    );
+
+    expect(await bootWith(grown)).toEqual([]);
   });
 
   test("a replica without a Distributed table and a materialized view that the replica boot reads has, as a host new to the cluster is, gets both from the next boot's CREATE ... IF NOT EXISTS ... ON CLUSTER; the replica that had them keeps them as they were, and the boot after sends nothing (#12657)", async () => {
