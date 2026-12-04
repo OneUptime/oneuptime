@@ -159,7 +159,7 @@ spec:
               value: {{ include "oneuptime.envValue" (include "oneuptime.postgres.backendHost" .) }}
             - name: PGPORT
               value: {{ include "oneuptime.postgres.backendPort" . | quote }}
-        {{- if or .Values.clickhouse.enabled .Values.clickhouseOperator.altinity.enabled }}
+        {{- if or .Values.clickhouse.enabled (include "oneuptime.altinity.on" .) }}
         # Wait for bundled or Altinity-managed ClickHouse to accept TCP
         # connections before migrating so fresh installs do not burn through
         # backoffLimit racing ClickHouse startup.

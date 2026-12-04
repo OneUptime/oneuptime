@@ -9927,6 +9927,10 @@
             "type": "boolean",
             "description": "Let one upgrade move an existing install between the built-in database StatefulSets and the operator-managed databases while its data is still in the other layout (templates/database-layout-guard.yaml)."
         },
+        "highAvailability": {
+            "type": "boolean",
+            "description": "Run a new install's PostgreSQL and ClickHouse highly available on the bundled operators, with the queue Valkey; an install whose data is in the built-in databases keeps them (templates/_database-operators.tpl)."
+        },
         "sizing": {
             "type": "object",
             "description": "Print a sizing report in the install notes (docs/sizing.md).",

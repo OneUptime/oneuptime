@@ -106,6 +106,10 @@ clickhouseOperator:
       replicasCount: 2 # 2 = HA (needs the bundled Keeper, on by default)
 ```
 
+On a new install, `highAvailability: true` does the same with
+`replicasCount: 2`, and runs PostgreSQL on its operator too
+([High availability](../Public/oneuptime/docs/databases.md#high-availability)).
+
 When `clickhouseOperator.altinity.enabled` is `true`:
 
 - The built-in `StatefulSet`, its `Service`s and `ConfigMap` are **not** rendered

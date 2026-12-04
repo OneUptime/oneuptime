@@ -173,16 +173,16 @@ These tiers size the OneUptime backend. The agent you install on each monitored 
 
 ## High availability
 
-The chart's built-in datastores run as **single instances** by default. For production high availability:
+The chart's built-in datastores run as **single instances** by default, under every `scale` profile. On a new install, `highAvailability: true` makes PostgreSQL and ClickHouse highly available in one setting:
 
 | Datastore | For high availability |
 | --- | --- |
-| **PostgreSQL** | Turn on the bundled [CloudNativePG](https://cloudnative-pg.io) operator (`postgresOperator.cnpg.enabled`) with **3 instances** (`postgresOperator.cnpg.instances`): a primary and two hot standbys, with automatic failover. |
-| **ClickHouse** | Turn on the bundled [Altinity](https://github.com/Altinity/clickhouse-operator) operator (`clickhouseOperator.altinity.enabled`) with **2 or more replicas per shard** (`clickhouseOperator.altinity.cluster.replicasCount`). Its bundled ClickHouse Keeper runs **3 nodes** for quorum. Add shards (`shardsCount`) once one node's disk or memory is the limit. |
-| **Valkey** | The chart does not replicate it. Point OneUptime at an external managed Redis or Valkey with automatic failover (`externalValkey`). OneUptime connects to a single host and port, so use the service's primary endpoint, not a cluster-mode one. |
+| **PostgreSQL** | `highAvailability: true` runs it on the bundled [CloudNativePG](https://cloudnative-pg.io) operator (`postgresOperator.cnpg.enabled`) with **3 instances** (`postgresOperator.cnpg.instances`): a primary and two hot standbys, with automatic failover. |
+| **ClickHouse** | `highAvailability: true` runs it on the bundled [Altinity](https://github.com/Altinity/clickhouse-operator) operator (`clickhouseOperator.altinity.enabled`) with **2 or more replicas per shard** (`clickhouseOperator.altinity.cluster.replicasCount`). Its bundled ClickHouse Keeper runs **3 nodes** for quorum. Add shards (`shardsCount`) once one node's disk or memory is the limit. |
+| **Valkey** | `highAvailability: true` gives the queues a Valkey of their own, on a volume, but the chart does not replicate Valkey: the cache stays a **single pod**. For a cache that fails over, point OneUptime at a Redis or Valkey of your own with Sentinel (`externalValkey.sentinel`), or at a managed service's primary endpoint (`externalValkey`), not a cluster-mode one. |
 
 > [!WARNING]
-> Turning on either operator for an existing install starts a new, empty database: neither one copies the data of the single-instance database it replaces. Migrate your data as the chart's guides describe — for [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) and for [ClickHouse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md).
+> `highAvailability: true` moves no data. On an existing install, the single-instance databases stay where they are, and the install notes print the upgrade that moves each one onto its operator, as the chart's guides describe — for [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) and for [ClickHouse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md). Turning on either operator yourself would start a new, empty database, so the chart refuses it until the data moves.
 
 ## Retention and how it affects storage
 

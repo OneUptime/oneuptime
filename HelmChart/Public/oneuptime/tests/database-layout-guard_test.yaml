@@ -123,6 +123,36 @@ tests:
         - postgresql.cnpg.io/v1
     asserts:
       - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.enabled is not set and highAvailability is off, but this install's Postgres data is in the CloudNativePG cluster ou-postgresql-cnpg. This upgrade would point OneUptime at the built-in Postgres StatefulSet instead, which does not have it. Set postgresOperator.cnpg.enabled: true again, or copy the data to the built-in Postgres first. Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade."
+
+  - it: says so when postgresOperator.cnpg.enabled is set false
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresOperator.cnpg.enabled: false
+    asserts:
+      - failedTemplate:
           errorMessage: "postgresOperator.cnpg.enabled is false, but this install's Postgres data is in the CloudNativePG cluster ou-postgresql-cnpg. This upgrade would point OneUptime at the built-in Postgres StatefulSet instead, which does not have it. Set postgresOperator.cnpg.enabled: true again, or copy the data to the built-in Postgres first. Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade."
 
   - it: does not mind an operator's cluster when OneUptime uses an external Postgres
@@ -211,6 +241,30 @@ tests:
     capabilities:
       apiVersions:
         - clickhouse.altinity.com/v1
+    asserts:
+      - failedTemplate:
+          errorMessage: "clickhouseOperator.altinity.enabled is not set and highAvailability is off, but this install's telemetry is in the ClickHouseInstallation ou-clickhouse-altinity. This upgrade would point OneUptime at the built-in ClickHouse StatefulSet instead, which does not have it. Set clickhouseOperator.altinity.enabled: true again, or copy the data to the built-in ClickHouse first. Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade."
+
+  - it: says so when clickhouseOperator.altinity.enabled is set false
+    kubernetesProvider:
+      scheme:
+        "clickhouse.altinity.com/v1/ClickHouseInstallation":
+          gvr:
+            group: "clickhouse.altinity.com"
+            version: "v1"
+            resource: "clickhouseinstallations"
+          namespaced: true
+      objects:
+        - kind: ClickHouseInstallation
+          apiVersion: clickhouse.altinity.com/v1
+          metadata:
+            name: ou-clickhouse-altinity
+            namespace: oneuptime
+    capabilities:
+      apiVersions:
+        - clickhouse.altinity.com/v1
+    set:
+      clickhouseOperator.altinity.enabled: false
     asserts:
       - failedTemplate:
           errorMessage: "clickhouseOperator.altinity.enabled is false, but this install's telemetry is in the ClickHouseInstallation ou-clickhouse-altinity. This upgrade would point OneUptime at the built-in ClickHouse StatefulSet instead, which does not have it. Set clickhouseOperator.altinity.enabled: true again, or copy the data to the built-in ClickHouse first. Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade."

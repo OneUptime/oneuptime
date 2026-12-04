@@ -63,6 +63,28 @@ scale: ""
 # start empty on purpose.
 allowDatabaseLayoutChange: false
 
+# Highly available databases with one setting (docs/databases.md), to pair
+# with a scale profile from medium up. It installs the CloudNativePG and
+# Altinity operators, and on a new install runs PostgreSQL on CloudNativePG (a
+# primary and two standbys) and ClickHouse on the Altinity operator (two
+# replicas, and a three-node ClickHouse Keeper), each with a
+# PodDisruptionBudget, and turns on the queue Valkey (valkey.queue). The cache
+# Valkey stays a single pod; point OneUptime at a replicated one of your own
+# with externalValkey.sentinel.
+#
+# It never moves data. On an install whose data is in the built-in PostgreSQL
+# or ClickHouse, that database stays where it is, and NOTES says how to move it
+# (postgresOperator.cnpg.migrateFrom, clickhouseOperator.altinity.migrateFrom);
+# its queues stay in the cache Valkey until valkey.queue.enabled: true. To tell
+# a new install from one with data, the chart looks at the cluster, which
+# `helm template` (Argo CD, Flux) cannot: rendered that way, the chart asks you
+# to set postgresOperator.cnpg.enabled and clickhouseOperator.altinity.enabled
+# yourself. Either of those, set, decides for its database; highAvailability
+# then only sizes it. Turning it off later moves nothing back: while the data
+# is on the operators, the chart refuses the upgrade unless those two are set
+# true, and the queue Valkey stays only with valkey.queue.enabled: true.
+highAvailability: false
+
 # Print a sizing report after install or upgrade: pods per service at the
 # least and at full scale-out, what each pod requests and the totals, and the
 # databases' pods and volumes, from the same numbers the templates use. Try a
@@ -659,7 +681,13 @@ postgresql:
 # an existing install's data from the StatefulSet, use migrateFrom below.
 postgresOperator:
   cnpg:
-    enabled: false
+    # true or false decides. Deliberately NOT set here: unset, it is off, unless
+    # highAvailability (above) turns it on for a new install. It is also the
+    # first `condition:` of the operator's dependency in Chart.yaml, and an
+    # unset path falls through to the next, highAvailability; values.schema.json
+    # pins it to a boolean.
+    # enabled: false
+    #
     # Moves an existing install's data from the built-in PostgreSQL StatefulSet
     # (postgresql: above) into the CloudNativePG cluster, in two upgrades
     # (HelmChart/Docs/MigratePostgresStandaloneToOperator.md):
@@ -1090,7 +1118,13 @@ clickhouse:
 # migrateFrom below.
 clickhouseOperator:
   altinity:
-    enabled: false
+    # true or false decides. Deliberately NOT set here: unset, it is off, unless
+    # highAvailability (top of this file) turns it on for a new install. It is
+    # also the first `condition:` of the operator's dependency in Chart.yaml,
+    # and an unset path falls through to the next, highAvailability;
+    # values.schema.json pins it to a boolean.
+    # enabled: false
+    #
     # Switches an existing install from the built-in ClickHouse StatefulSet
     # (clickhouse: above) to the operator, in two upgrades
     # (HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md):
@@ -1806,8 +1840,9 @@ valkey:
   # Valkey, as <release>-valkey-queue, with the settings above (image, probes,
   # security contexts, resources) unless set here.
   queue:
-    # Unset: on for a new install under scale medium, large or petabyte (and
-    # kept on once it runs); off otherwise. true or false decides it.
+    # Unset: on for a new install under scale medium, large or petabyte, or
+    # with highAvailability (and kept on once it runs); off otherwise. true or
+    # false decides it.
     enabled:
     master:
       persistence:

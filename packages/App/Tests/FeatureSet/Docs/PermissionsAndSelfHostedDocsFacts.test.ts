@@ -2373,9 +2373,14 @@ describe("Architecture, against the compose file and the chart", () => {
       });
     }
 
-    // The operator-managed databases are the alternatives, off unless chosen.
-    expect(chartValue("postgresOperator.cnpg.enabled")).toBe(false);
-    expect(chartValue("clickhouseOperator.altinity.enabled")).toBe(false);
+    /*
+     * The operator-managed databases are the alternatives, off unless chosen:
+     * their own values ship unset, and highAvailability, which turns them on
+     * for a new install when those are unset, ships off.
+     */
+    expect(chartValue("postgresOperator.cnpg.enabled")).toBeUndefined();
+    expect(chartValue("clickhouseOperator.altinity.enabled")).toBeUndefined();
+    expect(chartValue("highAvailability")).toBe(false);
   });
 
   it("runs one app image for every role, and keeps pending push receipts in Valkey", () => {

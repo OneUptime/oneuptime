@@ -349,7 +349,15 @@ Usage:
   only when valkey.queue.enabled says so.
 */ -}}
 {{- if or (kindIs "invalid" $queue.enabled) (eq (toString $queue.enabled) "") -}}
+{{- /*
+  highAvailability does the same, beside the chart's own cache Valkey and
+  with no queue Valkey of yours (oneuptime.highAvailability.auto).
+*/ -}}
+{{- $externalQueue := ((include "oneuptime.externalValkey" . | fromYaml).queue) | default dict -}}
 {{- $auto := false -}}
+{{- if and .Values.highAvailability $valkey.enabled (not $externalQueue.host) (not (($externalQueue.sentinel).enabled)) -}}
+{{- $auto = (include "oneuptime.highAvailability.auto" . | fromYaml).queue -}}
+{{- end -}}
 {{- $scale := include "oneuptime.scale" . -}}
 {{- if $scale -}}
 {{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
@@ -1426,36 +1434,43 @@ says which setting grows the existing one. lookup returns nothing under
 {{/*
 The CloudNativePG cluster's instances: postgresOperator.cnpg.instances, or,
 left at its stock 1 under a scale profile, the profile's (from medium up, a
-primary and two standbys). Adding standbys copies the data to them online, so
-this applies to an existing cluster too.
+primary and two standbys), and with highAvailability at least that. Adding
+standbys copies the data to them online, so this applies to an existing
+cluster too.
 */}}
 {{- define "oneuptime.cnpg.instances" -}}
 {{- $configured := int (.Values.postgresOperator.cnpg.instances | default 1) -}}
+{{- $stock := eq $configured 1 -}}
 {{- $scale := include "oneuptime.scale" . -}}
-{{- if and $scale (eq $configured 1) -}}
+{{- if and $scale $stock -}}
 {{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
-{{- int (($cfg.operators).cnpgInstances | default 1) -}}
-{{- else -}}
-{{- $configured -}}
+{{- $configured = int (($cfg.operators).cnpgInstances | default 1) -}}
 {{- end -}}
+{{- if and .Values.highAvailability $stock (lt $configured 3) -}}
+{{- $configured = 3 -}}
+{{- end -}}
+{{- $configured -}}
 {{- end -}}
 
 {{/*
 The Altinity ClickHouse cluster's replicas per shard:
 clickhouseOperator.altinity.cluster.replicasCount, or, left at its stock 1
-under a scale profile, the profile's (2 from medium up). A new replica fetches
-its shard's data from the others, so this applies to an existing installation
-too.
+under a scale profile, the profile's (2 from medium up), and with
+highAvailability at least 2. A new replica fetches its shard's data from the
+others, so this applies to an existing installation too.
 */}}
 {{- define "oneuptime.altinity.replicas" -}}
 {{- $configured := int (.Values.clickhouseOperator.altinity.cluster.replicasCount | default 1) -}}
+{{- $stock := eq $configured 1 -}}
 {{- $scale := include "oneuptime.scale" . -}}
-{{- if and $scale (eq $configured 1) -}}
+{{- if and $scale $stock -}}
 {{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
-{{- int (($cfg.operators).altinityReplicas | default 1) -}}
-{{- else -}}
-{{- $configured -}}
+{{- $configured = int (($cfg.operators).altinityReplicas | default 1) -}}
 {{- end -}}
+{{- if and .Values.highAvailability $stock (lt $configured 2) -}}
+{{- $configured = 2 -}}
+{{- end -}}
+{{- $configured -}}
 {{- end -}}
 
 {{/*
@@ -5722,7 +5737,7 @@ without them the first install with the operator on used to abort with
 CRDs to be applied by hand first. See postgresql-cnpg-cluster.yaml.
 */}}
 {{- define "oneuptime.cnpg.applyAfterInstall" -}}
-{{- if and .Values.postgresOperator.cnpg.enabled (not (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1")) -}}
+{{- if and (include "oneuptime.cnpg.on" .) (not (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1")) -}}
 {{- if lookup "v1" "Namespace" "" "kube-system" -}}true{{- end -}}
 {{- end -}}
 {{- end -}}

@@ -20,8 +20,8 @@ nothing. Tested in tests/cnpg-synchronous-replicas_test.yaml.
 
 {{/*
 postgresOperator.cnpg.instances as a message says it: "postgresOperator.cnpg.instances
-is 3", or, when the scale profile set it, "postgresOperator.cnpg.instances is 1,
-which scale: medium makes 3".
+is 3", or, when the scale profile or highAvailability set it,
+"postgresOperator.cnpg.instances is 1, which scale: medium makes 3".
 */}}
 {{- define "oneuptime.cnpg.instancesSaid" -}}
 {{- $configured := int (.Values.postgresOperator.cnpg.instances | default 1) -}}
@@ -29,7 +29,14 @@ which scale: medium makes 3".
 {{- if eq $configured $instances -}}
 postgresOperator.cnpg.instances is {{ $instances }}
 {{- else -}}
-postgresOperator.cnpg.instances is {{ $configured }}, which scale: {{ include "oneuptime.scale" . }} makes {{ $instances }}
+{{- $by := list -}}
+{{- if include "oneuptime.scale" . -}}
+{{- $by = append $by (printf "scale: %s" (include "oneuptime.scale" .)) -}}
+{{- end -}}
+{{- if .Values.highAvailability -}}
+{{- $by = append $by "highAvailability" -}}
+{{- end -}}
+postgresOperator.cnpg.instances is {{ $configured }}, which {{ join " and " $by }} {{ ternary "makes" "make" (eq (len $by) 1) }} {{ $instances }}
 {{- end -}}
 {{- end -}}
 
@@ -39,7 +46,9 @@ built-in StatefulSet onto an operator (#12854). Each returns "true" or
 nothing, so `if include ...` reads it.
 
   oneuptime.cnpg.on           the chart runs PostgreSQL with CloudNativePG for
-                              this install: it installs the operator, and
+                              this install (postgresOperator.cnpg.enabled, or,
+                              with that unset, highAvailability on a new
+                              install, oneuptime.highAvailability.auto), and
                               keeps the cluster's superuser Secret;
   oneuptime.cnpg.moving       ...and the data is still being moved there from
                               the built-in StatefulSet
@@ -63,11 +72,103 @@ oneuptime.altinity.moving, oneuptime.altinity.cutover,
 oneuptime.clickhouse.standalone, oneuptime.clickhouse.onAltinity and
 oneuptime.altinity.installationRendered. The step is chosen by values, never
 by what lookup finds, so `helm template` (Argo CD) renders the same step.
-Tested in tests/database-move-postgres_test.yaml and
-tests/database-move-clickhouse_test.yaml.
+Tested in tests/database-move-postgres_test.yaml,
+tests/database-move-clickhouse_test.yaml and tests/high-availability_test.yaml.
 */}}
 {{- define "oneuptime.cnpg.on" -}}
-{{- if .Values.postgresOperator.cnpg.enabled -}}true{{- end -}}
+{{- $cnpg := .Values.postgresOperator.cnpg -}}
+{{- if not (kindIs "invalid" $cnpg.enabled) -}}
+{{- if $cnpg.enabled -}}true{{- end -}}
+{{- else if and .Values.highAvailability .Values.postgresql.enabled -}}
+{{- if or (eq (toString (default "" $cnpg.migrateFrom)) "standalone") (include "oneuptime.highAvailability.auto" . | fromYaml).postgres -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Whether the release installs the bundled Altinity operator itself, as the
+`condition:` of its dependency in Chart.yaml decides it: the operator value
+when it is set, else highAvailability. It can run with no ClickHouse of its
+own on it: under highAvailability for an install whose data stays in the
+built-in StatefulSet. The operator's credentials Secret (secrets.yaml) and its
+note (NOTES.txt) go with it.
+*/}}
+{{- define "oneuptime.altinity.operatorInstalled" -}}
+{{- $enabled := .Values.clickhouseOperator.altinity.enabled -}}
+{{- if ternary .Values.highAvailability $enabled (kindIs "invalid" $enabled) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+highAvailability (#12912) for a database whose operator value
+(postgresOperator.cnpg.enabled, clickhouseOperator.altinity.enabled) is left
+unset, and that the chart runs itself (postgresql.enabled, clickhouse.enabled):
+YAML with "postgres" and "clickhouse", each true when the operator runs it,
+"queue", true when the queue Valkey (valkey.queue) runs, and "live", true
+when the chart is rendered against a cluster.
+
+  - `helm install`: on, unless the built-in database's volume is there
+    already (left by an earlier install of the same name, whose data the
+    built-in StatefulSet would pick up again);
+  - an upgrade: on while the operator's database runs (the Service its
+    operator makes for it, or the chart's Secret of it with no built-in
+    StatefulSet beside it), and off otherwise: an install whose data is in
+    the built-in StatefulSet keeps it there (NOTES says how to move it, and
+    with migrateFrom set, oneuptime.cnpg.on and oneuptime.altinity.on say on).
+    The queue Valkey likewise: kept once it runs, and otherwise added to a
+    running install only by valkey.queue.enabled, as under a scale profile;
+  - under `helm template` nothing can be looked at, so both databases are
+    off, and oneuptime.databaseMove.validate asks for the operator values
+    instead; the queue Valkey comes with a new install, as `helm template`
+    renders one.
+
+Only core objects are looked up, so env.runtime, which has no Capabilities,
+can ask. Every workload asks, and each lookup is a request to the API server,
+so the answer is kept in .Values for the rest of the render.
+*/}}
+{{- define "oneuptime.highAvailability.auto" -}}
+{{- $memo := "oneuptimeHighAvailabilityAuto" -}}
+{{- if not (hasKey .Values $memo) -}}
+{{- $release := .Release.Name -}}
+{{- $namespace := .Release.Namespace -}}
+{{- $answer := dict "postgres" false "clickhouse" false "queue" .Release.IsInstall "live" false -}}
+{{- if include "oneuptime.databaseMove.liveCluster" . -}}
+{{- $_ := set $answer "live" true -}}
+{{- if .Release.IsInstall -}}
+{{- $_ := set $answer "postgres" (empty (lookup "v1" "PersistentVolumeClaim" $namespace (printf "data-%s-postgresql-0" $release))) -}}
+{{- $_ := set $answer "clickhouse" (empty (lookup "v1" "PersistentVolumeClaim" $namespace (printf "data-%s-clickhouse-shard0-0" $release))) -}}
+{{- else -}}
+{{- if lookup "v1" "Service" $namespace (printf "%s-postgresql-cnpg-rw" $release) -}}
+{{- $_ := set $answer "postgres" true -}}
+{{- else if and (lookup "v1" "Secret" $namespace (printf "%s-postgresql-cnpg-superuser" $release)) (not (lookup "apps/v1" "StatefulSet" $namespace (printf "%s-postgresql" $release))) -}}
+{{- $_ := set $answer "postgres" true -}}
+{{- end -}}
+{{- if lookup "v1" "Service" $namespace (printf "%s-clickhouse-altinity" $release) -}}
+{{- $_ := set $answer "clickhouse" true -}}
+{{- else if and (lookup "v1" "Secret" $namespace (printf "%s-clickhouse-altinity" $release)) (not (lookup "apps/v1" "StatefulSet" $namespace (printf "%s-clickhouse-shard0" $release))) -}}
+{{- $_ := set $answer "clickhouse" true -}}
+{{- end -}}
+{{- if lookup "apps/v1" "StatefulSet" $namespace (printf "%s-valkey-queue" $release) -}}
+{{- $_ := set $answer "queue" true -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set .Values $memo $answer -}}
+{{- end -}}
+{{- toYaml (index .Values $memo) -}}
+{{- end -}}
+
+{{/*
+What turned an operator off, for database-layout-guard.yaml to say: its
+value (Key) set false, or left unset with highAvailability off.
+Usage: include "oneuptime.databaseLayoutGuard.off" (dict "Values" .Values "Key" "postgresOperator.cnpg.enabled" "Enabled" .Values.postgresOperator.cnpg.enabled)
+*/}}
+{{- define "oneuptime.databaseLayoutGuard.off" -}}
+{{- if not (kindIs "invalid" .Enabled) -}}
+{{ .Key }} is false
+{{- else if .Values.highAvailability -}}
+{{ .Key }} is not set
+{{- else -}}
+{{ .Key }} is not set and highAvailability is off
+{{- end -}}
 {{- end -}}
 
 {{- define "oneuptime.cnpg.moving" -}}
@@ -116,7 +217,12 @@ left on it (its oneuptime.com/move-state annotation): "" with no cluster,
 {{- end -}}
 
 {{- define "oneuptime.altinity.on" -}}
-{{- if .Values.clickhouseOperator.altinity.enabled -}}true{{- end -}}
+{{- $altinity := .Values.clickhouseOperator.altinity -}}
+{{- if not (kindIs "invalid" $altinity.enabled) -}}
+{{- if $altinity.enabled -}}true{{- end -}}
+{{- else if and .Values.highAvailability .Values.clickhouse.enabled -}}
+{{- if or (eq (toString (default "" $altinity.migrateFrom)) "standalone") (include "oneuptime.highAvailability.auto" . | fromYaml).clickhouse -}}true{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "oneuptime.altinity.moving" -}}
@@ -165,6 +271,21 @@ Refuses move values that cannot work, with the value to set. Renders nothing.
 Not skipped by allowDatabaseLayoutChange: none of these is a layout change.
 */}}
 {{- define "oneuptime.databaseMove.validate" -}}
+{{- if .Values.highAvailability -}}
+{{- $unsetCnpg := kindIs "invalid" .Values.postgresOperator.cnpg.enabled -}}
+{{- $unsetAltinity := kindIs "invalid" .Values.clickhouseOperator.altinity.enabled -}}
+{{- if and $unsetCnpg (not .Values.postgresql.enabled) -}}
+{{- fail "highAvailability is true, which installs the CloudNativePG operator, but postgresql.enabled is false, so the chart cannot tell whether OneUptime uses a PostgreSQL of yours (externalPostgres) or one on CloudNativePG. Set postgresOperator.cnpg.enabled: false to use yours, and leave the operator out, or true to run it on CloudNativePG." -}}
+{{- end -}}
+{{- if and $unsetAltinity (not .Values.clickhouse.enabled) -}}
+{{- fail "highAvailability is true, which installs the Altinity operator, but clickhouse.enabled is false, so the chart cannot tell whether OneUptime uses a ClickHouse of yours (externalClickhouse) or one on the Altinity operator. Set clickhouseOperator.altinity.enabled: false to use yours, and leave the operator out, or true to run it on the operator." -}}
+{{- end -}}
+{{- $pgUndecided := and $unsetCnpg (not .Values.postgresOperator.cnpg.migrateFrom) -}}
+{{- $chUndecided := and $unsetAltinity (not .Values.clickhouseOperator.altinity.migrateFrom) -}}
+{{- if and (or $pgUndecided $chUndecided) (not (include "oneuptime.highAvailability.auto" . | fromYaml).live) -}}
+{{- fail "highAvailability is true, but the chart is rendered without a cluster to look at (helm template, as Argo CD and Flux render it, or a dry run on the client), so it cannot tell a new install, whose databases it runs on the operators, from one whose data is in the built-in PostgreSQL and ClickHouse, which must stay there. Set postgresOperator.cnpg.enabled and clickhouseOperator.altinity.enabled yourself: true for a new install, false for an install with data in the built-in databases, whose install notes then say how to move it." -}}
+{{- end -}}
+{{- end -}}
 {{- $cnpg := .Values.postgresOperator.cnpg -}}
 {{- $cnpgFrom := toString (default "" $cnpg.migrateFrom) -}}
 {{- $cnpgStep := toString (default "" $cnpg.migrateStep) -}}
@@ -293,14 +414,57 @@ clickhouseOperator.altinity.migrateStep: cutover as well:
   helm upgrade {{ $release }} oneuptime/oneuptime --namespace {{ $namespace }} --reset-then-reuse-values --set clickhouseOperator.altinity.migrateStep=cutover --timeout 30m
 
 The upgrade waits for the new ClickHouse's pods to start, so give --timeout
-the time they take to pull their images. The new ClickHouse starts empty. The built-in one keeps the telemetry so far,
-and keeps running until you remove migrateFrom, so you can copy what you want
-to keep: HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md
+the time they take to pull their images. The new ClickHouse starts empty. The
+built-in one keeps the telemetry so far, and keeps running until you remove
+migrateFrom, so you can copy what you want to keep:
+HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md
 {{- else if and (include "oneuptime.clickhouse.onAltinity" .) (lookup "v1" "PersistentVolumeClaim" $namespace (printf "data-%s-clickhouse-shard0-0" $release)) }}
 
 Note: the built-in ClickHouse's volume data-{{ $release }}-clickhouse-shard0-0 is
 still there, with OneUptime's telemetry from before it switched to the Altinity
 operator. Delete it once you no longer need it:
 kubectl delete pvc data-{{ $release }}-clickhouse-shard0-0 --namespace {{ $namespace }}
+{{- end }}
+{{- if .Values.highAvailability }}
+{{- if and .Values.postgresql.enabled (not (include "oneuptime.cnpg.on" .)) }}
+
+WARNING: highAvailability is on, but OneUptime's PostgreSQL is still a single
+pod, the built-in StatefulSet {{ $release }}-postgresql, which holds this
+install's data. highAvailability moves no data: it starts a new install's
+databases on the operators. To move this one onto CloudNativePG, run:
+
+  helm upgrade {{ $release }} oneuptime/oneuptime --namespace {{ $namespace }} --reset-then-reuse-values --set postgresOperator.cnpg.enabled=true --set postgresOperator.cnpg.migrateFrom=standalone
+
+and then follow what it prints (HelmChart/Docs/MigratePostgresStandaloneToOperator.md).
+{{- end }}
+{{- if and .Values.clickhouse.enabled (not (include "oneuptime.altinity.on" .)) }}
+
+WARNING: highAvailability is on, but OneUptime's ClickHouse is still a single
+pod, the built-in StatefulSet {{ $release }}-clickhouse-shard0, which holds this
+install's telemetry. highAvailability moves no data: it starts a new install's
+databases on the operators. To switch this one to the Altinity operator, run:
+
+  helm upgrade {{ $release }} oneuptime/oneuptime --namespace {{ $namespace }} --reset-then-reuse-values --set clickhouseOperator.altinity.enabled=true --set clickhouseOperator.altinity.migrateFrom=standalone
+
+and then follow what it prints (HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md).
+{{- end }}
+{{- $valkey := include "oneuptime.valkey" . | fromYaml }}
+{{- if $valkey.enabled }}
+{{- $queueSetting := ($valkey.queue | default dict).enabled }}
+{{- $externalQueue := ((include "oneuptime.externalValkey" . | fromYaml).queue) | default dict }}
+{{- if and (not (include "oneuptime.valkeyQueue" . | fromYaml).enabled) (ne (toString $queueSetting) "false") (not $externalQueue.host) (not (($externalQueue.sentinel).enabled)) }}
+
+Note: highAvailability adds the queue Valkey ({{ $release }}-valkey-queue), which
+keeps OneUptime's queued jobs on a volume, to a new install only. To move this
+install's queues to it, set valkey.queue.enabled: true. That is safe on a
+running install: the worker pods move the jobs waiting in the cache Valkey
+over to it.
+{{- end }}
+
+Note: highAvailability leaves the cache Valkey ({{ $release }}-valkey) a single
+pod, which OneUptime waits for while it restarts. For a cache that fails over,
+point OneUptime at a replicated Valkey of your own with Sentinel
+(valkey.enabled: false and externalValkey.sentinel).
+{{- end }}
 {{- end }}
 {{- end }}

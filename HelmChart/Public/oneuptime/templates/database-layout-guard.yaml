@@ -52,7 +52,7 @@
 {{- fail (printf "postgresOperator.cnpg.migrateFrom is empty, but OneUptime went back to the built-in PostgreSQL after its data was copied into the CloudNativePG cluster %s-postgresql-cnpg, so that cluster misses what OneUptime wrote since. Move the data again: delete that cluster once nothing in it is needed (kubectl delete cluster %s-postgresql-cnpg -n %s), then set postgresOperator.cnpg.migrateFrom: standalone. %s" $release $release $namespace $override) }}
 {{- end }}
 {{- if and (not (include "oneuptime.cnpg.on" .)) .Values.postgresql.enabled $cnpgCluster }}
-{{- fail (printf "postgresOperator.cnpg.enabled is false, but this install's Postgres data is in the CloudNativePG cluster %s-postgresql-cnpg. This upgrade would point OneUptime at the built-in Postgres StatefulSet instead, which does not have it. Set postgresOperator.cnpg.enabled: true again, or copy the data to the built-in Postgres first. %s" $release $override) }}
+{{- fail (printf "%s, but this install's Postgres data is in the CloudNativePG cluster %s-postgresql-cnpg. This upgrade would point OneUptime at the built-in Postgres StatefulSet instead, which does not have it. Set postgresOperator.cnpg.enabled: true again, or copy the data to the built-in Postgres first. %s" (include "oneuptime.databaseLayoutGuard.off" (dict "Values" .Values "Key" "postgresOperator.cnpg.enabled" "Enabled" .Values.postgresOperator.cnpg.enabled)) $release $override) }}
 {{- end }}
 {{- end }}
 
@@ -68,7 +68,7 @@
 {{- fail (printf "clickhouseOperator.altinity.enabled is true, but this install's telemetry is in the built-in ClickHouse StatefulSet %s-clickhouse-shard0, and no ClickHouseInstallation holds it yet. This upgrade would start an empty ClickHouse and point OneUptime at it: logs, traces and metrics would be gone from view. To switch with the telemetry kept, set clickhouseOperator.altinity.migrateFrom: standalone as well: HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md. %s" $release $override) }}
 {{- end }}
 {{- if and (not (include "oneuptime.altinity.on" .)) .Values.clickhouse.enabled $altinityInstallation }}
-{{- fail (printf "clickhouseOperator.altinity.enabled is false, but this install's telemetry is in the ClickHouseInstallation %s-clickhouse-altinity. This upgrade would point OneUptime at the built-in ClickHouse StatefulSet instead, which does not have it. Set clickhouseOperator.altinity.enabled: true again, or copy the data to the built-in ClickHouse first. %s" $release $override) }}
+{{- fail (printf "%s, but this install's telemetry is in the ClickHouseInstallation %s-clickhouse-altinity. This upgrade would point OneUptime at the built-in ClickHouse StatefulSet instead, which does not have it. Set clickhouseOperator.altinity.enabled: true again, or copy the data to the built-in ClickHouse first. %s" (include "oneuptime.databaseLayoutGuard.off" (dict "Values" .Values "Key" "clickhouseOperator.altinity.enabled" "Enabled" .Values.clickhouseOperator.altinity.enabled)) $release $override) }}
 {{- end }}
 {{- end }}
 {{- end }}
