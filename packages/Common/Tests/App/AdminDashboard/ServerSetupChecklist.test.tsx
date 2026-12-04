@@ -100,7 +100,11 @@ import {
   SERVER_SETUP_PAGE_TITLE,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Setup/Index";
 import Protocol from "../../../Types/API/Protocol";
-import { BackupScriptClickhouseOutcome } from "../../../Types/Backup/BackupScriptRun";
+import {
+  BackupScriptClickhouseOutcome,
+  BackupScriptOffsiteOutcome,
+  BackupScriptRefusal,
+} from "../../../Types/Backup/BackupScriptRun";
 import {
   ServerChannelStatus,
   ServerSendingChannel,
@@ -135,6 +139,14 @@ import {
   TemplateValues,
 } from "../../../Types/Translator";
 import ServerSetupChecklistLoader from "../../../UI/Utils/ServerSetupChecklist";
+import {
+  WORKSPACE_APP_PROBLEM_WORDS,
+  WORKSPACE_APP_SETUP_WORDS,
+  WorkspaceApp,
+  WorkspaceAppProblem,
+  WorkspaceAppState,
+  WorkspaceAppStatus,
+} from "../../../Types/Workspace/WorkspaceAppHealth";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 const LOCALES_DIR: string = path.join(
@@ -406,7 +418,10 @@ describe("the rows of a server that has just started", () => {
         return [target.id, target.tier, target.isFinished];
       }),
     ).toEqual(
-      SERVER_SETUP_CHECKS.map((definition: ServerSetupCheckDefinition) => {
+      SERVER_SETUP_CHECKS.filter((definition: ServerSetupCheckDefinition) => {
+        // Listed only while there is a global Runner (#12963); none here.
+        return definition.id !== ServerSetupCheckId.GlobalRunners;
+      }).map((definition: ServerSetupCheckDefinition) => {
         return [
           definition.id,
           definition.tier,
@@ -472,6 +487,61 @@ describe("the rows of a server that has just started", () => {
     ]);
   });
 
+  /*
+   * #12963: listed, among the optional ones, while there is a global
+   * Runner; while none heartbeats, it opens the Global Runners page.
+   */
+  test("global Runners: listed while there is one, and see them while none heartbeats", () => {
+    const silent: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          globalRunners: {
+            runners: [
+              {
+                id: "runner-1",
+                name: "Global Runner",
+                lastAlive: "2026-11-10T09:00:00.000Z",
+                markedOfflineAt: "2026-11-10T09:05:00.000Z",
+              },
+            ],
+            silentBefore: EARLIER,
+          },
+        }),
+      ),
+      ServerSetupCheckId.GlobalRunners,
+    );
+
+    expect(words(silent.status)).toBe(
+      "No global Runner is heartbeating, so runbook steps that use global Runners wait and then fail.",
+    );
+    expect(actionsOf(silent)).toEqual([
+      "route | See global Runners | /admin/settings/global-runners",
+    ]);
+
+    const heartbeating: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          globalRunners: {
+            runners: [
+              {
+                id: "runner-1",
+                name: "Global Runner",
+                lastAlive: EARLIER,
+                markedOfflineAt: null,
+              },
+            ],
+            silentBefore: "2026-11-10T09:25:00.000Z",
+          },
+        }),
+      ),
+      ServerSetupCheckId.GlobalRunners,
+    );
+
+    expect(heartbeating.isFinished).toBe(true);
+    expect(actionsOf(heartbeating)).toEqual([]);
+    expect(row(rows, ServerSetupCheckId.GlobalRunners)).toBeUndefined();
+  });
+
   test("backups on the Community Edition, on an install the server cannot tell: both guides, each named, or confirm", () => {
     expect(actionsOf(row(rows, ServerSetupCheckId.Backups))).toEqual([
       `guide | How to back up with Docker Compose | ${SERVER_SETUP_GUIDES.backups}`,
@@ -505,6 +575,25 @@ describe("the rows of a server that has just started", () => {
       ),
     ).toEqual([
       "guide | How to back up | /docs/installation/kubernetes#back-up-your-data",
+      "choose | This server is backed up | secondary",
+    ]);
+  });
+
+  // #12839: the standalone quickstart has no npm run backup; its own steps back up its keys too.
+  test("backups on the standalone quickstart: the quickstart's own steps", () => {
+    expect(
+      actionsOf(
+        row(
+          rowsFor(
+            answerFor({
+              installKind: ServerInstallKind.DockerComposeQuickstart,
+            }),
+          ),
+          ServerSetupCheckId.Backups,
+        ),
+      ),
+    ).toEqual([
+      "guide | How to back up | /docs/installation/docker-compose#back-up-the-quickstart",
       "choose | This server is backed up | secondary",
     ]);
   });
@@ -898,6 +987,105 @@ describe("backups npm run backup reported", () => {
     );
     expect(backups.checked.map(words)).toEqual([
       "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.",
+    ]);
+    expect(actionsOf(backups)).toEqual(DOCKER_COMPOSE_STEPS);
+  });
+
+  // #12897: refused, because the disk had no room for the dump.
+  test("a run refused for lack of disk space: failing, it says so, and what to free", () => {
+    const backups: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          installKind: ServerInstallKind.DockerCompose,
+          lastScriptBackup: {
+            at: HOURS_AGO,
+            succeeded: false,
+            sizeInBytes: null,
+            refused: BackupScriptRefusal.NoRoom,
+          },
+        }),
+      ),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(backups.isFinished).toBe(false);
+    expect(backups.isFailing).toBe(true);
+    expect(words(backups.status)).toBe(
+      `Failing: the last backup failed on [${HOURS_AGO}] for lack of disk space.`,
+    );
+    expect(backups.checked.map(words)).toEqual([
+      "There was not enough free disk space for the next backup, so nothing was written. Free some space, or keep fewer days of backups (BACKUP_KEEP_DAYS in config.env). Run npm run backup on the server to see how much it needs.",
+    ]);
+    expect(actionsOf(backups)).toEqual(DOCKER_COMPOSE_STEPS);
+  });
+
+  // #12899: copied off the server, kept on it only, or a copy that failed.
+  test("a run copied off the server says so; one kept on this server only says where to copy it", () => {
+    const backups: (offsite: BackupScriptOffsiteOutcome) => ServerSetupRow = (
+      offsite: BackupScriptOffsiteOutcome,
+    ): ServerSetupRow => {
+      return row(
+        rowsFor(
+          answerFor({
+            installKind: ServerInstallKind.DockerCompose,
+            lastScriptBackup: {
+              at: HOURS_AGO,
+              succeeded: true,
+              sizeInBytes: 52428800,
+              offsite: offsite,
+            },
+          }),
+        ),
+        ServerSetupCheckId.Backups,
+      );
+    };
+    const copied: ServerSetupRow = backups(BackupScriptOffsiteOutcome.Ok);
+    const hereOnly: ServerSetupRow = backups(
+      BackupScriptOffsiteOutcome.Skipped,
+    );
+
+    expect(copied.isFinished).toBe(true);
+    expect(words(copied.status)).toBe(
+      "Backed up with npm run backup, and copied off the server.",
+    );
+    expect(copied.checked.map(words)).toEqual([
+      `The last backup finished on [${HOURS_AGO}].`,
+    ]);
+
+    expect(hereOnly.isFinished).toBe(true);
+    expect(words(hereOnly.status)).toBe(
+      "Backed up with npm run backup, on this server only.",
+    );
+    expect(hereOnly.checked.map(words)).toEqual([
+      `The last backup finished on [${HOURS_AGO}].`,
+      "A backup on the same disk as the database does not survive the loss of that disk. Set BACKUP_OFFSITE_DESTINATION in config.env to copy each backup off the server.",
+    ]);
+    expect(hereOnly.actions).toEqual([]);
+  });
+
+  test("a run whose copy off the server failed: failing, it says the backup is on this server, and the steps", () => {
+    const backups: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          installKind: ServerInstallKind.DockerCompose,
+          lastScriptBackup: {
+            at: HOURS_AGO,
+            succeeded: true,
+            sizeInBytes: 52428800,
+            offsite: BackupScriptOffsiteOutcome.Failed,
+          },
+        }),
+      ),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(backups.isFinished).toBe(false);
+    expect(backups.isFailing).toBe(true);
+    expect(words(backups.status)).toBe(
+      `Failing: the last backup, on [${HOURS_AGO}], was not copied off the server.`,
+    );
+    expect(backups.checked.map(words)).toEqual([
+      "The backup is on this server, but copying it off the server failed. Run npm run backup on the server to see why.",
     ]);
     expect(actionsOf(backups)).toEqual(DOCKER_COMPOSE_STEPS);
   });
@@ -1452,6 +1640,158 @@ describe("the push row, while the server's pushes fail", () => {
 });
 
 /*
+ * #12944: the Slack and Microsoft Teams row says, under it, what is wrong
+ * with each app the server runs with - in OneUptime Health's words - when
+ * each last worked, or why it is not checked yet, and offers each app's own
+ * guide: to set it up while neither is, to fix the one that needs it.
+ */
+describe("the Slack and Microsoft Teams row", () => {
+  const SLACK_FIX: string =
+    "/docs/self-hosted/slack-integration#when-oneuptime-health-says-the-slack-app-does-not-work";
+  const TEAMS_FIX: string =
+    "/docs/self-hosted/microsoft-teams-integration#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work";
+
+  function app(
+    name: WorkspaceApp,
+    state: WorkspaceAppState,
+    overrides: Partial<WorkspaceAppStatus> = {},
+  ): WorkspaceAppStatus {
+    return {
+      app: name,
+      state: state,
+      failures: [],
+      lastWorkedAt: state === WorkspaceAppState.Working ? EARLIER : null,
+      lastCheckedAt: null,
+      checkProblem: null,
+      ...overrides,
+    };
+  }
+
+  function appsRow(workspaceApps: Array<WorkspaceAppStatus>): ServerSetupRow {
+    return row(
+      rowsFor(answerFor({ workspaceApps: workspaceApps })),
+      ServerSetupCheckId.SlackAndMicrosoftTeams,
+    );
+  }
+
+  test("neither set up: a guide to setting up each", () => {
+    const apps: ServerSetupRow = appsRow([
+      app(WorkspaceApp.Slack, WorkspaceAppState.NotSetUp),
+      app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.NotSetUp),
+    ]);
+
+    expect(apps.isFailing).toBe(false);
+    expect(words(apps.status)).toBe(
+      "Not set up: let projects post incidents and alerts to Slack or Microsoft Teams, and act on them there.",
+    );
+    expect(apps.checked).toEqual([]);
+    expect(actionsOf(apps)).toEqual([
+      "guide | How to set up Slack | /docs/self-hosted/slack-integration",
+      "guide | How to set up Microsoft Teams | /docs/self-hosted/microsoft-teams-integration",
+    ]);
+  });
+
+  test("an expired Teams secret: failing, Entra's code under it, and the guide to fixing Teams alone", () => {
+    const apps: ServerSetupRow = appsRow([
+      app(WorkspaceApp.Slack, WorkspaceAppState.Working),
+      app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.Failing, {
+        failures: [
+          {
+            problem: WorkspaceAppProblem.SecretExpired,
+            since: EARLIER,
+            code: "AADSTS7000222",
+            error:
+              "AADSTS7000222: The provided client secret keys are expired.",
+            setting: null,
+          },
+        ],
+      }),
+    ]);
+
+    expect(apps.isFailing).toBe(true);
+    expect(words(apps.status)).toBe(
+      "Failing: an app this server runs with does not work in any project.",
+    );
+    expect(apps.checked.map(words)).toEqual([
+      `Slack last worked on [${EARLIER}].`,
+      `The Microsoft Teams app's client secret has expired: Microsoft Entra ID has refused it since [${EARLIER}] (AADSTS7000222), so OneUptime cannot post to Microsoft Teams in any project.`,
+    ]);
+    expect(actionsOf(apps)).toEqual([
+      `guide | How to fix Microsoft Teams | ${TEAMS_FIX}`,
+    ]);
+  });
+
+  test("a wrong Slack signing secret: the guide to fixing Slack", () => {
+    const apps: ServerSetupRow = appsRow([
+      app(WorkspaceApp.Slack, WorkspaceAppState.Failing, {
+        failures: [
+          {
+            problem: WorkspaceAppProblem.SigningSecretRefused,
+            since: EARLIER,
+            code: null,
+            error: null,
+            setting: null,
+          },
+        ],
+      }),
+      app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.NotSetUp),
+    ]);
+
+    expect(apps.checked.map(words)).toEqual([
+      `OneUptime has refused Slack's requests since [${EARLIER}]: their signature does not match SLACK_APP_SIGNING_SECRET, so buttons, slash commands and events from Slack do nothing in any project.`,
+    ]);
+    expect(actionsOf(apps)).toEqual([
+      `guide | How to fix Slack | ${SLACK_FIX}`,
+    ]);
+  });
+
+  test("not checked yet: why, and the guide once a check of Teams could not ask", () => {
+    expect(
+      appsRow([
+        app(WorkspaceApp.Slack, WorkspaceAppState.Untested),
+        app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.Untested),
+      ]).checked.map(words),
+    ).toEqual([
+      "Slack is checked once it sends this server a request, such as a button press.",
+      "OneUptime checks the Microsoft Teams app within the hour.",
+    ]);
+
+    const couldNotAsk: ServerSetupRow = appsRow([
+      app(WorkspaceApp.Slack, WorkspaceAppState.NotSetUp),
+      app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.Untested, {
+        lastCheckedAt: EARLIER,
+        checkProblem: "connect ECONNREFUSED 10.0.0.1:3128",
+      }),
+    ]);
+
+    expect(couldNotAsk.isFailing).toBe(false);
+    expect(words(couldNotAsk.status)).toBe(
+      "Set up, but not checked yet: OneUptime checks each app as it is used.",
+    );
+    expect(couldNotAsk.checked.map(words)).toEqual([
+      `OneUptime could not check the Microsoft Teams app on [${EARLIER}]: connect ECONNREFUSED 10.0.0.1:3128`,
+    ]);
+    expect(actionsOf(couldNotAsk)).toEqual([
+      `guide | How to fix Microsoft Teams | ${TEAMS_FIX}`,
+    ]);
+  });
+
+  test("each set up working: done, when each last worked, and no guide", () => {
+    const apps: ServerSetupRow = appsRow([
+      app(WorkspaceApp.Slack, WorkspaceAppState.Working),
+      app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.Working),
+    ]);
+
+    expect(apps.isFinished).toBe(true);
+    expect(apps.checked.map(words)).toEqual([
+      `Slack last worked on [${EARLIER}].`,
+      `Microsoft Teams last worked on [${EARLIER}].`,
+    ]);
+    expect(actionsOf(apps)).toEqual([]);
+  });
+});
+
+/*
  * #9437: the Email row says what its settings are missing in the reader's
  * language - the server sends it as words, a sentence of the Admin
  * Dashboard's locales and what fills it - with the provider as written and
@@ -1642,6 +1982,13 @@ const ALL_WORDS: Array<string> = Array.from(
     ...Object.values(SERVER_SET_UP_PROBLEMS),
     SERVER_EMAIL_SETTING_NAMES.awsRegion,
     SERVER_EMAIL_SETTING_NAMES.mailgunDomain,
+    // What the Slack and Microsoft Teams row says of each app (#12944).
+    ...Object.values(WORKSPACE_APP_SETUP_WORDS),
+    ...Object.values(WORKSPACE_APP_PROBLEM_WORDS).flatMap(
+      (words: { words: string; fix: string }): Array<string> => {
+        return [words.words, words.fix];
+      },
+    ),
   ]),
 );
 
@@ -1706,6 +2053,12 @@ describe("its words, in every language the Admin Dashboard speaks", () => {
           "Twilio",
           "us-east-1",
           "mg.example.com",
+          "Slack",
+          "Microsoft Teams",
+          "Microsoft Entra ID",
+          "SLACK_APP_SIGNING_SECRET",
+          "MICROSOFT_TEAMS_APP_CLIENT_SECRET",
+          "api.slack.com",
         ]) {
           if (word.includes(literal)) {
             expect({

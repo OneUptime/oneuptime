@@ -213,7 +213,7 @@ describe("npm run update", () => {
       }),
     ).toEqual([
       "Changed DATABASE_BACKUP_PASSWORD and DATABASE_RESTORE_PASSWORD in config.env from ${DATABASE_PASSWORD}, the defaults up to OneUptime 18.0.0, to empty",
-      "Changed GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY and GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES in config.env from 4 and 1610612736, the defaults up to OneUptime 18.3.0, to empty",
+      "Changed GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY and GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES in config.env from 4 and 1610612736, the defaults up to OneUptime 18.4.0, to empty",
     ]);
   });
 
@@ -287,7 +287,7 @@ describe("npm run update", () => {
     const result = update(
       [
         "# npm run update to 18.4.0 changed LOG_LEVEL from ERROR: ...",
-        "LOG_LEVEL=WARN",
+        "LOG_LEVEL=INFO",
         "TELEMETRY_WAIT_FOR_ASYNC_INSERT=false",
       ].join("\n"),
     );
@@ -410,7 +410,7 @@ describe("npm run doctor", () => {
         [
           "DATABASE_BACKUP_PASSWORD=${DATABASE_PASSWORD}",
           "TELEMETRY_WAIT_FOR_ASYNC_INSERT=true",
-          "LOG_LEVEL=WARN",
+          "LOG_LEVEL=INFO",
           "SESSION_REPLAY_ENABLED_BY_DEFAULT=false",
         ].join("\n"),
         SHIPPED,

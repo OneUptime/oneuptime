@@ -616,6 +616,7 @@ RunCron(
       await runEvaluatePostgresHealthWithLock();
     } catch (error) {
       logger.error(`${JOB_NAME}: ${getErrorMessage(error)}`);
+      throw error;
     }
   },
 );

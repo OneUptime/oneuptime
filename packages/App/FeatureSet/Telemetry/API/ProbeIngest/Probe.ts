@@ -2,6 +2,7 @@ import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
 import { readProbeBatchBody } from "../../Middleware/ProbeBatchBody";
 import { ProbeExpressRequest } from "../../Types/Request";
 import ProbeRequest from "../../Utils/ProbeRequest";
+import ProbeRaisedLogLevel from "../../Utils/ProbeRaisedLogLevel";
 import Email from "Common/Types/Email";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -52,6 +53,11 @@ import {
   parseProbeReplicaDiagnostics,
 } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
+import ProbeOfflineReport, {
+  GLOBAL_PROBE_OFFLINE_EMAIL_REASON,
+  PROJECT_PROBE_OFFLINE_EMAIL_REASON,
+  ProbeOfflineChecks,
+} from "Common/Server/Utils/Probe/ProbeOfflineReport";
 import { PROBE_PENDING_WORK_REFRESH_ROUTE } from "Common/Types/Probe/ProbePendingWork";
 
 const router: ExpressRouter = Express.getRouter();
@@ -270,12 +276,23 @@ router.post(
         ? await ProbePendingWorkHints.getPendingWorkForProbe(probeId)
         : null;
 
+      /*
+       * The global probes' log level, while a master admin has raised it
+       * (#12835): told to a global probe only, beside the hints or alone.
+       */
+      const raisedLogLevel: JSONObject = probeId
+        ? await ProbeRaisedLogLevel.answerFor(probeId)
+        : {};
+
       if (pendingWork) {
-        return Response.sendJsonObjectResponse(
-          req,
-          res,
-          ProbePendingWorkState.toResponse(pendingWork, Date.now()),
-        );
+        return Response.sendJsonObjectResponse(req, res, {
+          ...ProbePendingWorkState.toResponse(pendingWork, Date.now()),
+          ...raisedLogLevel,
+        });
+      }
+
+      if (Object.keys(raisedLogLevel).length > 0) {
+        return Response.sendJsonObjectResponse(req, res, raisedLogLevel);
       }
 
       return Response.sendEmptySuccessResponse(req, res);
@@ -363,27 +380,23 @@ router.post(
         );
       }
 
-      // process status report here.
+      /*
+       * What the probe could not reach when it started. One that only
+       * cannot ping checks ping monitors over TCP port 80, and its ICMP
+       * self-check shows on its page and in OneUptime Health: nobody is
+       * emailed about it, at each start of each replica (#12968).
+       */
+      const checks: ProbeOfflineChecks =
+        ProbeOfflineReport.readChecks(statusReport);
 
-      let isWebsiteCheckOffline: boolean = false;
-      let isPingCheckOffline: boolean = false;
-      let isPortCheckOffline: boolean = false;
-
-      if (statusReport["isWebsiteCheckOffline"]) {
-        isWebsiteCheckOffline = statusReport[
-          "isWebsiteCheckOffline"
-        ] as boolean;
+      if (!ProbeOfflineReport.needsEmail(checks) && checks.isPingCheckOffline) {
+        logger.debug(
+          `Probe ${probeId.toString()} cannot ping, so it checks ping monitors over TCP port 80. Nobody is emailed: its ICMP self-check shows on its page and in OneUptime Health.`,
+          getLogAttributesFromRequest(req as any),
+        );
       }
 
-      if (statusReport["isPingCheckOffline"]) {
-        isPingCheckOffline = statusReport["isPingCheckOffline"] as boolean;
-      }
-
-      if (statusReport["isPortCheckOffline"]) {
-        isPortCheckOffline = statusReport["isPortCheckOffline"] as boolean;
-      }
-
-      if (isWebsiteCheckOffline || isPingCheckOffline || isPortCheckOffline) {
+      if (ProbeOfflineReport.needsEmail(checks)) {
         // email probe owner.
         const probe: Probe | null = await ProbeService.findOneBy({
           query: {
@@ -452,8 +465,7 @@ router.post(
             // email adminNotificationEmail
             emailsToNotify.push(adminNotificationEmail);
 
-            emailReason =
-              "This email is sent to you becuse you have listed this email as a notification email in the Admin Dashobard. To change this email, please visit the Admin Dashboard > Settings > Email.";
+            emailReason = GLOBAL_PROBE_OFFLINE_EMAIL_REASON;
           }
         } else {
           if (!probe.projectId) {
@@ -481,51 +493,49 @@ router.post(
             }
           }
 
-          emailReason =
-            "This email is sent to you because you are listed as an owner of the project that this probe is associated with. To change this email, please visit the Project Dashboard > Settings > Teams and Members > Owners.";
-        }
-
-        let issue: string = "";
-
-        if (isWebsiteCheckOffline) {
-          issue += "This probe cannot reach out to monitor websites.";
-        }
-
-        if (isPingCheckOffline) {
-          issue +=
-            " This probe cannot reach out to ping other servers / hostnames or IP addresses. ";
-        }
-
-        if (!isWebsiteCheckOffline && isPingCheckOffline) {
-          issue +=
-            "Looks like ICMP is blocked. We will fallback to port monitoring (on default port 80) to monitor the uptime of resources.";
-        }
-
-        if (isPortCheckOffline) {
-          issue += " This probe cannot reach out to monitor ports.";
+          emailReason = PROJECT_PROBE_OFFLINE_EMAIL_REASON;
         }
 
         /*
          * now send an email to all the emailsToNotify
          * Skip sending email if billing is enabled
+         *
+         * At most once a day for each probe, however many of its replicas
+         * start and report (#12968).
          */
-        if (!IsBillingEnabled) {
+        if (IsBillingEnabled) {
+          logger.debug(
+            "Billing is enabled, skipping probe offline email notification",
+            getLogAttributesFromRequest(req as any),
+          );
+        } else if (
+          emailsToNotify.length > 0 &&
+          !(await ProbeOfflineReport.claimTodaysEmail(probeId))
+        ) {
+          logger.debug(
+            `The people who look after probe ${probeId.toString()} were emailed about it today, so they are not emailed again.`,
+            getLogAttributesFromRequest(req as any),
+          );
+        } else {
           for (const email of emailsToNotify) {
             MailService.sendMail(
               {
                 toEmail: email,
                 templateType: EmailTemplateType.ProbeOffline,
-                subject: "ACTION REQUIRED: Probe Offline Notification",
+                subject: ProbeOfflineReport.getSubject({
+                  probeName: probe.name,
+                  checks: checks,
+                }),
                 isSubjectLiteral: true,
-                vars: {
-                  probeName: probe.name || "",
-                  probeDescription: probe.description || "",
-                  projectId: probe.projectId?.toString() || "",
-                  probeId: probe.id?.toString() || "",
-                  hostname: statusReport["hostname"]?.toString() || "",
+                vars: ProbeOfflineReport.getEmailVars({
+                  probeName: probe.name,
+                  probeDescription: probe.description,
+                  projectId: probe.projectId,
+                  probeId: probe.id,
+                  hostname: statusReport["hostname"]?.toString(),
                   emailReason: emailReason,
-                  issue: issue,
-                },
+                  checks: checks,
+                }),
               },
               {
                 projectId: probe.projectId,
@@ -536,11 +546,6 @@ router.post(
               logger.error(err, getLogAttributesFromRequest(req as any));
             });
           }
-        } else {
-          logger.debug(
-            "Billing is enabled, skipping probe offline email notification",
-            getLogAttributesFromRequest(req as any),
-          );
         }
       }
 

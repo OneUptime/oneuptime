@@ -2592,9 +2592,12 @@ describe("Home Page & Shortcuts", () => {
       "ScheduledMaintenance",
       "ServiceLevelObjective",
     ]);
-    // Each kind is one part, heard on its own, at the pace the sentence says.
+    /*
+     * Each kind is one part, heard on its own, at the pace the sentence
+     * says - with its owner tables while Home is filtered by owner (below).
+     */
     expect(hook).toContain(
-      "useLiveRefresh({ modelTypes: [data.section.modelType],",
+      "const modelTypes: Array<{ new (): BaseModel }> = data.isFilteredByOwner ? [data.section.modelType, ...(data.section.ownerModelTypes || [])] : [data.section.modelType]; useLiveRefresh({ modelTypes: modelTypes,",
     );
     expect(hook).toContain(
       "minIntervalInMs: HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS, });",
@@ -2614,7 +2617,7 @@ describe("Home Page & Shortcuts", () => {
       "SLOS_SECTION",
     ]) {
       expect(hook).toContain(
-        `useSectionFollowsChanges({ section: ${section}, projectIdString, readAfterChange: readSectionAfterChange, });`,
+        `useSectionFollowsChanges({ section: ${section}, projectIdString, isFilteredByOwner, readAfterChange: readSectionAfterChange, });`,
       );
     }
 
@@ -2641,6 +2644,82 @@ describe("Home Page & Shortcuts", () => {
     ]) {
       expect(sectionOf(HOME, "### The headline")).toContain(kind);
     }
+  });
+
+  /*
+   * Filtered by owner (#12701), who owns a record decides whether it counts:
+   * the owner tables that announce what is added to and taken off them -
+   * incidents' and alerts' (#12591) - are heard as changes of their part,
+   * and only while Home is filtered.
+   */
+  it("says a filtered Home follows owners added to and taken off incidents and alerts, as the overview hears them", () => {
+    expect(sectionOf(HOME, "### Filtering Home by owner")).toContain(
+      "They still update as things change, including when someone adds an owner to an incident or alert, or removes one.",
+    );
+
+    const hook: string = oneLine(
+      dashboard("Components/Home/UseHomeOverview.ts"),
+    );
+
+    expect(hook).toContain(
+      "const INCIDENTS_SECTION: HomeOverviewSection = { modelType: Incident, ownerModelTypes: [IncidentOwnerUser, IncidentOwnerTeam],",
+    );
+    expect(hook).toContain(
+      "const ALERTS_SECTION: HomeOverviewSection = { modelType: Alert, ownerModelTypes: [AlertOwnerUser, AlertOwnerTeam],",
+    );
+    // The other kinds' owner tables announce nothing, so none is listed.
+    expect(hook.match(/ownerModelTypes: \[/g)).toHaveLength(2);
+    // Heard only while the Owner chip filters something.
+    expect(hook).toContain(
+      'const isFilteredByOwner: boolean = ownerFilterKey !== "";',
+    );
+
+    // And each of those tables announces an owner added and one taken off.
+    for (const ownerTable of [
+      "IncidentOwnerUser",
+      "IncidentOwnerTeam",
+      "AlertOwnerUser",
+      "AlertOwnerTeam",
+    ]) {
+      expect(
+        oneLine(
+          readSource(COMMON_DIR, `Models/DatabaseModels/${ownerTable}.ts`),
+        ),
+      ).toContain("enableRealtimeEventsOn: { create: true, delete: true, }");
+    }
+  });
+
+  /*
+   * Home's Owner chip is every list's (useResourceOwners), so Me and My
+   * teams (#12702) come first in it; Home sends them as words in its one
+   * request (#12710), and the server reads them for whoever asks (#12701).
+   */
+  it("says Me and My teams come first in Home's Owner chip, and a link keeps them for whoever opens it", () => {
+    const section: string = sectionOf(HOME, "### Filtering Home by owner");
+
+    expect(section).toContain(
+      "**Me** and **My teams** come first in it, as on every list: pick **My teams** to see what the teams you are a member of own.",
+    );
+    expect(section).toContain(
+      "A link keeps them as they are, so whoever opens it sees their own.",
+    );
+
+    // Home's chip is every list's, which lists Me and My teams first.
+    expect(oneLine(HOME_PAGE_SOURCE)).toContain(
+      "useResourceOwners<Incident>({",
+    );
+    expect(
+      oneLine(dashboard("Components/ResourceOwners/useResourceOwners.tsx")),
+    ).toContain("getOwnerQuickPickOptions({");
+
+    // Sent as the chip built it, words and all, in Home's one request...
+    expect(oneLine(dashboard("Components/Home/HomeOverviewData.ts"))).toContain(
+      "...(ownedBy ? { owners: ownedBy.toJSON() } : {}),",
+    );
+    // ...and put in each part's query, where the server reads it for its caller.
+    expect(oneLine(OVERVIEW_SERVER_SOURCE)).toContain(
+      "[OWNED_BY_QUERY_KEY]: ownedBy,",
+    );
   });
 
   it("says where Create your first monitor leads, as the headline links it", () => {
@@ -3658,6 +3737,35 @@ describe("Home Page & Shortcuts", () => {
 
     expect(section).toContain(
       "A host, Kubernetes cluster or Docker host that reports to OneUptime while no monitor alerts on it is a suggestion of its own: **Add Monitors** opens its **Recommendations**, where its recommended monitors are made for it, or for every one of its kind at once.",
+    );
+  });
+
+  /*
+   * A Slack or Microsoft Teams connection, or a rule's channel, that
+   * refuses OneUptime's posts (#12939): the connection is a finding that
+   * pages will not arrive, the rule's channel one worth fixing, each with
+   * the workspace's words under Details and the button that opens its fix.
+   */
+  it("says a Slack or Microsoft Teams connection or rule's channel that refuses posts is a finding, with its buttons", () => {
+    const section: string = sectionOf(HOME, "### Setup health");
+    const pageWords: string = oneLine(
+      dashboard("Components/SetupHealth/SetupHealthWords.ts"),
+    );
+
+    expect(Object.values(SetupHealthCheck)).toEqual(
+      expect.arrayContaining([
+        SetupHealthCheck.WorkspaceConnectionBroken,
+        SetupHealthCheck.WorkspaceRuleChannelBroken,
+      ]),
+    );
+    expect(pageWords).toContain(
+      '[SetupHealthFix.WorkspaceConnection]: translationKey("Connect Again"),',
+    );
+    expect(pageWords).toContain(
+      '[SetupHealthFix.ProjectWorkspaceNotificationRules]: translationKey( "Open Notification Rules", ),',
+    );
+    expect(section).toContain(
+      "A Slack or Microsoft Teams connection that refuses OneUptime's posts, such as an app uninstalled from Slack, is a finding that pages will not arrive, and a notification rule whose channel refuses its posts, such as an archived channel, is worth fixing: each says since when and, for whoever may read the connection or the rule, what Slack or Microsoft Teams said under **Details**. **Connect Again** opens the workspace's page, and **Open Notification Rules** the project's notification rules.",
     );
   });
 

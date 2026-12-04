@@ -16,6 +16,11 @@ import AIDocsLibrary from "Common/Server/Utils/AI/Docs/AIDocsLibrary";
 import AppRole, { AppRoleSettings } from "./Utils/AppRole";
 import AppMetricsAPI from "./API/Metrics";
 import AdminHealthAPI from "./API/AdminHealth";
+import StatusHealthAPI from "./API/StatusHealth";
+import AdminLogLevelAPI from "./API/AdminLogLevel";
+import RaisedLogLevelStore, {
+  raisedLogLevelServicesOf,
+} from "Common/Server/Utils/RaisedLogLevelStore";
 import IngressCertificatesAPI from "./API/IngressCertificates";
 import EnterpriseLoader from "./Utils/EnterpriseLoader";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
@@ -31,7 +36,10 @@ import {
   ClickhouseIngestInstance,
   ClickhouseMigrationInstance,
 } from "Common/Server/Infrastructure/ClickhouseDatabase";
+import ClickhouseReconnect from "Common/Server/Infrastructure/ClickhouseReconnect";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
+import { Datastore } from "Common/Server/Infrastructure/DatastoreWait";
+import InstanceEncryptionKeyCheckService from "Common/Server/Services/InstanceEncryptionKeyCheckService";
 import InstanceTokenSigningKeyService from "Common/Server/Services/InstanceTokenSigningKeyService";
 import Queue from "Common/Server/Infrastructure/Queue";
 import QueueHandover from "Common/Server/Infrastructure/QueueHandover";
@@ -56,9 +64,11 @@ import ServerEmailEnvironment, {
 } from "Common/Types/Email/ServerEmailEnvironment";
 import Realtime from "Common/Server/Utils/Realtime";
 import App from "Common/Server/Utils/StartServer";
+import BootStatus from "Common/Server/Utils/BootStatus";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import Profiling from "Common/Server/Utils/Profiling";
 import StartupGate from "Common/Server/Utils/StartupGate";
+import InstanceChangeRecorder from "Common/Server/Utils/InstanceHealth/InstanceChangeRecorder";
 import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
 import InstanceReceivingHeartbeat from "Common/Server/Utils/Telemetry/InstanceReceivingHeartbeat";
 import WorkspaceCreatedMessageFirst from "Common/Server/Utils/Workspace/WorkspaceCreatedMessageFirst";
@@ -152,8 +162,8 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
        * an hour took the whole product down with it. While it is away those
        * routes fail on their own and its client reconnects, and everything
        * else keeps being served. A pod that cannot reach it still never
-       * starts (ClickhouseAppInstance.connect below fails init, which exits),
-       * so a release that cannot reach ClickHouse still never becomes ready.
+       * starts: it waits for it below (BootStatus), not ready, so a release
+       * that cannot reach ClickHouse still never becomes ready.
        * GET /status/analytics-database reports it.
        */
       return await InfrastructureStatus.checkStatusWithRetry({
@@ -195,8 +205,34 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       });
     };
 
+    /*
+     * Listen now, and answer the status routes while the datastores are
+     * connected below: /status/live answers 200, and /status/ready 503 with
+     * the datastore it waits for and why (BootStatus). Each is waited for
+     * until it answers, with a line in the log each round that says why it
+     * did not and what to check, instead of exiting after about 15 seconds
+     * into a crash loop (#12920). ClickHouse is not waited for where this
+     * role starts without it (CLICKHOUSE_CONNECT_NON_FATAL).
+     */
+    await BootStatus.start({
+      appName: APP_NAME,
+      waitFor: isClickhouseConnectNonFatal
+        ? [Datastore.Postgres, Datastore.Valkey]
+        : [Datastore.Postgres, Datastore.Valkey, Datastore.ClickHouse],
+    });
+
     // Connect to Postgres database
     await PostgresAppInstance.connect();
+
+    /*
+     * Before anything reads or writes a stored credential: whether
+     * ENCRYPTION_SECRET is the key this database was encrypted with (#12874,
+     * EncryptionKeyCheck) - one query and one decrypt. When the database's
+     * key check says it is not, the boot stops here with a line naming
+     * ENCRYPTION_SECRET, unless ALLOW_ENCRYPTION_SECRET_MISMATCH=true, so
+     * nothing is written with the wrong key.
+     */
+    await InstanceEncryptionKeyCheckService.checkAtBoot();
 
     /*
      * Before anything signs or checks a token: an installation whose
@@ -360,12 +396,26 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     }
 
     /*
+     * The log level a master admin raised for a while for this kind of
+     * service, in OneUptime Health > Diagnostic Logs (#12835): read now and
+     * every 10 seconds, so it takes effect without a restart and goes back
+     * by itself.
+     */
+    RaisedLogLevelStore.start(
+      raisedLogLevelServicesOf({
+        appRole: APP_ROLE_SETTINGS.role,
+        runsQueueWorkers: !DisableQueueWorkers,
+      }),
+    );
+
+    /*
      * Connect to Clickhouse database.
      * Non-analytics roles (such as dedicated OTLP/probe ingest or status-page
      * pods, or pods with CLICKHOUSE_CONNECT_NON_FATAL=true) log a warning and
      * continue booting when ClickHouse is unavailable so ingestion keeps
      * buffering into Valkey and status pages stay online during ClickHouse
-     * restarts or maintenance.
+     * restarts or maintenance. They connect it in the background as soon as
+     * it answers (ClickhouseReconnect, #12925).
      */
     try {
       await ClickhouseAppInstance.connect(
@@ -391,11 +441,19 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       );
     } catch (clickhouseErr) {
       if (isClickhouseConnectNonFatal) {
-        logger.warn(
-          `ClickHouse connection failed during startup for APP_ROLE="${APP_ROLE}"; continuing because ClickHouse is non-fatal for this role.`,
-          { service: "api" },
-        );
-        logger.warn(clickhouseErr, { service: "api" });
+        /*
+         * Says once why, and what answers 503 until it connects, then tries
+         * the pools that did not connect every 10 seconds (#12925).
+         */
+        ClickhouseReconnect.start({
+          pools: [
+            ClickhouseAppInstance,
+            ClickhouseIngestInstance,
+            ClickhouseMigrationInstance,
+          ],
+          error: clickhouseErr,
+          role: APP_ROLE,
+        });
       } else {
         throw clickhouseErr;
       }
@@ -465,6 +523,19 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * POST, which takes the cluster key (App/API/AdminHealth.ts).
      */
     expressApp.use("/api/admin/health", AdminHealthAPI);
+
+    /*
+     * GET /status/health: 200 while OneUptime Health has nothing to fix, 503
+     * while it has, for a monitor outside OneUptime (#12784). It takes no
+     * token and says nothing more (App/API/StatusHealth.ts).
+     */
+    expressApp.use("/", StatusHealthAPI);
+
+    /*
+     * Raise one kind of service's log level for a while: master admins, in
+     * OneUptime Health > Diagnostic Logs (App/API/AdminLogLevel.ts, #12835).
+     */
+    expressApp.use("/api/admin/log-level", AdminLogLevelAPI);
 
     /*
      * The TLS certificates nginx serves, for the ingress's certificate fetch
@@ -613,6 +684,14 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
 
     // Every route is mounted: serve requests, and say so to readiness.
     StartupGate.open();
+
+    /*
+     * That this process started, with its role, host and version, and that
+     * the version changed when it runs another than the last one recorded:
+     * OneUptime Health shows them beside what needed attention (#12800).
+     * Never throws, and nothing waits for it.
+     */
+    void InstanceChangeRecorder.recordProcessStarted({ role: APP_ROLE });
 
     /*
      * Connected to every datastore, with the schema this code needs, and

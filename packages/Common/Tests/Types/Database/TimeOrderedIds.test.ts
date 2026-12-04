@@ -155,8 +155,20 @@ describe("@TimeOrderedIds: the tables whose new rows take time-ordered ids", () 
   });
 
   test("no other table is marked: its rows keep random ids", () => {
+    /*
+     * OneUptime Health's checks are a log by another name: a row per check,
+     * every 5 minutes, never changed (#12786). So are the changes to the
+     * server it shows beside them (#12800).
+     */
     const expected: Array<string> = Array.from(
-      new Set<string>([...FEEDS, ...TIMELINES, ...LOGS, "AIRunEvent"]),
+      new Set<string>([
+        ...FEEDS,
+        ...TIMELINES,
+        ...LOGS,
+        "AIRunEvent",
+        "InstanceHealthCheckRun",
+        "InstanceChangeEvent",
+      ]),
     ).sort();
 
     expect(expected.length).toBeGreaterThanOrEqual(56);

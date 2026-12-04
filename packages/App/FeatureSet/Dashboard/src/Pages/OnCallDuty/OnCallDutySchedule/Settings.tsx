@@ -61,6 +61,8 @@ const OnCallDutyScheduleSettings: FunctionComponent<
             restrictionTimes: true,
             rotation: true,
             handOffTime: true,
+            // Its holidays are off hours too (#12740, #12654).
+            holidayCalendarId: true,
           },
           sort: {
             order: SortOrder.Ascending,
@@ -114,6 +116,10 @@ const OnCallDutyScheduleSettings: FunctionComponent<
 
         if (layer.restrictionTimes) {
           newLayer.restrictionTimes = layer.restrictionTimes;
+        }
+
+        if (layer.holidayCalendarId) {
+          newLayer.holidayCalendarId = layer.holidayCalendarId;
         }
 
         const createdLayer: OnCallDutyPolicyScheduleLayer = (
@@ -181,10 +187,18 @@ const OnCallDutyScheduleSettings: FunctionComponent<
         <DuplicateModel
           modelId={modelId}
           modelType={OnCallDutySchedule}
+          /*
+           * The copy keeps when it is meant to have somebody on call: the
+           * time zone its layers' hours are told in, and whether it covers
+           * only those hours (#12654) - an office-hours schedule's copy is
+           * not one that covers around the clock.
+           */
           fieldsToDuplicate={{
             description: true,
             labels: true,
             projectId: true,
+            timezone: true,
+            coversOnlyActiveHours: true,
           }}
           onDuplicateSuccess={duplicateScheduleLayers}
           navigateToOnSuccess={RouteUtil.populateRouteParams(

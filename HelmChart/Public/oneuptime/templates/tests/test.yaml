@@ -1,24 +1,94 @@
-{{- if ne (($.Values.testHook).enabled) false }}
+{{- /*
+  `helm test <release> --logs` (#12858): OneUptime checked from inside the
+  cluster by files/helm-test.js, which says what it checks and why. It asks an
+  app pod for the doctor's findings (POST /api/admin/health/doctor, with the
+  cluster key from the chart's Secret), then the ingress gateway for
+  /status/ready with Host: <host>, and with testHook.external the address
+  people open. A finding to fix fails the test.
+
+  The doctor is asked through a Service of the test's own,
+  <release>-test-app (test-app-service.yaml), which also reaches app pods that
+  are not ready. Argo CD runs no test hook.
+
+  The Pod runs the test image as it is, with no write access and no
+  privileges, and with the chart-wide podSecurityContext and
+  containerSecurityContext over that, so it is admitted wherever the other
+  pods are.
+*/ -}}
+{{- if and (ne (($.Values.testHook).enabled) false) $.Values.app.enabled (not $.Values.deployment.disableDeployments) }}
+{{- $testHook := $.Values.testHook | default dict }}
+{{- $domain := $.Values.global.clusterDomain | default "cluster.local" }}
+{{- $appService := printf "%s-test-app" $.Release.Name }}
+{{- $openUrl := printf "%s://%s" ($.Values.httpProtocol | default "http") (toString $.Values.host) }}
+{{- $podSecurityContext := $.Values.podSecurityContext | default dict }}
+{{- $containerSecurityContext := dict "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "capabilities" (dict "drop" (list "ALL")) }}
+{{- if not (hasKey $podSecurityContext "seccompProfile") }}
+{{- $_ := set $containerSecurityContext "seccompProfile" (dict "type" "RuntimeDefault") }}
+{{- end }}
+{{- $containerSecurityContext = mergeOverwrite $containerSecurityContext (deepCopy ($.Values.containerSecurityContext | default dict)) }}
 apiVersion: v1
 kind: Pod
 metadata:
-  name: {{ printf "%s-%s" $.Release.Name "test"  }}
+  name: {{ printf "%s-%s" $.Release.Name "test" }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: test
+    appname: oneuptime
   annotations:
     "helm.sh/hook": test
 spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
   nodeSelector:
-    {{- include "oneuptime.nodeSelector" (dict) | nindent 4 }}
+    {{- include "oneuptime.nodeSelector" $.Values.nodeSelector | nindent 4 }}
+  {{- with $.Values.tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $.Values.affinity }}
+  affinity:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $podSecurityContext }}
+  securityContext:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   {{- if $.Values.imagePullSecrets }}
   imagePullSecrets:
     {{- toYaml $.Values.imagePullSecrets | nindent 4 }}
   {{- end }}
   containers:
-    - name: oneptime-test
+    - name: oneuptime-test
       imagePullPolicy: {{ $.Values.image.pullPolicy }}
       image: {{ include "oneuptime.image" (dict "Values" .Values "ServiceName" "test") }}
-      command: ['/bin/sh']
-      args: ["-c", 
-      "Scripts/status-check.sh {{ $.Values.httpProtocol }}://{{ $.Values.host }}",
-      ]
-  restartPolicy: Never
+      securityContext:
+        {{- toYaml $containerSecurityContext | nindent 8 }}
+      resources:
+        {{- toYaml ($testHook.resources | default (dict "requests" (dict "cpu" "50m" "memory" "64Mi") "limits" (dict "memory" "256Mi"))) | nindent 8 }}
+      env:
+        - name: ONEUPTIME_TEST_RELEASE
+          value: {{ $.Release.Name | quote }}
+        - name: ONEUPTIME_TEST_NAMESPACE
+          value: {{ $.Release.Namespace | quote }}
+        - name: ONEUPTIME_TEST_APP_URL
+          value: {{ printf "http://%s.%s.svc.%s:%v" $appService $.Release.Namespace $domain $.Values.app.ports.http | quote }}
+        - name: ONEUPTIME_TEST_GATEWAY_URL
+          {{- if $.Values.nginx.enabled }}
+          value: {{ printf "http://%s-nginx.%s.svc.%s:%v" $.Release.Name $.Release.Namespace $domain $.Values.nginx.ports.http | quote }}
+          {{- else }}
+          value: ""
+          {{- end }}
+        - name: ONEUPTIME_TEST_HOST
+          value: {{ toString $.Values.host | quote }}
+        - name: ONEUPTIME_TEST_OPEN_URL
+          value: {{ $openUrl | quote }}
+        - name: ONEUPTIME_TEST_EXTERNAL
+          value: {{ ternary "true" "false" (eq (toString $testHook.external) "true") | quote }}
+        {{- include "oneuptime.env.oneuptimeSecret" $ | nindent 8 }}
+      command: ["node", "-e"]
+      args:
+        - |
+          {{- $.Files.Get "files/helm-test.js" | nindent 10 }}
 {{- end }}

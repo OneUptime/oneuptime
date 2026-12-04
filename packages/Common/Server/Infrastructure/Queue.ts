@@ -136,6 +136,21 @@ export interface QueueBulkJobInput {
   };
 }
 
+// A schedule this process registered, as it keeps it to put back.
+interface HeldSchedule {
+  jobName: string;
+  data: JSONObject;
+  options: JobsOptions;
+}
+
+// The schedules of a queue this process holds, as a refresh claimed them.
+interface HeldSchedulesOfQueue {
+  queueName: QueueName;
+  held: Array<HeldSchedule>;
+  // Who claimed each last before this refresh: its release, or null.
+  claimedBefore: Map<string, string | null>;
+}
+
 export default class Queue {
   private static queueDict: Dictionary<BullQueue> = {};
   // Coalesce concurrent getRepeatableJobs() calls during boot (~287 crons -> 1 Redis call).
@@ -245,6 +260,15 @@ export default class Queue {
     typeof setInterval
   > | null = null;
 
+  /*
+   * Every schedule this process held at a refresh. One is looked for in
+   * Valkey from the refresh after it was registered (restoreMissingSchedules),
+   * so one the process is still writing as it starts is never taken for
+   * missing. Weak, so an entry the process no longer holds is not kept here.
+   */
+  private static schedulesHeldAtARefresh: WeakSet<HeldSchedule> =
+    new WeakSet<HeldSchedule>();
+
   private static getScheduleClaimedQueues(): ReadonlyArray<QueueName> {
     return [
       QueueName.Worker,
@@ -341,8 +365,14 @@ export default class Queue {
     this.scheduleClaimRefreshTimer.unref?.();
   }
 
-  // Claims again every schedule this process holds. Never throws.
+  /*
+   * Claims again every schedule this process holds, and puts back any that
+   * Valkey lost (restoreMissingSchedules). Never throws.
+   */
   public static async refreshScheduleClaims(): Promise<void> {
+    // What each queue holds, for restoreMissingSchedules once all are claimed.
+    const heldByQueue: Array<HeldSchedulesOfQueue> = [];
+
     for (const queueName of this.getScheduleClaimedQueues()) {
       const held: Array<{
         jobName: string;
@@ -367,6 +397,13 @@ export default class Queue {
       }
 
       try {
+        /*
+         * Who claimed each last, read before this process claims them
+         * again: one another release claims is left to it (#12935).
+         */
+        const claimedBefore: Map<string, string | null> =
+          await this.readScheduleClaims(queueName, held);
+
         await this.claimSchedules(
           queueName,
           held.map((entry: { jobName: string }) => {
@@ -375,6 +412,8 @@ export default class Queue {
         );
 
         await this.restoreRetiredSchedules(queueName, held);
+
+        heldByQueue.push({ queueName, held, claimedBefore });
       } catch (err) {
         logger.error(
           `Could not refresh the schedule claims on queue ${queueName}`,
@@ -382,6 +421,8 @@ export default class Queue {
         logger.error(err);
       }
     }
+
+    await this.restoreMissingSchedules(heldByQueue);
   }
 
   private static async restoreRetiredSchedules(
@@ -423,6 +464,224 @@ export default class Queue {
       logger.info(
         `Added the schedule of ${jobName} on queue ${queueName} again: a worker that has no job by that name retired it while this process was registering it.`,
       );
+    }
+  }
+
+  // Who claimed each held schedule last: its release, or null.
+  private static async readScheduleClaims(
+    queueName: QueueName,
+    held: Array<HeldSchedule>,
+  ): Promise<Map<string, string | null>> {
+    const jobNames: Array<string> = Array.from(
+      new Set<string>(
+        held.map((entry: HeldSchedule) => {
+          return entry.jobName;
+        }),
+      ),
+    );
+
+    const client: Awaited<BullQueue["client"]> =
+      await this.getQueue(queueName).client;
+
+    const claims: Array<string | null> = await client.mget(
+      jobNames.map((jobName: string) => {
+        return this.getScheduleClaimKey(queueName, jobName);
+      }),
+    );
+
+    const claimedBy: Map<string, string | null> = new Map<
+      string,
+      string | null
+    >();
+
+    jobNames.forEach((jobName: string, index: number) => {
+      claimedBy.set(jobName, claims[index] ?? null);
+    });
+
+    return claimedBy;
+  }
+
+  /*
+   * Schedules Valkey lost while this process runs (#12935).
+   *
+   * A process put its schedules back only when its connection to Valkey
+   * became ready again. One lost while the connection stayed up - to a
+   * FLUSHALL or FLUSHDB, to eviction by a Valkey whose maxmemory-policy is
+   * not noeviction, to a removal in the queue dashboard, or a put-back that
+   * failed - stayed gone until the process restarted, and its job never ran
+   * again, with nothing to say so. So every refresh looks for each schedule
+   * this process held at its last refresh, and adds back each that no Worker
+   * queue has: a job has one schedule, on one of them, so a job a newer
+   * release moved to another queue is not put back on the one it left.
+   *
+   * Not put back: one another release claimed before this refresh, which
+   * schedules that job its own way; one marked retired, which
+   * restoreRetiredSchedules decides about; and one the queue's guard no
+   * longer wants, which this process lets go of, as it does when Valkey
+   * comes back. Each one put back is said once, at error. One that cannot
+   * be put back is missing still, and the next refresh tries again. Never
+   * throws.
+   */
+  private static async restoreMissingSchedules(
+    heldByQueue: Array<HeldSchedulesOfQueue>,
+  ): Promise<void> {
+    const lookedFor: Array<HeldSchedulesOfQueue> = [];
+
+    for (const heldOfQueue of heldByQueue) {
+      const heldBefore: Array<HeldSchedule> = heldOfQueue.held.filter(
+        (entry: HeldSchedule): boolean => {
+          const wasHeld: boolean = this.schedulesHeldAtARefresh.has(entry);
+
+          this.schedulesHeldAtARefresh.add(entry);
+
+          return wasHeld;
+        },
+      );
+
+      if (heldBefore.length > 0) {
+        lookedFor.push({ ...heldOfQueue, held: heldBefore });
+      }
+    }
+
+    if (lookedFor.length === 0) {
+      return;
+    }
+
+    let scheduledJobNames: Set<string>;
+
+    try {
+      scheduledJobNames = await this.readScheduledJobNames();
+    } catch (err) {
+      logger.error(
+        "Could not read the schedules of the Worker queues from Valkey, to put back any it lost; the next refresh reads them again, in a minute.",
+      );
+      logger.error(err);
+      return;
+    }
+
+    for (const heldOfQueue of lookedFor) {
+      try {
+        await this.restoreMissingSchedulesOf(heldOfQueue, scheduledJobNames);
+      } catch (err) {
+        logger.error(
+          `Could not put back the schedules Valkey lost on queue ${heldOfQueue.queueName}; the next refresh tries again, in a minute.`,
+        );
+        logger.error(err);
+      }
+    }
+  }
+
+  // The names of the jobs scheduled on the Worker queues: one read of each.
+  private static async readScheduledJobNames(): Promise<Set<string>> {
+    const jobNames: Set<string> = new Set<string>();
+
+    for (const queueName of this.getScheduleClaimedQueues()) {
+      const repeatableJobs: RepeatableJob[] =
+        await this.getQueue(queueName).getRepeatableJobs();
+
+      for (const repeatableJob of repeatableJobs) {
+        jobNames.add(repeatableJob.name);
+      }
+    }
+
+    return jobNames;
+  }
+
+  private static async restoreMissingSchedulesOf(
+    heldOfQueue: HeldSchedulesOfQueue,
+    scheduledJobNames: Set<string>,
+  ): Promise<void> {
+    const queueName: QueueName = heldOfQueue.queueName;
+
+    const missing: Array<HeldSchedule> = heldOfQueue.held.filter(
+      (entry: HeldSchedule): boolean => {
+        const claimedBy: string | null =
+          heldOfQueue.claimedBefore.get(entry.jobName) ?? null;
+
+        return (
+          !scheduledJobNames.has(entry.jobName) &&
+          (claimedBy === null || claimedBy === AppVersion)
+        );
+      },
+    );
+
+    if (missing.length === 0) {
+      return;
+    }
+
+    const queue: BullQueue = this.getQueue(queueName);
+    const client: Awaited<BullQueue["client"]> = await queue.client;
+
+    const retired: Array<string | null> = await client.mget(
+      missing.map((entry: HeldSchedule) => {
+        return this.getRetiredScheduleKey(queueName, entry.jobName);
+      }),
+    );
+
+    const notAdded: Array<string> = [];
+    let firstError: unknown = null;
+
+    for (let index: number = 0; index < missing.length; index++) {
+      const entry: HeldSchedule = missing[index] as HeldSchedule;
+
+      if (retired[index] !== null && retired[index] !== undefined) {
+        continue;
+      }
+
+      if (!(await this.isScheduleStillWanted(queueName, entry))) {
+        this.forgetRepeatable(queueName, entry.jobName);
+        continue;
+      }
+
+      try {
+        // Claimed by this refresh a moment ago, before it exists again.
+        await queue.add(entry.jobName, entry.data, entry.options);
+
+        logger.error(
+          `On queue ${queueName}, the schedule of ${entry.jobName} was missing from Valkey and was added again. Valkey loses schedules to a FLUSHALL or FLUSHDB, to eviction when its maxmemory-policy is not noeviction, and to a removal in the queue dashboard.`,
+        );
+      } catch (err) {
+        notAdded.push(entry.jobName);
+        firstError = firstError ?? err;
+      }
+    }
+
+    if (notAdded.length > 0) {
+      logger.error(
+        `The schedules of ${notAdded.join(", ")} on queue ${queueName} are missing from Valkey and could not be added again; the next refresh tries again, in a minute.`,
+      );
+      logger.error(firstError);
+    }
+  }
+
+  /*
+   * Whether the queue's guard (setReconnectGuard) still wants a schedule
+   * this process holds. One that cannot answer wants it, as when Valkey
+   * comes back: a schedule lost stays lost otherwise.
+   */
+  private static async isScheduleStillWanted(
+    queueName: QueueName,
+    entry: HeldSchedule,
+  ): Promise<boolean> {
+    const guard:
+      | ((jobName: string, cronPattern?: string) => Promise<boolean>)
+      | undefined = this.reconnectGuards[queueName];
+
+    if (!guard) {
+      return true;
+    }
+
+    try {
+      return await guard(
+        entry.jobName,
+        (entry.options.repeat as { pattern?: string } | undefined)?.pattern,
+      );
+    } catch (err) {
+      logger.error(
+        `Could not check repeatable job ${entry.jobName} on queue ${queueName} before adding it again, adding it anyway`,
+      );
+      logger.error(err);
+      return true;
     }
   }
 

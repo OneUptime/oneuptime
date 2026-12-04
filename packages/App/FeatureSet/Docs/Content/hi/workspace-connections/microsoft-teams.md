@@ -314,6 +314,12 @@ OneUptime AI जो सुधार अनुमोदन के लिए स�
 Microsoft ने पोस्ट अस्वीकार कर दी, क्योंकि बॉट उस टीम में नहीं है। ऐप को टीम में जोड़ें ([Microsoft Teams कनेक्ट करें](#microsoft-teams-कनेक्ट-करें) देखें), या निजी चैनल के लिए, चैनल में ही। एक टीम में जोड़ने से दूसरी टीमों के लिए कुछ नहीं होता।
 :::
 
+:::details The Microsoft Teams card or a rule says Not working
+The project's Microsoft Teams card says **काम नहीं कर रहा**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The प्रोजेक्ट स्वामी and प्रोजेक्ट एडमिन are emailed once each time it happens, and **सेटअप स्वास्थ्य** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+
+A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **काम नहीं कर रहा** on its card and in **सूचना नियम**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+:::
+
 :::details Microsoft Teams कनेक्ट नहीं हुआ
 जब Microsoft आपको बिना कनेक्शन के वापस भेजता है, तो जिस पेज से आपने शुरू किया था वह **Microsoft Teams कनेक्ट नहीं हुआ** दिखाता है, और एक वाक्य कारण बताता है: आपके पास अनुमति नहीं है, लिंक पहले ही उपयोग हो चुका है या समाप्त हो गया है, आपने किसी दूसरे Microsoft 365 संगठन में साइन इन किया, या आपके संगठन में अभी कोई टीम नहीं है। हर वाक्य और उसके लिए क्या करना है, इसके लिए [कनेक्ट करना पूरा नहीं हुआ](/docs/self-hosted/microsoft-teams-integration#कनेक्ट-करना-पूरा-नहीं-हुआ) देखें।
 :::

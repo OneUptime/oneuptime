@@ -19,6 +19,9 @@ import {
   InstanceCapacityLatestLogs,
   readInstanceCapacity,
 } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
+import OwnCheckRuns, {
+  OwnCheck,
+} from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
@@ -78,12 +81,19 @@ export async function evaluateInstanceCapacity(): Promise<void> {
   }
 }
 
+/*
+ * One evaluation under the lease, recorded once it is done (OwnCheckRuns,
+ * #12927): OneUptime Health says so when none has been for 15 minutes.
+ */
 export async function runEvaluateInstanceCapacityWithLock(): Promise<void> {
   await runWithInstanceHealthLease({
     jobName: INSTANCE_CAPACITY_JOB_NAME,
     lockLabel: LEASE_KEY,
     leaseTtlInSeconds: INSTANCE_HEALTH_LEASE_TTL_IN_SECONDS,
-    run: evaluateInstanceCapacity,
+    run: async (): Promise<void> => {
+      await evaluateInstanceCapacity();
+      await OwnCheckRuns.record(OwnCheck.InstanceCapacity);
+    },
   });
 }
 
@@ -101,6 +111,7 @@ RunCron(
       await runEvaluateInstanceCapacityWithLock();
     } catch (error) {
       logger.error(`${INSTANCE_CAPACITY_JOB_NAME}: ${getErrorMessage(error)}`);
+      throw error;
     }
   },
 );

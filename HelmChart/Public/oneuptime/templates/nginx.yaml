@@ -107,8 +107,8 @@ spec:
       {{- end }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" ($.Values.nginx.nodeSelector | default $.Values.nodeSelector) | nindent 8 }}
-      initContainers:
         {{- if and $.Values.nginx.sysctlTuning $.Values.nginx.sysctlTuning.enabled }}
+      initContainers:
         # Widen the ephemeral source-port range and enable TIME_WAIT reuse so
         # the ingress never runs out of local ports while proxying the ingest
         # and telemetry firehose to the backend Service. These net.* sysctls
@@ -143,10 +143,9 @@ spec:
               cpu: 50m
               memory: 32Mi
         {{- end }}
-        # The certificate sidecar connects to PostgreSQL as it starts, and the
-        # container exits when it cannot: wait for it here rather than restart
-        # while it starts (oneuptime.postgres.runtimeWaitInitContainer).
-        {{- include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Values" $.Values "Release" $.Release "ServiceName" "nginx" "SecurityContext" ($.Values.nginx.containerSecurityContext | default $.Values.containerSecurityContext)) | nindent 8 }}
+      # No init container waits for PostgreSQL: the certificate sidecar
+      # connects until it answers, with its status server up meanwhile
+      # (Nginx/Utils/PostgresConnection.ts).
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "nginx") }}
           name: {{ printf "%s-%s" $.Release.Name "nginx"  }}
@@ -215,8 +214,13 @@ spec:
           {{- end }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
-            {{- include "oneuptime.env.common" . | nindent 12 }}
+            {{- /* WithoutIntegrations: the gateway reads none of the integrations' credentials, nor the secrets of CAPTCHA, Google Analytics, web push, Expo or the queue dashboard (#12865). */ -}}
+            {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "WithoutIntegrations" true) | nindent 12 }}
             {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "WithoutIntegrations" true "PostgresPasswordFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.nginx.databaseMaxOpenConnections))) | nindent 12 }}
+            {{- /* Restarts the pods when a key they read, set in the values, changes (oneuptime.releaseKeys.revisionEnv, #12865). */}}
+            {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret" "global-runner-key")) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             - name: NGINX_LISTEN_ADDRESS
               value: {{ $.Values.nginx.listenAddress | quote }}
             - name: NGINX_LISTEN_OPTIONS
@@ -274,6 +278,7 @@ spec:
             - name: DISABLE_TELEMETRY
               value: {{ $.Values.nginx.disableTelemetryCollection | quote }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.nginx.nodeMaxHeapMb "Resources" $nginxEffResources) | nindent 12 }}
+            {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.nginx.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "PreStopSleepSeconds" $.Values.nginx.preStopSleepSeconds "DefaultPreStopSleepSeconds" ($.Values.deployment.preStopSleepSeconds | default 10) "ExtraEnv" $nginxExtraEnv) | nindent 12 }}
             {{- if $nginxExtraEnv }}
             {{- $nginxExtraEnv | nindent 12 }}
             {{- end }}
@@ -303,6 +308,26 @@ spec:
 {{- end }}
 
 {{- if and $.Values.nginx.enabled (not $.Values.deployment.disableDeployments) }}
+{{- /*
+  The Service's type (oneuptime.gateway.service, in _edge.tpl): nginx.service.type,
+  or LoadBalancer, or ClusterIP on a new install that an ingress controller or
+  a Gateway of yours fronts; an upgrade that turns the Ingress or the routes
+  on keeps a LoadBalancer or NodePort Service as it is. When the chart made
+  it internal itself, what only a Service visitors reach from outside the
+  cluster takes is left out: a values file can carry it for the LoadBalancer
+  it had before. A GKE Ingress reaches an internal Service only through
+  network endpoint groups (cloud.google.com/neg). On bare metal, the Service
+  asks MetalLB for its address from the pool the chart creates
+  (oneuptime.metalLb.pool, in _metallb.tpl), under the annotation's name and
+  its older one, unless nginx.service.annotations names a pool itself.
+*/}}
+{{- $gatewayService := include "oneuptime.gateway.service" $ | fromYaml }}
+{{- $gatewayFronted := eq (include "oneuptime.edge.fronted" $) "true" }}
+{{- $madeInternal := and $gatewayFronted (not $gatewayService.explicit) (not $gatewayService.external) }}
+{{- $gkeIngress := and (eq (include "oneuptime.ingress.rendered" $) "true") (has (include "oneuptime.ingress.class" $) (list "gce" "gce-internal")) (eq (include "oneuptime.ingress.backend" $ | fromYaml).via "gateway") }}
+{{- $metalLbPool := include "oneuptime.metalLb.pool" $ | fromYaml }}
+{{- $ownAnnotations := $.Values.nginx.service.annotations | default dict }}
+{{- $poolNamed := or (hasKey $ownAnnotations "metallb.io/address-pool") (hasKey $ownAnnotations "metallb.universe.tf/address-pool") }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -314,17 +339,21 @@ metadata:
   name: {{ printf "%s-%s" $.Release.Name "nginx"  }}
   namespace: {{ $.Release.Namespace }}
   annotations:
-  {{- if $.Values.metalLb.enabled }}
-    metallb.universe.tf/address-pool: {{ printf "%s-%s" $.Release.Name "metallb-address-pool"  }}
+  {{- if and $metalLbPool.name (not $poolNamed) }}
+    metallb.io/address-pool: {{ $metalLbPool.name }}
+    metallb.universe.tf/address-pool: {{ $metalLbPool.name }}
+  {{- end }}
+  {{- if and $gkeIngress (eq $gatewayService.type "ClusterIP") (not (hasKey ($.Values.nginx.service.annotations | default dict) "cloud.google.com/neg")) }}
+    cloud.google.com/neg: '{"ingress": true}'
   {{- end }}
   {{- if $.Values.nginx.service.annotations }}
   {{- toYaml $.Values.nginx.service.annotations | trim | nindent 4 }}
   {{- end }}
 spec:
-  {{- if $.Values.nginx.service.loadBalancerClass }}
+  {{- if and $.Values.nginx.service.loadBalancerClass (not $madeInternal) }}
   loadBalancerClass: {{ $.Values.nginx.service.loadBalancerClass }}
   {{- end }}
-  {{- if $.Values.nginx.service.loadBalancerIP }}
+  {{- if and $.Values.nginx.service.loadBalancerIP (not $madeInternal) }}
   loadBalancerIP: {{ $.Values.nginx.service.loadBalancerIP }}
   {{- end }}
   {{- if $.Values.nginx.service.externalIPs }}
@@ -338,13 +367,17 @@ spec:
     a node's (Cluster, Kubernetes' default, which applies while this is
     empty). Kubernetes takes it only for a Service visitors reach from outside
     the cluster - a LoadBalancer or NodePort one, or one with externalIPs - so
-    the chart says so rather than hand the API a Service it refuses.
+    the chart says so rather than hand the API a Service it refuses, unless
+    it made the Service internal itself (the notes say it is left out).
   */}}
   {{- with $.Values.nginx.service.externalTrafficPolicy }}
-  {{- if not (or (has (default "ClusterIP" $.Values.nginx.service.type) (list "LoadBalancer" "NodePort")) $.Values.nginx.service.externalIPs) }}
+  {{- if not $gatewayService.external }}
+  {{- if not $madeInternal }}
   {{- fail "nginx.service.externalTrafficPolicy applies only to a Service visitors reach from outside the cluster: set nginx.service.type to LoadBalancer or NodePort, or leave externalTrafficPolicy empty." }}
   {{- end }}
+  {{- else }}
   externalTrafficPolicy: {{ . }}
+  {{- end }}
   {{- end }}
   ports:
     - port: {{ $.Values.nginx.ports.http }}
@@ -355,11 +388,7 @@ spec:
       name: statuspage-ssl
   selector:
       app: {{ printf "%s-%s" $.Release.Name "nginx"  }}
-  {{- if $.Values.nginx.service.type }}
-  type: {{ $.Values.nginx.service.type }}
-  {{- else }}
-  type: ClusterIP
-  {{- end }}
+  type: {{ $gatewayService.type }}
 ---
 
 # OneUptime nginx PodDisruptionBudget

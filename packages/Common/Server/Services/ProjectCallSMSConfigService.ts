@@ -28,6 +28,7 @@ import DeleteBy from "../Types/Database/DeleteBy";
 import UpdateBy from "../Types/Database/UpdateBy";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
+import PartialEntity from "../../Types/Database/PartialEntity";
 import ObjectID from "../../Types/ObjectID";
 import QueryHelper from "../Types/Database/QueryHelper";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
@@ -44,6 +45,10 @@ import {
   PROJECT_DEFAULT_TWILIO_CONFIG_SELECT,
   PROJECT_TWILIO_CONFIG_USE_SELECT,
 } from "../Utils/TwilioConfigSelect";
+import Select from "../Types/Database/Select";
+import ProjectSendingHealthUtil, {
+  ProjectSendingHealth,
+} from "../../Types/ProjectSending/ProjectSendingHealth";
 
 /*
  * The list of SMS numbers a config stores is checked, by the name the forms
@@ -109,6 +114,27 @@ const COLUMNS_THE_DEFAULTS_FOLLOW: ReadonlyArray<string> = [
   "isProjectDefault",
   "usedFor",
 ];
+
+/*
+ * The columns a config's SMS and calls go out with: its account, its
+ * numbers and what it is used for. Saved, a config starts again at
+ * untested - what its sends taught was learned with the settings before
+ * (#12937), as the server's own channels start again when theirs are saved.
+ */
+const SENDING_COLUMNS: ReadonlyArray<string> = [
+  "twilioAccountSID",
+  "twilioAuthToken",
+  "twilioPrimaryPhoneNumber",
+  "twilioSecondaryPhoneNumbers",
+  "twilioSmsPhoneNumbers",
+  "usedFor",
+];
+
+// A project's default config for a kind of message, and how its sends went (#12937).
+export interface ProjectDefaultTwilioConfigHealth {
+  config: TwilioConfig;
+  health: ProjectSendingHealth;
+}
 
 // What a delete carries to onDeleteSuccess: the projects that lose a default.
 interface DeleteCarryForward {
@@ -356,6 +382,11 @@ export class Service extends DatabaseService<Model> {
       unknown
     >;
 
+    await this.forgetSendingHealthOnceSaved({
+      data: data,
+      updatedItemIds: updatedItemIds,
+    });
+
     if (
       updatedItemIds.length === 0 ||
       RULE_COLUMNS.some((column: string): boolean => {
@@ -405,6 +436,45 @@ export class Service extends DatabaseService<Model> {
     }
 
     return onUpdate;
+  }
+
+  /*
+   * The configs an update saved their account, auth token, numbers or use
+   * on start again at untested (SENDING_COLUMNS, #12937): Setup Health and
+   * project-can-send stop saying they fail, and their owners are told
+   * again if they still do. A passive write, in one statement a config,
+   * after the update itself has passed every check.
+   */
+  private async forgetSendingHealthOnceSaved(data: {
+    data: Record<string, unknown>;
+    updatedItemIds: Array<ObjectID>;
+  }): Promise<void> {
+    if (
+      !SENDING_COLUMNS.some((column: string): boolean => {
+        return isWritten(data.data, column);
+      })
+    ) {
+      return;
+    }
+
+    try {
+      for (const id of data.updatedItemIds) {
+        await this.updateColumnsByIdWithoutHooks({
+          id: id,
+          data: {
+            sendingHealth: null,
+            failingNoticeSentToOwners: false,
+          } as unknown as PartialEntity<Model>,
+          skipUpdateDateColumn: true,
+        });
+      }
+    } catch (err) {
+      // Saved all the same: the next SMS or call through it says how it does.
+      logger.warn(
+        "Could not start a saved Twilio config again at untested after its settings were saved.",
+      );
+      logger.warn(err);
+    }
   }
 
   /*
@@ -791,15 +861,11 @@ export class Service extends DatabaseService<Model> {
       return undefined;
     }
 
-    const config: Model | null =
-      (await this.findProjectDefault({
-        projectId: projectId,
-        defaultColumn: TwilioConfigDefaults.getDefaultColumn(kind),
-      })) ||
-      (await this.findProjectDefault({
-        projectId: projectId,
-        defaultColumn: "isProjectDefault",
-      }));
+    const config: Model | null = await this.findProjectDefaultForKind({
+      projectId: projectId,
+      kind: kind,
+      select: PROJECT_DEFAULT_TWILIO_CONFIG_SELECT,
+    });
 
     if (!config) {
       return undefined;
@@ -813,17 +879,86 @@ export class Service extends DatabaseService<Model> {
     }
   }
 
+  /*
+   * The project's default config for a kind of message, as the senders
+   * take it (getProjectDefaultTwilioConfig), with how the sends through it
+   * have gone (#12937) - for whether that kind of message can reach the
+   * project's people (ProjectCanSendReader). Null when the senders would
+   * not send this kind through a config of the project's: it has no
+   * default, its default lacks its account or numbers, or is not used for
+   * this kind - the message then goes through the server's own account.
+   */
+  @CaptureSpan()
+  public async getProjectDefaultTwilioConfigHealth(
+    projectId: ObjectID,
+    kind: TwilioMessageKind,
+  ): Promise<ProjectDefaultTwilioConfigHealth | null> {
+    const config: Model | null = await this.findProjectDefaultForKind({
+      projectId: projectId,
+      kind: kind,
+      select: {
+        ...PROJECT_DEFAULT_TWILIO_CONFIG_SELECT,
+        sendingHealth: true,
+      },
+    });
+
+    if (!config) {
+      return null;
+    }
+
+    let twilioConfig: TwilioConfig | undefined = undefined;
+
+    try {
+      twilioConfig = this.toTwilioConfig(config, kind);
+    } catch {
+      return null;
+    }
+
+    if (!twilioConfig) {
+      return null;
+    }
+
+    return {
+      config: twilioConfig,
+      health: ProjectSendingHealthUtil.readHealth(config.sendingHealth),
+    };
+  }
+
+  /*
+   * The project's default for a kind of message: the config that is the
+   * default for that kind, else the one that is the project default.
+   */
+  private async findProjectDefaultForKind(data: {
+    projectId: ObjectID;
+    kind: TwilioMessageKind;
+    select: Select<Model>;
+  }): Promise<Model | null> {
+    return (
+      (await this.findProjectDefault({
+        projectId: data.projectId,
+        defaultColumn: TwilioConfigDefaults.getDefaultColumn(data.kind),
+        select: data.select,
+      })) ||
+      (await this.findProjectDefault({
+        projectId: data.projectId,
+        defaultColumn: "isProjectDefault",
+        select: data.select,
+      }))
+    );
+  }
+
   // The project's first config (by when it was made) that is a default of this kind.
   private async findProjectDefault(data: {
     projectId: ObjectID;
     defaultColumn: "isProjectDefault" | TwilioConfigDefaultColumn;
+    select: Select<Model>;
   }): Promise<Model | null> {
     return await this.findOneBy({
       query: {
         projectId: data.projectId,
         [data.defaultColumn]: true,
       },
-      select: PROJECT_DEFAULT_TWILIO_CONFIG_SELECT,
+      select: data.select,
       sort: {
         createdAt: SortOrder.Ascending,
       },
@@ -892,6 +1027,8 @@ export class Service extends DatabaseService<Model> {
       secondaryPhoneNumbers: TwilioPhoneNumbers.parseList(
         projectCallSmsConfig.twilioSecondaryPhoneNumbers,
       ),
+      // Which config it is, so how its sends go is written on it (#12937).
+      projectCallSmsConfigId: projectCallSmsConfig.id,
     };
 
     // Left out for calls and SMS, as on every config before the choice.

@@ -83,6 +83,24 @@ jest.mock(
   },
 );
 
+// This server's own release, which a global Runner's is compared with (#12963).
+let mockAppVersion: string = "14.0.108";
+
+jest.mock("../../../UI/Config", () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    "../../../UI/Config",
+  ) as Record<string, unknown>;
+  const mocked: Record<string, unknown> = { ...actual, __esModule: true };
+
+  Object.defineProperty(mocked, "AppVersion", {
+    get: (): string => {
+      return mockAppVersion;
+    },
+  });
+
+  return mocked;
+});
+
 jest.mock("../../../UI/Utils/API/API", () => {
   return {
     __esModule: true,
@@ -103,6 +121,8 @@ jest.mock("../../../UI/Utils/API/API", () => {
 import SettingsGlobalRunners, {
   GLOBAL_RUNNER_CODE_FIXES_COPY,
   GLOBAL_RUNNER_CODE_FIXES_SWITCH,
+  GLOBAL_RUNNER_RELEASE_COPY,
+  GLOBAL_RUNNER_RELEASE_TEST_ID,
   GLOBAL_RUNNER_SANDBOX_COPY,
   GLOBAL_RUNNER_SANDBOX_SHORTFALL_TEST_ID,
   GLOBAL_RUNNER_STATUS_COLUMN_MAX_WIDTH_CLASS_NAME,
@@ -162,6 +182,7 @@ function globalRunner(lastAlive?: Date): Runner {
 beforeEach(() => {
   // Everyone in the admin dashboard is a master admin.
   localStorage.setItem("is_master_admin", "true");
+  mockAppVersion = "14.0.108";
   rows = [globalRunner()];
   listCalls = [];
   created = [];
@@ -677,6 +698,106 @@ describe("Admin Dashboard -> Settings -> Global Runners", () => {
       expect(Object.keys(GLOBAL_RUNNER_SANDBOX_COPY).sort()).toEqual(
         Object.values(GlobalRunnerSandboxShortfall).sort(),
       );
+    });
+
+    // Its release (#12963), with the releases as values no translation writes out.
+    test.each(LANGUAGES)(
+      "%s words the release lines, with their placeholders",
+      (language: string) => {
+        const words: Record<string, unknown> = read(language);
+
+        for (const sentence of Object.values(GLOBAL_RUNNER_RELEASE_COPY)) {
+          const worded: unknown = words[sentence];
+
+          expect(typeof worded).toBe("string");
+
+          if (language === "en") {
+            expect(worded).toBe(sentence);
+          }
+
+          for (const placeholder of ["{{version}}", "{{serverVersion}}"]) {
+            expect((worded as string).split(placeholder).length).toBe(
+              sentence.split(placeholder).length,
+            );
+          }
+        }
+      },
+    );
+  });
+
+  /*
+   * #12963: each global Runner's release, as it said on its heartbeat,
+   * under its status - and, when it is older than this server's own, in
+   * amber with what to do.
+   */
+  describe("a global Runner's release, under its status", () => {
+    function withRelease(agentVersion: string, lastAlive?: Date): Runner {
+      const runner: Runner = globalRunner(lastAlive);
+      runner.agentVersion = new Version(agentVersion);
+      return runner;
+    }
+
+    test("one level with the server says its release, in grey", async () => {
+      rows = [withRelease("14.0.108", new Date())];
+
+      await renderPage();
+
+      const line: HTMLElement = await screen.findByTestId(
+        GLOBAL_RUNNER_RELEASE_TEST_ID,
+      );
+
+      expect(line).toHaveTextContent("Release 14.0.108");
+      expect(line.className).toContain("text-gray-500");
+      expect(document.body).toHaveTextContent(translate("common.connected"));
+    });
+
+    test("one older than the server says so, in amber, with what to do", async () => {
+      rows = [withRelease("14.0.90", new Date())];
+
+      await renderPage();
+
+      const line: HTMLElement = await screen.findByTestId(
+        GLOBAL_RUNNER_RELEASE_TEST_ID,
+      );
+
+      expect(line).toHaveTextContent(
+        "Release 14.0.90, older than this server's 14.0.108: pull its image again and restart it.",
+      );
+      expect(line.className).toContain("text-amber-700");
+    });
+
+    test("a server whose own release cannot be told says the Runner's alone", async () => {
+      mockAppVersion = "";
+      rows = [withRelease("14.0.90", new Date())];
+
+      await renderPage();
+
+      expect(
+        await screen.findByTestId(GLOBAL_RUNNER_RELEASE_TEST_ID),
+      ).toHaveTextContent(/^Release 14\.0\.90$/);
+    });
+
+    test("nothing for one that never heartbeated, or has not said its release", async () => {
+      rows = [withRelease("14.0.108")];
+
+      await renderPage();
+
+      expect(
+        await screen.findByText(
+          translate("pages.settings.globalRunners.neverConnected"),
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId(GLOBAL_RUNNER_RELEASE_TEST_ID)).toBeNull();
+      cleanup();
+
+      rows = [withRelease("1.0.0", new Date())];
+      listCalls = [];
+      await renderPage();
+
+      expect(
+        await screen.findByText(translate("common.connected")),
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId(GLOBAL_RUNNER_RELEASE_TEST_ID)).toBeNull();
     });
   });
 

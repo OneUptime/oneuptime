@@ -27,7 +27,39 @@ import LIMIT_MAX from "../Types/Database/LimitMax";
 import ObjectID from "../Types/ObjectID";
 import Port from "../Types/Port";
 import Hostname from "../Types/API/Hostname";
-import ConfigLogLevel from "./Types/ConfigLogLevel";
+import { cnameRecordTargetOf } from "../Types/CustomDomain/CnameRecordTarget";
+import ConfigLogLevel, {
+  CONFIG_LOG_LEVELS,
+  parseConfigLogLevel,
+} from "./Types/ConfigLogLevel";
+import ConfigLogFormat, {
+  CONFIG_LOG_FORMATS,
+  parseConfigLogFormat,
+} from "./Types/ConfigLogFormat";
+import { formatPlainLogLine } from "./Utils/LogLine";
+import {
+  SecretFileRead,
+  describeSecretFileRead,
+  readSecretsFromFiles,
+} from "./Utils/SecretFiles";
+
+/*
+ * Each secret can come from a file (#12881): with ENCRYPTION_SECRET_FILE set,
+ * ENCRYPTION_SECRET is that file's contents (Utils/SecretFiles). Read before
+ * every setting below, so they and every other read of process.env in this
+ * process get the file's value. Said as the process starts, whatever
+ * LOG_LEVEL is, as Logger cannot be imported here: in the shape of every
+ * other line, as LOG_FORMAT says (#12829).
+ */
+export const SecretFileReads: ReadonlyArray<SecretFileRead> =
+  readSecretsFromFiles(process.env);
+
+for (const secretFileRead of SecretFileReads) {
+  // eslint-disable-next-line no-console
+  console.log(
+    formatPlainLogLine("INFO", describeSecretFileRead(secretFileRead)),
+  );
+}
 
 export const getAllEnvVars: () => JSONObject = (): JSONObject => {
   return process.env;
@@ -124,19 +156,48 @@ const FRONTEND_ENV_ALLOW_PREFIXES: Array<string> = [
 
 /*
  * Whether this installation issues free (Let's Encrypt) certificates for its
- * custom domains: only with a Let's Encrypt account key. Self-hosted
- * installations that end TLS at their own proxy often have none, and there
- * a custom domain's HTTPS is the proxy's (or a certificate its owner
- * uploads) - so the Dashboard must not say "Issuing a free certificate"
- * about a verified domain for ever. The browser is told only whether there
- * is a key, as "true" or "false"; the key itself never leaves the server.
+ * custom domains: whenever it can order them, which takes a Let's Encrypt
+ * account key - one set in LETS_ENCRYPT_ACCOUNT_KEY, or the one OneUptime
+ * makes and keeps in PostgreSQL when PROVISION_SSL is on or
+ * CUSTOM_DOMAIN_CERTIFICATES=letsencrypt
+ * (GreenlockUtil.getOrCreateAcmeAccountKeyInBase64). Asking the variable
+ * alone said "no" on a Helm install with ssl.provision on, which orders and
+ * serves them all the same. Self-hosted installations that end TLS at their
+ * own proxy often have none of these, and there a custom domain's HTTPS is
+ * the proxy's (or a certificate its owner uploads) - so the Dashboard must
+ * not say "Issuing a free certificate" about a verified domain for ever. The
+ * browser is told only the answer, as "true" or "false"; the key itself
+ * never leaves the server.
  */
 export const CUSTOM_DOMAIN_FREE_CERTIFICATES_VARIABLE: string =
   "CUSTOM_DOMAIN_FREE_CERTIFICATES";
 
+/*
+ * CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the
+ * Helm chart) turns on free certificates for custom domains where OneUptime
+ * does not end TLS for its own address (PROVISION_SSL off: a proxy or load
+ * balancer of the operator's own does), without making a key by hand.
+ */
+export const LETS_ENCRYPT_CUSTOM_DOMAIN_CERTIFICATES: string = "letsencrypt";
+
+export const ordersCustomDomainCertificatesFromLetsEncrypt: (
+  value: string | undefined,
+) => boolean = (value: string | undefined): boolean => {
+  return (
+    (value || "").trim().toLowerCase() ===
+    LETS_ENCRYPT_CUSTOM_DOMAIN_CERTIFICATES
+  );
+};
+
 export const issuesFreeCustomDomainCertificates: () => boolean =
   (): boolean => {
-    return Boolean((process.env["LETS_ENCRYPT_ACCOUNT_KEY"] || "").trim());
+    return (
+      Boolean((process.env["LETS_ENCRYPT_ACCOUNT_KEY"] || "").trim()) ||
+      process.env["PROVISION_SSL"] === "true" ||
+      ordersCustomDomainCertificatesFromLetsEncrypt(
+        process.env["CUSTOM_DOMAIN_CERTIFICATES"],
+      )
+    );
   };
 
 export const getFrontendEnvVars: () => JSONObject = (): JSONObject => {
@@ -177,7 +238,8 @@ export const getFrontendEnvVars: () => JSONObject = (): JSONObject => {
 export interface EnvironmentConfigWarning {
   envVar: string;
   rawValue: string;
-  fallbackValue: number | null;
+  // What is used instead: a number, a word such as LOG_LEVEL's INFO, or nothing.
+  fallbackValue: number | string | null;
   reason: string;
   message: string;
 }
@@ -224,8 +286,9 @@ function recordEnvironmentConfigWarning(
      * StartServer also replays getEnvironmentConfigWarnings() through Logger
      * at boot.
      */
+    // In the shape of every other line: LOG_FORMAT's (#12829).
     // eslint-disable-next-line no-console
-    console.warn(warning.message);
+    console.warn(formatPlainLogLine("WARN", warning.message));
   }
 }
 
@@ -429,6 +492,21 @@ export const LetsEncryptNotificationEmail: Email = Email.fromString(
 export const LetsEncryptAccountKey: string =
   process.env["LETS_ENCRYPT_ACCOUNT_KEY"] || "";
 
+// CUSTOM_DOMAIN_CERTIFICATES=letsencrypt: see issuesFreeCustomDomainCertificates.
+export const CustomDomainCertificatesFromLetsEncrypt: boolean =
+  ordersCustomDomainCertificatesFromLetsEncrypt(
+    process.env["CUSTOM_DOMAIN_CERTIFICATES"],
+  );
+
+/*
+ * CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false: the owners of a project are not
+ * emailed when one of its custom domains' certificates is about to stop
+ * working for a cause of its own (#12983, CustomDomainCertificateNotices).
+ * On unless set to false; the project's Setup health says it either way.
+ */
+export const CustomDomainCertificateEmails: boolean =
+  process.env["CUSTOM_DOMAIN_CERTIFICATE_EMAILS"] !== "false";
+
 export const DatabasePort: Port = new Port(
   process.env["DATABASE_PORT"] || "5432",
 );
@@ -603,6 +681,10 @@ export const PostgresMigrationLockRetryTimeoutMs: number = parseIntEnvVar(
  *
  * 0 does not wait: the process logs which migrations are missing and starts
  * on the schema it finds, as it did before this setting existed.
+ *
+ * A process that applies them itself waits as long for its turn while
+ * another one applies them (Postgres/SchemaMigrationRunnerLock.ts); there 0
+ * means the 15 minutes, as it cannot start without them.
  */
 export const PostgresMigrationWaitTimeoutMs: number =
   parseNonNegativeIntegerFromEnv(
@@ -772,6 +854,32 @@ export const EncryptionSecret: ObjectID = new ObjectID(
 );
 
 /*
+ * Start even though the database's key check says ENCRYPTION_SECRET is not
+ * the key the database was encrypted with (#12874, EncryptionKeyCheck).
+ * Without it, OneUptime stops at boot instead. Meant for as long as it takes
+ * to find the right key: meanwhile stored credentials read as empty, and
+ * what OneUptime writes is encrypted with the wrong key.
+ */
+export const AllowEncryptionSecretMismatch: boolean =
+  (process.env["ALLOW_ENCRYPTION_SECRET_MISMATCH"] || "")
+    .trim()
+    .toLowerCase() === "true";
+
+/*
+ * The ENCRYPTION_SECRET a rotation replaces (#12875), while it is under way:
+ * OneUptime reads what either key encrypted, finds a hash either key made,
+ * and writes with ENCRYPTION_SECRET only. Null when unset or empty
+ * (Encryption.getPreviousSecret also takes one equal to ENCRYPTION_SECRET for
+ * none). Set by npm run rotate-encryption-secret, or the Helm chart's
+ * encryptionSecretRotation.previousSecret.
+ */
+export const EncryptionSecretPrevious: ObjectID | null = process.env[
+  "ENCRYPTION_SECRET_PREVIOUS"
+]
+  ? new ObjectID(process.env["ENCRYPTION_SECRET_PREVIOUS"])
+  : null;
+
+/*
  * The ENCRYPTION_SECRET values that ship in this repository, and are therefore
  * as public as the source tree itself.
  *
@@ -843,7 +951,7 @@ export const IsEncryptionSecretInsecure: boolean = ((): boolean => {
  * exported and the process entrypoint emits it.
  */
 export const EncryptionSecretWarning: string | null = IsEncryptionSecretInsecure
-  ? 'ENCRYPTION_SECRET is unset or still one of the placeholder values shipped in this repository ("secret", or the "please-change-this-to-random-value" that config.example.env sets). Every encrypted database column (integration tokens, SMTP credentials, on-call calendar feed tokens) is protected only by a key that is public in the OneUptime repository. Set ENCRYPTION_SECRET to a long random value in config.env (or the Helm chart) before storing anything sensitive. Note that changing it later makes values encrypted with the old key unreadable. Sign-in and other tokens are not signed with it: until it is set, OneUptime signs them with a random key it generated for this installation and keeps in the database.'
+  ? 'ENCRYPTION_SECRET is unset or still one of the placeholder values shipped in this repository ("secret", or the "please-change-this-to-random-value" that config.example.env sets). Every encrypted database column (integration tokens, SMTP credentials, on-call calendar feed tokens) is protected only by a key that is public in the OneUptime repository. Set ENCRYPTION_SECRET to a long random value in config.env (or the Helm chart) before storing anything sensitive. Once anything is stored, rotate it with npm run rotate-encryption-secret (Docker Compose) or the rotation Job (Kubernetes): changing the value alone makes values encrypted with the old key unreadable. Sign-in and other tokens are not signed with it: until it is set, OneUptime signs them with a random key it generated for this installation and keeps in the database.'
   : null;
 
 export const OpenSourceDeploymentWebhookUrl: string =
@@ -1414,9 +1522,8 @@ export const DatabaseMaxQueueJobConnections: number =
  * When "false", this process does NOT run schema or data migrations on boot.
  * Set on runtime pods (app/worker/nginx) when a dedicated one-shot migrate Job
  * (App/Migrate.ts) owns migrations instead, so the fleet's many replicas never
- * run them — which keeps boot DDL off pooled connections and, since the data
- * migration runner no longer takes an advisory lock, is also what keeps two
- * replicas from running the same migration concurrently.
+ * run them — which keeps boot DDL off pooled connections, and the migrations'
+ * session-level advisory locks with it.
  *
  * Such a process still does not start on a schema older than its code: it
  * waits, in PostgresDatabase.connect(), for the schema migrations it knows to
@@ -1424,8 +1531,9 @@ export const DatabaseMaxQueueJobConnections: number =
  *
  * Default true preserves the original self-migrating-on-boot behavior used by
  * docker-compose and any deploy that does not run the migrate Job. Those
- * deployments DO run several unserialized runners, so data migrations must be
- * written to tolerate it (see Workers/Utils/DataMigration.ts).
+ * deployments can run several runners, which take turns: the schema, data and
+ * startup migrations each hold an advisory lock
+ * (Postgres/SchemaMigrationRunnerLock.ts, Workers/Utils/DataMigration.ts).
  */
 export const RunDatabaseMigrationsOnBoot: boolean =
   process.env["RUN_DATABASE_MIGRATIONS_ON_BOOT"] !== "false";
@@ -1434,11 +1542,20 @@ export const ClickhouseHost: Hostname = Hostname.fromString(
   process.env["CLICKHOUSE_HOST"] || "clickhouse",
 );
 
-export const StatusPageCNameRecord: string =
-  process.env["STATUS_PAGE_CNAME_RECORD"] || "";
+/*
+ * The address a custom domain points its CNAME record at: HOST's name in
+ * place of the placeholder config.example.env ships, when HOST is a domain
+ * name (Types/CustomDomain/CnameRecordTarget, #12849).
+ */
+export const StatusPageCNameRecord: string = cnameRecordTargetOf(
+  process.env["STATUS_PAGE_CNAME_RECORD"],
+  process.env["HOST"],
+);
 
-export const DashboardCNameRecord: string =
-  process.env["DASHBOARD_CNAME_RECORD"] || "";
+export const DashboardCNameRecord: string = cnameRecordTargetOf(
+  process.env["DASHBOARD_CNAME_RECORD"],
+  process.env["HOST"],
+);
 
 /*
  * What a form's own domain must point its CNAME record to, and the switch
@@ -1682,8 +1799,82 @@ export const GitSha: string = process.env["GIT_SHA"] || "unknown";
 
 export const AppVersion: string = process.env["APP_VERSION"] || "unknown";
 
-export const LogLevel: ConfigLogLevel =
-  (process.env["LOG_LEVEL"] as ConfigLogLevel) || ConfigLogLevel.INFO;
+/*
+ * LOG_LEVEL as people write it (#12873): `debug`, `Info`, ` WARN ` and
+ * `warning` name DEBUG, INFO, WARN and WARN. Unset or empty is INFO. Any
+ * other value is INFO too, and says so: once at boot, when StartServer
+ * replays the warnings (so the line is not printed here as well), and under
+ * Environment configuration on the Health page. Read as it was written,
+ * such a value matched no level and turned off every line, crashes
+ * included.
+ */
+const readLogLevel: () => ConfigLogLevel = (): ConfigLogLevel => {
+  const rawValue: string | undefined = process.env["LOG_LEVEL"];
+
+  if (rawValue === undefined || rawValue.trim() === "") {
+    return ConfigLogLevel.INFO;
+  }
+
+  const level: ConfigLogLevel | null = parseConfigLogLevel(rawValue);
+
+  if (level) {
+    return level;
+  }
+
+  const reason: string = `expected one of ${CONFIG_LOG_LEVELS.join(", ")}`;
+
+  recordEnvironmentConfigWarning(
+    {
+      envVar: "LOG_LEVEL",
+      rawValue,
+      fallbackValue: ConfigLogLevel.INFO,
+      reason,
+      message: `Invalid environment variable LOG_LEVEL="${rawValue}" (${reason}, in any case). Logging at INFO instead.`,
+    },
+    { logWarning: false },
+  );
+
+  return ConfigLogLevel.INFO;
+};
+
+export const LogLevel: ConfigLogLevel = readLogLevel();
+
+/*
+ * LOG_FORMAT (#12829): `text`, the default, or `json`, in any case and with
+ * any space around it. Unset or empty is text. Any other value is text too,
+ * and says so as LOG_LEVEL's does: once at boot, and under Environment
+ * configuration on the Health page.
+ */
+const readLogFormat: () => ConfigLogFormat = (): ConfigLogFormat => {
+  const rawValue: string | undefined = process.env["LOG_FORMAT"];
+
+  if (rawValue === undefined || rawValue.trim() === "") {
+    return ConfigLogFormat.TEXT;
+  }
+
+  const format: ConfigLogFormat | null = parseConfigLogFormat(rawValue);
+
+  if (format) {
+    return format;
+  }
+
+  const reason: string = `expected one of ${CONFIG_LOG_FORMATS.join(", ")}`;
+
+  recordEnvironmentConfigWarning(
+    {
+      envVar: "LOG_FORMAT",
+      rawValue,
+      fallbackValue: ConfigLogFormat.TEXT,
+      reason,
+      message: `Invalid environment variable LOG_FORMAT="${rawValue}" (${reason}, in any case). Logging as text instead.`,
+    },
+    { logWarning: false },
+  );
+
+  return ConfigLogFormat.TEXT;
+};
+
+export const LogFormat: ConfigLogFormat = readLogFormat();
 
 export const HttpProtocol: Protocol =
   process.env["HTTP_PROTOCOL"] === "https" ? Protocol.HTTPS : Protocol.HTTP;
@@ -2061,6 +2252,17 @@ export const DisableUpdateCheck: boolean =
  */
 export const DisableInstanceCheckIn: boolean =
   process.env["DISABLE_INSTANCE_CHECK_IN"] === "true";
+
+/*
+ * The URL a worker calls every minute while this OneUptime is well, so that
+ * someone outside it hears when it stops (#12784): an Incoming Request
+ * monitor's on OneUptime Cloud or another OneUptime, or any service that
+ * alerts when the calls stop. Empty: no call is made
+ * (Utils/InstanceHealth/SelfHeartbeat).
+ */
+export const SelfHeartbeatUrl: string = (
+  process.env["SELF_HEARTBEAT_URL"] || ""
+).trim();
 
 /*
  * On-call calendar feeds: the public, token-in-URL .ics endpoints that Google

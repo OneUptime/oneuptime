@@ -61,6 +61,7 @@ import {
   DataAttentionKind,
   DataCheckHealth,
   DataCheckHealthAnswer,
+  canDataCheckNeedAttention,
 } from "../../../../Types/DataObservability/DataObservabilityAttention";
 import { DataObservabilityAttribute } from "../../../../Types/DataObservability/DataObservabilityMetric";
 import { DataCheckAttribute } from "../../../../Types/DataObservability/DataCheckMetric";
@@ -69,6 +70,7 @@ import { DataProductStatus } from "../../../../Types/DataObservability/DataProdu
 import { DataReconciliationStatus } from "../../../../Types/DataObservability/DataReconciliation";
 import MonitorType from "../../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../../Types/ObjectID";
+import PositiveNumber from "../../../../Types/PositiveNumber";
 import Permission from "../../../../Types/Permission";
 import UserType from "../../../../Types/UserType";
 import {
@@ -266,6 +268,8 @@ let dataAlertRows: Array<StoredRow>;
 let monitors: Array<Monitor>;
 let alertReads: Array<{ query: Record<string, unknown> }>;
 let checkQueries: Array<Record<string, unknown>>;
+// The queries the checks were counted with (#12988).
+let checkCounts: Array<Record<string, unknown>>;
 let monitorQueries: Array<Record<string, unknown>>;
 
 function seed(): void {
@@ -577,6 +581,7 @@ function asRow(record: unknown): StoredRow {
 function stubServices(): void {
   alertReads = [];
   checkQueries = [];
+  checkCounts = [];
   monitorQueries = [];
 
   jest.spyOn(DataPipelineService, "findBy").mockImplementation((async () => {
@@ -590,6 +595,18 @@ function stubServices(): void {
     return checks.filter((check: DataCheck): boolean => {
       return matchesQuery(asRow(check), findBy.query);
     });
+  }) as never);
+
+  // The checks a person made, counted (#12988).
+  jest.spyOn(DataCheckService, "countBy").mockImplementation((async (countBy: {
+    query: Record<string, unknown>;
+  }) => {
+    checkCounts.push(countBy.query);
+    return new PositiveNumber(
+      checks.filter((check: DataCheck): boolean => {
+        return matchesQuery(asRow(check), countBy.query);
+      }).length,
+    );
   }) as never);
 
   jest.spyOn(DataProductService, "findBy").mockImplementation((async (findBy: {
@@ -853,26 +870,81 @@ describe("what needs someone, worst first", () => {
     expect(checkIds).not.toContain(CHECK_OFF);
   });
 
-  test("a reconciliation's own two checks are not read as checks of their own", async () => {
+  test("a reconciliation's own two checks are not read as checks of their own, nor counted", async () => {
     await read();
 
-    expect(checkQueries).toHaveLength(1);
-    expect(
-      rowMatchesWhere(
-        { dataReconciliationId: null },
-        {
-          dataReconciliationId: checkQueries[0]!["dataReconciliationId"],
-        },
-      ),
-    ).toBe(true);
-    expect(
-      rowMatchesWhere(
-        { dataReconciliationId: RECONCILIATION_DRIFTED },
-        {
-          dataReconciliationId: checkQueries[0]!["dataReconciliationId"],
-        },
-      ),
-    ).toBe(false);
+    // The checks with an alert, those whose last run failed (#12988), and the count of every one.
+    expect(checkQueries).toHaveLength(2);
+    expect(checkCounts).toHaveLength(1);
+
+    for (const query of [...checkQueries, ...checkCounts]) {
+      expect(
+        rowMatchesWhere(
+          { dataReconciliationId: null },
+          { dataReconciliationId: query["dataReconciliationId"] },
+        ),
+      ).toBe(true);
+      expect(
+        rowMatchesWhere(
+          { dataReconciliationId: RECONCILIATION_DRIFTED },
+          { dataReconciliationId: query["dataReconciliationId"] },
+        ),
+      ).toBe(false);
+    }
+  });
+
+  test("only the checks that can need someone are read - with an alert, or a last run that failed or errored - and every check a person made is counted (#12988)", async () => {
+    // A check with no alert whose last run went: passing to no one, failing to no one.
+    const QUIET: string = id("399");
+
+    checks.push(
+      model(DataCheck, {
+        _id: QUIET,
+        name: "quiet totals",
+        checkType: DataCheckType.Sum,
+        dataAssetId: new ObjectID(TABLE_CHECKED),
+        isEnabled: true,
+        lastRunAt: new Date(NOW.getTime() - HOUR),
+        lastRunStatus: "Ran",
+      }),
+    );
+
+    const attention: DataObservabilityAttention = await read();
+    const readIds: Array<string> = (
+      await Promise.all(
+        jest
+          .mocked(DataCheckService.findBy)
+          .mock.results.map((result: { value: unknown }) => {
+            return result.value as Promise<Array<DataCheck>>;
+          }),
+      )
+    )
+      .flat()
+      .map((check: DataCheck): string => {
+        return check.id!.toString();
+      });
+
+    expect(readIds).not.toContain(QUIET);
+
+    for (const check of checks) {
+      if (check.dataReconciliationId) {
+        continue;
+      }
+
+      expect({
+        check: check.name,
+        isRead: readIds.includes(check.id!.toString()),
+      }).toEqual({
+        check: check.name,
+        isRead: canDataCheckNeedAttention({
+          hasAlert: Boolean(check.monitorId),
+          lastRunStatus: check.lastRunStatus,
+        }),
+      });
+    }
+
+    // Still a check a person made: counted, never read.
+    expect(attention.checkCount).toBe(6);
   });
 
   test("the counts: failing checks, checks a person made (dbt's are dbt's), pipelines seen", async () => {

@@ -28,9 +28,9 @@
  *              page shows how it says so.
  *
  * Every read and write is recorded on window.__dataSecurityFixture:
- * getItemRequests, listRequests, countRequests, apiRequests, updates,
- * creates, and unhandled - anything the fixture does not model. The spec
- * asserts what it expects there.
+ * getItemRequests, listRequests, countRequests (a grouped count with its
+ * groupBy), apiRequests, updates, creates, and unhandled - anything the
+ * fixture does not model. The spec asserts what it expects there.
  */
 import React from "react";
 import { createRoot } from "react-dom/client";
@@ -107,6 +107,10 @@ import {
   DATA_SECURITY_FIELD_KEY,
   DATA_SECURITY_RESPONSE_FIELD_KEY,
 } from "Common/Types/CloudConnection/CloudConnectionCatalog";
+import {
+  COUNT_BY_GROUP_MAX_GROUPS,
+  parseCountByGroupColumns,
+} from "Common/Types/Database/CountByGroup";
 import {
   ALL_COMPLIANCE_FRAMEWORKS,
   COMPLIANCE_FRAMEWORK_INFO,
@@ -3023,6 +3027,64 @@ async function countOf(options) {
 
 ModelAPI.count = countOf;
 ModelAPI.getCount = countOf;
+
+/*
+ * A grouped count (POST <path>/count-by-group, #12436), which the Data
+ * Flows page reads each kind's number from in one read (#12442), as
+ * DatabaseService.countByGroup answers it: the records the query matches,
+ * grouped by the columns named - each group's values, null where a record
+ * holds none, and how many records hold them - the largest group first, at
+ * most COUNT_BY_GROUP_MAX_GROUPS of them. Columns it cannot group by are
+ * refused as the server refuses them (a BadDataException, 400).
+ */
+ModelAPI.countByGroup = async (options) => {
+  const modelName = tableName(options.modelType);
+  fixture.countRequests.push({
+    modelName,
+    query: serialize(options.query),
+    groupBy: serialize(options.groupBy),
+  });
+  if (isFailing) {
+    throw failedRead();
+  }
+  let columns;
+  try {
+    columns = parseCountByGroupColumns(options.groupBy);
+  } catch (error) {
+    throw new HTTPErrorResponse(400, { message: error.message }, {});
+  }
+  const known = knownTable(options.modelType, "countByGroup", {
+    query: serialize(options.query),
+    groupBy: columns,
+  });
+  const groups = new Map();
+  for (const record of known?.records || []) {
+    if (!matches(record, options.query)) {
+      continue;
+    }
+    const values = {};
+    for (const column of columns) {
+      const value = comparable(record[column]);
+      values[column] = value === undefined ? null : value;
+    }
+    const key = JSON.stringify(values);
+    const group = groups.get(key) || { values, count: 0 };
+    group.count += 1;
+    groups.set(key, group);
+  }
+  // The largest first; their values keep two of one size in order.
+  const largestFirst = [...groups.entries()]
+    .sort(([keyA, a], [keyB, b]) => {
+      return b.count - a.count || keyA.localeCompare(keyB);
+    })
+    .map(([, group]) => {
+      return group;
+    });
+  return {
+    groups: largestFirst.slice(0, COUNT_BY_GROUP_MAX_GROUPS),
+    hasMore: largestFirst.length > COUNT_BY_GROUP_MAX_GROUPS,
+  };
+};
 
 ModelAPI.updateById = async (options) => {
   const modelName = tableName(options.modelType);

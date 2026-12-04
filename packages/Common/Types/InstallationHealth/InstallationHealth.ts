@@ -25,6 +25,10 @@ import ProbeDevicePollCapacityUtil, {
   ProbeDevicePollCapacity,
   ProbeDevicePollCapacityVerdict,
 } from "../Probe/ProbeDevicePollCapacity";
+import GlobalRunnerHeartbeatsUtil, {
+  GlobalRunnerHeartbeat,
+  GlobalRunnerHeartbeats,
+} from "../Runner/GlobalRunnerHeartbeats";
 import {
   ProbeFleetDiagnosticsSummary,
   ProbeFleetProbeDiagnostics,
@@ -32,15 +36,131 @@ import {
   ProbeReplicaIssueKind,
   readProbeConfigEnvPrefix,
 } from "../Probe/ProbeReplicaDiagnostics";
+import ReceivingHistoryUtil, {
+  NOT_RECEIVING_TIMES,
+  NOT_RECEIVING_WORDS,
+  NotReceivingVerdict,
+  RECEIVING_HISTORY_GUIDE,
+  ReceivingHistory,
+  TELEMETRY_LOST_WORDS,
+  TelemetryLostVerdict,
+} from "./ReceivingHistory";
+import { TelemetryIngestLossReason } from "../Telemetry/TelemetryIngestLossReason";
+import TelemetryRefusalsUtil, {
+  TELEMETRY_REFUSED_BATCHES,
+  TELEMETRY_REFUSED_LIMIT,
+  TELEMETRY_REFUSED_MORE_PROJECTS,
+  TELEMETRY_REFUSED_PROJECTS_PATH,
+  TelemetryRefusedAllVerdict,
+  VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
+  getTelemetryRefusedProjectPath,
+} from "./TelemetryRefusals";
+import {
+  TelemetryIngestRefusals,
+  TelemetryIngestRefusedProject,
+} from "../Telemetry/TelemetryIngestRefusals";
+import ClockSkewUtil, {
+  CLOCK_SKEW_BEHIND_WORDS,
+  CLOCK_SKEW_SECONDS,
+  CLOCK_SOURCE_NAMES,
+  ClockReading,
+  ClockSkewAmount,
+  ClockSkewVerdict,
+} from "./ClockSkew";
 import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
+import CustomChannelHealthUtil, {
+  CustomChannelHealthFact,
+} from "../CustomNotificationChannel/CustomChannelHealth";
+import QueueWorkersHealthUtil, {
+  INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
+  INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS,
+  INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,
+  INSTALLATION_HEALTH_SCHEDULED_JOBS,
+  InstallationHealthOwnChecks,
+  InstallationHealthQueue,
+  InstallationHealthQueueWorkers,
+  QueueWorkersVerdict,
+} from "./QueueWorkersHealth";
+import QueueJobFailuresHealthUtil, {
+  INSTALLATION_HEALTH_BACKGROUND_JOBS_FAILING_WORDS,
+  QueueJobFailureFindingWords,
+} from "./QueueJobFailuresHealth";
+import ScheduledJobsHealthUtil, {
+  INSTALLATION_HEALTH_SCHEDULED_JOB_FAILING_WORDS,
+  INSTALLATION_HEALTH_SCHEDULED_JOB_NOT_RUNNING_WORDS,
+  INSTALLATION_HEALTH_SCHEDULED_JOB_SKIPPED_WORDS,
+  InstallationHealthScheduledJobs,
+  ScheduledJobFindingWords,
+} from "./ScheduledJobsHealth";
+import SelfHeartbeatHealthUtil, {
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
+  InstallationHealthSelfHeartbeat,
+  SelfHeartbeatAttempt,
+} from "./SelfHeartbeatHealth";
 import ServerSetupChecklistUtil, {
+  ServerInstallKind,
   ServerSetupCheckDefinition,
+  ServerSetupCheckId,
   ServerSetupCheckResult,
   ServerSetupCheckTier,
   ServerSetupChecklistAnswer,
   ServerSetupStatus,
   SERVER_SETUP_ADMIN_PATHS,
+  SERVER_SETUP_GUIDES,
 } from "../ServerSetup/ServerSetupChecklist";
+import { CertificateOrderFailureCause } from "../CustomDomain/CertificateOrderFailureCause";
+import TlsCertificateGroupsUtil, {
+  TlsCertificateGroups,
+} from "./TlsCertificateGroups";
+import {
+  ServedCertificateFact,
+  ServedCertificateState,
+} from "./ServedCertificate";
+import WorkspaceAppHealthUtil, {
+  WORKSPACE_APP_PROBLEM_WORDS,
+  WORKSPACE_APPS_TITLE,
+  WorkspaceAppFinding,
+  WorkspaceAppProblem,
+} from "../Workspace/WorkspaceAppHealth";
+import {
+  InstallKindWords,
+  getInstallKindWords,
+  readServerInstallKind,
+} from "./InstallKindWords";
+import {
+  InstallationHealthMigrateJob,
+  MigrationFixOn,
+  getMigrationFixOn,
+} from "./MigrateJob";
+import {
+  ProbeFixWords,
+  ProbeHelmDeploymentRunning,
+  getDevicePollFixOnDeployment,
+  getInvertedBatchingFixOnDeployment,
+  getProbeFixOnDeployment,
+} from "./ProbeFixOnDeployment";
+import {
+  INSTALLATION_HEALTH_QUEUE_WAITED_WORDS,
+  QueueBehind,
+  QueueWaitReading,
+  getQueueBacklogFix,
+  getQueuesBehind,
+  getQueuesWaitRead,
+} from "./QueueBacklog";
+import { QueueJobsRunBy } from "../InstanceCapacity/QueueWait";
+import { InstallationHealthAddressMismatch } from "./OpenedAddress";
+import RealtimeConnectionErrorsUtil, {
+  REALTIME_PATH,
+  RealtimeConnectionErrorCounts,
+  RealtimeConnectionErrorKind,
+} from "../Realtime/RealtimeConnectionErrors";
+import NetworkCheckUtil, {
+  NetworkCheckHostResult,
+  NetworkCheckOutcome,
+  NetworkCheckResult,
+  NetworkCheckService,
+} from "./NetworkCheck";
+import InstallationHealthSetupReason from "./InstallationHealthSetupReason";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -52,7 +172,22 @@ import ServerSetupChecklistUtil, {
  *   - PostgreSQL, ClickHouse and Valkey answer;
  *   - the database migrations have all run, and none failed;
  *   - ClickHouse's disks have room;
- *   - the background queues are moving;
+ *   - the background queues are moving: a server takes jobs from each, its
+ *     scheduled jobs are on time, and OneUptime's own checks - master
+ *     admins' alerts, the capacity emails - ran lately (#12927,
+ *     QueueWorkersHealth);
+ *   - each scheduled job runs, and its runs do not keep failing or being
+ *     skipped (#12929, ScheduledJobsHealth);
+ *   - no queue's jobs keep failing: ten failures in the last 15 minutes,
+ *     counted by job name (#12932, QueueJobFailuresHealth);
+ *   - the heartbeat someone outside watches, where one is set up, reached
+ *     its URL (#12784, SelfHeartbeatHealth);
+ *   - no telemetry OneUptime accepted was lost, and it was receiving, in
+ *     the last day (#12761, ReceivingHistory);
+ *   - it refuses no telemetry now for the telemetry queue's sake: neither
+ *     every project's nor one project's flood (#12764, TelemetryRefusals);
+ *   - the clock of the app that checked agrees with each datastore's it
+ *     reaches (#12781, ClockSkew);
  *   - the global probes keep up: none is behind, its monitors checked or
  *     its network devices polled later than their interval (#9488, #9499,
  *     Types/Probe/ProbeBehind), with how far behind (#11543) - and, for one
@@ -60,10 +195,14 @@ import ServerSetupChecklistUtil, {
  *   - the App replicas hand the probes their work: none answers most probe
  *     requests for it busy (#11323, Types/Probe/ProbeWorkRefusals). While
  *     one does, a probe that is behind is not told to be resized;
+ *   - the global Runners heartbeat: none has been silent for the alive
+ *     window (#12963, Types/Runner/GlobalRunnerHeartbeats);
  *   - the version, against the latest release;
  *   - the server setup checklist (#6824): email, HTTPS, sign-ups, SMS and
  *     calls, probes, backups, update checks. Its words are reused here, so
- *     the checklist and this list never say a thing two ways.
+ *     the checklist and this list never say a thing two ways;
+ *   - the Slack and Microsoft Teams apps the server runs with (#12944,
+ *     Types/Workspace/WorkspaceAppHealth): each problem, with its fix.
  *
  * Beside the findings, the answer says which products the server switches
  * off (#7481): facts a terminal prints, not faults.
@@ -122,6 +261,54 @@ export enum InstallationHealthFindingId {
   MigrationsPending = "migrations-pending",
   ClickhouseDisk = "clickhouse-disk",
   QueueBacklog = "queue-backlog",
+  // A queue whose jobs keep failing: ten failures or more in the last 15 minutes (#12932).
+  BackgroundJobsFailing = "background-jobs-failing",
+  /*
+   * Queues no server takes jobs from (#12927): one finding naming them,
+   * something to fix when paging or notifications stop.
+   */
+  NoQueueWorkers = "no-queue-workers",
+  // Scheduled jobs overdue in a queue a server may still be connected to (#12927).
+  ScheduledJobsOverdue = "scheduled-jobs-overdue",
+  // Scheduled jobs that have not started for three of their intervals (#12929).
+  ScheduledJobNotRunning = "scheduled-job-not-running",
+  // Scheduled jobs whose last runs failed in a row (#12929).
+  ScheduledJobFailing = "scheduled-job-failing",
+  // Scheduled jobs whose last runs were skipped in a row, their previous run still going (#12929).
+  ScheduledJobSkipped = "scheduled-job-skipped",
+  // OneUptime's own checks - master admins' alerts, capacity emails - have not run lately (#12927).
+  OwnChecksNotRunning = "own-checks-not-running",
+  // The heartbeat URL did not take the last heartbeat (#12784).
+  SelfHeartbeatNotTaken = "self-heartbeat-not-taken",
+  /*
+   * Telemetry OneUptime accepted and then lost in the last day (#12761):
+   * "telemetry-lost-<reason>" (TelemetryIngestLossReason), one finding a
+   * reason; "telemetry-lost" for a loss recorded before the reasons were.
+   */
+  TelemetryLost = "telemetry-lost",
+  // A time OneUptime was not receiving in the last day, or one going on (#12761).
+  NotReceiving = "not-receiving",
+  // The record of both could not be read, so neither was checked.
+  ReceivingUnchecked = "receiving-unchecked",
+  /*
+   * Telemetry OneUptime refuses now for the telemetry queue's sake (#12764,
+   * TelemetryRefusals): every project's while the Valkey that holds the
+   * queue is too full; one project's signal while too much of it waits -
+   * "telemetry-refused-project-<project id>-<signal>", one finding a
+   * refused signal - and how many more projects are refused than are named.
+   */
+  TelemetryRefusedAll = "telemetry-refused-all",
+  TelemetryRefusedProject = "telemetry-refused-project",
+  TelemetryRefusedMoreProjects = "telemetry-refused-more-projects",
+  // What the processes that take telemetry refuse could not be read.
+  TelemetryRefusedUnchecked = "telemetry-refused-unchecked",
+  /*
+   * The clock of the app that checked and a datastore's, apart by more than
+   * CLOCK_SKEW_WARN_MS (#12781, ClockSkew): the pair furthest apart.
+   */
+  ClockSkew = "clock-skew",
+  // No datastore's clock could be read, so none was compared.
+  ClockSkewUnchecked = "clock-skew-unchecked",
   /*
    * A global probe that is behind: its finding's id is this and the
    * probe's id ("global-probe-behind-<id>"), one finding a probe.
@@ -133,6 +320,11 @@ export enum InstallationHealthFindingId {
    */
   GlobalProbeDevicesBehind = "global-probe-devices-behind",
   /*
+   * A global Runner that has not heartbeated for the alive window (#12963):
+   * "global-runner-silent-<id>", one finding a Runner.
+   */
+  GlobalRunnerSilent = "global-runner-silent",
+  /*
    * App replicas that answer most of the probes' requests for work busy
    * (#11323): one finding, naming them.
    */
@@ -142,6 +334,34 @@ export enum InstallationHealthFindingId {
   ProbePlaywrightUnavailable = "probe-playwright-unavailable",
   ProbeReplicaDegraded = "probe-replica-degraded",
   SharedVisitorAddresses = "shared-visitor-addresses",
+  /*
+   * The Admin Dashboard opened at another address than HTTP_PROTOCOL://HOST
+   * (#12777, OpenedAddress): only in the answer to the Admin Dashboard's
+   * GET, which says where it was opened, and in the card itself.
+   */
+  AddressMismatch = "address-mismatch",
+  /*
+   * Live updates, tested from the admin's browser (#12776,
+   * LiveUpdatesCheck): made by the Admin Dashboard only, never the server.
+   */
+  LiveUpdatesWebSocketBlocked = "live-updates-websocket-blocked",
+  LiveUpdatesCutOff = "live-updates-cut-off",
+  LiveUpdatesUnreachable = "live-updates-unreachable",
+  /*
+   * Live updates connections the App servers refused in the last hour
+   * (#12776, Types/Realtime/RealtimeConnectionErrors).
+   */
+  RealtimeConnectionErrors = "realtime-connection-errors",
+  /*
+   * What the last Network check found (#12778, NetworkCheck): names that do
+   * not resolve, a host that cannot be connected to, a certificate that is
+   * not trusted, a proxy that does not open the way. A host's own carries
+   * `-<service>-<host>-<port>`.
+   */
+  NetworkDnsFailed = "network-dns-failed",
+  NetworkUnreachable = "network-unreachable",
+  NetworkTlsFailed = "network-tls-failed",
+  NetworkProxyFailed = "network-proxy-failed",
   InsecureTlsBypass = "insecure-tls-bypass",
   ShippedEncryptionSecret = "shipped-encryption-secret",
   /*
@@ -150,11 +370,55 @@ export enum InstallationHealthFindingId {
    * them. Scripts/Install/ChangedDefaults.js names this id.
    */
   TelemetryFireAndForget = "telemetry-fire-and-forget",
+  /*
+   * ENCRYPTION_SECRET is not the key the database was encrypted with
+   * (#12874): its key check, or a sample of its values, does not decrypt.
+   */
+  EncryptionSecretMismatch = "encryption-secret-mismatch",
+  // The key check could not be read: said, never taken for a match.
+  EncryptionSecretUnchecked = "encryption-secret-unchecked",
   InvalidEnvironmentConfig = "invalid-environment-config",
   TlsCertificateExpiry = "tls-certificate-expiry",
+  /*
+   * Custom domains whose certificates fail to renew for a cause OneUptime
+   * recorded (#12969): one finding for those only their projects can fix,
+   * one for those failing for a cause on this server's side, each domain
+   * linking its project.
+   */
+  TlsCustomDomainCertificates = "tls-custom-domain-certificates",
+  TlsCustomDomainCertificatesServer = "tls-custom-domain-certificates-server",
+  /*
+   * The certificate people get at HOST, read from the server itself
+   * (#12970): whoever ends TLS - OneUptime's ingress, a proxy, a load
+   * balancer, cert-manager.
+   */
+  TlsServedCertificate = "tls-served-certificate",
+  /*
+   * Certificates projects uploaded for their custom domains that expire
+   * within UPLOADED_CERTIFICATE_ADMIN_WARNING_DAYS, or have (#12972), by
+   * project.
+   */
+  UploadedCertificatesExpiring = "uploaded-certificates-expiring",
   EnterpriseLicenseExpiring = "enterprise-license-expiring",
   ExtendedSendingChannelFailing = "extended-sending-channel-failing",
+  /*
+   * A custom notification channel whose pages fail (#12943):
+   * "custom-channel-failing-<id>", one finding a channel.
+   */
+  CustomChannelFailing = "custom-channel-failing",
+  /*
+   * The Slack or Microsoft Teams app the server runs with, refused or set
+   * up in part (#12944): "workspace-app-failing-<app>-<problem>", one
+   * finding a problem.
+   */
+  WorkspaceAppFailing = "workspace-app-failing",
   UpdateAvailable = "update-available",
+  /*
+   * A check whose own read failed, so it could not run (#12759): its
+   * finding's id is this and the check's ("unchecked-clickhouse-disk"),
+   * one finding a check.
+   */
+  Unchecked = "unchecked",
 }
 
 // What was looked at, so a reader can say what an empty list covers.
@@ -169,14 +433,205 @@ export enum InstallationHealthCheck {
   Migrations = "migrations",
   ClickhouseDisk = "clickhouse-disk",
   Queues = "queues",
+  /*
+   * Whether a server takes jobs from every queue and its scheduled jobs are
+   * on time (#12927): listed only when both were read for every queue, as
+   * they are not where Valkey refuses CLIENT LIST.
+   */
+  QueueWorkers = "queue-workers",
+  /*
+   * Whether each scheduled job runs, and how its runs end (#12929): listed
+   * only when the records of their runs were read.
+   */
+  ScheduledJobs = "scheduled-jobs",
+  /*
+   * Whether any queue's jobs keep failing (#12932): listed only when each
+   * queue's failures were read.
+   */
+  QueueJobFailures = "queue-job-failures",
+  // Whether OneUptime's own checks ran lately (#12927): listed only when read.
+  OwnChecks = "own-checks",
+  // Whether the heartbeat someone outside watches was taken (#12784), where one is sent.
+  SelfHeartbeat = "self-heartbeat",
+  // Live updates connections the App servers refused (#12776).
+  RealtimeConnections = "realtime-connections",
+  Receiving = "receiving",
+  TelemetryRefusals = "telemetry-refusals",
+  Clocks = "clocks",
   GlobalProbes = "global-probes",
   ProbeFleet = "probe-fleet",
+  // Whether people sign in from one private proxy address (TRUSTED_PROXY_HOPS).
+  SharedVisitorAddresses = "shared-visitor-addresses",
+  // Whether the global Runners heartbeat (#12963): listed only when read.
+  GlobalRunners = "global-runners",
   RuntimeConfig = "runtime-config",
   TlsCertificates = "tls-certificates",
   EnterpriseLicense = "enterprise-license",
   ExtendedSendingChannels = "extended-sending-channels",
+  CustomChannels = "custom-channels",
   Version = "version",
   ServerSetup = "server-setup",
+}
+
+/*
+ * Each check's name, as a reader lists the checks that could not run
+ * (#12759): the title of its findings, where it has some.
+ */
+export const INSTALLATION_HEALTH_CHECK_TITLES: Readonly<
+  Record<InstallationHealthCheck, string>
+> = {
+  [InstallationHealthCheck.Postgres]: translationKey("PostgreSQL"),
+  [InstallationHealthCheck.Clickhouse]: translationKey("ClickHouse"),
+  [InstallationHealthCheck.Valkey]: translationKey("Valkey"),
+  [InstallationHealthCheck.QueueValkey]: translationKey("Queue Valkey"),
+  [InstallationHealthCheck.ValkeyHealth]: translationKey("Valkey health"),
+  [InstallationHealthCheck.PostgresHealth]: translationKey("PostgreSQL health"),
+  [InstallationHealthCheck.ClickhouseHealth]:
+    translationKey("ClickHouse health"),
+  [InstallationHealthCheck.Migrations]: translationKey("Database migrations"),
+  [InstallationHealthCheck.ClickhouseDisk]: translationKey("ClickHouse disk"),
+  [InstallationHealthCheck.Queues]: translationKey("Background jobs"),
+  [InstallationHealthCheck.QueueWorkers]: translationKey("Queue workers"),
+  [InstallationHealthCheck.ScheduledJobs]: translationKey("Scheduled jobs"),
+  /*
+   * Not its finding's "Background jobs", which names the Queues check: the
+   * title of the card that lists the jobs that failed (#12932).
+   */
+  [InstallationHealthCheck.QueueJobFailures]: translationKey(
+    "Background jobs that failed",
+  ),
+  [InstallationHealthCheck.OwnChecks]: translationKey("OneUptime's own checks"),
+  [InstallationHealthCheck.SelfHeartbeat]: translationKey("Heartbeat"),
+  [InstallationHealthCheck.RealtimeConnections]: translationKey("Live updates"),
+  [InstallationHealthCheck.Receiving]: translationKey(
+    "Downtime and lost telemetry",
+  ),
+  [InstallationHealthCheck.TelemetryRefusals]:
+    translationKey("Telemetry refusals"),
+  [InstallationHealthCheck.Clocks]: translationKey("Clock comparison"),
+  [InstallationHealthCheck.GlobalProbes]: translationKey("Global probes"),
+  [InstallationHealthCheck.ProbeFleet]: translationKey("Probe replica health"),
+  [InstallationHealthCheck.SharedVisitorAddresses]: translationKey(
+    "Shared visitor address",
+  ),
+  [InstallationHealthCheck.GlobalRunners]: translationKey("Global Runners"),
+  [InstallationHealthCheck.RuntimeConfig]: translationKey(
+    "Environment configuration",
+  ),
+  [InstallationHealthCheck.TlsCertificates]: translationKey("TLS certificate"),
+  [InstallationHealthCheck.EnterpriseLicense]:
+    translationKey("Enterprise license"),
+  [InstallationHealthCheck.ExtendedSendingChannels]:
+    translationKey("Messaging channel"),
+  [InstallationHealthCheck.CustomChannels]: translationKey("Custom channel"),
+  [InstallationHealthCheck.Version]: translationKey("Version"),
+  [InstallationHealthCheck.ServerSetup]: translationKey("Server setup"),
+};
+
+/*
+ * A CHECK THAT COULD NOT RUN (#12759), AND WHY.
+ *
+ * A reader that fails answers its fallback, so one datastore down never
+ * hides the rest - and its fallback says nothing, which read as all right.
+ * So each check that could not run is named in the answer's `unchecked`,
+ * with why, and left out of `checked`; and no reader says everything looks
+ * right while one is. A check whose own read failed is a finding too,
+ * worth a look, so the gap shows wherever findings do - in an older
+ * `npm run doctor` as well. One left out because a datastore it needs does
+ * not answer is not: that datastore's finding says so, and fixing it is
+ * the fix.
+ */
+export enum InstallationHealthUncheckedReason {
+  // Its read failed: `error` says how.
+  Failed = "failed",
+  // It needs a datastore that does not answer: `datastore` names it.
+  DatastoreDown = "datastore-down",
+  // Valkey did not list its connections (CLIENT LIST): who works the queues is not known.
+  ConnectionsUnlisted = "connections-unlisted",
+  // Some ClickHouse replicas did not answer: `replicas` names them.
+  ReplicasUnanswered = "replicas-unanswered",
+  // Its read did not answer within its deadline (#12760): `seconds` says how long it had.
+  TimedOut = "timed-out",
+}
+
+// Why a check could not run, in English with {{placeholders}}.
+export const INSTALLATION_HEALTH_UNCHECKED_WORDS: Readonly<
+  Record<InstallationHealthUncheckedReason, string>
+> = {
+  [InstallationHealthUncheckedReason.Failed]: translationKey(
+    "Could not be checked: {{error}}",
+  ),
+  [InstallationHealthUncheckedReason.DatastoreDown]: translationKey(
+    "Could not be checked, as {{datastore}} does not answer.",
+  ),
+  [InstallationHealthUncheckedReason.ConnectionsUnlisted]: translationKey(
+    "Could not be checked: Valkey did not list its connections (CLIENT LIST), so whether a server takes jobs from each queue is not known. Some managed Valkey and Redis services never list them.",
+  ),
+  [InstallationHealthUncheckedReason.ReplicasUnanswered]: translationKey(
+    "Could not be checked on {{replicas}}, which did not answer.",
+  ),
+  [InstallationHealthUncheckedReason.TimedOut]: translationKey(
+    "Could not be checked: no answer within {{seconds}}.",
+  ),
+};
+
+// The fix of a check whose own read failed, of one that some ClickHouse replicas did not answer, and of one that ran out of time.
+export const INSTALLATION_HEALTH_UNCHECKED_FIX: Readonly<{
+  failed: string;
+  replicasUnanswered: string;
+  timedOut: string;
+}> = {
+  failed: translationKey(
+    "Read the app's log for the reason, then check again.",
+  ),
+  replicasUnanswered: translationKey(
+    "Check that every ClickHouse replica is running, and read its log for the reason.",
+  ),
+  timedOut: translationKey(
+    "Check that the datastores it reads are not overloaded, then check again.",
+  ),
+};
+
+// A check that could not run, and why, as the server read it.
+export interface InstallationHealthUncheckedFact {
+  check: InstallationHealthCheck;
+  reason: InstallationHealthUncheckedReason;
+  // Failed: the first line of what failed, without secrets.
+  error?: string | undefined;
+  // DatastoreDown: the datastore, by its check (Postgres, Clickhouse, Valkey, QueueValkey).
+  datastore?: InstallationHealthCheck | undefined;
+  // ReplicasUnanswered: the replicas, by host, or how many of how many.
+  replicas?: Array<string> | undefined;
+  // TimedOut: the seconds its read had.
+  seconds?: number | undefined;
+}
+
+/*
+ * A datastore that did not answer its ping within its deadline, and the
+ * seconds it had (#12760): it does not answer, and its finding says it was
+ * too slow, as one that takes connections and hangs is.
+ */
+export interface InstallationHealthSlowPing {
+  check: InstallationHealthCheck;
+  seconds: number;
+}
+
+/*
+ * A check that could not run, in the answer: its name and why, in English
+ * with {{placeholders}} for the Admin Dashboard to translate, and filled
+ * for a terminal.
+ */
+export interface InstallationHealthUnchecked {
+  check: InstallationHealthCheck;
+  title: string;
+  words: string;
+  values: Record<string, string>;
+  /*
+   * A count the Admin Dashboard writes in its reader's plural, as a
+   * finding's (#12760): `values` has it in English. Left out without one.
+   */
+  plurals?: Record<string, InstallationHealthPlural> | undefined;
+  sentence: string;
 }
 
 // The Admin Dashboard pages the findings are fixed on.
@@ -185,36 +640,119 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   redis: string;
   clickhouse: string;
   queues: string;
+  overview: string;
+  capacity: string;
+  scheduledJobs: string;
   migrations: string;
   probes: string;
+  globalRunners: string;
   host: string;
+  projects: string;
   license: string;
   whatsapp: string;
   telegram: string;
+  customChannels: string;
   setup: string;
 } = {
   postgres: "/admin/health/postgres",
   redis: "/admin/health/redis",
   clickhouse: "/admin/health/clickhouse",
   queues: "/admin/health/queues",
+  /*
+   * Where a queue's findings link on the Community Edition, which has no
+   * Background Queues page (#12932): the overview lists the jobs that
+   * failed, Capacity how long jobs wait.
+   */
+  overview: "/admin/health",
+  capacity: "/admin/health/capacity",
+  // Every scheduled job and how its runs went, on every edition (#12929).
+  scheduledJobs: "/admin/health/scheduled-jobs",
   migrations: "/admin/health/migrations",
   probes: "/admin/health/probes",
+  globalRunners: "/admin/settings/global-runners",
   host: "/admin/settings/host",
+  // A project's page is "/admin/projects/<id>".
+  projects: "/admin/projects",
   license: "/admin/settings/license",
   whatsapp: "/admin/settings/whatsapp",
   telegram: "/admin/settings/telegram",
+  customChannels: "/admin/settings/custom-channels",
   setup: SERVER_SETUP_ADMIN_PATHS.setup,
+};
+
+// Where each check is looked into, for its finding when it could not run (#12759).
+const INSTALLATION_HEALTH_CHECK_ADMIN_PATHS: Readonly<
+  Partial<Record<InstallationHealthCheck, string>>
+> = {
+  [InstallationHealthCheck.ValkeyHealth]: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+  [InstallationHealthCheck.PostgresHealth]:
+    INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+  [InstallationHealthCheck.ClickhouseHealth]:
+    INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+  [InstallationHealthCheck.Migrations]:
+    INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+  [InstallationHealthCheck.ClickhouseDisk]:
+    INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+  [InstallationHealthCheck.Queues]: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+  [InstallationHealthCheck.QueueWorkers]:
+    INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+  [InstallationHealthCheck.OwnChecks]: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+  [InstallationHealthCheck.GlobalProbes]:
+    INSTALLATION_HEALTH_ADMIN_PATHS.probes,
+  [InstallationHealthCheck.ProbeFleet]: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
 };
 
 export const INSTALLATION_HEALTH_GUIDES: {
   probeBehind: string;
+  globalRunners: string;
   upgrading: string;
+  tlsCertificates: string;
   changedDefaults: string;
+  queueWorkers: string;
+  scheduledJobs: string;
+  backgroundJobsFailing: string;
+  selfHeartbeat: string;
+  selfHeartbeatOnKubernetes: string;
+  encryptionSecretMismatch: string;
+  runMigrationsAgain: string;
+  address: string;
+  proxy: string;
+  network: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
+  // What a global Runner that stopped heartbeating means, and its fix (#12963).
+  globalRunners:
+    "/docs/runbooks/agents#when-a-global-runner-stops-heartbeating",
   upgrading: "/docs/installation/upgrading",
+  // HTTPS, by Let's Encrypt or at a proxy of one's own (#12970).
+  tlsCertificates: "/docs/installation/self-hosting-guide#turn-on-https",
   changedDefaults:
     "/docs/installation/upgrading#settings-whose-default-changed",
+  // Who works the queues on each install, and what to do when none does (#12927).
+  queueWorkers:
+    "/docs/self-hosted/architecture#when-no-server-works-the-queues",
+  // A scheduled job that stops, or keeps failing (#12929).
+  scheduledJobs:
+    "/docs/self-hosted/architecture#when-a-scheduled-job-stops-or-keeps-failing",
+  // A queue whose jobs keep failing (#12932).
+  backgroundJobsFailing:
+    "/docs/self-hosted/architecture#when-background-jobs-keep-failing",
+  // Watching OneUptime from outside, and its heartbeat (#12784), on Docker Compose and on Kubernetes.
+  selfHeartbeat:
+    "/docs/installation/docker-compose#watch-oneuptime-from-outside",
+  selfHeartbeatOnKubernetes:
+    "/docs/installation/kubernetes#watch-oneuptime-from-outside",
+  encryptionSecretMismatch:
+    "/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
+  // A failed or unfinished migration, on each install (#12889).
+  runMigrationsAgain: "/docs/installation/upgrading#run-the-migrations-again",
+  // HOST and HTTP_PROTOCOL, on Docker Compose and in the Helm values, side by side.
+  address: SERVER_SETUP_GUIDES.https,
+  // What a proxy in front of OneUptime passes on, live updates' included.
+  proxy: "/docs/installation/docker-compose#configure-the-proxy",
+  // What OneUptime's server connects to, and through which proxy (#12778).
+  network:
+    "/docs/self-hosted/private-network-access#other-outbound-connections",
 };
 
 /*
@@ -253,11 +791,16 @@ export const CLICKHOUSE_PARTITION_PARTS_FIX_LIMIT: number = 250;
 export const TLS_CERT_REPEATED_FAILURE_FIX_COUNT: number = 3;
 export const ENTERPRISE_LICENSE_EXPIRY_WARN_DAYS: number = 14;
 
-// What each finding says: the title, what is wrong and why, and the fix.
+/*
+ * What each finding says: the title, what is wrong and why, and the fix.
+ * `fixOn`: the fix in the words of each install, when its steps differ
+ * between Docker Compose and Kubernetes; `fix` then names both, for a
+ * server that cannot tell (InstallKindWords, #12793).
+ */
 export const INSTALLATION_HEALTH_WORDS: Readonly<
   Record<
     InstallationHealthFindingId,
-    { title: string; words: string; fix: string }
+    { title: string; words: string; fix: string; fixOn?: InstallKindWords }
   >
 > = {
   [InstallationHealthFindingId.Postgres]: {
@@ -349,6 +892,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Enable PgBouncer (pgbouncer.enabled: true in Helm or --profile pgbouncer in Compose), or raise max_connections and lower DATABASE_MAX_OPEN_CONNECTIONS.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Run PgBouncer: start the pgbouncer profile of docker-compose.scale.yml, with DATABASE_HOST=pgbouncer and DATABASE_PORT=6432 in config.env. Or raise POSTGRES_MAX_CONNECTIONS in config.env.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Enable PgBouncer (pgbouncer.enabled: true in your Helm values), or raise PostgreSQL's max_connections and lower deployment.databaseMaxOpenConnections.",
+      ),
+    },
   },
   [InstallationHealthFindingId.PostgresBlockedQueries]: {
     title: translationKey("PostgreSQL lock waits"),
@@ -421,6 +972,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Fix what the error names, then restart OneUptime so the migration runs again.",
     ),
+    // On Kubernetes the chart's migrate Job runs them, not a restart (MigrateJob, #12889).
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Fix what the error names, then restart OneUptime so the migration runs again: npm stop, then npm start. The app's log: npm run logs --services=app.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Fix what the error names, then run the migrate Job again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync. Its log: kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1.",
+      ),
+    },
   },
   [InstallationHealthFindingId.MigrationsPending]: {
     title: translationKey("Database migrations"),
@@ -430,6 +990,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Wait a few minutes. If they do not finish, restart OneUptime and read the app's log.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Wait a few minutes. If they do not finish, read the app's log with npm run logs --services=app, then restart OneUptime: npm stop, then npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Wait a few minutes: the migrate Job runs them. If they do not finish, read its log with kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1, then run it again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync.",
+      ),
+    },
   },
   [InstallationHealthFindingId.ClickhouseDisk]: {
     title: translationKey("ClickHouse disk"),
@@ -450,6 +1018,180 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
   },
   /*
+   * A queue whose jobs keep failing (#12932). These are the words for one
+   * queue; those for several are QueueJobFailuresHealth's.
+   */
+  [InstallationHealthFindingId.BackgroundJobsFailing]: {
+    title: translationKey("Background jobs"),
+    words: INSTALLATION_HEALTH_BACKGROUND_JOBS_FAILING_WORDS.one,
+    fix: translationKey(
+      'Read why the jobs fail on OneUptime Health, or in the log of the servers that work the queues, where each failure is logged as "Queue job failed". Fix what the error names, such as a mail server or a webhook that refuses OneUptime.',
+    ),
+  },
+  /*
+   * Queues no server works (#12927). The finding's words name what stops
+   * with them, and its fix is the install's (QueueWorkersHealth): these are
+   * the words for queues that carry neither paging nor notifications, and
+   * the fix while the server cannot tell how it was installed.
+   */
+  [InstallationHealthFindingId.NoQueueWorkers]: {
+    title: translationKey("Queue workers"),
+    words: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS.other,
+    fix: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.unknown,
+  },
+  [InstallationHealthFindingId.ScheduledJobsOverdue]: {
+    title: translationKey("Scheduled jobs"),
+    words: translationKey(
+      "The {{queue}} queue has {{jobs}} due more than five minutes ago, so no server is taking its jobs.",
+    ),
+    fix: translationKey(
+      'Restart the servers that work the queues, the app or the worker containers or pods, and read their log for "Queue worker error".',
+    ),
+  },
+  /*
+   * Scheduled jobs that do not run, keep failing, or are skipped (#12929).
+   * These are the words for one job; those for several are
+   * ScheduledJobsHealth's.
+   */
+  [InstallationHealthFindingId.ScheduledJobNotRunning]: {
+    title: translationKey("Scheduled jobs"),
+    words: INSTALLATION_HEALTH_SCHEDULED_JOB_NOT_RUNNING_WORDS.one,
+    fix: translationKey(
+      "Restart the servers that work the queues, the app or the worker containers or pods: each puts the schedules back as it starts. If a job still does not run, read their log for its name.",
+    ),
+  },
+  [InstallationHealthFindingId.ScheduledJobFailing]: {
+    title: translationKey("Scheduled jobs"),
+    words: INSTALLATION_HEALTH_SCHEDULED_JOB_FAILING_WORDS.one,
+    fix: translationKey(
+      "Read the log of the servers that work the queues for the job's name: each failed run logs its error. Fix what the error names, and the job's next run tries again.",
+    ),
+  },
+  [InstallationHealthFindingId.ScheduledJobSkipped]: {
+    title: translationKey("Scheduled jobs"),
+    words: INSTALLATION_HEALTH_SCHEDULED_JOB_SKIPPED_WORDS.one,
+    fix: INSTALLATION_HEALTH_SCHEDULED_JOB_SKIPPED_WORDS.fix,
+  },
+  /*
+   * OneUptime's own checks that have not run lately (#12927): master
+   * admins' alerts, and the capacity emails. Only the capacity check late
+   * is worded on its own (INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS).
+   */
+  [InstallationHealthFindingId.OwnChecksNotRunning]: {
+    title: translationKey("OneUptime's own checks"),
+    words: translationKey(
+      "OneUptime's own background checks have not run since {{time}}, so no alert or capacity email can be sent.",
+    ),
+    fix: translationKey(
+      'They run as background jobs. Fix the queue workers first when they are listed here; otherwise restart the servers that work the queues, and read their log for "Queue job failed".',
+    ),
+  },
+  /*
+   * The heartbeat URL did not take the last heartbeat (#12784): these are
+   * the words when it did not answer; when it answered with a status that
+   * is not 2xx, INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS.
+   */
+  [InstallationHealthFindingId.SelfHeartbeatNotTaken]: {
+    title: translationKey("Heartbeat"),
+    words: translationKey(
+      "The heartbeat URL did not answer at {{time}}, so whoever watches this server from outside does not hear from it.",
+    ),
+    fix: translationKey(
+      "Check that SELF_HEARTBEAT_URL in config.env, or selfMonitoring.heartbeatUrl in the Helm chart's values, is your Incoming Request monitor's URL, and that this server can reach it.",
+    ),
+  },
+  /*
+   * A loss recorded before the reasons were kept. One whose reason is known
+   * says it, with its own fix (TELEMETRY_LOST_WORDS).
+   */
+  [InstallationHealthFindingId.TelemetryLost]: {
+    title: translationKey("Lost telemetry"),
+    words: translationKey(
+      "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored.",
+    ),
+    fix: translationKey(
+      "Read the other findings here and the app's log from that time for the reason.",
+    ),
+  },
+  /*
+   * One time that ended. Several, and one going on now, are said by
+   * NOT_RECEIVING_WORDS.
+   */
+  [InstallationHealthFindingId.NotReceiving]: {
+    title: translationKey("Not receiving"),
+    words: translationKey(
+      "OneUptime was not receiving data from {{from}} to {{to}}, for {{duration}}: no process could take it in and store it, as during a restart or an upgrade.",
+    ),
+    fix: translationKey(
+      "Nothing needs to change if it was a restart or an upgrade. Otherwise read the app's log and the datastores' logs from that time.",
+    ),
+  },
+  [InstallationHealthFindingId.ReceivingUnchecked]: {
+    title: translationKey("Downtime and lost telemetry"),
+    words: translationKey(
+      "OneUptime could not read its record of when it was not receiving and when it lost telemetry, so neither was checked.",
+    ),
+    fix: translationKey(
+      "Read the app's log for the AdminHealth error, then check again.",
+    ),
+  },
+  [InstallationHealthFindingId.TelemetryRefusedAll]: {
+    title: translationKey("Telemetry refused"),
+    words: translationKey(
+      "OneUptime is refusing every project's logs, traces, metrics and other telemetry: {{instance}} is using {{percent}}% of its memory, and OneUptime refuses telemetry from {{limit}}% (TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT). Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking.",
+    ),
+    fix: translationKey(
+      "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory on Kubernetes (valkey.queue.master.resources.limits.memory for a separate queue Valkey), or the maxmemory of an external Valkey. Then find why the queue holds so much: workers that are behind, or ClickHouse refusing what they store.",
+    ),
+  },
+  // One a refused project's signal, naming the project and the signal.
+  [InstallationHealthFindingId.TelemetryRefusedProject]: {
+    title: translationKey("A project's telemetry refused"),
+    words: translationKey(
+      "OneUptime is refusing telemetry from {{project}}: about {{batches}} wait in the telemetry queue, more than the {{limit}} a project may have waiting of one kind (TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT). Only that kind is refused: its senders are told to retry later, and every other project is taken as before.",
+    ),
+    fix: translationKey(
+      "Find out why {{project}} sends so much, and set its budgets on its Ingestion Budgets page, which shows what was refused in the past day. If every project's telemetry waits long, the workers are behind: give them more CPU and memory, or more replicas. To let a project have more waiting, raise TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT in config.env, or telemetry.projectQueueLimit on Kubernetes.",
+    ),
+  },
+  [InstallationHealthFindingId.TelemetryRefusedMoreProjects]: {
+    title: translationKey("A project's telemetry refused"),
+    words: translationKey(
+      "OneUptime is also refusing telemetry from {{projects}}, each because too much of one kind of its telemetry waits in the telemetry queue.",
+    ),
+    fix: translationKey(
+      "Find each in Projects: its Ingestion Budgets page shows what was refused in the past day.",
+    ),
+  },
+  [InstallationHealthFindingId.TelemetryRefusedUnchecked]: {
+    title: translationKey("Telemetry refusals"),
+    words: translationKey(
+      "OneUptime could not read whether it is refusing any project's telemetry, so that was not checked.",
+    ),
+    fix: translationKey(
+      "Read the app's log for the AdminHealth error, then check again.",
+    ),
+  },
+  // Its words say the app's clock is ahead; CLOCK_SKEW_BEHIND_WORDS, behind.
+  [InstallationHealthFindingId.ClockSkew]: {
+    title: translationKey("Clocks disagree"),
+    words: translationKey(
+      "The clock of the OneUptime app that checked is {{amount}} ahead of {{datastore}}'s. OneUptime compares the times both write, so monitors and probes can look late or offline, and charts and monitors can miss data.",
+    ),
+    fix: translationKey(
+      "Turn on time sync, with chrony or systemd-timesyncd, on the host that runs OneUptime on Docker Compose or on every node on Kubernetes, and on {{datastore}}'s host if it runs elsewhere.",
+    ),
+  },
+  [InstallationHealthFindingId.ClockSkewUnchecked]: {
+    title: translationKey("Clock comparison"),
+    words: translationKey(
+      "OneUptime could not read the clocks of its datastores, so it could not check that they agree with its own.",
+    ),
+    fix: translationKey(
+      "Read the app's log for the AdminHealth error, then check again.",
+    ),
+  },
+  /*
    * A global probe's fixes when OneUptime cannot tell whose settings in
    * config.env it is set by (#11880): the Helm chart's probes, a probe run
    * by hand. Docker Compose runs two, each set by its own, so the fix names
@@ -465,6 +1207,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Give the probe more CPU and memory, or let it check more monitors at once: raise its monitoringWorkers in the Helm values. On Docker Compose, raise GLOBAL_PROBE_1_MONITORING_WORKERS in config.env if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_MONITORING_WORKERS if GLOBAL_PROBE_2_NAME is.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Give the probe more CPU and memory, or let it check more monitors at once: raise GLOBAL_PROBE_1_MONITORING_WORKERS in config.env if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_MONITORING_WORKERS if GLOBAL_PROBE_2_NAME is.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Give the probe more CPU and memory, or let it check more monitors at once: raise its monitoringWorkers in the Helm values.",
+      ),
+    },
   },
   [InstallationHealthFindingId.GlobalProbeDevicesBehind]: {
     title: translationKey("Global probes"),
@@ -474,6 +1224,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Let the probe poll more devices at once, and give it the CPU to match: raise its networkDevicePollConcurrency in the Helm values. On Docker Compose, raise GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY if GLOBAL_PROBE_2_NAME is.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Let the probe poll more devices at once, and give it the CPU to match: raise GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY if GLOBAL_PROBE_2_NAME is.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Let the probe poll more devices at once, and give it the CPU to match: raise its networkDevicePollConcurrency in the Helm values.",
+      ),
+    },
   },
   [InstallationHealthFindingId.ProbeWorkRefused]: {
     title: translationKey("Probe scheduling"),
@@ -520,6 +1278,22 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Inspect the probe's CPU, memory and concurrency settings on the Probes page of OneUptime Health.",
     ),
   },
+  /*
+   * A global Runner that has not heartbeated (#12963), while no other one
+   * does; while another does, INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_
+   * OTHERS_WORDS. Named as a probe is: the install's own is called "Global
+   * Runner". The fix is for one a master admin added; the install's own has
+   * INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX.
+   */
+  [InstallationHealthFindingId.GlobalRunnerSilent]: {
+    title: translationKey("Global Runners"),
+    words: translationKey(
+      "{{runner}} has not heartbeated since {{time}}: runbook steps that use global Runners wait and then fail.",
+    ),
+    fix: translationKey(
+      "Start the Runner's container again on its host, and read its log for the reason. If the Runner is gone for good, delete it on the Global Runners page.",
+    ),
+  },
   [InstallationHealthFindingId.SharedVisitorAddresses]: {
     title: translationKey("Shared visitor address"),
     words: translationKey(
@@ -527,6 +1301,108 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Set TRUSTED_PROXY_HOPS to match your proxy chain and preserve client IPs on ingress (externalTrafficPolicy: Local on Kubernetes).",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Set TRUSTED_PROXY_HOPS in config.env to match your proxy chain, and have each proxy pass on the client's IP, then run npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Set trustedProxyHops in your Helm values to match your proxy chain, and preserve client IPs on the ingress (externalTrafficPolicy: Local).",
+      ),
+    },
+  },
+  /*
+   * The fix while the server cannot tell how it was installed: both. One
+   * that can says its own (INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX).
+   */
+  [InstallationHealthFindingId.AddressMismatch]: {
+    title: translationKey("Address"),
+    words: translationKey(
+      "You opened OneUptime at {{openedAt}} (HOST {{openedHost}}, HTTP_PROTOCOL {{openedProtocol}}), but HOST is {{host}} and HTTP_PROTOCOL is {{httpProtocol}}, so links in emails and SMS point to {{linksAt}}.",
+    ),
+    fix: translationKey(
+      "If people open OneUptime at {{openedAt}}, set HOST to {{openedHost}} and HTTP_PROTOCOL to {{openedProtocol}}: in config.env, then run npm start, on Docker Compose; as host and httpProtocol in the Helm values, then run helm upgrade, on Kubernetes. Otherwise, open OneUptime at {{linksAt}}.",
+    ),
+  },
+  [InstallationHealthFindingId.LiveUpdatesWebSocketBlocked]: {
+    title: translationKey("Live updates"),
+    words: translationKey(
+      "Live updates cannot use WebSocket from this browser: a proxy in front of OneUptime does not forward the Upgrade header for {{path}}. Pages use long-polling meanwhile, which is slower and needs each page's requests to reach the same App server.",
+    ),
+    fix: translationKey(
+      "Have the proxy forward the Upgrade and Connection headers for {{path}}, as the proxy guide shows.",
+    ),
+  },
+  [InstallationHealthFindingId.LiveUpdatesCutOff]: {
+    title: translationKey("Live updates"),
+    words: translationKey(
+      "A live updates connection from this browser to {{path}} was closed after {{duration}}: something between this browser and OneUptime, such as a proxy, closes connections that stay open, so pages stop updating until they reconnect.",
+    ),
+    fix: translationKey(
+      "Have the proxy keep WebSocket connections to {{path}} open for longer than a minute, as the proxy guide shows.",
+    ),
+  },
+  [InstallationHealthFindingId.LiveUpdatesUnreachable]: {
+    title: translationKey("Live updates"),
+    words: translationKey(
+      "This browser could not open a live updates connection to {{address}}, over WebSocket or long-polling, so pages do not update on their own.",
+    ),
+    fix: translationKey(
+      "Check that the proxy in front of OneUptime passes requests for {{address}} on to OneUptime, as the proxy guide shows.",
+    ),
+  },
+  /*
+   * While no one reason is behind most of them. One that is says its own
+   * (INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS).
+   */
+  [InstallationHealthFindingId.RealtimeConnectionErrors]: {
+    title: translationKey("Live updates"),
+    words: translationKey(
+      "{{connections}} to {{path}} failed in the last hour, so some pages do not update on their own.",
+    ),
+    fix: translationKey(
+      "Check the proxy in front of OneUptime against the proxy guide: it forwards the Upgrade and Connection headers for {{path}}, and keeps each page's long-polling requests on one App server.",
+    ),
+  },
+  /*
+   * The Network check's findings (#12778). A host's title is the feature
+   * it is for (INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES), and its words
+   * say why, by what happened (INSTALLATION_HEALTH_NETWORK_WORDS).
+   */
+  [InstallationHealthFindingId.NetworkDnsFailed]: {
+    title: translationKey("DNS"),
+    words: translationKey(
+      "The DNS servers this server uses ({{resolvers}}) gave no address for {{hosts}}, so OneUptime cannot connect there.",
+    ),
+    fix: translationKey(
+      "Check that the DNS servers OneUptime's containers ask ({{resolvers}}, from /etc/resolv.conf) can resolve {{hosts}}.",
+    ),
+  },
+  [InstallationHealthFindingId.NetworkUnreachable]: {
+    title: translationKey("Network"),
+    words: translationKey(
+      "OneUptime could not connect to {{host}} on port {{port}} ({{error}}).",
+    ),
+    fix: translationKey(
+      "Allow OneUptime's server to connect to {{host}} on port {{port}} in the firewall, the security group or the Kubernetes NetworkPolicy, or set HTTPS_PROXY to the outbound proxy this network requires.",
+    ),
+  },
+  [InstallationHealthFindingId.NetworkTlsFailed]: {
+    title: translationKey("Network"),
+    words: translationKey(
+      "OneUptime reached {{host}}, but does not trust the certificate it was shown, issued by {{issuer}}: something on this network, such as a proxy, may be intercepting TLS.",
+    ),
+    fix: translationKey(
+      "If this network inspects TLS, have OneUptime trust its certificate authority with NODE_EXTRA_CA_CERTS; otherwise check that {{host}} is the right address.",
+    ),
+  },
+  [InstallationHealthFindingId.NetworkProxyFailed]: {
+    title: translationKey("Network"),
+    words: translationKey(
+      "The outbound proxy did not connect OneUptime to {{host}} on port {{port}} ({{error}}).",
+    ),
+    fix: translationKey(
+      "Check that the outbound proxy set in HTTPS_PROXY lets OneUptime's server reach {{host}} on port {{port}}.",
     ),
   },
   [InstallationHealthFindingId.InsecureTlsBypass]: {
@@ -544,7 +1420,34 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "ENCRYPTION_SECRET is still unset or set to a placeholder shipped in the repository, so encrypted credentials use a public key.",
     ),
     fix: translationKey(
-      "Generate a unique random ENCRYPTION_SECRET in config.env or your Helm values before storing production credentials.",
+      "On an install that already stores credentials, rotate it with npm run rotate-encryption-secret (Docker Compose) or the rotation Job (Kubernetes): changing the value alone makes stored credentials unreadable.",
+    ),
+    // Each install's own rotation (#12793, #12875).
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Run npm run rotate-encryption-secret -- --apply: it sets a new random ENCRYPTION_SECRET in config.env and encrypts what is stored again with it. Changing the value by hand makes stored credentials unreadable.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Set encryptionSecret to a new random key and encryptionSecretRotation.previousSecret to a Secret that holds the old one, upgrade, then set encryptionSecretRotation.runJob to true and upgrade again. Changing encryptionSecret alone makes stored credentials unreadable.",
+      ),
+    },
+  },
+  [InstallationHealthFindingId.EncryptionSecretMismatch]: {
+    title: translationKey("Encryption secret"),
+    words: translationKey(
+      "ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.",
+    ),
+    fix: translationKey(
+      "Set ENCRYPTION_SECRET back to the value it had when the data was written (your config.env backup, the <release>-secrets Secret, or your secret store).",
+    ),
+  },
+  [InstallationHealthFindingId.EncryptionSecretUnchecked]: {
+    title: translationKey("Encryption secret"),
+    words: translationKey(
+      "OneUptime could not check whether ENCRYPTION_SECRET is the key this database was encrypted with.",
+    ),
+    fix: translationKey(
+      "Make sure PostgreSQL answers and every migration has run, then open this page again.",
     ),
   },
   [InstallationHealthFindingId.TelemetryFireAndForget]: {
@@ -555,6 +1458,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in config.env and run npm start, or set telemetryWaitForAsyncInsert to true in your Helm values, so each write is acknowledged once ClickHouse has stored it.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in config.env and run npm start, so each write is acknowledged once ClickHouse has stored it.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Set telemetryWaitForAsyncInsert to true in your Helm values and run helm upgrade, so each write is acknowledged once ClickHouse has stored it.",
+      ),
+    },
   },
   [InstallationHealthFindingId.InvalidEnvironmentConfig]: {
     title: translationKey("Environment configuration"),
@@ -564,6 +1475,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Fix the formatting of those environment variables in config.env or your Helm values and restart OneUptime.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Fix the formatting of those environment variables in config.env, then run npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Fix the formatting of those environment variables in your Helm values, then apply them with helm upgrade.",
+      ),
+    },
   },
   [InstallationHealthFindingId.TlsCertificateExpiry]: {
     title: translationKey("TLS certificate"),
@@ -571,7 +1490,43 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "The TLS certificate for {{domain}} has expired, so browsers will reject HTTPS connections.",
     ),
     fix: translationKey(
-      "Check DNS records, port 80 and 443 reachability, and the Nginx logs to restore ACME certificate renewal.",
+      "Check the domain's DNS record and that port 80 reaches this server from the internet. Each order logs Let's Encrypt's reason in the app or worker logs: look for CoreSSL for HOST, or for the domain.",
+    ),
+  },
+  [InstallationHealthFindingId.TlsCustomDomainCertificates]: {
+    title: translationKey("Custom domain certificates"),
+    words: translationKey(
+      "Certificates of {{domainCount}} are failing to renew for a cause only their projects can fix, such as a DNS or CAA record: {{domains}}.",
+    ),
+    fix: translationKey(
+      "Nothing to change on this server: the domain's Status on its project's Custom Domains page says why, and OneUptime keeps trying by itself.",
+    ),
+  },
+  [InstallationHealthFindingId.TlsServedCertificate]: {
+    title: translationKey("TLS certificate"),
+    words: translationKey(
+      "People who open https://{{address}} get a certificate browsers do not trust, issued by {{issuer}} ({{reason}}).",
+    ),
+    fix: translationKey(
+      "Serve a certificate from an authority browsers trust, with its whole chain, where TLS ends: OneUptime's ingress, your proxy, load balancer or cert-manager.",
+    ),
+  },
+  [InstallationHealthFindingId.TlsCustomDomainCertificatesServer]: {
+    title: translationKey("Custom domain certificates"),
+    words: translationKey(
+      "Certificates of {{domainCount}} are failing to renew for a cause on this server's side: {{domains}}. The last order, for {{domain}}, failed: {{reason}}",
+    ),
+    fix: translationKey(
+      "Fix what the last order names, and OneUptime renews them by itself. The app or worker logs give each order's reason beside the domain.",
+    ),
+  },
+  [InstallationHealthFindingId.UploadedCertificatesExpiring]: {
+    title: translationKey("Uploaded certificates"),
+    words: translationKey(
+      "Certificates that projects uploaded for their custom domains expire within 14 days, or have expired ({{certificateCount}}): {{domains}}.",
+    ),
+    fix: translationKey(
+      "Nothing to change on this server: each project uploads a renewed certificate on its Custom Domains page, and its Setup health says so too.",
     ),
   },
   [InstallationHealthFindingId.EnterpriseLicenseExpiring]: {
@@ -590,6 +1545,23 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Verify the {{channel}} credentials and configuration in the Admin Dashboard under Settings.",
     ),
   },
+  [InstallationHealthFindingId.CustomChannelFailing]: {
+    title: translationKey("Custom channel"),
+    words: translationKey(
+      "Pages through custom channel {{name}} have failed since {{since}} ({{reason}}), so they don't arrive.",
+    ),
+    fix: translationKey(
+      "Check the service at the channel's URL, then select Send test on the Custom Channels page in the Admin Dashboard, under Settings.",
+    ),
+  },
+  /*
+   * Each problem has words and a fix of its own (WORKSPACE_APP_PROBLEM_WORDS),
+   * which its finding says: these are the words of one set up in part.
+   */
+  [InstallationHealthFindingId.WorkspaceAppFailing]: {
+    title: WORKSPACE_APPS_TITLE,
+    ...WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.SettingMissing],
+  },
   [InstallationHealthFindingId.UpdateAvailable]: {
     title: translationKey("Version"),
     words: translationKey(
@@ -598,7 +1570,46 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Back up, then update: npm run update on Docker Compose, helm upgrade on Kubernetes.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Back up, then update with npm run update.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Back up, then update with helm repo update and helm upgrade.",
+      ),
+    },
   },
+  /*
+   * A check whose own read failed (#12759). Its finding is titled by the
+   * check (INSTALLATION_HEALTH_CHECK_TITLES) and says why
+   * (INSTALLATION_HEALTH_UNCHECKED_WORDS): these are its words where the
+   * check is not known.
+   */
+  [InstallationHealthFindingId.Unchecked]: {
+    title: translationKey("Checks that could not run"),
+    words:
+      INSTALLATION_HEALTH_UNCHECKED_WORDS[
+        InstallationHealthUncheckedReason.Failed
+      ],
+    fix: INSTALLATION_HEALTH_UNCHECKED_FIX.failed,
+  },
+};
+
+/*
+ * A datastore's finding when its ping did not answer in time (#12760): one
+ * that takes connections and hangs does not answer either, and its fix is
+ * not to start it.
+ */
+export const INSTALLATION_HEALTH_SLOW_PING_WORDS: Readonly<{
+  words: string;
+  fix: string;
+}> = {
+  words: translationKey(
+    "{{datastore}} took more than {{seconds}} to answer a ping.",
+  ),
+  fix: translationKey(
+    "Check that {{datastore}} is not overloaded or stuck, and read its log for the reason.",
+  ),
 };
 
 // The fix of a step of the server setup checklist: its own page.
@@ -648,6 +1659,22 @@ export const INSTALLATION_HEALTH_PROBES: InstallationHealthPluralWords = {
 };
 
 /*
+ * How long a live updates connection stayed open (#12776), and how long a
+ * read or a ping had (#12760).
+ */
+export const INSTALLATION_HEALTH_SECONDS: InstallationHealthPluralWords = {
+  one: translationKey("{{count}} second"),
+  other: translationKey("{{count}} seconds"),
+};
+
+// How many live updates connections the App servers refused (#12776).
+export const INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} live updates connection"),
+    other: translationKey("{{count}} live updates connections"),
+  };
+
+/*
  * A behind global probe's fix while App replicas refuse the probes their
  * work: nothing on the probe would help (#11322).
  */
@@ -655,6 +1682,33 @@ export const INSTALLATION_HEALTH_PROBE_WORK_REFUSED_FIX: string =
   translationKey(
     "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.",
   );
+
+// A silent global Runner's words while another one heartbeats (#12963).
+export const INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_OTHERS_WORDS: string =
+  translationKey(
+    "{{runner}} has not heartbeated since {{time}}. Runbook steps that use global Runners run on the others until it is back.",
+  );
+
+/*
+ * The fix of the global Runner the install runs itself (#12963,
+ * BundledGlobalRunner): Docker Compose's service, or the Helm chart's
+ * deployment, and how to run without it.
+ */
+export const INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX: string =
+  translationKey(
+    "Check that the global-runner service is running in Docker Compose, or the globalRunner deployment in the Helm chart, and read its log for the reason. To run without it, set GLOBAL_RUNNER_REPLICAS=0 in config.env, or globalRunner.enabled to false in the Helm values.",
+  );
+
+// The same fix in the words of each install (InstallKindWords, #12793).
+export const INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON: InstallKindWords =
+  {
+    [ServerInstallKind.DockerCompose]: translationKey(
+      "Check that the global-runner service is running, and read its log for the reason. To run without it, set GLOBAL_RUNNER_REPLICAS=0 in config.env, then run npm start.",
+    ),
+    [ServerInstallKind.Kubernetes]: translationKey(
+      "Check that the globalRunner deployment is running, and read its log for the reason. To run without it, set globalRunner.enabled to false in your Helm values, then run helm upgrade.",
+    ),
+  };
 
 // How many devices a global probe polls a minute, or needs to: "about 190 devices".
 export const INSTALLATION_HEALTH_ABOUT_DEVICES: InstallationHealthPluralWords =
@@ -673,9 +1727,10 @@ export const INSTALLATION_HEALTH_ABOUT_DEVICES: InstallationHealthPluralWords =
  * cannot tell whose settings in config.env it is set by, the fix names the
  * Helm value and both Docker Compose probes' settings, each with the
  * GLOBAL_PROBE_n_NAME it goes with; one that says whose it is gets its own
- * (INSTALLATION_HEALTH_COMPOSE_PROBE_FIX). More copies than one are the
- * Helm chart's to run: Docker Compose runs each of its probes as one
- * container on the host's network and one port.
+ * (INSTALLATION_HEALTH_COMPOSE_PROBE_FIX). These are the words for a probe
+ * whose copies OneUptime did not hear from: the Helm chart's probes, Docker
+ * Compose's needing more copies than its one, and probes run by hand have
+ * their own (ProbeFixOnDeployment, #12962).
  */
 export const INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX: Readonly<{
   oneCopy: string;
@@ -751,6 +1806,172 @@ export const INSTALLATION_HEALTH_TLS_EXPIRING_WORDS: string = translationKey(
   "The TLS certificate for {{domain}} expires in {{expiresIn}}.",
 );
 
+/*
+ * The TLS finding's words with its last order's reason (#12969): Let's
+ * Encrypt's own answer and its next step, as the order recorded it, in
+ * English.
+ */
+export const INSTALLATION_HEALTH_TLS_EXPIRED_REASON_WORDS: string =
+  translationKey(
+    "The TLS certificate for {{domain}} has expired, so browsers will reject HTTPS connections. Its last order failed: {{reason}}",
+  );
+export const INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_REASON_WORDS: string =
+  translationKey(
+    "Automatic TLS certificate renewal for {{domain}} has failed repeatedly: {{reason}}",
+  );
+export const INSTALLATION_HEALTH_TLS_EXPIRING_REASON_WORDS: string =
+  translationKey(
+    "The TLS certificate for {{domain}} expires in {{expiresIn}}, and its last renewal failed: {{reason}}",
+  );
+
+/*
+ * HOST's first certificate, which Let's Encrypt has not issued (#12970):
+ * people get the ingress's temporary one meanwhile.
+ */
+export const INSTALLATION_HEALTH_TLS_NOT_ISSUED_REASON_WORDS: string =
+  translationKey(
+    "People who open https://{{domain}} get a temporary certificate: Let's Encrypt has not issued one yet: {{reason}}",
+  );
+export const INSTALLATION_HEALTH_TLS_NOT_ISSUED_WORDS: string = translationKey(
+  "People who open https://{{domain}} get a temporary certificate: Let's Encrypt has not issued one yet.",
+);
+
+const INSTALLATION_HEALTH_SERVED_CERTIFICATE_RENEW_FIX: string = translationKey(
+  "Renew it where it is issued: your proxy, load balancer or cert-manager. OneUptime renews the certificates it orders by itself, and its CoreSSL log lines say why a renewal failed.",
+);
+
+/*
+ * The certificate people get at HOST (#12970), by what the server read:
+ * its words and its fix. A valid one says nothing.
+ */
+export const INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS: Readonly<
+  Record<
+    ServedCertificateState,
+    { level: InstallationHealthLevel; words: string; fix: string } | null
+  >
+> = {
+  [ServedCertificateState.Placeholder]: {
+    level: InstallationHealthLevel.Fix,
+    words: translationKey(
+      "People who open https://{{address}} get a temporary certificate, which browsers refuse: Let's Encrypt has not issued one yet.",
+    ),
+    fix: translationKey(
+      "OneUptime orders one by itself while PROVISION_SSL=true: look for CoreSSL in the app or worker logs for each attempt. If it holds one already, the ingress has not loaded it: look for CoreSSL in the ingress's logs.",
+    ),
+  },
+  [ServedCertificateState.Untrusted]: {
+    level: InstallationHealthLevel.Fix,
+    words: translationKey(
+      "People who open https://{{address}} get a certificate browsers do not trust, issued by {{issuer}} ({{reason}}).",
+    ),
+    fix: translationKey(
+      "Serve a certificate from an authority browsers trust, with its whole chain, where TLS ends: OneUptime's ingress, your proxy, load balancer or cert-manager.",
+    ),
+  },
+  [ServedCertificateState.WrongName]: {
+    level: InstallationHealthLevel.Fix,
+    words: translationKey(
+      "People who open https://{{address}} get a certificate for another name, issued by {{issuer}}, so browsers refuse it.",
+    ),
+    fix: translationKey(
+      "Serve a certificate whose names include {{address}} where TLS ends: OneUptime's ingress, your proxy, load balancer or cert-manager.",
+    ),
+  },
+  [ServedCertificateState.Expired]: {
+    level: InstallationHealthLevel.Fix,
+    words: translationKey(
+      "The certificate people get at {{address}}, issued by {{issuer}}, expired on {{expiresAt}}, so browsers refuse it.",
+    ),
+    fix: INSTALLATION_HEALTH_SERVED_CERTIFICATE_RENEW_FIX,
+  },
+  [ServedCertificateState.ExpiringSoon]: {
+    level: InstallationHealthLevel.Warn,
+    words: translationKey(
+      "The certificate people get at {{address}}, issued by {{issuer}}, expires in {{expiresIn}}, on {{expiresAt}}.",
+    ),
+    fix: INSTALLATION_HEALTH_SERVED_CERTIFICATE_RENEW_FIX,
+  },
+  // Could not be opened from here: said, never as something to fix.
+  [ServedCertificateState.Unreachable]: {
+    level: InstallationHealthLevel.Warn,
+    words: translationKey(
+      "OneUptime could not check the certificate people get at https://{{address}}: this server could not open it ({{reason}}).",
+    ),
+    fix: translationKey(
+      "Nothing to change if https://{{address}} opens in a browser without a warning: hairpin NAT or split DNS can keep a server from opening its own address. To watch its certificate anyway, add an SSL Certificate monitor on https://{{address}} in any project.",
+    ),
+  },
+  [ServedCertificateState.Ok]: null,
+};
+
+// An issuer that does not name itself, as a TLS finding names it.
+const SERVED_CERTIFICATE_UNNAMED_ISSUER: string = "an unnamed issuer";
+
+// How many custom domains a TLS finding groups (#12969).
+export const INSTALLATION_HEALTH_CUSTOM_DOMAINS: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} custom domain"),
+    other: translationKey("{{count}} custom domains"),
+  };
+
+// How many uploaded certificates the finding counts (#12972).
+export const INSTALLATION_HEALTH_UPLOADED_CERTIFICATES: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} certificate"),
+    other: translationKey("{{count}} certificates"),
+  };
+
+/*
+ * How long before an uploaded certificate expires Admin Health counts it
+ * (#12972): the project's own Setup health says so from 30 days.
+ */
+export const UPLOADED_CERTIFICATE_ADMIN_WARNING_DAYS: number = 14;
+
+/*
+ * HOST's TLS fix by what its last order failed on (#12969), each naming the
+ * CoreSSL lines, where every attempt logs Let's Encrypt's reason. A cause
+ * not here keeps the finding's own fix.
+ */
+const INSTALLATION_HEALTH_TLS_RATE_LIMIT_FIX: string = translationKey(
+  "Nothing to change: OneUptime orders again once Let's Encrypt's limit has passed. Look for CoreSSL in the app or worker logs for each attempt.",
+);
+
+export const INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE: Readonly<
+  Partial<Record<CertificateOrderFailureCause, string>>
+> = {
+  [CertificateOrderFailureCause.Dns]: translationKey(
+    "Point the A or AAAA record of {{domain}} at this server. Look for CoreSSL in the app or worker logs for each attempt.",
+  ),
+  [CertificateOrderFailureCause.Caa]: translationKey(
+    "Add letsencrypt.org to the CAA record of {{domain}}, or remove the record. Look for CoreSSL in the app or worker logs for each attempt.",
+  ),
+  [CertificateOrderFailureCause.NameRateLimit]:
+    INSTALLATION_HEALTH_TLS_RATE_LIMIT_FIX,
+  [CertificateOrderFailureCause.AccountRateLimit]:
+    INSTALLATION_HEALTH_TLS_RATE_LIMIT_FIX,
+  [CertificateOrderFailureCause.Connection]: translationKey(
+    "Open port 80 of this server to the internet, so Let's Encrypt can check {{domain}}. Look for CoreSSL in the app or worker logs for each attempt.",
+  ),
+  [CertificateOrderFailureCause.IncorrectResponse]: translationKey(
+    "Have port 80 of {{domain}} reach OneUptime: a proxy in front of it must pass /.well-known/acme-challenge/ on. Look for CoreSSL in the app or worker logs for each attempt.",
+  ),
+  [CertificateOrderFailureCause.SelfCheck]: translationKey(
+    "Let OneUptime reach http://{{domain}}/ from inside its own network: hairpin NAT, split DNS or the outbound proxy can stop it. Look for CoreSSL in the app or worker logs for each attempt.",
+  ),
+  [CertificateOrderFailureCause.LetsEncryptUnreachable]: translationKey(
+    "Let this server reach acme-v02.api.letsencrypt.org over HTTPS, directly or through HTTPS_PROXY. Look for CoreSSL in the app or worker logs for each attempt.",
+  ),
+  [CertificateOrderFailureCause.RejectedName]: translationKey(
+    "Set HOST to a public domain name: Let's Encrypt does not issue certificates for {{domain}}.",
+  ),
+};
+
+// How many custom domains a grouped TLS finding names and links.
+const TLS_GROUPED_DOMAINS_SHOWN: number = 20;
+
+// How much of an order's reason a TLS finding shows.
+const TLS_REASON_LENGTH: number = 400;
+
 // Variant wording for an Enterprise license currently in its grace period.
 export const INSTALLATION_HEALTH_LICENSE_GRACE_WORDS: string = translationKey(
   "The OneUptime Enterprise license is in its grace period and expires in {{expiresIn}}.",
@@ -759,6 +1980,130 @@ export const INSTALLATION_HEALTH_LICENSE_GRACE_WORDS: string = translationKey(
 // Variant wording for an Enterprise license expiring within the warning window.
 export const INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS: string =
   translationKey("The OneUptime Enterprise license expires in {{expiresIn}}.");
+
+// Variant wording for a messaging channel failing since a time it knows ({{since}}, #12951).
+export const INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS: string =
+  translationKey(
+    "{{channel}} notifications have been failing since {{since}}: {{error}}",
+  );
+
+/*
+ * The fix of an address mismatch (#12777) on a server that can tell how it
+ * was installed (ServerInstallKind): its own settings, and how to apply them.
+ */
+export const INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX: Readonly<{
+  dockerCompose: string;
+  kubernetes: string;
+}> = {
+  dockerCompose: translationKey(
+    "If people open OneUptime at {{openedAt}}, set HOST={{openedHost}} and HTTP_PROTOCOL={{openedProtocol}} in config.env, then run npm start. Otherwise, open OneUptime at {{linksAt}}.",
+  ),
+  kubernetes: translationKey(
+    "If people open OneUptime at {{openedAt}}, set host to {{openedHost}} and httpProtocol to {{openedProtocol}} in your Helm values, then run helm upgrade. Otherwise, open OneUptime at {{linksAt}}.",
+  ),
+};
+
+/*
+ * The live updates connections the App servers refused (#12776), when one
+ * reason is behind most of them: a proxy that drops WebSockets' Upgrade
+ * header, or a load balancer that sends long-polling requests to any App
+ * server.
+ */
+export const INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS: Readonly<{
+  upgradeNotForwarded: { words: string; fix: string };
+  unknownSession: { words: string; fix: string };
+}> = {
+  upgradeNotForwarded: {
+    words: translationKey(
+      "{{connections}} to {{path}} failed in the last hour, most of them WebSocket requests that reached OneUptime without their Upgrade header: a proxy in front of OneUptime does not forward WebSocket connections, so browsers fall back to long-polling.",
+    ),
+    fix: translationKey(
+      "Have the proxy forward the Upgrade and Connection headers for {{path}}, as the proxy guide shows.",
+    ),
+  },
+  unknownSession: {
+    words: translationKey(
+      "{{connections}} to {{path}} failed in the last hour, most of them long-polling requests that reached an App server other than the one that opened them: a load balancer in front of OneUptime does not keep each page on one App server.",
+    ),
+    fix: translationKey(
+      "Turn on sticky sessions for {{path}} on the load balancer, or let WebSocket connections through it, so pages do not need long-polling.",
+    ),
+  },
+};
+
+/*
+ * A host the Network check found something wrong with (#12778), titled by
+ * the feature it is for.
+ */
+export const INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES: Readonly<
+  Record<NetworkCheckService, string>
+> = {
+  [NetworkCheckService.Email]: translationKey("Email"),
+  [NetworkCheckService.SmsAndCalls]: translationKey("SMS and calls"),
+  [NetworkCheckService.WhatsApp]: translationKey("WhatsApp"),
+  [NetworkCheckService.Telegram]: translationKey("Telegram"),
+  [NetworkCheckService.Slack]: translationKey("Slack"),
+  [NetworkCheckService.MicrosoftTeams]: translationKey("Microsoft Teams"),
+  [NetworkCheckService.Certificates]: translationKey("Let's Encrypt"),
+  [NetworkCheckService.Updates]: translationKey("Update check"),
+  [NetworkCheckService.Ai]: translationKey("AI provider"),
+  [NetworkCheckService.License]: translationKey("License server"),
+};
+
+/*
+ * What the Network check found, by what happened (#12778): the words of a
+ * connection refused, dropped, with no route or failed otherwise, of a
+ * TLS handshake that failed with no certificate to show, and of names
+ * that do not resolve when no resolver could be read; the fix of SMTP,
+ * which never goes through an outbound proxy.
+ */
+export const INSTALLATION_HEALTH_NETWORK_WORDS: Readonly<{
+  refused: string;
+  timedOut: string;
+  noRoute: string;
+  directFix: string;
+  tlsHandshake: { words: string; fix: string };
+  dnsWithoutResolvers: { words: string; fix: string };
+}> = {
+  refused: translationKey(
+    "OneUptime could not connect to {{host}} on port {{port}}: the connection was refused.",
+  ),
+  timedOut: translationKey(
+    "OneUptime could not connect to {{host}} on port {{port}}: nothing answered in time, as when a firewall drops the connection.",
+  ),
+  noRoute: translationKey(
+    "OneUptime could not connect to {{host}} on port {{port}}: this server has no network route to it.",
+  ),
+  directFix: translationKey(
+    "Allow OneUptime's server to connect to {{host}} on port {{port}} in the firewall, the security group or the Kubernetes NetworkPolicy: email over SMTP never goes through an outbound proxy.",
+  ),
+  tlsHandshake: {
+    words: translationKey(
+      "OneUptime reached {{host}} on port {{port}}, but the TLS handshake failed ({{error}}).",
+    ),
+    fix: translationKey(
+      "Check that {{host}} speaks TLS on port {{port}}, and that nothing on this network interrupts the connection.",
+    ),
+  },
+  dnsWithoutResolvers: {
+    words: translationKey(
+      "The DNS servers this server uses gave no address for {{hosts}}, so OneUptime cannot connect there.",
+    ),
+    fix: translationKey(
+      "Check that the DNS servers OneUptime's containers ask, in /etc/resolv.conf, can resolve {{hosts}}.",
+    ),
+  },
+};
+
+/*
+ * Variant wording for a failing custom channel that pages everyone
+ * (#12943): every member's on-call rules page through it, and it is the
+ * fallback, so on-call pages may reach nobody - something to fix.
+ */
+export const INSTALLATION_HEALTH_CUSTOM_CHANNEL_PAGES_EVERYONE_WORDS: string =
+  translationKey(
+    "Custom channel {{name}} pages everyone, and its pages have failed since {{since}} ({{reason}}), so on-call pages may reach nobody.",
+  );
 
 /*
  * A count's two English sentences, as a PluralTemplate holds them: `other`
@@ -799,9 +2144,21 @@ export interface InstallationHealthFinding {
   // Where it is fixed: an Admin Dashboard page, a guide in the docs.
   adminPath: string | null;
   guidePath: string | null;
+  /*
+   * Pages of its own, shown as their text is written (#12969): the
+   * projects of the custom domains a finding groups. Left out by a server
+   * from before them.
+   */
+  links?: Array<InstallationHealthLink> | undefined;
   // `words` and `fix` filled, for a terminal.
   sentence: string;
   fixSentence: string | null;
+}
+
+// An Admin Dashboard page a finding links, named as it is written.
+export interface InstallationHealthLink {
+  text: string;
+  adminPath: string;
 }
 
 // A global probe that is behind, and since when (an ISO date).
@@ -837,6 +2194,14 @@ export interface InstallationHealthProbeBehind {
    * it: the fix then names both probes' settings.
    */
   configEnvPrefix?: string | undefined;
+  /*
+   * How the Helm chart runs the probe, when every copy heard from lately
+   * says the same (getProbeHelmDeployment, #12962): its values and its
+   * autoscaler, so its fix names those. Null when its copies say it is not
+   * the chart's - Docker Compose's, by configEnvPrefix, or run by hand -
+   * left out when none was heard from, and by a reader that does not ask.
+   */
+  helm?: ProbeHelmDeploymentRunning | null | undefined;
 }
 
 // Valkey INFO snapshot evaluated by the doctor (primary or dedicated queue instance).
@@ -878,6 +2243,8 @@ export interface InstallationHealthPostgresSnapshot {
       }
     | null
     | undefined;
+  // The parts of it that could not be read, and why (#12759): those checks did not run.
+  unread?: Array<string> | undefined;
 }
 
 export interface InstallationHealthClickhousePartitionParts {
@@ -894,6 +2261,8 @@ export interface InstallationHealthClickhouseSnapshot {
     | InstallationHealthClickhousePartitionParts
     | null
     | undefined;
+  // The parts of it that could not be read, and why (#12759): those checks did not run.
+  unread?: Array<string> | undefined;
 }
 
 // A private proxy IP shared by multiple signed-in users.
@@ -908,6 +2277,13 @@ export interface InstallationHealthRuntimeConfig {
   isEncryptionSecretShipped?: boolean | undefined;
   // TELEMETRY_WAIT_FOR_ASYNC_INSERT off: writes acknowledged before ClickHouse stores them.
   isTelemetryFireAndForget?: boolean | undefined;
+  /*
+   * What the database's key check says of ENCRYPTION_SECRET (#12874,
+   * Server/Utils/EncryptionKeyCheck): "matches", "mismatch" (the check, or
+   * with none stored a sample of the values, does not decrypt), or
+   * "unknown" (it could not be read). Left out by a server from before it.
+   */
+  encryptionKeyCheck?: "matches" | "mismatch" | "unknown" | undefined;
   isDevelopment?: boolean | undefined;
   invalidEnvVars?: Array<string> | undefined;
 }
@@ -915,10 +2291,33 @@ export interface InstallationHealthRuntimeConfig {
 // An ACME TLS certificate that is expired, expiring soon, or failing renewal.
 export interface InstallationHealthTlsCertificateIssue {
   domain: string;
-  status: "expired" | "expiring_soon" | "healthy";
+  // not_issued: HOST's first certificate, never issued (#12970).
+  status: "expired" | "expiring_soon" | "healthy" | "not_issued";
   daysUntilExpiry: number;
   recentOrderFailures: number;
   lastOrderError?: string | null | undefined;
+  /*
+   * HOST's own certificate (true) or a project's custom domain (false), and
+   * what OneUptime read in its last failed order
+   * (CertificateOrderFailureCause), #12969. A reader from before them
+   * leaves them out, and its certificates keep a finding each.
+   */
+  isPrimaryHost?: boolean | undefined;
+  lastOrderCause?: string | null | undefined;
+  // The projects whose custom domain it is.
+  projectIds?: Array<string> | undefined;
+}
+
+/*
+ * A project's custom domains whose uploaded certificates expire within
+ * UPLOADED_CERTIFICATE_ADMIN_WARNING_DAYS, or have (#12972).
+ */
+export interface InstallationHealthUploadedCertificates {
+  projectId: string;
+  // Empty when it could not be read.
+  projectName: string;
+  // The domains, soonest to expire first.
+  domains: Array<string>;
 }
 
 // Enterprise Edition license health snapshot (skipped on Community and Cloud).
@@ -937,6 +2336,8 @@ export interface InstallationHealthExtendedSendingChannel {
   channel: string;
   state: string;
   lastFailure?: string | null | undefined;
+  // Since when it fails, ISO (#12951). Left out by a server from before it.
+  failingSince?: string | null | undefined;
 }
 
 // The facts the server reads to answer.
@@ -967,7 +2368,69 @@ export interface InstallationHealthFacts {
     freeInBytes: number;
     totalInBytes: number;
   }>;
-  queues: Array<{ name: string; waiting: number }>;
+  // Each queue's waiting jobs, and whether a server works it (#12927).
+  queues: Array<InstallationHealthQueue>;
+  /*
+   * Who works the queues on this install, for the fixes (#12927). Left out
+   * by a reader that does not ask: the catalogue's fixes then.
+   */
+  queueWorkers?: InstallationHealthQueueWorkers | null | undefined;
+  /*
+   * Whether the server runs the Enterprise Edition, whose OneUptime Health
+   * has the Background Queues page the queues' findings link to (#12932).
+   * Left out by a reader that does not ask: they link to it then.
+   */
+  isEnterpriseEdition?: boolean | undefined;
+  /*
+   * OneUptime's own checks that are late (#12927). Null when they could not
+   * be read; left out by a reader that does not ask.
+   */
+  ownChecks?: InstallationHealthOwnChecks | null | undefined;
+  /*
+   * The scheduled jobs that do not run, keep failing or are skipped
+   * (#12929, ScheduledJobsHealth). Null when the records of their runs
+   * could not be read; left out by a reader that does not ask.
+   */
+  scheduledJobs?: InstallationHealthScheduledJobs | null | undefined;
+  /*
+   * The heartbeat someone outside watches (#12784): null on a server that
+   * sends none, or while it could not be read; left out by a reader that
+   * does not ask.
+   */
+  selfHeartbeat?: InstallationHealthSelfHeartbeat | null | undefined;
+  /*
+   * How long each queue's oldest waiting job has waited, every queue
+   * (QueueBacklog, #12931): what the QueueBacklog finding judges a queue
+   * by. Null when they could not be read; left out by a reader that does
+   * not ask. Either way, the count above judges them, as before.
+   */
+  queueWaits?: Array<QueueWaitReading> | null | undefined;
+  /*
+   * Who runs the background jobs on this server, the app or workers apart
+   * from it (readQueueJobsRunBy, #12931): the QueueBacklog finding's fix
+   * names that one's setting. Left out: a fix that names neither.
+   */
+  queueJobsRunBy?: QueueJobsRunBy | undefined;
+  /*
+   * When OneUptime was not receiving, and the telemetry it accepted and
+   * lost, over the last day (#12761, ReceivingHistory). Null when it could
+   * not be read; left out by a reader that does not ask, and while
+   * PostgreSQL does not answer.
+   */
+  receivingHistory?: ReceivingHistory | null | undefined;
+  /*
+   * What the processes that take telemetry refuse now for the telemetry
+   * queue's sake, added up (#12764, TelemetryIngestRefusals). Null when it
+   * could not be read; left out by a reader that does not ask, and while
+   * Valkey does not answer.
+   */
+  telemetryIngestRefusals?: TelemetryIngestRefusals | null | undefined;
+  /*
+   * The clock of each datastore that answers against the app's that
+   * checked (#12781, ClockSkew). Null when they could not be read; left out
+   * by a reader that does not ask, and while no datastore answers.
+   */
+  clockReadings?: Array<ClockReading> | null | undefined;
   /*
    * The global probes that are behind - their monitors checked, or their
    * network devices polled, later than their interval (#9488, #9499) - each
@@ -982,6 +2445,13 @@ export interface InstallationHealthFacts {
    */
   probeWorkRefusals?: ProbeWorkRefusals | null | undefined;
   /*
+   * The global Runners, each one's last heartbeat, and when silence starts
+   * (#12963, GlobalRunnerHeartbeats): none while Runbooks and Code are both
+   * switched off. Null when they could not be read; left out by a reader
+   * that does not ask.
+   */
+  globalRunners?: GlobalRunnerHeartbeats | null | undefined;
+  /*
    * Per-replica probe self-diagnostics reported on POST /alive (#12026).
    * Null when unreadable; left out by a reader that does not ask.
    */
@@ -990,9 +2460,38 @@ export interface InstallationHealthFacts {
     | Array<InstallationHealthSharedVisitorAddress>
     | null
     | undefined;
+  /*
+   * Where the Admin Dashboard that asks was opened, when HOST and
+   * HTTP_PROTOCOL make OneUptime's links point elsewhere (#12777,
+   * OpenedAddress). Read for its GET only: left out for every other reader.
+   */
+  addressMismatch?: InstallationHealthAddressMismatch | null | undefined;
+  /*
+   * The live updates connections every App server refused in the last hour,
+   * by why (#12776, RealtimeConnectionErrors). Null when Valkey could not
+   * be read; left out by a reader that does not ask.
+   */
+  realtimeConnectionErrors?: RealtimeConnectionErrorCounts | null | undefined;
+  /*
+   * What the last Network check found, while it is fresh (#12778,
+   * NetworkCheck): an admin runs it, the doctor only reads it. Null when
+   * none ran in the last day; left out by a reader that does not ask.
+   */
+  networkCheck?: NetworkCheckResult | null | undefined;
   runtimeConfig?: InstallationHealthRuntimeConfig | null | undefined;
   tlsCertificateIssues?:
     | Array<InstallationHealthTlsCertificateIssue>
+    | null
+    | undefined;
+  /*
+   * The certificate people get at HOST, read from the server itself
+   * (#12970). Null when HTTP_PROTOCOL is not https, or it could not be
+   * read; left out by a reader that does not ask.
+   */
+  servedCertificate?: ServedCertificateFact | null | undefined;
+  // By project (#12972). Null when unreadable; left out by a reader that does not ask.
+  uploadedCertificatesExpiring?:
+    | Array<InstallationHealthUploadedCertificates>
     | null
     | undefined;
   enterpriseLicense?: InstallationHealthEnterpriseLicense | null | undefined;
@@ -1000,6 +2499,13 @@ export interface InstallationHealthFacts {
     | Array<InstallationHealthExtendedSendingChannel>
     | null
     | undefined;
+  /*
+   * The custom notification channels that are on, and how their pages go
+   * (#12943, CustomChannelHealthReader): null while custom channels are
+   * not active, or when they could not be read; left out by a reader that
+   * does not ask.
+   */
+  customChannels?: Array<CustomChannelHealthFact> | null | undefined;
   version: {
     current: string;
     latest: string | null;
@@ -1009,11 +2515,43 @@ export interface InstallationHealthFacts {
   // Null when it could not be read (PostgreSQL does not answer).
   serverSetup: ServerSetupChecklistAnswer | null;
   /*
+   * Whether the Enterprise Edition's scheduled backups are on (#12897):
+   * `npm start` then schedules no `npm run backup`. Null when it could not
+   * be read, left out by a reader that does not ask.
+   */
+  areScheduledBackupsOn?: boolean | null | undefined;
+  /*
    * What Admin Dashboard > Settings > Products reads (Server/Utils/
    * ServerProducts): null when it could not be read, left out by a reader
    * that does not ask.
    */
   serverProducts?: ServerProductsAnswer | null | undefined;
+  /*
+   * The checks that could not run, and why (#12759): a read that failed,
+   * a part of one, or a datastore it needs that does not answer. Each fact
+   * above is then its fallback, which says nothing. Left out by a reader
+   * that does not say.
+   */
+  unchecked?: Array<InstallationHealthUncheckedFact> | undefined;
+  /*
+   * The datastores whose ping did not answer within its deadline (#12760):
+   * each is not connected above, and is said as too slow. Left out while
+   * none was.
+   */
+  slowPings?: Array<InstallationHealthSlowPing> | undefined;
+  /*
+   * How the server was installed (getServerInstallKind): a fix whose steps
+   * differ by install names this one's only (InstallKindWords, #12793).
+   * Left out, or Unknown, each such fix names both.
+   */
+  installKind?: ServerInstallKind | undefined;
+  /*
+   * The Helm chart's migrate Job, while it runs the migrations
+   * (Server/Utils/ServerSetup/MigrateJob, #12889): on Kubernetes the
+   * migration fixes then run it again. Null when the server migrates as it
+   * starts; left out by a reader that does not ask.
+   */
+  migrateJob?: InstallationHealthMigrateJob | null | undefined;
 }
 
 // A product, by its key and its English name, for a terminal.
@@ -1060,13 +2598,32 @@ const MAX_UNKNOWN_NAME_LENGTH: number = 60;
 // The body of /api/admin/health/doctor's answer, to a GET and to a POST.
 export interface InstallationHealthAnswer {
   findings: Array<InstallationHealthFinding>;
+  // The checks that ran, every part of them.
   checked: Array<InstallationHealthCheck>;
+  /*
+   * The checks that could not run, and why (#12759): while one is listed,
+   * no reader says everything looks right. Left out by a server older than
+   * the list, whose readers cannot tell.
+   */
+  unchecked?: Array<InstallationHealthUnchecked> | undefined;
   version: InstallationHealthFacts["version"];
   /*
    * Which products this server switches off (#7481). Null when it could not
    * be read, and from a server older than this field.
    */
   products: InstallationHealthProducts | null;
+  /*
+   * The heartbeat someone outside watches (#12784), for the card's line:
+   * when the last was sent, to which host, and what it answered. Null or
+   * left out on a server that sends none, and from one older than this.
+   */
+  selfHeartbeat?: InstallationHealthSelfHeartbeat | null | undefined;
+  /*
+   * Whether the Enterprise Edition's scheduled backups are on (#12897):
+   * `npm start` reads it, and schedules no `npm run backup` while they
+   * are. Null when it could not be read; left out by an older server.
+   */
+  areScheduledBackupsOn?: boolean | null | undefined;
   /*
    * A proof this installation answers at its custom-domain-readiness
    * address (CustomDomainServerReadiness): `npm run doctor` asks HOST for
@@ -1076,6 +2633,11 @@ export interface InstallationHealthAnswer {
    */
   addressProof: string | null;
   checkedAt: string;
+  /*
+   * How the server was installed, which its fixes are worded for
+   * (#12793). Left out by a server older than this field.
+   */
+  installKind?: ServerInstallKind | undefined;
 }
 
 const GIGABYTE: number = 1000 * 1000 * 1000;
@@ -1162,6 +2724,7 @@ export default class InstallationHealthUtil {
     times?: Record<string, string> | undefined;
     adminPath?: string | null | undefined;
     guidePath?: string | null | undefined;
+    links?: Array<InstallationHealthLink> | undefined;
   }): InstallationHealthFinding {
     const values: Record<string, string> = { ...(data.values || {}) };
 
@@ -1194,9 +2757,17 @@ export default class InstallationHealthUtil {
       finding.times = data.times;
     }
 
+    if (data.links && data.links.length > 0) {
+      finding.links = data.links;
+    }
+
     return finding;
   }
 
+  /*
+   * A finding of the catalogue. Handed the install kind (facts.installKind),
+   * its fix is this install's when its entry has one (getFix).
+   */
   private static ofCatalogue(data: {
     id: InstallationHealthFindingId;
     level: InstallationHealthLevel;
@@ -1205,6 +2776,7 @@ export default class InstallationHealthUtil {
     times?: Record<string, string> | undefined;
     adminPath?: string | null | undefined;
     guidePath?: string | null | undefined;
+    installKind?: ServerInstallKind | undefined;
   }): InstallationHealthFinding {
     const words: { title: string; words: string; fix: string } =
       INSTALLATION_HEALTH_WORDS[data.id];
@@ -1214,12 +2786,28 @@ export default class InstallationHealthUtil {
       level: data.level,
       title: words.title,
       words: words.words,
-      fix: words.fix,
+      fix: InstallationHealthUtil.getFix(data.id, data.installKind),
       values: data.values,
       plurals: data.plurals,
       times: data.times,
       adminPath: data.adminPath,
       guidePath: data.guidePath,
+    });
+  }
+
+  /*
+   * A finding's fix for this install: its own on Docker Compose or on
+   * Kubernetes when its entry has one (`fixOn`), otherwise the one that
+   * names both (InstallKindWords, #12793).
+   */
+  public static getFix(
+    id: InstallationHealthFindingId,
+    installKind: ServerInstallKind | null | undefined,
+  ): string {
+    return getInstallKindWords({
+      installKind: installKind,
+      both: INSTALLATION_HEALTH_WORDS[id].fix,
+      byInstallKind: INSTALLATION_HEALTH_WORDS[id].fixOn,
     });
   }
 
@@ -1230,21 +2818,25 @@ export default class InstallationHealthUtil {
     const findings: Array<InstallationHealthFinding> = [];
     const datastores: Array<{
       id: InstallationHealthFindingId;
+      check: InstallationHealthCheck;
       isConnected: boolean;
       adminPath: string;
     }> = [
       {
         id: InstallationHealthFindingId.Postgres,
+        check: InstallationHealthCheck.Postgres,
         isConnected: facts.isPostgresConnected,
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
       },
       {
         id: InstallationHealthFindingId.Clickhouse,
+        check: InstallationHealthCheck.Clickhouse,
         isConnected: facts.isClickhouseConnected,
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
       },
       {
         id: InstallationHealthFindingId.Valkey,
+        check: InstallationHealthCheck.Valkey,
         isConnected: facts.isValkeyConnected,
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
       },
@@ -1253,6 +2845,7 @@ export default class InstallationHealthUtil {
     if (facts.isQueueValkeySeparate && facts.isQueueValkeyConnected === false) {
       datastores.push({
         id: InstallationHealthFindingId.QueueValkey,
+        check: InstallationHealthCheck.QueueValkey,
         isConnected: false,
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
       });
@@ -1260,12 +2853,37 @@ export default class InstallationHealthUtil {
 
     for (const datastore of datastores) {
       if (!datastore.isConnected) {
+        // One that took too long to answer its ping is said so (#12760).
+        const slowPing: InstallationHealthSlowPing | undefined = (
+          facts.slowPings || []
+        ).find((ping: InstallationHealthSlowPing): boolean => {
+          return ping.check === datastore.check;
+        });
+
         findings.push(
-          InstallationHealthUtil.ofCatalogue({
-            id: datastore.id,
-            level: InstallationHealthLevel.Fix,
-            adminPath: datastore.adminPath,
-          }),
+          slowPing
+            ? InstallationHealthUtil.finding({
+                id: datastore.id,
+                level: InstallationHealthLevel.Fix,
+                title: INSTALLATION_HEALTH_WORDS[datastore.id].title,
+                words: INSTALLATION_HEALTH_SLOW_PING_WORDS.words,
+                fix: INSTALLATION_HEALTH_SLOW_PING_WORDS.fix,
+                values: {
+                  datastore: INSTALLATION_HEALTH_WORDS[datastore.id].title,
+                },
+                plurals: {
+                  seconds: {
+                    count: slowPing.seconds,
+                    ...INSTALLATION_HEALTH_SECONDS,
+                  },
+                },
+                adminPath: datastore.adminPath,
+              })
+            : InstallationHealthUtil.ofCatalogue({
+                id: datastore.id,
+                level: InstallationHealthLevel.Fix,
+                adminPath: datastore.adminPath,
+              }),
         );
       }
     }
@@ -1273,10 +2891,62 @@ export default class InstallationHealthUtil {
     return findings;
   }
 
+  /*
+   * The checks whose own read failed, or that some ClickHouse replicas did
+   * not answer (#12759): worth a look, each with why. A check left out for
+   * a datastore that does not answer, or for Valkey not listing its
+   * connections, is not one: the answer's `unchecked` names it.
+   */
+  public static uncheckedFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    return InstallationHealthUtil.oneEachCheck(facts.unchecked || [])
+      .filter((entry: InstallationHealthUncheckedFact): boolean => {
+        return (
+          entry.reason === InstallationHealthUncheckedReason.Failed ||
+          entry.reason ===
+            InstallationHealthUncheckedReason.ReplicasUnanswered ||
+          entry.reason === InstallationHealthUncheckedReason.TimedOut
+        );
+      })
+      .map(
+        (entry: InstallationHealthUncheckedFact): InstallationHealthFinding => {
+          const unchecked: InstallationHealthUnchecked =
+            InstallationHealthUtil.uncheckedOf(entry);
+
+          return InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.Unchecked}-${entry.check}`,
+            level: InstallationHealthLevel.Warn,
+            title: unchecked.title,
+            words: unchecked.words,
+            fix:
+              entry.reason ===
+              InstallationHealthUncheckedReason.ReplicasUnanswered
+                ? INSTALLATION_HEALTH_UNCHECKED_FIX.replicasUnanswered
+                : entry.reason === InstallationHealthUncheckedReason.TimedOut
+                  ? INSTALLATION_HEALTH_UNCHECKED_FIX.timedOut
+                  : INSTALLATION_HEALTH_UNCHECKED_FIX.failed,
+            values: unchecked.values,
+            plurals: unchecked.plurals,
+            adminPath:
+              INSTALLATION_HEALTH_CHECK_ADMIN_PATHS[entry.check] || null,
+          });
+        },
+      );
+  }
+
   private static evaluateOneValkeySnapshot(data: {
     snapshot: InstallationHealthValkeySnapshot | null | undefined;
     instance: string;
     idSuffix: string;
+    /*
+     * For the Valkey that holds the telemetry queue: the share of its
+     * memory from which telemetry is refused (#12764,
+     * TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT). From there its memory
+     * is something to fix, and says so. 0 or left out: not that Valkey, or
+     * the refusal is off.
+     */
+    telemetryRefusePercent?: number | undefined;
   }): Array<InstallationHealthFinding> {
     const snapshot: InstallationHealthValkeySnapshot | null | undefined =
       data.snapshot;
@@ -1327,8 +2997,14 @@ export default class InstallationHealthUtil {
     ) {
       const percent: number =
         (snapshot.usedMemoryInBytes / snapshot.maxMemoryInBytes) * 100;
+      // As the processes that take telemetry decide it: at the line or above.
+      const refusePercent: number = data.telemetryRefusePercent || 0;
+      const isRefusingTelemetry: boolean =
+        refusePercent > 0 &&
+        snapshot.usedMemoryInBytes >=
+          (snapshot.maxMemoryInBytes * refusePercent) / 100;
 
-      if (percent >= VALKEY_MEMORY_WARN_PERCENT) {
+      if (percent >= VALKEY_MEMORY_WARN_PERCENT || isRefusingTelemetry) {
         const words: { title: string; words: string; fix: string } =
           INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyMemory];
 
@@ -1336,11 +3012,13 @@ export default class InstallationHealthUtil {
           InstallationHealthUtil.finding({
             id: findingId(InstallationHealthFindingId.ValkeyMemory),
             level:
-              percent >= VALKEY_MEMORY_FIX_PERCENT
+              percent >= VALKEY_MEMORY_FIX_PERCENT || isRefusingTelemetry
                 ? InstallationHealthLevel.Fix
                 : InstallationHealthLevel.Warn,
             title: words.title,
-            words: words.words,
+            words: isRefusingTelemetry
+              ? VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS
+              : words.words,
             fix: words.fix,
             values: {
               instance: data.instance,
@@ -1351,6 +3029,7 @@ export default class InstallationHealthUtil {
               max: InstallationHealthUtil.formatBytes(
                 snapshot.maxMemoryInBytes,
               ),
+              ...(isRefusingTelemetry ? { limit: String(refusePercent) } : {}),
             },
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
           }),
@@ -1450,16 +3129,26 @@ export default class InstallationHealthUtil {
   public static valkeyHealthFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
+    // The Valkey that holds the telemetry queue: a separate queue Valkey's, else the one (#12764).
+    const telemetryRefusePercent: number | undefined =
+      facts.telemetryIngestRefusals?.valkeyMemoryLimitPercent;
+
     return [
       ...InstallationHealthUtil.evaluateOneValkeySnapshot({
         snapshot: facts.valkeyHealth,
         instance: "Valkey",
         idSuffix: "",
+        telemetryRefusePercent: facts.isQueueValkeySeparate
+          ? undefined
+          : telemetryRefusePercent,
       }),
       ...InstallationHealthUtil.evaluateOneValkeySnapshot({
         snapshot: facts.queueValkeyHealth,
         instance: "Queue Valkey",
         idSuffix: "-queue",
+        telemetryRefusePercent: facts.isQueueValkeySeparate
+          ? telemetryRefusePercent
+          : undefined,
       }),
     ];
   }
@@ -1508,6 +3197,7 @@ export default class InstallationHealthUtil {
               percent: String(Math.round(percent)),
             },
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+            installKind: facts.installKind,
           }),
         );
       }
@@ -1710,6 +3400,9 @@ export default class InstallationHealthUtil {
           INSTALLATION_HEALTH_WORDS[
             InstallationHealthFindingId.ProbeInvertedBatching
           ];
+        // The settings the replica that raised it is set by (#12962).
+        const ownFix: ProbeFixWords | null =
+          getInvertedBatchingFixOnDeployment(worst);
 
         findings.push(
           InstallationHealthUtil.finding({
@@ -1717,11 +3410,12 @@ export default class InstallationHealthUtil {
             level: InstallationHealthLevel.Warn,
             title: words.title,
             words: words.words,
-            fix: words.fix,
+            fix: ownFix?.fix || words.fix,
             values: {
               probe: probeName,
               workers: String(worst?.monitoringWorkers ?? 0),
               fetchLimit: String(worst?.monitorFetchLimit ?? 0),
+              ...ownFix?.values,
             },
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
           }),
@@ -1850,6 +3544,7 @@ export default class InstallationHealthUtil {
           level: InstallationHealthLevel.Warn,
           values: { ip: facts.sharedVisitorAddresses[0].address },
           adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+          installKind: facts.installKind,
         }),
       );
     }
@@ -1877,6 +3572,7 @@ export default class InstallationHealthUtil {
             id: InstallationHealthFindingId.ShippedEncryptionSecret,
             level: InstallationHealthLevel.Fix,
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.setup,
+            installKind: facts.installKind,
           }),
         );
       }
@@ -1887,6 +3583,34 @@ export default class InstallationHealthUtil {
             id: InstallationHealthFindingId.TelemetryFireAndForget,
             level: InstallationHealthLevel.Warn,
             guidePath: INSTALLATION_HEALTH_GUIDES.changedDefaults,
+            installKind: facts.installKind,
+          }),
+        );
+      }
+
+      /*
+       * Every edition, and in development too: a key the data was not
+       * written with breaks it wherever it runs (#12874). Not checked is
+       * said only while PostgreSQL answers; when it does not, its own
+       * finding says so.
+       */
+      if (config.encryptionKeyCheck === "mismatch") {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.EncryptionSecretMismatch,
+            level: InstallationHealthLevel.Fix,
+            guidePath: INSTALLATION_HEALTH_GUIDES.encryptionSecretMismatch,
+          }),
+        );
+      } else if (
+        config.encryptionKeyCheck === "unknown" &&
+        facts.isPostgresConnected
+      ) {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.EncryptionSecretUnchecked,
+            level: InstallationHealthLevel.Warn,
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
           }),
         );
       }
@@ -1912,10 +3636,258 @@ export default class InstallationHealthUtil {
               level: InstallationHealthLevel.Warn,
               values: { vars: uniqueVars.join(", ") },
               adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+              installKind: facts.installKind,
             }),
           );
         }
       }
+    }
+
+    return findings;
+  }
+
+  // The Admin Dashboard opened at another address than its links (#12777).
+  public static addressFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    return facts.addressMismatch
+      ? [InstallationHealthUtil.addressMismatchFinding(facts.addressMismatch)]
+      : [];
+  }
+
+  /*
+   * An address mismatch's finding: the server's, with the fix for how it was
+   * installed, and the Admin Dashboard's own, made in the browser, with both.
+   */
+  public static addressMismatchFinding(
+    mismatch: InstallationHealthAddressMismatch,
+  ): InstallationHealthFinding {
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.AddressMismatch];
+
+    let fix: string = words.fix;
+
+    if (mismatch.installKind === ServerInstallKind.DockerCompose) {
+      fix = INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.dockerCompose;
+    } else if (mismatch.installKind === ServerInstallKind.Kubernetes) {
+      fix = INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.kubernetes;
+    }
+
+    return InstallationHealthUtil.finding({
+      id: InstallationHealthFindingId.AddressMismatch,
+      level: InstallationHealthLevel.Warn,
+      title: words.title,
+      words: words.words,
+      fix: fix,
+      values: {
+        openedAt: mismatch.openedAt,
+        host: mismatch.host,
+        httpProtocol: mismatch.httpProtocol,
+        linksAt: mismatch.linksAt,
+        openedHost: mismatch.openedHost,
+        openedProtocol: mismatch.openedProtocol,
+      },
+      guidePath: INSTALLATION_HEALTH_GUIDES.address,
+    });
+  }
+
+  /*
+   * An answer with the address mismatch of the Admin Dashboard that asks,
+   * as evaluate() would have found it, or the answer as it is when there is
+   * none. The answer the Workers kept (#12786) was checked for no one
+   * browser, so the GET adds the asker's own here.
+   */
+  public static withAddressMismatch(data: {
+    answer: InstallationHealthAnswer;
+    mismatch: InstallationHealthAddressMismatch | null;
+  }): InstallationHealthAnswer {
+    if (!data.mismatch) {
+      return data.answer;
+    }
+
+    return {
+      ...data.answer,
+      findings: InstallationHealthUtil.worstFirst([
+        ...data.answer.findings.filter(
+          (finding: InstallationHealthFinding): boolean => {
+            return finding.id !== InstallationHealthFindingId.AddressMismatch;
+          },
+        ),
+        InstallationHealthUtil.addressMismatchFinding(data.mismatch),
+      ]),
+    };
+  }
+
+  /*
+   * Live updates connections the App servers refused, past
+   * REALTIME_CONNECTION_ERRORS_WARN_COUNT in the last hour (#12776): with
+   * the reason behind most of them, when one is.
+   */
+  public static realtimeConnectionFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const counts: RealtimeConnectionErrorCounts | null | undefined =
+      facts.realtimeConnectionErrors;
+
+    if (!counts || !RealtimeConnectionErrorsUtil.isTooMany(counts)) {
+      return [];
+    }
+
+    const kind: RealtimeConnectionErrorKind | null =
+      RealtimeConnectionErrorsUtil.getMostCommonKind(counts);
+    const isMost: boolean =
+      kind !== null && (counts.byKind[kind] || 0) * 2 > counts.total;
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.RealtimeConnectionErrors
+      ];
+
+    let words: { words: string; fix: string } = catalogue;
+
+    if (isMost && kind === RealtimeConnectionErrorKind.UpgradeNotForwarded) {
+      words =
+        INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.upgradeNotForwarded;
+    } else if (isMost && kind === RealtimeConnectionErrorKind.UnknownSession) {
+      words =
+        INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.unknownSession;
+    }
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.RealtimeConnectionErrors,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: words.words,
+        fix: words.fix,
+        values: { path: REALTIME_PATH },
+        plurals: {
+          connections: {
+            count: counts.total,
+            ...INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
+          },
+        },
+        guidePath: INSTALLATION_HEALTH_GUIDES.proxy,
+      }),
+    ];
+  }
+
+  /*
+   * What the last Network check found (#12778): the names that do not
+   * resolve, in one finding with the resolvers asked, then each host that
+   * could not be connected to, whose certificate is not trusted, or that
+   * the proxy did not open the way to - titled by the feature it is for.
+   * The check asks only about features that are set up (NetworkCheckTargets).
+   */
+  public static networkFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const result: NetworkCheckResult | null | undefined = facts.networkCheck;
+
+    if (!result) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+    const unresolved: Array<string> = Array.from(
+      new Set(
+        result.hosts
+          .filter((host: NetworkCheckHostResult): boolean => {
+            return host.outcome === NetworkCheckOutcome.DnsFailed;
+          })
+          .map((host: NetworkCheckHostResult): string => {
+            return host.host;
+          }),
+      ),
+    );
+
+    if (unresolved.length > 0) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.NetworkDnsFailed];
+      const words: { words: string; fix: string } =
+        result.resolvers.length > 0
+          ? catalogue
+          : INSTALLATION_HEALTH_NETWORK_WORDS.dnsWithoutResolvers;
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.NetworkDnsFailed,
+          level: InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: words.words,
+          fix: words.fix,
+          values: {
+            hosts: unresolved.join(", "),
+            resolvers: result.resolvers.join(", "),
+          },
+          guidePath: INSTALLATION_HEALTH_GUIDES.network,
+        }),
+      );
+    }
+
+    for (const host of result.hosts) {
+      const id: InstallationHealthFindingId | null =
+        NetworkCheckUtil.isFailure(host.outcome) &&
+        host.outcome !== NetworkCheckOutcome.DnsFailed
+          ? host.outcome === NetworkCheckOutcome.TlsFailed
+            ? InstallationHealthFindingId.NetworkTlsFailed
+            : host.outcome === NetworkCheckOutcome.ProxyFailed
+              ? InstallationHealthFindingId.NetworkProxyFailed
+              : InstallationHealthFindingId.NetworkUnreachable
+          : null;
+
+      if (!id) {
+        continue;
+      }
+
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[id];
+      let words: string = catalogue.words;
+      let fix: string = catalogue.fix;
+
+      if (id === InstallationHealthFindingId.NetworkUnreachable) {
+        words =
+          host.outcome === NetworkCheckOutcome.Refused
+            ? INSTALLATION_HEALTH_NETWORK_WORDS.refused
+            : host.outcome === NetworkCheckOutcome.TimedOut
+              ? INSTALLATION_HEALTH_NETWORK_WORDS.timedOut
+              : host.outcome === NetworkCheckOutcome.NoRoute
+                ? INSTALLATION_HEALTH_NETWORK_WORDS.noRoute
+                : catalogue.words;
+        fix = host.usesProxy
+          ? catalogue.fix
+          : INSTALLATION_HEALTH_NETWORK_WORDS.directFix;
+      } else if (
+        id === InstallationHealthFindingId.NetworkTlsFailed &&
+        !host.issuer
+      ) {
+        words = INSTALLATION_HEALTH_NETWORK_WORDS.tlsHandshake.words;
+        fix = INSTALLATION_HEALTH_NETWORK_WORDS.tlsHandshake.fix;
+      }
+
+      const values: Record<string, string> = {
+        host: host.host,
+        port: String(host.port),
+      };
+
+      if (words.includes("{{error}}")) {
+        values["error"] = host.error || "-";
+      }
+
+      if (words.includes("{{issuer}}")) {
+        values["issuer"] = host.issuer || "-";
+      }
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: `${id}-${host.service}-${host.host}-${host.port}`,
+          level: InstallationHealthLevel.Warn,
+          title: INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES[host.service],
+          words: words,
+          fix: fix,
+          values: values,
+          guidePath: INSTALLATION_HEALTH_GUIDES.network,
+        }),
+      );
     }
 
     return findings;
@@ -1937,10 +3909,51 @@ export default class InstallationHealthUtil {
         InstallationHealthFindingId.TlsCertificateExpiry
       ];
 
-    for (const cert of facts.tlsCertificateIssues) {
-      const domain: string = (cert.domain || "").trim();
+    /*
+     * A custom domain whose last order failed for a cause OneUptime
+     * recorded goes into one finding of its side (#12969); HOST's
+     * certificate and the rest keep a finding each.
+     */
+    const groups: TlsCertificateGroups<InstallationHealthTlsCertificateIssue> =
+      TlsCertificateGroupsUtil.split(
+        facts.tlsCertificateIssues.filter(
+          (cert: InstallationHealthTlsCertificateIssue): boolean => {
+            return Boolean((cert.domain || "").trim());
+          },
+        ),
+      );
 
-      if (!domain) {
+    for (const cert of groups.perDomain) {
+      const domain: string = (cert.domain || "").trim();
+      // Let's Encrypt's reason, and HOST's fix by it (#12969).
+      const reason: string | null = InstallationHealthUtil.tlsReasonOf(cert);
+      const fix: string =
+        (cert.isPrimaryHost === true &&
+          INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE[
+            cert.lastOrderCause as CertificateOrderFailureCause
+          ]) ||
+        catalogue.fix;
+      const values: Record<string, string> = reason
+        ? { domain, reason }
+        : { domain };
+      const links: Array<InstallationHealthLink> =
+        InstallationHealthUtil.tlsProjectLinksOf([cert]);
+
+      // HOST's first certificate, never issued (#12970).
+      if (cert.status === "not_issued") {
+        findings.push(
+          InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.TlsCertificateExpiry}-${domain}`,
+            level: InstallationHealthLevel.Fix,
+            title: catalogue.title,
+            words: reason
+              ? INSTALLATION_HEALTH_TLS_NOT_ISSUED_REASON_WORDS
+              : INSTALLATION_HEALTH_TLS_NOT_ISSUED_WORDS,
+            fix: fix,
+            values: values,
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+          }),
+        );
         continue;
       }
 
@@ -1950,10 +3963,13 @@ export default class InstallationHealthUtil {
             id: `${InstallationHealthFindingId.TlsCertificateExpiry}-${domain}`,
             level: InstallationHealthLevel.Fix,
             title: catalogue.title,
-            words: catalogue.words,
-            fix: catalogue.fix,
-            values: { domain },
+            words: reason
+              ? INSTALLATION_HEALTH_TLS_EXPIRED_REASON_WORDS
+              : catalogue.words,
+            fix: fix,
+            values: values,
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+            links: links,
           }),
         );
         continue;
@@ -1965,10 +3981,13 @@ export default class InstallationHealthUtil {
             id: `${InstallationHealthFindingId.TlsCertificateExpiry}-${domain}`,
             level: InstallationHealthLevel.Fix,
             title: catalogue.title,
-            words: INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
-            fix: catalogue.fix,
-            values: { domain },
+            words: reason
+              ? INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_REASON_WORDS
+              : INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
+            fix: fix,
+            values: values,
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+            links: links,
           }),
         );
         continue;
@@ -1982,9 +4001,11 @@ export default class InstallationHealthUtil {
             id: `${InstallationHealthFindingId.TlsCertificateExpiry}-${domain}`,
             level: InstallationHealthLevel.Warn,
             title: catalogue.title,
-            words: INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
-            fix: catalogue.fix,
-            values: { domain },
+            words: reason
+              ? INSTALLATION_HEALTH_TLS_EXPIRING_REASON_WORDS
+              : INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
+            fix: fix,
+            values: values,
             plurals: {
               expiresIn: {
                 count: days,
@@ -1992,12 +4013,277 @@ export default class InstallationHealthUtil {
               },
             },
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+            links: links,
           }),
         );
       }
     }
 
+    findings.push(
+      ...InstallationHealthUtil.customDomainCertificateFindings(groups),
+    );
+
     return findings;
+  }
+
+  /*
+   * The certificate people get at HOST, read from the server itself
+   * (#12970), when browsers refuse it, it expires within two weeks, or it
+   * could not be read from here - never to fix then. One HOST's own
+   * certificate already speaks for (a TLS finding for HOST, with Let's
+   * Encrypt's reason) is not said twice: the ingress's temporary one, or
+   * the same certificate expiring.
+   */
+  public static servedCertificateFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const served: ServedCertificateFact | null | undefined =
+      facts.servedCertificate;
+
+    if (!served) {
+      return [];
+    }
+
+    const variant: {
+      level: InstallationHealthLevel;
+      words: string;
+      fix: string;
+    } | null = INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS[served.state];
+
+    if (!variant) {
+      return [];
+    }
+
+    const hasHostFinding: boolean = (facts.tlsCertificateIssues || []).some(
+      (cert: InstallationHealthTlsCertificateIssue): boolean => {
+        return cert.isPrimaryHost === true;
+      },
+    );
+
+    if (
+      hasHostFinding &&
+      (served.state === ServedCertificateState.Placeholder ||
+        served.state === ServedCertificateState.Expired ||
+        served.state === ServedCertificateState.ExpiringSoon)
+    ) {
+      return [];
+    }
+
+    const values: Record<string, string> = {
+      address: served.address,
+      issuer: served.issuer || SERVED_CERTIFICATE_UNNAMED_ISSUER,
+      reason: served.reason || "",
+    };
+    const times: Record<string, string> = served.expiresAt
+      ? { expiresAt: served.expiresAt }
+      : {};
+
+    if (!served.expiresAt) {
+      values["expiresAt"] = "";
+    }
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.TlsServedCertificate,
+        level: variant.level,
+        title:
+          INSTALLATION_HEALTH_WORDS[
+            InstallationHealthFindingId.TlsServedCertificate
+          ].title,
+        words: variant.words,
+        fix: variant.fix,
+        values: values,
+        plurals:
+          served.state === ServedCertificateState.ExpiringSoon
+            ? {
+                expiresIn: {
+                  count: Math.max(1, Math.floor(served.daysUntilExpiry || 0)),
+                  ...INSTALLATION_HEALTH_BEHIND_BY.day,
+                },
+              }
+            : undefined,
+        times: times,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+        guidePath: INSTALLATION_HEALTH_GUIDES.tlsCertificates,
+      }),
+    ];
+  }
+
+  /*
+   * The custom domains whose certificates fail for a cause OneUptime
+   * recorded, one finding per side (#12969): a cause only their projects
+   * can fix - a DNS or CAA record that is theirs - is worth a look, never
+   * one to fix; a cause on this server's side - port 80 for every domain,
+   * Let's Encrypt out of reach, the installation's own account - is to
+   * fix. Each domain links its project.
+   */
+  private static customDomainCertificateFindings(
+    groups: TlsCertificateGroups<InstallationHealthTlsCertificateIssue>,
+  ): Array<InstallationHealthFinding> {
+    const findings: Array<InstallationHealthFinding> = [];
+
+    const sides: Array<{
+      id: InstallationHealthFindingId;
+      level: InstallationHealthLevel;
+      certs: Array<InstallationHealthTlsCertificateIssue>;
+    }> = [
+      {
+        id: InstallationHealthFindingId.TlsCustomDomainCertificatesServer,
+        level: InstallationHealthLevel.Fix,
+        certs: groups.server,
+      },
+      {
+        id: InstallationHealthFindingId.TlsCustomDomainCertificates,
+        level: InstallationHealthLevel.Warn,
+        certs: groups.domainOwners,
+      },
+    ];
+
+    for (const side of sides) {
+      const first: InstallationHealthTlsCertificateIssue | undefined =
+        side.certs[0];
+
+      if (!first) {
+        continue;
+      }
+
+      const words: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[side.id];
+
+      const domains: Array<string> = side.certs.map(
+        (cert: InstallationHealthTlsCertificateIssue): string => {
+          return cert.domain.trim();
+        },
+      );
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: side.id,
+          level: side.level,
+          title: words.title,
+          words: words.words,
+          fix: words.fix,
+          values: {
+            domains:
+              domains.slice(0, TLS_GROUPED_DOMAINS_SHOWN).join(", ") +
+              (domains.length > TLS_GROUPED_DOMAINS_SHOWN ? ", ..." : ""),
+            domain: first.domain.trim(),
+            reason: InstallationHealthUtil.tlsReasonOf(first) || "",
+          },
+          plurals: {
+            domainCount: {
+              count: domains.length,
+              ...INSTALLATION_HEALTH_CUSTOM_DOMAINS,
+            },
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.projects,
+          links: InstallationHealthUtil.tlsProjectLinksOf(side.certs),
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  /*
+   * The certificates projects uploaded that expire within two weeks, or
+   * have (#12972): one finding, worth a look - only each project can upload
+   * a renewed one - naming the domains and linking each project.
+   */
+  public static uploadedCertificateFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const projects: Array<InstallationHealthUploadedCertificates> = (
+      facts.uploadedCertificatesExpiring || []
+    ).filter((project: InstallationHealthUploadedCertificates): boolean => {
+      return project.domains.length > 0;
+    });
+
+    if (projects.length === 0) {
+      return [];
+    }
+
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.UploadedCertificatesExpiring
+      ];
+
+    const domains: Array<string> = projects.flatMap(
+      (project: InstallationHealthUploadedCertificates): Array<string> => {
+        return project.domains;
+      },
+    );
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.UploadedCertificatesExpiring,
+        level: InstallationHealthLevel.Warn,
+        title: words.title,
+        words: words.words,
+        fix: words.fix,
+        values: {
+          domains:
+            domains.slice(0, TLS_GROUPED_DOMAINS_SHOWN).join(", ") +
+            (domains.length > TLS_GROUPED_DOMAINS_SHOWN ? ", ..." : ""),
+        },
+        plurals: {
+          certificateCount: {
+            count: domains.length,
+            ...INSTALLATION_HEALTH_UPLOADED_CERTIFICATES,
+          },
+        },
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.projects,
+        links: projects
+          .slice(0, TLS_GROUPED_DOMAINS_SHOWN)
+          .map(
+            (
+              project: InstallationHealthUploadedCertificates,
+            ): InstallationHealthLink => {
+              return {
+                text: `${project.projectName || project.projectId}: ${project.domains.join(", ")}`,
+                adminPath: `${INSTALLATION_HEALTH_ADMIN_PATHS.projects}/${project.projectId}`,
+              };
+            },
+          ),
+      }),
+    ];
+  }
+
+  // An order's reason, as a TLS finding shows it: cut, and never empty.
+  private static tlsReasonOf(
+    cert: InstallationHealthTlsCertificateIssue,
+  ): string | null {
+    const reason: string = (cert.lastOrderError || "").trim();
+
+    if (!reason) {
+      return null;
+    }
+
+    return reason.length > TLS_REASON_LENGTH
+      ? `${reason.slice(0, TLS_REASON_LENGTH - 3).trimEnd()}...`
+      : reason;
+  }
+
+  // Each custom domain, linking the project it is a domain of.
+  private static tlsProjectLinksOf(
+    certs: Array<InstallationHealthTlsCertificateIssue>,
+  ): Array<InstallationHealthLink> {
+    const links: Array<InstallationHealthLink> = [];
+
+    for (const cert of certs) {
+      for (const projectId of cert.projectIds || []) {
+        if (links.length >= TLS_GROUPED_DOMAINS_SHOWN) {
+          return links;
+        }
+
+        links.push({
+          text: cert.domain.trim(),
+          adminPath: `${INSTALLATION_HEALTH_ADMIN_PATHS.projects}/${projectId}`,
+        });
+      }
+    }
+
+    return links;
   }
 
   public static enterpriseLicenseFindings(
@@ -2134,23 +4420,107 @@ export default class InstallationHealthUtil {
             ? INSTALLATION_HEALTH_ADMIN_PATHS.telegram
             : INSTALLATION_HEALTH_ADMIN_PATHS.setup;
 
+      // Since when, in the reader's zone, when the server says (#12951).
+      const since: string | null =
+        entry.failingSince &&
+        !Number.isNaN(new Date(entry.failingSince).getTime())
+          ? entry.failingSince
+          : null;
+
       findings.push(
         InstallationHealthUtil.finding({
           id: `${InstallationHealthFindingId.ExtendedSendingChannelFailing}-${key}`,
           level: InstallationHealthLevel.Warn,
           title: catalogue.title,
-          words: catalogue.words,
+          words: since
+            ? INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS
+            : catalogue.words,
           fix: catalogue.fix,
           values: {
             channel: displayChannel,
             error: entry.lastFailure?.trim() || "Unknown error.",
           },
+          ...(since ? { times: { since: since } } : {}),
           adminPath: adminPath,
         }),
       );
     }
 
     return findings;
+  }
+
+  /*
+   * A custom notification channel whose pages fail (#12943), since when
+   * and why: something to fix when it pages everyone - everybody's rules
+   * page through it, and it is the fallback - and worth a look when people
+   * add it themselves. Fixed on the Custom Channels page.
+   */
+  public static customChannelFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.CustomChannelFailing
+      ];
+
+    return CustomChannelHealthUtil.getFailing(facts.customChannels).map(
+      (channel: CustomChannelHealthFact): InstallationHealthFinding => {
+        return InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.CustomChannelFailing}-${channel.id}`,
+          level: channel.pagesEveryone
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: channel.pagesEveryone
+            ? INSTALLATION_HEALTH_CUSTOM_CHANNEL_PAGES_EVERYONE_WORDS
+            : catalogue.words,
+          fix: catalogue.fix,
+          values: {
+            name: channel.name,
+            reason: channel.reason || "no answer",
+          },
+          times: channel.failingSince
+            ? { since: channel.failingSince }
+            : undefined,
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.customChannels,
+        });
+      },
+    );
+  }
+
+  /*
+   * The Slack or Microsoft Teams app the server runs with, when it does not
+   * work (#12944): each problem in its own words, with since when, its fix
+   * and the app's guide - an expired Teams client secret, with Entra's
+   * code; a Slack signing secret Slack's requests do not match. Read from
+   * the server setup checklist's Slack and Microsoft Teams check, which says
+   * the same under its row. Worth a look, not something to fix: they are
+   * optional, and OneUptime works without them.
+   */
+  public static workspaceAppFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const check: ServerSetupCheckResult | null = facts.serverSetup
+      ? ServerSetupChecklistUtil.getCheck(
+          facts.serverSetup,
+          ServerSetupCheckId.SlackAndMicrosoftTeams,
+        )
+      : null;
+
+    return WorkspaceAppHealthUtil.getFindings(check?.workspaceApps).map(
+      (finding: WorkspaceAppFinding): InstallationHealthFinding => {
+        return InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.WorkspaceAppFailing}-${finding.app}-${finding.problem}`,
+          level: InstallationHealthLevel.Warn,
+          title: finding.title,
+          words: finding.words,
+          fix: finding.fix,
+          values: finding.values,
+          times: finding.times,
+          guidePath: finding.guidePath,
+        });
+      },
+    );
   }
 
   /*
@@ -2167,6 +4537,13 @@ export default class InstallationHealthUtil {
       return [];
     }
 
+    // The fix runs them again on this install: the migrate Job's, on Kubernetes (#12889).
+    const fixOn: MigrationFixOn = getMigrationFixOn({
+      installKind: facts.installKind,
+      migrateJob: facts.migrateJob,
+      version: facts.version.current,
+    });
+
     if (migrations.failure) {
       return [
         InstallationHealthUtil.ofCatalogue({
@@ -2176,8 +4553,11 @@ export default class InstallationHealthUtil {
             name: migrations.failure.name,
             time: InstallationHealthUtil.formatTime(migrations.failure.at),
             reason: migrations.failure.reason,
+            ...fixOn.values,
           },
           adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+          guidePath: INSTALLATION_HEALTH_GUIDES.runMigrationsAgain,
+          installKind: fixOn.installKind,
         }),
       ];
     }
@@ -2186,8 +4566,10 @@ export default class InstallationHealthUtil {
       InstallationHealthUtil.ofCatalogue({
         id: InstallationHealthFindingId.MigrationsPending,
         level: InstallationHealthLevel.Warn,
-        values: { count: String(migrations.pending) },
+        values: { count: String(migrations.pending), ...fixOn.values },
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+        guidePath: INSTALLATION_HEALTH_GUIDES.runMigrationsAgain,
+        installKind: fixOn.installKind,
       }),
     ];
   }
@@ -2234,15 +4616,26 @@ export default class InstallationHealthUtil {
     ];
   }
 
-  // The queue furthest behind, when one is.
+  /*
+   * The queue furthest behind, when one is. A queue no server works is not
+   * behind: queueWorkerFindings names it. Its fix names who works the queue
+   * on this install (#12927), and its guide is one every edition can open.
+   * Every queue behind, by how long its oldest job has waited, once the
+   * reader asks how long (#12931).
+   */
   public static queueFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
+    if (facts.queueWaits) {
+      return InstallationHealthUtil.queueWaitFindings(facts, facts.queueWaits);
+    }
+
     let behind: { name: string; waiting: number } | null = null;
 
     for (const queue of facts.queues) {
       if (
         queue.waiting > QUEUE_BACKLOG_LIMIT &&
+        queue.workers !== 0 &&
         (!behind || queue.waiting > behind.waiting)
       ) {
         behind = queue;
@@ -2253,12 +4646,818 @@ export default class InstallationHealthUtil {
       return [];
     }
 
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.QueueBacklog];
+
     return [
-      InstallationHealthUtil.ofCatalogue({
+      InstallationHealthUtil.finding({
         id: InstallationHealthFindingId.QueueBacklog,
         level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: catalogue.words,
+        fix:
+          QueueWorkersHealthUtil.getBacklogFix(
+            facts.queueWorkers,
+            behind.name,
+          ) || catalogue.fix,
         values: { count: String(behind.waiting), queue: behind.name },
+        // How long jobs wait, on the Community Edition (#12932).
+        adminPath: InstallationHealthUtil.getQueuesAdminPath(
+          facts,
+          INSTALLATION_HEALTH_ADMIN_PATHS.capacity,
+        ),
+        guidePath: INSTALLATION_HEALTH_GUIDES.queueWorkers,
+      }),
+    ];
+  }
+
+  /*
+   * The page a queue's finding links to: the Background Queues page, which
+   * only the Enterprise Edition has, or the given page of every edition on
+   * the Community Edition (#12932).
+   */
+  public static getQueuesAdminPath(
+    facts: InstallationHealthFacts,
+    communityPath: string,
+  ): string {
+    return facts.isEnterpriseEdition === false
+      ? communityPath
+      : INSTALLATION_HEALTH_ADMIN_PATHS.queues;
+  }
+
+  /*
+   * The queue whose jobs keep failing now - ten failures or more in the
+   * last 15 minutes, counted by job name, the jobs that remove themselves
+   * when done too (#12932) - with the job that failed last and why, and
+   * the other queues failing now. Worth a look: OneUptime works, but what
+   * those jobs do does not happen. A queue whose failures could not be
+   * read is never said to be failing.
+   */
+  public static queueJobFailureFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const words: QueueJobFailureFindingWords | null =
+      QueueJobFailuresHealthUtil.getFailingWords(facts.queues);
+
+    if (!words) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.BackgroundJobsFailing
+      ];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.BackgroundJobsFailing,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: words.words,
+        fix: catalogue.fix,
+        values: words.values,
+        plurals: words.plurals,
+        // The jobs that failed, on the overview of the Community Edition.
+        adminPath: InstallationHealthUtil.getQueuesAdminPath(
+          facts,
+          INSTALLATION_HEALTH_ADMIN_PATHS.overview,
+        ),
+        guidePath: INSTALLATION_HEALTH_GUIDES.backgroundJobsFailing,
+      }),
+    ];
+  }
+
+  /*
+   * The queues no server takes jobs from, in one finding (#12927): read on
+   * workers === 0 alone, never on what waits - with no worker, BullMQ never
+   * moves a scheduled job's run to the wait list, so WorkerCritical and
+   * Worker show nothing waiting. Something to fix when paging or
+   * notifications stop, worth a look for the other queues; the fix is the
+   * install's. A queue whose workers could not be counted - a Valkey that
+   * refuses CLIENT LIST - is never said to have none. Then the queue with
+   * the most scheduled jobs overdue though a server may be connected to it:
+   * one that stopped taking jobs.
+   */
+  public static queueWorkerFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const verdict: QueueWorkersVerdict = QueueWorkersHealthUtil.judge(
+      facts.queues,
+    );
+    const findings: Array<InstallationHealthFinding> = [];
+
+    if (verdict.withoutWorkers.length > 0) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.NoQueueWorkers];
+      const words: { words: string; isFix: boolean } =
+        QueueWorkersHealthUtil.getNoWorkersWords(verdict.withoutWorkers);
+      const fix: { fix: string; values: Record<string, string> } | null =
+        QueueWorkersHealthUtil.getNoWorkersFix(
+          facts.queueWorkers,
+          verdict.withoutWorkers,
+        );
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.NoQueueWorkers,
+          level: words.isFix
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: words.words,
+          fix: fix ? fix.fix : catalogue.fix,
+          values: {
+            queues: verdict.withoutWorkers.join(", "),
+            ...(fix ? fix.values : {}),
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+          guidePath: INSTALLATION_HEALTH_GUIDES.queueWorkers,
+        }),
+      );
+    }
+
+    if (verdict.overdue) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ScheduledJobsOverdue,
+          level: InstallationHealthLevel.Warn,
+          values: { queue: verdict.overdue.name },
+          plurals: {
+            jobs: {
+              count: verdict.overdue.count,
+              ...INSTALLATION_HEALTH_SCHEDULED_JOBS,
+            },
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+          guidePath: INSTALLATION_HEALTH_GUIDES.queueWorkers,
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  /*
+   * The scheduled jobs that have not run for three of their intervals,
+   * those whose last runs failed, and those whose last runs were skipped
+   * (#12929): beside the queues' findings. The first two are something to
+   * fix when a critical job - paging, escalations, heartbeat checks - is
+   * among them. A job that does not run on a queue no server works, or
+   * whose scheduled jobs are all late, is left out: the queue's finding
+   * says so, and why.
+   */
+  public static scheduledJobFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    if (!facts.scheduledJobs) {
+      return [];
+    }
+
+    const stalledQueues: Array<string> = facts.queues
+      .filter((queue: InstallationHealthQueue): boolean => {
+        return (
+          queue.workers === 0 ||
+          (typeof queue.overdue === "number" && queue.overdue > 0)
+        );
+      })
+      .map((queue: InstallationHealthQueue): string => {
+        return queue.name;
+      });
+
+    const found: Array<{
+      id: InstallationHealthFindingId;
+      words: ScheduledJobFindingWords | null;
+    }> = [
+      {
+        id: InstallationHealthFindingId.ScheduledJobNotRunning,
+        words: ScheduledJobsHealthUtil.getNotRunningWords(
+          facts.scheduledJobs,
+          stalledQueues,
+        ),
+      },
+      {
+        id: InstallationHealthFindingId.ScheduledJobFailing,
+        words: ScheduledJobsHealthUtil.getFailingWords(facts.scheduledJobs),
+      },
+      {
+        id: InstallationHealthFindingId.ScheduledJobSkipped,
+        words: ScheduledJobsHealthUtil.getSkippedWords(facts.scheduledJobs),
+      },
+    ];
+
+    return found
+      .filter(
+        (entry: {
+          words: ScheduledJobFindingWords | null;
+        }): entry is {
+          id: InstallationHealthFindingId;
+          words: ScheduledJobFindingWords;
+        } => {
+          return Boolean(entry.words);
+        },
+      )
+      .map(
+        (entry: {
+          id: InstallationHealthFindingId;
+          words: ScheduledJobFindingWords;
+        }): InstallationHealthFinding => {
+          const catalogue: { title: string; words: string; fix: string } =
+            INSTALLATION_HEALTH_WORDS[entry.id];
+
+          return InstallationHealthUtil.finding({
+            id: entry.id,
+            level: entry.words.isFix
+              ? InstallationHealthLevel.Fix
+              : InstallationHealthLevel.Warn,
+            title: catalogue.title,
+            words: entry.words.words,
+            fix: catalogue.fix,
+            values: entry.words.values,
+            plurals: entry.words.plurals,
+            times: entry.words.times,
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.scheduledJobs,
+            guidePath: INSTALLATION_HEALTH_GUIDES.scheduledJobs,
+          });
+        },
+      );
+  }
+
+  /*
+   * OneUptime's own checks - master admins' alerts, and the capacity emails
+   * - that have not run for 15 minutes (#12927): something to fix, since
+   * nothing else would say so. Since when is the earlier of the late ones.
+   */
+  public static ownCheckFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const late: { since: string; isAlertsLate: boolean } | null =
+      QueueWorkersHealthUtil.getOwnChecksLate(facts.ownChecks);
+
+    if (!late) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.OwnChecksNotRunning
+      ];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.OwnChecksNotRunning,
+        level: InstallationHealthLevel.Fix,
+        title: catalogue.title,
+        words: late.isAlertsLate
+          ? catalogue.words
+          : INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,
+        fix: catalogue.fix,
+        times: { time: late.since },
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+        guidePath: INSTALLATION_HEALTH_GUIDES.queueWorkers,
+      }),
+    ];
+  }
+
+  /*
+   * The heartbeat URL that did not take the last heartbeat (#12784): worth
+   * a look, since whoever watches from outside then hears nothing while
+   * all is well, and is not warned when it is not. Its guide is the
+   * install's own.
+   */
+  public static selfHeartbeatFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const attempt: SelfHeartbeatAttempt | null =
+      facts.selfHeartbeat?.lastAttempt || null;
+
+    if (!attempt || SelfHeartbeatHealthUtil.isTaken(attempt)) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.SelfHeartbeatNotTaken
+      ];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.SelfHeartbeatNotTaken,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words:
+          attempt.statusCode === null
+            ? catalogue.words
+            : INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
+        fix: catalogue.fix,
+        values:
+          attempt.statusCode === null
+            ? {}
+            : { status: String(attempt.statusCode) },
+        times: { time: attempt.at },
+        guidePath:
+          facts.queueWorkers?.installKind === ServerInstallKind.Kubernetes
+            ? INSTALLATION_HEALTH_GUIDES.selfHeartbeatOnKubernetes
+            : INSTALLATION_HEALTH_GUIDES.selfHeartbeat,
+      }),
+    ];
+  }
+
+  /*
+   * Each queue the workers are behind on (QueueBacklog, #12931): its oldest
+   * job has waited past the queue's own limit - the Capacity check's, so
+   * the two agree - worth a look, and something to fix after an hour, the
+   * one furthest past its limit first, with how many jobs wait. A queue
+   * whose wait could not be read is judged by its count. Each is
+   * "queue-backlog-<queue>", and its fix is this install's setting for the
+   * workers (getQueueBacklogFix), or what the jobs wait on first.
+   */
+  private static queueWaitFindings(
+    facts: InstallationHealthFacts,
+    waits: Array<QueueWaitReading>,
+  ): Array<InstallationHealthFinding> {
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.QueueBacklog];
+    const isPostgresNearConnectionLimit: boolean =
+      InstallationHealthUtil.postgresHealthFindings(facts).some(
+        (finding: InstallationHealthFinding): boolean => {
+          return finding.id === InstallationHealthFindingId.PostgresConnections;
+        },
+      );
+    const isClickhouseRefusingInserts: boolean =
+      InstallationHealthUtil.clickhouseHealthFindings(facts).some(
+        (finding: InstallationHealthFinding): boolean => {
+          return (
+            finding.id ===
+            InstallationHealthFindingId.ClickhouseInsertBackpressure
+          );
+        },
+      );
+    const fixOf: (queue: string) => {
+      fix: string;
+      values: Record<string, string>;
+    } = (queue: string): { fix: string; values: Record<string, string> } => {
+      return (
+        getQueueBacklogFix({
+          queue: queue,
+          installKind: facts.installKind,
+          runBy: facts.queueJobsRunBy,
+          isPostgresNearConnectionLimit: isPostgresNearConnectionLimit,
+          isClickhouseRefusingInserts: isClickhouseRefusingInserts,
+          hasTelemetryWriters: Boolean(facts.queueWorkers?.hasTelemetryWriters),
+        }) || {
+          fix:
+            QueueWorkersHealthUtil.getBacklogFix(facts.queueWorkers, queue) ||
+            InstallationHealthUtil.getFix(
+              InstallationHealthFindingId.QueueBacklog,
+              facts.installKind,
+            ),
+          values: {},
+        }
+      );
+    };
+
+    // A queue no server works is not behind: queueWorkerFindings names it (#12927).
+    const unworked: Set<string> = new Set<string>(
+      facts.queues
+        .filter((queue: InstallationHealthQueue): boolean => {
+          return queue.workers === 0;
+        })
+        .map((queue: InstallationHealthQueue): string => {
+          return queue.name;
+        }),
+    );
+
+    const byWait: Array<InstallationHealthFinding> = getQueuesBehind({
+      waits: waits.filter((reading: QueueWaitReading): boolean => {
+        return !unworked.has(reading.queue);
+      }),
+      counts: facts.queues,
+    }).map((queue: QueueBehind): InstallationHealthFinding => {
+      const waited: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(
+        queue.oldestWaitingMs,
+      );
+      const fix: { fix: string; values: Record<string, string> } = fixOf(
+        queue.queue,
+      );
+
+      return InstallationHealthUtil.finding({
+        id: `${InstallationHealthFindingId.QueueBacklog}-${queue.queue}`,
+        level: queue.isFix
+          ? InstallationHealthLevel.Fix
+          : InstallationHealthLevel.Warn,
+        title: words.title,
+        words:
+          queue.waiting !== null
+            ? INSTALLATION_HEALTH_QUEUE_WAITED_WORDS.withCount
+            : INSTALLATION_HEALTH_QUEUE_WAITED_WORDS.withoutCount,
+        fix: fix.fix,
+        values: {
+          queue: queue.queue,
+          ...(queue.waiting !== null ? { count: String(queue.waiting) } : {}),
+          ...fix.values,
+        },
+        plurals: {
+          waited: {
+            count: waited.count,
+            ...INSTALLATION_HEALTH_BEHIND_BY[waited.unit],
+          },
+        },
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+        guidePath: INSTALLATION_HEALTH_GUIDES.queueWorkers,
+      });
+    });
+
+    const waitRead: Set<string> = getQueuesWaitRead(waits);
+    const byCount: Array<InstallationHealthFinding> = facts.queues
+      .filter((queue: { name: string; waiting: number }): boolean => {
+        return (
+          !waitRead.has(queue.name) &&
+          !unworked.has(queue.name) &&
+          queue.waiting > QUEUE_BACKLOG_LIMIT
+        );
+      })
+      .sort(
+        (
+          a: { name: string; waiting: number },
+          b: { name: string; waiting: number },
+        ): number => {
+          return b.waiting - a.waiting;
+        },
+      )
+      .map(
+        (queue: {
+          name: string;
+          waiting: number;
+        }): InstallationHealthFinding => {
+          const fix: { fix: string; values: Record<string, string> } = fixOf(
+            queue.name,
+          );
+
+          return InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.QueueBacklog}-${queue.name}`,
+            level: InstallationHealthLevel.Warn,
+            title: words.title,
+            words: words.words,
+            fix: fix.fix,
+            values: {
+              count: String(queue.waiting),
+              queue: queue.name,
+              ...fix.values,
+            },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+            guidePath: INSTALLATION_HEALTH_GUIDES.queueWorkers,
+          });
+        },
+      );
+
+    return [...byWait, ...byCount];
+  }
+
+  /*
+   * Telemetry OneUptime accepted and then lost in the last day, one finding
+   * a reason, each with its fix and the page it is fixed on: something to
+   * fix while the latest loss is under half an hour old, worth a look until
+   * a day after it (#12761). Then when OneUptime was not receiving: a time
+   * going on now is something to fix, naming the datastores that do not
+   * answer; those that ended in the last day are worth a look. A record
+   * that could not be read says so, never nothing: an empty one has no
+   * finding.
+   */
+  public static receivingFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const history: ReceivingHistory | null | undefined = facts.receivingHistory;
+
+    if (history === undefined) {
+      return [];
+    }
+
+    if (history === null) {
+      // While PostgreSQL does not answer, its own finding says why.
+      return facts.isPostgresConnected
+        ? [
+            InstallationHealthUtil.ofCatalogue({
+              id: InstallationHealthFindingId.ReceivingUnchecked,
+              level: InstallationHealthLevel.Warn,
+              guidePath: RECEIVING_HISTORY_GUIDE,
+            }),
+          ]
+        : [];
+    }
+
+    const findings: Array<InstallationHealthFinding> =
+      ReceivingHistoryUtil.getTelemetryLost(history).map(
+        (verdict: TelemetryLostVerdict): InstallationHealthFinding => {
+          return InstallationHealthUtil.telemetryLostFinding(verdict);
+        },
+      );
+
+    const notReceiving: NotReceivingVerdict | null =
+      ReceivingHistoryUtil.getNotReceiving(history);
+
+    if (notReceiving) {
+      findings.push(
+        InstallationHealthUtil.notReceivingFinding(facts, notReceiving),
+      );
+    }
+
+    return findings;
+  }
+
+  private static telemetryLostFinding(
+    verdict: TelemetryLostVerdict,
+  ): InstallationHealthFinding {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.TelemetryLost];
+    const words: { words: string; fix: string } = verdict.reason
+      ? TELEMETRY_LOST_WORDS[verdict.reason]
+      : catalogue;
+
+    return InstallationHealthUtil.finding({
+      id: verdict.reason
+        ? `${InstallationHealthFindingId.TelemetryLost}-${verdict.reason}`
+        : InstallationHealthFindingId.TelemetryLost,
+      level: verdict.isRecent
+        ? InstallationHealthLevel.Fix
+        : InstallationHealthLevel.Warn,
+      title: catalogue.title,
+      words: words.words,
+      fix: words.fix,
+      times: {
+        from: verdict.startsAt.toISOString(),
+        to: verdict.endsAt.toISOString(),
+      },
+      adminPath: InstallationHealthUtil.getTelemetryLostPage(verdict.reason),
+      guidePath: RECEIVING_HISTORY_GUIDE,
+    });
+  }
+
+  // Where a loss is fixed: the datastore its reason is about.
+  public static getTelemetryLostPage(
+    reason: TelemetryIngestLossReason | null,
+  ): string | null {
+    switch (reason) {
+      case TelemetryIngestLossReason.StorageRefused:
+        return INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse;
+      case TelemetryIngestLossReason.QueueLost:
+        return INSTALLATION_HEALTH_ADMIN_PATHS.redis;
+      case TelemetryIngestLossReason.BodyExpired:
+        return INSTALLATION_HEALTH_ADMIN_PATHS.queues;
+      case TelemetryIngestLossReason.ScrubRulesUnreadable:
+        return INSTALLATION_HEALTH_ADMIN_PATHS.postgres;
+      default:
+        return null;
+    }
+  }
+
+  private static notReceivingFinding(
+    facts: InstallationHealthFacts,
+    verdict: NotReceivingVerdict,
+  ): InstallationHealthFinding {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.NotReceiving];
+    const behindBy: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(
+      verdict.totalMs,
+    );
+    const duration: InstallationHealthPlural = {
+      count: behindBy.count,
+      ...INSTALLATION_HEALTH_BEHIND_BY[behindBy.unit],
+    };
+
+    if (verdict.isOngoing) {
+      // What does not answer now: a process records that it receives only while each does.
+      const datastores: Array<string> = [
+        !facts.isPostgresConnected ? "PostgreSQL" : null,
+        !facts.isClickhouseConnected ? "ClickHouse" : null,
+        !facts.isValkeyConnected ? "Valkey" : null,
+        facts.isQueueValkeySeparate && facts.isQueueValkeyConnected === false
+          ? "Queue Valkey"
+          : null,
+      ].filter((name: string | null): name is string => {
+        return Boolean(name);
+      });
+
+      return InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.NotReceiving,
+        level: InstallationHealthLevel.Fix,
+        title: catalogue.title,
+        words: NOT_RECEIVING_WORDS.ongoing,
+        fix:
+          datastores.length > 0
+            ? NOT_RECEIVING_WORDS.ongoingDatastoresFix
+            : NOT_RECEIVING_WORDS.ongoingFix,
+        values:
+          datastores.length > 0 ? { datastores: datastores.join(", ") } : {},
+        plurals: { duration: duration },
+        times: { from: verdict.startsAt.toISOString() },
+        guidePath: RECEIVING_HISTORY_GUIDE,
+      });
+    }
+
+    return InstallationHealthUtil.finding({
+      id: InstallationHealthFindingId.NotReceiving,
+      level: InstallationHealthLevel.Warn,
+      title: catalogue.title,
+      words: verdict.count > 1 ? NOT_RECEIVING_WORDS.several : catalogue.words,
+      fix: catalogue.fix,
+      plurals:
+        verdict.count > 1
+          ? {
+              times: { count: verdict.count, ...NOT_RECEIVING_TIMES },
+              duration: duration,
+            }
+          : { duration: duration },
+      times: {
+        from: verdict.startsAt.toISOString(),
+        to: verdict.endsAt.toISOString(),
+      },
+      guidePath: RECEIVING_HISTORY_GUIDE,
+    });
+  }
+
+  /*
+   * The telemetry OneUptime refuses now for the telemetry queue's sake
+   * (#12764). Every project's, while the Valkey that holds the queue is at
+   * TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of its memory or above:
+   * something to fix, from what the processes that take telemetry say or
+   * from Health's own reading of that Valkey. Then each refused project's
+   * signal, worth a look, naming the project, the signal, about how many of
+   * its batches wait and the limit - one finding however many processes
+   * refuse it, for the TELEMETRY_REFUSED_LISTED_PROJECTS projects with the
+   * most waiting, and one more counting the rest. What the processes say
+   * that could not be read is said, never "nothing refused".
+   */
+  public static telemetryRefusedFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const refusals: TelemetryIngestRefusals | null | undefined =
+      facts.telemetryIngestRefusals;
+
+    if (refusals === undefined) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+    const isQueueValkeySeparate: boolean = Boolean(facts.isQueueValkeySeparate);
+    const refusingAll: TelemetryRefusedAllVerdict | null =
+      TelemetryRefusalsUtil.getRefusingAll({
+        refusals: refusals,
+        queueValkey: isQueueValkeySeparate
+          ? facts.queueValkeyHealth
+          : facts.valkeyHealth,
+        isQueueValkeySeparate: isQueueValkeySeparate,
+      });
+
+    if (refusingAll) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.TelemetryRefusedAll,
+          level: InstallationHealthLevel.Fix,
+          values: {
+            instance: refusingAll.instance,
+            percent: String(refusingAll.percent),
+            limit: String(refusingAll.limitPercent),
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+        }),
+      );
+    }
+
+    if (!refusals || !refusals.isRead) {
+      /*
+       * While Valkey does not answer, its own finding says why; while every
+       * project's telemetry is refused, one project's refusal adds nothing.
+       */
+      if (facts.isValkeyConnected && !refusingAll) {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.TelemetryRefusedUnchecked,
+            level: InstallationHealthLevel.Warn,
+          }),
+        );
+      }
+
+      return findings;
+    }
+
+    const projects: {
+      listed: Array<TelemetryIngestRefusedProject>;
+      moreProjects: number;
+    } = TelemetryRefusalsUtil.getListedProjects(refusals);
+    const projectWords: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.TelemetryRefusedProject
+      ];
+
+    for (const project of projects.listed) {
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.TelemetryRefusedProject}-${project.projectId}-${project.signal}`,
+          level: InstallationHealthLevel.Warn,
+          title: projectWords.title,
+          words: projectWords.words,
+          fix: projectWords.fix,
+          values: { project: project.projectName || project.projectId },
+          plurals: {
+            batches: {
+              count: project.estimatedQueuedBatches,
+              ...TELEMETRY_REFUSED_BATCHES[project.signal],
+            },
+            limit: {
+              count: project.projectQueueLimit,
+              ...TELEMETRY_REFUSED_LIMIT,
+            },
+          },
+          adminPath: getTelemetryRefusedProjectPath(project.projectId),
+        }),
+      );
+    }
+
+    if (projects.moreProjects > 0) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.TelemetryRefusedMoreProjects,
+          level: InstallationHealthLevel.Warn,
+          plurals: {
+            projects: {
+              count: projects.moreProjects,
+              ...TELEMETRY_REFUSED_MORE_PROJECTS,
+            },
+          },
+          adminPath: TELEMETRY_REFUSED_PROJECTS_PATH,
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  /*
+   * Whether the clock of the app that checked agrees with each datastore's
+   * it reached (#12781, ClockSkew): the pair furthest apart, by what its
+   * reading proves - never by a slow read - is worth a look past
+   * CLOCK_SKEW_WARN_MS and something to fix past CLOCK_SKEW_FIX_MS, naming
+   * the datastore, which clock is ahead and by how much. Clocks that could
+   * not be read are said, never taken for clocks that agree.
+   */
+  public static clockFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    if (facts.clockReadings === undefined) {
+      return [];
+    }
+
+    const readings: Array<ClockReading> | null = ClockSkewUtil.parseReadings(
+      facts.clockReadings,
+    );
+
+    if (!readings || readings.length === 0) {
+      // While no datastore answers, their own findings say why.
+      const isAnyDatastoreConnected: boolean =
+        facts.isPostgresConnected ||
+        facts.isClickhouseConnected ||
+        facts.isValkeyConnected ||
+        (Boolean(facts.isQueueValkeySeparate) &&
+          facts.isQueueValkeyConnected === true);
+
+      return isAnyDatastoreConnected
+        ? [
+            InstallationHealthUtil.ofCatalogue({
+              id: InstallationHealthFindingId.ClockSkewUnchecked,
+              level: InstallationHealthLevel.Warn,
+            }),
+          ]
+        : [];
+    }
+
+    const verdict: ClockSkewVerdict | null = ClockSkewUtil.getVerdict(readings);
+
+    if (!verdict) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ClockSkew];
+    const amount: ClockSkewAmount = ClockSkewUtil.getAmount(verdict.skewMs);
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.ClockSkew,
+        level: verdict.isFix
+          ? InstallationHealthLevel.Fix
+          : InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: verdict.isAppAhead ? catalogue.words : CLOCK_SKEW_BEHIND_WORDS,
+        fix: catalogue.fix,
+        values: { datastore: CLOCK_SOURCE_NAMES[verdict.source] },
+        plurals: {
+          amount: {
+            count: amount.count,
+            ...(amount.unit === "second"
+              ? CLOCK_SKEW_SECONDS
+              : INSTALLATION_HEALTH_BEHIND_BY[amount.unit]),
+          },
+        },
       }),
     ];
   }
@@ -2320,11 +5519,17 @@ export default class InstallationHealthUtil {
               configEnvPrefix: probe.configEnvPrefix,
               work: work,
             });
+        // Its fix in the words of this install (#12793).
+        const installFix: string = InstallationHealthUtil.getFix(
+          findingId,
+          facts.installKind,
+        );
         const sizedFix: InstallationHealthDevicePollFix | null =
           work === ProbeBehindWork.DevicePolls && !isWorkRefused
             ? InstallationHealthUtil.getDevicePollFix(
                 probe.capacity,
                 composeSetting,
+                probe.helm,
               )
             : null;
         const ownFix: string | null = composeSetting
@@ -2332,6 +5537,11 @@ export default class InstallationHealthUtil {
             ? INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePolls
             : INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.monitorChecks
           : null;
+        // The chart's probe, or one run by hand, in its own words (#12962).
+        const deployedFix: ProbeFixWords | null =
+          composeSetting || isWorkRefused
+            ? null
+            : getProbeFixOnDeployment({ helm: probe.helm, work: work });
         const plurals: Record<string, InstallationHealthPlural> = {
           ...(behindBy
             ? {
@@ -2355,7 +5565,7 @@ export default class InstallationHealthUtil {
             ? INSTALLATION_HEALTH_PROBE_WORK_REFUSED_FIX
             : sizedFix
               ? sizedFix.fix
-              : ownFix || words.fix,
+              : ownFix || deployedFix?.fix || installFix,
           values: {
             probe: probe.name,
             ...(hasTime
@@ -2365,7 +5575,7 @@ export default class InstallationHealthUtil {
               ? sizedFix.values
               : composeSetting
                 ? { setting: composeSetting }
-                : {}),
+                : deployedFix?.values || {}),
           },
           plurals: Object.keys(plurals).length > 0 ? plurals : undefined,
           times: hasTime ? { time: probe.since } : undefined,
@@ -2408,6 +5618,7 @@ export default class InstallationHealthUtil {
   public static getDevicePollFix(
     capacity: ProbeDevicePollCapacity | undefined,
     setting: string | null = null,
+    helm?: ProbeHelmDeploymentRunning | null | undefined,
   ): InstallationHealthDevicePollFix | null {
     if (!capacity) {
       return null;
@@ -2441,6 +5652,17 @@ export default class InstallationHealthUtil {
     }
 
     const value: string = capacity.suggestedPollsAtOnceEach.toString();
+    // In the words of how the probe is run: the chart's, Compose's copies, by hand (#12962).
+    const deployedFix: ProbeFixWords | null = getDevicePollFixOnDeployment({
+      helm: helm,
+      setting: setting,
+      copies: capacity.suggestedCopies,
+      value: value,
+    });
+
+    if (deployedFix) {
+      return { ...deployedFix, plurals: plurals };
+    }
 
     if (capacity.suggestedCopies === 1) {
       return setting
@@ -2510,6 +5732,50 @@ export default class InstallationHealthUtil {
     ];
   }
 
+  /*
+   * Each global Runner that has not heartbeated for the alive window, in the
+   * time OneUptime was receiving (#12963), the one silent longest first:
+   * something to fix while no global Runner heartbeats, since a runbook step
+   * that uses them waits and then fails; worth a look while another does.
+   * One that never heartbeated is no outage: nobody started it yet.
+   */
+  public static globalRunnerFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.GlobalRunnerSilent];
+    const isAnotherHeartbeating: boolean =
+      GlobalRunnerHeartbeatsUtil.isAnyHeartbeating(facts.globalRunners);
+
+    return GlobalRunnerHeartbeatsUtil.getSilent(facts.globalRunners).map(
+      (runner: GlobalRunnerHeartbeat): InstallationHealthFinding => {
+        return InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.GlobalRunnerSilent}-${runner.id}`,
+          level: isAnotherHeartbeating
+            ? InstallationHealthLevel.Warn
+            : InstallationHealthLevel.Fix,
+          title: words.title,
+          words: isAnotherHeartbeating
+            ? INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_OTHERS_WORDS
+            : words.words,
+          // The install's own: this install's steps only (#12793).
+          fix: GlobalRunnerHeartbeatsUtil.isBundled(runner)
+            ? getInstallKindWords({
+                installKind: facts.installKind,
+                both: INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX,
+                byInstallKind: INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON,
+              })
+            : words.fix,
+          values: { runner: GlobalRunnerHeartbeatsUtil.getName(runner) },
+          // getSilent keeps only a Runner whose last heartbeat reads.
+          times: { time: runner.lastAlive || "" },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.globalRunners,
+          guidePath: INSTALLATION_HEALTH_GUIDES.globalRunners,
+        });
+      },
+    );
+  }
+
   public static versionFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
@@ -2526,6 +5792,7 @@ export default class InstallationHealthUtil {
           latest: facts.version.latest,
         },
         guidePath: INSTALLATION_HEALTH_GUIDES.upgrading,
+        installKind: facts.installKind,
       }),
     ];
   }
@@ -2549,6 +5816,22 @@ export default class InstallationHealthUtil {
         continue;
       }
 
+      /*
+       * HTTPS on, with a certificate browsers refuse: the TLS finding of
+       * the certificate people get says so, and why (#12970).
+       */
+      if (
+        check.id === ServerSetupCheckId.Https &&
+        check.status === ServerSetupStatus.Failing
+      ) {
+        continue;
+      }
+
+      // Said problem by problem, in its own words (workspaceAppFindings).
+      if (check.id === ServerSetupCheckId.SlackAndMicrosoftTeams) {
+        continue;
+      }
+
       let level: InstallationHealthLevel | null = null;
 
       if (check.tier === ServerSetupCheckTier.Required) {
@@ -2559,7 +5842,15 @@ export default class InstallationHealthUtil {
         level = InstallationHealthLevel.Warn;
       }
 
-      const words: string = ServerSetupChecklistUtil.getStatusWords(check);
+      // A channel that pages people, set up and now failing (#12942).
+      if (InstallationHealthSetupReason.isPagingChannelFailing(check)) {
+        level = InstallationHealthLevel.Fix;
+      }
+
+      // With what the provider said, when the check says it (#12942).
+      const words: string =
+        InstallationHealthSetupReason.getWords(check) ||
+        ServerSetupChecklistUtil.getStatusWords(check);
 
       if (!level || !words) {
         continue;
@@ -2588,9 +5879,13 @@ export default class InstallationHealthUtil {
   private static setupValues(
     check: ServerSetupCheckResult,
   ): Record<string, string> {
-    return check.time
-      ? { time: InstallationHealthUtil.formatTime(check.time) }
-      : {};
+    return {
+      ...(check.time
+        ? { time: InstallationHealthUtil.formatTime(check.time) }
+        : {}),
+      // What the provider said, and whom it was sent through (#12942).
+      ...InstallationHealthSetupReason.getValues(check),
+    };
   }
 
   // Every finding, worst first: what to fix, then what is worth a look.
@@ -2599,20 +5894,37 @@ export default class InstallationHealthUtil {
   ): Array<InstallationHealthFinding> {
     const findings: Array<InstallationHealthFinding> = [
       ...InstallationHealthUtil.datastoreFindings(facts),
+      ...InstallationHealthUtil.uncheckedFindings(facts),
       ...InstallationHealthUtil.valkeyHealthFindings(facts),
       ...InstallationHealthUtil.postgresHealthFindings(facts),
       ...InstallationHealthUtil.clickhouseHealthFindings(facts),
       ...InstallationHealthUtil.migrationFindings(facts),
+      ...InstallationHealthUtil.queueWorkerFindings(facts),
+      ...InstallationHealthUtil.scheduledJobFindings(facts),
+      ...InstallationHealthUtil.ownCheckFindings(facts),
+      ...InstallationHealthUtil.selfHeartbeatFindings(facts),
       ...InstallationHealthUtil.diskFindings(facts),
       ...InstallationHealthUtil.tlsCertificateFindings(facts),
+      ...InstallationHealthUtil.servedCertificateFindings(facts),
+      ...InstallationHealthUtil.uploadedCertificateFindings(facts),
       ...InstallationHealthUtil.enterpriseLicenseFindings(facts),
       ...InstallationHealthUtil.runtimeConfigFindings(facts),
+      ...InstallationHealthUtil.addressFindings(facts),
+      ...InstallationHealthUtil.realtimeConnectionFindings(facts),
+      ...InstallationHealthUtil.networkFindings(facts),
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
+      ...InstallationHealthUtil.customChannelFindings(facts),
+      ...InstallationHealthUtil.workspaceAppFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
+      ...InstallationHealthUtil.queueJobFailureFindings(facts),
+      ...InstallationHealthUtil.receivingFindings(facts),
+      ...InstallationHealthUtil.telemetryRefusedFindings(facts),
+      ...InstallationHealthUtil.clockFindings(facts),
       ...InstallationHealthUtil.probeWorkFindings(facts),
       ...InstallationHealthUtil.probeFindings(facts),
       ...InstallationHealthUtil.probeFleetFindings(facts),
+      ...InstallationHealthUtil.globalRunnerFindings(facts),
       ...InstallationHealthUtil.versionFindings(facts),
     ];
 
@@ -2633,6 +5945,185 @@ export default class InstallationHealthUtil {
     ];
   }
 
+  /*
+   * What was looked at. A check that could not run is left out rather than
+   * read as all right (#12927): whether a server works the queues, where
+   * Valkey would not say, and OneUptime's own checks, where their runs could
+   * not be read. `npm run doctor` says the queues are moving only when the
+   * first is listed. And every check that could not run, or not all of it
+   * (#12759).
+   */
+  public static getChecked(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthCheck> {
+    const unchecked: Array<InstallationHealthCheck> =
+      InstallationHealthUtil.getUncheckedFacts(facts).map(
+        (entry: InstallationHealthUncheckedFact): InstallationHealthCheck => {
+          return entry.check;
+        },
+      );
+
+    return Object.values(InstallationHealthCheck).filter(
+      (check: InstallationHealthCheck): boolean => {
+        if (unchecked.includes(check)) {
+          return false;
+        }
+
+        switch (check) {
+          case InstallationHealthCheck.QueueWorkers:
+            return QueueWorkersHealthUtil.isChecked(facts.queues);
+          case InstallationHealthCheck.ScheduledJobs:
+            return Boolean(facts.scheduledJobs);
+          case InstallationHealthCheck.QueueJobFailures:
+            return QueueJobFailuresHealthUtil.isChecked(facts.queues);
+          case InstallationHealthCheck.OwnChecks:
+            return Boolean(facts.ownChecks);
+          // Left out when the global Runners could not be read (#12963).
+          case InstallationHealthCheck.GlobalRunners:
+            return Boolean(facts.globalRunners);
+          default:
+            return true;
+        }
+      },
+    );
+  }
+
+  // Each check once, the first said of it.
+  private static oneEachCheck(
+    entries: ReadonlyArray<InstallationHealthUncheckedFact>,
+  ): Array<InstallationHealthUncheckedFact> {
+    const kept: Array<InstallationHealthUncheckedFact> = [];
+
+    for (const entry of entries) {
+      if (
+        !kept.some((other: InstallationHealthUncheckedFact): boolean => {
+          return other.check === entry.check;
+        })
+      ) {
+        kept.push(entry);
+      }
+    }
+
+    return kept;
+  }
+
+  /*
+   * The checks that could not run (#12759): those the server's reads say,
+   * and whether a server works the queues where that could not be told -
+   * for the queues' own reason when they were not read, or because Valkey
+   * did not list its connections.
+   */
+  public static getUncheckedFacts(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthUncheckedFact> {
+    const entries: Array<InstallationHealthUncheckedFact> =
+      InstallationHealthUtil.oneEachCheck(facts.unchecked || []);
+    const find: (
+      check: InstallationHealthCheck,
+    ) => InstallationHealthUncheckedFact | undefined = (
+      check: InstallationHealthCheck,
+    ): InstallationHealthUncheckedFact | undefined => {
+      return entries.find((entry: InstallationHealthUncheckedFact): boolean => {
+        return entry.check === check;
+      });
+    };
+
+    if (
+      !find(InstallationHealthCheck.QueueWorkers) &&
+      !QueueWorkersHealthUtil.isChecked(facts.queues)
+    ) {
+      const queues: InstallationHealthUncheckedFact | undefined = find(
+        InstallationHealthCheck.Queues,
+      );
+
+      if (queues) {
+        entries.push({
+          ...queues,
+          check: InstallationHealthCheck.QueueWorkers,
+        });
+      } else if (facts.queues.length > 0) {
+        entries.push({
+          check: InstallationHealthCheck.QueueWorkers,
+          reason: InstallationHealthUncheckedReason.ConnectionsUnlisted,
+        });
+      }
+    }
+
+    return entries;
+  }
+
+  // A check that could not run, as the answer says it: its name, and why.
+  public static uncheckedOf(
+    entry: InstallationHealthUncheckedFact,
+  ): InstallationHealthUnchecked {
+    const values: Record<string, string> = {};
+
+    if (entry.reason === InstallationHealthUncheckedReason.Failed) {
+      values["error"] = entry.error || "no reason was given";
+    }
+
+    if (entry.reason === InstallationHealthUncheckedReason.DatastoreDown) {
+      values["datastore"] = entry.datastore
+        ? INSTALLATION_HEALTH_CHECK_TITLES[entry.datastore]
+        : "a datastore";
+    }
+
+    if (entry.reason === InstallationHealthUncheckedReason.ReplicasUnanswered) {
+      values["replicas"] = (entry.replicas || []).join(", ") || "a replica";
+    }
+
+    const plurals: Record<string, InstallationHealthPlural> = {};
+
+    if (entry.reason === InstallationHealthUncheckedReason.TimedOut) {
+      plurals["seconds"] = {
+        count: Math.max(0, Math.round(entry.seconds || 0)),
+        ...INSTALLATION_HEALTH_SECONDS,
+      };
+    }
+
+    return InstallationHealthUtil.unchecked({
+      check: entry.check,
+      title: INSTALLATION_HEALTH_CHECK_TITLES[entry.check],
+      words: INSTALLATION_HEALTH_UNCHECKED_WORDS[entry.reason],
+      values: values,
+      plurals: Object.keys(plurals).length > 0 ? plurals : undefined,
+    });
+  }
+
+  // A check that could not run, with its words filled for a terminal.
+  private static unchecked(data: {
+    check: InstallationHealthCheck;
+    title: string;
+    words: string;
+    values: Record<string, string>;
+    plurals?: Record<string, InstallationHealthPlural> | undefined;
+  }): InstallationHealthUnchecked {
+    const values: Record<string, string> = { ...data.values };
+
+    for (const [key, plural] of Object.entries(data.plurals || {})) {
+      values[key] = englishPlural(plural);
+    }
+
+    return {
+      check: data.check,
+      title: data.title,
+      words: data.words,
+      values: values,
+      ...(data.plurals ? { plurals: data.plurals } : {}),
+      sentence: fillTemplate(data.words, values),
+    };
+  }
+
+  public static getUnchecked(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthUnchecked> {
+    return InstallationHealthUtil.getUncheckedFacts(facts).map(
+      (entry: InstallationHealthUncheckedFact): InstallationHealthUnchecked => {
+        return InstallationHealthUtil.uncheckedOf(entry);
+      },
+    );
+  }
+
   public static getAnswer(data: {
     facts: InstallationHealthFacts;
     addressProof: string | null;
@@ -2640,11 +6131,18 @@ export default class InstallationHealthUtil {
   }): InstallationHealthAnswer {
     return {
       findings: InstallationHealthUtil.evaluate(data.facts),
-      checked: Object.values(InstallationHealthCheck),
+      checked: InstallationHealthUtil.getChecked(data.facts),
+      unchecked: InstallationHealthUtil.getUnchecked(data.facts),
       version: data.facts.version,
       products: InstallationHealthUtil.getProducts(data.facts.serverProducts),
+      // Only from a server that sends one: an answer without it is as before.
+      ...(data.facts.selfHeartbeat
+        ? { selfHeartbeat: data.facts.selfHeartbeat }
+        : {}),
+      areScheduledBackupsOn: data.facts.areScheduledBackupsOn,
       addressProof: data.addressProof,
       checkedAt: data.checkedAt,
+      installKind: data.facts.installKind || ServerInstallKind.Unknown,
     };
   }
 
@@ -2828,6 +6326,7 @@ export default class InstallationHealthUtil {
           times: InstallationHealthUtil.readTimes(row["times"]),
           adminPath: InstallationHealthUtil.readPath(row["adminPath"]),
           guidePath: InstallationHealthUtil.readPath(row["guidePath"]),
+          links: InstallationHealthUtil.readLinks(row["links"]),
         }),
       );
     }
@@ -2847,6 +6346,14 @@ export default class InstallationHealthUtil {
             },
           )
         : [],
+      // Only from a server that lists them (#12759): an answer without it is as before.
+      ...(Array.isArray(value["unchecked"])
+        ? {
+            unchecked: InstallationHealthUtil.readUnchecked(
+              value["unchecked"] as Array<unknown>,
+            ),
+          }
+        : {}),
       version: {
         current: readText(version["current"], 100) || "",
         latest: readText(version["latest"], 100),
@@ -2854,9 +6361,62 @@ export default class InstallationHealthUtil {
         isUpdateCheckDisabled: version["isUpdateCheckDisabled"] === true,
       },
       products: InstallationHealthUtil.parseProducts(value["products"]),
+      ...(SelfHeartbeatHealthUtil.read(value["selfHeartbeat"])
+        ? {
+            selfHeartbeat: SelfHeartbeatHealthUtil.read(value["selfHeartbeat"]),
+          }
+        : {}),
       addressProof: readText(value["addressProof"], 200),
       checkedAt: readText(value["checkedAt"], 100) || "",
+      installKind: readServerInstallKind(value["installKind"]),
     };
+  }
+
+  // The checks that could not run, read strictly: a check this reader knows, its name and why.
+  private static readUnchecked(
+    rows: Array<unknown>,
+  ): Array<InstallationHealthUnchecked> {
+    const unchecked: Array<InstallationHealthUnchecked> = [];
+
+    for (const row of rows) {
+      if (!isObject(row)) {
+        continue;
+      }
+
+      const check: InstallationHealthCheck | null = Object.values(
+        InstallationHealthCheck,
+      ).includes(row["check"] as InstallationHealthCheck)
+        ? (row["check"] as InstallationHealthCheck)
+        : null;
+      const title: string | null = readText(row["title"], 200);
+      const words: string | null = readText(row["words"]);
+
+      if (!check || !title || !words) {
+        continue;
+      }
+
+      const values: Record<string, string> = {};
+
+      if (isObject(row["values"])) {
+        for (const [key, entry] of Object.entries(row["values"])) {
+          if (typeof entry === "string" || typeof entry === "number") {
+            values[key] = String(entry).slice(0, 2000);
+          }
+        }
+      }
+
+      unchecked.push(
+        InstallationHealthUtil.unchecked({
+          check: check,
+          title: title,
+          words: words,
+          values: values,
+          plurals: InstallationHealthUtil.readPlurals(row["plurals"]),
+        }),
+      );
+    }
+
+    return unchecked;
   }
 
   // A finding's counts, read strictly: a whole count and both its sentences.
@@ -2909,6 +6469,34 @@ export default class InstallationHealthUtil {
     }
 
     return Object.keys(times).length > 0 ? times : undefined;
+  }
+
+  // A finding's own links, each to a path on this server.
+  private static readLinks(
+    value: unknown,
+  ): Array<InstallationHealthLink> | undefined {
+    if (!Array.isArray(value)) {
+      return undefined;
+    }
+
+    const links: Array<InstallationHealthLink> = [];
+
+    for (const entry of value as Array<unknown>) {
+      if (!isObject(entry)) {
+        continue;
+      }
+
+      const text: string | null = readText(entry["text"], 300);
+      const adminPath: string | null = InstallationHealthUtil.readPath(
+        entry["adminPath"],
+      );
+
+      if (text && adminPath) {
+        links.push({ text: text, adminPath: adminPath });
+      }
+    }
+
+    return links.length > 0 ? links : undefined;
   }
 
   // A path on this server ("/admin/...", "/docs/..."), never another host's address.

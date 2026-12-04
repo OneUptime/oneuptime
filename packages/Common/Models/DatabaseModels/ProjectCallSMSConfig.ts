@@ -17,6 +17,7 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
+import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Phone from "../../Types/Phone";
@@ -791,4 +792,68 @@ export default class ProjectCallSMSConfig extends BaseModel {
     default: false,
   })
   public isProjectDefaultForCalls?: boolean = undefined;
+
+  /*
+   * HOW THE SMS AND CALLS SENT THROUGH IT WENT (#12937), a part at a time -
+   * its SMS, its calls, and its account, which Twilio can refuse as a whole
+   * (Types/ProjectSending/ProjectSendingHealth): when one last went out,
+   * since when they have been failing and what Twilio said. Written by the
+   * Notification service as it sends, at most once an hour while nothing
+   * changes, and started again when the account, the auth token, the
+   * numbers or what the config is used for are saved.
+   *
+   * Twilio's words are read by the roles that read the auth token - the
+   * project's owners and admins, and whoever is granted Read Call and SMS -
+   * never by the broad read-only roles: a member is told only whether an
+   * SMS or a call can reach them (ProjectCanSend).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ReadProjectCallSMSConfig,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Sending Health",
+    description:
+      "How the SMS and calls sent through this Twilio config went: when one last went out, since when they have been failing and what Twilio said. Written by OneUptime, and started again when the account, the auth token, the phone numbers or what the config is used for are saved.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public sendingHealth?: JSONObject = undefined;
+
+  /*
+   * Whether the project's owners were emailed that this config fails, once
+   * a time it starts failing (#12937): claimed in one statement, so two
+   * servers never both email, and put back once a send goes out again.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Boolean,
+    title: "Failing Notice Sent to Owners",
+    description:
+      "Whether the project's owners were emailed that this Twilio config stopped sending, since it last worked.",
+    defaultValue: false,
+  })
+  @Column({
+    nullable: false,
+    default: false,
+    type: ColumnType.Boolean,
+  })
+  public failingNoticeSentToOwners?: boolean = undefined;
 }

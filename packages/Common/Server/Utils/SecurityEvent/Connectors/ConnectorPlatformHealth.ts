@@ -6,6 +6,7 @@ import {
 } from "../../../../Types/SecurityEvent/Connectors/ConnectorDiagnostics";
 import { ClickhouseAppInstance } from "../../../Infrastructure/ClickhouseDatabase";
 import Queue, { QueueName } from "../../../Infrastructure/Queue";
+import { CLIENT_LIST_UNSUPPORTED_NAME } from "../../../Infrastructure/QueueHandover";
 import logger from "../../Logger";
 import { makeCheck } from "./Types";
 
@@ -207,16 +208,38 @@ export default class ConnectorPlatformHealth {
     });
   }
 
+  /*
+   * getWorkers first: BullMQ's getWorkersCount is its length, and where
+   * Valkey does not know CLIENT (some managed ones), getWorkers answers one
+   * made-up client named "GCP does not support client list", which
+   * getWorkersCount counts as a worker. Unknown then, never one: as
+   * QueueLiveness and QueueHandover read it (#12927).
+   */
   private static async probeWorkerCount(
     queue: QueueLike,
   ): Promise<number | null> {
     try {
-      if (typeof queue.getWorkersCount === "function") {
-        return await queue.getWorkersCount();
+      if (typeof queue.getWorkers === "function") {
+        const workers: Array<unknown> = await queue.getWorkers();
+
+        if (
+          workers.some((worker: unknown): boolean => {
+            return (
+              typeof worker === "object" &&
+              worker !== null &&
+              (worker as { name?: unknown }).name ===
+                CLIENT_LIST_UNSUPPORTED_NAME
+            );
+          })
+        ) {
+          return null;
+        }
+
+        return workers.length;
       }
 
-      if (typeof queue.getWorkers === "function") {
-        return (await queue.getWorkers()).length;
+      if (typeof queue.getWorkersCount === "function") {
+        return await queue.getWorkersCount();
       }
     } catch (error) {
       logger.error("ConnectorPlatformHealth: worker count probe failed.");

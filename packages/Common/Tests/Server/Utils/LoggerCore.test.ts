@@ -1,6 +1,7 @@
 import ConfigLogLevel from "../../../Server/Types/ConfigLogLevel";
 import { REDACTED } from "../../../Server/Utils/LogRedaction";
 import { SeverityNumber } from "@opentelemetry/api-logs";
+import { inspect } from "util";
 import {
   afterEach,
   beforeEach,
@@ -65,6 +66,8 @@ jest.mock("../../../Server/Utils/Telemetry", () => {
 import logger, {
   getLogAttributesFromRequest,
   LogAttributes,
+  OPERATOR_NOTICE,
+  OPERATOR_NOTICE_ATTRIBUTE_KEY,
   RecentLogEntry,
 } from "../../../Server/Utils/Logger";
 import TelemetryContext from "../../../Server/Utils/Telemetry/TelemetryContext";
@@ -77,6 +80,22 @@ interface ConsoleSpy {
 }
 
 const FIXED_NOW: Date = new Date("2026-01-15T10:20:30.000Z");
+
+/*
+ * What console prints for a line logged at FIXED_NOW (#12829): the time and
+ * the level it was logged at, then the body.
+ */
+const LEVEL_OF: Record<LogMethod, string> = {
+  info: "INFO",
+  warn: "WARN",
+  error: "ERROR",
+  debug: "DEBUG",
+  trace: "TRACE",
+};
+
+function printed(method: LogMethod, body: string): string {
+  return `${FIXED_NOW.toISOString()} ${LEVEL_OF[method]} ${body}`;
+}
 
 let consoleSpies: Record<ConsoleMethod, ConsoleSpy>;
 
@@ -187,16 +206,53 @@ describe("Logger level filtering", () => {
 
     if (filterCase.shouldLog) {
       expect(consoleSpies[filterCase.method].mock.calls).toEqual([
-        [`message from ${filterCase.method}`],
+        [printed(filterCase.method, `message from ${filterCase.method}`)],
       ]);
       expect(totalConsoleCalls()).toBe(1);
       expect(logger.getRecentLogs().length).toBe(1);
       expect(mockTelemetryState.emitted.length).toBe(1);
     } else {
       expect(totalConsoleCalls()).toBe(0);
-      expect(logger.getRecentLogs()).toEqual([]);
       expect(mockTelemetryState.emitted).toEqual([]);
+      // A warning at LOG_LEVEL=ERROR is still kept for the support bundle (#12762).
+      expect(
+        logger.getRecentLogs().map((entry: RecentLogEntry): string => {
+          return entry.level;
+        }),
+      ).toEqual(
+        filterCase.method === "warn" &&
+          filterCase.level === ConfigLogLevel.ERROR
+          ? ["WARN"]
+          : [],
+      );
     }
+  });
+
+  test("LOG_LEVEL=ERROR keeps the latest warnings, redacted, where Diagnostic Logs and the support bundle read them", () => {
+    setLevel(ConfigLogLevel.ERROR);
+
+    logger.warn(
+      "Could not store telemetry for postgres://oneuptime:hunter2-very-secret@db:5432/oneuptime",
+    );
+
+    expect(totalConsoleCalls()).toBe(0);
+    expect(mockTelemetryState.emitted).toEqual([]);
+
+    const kept: Array<RecentLogEntry> = logger.getRecentLogs();
+
+    expect(kept).toHaveLength(1);
+    expect(kept[0]!.level).toBe("WARN");
+    expect(kept[0]!.message).toContain("Could not store telemetry");
+    expect(kept[0]!.message).not.toContain("hunter2-very-secret");
+  });
+
+  test("LOG_LEVEL=OFF keeps nothing, a warning included", () => {
+    setLevel(ConfigLogLevel.OFF);
+
+    logger.warn("quiet");
+    logger.error("quiet");
+
+    expect(logger.getRecentLogs()).toEqual([]);
   });
 
   test("each method records its own level name and exports its own severity", () => {
@@ -315,7 +371,7 @@ describe("Logger body serialisation", () => {
     });
   });
 
-  test("an object is printed as an object but recorded and exported as JSON", () => {
+  test("an object is printed as console prints an object but recorded and exported as JSON", () => {
     const body: { a: number; nested: { b: string } } = {
       a: 1,
       nested: { b: "two" },
@@ -323,20 +379,23 @@ describe("Logger body serialisation", () => {
 
     logger.info(body);
 
-    expect(consoleSpies.info.mock.calls[0]![0]).toEqual(body);
-    expect(typeof consoleSpies.info.mock.calls[0]![0]).toBe("object");
+    expect(consoleSpies.info.mock.calls[0]![0]).toBe(
+      printed("info", inspect(body)),
+    );
     expect(logger.getRecentLogs()[0]!.message).toBe(
       '{"a":1,"nested":{"b":"two"}}',
     );
     expect(lastEmitted().body).toBe('{"a":1,"nested":{"b":"two"}}');
   });
 
-  test("an Error without secrets reaches console as the same Error and is recorded by message", () => {
+  test("an Error without secrets reaches console with its stack, as console prints the Error, and is recorded by message", () => {
     const err: Error = new Error("disk full");
 
     logger.warn(err);
 
-    expect(consoleSpies.warn.mock.calls[0]![0]).toBe(err);
+    expect(consoleSpies.warn.mock.calls[0]![0]).toBe(
+      printed("warn", inspect(err)),
+    );
     expect(logger.getRecentLogs()[0]!.message).toBe("disk full");
     expect(lastEmitted().body).toBe("disk full");
   });
@@ -376,7 +435,7 @@ describe("Logger body serialisation", () => {
       logger.info(hostile);
     }).not.toThrow();
 
-    expect(consoleSpies.info.mock.calls[0]![0]).toBe(REDACTED);
+    expect(consoleSpies.info.mock.calls[0]![0]).toBe(printed("info", REDACTED));
     expect(logger.getRecentLogs()[0]!.message).toBe(REDACTED);
   });
 
@@ -397,7 +456,7 @@ describe("Logger body serialisation", () => {
     const recorded: string = logger.getRecentLogs()[0]!.message;
     expect(recorded).toBe(`${"x".repeat(4000)}… (truncated)`);
     expect(lastEmitted().body).toBe(long);
-    expect(consoleSpies.info.mock.calls[0]![0]).toBe(long);
+    expect(consoleSpies.info.mock.calls[0]![0]).toBe(printed("info", long));
   });
 });
 
@@ -447,6 +506,72 @@ describe("Logger recent-log ring buffer", () => {
     expect(entries.length).toBe(1000);
     expect(entries[0]!.message).toBe("m257");
     expect(entries[entries.length - 1]!.message).toBe("m1256");
+  });
+});
+
+describe("Logger OPERATOR_NOTICE", () => {
+  /*
+   * A line an operator must see whatever LOG_LEVEL says, at its own level:
+   * only OFF silences it (#12873, #12762, #12884).
+   */
+  const quietLevels: Array<{
+    level: ConfigLogLevel;
+    method: "info" | "warn" | "debug";
+  }> = [
+    { level: ConfigLogLevel.ERROR, method: "info" },
+    { level: ConfigLogLevel.ERROR, method: "warn" },
+    { level: ConfigLogLevel.WARN, method: "info" },
+    { level: ConfigLogLevel.INFO, method: "debug" },
+  ];
+
+  test.each(quietLevels)(
+    "at LOG_LEVEL=$level, $method() with OPERATOR_NOTICE is written, recorded and exported at its own level",
+    (row: { level: ConfigLogLevel; method: "info" | "warn" | "debug" }) => {
+      setLevel(row.level);
+
+      logger[row.method]("an operator must see this", OPERATOR_NOTICE);
+
+      expect(consoleSpies[row.method].mock.calls.length).toBe(1);
+      expect(totalConsoleCalls()).toBe(1);
+      expect(
+        logger.getRecentLogs().map((entry: RecentLogEntry) => {
+          return entry.level;
+        }),
+      ).toEqual([row.method.toUpperCase()]);
+      expect(lastEmitted().severityText).toBe(row.method.toUpperCase());
+    },
+  );
+
+  test("at LOG_LEVEL=OFF, OPERATOR_NOTICE writes nothing", () => {
+    setLevel(ConfigLogLevel.OFF);
+
+    logger.info("quiet", OPERATOR_NOTICE);
+    logger.warn("quiet", OPERATOR_NOTICE);
+    logger.error("quiet", OPERATOR_NOTICE);
+
+    expect(totalConsoleCalls()).toBe(0);
+    expect(logger.getRecentLogs()).toEqual([]);
+    expect(mockTelemetryState.emitted).toEqual([]);
+  });
+
+  test("the switch is never written to a sink, and the line's own attributes are", () => {
+    setLevel(ConfigLogLevel.ERROR);
+
+    logger.warn("refused", { ...OPERATOR_NOTICE, requestId: "req-1" });
+
+    expect(lastEmitted().attributes).toEqual({ requestId: "req-1" });
+    expect(Object.keys(lastEmitted().attributes || {})).not.toContain(
+      OPERATOR_NOTICE_ATTRIBUTE_KEY,
+    );
+  });
+
+  test("without the switch, a line below the level is still dropped", () => {
+    setLevel(ConfigLogLevel.ERROR);
+
+    logger.info("routine");
+
+    expect(totalConsoleCalls()).toBe(0);
+    expect(mockTelemetryState.emitted).toEqual([]);
   });
 });
 
@@ -563,7 +688,9 @@ describe("Logger telemetry export", () => {
 
     logger.info("offline");
 
-    expect(consoleSpies.info.mock.calls).toEqual([["offline"]]);
+    expect(consoleSpies.info.mock.calls).toEqual([
+      [printed("info", "offline")],
+    ]);
     expect(logger.getRecentLogs().length).toBe(1);
     expect(mockTelemetryState.emitted).toEqual([]);
   });
@@ -577,7 +704,9 @@ describe("Logger telemetry export", () => {
       logger.emit({ body: "x", severityNumber: SeverityNumber.INFO });
     }).not.toThrow();
 
-    expect(consoleSpies.info.mock.calls).toEqual([["still fine"]]);
+    expect(consoleSpies.info.mock.calls).toEqual([
+      [printed("info", "still fine")],
+    ]);
     expect(logger.getRecentLogs().length).toBe(2);
   });
 });

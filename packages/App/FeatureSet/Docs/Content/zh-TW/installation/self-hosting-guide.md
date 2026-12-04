@@ -44,6 +44,8 @@ npm start
 ```
 
 **已生效的標誌：** `npm start` 以 **OneUptime is up!** 和要開啟的位址結束。第一次啟動需要幾分鐘，因為 Docker 要下載映像檔。如果 `npm start` 在此之前停下，它會說明需要修改什麼。[Docker Compose](/docs/installation/docker-compose) 中有全部細節。
+
+如果只是想試用 OneUptime，[獨立快速開始](/docs/installation/docker-compose#獨立快速開始無需複製無需-nodejs)可以用一個檔案啟動它，無需複製儲存庫，也無需 Node.js，但沒有用於更新、備份和檢查它的指令碼。
 @tab Kubernetes
 建立一個 `values.yaml`，寫上你的網域名稱或 IP 位址，不要加上 `http://`：
 
@@ -91,7 +93,7 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-如果想改在你自己的 Ingress 控制器上終止 TLS，就讓 `ssl.provision` 保持關閉，只設定 `httpProtocol: https`。
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
 **已生效的標誌：** `https://oneuptime.example.com` 開啟時沒有憑證警告。第一張憑證通常幾分鐘內就會到位。在 `localhost` 上試用 OneUptime？跳過這一步：憑證需要網域名稱。
@@ -143,7 +145,7 @@ npm run doctor
 依 [chart 的疑難排解指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)中的步驟，針對你的叢集執行 chart 的診斷指令碼。它只讀取，最後依嚴重程度列出它發現的問題摘要。
 :::
 
-**已生效的標誌：** doctor 以 **Everything looks right.** 結束，並以 `0` 結束執行。有需要修正的問題時以 `1` 結束，無法執行檢查時以 `2` 結束。在 Kubernetes 上，摘要中沒有任何 `CRITICAL` 發現。
+**已生效的標誌：** doctor 以 **Everything looks right.** 結束，並以 `0` 結束執行。有需要修正的問題時以 `1` 結束，無法執行檢查時以 `2` 結束。On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## 監控些什麼並接收告警
 

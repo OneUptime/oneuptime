@@ -44,6 +44,8 @@ npm start
 ```
 
 **Ha funcionado cuando** `npm start` termina con **OneUptime is up!** y la dirección que hay que abrir. El primer arranque tarda varios minutos, mientras Docker descarga las imágenes. Si `npm start` se detiene antes, dice qué cambiar. [Docker Compose](/docs/installation/docker-compose) tiene todos los detalles.
+
+Solo para probar OneUptime, el [inicio rápido independiente](/docs/installation/docker-compose#inicio-rápido-independiente-sin-clonar-sin-nodejs) lo inicia desde un solo archivo, sin clonar y sin Node.js, pero sin los scripts que lo actualizan, le hacen copias de seguridad y lo comprueban.
 @tab Kubernetes
 Crea un `values.yaml` con tu nombre de dominio o tu dirección IP, sin `http://`:
 
@@ -91,7 +93,7 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-Para terminar TLS en un controlador de ingress propio, deja `ssl.provision` desactivado y define solo `httpProtocol: https`.
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
 **Ha funcionado cuando** `https://oneuptime.example.com` se abre sin aviso de certificado. El primer certificado suele llegar en pocos minutos. ¿Pruebas OneUptime en `localhost`? Sáltate este paso: un certificado necesita un nombre de dominio.
@@ -143,7 +145,7 @@ Comprueba cada contenedor, `config.env`, que `HOST` llegue a este servidor, el c
 Ejecuta el script de diagnóstico del chart contra tu clúster, como muestra la [guía de solución de problemas del chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it). Solo lee, y termina con un resumen de lo que encontró, lo peor primero.
 :::
 
-**Ha funcionado cuando** el doctor termina con **Everything looks right.** y sale con `0`. Sale con `1` cuando hay algo que arreglar, y con `2` cuando no pudo hacer sus comprobaciones. En Kubernetes, el resumen no tiene ningún hallazgo `CRITICAL`.
+**Ha funcionado cuando** el doctor termina con **Everything looks right.** y sale con `0`. Sale con `1` cuando hay algo que arreglar, y con `2` cuando no pudo hacer sus comprobaciones. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## Monitorizar algo y recibir avisos
 

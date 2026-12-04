@@ -44,6 +44,8 @@ npm start
 ```
 
 **제대로 되었다면** `npm start`가 **OneUptime is up!** 와 열어야 할 주소로 끝납니다. 첫 시작은 Docker가 이미지를 내려받는 동안 몇 분 걸립니다. `npm start`가 그 전에 멈추면 무엇을 바꿔야 하는지 알려 줍니다. 자세한 내용은 [Docker Compose](/docs/installation/docker-compose)에 있습니다.
+
+OneUptime을 체험만 하려면 [독립 실행 빠른 시작](/docs/installation/docker-compose#독립-실행-빠른-시작-클론-없음-nodejs-없음)이 파일 하나로 시작합니다. 클론도 Node.js도 필요 없지만, 업데이트, 백업, 점검을 하는 스크립트는 없습니다.
 @tab Kubernetes
 도메인 이름이나 IP 주소를 `http://` 없이 적은 `values.yaml`을 만듭니다:
 
@@ -91,7 +93,7 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-대신 직접 운영하는 인그레스 컨트롤러에서 TLS를 종료하려면 `ssl.provision`을 끈 채로 두고 `httpProtocol: https`만 설정합니다.
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
 **제대로 되었다면** `https://oneuptime.example.com`이 인증서 경고 없이 열립니다. 첫 인증서는 보통 몇 분 안에 도착합니다. `localhost`에서 OneUptime을 시험하는 중인가요? 이 단계는 건너뛰세요. 인증서에는 도메인 이름이 필요합니다.
@@ -143,7 +145,7 @@ npm run doctor
 [차트 문제 해결 가이드](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)에 나온 대로 차트의 진단 스크립트를 클러스터에 대해 실행합니다. 읽기만 하며, 찾은 내용을 심각한 순서로 요약하며 끝납니다.
 :::
 
-**제대로 되었다면** doctor가 **Everything looks right.** 로 끝나고 `0`으로 종료합니다. 고칠 것이 있으면 `1`로, 확인을 실행하지 못하면 `2`로 종료합니다. Kubernetes에서는 요약에 `CRITICAL` 항목이 없습니다.
+**제대로 되었다면** doctor가 **Everything looks right.** 로 끝나고 `0`으로 종료합니다. 고칠 것이 있으면 `1`로, 확인을 실행하지 못하면 `2`로 종료합니다. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## 무언가를 모니터링하고 알림 받기
 

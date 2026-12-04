@@ -44,6 +44,8 @@ npm start
 ```
 
 **Det virket når** `npm start` slutter med **OneUptime is up!** og adressen som skal åpnes. Den første starten tar flere minutter, mens Docker laster ned imagene. Hvis `npm start` stopper før det, sier den hva som må endres. [Docker Compose](/docs/installation/docker-compose) har alle detaljene.
+
+Bare for å prøve OneUptime starter den [frittstående hurtigstarten](/docs/installation/docker-compose#frittstående-hurtigstart-ingen-kloning-ingen-nodejs) det fra én fil, uten kloning og uten Node.js, men uten skriptene som oppdaterer det, tar sikkerhetskopi av det og sjekker det.
 @tab Kubernetes
 Lag en `values.yaml` med domenenavnet eller IP-adressen din, uten `http://`:
 
@@ -91,7 +93,7 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-For å avslutte TLS i en egen ingress controller i stedet, lar du `ssl.provision` være av og setter bare `httpProtocol: https`.
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
 **Det virket når** `https://oneuptime.example.com` åpner uten sertifikatadvarsel. Det første sertifikatet kommer som regel i løpet av noen minutter. Prøver du OneUptime på `localhost`? Hopp over dette trinnet: et sertifikat krever et domenenavn.
@@ -143,7 +145,7 @@ Den sjekker hver container, `config.env`, at `HOST` når denne serveren, sertifi
 Kjør chartets diagnoseskript mot klyngen din, slik [chartets feilsøkingsveiledning](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) viser. Det bare leser, og slutter med et sammendrag av det det fant, det verste først.
 :::
 
-**Det virket når** doctor slutter med **Everything looks right.** og avslutter med `0`. Den avslutter med `1` når noe må rettes, og med `2` når den ikke kunne kjøre sjekkene sine. På Kubernetes har sammendraget ingen funn `CRITICAL`.
+**Det virket når** doctor slutter med **Everything looks right.** og avslutter med `0`. Den avslutter med `1` når noe må rettes, og med `2` når den ikke kunne kjøre sjekkene sine. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## Overvåk noe og bli varslet
 

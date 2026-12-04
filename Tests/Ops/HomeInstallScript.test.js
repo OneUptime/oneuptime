@@ -83,6 +83,8 @@ function writeStub(directory, name, body) {
  *   docker        "ok", "permission", "compose-missing" or "missing"
  *   answers       what the person types, or null for nobody to ask
  *   existing      "clone" (an earlier install), "folder" (not a clone) or null
+ *   existingSettings  KEY: value lines the earlier install's config.env has
+ *                 in place of the template's
  *   osId          the ID /etc/os-release gives ("ubuntu", "rocky", ...)
  *   systemctl     "ok", or "fails" as it does where systemd does not run
  *                 (and no /run/systemd/system then)
@@ -94,6 +96,7 @@ function writeStub(directory, name, body) {
  *   sudo          sudo is installed (true)
  *   memory        the bytes `docker info --format {{.MemTotal}}` prints, or
  *                 null for nothing
+ *   npmExit       what npm start exits with (0)
  */
 function sandbox(options) {
   const given = Object.assign(
@@ -106,6 +109,7 @@ function sandbox(options) {
       answers: null,
       existing: null,
       existingHost: "oneuptime.example.com",
+      existingSettings: {},
       osId: "ubuntu",
       systemctl: "ok",
       atBoot: "enabled",
@@ -113,6 +117,7 @@ function sandbox(options) {
       enableFails: false,
       sudo: true,
       memory: null,
+      npmExit: 0,
     },
     options || {},
   );
@@ -193,6 +198,7 @@ function sandbox(options) {
       record,
       `echo "npm-cwd $(pwd)" >> "${calls}"`,
       `echo "npm-host $(grep '^HOST=' config.env | tail -n 1)" >> "${calls}"`,
+      `exit ${given.npmExit}`,
     ].join("\n"),
   );
 
@@ -287,9 +293,17 @@ function sandbox(options) {
     );
     fs.writeFileSync(
       path.join(home, "oneuptime", "config.env"),
-      fs
-        .readFileSync(TEMPLATE, "utf8")
-        .replace("HOST=localhost", `HOST=${given.existingHost}`),
+      Object.entries(given.existingSettings).reduce(
+        (contents, [key, value]) => {
+          return contents.replace(
+            new RegExp(`^${key}=.*$`, "m"),
+            `${key}=${value}`,
+          );
+        },
+        fs
+          .readFileSync(TEMPLATE, "utf8")
+          .replace("HOST=localhost", `HOST=${given.existingHost}`),
+      ),
     );
   }
 
@@ -337,6 +351,9 @@ function run(options, env) {
         : [],
       config: fs.existsSync(configPath)
         ? fs.readFileSync(configPath, "utf8")
+        : null,
+      configMode: fs.existsSync(configPath)
+        ? fs.statSync(configPath).mode & 0o777
         : null,
       home: box.home,
     };
@@ -396,6 +413,12 @@ describe("a server with everything installed", () => {
       template.replace("HOST=localhost", "HOST=203.0.113.5"),
     );
     expect(result.config).toContain("please-change-this-to-random-value");
+  });
+
+  test("config.env is its owner's alone, mode 600: it will hold every password and key (#12881)", () => {
+    const result = run({ answers: "203.0.113.5\n" });
+
+    expect(result.configMode).toBe(0o600);
   });
 
   test("it asks the question with this server's address as the answer to take", () => {
@@ -553,6 +576,98 @@ describe("run again on an earlier install", () => {
     );
     expect(callsOf(result, "git")).toEqual([]);
     expect(callsOf(result, "npm")).toEqual([]);
+  });
+});
+
+/*
+ * A project that adds a custom domain is told to point a CNAME record at
+ * STATUS_PAGE_CNAME_RECORD or DASHBOARD_CNAME_RECORD, which
+ * config.example.env ships as oneuptime.yourcompany.com, a name no
+ * installation answers at (#12849). The installer knows HOST: while both
+ * hold the placeholder, they become HOST's name, as npm start makes them
+ * (Scripts/Install/PointCnameRecordsAtHost.js).
+ */
+describe("the address custom domains point their CNAME records at (#12849)", () => {
+  const PLACEHOLDER = "oneuptime.yourcompany.com";
+
+  function settingIn(config, key) {
+    return config
+      .split("\n")
+      .filter((line) => {
+        return line.startsWith(`${key}=`);
+      })
+      .pop();
+  }
+
+  test("ONEUPTIME_HOST=oneuptime.example.com: both are oneuptime.example.com in config.env, and nothing else changes but HOST", () => {
+    const result = run(
+      { answers: null },
+      { ONEUPTIME_HOST: "oneuptime.example.com" },
+    );
+    const template = fs.readFileSync(TEMPLATE, "utf8");
+
+    expect(result.status).toBe(0);
+    expect(result.config).toBe(
+      template
+        .replace("HOST=localhost", "HOST=oneuptime.example.com")
+        .replace(
+          `STATUS_PAGE_CNAME_RECORD=${PLACEHOLDER}`,
+          "STATUS_PAGE_CNAME_RECORD=oneuptime.example.com",
+        )
+        .replace(
+          `DASHBOARD_CNAME_RECORD=${PLACEHOLDER}`,
+          "DASHBOARD_CNAME_RECORD=oneuptime.example.com",
+        ),
+    );
+    expect(result.output).toContain(
+      "✓ STATUS_PAGE_CNAME_RECORD=oneuptime.example.com in config.env",
+    );
+    expect(result.output).toContain(
+      "✓ DASHBOARD_CNAME_RECORD=oneuptime.example.com in config.env",
+    );
+  });
+
+  test("a name typed with a port: the name alone", () => {
+    const result = run({ answers: "oneuptime.example.com:8080\n" });
+
+    expect(hostIn(result.config)).toBe("HOST=oneuptime.example.com:8080");
+    expect(settingIn(result.config, "STATUS_PAGE_CNAME_RECORD")).toBe(
+      "STATUS_PAGE_CNAME_RECORD=oneuptime.example.com",
+    );
+  });
+
+  test.each(["203.0.113.5", "[2001:db8::1]", "localhost"])(
+    "an address, %s, is no target for a CNAME record: both stay as the template has them",
+    (host) => {
+      const result = run({ answers: null }, { ONEUPTIME_HOST: host });
+
+      expect(settingIn(result.config, "STATUS_PAGE_CNAME_RECORD")).toBe(
+        `STATUS_PAGE_CNAME_RECORD=${PLACEHOLDER}`,
+      );
+      expect(settingIn(result.config, "DASHBOARD_CNAME_RECORD")).toBe(
+        `DASHBOARD_CNAME_RECORD=${PLACEHOLDER}`,
+      );
+    },
+  );
+
+  test("a value the operator set is never changed", () => {
+    const result = run({
+      existing: "clone",
+      existingHost: "localhost",
+      existingSettings: {
+        STATUS_PAGE_CNAME_RECORD: "custom-domains.example.net",
+      },
+      answers: "oneuptime.example.com\n",
+    });
+
+    expect(hostIn(result.config)).toBe("HOST=oneuptime.example.com");
+    expect(settingIn(result.config, "STATUS_PAGE_CNAME_RECORD")).toBe(
+      "STATUS_PAGE_CNAME_RECORD=custom-domains.example.net",
+    );
+    expect(settingIn(result.config, "DASHBOARD_CNAME_RECORD")).toBe(
+      "DASHBOARD_CNAME_RECORD=oneuptime.example.com",
+    );
+    expect(result.output).not.toContain("✓ STATUS_PAGE_CNAME_RECORD=");
   });
 });
 
@@ -849,6 +964,61 @@ describe("Docker at boot (#12846)", () => {
 
     expect(callsOf(result, "systemctl")).toEqual([]);
     expect(result.output).not.toContain("at boot");
+  });
+});
+
+/*
+ * npm start runs the doctor itself when Compose or its status check fails;
+ * the installer then says how to run it again, with the folder, since the
+ * person is in another folder (#12806).
+ */
+describe("when npm start fails", () => {
+  test("it prints the exact command that runs the doctor, with the folder, and exits as npm start did", () => {
+    const result = run({ answers: null, npmExit: 3 });
+
+    expect(result.status).toBe(3);
+    expect(callsOf(result, "npm")).toEqual(["npm start"]);
+    expect(result.output).toContain(
+      "✗ OneUptime did not start. To see what is wrong and how to fix it, run the doctor in the folder it is in:",
+    );
+    expect(result.output).toContain(
+      `\n    cd ${path.join(result.home, "oneuptime")} && npm run doctor\n`,
+    );
+    expect(result.output).toContain(
+      "Fix what it names, then run npm start in that folder, or this installer again.",
+    );
+  });
+
+  test("a folder with a space in its name is written so the command still works", () => {
+    const result = run(
+      { answers: null, npmExit: 1 },
+      { ONEUPTIME_DIR: "my oneuptime" },
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.output).toContain(
+      `    cd ${path.join(result.home, "my\\ oneuptime")} && npm run doctor\n`,
+    );
+  });
+
+  test("a user just added to the docker group is given the command with that group", () => {
+    const result = run({ docker: "permission", answers: null, npmExit: 1 });
+
+    expect(result.status).toBe(1);
+    expect(callsOf(result, "sg")).toEqual(["sg docker -c npm start"]);
+    expect(result.output).toContain(
+      `    cd ${path.join(result.home, "oneuptime")} && sg docker -c "npm run doctor"\n`,
+    );
+    expect(result.output).toContain(
+      'Fix what it names, then run sg docker -c "npm start" in that folder, or this installer again.',
+    );
+  });
+
+  test("a start that works says nothing of the doctor", () => {
+    const result = run({ answers: null });
+
+    expect(result.status).toBe(0);
+    expect(result.output).not.toContain("npm run doctor");
   });
 });
 

@@ -8,11 +8,14 @@ package config
 // spec.forProvider says. Three kinds of field must not be treated so
 // (#9985):
 //
-//   - A field OneUptime alone writes - when a telemetry monitor was last
-//     evaluated, how many nodes a cluster's agent counted - is read only in
-//     the Terraform provider (TableColumnMetadata.serverOwned "always"), so
-//     its kind has it in status.atProvider alone: nothing to copy, nothing
-//     to put back.
+//   - A field OneUptime alone writes - the version a cluster's agent runs -
+//     is read only in the Terraform provider (TableColumnMetadata.serverOwned
+//     "always"), so its kind has it in status.atProvider alone: nothing to
+//     copy, nothing to put back. One OneUptime also rewrites as the record
+//     runs - when a telemetry monitor was last evaluated, how many nodes a
+//     cluster's agent counted - is no field of the kind at all since #12475
+//     (TableColumnMetadata.volatile), as the Terraform resource leaves it
+//     out.
 //   - A field a manifest may give to create the record, which OneUptime
 //     moves on from there - a monitor's current status - is never copied
 //     ("after-create": lateInitialization below), and the Terraform

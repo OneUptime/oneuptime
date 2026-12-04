@@ -48,6 +48,8 @@ import PostgresBackupEngine, {
 } from "./Postgres/PostgresBackupEngine";
 import {
   buildRestorePreview,
+  getUnacknowledgedWarnings,
+  readAcknowledgedWarnings,
   RestoreIssue,
   RestorePreview,
 } from "./RestorePreview";
@@ -77,6 +79,8 @@ import { BackupDownload, BackupStorage } from "./Storage/BackupStorage";
 // What a restore records in runnerState, as it sets each thing up.
 export interface RestoreRunnerState {
   takeBackupFirst?: boolean | undefined;
+  // The warnings the master admin acknowledged (RESTORE_WARNINGS_TO_ACKNOWLEDGE).
+  acknowledgedWarnings?: Array<string> | undefined;
   postgresRestoreDatabase?: string | undefined;
   postgresSetAsideDatabase?: string | undefined;
   postgresSwitched?: boolean | undefined;
@@ -102,6 +106,14 @@ export function readRestoreRunnerState(
   };
 
   state.takeBackupFirst = value["takeBackupFirst"] === true;
+
+  const acknowledgedWarnings: Array<string> = readAcknowledgedWarnings(
+    value["acknowledgedWarnings"],
+  );
+
+  if (acknowledgedWarnings.length > 0) {
+    state.acknowledgedWarnings = acknowledgedWarnings;
+  }
 
   const postgresRestoreDatabase: string | undefined = text(
     "postgresRestoreDatabase",
@@ -323,6 +335,20 @@ export default class RestoreRunner {
 
           if (preview.problems.length > 0 || !preview.manifest) {
             throw new Error(RestoreRunner.issuesText(preview.problems));
+          }
+
+          // A warning that needs acknowledging, which this run was not queued with (#12874).
+          const unacknowledged: Array<RestoreIssue> = getUnacknowledgedWarnings(
+            {
+              warnings: preview.warnings,
+              acknowledged: state.acknowledgedWarnings || [],
+            },
+          );
+
+          if (unacknowledged.length > 0) {
+            throw new Error(
+              `${RestoreRunner.issuesText(unacknowledged)} The restore was not acknowledged for it: start it again from the Backups page.`,
+            );
           }
 
           await recorder.update({

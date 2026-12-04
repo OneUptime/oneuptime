@@ -3,9 +3,12 @@ import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue"
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
-import { Green, Red } from "Common/Types/BrandColors";
+import { Green, Red, Yellow } from "Common/Types/BrandColors";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
+import QueueJobFailuresHealthUtil, {
+  InstallationHealthQueueFailures,
+} from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Button, {
@@ -529,12 +532,13 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
     columns: [
       { id: "queue", cellNumber: 1 },
       { id: "status", cellNumber: 2 },
-      { id: "waiting", cellNumber: 3 },
-      { id: "active", cellNumber: 4 },
-      { id: "completed", cellNumber: 5 },
-      { id: "failed", cellNumber: 6 },
-      { id: "delayed", cellNumber: 7 },
-      { id: "total", cellNumber: 8 },
+      { id: "workers", cellNumber: 3 },
+      { id: "waiting", cellNumber: 4 },
+      { id: "active", cellNumber: 5 },
+      { id: "completed", cellNumber: 6 },
+      { id: "failed", cellNumber: 7 },
+      { id: "delayed", cellNumber: 8 },
+      { id: "total", cellNumber: 9 },
     ],
   });
 
@@ -580,6 +584,19 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
     },
     { waiting: 0, active: 0, failed: 0, delayed: 0, repeatable: 0 },
   );
+
+  // The failed jobs kept are red only while a queue is failing now (#12932).
+  const isAnyQueueFailing: boolean = queues.some((queue: unknown): boolean => {
+    const queueObject: JSONObject = queue as JSONObject;
+
+    return (
+      !queueObject["error"] &&
+      QueueJobFailuresHealthUtil.isQueueFailing({
+        recentFailures: queueObject["recentFailures"],
+        failedJobsKept: toCount(queueObject["failed"]),
+      })
+    );
+  });
 
   const renderSummaryTile: (
     label: string,
@@ -635,14 +652,24 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
       );
     }
 
-    const failed: number = toCount(queueObject["failed"]);
+    /*
+     * No server takes its jobs - nothing fails then - or its scheduled jobs
+     * are overdue: a worker that stopped taking them (#12927).
+     */
+    if (toNumberOrNull(queueObject["workers"]) === 0) {
+      return (
+        <Statusbubble text="No workers" color={Red} shouldAnimate={false} />
+      );
+    }
 
-    if (failed > 0) {
+    const overdue: number = toCount(queueObject["overdue"]);
+
+    if (overdue > 0) {
       return (
         <Statusbubble
           text={translator.translatePlural(
-            { one: "{{count}} failing", other: "{{count}} failing" },
-            failed,
+            { one: "{{count}} job overdue", other: "{{count}} jobs overdue" },
+            overdue,
           )}
           isUserContent={true}
           color={Red}
@@ -651,13 +678,115 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
       );
     }
 
+    const failed: number = toCount(queueObject["failed"]);
+    const recentFailures: InstallationHealthQueueFailures | null =
+      QueueJobFailuresHealthUtil.toQueueFailures(queueObject["recentFailures"]);
+
+    /*
+     * Failing by its failures now - ten or more in the last 15 minutes,
+     * counted by job name - not by the failed jobs it keeps, however old
+     * (#12932). Where those could not be counted, by the jobs it keeps.
+     */
+    if (
+      QueueJobFailuresHealthUtil.isQueueFailing({
+        recentFailures: queueObject["recentFailures"],
+        failedJobsKept: failed,
+      })
+    ) {
+      return (
+        <Statusbubble
+          text={translator.translatePlural(
+            { one: "{{count}} failing", other: "{{count}} failing" },
+            recentFailures ? recentFailures.lastFifteenMinutes : failed,
+          )}
+          isUserContent={true}
+          color={Red}
+          shouldAnimate={false}
+        />
+      );
+    }
+
+    // Jobs failed in the last hour, too few to call it failing: worth a look.
+    if (recentFailures && recentFailures.lastHour > 0) {
+      return (
+        <Statusbubble
+          text={translator.translatePlural(
+            {
+              one: "{{count}} failed in the last hour",
+              other: "{{count}} failed in the last hour",
+            },
+            recentFailures.lastHour,
+          )}
+          isUserContent={true}
+          color={Yellow}
+          shouldAnimate={false}
+        />
+      );
+    }
+
     return <Statusbubble text="Healthy" color={Green} shouldAnimate={true} />;
+  };
+
+  /*
+   * How many workers take the queue's jobs, and the release each runs, so
+   * a rollout stuck halfway shows two (#12927). Unknown where Valkey would
+   * not say (CLIENT LIST refused): never read as none.
+   */
+  const renderWorkers: (queueObject: JSONObject) => ReactElement = (
+    queueObject: JSONObject,
+  ): ReactElement => {
+    const workers: number | null = toNumberOrNull(queueObject["workers"]);
+
+    if (workers === null) {
+      return (
+        <span className="italic text-gray-500">
+          {translator.translateText("Unknown")}
+        </span>
+      );
+    }
+
+    const releases: JSONArray = Array.isArray(queueObject["workerReleases"])
+      ? (queueObject["workerReleases"] as JSONArray)
+      : [];
+
+    return (
+      <>
+        <div
+          className={
+            workers === 0 ? "font-semibold text-red-600" : "text-gray-700"
+          }
+        >
+          {translator.formatNumber(workers)}
+        </div>
+        {releases.map((entry: unknown, index: number): ReactElement => {
+          const releaseObject: JSONObject = (entry || {}) as JSONObject;
+          const release: string = String(releaseObject["release"] || "");
+
+          return (
+            <div key={index} className="text-xs text-gray-500">
+              {translator.translatePlural(
+                {
+                  one: "{{count}} on {{release}}",
+                  other: "{{count}} on {{release}}",
+                },
+                toCount(releaseObject["workers"]),
+                {
+                  release:
+                    release ||
+                    (translator.translateText("an unnamed release") as string),
+                },
+              )}
+            </div>
+          );
+        })}
+      </>
+    );
   };
 
   return (
     <Card
       title="Background queues"
-      description="Job backlog and failures across the queue workers. A growing backlog or a non-zero failed count means workers are unhealthy — drill into a queue to read its failed job logs."
+      description="Job backlog and failures across the queue workers. A growing backlog, or 10 or more failed jobs in a queue in the last 15 minutes, means workers are unhealthy — drill into a queue to read its failed job logs."
       buttons={[
         {
           title: "Refresh",
@@ -689,7 +818,11 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                   )
                 : undefined,
           })}
-          {renderSummaryTile(translationKey("Failed"), totals.failed, true)}
+          {renderSummaryTile(
+            translationKey("Failed"),
+            totals.failed,
+            isAnyQueueFailing,
+          )}
         </div>
 
         {/* Per-queue breakdown */}
@@ -720,6 +853,16 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                   )}
                 >
                   <span>{translator.translateText("Status")}</span>
+                </ResizableHeaderCell>
+                <ResizableHeaderCell
+                  className="py-2 px-4 font-medium tabular-nums"
+                  resize={queueColumns.getResize(
+                    "workers",
+                    translator.translateText("Workers") as string,
+                    ColumnWidthKind.Text,
+                  )}
+                >
+                  <span>{translator.translateText("Workers")}</span>
                 </ResizableHeaderCell>
                 <ResizableHeaderCell
                   className="py-2 px-4 font-medium tabular-nums"
@@ -801,6 +944,9 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                       <td className="py-3 px-4">
                         {renderQueueStatus(queueObject)}
                       </td>
+                      <td className="py-3 px-4 tabular-nums">
+                        {renderWorkers(queueObject)}
+                      </td>
                       <td
                         className="py-3 px-4 italic text-gray-500"
                         colSpan={7}
@@ -814,6 +960,12 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                 }
 
                 const failed: number = toCount(queueObject["failed"]);
+                // Red for a queue failing now only, not for old failed jobs it keeps (#12932).
+                const isFailing: boolean =
+                  QueueJobFailuresHealthUtil.isQueueFailing({
+                    recentFailures: queueObject["recentFailures"],
+                    failedJobsKept: failed,
+                  });
                 const repeatable: number | null = toNumberOrNull(
                   queueObject["repeatable"],
                 );
@@ -825,6 +977,9 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                     </td>
                     <td className="py-3 px-4">
                       {renderQueueStatus(queueObject)}
+                    </td>
+                    <td className="py-3 px-4 tabular-nums">
+                      {renderWorkers(queueObject)}
                     </td>
                     <td className="py-3 px-4 tabular-nums text-gray-700">
                       {getValueOrQuietDash(countLabel(queueObject["waiting"]))}
@@ -839,7 +994,7 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                     </td>
                     <td
                       className={`py-3 px-4 tabular-nums ${
-                        failed > 0
+                        isFailing
                           ? "font-semibold text-red-600"
                           : "text-gray-700"
                       }`}

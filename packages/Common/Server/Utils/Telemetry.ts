@@ -32,6 +32,7 @@ import {
 } from "@opentelemetry/sdk-logs";
 import {
   MeterProvider,
+  MetricReader,
   PeriodicExportingMetricReader,
 } from "@opentelemetry/sdk-metrics";
 import type { PushMetricExporter } from "@opentelemetry/sdk-metrics/build/src/export/MetricExporter";
@@ -62,13 +63,22 @@ import { getKubernetesResourceAttributes } from "./Telemetry/KubernetesResourceA
 import {
   describeSignalsExportedWithoutAHeader,
   describeUnreadableOtlpHeaders,
-  hasOtlpHeadersFor,
+  exportsOtlpSignal,
   OTLP_EXPORTER_HEADERS_SETTING,
   OTLP_SIGNALS,
   OtlpSignal,
   readOtlpExporterHeaders,
   type OtlpExporterHeaders,
 } from "./Telemetry/OtlpExporterHeaders";
+import {
+  createPrometheusMetricReader,
+  METRIC_CARDINALITY_LIMIT,
+  NOT_SERVED_WITH_TELEMETRY_OFF,
+  OneUptimePrometheusExporter,
+  PROMETHEUS_PORT_SETTING,
+  readPrometheusPort,
+  type PrometheusPortSetting,
+} from "./Telemetry/PrometheusMetricsEndpoint";
 import fs from "fs";
 import os from "os";
 
@@ -136,6 +146,13 @@ export default class Telemetry {
 
   public static metricReader: PeriodicExportingMetricReader | undefined;
 
+  /*
+   * The reader that serves OneUptime's own metrics to Prometheus, when
+   * OPENTELEMETRY_PROMETHEUS_PORT is set (#12831): beside metricReader, the
+   * OTLP one, or alone. See PrometheusMetricsEndpoint.
+   */
+  public static prometheusReader: OneUptimePrometheusExporter | undefined;
+
   public static serviceName: string | null = null;
 
   /*
@@ -196,9 +213,10 @@ export default class Telemetry {
     /*
      * Logged at WARN severity, through error(): EXTERNAL_FAULT marks a
      * setting the operator wrote, so the line is a warning and never an
-     * Issue, yet it still prints under LOG_LEVEL=ERROR, the level
-     * config.example.env ships, where warn() would print nothing. The line
-     * names each header by its place only, never by a name or a value.
+     * Issue, yet it still prints under LOG_LEVEL=ERROR - the level
+     * config.example.env shipped until #12762, which installs made before
+     * then keep - where warn() would print nothing. The line names each
+     * header by its place only, never by a name or a value.
      */
     logger.error(unreadable, EXTERNAL_FAULT);
   }
@@ -295,6 +313,14 @@ export default class Telemetry {
     this.serviceName = data.serviceName;
 
     if (DisableTelemetry) {
+      /*
+       * Nothing is recorded, so nothing is served: an operator who set the
+       * Prometheus port is told why it does not answer.
+       */
+      if (process.env[PROMETHEUS_PORT_SETTING]?.trim()) {
+        logger.error(NOT_SERVED_WITH_TELEMETRY_OFF, EXTERNAL_FAULT);
+      }
+
       return null;
     }
 
@@ -313,13 +339,15 @@ export default class Telemetry {
        * A signal is exported only with a header: one of OneUptime's own, or
        * one its exporter reads from OTEL_EXPORTER_OTLP_HEADERS or the
        * signal's own OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS, which every OTLP
-       * exporter sends under OneUptime's own headers (#8884).
+       * exporter sends under OneUptime's own headers (#8884). Or without
+       * one, when OPENTELEMETRY_EXPORTER_OTLP_HEADERS is none: for a
+       * collector that asks for no header (#12834).
        */
-      const hasHeadersFor: (signal: OtlpSignal) => boolean = (
+      const exportsSignal: (signal: OtlpSignal) => boolean = (
         signal: OtlpSignal,
       ): boolean => {
-        return hasOtlpHeadersFor({
-          ownHeaders: headers,
+        return exportsOtlpSignal({
+          read: headersRead,
           environment: process.env,
           signal: signal,
         });
@@ -327,7 +355,7 @@ export default class Telemetry {
 
       let traceExporter: SpanExporter | undefined = undefined;
 
-      if (this.getOltpTracesEndpoint() && hasHeadersFor(OtlpSignal.Traces)) {
+      if (this.getOltpTracesEndpoint() && exportsSignal(OtlpSignal.Traces)) {
         traceExporter = new OTLPTraceExporter({
           url: this.getOltpTracesEndpoint()!.toString(),
           headers: headers,
@@ -336,7 +364,7 @@ export default class Telemetry {
         this.spanExportEnabled = true;
       }
 
-      if (this.getOltpMetricsEndpoint() && hasHeadersFor(OtlpSignal.Metrics)) {
+      if (this.getOltpMetricsEndpoint() && exportsSignal(OtlpSignal.Metrics)) {
         const metricExporter: PushMetricExporter = new OTLPMetricExporter({
           url: this.getOltpMetricsEndpoint()!.toString(),
           headers: headers,
@@ -372,7 +400,27 @@ export default class Telemetry {
           exportIntervalMillis: exportIntervalMillis,
           exportTimeoutMillis: exportTimeoutMillis,
           cardinalityLimits: {
-            default: 5_000,
+            default: METRIC_CARDINALITY_LIMIT,
+          },
+        });
+      }
+
+      /*
+       * OneUptime's own metrics for Prometheus to scrape, on the port
+       * OPENTELEMETRY_PROMETHEUS_PORT names (#12831): a second reader, with
+       * or without the OTLP one. A setting that is not a port, or a port
+       * that is taken, is told to the operator (below, once the logger
+       * provider is in place), and nothing is served.
+       */
+      const prometheusPort: PrometheusPortSetting = readPrometheusPort(
+        process.env[PROMETHEUS_PORT_SETTING],
+      );
+
+      if (prometheusPort.port !== null) {
+        this.prometheusReader = createPrometheusMetricReader({
+          port: prometheusPort.port,
+          onServeFailure: (line: string): void => {
+            logger.error(line, EXTERNAL_FAULT);
           },
         });
       }
@@ -385,7 +433,7 @@ export default class Telemetry {
        * MeterProvider rather than a pre-init no-op meter.
        */
       this.meter = null;
-      if (this.metricReader && this.meterProvider) {
+      if ((this.metricReader || this.prometheusReader) && this.meterProvider) {
         this.meterProvider = null;
       }
       const meterProvider: MeterProvider = this.getMeterProvider();
@@ -408,7 +456,7 @@ export default class Telemetry {
         };
       }
 
-      if (this.getOltpLogsEndpoint() && hasHeadersFor(OtlpSignal.Logs)) {
+      if (this.getOltpLogsEndpoint() && exportsSignal(OtlpSignal.Logs)) {
         const logExporter: OTLPLogExporter = new OTLPLogExporter({
           url: this.getOltpLogsEndpoint()!.toString(),
           headers: headers,
@@ -446,19 +494,24 @@ export default class Telemetry {
 
       this.warnAboutUnreadableHeaders(headersRead);
 
+      if (prometheusPort.problem) {
+        logger.error(prometheusPort.problem, EXTERNAL_FAULT);
+      }
+
       /*
-       * Every signal is exported only with a header. An endpoint set without
-       * one used to send nothing and say nothing, so the operator found an
-       * empty backend and no reason for it. With no header for any signal
-       * the line is NOTHING_EXPORTED_WITHOUT_A_HEADER; with headers for some
-       * signals only, in their own OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS, it
-       * names the others.
+       * Every signal is exported only with a header, or with headers set to
+       * none. An endpoint set without one used to send nothing and say
+       * nothing, so the operator found an empty backend and no reason for
+       * it. With no header for any signal the line is
+       * NOTHING_EXPORTED_WITHOUT_A_HEADER; with headers for some signals
+       * only, in their own OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS, it names
+       * the others.
        */
       if (this.getOtlpEndpoint()) {
         const notExported: string | null =
           describeSignalsExportedWithoutAHeader(
             OTLP_SIGNALS.filter((signal: OtlpSignal): boolean => {
-              return !hasHeadersFor(signal);
+              return !exportsSignal(signal);
             }),
           );
 
@@ -582,11 +635,25 @@ export default class Telemetry {
 
   public static getMeterProvider(): MeterProvider {
     if (!this.meterProvider) {
+      /*
+       * Every reader Telemetry.init built: the OTLP one, and the one that
+       * serves Prometheus (#12831). Each keeps its own copy of every metric.
+       */
+      const readers: Array<MetricReader> = [];
+
+      if (this.metricReader) {
+        readers.push(this.metricReader);
+      }
+
+      if (this.prometheusReader) {
+        readers.push(this.prometheusReader);
+      }
+
       this.meterProvider = new MeterProvider({
         resource: this.getResource({
           serviceName: this.serviceName || "default",
         }),
-        readers: this.metricReader ? [this.metricReader] : [],
+        readers: readers,
       });
 
       OpenTelemetryAPI.metrics.setGlobalMeterProvider(this.meterProvider);
@@ -757,7 +824,8 @@ export default class Telemetry {
       return false;
     }
 
-    return Boolean(this.metricReader);
+    // Read by OTLP, by Prometheus (#12831), or by both.
+    return Boolean(this.metricReader || this.prometheusReader);
   }
 
   public static getTracer(): opentelemetry.api.Tracer {

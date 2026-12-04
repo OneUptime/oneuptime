@@ -20,6 +20,7 @@ permissions:
 
 jobs:
   test:
+    name: test (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
     # The suite runs transpile-only: packages/Probe/jest.config.json sets
     # ts-jest's isolatedModules, as App's and Common's do, so ts-jest no longer
@@ -38,6 +39,22 @@ jobs:
     # the two ways through them. With no limit, a hung install holds the
     # runner for GitHub's six-hour default.
     timeout-minutes: 105
+    strategy:
+      # One slow or broken shard should not hide the others' results.
+      fail-fast: false
+      # One job ran the whole suite until it outgrew its step's 20 minutes:
+      # 14.5 to 17 of them on 2026-12-04, and on the 18.4.0 release branch
+      # a runner about 1.4 times slower ran out of them with 20 of its 387
+      # files left. Jest shards by a hash of each file's path, not by how
+      # long a file takes, and the heaviest browser and scale suites
+      # (SyntheticMonitorWorkerIntegration, OpenStackScaleBudget,
+      # WorkerControllerTimedOutPages, SyntheticEgressBrowser,
+      # XenOrchestraEventsReader) hash close together: on that slow
+      # runner's times, two shards would take about 8 and 15 minutes, and
+      # three take about 6, 4 and 14. When a shard passes about 15 minutes,
+      # add shards here rather than raise the cap.
+      matrix:
+        shard: [1, 2, 3]
     env:
       CI_PIPELINE_ID: ${{github.run_number}}
     steps:
@@ -125,6 +142,7 @@ jobs:
       - timeout-minutes: 10
         if: steps.apt-from-cache.outcome == 'success'
         run: cd packages/Probe && npx playwright install chromium firefox
-      # About 7 minutes.
+      # This shard's share of the suite (the matrix above says how they
+      # split): about 4 to 14 minutes on a slow runner.
       - timeout-minutes: 20
-        run: cd packages/Probe && npm run test
+        run: cd packages/Probe && npm run test -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}

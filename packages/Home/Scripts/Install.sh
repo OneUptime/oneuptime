@@ -442,6 +442,55 @@ set_config_value() {
 
 set_host() {
     set_config_value "HOST" "$1"
+    point_cname_records_at "$1"
+}
+
+# What config.example.env ships as the address a custom domain points its
+# CNAME record at: a name no installation answers at.
+SHIPPED_CNAME_PLACEHOLDER="oneuptime.yourcompany.com"
+
+# KEY ($1) in config.env, as the last assignment of it says.
+current_value() {
+    { grep -E "^[[:space:]]*$1[[:space:]]*=" config.env || true; } | tail -n 1 | cut -d= -f2- | tr -d "\"'[:space:]"
+}
+
+# HOST's name ($1) without its port, when it is a domain name a CNAME record
+# can point at; nothing for an IP address or localhost.
+cname_target_of() {
+    local name="$1"
+
+    case "$name" in
+        \[*) return ;;
+    esac
+    name="${name%%:*}"
+    if [ -z "$name" ] || [ "$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')" = "localhost" ]; then
+        return
+    fi
+    if printf '%s' "$name" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; then
+        return
+    fi
+    printf '%s' "$name"
+}
+
+# STATUS_PAGE_CNAME_RECORD and DASHBOARD_CNAME_RECORD, the address a project
+# is told to point its custom domain's CNAME record at, become HOST's name
+# ($1) while they hold the placeholder, as npm start makes them
+# (Scripts/Install/PointCnameRecordsAtHost.js, #12849). A value of one's own
+# is never changed.
+point_cname_records_at() {
+    local target
+    local key
+
+    target=$(cname_target_of "$1")
+    if [ -z "$target" ]; then
+        return
+    fi
+    for key in STATUS_PAGE_CNAME_RECORD DASHBOARD_CNAME_RECORD; do
+        if [ "$(current_value "$key" | tr '[:upper:]' '[:lower:]')" = "$SHIPPED_CNAME_PLACEHOLDER" ]; then
+            set_config_value "$key" "$target"
+            done_line "$key=$target in config.env, for custom domains to point their CNAME records at"
+        fi
+    done
 }
 
 # Sets KEY ($1) to VALUE ($2) in config.env exactly as given, which
@@ -552,6 +601,8 @@ configure_host() {
     local is_fresh_config="false"
     if [ ! -f config.env ]; then
         cp config.example.env config.env
+        # It holds every password and key: readable by this user alone, as npm start makes it.
+        chmod 600 config.env
         is_fresh_config="true"
         done_line "Created config.env from config.example.env"
     fi
@@ -747,18 +798,47 @@ configure_host() {
 
     if [ "$is_fresh_config" = "true" ]; then
         say ""
-        say "Tip: schedule daily backups with 'npm run backup' (and back up config.env / ENCRYPTION_SECRET separately)."
+        say "Tip: npm start schedules 'npm run backup' every night into ./Backups (BACKUP_SCHEDULE and BACKUP_AT in config.env). Set BACKUP_OFFSITE_DESTINATION in config.env to copy each backup off this server, and keep a copy of config.env (ENCRYPTION_SECRET) off it too."
     fi
 }
 
 start_oneuptime() {
     step "Starting OneUptime. The first start downloads the images and takes a few minutes."
 
+    local status=0
+
     if [ "$DOCKER_ACCESS" = "sg" ]; then
-        sg docker -c "npm start"
+        sg docker -c "npm start" || status=$?
     else
-        npm start
+        npm start || status=$?
     fi
+
+    if [ "$status" -ne 0 ]; then
+        start_failed "$status"
+    fi
+}
+
+# When npm start fails: the exact command that says what is wrong, in the
+# folder OneUptime is in (#12806), then npm start's own exit status. npm start
+# has run the doctor itself when Compose or its status check failed; this is
+# how to run it again, from whichever folder the person is in.
+start_failed() {
+    local doctor="npm run doctor"
+    local start="npm start"
+
+    # A user just added to the docker group has it only through sg until they sign in again.
+    if [ "$DOCKER_ACCESS" = "sg" ]; then
+        doctor="sg docker -c \"npm run doctor\""
+        start="sg docker -c \"npm start\""
+    fi
+
+    say "" >&2
+    say "${RED}✗${NC} OneUptime did not start. To see what is wrong and how to fix it, run the doctor in the folder it is in:" >&2
+    say "" >&2
+    printf '    %s\n' "cd $(printf '%q' "$(pwd)") && $doctor" >&2
+    say "" >&2
+    say "  Fix what it names, then run $start in that folder, or this installer again." >&2
+    exit "$1"
 }
 
 main() {

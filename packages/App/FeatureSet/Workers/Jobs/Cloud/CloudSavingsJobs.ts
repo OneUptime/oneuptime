@@ -43,6 +43,7 @@ RunCron(
       logger.error(
         `${STEP_CLOUD_SAVINGS_ACTIONS_JOB_NAME}: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );
@@ -67,6 +68,7 @@ RunCron(
       logger.error(
         `${RUN_OFF_HOURS_SCHEDULES_JOB_NAME}: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

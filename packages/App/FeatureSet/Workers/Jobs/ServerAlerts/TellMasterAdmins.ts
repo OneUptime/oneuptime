@@ -9,6 +9,10 @@ import User from "Common/Models/DatabaseModels/User";
 import UserPush from "Common/Models/DatabaseModels/UserPush";
 import { Host, IsBillingEnabled } from "Common/Server/EnvironmentConfig";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
+import { QueueName } from "Common/Server/Infrastructure/Queue";
+import QueueLiveness, {
+  QueueLivenessAnswer,
+} from "Common/Server/Infrastructure/QueueLiveness";
 import Redis from "Common/Server/Infrastructure/Redis";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import MailService from "Common/Server/Services/MailService";
@@ -22,16 +26,23 @@ import {
   getRedisInfoSnapshot,
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
-import logger from "Common/Server/Utils/Logger";
+import OwnCheckRuns, {
+  OwnCheck,
+} from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
+import logger, { OPERATOR_NOTICE } from "Common/Server/Utils/Logger";
 import PushNotificationUtil from "Common/Server/Utils/PushNotificationUtil";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
 import ProbeAlarmLog, {
   ProbeAlarm,
 } from "Common/Server/Utils/Probe/ProbeAlarmLog";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
+import GlobalRunnerHeartbeatsReader from "Common/Server/Utils/Runner/GlobalRunnerHeartbeatsReader";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
+import CustomChannelHealthReader from "Common/Server/Utils/Notification/CustomChannelHealthReader";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import EmptyResponseData from "Common/Types/API/EmptyResponse";
+import { ServerAlertCustomChannelsSignal } from "Common/Types/CustomNotificationChannel/CustomChannelAlerts";
+import { CustomChannelHealthFact } from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
@@ -40,11 +51,15 @@ import Email from "Common/Types/Email";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import { InstallationHealthProbeBehind } from "Common/Types/InstallationHealth/InstallationHealth";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
+import GlobalRunnerHeartbeatsUtil, {
+  GlobalRunnersOutage,
+} from "Common/Types/Runner/GlobalRunnerHeartbeats";
 import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
 import PushDeviceType from "Common/Types/PushNotification/PushDeviceType";
 import PushNotificationMessage from "Common/Types/PushNotification/PushNotificationMessage";
 import ServerAlertsUtil, {
+  ServerAlertBackgroundWorkSignal,
   ServerAlertChannel,
   ServerAlertClickhouseBackpressureSignal,
   ServerAlertClusterSignals,
@@ -88,12 +103,22 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  * episode of each replica's refusal alarm (#11321). With Valkey unreadable
  * nothing is said of them this time.
  *
+ * How the custom notification channels' pages go (#12943) is read as
+ * OneUptime Health reads it (CustomChannelHealthReader): a channel that is
+ * on and failing is told, and all of them delivering again.
+ *
  * While one has been behind for minutes, every run also raises an alarm in
  * the server log (GlobalProbesBehind.getAlarmText, ProbeAlarmLog): an error
  * line, one a run, that says whether master admins are told and how. On 27
  * November 2026 OneUptime Cloud's global probes were behind for twelve
  * hours, and the notifications, which OneUptime Cloud sends only once its
  * operator chose where, went nowhere and said nothing.
+ *
+ * Whether a server takes the jobs of paging, notifications and the
+ * scheduled jobs, on time (#12784), is read as OneUptime Health reads it
+ * (QueueLiveness). This job is one of those jobs, so when none does it
+ * does not run: a timer every server with the workers' jobs keeps runs the
+ * same look then (ServerAlertsStandby).
  */
 
 export const SERVER_ALERTS_JOB_NAME: string = "ServerAlerts:TellMasterAdmins";
@@ -347,6 +372,47 @@ const raiseGlobalProbesBehindAlarm: (data: {
   }
 };
 
+// The queues of paging, notifications and the scheduled jobs (#12784).
+const BACKGROUND_WORK_QUEUES: Array<QueueName> = [
+  QueueName.WorkerCritical,
+  QueueName.WorkerNotifications,
+  QueueName.Worker,
+];
+
+/*
+ * Whether a server takes their jobs, on time; null when Valkey could not
+ * be read, so an outage of it never looks like work that stopped.
+ */
+const readBackgroundWork: () => Promise<ServerAlertBackgroundWorkSignal | null> =
+  async (): Promise<ServerAlertBackgroundWorkSignal | null> => {
+    try {
+      if (!Redis.isConnected() || !Redis.getClient()) {
+        return null;
+      }
+
+      const queues: Array<QueueLivenessAnswer> = await QueueLiveness.read({
+        queueNames: BACKGROUND_WORK_QUEUES,
+      });
+
+      return ServerAlertsUtil.evaluateBackgroundWork(
+        queues.map((queue: QueueLivenessAnswer) => {
+          return {
+            name: queue.queueName,
+            waiting: 0,
+            workers: queue.workers,
+            overdue: queue.overdue,
+          };
+        }),
+      );
+    } catch (err) {
+      logger.warn(
+        "Could not read who works the queues; master admins are told nothing of background work this time.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  };
+
 // Valkey / Queue Valkey pressure, or null when Valkey could not be read.
 const readValkeyPressure: () => Promise<ServerAlertValkeySignal | null> =
   async (): Promise<ServerAlertValkeySignal | null> => {
@@ -451,6 +517,54 @@ const readClickhouseBackpressure: () => Promise<ServerAlertClickhouseBackpressur
     }
   };
 
+/*
+ * The custom notification channels that are on, and how their pages go
+ * (#12943), or null when custom channels are not active or could not be
+ * read: nothing is said of them this time.
+ */
+const readCustomChannels: () => Promise<ServerAlertCustomChannelsSignal | null> =
+  async (): Promise<ServerAlertCustomChannelsSignal | null> => {
+    try {
+      const channels: Array<CustomChannelHealthFact> | null =
+        await CustomChannelHealthReader.readChannelsThatAreOn();
+
+      return channels ? { channels: channels } : null;
+    } catch (err) {
+      logger.warn(
+        "Could not read how the custom channels' pages go; master admins are told nothing of them this time.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  };
+
+/*
+ * The global Runners marked offline (#12963), from the marks Workers
+ * Runner:UpdateLiveStatus keeps on them (GlobalRunnerHeartbeats.getOutage):
+ * a mark holds for minutes, so a look every five never misses a Runner that
+ * stopped for six, and none is made in the grace after OneUptime's own
+ * downtime. Null - nothing said of them - when PostgreSQL cannot be read,
+ * no global Runner ever heartbeated, or no Runner work runs on the server.
+ */
+export const readGlobalRunnersOutage: () => Promise<GlobalRunnersOutage | null> =
+  async (): Promise<GlobalRunnersOutage | null> => {
+    try {
+      if (!PostgresAppInstance.isConnected()) {
+        return null;
+      }
+
+      return GlobalRunnerHeartbeatsUtil.getOutage(
+        (await GlobalRunnerHeartbeatsReader.read()).runners,
+      );
+    } catch (err) {
+      logger.warn(
+        "Could not read the global Runners; master admins are told nothing of them this time.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  };
+
 export const tellMasterAdmins: (options?: {
   now?: Date;
   senders?: ServerAlertSenders;
@@ -502,21 +616,36 @@ export const tellMasterAdmins: (options?: {
   if (options?.clusterSignals !== undefined) {
     clusterSignals = options.clusterSignals;
   } else {
-    const [valkeyPressure, postgresConnections, clickhouseBackpressure]: [
-      ServerAlertValkeySignal | null,
-      ServerAlertPostgresConnectionsSignal | null,
-      ServerAlertClickhouseBackpressureSignal | null,
-    ] = await Promise.all([
-      readValkeyPressure(),
-      readPostgresConnections(),
-      readClickhouseBackpressure(),
-    ]);
-
-    clusterSignals = {
+    const [
+      backgroundWork,
       valkeyPressure,
       postgresConnections,
       clickhouseBackpressure,
+      customChannels,
+    ]: [
+      ServerAlertBackgroundWorkSignal | null,
+      ServerAlertValkeySignal | null,
+      ServerAlertPostgresConnectionsSignal | null,
+      ServerAlertClickhouseBackpressureSignal | null,
+      ServerAlertCustomChannelsSignal | null,
+    ] = await Promise.all([
+      readBackgroundWork(),
+      readValkeyPressure(),
+      readPostgresConnections(),
+      readClickhouseBackpressure(),
+      readCustomChannels(),
+    ]);
+
+    clusterSignals = {
+      backgroundWork,
+      valkeyPressure,
+      postgresConnections,
+      clickhouseBackpressure,
+      customChannels,
     };
+
+    // A global Runner offline (#12963).
+    clusterSignals.globalRunners = await readGlobalRunnersOutage();
   }
 
   const plan: ServerAlertPlan = ServerAlertsUtil.plan({
@@ -558,9 +687,15 @@ export const tellMasterAdmins: (options?: {
       }
     }
 
+    /*
+     * The only trace that an outage reached nobody, so it is said at every
+     * LOG_LEVEL but OFF (#12762): a subject is tried an hour apart at the
+     * soonest, so a line an hour at most for each.
+     */
     if (sentThrough.length === 0) {
       logger.warn(
         `Master admins could not be told that ${message.subject} is ${message.condition}: no channel took the message. It is tried again within the hour.`,
+        OPERATOR_NOTICE,
       );
     }
 
@@ -593,6 +728,24 @@ export const tellMasterAdmins: (options?: {
   });
 };
 
+/*
+ * One look, under the instance-health lease so two servers never tell
+ * twice, recorded once it is done (OwnCheckRuns, #12927): OneUptime Health
+ * says so when none has been for 15 minutes.
+ */
+export const runTellMasterAdminsWithLock: () => Promise<void> =
+  async (): Promise<void> => {
+    await runWithInstanceHealthLease({
+      jobName: SERVER_ALERTS_JOB_NAME,
+      lockLabel: "server alerts",
+      leaseTtlInSeconds: INSTANCE_HEALTH_LEASE_TTL_IN_SECONDS,
+      run: async (): Promise<void> => {
+        await tellMasterAdmins();
+        await OwnCheckRuns.record(OwnCheck.ServerAlerts);
+      },
+    });
+  };
+
 RunCron(
   SERVER_ALERTS_JOB_NAME,
   {
@@ -601,13 +754,6 @@ RunCron(
     timeoutInMS: INSTANCE_HEALTH_JOB_TIMEOUT_IN_MINUTES * 60 * 1000,
   },
   async () => {
-    await runWithInstanceHealthLease({
-      jobName: SERVER_ALERTS_JOB_NAME,
-      lockLabel: "server alerts",
-      leaseTtlInSeconds: INSTANCE_HEALTH_LEASE_TTL_IN_SECONDS,
-      run: async (): Promise<void> => {
-        await tellMasterAdmins();
-      },
-    });
+    await runTellMasterAdminsWithLock();
   },
 );

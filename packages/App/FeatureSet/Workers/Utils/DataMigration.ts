@@ -6,7 +6,13 @@ import {
   MigrationFailureType,
   recordMigrationFailure,
 } from "Common/Server/Utils/Database/MigrationFailureLog";
+import MigrationProgressLog, {
+  boundedLockWaitDescriber,
+  MigrationKind,
+} from "Common/Server/Utils/Database/MigrationProgressLog";
+import { PostgresLockTimeoutMs } from "Common/Server/EnvironmentConfig";
 import { withPostgresAdvisoryLock } from "Common/Server/Utils/Database/PostgresAdvisoryLock";
+import MigratedVersion from "Common/Server/Utils/Database/MigratedVersion";
 import logger from "Common/Server/Utils/Logger";
 import DataMigration from "Common/Models/DatabaseModels/DataMigration";
 import { LIMIT_INFINITY } from "Common/Types/Database/LimitMax";
@@ -93,6 +99,8 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
 
   if (pendingMigrations.length === 0) {
     logger.debug("No data migration is pending.", { service: "workers" });
+    // This version's migrations are complete: the next upgrade is checked from it (#12864).
+    await MigratedVersion.record(dataSource);
     return;
   }
 
@@ -104,6 +112,16 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
    * connection released in `finally` before re-throwing any failure.
    */
   let firstFailure: { name: string; error: unknown } | null = null;
+
+  /*
+   * Each migration says when it starts, every 30 seconds while it runs
+   * longer, and when it is done, at every LOG_LEVEL but OFF (#12884).
+   */
+  const progress: MigrationProgressLog = new MigrationProgressLog({
+    kind: MigrationKind.Data,
+    total: pendingMigrations.length,
+    describeWait: boundedLockWaitDescriber(PostgresLockTimeoutMs),
+  });
 
   await withPostgresAdvisoryLock(
     dataSource,
@@ -163,15 +181,12 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
             continue;
           }
 
-          logger.debug("Running Database Migration:" + migration.name, {
-            service: "workers",
+          progress.started({
+            name: migration.name,
+            index: pendingMigrations.indexOf(migration) + 1,
           });
 
           await migration.migrate();
-
-          logger.debug("Database Migration Complete:" + migration.name, {
-            service: "workers",
-          });
 
           // add it to the database.
           const dataMigration: DataMigration = new DataMigration();
@@ -185,7 +200,11 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
               isRoot: true,
             },
           });
+
+          progress.finished(migration.name);
         } catch (err) {
+          progress.stop();
+
           logger.error("Database Migration Failed:" + migration.name, {
             service: "workers",
           });
@@ -244,6 +263,8 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
       `Data migration "${failure.name}" failed; halting the migration chain (every migration after it is skipped until this one succeeds). Underlying error: ${underlying.message}`,
     );
   }
+
+  await MigratedVersion.record(dataSource);
 };
 
 export default RunDatabaseMigrations;

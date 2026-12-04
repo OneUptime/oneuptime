@@ -472,6 +472,9 @@ jobs:
           DOMAIN_LOOKUP_INDEX_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           DOMAIN_LOOKUP_INDEX_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           DOMAIN_LOOKUP_INDEX_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          ENCRYPTION_SECRET_ROTATION_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          ENCRYPTION_SECRET_ROTATION_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          ENCRYPTION_SECRET_ROTATION_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           EXCEPTION_ACTIVITY_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           EXCEPTION_ACTIVITY_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           EXCEPTION_ACTIVITY_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -520,6 +523,7 @@ jobs:
           RUN_POSTGRES_AUTO_REMEDIATION_RULE_RUNNER_TESTS: "true"
           RUN_POSTGRES_DATA_STORE_PROBE_CLAIM_TESTS: "true"
           RUN_POSTGRES_DOMAIN_LOOKUP_INDEX_TESTS: "true"
+          RUN_POSTGRES_ENCRYPTION_SECRET_ROTATION_TESTS: "true"
           RUN_POSTGRES_EXCEPTION_ACTIVITY_TESTS: "true"
           RUN_POSTGRES_INCIDENT_CALL_TRANSCRIPT_TESTS: "true"
           RUN_POSTGRES_LINKABLE_MONITORS_TESTS: "true"
@@ -596,6 +600,7 @@ jobs:
           Tests/Server/Services/DataStoreProbeClaimPostgres.test.ts
           Tests/Server/Services/IncidentCallTranscriptRemovalPostgres.test.ts
           Tests/Server/Services/InstanceTokenSigningKeyPostgres.test.ts
+          Tests/Server/Utils/EncryptionSecretRotation/EncryptionSecretRotationPostgres.test.ts
           Tests/Server/Services/StateTimelineRowsKeptPostgres.test.ts
           Tests/Server/Services/MonitorGroupDailyUptimePostgres.test.ts
           Tests/Server/Services/MonitorStatusTimelineMonitoringOffPostgres.test.ts
@@ -604,6 +609,7 @@ jobs:
           Tests/Server/Infrastructure/Postgres/AddCodeRepositoryProductionReviewLlmProviderPostgres.test.ts
           Tests/Server/API/MarkdownFilesPostgres.test.ts
           Tests/Server/Services/OnCallRosterActiveHoursPostgres.test.ts
+          Tests/Server/Services/OnCallScheduleOnCallHoursPostgres.test.ts
           Tests/Server/Services/TelemetryExceptionActivityPostgres.test.ts
           Tests/Server/Services/SignInStatementsPostgres.test.ts
           Tests/Server/Utils/Measurement/MeasurementBackfillProgressPostgres.test.ts
@@ -1983,6 +1989,9 @@ jobs:
           EXPO_PUSH_RECEIPTS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           EXPO_PUSH_RECEIPTS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           EXPO_PUSH_RECEIPTS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          GLOBAL_PROBE_MONITOR_MOVE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          GLOBAL_PROBE_MONITOR_MOVE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          GLOBAL_PROBE_MONITOR_MOVE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           INSTANCE_INGEST_LOSS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           INSTANCE_INGEST_LOSS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           INSTANCE_INGEST_LOSS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -2031,6 +2040,7 @@ jobs:
           RUN_POSTGRES_CODE_REPOSITORY_RUNNER_TESTS: "true"
           RUN_POSTGRES_DASHBOARD_LABEL_TESTS: "true"
           RUN_POSTGRES_EXPO_PUSH_RECEIPTS_TESTS: "true"
+          RUN_POSTGRES_GLOBAL_PROBE_MONITOR_MOVE_TESTS: "true"
           RUN_POSTGRES_INSTANCE_INGEST_LOSS_TESTS: "true"
           RUN_POSTGRES_INSTANCE_RECEIVING_TESTS: "true"
           RUN_POSTGRES_LLM_LOG_USAGE_INDEX_TESTS: "true"
@@ -2074,6 +2084,7 @@ jobs:
           Tests/Server/Services/ProbeMonitorStepsPostgres.test.ts
           Tests/Server/Services/ProbeDispatchQueryPlansPostgres.test.ts
           Tests/Server/Services/ProbeDispatchTwoProbesAtScalePostgres.test.ts
+          Tests/Server/Utils/Probe/GlobalProbeMonitorMovePostgres.test.ts
           Tests/Server/Infrastructure/Postgres/ProbeTablesHotUpdatesPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/DropMonitorProbeMonitorProjectIndexPostgres.test.ts
           Tests/Server/Utils/Monitor/MonitorProbeLastResultsPostgres.test.ts
@@ -2239,6 +2250,7 @@ jobs:
           Tests/Server/API/DashboardHomeOverviewPostgres.test.ts
           Tests/Server/API/DashboardHomeOverviewSignalsPostgres.test.ts
           Tests/Server/API/DataObservabilityIssuesPostgres.test.ts
+          Tests/Server/API/HomeOwnerFilterPostgres.test.ts
           Tests/Server/Utils/DataSecurity/DataSecurityDiscoveryWritesPostgres.test.ts
           Tests/Server/Utils/DataObservability/TableUsageWritesPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/ReadReplicaRoutingPostgres.test.ts

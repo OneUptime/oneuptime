@@ -1,0 +1,582 @@
+# OneUptime's own metrics for a Prometheus to scrape (#12831). With
+# metrics.prometheus.enabled (or metrics.serviceMonitor.enabled), the app,
+# worker, telemetry-writer, ingest and probe pods serve them at /metrics on a
+# port of their own (OPENTELEMETRY_PROMETHEUS_PORT), each through a ClusterIP
+# Service of its own, <release>-<workload>-metrics, which no ingress, route or
+# LoadBalancer serves. A ServiceMonitor scrapes those Services and a
+# PrometheusRule holds alert rules on them, each only where the cluster has
+# Prometheus Operator's CRD for it, so that an install without the operator
+# still succeeds; NOTES.txt says what was left out. A ConfigMap holds a
+# Grafana dashboard for the Grafana sidecar. All of it is off by default, and
+# off it changes nothing a pod is given.
+#
+# The rules' and the dashboard's queries are held to OneUptime's own metrics
+# by packages/Common/Tests/Server/Utils/Telemetry/PrometheusRulesAndDashboard.test.ts,
+# and the endpoint itself by PrometheusMetricsEndpoint.test.ts beside it.
+suite: OneUptime's own metrics for Prometheus
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: renders none of it by default, even where the CRDs exist
+    templates:
+      - templates/metrics.yaml
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/ServiceMonitor
+        - monitoring.coreos.com/v1/PrometheusRule
+    set:
+      worker.enabled: true
+      telemetryWriter.enabled: true
+      ingest.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: by default, gives the app pods no port setting and no metrics port
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_PROMETHEUS_PORT
+          any: true
+      - equal:
+          path: spec.template.spec.containers[0].ports
+          value:
+            - containerPort: 3002
+              protocol: TCP
+              name: http
+            - containerPort: 4317
+              protocol: TCP
+              name: grpc
+            - containerPort: 1883
+              protocol: TCP
+              name: mqtt
+
+  - it: by default, gives the probe pods no port setting and no metrics port
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_PROMETHEUS_PORT
+          any: true
+      - equal:
+          path: spec.template.spec.containers[0].ports
+          value:
+            - containerPort: 3874
+              protocol: TCP
+              name: http
+
+  - it: with metrics.prometheus.enabled, the app pods serve them on 9464, through a port named metrics
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      metrics.prometheus.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_PROMETHEUS_PORT
+            value: "9464"
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            containerPort: 9464
+            protocol: TCP
+            name: metrics
+
+  - it: with metrics.prometheus.enabled, the worker pods serve them
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      metrics.prometheus.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_PROMETHEUS_PORT
+            value: "9464"
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            containerPort: 9464
+            protocol: TCP
+            name: metrics
+
+  - it: with metrics.prometheus.enabled, the telemetry-writer pods serve them
+    templates:
+      - templates/telemetry-writer.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      telemetryWriter.enabled: true
+      metrics.prometheus.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_PROMETHEUS_PORT
+            value: "9464"
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            containerPort: 9464
+            protocol: TCP
+            name: metrics
+
+  - it: with metrics.prometheus.enabled, the ingest pods serve them
+    templates:
+      - templates/ingest.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingest.enabled: true
+      metrics.prometheus.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_PROMETHEUS_PORT
+            value: "9464"
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            containerPort: 9464
+            protocol: TCP
+            name: metrics
+
+  - it: with metrics.prometheus.enabled, every probe's pods serve them
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      metrics.prometheus.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_PROMETHEUS_PORT
+            value: "9464"
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            containerPort: 9464
+            protocol: TCP
+            name: metrics
+
+  - it: serves them on metrics.prometheus.port
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      metrics.prometheus.enabled: true
+      metrics.prometheus.port: 9100
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_PROMETHEUS_PORT
+            value: "9100"
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            containerPort: 9100
+            protocol: TCP
+            name: metrics
+
+  - it: a workload whose disableTelemetryCollection is true records no metric, so it serves none
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      worker.disableTelemetryCollection: true
+      metrics.prometheus.enabled: true
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_PROMETHEUS_PORT
+          any: true
+      - lengthEqual:
+          path: spec.template.spec.containers[0].ports
+          count: 1
+
+  - it: gives each workload that serves them a ClusterIP Service of its own, and none to one whose telemetry is off
+    templates:
+      - templates/metrics.yaml
+    set:
+      worker.enabled: true
+      telemetryWriter.enabled: true
+      ingest.enabled: true
+      ingest.service.type: LoadBalancer
+      ingest.disableTelemetryCollection: true
+      metrics.prometheus.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 4
+      - isKind:
+          of: Service
+      - equal:
+          path: metadata.name
+          value: oneuptime-app-metrics
+        documentIndex: 0
+      - equal:
+          path: spec.selector
+          value:
+            app: oneuptime-app
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: oneuptime-worker-metrics
+        documentIndex: 1
+      - equal:
+          path: spec.selector
+          value:
+            app: oneuptime-worker
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: oneuptime-telemetry-writer-metrics
+        documentIndex: 2
+      - equal:
+          path: spec.selector
+          value:
+            app: oneuptime-telemetry-writer
+        documentIndex: 2
+      - equal:
+          path: metadata.name
+          value: oneuptime-probe-one-metrics
+        documentIndex: 3
+      - equal:
+          path: spec.selector
+          value:
+            app: oneuptime-probe-one
+        documentIndex: 3
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - equal:
+          path: spec.ports
+          value:
+            - name: metrics
+              port: 9464
+              targetPort: metrics
+              protocol: TCP
+      - isSubset:
+          path: metadata.labels
+          content:
+            app.kubernetes.io/part-of: oneuptime
+            app.kubernetes.io/instance: oneuptime
+            app.kubernetes.io/component: metrics
+
+  - it: gives the ingest tier a ClusterIP metrics Service, whatever type its own Service is
+    templates:
+      - templates/metrics.yaml
+    set:
+      ingest.enabled: true
+      ingest.service.type: LoadBalancer
+      metrics.prometheus.enabled: true
+    documentSelector:
+      path: metadata.name
+      value: oneuptime-ingest-metrics
+    asserts:
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - equal:
+          path: spec.selector
+          value:
+            app: oneuptime-ingest
+
+  - it: with metrics.serviceMonitor.enabled and the CRD, renders a ServiceMonitor that scrapes the app, worker and telemetry-writer metrics Services
+    templates:
+      - templates/metrics.yaml
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/ServiceMonitor
+    set:
+      worker.enabled: true
+      telemetryWriter.enabled: true
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.labels:
+        release: kube-prometheus-stack
+    asserts:
+      - hasDocuments:
+          count: 5
+      - containsDocument:
+          kind: Service
+          apiVersion: v1
+          name: oneuptime-app-metrics
+          any: true
+      - containsDocument:
+          kind: Service
+          apiVersion: v1
+          name: oneuptime-worker-metrics
+          any: true
+      - containsDocument:
+          kind: Service
+          apiVersion: v1
+          name: oneuptime-telemetry-writer-metrics
+          any: true
+      - containsDocument:
+          kind: Service
+          apiVersion: v1
+          name: oneuptime-probe-one-metrics
+          any: true
+      - containsDocument:
+          kind: ServiceMonitor
+          apiVersion: monitoring.coreos.com/v1
+          name: oneuptime-metrics
+          namespace: oneuptime
+          any: true
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/part-of: oneuptime
+            app.kubernetes.io/instance: oneuptime
+            app.kubernetes.io/component: metrics
+        documentIndex: 4
+      - equal:
+          path: spec.namespaceSelector.matchNames
+          value:
+            - oneuptime
+        documentIndex: 4
+      - equal:
+          path: spec.endpoints
+          value:
+            - port: metrics
+              path: /metrics
+              interval: 30s
+        documentIndex: 4
+      - equal:
+          path: metadata.labels.release
+          value: kube-prometheus-stack
+        documentIndex: 4
+      - equal:
+          path: metadata.labels["app.kubernetes.io/instance"]
+          value: oneuptime
+        documentIndex: 4
+
+  - it: the ServiceMonitor's selector matches every metrics Service's labels
+    templates:
+      - templates/metrics.yaml
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/ServiceMonitor
+    set:
+      worker.enabled: true
+      telemetryWriter.enabled: true
+      metrics.serviceMonitor.enabled: true
+    documentSelector:
+      path: kind
+      value: Service
+      matchMany: true
+    asserts:
+      - isSubset:
+          path: metadata.labels
+          content:
+            app.kubernetes.io/part-of: oneuptime
+            app.kubernetes.io/instance: oneuptime
+            app.kubernetes.io/component: metrics
+
+  - it: takes the scrape interval and timeout from the values, and leaves out an empty one
+    templates:
+      - templates/metrics.yaml
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/ServiceMonitor
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.interval: ""
+      metrics.serviceMonitor.scrapeTimeout: 10s
+    documentSelector:
+      path: kind
+      value: ServiceMonitor
+    asserts:
+      - equal:
+          path: spec.endpoints
+          value:
+            - port: metrics
+              path: /metrics
+              scrapeTimeout: 10s
+
+  - it: the ServiceMonitor turns the endpoint on by itself
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/ServiceMonitor
+    set:
+      metrics.serviceMonitor.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_PROMETHEUS_PORT
+            value: "9464"
+
+  - it: renders no ServiceMonitor and no PrometheusRule where the cluster has no CRD for them
+    templates:
+      - templates/metrics.yaml
+    set:
+      worker.enabled: true
+      telemetryWriter.enabled: true
+      metrics.serviceMonitor.enabled: true
+      metrics.prometheusRule.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 4
+      - isKind:
+          of: Service
+
+  - it: with metrics.prometheusRule.enabled and the CRD, renders the chart's alert rules, each read from this release's metrics only
+    templates:
+      - templates/metrics.yaml
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PrometheusRule
+    set:
+      metrics.prometheusRule.enabled: true
+      metrics.prometheusRule.labels:
+        release: kube-prometheus-stack
+    asserts:
+      - hasDocuments:
+          count: 1
+      - containsDocument:
+          kind: PrometheusRule
+          apiVersion: monitoring.coreos.com/v1
+          name: oneuptime-metrics
+          namespace: oneuptime
+      - equal:
+          path: metadata.labels.release
+          value: kube-prometheus-stack
+      - equal:
+          path: spec.groups[0].name
+          value: oneuptime
+      - lengthEqual:
+          path: spec.groups[0].rules
+          count: 7
+      - equal:
+          path: spec.groups[0].rules[0].alert
+          value: OneUptimeCriticalJobFailing
+      - equal:
+          path: spec.groups[0].rules[0].labels.severity
+          value: critical
+      - matchRegex:
+          path: spec.groups[0].rules[0].expr
+          pattern: 'increase\(worker_job_count_total\{namespace="oneuptime", job=~"oneuptime-\.\+-metrics", messaging_destination_name="WorkerCritical", outcome=~"failure\|timeout"\}\[15m\]\)'
+      - equal:
+          path: spec.groups[0].rules[6].alert
+          value: OneUptimeMetricsDown
+      - equal:
+          path: spec.groups[0].rules[6].expr
+          value: |
+            up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
+
+  - it: with metrics.grafanaDashboard.enabled, renders the dashboard in a ConfigMap the Grafana sidecar loads
+    templates:
+      - templates/metrics.yaml
+    set:
+      metrics.grafanaDashboard.enabled: true
+      metrics.grafanaDashboard.annotations:
+        grafana_folder: OneUptime
+    asserts:
+      - hasDocuments:
+          count: 1
+      - containsDocument:
+          kind: ConfigMap
+          apiVersion: v1
+          name: oneuptime-grafana-dashboard
+          namespace: oneuptime
+      - equal:
+          path: metadata.labels.grafana_dashboard
+          value: "1"
+      - equal:
+          path: metadata.annotations.grafana_folder
+          value: OneUptime
+      - matchRegex:
+          path: data["oneuptime.json"]
+          pattern: '^\{\n  "title": "OneUptime",\n  "uid": "oneuptime-own-metrics",'
+
+  - it: puts the dashboard in the namespace Grafana's sidecar watches, when set
+    templates:
+      - templates/metrics.yaml
+    set:
+      metrics.grafanaDashboard.enabled: true
+      metrics.grafanaDashboard.namespace: monitoring
+      metrics.grafanaDashboard.labels:
+        grafana_dashboard: "oneuptime"
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: monitoring
+      - equal:
+          path: metadata.labels.grafana_dashboard
+          value: oneuptime
+
+  - it: says, after install, that no ServiceMonitor or PrometheusRule was installed where the cluster has no CRD for them
+    templates:
+      - templates/NOTES.txt
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.prometheusRule.enabled: true
+    asserts:
+      - matchRegexRaw:
+          pattern: '\nNOTE: No ServiceMonitor \(metrics\.serviceMonitor\) or PrometheusRule \(metrics\.prometheusRule\) was installed: this cluster has no\nmonitoring\.coreos\.com/v1 CRD for it\. Install Prometheus Operator\n\(kube-prometheus-stack installs it\), then run helm upgrade again\.\nMeanwhile each OneUptime workload serves its metrics at /metrics on port 9464\nof its Service oneuptime-<workload>-metrics, for a Prometheus of your own to scrape\.\n'
+
+  - it: says nothing about them where the CRDs exist
+    templates:
+      - templates/NOTES.txt
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/ServiceMonitor
+        - monitoring.coreos.com/v1/PrometheusRule
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.prometheusRule.enabled: true
+    asserts:
+      - notMatchRegexRaw:
+          pattern: 'monitoring\.coreos\.com/v1 CRD'
+      - notMatchRegexRaw:
+          pattern: 'PrometheusRule''s alerts read'
+
+  - it: says the alert rules read what the chart's ServiceMonitor scrapes, when it is off
+    templates:
+      - templates/NOTES.txt
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PrometheusRule
+    set:
+      metrics.prometheusRule.enabled: true
+    asserts:
+      - matchRegexRaw:
+          pattern: '\nNOTE: The PrometheusRule''s alerts read the metrics the chart''s ServiceMonitor\nscrapes \(metrics\.serviceMonitor\.enabled\), from the jobs\noneuptime-<workload>-metrics\. Without it they fire only if your own\nscrape configuration gives the jobs those names\.\n'

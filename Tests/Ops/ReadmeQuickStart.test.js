@@ -15,7 +15,7 @@
  * These tests hold every README to that block, hold `npm start` to the steps
  * the block leaves to it, and run the block's config step and those steps for
  * real on config.example.env, with Docker answering that PostgreSQL has no
- * database yet, as on a new install.
+ * volume, so no database, yet, as on a new install.
  */
 
 const fs = require("fs");
@@ -180,9 +180,9 @@ describe("the README quick start", () => {
     expect(read("Tests/Scripts/status-check.sh")).toContain(
       `echo "🚀 ${UP_LINE} 🚀"`,
     );
-    // Then only the doctor's quiet run, which says what needs attention (#6826).
+    // Then only the doctor's quiet run, which says what needs attention (#6826); its full run when the check fails (#12806).
     expect(startSteps().slice(-2)).toEqual([
-      "npm run status-check",
+      "sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check",
       "node ./Scripts/Install/Doctor.js --after-start",
     ]);
   });
@@ -217,9 +217,49 @@ describe("running the quick start on config.example.env, up to npm start's secre
   let replaced;
   let second;
 
+  // The volume the bundled PostgreSQL keeps its data in, as Compose names it.
+  const DATA_VOLUME = "oneuptime_postgres";
+  const RENDERED = JSON.stringify({
+    services: {
+      postgres: {
+        volumes: [
+          {
+            type: "volume",
+            source: "postgres",
+            target: "/var/lib/postgresql/data",
+          },
+        ],
+      },
+    },
+    volumes: { postgres: { name: DATA_VOLUME } },
+  });
+
+  /*
+   * A Docker whose PostgreSQL volume exists only once the database does
+   * (`answer`), and that answers `answer` to the check run in it.
+   */
   function stubDocker(answer) {
     return (args) => {
       dockerCalls.push(args);
+      const command = args.join(" ");
+
+      if (
+        command === GenerateDatabasePassword.COMPOSE_CONFIG_COMMAND.join(" ")
+      ) {
+        return { status: 0, stdout: RENDERED };
+      }
+      if (
+        command ===
+        GenerateDatabasePassword.volumeListCommand(DATA_VOLUME).join(" ")
+      ) {
+        return {
+          status: 0,
+          stdout:
+            answer === GenerateDatabasePassword.DATABASE_STATE.CREATED
+              ? `${DATA_VOLUME}\n`
+              : "",
+        };
+      }
       return { status: 0, stdout: `oneuptime-database:${answer}\n` };
     };
   }
@@ -328,9 +368,10 @@ describe("running the quick start on config.example.env, up to npm start's secre
     expect(new Set(values).size).toBe(values.length);
   });
 
-  test("asks Docker once whether PostgreSQL has a database, before setting its password", () => {
+  test("asks Docker whether PostgreSQL has a database, before setting its password, without its image (#12850)", () => {
     expect(dockerCalls).toEqual([
-      GenerateDatabasePassword.DATABASE_STATE_COMMAND,
+      GenerateDatabasePassword.COMPOSE_CONFIG_COMMAND,
+      GenerateDatabasePassword.volumeListCommand(DATA_VOLUME),
     ]);
   });
 
@@ -358,7 +399,7 @@ describe("running the quick start on config.example.env, up to npm start's secre
     expect(second.logs).toEqual([]);
     expect(second.warnings).toEqual([]);
     expect(second.replaced).toEqual([]);
-    expect(dockerCalls).toHaveLength(1);
+    expect(dockerCalls).toHaveLength(2);
   });
 });
 

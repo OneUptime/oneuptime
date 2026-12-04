@@ -218,6 +218,22 @@ statement, clear the cached permissions in Valkey
 `npm start` - and fail each step in turn: the step is named, the new database
 dropped, OneUptime started again, and nothing renamed.
 
+With `BACKUP_OFFSITE_DESTINATION` set, `backup.sh` copies each good dump off
+the server (#12899, `Scripts/Install/BackupOffsite.sh`), with rclone in a
+container. With `docker` stubbed by an rclone that copies into a local folder,
+the tests run each destination's settings (S3 with keys, an instance role or
+an S3-compatible endpoint; SFTP with a key and `known_hosts`, mounted
+read-only; a folder, written as the user that backs up), the size check, the
+deletion of old copies there (never the one just made, nor a file `backup.sh`
+did not name), `config.env` encrypted by OpenSSL and read back with the
+command the run prints (when `openssl` is on PATH), and a copy that fails:
+the run ends with an error, and
+OneUptime is told the backup succeeded and its copy failed. No key or
+passphrase is on a command line, or in what the scripts print.
+`BackupOffsite.sh --test`, which `npm run doctor` runs
+(`Scripts/Install/BackupOffsiteCheck.js`, tested in
+`BackupOffsiteCheck.test.js`), is run the same way.
+
 The scripts and the library are also checked with `bash -n`, and with
 `shellcheck` when it is on PATH (skipped, not failed, when it is not).
 
@@ -258,7 +274,10 @@ client containers `backup.sh` and `restore.sh` run reach it. `npm start`'s
 first step (`Scripts/Install/GenerateDatabasePassword.js`) asks this Docker
 whether the bundled database exists, gives a placeholder `DATABASE_PASSWORD` a
 random value while it does not, and PostgreSQL is created with that value;
-once the database exists, `config.env` is left alone. The Docker Compose
+once the database exists, `config.env` is left alone. With no PostgreSQL
+volume and an image no registry has, it still gives `DATABASE_PASSWORD` and
+`ENCRYPTION_SECRET` random values, from Docker's answer that the volume does
+not exist, and creates nothing (#12850). The Docker Compose
 guide's "Change the database password" block is run as written, pasted whole:
 while PostgreSQL is not running it changes nothing, and while it runs it
 changes the password in PostgreSQL and in `config.env`. Its
@@ -307,10 +326,15 @@ further start changes nothing.
 Every branch of `Scripts/Install/GenerateDatabasePassword.js` with Docker
 stubbed: what counts as a shipped value, which line of `config.env` changes and
 which never do, what it decides for a new install, an existing database, an
-external database or a check that cannot tell, and that it never stops
-`npm start`. npm itself runs the root `start` script in a throwaway copy, with a
-recording `docker` on PATH: the step runs before `docker compose up` with
-`ignore-scripts` on or off, which a `prestart` hook would not.
+external database or a check that cannot tell. It asks Docker whether the
+database's volume exists before it runs a container, so a new install whose
+server cannot pull the PostgreSQL image still gets random values. When it
+cannot tell and a placeholder is left, it stops `npm start` before
+`docker compose up` unless `ONEUPTIME_ALLOW_PLACEHOLDER_SECRETS` is true;
+otherwise it never stops it (#12850). npm itself runs the root `start` script
+in a throwaway copy, with a recording `docker` on PATH: the step runs before
+`docker compose up` with `ignore-scripts` on or off, which a `prestart` hook
+would not, and a stop leaves Compose unstarted.
 
 ### `CheckIngressPorts.test.js`
 
@@ -325,6 +349,20 @@ the loopback address. The guide's own blocks, read from the page, a port
 written with an address, ports 80 and 443 and a hop count of 1 say nothing,
 and the step never stops `npm start`; npm itself runs the start script in a
 throwaway copy to show the warning comes before Compose starts.
+
+### `PointCnameRecordsAtHost.test.js`
+
+`Scripts/Install/PointCnameRecordsAtHost.js`, a step of `npm start` before
+`docker compose up`. `STATUS_PAGE_CNAME_RECORD` and `DASHBOARD_CNAME_RECORD`,
+the address a project's custom domain is told to point its CNAME record at,
+ship as `oneuptime.yourcompany.com` (#12849). While either holds it and `HOST`
+is a domain name, the step sets it to `HOST`'s name without the port and says
+so; an IP address or `localhost` leaves both, a value of the operator's own is
+never changed, nor any other line, and a second run changes nothing. npm
+itself runs the start script in a throwaway copy to show Compose is given the
+new values. The installer's own change is in `HomeInstallScript.test.js`, and
+the app's reading of the placeholder in `packages/Common`
+(`Tests/Types/CustomDomain/CnameRecordTarget.test.ts`).
 
 ### `ComposeVisitorAddresses.test.js`
 
@@ -349,6 +387,36 @@ warns of nothing for a config.env without the settings. With docker's compose
 plugin on PATH, every form Preflight stops on (an address with no port after
 it, port 0) is held to what Compose renders, a port left to Docker, and every
 other form to a port of its own.
+
+### `ComposeQuickstartParity.test.js`
+
+`compose.quickstart.yml` runs the full install's settings (#12838). Its app,
+ingress, probe-1 and global-runner take theirs from a block
+`Scripts/Install/GenerateQuickstart.js` writes from `docker-compose.base.yml`,
+each with the default `config.example.env` gives it, never a public
+placeholder; the script's pure parts are tested on their own. With docker's
+compose plugin on PATH, the committed file is what the script writes, and the
+two stacks are rendered: with nothing set, and with every setting those
+services read given a value of its own (in `.env` beside the quickstart, in
+config.env for the full install), each setting is the full install's, but for
+the few the test's allowlist names and explains, such as the secrets the
+quickstart's services read from its volumes. `GLOBAL_EMAIL_*` in `.env`, a
+password with `$` and `#` in single quotes among them, reach the app. probe-1
+drops every capability the full install's drops, sets no new privileges, keeps
+Chromium's sandbox, and reads `compose.quickstart.seccomp.json`, a copy of the
+probe's seccomp profile byte for byte, which init-secrets names too, so a
+folder without it stops the start before any container is replaced.
+
+### `ComposeQuickstartBackupDocs.test.js`
+
+The Docker Compose guide's "Back up the quickstart" and "Restore the
+quickstart" (#12839) hold to `compose.quickstart.yml`. The backup dumps the
+database as the user and database PostgreSQL was created with, and copies both
+volumes init-secrets writes the keys to, `ENCRYPTION_SECRET` and the probe's
+key among them. The restore puts them back before PostgreSQL is created, which
+takes its password from them, init-secrets keeps a key that is there, and the
+restore waits for PostgreSQL on 127.0.0.1 as its health check does. The file's
+header links the steps, and the update downloads both files.
 
 ### `MergeEnvTemplateNames.test.js`
 

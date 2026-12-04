@@ -1,6 +1,10 @@
 import CalendarEvent from "../Calendar/CalendarEvent";
 import OneUptimeDate from "../Date";
 import { ROTATION_PERIOD_START_KEY } from "./Layer";
+import ScheduleOnCallHours, {
+  ON_CALL_HOURS_LOOKAHEAD_DAYS,
+  OnCallHoursWindow,
+} from "./ScheduleOnCallHours";
 import ShiftSeamUtil from "./ShiftSeamUtil";
 import UserOverrideUtil, { OverrideEventMeta } from "./UserOverrideUtil";
 
@@ -128,6 +132,13 @@ export enum ScheduleCoverageStatus {
   NoLayers = "NoLayers",
   NoUsers = "NoUsers",
   UncoveredNow = "UncoveredNow",
+  /*
+   * Nobody is on call now, and nobody is meant to be: the schedule covers
+   * only its layers' active hours, now is outside them, and they begin
+   * again within the days paging looks ahead (#12654). No gap: a page now
+   * waits until the hours begin.
+   */
+  OffHours = "OffHours",
   Covered = "Covered",
 }
 
@@ -135,14 +146,28 @@ export interface ScheduleCoverageState {
   status: ScheduleCoverageStatus;
   current: OnCallShift | null;
   next: OnCallShift | null;
+  /*
+   * Where nobody is on call inside [now, windowEnd] - inside the schedule's
+   * on-call hours only, for one that covers only its layers' active hours.
+   */
   gaps: Array<CoverageGap>;
-  // Total uncovered seconds inside [now, windowEnd].
+  // Total uncovered seconds of those gaps.
   uncoveredSeconds: number;
   /*
-   * Fraction of [now, windowEnd] that somebody is on call for, 0..1. 0 for both
-   * NoLayers and NoUsers; 1 for a schedule with no gaps at all.
+   * Fraction of the time somebody is meant to be on call in [now,
+   * windowEnd] that somebody is, 0..1: all of the window around the clock,
+   * the on-call hours in it otherwise. 0 for both NoLayers and NoUsers; 1
+   * for a schedule with no gaps at all.
    */
   coverageRatio: number;
+  /*
+   * Whether the gaps and the ratio were read against the schedule's on-call
+   * hours (it covers only its layers' active hours, #12654) rather than
+   * around the clock.
+   */
+  isReadAgainstOnCallHours?: boolean | undefined;
+  // OffHours: when the on-call hours begin again. Null otherwise.
+  onCallHoursBeginAt?: Date | null | undefined;
 }
 
 /*
@@ -629,18 +654,51 @@ export default class ScheduleShiftUtil {
     now: Date;
     windowEnd: Date;
     minimumGapSeconds?: number | undefined;
+    /*
+     * The schedule's on-call hours (ScheduleOnCallHours.getWindowsOfSchedule)
+     * when it covers only its layers' active hours (#12654), read from `now`
+     * at least as far as the window ends - further, to say when the hours
+     * begin again past it. Only a gap inside them counts, and a moment with
+     * nobody on call outside them is off hours, not a gap. Null or absent:
+     * the schedule covers around the clock.
+     */
+    onCallHours?: Array<OnCallHoursWindow> | null | undefined;
   }): ScheduleCoverageState {
     const { current, next }: CurrentAndNextShift = this.getCurrentAndNextShift(
       data.shifts,
       data.now,
     );
 
-    const gaps: Array<CoverageGap> = this.getCoverageGaps(
-      data.shifts,
-      data.now,
-      data.windowEnd,
-      { minimumGapSeconds: data.minimumGapSeconds },
-    );
+    const minimumGapSeconds: number =
+      data.minimumGapSeconds === undefined
+        ? CONTIGUITY_TOLERANCE_SECONDS
+        : data.minimumGapSeconds;
+
+    const onCallHours: Array<OnCallHoursWindow> | null = data.onCallHours
+      ? ScheduleOnCallHours.join(data.onCallHours)
+      : null;
+
+    /*
+     * Around the clock, every hole between shifts is a gap. Read against
+     * the on-call hours, only the part of a hole inside them is - and a part
+     * no longer than the holes never counted (the second a turn starts after
+     * the hours do) is not.
+     */
+    const gaps: Array<CoverageGap> = onCallHours
+      ? ScheduleOnCallHours.clip(
+          this.getCoverageGaps(data.shifts, data.now, data.windowEnd, {
+            minimumGapSeconds: 0,
+          }),
+          onCallHours,
+        ).filter((gap: CoverageGap): boolean => {
+          return (
+            OneUptimeDate.getDifferenceInSeconds(gap.end, gap.start) >
+            minimumGapSeconds
+          );
+        })
+      : this.getCoverageGaps(data.shifts, data.now, data.windowEnd, {
+          minimumGapSeconds: data.minimumGapSeconds,
+        });
 
     const uncoveredSeconds: number = gaps.reduce(
       (total: number, gap: CoverageGap) => {
@@ -650,6 +708,7 @@ export default class ScheduleShiftUtil {
     );
 
     let status: ScheduleCoverageStatus = ScheduleCoverageStatus.Covered;
+    let onCallHoursBeginAt: Date | null = null;
 
     if (data.layerCount <= 0) {
       status = ScheduleCoverageStatus.NoLayers;
@@ -657,6 +716,30 @@ export default class ScheduleShiftUtil {
       status = ScheduleCoverageStatus.NoUsers;
     } else if (!current) {
       status = ScheduleCoverageStatus.UncoveredNow;
+
+      /*
+       * Nobody on call outside the on-call hours is off hours - when the
+       * hours begin again within the days paging looks ahead, as paging
+       * reads it (ScheduleOnCallHours.getOffHoursAt). Hours that never come
+       * leave a page nobody to wait for: a gap.
+       */
+      const beginAt: Date | null = onCallHours
+        ? ScheduleOnCallHours.getNextStart(onCallHours, data.now)
+        : null;
+
+      if (
+        onCallHours &&
+        beginAt &&
+        beginAt.getTime() > data.now.getTime() &&
+        beginAt.getTime() <=
+          OneUptimeDate.addRemoveDays(
+            data.now,
+            ON_CALL_HOURS_LOOKAHEAD_DAYS,
+          ).getTime()
+      ) {
+        status = ScheduleCoverageStatus.OffHours;
+        onCallHoursBeginAt = beginAt;
+      }
     }
 
     /*
@@ -688,13 +771,38 @@ export default class ScheduleShiftUtil {
       status !== ScheduleCoverageStatus.NoLayers &&
       status !== ScheduleCoverageStatus.NoUsers;
 
-    const coverageRatio: number =
-      !hasUsableWindow || !canEverCover
-        ? 0
-        : Math.min(
-            1,
-            Math.max(0, (windowSeconds - uncoveredSeconds) / windowSeconds),
-          );
+    /*
+     * The time somebody is meant to be on call: the whole window around the
+     * clock, the on-call hours in it otherwise. With none of those in the
+     * window, there is nothing left uncovered - unless nobody is on call
+     * inside hours that never come.
+     */
+    const meantToCoverSeconds: number = onCallHours
+      ? hasUsableWindow
+        ? ScheduleOnCallHours.getSecondsWithin(
+            onCallHours,
+            data.now,
+            data.windowEnd,
+          )
+        : 0
+      : windowSeconds;
+
+    let coverageRatio: number = 0;
+
+    if (hasUsableWindow && canEverCover) {
+      coverageRatio =
+        meantToCoverSeconds > 0
+          ? Math.min(
+              1,
+              Math.max(
+                0,
+                (meantToCoverSeconds - uncoveredSeconds) / meantToCoverSeconds,
+              ),
+            )
+          : onCallHours && status !== ScheduleCoverageStatus.UncoveredNow
+            ? 1
+            : 0;
+    }
 
     return {
       status,
@@ -703,6 +811,8 @@ export default class ScheduleShiftUtil {
       gaps,
       uncoveredSeconds,
       coverageRatio,
+      isReadAgainstOnCallHours: Boolean(onCallHours),
+      onCallHoursBeginAt,
     };
   }
 }

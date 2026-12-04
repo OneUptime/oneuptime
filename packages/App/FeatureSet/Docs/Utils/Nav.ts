@@ -1907,6 +1907,11 @@ const DocsNav: NavGroup[] = [
         title: "Notification Delivery Metrics",
         url: "/docs/self-hosted/notification-delivery-metrics",
       },
+      // OneUptime's own telemetry: turning it on, where to send it, what to alert on, and every metric (#12832).
+      {
+        title: "Monitor OneUptime",
+        url: "/docs/self-hosted/monitor-oneuptime",
+      },
       {
         title: "SendGrid Inbound Email",
         url: "/docs/self-hosted/sendgrid-inbound-email",
@@ -1951,6 +1956,11 @@ const DocsNav: NavGroup[] = [
       {
         title: "Hardening Guide",
         url: "/docs/self-hosted/hardening",
+      },
+      // ENCRYPTION_SECRET: what it protects, and what to do when it does not match the database.
+      {
+        title: "Secrets",
+        url: "/docs/self-hosted/secrets",
       },
       {
         title: "NIST SP 800-53 Mapping",

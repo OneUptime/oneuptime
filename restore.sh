@@ -6,6 +6,7 @@
 #   npm run restore -- <file>               that backup: a name in Backups, or a path
 #   npm run restore -- --no-safety-backup   without saving the current database first
 #   npm run restore -- --with-clickhouse    and the ClickHouse export beside the backup
+#   npm run restore -- --rollback <file>    for the release that made it: npm run rollback's step
 #
 # Configure DATABASE_RESTORE_* in config.env (leaving DATABASE_RESTORE_PASSWORD
 # empty automatically reuses DATABASE_PASSWORD). DATABASE_RESTORE_FILENAME
@@ -19,7 +20,9 @@
 # (DATABASE_RESTORE_USERNAME) must be allowed to create databases, and own
 # the database it restores (or be a superuser), to rename it. Check that
 # ENCRYPTION_SECRET in config.env is the one of the installation that made the
-# backup: without it, the secrets the backup holds cannot be read.
+# backup: without it, the secrets the backup holds cannot be read. The restore
+# checks it before it asks, and stops when it does not match
+# (Scripts/Install/EncryptionKeyCheck.js, #12874).
 #
 # HOW IT RESTORES (#12896)
 #
@@ -63,6 +66,11 @@
 # Restoring into a database OneUptime does not use (DATABASE_RESTORE_NAME is
 # not DATABASE_NAME) leaves OneUptime running: steps 3, 7, 9 and 10 are not
 # for it.
+#
+# --rollback is for going back to the release that made the backup
+# (`npm run rollback` runs it, #12887): the backup keeps that release's
+# schema, without step 7, and OneUptime stays stopped, without step 10, for
+# npm run rollback to check that release out and start it on the backup.
 
 set -euo pipefail
 
@@ -70,8 +78,24 @@ set -euo pipefail
 # a * in it included - read the way npm start reads them: the script runs
 # itself again through Scripts/Install/WithConfig.sh. It used to export
 # $(grep -v '^#' config.env | xargs), which split values at their spaces.
+#
+# It runs from its own folder, wherever it was started (#12897), so
+# config.env, Scripts/Install and ./Backups are this installation's. A backup
+# named by a relative path is made absolute first, from where it was started.
 if [ "${ONEUPTIME_WITH_CONFIG:-}" != "1" ]; then
-    ONEUPTIME_WITH_CONFIG=1 exec sh ./Scripts/Install/WithConfig.sh bash "$0" "$@"
+    RESTORE_ARGUMENTS=()
+    for arg in "$@"; do
+        case "$arg" in
+            -* | /*) RESTORE_ARGUMENTS+=("$arg") ;;
+            */*) RESTORE_ARGUMENTS+=("$PWD/$arg") ;;
+            *) RESTORE_ARGUMENTS+=("$arg") ;;
+        esac
+    done
+
+    set -- ${RESTORE_ARGUMENTS[@]+"${RESTORE_ARGUMENTS[@]}"}
+
+    cd "$(dirname "$0")"
+    ONEUPTIME_WITH_CONFIG=1 exec sh ./Scripts/Install/WithConfig.sh bash "./${0##*/}" "$@"
 fi
 
 # What backups are called, and when each was made and by which version (#12903).
@@ -80,13 +104,15 @@ fi
 
 WITH_CLICKHOUSE="${RESTORE_CLICKHOUSE:-false}"
 SAFETY_BACKUP="true"
+ROLLBACK="false"
 DUMP_ARGUMENT=""
 for arg in "$@"; do
     case "$arg" in
         --with-clickhouse) WITH_CLICKHOUSE="true" ;;
         --no-safety-backup) SAFETY_BACKUP="false" ;;
+        --rollback) ROLLBACK="true" ;;
         -*)
-            echo "Restore aborted: restore.sh does not take $arg. It takes the backup to restore, --no-safety-backup and --with-clickhouse. Nothing was changed." >&2
+            echo "Restore aborted: restore.sh does not take $arg. It takes the backup to restore, --no-safety-backup, --with-clickhouse and --rollback. Nothing was changed." >&2
             exit 1
             ;;
         *)
@@ -229,6 +255,13 @@ SET_ASIDE_DATABASE="$(restore_suffixed_name "$DATABASE_RESTORE_NAME" "_old_$REST
 RESTORE_IS_ONEUPTIME="false"
 if [ "$DATABASE_RESTORE_NAME" = "${DATABASE_NAME:-oneuptimedb}" ]; then
     RESTORE_IS_ONEUPTIME="true"
+fi
+
+# A rollback puts back the database OneUptime runs on, for the release that
+# made the backup.
+if [ "$ROLLBACK" = "true" ] && [ "$RESTORE_IS_ONEUPTIME" != "true" ]; then
+    echo "Restore aborted: --rollback restores the database OneUptime runs on, ${DATABASE_NAME:-oneuptimedb}, and DATABASE_RESTORE_NAME is $DATABASE_RESTORE_NAME. Nothing was changed." >&2
+    exit 1
 fi
 
 # Who owns what is restored: the user OneUptime connects as. pg_restore
@@ -409,8 +442,60 @@ if [ -n "$DUMP_VERSION" ] && [ -n "$INSTALLED_VERSION" ] && backup_dump_version_
 fi
 
 echo "pg_restore reads it."
-if [ -n "$DUMP_VERSION" ] && [ -n "$INSTALLED_VERSION" ] && backup_dump_version_is_newer "$INSTALLED_VERSION" "$DUMP_VERSION" && [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
+if [ "$ROLLBACK" = "true" ] && [ -n "$DUMP_VERSION" ]; then
+    echo "OneUptime $DUMP_VERSION made it, and goes back on it as it is."
+elif [ "$ROLLBACK" = "true" ]; then
+    echo "The release that made it goes back on it as it is."
+elif [ -n "$DUMP_VERSION" ] && [ -n "$INSTALLED_VERSION" ] && backup_dump_version_is_newer "$INSTALLED_VERSION" "$DUMP_VERSION" && [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
     echo "OneUptime $DUMP_VERSION made it. The restore brings its data up to $INSTALLED_VERSION."
+fi
+
+# Whether ENCRYPTION_SECRET in config.env is the key this backup was
+# encrypted with (#12874), asked before the restore asks, so before anything
+# is stopped or dropped. pg_restore, with no database to connect to, writes
+# the data of the backup's key check (and, for a backup made before it, of a
+# few small tables with credentials) to its standard output;
+# Scripts/Install/EncryptionKeyCheck.js decrypts it with ENCRYPTION_SECRET
+# and answers 0 (it is the key), 3 (it is not) or anything else (it cannot
+# tell). A restore with the wrong key reads every credential as empty, fails
+# every password sign-in, and OneUptime then will not start on it, so 3
+# stops here. ALLOW_ENCRYPTION_SECRET_MISMATCH=true restores anyway.
+KEY_CHECK_STATUS=0
+if command -v node >/dev/null 2>&1; then
+    # node's answer is the pipeline's, whatever pg_restore's was.
+    (
+        set +o pipefail
+        docker run --rm \
+            --volume="$RESTORE_FOLDER:/var/lib/postgresql/data" \
+            postgres:15 /usr/bin/pg_restore --data-only \
+            --table=InstanceEncryptionKeyCheck \
+            --table=GlobalConfig \
+            --table=ProjectSMTPConfig \
+            --table=ProjectCallSMSConfig \
+            --table=Probe \
+            --table=TelemetryIngestionKey \
+            --table=ProjectOIDC \
+            --table=GlobalOIDC \
+            --table=WorkflowVariable \
+            --table=MonitorSecret \
+            "/var/lib/postgresql/data/$DUMP_NAME" 2>/dev/null \
+            | node ./Scripts/Install/EncryptionKeyCheck.js
+    ) || KEY_CHECK_STATUS=$?
+else
+    echo "Node.js is not installed on this server, so this backup's ENCRYPTION_SECRET was not checked."
+    KEY_CHECK_STATUS=2
+fi
+
+if [ "$KEY_CHECK_STATUS" -eq 3 ]; then
+    if [ "${ALLOW_ENCRYPTION_SECRET_MISMATCH:-}" = "true" ]; then
+        echo "ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with, and ALLOW_ENCRYPTION_SECRET_MISMATCH is true: restoring anyway. Its stored credentials will read as empty, password sign-ins will fail, and API, probe and ingestion keys will not match until ENCRYPTION_SECRET is the backup's."
+    else
+        echo "Restore stopped, and nothing was changed: ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with. Restored, its stored credentials would read as empty, password sign-ins would fail, and API, probe and ingestion keys would not match." >&2
+        echo "Set ENCRYPTION_SECRET in config.env to the value it had on the installation that made this backup (your config.env backup, or your secret store), then run npm run restore again. To restore anyway, set ALLOW_ENCRYPTION_SECRET_MISMATCH=true in config.env." >&2
+        exit 3
+    fi
+elif [ "$KEY_CHECK_STATUS" -ne 0 ]; then
+    echo "Could not tell whether ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: make sure it is, or the restored credentials cannot be read."
 fi
 
 restore_step "Checking PostgreSQL"
@@ -486,7 +571,9 @@ echo "  - The backup is restored into a new database, $RESTORED_DATABASE."
 if [ "$WITH_CLICKHOUSE" = "true" ]; then
     echo "  - ClickHouse's tables are replaced with the export beside the backup."
 fi
-if [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
+if [ "$ROLLBACK" = "true" ]; then
+    echo "  - It keeps the schema of the release that made it: nothing brings it up to OneUptime ${INSTALLED_VERSION:-as installed here}."
+elif [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
     echo "  - It is brought up to OneUptime ${INSTALLED_VERSION:-as installed here}, with npm run migrate."
 fi
 if [ "$RESTORE_LIVE_EXISTS" = "true" ]; then
@@ -494,11 +581,15 @@ if [ "$RESTORE_LIVE_EXISTS" = "true" ]; then
 else
     echo "  - Only then is it named $DATABASE_RESTORE_NAME: there is no such database now."
 fi
-if [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
+if [ "$ROLLBACK" = "true" ]; then
+    echo "  - OneUptime stays stopped, for the release that made the backup to start on it."
+elif [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
     echo "  - OneUptime starts again."
 fi
 echo "If a step fails, $DATABASE_RESTORE_NAME stays as it is."
-echo "Check that ENCRYPTION_SECRET in config.env is the one of the installation that made the backup."
+if [ "$KEY_CHECK_STATUS" -ne 0 ]; then
+    echo "Check that ENCRYPTION_SECRET in config.env is the one of the installation that made the backup."
+fi
 echo ""
 
 if [ "${DATABASE_RESTORE_ASSUME_YES:-}" = "1" ]; then
@@ -630,7 +721,7 @@ if [ "$WITH_CLICKHOUSE" = "true" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-if [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
+if [ "$RESTORE_IS_ONEUPTIME" = "true" ] && [ "$ROLLBACK" != "true" ]; then
     restore_step "Bringing $RESTORED_DATABASE up to OneUptime ${INSTALLED_VERSION:-as installed here}"
 
     # The migrations the app runs when it starts - the Helm chart's migrate
@@ -692,7 +783,7 @@ if [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-if [ -n "$RESTORE_STOPPED_SERVICES" ]; then
+if [ -n "$RESTORE_STOPPED_SERVICES" ] && [ "$ROLLBACK" != "true" ]; then
     restore_step "Starting OneUptime"
 
     # npm start waits until OneUptime is ready (/status/ready behind the
@@ -737,7 +828,16 @@ fi
 # ---------------------------------------------------------------------------
 echo ""
 echo "Restore Completed: $DATABASE_RESTORE_NAME holds the backup $DUMP_NAME."
-if [ "$RESTORE_IS_ONEUPTIME" = "true" ] && [ -z "$RESTORE_STOPPED_SERVICES" ]; then
+if [ "$ROLLBACK" = "true" ]; then
+    # That release's files and images, as npm run rollback checks them out;
+    # npm start alone would start this release, which brings the data up to it.
+    ROLLBACK_RELEASE="${DUMP_VERSION:-<its version>}"
+    ROLLBACK_TAG="$ROLLBACK_RELEASE"
+    case "${APP_TAG:-}" in
+        enterprise-*) ROLLBACK_TAG="enterprise-$ROLLBACK_RELEASE" ;;
+    esac
+    echo "OneUptime is stopped. npm run rollback starts ${DUMP_VERSION:-the release that made the backup} on it next. To start it yourself, check out the tag $ROLLBACK_RELEASE, set APP_TAG in config.env to $ROLLBACK_TAG, and run npm start. npm start alone would start ${INSTALLED_VERSION:-the release installed here} on it, and bring the data up to it."
+elif [ "$RESTORE_IS_ONEUPTIME" = "true" ] && [ -z "$RESTORE_STOPPED_SERVICES" ]; then
     echo "OneUptime was not running: start it with npm start."
 fi
 if [ "$RESTORE_LIVE_EXISTS" = "true" ]; then
@@ -755,4 +855,8 @@ fi
 if [ "$SAFETY_BACKUP" = "true" ]; then
     echo "It is also saved in $BACKUPS_FOLDER/$SAFETY_NAME: npm run restore -- $SAFETY_NAME restores it."
 fi
-echo "Reminder: verify ENCRYPTION_SECRET in config.env matches the installation that created this backup."
+if [ "$KEY_CHECK_STATUS" -eq 0 ]; then
+    echo "ENCRYPTION_SECRET in config.env is this backup's key."
+else
+    echo "Reminder: verify ENCRYPTION_SECRET in config.env matches the installation that created this backup."
+fi

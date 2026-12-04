@@ -1,6 +1,8 @@
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
+import OwnedBy, { OWNED_BY_QUERY_KEY } from "Common/Types/BaseDatabase/OwnedBy";
+import Query from "Common/Types/BaseDatabase/Query";
 import {
   DASHBOARD_HOME_OVERVIEW_ROUTE,
   getHomeOverviewSignalsOf,
@@ -64,6 +66,15 @@ import ProductKey from "Common/Types/Product/ProductKey";
  * thousand tables - and were read beside the request. Their late tables are
  * read by an index now, some 70 milliseconds for twenty thousand tables, two
  * thousand of them late, and a few for most projects.
+ *
+ * Filtered by owner (#12701), the request carries the Owner chip's filter,
+ * and the server narrows each part to it inside the part's own query, as the
+ * list the part opens is narrowed (OwnedBy): held to every permission the
+ * unfiltered read is held to, and to a read of the owner tables. The filter
+ * only ever narrows a part; it never shows a record the reader could not see
+ * without it. The totals stay the project's, and the products' open work -
+ * the signals, Data Observability's issues among them - is not read at all:
+ * none of it has owners.
  */
 
 // How many rows of each part the attention list shows before "View all".
@@ -140,6 +151,24 @@ export interface HomeCounts {
   totalMonitors: number;
   totalSlos: number;
 }
+
+/*
+ * The Owner chip's filter as a list's query adds it: under "owners", or
+ * nothing when Home is not filtered. The same key every list's chip writes
+ * (OwnerFacetQuery), so a card that reads its own list beside the batch
+ * (Upcoming maintenance) counts what the list it opens shows.
+ */
+export const getOwnedByQuery: <TModel extends BaseModel>(
+  ownedBy: OwnedBy | null | undefined,
+) => Query<TModel> = <TModel extends BaseModel>(
+  ownedBy: OwnedBy | null | undefined,
+): Query<TModel> => {
+  if (!ownedBy) {
+    return {} as Query<TModel>;
+  }
+
+  return { [OWNED_BY_QUERY_KEY]: ownedBy } as unknown as Query<TModel>;
+};
 
 type EmptyListFunction = <TModel>() => HomeList<TModel>;
 
@@ -350,13 +379,17 @@ const readSignalAnswer: (
  * was asked for comes back. A request that fails throws, as a list read
  * that failed did; a project that needs SSO the session has not signed in
  * with opens its SSO page, as every read does (ModelAPI.checkStatusCode).
+ * With `ownedBy`, the parts are what the Owner chip matches (#12701); the
+ * totals and signals never are.
  */
 export const fetchHomeOverviewRead: (
   projectId: ObjectID,
   read: HomeOverviewRead,
+  ownedBy?: OwnedBy | null,
 ) => Promise<HomeOverviewAnswer> = async (
   projectId: ObjectID,
   read: HomeOverviewRead,
+  ownedBy: OwnedBy | null = null,
 ): Promise<HomeOverviewAnswer> => {
   const signals: ReadonlyArray<HomeOverviewSignal> = read.signals || [];
   const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
@@ -369,6 +402,8 @@ export const fetchHomeOverviewRead: (
         totals: [...read.totals],
         // Named only when there are any: a part read after a change sends none.
         ...(signals.length > 0 ? { signals: [...signals] } : {}),
+        // As a list's query sends it, words such as Me included.
+        ...(ownedBy ? { owners: ownedBy.toJSON() } : {}),
       },
       headers: {
         // The project this read is for, whichever project is open now.
@@ -459,34 +494,46 @@ export const fetchHomeOverviewRead: (
   return { core: result, signals: signalResult, late: late };
 };
 
-// The parts and totals asked for, in one request (fetchHomeOverviewRead).
+/*
+ * The parts and totals asked for, in one request (fetchHomeOverviewRead) -
+ * the parts narrowed to `ownedBy`, if any.
+ */
 export const fetchHomeOverviewParts: (
   projectId: ObjectID,
   read: HomeOverviewRead,
+  ownedBy?: OwnedBy | null,
 ) => Promise<Partial<HomeOverviewCore>> = async (
   projectId: ObjectID,
   read: HomeOverviewRead,
+  ownedBy: OwnedBy | null = null,
 ): Promise<Partial<HomeOverviewCore>> => {
   return (
-    await fetchHomeOverviewRead(projectId, {
-      parts: read.parts,
-      totals: read.totals,
-    })
+    await fetchHomeOverviewRead(
+      projectId,
+      {
+        parts: read.parts,
+        totals: read.totals,
+      },
+      ownedBy,
+    )
   ).core;
 };
 
 /*
  * Every part and both totals, in one request: what the first load, Refresh
- * and a tab looked at again read.
+ * and a tab looked at again read - the parts narrowed to `ownedBy`, if any.
  */
 export const fetchWholeHomeOverview: (
   projectId: ObjectID,
+  ownedBy?: OwnedBy | null,
 ) => Promise<HomeOverviewCore> = async (
   projectId: ObjectID,
+  ownedBy: OwnedBy | null = null,
 ): Promise<HomeOverviewCore> => {
   const read: Partial<HomeOverviewCore> = await fetchHomeOverviewParts(
     projectId,
     WHOLE_HOME_OVERVIEW,
+    ownedBy,
   );
 
   // fetchHomeOverviewParts read every one of them, or threw.
@@ -584,18 +631,33 @@ export interface HomeOverviewLoad {
  * Home's whole batch: every part, both totals and the signals of the
  * products the project uses - Data Observability's issues among them
  * (#12739) - in ONE request.
+ *
+ * Filtered by owner - `ownedBy` (#12701) - the five parts are what the Owner
+ * chip matches, and the products' own open work is not read at all: a
+ * security case, a playbook run, a data issue, an exception and an AI
+ * insight have no owners, so none of them is anyone's in particular. The two
+ * totals stay the project's: they say whether it has monitors and SLOs.
  */
 export const fetchHomeOverview: (
   projectId: ObjectID,
   activeProducts?: ReadonlyArray<ProductKey>,
+  ownedBy?: OwnedBy | null,
 ) => Promise<HomeOverviewLoad> = async (
   projectId: ObjectID,
   activeProducts: ReadonlyArray<ProductKey> = [],
+  ownedBy: OwnedBy | null = null,
 ): Promise<HomeOverviewLoad> => {
-  const answer: HomeOverviewAnswer = await fetchHomeOverviewRead(projectId, {
-    ...WHOLE_HOME_OVERVIEW,
-    signals: getHomeOverviewSignalsOf(activeProducts),
-  });
+  // Filtered by owner, no product's open work is asked for: it has no owners.
+  const products: ReadonlyArray<ProductKey> = ownedBy ? [] : activeProducts;
+
+  const answer: HomeOverviewAnswer = await fetchHomeOverviewRead(
+    projectId,
+    {
+      ...WHOLE_HOME_OVERVIEW,
+      signals: getHomeOverviewSignalsOf(products),
+    },
+    ownedBy,
+  );
 
   const later: Array<HomeOverviewLater> = [];
 

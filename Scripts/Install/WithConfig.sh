@@ -38,6 +38,10 @@
 # is the default. Without the file, the command runs with the environment as
 # it is.
 #
+# config.env holds every password and key, so npm start makes it readable by
+# its owner alone (Scripts/Install/ConfigFileAccess.js). Run by another user,
+# this says whose it is and stops, rather than run the command without it.
+#
 # THE FILES COMPOSE READS (#12841, #12848)
 #
 # ONEUPTIME_COMPOSE_OVERLAY=low-ram adds docker-compose.low-ram.yml, the
@@ -77,6 +81,18 @@ trim() {
     _wc_trimmed="${_wc_trimmed#"${_wc_trimmed%%[![:space:]]*}"}"
     _wc_trimmed="${_wc_trimmed%"${_wc_trimmed##*[![:space:]]}"}"
 }
+
+if [ -f "$_wc_file" ] && [ ! -r "$_wc_file" ]; then
+    # `ls -l`'s third field is the owner, on every system this runs on.
+    _wc_owner="$(ls -ld "$_wc_file" 2>/dev/null | { read -r _wc_x _wc_x _wc_who _wc_x; echo "$_wc_who"; })"
+    _wc_user="$(id -un 2>/dev/null || echo you)"
+    if [ "$_wc_owner" = "$_wc_user" ]; then
+        echo "$_wc_file is here, but its mode lets nobody read it. Run chmod 600 $_wc_file: then only you can." >&2
+    else
+        echo "$_wc_file is here, but $_wc_user cannot read it: it belongs to ${_wc_owner:-another user}, and holds OneUptime's passwords and keys, so only its owner reads it. Run this as ${_wc_owner:-its owner}, or make it yours: sudo chown $_wc_user $_wc_file" >&2
+    fi
+    exit 1
+fi
 
 if [ -f "$_wc_file" ]; then
     _wc_cr="$(printf '\r')"

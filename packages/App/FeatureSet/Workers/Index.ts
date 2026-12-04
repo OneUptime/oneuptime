@@ -207,6 +207,8 @@ import "./Jobs/CoreSsl/ProvisionPrimaryDomain";
  * renewal runs above leave alone.
  */
 import "./Jobs/Certificates/RemoveExpiredUnownedCertificates";
+// Tells each project's owners of its custom domains' certificates (#12983).
+import "./Jobs/Certificates/NotifyCustomDomainOwners";
 
 // Status Page Announcements
 import "./Jobs/StatusPageOwners/SendAnnouncementCreatedNotification";
@@ -223,6 +225,8 @@ import "./Jobs/WorkspaceNotificationSummary/SendSummary";
 
 // Microsoft Teams: save pinned / megaphoned channel messages as notes
 import "./Jobs/MicrosoftTeams/SyncReactionNotes";
+// Microsoft Teams: check once a day that the server's Teams app can still sign in
+import "./Jobs/MicrosoftTeams/CheckApp";
 import "./Jobs/WorkspaceUserGroup/SyncUserGroups";
 
 // Video calls: keep the sign-ins of connections made by signing in from expiring
@@ -298,6 +302,12 @@ import "./Jobs/Probe/SendOwnerAddedNotification";
 import "./Jobs/Probe/UpdateConnectionStatus";
 import "./Jobs/Probe/UpdateBehind";
 import "./Jobs/Probe/NotifyMajorReleaseBehind";
+
+/*
+ * Runners: connectionStatus aged out, and their owners told once when one
+ * goes offline and once when it is back (#12963).
+ */
+import "./Jobs/Runner/UpdateLiveStatus";
 
 // Probe Status monitors: one incident when a probe a project watches goes offline.
 import "./Jobs/ProbeStatusMonitor/CheckProbeStatus";
@@ -381,6 +391,21 @@ import "./Jobs/SecurityAutomaticResponse/AutomaticResponseSweeps";
  */
 import "./Jobs/InstanceHealth/EvaluateClickhouseCapacity";
 import "./Jobs/InstanceHealth/EvaluateInstanceCapacity";
+// The certificate people get at HOST, whoever ends TLS (#12970).
+import "./Jobs/InstanceHealth/EvaluateServedCertificate";
+
+/*
+ * What needs attention, checked every five minutes on every edition and
+ * kept: the answer OneUptime Health serves, and the history of each
+ * finding (#12786).
+ */
+import "./Jobs/InstanceHealth/RecordFindings";
+
+/*
+ * The heartbeat someone outside OneUptime watches (#12784): every minute,
+ * to SELF_HEARTBEAT_URL, while the datastores answer and the queues move.
+ */
+import "./Jobs/InstanceHealth/SendSelfHeartbeat";
 
 // Derived / recording-rule metrics.
 import "./Jobs/Metrics/ComputeRecordingRules";
@@ -616,6 +641,7 @@ import "./Jobs/InstanceUpdate/CheckForNewVersion";
  * its global probes stop working, and when they work again (#6879).
  */
 import "./Jobs/ServerAlerts/TellMasterAdmins";
+import { startServerAlertsStandby } from "./Jobs/ServerAlerts/ServerAlertsStandby";
 
 // Tells oneuptime.com once a day which URL and version this install runs.
 import "./Jobs/InstanceCheckIn/CheckIn";
@@ -667,6 +693,14 @@ const WorkersFeatureSet: FeatureSet = {
        */
       await EnterpriseLoader.registerWorkerJobs();
 
+      /*
+       * Master admins' alerts, run by this server itself when no server has
+       * run them from the queues for minutes (#12784): the app's servers
+       * keep telling master admins while no worker takes jobs, under the
+       * job's own lease, so each change is told once.
+       */
+      startServerAlertsStandby();
+
       // attach bull board to the app, gated behind ENABLE_QUEUE_DASHBOARD
       if (EnableQueueDashboard) {
         if (!QueueDashboardSecret) {
@@ -686,9 +720,10 @@ const WorkersFeatureSet: FeatureSet = {
        * Postgres/ClickHouse data migrations are all owned by the dedicated
        * migrate Job whenever one is deployed. Helm sets
        * RUN_DATABASE_MIGRATIONS_ON_BOOT=false on runtime (app/worker) pods so the
-       * Job — not every replica — runs them. That gate is also what serializes
-       * data migrations now that the runner takes no advisory lock of its own
-       * (see Utils/DataMigration.ts). So gate ALL of it behind the same flag.
+       * Job — not every replica — runs them; where every replica does
+       * (migrate.enabled: false, docker compose), the replicas take turns at
+       * the data migrations through the runner's advisory lock (see
+       * Utils/DataMigration.ts). So gate ALL of it behind the same flag.
        *
        * Why schema sync is gated too (not just data migrations): every analytics
        * DDL statement is `ON CLUSTER`. If each booting replica re-issues it, a

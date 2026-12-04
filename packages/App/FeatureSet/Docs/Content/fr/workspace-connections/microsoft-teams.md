@@ -314,6 +314,12 @@ Lorsque les notes publiques de votre projet doivent être approuvées et que vou
 Microsoft a refusé la publication parce que le bot n'est pas dans cette équipe. Ajoutez l'application à l'équipe (voir [Connecter Microsoft Teams](#connecter-microsoft-teams)) ou, pour un canal privé, au canal lui-même. L'ajouter à une équipe ne fait rien pour les autres.
 :::
 
+:::details The Microsoft Teams card or a rule says Not working
+The project's Microsoft Teams card says **Ne fonctionne pas**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The Propriétaire du projet and Administrateur du projet are emailed once each time it happens, and **Santé de la configuration** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+
+A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **Ne fonctionne pas** on its card and in **Règles de notification**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+:::
+
 :::details Microsoft Teams n'a pas été connecté
 Quand Microsoft vous renvoie sans connexion, la page d'où vous êtes parti indique **Microsoft Teams n'a pas été connecté**, et une phrase dit pourquoi : il vous manque l'autorisation, le lien a déjà servi ou a expiré, vous vous êtes connecté à une autre organisation Microsoft 365, ou votre organisation n'a encore aucune équipe. Voir [La connexion n'a pas abouti](/docs/self-hosted/microsoft-teams-integration#la-connexion-na-pas-abouti) pour chaque phrase et ce qu'il faut faire.
 :::

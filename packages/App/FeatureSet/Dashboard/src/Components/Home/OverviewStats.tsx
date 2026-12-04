@@ -1,5 +1,6 @@
 import { HomeCounts } from "./HomeOverviewData";
 import { getHomeListRoute } from "./HomeListRoute";
+import { HomeOwnerFacets } from "./HomeOwnerFilter";
 import AppLink from "../AppLink/AppLink";
 import { getSlosAtRiskQueryParams } from "../Slo/SloListFacetRoute";
 import PageMap from "../../Utils/PageMap";
@@ -29,12 +30,19 @@ import React, { FunctionComponent, ReactElement } from "react";
  * A cell of a product switched off on the server (#6815) is left out, and
  * the others share the row: a server with Monitoring and status pages shows
  * incidents, monitors and maintenance, not alerts or SLOs.
+ *
+ * While Home is filtered by owner (#12701), a cell opens its list with the
+ * list's Owner chip set to the same people and teams, so the list shows what
+ * the cell counted - except a cell that says nothing is set up, which opens
+ * the whole list to create the first one.
  */
 
 export interface ComponentProps {
   // Null while the first load is in flight.
   counts: HomeCounts | null;
   isLoading: boolean;
+  // Home's owner filter, for the lists the cells open (#12701).
+  ownerFacets?: HomeOwnerFacets | null | undefined;
 }
 
 /*
@@ -371,7 +379,11 @@ const OverviewStats: FunctionComponent<ComponentProps> = (
           return (
             <AppLink
               key={tile.key}
-              to={getHomeListRoute(tile.pageMap, tile.linkQuery)}
+              to={getHomeListRoute(
+                tile.pageMap,
+                tile.linkQuery,
+                tile.tone === StatTileTone.NotSetUp ? null : props.ownerFacets,
+              )}
               className={`group relative ${CELL_ROWS} ${TOP_ACCENT_CLASS_NAME[tile.tone]} bg-white px-5 py-4 transition-colors duration-150 ease-out hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${spanClassName}`}
             >
               <span
