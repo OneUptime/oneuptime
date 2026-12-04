@@ -4,6 +4,10 @@ import {
   getChannelName,
   OWNER_FIX_WORDS,
 } from "../Monitor/Overview/WhoIsToldWords";
+import {
+  CUSTOM_SMTP_CONFIGS_PLACE,
+  TWILIO_CONFIG_PLACE,
+} from "../NotificationMethods/OwnSendersFold";
 import Route from "Common/Types/API/Route";
 import OneUptimeDate from "Common/Types/Date";
 import {
@@ -23,6 +27,7 @@ import {
 } from "Common/Types/SetupHealth/SetupHealth";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import { toHeadline } from "Common/UI/Components/Table/EmptyTableMessage";
+import { getRouteToPageAnchor } from "Common/UI/Utils/PageAnchor";
 import {
   composedValue,
   PluralTemplate,
@@ -245,6 +250,11 @@ const FIX_WORDS: Readonly<Record<SetupHealthFix, string>> = {
   [SetupHealthFix.ProjectNotificationSettings]: translationKey(
     "Open Notification Channels",
   ),
+  // A project's own Twilio config or mail server that fails (#12937): its table.
+  [SetupHealthFix.ProjectTwilioConfigs]: translationKey("Open Twilio Config"),
+  [SetupHealthFix.ProjectSmtpConfigs]: translationKey(
+    "Open Custom SMTP Configs",
+  ),
   [SetupHealthFix.ProjectBilling]: translationKey("Open Billing"),
   [SetupHealthFix.ServerSettings]: translationKey("Open Server Setup"),
   [SetupHealthFix.StatusPageResources]: translationKey("Add Monitors"),
@@ -297,6 +307,8 @@ const FIX_PAGES: Readonly<Partial<Record<SetupHealthFix, PageMap>>> = {
   [SetupHealthFix.OnCallReadiness]: PageMap.ON_CALL_DUTY_READINESS,
   [SetupHealthFix.ProjectNotificationSettings]:
     PageMap.SETTINGS_NOTIFICATION_SETTINGS,
+  [SetupHealthFix.ProjectTwilioConfigs]: PageMap.SETTINGS_NOTIFICATION_SETTINGS,
+  [SetupHealthFix.ProjectSmtpConfigs]: PageMap.SETTINGS_NOTIFICATION_SETTINGS,
   [SetupHealthFix.ProjectBilling]: PageMap.SETTINGS_BILLING,
   [SetupHealthFix.StatusPageResources]: PageMap.STATUS_PAGE_VIEW_RESOURCES,
   [SetupHealthFix.StatusPageDomains]: PageMap.STATUS_PAGE_VIEW_DOMAINS,
@@ -324,6 +336,17 @@ const FIX_PAGES: Readonly<Partial<Record<SetupHealthFix, PageMap>>> = {
     PageMap.KUBERNETES_CLUSTER_VIEW_RECOMMENDATIONS,
   [SetupHealthFix.DockerHostRecommendations]:
     PageMap.DOCKER_HOST_VIEW_RECOMMENDATIONS,
+};
+
+/*
+ * The place on its page a fix opens, where it is one table of several: a
+ * project's own Twilio configs and mail servers wait folded under
+ * Notification Settings' More settings, and a link to the place opens the
+ * fold at the table (OwnSendersFold).
+ */
+const FIX_PLACES: Readonly<Partial<Record<SetupHealthFix, string>>> = {
+  [SetupHealthFix.ProjectTwilioConfigs]: TWILIO_CONFIG_PLACE,
+  [SetupHealthFix.ProjectSmtpConfigs]: CUSTOM_SMTP_CONFIGS_PLACE,
 };
 
 const WORKSPACE_RULE_PAGES: Readonly<Record<WorkspaceType, PageMap>> = {
@@ -356,13 +379,16 @@ export function getSetupHealthFixLink(data: {
 
   const route: Route = RouteMap[pageMap] as Route;
   const text: string = FIX_WORDS[fix];
+  const place: string | undefined = FIX_PLACES[fix];
+
+  const page: Route = data.finding.fixRecordId
+    ? RouteUtil.populateRouteParams(route, {
+        modelId: new ObjectID(data.finding.fixRecordId),
+      })
+    : RouteUtil.populateRouteParams(route);
 
   return {
-    route: data.finding.fixRecordId
-      ? RouteUtil.populateRouteParams(route, {
-          modelId: new ObjectID(data.finding.fixRecordId),
-        })
-      : RouteUtil.populateRouteParams(route),
+    route: place ? getRouteToPageAnchor(page, place) : page,
     text: data.translator.translateText(text) || text,
   };
 }

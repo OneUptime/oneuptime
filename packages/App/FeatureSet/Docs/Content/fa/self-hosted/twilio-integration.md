@@ -285,6 +285,17 @@ Twilio به [نشانی‌های وب‌هوکی که از اینترنت در �
 
 یک تماس آزمایشی موفق به‌تنهایی دسترسی فراخوان‌های بازگشتی را تأیید نمی‌کند.
 
+### When a project's configuration stops sending
+
+SMS and calls to a project's members go through its default configuration and never fall back to the installation-wide account, so a configuration whose Twilio account refuses them, for example after its **Auth Token** was rotated or the account was suspended, stops them. OneUptime keeps how the messages sent through each project configuration went, and says when it stops working:
+
+- The **وضعیت** column of the **پیکربندی Twilio** table says **ناموفق**, since when, and what stopped: SMS, calls or both. For a Twilio error OneUptime knows, it says what the error means and what to do, and Twilio's own words and error code are under **جزئیات**. Only a **مالک پروژه**, a **مدیر پروژه**, or someone with **Read Call and SMS** in a custom role sees the column.
+- **سلامت پیکربندی** lists the configuration under **فراخوان‌ها نمی‌رسند**, and **Open Twilio Config** opens its table.
+- The project's owners get one email each time it starts failing.
+- The panels that say whether pages can reach the project's members by SMS or call, such as the on-call guided setup, say they cannot, on OneUptime Cloud too.
+
+A refusal of one recipient, such as a number that does not exist (Twilio error 21211), says nothing about the configuration and leaves it as it is. Twilio asking to slow down, an error on Twilio's side, or no answer from Twilio at all marks it failing only once that has lasted 15 minutes. The next SMS or call that goes out through it, a test included, clears all of this, and so does saving its account, Auth Token, numbers or what it is used for.
+
 ## ۵. شماره تلفن اعضای تیم را تأیید کنید
 
 افزودن یک شماره تلفن برای پیامک یا تماس، کد تأیید آن را بی‌درنگ می‌فرستد و پنجرهٔ تأیید باز می‌شود. این پنجره نشان می‌دهد کد کی فرستاده شد و تا کی معتبر است، و هر بار که بخواهید کد تازه‌ای می‌فرستد، حداکثر یک بار در دقیقه. پیش از تأیید لازم نیست چیزی دوباره فرستاده شود.

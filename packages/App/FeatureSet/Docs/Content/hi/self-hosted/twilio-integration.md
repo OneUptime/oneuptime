@@ -285,6 +285,17 @@ Twilio के सामान्य वेबहुक के स्रोत �
 
 सिर्फ़ एक सफल टेस्ट कॉल से यह साबित नहीं होता कि कॉलबैक पहुँच योग्य हैं।
 
+### When a project's configuration stops sending
+
+SMS and calls to a project's members go through its default configuration and never fall back to the installation-wide account, so a configuration whose Twilio account refuses them, for example after its **Auth Token** was rotated or the account was suspended, stops them. OneUptime keeps how the messages sent through each project configuration went, and says when it stops working:
+
+- The **स्थिति** column of the **Twilio कॉन्फ़िगरेशन** table says **विफल**, since when, and what stopped: SMS, calls or both. For a Twilio error OneUptime knows, it says what the error means and what to do, and Twilio's own words and error code are under **विवरण**. Only a **प्रोजेक्ट स्वामी**, a **प्रोजेक्ट एडमिन**, or someone with **Read Call and SMS** in a custom role sees the column.
+- **सेटअप स्वास्थ्य** lists the configuration under **पेज नहीं पहुँचेंगे**, and **Open Twilio Config** opens its table.
+- The project's owners get one email each time it starts failing.
+- The panels that say whether pages can reach the project's members by SMS or call, such as the on-call guided setup, say they cannot, on OneUptime Cloud too.
+
+A refusal of one recipient, such as a number that does not exist (Twilio error 21211), says nothing about the configuration and leaves it as it is. Twilio asking to slow down, an error on Twilio's side, or no answer from Twilio at all marks it failing only once that has lasted 15 minutes. The next SMS or call that goes out through it, a test included, clears all of this, and so does saving its account, Auth Token, numbers or what it is used for.
+
 ## 5. टीम सदस्यों के फ़ोन नंबर सत्यापित करें
 
 SMS या कॉल के लिए फ़ोन नंबर जोड़ते ही उसका सत्यापन कोड भेज दिया जाता है, और सत्यापन डायलॉग खुल जाता है। यह दिखाता है कि कोड कब भेजा गया और कब तक मान्य है, और माँगने पर नया कोड भेजता है, ज़्यादा से ज़्यादा मिनट में एक बार। सत्यापन से पहले कुछ भी दोबारा भेजने की ज़रूरत नहीं है।

@@ -10,6 +10,13 @@ import ServerSendingOutcomes, {
 } from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
 import ServerEmailLogRecorder from "Common/Server/Utils/ServerSending/ServerEmailLogRecorder";
 import ServerEmailLogWriter from "Common/Server/Utils/ServerSending/ServerEmailLogWriter";
+import ProjectSendingOutcomes, {
+  ProjectSenderType,
+  ProjectSendingRecord,
+} from "Common/Server/Utils/ProjectSending/ProjectSendingOutcomes";
+import ProjectSendingStatus from "Common/Server/Utils/ProjectSending/ProjectSendingStatus";
+import ObjectID from "Common/Types/ObjectID";
+import { ProjectSendingPart } from "Common/Types/ProjectSending/ProjectSendingHealth";
 import { ServerSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
 
 /*
@@ -40,6 +47,7 @@ function forgetEveryHook(): void {
   MailService.carryStatusPageLogosWith(null);
   MailService.nameServerSupportAddressWith(null);
   ServerSendingOutcomes.register(null);
+  ProjectSendingOutcomes.register(null);
   ServerEmailLogRecorder.register(null);
 }
 
@@ -55,6 +63,7 @@ afterEach(() => {
 describe("NotificationProcessHooks.start", () => {
   test("before it, a process records nothing of how its sends went", () => {
     expect(ServerSendingOutcomes.isRegistered()).toBe(false);
+    expect(ProjectSendingOutcomes.isRegistered()).toBe(false);
     expect(ServerEmailLogRecorder.isRegistered()).toBe(false);
     expect(mailServiceReaders().statusPageLogoReader).toBeNull();
     expect(mailServiceReaders().serverSupportEmailReader).toBeNull();
@@ -103,6 +112,60 @@ describe("NotificationProcessHooks.start", () => {
 
     await expect(
       ServerSendingOutcomes.recordSucceeded(ServerSendingChannel.Push),
+    ).resolves.toBeUndefined();
+  });
+
+  /*
+   * #12937: an email or SMS a worker's job sends through a project's own
+   * mail server or Twilio config is written on that config.
+   */
+  test("a send through a project's own mail server, in the process, reaches ProjectSendingStatus", async () => {
+    const recordOutcome: jest.SpiedFunction<
+      typeof ProjectSendingStatus.recordOutcome
+    > = jest
+      .spyOn(ProjectSendingStatus, "recordOutcome")
+      .mockResolvedValue(undefined);
+
+    NotificationProcessHooks.start();
+
+    expect(ProjectSendingOutcomes.isRegistered()).toBe(true);
+
+    const projectId: ObjectID = ObjectID.generate();
+    const smtpConfigId: ObjectID = ObjectID.generate();
+
+    await ProjectSendingOutcomes.recordEmailSucceeded({
+      projectId: projectId,
+      smtpConfigId: smtpConfigId,
+    });
+
+    expect(
+      recordOutcome.mock.calls.map(
+        (call: [ProjectSendingRecord]): ProjectSendingRecord => {
+          return call[0];
+        },
+      ),
+    ).toEqual([
+      {
+        projectId: projectId,
+        senderType: ProjectSenderType.SmtpConfig,
+        senderId: smtpConfigId,
+        outcome: { kind: ProjectSendingPart.Email, succeeded: true },
+      },
+    ]);
+  });
+
+  test("a project's send it cannot write down never fails the send", async () => {
+    jest
+      .spyOn(ProjectSendingStatus, "recordOutcome")
+      .mockRejectedValue(new Error("Postgres is away"));
+
+    NotificationProcessHooks.start();
+
+    await expect(
+      ProjectSendingOutcomes.recordEmailSucceeded({
+        projectId: ObjectID.generate(),
+        smtpConfigId: ObjectID.generate(),
+      }),
     ).resolves.toBeUndefined();
   });
 

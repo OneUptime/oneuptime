@@ -285,6 +285,17 @@ Twilio 一般 webhook 的來源位址會變化，因此不要把 SIP 或媒體 I
 
 僅憑測試電話成功，並不能證明回呼可以存取。
 
+### When a project's configuration stops sending
+
+SMS and calls to a project's members go through its default configuration and never fall back to the installation-wide account, so a configuration whose Twilio account refuses them, for example after its **Auth Token** was rotated or the account was suspended, stops them. OneUptime keeps how the messages sent through each project configuration went, and says when it stops working:
+
+- The **狀態** column of the **Twilio 設定** table says **失敗**, since when, and what stopped: SMS, calls or both. For a Twilio error OneUptime knows, it says what the error means and what to do, and Twilio's own words and error code are under **詳細資料**. Only a **專案擁有者**, a **專案管理員**, or someone with **Read Call and SMS** in a custom role sees the column.
+- **設定健康狀況** lists the configuration under **呼叫無法送達**, and **Open Twilio Config** opens its table.
+- The project's owners get one email each time it starts failing.
+- The panels that say whether pages can reach the project's members by SMS or call, such as the on-call guided setup, say they cannot, on OneUptime Cloud too.
+
+A refusal of one recipient, such as a number that does not exist (Twilio error 21211), says nothing about the configuration and leaves it as it is. Twilio asking to slow down, an error on Twilio's side, or no answer from Twilio at all marks it failing only once that has lasted 15 minutes. The next SMS or call that goes out through it, a test included, clears all of this, and so does saving its account, Auth Token, numbers or what it is used for.
+
 ## 5. 驗證團隊成員的電話號碼
 
 為簡訊或電話新增電話號碼時，系統會立即傳送驗證碼，並開啟驗證對話方塊。對話方塊顯示驗證碼的傳送時間和有效期限，並會依要求傳送新的驗證碼，但每分鐘最多一次。驗證之前不需要重新傳送任何內容。

@@ -467,6 +467,8 @@ OneUptime 自己的文字使用該語言：主旨、標題、標籤和按鈕、�
 - **自訂 SMTP**：**自訂 SMTP 設定** 讓訂閱者郵件透過你自己的郵件伺服器寄出，而不是預設伺服器。
 - **Twilio 設定**：**Twilio 設定** 是用於簡訊訂閱者的 Twilio 帳戶。
 
+When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **狀態** column of its table, under **更多設定** in **專案設定 > 通知 > 通知管道**, then says **失敗** and since when, with what the mail server or Twilio said under **詳細資料**; **設定健康狀況** lists it under **呼叫無法送達**; and the project's owners get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
+
 如果你有電子郵件訂閱者，值得盡早設定自訂 SMTP：來自你自己網域的郵件被過濾的可能性要低得多，在凌晨 2 點閱讀它的客戶也更有可能信任它。
 
 預設簡訊使用簡訊傳送成本最低的字元書寫：彎引號、破折號等會換成外觀相同的一般字元，表情符號會省略，因此標題中的一個字元絕不會讓一則簡訊多花兩三則的費用。使用其他文字（如中文或波斯語）書寫的簡訊會保留原有的標點，因為兩種寫法的費用相同。連結會照原樣傳送。自訂簡訊範本會按你撰寫的樣子傳送，包括其中插入的值。

@@ -285,6 +285,17 @@ Twilio의 일반적인 웹훅 출발지 주소는 바뀌므로, SIP나 미디어
 
 테스트 통화가 성공했다는 것만으로는 콜백 접근이 확인되지 않습니다.
 
+### When a project's configuration stops sending
+
+SMS and calls to a project's members go through its default configuration and never fall back to the installation-wide account, so a configuration whose Twilio account refuses them, for example after its **Auth Token** was rotated or the account was suspended, stops them. OneUptime keeps how the messages sent through each project configuration went, and says when it stops working:
+
+- The **상태** column of the **Twilio 구성** table says **실패 중**, since when, and what stopped: SMS, calls or both. For a Twilio error OneUptime knows, it says what the error means and what to do, and Twilio's own words and error code are under **세부 정보**. Only a **프로젝트 소유자**, a **프로젝트 관리자**, or someone with **Read Call and SMS** in a custom role sees the column.
+- **설정 상태** lists the configuration under **호출이 도착하지 않습니다**, and **Open Twilio Config** opens its table.
+- The project's owners get one email each time it starts failing.
+- The panels that say whether pages can reach the project's members by SMS or call, such as the on-call guided setup, say they cannot, on OneUptime Cloud too.
+
+A refusal of one recipient, such as a number that does not exist (Twilio error 21211), says nothing about the configuration and leaves it as it is. Twilio asking to slow down, an error on Twilio's side, or no answer from Twilio at all marks it failing only once that has lasted 15 minutes. The next SMS or call that goes out through it, a test included, clears all of this, and so does saving its account, Auth Token, numbers or what it is used for.
+
 ## 5. 팀원의 전화번호 인증
 
 SMS나 통화용 전화번호를 추가하면 인증 코드가 바로 전송되고 인증 대화 상자가 열립니다. 대화 상자는 코드를 보낸 시각과 유효 기한을 보여 주며, 요청하면 새 코드를 보내지만 1분에 한 번까지입니다. 인증하기 전에 다시 보낼 것은 없습니다.

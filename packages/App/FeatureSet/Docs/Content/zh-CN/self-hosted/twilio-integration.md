@@ -285,6 +285,17 @@ Twilio 普通 webhook 的来源地址会变化，因此不要把 SIP 或媒体 I
 
 仅凭测试电话成功，并不能证明回调可以访问。
 
+### When a project's configuration stops sending
+
+SMS and calls to a project's members go through its default configuration and never fall back to the installation-wide account, so a configuration whose Twilio account refuses them, for example after its **Auth Token** was rotated or the account was suspended, stops them. OneUptime keeps how the messages sent through each project configuration went, and says when it stops working:
+
+- The **状态** column of the **Twilio 配置** table says **失败**, since when, and what stopped: SMS, calls or both. For a Twilio error OneUptime knows, it says what the error means and what to do, and Twilio's own words and error code are under **详情**. Only a **项目所有者**, a **项目管理员**, or someone with **Read Call and SMS** in a custom role sees the column.
+- **配置健康** lists the configuration under **呼叫无法送达**, and **Open Twilio Config** opens its table.
+- The project's owners get one email each time it starts failing.
+- The panels that say whether pages can reach the project's members by SMS or call, such as the on-call guided setup, say they cannot, on OneUptime Cloud too.
+
+A refusal of one recipient, such as a number that does not exist (Twilio error 21211), says nothing about the configuration and leaves it as it is. Twilio asking to slow down, an error on Twilio's side, or no answer from Twilio at all marks it failing only once that has lasted 15 minutes. The next SMS or call that goes out through it, a test included, clears all of this, and so does saving its account, Auth Token, numbers or what it is used for.
+
 ## 5. 验证团队成员的电话号码
 
 为短信或电话添加电话号码时，系统会立即发送验证码，并打开验证对话框。对话框显示验证码的发送时间和有效期，并会按请求发送新的验证码，但每分钟最多一次。验证之前不需要重新发送任何内容。

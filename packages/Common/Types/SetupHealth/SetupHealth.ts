@@ -31,6 +31,9 @@ import {
   getOnCallPageChannelName,
 } from "../OnCallDutyPolicy/OnCallPageChannel";
 import { OnCallTestPageRecordKind } from "../OnCallDutyPolicy/OnCallTestPage";
+import ProjectSendingHealthUtil, {
+  ProjectTwilioFailing,
+} from "../ProjectSending/ProjectSendingHealth";
 
 /*
  * SETUP HEALTH (#6812): ONE LIST OF WHAT IS MISCONFIGURED IN A PROJECT, EACH
@@ -105,6 +108,12 @@ export enum SetupHealthCheck {
   ChannelOff = "channel_off",
   NoBalance = "no_balance",
   ServerCannotSend = "server_cannot_send",
+  /*
+   * A project's own Twilio config or mail server whose sends fail
+   * (#12937): what goes out through it doesn't arrive.
+   */
+  ProjectTwilioConfigFailing = "project_twilio_config_failing",
+  ProjectSmtpConfigFailing = "project_smtp_config_failing",
   // From the chains' owners no Created email reaches (#9371).
   OwnerNotEmailed = "owner_not_emailed",
   /*
@@ -152,6 +161,8 @@ export enum SetupHealthCheck {
  */
 export const SETUP_HEALTH_CHECK_ORDER: ReadonlyArray<SetupHealthCheck> = [
   SetupHealthCheck.ServerCannotSend,
+  SetupHealthCheck.ProjectTwilioConfigFailing,
+  SetupHealthCheck.ProjectSmtpConfigFailing,
   SetupHealthCheck.NoBalance,
   SetupHealthCheck.ChannelOff,
   SetupHealthCheck.MonitorAlertsPageNobody,
@@ -206,6 +217,9 @@ export enum SetupHealthRecordKind {
   StatusPageDomain = "StatusPageDomain",
   TelemetryIngestionKey = "TelemetryIngestionKey",
   Project = "Project",
+  // A project's own Twilio config and mail server (#12937).
+  ProjectCallSMSConfig = "ProjectCallSMSConfig",
+  ProjectSmtpConfig = "ProjectSmtpConfig",
   // A team named as an owner that the Created email reaches nobody through (#9371).
   Team = "Team",
   // An owner rule that adds someone no Created email reaches (#9371).
@@ -242,6 +256,12 @@ export enum SetupHealthFix {
   OnCallSchedule = "OnCallSchedule",
   OnCallReadiness = "OnCallReadiness",
   ProjectNotificationSettings = "ProjectNotificationSettings",
+  /*
+   * A project's own Twilio configs and mail servers (#12937): their tables,
+   * under Notification Channels' More settings.
+   */
+  ProjectTwilioConfigs = "ProjectTwilioConfigs",
+  ProjectSmtpConfigs = "ProjectSmtpConfigs",
   ProjectBilling = "ProjectBilling",
   // Self-hosted: the Admin Dashboard's settings, for the server's admins.
   ServerSettings = "ServerSettings",
@@ -399,6 +419,13 @@ export interface SetupHealthFinding {
    */
   startsAt?: string | undefined;
   balanceInUSDCents?: number | undefined;
+  /*
+   * What another system said of it, in its own words - Twilio's, a mail
+   * server's (#12937) - folded under Details, never translated. Only for
+   * the readers who may read those words (SetupHealthReadable.detailIds):
+   * left out for everyone else.
+   */
+  details?: string | undefined;
 }
 
 /*
@@ -420,6 +447,8 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   channelOff: string;
   noBalance: string;
   serverCannotSend: Readonly<Record<WhoIsToldServerChannel, string>>;
+  projectTwilioConfigFailing: Readonly<Record<ProjectTwilioFailing, string>>;
+  projectSmtpConfigFailing: string;
   ownerNotEmailed: Readonly<Record<SetupHealthOwnerSubject, string>>;
   policyNotRun: string;
   scheduleHasNobodyOnCall: Readonly<Record<SetupHealthScheduleReason, string>>;
@@ -513,6 +542,24 @@ export const SETUP_HEALTH_WORDS: Readonly<{
       "This server can't make phone calls yet, so call pages are not sent.",
     ),
   },
+  /*
+   * A project's own Twilio config or mail server whose sends fail
+   * (#12937), by what of it fails: what goes through it doesn't arrive.
+   */
+  projectTwilioConfigFailing: {
+    [ProjectTwilioFailing.SmsAndCalls]: translationKey(
+      "SMS and calls through Twilio config {{config}} have failed since {{time}}, so the pages sent through it don't arrive.",
+    ),
+    [ProjectTwilioFailing.Sms]: translationKey(
+      "SMS through Twilio config {{config}} have failed since {{time}}, so the SMS pages sent through it don't arrive.",
+    ),
+    [ProjectTwilioFailing.Calls]: translationKey(
+      "Calls through Twilio config {{config}} have failed since {{time}}, so the call pages made through it don't arrive.",
+    ),
+  },
+  projectSmtpConfigFailing: translationKey(
+    "Email through SMTP config {{config}} has failed since {{time}}, so the status page emails sent through it don't arrive.",
+  ),
   /*
    * The card says the team's in these words, and the rest in two sentences
    * of its own (why, then where they are named): here each is one, with
@@ -712,6 +759,11 @@ export interface SetupHealthFacts {
   balance: SetupHealthBalanceFact | null;
   // Self-hosted: whether the server can send email; null when not known.
   serverCanSendEmail: boolean | null;
+  /*
+   * The project's own Twilio configs and mail servers whose sends fail
+   * (#12937): only those. Left out when not read.
+   */
+  projectSenders?: Array<SetupHealthProjectSenderFact> | undefined;
   // Every monitor of the project that is not archived.
   monitors: Array<SetupHealthMonitorFact>;
   statusPages: Array<SetupHealthStatusPageFact>;
@@ -820,6 +872,30 @@ export interface SetupHealthScheduleFact {
   reason: SetupHealthScheduleReason | null;
   // For a gap ahead: when it starts, as an ISO date.
   gapStartsAt: string | null;
+}
+
+export type SetupHealthProjectSenderRecordKind =
+  | SetupHealthRecordKind.ProjectCallSMSConfig
+  | SetupHealthRecordKind.ProjectSmtpConfig;
+
+/*
+ * A project's own Twilio config or mail server whose sends fail, as its
+ * sending health says (Types/ProjectSending/ProjectSendingHealth, #12937).
+ */
+export interface SetupHealthProjectSenderFact {
+  id: string;
+  name: string;
+  kind: SetupHealthProjectSenderRecordKind;
+  /*
+   * What of a Twilio config fails: its SMS, its calls or both
+   * (ProjectTwilioFailing). Empty for a mail server.
+   */
+  failing: string;
+  // Since when, as an ISO date.
+  failingSince: string;
+  // The provider's words for the latest failure, and its code, as it gave them.
+  lastFailure: string | null;
+  errorCode: string | null;
 }
 
 export interface SetupHealthBalanceFact {
@@ -948,6 +1024,7 @@ export function makeSetupHealthFinding(data: {
   fixRecordId?: string | undefined;
   startsAt?: string | undefined;
   balanceInUSDCents?: number | undefined;
+  details?: string | undefined;
 }): SetupHealthFinding {
   const values: Record<string, string> = data.values || {};
   const subject: string = data.subject || "";
@@ -977,6 +1054,10 @@ export function makeSetupHealthFinding(data: {
 
   if (data.balanceInUSDCents !== undefined) {
     finding.balanceInUSDCents = data.balanceInUSDCents;
+  }
+
+  if (data.details) {
+    finding.details = data.details;
   }
 
   return finding;
@@ -1794,6 +1875,78 @@ export function getServerFindings(
   }
 
   return [serverFinding(facts, WhoIsToldServerChannel.Email, [])];
+}
+
+const TWILIO_FAILING_VALUES: ReadonlyArray<string> =
+  Object.values(ProjectTwilioFailing);
+
+/*
+ * A project's own Twilio config or mail server whose sends fail (#12937):
+ * on-call SMS and calls go through the project's default Twilio config
+ * and never fall back to the server's own account, and a status page's
+ * email through the mail server it names - so what goes through one that
+ * fails doesn't arrive. Named, with since when, and with what Twilio or
+ * the mail server said for those who may read it.
+ */
+export function getProjectSenderFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const sender of facts.projectSenders || []) {
+    if (!sender.id || !sender.failingSince) {
+      continue;
+    }
+
+    const record: SetupHealthRecord = {
+      kind: sender.kind,
+      id: sender.id,
+      name: sender.name,
+    };
+
+    const values: Record<string, string> = {
+      config: sender.name,
+      time: formatEnglishTime(sender.failingSince),
+    };
+
+    if (sender.kind === SetupHealthRecordKind.ProjectSmtpConfig) {
+      findings.push(
+        makeSetupHealthFinding({
+          check: SetupHealthCheck.ProjectSmtpConfigFailing,
+          level: SetupHealthLevel.PagesWillNotArrive,
+          record: record,
+          fix: SetupHealthFix.ProjectSmtpConfigs,
+          words: SETUP_HEALTH_WORDS.projectSmtpConfigFailing,
+          values: values,
+          startsAt: sender.failingSince,
+          details: sender.lastFailure || undefined,
+        }),
+      );
+      continue;
+    }
+
+    const failing: ProjectTwilioFailing = TWILIO_FAILING_VALUES.includes(
+      sender.failing,
+    )
+      ? (sender.failing as ProjectTwilioFailing)
+      : ProjectTwilioFailing.SmsAndCalls;
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.ProjectTwilioConfigFailing,
+        level: SetupHealthLevel.PagesWillNotArrive,
+        record: record,
+        reason: failing,
+        fix: SetupHealthFix.ProjectTwilioConfigs,
+        words: SETUP_HEALTH_WORDS.projectTwilioConfigFailing[failing],
+        values: values,
+        startsAt: sender.failingSince,
+        details: ProjectSendingHealthUtil.getTwilioWords(sender) || undefined,
+      }),
+    );
+  }
+
+  return findings;
 }
 
 // A monitor's record, from what the server read of it.
@@ -2647,6 +2800,7 @@ export const SETUP_HEALTH_RULES: ReadonlyArray<
   getResponderFindings,
   getResponderPhoneFindings,
   getServerFindings,
+  getProjectSenderFindings,
   getOwnerNotEmailedFindings,
   getPolicyNotRunFindings,
   getScheduleFindings,
@@ -2903,6 +3057,16 @@ export interface SetupHealthReadable {
   teamIds?: ReadonlySet<string> | undefined;
   incidentOwnerRuleIds?: ReadonlySet<string> | undefined;
   alertOwnerRuleIds?: ReadonlySet<string> | undefined;
+  // A project's own Twilio configs and mail servers (#12937): none when not said.
+  projectCallSmsConfigIds?: ReadonlySet<string> | undefined;
+  projectSmtpConfigIds?: ReadonlySet<string> | undefined;
+  /*
+   * The records whose findings' details - another system's own words - the
+   * caller may read (SetupHealthFinding.details): a project's own Twilio
+   * config's or mail server's, for its owners and admins (#12937). None
+   * when not said: no finding keeps its details.
+   */
+  detailIds?: ReadonlySet<string> | undefined;
   // Fleet runtimes and connections (#11670): none when not said.
   probeIds?: ReadonlySet<string> | undefined;
   runnerIds?: ReadonlySet<string> | undefined;
@@ -2936,6 +3100,10 @@ function isRecordReadable(
       return false;
     case SetupHealthRecordKind.Project:
       return true;
+    case SetupHealthRecordKind.ProjectCallSMSConfig:
+      return Boolean(readable.projectCallSmsConfigIds?.has(record.id));
+    case SetupHealthRecordKind.ProjectSmtpConfig:
+      return Boolean(readable.projectSmtpConfigIds?.has(record.id));
     case SetupHealthRecordKind.Team:
       return Boolean(readable.teamIds?.has(record.id));
     case SetupHealthRecordKind.IncidentOwnerRule:
@@ -2986,7 +3154,7 @@ export function redactSetupHealthFindings(
       return isSetupHealthFindingReadable(finding, readable);
     })
     .map((finding: SetupHealthFinding): SetupHealthFinding => {
-      return {
+      const redacted: SetupHealthFinding = {
         ...finding,
         related: finding.related.filter(
           (record: SetupHealthRecord): boolean => {
@@ -2994,6 +3162,16 @@ export function redactSetupHealthFindings(
           },
         ),
       };
+
+      // Another system's words, only for whoever may read them (#12937).
+      if (
+        redacted.details !== undefined &&
+        !readable.detailIds?.has(finding.record.id)
+      ) {
+        delete redacted.details;
+      }
+
+      return redacted;
     });
 }
 

@@ -113,6 +113,9 @@ export const CHECK_ICONS: Readonly<Record<SetupHealthCheck, IconProp>> = {
   [SetupHealthCheck.ChannelOff]: IconProp.BellSlash,
   [SetupHealthCheck.NoBalance]: IconProp.Billing,
   [SetupHealthCheck.ServerCannotSend]: IconProp.Email,
+  // A project's own Twilio config or mail server that fails (#12937).
+  [SetupHealthCheck.ProjectTwilioConfigFailing]: IconProp.SMS,
+  [SetupHealthCheck.ProjectSmtpConfigFailing]: IconProp.Email,
   // An owner the Created email never reaches (#9371): who is emailed.
   [SetupHealthCheck.OwnerNotEmailed]: IconProp.Email,
   [SetupHealthCheck.PolicyNotRun]: IconProp.Call,
@@ -190,6 +193,8 @@ export const RECORD_ICONS: Readonly<Record<SetupHealthRecordKind, IconProp>> = {
   [SetupHealthRecordKind.StatusPageDomain]: IconProp.Link,
   [SetupHealthRecordKind.TelemetryIngestionKey]: IconProp.Key,
   [SetupHealthRecordKind.Project]: IconProp.Folder,
+  [SetupHealthRecordKind.ProjectCallSMSConfig]: IconProp.SMS,
+  [SetupHealthRecordKind.ProjectSmtpConfig]: IconProp.Email,
   [SetupHealthRecordKind.Team]: IconProp.Team,
   [SetupHealthRecordKind.IncidentOwnerRule]: IconProp.User,
   [SetupHealthRecordKind.AlertOwnerRule]: IconProp.User,

@@ -3,6 +3,7 @@ import { CarriedLogo } from "Common/Server/Utils/Mail/EmailCarriedLogos";
 import StatusPageCarriedLogo from "Common/Server/Utils/StatusPage/StatusPageCarriedLogo";
 import HelpAndSupportServerSettings from "Common/Server/Utils/HelpAndSupport/HelpAndSupportServerSettings";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
+import ProjectSendingStatus from "Common/Server/Utils/ProjectSending/ProjectSendingStatus";
 import ServerEmailLogWriter from "Common/Server/Utils/ServerSending/ServerEmailLogWriter";
 
 /*
@@ -44,6 +45,13 @@ export default class NotificationProcessHooks {
      * can send - to its admins in the product, and on the sign-in pages.
      */
     ServerSendingStatus.startRecordingOutcomes();
+
+    /*
+     * And how the SMS, calls and emails sent through a project's own Twilio
+     * config or mail server go, on that config, for its owners
+     * (ProjectSendingStatus, #12937): the server's status never counts them.
+     */
+    ProjectSendingStatus.startRecordingOutcomes();
 
     /*
      * The server's own email log (#6878): the emails it sends through its

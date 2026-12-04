@@ -40,9 +40,11 @@ import OnCallReadinessService, {
   UserReadiness,
 } from "./OnCallReadinessService";
 import ProbeService from "./ProbeService";
+import ProjectCallSMSConfigService from "./ProjectCallSMSConfigService";
 import ProjectMilestoneService from "./ProjectMilestoneService";
 import ProjectProductsService from "./ProjectProductsService";
 import ProjectService from "./ProjectService";
+import ProjectSmtpConfigService from "./ProjectSmtpConfigService";
 import RecommendationDismissalService from "./RecommendationDismissalService";
 import RunnerService from "./RunnerService";
 import SecurityEventConnectionService from "./SecurityEventConnectionService";
@@ -79,6 +81,8 @@ import Probe, {
   ProbeConnectionStatus,
 } from "../../Models/DatabaseModels/Probe";
 import Project from "../../Models/DatabaseModels/Project";
+import ProjectCallSMSConfig from "../../Models/DatabaseModels/ProjectCallSMSConfig";
+import ProjectSmtpConfig from "../../Models/DatabaseModels/ProjectSmtpConfig";
 import RecommendationDismissal from "../../Models/DatabaseModels/RecommendationDismissal";
 import Runner, {
   RunnerConnectionStatus,
@@ -111,6 +115,13 @@ import ScheduleShiftUtil, {
   ScheduleCoverageStatus,
 } from "../../Types/OnCallDutyPolicy/ScheduleShiftUtil";
 import ProductKey from "../../Types/Product/ProductKey";
+import ProjectSendingHealthUtil, {
+  ProjectSenderStatus,
+  ProjectSendingHealth,
+  ProjectTwilioFailing,
+  SMTP_CONFIG_SENDING_PARTS,
+  TWILIO_CONFIG_SENDING_PARTS,
+} from "../../Types/ProjectSending/ProjectSendingHealth";
 import {
   getHiddenProducts,
   parseProjectProductSettings,
@@ -139,6 +150,7 @@ import {
   SetupHealthMonitorWatch,
   SetupHealthOwnersFact,
   SetupHealthProbeFact,
+  SetupHealthProjectSenderFact,
   SetupHealthReadable,
   SetupHealthRecord,
   SetupHealthRecordAnswer,
@@ -693,6 +705,13 @@ export default class SetupHealthService {
       ),
       balance: this.toBalanceFact(project),
       serverCanSendEmail: await this.readServerCanSendEmail(),
+      projectSenders: await this.attempt(
+        "the project's own Twilio configs and mail servers",
+        async (): Promise<Array<SetupHealthProjectSenderFact>> => {
+          return await this.readProjectSenders(projectId);
+        },
+        [],
+      ),
       monitors: monitors.map((monitor: Monitor): SetupHealthMonitorFact => {
         return this.toMonitorFact(monitor);
       }),
@@ -1651,6 +1670,87 @@ export default class SetupHealthService {
     };
   }
 
+  /*
+   * The project's own Twilio configs and mail servers whose sends fail, as
+   * their sending health says (#12937): only those. What the provider said
+   * is read with them, and kept to the readers who may read it
+   * (readReadable's detailIds).
+   */
+  private static async readProjectSenders(
+    projectId: ObjectID,
+  ): Promise<Array<SetupHealthProjectSenderFact>> {
+    const senders: Array<SetupHealthProjectSenderFact> = [];
+
+    const twilioConfigs: Array<ProjectCallSMSConfig> =
+      await ProjectCallSMSConfigService.findBy({
+        query: { projectId: projectId },
+        select: { _id: true, name: true, usedFor: true, sendingHealth: true },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      });
+
+    for (const config of twilioConfigs) {
+      const health: ProjectSendingHealth = ProjectSendingHealthUtil.readHealth(
+        config.sendingHealth,
+      );
+
+      const failing: ProjectTwilioFailing | null =
+        ProjectSendingHealthUtil.getTwilioFailing(health, config.usedFor);
+
+      const status: ProjectSenderStatus = ProjectSendingHealthUtil.getStatus(
+        health,
+        TWILIO_CONFIG_SENDING_PARTS,
+      );
+
+      if (!failing || !status.failingSince) {
+        continue;
+      }
+
+      senders.push({
+        id: idText(config.id),
+        name: config.name?.toString() || "",
+        kind: SetupHealthRecordKind.ProjectCallSMSConfig,
+        failing: failing,
+        failingSince: status.failingSince,
+        lastFailure: status.lastFailure,
+        errorCode: status.errorCode,
+      });
+    }
+
+    const smtpConfigs: Array<ProjectSmtpConfig> =
+      await ProjectSmtpConfigService.findBy({
+        query: { projectId: projectId },
+        select: { _id: true, name: true, sendingHealth: true },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      });
+
+    for (const config of smtpConfigs) {
+      const status: ProjectSenderStatus = ProjectSendingHealthUtil.getStatus(
+        ProjectSendingHealthUtil.readHealth(config.sendingHealth),
+        SMTP_CONFIG_SENDING_PARTS,
+      );
+
+      if (!status.failingSince) {
+        continue;
+      }
+
+      senders.push({
+        id: idText(config.id),
+        name: config.name?.toString() || "",
+        kind: SetupHealthRecordKind.ProjectSmtpConfig,
+        failing: "",
+        failingSince: status.failingSince,
+        lastFailure: status.lastFailure,
+        errorCode: status.errorCode,
+      });
+    }
+
+    return senders;
+  }
+
   // How many owners the project has, and how many members who accepted.
   private static async readOwners(
     projectId: ObjectID,
@@ -1928,6 +2028,64 @@ export default class SetupHealthService {
           });
         },
       ),
+      // A project's own Twilio configs and mail servers (#12937).
+      projectCallSmsConfigIds: await readIds(
+        SetupHealthRecordKind.ProjectCallSMSConfig,
+        async (ids: Array<ObjectID>): Promise<Array<ProjectCallSMSConfig>> => {
+          return await ProjectCallSMSConfigService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      projectSmtpConfigIds: await readIds(
+        SetupHealthRecordKind.ProjectSmtpConfig,
+        async (ids: Array<ObjectID>): Promise<Array<ProjectSmtpConfig>> => {
+          return await ProjectSmtpConfigService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      /*
+       * What Twilio or a mail server said, for whoever may read a config's
+       * sending health - its owners and admins: asked for it, anybody else
+       * is refused, and reads none.
+       */
+      detailIds: new Set<string>([
+        ...(await readIds(
+          SetupHealthRecordKind.ProjectCallSMSConfig,
+          async (
+            ids: Array<ObjectID>,
+          ): Promise<Array<ProjectCallSMSConfig>> => {
+            return await ProjectCallSMSConfigService.findBy({
+              query: idsQuery(ids),
+              select: { _id: true, sendingHealth: true },
+              skip: 0,
+              limit: LIMIT_PER_PROJECT,
+              props: data.props,
+            });
+          },
+        )),
+        ...(await readIds(
+          SetupHealthRecordKind.ProjectSmtpConfig,
+          async (ids: Array<ObjectID>): Promise<Array<ProjectSmtpConfig>> => {
+            return await ProjectSmtpConfigService.findBy({
+              query: idsQuery(ids),
+              select: { _id: true, sendingHealth: true },
+              skip: 0,
+              limit: LIMIT_PER_PROJECT,
+              props: data.props,
+            });
+          },
+        )),
+      ]),
       probeIds: await readIds(
         SetupHealthRecordKind.Probe,
         async (ids: Array<ObjectID>): Promise<Array<Probe>> => {

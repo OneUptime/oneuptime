@@ -69003,5 +69003,20 @@
   "Me": "मैं",
   "Whose holidays these are, for whoever reads it later.": "ये किसकी छुट्टियाँ हैं, बाद में इसे पढ़ने वाले के लिए।",
   "Final day": "आखिरी दिन",
-  "You are not in any team": "आप किसी भी टीम में नहीं हैं"
+  "You are not in any team": "आप किसी भी टीम में नहीं हैं",
+  "Calls through Twilio config {{config}} have failed since {{time}}, so the call pages made through it don't arrive.": "Calls through Twilio config {{config}} have failed since {{time}}, so the call pages made through it don't arrive.",
+  "Calls through it have failed since {{time}}, so they don't arrive.": "Calls through it have failed since {{time}}, so they don't arrive.",
+  "Email through SMTP config {{config}} has failed since {{time}}, so the status page emails sent through it don't arrive.": "Email through SMTP config {{config}} has failed since {{time}}, so the status page emails sent through it don't arrive.",
+  "Email through it has failed since {{time}}, so it doesn't arrive.": "Email through it has failed since {{time}}, so it doesn't arrive.",
+  "Failing Notice Sent to Owners": "Failing Notice Sent to Owners",
+  "Last sent {{time}}.": "Last sent {{time}}.",
+  "Open Custom SMTP Configs": "Open Custom SMTP Configs",
+  "Open Twilio Config": "Open Twilio Config",
+  "SMS and calls through Twilio config {{config}} have failed since {{time}}, so the pages sent through it don't arrive.": "SMS and calls through Twilio config {{config}} have failed since {{time}}, so the pages sent through it don't arrive.",
+  "SMS and calls through it have failed since {{time}}, so they don't arrive.": "SMS and calls through it have failed since {{time}}, so they don't arrive.",
+  "SMS through Twilio config {{config}} have failed since {{time}}, so the SMS pages sent through it don't arrive.": "SMS through Twilio config {{config}} have failed since {{time}}, so the SMS pages sent through it don't arrive.",
+  "SMS through it have failed since {{time}}, so they don't arrive.": "SMS through it have failed since {{time}}, so they don't arrive.",
+  "Says how it is doing once a message goes out through it.": "Says how it is doing once a message goes out through it.",
+  "Sending Health": "Sending Health",
+  "Untested": "Untested"
 }

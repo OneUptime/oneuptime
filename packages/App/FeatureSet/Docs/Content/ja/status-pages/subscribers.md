@@ -467,6 +467,8 @@ OneUptime Cloud では、購読者向けの通知テンプレートは **Scale**
 - **カスタム SMTP** — **カスタム SMTP 設定** で、購読者へのメールを既定のサーバーではなく自分のメールサーバー経由で送ります。
 - **Twilio 設定** — **Twilio 設定** は、SMS の購読者に使う Twilio アカウントです。
 
+When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **ステータス** column of its table, under **その他の設定** in **プロジェクト設定 > 通知 > 通知チャネル**, then says **失敗中** and since when, with what the mail server or Twilio said under **詳細**; **セットアップのヘルス** lists it under **呼び出しが届きません**; and the project's owners get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
+
 メールの購読者がいるなら、カスタム SMTP は早めに設定する価値があります。自分のドメインから届くメールは、フィルターされる可能性がはるかに低く、午前 2 時にそれを読む顧客に信頼される可能性がはるかに高くなります。
 
 既定の SMS は、SMS が最も安く運べる文字で書かれます。カーリー引用符やダッシュなどは見た目が同じ普通の文字に置き換えられ、絵文字は省かれるため、タイトルの 1 文字のせいで SMS が 2 通分や 3 通分の料金になることはありません。中国語やペルシア語など別の文字で書かれた SMS は、どちらでも料金が変わらないため、句読点を書かれたとおりに残します。リンクは書かれたとおりに送られます。独自の SMS テンプレートは、差し込む値も含めて、書いたとおりに送られます。

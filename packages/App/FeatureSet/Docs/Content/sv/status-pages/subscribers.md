@@ -467,6 +467,8 @@ Fyra avsnitt till, under **Fler inställningar** längst ned i **Prenumerantinst
 - **Anpassad SMTP** — **Anpassad SMTP-konfiguration** skickar e-post till prenumeranter via din egen e-postserver i stället för standardservern.
 - **Twilio-konfiguration** — **Twilio-konfiguration** är Twilio-kontot som används för SMS-prenumeranter.
 
+When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **Status** column of its table, under **Fler inställningar** in **Projektinställningar > Aviseringar > Aviseringskanaler**, then says **Misslyckas** and since when, with what the mail server or Twilio said under **Detaljer**; **Inställningarnas hälsa** lists it under **Larm kommer inte fram**; and the project's owners get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
+
 Anpassad SMTP är värt att sätta upp tidigt om du har e-postprenumeranter: e-post som kommer från din egen domän filtreras bort betydligt mer sällan och får betydligt oftare förtroende av kunden som läser den klockan 2 på natten.
 
 Standard-sms:en skrivs med de tecken som ett sms bär billigast: typografiska citattecken, tankstreck och liknande skickas som sina enkla motsvarigheter och en emoji utelämnas, så att ett enda tecken i en rubrik aldrig får ett sms att kosta två eller tre delar. Ett sms i en annan skrift, till exempel kinesiska eller persiska, behåller sin interpunktion som den är skriven, eftersom det kostar lika mycket i båda fallen. Länkar skickas exakt som de är skrivna. En egen sms-mall skickas som du skrev den, med värdena den sätter in.
