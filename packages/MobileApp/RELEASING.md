@@ -231,6 +231,11 @@ notifications, on-call, monitor, and screen suites based on the shipped diff.
 release checks. The Android critical-alert settings screen test has a documented
 test-tooling exclusion. Do not run every test in the entire repository. The 1.1.0
 release's selected coverage was 86 suites / 2,296 tests, not a required future count.
+Check the **MobileApp Test** and **Compile** workflow runs for the release commit
+first: for 1.8.0 every run on `main` since the last mobile release had been
+cancelled by newer pushes, so the release ran the whole MobileApp suite
+(`npm test`, 686 suites with both platforms) and `npm run test-ui` on the release
+commit instead of a selection.
 
 Also smoke-test the relevant user flows on native devices or suitable builds,
 especially sign-in/SSO return links, session restoration, notifications, and the
@@ -697,10 +702,12 @@ EAS_NO_VCS=1 EAS_PROJECT_ROOT="$release_app_root" \
 ```
 
 Then continue from step 3 on the draft it created: release notes, review,
-**Save**, and the Publishing overview submission. The 1.6.0 release was the first
-after this setup and still uploaded its AAB by hand, so the first release that
-uses EAS Submit should confirm the route end to end. Without those permissions
-or the API, EAS Submit fails before uploading anything. See
+**Save**, and the Publishing overview submission. 1.8.0 (4 December 2026) was
+the first release to take this route: the draft appeared under **Production**
+with the release name filled in and the release notes still the placeholder,
+replaced 1.7.1's bundle, and kept the 100% rollout in the existing countries.
+Without those permissions or the API, EAS Submit fails before uploading
+anything. See
 [Google's release instructions](https://support.google.com/googleplay/android-developer/answer/9859348?hl=en).
 
 ## 6. Upload iOS, then submit App Review
@@ -740,7 +747,16 @@ In Chrome, open the existing app in App Store Connect:
    URLs, review contact, and sign-in details for accuracy. Use the existing review
    account details from the console; do not copy passwords into repository docs.
    Verify the review server/account still works and that instructions explain
-   selecting the server before login.
+   selecting the server before login. Since 1.8.0 a new install opens on the
+   sign-in screen for OneUptime Cloud, not on a server address, so the notes
+   tell the reviewer to tap **Using self-hosted? Change server**, replace the
+   address with the review server (`https://test.oneuptime.com`) and tap
+   **Connect**. That Cloud screen also shows **Continue with Google** and
+   **Sign in with Microsoft**, because oneuptime.com enables them; the review
+   server does not, and 1.8.0 was the first version submitted with them
+   visible (App Review guideline 4.8 covers third-party sign-in). A new
+   version starts with the previous version's What's New and review notes:
+   replace them rather than adding to them.
 3. Address required privacy, age-rating, export-compliance, and app-content fields
    according to the actual app. `ITSAppUsesNonExemptEncryption` was `false` for
    1.1.0; reassess it if encryption behavior changes instead of blindly answering.
@@ -755,7 +771,11 @@ In Chrome, open the existing app in App Store Connect:
    Synthetic Content**. Both were answered **No** on 19 November 2026 (Active):
    the app distributes no AI-generated content and has no end-to-end encrypted
    messaging; its notes are internal to a project. Reassess both if the app
-   gains either feature, which then needs filings in China.
+   gains either feature, which then needs filings in China. In December 2026
+   Apple added age-rating questions on **Location Sharing** and **Dating**,
+   not required until 15 January 2027; 1.8.0 went to review without them. A
+   version submitted after that date needs them answered under **App
+   Information** first.
 4. Under **Build**, click **Add Build**, select the new version/build (for 1.1.0,
    build 2), click **Done**, then **Save**. If absent, check TestFlight processing
    or errors before attempting another upload.
@@ -810,16 +830,19 @@ review in Publishing overview; include it with the intended production submissio
 
 ## Troubleshooting and agent handoff
 
-| Symptom                              | Next action                                                                                                                                                                                              |
-| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| EAS queued for a long time           | Monitor the recorded build/submission ID. A queue is not a failed build.                                                                                                                                 |
-| Cloud cannot find `package.json`     | Verify command directory, archive inventory, canonical `EAS_PROJECT_ROOT`, and whether runtime dependencies sit outside the archive.                                                                     |
-| Duplicate build/version error        | Inspect all uploaded builds/tracks, assign an unused counter, and rebuild only the affected platform.                                                                                                    |
-| Signing fails                        | Read the exact error; inspect existing profile/key validity and entitlement compatibility. Reuse the established app identity.                                                                           |
-| Chrome extension disconnects         | Rediscover Chrome and the intended tab. If supported, use native Chrome controls. Read fresh UI state before each dependent action; old element indexes/tab IDs can refer to another task after a reset. |
-| Apple account notice appears         | Distinguish a notice from a demonstrated blocker. Follow current confirmation rules for accepting new agreements.                                                                                        |
-| Upload succeeded but nothing is live | Finish the store draft, review submission, approval, and any manual publication step.                                                                                                                    |
-| Store rejects the update             | Read the specific review issue; fix metadata or the app as required, retest, and resubmit. A new binary needs a new build identifier.                                                                    |
+| Symptom                                | Next action                                                                                                                                                                                                                               |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| EAS queued for a long time             | Monitor the recorded build/submission ID. A queue is not a failed build.                                                                                                                                                                  |
+| Cloud cannot find `package.json`       | Verify command directory, archive inventory, canonical `EAS_PROJECT_ROOT`, and whether runtime dependencies sit outside the archive.                                                                                                      |
+| Duplicate build/version error          | Inspect all uploaded builds/tracks, assign an unused counter, and rebuild only the affected platform.                                                                                                                                     |
+| Signing fails                          | Read the exact error; inspect existing profile/key validity and entitlement compatibility. Reuse the established app identity.                                                                                                            |
+| Chrome extension disconnects           | Rediscover Chrome and the intended tab. If supported, use native Chrome controls. Read fresh UI state before each dependent action; old element indexes/tab IDs can refer to another task after a reset.                                  |
+| Apple account notice appears           | Distinguish a notice from a demonstrated blocker. Follow current confirmation rules for accepting new agreements.                                                                                                                         |
+| Upload succeeded but nothing is live   | Finish the store draft, review submission, approval, and any manual publication step.                                                                                                                                                     |
+| Store rejects the update               | Read the specific review issue; fix metadata or the app as required, retest, and resubmit. A new binary needs a new build identifier.                                                                                                     |
+| Emulator logs `hvf is not enabled`     | New AVDs on the release Mac started without hardware acceleration and crashed; reuse the existing AVD. An earlier test install signed with another key blocks the install (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`) until it is uninstalled. |
+| App dies during an emulator smoke test | Look for `stop com.google.android.webview due to installPackageLI` in logcat: the Play Store updating Android System WebView stops apps that use it. Relaunch; it is not a crash.                                                         |
+| App Store Connect text will not take   | Typing long text into its fields froze the tab, and a value set without an `input` event reverted. Set the value with an `input` event and check the character counter changed before **Save**.                                           |
 
 Use `eas build --platform ios` or `--platform android` with the same production
 profile for a platform-specific rebuild. Do not rebuild or resubmit an already
