@@ -12,7 +12,40 @@ import { withoutTrailingSlashes } from "../../../Utils/TrailingRuns";
 // A commit hash, whole or abbreviated: hex digits only, so never an option.
 const COMMIT_HASH: RegExp = /^[0-9a-f]{4,64}$/i;
 
+// A commit, as getCommitAuthorsWithFiles lists it.
+export interface CommitAuthorWithFiles {
+  authorName: string;
+  authorEmail: string;
+  // When the commit was made, as strict ISO 8601 (%cI); "" when git gave none.
+  committedAt: string;
+  files: Array<string>;
+}
+
+/*
+ * ASCII record (0x1e) / unit (0x1f) separators never occur in author names,
+ * emails or file paths, so they delimit commits and fields unambiguously.
+ * git writes them for its %x1e and %x1f.
+ */
+const RECORD_SEPARATOR: string = "\x1e";
+const UNIT_SEPARATOR: string = "\x1f";
+
 export default class CodeRepositoryUtil {
+  /*
+   * What getCommitAuthorsWithFiles has `git log` print, before the commits
+   * to list and the pathspec: each non-merge commit's author's name and
+   * email and when it was made, then the files it changed. The Home image's
+   * build reads the blog's history with them once
+   * (packages/Home/Scripts/ReadBlogHistory.sh), and Home reads what it
+   * printed with parseCommitAuthorsWithFiles.
+   */
+  public static readonly COMMIT_AUTHORS_WITH_FILES_LOG_ARGUMENTS: ReadonlyArray<string> =
+    [
+      "log",
+      "--no-merges",
+      "--pretty=format:%x1e%an%x1f%ae%x1f%cI",
+      "--name-only",
+    ];
+
   @CaptureSpan()
   public static getCurrentCommitHash(data: {
     repoPath: string;
@@ -417,22 +450,7 @@ export default class CodeRepositoryUtil {
      * the caller fall back gracefully.
      */
     timeoutInMS?: number | undefined;
-  }): Promise<
-    Array<{
-      authorName: string;
-      authorEmail: string;
-      // When the commit was made, as strict ISO 8601 (%cI); "" when git gave none.
-      committedAt: string;
-      files: Array<string>;
-    }>
-  > {
-    /*
-     * ASCII record (0x1e) / unit (0x1f) separators never occur in author names,
-     * emails or file paths, so they delimit commits and fields unambiguously.
-     */
-    const recordSeparator: string = "\x1e";
-    const unitSeparator: string = "\x1f";
-
+  }): Promise<Array<CommitAuthorWithFiles>> {
     for (const hash of [data.fromCommitHash, data.toCommitHash]) {
       if (hash !== undefined && !COMMIT_HASH.test(hash)) {
         throw new BadDataException(
@@ -442,10 +460,7 @@ export default class CodeRepositoryUtil {
     }
 
     const args: Array<string> = [
-      "log",
-      "--no-merges",
-      `--pretty=format:${recordSeparator}%an${unitSeparator}%ae${unitSeparator}%cI`,
-      "--name-only",
+      ...this.COMMIT_AUTHORS_WITH_FILES_LOG_ARGUMENTS,
     ];
 
     if (data.fromCommitHash) {
@@ -467,14 +482,20 @@ export default class CodeRepositoryUtil {
       ...(data.timeoutInMS ? { timeoutInMS: data.timeoutInMS } : {}),
     });
 
-    const commits: Array<{
-      authorName: string;
-      authorEmail: string;
-      committedAt: string;
-      files: Array<string>;
-    }> = [];
+    return this.parseCommitAuthorsWithFiles(stdout);
+  }
 
-    for (const record of stdout.split(recordSeparator)) {
+  /*
+   * The commits in what `git log` printed with
+   * COMMIT_AUTHORS_WITH_FILES_LOG_ARGUMENTS, in the order it printed them.
+   * Blank lines between commits, and before the first, are nothing.
+   */
+  public static parseCommitAuthorsWithFiles(
+    output: string,
+  ): Array<CommitAuthorWithFiles> {
+    const commits: Array<CommitAuthorWithFiles> = [];
+
+    for (const record of output.split(RECORD_SEPARATOR)) {
       if (!record.trim()) {
         continue;
       }
@@ -482,7 +503,7 @@ export default class CodeRepositoryUtil {
       const lines: Array<string> = record.split("\n");
       const header: string = lines.shift() || "";
       const [authorName, authorEmail, committedAt] =
-        header.split(unitSeparator);
+        header.split(UNIT_SEPARATOR);
 
       const files: Array<string> = lines
         .map((line: string) => {

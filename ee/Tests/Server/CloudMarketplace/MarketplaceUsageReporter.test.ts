@@ -12,6 +12,7 @@ import MarketplaceUsageReportStatus from "Common/Types/Marketplace/MarketplaceUs
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import ObjectID from "Common/Types/ObjectID";
 import RecordActorType from "Common/Types/Database/RecordActor";
+import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
 import Semaphore from "Common/Server/Infrastructure/Semaphore";
 import MarketplaceChargeService, {
   ClaimedMarketplaceCharge,
@@ -37,6 +38,8 @@ import MarketplaceAdapter, {
 import MarketplaceAdapters from "../../../Server/CloudMarketplace/MarketplaceAdapters";
 import MarketplaceUsageCalculator from "../../../Server/CloudMarketplace/MarketplaceUsageCalculator";
 import MarketplaceUsageReporter from "../../../Server/CloudMarketplace/MarketplaceUsageReporter";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
+import { JOB_ROTATION_CURSOR_NAMESPACE } from "Common/Server/Utils/JobRotation";
 import logger from "Common/Server/Utils/Logger";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 import { EntityManager } from "Common/Server/Services/DatabaseService";
@@ -1321,6 +1324,125 @@ describe("MarketplaceUsageReporter", () => {
         return (call[0] as MarketplaceSubscription).id!.toString();
       }),
     ).toEqual([billing.id!.toString(), endedWithWaitingReport.id!.toString()]);
+  });
+
+  /*
+   * The job's run starts no purchase once its deadline has passed, and its
+   * next run starts with the ones it did not reach (#12556). The run's place
+   * is kept in memory here, in place of Valkey.
+   */
+  describe("the job's run stops at its deadline, and the next carries on", () => {
+    const JOB: string = "Marketplace:ReportUsage";
+    // Purchase ids in the order a run goes through them.
+    const ID_1: string = "10000000-0000-4000-8000-000000012556";
+    const ID_2: string = "20000000-0000-4000-8000-000000012556";
+    const ID_3: string = "30000000-0000-4000-8000-000000012556";
+
+    let cursors: Map<string, string>;
+
+    beforeEach(() => {
+      cursors = new Map<string, string>();
+
+      jest
+        .spyOn(GlobalCache, "getString")
+        .mockImplementation(
+          async (namespace: string, key: string): Promise<string | null> => {
+            expect(namespace).toBe(JOB_ROTATION_CURSOR_NAMESPACE);
+            return cursors.get(key) || null;
+          },
+        );
+      jest
+        .spyOn(GlobalCache, "setString")
+        .mockImplementation(
+          async (
+            namespace: string,
+            key: string,
+            value: string,
+          ): Promise<void> => {
+            expect(namespace).toBe(JOB_ROTATION_CURSOR_NAMESPACE);
+            cursors.set(key, value);
+          },
+        );
+    });
+
+    it("starts no purchase once its deadline has passed, and the next run starts with the purchases it did not reach", async () => {
+      mocked(MarketplaceSubscriptionService.findBy).mockResolvedValue([
+        purchaseRow({ _id: ID_3 }),
+        purchaseRow({ _id: ID_1 }),
+        purchaseRow({ _id: ID_2 }),
+      ]);
+
+      const stopped: JobDeadline = new JobDeadline();
+      const reported: Array<string> = [];
+
+      jest
+        .spyOn(MarketplaceUsageReporter, "reportForPurchase")
+        .mockImplementation(
+          async (each: MarketplaceSubscription): Promise<void> => {
+            reported.push(each.id!.toString());
+            // The time limit runs out while the first purchase is reported.
+            stopped.end();
+          },
+        );
+
+      await MarketplaceUsageReporter.reportAll({
+        jobName: JOB,
+        deadline: stopped,
+      });
+
+      // By id; the purchase in flight is finished.
+      expect(reported).toEqual([ID_1]);
+
+      reported.length = 0;
+
+      await MarketplaceUsageReporter.reportAll({
+        jobName: JOB,
+        deadline: new JobDeadline(),
+      });
+
+      // From the purchase after the one the stopped run started, round to it.
+      expect(reported).toEqual([ID_2, ID_3, ID_1]);
+    });
+
+    it("bills a purchase the stopped run did not reach in the next run, for all the time since its last report", async () => {
+      mocked(MarketplaceSubscriptionService.findBy).mockResolvedValue([
+        purchase,
+      ]);
+
+      // 10:05: the run's time limit ran out before it reached the purchase.
+      const stopped: JobDeadline = new JobDeadline();
+      stopped.end();
+
+      await MarketplaceUsageReporter.reportAll({
+        jobName: JOB,
+        deadline: stopped,
+      });
+
+      expect(MarketplaceUsageReportService.createMany).not.toHaveBeenCalled();
+      expect(adapter.reportUsage).not.toHaveBeenCalled();
+
+      // 11:05: the next run bills both hours since 09:00, in one report.
+      jest.spyOn(OneUptimeDate, "getCurrentDate").mockImplementation(() => {
+        return new Date("2026-10-16T11:05:00.000Z");
+      });
+
+      await MarketplaceUsageReporter.reportAll({
+        jobName: JOB,
+        deadline: new JobDeadline(),
+      });
+
+      const report: MarketplaceUsageReport = writtenReport();
+
+      expect(report.periodStart).toEqual(LAST_REPORTED);
+      expect(report.periodEnd).toEqual(new Date("2026-10-16T11:00:00.000Z"));
+      expect(
+        idsOf(
+          mocked(TelemetryUsageBillingService.claimUnreportedUsageBilling).mock
+            .calls[0],
+        ),
+      ).toHaveLength(2);
+      expect(adapter.reportUsage).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("prices a seat at the plan's monthly per-user price, and plans without a list price at nothing", () => {

@@ -436,6 +436,25 @@ describe("ClickHouse cluster-aware schema (always-on)", () => {
       );
     });
 
+    test("the Distributed wrapper for a host that lacks it is the same table, cluster and engine, created IF NOT EXISTS so no host's copy is replaced (#12657)", () => {
+      const replaced: string =
+        spanGen.toDistributedTableCreateStatement().query;
+      const database: string =
+        ClickhouseAppInstance.getDatasourceOptions().database!;
+
+      expect(replaced).toBe(
+        `CREATE OR REPLACE TABLE ${database}.SpanItemV3 ON CLUSTER 'oneuptime' AS ${database}.SpanItemV3Local ENGINE = Distributed('oneuptime', oneuptime, SpanItemV3Local, cityHash64(traceId))`,
+      );
+      expect(
+        spanGen.toDistributedTableCreateStatement({ ifNotExists: true }).query,
+      ).toBe(
+        `CREATE TABLE IF NOT EXISTS ${database}.SpanItemV3 ON CLUSTER 'oneuptime' AS ${database}.SpanItemV3Local ENGINE = Distributed('oneuptime', oneuptime, SpanItemV3Local, cityHash64(traceId))`,
+      );
+      expect(
+        spanGen.toDistributedTableCreateStatement({ ifNotExists: false }).query,
+      ).toBe(replaced);
+    });
+
     test("schema ALTERs target the local table ON CLUSTER", () => {
       const column: AnalyticsTableColumn = new SpanModel().tableColumns[1]!;
 

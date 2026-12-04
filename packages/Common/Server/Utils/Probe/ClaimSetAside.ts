@@ -34,9 +34,9 @@ import ObjectID from "../../../Types/ObjectID";
  *
  * Making a row claimable again does not wait for this: turning a monitor
  * back on (MonitorService) or a device's polling back on, its address or
- * its probe (NetworkDeviceService) makes it due at once. A project that is
- * served again - paid, unblocked - has its rows picked up the next time
- * they come due, within SET_ASIDE_FOR_MINUTES plus the spread.
+ * its probe (NetworkDeviceService) makes it due at once, and so does a
+ * project served again - paid, unblocked - for every row of its that a
+ * set-aside may have moved (ProjectsServedAgain, #12697).
  */
 export const SET_ASIDE_FOR_MINUTES: number = 15;
 export const SET_ASIDE_SPREAD_IN_MINUTES: number = 5;

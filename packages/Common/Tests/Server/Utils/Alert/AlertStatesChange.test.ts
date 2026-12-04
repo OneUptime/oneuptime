@@ -35,6 +35,7 @@ import OneUptimeDate from "../../../../Types/Date";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import FormTargetType from "../../../../Types/Form/FormTargetType";
 import ObjectID from "../../../../Types/ObjectID";
+import { NotificationRuleUpdateKind } from "../../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import NotificationRuleWorkspaceChannel from "../../../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 import { WorkspaceLiveMessageAnnouncementRecordType } from "../../../../Types/Workspace/WorkspaceLiveMessageKey";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
@@ -56,8 +57,8 @@ jest.mock("../../../../Server/Utils/Logger");
  *   - a chunk of alerts is one read of their open timeline rows, one INSERT
  *     of their new rows, one UPDATE ending the rows before them, one UPDATE
  *     of their current state (whose hooks run) and one INSERT of their feed
- *     entries, posted nowhere - 500 alerts at a time, so 1,200 alerts are
- *     three of each, not 1,200;
+ *     entries, posted to no channel they share - 500 alerts at a time, so
+ *     1,200 alerts are three of each, not 1,200;
  *   - each alert's own lock, the one a person's change of its state takes,
  *     in the order of the alerts' ids, all given back before any alert is
  *     moved on its own;
@@ -67,10 +68,11 @@ jest.mock("../../../../Server/Utils/Logger");
  *     changes waiting to be posted in its line, is moved on its own, as it
  *     always was;
  *   - a chunk that fails is logged and the next one goes on;
- *   - what follows each move - its metrics, its Slack or Microsoft Teams
- *     card, the people following its form request, OneUptime AI's grading,
- *     its own channels archived - runs afterwards, only for the alerts it
- *     concerns, and never fails the move.
+ *   - what follows each move - its own channels told of it, and archived at
+ *     its last state (#12682), its metrics, its Slack or Microsoft Teams
+ *     card, the people following its form request, OneUptime AI's grading -
+ *     runs afterwards, only for the alerts it concerns, and never fails the
+ *     move.
  *
  * The Postgres regression test (EpisodeStateCascadePostgres) counts the
  * statements against a real database.
@@ -159,6 +161,12 @@ interface World {
   formSubmissionsOf: Array<ObjectID>;
   // Alerts OneUptime AI investigated, its investigation completed.
   investigated: Set<string>;
+  // Each alert's current state, as the UPDATE of their current state wrote it.
+  currentStates: Map<string, ObjectID>;
+  // Alerts moved on to another state since, by a change of their own.
+  movedOn: Map<string, ObjectID>;
+  // Alerts whose current state cannot be read.
+  unreadable: Set<string>;
 }
 
 let world: World;
@@ -197,6 +205,8 @@ let formFollowersTold: jest.SpyInstance;
 let investigationsRead: jest.SpyInstance;
 let investigationGrade: jest.SpyInstance;
 let channelsArchive: jest.SpyInstance;
+let currentRead: jest.SpyInstance;
+let ownChannelsTold: jest.SpyInstance;
 
 function keyOf(id: ObjectID | string): string {
   return id.toString().toLowerCase();
@@ -329,6 +339,9 @@ beforeEach(() => {
     withCards: new Set<string>(),
     formSubmissionsOf: [],
     investigated: new Set<string>(),
+    currentStates: new Map<string, ObjectID>(),
+    movedOn: new Map<string, ObjectID>(),
+    unreadable: new Set<string>(),
   };
   nextRow = 0;
   events = [];
@@ -456,9 +469,53 @@ beforeEach(() => {
 
   alertsUpdate = jest
     .spyOn(AlertService, "updateBy")
-    .mockImplementation((async (): Promise<number> => {
+    .mockImplementation((async (args: {
+      query: { _id: unknown };
+      data: { currentAlertStateId: ObjectID };
+    }): Promise<number> => {
       events.push("current");
+
+      for (const key of idsIn(args.query._id)) {
+        world.currentStates.set(key, args.data.currentAlertStateId);
+      }
+
       return 0;
+    }) as never);
+
+  // Where an alert is now, read before its own channels are told.
+  currentRead = jest
+    .spyOn(AlertService, "findOneBy")
+    .mockImplementation((async (args: {
+      query: { _id: ObjectID };
+    }): Promise<Alert | null> => {
+      const key: string = keyOf(args.query._id);
+
+      if (world.unreadable.has(key)) {
+        throw new Error("connection reset");
+      }
+
+      const alert: Alert = new Alert();
+      alert._id = args.query._id.toString();
+
+      const current: ObjectID | undefined =
+        world.movedOn.get(key) || world.currentStates.get(key);
+
+      if (current) {
+        alert.currentAlertStateId = current;
+      }
+
+      return alert;
+    }) as never);
+
+  ownChannelsTold = jest
+    .spyOn(
+      WorkspaceNotificationRuleService,
+      "sendWorkspaceMarkdownNotification",
+    )
+    .mockImplementation((async (message: {
+      notificationFor: { alertId: ObjectID };
+    }): Promise<void> => {
+      events.push(`told:${keyOf(message.notificationFor.alertId)}`);
     }) as never);
 
   alertsRead = jest
@@ -610,7 +667,11 @@ beforeEach(() => {
 
   channelsArchive = jest
     .spyOn(WorkspaceNotificationRuleService, "archiveWorkspaceChannels")
-    .mockResolvedValue(undefined as never);
+    .mockImplementation((async (data: {
+      notificationFor: { alertId: ObjectID };
+    }): Promise<void> => {
+      events.push(`archived:${keyOf(data.notificationFor.alertId)}`);
+    }) as never);
 });
 
 afterEach(async () => {
@@ -1032,7 +1093,7 @@ describe("each moved alert's feed entry", () => {
     { target: RESOLVED, emoji: "✅" },
     { target: CLOSED, emoji: "✅" },
   ])(
-    "into $target.name: worded as its own move words it, in one INSERT, posted nowhere",
+    "into $target.name: worded as its own move words it, in one INSERT, filed without a post of its own",
     async ({ target, emoji }: { target: AlertState; emoji: string }) => {
       const prefixed: ObjectID = addAlert(7, CREATED, {
         numberWithPrefix: "ALR-7",
@@ -1076,7 +1137,10 @@ describe("each moved alert's feed entry", () => {
       expect(first.feedInfoInMarkdown).toContain(target.name!);
       expect(first.moreInformationInMarkdown).toContain("Cause:");
 
-      // Their episode or incident says so once, in its own channels.
+      /*
+       * Not posted where the alerts' rules post: their episode or incident
+       * counts them, once. Their own channels are told apart (#12682).
+       */
       expect(feedPost).not.toHaveBeenCalled();
     },
   );
@@ -1265,6 +1329,16 @@ describe("what follows the moves", () => {
         }),
       },
     });
+
+    // Told of the move first, as its own move tells them (#12682).
+    expect(
+      events.filter((event: string): boolean => {
+        return event.startsWith("told:") || event.startsWith("archived:");
+      }),
+    ).toEqual([
+      `told:${keyOf(withChannels)}`,
+      `archived:${keyOf(withChannels)}`,
+    ]);
   });
 
   test("a move into Acknowledged grades nothing and archives nothing", async () => {
@@ -1333,5 +1407,245 @@ describe("what follows the moves", () => {
     await result.followUp;
 
     expect(liveMessagesRead).toHaveBeenCalledTimes(1);
+  });
+});
+
+/*
+ * AN ALERT'S OWN CHANNELS HEAR OF ITS MOVE AGAIN (#12682).
+ *
+ * #12329 posted the alerts' moves nowhere, so a channel that hears of every
+ * alert is not told a thousand times. An alert's own channel - one a rule
+ * with "Create a channel for each alert" opened for it - heard nothing then
+ * of its episode acknowledging it. Now it is told, as the alert's own move
+ * tells it, and only it: the existing channels and chats its rules name are
+ * left out (onlyRecordChannels), and hear of the move from the episode or
+ * incident that made it, once.
+ */
+describe("each moved alert's own channels", () => {
+  interface ToldMessage {
+    projectId: ObjectID;
+    notificationFor: { alertId: ObjectID };
+    feedInfoInMarkdown: string;
+    workspaceNotification: {
+      sendWorkspaceNotification: boolean;
+      onlyRecordChannels?: boolean;
+      updateKinds?: Array<NotificationRuleUpdateKind>;
+    };
+  }
+
+  function told(): Array<ToldMessage> {
+    return ownChannelsTold.mock.calls.map(
+      (call: Array<unknown>): ToldMessage => {
+        return call[0] as ToldMessage;
+      },
+    );
+  }
+
+  function toldAlerts(): Array<string> {
+    return told().map((message: ToldMessage): string => {
+      return keyOf(message.notificationFor.alertId);
+    });
+  }
+
+  function toldAndArchived(): Array<string> {
+    return events.filter((event: string): boolean => {
+      return event.startsWith("told:") || event.startsWith("archived:");
+    });
+  }
+
+  test("REGRESSION: an alert with a channel of its own is told there once when its episode acknowledges it - and only there", async () => {
+    const withChannel: ObjectID = addAlert(5, CREATED, {
+      numberWithPrefix: "ALR-5",
+      ownChannels: true,
+    });
+    const withoutChannel: ObjectID = addAlert(6, CREATED);
+
+    const result: AlertStatesChangeResult = await move(
+      [withChannel, withoutChannel],
+      ACKNOWLEDGED,
+    );
+    await result.followUp;
+
+    expect(ownChannelsTold).toHaveBeenCalledTimes(1);
+    expect(ownChannelsTold).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      notificationFor: { alertId: withChannel },
+      feedInfoInMarkdown: AlertStateTimelineService.getStateChangeFeedText({
+        stateEmoji: "👀",
+        alertNumberDisplay: "ALR-5",
+        alertLink: linkOf(withChannel),
+        stateName: "Acknowledged",
+        rootCause: undefined,
+      }).feedInfoInMarkdown,
+      workspaceNotification: {
+        sendWorkspaceNotification: true,
+        // Never the channels and chats the alerts share.
+        onlyRecordChannels: true,
+        updateKinds: [NotificationRuleUpdateKind.StateChanges],
+      },
+    });
+
+    // Not at Acknowledged: its channel stays.
+    expect(channelsArchive).not.toHaveBeenCalled();
+  });
+
+  test("every alert with a channel of its own is told, each in its own message, never more than five at a time", async () => {
+    const ids: Array<ObjectID> = [];
+
+    for (let n: number = 1; n <= 12; n++) {
+      ids.push(addAlert(n, CREATED, { ownChannels: n % 4 !== 0 }));
+    }
+
+    let inFlight: number = 0;
+    let mostInFlight: number = 0;
+
+    ownChannelsTold.mockImplementation((async (): Promise<void> => {
+      inFlight += 1;
+      mostInFlight = Math.max(mostInFlight, inFlight);
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(resolve, 1);
+      });
+      inFlight -= 1;
+    }) as never);
+
+    const result: AlertStatesChangeResult = await move(ids, ACKNOWLEDGED);
+    await result.followUp;
+
+    expect(toldAlerts()).toEqual(
+      keysOf(
+        ids.filter((_id: ObjectID, index: number): boolean => {
+          return (index + 1) % 4 !== 0;
+        }),
+      ),
+    );
+    expect(mostInFlight).toBeLessThanOrEqual(5);
+    expect(mostInFlight).toBeGreaterThan(1);
+  });
+
+  test("a move that resolves them is Resolved and reopened for the rules that choose their updates; one on from Resolved is a state change", async () => {
+    const open: ObjectID = addAlert(1, ACKNOWLEDGED, { ownChannels: true });
+    const resolved: ObjectID = addAlert(2, RESOLVED, { ownChannels: true });
+
+    const result: AlertStatesChangeResult = await move(
+      [open, resolved],
+      CLOSED,
+    );
+    await result.followUp;
+
+    const kindsOf: Map<string, Array<NotificationRuleUpdateKind> | undefined> =
+      new Map<string, Array<NotificationRuleUpdateKind> | undefined>(
+        told().map(
+          (
+            message: ToldMessage,
+          ): [string, Array<NotificationRuleUpdateKind> | undefined] => {
+            return [
+              keyOf(message.notificationFor.alertId),
+              message.workspaceNotification.updateKinds,
+            ];
+          },
+        ),
+      );
+
+    expect(kindsOf.get(keyOf(open))).toEqual([
+      NotificationRuleUpdateKind.ResolvedAndReopened,
+    ]);
+    expect(kindsOf.get(keyOf(resolved))).toEqual([
+      NotificationRuleUpdateKind.StateChanges,
+    ]);
+    expect(told()[0]!.feedInfoInMarkdown.startsWith("✅")).toBe(true);
+  });
+
+  test("an alert that has moved on since - a monitor resolved it a moment later - is not told, nor archived", async () => {
+    const movedOn: ObjectID = addAlert(1, CREATED, { ownChannels: true });
+    const stillThere: ObjectID = addAlert(2, CREATED, { ownChannels: true });
+    world.movedOn.set(keyOf(movedOn), stateIdOf(ACKNOWLEDGED));
+
+    const result: AlertStatesChangeResult = await move(
+      [movedOn, stillThere],
+      CLOSED,
+    );
+    await result.followUp;
+
+    expect(toldAndArchived()).toEqual([
+      `told:${keyOf(stillThere)}`,
+      `archived:${keyOf(stillThere)}`,
+    ]);
+
+    // Where each is now is read for it, as OneUptime.
+    expect(currentRead).toHaveBeenCalledWith({
+      query: { _id: movedOn, projectId: PROJECT_ID },
+      select: { currentAlertStateId: true },
+      props: { isRoot: true },
+    });
+  });
+
+  test("an alert whose state cannot be read is not told, and the others are", async () => {
+    const unreadable: ObjectID = addAlert(1, CREATED, { ownChannels: true });
+    const readable: ObjectID = addAlert(2, CREATED, { ownChannels: true });
+    world.unreadable.add(keyOf(unreadable));
+
+    const result: AlertStatesChangeResult = await move(
+      [unreadable, readable],
+      ACKNOWLEDGED,
+    );
+    await expect(result.followUp).resolves.toBeUndefined();
+
+    expect(toldAlerts()).toEqual([keyOf(readable)]);
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  test("a post that fails is logged: its channels are still archived at the last state, and the other alerts still told", async () => {
+    const failing: ObjectID = addAlert(1, CREATED, { ownChannels: true });
+    const other: ObjectID = addAlert(2, CREATED, { ownChannels: true });
+
+    ownChannelsTold.mockImplementation((async (message: {
+      notificationFor: { alertId: ObjectID };
+    }): Promise<void> => {
+      events.push(`told:${keyOf(message.notificationFor.alertId)}`);
+
+      if (keyOf(message.notificationFor.alertId) === keyOf(failing)) {
+        throw new Error("Slack is down");
+      }
+    }) as never);
+
+    const result: AlertStatesChangeResult = await move(
+      [failing, other],
+      CLOSED,
+    );
+    await expect(result.followUp).resolves.toBeUndefined();
+
+    expect(ownChannelsTold).toHaveBeenCalledTimes(2);
+    expect(channelsArchive).toHaveBeenCalledTimes(2);
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  test("an alert moved on its own is told by its own move, not here; one already there is not told at all", async () => {
+    const alone: ObjectID = addAlert(1, null, { ownChannels: true });
+    const there: ObjectID = addAlert(2, ACKNOWLEDGED, { ownChannels: true });
+    const moved: ObjectID = addAlert(3, CREATED, { ownChannels: true });
+
+    const result: AlertStatesChangeResult = await move(
+      [alone, there, moved],
+      ACKNOWLEDGED,
+    );
+    await result.followUp;
+
+    expect(aloneMove).toHaveBeenCalledTimes(1);
+    expect(toldAlerts()).toEqual([keyOf(moved)]);
+  });
+
+  test("told before anything else follows the moves: a channel hears of the move as soon as it can", async () => {
+    const id: ObjectID = addAlert(1, CREATED, { ownChannels: true });
+    metricsRefresh.mockImplementation((async (): Promise<void> => {
+      events.push("metrics");
+    }) as never);
+
+    const result: AlertStatesChangeResult = await move([id], ACKNOWLEDGED);
+    await result.followUp;
+
+    expect(events.indexOf(`told:${keyOf(id)}`)).toBeGreaterThan(-1);
+    expect(events.indexOf(`told:${keyOf(id)}`)).toBeLessThan(
+      events.indexOf("metrics"),
+    );
   });
 });

@@ -61,7 +61,15 @@ jest.mock("../../../UI/Utils/Permission", () => {
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import CloudResource from "../../../Models/DatabaseModels/CloudResource";
 import Route from "../../../Types/API/Route";
+import IsNull from "../../../Types/BaseDatabase/IsNull";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
+import NotEqualOrNull from "../../../Types/BaseDatabase/NotEqualOrNull";
+import NotNull from "../../../Types/BaseDatabase/NotNull";
+import {
+  CountByGroupResult,
+  CountByGroupRow,
+  CountByGroupValue,
+} from "../../../Types/Database/CountByGroup";
 import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
 import { CloudResourceKind } from "../../../Types/Cloud/CloudResourceKind";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
@@ -117,6 +125,8 @@ function idOf(number: number): string {
 let rows: Array<Row> = [];
 // What the page asked for, so a test can read the query.
 let listQueries: Array<Record<string, unknown>> = [];
+// The columns each grouped count the page asked for was grouped by.
+let groupedCounts: Array<Array<string>> = [];
 let failLists: boolean = false;
 // The paths the page posted to past ModelAPI: the strip's summary (#12437).
 let posted: Array<string> = [];
@@ -150,13 +160,53 @@ function matches(row: Row, query: Record<string, unknown>): boolean {
     if (field === "projectId") {
       continue;
     }
+    const value: unknown = row[field] ?? null;
     if (typeof wanted === "string" || typeof wanted === "boolean") {
-      if (row[field] !== wanted) {
+      if (value !== wanted) {
         return false;
       }
     }
+    // The Platforms card's reads past one page, a status at a time (#12686).
+    if (wanted instanceof IsNull && value !== null) {
+      return false;
+    }
+    if (wanted instanceof NotNull && value === null) {
+      return false;
+    }
+    if (
+      wanted instanceof NotEqualOrNull &&
+      value !== null &&
+      value === wanted.value
+    ) {
+      return false;
+    }
   }
   return true;
+}
+
+// Rows in the order asked: by name, or by when last seen (none last), then name.
+function inOrder(found: Array<Row>, sort: Record<string, unknown>): Array<Row> {
+  return [...found].sort((a: Row, b: Row): number => {
+    for (const column of Object.keys(sort)) {
+      if (column === "lastSeenAt") {
+        const left: number =
+          (a["lastSeenAt"] as Date | null)?.getTime() ?? Infinity;
+        const right: number =
+          (b["lastSeenAt"] as Date | null)?.getTime() ?? Infinity;
+        if (left !== right) {
+          return left < right ? -1 : 1;
+        }
+        continue;
+      }
+      const byText: number = String(a[column] ?? "").localeCompare(
+        String(b[column] ?? ""),
+      );
+      if (byText !== 0) {
+        return byText;
+      }
+    }
+    return 0;
+  });
 }
 
 function cloudRows(query: Record<string, unknown>): Array<Row> {
@@ -221,6 +271,7 @@ function pathOf(url: unknown): string {
 beforeEach(() => {
   rows = [];
   listQueries = [];
+  groupedCounts = [];
   failLists = false;
   posted = [];
   PermissionGate.clearPermissionPropsCache();
@@ -231,6 +282,7 @@ beforeEach(() => {
     modelType: { new (): BaseModel };
     query?: Record<string, unknown>;
     select?: Record<string, unknown>;
+    sort?: Record<string, unknown>;
     limit?: number;
   }): Promise<ListResult<BaseModel>> => {
     const isEnvironments: boolean =
@@ -254,16 +306,50 @@ beforeEach(() => {
       } as ListResult<BaseModel>);
     }
 
-    const found: Array<Row> = cloudRows(options.query || {});
+    const found: Array<Row> = inOrder(
+      cloudRows(options.query || {}),
+      options.sort || {},
+    );
 
     return Promise.resolve({
-      data: found.map((row: Row): BaseModel => {
-        return Object.assign(new CloudResource(), row);
-      }),
+      data: found
+        .slice(0, options.limit || found.length)
+        .map((row: Row): BaseModel => {
+          return Object.assign(new CloudResource(), row);
+        }),
       count: found.length,
       skip: 0,
       limit: options.limit || 10,
     } as ListResult<BaseModel>);
+  }) as never);
+
+  // The Platforms card's counts, once its environments are more than one read holds.
+  jest.spyOn(ModelAPI, "countByGroup").mockImplementation(((options: {
+    modelType: { new (): BaseModel };
+    query: Record<string, unknown>;
+    groupBy: Array<string>;
+  }): Promise<CountByGroupResult> => {
+    groupedCounts.push(options.groupBy);
+    const groups: Map<string, CountByGroupRow> = new Map<
+      string,
+      CountByGroupRow
+    >();
+
+    for (const row of cloudRows(options.query)) {
+      const values: Record<string, CountByGroupValue> = {};
+      for (const column of options.groupBy) {
+        values[column] = (row[column] ?? null) as CountByGroupValue;
+      }
+      const key: string = JSON.stringify(values);
+      const group: CountByGroupRow = groups.get(key) || { values, count: 0 };
+      group.count = group.count + 1;
+      groups.set(key, group);
+    }
+
+    return Promise.resolve({
+      groups: Array.from(groups.values()),
+      hasMore: false,
+    });
   }) as never);
 
   jest.spyOn(ModelAPI, "count").mockImplementation(((options: {
@@ -831,6 +917,63 @@ describe("the Overview, with environments", () => {
       name: "3 more environments",
     });
     expect(more).toHaveAttribute("href", `${APP_PLATFORMS}/environments`);
+  });
+
+  /*
+   * More environments than one read holds (#12686): the card counts them on
+   * the server and reads only the rows each platform lists, so a platform
+   * says how many it has, and lists the ones that need a look, however many
+   * there are.
+   */
+  test("a fleet larger than one read: each platform counts every environment, and lists the ones that need a look", async () => {
+    for (let index: number = 0; index < 150; index++) {
+      const name: string = `svc-${String(index).padStart(3, "0")} · us-east-1`;
+      rows.push(
+        environment({
+          id: 200 + index,
+          name,
+          platform: "aws_ecs",
+          provider: CloudProvider.AWS,
+          // Two never heard from, one quiet for eight hours, the rest connected.
+          connected: index > 2,
+          lastSeenHoursAgo: index === 1 ? 8 : index > 2 ? 0 : undefined,
+        }),
+      );
+    }
+
+    await renderOverview();
+
+    await waitFor(() => {
+      expect(platformGroups()).toHaveLength(3);
+    });
+
+    const ecs: HTMLElement = platformGroups()[0]!;
+
+    // 150 more beside checkout and billing, all counted.
+    expect(ecs).toHaveTextContent("AWS · 152 environments");
+    expect(
+      within(ecs).getByTestId("app-platforms-platform-status"),
+    ).toHaveTextContent("4 environments disconnected");
+    // Waiting first, by name; then the quiet, longest first; then connected, by name.
+    expect(environmentNames(ecs)).toEqual([
+      "svc-000 · us-east-1",
+      "svc-002 · us-east-1",
+      "svc-001 · us-east-1",
+      "billing · eu-west-1",
+      "checkout · us-east-1",
+    ]);
+    expect(
+      within(ecs).getByRole("link", { name: "147 more environments" }),
+    ).toBeInTheDocument();
+    expect(
+      within(platformGroups()[2]!).getByTestId("app-platforms-platform-status"),
+    ).toHaveTextContent("Waiting for first data");
+
+    // Counted on the server, by platform, cloud and status, and the quiet by platform.
+    expect(groupedCounts).toEqual([
+      ["cloudPlatform", "cloudProvider", "otelCollectorStatus"],
+      ["cloudPlatform"],
+    ]);
   });
 
   test("a failed read says so, and Refresh reads again", async () => {

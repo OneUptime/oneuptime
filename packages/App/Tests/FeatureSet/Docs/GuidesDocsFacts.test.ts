@@ -636,12 +636,13 @@ describe("Publish a Status Page, against the product", () => {
     );
   });
 
-  it("gives the certificate's 15 minutes, the 15-minute check and the order limit", () => {
+  it("gives the certificate's 15 minutes, the first hour's 15-minute checks and the order limit", () => {
     expect(CUSTOM_DOMAIN_COPY).toContain(
       "We are issuing a free SSL certificate for {{domain}}. It is usually live within 15 minutes.",
     );
+    // The whole schedule is CustomDomainCheckScheduleDocs' (#12687).
     expect(copyValue(CUSTOM_DOMAIN_COPY, "dnsSetupWhatHappensNext")).toContain(
-      "We check for this record every 15 minutes",
+      "We check for this record every 15 minutes for the first hour,",
     );
     expect(
       repoFile("packages/Common/Server/Utils/Greenlock/CertificateOrder.ts"),
@@ -649,7 +650,9 @@ describe("Publish a Status Page, against the product", () => {
       "public static readonly ON_DEMAND_ORDER_WINDOW_IN_MINUTES: number = 15;",
     );
     expect(STATUS_PAGE).toContain("usually within 15 minutes");
-    expect(STATUS_PAGE).toContain("checks its CNAME record every 15 minutes");
+    expect(STATUS_PAGE).toContain(
+      "checks its CNAME record every 15 minutes, then less often,",
+    );
     expect(STATUS_PAGE).toContain("at most once every 15 minutes per domain");
   });
 

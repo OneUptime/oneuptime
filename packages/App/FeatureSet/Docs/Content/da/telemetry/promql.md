@@ -125,7 +125,7 @@ API'et besvarer ruterne i Prometheus' HTTP-API, med `GET` eller `POST`, under `/
 
 Tidspunkter er Unix-sekunder eller RFC 3339, varigheder er sekunder eller en varighed som `15s`, og svarene er i Prometheus' format. `/api/v1/status/buildinfo` svarer som en Prometheus 3-server; regler og advarsler er tomme, fordi OneUptime advarer med [monitorer](/docs/monitor/metrics-monitor).
 
-Svar gemmes i nogle få sekunder. En forespørgsel, hvis tidspunkt er nu, eller hvis interval slutter nu, udregnes højst én gang hvert 15. sekund og deles af alle, der stiller den og må læse de samme tjenester; et interval på mere end en time udregnes højst hvert 30. sekund, på mere end et døgn hvert 45. og på en uge eller mere hvert 60. Derfor deler seerne af et dashboard ét svar, og dets nyeste punkt kan være så mange sekunder gammelt. En forespørgsel om et tidligere tidspunkt eller interval svarer for præcis det tidspunkt, den spørger om. Hver forespørgsel tæller med i de 1.200 i minuttet.
+Svar gemmes i nogle få sekunder. En forespørgsel, hvis tidspunkt er nu, eller hvis interval slutter nu, udregnes højst én gang hvert 15. sekund og deles af alle, der stiller den og må læse de samme tjenester; et interval på mere end en time udregnes højst hvert 30. sekund, på mere end et døgn hvert 45. og på en uge eller mere hvert 60. Derfor deler seerne af et dashboard ét svar, og dets nyeste punkt kan være så mange sekunder gammelt. En forespørgsel om et tidligere tidspunkt eller interval svarer for præcis det tidspunkt, den spørger om. En forespørgsel, der besvares med et gemt svar, tæller med i de 12.000 anmodninger i minuttet, men ikke i de 1.200.
 
 ## Hvad PromQL dækker
 
@@ -149,7 +149,8 @@ Hver forespørgsel er afgrænset, så et dashboard med mange paneler ikke kan ov
 | Tid, evalueringen må tage | 30 sekunder |
 | Hvor langt tilbage en selektor kigger efter en series seneste måling | 5 minutter |
 | En underforespørgsels trin, når forespørgslen udelader det | 1 minut |
-| Forespørgsler, et projekt må sende hvert minut | 1.200 |
+| Anmodninger, et projekt må sende hvert minut | 12.000 |
+| Anmodninger hvert minut, der ikke besvares med et gemt svar | 1.200 |
 
 ## Fejlfinding
 
@@ -166,7 +167,7 @@ Forespørgslen beder om mere, end en læsning må rumme. Tilføj etiketmatchere,
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Projektets dashboards, Grafana og scripts sendte tilsammen mere end 1.200 forespørgsler til API'et i dette minut. Panelerne indlæses igen i næste minut; opdater dashboards sjældnere for at holde dig under grænsen.
+Projektets dashboards, Grafana og scripts sendte tilsammen mere end 1.200 anmodninger i dette minut, der ikke blev besvaret med et gemt svar, eller mere end 12.000 i alt. Panelerne indlæses igen i næste minut; opdater dashboards sjældnere for at holde dig under grænsen.
 :::
 
 ## Næste trin

@@ -105,6 +105,9 @@ import EpisodeCreatedFollowUp, {
   EpisodeCreatedFollowUpContext,
   EpisodeCreatedStep,
 } from "../Utils/Episode/EpisodeCreatedFollowUp";
+import GroupingRuleEpisodeAdditionsUtil, {
+  GroupingRuleEpisodeAdditions,
+} from "../Utils/Episode/GroupingRuleEpisodeAdditions";
 import { JSONObject } from "../../Types/JSON";
 import AlertEpisodeOwnerRuleEngineService from "./AlertEpisodeOwnerRuleEngineService";
 import AlertEpisodePrivacyRuleEngineService from "./AlertEpisodePrivacyRuleEngineService";
@@ -125,7 +128,9 @@ import Select from "../Types/Database/Select";
 import Alert from "../../Models/DatabaseModels/Alert";
 import StateMoveCheck from "../Utils/StateMoveCheck";
 import StateMoveUtil, { StateMoveRecord } from "../../Utils/StateMove";
-import AlertStatesChange from "../Utils/Alert/AlertStatesChange";
+import AlertStatesChange, {
+  AlertStatesChangeResult,
+} from "../Utils/Alert/AlertStatesChange";
 import {
   STATE_CHANGED_BY_EPISODE,
   STATE_CHANGED_WITH_EPISODE,
@@ -637,6 +642,7 @@ export class Service extends ProjectReferencesService<Model> {
         creatingUserId: this.getCreatingUserId(onCreate, createdItem),
         memberIds: this.getAlertIdsCreatedWith(onCreate),
         miscDataProps: onCreate.createBy.miscDataProps,
+        props: onCreate.createBy.props,
       }),
     });
 
@@ -699,9 +705,9 @@ export class Service extends ProjectReferencesService<Model> {
      * The episode's Slack, Microsoft Teams and Mattermost messages. Its rules
      * are matched - its channels opened, its "Episode Created" posted - once
      * its owners and labels are in, so a rule that asks who owns it or how it
-     * is labelled matches it (#11188): the owners picked on its create form
-     * and its owner rules', its label rules' labels, and the owners the code
-     * that made it adds - a grouping rule's Episode Owners. Every other
+     * is labelled matches it (#11188): the owners handed over with its
+     * create - picked on its form, or its grouping rule's Episode Owners
+     * (#12693) - and its owner rules', and its label rules' labels. Every other
      * message about it - the alerts it was created with, "Added team
      * Platform to the Episode as the owner" - waits for "Episode Created"
      * until then, on every App server, and follows it in the order it was
@@ -764,11 +770,13 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         /*
-         * The owners picked on the form, before its channels are opened and
-         * "Episode Created" is posted: its rules match on them, and the
-         * channels' setup invites them. Their "owner added" messages wait
-         * for "Episode Created". Asked about before the episode was saved
-         * (onBeforeCreate).
+         * The owners handed over with the create - picked on the form, or
+         * the grouping rule's Episode Owners, told they were added
+         * (HandedOverOwners) - before its channels are opened and "Episode
+         * Created" is posted: its rules match on them, and the channels'
+         * setup invites them. Their "owner added" messages wait for
+         * "Episode Created". A form's were asked about before the episode
+         * was saved (onBeforeCreate).
          */
         await firstSteps.run(EpisodeCreatedStep.Owners, async () => {
           try {
@@ -780,6 +788,10 @@ export class Service extends ProjectReferencesService<Model> {
               projectId: createdItem.projectId!,
               miscDataProps: onCreate.createBy.miscDataProps,
               props: onCreate.createBy.props,
+              notifyOwners: EpisodeCreatedFollowUp.notifiesOwners({
+                miscDataProps: onCreate.createBy.miscDataProps,
+                props: onCreate.createBy.props,
+              }),
             });
           } catch (error) {
             logger.error(
@@ -788,6 +800,31 @@ export class Service extends ProjectReferencesService<Model> {
             );
           }
         });
+      })
+      .then(async () => {
+        /*
+         * What the grouping rule that opened it adds - its "Episode Created
+         * by grouping rule" entry - handed over with the create, so a server
+         * that stops right after it does not lose it (#12693). Never throws.
+         */
+        const ruleAdditions: GroupingRuleEpisodeAdditions | null =
+          GroupingRuleEpisodeAdditionsUtil.fromCreate({
+            miscDataProps: onCreate.createBy.miscDataProps,
+            props: onCreate.createBy.props,
+          });
+
+        if (ruleAdditions) {
+          await firstSteps.run(
+            EpisodeCreatedStep.GroupingRuleAdditions,
+            async () => {
+              await GroupingRuleEpisodeAdditionsUtil.applyToAlertEpisode({
+                projectId: createdItem.projectId!,
+                alertEpisodeId: createdItem.id!,
+                additions: ruleAdditions,
+              });
+            },
+          );
+        }
       })
       .then(async () => {
         // Apply owner rules: add matched owner users/teams to the episode.
@@ -877,9 +914,10 @@ export class Service extends ProjectReferencesService<Model> {
       .then(async () => {
         /*
          * Its rules are matched from here on, on what it ends up with: the
-         * owners and labels this chain adds are in. Those the code that made
-         * it adds - a grouping rule's Episode Owners - are waited for a
-         * moment, in a project with a rule that asks who owns an alert
+         * owners and labels this chain adds are in - a grouping rule's
+         * Episode Owners among them, handed over with the create (#12693).
+         * Its creator, made its owner as the create returns, is waited for
+         * a moment, in a project with a rule that asks who owns an alert
          * episode (WorkspaceRuleOwnersOnCreate). Never throws.
          */
         await WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate({
@@ -1140,9 +1178,10 @@ export class Service extends ProjectReferencesService<Model> {
    *     failed paging step is not done: it throws, and the job runs again
    *     from it.
    *
-   * The owners the code that made it adds once its create returns - a
-   * grouping rule's Episode Owners - are not waited for: whatever is in by
-   * now is in. Then the rest of its steps, as the job always runs them.
+   * What a grouping rule gives it - its Episode Owners, told they were
+   * added, and its "Episode Created by grouping rule" entry - came with its
+   * create (#12693), and is added here as its first steps add it, none
+   * twice. Then the rest of its steps, as the job always runs them.
    */
   @CaptureSpan()
   public async takeOverCreated(data: {
@@ -1255,7 +1294,8 @@ export class Service extends ProjectReferencesService<Model> {
     await steps.run(EpisodeCreatedStep.Owners, async () => {
       /*
        * As OneUptime: whether its creator may add them was asked before it
-       * was saved (checkOwnersPickedOnCreate).
+       * was saved (checkOwnersPickedOnCreate). A grouping rule's are told
+       * they were added, as its create asked (notifyOwners).
        */
       try {
         await OwnerRuleAssignment.addOwnersPickedOnCreate({
@@ -1266,6 +1306,7 @@ export class Service extends ProjectReferencesService<Model> {
           projectId: createdItem.projectId!,
           miscDataProps: EpisodeCreatedFollowUp.ownersPicked(context),
           props: { isRoot: true },
+          notifyOwners: context.notifyOwners,
         });
       } catch (error) {
         logger.error(
@@ -1274,6 +1315,20 @@ export class Service extends ProjectReferencesService<Model> {
         );
       }
     });
+
+    // What its grouping rule adds: its entry (#12693).
+    const ruleAdditions: GroupingRuleEpisodeAdditions | null =
+      context.groupingRuleAdditions;
+
+    if (ruleAdditions) {
+      await steps.run(EpisodeCreatedStep.GroupingRuleAdditions, async () => {
+        await GroupingRuleEpisodeAdditionsUtil.applyToAlertEpisode({
+          projectId: createdItem.projectId!,
+          alertEpisodeId: createdItem.id!,
+          additions: ruleAdditions,
+        });
+      });
+    }
 
     await steps.run(EpisodeCreatedStep.OwnerRules, async () => {
       try {
@@ -1875,20 +1930,25 @@ export class Service extends ProjectReferencesService<Model> {
    * Its members are read a page at a time, every one of them, and the
    * alerts of each page that move are moved together, as OneUptime
    * (AlertStatesChange, #12329): a few statements for a few hundred alerts,
-   * each with a row of its timeline and an entry in its feed, posted
-   * nowhere - the episode's own change is posted, once. An alert, or a page
-   * of them, that cannot be moved is logged, and the others go on.
+   * each with a row of its timeline and an entry in its feed, its move
+   * posted to its own channels only. An alert, or a page of them, that
+   * cannot be moved is logged, and the others go on.
+   *
+   * How many moved - together or on their own - is what it returns: the
+   * episode's own change says so, once, wherever it is posted (#12682).
    */
   @CaptureSpan()
   public async cascadeStateToMemberAlerts(data: {
     projectId: ObjectID;
     episodeId: ObjectID;
     alertStateId: ObjectID;
-  }): Promise<void> {
+  }): Promise<number> {
     const { projectId, episodeId, alertStateId } = data;
 
     // The project's list the alerts walk down, read once.
     let alertStates: Array<AlertState> | null = null;
+
+    let moved: number = 0;
 
     await AlertEpisodeMemberService.forEachBatchByKeyset({
       query: {
@@ -1923,7 +1983,7 @@ export class Service extends ProjectReferencesService<Model> {
             },
           }));
 
-        await this.moveMemberAlerts({
+        moved += await this.moveMemberAlerts({
           projectId: projectId,
           episodeId: episodeId,
           alertStateId: alertStateId,
@@ -1932,16 +1992,22 @@ export class Service extends ProjectReferencesService<Model> {
         });
       },
     });
+
+    return moved;
   }
 
-  // A page of the episode's alerts moved into its state (cascadeStateToMemberAlerts).
+  /*
+   * A page of the episode's alerts moved into its state
+   * (cascadeStateToMemberAlerts): how many moved. None when the page could
+   * not be moved, which is logged.
+   */
   private async moveMemberAlerts(data: {
     projectId: ObjectID;
     episodeId: ObjectID;
     alertStateId: ObjectID;
     alertIds: Array<ObjectID>;
     alertStates: Array<AlertState>;
-  }): Promise<void> {
+  }): Promise<number> {
     const { projectId, episodeId, alertStateId } = data;
 
     try {
@@ -1993,19 +2059,22 @@ export class Service extends ProjectReferencesService<Model> {
       }
 
       if (toMove.length === 0) {
-        return;
+        return 0;
       }
 
       /*
        * Held to the rule again under each alert's lock, against its own
-       * timeline. What follows each move - metrics, cards - runs on its own.
+       * timeline. What follows each move - its own channels told, metrics,
+       * cards - runs on its own.
        */
-      await AlertStatesChange.change({
+      const result: AlertStatesChangeResult = await AlertStatesChange.change({
         projectId: projectId,
         alertStateId: alertStateId,
         alertIds: toMove,
         rootCause: STATE_CHANGED_BY_EPISODE,
       });
+
+      return result.movedAlertIds.length + result.movedAloneAlertIds.length;
     } catch (error) {
       logger.error(
         `Failed to cascade the state change of episode ${episodeId.toString()} to ${data.alertIds.length} of its alerts: ${error}`,
@@ -2014,6 +2083,8 @@ export class Service extends ProjectReferencesService<Model> {
           alertEpisodeId: episodeId.toString(),
         } as LogAttributes,
       );
+
+      return 0;
     }
   }
 

@@ -75,7 +75,7 @@ Låt **DNS-inställning** vara öppen och klicka på **Kontrollera nu**. Under v
 - Under **Anpassade domäner** står det **Certifikat utfärdat, förnyas automatiskt.** i domänens kolumn **Status**. Där kan det stå **Utfärdar ett gratis certifikat, vanligtvis inom 15 minuter.** en stund efter att sidan redan går att öppna.
 - På sidan **Hem** markerar checklistan **Publicera en statussida** som klar: den är klar så snart en statussida visar en monitor. Om det var det sista steget försvinner checklistan.
 
-Mer behövs inte: OneUptime förnyar certifikatet av sig självt. Så snart domänen finns i listan kontrollerar OneUptime dess CNAME-post var 15:e minut och verifierar den när posten är aktiv, även om du stänger **DNS-inställning**.
+Mer behövs inte: OneUptime förnyar certifikatet av sig självt. Så snart domänen finns i listan kontrollerar OneUptime dess CNAME-post var 15:e minut, sedan mer sällan, och verifierar den när posten är aktiv, även om du stänger **DNS-inställning**.
 
 ## Vad som kan gå fel
 

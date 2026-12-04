@@ -36,12 +36,14 @@ import {
   at,
   shift,
 } from "../../../Types/OnCallDutyPolicy/CalendarFeedTestFixtures";
+import PassesSeen, { idsAsSeen } from "../../TestingUtils/PassesSeen";
 import {
   FakeLedgerRow,
   HARNESS_DASHBOARD_URL,
   MetricRecord,
   ReminderHarness,
   SentNotification,
+  SettingRead,
   emptyHarness,
   grantSettings,
   installReminderHarness,
@@ -3101,6 +3103,274 @@ describe("OnCallShiftReminderRunner", () => {
    * Retention
    * ---------------------------------------------------------------------
    */
+
+  /*
+   * ---------------------------------------------------------------------
+   * One pass for everybody a tick or a change reminds (#12689)
+   * ---------------------------------------------------------------------
+   *
+   * Each person a tick reminded read, through their reminder, whether they
+   * have a setting for it at all, then the setting and each channel's
+   * verified methods: a hand-over of several schedules at 09:00 read them
+   * person by person. A tick now reminds everybody it has a reminder due
+   * for in one pass that names them, and a change pass everybody the change
+   * may tell, so each of those reads is one for all of them (SharedReads).
+   * Who is reminded, and of what, is as it was.
+   */
+  describe("everybody a tick or a change reminds, in one pass that names them (#12689)", () => {
+    let seen: PassesSeen;
+
+    beforeEach(() => {
+      seen = new PassesSeen();
+      harness.onSend = async (userId: ObjectID): Promise<void> => {
+        await seen.see("send", userId);
+      };
+    });
+
+    const STARTS: NotificationSettingEventType =
+      NotificationSettingEventType.SEND_BEFORE_USER_ON_CALL_SHIFT_STARTS;
+
+    function bobsShift(
+      overrides: Partial<MaterializedShift> = {},
+    ): MaterializedShift {
+      return aliceShift({
+        scheduleId: SCHEDULE_2,
+        scheduleName: "Database",
+        userId: USER_B.toString(),
+        userName: "Bob Brown",
+        ...overrides,
+      });
+    }
+
+    function carolsShift(
+      overrides: Partial<MaterializedShift> = {},
+    ): MaterializedShift {
+      return aliceShift({
+        userId: USER_C.toString(),
+        userName: "Carol Chen",
+        ...overrides,
+      });
+    }
+
+    test("REGRESSION: a hand-over of two schedules at once reminds both people in one pass that names them, and not whoever has nothing due", async () => {
+      harness.reminders = [
+        reminder(USER_A, 60),
+        reminder(USER_B, 60),
+        // Carol's shift starts in an hour too, but she asked for 15 minutes.
+        reminder(USER_C, 15),
+      ];
+      harness.shifts = [aliceShift(), bobsShift(), carolsShift()];
+
+      const stats: ShiftReminderSweepStats =
+        await OnCallShiftReminderRunner.runSweep({ now: NOW });
+
+      expect(stats.sent).toBe(2);
+      expect(seen.people("send")).toEqual(idsAsSeen([USER_A, USER_B]));
+      expect(seen.isOnePassNamingEveryone()).toBe(true);
+      expect(seen.namedBy(1)).toEqual(idsAsSeen([USER_A, USER_B]));
+
+      // Whether each has a setting for the reminder: one read for both.
+      expect(harness.settingReads).toEqual([
+        {
+          isForEverybody: true,
+          userIds: idsAsSeen([USER_A, USER_B]),
+          eventType: STARTS,
+        },
+      ]);
+    });
+
+    test("a shift no policy pages from, or one that has started, names nobody: neither reminder is sent", async () => {
+      harness.reminders = [
+        reminder(USER_A, 60),
+        reminder(USER_B, 60),
+        reminder(USER_C, 15),
+      ];
+      harness.shifts = [
+        aliceShift(),
+        bobsShift({ policies: [] }),
+        // Started 5 minutes ago; its 15-minute lead instant is in the window.
+        carolsShift({ start: minutes(NOW, -5), end: minutes(NOW, 600) }),
+      ];
+      harness.cache.set(
+        "OnCallShiftReminders:watermark",
+        minutes(NOW, -25).toISOString(),
+      );
+
+      const stats: ShiftReminderSweepStats =
+        await OnCallShiftReminderRunner.runSweep({ now: NOW });
+
+      expect(stats.sent).toBe(1);
+      expect(stats.skippedNoPolicy).toBe(1);
+      expect(stats.skippedLate).toBe(1);
+      expect(seen.people("send")).toEqual(idsAsSeen([USER_A]));
+      expect(seen.isOnePassNamingEveryone()).toBe(true);
+      expect(seen.namedBy(1)).toEqual(idsAsSeen([USER_A]));
+    });
+
+    test("someone due with no setting for the reminder is counted on their own after the read for everybody, warned, and handed to the settings service as before", async () => {
+      harness.settings.clear();
+      grantSettings(harness, { userId: USER_A, projectId: PROJECT });
+      harness.reminders = [reminder(USER_A, 60), reminder(USER_B, 60)];
+      harness.shifts = [aliceShift(), bobsShift()];
+
+      const stats: ShiftReminderSweepStats =
+        await OnCallShiftReminderRunner.runSweep({ now: NOW });
+
+      expect(stats.missingSettings).toBe(1);
+      // sendUserNotification itself decides to send nothing without a row.
+      expect(stats.sent).toBe(2);
+      expect(
+        harness.warnings.filter((line: string): boolean => {
+          return (
+            line.includes("has no UserNotificationSetting row") &&
+            line.includes(USER_B.toString())
+          );
+        }),
+      ).toHaveLength(1);
+      expect(harness.settingReads).toEqual([
+        {
+          isForEverybody: true,
+          userIds: idsAsSeen([USER_A, USER_B]),
+          eventType: STARTS,
+        },
+        // It found nothing of Bob's: his own count, as everybody's was before.
+        {
+          isForEverybody: false,
+          userIds: idsAsSeen([USER_B]),
+          eventType: STARTS,
+        },
+      ]);
+      expect(seen.isOnePassNamingEveryone()).toBe(true);
+    });
+
+    test("a setting another server made after the read for everybody is found by its person's own count: nobody is warned", async () => {
+      harness.settings.clear();
+      grantSettings(harness, { userId: USER_A, projectId: PROJECT });
+      harness.reminders = [reminder(USER_A, 60), reminder(USER_B, 60)];
+      harness.shifts = [aliceShift(), bobsShift()];
+
+      // Bob's setting is made while Alice is reminded.
+      harness.onSend = async (userId: ObjectID): Promise<void> => {
+        await seen.see("send", userId);
+
+        if (userId.toString() === USER_A.toString()) {
+          grantSettings(harness, { userId: USER_B, projectId: PROJECT });
+        }
+      };
+
+      const stats: ShiftReminderSweepStats =
+        await OnCallShiftReminderRunner.runSweep({ now: NOW });
+
+      expect(stats.missingSettings).toBe(0);
+      expect(stats.sent).toBe(2);
+      expect(
+        harness.warnings.filter((line: string): boolean => {
+          return line.includes("has no UserNotificationSetting row");
+        }),
+      ).toEqual([]);
+    });
+
+    test("each project's tick is a pass of its own, naming that project's people", async () => {
+      harness.reminders = [
+        reminder(USER_A, 60),
+        reminder(USER_B, 60, PROJECT_2),
+      ];
+      harness.schedules.set(
+        "schedule-3",
+        scheduleInfo({
+          scheduleId: "schedule-3",
+          scheduleName: "Search",
+          projectId: PROJECT_2.toString(),
+          attachedPolicies: [{ ...DEFAULT_POLICY }],
+        }),
+      );
+      harness.shifts = [
+        aliceShift(),
+        bobsShift({
+          scheduleId: "schedule-3",
+          projectId: PROJECT_2.toString(),
+        }),
+      ];
+
+      const stats: ShiftReminderSweepStats =
+        await OnCallShiftReminderRunner.runSweep({ now: NOW });
+
+      expect(stats.sent).toBe(2);
+      expect(seen.passes()).toHaveLength(2);
+      expect(seen.isEachNamedByItsPass()).toBe(true);
+      expect(
+        seen.passes().map((pass: number | null): Array<string> => {
+          return seen.namedBy(pass!);
+        }),
+      ).toEqual([idsAsSeen([USER_A]), idsAsSeen([USER_B])]);
+    });
+
+    test("a change pass's catch-up and 'reassigned' notice go out in one pass naming everybody the change may tell", async () => {
+      // Alice was reminded; Bob now covers her shift, inside his own lead.
+      seedLedgerRow(harness, {
+        projectId: PROJECT,
+        userId: USER_A,
+        scheduleId: SCHEDULE,
+        shiftStartsAt: SHIFT_START,
+        minutesBeforeShift: 60,
+        kind: UserOnCallShiftReminderLogKind.Reminder,
+        claimedAt: minutes(SHIFT_START, -60),
+        sentAt: minutes(SHIFT_START, -60),
+      });
+      harness.reminders = [reminder(USER_B, 60)];
+      harness.shifts = [bobCoveringForAlice()];
+
+      const stats: ShiftReminderChangePassStats =
+        await OnCallShiftReminderRunner.runChangePass(
+          changeEvent({ userIds: [USER_B] }),
+          { now: minutes(SHIFT_START, -40) },
+        );
+
+      expect(stats.catchUpsSent).toBe(1);
+      expect(stats.reassignedSent).toBe(1);
+      expect(seen.people("send")).toEqual(idsAsSeen([USER_A, USER_B]));
+      expect(seen.isOnePassNamingEveryone()).toBe(true);
+      expect(seen.namedBy(1)).toEqual(idsAsSeen([USER_A, USER_B]));
+      // Whether each has a setting: one read for both, for each event.
+      expect(harness.settingReads).toEqual([
+        {
+          isForEverybody: true,
+          userIds: idsAsSeen([USER_A, USER_B]),
+          eventType: STARTS,
+        },
+        {
+          isForEverybody: true,
+          userIds: idsAsSeen([USER_A, USER_B]),
+          eventType:
+            NotificationSettingEventType.SEND_WHEN_USER_ON_CALL_SHIFT_IS_REASSIGNED,
+        },
+      ]);
+    });
+
+    test("outside a pass, whether someone has a setting is their own count, as before", async () => {
+      expect(
+        await UserNotificationSettingService.hasNotificationSetting({
+          userId: USER_A,
+          projectId: PROJECT,
+          eventType: STARTS,
+        }),
+      ).toBe(true);
+      expect(
+        await UserNotificationSettingService.hasNotificationSetting({
+          userId: USER_A,
+          projectId: PROJECT,
+          eventType:
+            NotificationSettingEventType.SEND_WHEN_USER_IS_ADDED_TO_ON_CALL_POLICY,
+        }),
+      ).toBe(false);
+      expect(harness.settingReads).toHaveLength(2);
+      expect(
+        harness.settingReads.every((read: SettingRead): boolean => {
+          return !read.isForEverybody;
+        }),
+      ).toBe(true);
+    });
+  });
 
   describe("deleteOldLogs", () => {
     test("deletes rows whose SHIFT started more than 30 days ago, in batches, until none remain", async () => {

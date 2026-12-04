@@ -504,6 +504,12 @@ export interface StackShareResult {
 
 export class ProfileAggregationService {
   private static readonly TABLE_NAME: string = AnalyticsTableName.ProfileSample;
+  /*
+   * Each stack's frames, stored once a project (#12234): a sample written
+   * without its frames is read with its stack's from here.
+   */
+  private static readonly STACK_TABLE_NAME: string =
+    AnalyticsTableName.ProfileStack;
   private static readonly PROFILE_TABLE_NAME: string =
     AnalyticsTableName.Profile;
   private static readonly SPAN_TABLE_NAME: string = AnalyticsTableName.Span;
@@ -943,9 +949,8 @@ export class ProfileAggregationService {
     const statement: Statement = buildProfileFunctionsStatement({
       stacks: ProfileAggregationService.buildHeaviestStacksSelect({
         request,
-        appendStackFilter: (): void => {
-          // Every stack of the window.
-        },
+        // Every stack of the window.
+        framesFilter: null,
         withHash: true,
       }),
       byService: false,
@@ -2168,12 +2173,8 @@ export class ProfileAggregationService {
    * first instead of an arbitrary subset.
    */
   private static buildGroupedStackQuery(request: FlamegraphRequest): Statement {
-    return ProfileAggregationService.buildHeaviestStacksQuery(
-      request,
-      (): void => {
-        // Every stack of the window.
-      },
-    );
+    // Every stack of the window.
+    return ProfileAggregationService.buildHeaviestStacksQuery(request, null);
   }
 
   /*
@@ -2182,12 +2183,12 @@ export class ProfileAggregationService {
    */
   private static buildHeaviestStacksQuery(
     request: FlamegraphRequest,
-    appendStackFilter: (statement: Statement) => void,
+    framesFilter: Statement | null,
   ): Statement {
     const statement: Statement =
       ProfileAggregationService.buildHeaviestStacksSelect({
         request,
-        appendStackFilter,
+        framesFilter,
         withHash: false,
       });
 
@@ -2230,13 +2231,25 @@ export class ProfileAggregationService {
    * stacktraceHash (OtelProfilesIngestService: the SHA-256 of its frames),
    * 64 characters long, so the read runs in two passes:
    *   1. the first pass groups the samples by stacktraceHash and keeps the
-   *      heaviest MAX_STACK_FETCH hashes;
+   *      heaviest MAX_STACK_FETCH hashes, as one array
+   *      (heaviestStackHashes), ranked once for the whole read;
    *   2. the second reads only those hashes' samples, grouped by
    *      (stacktraceHash, frameTypes). It takes a stack's frames from any
-   *      one of its samples, since they all carry the same frames.
+   *      one of its samples that carries them, since they all carry the
+   *      same frames, or none.
    * Only about MAX_STACK_FETCH stacks' frames are ever held, however many
    * the window has. Measured on 100,000 unique 40-frame stacks in an hour:
    * a peak of 1.35 GiB before, 187 MiB now.
+   *
+   * A sample written once its stack was stored (#12234) carries no frames:
+   * the stack's frames are read from ProfileStackV1, for the kept hashes
+   * only, and a stack whose samples carry none takes them from there. A
+   * sample written before, or before its stack was stored, carries its
+   * frames as it always did, so the read answers the same over old and new
+   * rows alike. The stored stacks are read by the same array the second
+   * pass reads, so they are the stacks it keeps, whatever arrives
+   * meanwhile. Those of 10,000 stacks are some 20 MB of frames, held once;
+   * before, every sample of them carried theirs.
    *
    * A frame types array has one entry for each frame, so the groups and rows
    * are the same as grouping by (stacktrace, frameTypes). The ranking uses
@@ -2246,14 +2259,17 @@ export class ProfileAggregationService {
    * The second pass returns its groups unsorted, and the outer SELECT sorts
    * and cuts them once. Sorting them inside as well held each kept stack's
    * frames twice (80 MiB more at 10,000 stacks). The outer SELECT also
-   * renames the frames back to `stacktrace`, the name every reader uses.
-   * Inside, that name would be an alias, and ClickHouse reads an alias
-   * before a column of the same name, which would break the WHERE that
-   * reads the column.
+   * names the frames `stacktrace`, the name every reader uses. Inside, that
+   * name would be an alias, and ClickHouse reads an alias before a column
+   * of the same name, which would break the WHERE that reads the column.
    *
    * GLOBAL IN: the samples' table is Distributed and sharded by profile, so
-   * one stack's samples are spread over the shards. The hashes are ranked
-   * once, across all shards, and the result is sent to each.
+   * one stack's samples are spread over the shards, and the stored stacks'
+   * is sharded by stack. The hashes are ranked once, across all shards, and
+   * the array is sent to each, as a set built on the server that runs the
+   * read (`GLOBAL IN (SELECT arrayJoin(...))`: a plain IN of the array is
+   * refused by ClickHouse's older analyzer as a double-distributed
+   * subquery).
    *
    * `value` is stored as Int128 in ClickHouse, so the sum is wrapped in
    * toFloat64 to keep the JSON output numeric (toFloat64OrZero would fail
@@ -2268,7 +2284,8 @@ export class ProfileAggregationService {
    */
   private static buildHeaviestStacksSelect(data: {
     request: FlamegraphRequest;
-    appendStackFilter: (statement: Statement) => void;
+    // Keeps only the stacks whose frames it holds (buildFunctionStackQuery); null keeps every stack.
+    framesFilter: Statement | null;
     withHash: boolean;
   }): Statement {
     const request: FlamegraphRequest = data.request;
@@ -2284,25 +2301,57 @@ export class ProfileAggregationService {
     }}`;
 
     ProfileAggregationService.appendSampleFilters(where, request);
-    data.appendStackFilter(where);
 
+    // 1. The heaviest hashes, ranked once for the whole read.
     const statement: Statement = SQL`
+      WITH (
+        SELECT groupArray(stacktraceHash)
+        FROM (
+          SELECT stacktraceHash
+          FROM ${ProfileAggregationService.TABLE_NAME}`;
+
+    statement.append(where);
+
+    /*
+     * A stack's frames filter only the first pass: every sample of a kept
+     * hash has its frames, carried or stored.
+     */
+    if (data.framesFilter) {
+      statement.append(` AND `);
+      ProfileAggregationService.appendFramesMatch({
+        statement,
+        projectId: request.projectId,
+        samplesWhere: where,
+        framesFilter: data.framesFilter,
+      });
+    }
+
+    statement.append(SQL`
+          GROUP BY stacktraceHash
+          ORDER BY toFloat64(sum(value)) DESC, stacktraceHash ASC
+          LIMIT ${{
+            type: TableColumnType.Number,
+            value: ProfileAggregationService.MAX_STACK_FETCH,
+          }}
+        )
+      ) AS heaviestStackHashes
       SELECT
-        stackFrames AS stacktrace,
+        if(empty(sampleStacks.stackFrames), storedStacks.storedFrames, sampleStacks.stackFrames) AS stacktrace,
         frameTypes,
         totalValue,
-        sampleCount`;
+        sampleCount`);
 
     if (data.withHash) {
       statement.append(`,
         stacktraceHash`);
     }
 
+    // 2. Those hashes' samples, and the frames stored for them.
     statement.append(SQL`
       FROM (
         SELECT
           stacktraceHash,
-          any(stacktrace) AS stackFrames,
+          anyIf(stacktrace, notEmpty(stacktrace)) AS stackFrames,
           frameTypes,
           toFloat64(sum(value)) AS totalValue,
           count() AS sampleCount
@@ -2311,20 +2360,21 @@ export class ProfileAggregationService {
     statement.append(where);
 
     statement.append(
-      SQL` AND stacktraceHash GLOBAL IN (SELECT stacktraceHash FROM ${ProfileAggregationService.TABLE_NAME}`,
+      ` AND stacktraceHash GLOBAL IN (SELECT arrayJoin(heaviestStackHashes))
+        GROUP BY stacktraceHash, frameTypes
+      ) AS sampleStacks
+      LEFT JOIN (`,
     );
 
-    statement.append(where);
+    statement.append(
+      ProfileAggregationService.buildStoredFramesSelect({
+        projectId: request.projectId,
+        stacktraceHashes: `SELECT arrayJoin(heaviestStackHashes)`,
+      }),
+    );
 
     statement.append(
-      SQL` GROUP BY stacktraceHash
-           ORDER BY toFloat64(sum(value)) DESC, stacktraceHash ASC
-           LIMIT ${{
-             type: TableColumnType.Number,
-             value: ProfileAggregationService.MAX_STACK_FETCH,
-           }})
-        GROUP BY stacktraceHash, frameTypes
-      )
+      SQL`) AS storedStacks USING (stacktraceHash)
       ORDER BY totalValue DESC, stacktraceHash ASC, frameTypes ASC
       LIMIT ${{
         type: TableColumnType.Number,
@@ -2333,6 +2383,59 @@ export class ProfileAggregationService {
     );
 
     return statement;
+  }
+
+  /*
+   * The frames stored for the stacks a subquery of their hashes names
+   * (ProfileStackV1, #12234), as rows of (stacktraceHash, storedFrames).
+   * Any row of a hash: they all hold its frames. A row past its
+   * retentionDate is read too, for the same reason; the samples' own
+   * retention filter decides what a read returns.
+   */
+  private static buildStoredFramesSelect(data: {
+    projectId: ObjectID;
+    // A SELECT of hashes, which only ever names arrays the statement holds.
+    stacktraceHashes: string;
+  }): Statement {
+    const statement: Statement = SQL`SELECT stacktraceHash, any(stacktrace) AS storedFrames FROM ${ProfileAggregationService.STACK_TABLE_NAME} WHERE projectId = ${{
+      type: TableColumnType.ObjectID,
+      value: data.projectId,
+    }} AND stacktraceHash GLOBAL IN (`;
+
+    statement.append(data.stacktraceHashes);
+    statement.append(`) GROUP BY stacktraceHash`);
+
+    return statement;
+  }
+
+  /*
+   * Whether a sample's stack's frames match a filter on `stacktrace`
+   * (framesFilter): its own frames, or, for a sample written without them
+   * (#12234), its stack's stored frames. Those are read only for the
+   * stacks of the samples `samplesWhere` keeps that carry no frames, so the
+   * read grows with its window, as the rest of it does, not with all the
+   * stacks the project has stored.
+   */
+  private static appendFramesMatch(data: {
+    statement: Statement;
+    projectId: ObjectID;
+    samplesWhere: Statement;
+    framesFilter: Statement;
+  }): void {
+    data.statement.append(`(`);
+    data.statement.append(data.framesFilter);
+    data.statement.append(
+      SQL` OR (empty(stacktrace) AND stacktraceHash GLOBAL IN (SELECT stacktraceHash FROM ${ProfileAggregationService.STACK_TABLE_NAME} WHERE projectId = ${{
+        type: TableColumnType.ObjectID,
+        value: data.projectId,
+      }} AND stacktraceHash GLOBAL IN (SELECT stacktraceHash FROM ${ProfileAggregationService.TABLE_NAME}`,
+    );
+    data.statement.append(data.samplesWhere);
+    data.statement.append(
+      ` AND empty(stacktrace) GROUP BY stacktraceHash) AND `,
+    );
+    data.statement.append(data.framesFilter);
+    data.statement.append(` GROUP BY stacktraceHash)))`);
   }
 
   /**
@@ -2360,29 +2463,23 @@ export class ProfileAggregationService {
     functionName: string,
     fileName: string,
   ): Statement {
-    // The function's filter goes into both passes (buildHeaviestStacksQuery).
+    // The function's filter keeps the stacks the first pass ranks (buildHeaviestStacksSelect).
+    const framesFilter: Statement = fileName
+      ? SQL`arrayExists(x -> (x = ${{
+          type: TableColumnType.Text,
+          value: `${functionName}@${fileName}`,
+        }} OR startsWith(x, ${{
+          type: TableColumnType.Text,
+          value: `${functionName}@${fileName}:`,
+        }})), stacktrace)`
+      : SQL`has(stacktrace, ${{
+          type: TableColumnType.Text,
+          value: functionName,
+        }})`;
+
     return ProfileAggregationService.buildHeaviestStacksQuery(
       request,
-      (statement: Statement): void => {
-        if (fileName) {
-          statement.append(
-            SQL` AND arrayExists(x -> (x = ${{
-              type: TableColumnType.Text,
-              value: `${functionName}@${fileName}`,
-            }} OR startsWith(x, ${{
-              type: TableColumnType.Text,
-              value: `${functionName}@${fileName}:`,
-            }})), stacktrace)`,
-          );
-        } else {
-          statement.append(
-            SQL` AND has(stacktrace, ${{
-              type: TableColumnType.Text,
-              value: functionName,
-            }})`,
-          );
-        }
-      },
+      framesFilter,
     );
   }
 
@@ -2424,10 +2521,13 @@ export class ProfileAggregationService {
    * service alone, read in the same two passes, ranked per service:
    *   1. the first pass groups the samples by (primaryEntityId,
    *      stacktraceHash) and keeps each service's heaviest MAX_STACK_FETCH
-   *      hashes (LIMIT ... BY primaryEntityId);
+   *      hashes (LIMIT ... BY primaryEntityId), as one array of (service,
+   *      hash) pairs (heaviestServiceStacks);
    *   2. the second reads only those (service, hash) pairs' samples,
    *      grouped by (primaryEntityId, stacktraceHash, frameTypes), each
-   *      stack's frames taken from any one of its samples.
+   *      stack's frames taken from any one of its samples that carries
+   *      them, or else from those stored for it (#12234), read for the
+   *      array's hashes.
    * The outer SELECT sorts once and keeps each service's MAX_STACK_FETCH
    * heaviest rows, as each service's own read cut them, ties sorted as that
    * read sorts them. It returns at most MAX_STACK_FETCH rows a service. A
@@ -2436,7 +2536,9 @@ export class ProfileAggregationService {
    *
    * The service column is named serviceId, a name no column of the table
    * has, so no alias is read in place of a column (see
-   * buildHeaviestStacksSelect for the frames' rename and for GLOBAL IN).
+   * buildHeaviestStacksSelect for the frames' name, the stored stacks and
+   * GLOBAL IN). The array holds at most PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES
+   * services' MAX_STACK_FETCH pairs, some 6 MB.
    */
   private static buildServiceStacksSelect(
     request: FlamegraphRequest,
@@ -2450,9 +2552,27 @@ export class ProfileAggregationService {
     ProfileAggregationService.appendSampleFilters(where, request);
 
     const statement: Statement = SQL`
+      WITH (
+        SELECT groupArray((primaryEntityId, stacktraceHash))
+        FROM (
+          SELECT primaryEntityId, stacktraceHash
+          FROM ${ProfileAggregationService.TABLE_NAME}`;
+
+    statement.append(where);
+
+    statement.append(
+      SQL`
+          GROUP BY primaryEntityId, stacktraceHash
+          ORDER BY toFloat64(sum(value)) DESC, stacktraceHash ASC
+          LIMIT ${{
+            type: TableColumnType.Number,
+            value: ProfileAggregationService.MAX_STACK_FETCH,
+          }} BY primaryEntityId
+        )
+      ) AS heaviestServiceStacks
       SELECT
         serviceId,
-        stackFrames AS stacktrace,
+        if(empty(sampleStacks.stackFrames), storedStacks.storedFrames, sampleStacks.stackFrames) AS stacktrace,
         frameTypes,
         totalValue,
         sampleCount,
@@ -2461,29 +2581,31 @@ export class ProfileAggregationService {
         SELECT
           primaryEntityId AS serviceId,
           stacktraceHash,
-          any(stacktrace) AS stackFrames,
+          anyIf(stacktrace, notEmpty(stacktrace)) AS stackFrames,
           frameTypes,
           toFloat64(sum(value)) AS totalValue,
           count() AS sampleCount
-        FROM ${ProfileAggregationService.TABLE_NAME}`;
-
-    statement.append(where);
-
-    statement.append(
-      SQL` AND (primaryEntityId, stacktraceHash) GLOBAL IN (SELECT primaryEntityId, stacktraceHash FROM ${ProfileAggregationService.TABLE_NAME}`,
+        FROM ${ProfileAggregationService.TABLE_NAME}`,
     );
 
     statement.append(where);
 
     statement.append(
-      SQL` GROUP BY primaryEntityId, stacktraceHash
-           ORDER BY toFloat64(sum(value)) DESC, stacktraceHash ASC
-           LIMIT ${{
-             type: TableColumnType.Number,
-             value: ProfileAggregationService.MAX_STACK_FETCH,
-           }} BY primaryEntityId)
+      ` AND (primaryEntityId, stacktraceHash) GLOBAL IN (SELECT tupleElement(heaviestServiceStack, 1), tupleElement(heaviestServiceStack, 2) FROM (SELECT arrayJoin(heaviestServiceStacks) AS heaviestServiceStack))
         GROUP BY primaryEntityId, stacktraceHash, frameTypes
-      )
+      ) AS sampleStacks
+      LEFT JOIN (`,
+    );
+
+    statement.append(
+      ProfileAggregationService.buildStoredFramesSelect({
+        projectId: request.projectId,
+        stacktraceHashes: `SELECT tupleElement(arrayJoin(heaviestServiceStacks), 2)`,
+      }),
+    );
+
+    statement.append(
+      SQL`) AS storedStacks USING (stacktraceHash)
       ORDER BY totalValue DESC, stacktraceHash ASC, frameTypes ASC
       LIMIT ${{
         type: TableColumnType.Number,
@@ -2534,22 +2656,17 @@ export class ProfileAggregationService {
    * read are those of the profiles the monitor's query matches (a GLOBAL IN
    * subquery on the Profile table: the two tables are Distributed and
    * shard on different keys), and only those taken around the window, so
-   * the read stays on the window's partitions.
+   * the read stays on the window's partitions. A sample written without its
+   * frames matches by its stack's stored frames (appendFramesMatch, #12234),
+   * looked up for the stacks of the samples around the window that carry
+   * none, whatever their profile.
    */
   private static buildStackShareQuery(request: StackShareRequest): Statement {
-    const statement: Statement = SQL`
-      SELECT
-        toFloat64(sumIf(value, arrayExists(x -> positionCaseInsensitiveUTF8(x, ${{
-          type: TableColumnType.Text,
-          value: request.frameText,
-        }}) > 0, stacktrace))) AS matchedValue,
-        toFloat64(sum(value)) AS windowTotal,
-        count() AS windowSampleCount
-      FROM ${ProfileAggregationService.TABLE_NAME}
-      WHERE projectId = ${{
-        type: TableColumnType.ObjectID,
-        value: request.projectId,
-      }}
+    // The samples taken around the window.
+    const around: Statement = SQL` WHERE projectId = ${{
+      type: TableColumnType.ObjectID,
+      value: request.projectId,
+    }}
         AND time >= ${{
           type: TableColumnType.Date,
           value: OneUptimeDate.addRemoveMinutes(
@@ -2564,11 +2681,36 @@ export class ProfileAggregationService {
             ProfileAggregationService.SAMPLE_TIME_SLACK_IN_MINUTES,
           ),
         }}
-        AND retentionDate >= now()
+        AND retentionDate >= now()`;
+
+    const statement: Statement = SQL`
+      SELECT
+        toFloat64(sumIf(value, `;
+
+    ProfileAggregationService.appendFramesMatch({
+      statement,
+      projectId: request.projectId,
+      samplesWhere: around,
+      framesFilter: SQL`arrayExists(x -> positionCaseInsensitiveUTF8(x, ${{
+        type: TableColumnType.Text,
+        value: request.frameText,
+      }}) > 0, stacktrace)`,
+    });
+
+    statement.append(SQL`)) AS matchedValue,
+        toFloat64(sum(value)) AS windowTotal,
+        count() AS windowSampleCount
+      FROM ${ProfileAggregationService.TABLE_NAME}`);
+
+    statement.append(around);
+
+    statement.append(
+      SQL`
         AND profileId GLOBAL IN (SELECT profileId FROM ${ProfileAggregationService.PROFILE_TABLE_NAME} WHERE projectId = ${{
           type: TableColumnType.ObjectID,
           value: request.projectId,
-        }} AND retentionDate >= now() `;
+        }} AND retentionDate >= now() `,
+    );
 
     statement.append(
       ProfileDatabaseService.statementGenerator.toWhereStatement(

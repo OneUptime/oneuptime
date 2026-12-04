@@ -442,16 +442,38 @@ describe("AddShiftReminderNotificationSettingsForUsers", () => {
       installReminderHarness(harness);
       OnCallShiftReminderRunner.resetMissingSettingsWarnings();
 
-      // The settings table the runner reads and the migration writes.
+      /*
+       * The settings table the runner reads and the migration writes. The
+       * sweep asks whether everybody it reminds has a row in one read
+       * (hasNotificationSetting, #12689), and counts each one it finds none
+       * for.
+       */
       jest
-        .spyOn(UserNotificationSettingService, "findOneBy")
+        .spyOn(UserNotificationSettingService, "findBy")
         .mockImplementation(((args: {
           query: JSONObject;
-        }): Promise<JSONObject | null> => {
+        }): Promise<Array<JSONObject>> => {
+          const named: Array<unknown> =
+            Object.values(
+              (
+                args.query["userId"] as unknown as {
+                  objectLiteralParameters: Record<string, Array<unknown>>;
+                }
+              ).objectLiteralParameters,
+            )[0] || [];
+
           return Promise.resolve(
-            store.has(settingKey(args.query as never))
-              ? ({ _id: "setting" } as JSONObject)
-              : null,
+            named
+              .filter((userId: unknown): boolean => {
+                return store.has(
+                  settingKey({ ...args.query, userId: userId } as never),
+                );
+              })
+              .map((userId: unknown): JSONObject => {
+                return {
+                  userId: new ObjectID(String(userId)),
+                } as unknown as JSONObject;
+              }),
           );
         }) as never);
       jest

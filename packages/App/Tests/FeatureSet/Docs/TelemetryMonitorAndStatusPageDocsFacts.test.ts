@@ -2686,8 +2686,16 @@ describe("the Profiles monitor's criteria", () => {
       readSource("Common/Server/Services/ProfileAggregationService.ts"),
     );
 
+    /*
+     * The stacks whose frames match, a sample's own or, written without
+     * them, its stack's stored frames (appendFramesMatch, #12234).
+     */
+    expect(query).toContain("SELECT toFloat64(sumIf(value, `;");
     expect(query).toContain(
-      "toFloat64(sumIf(value, arrayExists(x -> positionCaseInsensitiveUTF8(x, ${{ type: TableColumnType.Text, value: request.frameText, }}) > 0, stacktrace))) AS matchedValue, toFloat64(sum(value)) AS windowTotal,",
+      "framesFilter: SQL`arrayExists(x -> positionCaseInsensitiveUTF8(x, ${{ type: TableColumnType.Text, value: request.frameText, }}) > 0, stacktrace)`, });",
+    );
+    expect(query).toContain(
+      "statement.append(SQL`)) AS matchedValue, toFloat64(sum(value)) AS windowTotal,",
     );
     expect(oneLine(PROFILES)).toContain(
       "**Function Share (in %)** is the share of the window's time, from 0 to 100, that ran through the monitor's function: each stack with a frame that matches `functionName` counts once, whatever its depth, so the function's own code and everything it calls are both in it.",
@@ -3996,7 +4004,7 @@ describe("status page branding", () => {
 });
 
 describe("custom domain timings", () => {
-  it("unverified domains are checked every 15 minutes, as the page says", () => {
+  it("unverified domains are checked every 15 minutes in their first hour, as the page says", () => {
     expect(EVERY_FIFTEEN_MINUTE).toBe("*/15 * * * *");
     expect(
       oneLine(
@@ -4007,8 +4015,9 @@ describe("custom domain timings", () => {
     ).toContain(
       '"StatusPageCerts:VerifyCnameWhoseCnameisNotVerified", { schedule: IsDevelopment ? EVERY_FIFTEEN_MINUTE : EVERY_FIFTEEN_MINUTE,',
     );
+    // After the first hour, less often (CustomDomainCheckScheduleDocs, #12687).
     expect(BRANDING).toContain(
-      "OneUptime checks the CNAME record of every unverified domain every 15 minutes",
+      "OneUptime checks the CNAME record of every unverified domain and verifies yours as soon as it is live, whether or not you come back: every 15 minutes for the first hour after the domain is added,",
     );
   });
 

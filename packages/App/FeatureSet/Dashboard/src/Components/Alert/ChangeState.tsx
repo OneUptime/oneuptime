@@ -79,7 +79,21 @@ import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
 
 export interface ComponentProps {
   alertId: ObjectID;
-  onActionComplete: () => void;
+  /*
+   * What the page does after a state action. Awaited: when the page hands
+   * the header its states and timeline, this is the page reading the
+   * timeline again, and the header holds its buttons until it has (#12443).
+   */
+  onActionComplete: () => void | Promise<void>;
+  /*
+   * The project's alert states and this alert's state timeline, as the
+   * page read them (#12443). Handed down, the header reads neither itself -
+   * not as it mounts, not when refreshToken is bumped, not after its own
+   * state actions - and is drawn at once. Without them, as on its own, it
+   * reads both.
+   */
+  states?: Array<AlertState> | undefined;
+  stateTimeline?: Array<AlertStateTimeline> | undefined;
   eventNumber?: string | undefined;
   title?: string | undefined;
   eventStartsAt?: Date | undefined;
@@ -175,23 +189,34 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
    * Starts true: the header has nothing honest to show (no current state, no
    * actions) until its states and timeline arrive, so it holds a same-sized
    * placeholder rather than rendering a panel that changes shape a moment
-   * later.
+   * later. Handed them by the page, it has them already (#12443).
    */
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isLoading, setIsLoading] = useState<boolean>(
+    !(props.states && props.stateTimeline),
+  );
 
   const [alertNoteTemplates, setAlertNoteTemplates] = useState<
     AlertNoteTemplate[]
   >([]);
 
-  const [alertStates, setAlertStates] = useState<AlertState[]>([]);
+  const [ownAlertStates, setAlertStates] = useState<AlertState[]>([]);
 
   const [selectedAlertState, setSelectedAlertState] = useState<
     AlertState | undefined
   >(undefined);
 
-  const [alertStateTimelines, setAlertStateTimelines] = useState<
+  const [ownAlertStateTimelines, setAlertStateTimelines] = useState<
     AlertStateTimeline[]
   >([]);
+
+  // The page's, when it hands them down (#12443); else the header's own.
+  const isHandedDown: boolean = Boolean(props.states && props.stateTimeline);
+  const alertStates: AlertState[] =
+    props.states && props.stateTimeline ? props.states : ownAlertStates;
+  const alertStateTimelines: AlertStateTimeline[] =
+    props.states && props.stateTimeline
+      ? props.stateTimeline
+      : ownAlertStateTimelines;
 
   /*
    * Templates only fill the optional note in the state-change modal. A failed
@@ -302,6 +327,17 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
   };
 
   useEffect(() => {
+    /*
+     * Handed its states and timeline, the header reads only the note
+     * templates, and is drawn without waiting for them (#12443).
+     */
+    if (isHandedDown) {
+      fetchAlertNoteTemplates().catch(() => {
+        // Left out of the form: see fetchAlertNoteTemplates.
+      });
+      return;
+    }
+
     loadPage().catch((err: unknown) => {
       setError(API.getFriendlyMessage(err as Exception));
     });
@@ -323,6 +359,11 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
     }
 
     lastRefreshTokenRef.current = props.refreshToken;
+
+    // Handed down, the page reads it again itself and hands it down (#12443).
+    if (isHandedDown) {
+      return;
+    }
 
     fetchAlertStateTimelines().catch(() => {
       // Kept as it was: see above.
@@ -438,13 +479,20 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
         modelType: AlertStateTimeline,
       });
 
-      try {
-        await fetchAlertStateTimelines();
-      } catch (err: unknown) {
-        setError(API.getFriendlyMessage(err as Exception));
+      // Handed down, the page reads it again: onActionComplete, below.
+      if (!isHandedDown) {
+        try {
+          await fetchAlertStateTimelines();
+        } catch (err: unknown) {
+          setError(API.getFriendlyMessage(err as Exception));
+        }
       }
 
-      props.onActionComplete();
+      /*
+       * Waited for: handed down, Acknowledge stays held until the page's
+       * read again shows the alert acknowledged (#12443).
+       */
+      await props.onActionComplete();
 
       Toast.success(
         (translator.translateText("Alert acknowledged") as string) ||
@@ -755,7 +803,7 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
                     (translator.translateText("Severity updated") as string) ||
                       "Severity updated",
                   );
-                  props.onActionComplete();
+                  await props.onActionComplete();
                 },
               }
             : undefined
@@ -820,14 +868,17 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
           onSuccess={async (_model: AlertStateTimeline) => {
             setShowModal(false);
 
-            try {
-              // refetch timelines so the panel's duration and current state are fresh.
-              await fetchAlertStateTimelines();
-            } catch (err: unknown) {
-              setError(API.getFriendlyMessage(err as Exception));
+            // Handed down, the page reads it again: onActionComplete, below.
+            if (!isHandedDown) {
+              try {
+                // refetch timelines so the panel's duration and current state are fresh.
+                await fetchAlertStateTimelines();
+              } catch (err: unknown) {
+                setError(API.getFriendlyMessage(err as Exception));
+              }
             }
 
-            props.onActionComplete();
+            await props.onActionComplete();
           }}
           formProps={{
             name: "create-alert-state-timeline",

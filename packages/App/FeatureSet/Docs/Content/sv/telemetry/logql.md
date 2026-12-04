@@ -110,7 +110,7 @@ API:t besvarar rutterna i Lokis HTTP-API, med `GET` eller `POST`, under `/api/lo
 
 Tider är nanosekunder sedan 1970, Unix-sekunder eller RFC 3339, och ett intervall är timmen före `end` om inget annat sägs. En loggfråga svarar med `limit` rader, 100 som standard, de nyaste först om inte `direction=forward`. Svaren är i Lokis format, och fel är ren text, så som Loki skriver dem. `/loki/api/v1/status/buildinfo` svarar som en Loki 3-server.
 
-Svar på mätvärdesfrågor sparas i några sekunder. En mätvärdesfråga vars tid är nu, eller vars intervall slutar nu, beräknas högst en gång var 15:e sekund och delas av alla som ställer den och får läsa samma tjänster; ett intervall på mer än en timme beräknas högst var 30:e sekund, på mer än ett dygn var 45:e och på en vecka eller mer var 60:e. Därför delar de som tittar på en instrumentpanel ett svar, och dess nyaste punkt kan vara så många sekunder gammal. En mätvärdesfråga om en tidigare tid eller ett tidigare intervall svarar för exakt den tid den frågar om, och en loggfråga läser sina rader varje gång. Varje fråga räknas in i de 1 200 per minut.
+Svar på mätvärdesfrågor sparas i några sekunder. En mätvärdesfråga vars tid är nu, eller vars intervall slutar nu, beräknas högst en gång var 15:e sekund och delas av alla som ställer den och får läsa samma tjänster; ett intervall på mer än en timme beräknas högst var 30:e sekund, på mer än ett dygn var 45:e och på en vecka eller mer var 60:e. Därför delar de som tittar på en instrumentpanel ett svar, och dess nyaste punkt kan vara så många sekunder gammal. En mätvärdesfråga om en tidigare tid eller ett tidigare intervall svarar för exakt den tid den frågar om, och en loggfråga läser sina rader varje gång. En mätvärdesfråga som besvaras med ett sparat svar räknas in i de 12 000 anropen per minut, men inte i de 1 200.
 
 ## Gränser
 
@@ -125,7 +125,8 @@ Varje fråga är begränsad, så att en instrumentpanel med många paneler inte 
 | Punkter i en serie i en intervallfråga | 11 000 |
 | Loggar som en läsning ger tillbaka | 64 MB |
 | Tid som en läsning får ta | 30 sekunder |
-| Frågor som ett projekt får skicka varje minut | 1 200 |
+| Anrop som ett projekt får skicka varje minut | 12 000 |
+| Anrop varje minut som inte besvaras med ett sparat svar | 1 200 |
 
 En mätvärdesfråga vars pipeline bara är radfilter, som `sum(count_over_time({service_name="checkout"} |= "error" [5m]))`, räknas där loggarna finns, så den läser inga rader alls.
 
@@ -140,7 +141,7 @@ Väljaren hittar loggar utan att nämna ett värde, som `{service_name=~".*"}`. 
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Projektets instrumentpaneler och klienter skickade fler än 1 200 frågor till API:t den här minuten. Panelerna laddas igen nästa minut; uppdatera instrumentpanelerna mer sällan för att hålla dig under gränsen.
+Projektets instrumentpaneler och klienter skickade fler än 1 200 anrop den här minuten som inte besvarades med ett sparat svar, eller fler än 12 000 totalt. Panelerna laddas igen nästa minut; uppdatera instrumentpanelerna mer sällan för att hålla dig under gränsen.
 :::
 
 ## Nästa steg

@@ -56,7 +56,8 @@ import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
  *
  * Only the projects with something to report are visited (#12340). Most
  * have nothing on a given day: no telemetry in the week staging looks back
- * over, no active monitors, no usage left to report. Each page is asked
+ * over, no active monitors they may be billed for (#12607), no usage left
+ * to report. Each page is asked
  * first which of its projects have something (selectProjectsToVisit,
  * MeteredReportVisits), and the others are passed over: done, as a project
  * is once reported, without a payment provider or ClickHouse read of their

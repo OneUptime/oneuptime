@@ -61,13 +61,14 @@ import vm from "vm";
  *     shipped value derives; no Runner presents it - every Runner proves who
  *     it is with its own id and key;
  *   - outside the product's code, only the installation's own tools present
- *     it - `npm run doctor`, diagnose.sh and `npm run backup`'s report, with
- *     the ONEUPTIME_SECRET of the installation's own configuration,
- *     URI-encoded as the app presents and compares its own - to the doctor's
- *     POST and the backup run's alone, at an address of the server itself,
- *     never to HOST (CLUSTER_KEY_ROUTE_TOOL_CALLERS); nothing else there
- *     names the key's header but tests, documentation and a KEDA parameter
- *     nothing uses;
+ *     it - `npm run doctor`, diagnose.sh, `npm run backup`'s report and the
+ *     ingress's certificate fetch, with the ONEUPTIME_SECRET of the
+ *     installation's own configuration, URI-encoded as the app presents and
+ *     compares its own - to the doctor's POST, the backup run's and the
+ *     ingress's certificates alone, at an address of the installation
+ *     itself, never to HOST (CLUSTER_KEY_ROUTE_TOOL_CALLERS); nothing else
+ *     there names the key's header but tests, documentation and a KEDA
+ *     parameter nothing uses;
  *   - the check counts the different wrong keys a client sends
  *     (WrongClusterKeyLimit) in one place, after the key is compared and
  *     before the request is answered as right or wrong, and nothing else
@@ -682,7 +683,7 @@ describe("the routes that take the cluster key, and who calls them", () => {
         ).map((entry: ClusterKeyRouteCaller) => {
           return routeKey(entry.route);
         }),
-        // The installation's own tools on the server: the doctor's POST.
+        // The installation's own tools: the doctor's POST, the backup run's and the ingress's certificates.
         ...CLUSTER_KEY_ROUTE_TOOL_CALLERS.map(
           (entry: ClusterKeyRouteToolCaller): string => {
             return routeKey(entry.route);
@@ -870,7 +871,8 @@ describe("the routes that take the cluster key, and who calls them", () => {
 });
 
 /*
- * THE INSTALLATION'S OWN TOOLS PRESENT IT TO THE DOCTOR ALONE, ON THE SERVER.
+ * THE INSTALLATION'S OWN TOOLS PRESENT IT TO THEIR OWN ROUTES ALONE, AT THE
+ * INSTALLATION'S OWN ADDRESSES.
  *
  * `npm run doctor` (Scripts/Install/Doctor.js) on a Docker Compose host and
  * HelmChart/Public/diagnose.sh inside the app pod ask the app what is wrong
@@ -879,15 +881,18 @@ describe("the routes that take the cluster key, and who calls them", () => {
  * product's TypeScript and never see them, so these hold them at least as
  * strictly as the app's own callers: the key goes in the clusterkey header
  * of one POST, to the doctor's path - or, for `npm run backup`'s report
- * (#7026), the backup run's, with a body that says how the run went - at an
- * address of the server itself, in a request that follows no redirect -
- * never to HOST or any other address, never in a URL or a body - and to no
- * other route. It goes URI-encoded, as
+ * (#7026), the backup run's, with a body that says how the run went, or,
+ * for the ingress's certificate fetch (packages/Nginx/CertificateFetch.js,
+ * #12140), the certificates', with a body that names the set it copies - at
+ * an address of the installation itself (the server, or the app where the
+ * ingress proxies every request to), in a request that follows no redirect
+ * - never to HOST or any other address, never in a URL or a body - and to
+ * no other route. It goes URI-encoded, as
  * ClusterKeyAuthorization.getClusterKey() presents the app's own key and
  * isAcceptedClusterKey compares what it is sent: the key as written is
  * refused whenever encoding changes it (+ / = @ & %, a space, a letter
  * beyond ASCII), and Node's http will not send a letter beyond Latin-1 in a
- * header at all. App's Tests/ClusterKey/ClusterKeyToolsOverHttp runs both
+ * header at all. App's Tests/ClusterKey/ClusterKeyToolsOverHttp runs the
  * tools against that comparison. Nothing else outside the product's
  * TypeScript names the key's header, so a new script that presents it fails
  * here until it is listed and held to the same.
@@ -935,14 +940,36 @@ const DOCTOR_ROUTE_KEY: string =
 const BACKUP_RUN_ROUTE_KEY: string =
   'POST packages/App/API/AdminHealth.ts "/backup-run"';
 
+// The ingress asking for the TLS certificates nginx serves (#12140): the third.
+const INGRESS_CERTIFICATES_ROUTE_KEY: string =
+  'POST packages/App/API/IngressCertificates.ts "/certificates"';
+
 // The routes the installation's own tools call, and no others.
-const TOOL_ROUTE_KEYS: Array<string> = [DOCTOR_ROUTE_KEY, BACKUP_RUN_ROUTE_KEY];
+const TOOL_ROUTE_KEYS: Array<string> = [
+  DOCTOR_ROUTE_KEY,
+  BACKUP_RUN_ROUTE_KEY,
+  INGRESS_CERTIFICATES_ROUTE_KEY,
+];
 
 // How the key travels: URI-encoded with JavaScript's own function, as getClusterKey() encodes it.
 const URI_ENCODING: string = "encodeURIComponent";
 
-// Where App/Index.ts mounts AdminHealth's router.
-const ADMIN_HEALTH_MOUNT: string = "/api/admin/health";
+// Where App/Index.ts mounts the router of each file the tools' routes are in, as it imports and mounts it.
+const TOOL_ROUTE_MOUNTS: Record<
+  string,
+  { mount: string; imports: string; mounts: string }
+> = {
+  "packages/App/API/AdminHealth.ts": {
+    mount: "/api/admin/health",
+    imports: 'import AdminHealthAPI from "./API/AdminHealth";',
+    mounts: 'expressApp.use("/api/admin/health", AdminHealthAPI);',
+  },
+  "packages/App/API/IngressCertificates.ts": {
+    mount: "/api/ingress",
+    imports: 'import IngressCertificatesAPI from "./API/IngressCertificates";',
+    mounts: 'expressApp.use("/api/ingress", IngressCertificatesAPI);',
+  },
+};
 
 function textOf(relativePath: string): string {
   return fs.readFileSync(path.join(REPOSITORY_DIRECTORY, relativePath), "utf8");
@@ -1885,7 +1912,7 @@ function shippedValueCheckOfTool(
   ) as (value: unknown) => boolean;
 }
 
-describe("the installation's own tools present the key to the doctor alone, on the server", () => {
+describe("the installation's own tools present the key to their own routes alone, at the installation's own addresses", () => {
   const tools: Array<string> = CLUSTER_KEY_ROUTE_TOOL_CALLERS.map(
     (entry: ClusterKeyRouteToolCaller): string => {
       return entry.tool;
@@ -1934,7 +1961,7 @@ describe("the installation's own tools present the key to the doctor alone, on t
           : !isKedaAuthenticationUsed &&
               namesTheHeaderAsAKedaParameterAlone(relativePath, text)
             ? "a KEDA parameter nothing uses"
-            : "names the key's header: list it in CLUSTER_KEY_ROUTE_TOOL_CALLERS and hold it to the doctor's rules, or take the header out";
+            : "names the key's header: list it in CLUSTER_KEY_ROUTE_TOOL_CALLERS and hold it to the tools' rules, or take the header out";
     }
 
     // Guards the guard: the walk reads Scripts/ and HelmChart/, and finds every listed tool.
@@ -1952,7 +1979,7 @@ describe("the installation's own tools present the key to the doctor alone, on t
     ).toEqual([]);
   });
 
-  test("each tool presents the key only in the clusterkey header of one POST to the doctor's path, at an address of the server itself, following no redirect, read from the installation's own configuration and URI-encoded as the app presents and compares its own", () => {
+  test("each tool presents the key only in the clusterkey header of one POST to its route's path, at an address of the installation itself, following no redirect, read from the installation's own configuration and URI-encoded as the app presents and compares its own", () => {
     const problems: Record<string, Array<string>> = {};
     const expected: Record<string, Array<string>> = {};
 
@@ -1979,12 +2006,14 @@ describe("the installation's own tools present the key to the doctor alone, on t
 
   /*
    * #7588: diagnose.sh's pod script asks the app nothing when the pod's key
-   * is one the app refuses from every caller. It cannot import
-   * EnvironmentConfig, so it keeps a copy of isShippedSecretValue: run here
-   * beside the original, over the values this repository ships and keys an
-   * operator chooses, so the two never drift apart.
+   * is one the app refuses from every caller, nor does the ingress's
+   * certificate fetch, which copies the certificates from the database
+   * instead (#12140). Neither can import EnvironmentConfig, so each keeps a
+   * copy of isShippedSecretValue: run here beside the original, over the
+   * values this repository ships and keys an operator chooses, so the
+   * copies never drift apart from it.
    */
-  test("diagnose.sh's pod script holds back exactly the keys the app refuses, by EnvironmentConfig's own rule", () => {
+  test("diagnose.sh's pod script and the ingress's certificate fetch hold back exactly the keys the app refuses, by EnvironmentConfig's own rule", () => {
     const placeholders: Array<string> = textOf("config.example.env")
       .split("\n")
       .filter((line: string): boolean => {
@@ -2031,7 +2060,10 @@ describe("the installation's own tools present the key to the doctor alone, on t
       copies.map((entry: ClusterKeyRouteToolCaller): string => {
         return entry.tool;
       }),
-    ).toEqual(["HelmChart/Public/diagnose.sh"]);
+    ).toEqual([
+      "HelmChart/Public/diagnose.sh",
+      "packages/Nginx/CertificateFetch.js",
+    ]);
 
     for (const entry of copies) {
       const check: ((value: unknown) => boolean) | null =
@@ -2065,6 +2097,12 @@ describe("the installation's own tools present the key to the doctor alone, on t
           return entry.tool === "Scripts/Install/Doctor.js";
         },
       )!;
+    const ingress: ClusterKeyRouteToolCaller =
+      CLUSTER_KEY_ROUTE_TOOL_CALLERS.find(
+        (entry: ClusterKeyRouteToolCaller): boolean => {
+          return entry.tool === "packages/Nginx/CertificateFetch.js";
+        },
+      )!;
 
     const changed: (
       entry: ClusterKeyRouteToolCaller,
@@ -2086,6 +2124,81 @@ describe("the installation's own tools present the key to the doctor alone, on t
     test("as they are, they break none", () => {
       expect(problemsOfTool(diagnose)).toEqual([]);
       expect(problemsOfTool(doctor)).toEqual([]);
+      expect(problemsOfTool(ingress)).toEqual([]);
+    });
+
+    /*
+     * The ingress's certificate fetch (#12140) holds the key wherever the
+     * ingress runs, and asks the app with it every minute: each rule holds
+     * it too.
+     */
+    test("the ingress's certificate fetch following a redirect", () => {
+      expect(
+        problemsOfTool(
+          ingress,
+          changed(ingress, 'redirect: "manual",', 'redirect: "follow",'),
+        ),
+      ).toEqual(
+        expect.arrayContaining([
+          'its request is not a fetch that follows no redirect (fetch, redirect "follow")',
+        ]),
+      );
+    });
+
+    test("the ingress's certificate fetch asking for the certificates at the address OneUptime is served under", () => {
+      expect(
+        problemsOfTool(
+          ingress,
+          changed(
+            ingress,
+            'const appHost = process.env.SERVER_APP_HOSTNAME || "app";',
+            'const appHost = process.env.HOST || "app";',
+          ),
+        ),
+      ).toEqual(
+        expect.arrayContaining([
+          'appHost, of the address it calls, is declared as const appHost = process.env.HOST || "app";, not const appHost = process.env.SERVER_APP_HOSTNAME || "app";',
+        ]),
+      );
+    });
+
+    test("the ingress's certificate fetch presenting the key without asking whether the app refuses it", () => {
+      expect(
+        problemsOfTool(
+          ingress,
+          changed(ingress, "if (!isShippedSecretValue(secret)) {", "{"),
+        ),
+      ).toEqual(
+        expect.arrayContaining([
+          "it presents the key without asking isShippedSecretValue first: its request is not in the branch of an if whose condition holds !isShippedSecretValue(secret)",
+        ]),
+      );
+    });
+
+    test("the ingress's certificate fetch with a copy of the rule that lets a shipped value through", () => {
+      expect(
+        problemsOfTool(
+          ingress,
+          changed(ingress, '    trimmed === "secret" ||\n', ""),
+        ).join("\n"),
+      ).toContain(
+        "isShippedSecretValue, which it asks before the request, is declared as",
+      );
+    });
+
+    test("the ingress's certificate fetch sending the key in its body too", () => {
+      expect(
+        problemsOfTool(
+          ingress,
+          changed(
+            ingress,
+            "JSON.stringify({ set: set, etag: etag })",
+            "JSON.stringify({ set: set, etag: etag, key: secret })",
+          ),
+        ).join("\n"),
+      ).toContain(
+        "the key is used besides its header and the check before the request",
+      );
     });
 
     /*
@@ -2279,7 +2392,7 @@ describe("the installation's own tools present the key to the doctor alone, on t
     });
   });
 
-  test("the tools call the doctor's POST or the backup run's, and no other route that takes the key", () => {
+  test("the tools call the doctor's POST, the backup run's or the ingress's certificates, and no other route that takes the key", () => {
     // The tools' routes, which the route finder finds, and nothing else.
     for (const entry of CLUSTER_KEY_ROUTE_TOOL_CALLERS) {
       expect({
@@ -2311,6 +2424,20 @@ describe("the installation's own tools present the key to the doctor alone, on t
       }),
     ).toEqual(["Scripts/Install/BackupScriptRun.js"]);
 
+    // Only the ingress asks for the certificates nginx serves.
+    expect(
+      CLUSTER_KEY_ROUTE_TOOL_CALLERS.filter(
+        (entry: ClusterKeyRouteToolCaller): boolean => {
+          return (
+            `${entry.route.method} ${entry.route.file} ${entry.route.path}` ===
+            INGRESS_CERTIFICATES_ROUTE_KEY
+          );
+        },
+      ).map((entry: ClusterKeyRouteToolCaller): string => {
+        return entry.tool;
+      }),
+    ).toEqual(["packages/Nginx/CertificateFetch.js"]);
+
     for (const key of TOOL_ROUTE_KEYS) {
       expect(
         findClusterKeyRoutes().map((route: ClusterKeyRoute): string => {
@@ -2319,18 +2446,27 @@ describe("the installation's own tools present the key to the doctor alone, on t
       ).toContain(key);
     }
 
-    // At its path on the app: where App/Index.ts mounts AdminHealth's router, then the route's.
+    // At its path on the app: where App/Index.ts mounts its file's router, then the route's.
     const index: string = codeOf("packages/App/Index.ts");
 
-    expect(index).toContain('import AdminHealthAPI from "./API/AdminHealth";');
-    expect(index).toContain(
-      `expressApp.use("${ADMIN_HEALTH_MOUNT}", AdminHealthAPI);`,
-    );
+    for (const file of Object.keys(TOOL_ROUTE_MOUNTS)) {
+      expect({
+        file,
+        imports: index.includes(TOOL_ROUTE_MOUNTS[file]!.imports),
+      }).toEqual({ file, imports: true });
+      expect({
+        file,
+        mounts: index.includes(TOOL_ROUTE_MOUNTS[file]!.mounts),
+      }).toEqual({ file, mounts: true });
+    }
 
     for (const entry of CLUSTER_KEY_ROUTE_TOOL_CALLERS) {
+      const mounted: { mount: string } | undefined =
+        TOOL_ROUTE_MOUNTS[entry.route.file];
+
       expect({ tool: entry.tool, path: entry.path }).toEqual({
         tool: entry.tool,
-        path: `${ADMIN_HEALTH_MOUNT}${JSON.parse(entry.route.path) as string}`,
+        path: `${mounted ? mounted.mount : "(a file App/Index.ts mounts no router of)"}${JSON.parse(entry.route.path) as string}`,
       });
     }
 

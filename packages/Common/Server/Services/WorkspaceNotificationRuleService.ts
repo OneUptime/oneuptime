@@ -323,6 +323,15 @@ export interface WorkspaceMarkdownNotification {
     // Not posted in this channel (WorkspaceChannelToSkip).
     exceptChannel?: WorkspaceChannelToSkip | undefined;
     /*
+     * Posted only in the channels OneUptime created for the record, and
+     * not in the existing channels and chats its rules name: an alert its
+     * episode or incident moved (AlertStatesChange, #12682). A channel
+     * those rules name is not told once an alert: it hears of the move
+     * from the episode or incident that counts the alerts it moved, where
+     * a rule of theirs names it too.
+     */
+    onlyRecordChannels?: boolean | undefined;
+    /*
      * Which updates the message is (NotificationRuleUpdates): it is
      * posted only in the channels and chats whose rules want one of them.
      * Left out, wherever the record's messages go.
@@ -2198,8 +2207,9 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
    * message held back until its record's Created message is out
    * (WorkspaceCreatedMessageFirst), and one that is more than a line said
    * the same way everywhere - blocks appended, a post kept to edit, a
-   * channel left out, kinds of update, a mention, a line of its own for a
-   * workspace, or a caller told where it was posted.
+   * channel left out, only the record's own channels, kinds of update, a
+   * mention, a line of its own for a workspace, or a caller told where it
+   * was posted.
    *
    * Never throws: what cannot be read or posted for one record or channel
    * is logged, and the others are still told.
@@ -2475,6 +2485,7 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
       (options.appendMessageBlocks || []).length === 0 &&
       !options.keepPostsAs &&
       !options.exceptChannel &&
+      !options.onlyRecordChannels &&
       (options.updateKinds || []).length === 0 &&
       (options.alsoWantedUpdateKinds || []).length === 0 &&
       (options.notWantedUpdateKinds || []).length === 0 &&
@@ -2633,6 +2644,9 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
             data.workspaceNotification.alsoWantedUpdateKinds,
           notWantedUpdateKinds: data.workspaceNotification.notWantedUpdateKinds,
           mentioning: data.workspaceNotification.mentioning,
+          ...(data.workspaceNotification.onlyRecordChannels
+            ? { onlyRecordChannels: true }
+            : {}),
           post: post,
         });
 
@@ -2756,6 +2770,10 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
    * a rule wants one of them (NotificationRuleUpdates): a record's channel
    * when a rule it was created for does, an existing channel or chat when a
    * matching rule that names it does.
+   *
+   * One for the record's own channels only (onlyRecordChannels) goes to the
+   * channels OneUptime created for it, and its rules' existing channels and
+   * chats are not read for it.
    */
   @CaptureSpan()
   public async getMessageDestinations(data: {
@@ -2769,23 +2787,26 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
      * record's channel whose rules are not known has no rule to pass it.
      */
     onlyWhereRule?: ((rule: StoredRuleUpdates) => boolean) | undefined;
+    // Only the channels OneUptime created for the record (#12682).
+    onlyRecordChannels?: boolean | undefined;
     // The message these are for: what it read already is not read again.
     post?: WorkspacePostReads | undefined;
   }): Promise<Array<WorkspaceMessagePayload>> {
     const destinations: Array<WorkspaceMessagePayload> = [];
 
-    const existingChannels: Array<WorkspaceChannel> =
-      await this.getExistingChannelNamesBasedOnEventType({
-        projectId: data.projectId,
-        notificationRuleEventType: this.getNotificationRuleEventType(
-          data.notificationFor,
-        ),
-        workspaceType: data.workspaceType,
-        notificationFor: data.notificationFor,
-        updateKinds: data.updateKinds,
-        onlyWhereRule: data.onlyWhereRule,
-        post: data.post,
-      });
+    const existingChannels: Array<WorkspaceChannel> = data.onlyRecordChannels
+      ? []
+      : await this.getExistingChannelNamesBasedOnEventType({
+          projectId: data.projectId,
+          notificationRuleEventType: this.getNotificationRuleEventType(
+            data.notificationFor,
+          ),
+          workspaceType: data.workspaceType,
+          notificationFor: data.notificationFor,
+          updateKinds: data.updateKinds,
+          onlyWhereRule: data.onlyWhereRule,
+          post: data.post,
+        });
 
     const recordChannels: Array<WorkspaceChannel> =
       await this.getRecordChannelsWantingUpdate({
@@ -2820,18 +2841,19 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     }
 
     // Microsoft Teams chats (group / personal chats the OneUptime app was added to).
-    const existingChatIds: Array<string> =
-      await this.getExistingChatIdsBasedOnEventType({
-        projectId: data.projectId,
-        notificationRuleEventType: this.getNotificationRuleEventType(
-          data.notificationFor,
-        ),
-        workspaceType: data.workspaceType,
-        notificationFor: data.notificationFor,
-        updateKinds: data.updateKinds,
-        onlyWhereRule: data.onlyWhereRule,
-        post: data.post,
-      });
+    const existingChatIds: Array<string> = data.onlyRecordChannels
+      ? []
+      : await this.getExistingChatIdsBasedOnEventType({
+          projectId: data.projectId,
+          notificationRuleEventType: this.getNotificationRuleEventType(
+            data.notificationFor,
+          ),
+          workspaceType: data.workspaceType,
+          notificationFor: data.notificationFor,
+          updateKinds: data.updateKinds,
+          onlyWhereRule: data.onlyWhereRule,
+          post: data.post,
+        });
 
     for (const chatId of existingChatIds) {
       destinations.push({
@@ -2879,6 +2901,8 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
      * mention where either of two rules that post there asks for it.
      */
     mentioning?: boolean | undefined;
+    // Only the channels OneUptime created for the record (#12682).
+    onlyRecordChannels?: boolean | undefined;
     /*
      * The message these are for (WorkspacePostReads): each way of saying it
      * below is worked out from the rules, record and channels read once.
@@ -2891,6 +2915,7 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
         notificationFor: data.notificationFor,
         workspaceType: data.workspaceType,
         updateKinds: data.updateKinds,
+        ...(data.onlyRecordChannels ? { onlyRecordChannels: true } : {}),
         post: data.post,
       });
 

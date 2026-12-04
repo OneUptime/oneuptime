@@ -1,15 +1,16 @@
 import ObjectID from "../../Types/ObjectID";
+import HandedOverOwners from "../Utils/RecordCreatedFollowUp/HandedOverOwners";
+import GroupingRuleEpisodeAdditionsUtil, {
+  GroupingRuleEpisodeCreatedEntry,
+} from "../Utils/Episode/GroupingRuleEpisodeAdditions";
+import { OwnersToAssign } from "../Utils/Rules/OwnerRuleAssignment";
 import IncidentGroupingRule from "../../Models/DatabaseModels/IncidentGroupingRule";
 import Incident from "../../Models/DatabaseModels/Incident";
 import IncidentEpisode from "../../Models/DatabaseModels/IncidentEpisode";
 import CreateBy from "../Types/Database/CreateBy";
-import CreatedNotificationHold, {
-  OwnersAddedBy,
-} from "../Utils/Notification/CreatedNotificationHold";
 import IncidentEpisodeMember, {
   IncidentEpisodeMemberAddedBy,
 } from "../../Models/DatabaseModels/IncidentEpisodeMember";
-import IncidentEpisodeRoleMember from "../../Models/DatabaseModels/IncidentEpisodeRoleMember";
 import Label from "../../Models/DatabaseModels/Label";
 import OnCallDutyPolicy from "../../Models/DatabaseModels/OnCallDutyPolicy";
 import RuleRecordScope from "../Utils/Rules/RuleRecordScope";
@@ -31,15 +32,9 @@ import EpisodeMembersBatch from "../Utils/Episode/EpisodeMembersBatch";
 import EpisodeMembersAddedPost from "../Utils/Episode/EpisodeMembersAddedPost";
 import { CreatedRecordType } from "../Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
 import FeedPostLater from "../Utils/Feed/FeedPostLater";
-import IncidentEpisodeOwnerUserService from "./IncidentEpisodeOwnerUserService";
-import IncidentEpisodeOwnerTeamService from "./IncidentEpisodeOwnerTeamService";
-import IncidentEpisodeRoleMemberService from "./IncidentEpisodeRoleMemberService";
-import TeamMemberService from "./TeamMemberService";
 import MonitorService from "./MonitorService";
 import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
-import IncidentEpisodeFeedService from "./IncidentEpisodeFeedService";
-import { IncidentEpisodeFeedEventType } from "../../Models/DatabaseModels/IncidentEpisodeFeed";
-import { Green500, Red500 } from "../../Types/BrandColors";
+import { Red500 } from "../../Types/BrandColors";
 import IncidentFeedService from "./IncidentFeedService";
 import { IncidentFeedEventType } from "../../Models/DatabaseModels/IncidentFeed";
 import { getEpisodeNotOpenedFeedMarkdown } from "../Utils/Rules/GroupingRuleEpisodeNotOpened";
@@ -1660,177 +1655,45 @@ class IncidentGroupingEngineServiceClass {
       newEpisode.labels = episodeLabels;
     }
 
+    /*
+     * What the rule gives the episode beyond its row - its Episode Owners,
+     * its member role assignments and the "Episode Created by grouping
+     * rule" entry - is handed over with its create (#12693). The episode's
+     * own first steps add them, in this server or in its follow-up job when
+     * this server stops right after the create (RecordCreatedFollowUp).
+     * Added once the create had returned, a stop then lost them for good.
+     * The owners, told they were added as any owner is, are in before its
+     * owner and notification rules run (GroupingRuleEpisodeOwners).
+     */
+    const owners: OwnersToAssign =
+      await GroupingRuleEpisodeOwners.getOwnersToHandOver({
+        projectId: incident.projectId!,
+        users: rule.episodeOwnerUsers,
+        teams: rule.episodeOwnerTeams,
+        ruleName: rule.name || rule.id?.toString(),
+      });
+
     const createBy: CreateBy<IncidentEpisode> = {
       data: newEpisode,
+      miscDataProps: {
+        ...HandedOverOwners.toMiscDataProps({
+          userIds: owners.userIds,
+          teamIds: owners.teamIds,
+        }),
+        ...GroupingRuleEpisodeAdditionsUtil.toMiscDataProps({
+          memberRoles: GroupingRuleEpisodeAdditionsUtil.memberRolesOf(
+            rule.episodeMemberRoleAssignments,
+          ),
+          createdEntry: this.getCreatedByRuleEntry(incident, rule, groupingKey),
+        }),
+      },
       props: {
         isRoot: true,
       },
     };
 
-    /*
-     * The rule's Episode Owners are added once the episode exists, right
-     * after its create returns: its notification rules wait a moment for
-     * them before they are matched, so a rule that asks who owns an
-     * incident episode posts its "Episode Created"
-     * (WorkspaceRuleOwnersOnCreate, #11188). Told once they are in - also
-     * when the create fails.
-     */
-    CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
-
     try {
-      let createdEpisode: IncidentEpisode;
-
-      try {
-        createdEpisode = await IncidentEpisodeService.create(createBy);
-
-        /*
-         * The rule's Episode Owners become owners of the episode - only the
-         * project's own teams and members, as when owners are added by hand
-         * (see GroupingRuleEpisodeOwners). Each one added is notified like
-         * any owner.
-         */
-        if (createdEpisode.id) {
-          try {
-            await GroupingRuleEpisodeOwners.addOwnersToEpisode({
-              projectId: incident.projectId!,
-              episodeId: createdEpisode.id,
-              episodeIdColumn: "incidentEpisodeId",
-              ownerUserService: IncidentEpisodeOwnerUserService,
-              ownerTeamService: IncidentEpisodeOwnerTeamService,
-              users: rule.episodeOwnerUsers,
-              teams: rule.episodeOwnerTeams,
-              ruleName: rule.name || rule.id?.toString(),
-            });
-          } catch (ownerError) {
-            logger.error(
-              `Error adding the grouping rule's owners to episode ${createdEpisode.id.toString()}: ${ownerError}`,
-              { projectId: incident.projectId?.toString() } as LogAttributes,
-            );
-          }
-        }
-      } finally {
-        await CreatedNotificationHold.ownersAreIn(
-          createBy,
-          OwnersAddedBy.Caller,
-        );
-      }
-
-      // Add episode member role assignments from rule
-      if (
-        rule.episodeMemberRoleAssignments &&
-        rule.episodeMemberRoleAssignments.length > 0 &&
-        createdEpisode.id
-      ) {
-        for (const assignment of rule.episodeMemberRoleAssignments) {
-          if (!assignment.userId || !assignment.incidentRoleId) {
-            continue;
-          }
-          try {
-            // The rule can name a user who has since left the project.
-            if (
-              !(await TeamMemberService.isUserMemberOfProject({
-                projectId: incident.projectId!,
-                userId: new ObjectID(assignment.userId),
-              }))
-            ) {
-              continue;
-            }
-
-            const roleMember: IncidentEpisodeRoleMember =
-              new IncidentEpisodeRoleMember();
-            roleMember.projectId = incident.projectId!;
-            roleMember.incidentEpisodeId = createdEpisode.id;
-            roleMember.userId = new ObjectID(assignment.userId);
-            roleMember.incidentRoleId = new ObjectID(assignment.incidentRoleId);
-            await IncidentEpisodeRoleMemberService.create({
-              data: roleMember,
-              props: {
-                isRoot: true,
-              },
-            });
-          } catch (memberError) {
-            logger.error(
-              `Error adding member role assignment to episode: ${memberError}`,
-              { projectId: incident.projectId?.toString() } as LogAttributes,
-            );
-          }
-        }
-      }
-
-      // Add episode feed entry for episode creation
-      if (createdEpisode.id) {
-        const groupByParts: Array<string> = [];
-
-        if (rule.groupByMonitor) {
-          groupByParts.push("Monitor");
-        }
-        if (rule.groupBySeverity) {
-          groupByParts.push("Severity");
-        }
-        if (rule.groupByIncidentTitle) {
-          groupByParts.push("Incident Title");
-        }
-        if (rule.groupByIncidentLabels) {
-          groupByParts.push("Incident Labels");
-        }
-        if (rule.groupByMonitorLabels) {
-          groupByParts.push("Monitor Labels");
-        }
-        if (rule.groupByConnectedServices) {
-          groupByParts.push("Connected Services");
-        }
-
-        const groupByDescription: string =
-          groupByParts.length > 0
-            ? `Grouping by: ${groupByParts.join(", ")}`
-            : "Grouping all matching incidents together";
-        /*
-         * The rule's name is plain text, and so is the grouping key: it can
-         * hold the title the rule groups by. Both are placed as text
-         * (mdText). The key is not put in a code span: a "`" in the title
-         * would end the span early, a backslash cannot escape one there, and
-         * chat tools pass a code span's text on as it is. A sentence leaves
-         * a bare web address in it whole, so the link renderers make of an
-         * address in a title still opens it.
-         */
-        let moreInfo: string =
-          mdText`**Rule:** ${rule.name || "Unnamed Rule"}\n\n`.toString();
-        moreInfo += mdText`**Grouping Key:** ${this.getGroupingKeyToShow(incident, rule, groupingKey)}\n\n`;
-        moreInfo += mdText`**${groupByDescription}**`;
-
-        if (rule.enableTimeWindow && rule.timeWindowMinutes) {
-          moreInfo += mdText`\n\n**Time Window:** ${rule.timeWindowMinutes} minutes`;
-        }
-
-        const incidentsToOpenEpisode: number = getRecordsToOpenEpisode({
-          enabled: rule.enableMinimumIncidentCount,
-          count: rule.minimumIncidentCount,
-        });
-
-        if (incidentsToOpenEpisode > 1) {
-          moreInfo += mdText`\n\n**Opened once:** ${incidentsToOpenEpisode} matching incidents were ongoing`;
-        }
-
-        try {
-          await IncidentEpisodeFeedService.createIncidentEpisodeFeedItem({
-            incidentEpisodeId: createdEpisode.id,
-            projectId: incident.projectId!,
-            incidentEpisodeFeedEventType:
-              IncidentEpisodeFeedEventType.EpisodeCreated,
-            displayColor: Green500,
-            feedInfoInMarkdown:
-              mdText`**Episode Created** by grouping rule **${rule.name || "Unnamed Rule"}**`.toString(),
-            moreInformationInMarkdown: moreInfo,
-          });
-        } catch (feedError) {
-          logger.error(
-            `Error creating episode feed for episode creation: ${feedError}`,
-            { projectId: incident.projectId?.toString() } as LogAttributes,
-          );
-        }
-      }
-
-      return createdEpisode;
+      return await IncidentEpisodeService.create(createBy);
     } catch (error) {
       logger.error(
         `Error creating new episode for incident ${incident.id?.toString()} by grouping rule ${rule.id?.toString()}: ${error}`,
@@ -1847,6 +1710,76 @@ class IncidentGroupingEngineServiceClass {
 
       return null;
     }
+  }
+
+  /*
+   * The episode's "Episode Created by grouping rule" entry: the rule, its
+   * grouping key, how it groups and its window. Built before the create and
+   * handed over with it (GroupingRuleEpisodeAdditions), so the episode's own
+   * first steps write it, wherever they run.
+   */
+  private getCreatedByRuleEntry(
+    incident: Incident,
+    rule: IncidentGroupingRule,
+    groupingKey: string,
+  ): GroupingRuleEpisodeCreatedEntry {
+    const groupByParts: Array<string> = [];
+
+    if (rule.groupByMonitor) {
+      groupByParts.push("Monitor");
+    }
+    if (rule.groupBySeverity) {
+      groupByParts.push("Severity");
+    }
+    if (rule.groupByIncidentTitle) {
+      groupByParts.push("Incident Title");
+    }
+    if (rule.groupByIncidentLabels) {
+      groupByParts.push("Incident Labels");
+    }
+    if (rule.groupByMonitorLabels) {
+      groupByParts.push("Monitor Labels");
+    }
+    if (rule.groupByConnectedServices) {
+      groupByParts.push("Connected Services");
+    }
+
+    const groupByDescription: string =
+      groupByParts.length > 0
+        ? `Grouping by: ${groupByParts.join(", ")}`
+        : "Grouping all matching incidents together";
+    /*
+     * The rule's name is plain text, and so is the grouping key: it can
+     * hold the title the rule groups by. Both are placed as text
+     * (mdText). The key is not put in a code span: a "`" in the title
+     * would end the span early, a backslash cannot escape one there, and
+     * chat tools pass a code span's text on as it is. A sentence leaves
+     * a bare web address in it whole, so the link renderers make of an
+     * address in a title still opens it.
+     */
+    let moreInfo: string =
+      mdText`**Rule:** ${rule.name || "Unnamed Rule"}\n\n`.toString();
+    moreInfo += mdText`**Grouping Key:** ${this.getGroupingKeyToShow(incident, rule, groupingKey)}\n\n`;
+    moreInfo += mdText`**${groupByDescription}**`;
+
+    if (rule.enableTimeWindow && rule.timeWindowMinutes) {
+      moreInfo += mdText`\n\n**Time Window:** ${rule.timeWindowMinutes} minutes`;
+    }
+
+    const incidentsToOpenEpisode: number = getRecordsToOpenEpisode({
+      enabled: rule.enableMinimumIncidentCount,
+      count: rule.minimumIncidentCount,
+    });
+
+    if (incidentsToOpenEpisode > 1) {
+      moreInfo += mdText`\n\n**Opened once:** ${incidentsToOpenEpisode} matching incidents were ongoing`;
+    }
+
+    return {
+      feedInfoInMarkdown:
+        mdText`**Episode Created** by grouping rule **${rule.name || "Unnamed Rule"}**`.toString(),
+      moreInformationInMarkdown: moreInfo,
+    };
   }
 
   /*

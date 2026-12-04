@@ -72,6 +72,9 @@ jest.mock("../../../Server/Utils/Logger", () => {
 import CodeRepositoryUtil from "../../../Server/Utils/CodeRepository/CodeRepository";
 import Execute from "../../../Server/Utils/Execute";
 import LocalFile from "../../../Server/Utils/LocalFile";
+import { execFileSync } from "child_process";
+import fs from "fs";
+import os from "os";
 import path from "path";
 
 type MockedFn = ReturnType<typeof jest.fn>;
@@ -518,8 +521,12 @@ describe("CodeRepositoryUtil", () => {
       expect(lastCall().args).toEqual([
         "log",
         "--no-merges",
-        `--pretty=format:${RECORD}%an${UNIT}%ae${UNIT}%cI`,
+        "--pretty=format:%x1e%an%x1f%ae%x1f%cI",
         "--name-only",
+      ]);
+      // The arguments it exports, which the Home image's build gives git log.
+      expect(lastCall().args).toEqual([
+        ...CodeRepositoryUtil.COMMIT_AUTHORS_WITH_FILES_LOG_ARGUMENTS,
       ]);
     });
 
@@ -559,7 +566,7 @@ describe("CodeRepositoryUtil", () => {
       expect(lastCall().args).toEqual([
         "log",
         "--no-merges",
-        `--pretty=format:${RECORD}%an${UNIT}%ae${UNIT}%cI`,
+        "--pretty=format:%x1e%an%x1f%ae%x1f%cI",
         "--name-only",
         `${from}..${to}`,
         "--",
@@ -735,6 +742,89 @@ describe("CodeRepositoryUtil", () => {
           files: ["x.md"],
         },
       ]);
+    });
+
+    /*
+     * The Home image's build joins what git log printed for the commits a
+     * pull would bring to what it printed for the rest, a blank line between
+     * (packages/Home/Scripts/ReadBlogHistory.sh).
+     */
+    it("parses logs joined by blank lines as one, in their order", () => {
+      expect(
+        CodeRepositoryUtil.parseCommitAuthorsWithFiles(
+          `\n${RECORD}B${UNIT}b@example.com${UNIT}2026-01-07T10:00:00Z\ny.md\n\n` +
+            `${RECORD}A${UNIT}a@example.com${UNIT}2026-01-06T10:00:00Z\nx.md\n\n`,
+        ),
+      ).toEqual([
+        {
+          authorName: "B",
+          authorEmail: "b@example.com",
+          committedAt: "2026-01-07T10:00:00Z",
+          files: ["y.md"],
+        },
+        {
+          authorName: "A",
+          authorEmail: "a@example.com",
+          committedAt: "2026-01-06T10:00:00Z",
+          files: ["x.md"],
+        },
+      ]);
+      expect(CodeRepositoryUtil.parseCommitAuthorsWithFiles("\n")).toEqual([]);
+    });
+
+    // git, not a stand-in, writes the separators for %x1e and %x1f.
+    it("reads what git itself prints for the arguments", () => {
+      const repository: string = fs.mkdtempSync(
+        path.join(os.tmpdir(), "oneuptime-commit-authors-"),
+      );
+      const git: (args: Array<string>) => string = (
+        args: Array<string>,
+      ): string => {
+        return execFileSync("git", args, {
+          cwd: repository,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_CONFIG_GLOBAL: "/dev/null",
+            GIT_CEILING_DIRECTORIES: path.dirname(repository),
+            GIT_AUTHOR_NAME: "Ada Lovelace",
+            GIT_AUTHOR_EMAIL: "ada@example.com",
+            GIT_AUTHOR_DATE: "2026-01-05T10:00:00Z",
+            GIT_COMMITTER_NAME: "Ada Lovelace",
+            GIT_COMMITTER_EMAIL: "ada@example.com",
+            GIT_COMMITTER_DATE: "2026-01-05T10:00:00Z",
+          },
+        });
+      };
+
+      try {
+        git(["init", "-q", "."]);
+        fs.mkdirSync(path.join(repository, "posts", "a"), { recursive: true });
+        fs.writeFileSync(path.join(repository, "posts", "a", "README.md"), "");
+        fs.writeFileSync(path.join(repository, "Blogs.json"), "[]");
+        git(["add", "-A"]);
+        git(["commit", "-q", "--no-verify", "-m", "A post"]);
+
+        expect(
+          CodeRepositoryUtil.parseCommitAuthorsWithFiles(
+            git([
+              ...CodeRepositoryUtil.COMMIT_AUTHORS_WITH_FILES_LOG_ARGUMENTS,
+              "--",
+              "posts",
+            ]),
+          ),
+        ).toEqual([
+          {
+            authorName: "Ada Lovelace",
+            authorEmail: "ada@example.com",
+            committedAt: "2026-01-05T10:00:00+00:00",
+            files: ["posts/a/README.md"],
+          },
+        ]);
+      } finally {
+        fs.rmSync(repository, { recursive: true, force: true });
+      }
     });
   });
 

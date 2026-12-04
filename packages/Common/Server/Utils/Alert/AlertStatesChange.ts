@@ -12,6 +12,7 @@ import OneUptimeDate from "../../../Types/Date";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import FormTargetType from "../../../Types/Form/FormTargetType";
 import ObjectID from "../../../Types/ObjectID";
+import NotificationRuleUpdates from "../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import { WorkspaceLiveMessageAnnouncementRecordType } from "../../../Types/Workspace/WorkspaceLiveMessageKey";
 import AcknowledgedStateUtil from "../../../Utils/AcknowledgedState";
 import ArrayUtil from "../../../Utils/Array";
@@ -29,7 +30,9 @@ import AlertStateService from "../../Services/AlertStateService";
 import AlertStateTimelineService from "../../Services/AlertStateTimelineService";
 import FormSubmissionService from "../../Services/FormSubmissionService";
 import WorkspaceLiveMessageService from "../../Services/WorkspaceLiveMessageService";
-import WorkspaceNotificationRuleService from "../../Services/WorkspaceNotificationRuleService";
+import WorkspaceNotificationRuleService, {
+  WorkspaceMarkdownNotification,
+} from "../../Services/WorkspaceNotificationRuleService";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import InvestigationGrader from "../AI/SRE/InvestigationGrader";
 import FormFollowUp from "../Form/FormFollowUp";
@@ -68,19 +71,20 @@ import WorkspaceRecordAnnouncementCard from "../Workspace/LiveMessages/Workspace
  *     state, whose hooks run as for one alert's (the audit log, workflows,
  *     open dashboards, the monitors that raised them);
  *   - one INSERT of their feed entries, worded as an alert's own change
- *     words it, and posted nowhere: their episode or incident says so once,
- *     in its own channels;
+ *     words it, and posted to no channel the alerts share: their episode or
+ *     incident says how many moved, once, where it is posted (#12682);
  *   - the on-call policies that page again after an acknowledgement
  *     (OnCallAcknowledgementTimeout): their clocks started or stopped, with
  *     one read of their runs.
  *
  * What else follows an alert's move runs afterwards (followUp),
  * FOLLOW_UP_CONCURRENCY alerts at a time, and only for the alerts it
- * concerns, which one read each finds: its metrics and measurements worked
- * out again; the card its Slack or Microsoft Teams message shows; the people
+ * concerns, which one read each finds: its own channels - those OneUptime
+ * created for it - told of its move as its own move tells them, and at its
+ * last state archived (#12682); its metrics and measurements worked out
+ * again; the card its Slack or Microsoft Teams message shows; the people
  * following the form request it came from; OneUptime AI's grading of its
- * investigation, when the move resolves it; its own channels, archived at
- * its last state.
+ * investigation, when the move resolves it.
  *
  * An alert whose timeline is not as a move expects - no open row, more than
  * one, one dated after now, a state the project's list does not hold yet -
@@ -749,6 +753,13 @@ export default class AlertStatesChange {
       },
     );
 
+    // First, so a channel hears of the move as soon as it can. Never throws.
+    await this.tellOwnChannels({
+      projectId: data.projectId,
+      target: data.target,
+      alerts: data.moved,
+    });
+
     /*
      * Its metrics and measurements: a new row moves every anchor that
      * resolves against it, so they are worked out again, as the update of
@@ -792,13 +803,6 @@ export default class AlertStatesChange {
           target: data.target,
           alerts: data.moved,
         });
-      });
-    }
-
-    if (data.target.isLast) {
-      await this.archiveOwnChannels({
-        projectId: data.projectId,
-        alerts: data.moved,
       });
     }
   }
@@ -972,9 +976,31 @@ export default class AlertStatesChange {
     );
   }
 
-  // Each alert's own channels, at its last state: told it is resolved, then archived.
-  private static async archiveOwnChannels(data: {
+  /*
+   * AN ALERT'S OWN CHANNELS HEAR OF ITS MOVE (#12682).
+   *
+   * Each alert with channels of its own - those a rule with "Create a
+   * channel for each alert" opened for it - is told there of its move as
+   * its own move tells them: its state change, posted to those channels
+   * only (onlyRecordChannels), to each whose rule wants a state change; and
+   * at the project's last state the message they get before they are
+   * archived, then their archive. One alert's channel hears of that alert
+   * alone, so however many alerts move, no channel hears of more than one
+   * of them here.
+   *
+   * The existing channels and chats the alerts' rules name are not told:
+   * one that hears of every alert would hear a message for each. It hears
+   * of the move from the episode or incident that made it, whose own post
+   * says how many of its alerts moved with it - once.
+   *
+   * An alert that has moved on since - a monitor resolving it a moment
+   * later - is not told: its later change tells its channels, and this one
+   * is not posted after it. Never throws: an alert that cannot be told is
+   * logged, and the others are still told.
+   */
+  private static async tellOwnChannels(data: {
     projectId: ObjectID;
+    target: TargetState;
     alerts: Array<MovedAlert>;
   }): Promise<void> {
     await ArrayUtil.forEachWithConcurrency(
@@ -983,23 +1009,120 @@ export default class AlertStatesChange {
       }),
       FOLLOW_UP_CONCURRENCY,
       async (alert: MovedAlert): Promise<void> => {
-        await this.quietly(data.projectId, alert.alertId, () => {
-          return WorkspaceNotificationRuleService.archiveWorkspaceChannels({
+        if (
+          !(await this.isStillIn({
             projectId: data.projectId,
-            notificationFor: {
-              alertId: alert.alertId,
-            },
-            sendMessageBeforeArchiving: {
-              _type: "WorkspacePayloadMarkdown",
-              text: AlertStateTimelineService.getArchiveMessage({
-                alertNumberDisplay: alert.numberDisplay,
-                alertLink: alert.link,
-              }),
-            },
-          });
+            alertId: alert.alertId,
+            stateId: data.target.id,
+          }))
+        ) {
+          return;
+        }
+
+        await this.quietly(data.projectId, alert.alertId, () => {
+          return WorkspaceNotificationRuleService.sendWorkspaceMarkdownNotification(
+            this.getOwnChannelsMessage({
+              projectId: data.projectId,
+              target: data.target,
+              alert: alert,
+            }),
+          );
         });
+
+        // Archived once the move was posted in them, as its own move archives them.
+        if (data.target.isLast) {
+          await this.quietly(data.projectId, alert.alertId, () => {
+            return WorkspaceNotificationRuleService.archiveWorkspaceChannels({
+              projectId: data.projectId,
+              notificationFor: {
+                alertId: alert.alertId,
+              },
+              sendMessageBeforeArchiving: {
+                _type: "WorkspacePayloadMarkdown",
+                text: AlertStateTimelineService.getArchiveMessage({
+                  alertNumberDisplay: alert.numberDisplay,
+                  alertLink: alert.link,
+                }),
+              },
+            });
+          });
+        }
       },
     );
+  }
+
+  /*
+   * An alert's move, as its own channels are told of it: the line its own
+   * move posts, as OneUptime - nobody leads it - and the update it is for
+   * the rules that choose their updates (resolving it, or any other state
+   * change).
+   */
+  private static getOwnChannelsMessage(data: {
+    projectId: ObjectID;
+    target: TargetState;
+    alert: MovedAlert;
+  }): WorkspaceMarkdownNotification {
+    return {
+      projectId: data.projectId,
+      notificationFor: {
+        alertId: data.alert.alertId,
+      },
+      feedInfoInMarkdown: AlertStateTimelineService.getStateChangeFeedText({
+        stateEmoji: data.target.emoji,
+        alertNumberDisplay: data.alert.numberDisplay,
+        alertLink: data.alert.link,
+        stateName: data.target.name,
+        rootCause: undefined,
+      }).feedInfoInMarkdown,
+      workspaceNotification: {
+        sendWorkspaceNotification: true,
+        onlyRecordChannels: true,
+        updateKinds: [
+          NotificationRuleUpdates.getStateChangeKind({
+            isResolved: data.target.isResolved,
+            wasResolved: ResolvedStateUtil.isResolved({
+              list: StateListType.AlertState,
+              states: data.target.states,
+              stateId: data.alert.previousStateId,
+            }),
+          }),
+        ],
+      },
+    };
+  }
+
+  /*
+   * Whether the alert is in the state it was moved into still. False - and
+   * logged - when it cannot be read: its channels are not told then.
+   */
+  private static async isStillIn(data: {
+    projectId: ObjectID;
+    alertId: ObjectID;
+    stateId: ObjectID;
+  }): Promise<boolean> {
+    try {
+      const alert: Alert | null = await AlertService.findOneBy({
+        query: {
+          _id: data.alertId,
+          projectId: data.projectId,
+        },
+        select: {
+          currentAlertStateId: true,
+        },
+        props: { isRoot: true },
+      });
+
+      return Boolean(
+        alert?.currentAlertStateId &&
+          this.keyOf(alert.currentAlertStateId) === this.keyOf(data.stateId),
+      );
+    } catch (error) {
+      logger.error(
+        `Could not read whether alert ${data.alertId.toString()} is still in the state it was moved into, so its own channels are not told of the move: ${error}`,
+        this.logAttributesOf(data.projectId, data.alertId),
+      );
+      return false;
+    }
   }
 
   // Runs a follow-up: one that fails is logged, and never thrown.

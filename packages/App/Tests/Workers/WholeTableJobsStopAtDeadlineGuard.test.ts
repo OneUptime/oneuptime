@@ -87,8 +87,6 @@ const WHOLE_TABLE_JOBS_WITHOUT_A_DEADLINE: Record<string, string> = {
     "Daily, on hosted billing only: the projects whose subscription is past due, a few. A run cannot meet its next a day later.",
   "ee/Server/License/Jobs/ReportUserCount.ts":
     "Daily, on a self-hosted install: reads its own users, keyset-paged, to report its seat count to its license. One install's users, not every tenant's.",
-  "ee/Server/LicenseServer/Jobs/ReconcileInstanceUsage.ts":
-    "Hourly, on hosted billing only: every enterprise license (hundreds), each reconciled under its lock in a few queries; a run takes seconds. Left for a follow-up of #12154.",
   "ee/Server/LicenseServer/Jobs/SendLicenseNotificationEmails.ts":
     "Daily, on hosted billing only: every enterprise license (hundreds), to email the ones about to expire. A run cannot meet its next a day later.",
 };
@@ -350,7 +348,11 @@ function jobOf(file: string): ReadJob | undefined {
   });
 }
 
-// The jobs #12154 named, whose whole-table read may be in Common.
+/*
+ * The jobs #12154 named, whose whole-table read may be in Common, and the
+ * marketplace billing runs #12556 gave their deadline, whose reads are in
+ * the ee/ modules they call (checked where ee/ is checked out).
+ */
 const JOBS_THAT_STOP_AT_THEIR_DEADLINE: Array<string> = [
   "packages/App/FeatureSet/Workers/Jobs/TelemetryEntity/ComputeServiceDependencies.ts",
   "packages/App/FeatureSet/Workers/Jobs/OpenStack/RefreshCapacity.ts",
@@ -364,6 +366,9 @@ const JOBS_THAT_STOP_AT_THEIR_DEADLINE: Array<string> = [
   "packages/App/FeatureSet/Workers/Jobs/TelemetryUsage/DeleteOldTelemetryUsage.ts",
   "packages/App/FeatureSet/Workers/Jobs/VideoCall/KeepVideoCallSignInsAlive.ts",
   "packages/App/FeatureSet/Workers/Jobs/OnCallDutyPolicy/WeeklyReadinessDigest.ts",
+  "ee/Server/CloudMarketplace/Jobs/ReportMarketplaceUsage.ts",
+  "ee/Server/CloudMarketplace/Jobs/BillVercelMarketplace.ts",
+  "ee/Server/CloudMarketplace/Jobs/SyncMarketplacePurchases.ts",
 ];
 
 describe("a job that goes through a whole table stops at its deadline", () => {
@@ -419,20 +424,21 @@ describe("a job that goes through a whole table stops at its deadline", () => {
     }
   });
 
-  test.each(JOBS_THAT_STOP_AT_THEIR_DEADLINE)(
-    "%s takes its deadline, with a time limit of its own",
-    (file: string) => {
-      const job: ReadJob | undefined = jobOf(file);
+  test.each(
+    JOBS_THAT_STOP_AT_THEIR_DEADLINE.filter((file: string): boolean => {
+      return HAS_EE || !file.startsWith("ee/");
+    }),
+  )("%s takes its deadline, with a time limit of its own", (file: string) => {
+    const job: ReadJob | undefined = jobOf(file);
 
-      expect(job).toBeDefined();
-      expect(takesItsDeadline(job!)).toBe(true);
-      expect(
-        job!.runs.every((run: RunCall): boolean => {
-          return run.timeoutInMS;
-        }),
-      ).toBe(true);
-    },
-  );
+    expect(job).toBeDefined();
+    expect(takesItsDeadline(job!)).toBe(true);
+    expect(
+      job!.runs.every((run: RunCall): boolean => {
+        return run.timeoutInMS;
+      }),
+    ).toBe(true);
+  });
 });
 
 describe("the guard's reader", () => {

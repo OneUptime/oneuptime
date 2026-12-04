@@ -59,6 +59,8 @@ function onlySession(h: CloudHarness): AssumeRoleCall {
 function assertCleanAws(h: CloudHarness): void {
   assert.deepStrictEqual(h.aws.signatureFailures, []);
   assert.deepStrictEqual(h.aws.policyDenials, []);
+  // Every call asked for its protocol's format: XML for Query, JSON for JSON and REST.
+  assert.deepStrictEqual(h.aws.formatMismatches(), []);
 }
 
 // ---- App Runner ------------------------------------------------------------------------------

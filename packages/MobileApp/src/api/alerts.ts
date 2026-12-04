@@ -24,6 +24,11 @@ export async function fetchAlerts(
     resolvedOnly?: boolean;
     // The list's filters, asked of the server (api/recordFilters.ts).
     filter?: ListFilter;
+    /*
+     * The project's alert states, when the caller has them: read from
+     * the server otherwise.
+     */
+    states?: AlertState[];
   } = {},
 ): Promise<ListResponse<AlertItem>> {
   const {
@@ -32,6 +37,7 @@ export async function fetchAlerts(
     unresolvedOnly = false,
     resolvedOnly = false,
     filter,
+    states,
   } = options;
 
   const query: Record<string, unknown> = {};
@@ -42,11 +48,11 @@ export async function fetchAlerts(
      * open, flagged or not, so the project's states are read first.
      */
     query.currentAlertStateId = toStateIdsQuery(
-      getUnresolvedStateIds(await fetchAlertStates(projectId)),
+      getUnresolvedStateIds(states ?? (await fetchAlertStates(projectId))),
     );
   } else if (resolvedOnly && !unresolvedOnly) {
     query.currentAlertStateId = toStateIdsQuery(
-      getResolvedStateIds(await fetchAlertStates(projectId)),
+      getResolvedStateIds(states ?? (await fetchAlertStates(projectId))),
     );
   }
 

@@ -4,6 +4,7 @@ import MarketplaceSubscriptionStatus from "Common/Types/Marketplace/MarketplaceS
 import Sleep from "Common/Types/Sleep";
 import MarketplaceSubscriptionService from "Common/Server/Services/MarketplaceSubscriptionService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobRotation, { JobRun } from "Common/Server/Utils/JobRotation";
 import logger from "Common/Server/Utils/Logger";
 import MarketplaceAdapter, { MarketplaceStatus } from "./MarketplaceAdapter";
 import MarketplaceAdapters from "./MarketplaceAdapters";
@@ -20,9 +21,15 @@ import MarketplacePurchases from "./MarketplacePurchases";
  * than the retries, an EventBridge rule misconfigured - so a cancelled
  * purchase stops being served, and a reinstated one starts again, within a
  * day at the latest.
+ *
+ * The job's run starts no purchase once its deadline has passed, and its
+ * next run starts with the purchases this one did not reach (JobRotation,
+ * #12556), so every purchase is read within two runs at the latest. Called
+ * without a job's run (by a test, say), it reads every purchase in the
+ * order read, and keeps no place.
  */
 export default class MarketplacePurchaseSync {
-  public static async syncAll(): Promise<void> {
+  public static async syncAll(jobRun?: JobRun | undefined): Promise<void> {
     const purchases: Array<MarketplaceSubscription> =
       await MarketplaceSubscriptionService.findBy({
         query: {
@@ -38,19 +45,29 @@ export default class MarketplacePurchaseSync {
         props: { isRoot: true },
       });
 
-    for (const purchase of purchases) {
-      try {
-        await MarketplacePurchaseSync.syncPurchase(purchase);
-      } catch (err) {
+    await JobRotation.forEach({
+      jobName: jobRun?.jobName || "MarketplacePurchaseSync",
+      keepPlace: Boolean(jobRun),
+      deadline: jobRun?.deadline,
+      items: purchases,
+      getKey: (purchase: MarketplaceSubscription): string | undefined => {
+        return purchase.id?.toString();
+      },
+      work: async (purchase: MarketplaceSubscription): Promise<void> => {
+        try {
+          await MarketplacePurchaseSync.syncPurchase(purchase);
+        } finally {
+          // Every marketplace API rate-limits; a daily sweep has no hurry.
+          await Sleep.sleep(250);
+        }
+      },
+      onError: (purchase: MarketplaceSubscription, err: unknown): void => {
         logger.error(
           `Could not read marketplace purchase ${purchase.id?.toString()} (${purchase.marketplace}) back from the marketplace.`,
         );
         logger.error(err);
-      }
-
-      // Every marketplace API rate-limits; a daily sweep has no hurry.
-      await Sleep.sleep(250);
-    }
+      },
+    });
   }
 
   public static async syncPurchase(

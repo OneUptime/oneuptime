@@ -8,6 +8,7 @@ import Query from "Common/Server/Types/Database/Query";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import Select from "Common/Server/Types/Database/Select";
 import logger from "Common/Server/Utils/Logger";
+import ProjectsServedAgain from "Common/Server/Utils/Probe/ProjectsServedAgain";
 import type Stripe from "stripe";
 
 /*
@@ -319,6 +320,26 @@ export const ProjectSubscriptionStore: ProjectSubscriptionStoreType = {
     if (written) {
       // The new status applies to this server's next request at once.
       ProjectService.forgetCurrentPlan(data.subscription.projectId);
+
+      /*
+       * Active again after an inactive status: the project may be served
+       * again, and then the probe work its probes' claims set aside while it
+       * was not is made due now (ProjectsServedAgain, #12697). It was not
+       * served before this write, so it is resumed if it is served after.
+       * A move between two active statuses changes nothing.
+       */
+      if (
+        data.subscription.storedStatus &&
+        SubscriptionStatusUtil.isSubscriptionInactive(
+          data.subscription.storedStatus,
+        ) &&
+        SubscriptionStatusUtil.isSubscriptionActive(data.status)
+      ) {
+        await ProjectsServedAgain.resume({
+          projectIds: [data.subscription.projectId],
+          servedBefore: new Set(),
+        });
+      }
     }
 
     return written;

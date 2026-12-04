@@ -293,7 +293,16 @@ describe("the Monitor model says the same", () => {
       indexName(["monitorTemplateId"]),
       indexName(["networkAlertPolicyId"]),
       indexName(["currentMonitorStatusId"]),
-      indexName(["isOwnerNotifiedOfResourceCreation"]),
+      /*
+       * The monitors whose owners are still to be told of them, in the
+       * order the notify job reads its page in (#12215: built online by
+       * IndexOnlyRowsStillToNotify1809188880000, which dropped the flag's
+       * own @Index() it replaces).
+       */
+      indexName(
+        ["createdAt", "_id"],
+        '"isOwnerNotifiedOfResourceCreation" = false AND "deletedAt" IS NULL',
+      ),
       /*
        * The secret keys stored as written, which a request presenting one
        * finds its monitor by while a key may be stored so: partial since

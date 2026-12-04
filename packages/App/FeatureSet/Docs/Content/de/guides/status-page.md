@@ -75,7 +75,7 @@ Lassen Sie **DNS-Einrichtung** geöffnet und klicken Sie auf **Jetzt prüfen**. 
 - Unter **Benutzerdefinierte Domains** zeigt der **Status** der Domain **Zertifikat ausgestellt, wird automatisch erneuert.** Auch wenn sich die Seite schon öffnet, kann dort noch eine Weile **Kostenloses Zertifikat wird ausgestellt, meist innerhalb von 15 Minuten.** stehen.
 - Auf der **Startseite** markiert die Checkliste **Statusseite veröffentlichen** als erledigt: Der Schritt ist erledigt, sobald eine Statusseite einen Monitor zeigt. War es der letzte Schritt, ist die Checkliste verschwunden.
 
-Mehr ist nicht nötig: OneUptime erneuert das Zertifikat von selbst. Sobald die Domain aufgeführt ist, prüft OneUptime ihren CNAME-Eintrag alle 15 Minuten und verifiziert sie, wenn der Eintrag aktiv ist, auch wenn Sie **DNS-Einrichtung** schließen.
+Mehr ist nicht nötig: OneUptime erneuert das Zertifikat von selbst. Sobald die Domain aufgeführt ist, prüft OneUptime ihren CNAME-Eintrag alle 15 Minuten, später seltener, und verifiziert sie, wenn der Eintrag aktiv ist, auch wenn Sie **DNS-Einrichtung** schließen.
 
 ## Was schiefgehen kann
 

@@ -248,7 +248,9 @@ const SERVICES: Array<ServiceSteps> = [
       "ChannelMembersNotAddedNotice.noteAll":
         "who its new channels could not add - nobody, when it opened none",
       "OwnerRuleAssignment.addOwnersPickedOnCreate":
-        "the owners picked on its create form",
+        "the owners picked on its create form, or its grouping rule's Episode Owners (#12693)",
+      "GroupingRuleEpisodeAdditionsUtil.applyToAlertEpisode":
+        'the "Episode Created by grouping rule" entry its grouping rule handed over with the create (#12693)',
       "AlertEpisodeOwnerRuleEngineService.applyRulesToEpisode": "its owners",
       "AlertEpisodeLabelRuleEngineService.applyRulesToEpisode": "its labels",
       "AlertEpisodeOnCallRuleEngineService.applyRulesToEpisode":
@@ -299,7 +301,9 @@ const SERVICES: Array<ServiceSteps> = [
       "ChannelMembersNotAddedNotice.noteAll":
         "who its new channels could not add - nobody, when it opened none",
       "OwnerRuleAssignment.addOwnersPickedOnCreate":
-        "the owners picked on its create form",
+        "the owners picked on its create form, or its grouping rule's Episode Owners (#12693)",
+      "GroupingRuleEpisodeAdditionsUtil.applyToIncidentEpisode":
+        'the member roles and the "Episode Created by grouping rule" entry its grouping rule handed over with the create (#12693)',
       "IncidentEpisodeOwnerRuleEngineService.applyRulesToEpisode": "its owners",
       "IncidentEpisodeLabelRuleEngineService.applyRulesToEpisode": "its labels",
       "IncidentEpisodeOnCallRuleEngineService.applyRulesToEpisode":
