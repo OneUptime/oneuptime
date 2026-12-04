@@ -185,8 +185,7 @@ function officeShifts(skipDay?: string): Array<OnCallShift> {
       start: hours.start,
       end: hours.end,
       coverageSeconds: 8 * 3600,
-      override: null,
-    } as OnCallShift;
+    };
   });
 }
 
