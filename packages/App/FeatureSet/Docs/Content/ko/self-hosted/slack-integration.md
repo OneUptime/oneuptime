@@ -253,6 +253,18 @@ Slack이 돌려보냈는데 연결이 되지 않았다면, 시작한 Slack 페�
 | **"이 OneUptime 서버에는 Slack이 설정되어 있지 않습니다."** | `SLACK_APP_CLIENT_ID`와 `SLACK_APP_CLIENT_SECRET`을 설정하고([환경 변수](#환경-변수) 참고) OneUptime을 다시 시작하세요. |
 | **"OneUptime이 연결을 완료하지 못했습니다. 다시 시도하세요."** | Slack이 오류로 응답했거나, 마무리하는 동안 요청이나 쓰기가 실패했습니다. 어느 쪽인지는 OneUptime 서버 로그에 나옵니다. 다시 시도하고, 계속 발생하면 로그와 Slack 앱 설정을 확인하세요. |
 
+### When OneUptime Health says the Slack app does not work
+
+The Slack app's settings are the server's, so when they stop working, Slack stops working in every project at once. OneUptime checks them as Slack is used, and **OneUptime 상태** and **서버 설정** in the Admin Dashboard say what is wrong, with the fix. `npm run doctor` prints the same finding.
+
+| OneUptime Health says | What to do |
+| --- | --- |
+| OneUptime has refused Slack's requests: their signature does not match `SLACK_APP_SIGNING_SECRET` | Slack's requests have been refused for 10 minutes or more, and none was accepted since, so buttons, slash commands and events do nothing. Copy the **Signing Secret** from the app's **Basic Information** page again, set `SLACK_APP_SIGNING_SECRET`, and [apply the configuration](#구성-적용). The finding clears at the next request from Slack that matches. |
+| Slack has refused the Slack app's client ID or secret | Slack answered a connection with `invalid_client_id` or `bad_client_secret`, so no project can connect Slack and nobody can sign in with it. Copy the **Client ID** and **Client Secret** again (the new one, if you regenerated it), set `SLACK_APP_CLIENT_ID` and `SLACK_APP_CLIENT_SECRET`, and apply the configuration. The finding clears at the next connection that finishes. |
+| The Slack app is only partly set up | Some of the three settings are set and some are not. Set all three, as in [Environment variables](#환경-변수). |
+
+Until Slack sends the server a request, such as a button press, Server Setup says the app is not checked yet, and changing its settings starts the check again. A request with a missing, malformed or stale signature is refused as before and never counted.
+
 ### 기타 문제
 
 :::details Slack이 이벤트 요청 URL을 확인하지 못함

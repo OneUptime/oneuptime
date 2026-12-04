@@ -9,6 +9,13 @@ import ServerSendingStatusUtil, {
 import ServerSetUpProblem, {
   ServerSetUpProblemWords,
 } from "../ServerSending/ServerSetUpProblem";
+import WorkspaceAppHealthUtil, {
+  WORKSPACE_APP_GUIDES,
+  WORKSPACE_APPS_TITLE,
+  WorkspaceApp,
+  WorkspaceAppState,
+  WorkspaceAppStatus,
+} from "../Workspace/WorkspaceAppHealth";
 
 /*
  * WHAT A NEW SELF-HOSTED SERVER NEEDS, AND WHERE EACH STANDS.
@@ -22,7 +29,8 @@ import ServerSetUpProblem, {
  *   - required:    email, HTTPS, who can sign up;
  *   - recommended: SMS and calls, a probe that reports, backups, update
  *                  checks;
- *   - optional:    browser push, an LLM provider, single sign-on.
+ *   - optional:    browser push, the Slack and Microsoft Teams apps, an
+ *                  LLM provider, single sign-on.
  *
  * Whether each is done is worked out from the server's real state on every
  * read (Server/Utils/ServerSetup/ServerSetupChecklist reads the facts and
@@ -51,6 +59,7 @@ export enum ServerSetupCheckId {
   Backups = "backups",
   UpdateChecks = "update-checks",
   BrowserPush = "browser-push",
+  SlackAndMicrosoftTeams = "slack-and-microsoft-teams",
   AiProvider = "ai-provider",
   SingleSignOn = "single-sign-on",
 }
@@ -309,6 +318,19 @@ export const SERVER_SETUP_CHECKS: ReadonlyArray<ServerSetupCheckDefinition> = [
     tests: [ServerSendingChannel.Push],
   },
   {
+    /*
+     * The Slack and Microsoft Teams apps the server runs with (#12944):
+     * each has its own guide, which the row offers; Slack's is the
+     * catalogue's.
+     */
+    id: ServerSetupCheckId.SlackAndMicrosoftTeams,
+    tier: ServerSetupCheckTier.Optional,
+    title: WORKSPACE_APPS_TITLE,
+    guidePath: WORKSPACE_APP_GUIDES[WorkspaceApp.Slack].setUp,
+    choice: null,
+    tests: [],
+  },
+  {
     id: ServerSetupCheckId.AiProvider,
     tier: ServerSetupCheckTier.Optional,
     title: translationKey("LLM provider"),
@@ -430,6 +452,21 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
     ),
     [ServerSetupStatus.Done]: translationKey(
       "Set up: people can get alerts as browser notifications.",
+    ),
+  },
+  [ServerSetupCheckId.SlackAndMicrosoftTeams]: {
+    [ServerSetupStatus.NotSetUp]: translationKey(
+      "Not set up: let projects post incidents and alerts to Slack or Microsoft Teams, and act on them there.",
+    ),
+    [ServerSetupStatus.Untested]: translationKey(
+      "Set up, but not checked yet: OneUptime checks each app as it is used.",
+    ),
+    // Each app's problem is said under it, in OneUptime Health's words.
+    [ServerSetupStatus.Failing]: translationKey(
+      "Failing: an app this server runs with does not work in any project.",
+    ),
+    [ServerSetupStatus.Done]: translationKey(
+      "Set up, and working in every project.",
     ),
   },
   [ServerSetupCheckId.AiProvider]: {
@@ -558,6 +595,12 @@ export interface ServerSetupFacts {
    * admin turned it off, when no test push can go out either.
    */
   push?: ServerChannelStatus | undefined;
+  /*
+   * The Slack and Microsoft Teams apps the server runs with, each where it
+   * stands (Server/Utils/Workspace/WorkspaceAppHealthStatus, #12944).
+   * Neither set up when left out.
+   */
+  workspaceApps?: Array<WorkspaceAppStatus> | undefined;
   hasAiProvider: boolean;
   hasSingleSignOn: boolean;
   choices: ServerSetupChoices;
@@ -609,6 +652,12 @@ export interface ServerSetupCheckResult {
   installKind?: ServerInstallKind | undefined;
   // What made the last backup the check read, when it read one (Backups only).
   backupMadeBy?: ServerSetupBackupMadeBy | undefined;
+  /*
+   * Each app, where it stands and why it fails (Slack and Microsoft Teams
+   * only, #12944): what the row says under it, and OneUptime Health's
+   * findings. Left out by an older server.
+   */
+  workspaceApps?: Array<WorkspaceAppStatus> | undefined;
   /*
    * What else the check says, as the server wrote it: what is wrong with a
    * setting that leaves the check as it stands - GLOBAL_TWILIO_CALL_VOICE's
@@ -1264,6 +1313,47 @@ export default class ServerSetupChecklistUtil {
     });
   }
 
+  /*
+   * The Slack and Microsoft Teams apps the server runs with (#12944): not
+   * set up while neither is; failing while either is refused, or set up in
+   * part, since the first failure began; done once each that is set up has
+   * worked with the settings it runs with, and not checked yet until then.
+   * Optional: it never brings the Dashboard's card back.
+   */
+  private static evaluateWorkspaceApps(
+    facts: ServerSetupFacts,
+  ): ServerSetupCheckResult {
+    const apps: Array<WorkspaceAppStatus> = facts.workspaceApps || [];
+    const summary: { state: WorkspaceAppState; time: string | null } =
+      WorkspaceAppHealthUtil.summarize(apps);
+
+    let status: ServerSetupStatus = ServerSetupStatus.Done;
+
+    switch (summary.state) {
+      case WorkspaceAppState.NotSetUp:
+        status = ServerSetupStatus.NotSetUp;
+        break;
+      case WorkspaceAppState.Untested:
+        status = ServerSetupStatus.Untested;
+        break;
+      case WorkspaceAppState.Failing:
+        status = ServerSetupStatus.Failing;
+        break;
+      default:
+        status = ServerSetupStatus.Done;
+    }
+
+    return {
+      ...ServerSetupChecklistUtil.result({
+        id: ServerSetupCheckId.SlackAndMicrosoftTeams,
+        status: status,
+        facts: facts,
+        time: summary.time,
+      }),
+      workspaceApps: apps,
+    };
+  }
+
   // Every check, in the catalogue's order, as they stand at `now`.
   public static evaluate(
     facts: ServerSetupFacts,
@@ -1290,6 +1380,7 @@ export default class ServerSetupChecklistUtil {
       ServerSetupChecklistUtil.evaluateBackups(facts, now),
       ServerSetupChecklistUtil.evaluateUpdateChecks(facts),
       ServerSetupChecklistUtil.evaluatePush(facts),
+      ServerSetupChecklistUtil.evaluateWorkspaceApps(facts),
       ServerSetupChecklistUtil.evaluateYesNo({
         id: ServerSetupCheckId.AiProvider,
         isDone: facts.hasAiProvider,
@@ -1468,6 +1559,13 @@ export default class ServerSetupChecklistUtil {
                     ] as ServerSetupBackupMadeBy,
                   }
                 : {}),
+            }
+          : {}),
+        ...(id === ServerSetupCheckId.SlackAndMicrosoftTeams
+          ? {
+              workspaceApps: WorkspaceAppHealthUtil.parseStatuses(
+                row["workspaceApps"],
+              ),
             }
           : {}),
       });

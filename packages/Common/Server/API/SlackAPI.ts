@@ -77,6 +77,8 @@ import WorkspaceOAuthState, {
   WorkspaceOAuthStateRecord,
 } from "../Utils/Workspace/WorkspaceOAuthState";
 import WorkspaceOAuthCallbackAccess from "./WorkspaceOAuthCallbackAccess";
+import WorkspaceAppOutcomes from "../Utils/Workspace/WorkspaceAppOutcomes";
+import WorkspaceAppHealthUtil from "../../Types/Workspace/WorkspaceAppHealth";
 import ConnectCallback, {
   ConnectCallbackFinish,
   ConnectCallbackRefusal,
@@ -532,11 +534,28 @@ export default class SlackAPI {
     const body: JSONObject = response.data || {};
 
     if (body["ok"] !== true) {
+      /*
+       * A client ID or secret Slack does not take is the app's, not this
+       * person's: no project can connect Slack until it is fixed, and
+       * OneUptime Health says so (#12944).
+       */
+      const error: string = String(body["error"] || "");
+
+      if (WorkspaceAppHealthUtil.isSlackClientError(error)) {
+        void WorkspaceAppOutcomes.slackExchange({
+          isExchanged: false,
+          error: error,
+        });
+      }
+
       throw new ConnectCallbackRefusal(
         ConnectCallbackError.CouldNotFinish,
         `Slack refused the token request: ${String(body["error"] || "no reason given")}.`,
       );
     }
+
+    // Slack took the app's client ID and secret (#12944).
+    void WorkspaceAppOutcomes.slackExchange({ isExchanged: true });
 
     return body;
   }

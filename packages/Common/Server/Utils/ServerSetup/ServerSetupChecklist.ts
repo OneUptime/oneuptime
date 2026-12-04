@@ -19,6 +19,7 @@ import {
 import { getServerInstallKind } from "./ServerInstallKind";
 import { toServerEmailSettings } from "../ServerEmailSettings";
 import ServerSendingStatus from "../ServerSending/ServerSendingStatus";
+import WorkspaceAppHealthStatus from "../Workspace/WorkspaceAppHealthStatus";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import logger from "../Logger";
 import QueryHelper from "../../Types/Database/QueryHelper";
@@ -65,8 +66,10 @@ import ServerSetupChecklistUtil, {
  * switch, the global probes, the update check, the last backup - the
  * Enterprise Edition's, and the last run `npm run backup` told the server of
  * (GlobalConfig.backupScriptLastRun, #7026) - how the server was installed
- * (ServerInstallKind, #9378), VAPID keys, the global LLM providers and single
- * sign-on, and what admins chose (GlobalConfig.serverSetupChoices).
+ * (ServerInstallKind, #9378), VAPID keys, the Slack and Microsoft Teams apps
+ * the server runs with (WorkspaceAppHealthStatus, #12944), the global LLM
+ * providers and single sign-on, and what admins chose
+ * (GlobalConfig.serverSetupChoices).
  *
  * Every read is as OneUptime itself, and the answer is for master admins
  * only (GET /global-config/setup-checklist). `npm run doctor` (#6826) calls
@@ -83,6 +86,8 @@ export const SERVER_SETUP_CONFIG_SELECT: Select<GlobalConfig> = {
   updateCheckLastFailure: true,
   serverSetupChoices: true,
   backupScriptLastRun: true,
+  slackAppHealth: true,
+  microsoftTeamsAppHealth: true,
 };
 
 /*
@@ -334,6 +339,8 @@ export default class ServerSetupChecklist {
       installKind: getServerInstallKind(process.env),
       isBrowserPushSetUp: Boolean(VapidPublicKey && VapidPrivateKey),
       push: statusOf(ServerSendingChannel.Push),
+      // The Slack and Microsoft Teams apps the server runs with (#12944).
+      workspaceApps: WorkspaceAppHealthStatus.getStatusesFrom(config),
       hasAiProvider: hasAiProvider,
       hasSingleSignOn: hasSingleSignOn,
       choices: ServerSetupChecklistUtil.readChoices(config?.serverSetupChoices),

@@ -328,6 +328,18 @@ export const ROOT_ONLY_SERVER_ALERT_COLUMNS: ReadonlyArray<keyof Model> = [
 ];
 
 /*
+ * What the server remembers of its Slack and Microsoft Teams apps (#12944,
+ * Types/Workspace/WorkspaceAppHealth): written as Slack's requests are
+ * verified, as the Teams bot signs in and by the daily check, all as
+ * OneUptime itself (WorkspaceAppHealthStatus). Through the CRUD API a master
+ * admin could say an expired client secret works, and take away the finding
+ * that says it does not.
+ */
+export const ROOT_ONLY_WORKSPACE_APP_HEALTH_COLUMNS: ReadonlyArray<
+  keyof Model
+> = ["slackAppHealth", "microsoftTeamsAppHealth"];
+
+/*
  * The products switched off for every project (Types/Product/
  * ServerProducts), written only through Admin Dashboard > Settings >
  * Products' own route (ServerProducts), which keeps the list to products a
@@ -1733,6 +1745,38 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * Refuses a write of what the server remembers of its Slack and Microsoft
+   * Teams apps by anyone but OneUptime itself
+   * (ROOT_ONLY_WORKSPACE_APP_HEALTH_COLUMNS). An explicit null counts as a
+   * write.
+   */
+  public assertWorkspaceAppHealthWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_WORKSPACE_APP_HEALTH_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(
+      "OneUptime writes slackAppHealth and microsoftTeamsAppHealth as Slack and Microsoft Teams are used, so they cannot be changed.",
+    );
+  }
+
+  /*
    * Refuses a write of the server's products by anyone but OneUptime itself
    * (ROOT_ONLY_SERVER_PRODUCTS_COLUMNS): they are switched on Admin
    * Dashboard > Settings > Products, which says who switched them.
@@ -2485,6 +2529,10 @@ export class Service extends DatabaseService<Model> {
     );
     this.assertBackupScriptRunWrittenByRootOnly(createBy.data, createBy.props);
     this.assertServerAlertStateWrittenByRootOnly(createBy.data, createBy.props);
+    this.assertWorkspaceAppHealthWrittenByRootOnly(
+      createBy.data,
+      createBy.props,
+    );
     this.assertServerProductsWrittenByRootOnly(createBy.data, createBy.props);
     this.assertHelpAndSupportWrittenByRootOnly(createBy.data, createBy.props);
     this.assertMasterApiKeyWrittenByRootOnly(createBy.data, createBy.props);
@@ -2547,6 +2595,10 @@ export class Service extends DatabaseService<Model> {
     );
     this.assertBackupScriptRunWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertServerAlertStateWrittenByRootOnly(updateBy.data, updateBy.props);
+    this.assertWorkspaceAppHealthWrittenByRootOnly(
+      updateBy.data,
+      updateBy.props,
+    );
     this.assertServerProductsWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertHelpAndSupportWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertMasterApiKeyWrittenByRootOnly(updateBy.data, updateBy.props);

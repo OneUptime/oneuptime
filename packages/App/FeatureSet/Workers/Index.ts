@@ -223,6 +223,8 @@ import "./Jobs/WorkspaceNotificationSummary/SendSummary";
 
 // Microsoft Teams: save pinned / megaphoned channel messages as notes
 import "./Jobs/MicrosoftTeams/SyncReactionNotes";
+// Microsoft Teams: check once a day that the server's Teams app can still sign in
+import "./Jobs/MicrosoftTeams/CheckApp";
 import "./Jobs/WorkspaceUserGroup/SyncUserGroups";
 
 // Video calls: keep the sign-ins of connections made by signing in from expiring

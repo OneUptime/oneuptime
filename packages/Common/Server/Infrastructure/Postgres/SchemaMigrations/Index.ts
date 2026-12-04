@@ -1334,6 +1334,7 @@ import { IndexDataAssetLateTables1809189510000 } from "./1809189510000-IndexData
 import { AddProjectSenderSendingHealth1809311000000 } from "./1809311000000-AddProjectSenderSendingHealth";
 import { AddWorkspaceBrokenState1809311010000 } from "./1809311010000-AddWorkspaceBrokenState";
 import { AddCustomChannelDeliveryHealth1809311020000 } from "./1809311020000-AddCustomChannelDeliveryHealth";
+import { AddWorkspaceAppHealth1809311030000 } from "./1809311030000-AddWorkspaceAppHealth";
 
 export default [
   InitialMigration,
@@ -2672,4 +2673,5 @@ export default [
   AddProjectSenderSendingHealth1809311000000,
   AddWorkspaceBrokenState1809311010000,
   AddCustomChannelDeliveryHealth1809311020000,
+  AddWorkspaceAppHealth1809311030000,
 ];

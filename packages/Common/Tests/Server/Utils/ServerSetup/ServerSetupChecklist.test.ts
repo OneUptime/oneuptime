@@ -270,6 +270,9 @@ describe("what it reads", () => {
       "latestReleaseCheckedAt",
       "updateCheckLastFailure",
       "serverSetupChoices",
+      // The Slack and Microsoft Teams apps the server runs with (#12944).
+      "slackAppHealth",
+      "microsoftTeamsAppHealth",
     ]) {
       expect(call.select[column]).toBe(true);
     }
@@ -341,6 +344,8 @@ describe("what it reads", () => {
       [ServerSetupCheckId.Backups, ServerSetupStatus.Done],
       [ServerSetupCheckId.UpdateChecks, ServerSetupStatus.Done],
       [ServerSetupCheckId.BrowserPush, ServerSetupStatus.Done],
+      // Optional, and this server runs with neither app (#12944).
+      [ServerSetupCheckId.SlackAndMicrosoftTeams, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.AiProvider, ServerSetupStatus.Done],
       [ServerSetupCheckId.SingleSignOn, ServerSetupStatus.Done],
     ]);
@@ -531,7 +536,7 @@ describe("what it reads", () => {
     const answer: ServerSetupChecklistAnswer =
       await ServerSetupChecklist.getAnswer();
 
-    expect(answer.checks).toHaveLength(10);
+    expect(answer.checks).toHaveLength(11);
     expect(find(answer, ServerSetupCheckId.Email).status).toBe(
       ServerSetupStatus.Untested,
     );

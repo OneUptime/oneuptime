@@ -215,6 +215,12 @@ const EXTERNAL_CONSOLE_LABELS: Record<string, Array<string>> = {
     "Assignment required?",
     "Properties",
     "Users and groups",
+    /*
+     * What to do for each code Entra refuses the app's sign-in with (#12944):
+     * the app registration's Overview, and the switch that disables the app.
+     */
+    "Overview",
+    "Enabled for users to sign-in?",
   ],
   [TWILIO]: ["Account SID", "Auth Token"],
   [GITHUB]: [
@@ -305,6 +311,8 @@ const ADMIN_KEYS: Record<string, string> = {
   Disconnected: "common.disconnected",
   // The Health page, which says when several people sign in from one address.
   "OneUptime Health": "OneUptime Health",
+  // The setup page, which says when the Slack or Teams app stops working (#12944).
+  "Server Setup": "Server Setup",
   // Settings > Products: the products every project on the server offers (#6815).
   Products: "sideMenu.settingsProducts",
   "Monitoring and status pages": "Monitoring and status pages",
@@ -351,6 +359,9 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
     "Keep for at most",
     "Admin Dashboard → Settings → Server → Data Retention",
   ],
+  // Where the server says its Slack or Teams app stopped working (#12944).
+  [SLACK]: ["OneUptime Health", "Server Setup"],
+  [TEAMS]: ["OneUptime Health", "Server Setup"],
 };
 
 /*
