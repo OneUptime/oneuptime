@@ -6,6 +6,8 @@
 #   npm run restore -- <file>               that backup: a name in Backups, or a path
 #   npm run restore -- --no-safety-backup   without saving the current database first
 #   npm run restore -- --with-clickhouse    and the ClickHouse export beside the backup
+#   npm run restore -- --clickhouse-native-restore[=<destination>]
+#                                           and the native ClickHouse backup made with it
 #   npm run restore -- --rollback <file>    for the release that made it: npm run rollback's step
 #
 # Configure DATABASE_RESTORE_* in config.env (leaving DATABASE_RESTORE_PASSWORD
@@ -55,7 +57,11 @@
 #      views (Scripts/Install/BackupClickhouse.sh says why). It used to
 #      replace ClickHouse's tables one by one, through their Distributed
 #      tables and views, so aggregates came back counted more than once, and
-#      one that failed left ClickHouse partly restored.
+#      one that failed left ClickHouse partly restored. With
+#      --clickhouse-native-restore, or --with-clickhouse when the backup has
+#      no export but a native backup, the same from the native backup
+#      (#12902): from where backup.sh recorded it, else from
+#      CLICKHOUSE_BACKUP_DESTINATION.
 #   7. Brings the new database up to the OneUptime installed here: npm run
 #      migrate, in the app's image - the migrations the app runs when it
 #      starts, so it starts on the restored data with none left to run. It
@@ -116,16 +122,30 @@ fi
 . ./Scripts/Install/BackupClickhouse.sh
 
 WITH_CLICKHOUSE="${RESTORE_CLICKHOUSE:-false}"
+# What ClickHouse is restored from (#12902): the export beside the dump, or
+# the native backup made with it, at the destination given, else where its
+# record says, else CLICKHOUSE_BACKUP_DESTINATION.
+CLICKHOUSE_RESTORE_MODE="export"
+CLICKHOUSE_NATIVE_GIVEN=""
 SAFETY_BACKUP="true"
 ROLLBACK="false"
 DUMP_ARGUMENT=""
 for arg in "$@"; do
     case "$arg" in
         --with-clickhouse) WITH_CLICKHOUSE="true" ;;
+        --clickhouse-native-restore)
+            WITH_CLICKHOUSE="true"
+            CLICKHOUSE_RESTORE_MODE="native"
+            ;;
+        --clickhouse-native-restore=*)
+            WITH_CLICKHOUSE="true"
+            CLICKHOUSE_RESTORE_MODE="native"
+            CLICKHOUSE_NATIVE_GIVEN="${arg#--clickhouse-native-restore=}"
+            ;;
         --no-safety-backup) SAFETY_BACKUP="false" ;;
         --rollback) ROLLBACK="true" ;;
         -*)
-            echo "Restore aborted: restore.sh does not take $arg. It takes the backup to restore, --no-safety-backup, --with-clickhouse and --rollback. Nothing was changed." >&2
+            echo "Restore aborted: restore.sh does not take $arg. It takes the backup to restore, --no-safety-backup, --with-clickhouse, --clickhouse-native-restore and --rollback. Nothing was changed." >&2
             exit 1
             ;;
         *)
@@ -405,6 +425,9 @@ RESTORE_MAINTENANCE_DATABASE=""
 RESTORE_CLICKHOUSE_STATE=""
 RESTORE_CLICKHOUSE_VIEWS=""
 CLICKHOUSE_LIVE_EXISTS="0"
+# The native backup restored, and the database it holds (#12902).
+CLICKHOUSE_NATIVE_DESTINATION=""
+CLICKHOUSE_NATIVE_SOURCE=""
 
 restore_step() {
     RESTORE_STEP="$1"
@@ -651,8 +674,30 @@ if [ "$WITH_CLICKHOUSE" = "true" ]; then
     fi
 
     CLICKHOUSE_EXPORT_DIR="${CLICKHOUSE_RESTORE_DIRECTORY:-$RESTORE_FOLDER/$(backup_dump_clickhouse_folder "$DUMP_NAME")}"
+    CLICKHOUSE_NATIVE_RECORD="$CLICKHOUSE_EXPORT_DIR/native-backup.txt"
 
-    if ! backup_clickhouse_export_holds_tables "$CLICKHOUSE_EXPORT_DIR"; then
+    # A backup made with --clickhouse-native-backup has no export: its record says where it went.
+    if [ "$CLICKHOUSE_RESTORE_MODE" = "export" ] && ! backup_clickhouse_export_holds_tables "$CLICKHOUSE_EXPORT_DIR" && [ -f "$CLICKHOUSE_NATIVE_RECORD" ]; then
+        CLICKHOUSE_RESTORE_MODE="native"
+        echo "The backup has no ClickHouse export, but a native ClickHouse backup was made with it: that is the one restored."
+    fi
+
+    if [ "$CLICKHOUSE_RESTORE_MODE" = "native" ]; then
+        if ! CLICKHOUSE_NATIVE_DESTINATION="$(backup_clickhouse_restore_destination "$CLICKHOUSE_NATIVE_GIVEN" "${CLICKHOUSE_BACKUP_DESTINATION:-}" "$CLICKHOUSE_NATIVE_RECORD" "$DUMP_NAME")"; then
+            restore_fail "$CLICKHOUSE_NATIVE_DESTINATION"
+        fi
+
+        if [ "$CLICKHOUSE_NATIVE_DESTINATION" = "Null" ] || ! backup_clickhouse_is_destination "$CLICKHOUSE_NATIVE_DESTINATION"; then
+            restore_fail "$(backup_clickhouse_shown "$CLICKHOUSE_NATIVE_DESTINATION") is no ClickHouse backup to restore from: a native backup is at S3(...), Disk(...), File(...) or AzureBlobStorage(...), with no semicolons."
+        fi
+
+        # The database it holds: the one it was made of.
+        CLICKHOUSE_NATIVE_SOURCE="$(backup_clickhouse_record_value "$CLICKHOUSE_NATIVE_RECORD" database || printf '%s' "$CLICKHOUSE_DB")"
+
+        if ! backup_clickhouse_is_name "$CLICKHOUSE_NATIVE_SOURCE"; then
+            restore_fail "$CLICKHOUSE_NATIVE_RECORD names the database \"$CLICKHOUSE_NATIVE_SOURCE\", and restore.sh takes a name of letters, digits and _ only."
+        fi
+    elif ! backup_clickhouse_export_holds_tables "$CLICKHOUSE_EXPORT_DIR"; then
         restore_fail "There is no ClickHouse export beside the backup: $CLICKHOUSE_EXPORT_DIR holds none. npm run backup -- --with-clickhouse writes it with the dump. To restore the backup without ClickHouse, run the restore without --with-clickhouse."
     fi
 
@@ -668,7 +713,17 @@ if [ "$WITH_CLICKHOUSE" = "true" ]; then
         restore_fail "A ClickHouse database named $CLICKHOUSE_RESTORED or $CLICKHOUSE_SET_ASIDE is there already. Run the restore again."
     fi
 
-    echo "ClickHouse answers, and $CLICKHOUSE_EXPORT_DIR holds its export."
+    if [ "$CLICKHOUSE_RESTORE_MODE" = "native" ]; then
+        # A File backup is in ClickHouse's volume: it is there, or the restore stops before it starts.
+        if CLICKHOUSE_NATIVE_FOLDER="$(backup_clickhouse_file_folder "$CLICKHOUSE_NATIVE_DESTINATION")" &&
+            ! docker compose exec -T clickhouse test -f "$CLICKHOUSE_NATIVE_FOLDER/.backup" < /dev/null; then
+            restore_fail "There is no native ClickHouse backup at $CLICKHOUSE_NATIVE_DESTINATION: ClickHouse's $CLICKHOUSE_NATIVE_FOLDER holds none. See what is there with docker compose exec clickhouse ls /var/lib/clickhouse/backups"
+        fi
+
+        echo "ClickHouse answers, and restores from $(backup_clickhouse_shown "$CLICKHOUSE_NATIVE_DESTINATION")."
+    else
+        echo "ClickHouse answers, and $CLICKHOUSE_EXPORT_DIR holds its export."
+    fi
 fi
 
 SAFETY_NAME="$(backup_dump_name "$(backup_dump_now)" "$INSTALLED_VERSION" before-restore)"
@@ -684,7 +739,11 @@ if [ "$SAFETY_BACKUP" = "true" ]; then
 fi
 echo "  - The backup is restored into a new database, $RESTORED_DATABASE."
 if [ "$WITH_CLICKHOUSE" = "true" ]; then
-    echo "  - ClickHouse's tables are restored from the export beside the backup into a new ClickHouse database, $CLICKHOUSE_RESTORED, each table that holds rows once."
+    if [ "$CLICKHOUSE_RESTORE_MODE" = "native" ]; then
+        echo "  - ClickHouse's tables are restored from its native backup, $(backup_clickhouse_shown "$CLICKHOUSE_NATIVE_DESTINATION"), into a new ClickHouse database, $CLICKHOUSE_RESTORED, each table that holds rows once."
+    else
+        echo "  - ClickHouse's tables are restored from the export beside the backup into a new ClickHouse database, $CLICKHOUSE_RESTORED, each table that holds rows once."
+    fi
     if [ "$CLICKHOUSE_LIVE_EXISTS" = "1" ]; then
         echo "  - That takes the place of ClickHouse's $CLICKHOUSE_DB, which is kept as $CLICKHOUSE_SET_ASIDE, without its materialized views."
     else
@@ -818,8 +877,13 @@ if [ "$WITH_CLICKHOUSE" = "true" ]; then
     restore_step "Restoring ClickHouse into a new database, $CLICKHOUSE_RESTORED"
 
     RESTORE_CLICKHOUSE_STATE="restoring"
-    backup_clickhouse_restore_export "$CLICKHOUSE_EXPORT_DIR" "$CLICKHOUSE_RESTORED" ||
-        restore_fail "ClickHouse did not restore the export in $CLICKHOUSE_EXPORT_DIR: its error is above."
+    if [ "$CLICKHOUSE_RESTORE_MODE" = "native" ]; then
+        backup_clickhouse_native_restore "$CLICKHOUSE_NATIVE_DESTINATION" "$CLICKHOUSE_NATIVE_SOURCE" "$CLICKHOUSE_RESTORED" ||
+            restore_fail "ClickHouse did not restore its native backup $(backup_clickhouse_shown "$CLICKHOUSE_NATIVE_DESTINATION"): its error is above."
+    else
+        backup_clickhouse_restore_export "$CLICKHOUSE_EXPORT_DIR" "$CLICKHOUSE_RESTORED" ||
+            restore_fail "ClickHouse did not restore the export in $CLICKHOUSE_EXPORT_DIR: its error is above."
+    fi
 
     restore_step "Switching ClickHouse's $CLICKHOUSE_DB to the restored database"
 
@@ -995,11 +1059,17 @@ fi
 if [ "$RESTORE_CLICKHOUSE_STATE" = "switched" ]; then
     rm -f "$RESTORE_CLICKHOUSE_VIEWS"
 
+    if [ "$CLICKHOUSE_RESTORE_MODE" = "native" ]; then
+        CLICKHOUSE_RESTORED_FROM="the native backup $(backup_clickhouse_shown "$CLICKHOUSE_NATIVE_DESTINATION")"
+    else
+        CLICKHOUSE_RESTORED_FROM="the export $(basename "$CLICKHOUSE_EXPORT_DIR")"
+    fi
+
     if [ "$CLICKHOUSE_LIVE_EXISTS" = "1" ]; then
-        echo "ClickHouse's $CLICKHOUSE_DB holds the export $(basename "$CLICKHOUSE_EXPORT_DIR"). Its database from before the restore is kept as $CLICKHOUSE_SET_ASIDE, without its materialized views. Once you are satisfied with the restored data, drop it:"
+        echo "ClickHouse's $CLICKHOUSE_DB holds $CLICKHOUSE_RESTORED_FROM. Its database from before the restore is kept as $CLICKHOUSE_SET_ASIDE, without its materialized views. Once you are satisfied with the restored data, drop it:"
         echo "  $(restore_clickhouse_command "DROP DATABASE \`$CLICKHOUSE_SET_ASIDE\` SYNC")"
     else
-        echo "ClickHouse's $CLICKHOUSE_DB holds the export $(basename "$CLICKHOUSE_EXPORT_DIR")."
+        echo "ClickHouse's $CLICKHOUSE_DB holds $CLICKHOUSE_RESTORED_FROM."
     fi
 fi
 if [ "$KEY_CHECK_STATUS" -eq 0 ]; then

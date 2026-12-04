@@ -161,7 +161,8 @@ jobs:
       # added a table, and a step that fails leaves the database as it was.
       # backup.sh and restore.sh --with-clickhouse run against ClickHouse as
       # docker-compose.base.yml runs it (ClickhouseBackupRuntime.test.js):
-      # each table once, aggregates counted once, a failure leaving it as it was.
+      # each table once, aggregates counted once, a failure leaving it as it was;
+      # and its native backup to File(...) and restore, the same way.
       #
       # RUN_NODE_HEAP_CONTAINER_TESTS runs the Node.js images' heap rule
       # (NodeImageHeapLimit.test.js) in node:26-alpine3.24 containers with

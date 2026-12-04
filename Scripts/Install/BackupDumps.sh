@@ -355,7 +355,8 @@ backup_dumps_have_room() {
 
 # Deletes from <folder> the dumps made more than <days> days before the dump
 # <kept> - by the days they were made on, in UTC - with the ClickHouse export
-# folder of each (clickhouse-<the same name>), and what a run stopped that
+# folder of each (clickhouse-<the same name>) and the native ClickHouse
+# backup it records in ClickHouse's volume, and what a run stopped that
 # long ago left (<name>.partial, clickhouse-<the same name>.partial). Never
 # <kept>, and never a file backup.sh did not name. Says what it deleted.
 backup_dumps_prune() {
@@ -391,6 +392,12 @@ backup_dumps_prune() {
         echo "Deleted $name: from more than BACKUP_KEEP_DAYS ($days) days before this backup."
 
         export_folder="$folder/$(backup_dump_clickhouse_folder "$dump")"
+
+        # Its native ClickHouse backup, when one was made in ClickHouse's own
+        # volume (#12902): backup.sh sources Scripts/Install/BackupClickhouse.sh.
+        if [ "$name" = "$dump" ] && declare -F backup_clickhouse_forget > /dev/null; then
+            backup_clickhouse_forget "$export_folder"
+        fi
 
         if [ "$name" = "$dump" ] && [ -d "$export_folder" ]; then
             if rm -rf -- "$export_folder"; then

@@ -247,7 +247,13 @@ sets it aside as `<database>_old_<time>` and switches, before `npm run
 migrate`; each step that fails, before or after the switch, leaves
 ClickHouse's database as it was, or says how to put it back. Security
 Events' vaults are listed in both the script and `AnalyticsTableName.ts`, and
-a test fails when the two lists differ.
+a test fails when the two lists differ. The native backup
+(`--clickhouse-native-backup`, #12902) goes to `clickhouse-client` on its
+standard input, runs in the background and is followed in `system.backups`;
+an S3 destination's keys are on no command line and hidden in what ClickHouse
+answers; the record beside the dump says where it went, and
+`restore.sh --clickhouse-native-restore` restores it beside ClickHouse's
+database, then switches, as it restores an export.
 
 The scripts and the library are also checked with `bash -n`, and with
 `shellcheck` when it is on PATH (skipped, not failed, when it is not).
@@ -284,7 +290,11 @@ After ClickHouse restarts, a new row is counted once. A restore whose
 migration fails leaves ClickHouse's database as it was. `docker compose exec
 ... clickhouse` runs in the ClickHouse container; the stubbed `npm run
 migrate` makes the Distributed tables, views and vaults. ClickHouse's password
-is never on a command line.
+is never on a command line. `backup.sh
+--clickhouse-native-backup=File('clickhouse-{BACKUP}/')`, in ClickHouse's own
+volume, and `restore.sh --clickhouse-native-restore` give back the same, and a
+native backup to S3 that ClickHouse cannot make says why with no key in its
+output or on a command line (#12902).
 
 ### `ComposeDataStorePorts.test.js`
 

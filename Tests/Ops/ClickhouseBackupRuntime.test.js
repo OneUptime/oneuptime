@@ -1,8 +1,8 @@
 "use strict";
 
 /**
- * backup.sh --with-clickhouse and restore.sh --with-clickhouse against a real
- * ClickHouse (#12901, #12909).
+ * backup.sh --with-clickhouse and restore.sh --with-clickhouse, and ClickHouse's
+ * native backup and restore, against a real ClickHouse (#12901, #12902, #12909).
  *
  * OneUptime keeps a model's rows in ClickHouse in a <Table>Local table, reads
  * and writes them through a <Table> Distributed table over it, and an
@@ -24,6 +24,12 @@
  * once: the database the restore set aside holds no view that would write
  * into the restored tables too. A restore whose migration fails leaves
  * ClickHouse as it was.
+ *
+ * backup.sh --clickhouse-native-backup=File('clickhouse-{BACKUP}/') - the
+ * destination the docs give, which ClickHouse writes in its own volume - and
+ * restore.sh --clickhouse-native-restore must do the same (#12902). A native
+ * backup to S3 that ClickHouse cannot make says why with no key in it, and
+ * puts none on a command line.
  *
  * What the scripts ask of Docker Compose is stubbed, as in
  * RestoreRuntime.test.js, against a throwaway postgres:15: `docker compose
@@ -91,6 +97,16 @@ INSERT INTO oneuptime.LogItemV3Local SELECT 'project-0', 'INFO', toDateTime('202
 INSERT INTO oneuptime.MetricItemV1Local SELECT 'project-1', 'cpu', toDateTime('2026-11-20 00:00:00') + number * 60, 2.5 FROM numbers(300);
 TRUNCATE TABLE oneuptime.SecurityUserVaultV1Local;
 `;
+
+// The Distributed tables npm run migrate makes.
+const DISTRIBUTED_TABLES = [
+  "LogCountBaseline",
+  "LogItemV3",
+  "MetricDailySum",
+  "MetricItemV1",
+  "SecurityAddressVaultV1",
+  "SecurityUserVaultV1",
+];
 
 // The rows of every Local table, and what each aggregate holds, as numbers.
 const STATE = `
@@ -174,7 +190,7 @@ function composeClickhouse(settings) {
 }
 
 describeRuntime(
-  "backup.sh and restore.sh --with-clickhouse against a real ClickHouse (#12901, #12909)",
+  "backup.sh and restore.sh's ClickHouse parts against a real ClickHouse (#12901, #12902, #12909)",
   () => {
     const name = `oneuptime-ops-chbackup-${process.pid}-${crypto
       .randomBytes(3)
@@ -251,6 +267,13 @@ describeRuntime(
     function views() {
       return clickhouse(
         "SELECT concat(database, '.', name) FROM system.tables WHERE engine = 'MaterializedView' ORDER BY database, name FORMAT TSV",
+      ).split("\n");
+    }
+
+    /** The Distributed tables of OneUptime's database. */
+    function distributedTables() {
+      return clickhouse(
+        "SELECT name FROM system.tables WHERE database = 'oneuptime' AND engine = 'Distributed' ORDER BY name FORMAT TSV",
       ).split("\n");
     }
 
@@ -559,18 +582,7 @@ describeRuntime(
         "oneuptime.LogCountBaseline_mv",
         "oneuptime.MetricDailySum_mv",
       ]);
-      expect(
-        clickhouse(
-          "SELECT name FROM system.tables WHERE database = 'oneuptime' AND engine = 'Distributed' ORDER BY name FORMAT TSV",
-        ).split("\n"),
-      ).toEqual([
-        "LogCountBaseline",
-        "LogItemV3",
-        "MetricDailySum",
-        "MetricItemV1",
-        "SecurityAddressVaultV1",
-        "SecurityUserVaultV1",
-      ]);
+      expect(distributedTables()).toEqual(DISTRIBUTED_TABLES);
 
       // The database from before, as it was, beside it, without its views.
       const databases = clickhouseDatabases();
@@ -626,6 +638,130 @@ describeRuntime(
       expect(state()).toEqual(before);
       expect(views()).toEqual(viewsBefore);
       expect(clickhouseDatabases()).toEqual(databasesBefore);
+    });
+
+    test("--clickhouse-native-backup=File('clickhouse-{BACKUP}/') and --clickhouse-native-restore give back exactly what was backed up: each table once, each view once, the vaults empty (#12902)", () => {
+      // The dumps of the tests before: the one this backup writes is the only one.
+      fs.rmSync(path.join(directory, "Backups"), {
+        recursive: true,
+        force: true,
+      });
+      clickhouse(
+        "INSERT INTO oneuptime.SecurityUserVaultV1Local VALUES ('project-0', 'user-token', 'ada@example.com'); INSERT INTO oneuptime.SecurityAddressVaultV1Local VALUES ('project-0', 'address-token', '203.0.113.7');",
+      );
+      const before = state();
+      expect(before).toMatchObject({ userVault: 1, addressVault: 1 });
+      const databasesBefore = clickhouseDatabases();
+
+      const backup = run("backup.sh", {}, [
+        "--clickhouse-native-backup=File('clickhouse-{BACKUP}/')",
+      ]);
+
+      expect(`${backup.stdout}${backup.stderr}`).toContain(
+        "ClickHouse native backup completed successfully (File).",
+      );
+      expect(backup.status).toBe(0);
+
+      // In ClickHouse's volume, under the dump's name, and the record beside the dump says where.
+      const dump = fs
+        .readdirSync(path.join(directory, "Backups"))
+        .find((file) => {
+          return file.startsWith("db-") && file.endsWith(".backup");
+        });
+      const backupName = `clickhouse-${dump.slice("db-".length, -".backup".length)}`;
+      expect(
+        docker([
+          "exec",
+          clickhouseContainer,
+          "test",
+          "-f",
+          `/var/lib/clickhouse/backups/${backupName}/.backup`,
+        ]).status,
+      ).toBe(0);
+      expect(
+        fs.readFileSync(
+          path.join(directory, "Backups", backupName, "native-backup.txt"),
+          "utf8",
+        ),
+      ).toContain(`\ndestination=File('${backupName}/')\n`);
+
+      clickhouse(CHANGES_AFTER_THE_BACKUP);
+      const changed = state();
+      expect(changed).toMatchObject({
+        logs: before.logs + 700,
+        metrics: before.metrics + 300,
+        userVault: 0,
+      });
+
+      const restore = run("restore.sh", {}, [
+        dump,
+        "--clickhouse-native-restore",
+      ]);
+
+      expect(`${restore.stdout}${restore.stderr}`).toContain(
+        `ClickHouse's ${CLICKHOUSE_DATABASE} is the restored database.`,
+      );
+      expect(restore.status).toBe(0);
+      expect(restore.stdout).toContain(`Restored File('${backupName}/') into `);
+
+      // Exactly what was backed up, but the vaults, which it leaves out: OneUptime made them again, empty.
+      expect(state()).toEqual({ ...before, userVault: 0, addressVault: 0 });
+      expect(views()).toEqual([
+        "oneuptime.LogCountBaseline_mv",
+        "oneuptime.MetricDailySum_mv",
+      ]);
+      expect(distributedTables()).toEqual(DISTRIBUTED_TABLES);
+
+      // The database from before beside it, as it was; nothing else is left of the restore.
+      const added = clickhouseDatabases().filter((database) => {
+        return !databasesBefore.includes(database);
+      });
+      expect(added).toHaveLength(1);
+      expect(added[0]).toMatch(/^oneuptime_old_\d{14}$/);
+      expect(
+        clickhouse(`SELECT count() FROM \`${added[0]}\`.LogItemV3Local`),
+      ).toBe(String(changed.logs));
+
+      // A new row is counted once.
+      clickhouse(
+        "INSERT INTO oneuptime.LogItemV3Local VALUES ('project-0', 'INFO', '2026-12-02 00:00:00', 'one more');",
+      );
+      expect(state().logCount).toBe(before.logCount + 1);
+
+      expect(fs.readFileSync(argvLog, "utf8")).not.toContain(
+        clickhousePassword,
+      );
+    });
+
+    test("a native backup to S3 that ClickHouse cannot make says why, with no key in it, and puts no key on a command line (#12902)", () => {
+      const configPath = path.join(directory, "config.env");
+      const config = fs.readFileSync(configPath, "utf8");
+      const keyId = `AKIA${crypto.randomBytes(8).toString("hex").toUpperCase()}`;
+      const secret = crypto.randomBytes(24).toString("hex");
+
+      // ClickHouse's own HTTP port, which answers no S3 request.
+      fs.writeFileSync(
+        configPath,
+        `${config}CLICKHOUSE_BACKUP_DESTINATION=S3('http://127.0.0.1:8123/bucket/clickhouse-{BACKUP}', '${keyId}', '${secret}')\n`,
+      );
+
+      try {
+        const backup = run("backup.sh", {}, ["--clickhouse-native-backup"]);
+        const said = `${backup.stdout}${backup.stderr}`;
+
+        expect(said).toContain(
+          `Starting native ClickHouse backup for database ${CLICKHOUSE_DATABASE} to S3(...)....`,
+        );
+        expect(said).toContain("ClickHouse native backup failed");
+        expect(backup.status).toBe(1);
+
+        for (const kept of [keyId, secret, clickhousePassword]) {
+          expect(said).not.toContain(kept);
+          expect(fs.readFileSync(argvLog, "utf8")).not.toContain(kept);
+        }
+      } finally {
+        fs.writeFileSync(configPath, config);
+      }
     });
   },
 );
