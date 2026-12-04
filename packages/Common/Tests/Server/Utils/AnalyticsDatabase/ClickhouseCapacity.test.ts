@@ -6,11 +6,14 @@ import {
 } from "../../../../Server/Infrastructure/ClickhouseDatabase";
 import {
   buildClickhousePruningPlan,
+  ClickhouseAnsweringDiskSnapshots,
   ClickhouseDiskSnapshot,
   ClickhousePartitionCandidate,
   ClickhousePlannedPartition,
   ClickhousePruningPlan,
   dropClickhousePartition,
+  getClickhouseDiskSnapshots,
+  getClickhouseDiskSnapshotsOfAnsweringReplicas,
 } from "../../../../Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
 import "../../TestingUtils/Init";
 
@@ -284,5 +287,146 @@ describe("dropClickhousePartition", () => {
         partitionId: "20260101",
       }),
     ).rejects.toThrow("ClickHouse is not connected.");
+  });
+});
+
+/*
+ * #12759: OneUptime Health reads ClickHouse's disks on the replicas that
+ * answer, so one replica down hides only its own disks, and is named. The
+ * pruning job's read never skips a replica: it must keep stopping while one
+ * does not answer, rather than drop data on a part of the cluster's view.
+ */
+describe("ClickHouse's disks for OneUptime Health", () => {
+  type QueryArguments = {
+    query: string;
+    clickhouse_settings?: Record<string, unknown>;
+  };
+
+  const asked: Array<QueryArguments> = [];
+
+  // A client whose disk rows and configured replicas are these.
+  const answering: (data: {
+    disks: Array<Record<string, unknown>>;
+    replicas: Array<string>;
+  }) => void = (data: {
+    disks: Array<Record<string, unknown>>;
+    replicas: Array<string>;
+  }): void => {
+    jest.spyOn(ClickhouseAppInstance, "getDataSource").mockReturnValue({
+      query: async (
+        args: QueryArguments,
+      ): Promise<{ json: () => Promise<unknown> }> => {
+        asked.push(args);
+
+        return {
+          json: async (): Promise<unknown> => {
+            return {
+              data: args.query.includes("system.clusters")
+                ? data.replicas.map((host: string): Record<string, unknown> => {
+                    return { host_name: host };
+                  })
+                : data.disks,
+            };
+          },
+        };
+      },
+    } as unknown as ClickhouseClient);
+  };
+
+  const row: (
+    host: string,
+    overrides?: Record<string, unknown>,
+  ) => Record<string, unknown> = (
+    host: string,
+    overrides: Record<string, unknown> = {},
+  ): Record<string, unknown> => {
+    return {
+      shard_num: 1,
+      host: host,
+      disk_name: "default",
+      path: "/var/lib/clickhouse/",
+      free_space: 60,
+      unreserved_space: 60,
+      total_space: 100,
+      is_local_writable: 1,
+      ...overrides,
+    };
+  };
+
+  beforeEach(() => {
+    asked.length = 0;
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("a replica that does not answer is named by its host, and the others' disks are read", async () => {
+    answering({
+      disks: [
+        row("oneuptime-clickhouse-shard0-0"),
+        // A disk that is no local, writable one says its replica answered, and is left out.
+        row("oneuptime-clickhouse-shard0-2", { is_local_writable: 0 }),
+      ],
+      replicas: [
+        "oneuptime-clickhouse-shard0-0.oneuptime-clickhouse-headless.oneuptime.svc.cluster.local",
+        "oneuptime-clickhouse-shard0-1.oneuptime-clickhouse-headless.oneuptime.svc.cluster.local",
+        "oneuptime-clickhouse-shard0-2.oneuptime-clickhouse-headless.oneuptime.svc.cluster.local",
+      ],
+    });
+
+    const read: ClickhouseAnsweringDiskSnapshots =
+      await getClickhouseDiskSnapshotsOfAnsweringReplicas();
+
+    expect(
+      read.disks.map((snapshot: ClickhouseDiskSnapshot): string => {
+        return snapshot.host;
+      }),
+    ).toEqual(["oneuptime-clickhouse-shard0-0"]);
+    expect(read.disks[0]!.utilizationPercent).toBe(40);
+    expect(read.unansweredReplicas).toEqual([
+      "oneuptime-clickhouse-shard0-1.oneuptime-clickhouse-headless.oneuptime.svc.cluster.local",
+    ]);
+
+    const disksQuery: QueryArguments | undefined = asked.find(
+      (args: QueryArguments): boolean => {
+        return args.query.includes("system.disks");
+      },
+    );
+
+    expect(disksQuery?.clickhouse_settings).toEqual({
+      max_execution_time: 10,
+      skip_unavailable_shards: 1,
+    });
+  });
+
+  test("where a replica answers with another name than the cluster's, as on Docker, how many did not answer", async () => {
+    answering({
+      disks: [row("3f9a1c2b7d4e")],
+      replicas: ["clickhouse", "clickhouse-2"],
+    });
+
+    expect(
+      (await getClickhouseDiskSnapshotsOfAnsweringReplicas())
+        .unansweredReplicas,
+    ).toEqual(["1 of 2 replicas"]);
+
+    // One ClickHouse, which answered with its container's name.
+    answering({ disks: [row("3f9a1c2b7d4e")], replicas: ["clickhouse"] });
+
+    expect(
+      (await getClickhouseDiskSnapshotsOfAnsweringReplicas())
+        .unansweredReplicas,
+    ).toEqual([]);
+  });
+
+  test("the pruning job's read never skips a replica that does not answer", async () => {
+    answering({ disks: [row("oneuptime-clickhouse-shard0-0")], replicas: [] });
+
+    await getClickhouseDiskSnapshots();
+
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.clickhouse_settings).toEqual({ max_execution_time: 10 });
+    expect(asked[0]!.query).toContain("is_remote = 0");
   });
 });

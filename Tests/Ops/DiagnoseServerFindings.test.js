@@ -366,6 +366,76 @@ describe("the script the app pod runs", () => {
     }
   });
 
+  /*
+   * #12759: the checks that could not run. One whose own read failed is a
+   * finding, printed as every other; the rest a line for each reason,
+   * naming its checks; then how many could not run, and how many ran.
+   */
+  test("the checks that could not run: a line for each reason that is no finding of its own, then how many could not run and ran", async () => {
+    const original = {
+      findings: ANSWER.findings,
+      unchecked: ANSWER.unchecked,
+    };
+
+    try {
+      ANSWER.findings = [
+        ...original.findings,
+        {
+          id: "unchecked-clickhouse-disk",
+          level: "warn",
+          title: "ClickHouse disk",
+          sentence: "Could not be checked: Timeout error.",
+          fixSentence: "Read the app's log for the reason, then check again.",
+        },
+      ];
+      ANSWER.unchecked = [
+        {
+          check: "clickhouse-disk",
+          title: "ClickHouse disk",
+          sentence: "Could not be checked: Timeout error.",
+        },
+        {
+          check: "migrations",
+          title: "Database migrations",
+          sentence: "Could not be checked, as PostgreSQL does not answer.",
+        },
+        {
+          check: "version",
+          title: "Version",
+          sentence: "Could not be checked, as PostgreSQL does not answer.",
+        },
+        // A bar or a line break cannot break a line apart.
+        {
+          check: "queue-workers",
+          title: "Queue | workers",
+          sentence: "Could not be checked:\nValkey did not list its connections.",
+        },
+        null,
+      ];
+
+      const lines = (
+        await runNode(podScript(), {
+          PORT: String(port),
+          ONEUPTIME_SECRET: SECRET,
+        })
+      )
+        .trim()
+        .split("\n");
+
+      expect(lines).toEqual([
+        ...ANSWER_LINES.slice(0, 3),
+        "warn|ClickHouse disk|Could not be checked: Timeout error.|Read the app's log for the reason, then check again.",
+        "UNCHECKED|Database migrations, Version|Could not be checked, as PostgreSQL does not answer.",
+        "UNCHECKED|Queue workers|Could not be checked: Valkey did not list its connections.",
+        "UNCHECKED_COUNT|5|4",
+        ...ANSWER_LINES.slice(3),
+      ]);
+    } finally {
+      ANSWER.findings = original.findings;
+      ANSWER.unchecked = original.unchecked;
+    }
+  });
+
   test("it holds no single quote, which would end the shell string it lives in", () => {
     expect(podScript()).not.toContain("'");
   });
@@ -513,6 +583,10 @@ const findingsOf = (stdout) => {
     });
 };
 
+// Why who works the queues could not be checked, where Valkey does not list its connections (#12759).
+const UNLISTED_CONNECTIONS =
+  "Could not be checked: Valkey did not list its connections (CLIENT LIST), so whether a server takes jobs from each queue is not known. Some managed Valkey and Redis services never list them.";
+
 const hasBash = spawnSync("bash", ["--version"]).status === 0;
 const describeWithBash = hasBash ? describe : describe.skip;
 
@@ -579,6 +653,71 @@ describeWithBash("diagnose.sh reads them", () => {
         "info  Whether a server takes jobs from the background queues could not be read",
       );
     }
+  });
+
+  /*
+   * #12759: a check that could not run is never read as a pass. The
+   * passing line is said only when every check ran.
+   */
+  test("a check that could not run is an info line and finding naming it, with how many ran, and no passing line", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        `UNCHECKED|Queue workers|${UNLISTED_CONNECTIONS}`,
+        "UNCHECKED_COUNT|1|23",
+        "CHECKED|postgres,clickhouse,valkey",
+        "VERSION|14.0.108",
+      ].join("\n"),
+    );
+
+    expect(findingsOf(result.stdout)).toEqual([
+      `INFO|Queue workers|${UNLISTED_CONNECTIONS}|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200`,
+    ]);
+    expect(result.stdout).toContain(
+      `info  Queue workers: ${UNLISTED_CONNECTIONS}`,
+    );
+    expect(result.stdout).toContain(
+      "info  Nothing wrong found in 23 of the server's 24 checks; 1 could not run.",
+    );
+    expect(result.stdout).not.toContain("OK    PostgreSQL");
+  });
+
+  test("checks that could not run beside a finding: each named, and neither a passing line nor how many ran", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        "fix|PostgreSQL|PostgreSQL does not answer, so OneUptime cannot read or save anything.|Check that PostgreSQL is running.",
+        "warn|ClickHouse disk|Could not be checked: Timeout error.|Read the app's log for the reason, then check again.",
+        "UNCHECKED|Database migrations, Version|Could not be checked, as PostgreSQL does not answer.",
+        "UNCHECKED_COUNT|3|21",
+        "VERSION|14.0.108",
+      ].join("\n"),
+    );
+
+    expect(findingsOf(result.stdout)).toEqual([
+      "CRIT|PostgreSQL|PostgreSQL does not answer, so OneUptime cannot read or save anything.|Check that PostgreSQL is running.",
+      "WARN|ClickHouse disk|Could not be checked: Timeout error.|Read the app's log for the reason, then check again.",
+      "INFO|Database migrations, Version|Could not be checked, as PostgreSQL does not answer.|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
+    ]);
+    expect(result.stdout).not.toContain("OK    PostgreSQL");
+    expect(result.stdout).not.toContain("Nothing wrong found");
+  });
+
+  test("every check ran: the passing line", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        "UNCHECKED_COUNT|0|24",
+        "CHECKED|postgres,clickhouse,valkey,queue-workers",
+        "VERSION|14.0.108",
+      ].join("\n"),
+    );
+
+    expect(findingsOf(result.stdout)).toEqual([]);
+    expect(result.stdout).toContain(
+      "OK    PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up",
+    );
+    expect(result.stdout).not.toContain("could not run");
   });
 
   test("a queue no server works is critical, naming the queues and the worker deployment", () => {

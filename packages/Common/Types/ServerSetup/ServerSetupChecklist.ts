@@ -633,6 +633,11 @@ export interface ServerSetupChecklistAnswer {
   openRequired: Array<ServerSetupCheckId>;
   // The reader hid the card, and nothing new has opened since.
   isHiddenForReader: boolean;
+  /*
+   * The facts that could not be read, and were taken as not set up (#12759):
+   * "the last backup", "single sign-on". Left out when every one was read.
+   */
+  unreadable?: Array<string> | undefined;
 }
 
 const isObject: (value: unknown) => value is Record<string, unknown> = (

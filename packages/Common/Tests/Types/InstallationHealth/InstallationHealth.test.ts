@@ -7,6 +7,7 @@ import InstallationHealthUtil, {
   CLICKHOUSE_PARTITION_PARTS_WARN_LIMIT,
   ENTERPRISE_LICENSE_EXPIRY_WARN_DAYS,
   INSTALLATION_HEALTH_ADMIN_PATHS,
+  INSTALLATION_HEALTH_CHECK_TITLES,
   INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
@@ -14,6 +15,8 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_SETUP_FIX,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
   INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
+  INSTALLATION_HEALTH_UNCHECKED_FIX,
+  INSTALLATION_HEALTH_UNCHECKED_WORDS,
   INSTALLATION_HEALTH_WORDS,
   InstallationHealthAnswer,
   InstallationHealthCheck,
@@ -23,6 +26,8 @@ import InstallationHealthUtil, {
   InstallationHealthLevel,
   InstallationHealthProduct,
   InstallationHealthProducts,
+  InstallationHealthUnchecked,
+  InstallationHealthUncheckedReason,
   POSTGRES_BLOCKED_QUERIES_FIX_COUNT,
   POSTGRES_CONNECTIONS_FIX_PERCENT,
   POSTGRES_CONNECTIONS_WARN_PERCENT,
@@ -213,6 +218,8 @@ describe("a healthy server", () => {
     expect(answer).toEqual({
       findings: [],
       checked: Object.values(InstallationHealthCheck),
+      // Every check ran (#12759).
+      unchecked: [],
       version: healthyFacts().version,
       // A reader that did not ask for the products says nothing of them.
       products: null,
@@ -1200,6 +1207,352 @@ describe("the answer, read back in a browser", () => {
     expect(parsed!.findings[0]!.adminPath).toBe(null);
     expect(parsed!.findings[0]!.guidePath).toBe(null);
     expect(parsed!.findings[1]!.adminPath).toBe("/admin/setup");
+  });
+});
+
+/*
+ * #12759: a check that could not run is named, with why, and left out of
+ * what was looked at - never read as all right.
+ */
+describe("the checks that could not run", () => {
+  function answerOf(facts: InstallationHealthFacts): InstallationHealthAnswer {
+    return InstallationHealthUtil.getAnswer({
+      facts: facts,
+      addressProof: null,
+      checkedAt: EARLIER,
+    });
+  }
+
+  function checksOf(
+    unchecked: Array<InstallationHealthUnchecked> | undefined,
+  ): Array<InstallationHealthCheck> {
+    return (unchecked || []).map(
+      (entry: InstallationHealthUnchecked): InstallationHealthCheck => {
+        return entry.check;
+      },
+    );
+  }
+
+  test("a read that failed is worth a look: the check, the first line of why, and where it is looked into; it is not counted as looked at", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      clickhouseDisks: [],
+      unchecked: [
+        {
+          check: InstallationHealthCheck.ClickhouseDisk,
+          reason: InstallationHealthUncheckedReason.Failed,
+          error: "Timeout error.",
+        },
+      ],
+    });
+    const finding: InstallationHealthFinding = only(facts);
+
+    expect(finding.id).toBe("unchecked-clickhouse-disk");
+    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.title).toBe("ClickHouse disk");
+    expect(finding.sentence).toBe("Could not be checked: Timeout error.");
+    expect(finding.fixSentence).toBe(INSTALLATION_HEALTH_UNCHECKED_FIX.failed);
+    expect(finding.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse);
+
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(answer.checked).toEqual(
+      Object.values(InstallationHealthCheck).filter(
+        (check: InstallationHealthCheck): boolean => {
+          return check !== InstallationHealthCheck.ClickhouseDisk;
+        },
+      ),
+    );
+    expect(answer.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.ClickhouseDisk,
+        title: "ClickHouse disk",
+        words:
+          INSTALLATION_HEALTH_UNCHECKED_WORDS[
+            InstallationHealthUncheckedReason.Failed
+          ],
+        values: { error: "Timeout error." },
+        sentence: "Could not be checked: Timeout error.",
+      },
+    ]);
+  });
+
+  test("ClickHouse replicas that did not answer are named, worth a look, and the disks that answered are still read", () => {
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate(
+        healthyFacts({
+          clickhouseDisks: [
+            {
+              name: "clickhouse-1 default",
+              freeInBytes: 5 * GB,
+              totalInBytes: 100 * GB,
+            },
+          ],
+          unchecked: [
+            {
+              check: InstallationHealthCheck.ClickhouseDisk,
+              reason: InstallationHealthUncheckedReason.ReplicasUnanswered,
+              replicas: ["clickhouse-2", "clickhouse-3"],
+            },
+          ],
+        }),
+      );
+
+    expect(ids(findings)).toEqual([
+      InstallationHealthFindingId.ClickhouseDisk,
+      "unchecked-clickhouse-disk",
+    ]);
+    expect(findings[1]!.level).toBe(InstallationHealthLevel.Warn);
+    expect(findings[1]!.sentence).toBe(
+      "Could not be checked on clickhouse-2, clickhouse-3, which did not answer.",
+    );
+    expect(findings[1]!.fixSentence).toBe(
+      INSTALLATION_HEALTH_UNCHECKED_FIX.replicasUnanswered,
+    );
+  });
+
+  test("one not asked because a datastore it needs does not answer is no finding of its own - the datastore's is - but is named", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      isClickhouseConnected: false,
+      clickhouseDisks: [],
+      unchecked: [
+        {
+          check: InstallationHealthCheck.ClickhouseDisk,
+          reason: InstallationHealthUncheckedReason.DatastoreDown,
+          datastore: InstallationHealthCheck.Clickhouse,
+        },
+      ],
+    });
+
+    expect(ids(InstallationHealthUtil.evaluate(facts))).toEqual([
+      InstallationHealthFindingId.Clickhouse,
+    ]);
+
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(answer.checked).not.toContain(
+      InstallationHealthCheck.ClickhouseDisk,
+    );
+    expect(answer.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.ClickhouseDisk,
+        title: "ClickHouse disk",
+        words:
+          INSTALLATION_HEALTH_UNCHECKED_WORDS[
+            InstallationHealthUncheckedReason.DatastoreDown
+          ],
+        values: { datastore: "ClickHouse" },
+        sentence: "Could not be checked, as ClickHouse does not answer.",
+      },
+    ]);
+  });
+
+  test("who works the queues, where Valkey did not list its connections, is named as not known, with no finding", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      queues: [{ name: "Worker", waiting: 3, workers: null, overdue: null }],
+    });
+
+    expect(InstallationHealthUtil.evaluate(facts)).toEqual([]);
+
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(answer.checked).not.toContain(InstallationHealthCheck.QueueWorkers);
+    expect(answer.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.QueueWorkers,
+        title: "Queue workers",
+        words:
+          INSTALLATION_HEALTH_UNCHECKED_WORDS[
+            InstallationHealthUncheckedReason.ConnectionsUnlisted
+          ],
+        values: {},
+        sentence:
+          INSTALLATION_HEALTH_UNCHECKED_WORDS[
+            InstallationHealthUncheckedReason.ConnectionsUnlisted
+          ],
+      },
+    ]);
+  });
+
+  test("queues that could not be read leave who works them unknown too, for the same reason, and are one finding", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      queues: [],
+      unchecked: [
+        {
+          check: InstallationHealthCheck.Queues,
+          reason: InstallationHealthUncheckedReason.Failed,
+          error: "Connection is closed. (Worker)",
+        },
+      ],
+    });
+
+    expect(ids(InstallationHealthUtil.evaluate(facts))).toEqual([
+      "unchecked-queues",
+    ]);
+
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(checksOf(answer.unchecked)).toEqual([
+      InstallationHealthCheck.Queues,
+      InstallationHealthCheck.QueueWorkers,
+    ]);
+    expect(
+      answer.unchecked!.map((entry: InstallationHealthUnchecked): string => {
+        return entry.sentence;
+      }),
+    ).toEqual([
+      "Could not be checked: Connection is closed. (Worker)",
+      "Could not be checked: Connection is closed. (Worker)",
+    ]);
+    expect(answer.checked).not.toContain(InstallationHealthCheck.Queues);
+    expect(answer.checked).not.toContain(InstallationHealthCheck.QueueWorkers);
+  });
+
+  test("a check said twice is named once, as it was first said", () => {
+    const answer: InstallationHealthAnswer = answerOf(
+      healthyFacts({
+        unchecked: [
+          {
+            check: InstallationHealthCheck.ClickhouseHealth,
+            reason: InstallationHealthUncheckedReason.DatastoreDown,
+            datastore: InstallationHealthCheck.Clickhouse,
+          },
+          {
+            check: InstallationHealthCheck.ClickhouseHealth,
+            reason: InstallationHealthUncheckedReason.Failed,
+            error: "Timeout error.",
+          },
+        ],
+      }),
+    );
+
+    expect(answer.unchecked).toHaveLength(1);
+    expect(answer.unchecked![0]!.sentence).toBe(
+      "Could not be checked, as ClickHouse does not answer.",
+    );
+    expect(answer.findings).toEqual([]);
+  });
+
+  test("a reason without its detail still reads as a sentence", () => {
+    expect(
+      InstallationHealthUtil.uncheckedOf({
+        check: InstallationHealthCheck.Migrations,
+        reason: InstallationHealthUncheckedReason.Failed,
+      }).sentence,
+    ).toBe("Could not be checked: no reason was given");
+    expect(
+      InstallationHealthUtil.uncheckedOf({
+        check: InstallationHealthCheck.OwnChecks,
+        reason: InstallationHealthUncheckedReason.DatastoreDown,
+      }).sentence,
+    ).toBe("Could not be checked, as a datastore does not answer.");
+    expect(
+      InstallationHealthUtil.uncheckedOf({
+        check: InstallationHealthCheck.ClickhouseDisk,
+        reason: InstallationHealthUncheckedReason.ReplicasUnanswered,
+      }).sentence,
+    ).toBe("Could not be checked on a replica, which did not answer.");
+  });
+
+  test("every check has a name, and every reason its words, filled only from the values it gives", () => {
+    for (const check of Object.values(InstallationHealthCheck)) {
+      expect(INSTALLATION_HEALTH_CHECK_TITLES[check].length).toBeGreaterThan(0);
+    }
+
+    expect(
+      getTemplatePlaceholders(
+        INSTALLATION_HEALTH_UNCHECKED_WORDS[
+          InstallationHealthUncheckedReason.Failed
+        ],
+      ),
+    ).toEqual(["error"]);
+    expect(
+      getTemplatePlaceholders(
+        INSTALLATION_HEALTH_UNCHECKED_WORDS[
+          InstallationHealthUncheckedReason.DatastoreDown
+        ],
+      ),
+    ).toEqual(["datastore"]);
+    expect(
+      getTemplatePlaceholders(
+        INSTALLATION_HEALTH_UNCHECKED_WORDS[
+          InstallationHealthUncheckedReason.ConnectionsUnlisted
+        ],
+      ),
+    ).toEqual([]);
+    expect(
+      getTemplatePlaceholders(
+        INSTALLATION_HEALTH_UNCHECKED_WORDS[
+          InstallationHealthUncheckedReason.ReplicasUnanswered
+        ],
+      ),
+    ).toEqual(["replicas"]);
+    expect(
+      getTemplatePlaceholders(INSTALLATION_HEALTH_UNCHECKED_FIX.failed),
+    ).toEqual([]);
+    expect(
+      getTemplatePlaceholders(
+        INSTALLATION_HEALTH_UNCHECKED_FIX.replicasUnanswered,
+      ),
+    ).toEqual([]);
+  });
+
+  test("read back in a browser: round-trips, a row it does not know is left out, and an older server's answer has none", () => {
+    const answer: InstallationHealthAnswer = answerOf(
+      healthyFacts({
+        isClickhouseConnected: false,
+        clickhouseDisks: [],
+        unchecked: [
+          {
+            check: InstallationHealthCheck.PostgresHealth,
+            reason: InstallationHealthUncheckedReason.Failed,
+            error: "permission denied for table pg_stat_activity",
+          },
+          {
+            check: InstallationHealthCheck.ClickhouseDisk,
+            reason: InstallationHealthUncheckedReason.DatastoreDown,
+            datastore: InstallationHealthCheck.Clickhouse,
+          },
+        ],
+      }),
+    );
+
+    expect(ids(answer.findings)).toEqual([
+      InstallationHealthFindingId.Clickhouse,
+      "unchecked-postgres-health",
+    ]);
+    expect(
+      InstallationHealthUtil.parseAnswer(JSON.parse(JSON.stringify(answer))),
+    ).toEqual(answer);
+
+    const parsed: InstallationHealthAnswer | null =
+      InstallationHealthUtil.parseAnswer({
+        findings: [],
+        checked: [],
+        unchecked: [
+          "nonsense",
+          { check: "a-check-of-later", title: "Later", words: "Later." },
+          { check: "postgres-health", title: "PostgreSQL health" },
+          {
+            check: "clickhouse-disk",
+            title: "ClickHouse disk",
+            words: "Could not be checked: {{error}}",
+            values: { error: "Timeout error.", count: 3, nested: { a: 1 } },
+          },
+        ],
+      });
+
+    expect(parsed!.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.ClickhouseDisk,
+        title: "ClickHouse disk",
+        words: "Could not be checked: {{error}}",
+        values: { error: "Timeout error.", count: "3" },
+        sentence: "Could not be checked: Timeout error.",
+      },
+    ]);
+    expect(
+      InstallationHealthUtil.parseAnswer({ findings: [], checked: [] }),
+    ).not.toHaveProperty("unchecked");
   });
 });
 

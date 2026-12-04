@@ -18,7 +18,11 @@ import useResizableColumns, {
 } from "Common/UI/Components/Table/ColumnResize/useResizableColumns";
 import ResizableHeaderCell from "Common/UI/Components/Table/ColumnResize/ResizableHeaderCell";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
-import { formatInline, Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  formatInline,
+  formatList,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
@@ -143,6 +147,14 @@ const ClickhouseCapacity: FunctionComponent = (): ReactElement => {
 
   const connected: boolean = Boolean(data?.["connected"]);
   const diskByNode: JSONArray = asArray(data?.["diskByNode"]);
+  // The replicas that did not answer, whose disks are not shown (#12759).
+  const unansweredReplicas: Array<string> = asArray(
+    data?.["unansweredReplicas"],
+  )
+    .map((value: unknown): string => {
+      return String(value || "");
+    })
+    .filter(Boolean);
   const localTableSizes: JSONArray = asArray(data?.["localTableSizesByShard"]);
 
   const diskTotal: number | null = toNumberOrNull(data?.["diskTotalInBytes"]);
@@ -300,6 +312,19 @@ const ClickhouseCapacity: FunctionComponent = (): ReactElement => {
 
             {connected ? (
               <>
+                {unansweredReplicas.length > 0 ? (
+                  <Alert
+                    type={AlertType.WARNING}
+                    dataTestId="clickhouse-unanswered-replicas"
+                    title={translator.translateTemplate(
+                      "No answer from {{replicas}}, so the disks there are not shown.",
+                      { replicas: formatList(unansweredReplicas, translator) },
+                    )}
+                  />
+                ) : (
+                  <></>
+                )}
+
                 <div className="space-y-4">{renderDiskBars()}</div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">

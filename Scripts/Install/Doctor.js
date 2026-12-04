@@ -43,6 +43,11 @@ const {
   migrationInProgressOf,
   migrationInProgressFinding,
 } = require("./MigrationProgress");
+const {
+  uncheckedCountOf,
+  uncheckedNotesOf,
+  uncheckedSummaryOf,
+} = require("./UncheckedChecks");
 
 /*
  * WHY
@@ -1150,6 +1155,20 @@ const serverFindings = (response, publicUrl) => {
     );
   }
 
+  /*
+   * The checks that could not run and are no finding of their own, a note
+   * for each reason (#12759, UncheckedChecks): while one is, nothing says
+   * the server is all right.
+   */
+  for (const note of uncheckedNotesOf(answer)) {
+    findings.push(
+      Object.assign(finding("note", note.message), {
+        uncheckedCount: note.count,
+        serverCheckedCount: note.checkedCount,
+      }),
+    );
+  }
+
   if (findings.length === 0) {
     /*
      * The queues are moving only when the server read that a server takes
@@ -1538,6 +1557,13 @@ const summaryOf = (findings) => {
 
   if (toWarn > 0) {
     return `Nothing to fix. ${things(toWarn)} worth a look.`;
+  }
+
+  // Never while a check of the server's could not run (#12759).
+  const unchecked = uncheckedSummaryOf(findings);
+
+  if (unchecked) {
+    return unchecked;
   }
 
   return "Everything looks right.";
@@ -2026,14 +2052,19 @@ const run = async (options) => {
   };
   const problems = ofLevel("fix").concat(ofLevel("warn"));
   const notes = ofLevel("note").filter((entry) => {
-    return !afterStart || entry.isReminder === true;
+    return (
+      !afterStart || entry.isReminder === true || entry.uncheckedCount > 0
+    );
   });
   const shown = problems.concat(notes).concat(showAll ? ofLevel("ok") : []);
   const summary = summaryOf(findings);
 
   if (afterStart) {
     if (problems.length === 0) {
-      log(`${MARKS.ok} ${summary}`);
+      // No pass while a check of the server's could not run (#12759).
+      log(
+        `${uncheckedCountOf(findings) > 0 ? NOTE_MARK : MARKS.ok} ${summary}`,
+      );
 
       for (const entry of notes) {
         log(linesOf(entry).join("\n"));

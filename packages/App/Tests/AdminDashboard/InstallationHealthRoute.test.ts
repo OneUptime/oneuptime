@@ -16,6 +16,7 @@ import AdminHealthRouter, {
   getInstallationHealthFacts,
   getPendingMigrationFailure,
   getRedactedConfigWarnings,
+  InstallationHealthClickhouseHealthAnswering,
   InstallationHealthReaders,
   readGlobalProbesBehind,
 } from "../../API/AdminHealth";
@@ -47,11 +48,14 @@ import logger from "Common/Server/Utils/Logger";
 import Exception from "Common/Types/Exception/Exception";
 import InstallationHealthUtil, {
   InstallationHealthAnswer,
+  InstallationHealthCheck,
   InstallationHealthFacts,
   InstallationHealthFinding,
   InstallationHealthFindingId,
   InstallationHealthLevel,
   InstallationHealthProbeBehind,
+  InstallationHealthUnchecked,
+  InstallationHealthUncheckedReason,
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import ProbeService from "Common/Server/Services/ProbeService";
 import ProbeDevicePollCapacityReader from "Common/Server/Utils/Probe/ProbeDevicePollCapacityReader";
@@ -156,7 +160,7 @@ const readers: (
     queues: async (): Promise<JSONArray> => {
       return [
         { name: "Worker", waiting: 2, failed: 100 },
-        { name: "Telemetry", error: true },
+        { name: "Telemetry", waiting: 0 },
       ];
     },
     latestVersion: async (): Promise<string | null> => {
@@ -178,6 +182,17 @@ const readers: (
     },
     ...overrides,
   };
+};
+
+// The ids of what OneUptime Health finds in these facts, worst first.
+const findingIdsOf: (facts: InstallationHealthFacts) => Array<string> = (
+  facts: InstallationHealthFacts,
+): Array<string> => {
+  return InstallationHealthUtil.evaluate(facts).map(
+    (finding: InstallationHealthFinding): string => {
+      return finding.id;
+    },
+  );
 };
 
 // A server an admin set to Monitoring and status pages on Settings > Products (#7481).
@@ -337,7 +352,7 @@ describe("the facts", () => {
     ]);
   });
 
-  test("who works the queues and OneUptime's own checks, unread, leave the answer as it was", async () => {
+  test("who works the queues, unread, leaves the answer as it was; OneUptime's own checks, unread, are named as not checked (#12759)", async () => {
     const facts: InstallationHealthFacts = await getInstallationHealthFacts(
       readers({
         queueWorkers: (): InstallationHealthQueueWorkers => {
@@ -351,7 +366,13 @@ describe("the facts", () => {
 
     expect(facts.queueWorkers).toBe(null);
     expect(facts.ownChecks).toBe(null);
-    expect(InstallationHealthUtil.evaluate(facts)).toEqual([]);
+    // Never read as all right (#12759): named, with why.
+    expect(facts.unchecked).toContainEqual({
+      check: InstallationHealthCheck.OwnChecks,
+      reason: InstallationHealthUncheckedReason.Failed,
+      error: "ETIMEDOUT",
+    });
+    expect(findingIdsOf(facts)).toEqual(["unchecked-own-checks"]);
 
     // With Valkey down, its runs are not asked for.
     const ownChecks: Mock<() => Promise<InstallationHealthOwnChecks | null>> =
@@ -371,6 +392,11 @@ describe("the facts", () => {
 
     expect(ownChecks).not.toHaveBeenCalled();
     expect(withoutValkey.ownChecks).toBe(null);
+    expect(withoutValkey.unchecked).toContainEqual({
+      check: InstallationHealthCheck.OwnChecks,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Valkey,
+    });
   });
 
   test("the products switched off on the server are read, and are no finding: a choice is not a fault (#7481)", async () => {
@@ -445,7 +471,7 @@ describe("the facts", () => {
     expect(findings[0]!.adminPath).toBe("/admin/health/probes");
   });
 
-  test("whether the global probes are behind is read only while PostgreSQL answers, and a failed read is none", async () => {
+  test("whether the global probes are behind is read only while PostgreSQL answers, and a failed read is named as not checked (#12759)", async () => {
     let asked: boolean = false;
     const down: InstallationHealthFacts = await getInstallationHealthFacts(
       readers({
@@ -463,6 +489,11 @@ describe("the facts", () => {
 
     expect(asked).toBe(false);
     expect(down.globalProbesBehind).toBe(null);
+    expect(down.unchecked).toContainEqual({
+      check: InstallationHealthCheck.GlobalProbes,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Postgres,
+    });
 
     const failed: InstallationHealthFacts = await getInstallationHealthFacts(
       readers({
@@ -475,7 +506,10 @@ describe("the facts", () => {
     );
 
     expect(failed.globalProbesBehind).toBe(null);
-    expect(InstallationHealthUtil.evaluate(failed)).toEqual([]);
+    expect(findingIdsOf(failed)).toEqual(["unchecked-global-probes"]);
+    expect(InstallationHealthUtil.evaluate(failed)[0]!.sentence).toBe(
+      "Could not be checked: column does not exist",
+    );
     expect(logger.error).toHaveBeenCalled();
   });
 
@@ -694,7 +728,7 @@ describe("the facts", () => {
     );
   });
 
-  test("whether the App replicas hand out the probes' work is read only while Valkey answers, and a failed read is none", async () => {
+  test("whether the App replicas hand out the probes' work is read only while Valkey answers, and a failed read is named as not checked (#12759)", async () => {
     let asked: boolean = false;
     const down: InstallationHealthFacts = await getInstallationHealthFacts(
       readers({
@@ -710,6 +744,11 @@ describe("the facts", () => {
 
     expect(asked).toBe(false);
     expect(down.probeWorkRefusals).toBe(null);
+    expect(down.unchecked).toContainEqual({
+      check: InstallationHealthCheck.GlobalProbes,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Valkey,
+    });
 
     const failed: InstallationHealthFacts = await getInstallationHealthFacts(
       readers({
@@ -721,7 +760,10 @@ describe("the facts", () => {
 
     expect(failed.probeWorkRefusals).toBe(null);
     expect(logger.error).toHaveBeenCalled();
-    expect(InstallationHealthUtil.evaluate(failed)).toEqual([]);
+    expect(findingIdsOf(failed)).toEqual(["unchecked-global-probes"]);
+    expect(InstallationHealthUtil.evaluate(failed)[0]!.sentence).toBe(
+      "Could not be checked: Valkey is unreachable",
+    );
 
     const healthy: InstallationHealthFacts =
       await getInstallationHealthFacts(readers());
@@ -864,6 +906,376 @@ describe("the facts", () => {
       await getInstallationHealthFacts(readers());
 
     expect(unknown.version.isUpdateAvailable).toBe(false);
+  });
+});
+
+/*
+ * #12759: a reader that fails answers its fallback, which says nothing. So
+ * its check is named as one that could not run, with the first line of
+ * why, and left out of what was looked at: no reader says everything looks
+ * right while one is.
+ */
+describe("the checks that could not run", () => {
+  beforeEach(() => {
+    jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const answerOf: (
+    facts: InstallationHealthFacts,
+  ) => InstallationHealthAnswer = (
+    facts: InstallationHealthFacts,
+  ): InstallationHealthAnswer => {
+    return InstallationHealthUtil.getAnswer({
+      facts: facts,
+      addressProof: null,
+      checkedAt: "2026-11-18T10:00:00.000Z",
+    });
+  };
+
+  const uncheckedOf: (
+    answer: InstallationHealthAnswer,
+    check: InstallationHealthCheck,
+  ) => InstallationHealthUnchecked | undefined = (
+    answer: InstallationHealthAnswer,
+    check: InstallationHealthCheck,
+  ): InstallationHealthUnchecked | undefined => {
+    return (answer.unchecked || []).find(
+      (entry: InstallationHealthUnchecked): boolean => {
+        return entry.check === check;
+      },
+    );
+  };
+
+  test("ClickHouse's disks, unread: named with the first line of why, not looked at, and worth a look", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        clickhouseDisks: async (): Promise<
+          InstallationHealthFacts["clickhouseDisks"]
+        > => {
+          throw new Error(
+            "Timeout error.\n    at ClickHouseClient.query (client.js:10:5)",
+          );
+        },
+      }),
+    );
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(facts.clickhouseDisks).toEqual([]);
+    expect(answer.checked).not.toContain(
+      InstallationHealthCheck.ClickhouseDisk,
+    );
+    expect(
+      uncheckedOf(answer, InstallationHealthCheck.ClickhouseDisk)?.sentence,
+    ).toBe("Could not be checked: Timeout error.");
+    expect(findingIdsOf(facts)).toEqual(["unchecked-clickhouse-disk"]);
+    expect(answer.findings[0]!.title).toBe("ClickHouse disk");
+    expect(answer.findings[0]!.adminPath).toBe("/admin/health/clickhouse");
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  test("why is said without a secret it held", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        migrations: async (): Promise<JSONObject> => {
+          throw new Error(
+            "connect ECONNREFUSED postgres://oneuptime:hunter2@postgres:5432/oneuptimedb",
+          );
+        },
+      }),
+    );
+    const answer: InstallationHealthAnswer = answerOf(facts);
+    const sentence: string =
+      uncheckedOf(answer, InstallationHealthCheck.Migrations)?.sentence || "";
+
+    expect(sentence).toContain("Could not be checked: connect ECONNREFUSED");
+    expect(sentence).not.toContain("hunter2");
+    expect(JSON.stringify(answer)).not.toContain("hunter2");
+  });
+
+  test("checks that need a datastore that does not answer are named with it, and are no finding of their own", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isPostgresConnected: async (): Promise<boolean> => {
+          return false;
+        },
+      }),
+    );
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(findingIdsOf(facts)).toEqual([InstallationHealthFindingId.Postgres]);
+
+    for (const check of [
+      InstallationHealthCheck.Migrations,
+      InstallationHealthCheck.Version,
+      InstallationHealthCheck.ServerSetup,
+      InstallationHealthCheck.GlobalProbes,
+    ]) {
+      expect(answer.checked).not.toContain(check);
+      expect(uncheckedOf(answer, check)?.sentence).toBe(
+        "Could not be checked, as PostgreSQL does not answer.",
+      );
+    }
+
+    // What needs only ClickHouse is still looked at.
+    expect(answer.checked).toContain(InstallationHealthCheck.ClickhouseDisk);
+  });
+
+  test("PostgreSQL's and ClickHouse's health, whose queries failed: named with why, while what was read is still judged", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        postgresHealth: async () => {
+          return {
+            unread: [
+              "the transaction ID age: permission denied for table pg_database",
+            ],
+            totalConnections: 95,
+            maxConnections: 100,
+          };
+        },
+        clickhouseHealth: async () => {
+          return {
+            unread: ["the failed mutations: Timeout error."],
+            isInsertBackpressureActive: false,
+          };
+        },
+      }),
+    );
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(findingIdsOf(facts)).toEqual([
+      InstallationHealthFindingId.PostgresConnections,
+      "unchecked-postgres-health",
+      "unchecked-clickhouse-health",
+    ]);
+    expect(
+      uncheckedOf(answer, InstallationHealthCheck.PostgresHealth)?.sentence,
+    ).toBe(
+      "Could not be checked: the transaction ID age: permission denied for table pg_database",
+    );
+    expect(
+      uncheckedOf(answer, InstallationHealthCheck.ClickhouseHealth)?.sentence,
+    ).toBe("Could not be checked: the failed mutations: Timeout error.");
+    expect(answer.checked).not.toContain(
+      InstallationHealthCheck.PostgresHealth,
+    );
+  });
+
+  test("ClickHouse replicas that did not answer: their disks named as not checked, while those that answered are judged", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        clickhouseDisks: async () => {
+          return {
+            disks: [
+              {
+                name: "clickhouse-1 default",
+                freeInBytes: 5,
+                totalInBytes: 100,
+              },
+            ],
+            unansweredReplicas: ["clickhouse-2"],
+          };
+        },
+      }),
+    );
+
+    expect(facts.clickhouseDisks).toEqual([
+      { name: "clickhouse-1 default", freeInBytes: 5, totalInBytes: 100 },
+    ]);
+    expect(facts.unchecked).toContainEqual({
+      check: InstallationHealthCheck.ClickhouseDisk,
+      reason: InstallationHealthUncheckedReason.ReplicasUnanswered,
+      replicas: ["clickhouse-2"],
+    });
+    expect(findingIdsOf(facts)).toEqual([
+      InstallationHealthFindingId.ClickhouseDisk,
+      "unchecked-clickhouse-disk",
+    ]);
+    expect(InstallationHealthUtil.evaluate(facts)[1]!.sentence).toBe(
+      "Could not be checked on clickhouse-2, which did not answer.",
+    );
+  });
+
+  test("a queue whose counts could not be read is named, never read as nothing waiting, and so is who works the queues", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        queues: async (): Promise<JSONArray> => {
+          return [
+            { name: "Worker", waiting: 2, workers: 1, overdue: 0 },
+            {
+              name: "Telemetry",
+              workers: 1,
+              overdue: 0,
+              error: true,
+              errorMessage: "Connection is closed.",
+            },
+          ];
+        },
+      }),
+    );
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(facts.unchecked).toContainEqual({
+      check: InstallationHealthCheck.Queues,
+      reason: InstallationHealthUncheckedReason.Failed,
+      error: "Connection is closed. (Telemetry)",
+    });
+    expect(findingIdsOf(facts)).toEqual(["unchecked-queues"]);
+    expect(answer.checked).not.toContain(InstallationHealthCheck.Queues);
+    expect(uncheckedOf(answer, InstallationHealthCheck.Queues)?.sentence).toBe(
+      "Could not be checked: Connection is closed. (Telemetry)",
+    );
+  });
+
+  test("a migration runner whose status could not be read is named, never read as none pending", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        migrations: async (): Promise<JSONObject> => {
+          return {
+            postgres: {
+              connected: false,
+              totalPending: 0,
+              pendingMigrations: [],
+              error: 'relation "migrations" does not exist',
+            },
+            dataMigrations: {
+              connected: true,
+              totalPending: 0,
+              pendingMigrations: [],
+            },
+          };
+        },
+      }),
+    );
+
+    expect(facts.migrations).toEqual({ pending: 0, failure: null });
+    expect(facts.unchecked).toContainEqual({
+      check: InstallationHealthCheck.Migrations,
+      reason: InstallationHealthUncheckedReason.Failed,
+      error: 'relation "migrations" does not exist (schema migrations)',
+    });
+    expect(findingIdsOf(facts)).toEqual(["unchecked-migrations"]);
+  });
+
+  test("the setup checklist's facts that could not be read are named", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        serverSetup: async (): Promise<ServerSetupChecklistAnswer> => {
+          return {
+            ...EMPTY_CHECKLIST,
+            unreadable: ["the last backup", "whether sign-ups are closed"],
+          };
+        },
+      }),
+    );
+
+    expect(facts.unchecked).toContainEqual({
+      check: InstallationHealthCheck.ServerSetup,
+      reason: InstallationHealthUncheckedReason.Failed,
+      error: "the last backup, whether sign-ups are closed could not be read",
+    });
+    expect(findingIdsOf(facts)).toEqual(["unchecked-server-setup"]);
+  });
+
+  test("the heartbeat last sent, unread, is named and not looked at", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        selfHeartbeat: async () => {
+          throw new Error(
+            "WRONGTYPE Operation against a key holding the wrong kind of value",
+          );
+        },
+      }),
+    );
+
+    expect(facts.selfHeartbeat).toBeUndefined();
+    expect(answerOf(facts).checked).not.toContain(
+      InstallationHealthCheck.SelfHeartbeat,
+    );
+    expect(findingIdsOf(facts)).toEqual(["unchecked-self-heartbeat"]);
+  });
+
+  test("ClickHouse's health: its ClickHouse half is asked only while ClickHouse answers, and what was not asked is named", async () => {
+    const asked: Array<
+      InstallationHealthClickhouseHealthAnswering | undefined
+    > = [];
+    const clickhouseHealth: NonNullable<
+      InstallationHealthReaders["clickhouseHealth"]
+    > = async (answering?: InstallationHealthClickhouseHealthAnswering) => {
+      asked.push(answering);
+      return { isInsertBackpressureActive: false };
+    };
+
+    const clickhouseDown: InstallationHealthFacts =
+      await getInstallationHealthFacts(
+        readers({
+          isClickhouseConnected: async (): Promise<boolean> => {
+            return false;
+          },
+          clickhouseHealth: clickhouseHealth,
+        }),
+      );
+
+    // Asked for whether inserts are held back, which is in Valkey.
+    expect(asked).toEqual([
+      { isClickhouseConnected: false, isValkeyConnected: true },
+    ]);
+    expect(clickhouseDown.unchecked).toContainEqual({
+      check: InstallationHealthCheck.ClickhouseHealth,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Clickhouse,
+    });
+
+    asked.length = 0;
+
+    const bothDown: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isClickhouseConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        isValkeyConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        clickhouseHealth: clickhouseHealth,
+      }),
+    );
+
+    expect(asked).toEqual([]);
+    expect(bothDown.unchecked).toContainEqual({
+      check: InstallationHealthCheck.ClickhouseHealth,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Clickhouse,
+    });
+  });
+
+  test("the ClickHouse health reader leaves ClickHouse alone while it does not answer, and Valkey while it does not", async () => {
+    const getDataSource: SpyInstance<
+      typeof ClickhouseAppInstance.getDataSource
+    > = jest.spyOn(ClickhouseAppInstance, "getDataSource");
+    const isConnected: SpyInstance<typeof Redis.isConnected> = jest.spyOn(
+      Redis,
+      "isConnected",
+    );
+
+    const snapshot: Awaited<
+      ReturnType<NonNullable<InstallationHealthReaders["clickhouseHealth"]>>
+    > = await DEFAULT_INSTALLATION_HEALTH_READERS.clickhouseHealth!({
+      isClickhouseConnected: false,
+      isValkeyConnected: false,
+    });
+
+    expect(getDataSource).not.toHaveBeenCalled();
+    expect(isConnected).not.toHaveBeenCalled();
+    expect(snapshot).toEqual({
+      isInsertBackpressureActive: false,
+      failedMutations: null,
+      maxPartsPerPartition: null,
+    });
   });
 });
 

@@ -78,7 +78,13 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import Redis from "Common/Server/Infrastructure/Redis";
 import ClusterKeyAuthorization from "Common/Server/Middleware/ClusterKeyAuthorization";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
-import { getClickhouseDiskSnapshots } from "Common/Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
+import {
+  ClickhouseAnsweringDiskSnapshots,
+  getClickhouseDiskSnapshotsOfAnsweringReplicas,
+} from "Common/Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
+import InstallationHealthReads, {
+  InstallationHealthDatastore,
+} from "./AdminHealthReads";
 import { shouldWaitForAsyncInsert } from "Common/Server/Services/AnalyticsDatabaseService";
 import CustomDomainServerReadiness from "Common/Server/Utils/CustomDomain/CustomDomainServerReadiness";
 import ServerSetupChecklist from "Common/Server/Utils/ServerSetup/ServerSetupChecklist";
@@ -96,6 +102,7 @@ import ObjectID from "Common/Types/ObjectID";
 import VersionUtil from "Common/Utils/VersionUtil";
 import InstallationHealthUtil, {
   InstallationHealthAnswer,
+  InstallationHealthCheck,
   InstallationHealthClickhouseSnapshot,
   InstallationHealthEnterpriseLicense,
   InstallationHealthExtendedSendingChannel,
@@ -401,6 +408,10 @@ async function getPostgresMigrationStatus(): Promise<JSONObject> {
   } catch (err) {
     logger.error("AdminHealth: failed to read Postgres migration status");
     logger.error(err);
+    // Why it could not be read, so the doctor says so rather than none pending (#12759).
+    result["error"] = scrubSecretsFromText(
+      err instanceof Error ? err.message : String(err),
+    );
   }
 
   return result;
@@ -488,6 +499,10 @@ async function getDataMigrationStatus(): Promise<JSONObject> {
   } catch (err) {
     logger.error("AdminHealth: failed to read data migration status");
     logger.error(err);
+    // Why it could not be read, so the doctor says so rather than none pending (#12759).
+    result["error"] = scrubSecretsFromText(
+      err instanceof Error ? err.message : String(err),
+    );
   }
 
   return result;
@@ -1119,6 +1134,21 @@ router.get(
  * ---------------------------------------------------------------------------
  */
 
+// Which datastores answered, for the reader of ClickHouse's health.
+export interface InstallationHealthClickhouseHealthAnswering {
+  isClickhouseConnected: boolean;
+  isValkeyConnected: boolean;
+}
+
+/*
+ * ClickHouse's disks on the replicas that answered, and the replicas that
+ * did not (#12759): one down hides only its own disks.
+ */
+export interface InstallationHealthClickhouseDisks {
+  disks: InstallationHealthFacts["clickhouseDisks"];
+  unansweredReplicas: Array<string>;
+}
+
 // Each fact's reader, so the tests can answer them without a datastore.
 export interface InstallationHealthReaders {
   isPostgresConnected: () => Promise<boolean>;
@@ -1129,9 +1159,19 @@ export interface InstallationHealthReaders {
   valkeyHealth?: () => Promise<InstallationHealthValkeySnapshot | null>;
   queueValkeyHealth?: () => Promise<InstallationHealthValkeySnapshot | null>;
   postgresHealth?: () => Promise<InstallationHealthPostgresSnapshot | null>;
-  clickhouseHealth?: () => Promise<InstallationHealthClickhouseSnapshot | null>;
+  /*
+   * Its ClickHouse half is read only while ClickHouse answers, and whether
+   * inserts are held back only while Valkey does (#12759).
+   */
+  clickhouseHealth?: (
+    answering?: InstallationHealthClickhouseHealthAnswering,
+  ) => Promise<InstallationHealthClickhouseSnapshot | null>;
   migrations: () => Promise<JSONObject>;
-  clickhouseDisks: () => Promise<InstallationHealthFacts["clickhouseDisks"]>;
+  // With the replicas that did not answer, where the reader says (#12759).
+  clickhouseDisks: () => Promise<
+    | InstallationHealthFacts["clickhouseDisks"]
+    | InstallationHealthClickhouseDisks
+  >;
   queues: () => Promise<JSONArray>;
   // Who works the queues on this install, for the fixes (#12927).
   queueWorkers?: () => InstallationHealthQueueWorkers;
@@ -1457,6 +1497,10 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
         await PostgresAppInstance.checkReadReplicaStatus();
 
       return {
+        // The queries that failed (#12759): the checks they feed did not run.
+        ...(doctorStats && doctorStats.failures.length > 0
+          ? { unread: doctorStats.failures }
+          : {}),
         totalConnections: doctorStats?.totalConnections ?? null,
         activeConnections: doctorStats?.activeConnections ?? null,
         maxConnections: doctorStats?.maxConnections ?? null,
@@ -1485,46 +1529,57 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
           : null,
       };
     },
-  clickhouseHealth:
-    async (): Promise<InstallationHealthClickhouseSnapshot | null> => {
-      const [doctorStats, isBackpressureActive]: [
-        ClickhouseDoctorHealthSnapshot | null,
-        boolean,
-      ] = await Promise.all([
-        ClickhouseAppInstance.getDataSource()
-          ? getClickhouseDoctorHealth()
-          : Promise.resolve(null),
-        Redis.isConnected()
-          ? TelemetryInsertBackpressure.isActive()
-          : Promise.resolve(false),
-      ]);
+  clickhouseHealth: async (
+    answering?: InstallationHealthClickhouseHealthAnswering,
+  ): Promise<InstallationHealthClickhouseSnapshot | null> => {
+    const [doctorStats, isBackpressureActive]: [
+      ClickhouseDoctorHealthSnapshot | null,
+      boolean,
+    ] = await Promise.all([
+      answering?.isClickhouseConnected !== false &&
+      ClickhouseAppInstance.getDataSource()
+        ? getClickhouseDoctorHealth()
+        : Promise.resolve(null),
+      answering?.isValkeyConnected !== false && Redis.isConnected()
+        ? TelemetryInsertBackpressure.isActive()
+        : Promise.resolve(false),
+    ]);
 
-      return {
-        isInsertBackpressureActive: isBackpressureActive,
-        failedMutations: doctorStats?.failedMutations ?? null,
-        maxPartsPerPartition: doctorStats?.maxPartsPerPartition ?? null,
-      };
-    },
+    return {
+      // The queries that failed (#12759): the checks they feed did not run.
+      ...(doctorStats && doctorStats.failures.length > 0
+        ? { unread: doctorStats.failures }
+        : {}),
+      isInsertBackpressureActive: isBackpressureActive,
+      failedMutations: doctorStats?.failedMutations ?? null,
+      maxPartsPerPartition: doctorStats?.maxPartsPerPartition ?? null,
+    };
+  },
   migrations: (): Promise<JSONObject> => {
     return getMigrationStatus();
   },
-  clickhouseDisks: async (): Promise<
-    InstallationHealthFacts["clickhouseDisks"]
-  > => {
-    return (await getClickhouseDiskSnapshots()).map(
-      (disk: {
-        host: string;
-        diskName: string;
-        freeInBytes: number;
-        totalInBytes: number;
-      }): InstallationHealthFacts["clickhouseDisks"][number] => {
-        return {
-          name: [disk.host, disk.diskName].filter(Boolean).join(" "),
-          freeInBytes: disk.freeInBytes,
-          totalInBytes: disk.totalInBytes,
-        };
-      },
-    );
+  clickhouseDisks: async (): Promise<InstallationHealthClickhouseDisks> => {
+    // Every replica that answers: one that does not is named, not a hidden disk (#12759).
+    const read: ClickhouseAnsweringDiskSnapshots =
+      await getClickhouseDiskSnapshotsOfAnsweringReplicas();
+
+    return {
+      disks: read.disks.map(
+        (disk: {
+          host: string;
+          diskName: string;
+          freeInBytes: number;
+          totalInBytes: number;
+        }): InstallationHealthFacts["clickhouseDisks"][number] => {
+          return {
+            name: [disk.host, disk.diskName].filter(Boolean).join(" "),
+            freeInBytes: disk.freeInBytes,
+            totalInBytes: disk.totalInBytes,
+          };
+        },
+      ),
+      unansweredReplicas: read.unansweredReplicas,
+    };
   },
   queues: (): Promise<JSONArray> => {
     return getQueueStats();
@@ -1748,6 +1803,8 @@ export function getPendingMigrationFailure(
 export async function getInstallationHealthFacts(
   readers: InstallationHealthReaders = DEFAULT_INSTALLATION_HEALTH_READERS,
 ): Promise<InstallationHealthFacts> {
+  // The checks that could not run, and why (#12759).
+  const reads: InstallationHealthReads = new InstallationHealthReads();
   let isQueueValkeySeparate: boolean = false;
 
   if (readers.isQueueValkeySeparate) {
@@ -1783,9 +1840,27 @@ export async function getInstallationHealthFacts(
     ? isQueueValkeyConnected === true
     : isValkeyConnected;
 
+  // The datastores the readers below need, and whether each answered (#12759).
+  const postgres: InstallationHealthDatastore = {
+    check: InstallationHealthCheck.Postgres,
+    isAnswering: isPostgresConnected,
+  };
+  const clickhouse: InstallationHealthDatastore = {
+    check: InstallationHealthCheck.Clickhouse,
+    isAnswering: isClickhouseConnected,
+  };
+  const valkey: InstallationHealthDatastore = {
+    check: InstallationHealthCheck.Valkey,
+    isAnswering: isValkeyConnected,
+  };
+  // The queues' Valkey: the separate one, where VALKEY_QUEUE_HOST sets one.
+  const queueValkey: InstallationHealthDatastore = isQueueValkeySeparate
+    ? { check: InstallationHealthCheck.QueueValkey, isAnswering: canReadQueues }
+    : valkey;
+
   const [
     migrations,
-    clickhouseDisks,
+    clickhouseDisksRead,
     queues,
     latestVersion,
     serverSetup,
@@ -1802,27 +1877,48 @@ export async function getInstallationHealthFacts(
     tlsCertificateIssues,
     enterpriseLicense,
     extendedSendingChannels,
+    ownChecks,
+    selfHeartbeat,
   ] = await Promise.all([
-    isPostgresConnected
-      ? readOr<JSONObject | null>(readers.migrations, null, "migrations")
-      : Promise.resolve(null),
-    isClickhouseConnected
-      ? readOr(readers.clickhouseDisks, [], "ClickHouse's disks")
-      : Promise.resolve([]),
-    canReadQueues
-      ? readOr<JSONArray>(readers.queues, [], "the queues")
-      : Promise.resolve([] as JSONArray),
-    isPostgresConnected
-      ? readOr<string | null>(readers.latestVersion, null, "the version")
-      : Promise.resolve(null),
-    isPostgresConnected
-      ? readOr<ServerSetupChecklistAnswer | null>(
-          readers.serverSetup,
-          null,
-          "the server setup checklist",
-        )
-      : Promise.resolve(null),
-    // What an admin saved is in PostgreSQL.
+    reads.ask<JSONObject | null>({
+      check: InstallationHealthCheck.Migrations,
+      what: "migrations",
+      read: readers.migrations,
+      fallback: null,
+      needs: [postgres],
+    }),
+    reads.ask<
+      | InstallationHealthFacts["clickhouseDisks"]
+      | InstallationHealthClickhouseDisks
+    >({
+      check: InstallationHealthCheck.ClickhouseDisk,
+      what: "ClickHouse's disks",
+      read: readers.clickhouseDisks,
+      fallback: [],
+      needs: [clickhouse],
+    }),
+    reads.ask<JSONArray>({
+      check: InstallationHealthCheck.Queues,
+      what: "the queues",
+      read: readers.queues,
+      fallback: [],
+      needs: [queueValkey],
+    }),
+    reads.ask<string | null>({
+      check: InstallationHealthCheck.Version,
+      what: "the version",
+      read: readers.latestVersion,
+      fallback: null,
+      needs: [postgres],
+    }),
+    reads.ask<ServerSetupChecklistAnswer | null>({
+      check: InstallationHealthCheck.ServerSetup,
+      what: "the server setup checklist",
+      read: readers.serverSetup,
+      fallback: null,
+      needs: [postgres],
+    }),
+    // What an admin saved is in PostgreSQL. Facts for a terminal, not a check.
     isPostgresConnected
       ? readOr<ServerProductsAnswer | null>(
           readers.serverProducts,
@@ -1830,99 +1926,184 @@ export async function getInstallationHealthFacts(
           "the products switched off on this server",
         )
       : Promise.resolve(null),
-    isPostgresConnected
-      ? readOr<Array<InstallationHealthProbeBehind> | null>(
-          readers.globalProbesBehind,
-          null,
-          "whether the global probes are behind",
-        )
-      : Promise.resolve(null),
+    reads.ask<Array<InstallationHealthProbeBehind> | null>({
+      check: InstallationHealthCheck.GlobalProbes,
+      what: "whether the global probes are behind",
+      read: readers.globalProbesBehind,
+      fallback: null,
+      needs: [postgres],
+    }),
     // Every replica writes its view in Valkey.
-    isValkeyConnected
-      ? readOr<ProbeWorkRefusals | null>(
-          readers.probeWorkRefusals,
-          null,
-          "whether the App replicas hand the probes their work",
-        )
+    reads.ask<ProbeWorkRefusals | null>({
+      check: InstallationHealthCheck.GlobalProbes,
+      what: "whether the App replicas hand the probes their work",
+      read: readers.probeWorkRefusals,
+      fallback: null,
+      needs: [valkey],
+    }),
+    reads.ask<InstallationHealthValkeySnapshot | null>({
+      check: InstallationHealthCheck.ValkeyHealth,
+      what: "Valkey health",
+      read: readers.valkeyHealth,
+      fallback: null,
+      needs: [valkey],
+    }),
+    isQueueValkeySeparate
+      ? reads.ask<InstallationHealthValkeySnapshot | null>({
+          check: InstallationHealthCheck.ValkeyHealth,
+          what: "Queue Valkey health",
+          read: readers.queueValkeyHealth,
+          fallback: null,
+          needs: [queueValkey],
+        })
       : Promise.resolve(null),
-    isValkeyConnected && readers.valkeyHealth
-      ? readOr<InstallationHealthValkeySnapshot | null>(
-          readers.valkeyHealth,
-          null,
-          "Valkey health",
-        )
-      : Promise.resolve(null),
-    isQueueValkeySeparate &&
-    isQueueValkeyConnected === true &&
-    readers.queueValkeyHealth
-      ? readOr<InstallationHealthValkeySnapshot | null>(
-          readers.queueValkeyHealth,
-          null,
-          "Queue Valkey health",
-        )
-      : Promise.resolve(null),
-    isPostgresConnected && readers.postgresHealth
-      ? readOr<InstallationHealthPostgresSnapshot | null>(
-          readers.postgresHealth,
-          null,
-          "PostgreSQL health",
-        )
-      : Promise.resolve(null),
-    (isClickhouseConnected || isValkeyConnected) && readers.clickhouseHealth
-      ? readOr<InstallationHealthClickhouseSnapshot | null>(
-          readers.clickhouseHealth,
-          null,
-          "ClickHouse health",
-        )
-      : Promise.resolve(null),
-    isPostgresConnected && isValkeyConnected && readers.probeFleetDiagnostics
-      ? readOr<ProbeFleetDiagnosticsSummary | null>(
-          readers.probeFleetDiagnostics,
-          null,
-          "probe fleet diagnostics",
-        )
-      : Promise.resolve(null),
-    isPostgresConnected && readers.sharedVisitorAddresses
-      ? readOr<Array<InstallationHealthSharedVisitorAddress> | null>(
-          readers.sharedVisitorAddresses,
-          null,
-          "shared visitor addresses",
-        )
-      : Promise.resolve(null),
-    readers.runtimeConfig
-      ? readOr<InstallationHealthRuntimeConfig | null>(
-          readers.runtimeConfig,
-          null,
-          "runtime configuration",
-        )
-      : Promise.resolve(null),
-    isPostgresConnected && readers.tlsCertificateIssues
-      ? readOr<Array<InstallationHealthTlsCertificateIssue> | null>(
-          readers.tlsCertificateIssues,
-          null,
-          "TLS certificates",
-        )
-      : Promise.resolve(null),
-    isPostgresConnected && readers.enterpriseLicense
-      ? readOr<InstallationHealthEnterpriseLicense | null>(
-          readers.enterpriseLicense,
-          null,
-          "the enterprise license",
-        )
-      : Promise.resolve(null),
-    isPostgresConnected && readers.extendedSendingChannels
-      ? readOr<Array<InstallationHealthExtendedSendingChannel> | null>(
-          readers.extendedSendingChannels,
-          null,
-          "extended sending channels",
-        )
-      : Promise.resolve(null),
+    reads.ask<InstallationHealthPostgresSnapshot | null>({
+      check: InstallationHealthCheck.PostgresHealth,
+      what: "PostgreSQL health",
+      read: readers.postgresHealth,
+      fallback: null,
+      needs: [postgres],
+    }),
+    // Each half while its datastore answers: what was not asked is said after.
+    reads.ask<InstallationHealthClickhouseSnapshot | null>({
+      check: InstallationHealthCheck.ClickhouseHealth,
+      what: "ClickHouse health",
+      read: readers.clickhouseHealth
+        ? (): Promise<InstallationHealthClickhouseSnapshot | null> => {
+            return readers.clickhouseHealth!({
+              isClickhouseConnected: isClickhouseConnected,
+              isValkeyConnected: isValkeyConnected,
+            });
+          }
+        : undefined,
+      fallback: null,
+      needs: isValkeyConnected ? [] : [clickhouse],
+    }),
+    reads.ask<ProbeFleetDiagnosticsSummary | null>({
+      check: InstallationHealthCheck.ProbeFleet,
+      what: "probe fleet diagnostics",
+      read: readers.probeFleetDiagnostics,
+      fallback: null,
+      needs: [postgres, valkey],
+    }),
+    reads.ask<Array<InstallationHealthSharedVisitorAddress> | null>({
+      check: InstallationHealthCheck.SharedVisitorAddresses,
+      what: "shared visitor addresses",
+      read: readers.sharedVisitorAddresses,
+      fallback: null,
+      needs: [postgres],
+    }),
+    reads.ask<InstallationHealthRuntimeConfig | null>({
+      check: InstallationHealthCheck.RuntimeConfig,
+      what: "runtime configuration",
+      read: readers.runtimeConfig,
+      fallback: null,
+    }),
+    reads.ask<Array<InstallationHealthTlsCertificateIssue> | null>({
+      check: InstallationHealthCheck.TlsCertificates,
+      what: "TLS certificates",
+      read: readers.tlsCertificateIssues,
+      fallback: null,
+      needs: [postgres],
+    }),
+    reads.ask<InstallationHealthEnterpriseLicense | null>({
+      check: InstallationHealthCheck.EnterpriseLicense,
+      what: "the enterprise license",
+      read: readers.enterpriseLicense,
+      fallback: null,
+      needs: [postgres],
+    }),
+    reads.ask<Array<InstallationHealthExtendedSendingChannel> | null>({
+      check: InstallationHealthCheck.ExtendedSendingChannels,
+      what: "extended sending channels",
+      read: readers.extendedSendingChannels,
+      fallback: null,
+      needs: [postgres],
+    }),
+    // OneUptime's own checks' last runs, which are in Valkey (#12927).
+    reads.ask<InstallationHealthOwnChecks | null>({
+      check: InstallationHealthCheck.OwnChecks,
+      what: "when OneUptime's own checks last ran",
+      read: readers.ownChecks,
+      fallback: null,
+      needs: [valkey],
+    }),
+    // The heartbeat last sent, which is in Valkey too (#12784).
+    reads.ask<InstallationHealthSelfHeartbeat | null>({
+      check: InstallationHealthCheck.SelfHeartbeat,
+      what: "the heartbeat last sent",
+      read: readers.selfHeartbeat,
+      fallback: null,
+      needs: [valkey],
+    }),
   ]);
 
   /*
-   * Who works the queues here, and OneUptime's own checks' last runs, which
-   * are in Valkey (#12927).
+   * What the readers read only in part, as they said it (#12759): a query
+   * of a datastore's health that failed, ClickHouse's health while one of
+   * its datastores does not answer, ClickHouse replicas that did not
+   * answer, queues whose counts could not be read, a migration runner whose
+   * status could not be read, and the setup checklist's facts.
    */
+  if (postgresHealth?.unread && postgresHealth.unread.length > 0) {
+    reads.couldNotRead(
+      InstallationHealthCheck.PostgresHealth,
+      postgresHealth.unread.join("; "),
+    );
+  }
+
+  if (readers.clickhouseHealth) {
+    if (!isClickhouseConnected) {
+      reads.notAsked(InstallationHealthCheck.ClickhouseHealth, clickhouse);
+    }
+
+    if (!isValkeyConnected) {
+      reads.notAsked(InstallationHealthCheck.ClickhouseHealth, valkey);
+    }
+  }
+
+  if (clickhouseHealth?.unread && clickhouseHealth.unread.length > 0) {
+    reads.couldNotRead(
+      InstallationHealthCheck.ClickhouseHealth,
+      clickhouseHealth.unread.join("; "),
+    );
+  }
+
+  const clickhouseDisks: InstallationHealthFacts["clickhouseDisks"] =
+    Array.isArray(clickhouseDisksRead)
+      ? clickhouseDisksRead
+      : clickhouseDisksRead.disks;
+
+  if (
+    !Array.isArray(clickhouseDisksRead) &&
+    clickhouseDisksRead.unansweredReplicas.length > 0
+  ) {
+    reads.replicasDidNotAnswer(
+      InstallationHealthCheck.ClickhouseDisk,
+      clickhouseDisksRead.unansweredReplicas,
+    );
+  }
+
+  const unreadQueues: Array<JSONObject> = queues
+    .map((queue: unknown): JSONObject => {
+      return (queue || {}) as JSONObject;
+    })
+    .filter((row: JSONObject): boolean => {
+      return row["error"] === true;
+    });
+
+  if (unreadQueues.length > 0) {
+    reads.couldNotRead(
+      InstallationHealthCheck.Queues,
+      `${String(unreadQueues[0]!["errorMessage"] || "their counts could not be read")} (${unreadQueues
+        .map((row: JSONObject): string => {
+          return String(row["name"] || "");
+        })
+        .join(", ")})`,
+    );
+  }
+
+  // Who works the queues here, for the fixes (#12927).
   let queueWorkers: InstallationHealthQueueWorkers | null = null;
 
   if (readers.queueWorkers) {
@@ -1935,25 +2116,6 @@ export async function getInstallationHealthFacts(
       logger.error(err);
     }
   }
-
-  const ownChecks: InstallationHealthOwnChecks | null =
-    isValkeyConnected && readers.ownChecks
-      ? await readOr<InstallationHealthOwnChecks | null>(
-          readers.ownChecks,
-          null,
-          "when OneUptime's own checks last ran",
-        )
-      : null;
-
-  // The heartbeat last sent, which is in Valkey too (#12784).
-  const selfHeartbeat: InstallationHealthSelfHeartbeat | null =
-    isValkeyConnected && readers.selfHeartbeat
-      ? await readOr<InstallationHealthSelfHeartbeat | null>(
-          readers.selfHeartbeat,
-          null,
-          "the heartbeat last sent",
-        )
-      : null;
 
   const postgresMigrations: JSONObject | undefined = migrations?.[
     "postgres"
@@ -1968,6 +2130,25 @@ export async function getInstallationHealthFacts(
       ? toNumberOrNull(status["totalPending"]) || 0
       : 0;
   };
+
+  for (const [status, runner] of [
+    [postgresMigrations, "schema migrations"],
+    [dataMigrations, "data migrations"],
+  ] as Array<[JSONObject | undefined, string]>) {
+    if (status && typeof status["error"] === "string") {
+      reads.couldNotRead(
+        InstallationHealthCheck.Migrations,
+        `${status["error"]} (${runner})`,
+      );
+    }
+  }
+
+  if (serverSetup?.unreadable && serverSetup.unreadable.length > 0) {
+    reads.couldNotRead(
+      InstallationHealthCheck.ServerSetup,
+      `${serverSetup.unreadable.join(", ")} could not be read`,
+    );
+  }
 
   return {
     isPostgresConnected: isPostgresConnected,
@@ -2026,6 +2207,8 @@ export async function getInstallationHealthFacts(
     },
     serverSetup: serverSetup,
     serverProducts: serverProducts,
+    // The checks that could not run, and why (#12759).
+    unchecked: reads.getUnchecked(),
   };
 }
 

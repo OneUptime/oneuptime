@@ -171,7 +171,10 @@ describe("AdminHealthProbes — all 13 BullMQ queues & split Queue Valkey (#1202
       ],
       overdue: 0,
     });
-    // A queue whose counts could not be read still says what was read of its workers.
+    /*
+     * A queue whose counts could not be read still says what was read of its
+     * workers, and why, for OneUptime Health to name it (#12759).
+     */
     expect(rowOf(QueueName.Telemetry)).toEqual({
       name: QueueName.Telemetry,
       workers: 3,
@@ -181,6 +184,7 @@ describe("AdminHealthProbes — all 13 BullMQ queues & split Queue Valkey (#1202
       ],
       overdue: 0,
       error: true,
+      errorMessage: "Connection is closed.",
     });
   });
 

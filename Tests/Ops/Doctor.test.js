@@ -203,6 +203,10 @@ const fakeDocker = (state) => {
   return { runCommand: runCommand, calls: calls };
 };
 
+// Why who works the queues could not be checked, where Valkey does not list its connections (#12759).
+const UNLISTED_CONNECTIONS =
+  "Could not be checked: Valkey did not list its connections (CLIENT LIST), so whether a server takes jobs from each queue is not known. Some managed Valkey and Redis services never list them.";
+
 // The server's answer: a healthy one, or with these findings.
 const serverAnswer = (findings, extra) => {
   return Object.assign(
@@ -942,6 +946,100 @@ describe("what the server says of itself", () => {
         "https://oneuptime.example.com",
       ),
     ).toEqual(unread);
+  });
+
+  /*
+   * #12759: a check of the server's that could not run is never read as a
+   * pass. One whose own read failed is the server's finding, worth a look;
+   * the rest are a note for each reason, naming its checks, and the
+   * passing line is not said.
+   */
+  test("checks that could not run: a note for each reason, naming them, and no passing line", () => {
+    const findings = serverFindings(
+      ok([], {
+        checked: ["postgres", "clickhouse", "valkey", "queues"],
+        unchecked: [
+          {
+            check: "queue-workers",
+            title: "Queue workers",
+            sentence: UNLISTED_CONNECTIONS,
+          },
+          {
+            check: "clickhouse-disk",
+            title: "ClickHouse disk",
+            sentence: "Could not be checked, as ClickHouse does not answer.",
+          },
+          {
+            check: "clickhouse-health",
+            title: "ClickHouse health",
+            sentence: "Could not be checked, as ClickHouse does not answer.",
+          },
+        ],
+      }),
+      null,
+    );
+
+    expect(
+      findings.map((entry) => {
+        return [entry.level, entry.message];
+      }),
+    ).toEqual([
+      ["note", `Queue workers: ${UNLISTED_CONNECTIONS}`],
+      [
+        "note",
+        "ClickHouse disk, ClickHouse health: Could not be checked, as ClickHouse does not answer.",
+      ],
+      ["ok", "OneUptime 14.0.108, the latest release."],
+    ]);
+    expect(summaryOf(findings)).toBe(
+      "Nothing wrong found in 4 of the server's 7 checks; 3 could not run.",
+    );
+  });
+
+  test("a check whose own read failed is the server's finding, worth a look, and said once", () => {
+    const findings = serverFindings(
+      ok(
+        [
+          {
+            id: "unchecked-clickhouse-disk",
+            level: "warn",
+            title: "ClickHouse disk",
+            sentence: "Could not be checked: Timeout error.",
+            fixSentence: "Read the app's log for the reason, then check again.",
+            adminPath: "/admin/health/clickhouse",
+          },
+        ],
+        {
+          unchecked: [
+            {
+              check: "clickhouse-disk",
+              title: "ClickHouse disk",
+              sentence: "Could not be checked: Timeout error.",
+            },
+          ],
+        },
+      ),
+      "https://oneuptime.example.com",
+    );
+
+    expect(
+      findings.map((entry) => {
+        return [entry.level, entry.message];
+      }),
+    ).toEqual([
+      ["warn", "ClickHouse disk: Could not be checked: Timeout error."],
+      ["ok", "OneUptime 14.0.108, the latest release."],
+    ]);
+    expect(findings[0].fix).toBe(
+      "Read the app's log for the reason, then check again. https://oneuptime.example.com/admin/health/clickhouse",
+    );
+    expect(summaryOf(findings)).toBe("Nothing to fix. 1 thing worth a look.");
+  });
+
+  test("every check ran: the passing line, as from a server older than the list", () => {
+    expect(
+      serverFindings(ok([], { unchecked: [] }), "https://oneuptime.example.com"),
+    ).toEqual(serverFindings(ok([]), "https://oneuptime.example.com"));
   });
 
   test("each finding keeps its level, its title and its words, and a setup step says where to set it up", () => {
@@ -2231,6 +2329,24 @@ describe("the output", () => {
     expect(summaryOf([warn])).toBe("Nothing to fix. 1 thing worth a look.");
   });
 
+  test("the summary line while checks of the server's could not run: never all right (#12759)", () => {
+    const unchecked = Object.assign(
+      finding("note", "Queue workers: Could not be checked."),
+      { uncheckedCount: 2, serverCheckedCount: 22 },
+    );
+
+    expect(summaryOf([unchecked, finding("ok", "z")])).toBe(
+      "Nothing wrong found in 22 of the server's 24 checks; 2 could not run.",
+    );
+    expect(summaryOf([unchecked, finding("warn", "y")])).toBe(
+      "Nothing to fix. 1 thing worth a look.",
+    );
+    // A note of another kind is no check that could not run.
+    expect(summaryOf([finding("note", "Logs are switched off.")])).toBe(
+      "Everything looks right.",
+    );
+  });
+
   test("a finding is its mark and what is wrong, its log lines indented, then its fix", () => {
     expect(
       linesOf(
@@ -2291,6 +2407,32 @@ describe("npm run doctor", () => {
     expect(result.code).toBe(0);
     expect(result.output).toBe(
       ["Checking this OneUptime:", "", "Everything looks right."].join("\n"),
+    );
+  });
+
+  test("a check of the server's that could not run is named, and it never says everything looks right (#12759)", async () => {
+    const answer = serverAnswer([], {
+      checked: ["postgres", "clickhouse", "valkey"],
+      unchecked: [
+        {
+          check: "queue-workers",
+          title: "Queue workers",
+          sentence: UNLISTED_CONNECTIONS,
+        },
+      ],
+    });
+    const result = await runDoctor({
+      network: { doctor: { status: 200, json: answer } },
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      [
+        "Checking this OneUptime:",
+        `  • Queue workers: ${UNLISTED_CONNECTIONS}`,
+        "",
+        "Nothing wrong found in 3 of the server's 4 checks; 1 could not run.",
+      ].join("\n"),
     );
   });
 
@@ -2841,6 +2983,31 @@ describe("after npm start", () => {
       "1 thing to fix.",
       "Run npm run doctor at any time to check again.",
     ]);
+  });
+
+  test("a check of the server's that could not run is said with a note's mark, never a pass (#12759)", async () => {
+    const answer = serverAnswer([], {
+      checked: ["postgres", "clickhouse", "valkey"],
+      unchecked: [
+        {
+          check: "queue-workers",
+          title: "Queue workers",
+          sentence: UNLISTED_CONNECTIONS,
+        },
+      ],
+    });
+    const result = await runDoctor({
+      argv: ["--after-start"],
+      network: { doctor: { status: 200, json: answer } },
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      [
+        "• Nothing wrong found in 3 of the server's 4 checks; 1 could not run.",
+        `  • Queue workers: ${UNLISTED_CONNECTIONS}`,
+      ].join("\n"),
+    );
   });
 
   test("it leaves Docker alone: the preflight and the status check have just looked", async () => {

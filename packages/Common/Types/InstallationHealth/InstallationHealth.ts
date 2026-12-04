@@ -187,6 +187,12 @@ export enum InstallationHealthFindingId {
   EnterpriseLicenseExpiring = "enterprise-license-expiring",
   ExtendedSendingChannelFailing = "extended-sending-channel-failing",
   UpdateAvailable = "update-available",
+  /*
+   * A check whose own read failed, so it could not run (#12759): its
+   * finding's id is this and the check's ("unchecked-clickhouse-disk"),
+   * one finding a check.
+   */
+  Unchecked = "unchecked",
 }
 
 // What was looked at, so a reader can say what an empty list covers.
@@ -209,14 +215,136 @@ export enum InstallationHealthCheck {
   QueueWorkers = "queue-workers",
   // Whether OneUptime's own checks ran lately (#12927): listed only when read.
   OwnChecks = "own-checks",
+  // Whether the heartbeat someone outside watches was taken (#12784), where one is sent.
+  SelfHeartbeat = "self-heartbeat",
   GlobalProbes = "global-probes",
   ProbeFleet = "probe-fleet",
+  // Whether people sign in from one private proxy address (TRUSTED_PROXY_HOPS).
+  SharedVisitorAddresses = "shared-visitor-addresses",
   RuntimeConfig = "runtime-config",
   TlsCertificates = "tls-certificates",
   EnterpriseLicense = "enterprise-license",
   ExtendedSendingChannels = "extended-sending-channels",
   Version = "version",
   ServerSetup = "server-setup",
+}
+
+/*
+ * Each check's name, as a reader lists the checks that could not run
+ * (#12759): the title of its findings, where it has some.
+ */
+export const INSTALLATION_HEALTH_CHECK_TITLES: Readonly<
+  Record<InstallationHealthCheck, string>
+> = {
+  [InstallationHealthCheck.Postgres]: translationKey("PostgreSQL"),
+  [InstallationHealthCheck.Clickhouse]: translationKey("ClickHouse"),
+  [InstallationHealthCheck.Valkey]: translationKey("Valkey"),
+  [InstallationHealthCheck.QueueValkey]: translationKey("Queue Valkey"),
+  [InstallationHealthCheck.ValkeyHealth]: translationKey("Valkey health"),
+  [InstallationHealthCheck.PostgresHealth]: translationKey("PostgreSQL health"),
+  [InstallationHealthCheck.ClickhouseHealth]:
+    translationKey("ClickHouse health"),
+  [InstallationHealthCheck.Migrations]: translationKey("Database migrations"),
+  [InstallationHealthCheck.ClickhouseDisk]: translationKey("ClickHouse disk"),
+  [InstallationHealthCheck.Queues]: translationKey("Background jobs"),
+  [InstallationHealthCheck.QueueWorkers]: translationKey("Queue workers"),
+  [InstallationHealthCheck.OwnChecks]: translationKey("OneUptime's own checks"),
+  [InstallationHealthCheck.SelfHeartbeat]: translationKey("Heartbeat"),
+  [InstallationHealthCheck.GlobalProbes]: translationKey("Global probes"),
+  [InstallationHealthCheck.ProbeFleet]: translationKey("Probe replica health"),
+  [InstallationHealthCheck.SharedVisitorAddresses]: translationKey(
+    "Shared visitor address",
+  ),
+  [InstallationHealthCheck.RuntimeConfig]: translationKey(
+    "Environment configuration",
+  ),
+  [InstallationHealthCheck.TlsCertificates]: translationKey("TLS certificate"),
+  [InstallationHealthCheck.EnterpriseLicense]:
+    translationKey("Enterprise license"),
+  [InstallationHealthCheck.ExtendedSendingChannels]:
+    translationKey("Messaging channel"),
+  [InstallationHealthCheck.Version]: translationKey("Version"),
+  [InstallationHealthCheck.ServerSetup]: translationKey("Server setup"),
+};
+
+/*
+ * A CHECK THAT COULD NOT RUN (#12759), AND WHY.
+ *
+ * A reader that fails answers its fallback, so one datastore down never
+ * hides the rest - and its fallback says nothing, which read as all right.
+ * So each check that could not run is named in the answer's `unchecked`,
+ * with why, and left out of `checked`; and no reader says everything looks
+ * right while one is. A check whose own read failed is a finding too,
+ * worth a look, so the gap shows wherever findings do - in an older
+ * `npm run doctor` as well. One left out because a datastore it needs does
+ * not answer is not: that datastore's finding says so, and fixing it is
+ * the fix.
+ */
+export enum InstallationHealthUncheckedReason {
+  // Its read failed: `error` says how.
+  Failed = "failed",
+  // It needs a datastore that does not answer: `datastore` names it.
+  DatastoreDown = "datastore-down",
+  // Valkey did not list its connections (CLIENT LIST): who works the queues is not known.
+  ConnectionsUnlisted = "connections-unlisted",
+  // Some ClickHouse replicas did not answer: `replicas` names them.
+  ReplicasUnanswered = "replicas-unanswered",
+}
+
+// Why a check could not run, in English with {{placeholders}}.
+export const INSTALLATION_HEALTH_UNCHECKED_WORDS: Readonly<
+  Record<InstallationHealthUncheckedReason, string>
+> = {
+  [InstallationHealthUncheckedReason.Failed]: translationKey(
+    "Could not be checked: {{error}}",
+  ),
+  [InstallationHealthUncheckedReason.DatastoreDown]: translationKey(
+    "Could not be checked, as {{datastore}} does not answer.",
+  ),
+  [InstallationHealthUncheckedReason.ConnectionsUnlisted]: translationKey(
+    "Could not be checked: Valkey did not list its connections (CLIENT LIST), so whether a server takes jobs from each queue is not known. Some managed Valkey and Redis services never list them.",
+  ),
+  [InstallationHealthUncheckedReason.ReplicasUnanswered]: translationKey(
+    "Could not be checked on {{replicas}}, which did not answer.",
+  ),
+};
+
+// The fix of a check whose own read failed, and of one that some ClickHouse replicas did not answer.
+export const INSTALLATION_HEALTH_UNCHECKED_FIX: Readonly<{
+  failed: string;
+  replicasUnanswered: string;
+}> = {
+  failed: translationKey(
+    "Read the app's log for the reason, then check again.",
+  ),
+  replicasUnanswered: translationKey(
+    "Check that every ClickHouse replica is running, and read its log for the reason.",
+  ),
+};
+
+// A check that could not run, and why, as the server read it.
+export interface InstallationHealthUncheckedFact {
+  check: InstallationHealthCheck;
+  reason: InstallationHealthUncheckedReason;
+  // Failed: the first line of what failed, without secrets.
+  error?: string | undefined;
+  // DatastoreDown: the datastore, by its check (Postgres, Clickhouse, Valkey, QueueValkey).
+  datastore?: InstallationHealthCheck | undefined;
+  // ReplicasUnanswered: the replicas, by host, or how many of how many.
+  replicas?: Array<string> | undefined;
+}
+
+/*
+ * A check that could not run, in the answer: its name and why, in English
+ * with {{placeholders}} for the Admin Dashboard to translate, and filled
+ * for a terminal.
+ */
+export interface InstallationHealthUnchecked {
+  check: InstallationHealthCheck;
+  title: string;
+  words: string;
+  values: Record<string, string>;
+  sentence: string;
 }
 
 // The Admin Dashboard pages the findings are fixed on.
@@ -244,6 +372,28 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   whatsapp: "/admin/settings/whatsapp",
   telegram: "/admin/settings/telegram",
   setup: SERVER_SETUP_ADMIN_PATHS.setup,
+};
+
+// Where each check is looked into, for its finding when it could not run (#12759).
+const INSTALLATION_HEALTH_CHECK_ADMIN_PATHS: Readonly<
+  Partial<Record<InstallationHealthCheck, string>>
+> = {
+  [InstallationHealthCheck.ValkeyHealth]: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+  [InstallationHealthCheck.PostgresHealth]:
+    INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+  [InstallationHealthCheck.ClickhouseHealth]:
+    INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+  [InstallationHealthCheck.Migrations]:
+    INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+  [InstallationHealthCheck.ClickhouseDisk]:
+    INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+  [InstallationHealthCheck.Queues]: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+  [InstallationHealthCheck.QueueWorkers]:
+    INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+  [InstallationHealthCheck.OwnChecks]: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+  [InstallationHealthCheck.GlobalProbes]:
+    INSTALLATION_HEALTH_ADMIN_PATHS.probes,
+  [InstallationHealthCheck.ProbeFleet]: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
 };
 
 export const INSTALLATION_HEALTH_GUIDES: {
@@ -698,6 +848,20 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Back up, then update: npm run update on Docker Compose, helm upgrade on Kubernetes.",
     ),
   },
+  /*
+   * A check whose own read failed (#12759). Its finding is titled by the
+   * check (INSTALLATION_HEALTH_CHECK_TITLES) and says why
+   * (INSTALLATION_HEALTH_UNCHECKED_WORDS): these are its words where the
+   * check is not known.
+   */
+  [InstallationHealthFindingId.Unchecked]: {
+    title: translationKey("Checks that could not run"),
+    words:
+      INSTALLATION_HEALTH_UNCHECKED_WORDS[
+        InstallationHealthUncheckedReason.Failed
+      ],
+    fix: INSTALLATION_HEALTH_UNCHECKED_FIX.failed,
+  },
 };
 
 // The fix of a step of the server setup checklist: its own page.
@@ -977,6 +1141,8 @@ export interface InstallationHealthPostgresSnapshot {
       }
     | null
     | undefined;
+  // The parts of it that could not be read, and why (#12759): those checks did not run.
+  unread?: Array<string> | undefined;
 }
 
 export interface InstallationHealthClickhousePartitionParts {
@@ -993,6 +1159,8 @@ export interface InstallationHealthClickhouseSnapshot {
     | InstallationHealthClickhousePartitionParts
     | null
     | undefined;
+  // The parts of it that could not be read, and why (#12759): those checks did not run.
+  unread?: Array<string> | undefined;
 }
 
 // A private proxy IP shared by multiple signed-in users.
@@ -1130,6 +1298,13 @@ export interface InstallationHealthFacts {
    * that does not ask.
    */
   serverProducts?: ServerProductsAnswer | null | undefined;
+  /*
+   * The checks that could not run, and why (#12759): a read that failed,
+   * a part of one, or a datastore it needs that does not answer. Each fact
+   * above is then its fallback, which says nothing. Left out by a reader
+   * that does not say.
+   */
+  unchecked?: Array<InstallationHealthUncheckedFact> | undefined;
 }
 
 // A product, by its key and its English name, for a terminal.
@@ -1176,7 +1351,14 @@ const MAX_UNKNOWN_NAME_LENGTH: number = 60;
 // The body of /api/admin/health/doctor's answer, to a GET and to a POST.
 export interface InstallationHealthAnswer {
   findings: Array<InstallationHealthFinding>;
+  // The checks that ran, every part of them.
   checked: Array<InstallationHealthCheck>;
+  /*
+   * The checks that could not run, and why (#12759): while one is listed,
+   * no reader says everything looks right. Left out by a server older than
+   * the list, whose readers cannot tell.
+   */
+  unchecked?: Array<InstallationHealthUnchecked> | undefined;
   version: InstallationHealthFacts["version"];
   /*
    * Which products this server switches off (#7481). Null when it could not
@@ -1393,6 +1575,45 @@ export default class InstallationHealthUtil {
     }
 
     return findings;
+  }
+
+  /*
+   * The checks whose own read failed, or that some ClickHouse replicas did
+   * not answer (#12759): worth a look, each with why. A check left out for
+   * a datastore that does not answer, or for Valkey not listing its
+   * connections, is not one: the answer's `unchecked` names it.
+   */
+  public static uncheckedFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    return InstallationHealthUtil.oneEachCheck(facts.unchecked || [])
+      .filter((entry: InstallationHealthUncheckedFact): boolean => {
+        return (
+          entry.reason === InstallationHealthUncheckedReason.Failed ||
+          entry.reason === InstallationHealthUncheckedReason.ReplicasUnanswered
+        );
+      })
+      .map(
+        (entry: InstallationHealthUncheckedFact): InstallationHealthFinding => {
+          const unchecked: InstallationHealthUnchecked =
+            InstallationHealthUtil.uncheckedOf(entry);
+
+          return InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.Unchecked}-${entry.check}`,
+            level: InstallationHealthLevel.Warn,
+            title: unchecked.title,
+            words: unchecked.words,
+            fix:
+              entry.reason ===
+              InstallationHealthUncheckedReason.ReplicasUnanswered
+                ? INSTALLATION_HEALTH_UNCHECKED_FIX.replicasUnanswered
+                : INSTALLATION_HEALTH_UNCHECKED_FIX.failed,
+            values: unchecked.values,
+            adminPath:
+              INSTALLATION_HEALTH_CHECK_ADMIN_PATHS[entry.check] || null,
+          });
+        },
+      );
   }
 
   private static evaluateOneValkeySnapshot(data: {
@@ -2887,6 +3108,7 @@ export default class InstallationHealthUtil {
   ): Array<InstallationHealthFinding> {
     const findings: Array<InstallationHealthFinding> = [
       ...InstallationHealthUtil.datastoreFindings(facts),
+      ...InstallationHealthUtil.uncheckedFindings(facts),
       ...InstallationHealthUtil.valkeyHealthFindings(facts),
       ...InstallationHealthUtil.postgresHealthFindings(facts),
       ...InstallationHealthUtil.clickhouseHealthFindings(facts),
@@ -2929,13 +3151,25 @@ export default class InstallationHealthUtil {
    * read as all right (#12927): whether a server works the queues, where
    * Valkey would not say, and OneUptime's own checks, where their runs could
    * not be read. `npm run doctor` says the queues are moving only when the
-   * first is listed.
+   * first is listed. And every check that could not run, or not all of it
+   * (#12759).
    */
   public static getChecked(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthCheck> {
+    const unchecked: Array<InstallationHealthCheck> =
+      InstallationHealthUtil.getUncheckedFacts(facts).map(
+        (entry: InstallationHealthUncheckedFact): InstallationHealthCheck => {
+          return entry.check;
+        },
+      );
+
     return Object.values(InstallationHealthCheck).filter(
       (check: InstallationHealthCheck): boolean => {
+        if (unchecked.includes(check)) {
+          return false;
+        }
+
         switch (check) {
           case InstallationHealthCheck.QueueWorkers:
             return QueueWorkersHealthUtil.isChecked(facts.queues);
@@ -2948,6 +3182,124 @@ export default class InstallationHealthUtil {
     );
   }
 
+  // Each check once, the first said of it.
+  private static oneEachCheck(
+    entries: ReadonlyArray<InstallationHealthUncheckedFact>,
+  ): Array<InstallationHealthUncheckedFact> {
+    const kept: Array<InstallationHealthUncheckedFact> = [];
+
+    for (const entry of entries) {
+      if (
+        !kept.some((other: InstallationHealthUncheckedFact): boolean => {
+          return other.check === entry.check;
+        })
+      ) {
+        kept.push(entry);
+      }
+    }
+
+    return kept;
+  }
+
+  /*
+   * The checks that could not run (#12759): those the server's reads say,
+   * and whether a server works the queues where that could not be told -
+   * for the queues' own reason when they were not read, or because Valkey
+   * did not list its connections.
+   */
+  public static getUncheckedFacts(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthUncheckedFact> {
+    const entries: Array<InstallationHealthUncheckedFact> =
+      InstallationHealthUtil.oneEachCheck(facts.unchecked || []);
+    const find: (
+      check: InstallationHealthCheck,
+    ) => InstallationHealthUncheckedFact | undefined = (
+      check: InstallationHealthCheck,
+    ): InstallationHealthUncheckedFact | undefined => {
+      return entries.find((entry: InstallationHealthUncheckedFact): boolean => {
+        return entry.check === check;
+      });
+    };
+
+    if (
+      !find(InstallationHealthCheck.QueueWorkers) &&
+      !QueueWorkersHealthUtil.isChecked(facts.queues)
+    ) {
+      const queues: InstallationHealthUncheckedFact | undefined = find(
+        InstallationHealthCheck.Queues,
+      );
+
+      if (queues) {
+        entries.push({
+          ...queues,
+          check: InstallationHealthCheck.QueueWorkers,
+        });
+      } else if (facts.queues.length > 0) {
+        entries.push({
+          check: InstallationHealthCheck.QueueWorkers,
+          reason: InstallationHealthUncheckedReason.ConnectionsUnlisted,
+        });
+      }
+    }
+
+    return entries;
+  }
+
+  // A check that could not run, as the answer says it: its name, and why.
+  public static uncheckedOf(
+    entry: InstallationHealthUncheckedFact,
+  ): InstallationHealthUnchecked {
+    const values: Record<string, string> = {};
+
+    if (entry.reason === InstallationHealthUncheckedReason.Failed) {
+      values["error"] = entry.error || "no reason was given";
+    }
+
+    if (entry.reason === InstallationHealthUncheckedReason.DatastoreDown) {
+      values["datastore"] = entry.datastore
+        ? INSTALLATION_HEALTH_CHECK_TITLES[entry.datastore]
+        : "a datastore";
+    }
+
+    if (entry.reason === InstallationHealthUncheckedReason.ReplicasUnanswered) {
+      values["replicas"] = (entry.replicas || []).join(", ") || "a replica";
+    }
+
+    return InstallationHealthUtil.unchecked({
+      check: entry.check,
+      title: INSTALLATION_HEALTH_CHECK_TITLES[entry.check],
+      words: INSTALLATION_HEALTH_UNCHECKED_WORDS[entry.reason],
+      values: values,
+    });
+  }
+
+  // A check that could not run, with its words filled for a terminal.
+  private static unchecked(data: {
+    check: InstallationHealthCheck;
+    title: string;
+    words: string;
+    values: Record<string, string>;
+  }): InstallationHealthUnchecked {
+    return {
+      check: data.check,
+      title: data.title,
+      words: data.words,
+      values: data.values,
+      sentence: fillTemplate(data.words, data.values),
+    };
+  }
+
+  public static getUnchecked(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthUnchecked> {
+    return InstallationHealthUtil.getUncheckedFacts(facts).map(
+      (entry: InstallationHealthUncheckedFact): InstallationHealthUnchecked => {
+        return InstallationHealthUtil.uncheckedOf(entry);
+      },
+    );
+  }
+
   public static getAnswer(data: {
     facts: InstallationHealthFacts;
     addressProof: string | null;
@@ -2956,6 +3308,7 @@ export default class InstallationHealthUtil {
     return {
       findings: InstallationHealthUtil.evaluate(data.facts),
       checked: InstallationHealthUtil.getChecked(data.facts),
+      unchecked: InstallationHealthUtil.getUnchecked(data.facts),
       version: data.facts.version,
       products: InstallationHealthUtil.getProducts(data.facts.serverProducts),
       // Only from a server that sends one: an answer without it is as before.
@@ -3166,6 +3519,14 @@ export default class InstallationHealthUtil {
             },
           )
         : [],
+      // Only from a server that lists them (#12759): an answer without it is as before.
+      ...(Array.isArray(value["unchecked"])
+        ? {
+            unchecked: InstallationHealthUtil.readUnchecked(
+              value["unchecked"] as Array<unknown>,
+            ),
+          }
+        : {}),
       version: {
         current: readText(version["current"], 100) || "",
         latest: readText(version["latest"], 100),
@@ -3181,6 +3542,52 @@ export default class InstallationHealthUtil {
       addressProof: readText(value["addressProof"], 200),
       checkedAt: readText(value["checkedAt"], 100) || "",
     };
+  }
+
+  // The checks that could not run, read strictly: a check this reader knows, its name and why.
+  private static readUnchecked(
+    rows: Array<unknown>,
+  ): Array<InstallationHealthUnchecked> {
+    const unchecked: Array<InstallationHealthUnchecked> = [];
+
+    for (const row of rows) {
+      if (!isObject(row)) {
+        continue;
+      }
+
+      const check: InstallationHealthCheck | null = Object.values(
+        InstallationHealthCheck,
+      ).includes(row["check"] as InstallationHealthCheck)
+        ? (row["check"] as InstallationHealthCheck)
+        : null;
+      const title: string | null = readText(row["title"], 200);
+      const words: string | null = readText(row["words"]);
+
+      if (!check || !title || !words) {
+        continue;
+      }
+
+      const values: Record<string, string> = {};
+
+      if (isObject(row["values"])) {
+        for (const [key, entry] of Object.entries(row["values"])) {
+          if (typeof entry === "string" || typeof entry === "number") {
+            values[key] = String(entry).slice(0, 2000);
+          }
+        }
+      }
+
+      unchecked.push(
+        InstallationHealthUtil.unchecked({
+          check: check,
+          title: title,
+          words: words,
+          values: values,
+        }),
+      );
+    }
+
+    return unchecked;
   }
 
   // A finding's counts, read strictly: a whole count and both its sentences.

@@ -9,7 +9,10 @@ It also prints what OneUptime says is wrong with itself, asked from inside the
 app pod: PostgreSQL, ClickHouse and Valkey answer, the migrations, ClickHouse's
 disks, the queues, the version, and the server's setup steps such as email and
 probes. These are the same findings `npm run doctor` prints on Docker Compose
-and the Admin Dashboard shows at the top of **OneUptime Health**.
+and the Admin Dashboard shows at the top of **OneUptime Health**. A check
+OneUptime could not run, such as a query that ran out of time or a ClickHouse
+replica that did not answer, is named with why and never counted as passing:
+the line that says the datastores answer is printed only when every check ran.
 
 Then it checks the address people open, the `host` in your values, as the
 doctor does on Docker Compose:

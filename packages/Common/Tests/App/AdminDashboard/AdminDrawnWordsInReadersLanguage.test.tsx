@@ -545,6 +545,23 @@ describe.each(LANGUAGES)(
       expect(pageText()).toContain(label);
     });
 
+    // #12759: a replica that did not answer hides only its own disks, and is named.
+    test("replicas that did not answer are named, as one sentence", async () => {
+      capacity = { ...CAPACITY, unansweredReplicas: ["ch-3"] };
+
+      await drawIn(language, <ClickhouseCapacity />);
+
+      expect(
+        await screen.findByTestId("clickhouse-unanswered-replicas"),
+      ).toHaveTextContent(
+        sentenceIn(
+          language,
+          "No answer from {{replicas}}, so the disks there are not shown.",
+          { replicas: "ch-3" },
+        ),
+      );
+    });
+
     test("an unreachable ClickHouse says so as one sentence", async () => {
       capacity = { connected: false };
 

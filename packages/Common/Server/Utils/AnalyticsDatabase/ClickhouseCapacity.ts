@@ -134,13 +134,19 @@ function getWriteClient(): ClickhouseClient {
   return client;
 }
 
-async function queryJson(query: string): Promise<Array<JSONObject>> {
+async function queryJson(
+  query: string,
+  options?: { skipUnavailableShards?: boolean | undefined },
+): Promise<Array<JSONObject>> {
   const result: ClickhouseJsonResult = (await (
     await getClient().query({
       query,
       format: "JSON",
       clickhouse_settings: {
         max_execution_time: 10,
+        ...(options?.skipUnavailableShards
+          ? { skip_unavailable_shards: 1 as const }
+          : {}),
       },
     })
   ).json()) as ClickhouseJsonResult;
@@ -169,25 +175,101 @@ export async function getClickhouseDiskSnapshots(): Promise<
     `SELECT _shard_num AS shard_num, hostName() AS host, name AS disk_name, path, free_space, unreserved_space, total_space FROM clusterAllReplicas('${cluster}', system.disks) WHERE total_space > 0 AND is_remote = 0 AND is_read_only = 0 AND is_broken = 0 ORDER BY shard_num ASC, host ASC, disk_name ASC`,
   );
 
-  return rows.map((row: JSONObject): ClickhouseDiskSnapshot => {
-    const totalInBytes: number = toNumber(row["total_space"]);
-    const freeInBytes: number = toNumber(row["free_space"]);
-    const unreservedInBytes: number = toNumber(row["unreserved_space"]);
-    const usedInBytes: number = Math.max(0, totalInBytes - freeInBytes);
+  return rows.map(toDiskSnapshot);
+}
 
-    return {
-      shardNum: toNumber(row["shard_num"]),
-      host: String(row["host"] || ""),
-      diskName: String(row["disk_name"] || ""),
-      path: String(row["path"] || ""),
-      freeInBytes,
-      unreservedInBytes,
-      totalInBytes,
-      usedInBytes,
-      utilizationPercent:
-        totalInBytes > 0 ? (usedInBytes / totalInBytes) * 100 : 0,
-    };
+function toDiskSnapshot(row: JSONObject): ClickhouseDiskSnapshot {
+  const totalInBytes: number = toNumber(row["total_space"]);
+  const freeInBytes: number = toNumber(row["free_space"]);
+  const unreservedInBytes: number = toNumber(row["unreserved_space"]);
+  const usedInBytes: number = Math.max(0, totalInBytes - freeInBytes);
+
+  return {
+    shardNum: toNumber(row["shard_num"]),
+    host: String(row["host"] || ""),
+    diskName: String(row["disk_name"] || ""),
+    path: String(row["path"] || ""),
+    freeInBytes,
+    unreservedInBytes,
+    totalInBytes,
+    usedInBytes,
+    utilizationPercent:
+      totalInBytes > 0 ? (usedInBytes / totalInBytes) * 100 : 0,
+  };
+}
+
+// The disks of the replicas that answered, and the replicas that did not.
+export interface ClickhouseAnsweringDiskSnapshots {
+  disks: Array<ClickhouseDiskSnapshot>;
+  /*
+   * By host; or, when the hosts that answered do not tell which did not,
+   * how many of how many ("1 of 3 replicas").
+   */
+  unansweredReplicas: Array<string>;
+}
+
+// A host as both system.clusters and hostName() name it: its first DNS label, lower-cased.
+function hostLabelOf(host: string): string {
+  return (host.split(".")[0] || host).toLowerCase();
+}
+
+/*
+ * ClickHouse's disks for OneUptime Health - the doctor and the Admin Health
+ * disk view (#12759) - with skip_unavailable_shards: one replica that does
+ * not answer then hides only its own disks, not the others', and is named.
+ * Never for pruning (EvaluateClickhouseCapacity), which reads
+ * getClickhouseDiskSnapshots: it must keep stopping while a replica does
+ * not answer, rather than drop data on a part of the cluster's view.
+ *
+ * A replica answered when any of its disks is listed, so every disk is
+ * read and the same ones as getClickhouseDiskSnapshots's kept after.
+ */
+export async function getClickhouseDiskSnapshotsOfAnsweringReplicas(): Promise<ClickhouseAnsweringDiskSnapshots> {
+  const cluster: string = escapeStringLiteral(getClickhouseClusterName());
+
+  const [rows, replicas]: [Array<JSONObject>, Array<JSONObject>] =
+    await Promise.all([
+      queryJson(
+        `SELECT _shard_num AS shard_num, hostName() AS host, name AS disk_name, path, free_space, unreserved_space, total_space, (total_space > 0 AND is_remote = 0 AND is_read_only = 0 AND is_broken = 0) AS is_local_writable FROM clusterAllReplicas('${cluster}', system.disks) ORDER BY shard_num ASC, host ASC, disk_name ASC`,
+        { skipUnavailableShards: true },
+      ),
+      queryJson(
+        `SELECT host_name FROM system.clusters WHERE cluster = '${cluster}' ORDER BY shard_num ASC, replica_num ASC`,
+      ),
+    ]);
+
+  const answered: Set<string> = new Set(
+    rows.map((row: JSONObject): string => {
+      return hostLabelOf(String(row["host"] || ""));
+    }),
+  );
+  const configured: Array<string> = replicas.map((row: JSONObject): string => {
+    return String(row["host_name"] || "");
   });
+  const missingCount: number = configured.length - answered.size;
+  let unansweredReplicas: Array<string> = [];
+
+  if (missingCount > 0) {
+    const unanswered: Array<string> = configured.filter(
+      (host: string): boolean => {
+        return !answered.has(hostLabelOf(host));
+      },
+    );
+
+    unansweredReplicas =
+      unanswered.length === missingCount
+        ? unanswered
+        : [`${missingCount} of ${configured.length} replicas`];
+  }
+
+  return {
+    disks: rows
+      .filter((row: JSONObject): boolean => {
+        return toNumber(row["is_local_writable"]) === 1;
+      })
+      .map(toDiskSnapshot),
+    unansweredReplicas: unansweredReplicas,
+  };
 }
 
 export function getMaxClickhouseDiskUtilization(

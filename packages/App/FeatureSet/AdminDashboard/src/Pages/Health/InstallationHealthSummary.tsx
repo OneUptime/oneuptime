@@ -1,5 +1,6 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import { UncheckedRows, UncheckedSummary } from "./UncheckedChecks";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
@@ -393,7 +394,8 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
             )}
             onRefreshClick={handleRecheck}
           />
-        ) : state.answer.findings.length === 0 ? (
+        ) : state.answer.findings.length === 0 &&
+          (state.answer.unchecked || []).length === 0 ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div
               className="flex items-center gap-2 text-sm text-gray-700"
@@ -426,6 +428,12 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
+                {/* Nothing found, and some checks could not run (#12759). */}
+                {fixCount + warnCount === 0 ? (
+                  <UncheckedSummary answer={state.answer} />
+                ) : (
+                  <></>
+                )}
                 {fixCount > 0 ? (
                   <Pill
                     tone={PillTone.Danger}
@@ -479,6 +487,7 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
                   return <FindingRow key={finding.id} finding={finding} />;
                 },
               )}
+              <UncheckedRows answer={state.answer} />
             </ul>
           </div>
         )}
