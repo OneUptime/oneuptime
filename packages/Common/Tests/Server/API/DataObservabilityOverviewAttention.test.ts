@@ -35,6 +35,7 @@ import Includes from "../../../Types/BaseDatabase/Includes";
 import OneUptimeDate from "../../../Types/Date";
 import DataAssetKind from "../../../Types/DataObservability/DataAssetKind";
 import { getDataAssetLateAt } from "../../../Types/DataObservability/DataAssetFreshness";
+import { getUnusedCutoff } from "../../../Types/DataObservability/DataAssetReads";
 import {
   DataCheckRunStatus,
   DataCheckType,
@@ -167,6 +168,17 @@ let reads: Array<{
 // The queries the tables were read with.
 let assetReads: Array<Record<string, unknown>>;
 
+// A count of the tables, as the Overview asks for its figures (#12987).
+interface TableCount {
+  query: Record<string, unknown>;
+  select: Array<{ expression: string; alias: string }>;
+  groupBy?: Array<{ expression: string; alias: string }> | undefined;
+  parameters?: Record<string, unknown> | undefined;
+  props: DatabaseCommonInteractionProps;
+}
+
+let assetCounts: Array<TableCount>;
+
 function attentionItem(index: number): DataAttentionItem {
   return {
     kind: DataAttentionKind.TableLate,
@@ -236,6 +248,9 @@ function stubOverviewSources(): void {
         lastChangedAt: new Date(NOW_MS - 60 * 1000),
         updateIntervalInSeconds: 900,
       }),
+      // Written to all the time, and read by nobody for four months: unused.
+      unreadSince: new Date(NOW_MS - 120 * 24 * 60 * 60 * 1000),
+      sizeInBytes: 4096,
       isDropped: false,
     }),
     model(DataAsset, {
@@ -243,6 +258,9 @@ function stubOverviewSources(): void {
       assetKey: "public.old",
       assetKind: DataAssetKind.Table,
       dataStoreId: new ObjectID(STORE_ALERTED),
+      // Unread too, but gone: no table of the figures but the dropped ones.
+      unreadSince: new Date(NOW_MS - 120 * 24 * 60 * 60 * 1000),
+      sizeInBytes: 8192,
       isDropped: true,
     }),
   ];
@@ -292,6 +310,44 @@ function stubOverviewSources(): void {
     }
 
     return assets;
+  }) as never);
+
+  assetCounts = [];
+
+  /*
+   * The Overview's figures, counted as the database counts them (#12987):
+   * the tables not dropped, the dropped ones, and the unused ones - not
+   * dropped, unread since the cutoff - with their size. Postgres hands the
+   * counts back as text.
+   */
+  jest.spyOn(DataAssetService, "aggregateBy").mockImplementation((async (
+    aggregateBy: TableCount,
+  ) => {
+    assetCounts.push(aggregateBy);
+
+    const cutoff: Date = aggregateBy.parameters!["unusedBefore"] as Date;
+    const kept: Array<DataAsset> = assets.filter((asset: DataAsset) => {
+      return !asset.isDropped;
+    });
+    const unused: Array<DataAsset> = kept.filter((asset: DataAsset) => {
+      return (
+        Boolean(asset.unreadSince) &&
+        new Date(asset.unreadSince!).getTime() <= cutoff.getTime()
+      );
+    });
+
+    return [
+      {
+        assetCount: String(kept.length),
+        droppedAssetCount: String(assets.length - kept.length),
+        unusedAssetCount: String(unused.length),
+        unusedSizeInBytes: String(
+          unused.reduce((sum: number, asset: DataAsset) => {
+            return sum + (asset.sizeInBytes || 0);
+          }, 0),
+        ),
+      },
+    ];
   }) as never);
 
   jest.spyOn(DataAssetFeedService, "countBy").mockResolvedValue({
@@ -488,42 +544,42 @@ describe("the Overview's answer", () => {
     ).toEqual([["public.payments", STORE_ALERTED]]);
   });
 
-  test("the late tables are read by their lateAt - from a second ago, none dropped - and every table only for the Overview's own figures (#12739)", async () => {
+  test("the late tables are read by their lateAt - from a second ago, none dropped - and the figures counted, no table read for them (#12739, #12987)", async () => {
     const now: Date = new Date(NOW_MS);
 
     jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(now);
 
     const overview: DataObservabilityOverview =
       await DataObservabilityAPI.getOverview(PROJECT, VIEWER);
-    const lateRead: Record<string, unknown> | undefined = assetReads.find(
-      (query: Record<string, unknown>): boolean => {
-        return Boolean(query["lateAt"]);
-      },
-    );
-    const everyTableRead: Record<string, unknown> | undefined = assetReads.find(
-      (query: Record<string, unknown>): boolean => {
-        return !query["lateAt"];
-      },
-    );
 
-    // Two reads of tables: the late ones, and every one for the figures.
-    expect(assetReads).toHaveLength(2);
-    expect(everyTableRead?.["projectId"]).toBeDefined();
-    expect(lateRead?.["isDropped"]).toBe(false);
-    expect(lateRead?.["lateAt"]).toBeInstanceOf(FindOperator);
+    // One read of tables: the late ones. A reader of the whole project needs no table's id either.
+    expect(assetReads).toHaveLength(1);
+
+    const lateRead: Record<string, unknown> = assetReads[0]!;
+
+    expect(lateRead["isDropped"]).toBe(false);
+    expect(lateRead["lateAt"]).toBeInstanceOf(FindOperator);
     expect(
       Object.values(
-        (lateRead!["lateAt"] as FindOperator<unknown>)
-          .objectLiteralParameters || {},
+        (lateRead["lateAt"] as FindOperator<unknown>).objectLiteralParameters ||
+          {},
       ),
     ).toEqual([new Date(NOW_MS - 1000)]);
 
-    // The late ones are read as the caller reads every table, with the late tables' conditions beside.
-    const lateReadsScope: Record<string, unknown> = { ...lateRead! };
+    // The figures: one count, with the caller's own reads of tables - the late read's, without its conditions.
+    expect(assetCounts).toHaveLength(1);
+
+    const lateReadsScope: Record<string, unknown> = { ...lateRead };
     delete lateReadsScope["isDropped"];
     delete lateReadsScope["lateAt"];
 
-    expect(lateReadsScope).toEqual(everyTableRead);
+    expect(assetCounts[0]!.query).toEqual(lateReadsScope);
+    expect(assetCounts[0]!.query["projectId"]).toBeDefined();
+    expect(assetCounts[0]!.groupBy).toBeUndefined();
+    expect(assetCounts[0]!.parameters).toEqual({
+      unusedBefore: getUnusedCutoff(now),
+    });
+    expect(assetCounts[0]!.props).toEqual({ isRoot: true });
 
     expect(overview.lateAssetCount).toBe(1);
     expect(
@@ -531,14 +587,66 @@ describe("the Overview's answer", () => {
         return [asset.assetKey, asset.overdueBySeconds];
       }),
     ).toEqual([["public.payments", 3.5 * 60 * 60]]);
-    expect(overview.assetCount).toBe(2);
-    expect(overview.droppedAssetCount).toBe(1);
+    expect({
+      assetCount: overview.assetCount,
+      droppedAssetCount: overview.droppedAssetCount,
+      unusedAssetCount: overview.unusedAssetCount,
+      unusedSizeInBytes: overview.unusedSizeInBytes,
+    }).toEqual({
+      assetCount: 2,
+      droppedAssetCount: 1,
+      // The unread table that is still there; not the dropped one.
+      unusedAssetCount: 1,
+      unusedSizeInBytes: 4096,
+    });
     // Each database counts the late tables read.
     expect(
       overview.stores.find((store: DataObservabilityStoreSummary) => {
         return store.dataStoreId === STORE_ALERTED;
       })?.lateAssetCount,
     ).toBe(1);
+  });
+
+  test("its figures' count: not dropped, dropped, and unused - not dropped, unread since the cutoff - with their size", async () => {
+    await DataObservabilityAPI.getOverview(PROJECT, VIEWER);
+
+    expect(assetCounts[0]!.select).toEqual([
+      {
+        expression: `COUNT(*) FILTER (WHERE "DataAsset"."isDropped" = false)`,
+        alias: "assetCount",
+      },
+      {
+        expression: `COUNT(*) FILTER (WHERE "DataAsset"."isDropped" = true)`,
+        alias: "droppedAssetCount",
+      },
+      {
+        expression: `COUNT(*) FILTER (WHERE "DataAsset"."isDropped" = false AND "DataAsset"."unreadSince" <= :unusedBefore)`,
+        alias: "unusedAssetCount",
+      },
+      {
+        expression: `COALESCE(SUM("DataAsset"."sizeInBytes") FILTER (WHERE "DataAsset"."isDropped" = false AND "DataAsset"."unreadSince" <= :unusedBefore), 0)`,
+        alias: "unusedSizeInBytes",
+      },
+    ]);
+  });
+
+  test("a project with no table counts none, and never an error", async () => {
+    jest.spyOn(DataAssetService, "aggregateBy").mockResolvedValue([] as never);
+
+    const overview: DataObservabilityOverview =
+      await DataObservabilityAPI.getOverview(PROJECT, VIEWER);
+
+    expect({
+      assetCount: overview.assetCount,
+      droppedAssetCount: overview.droppedAssetCount,
+      unusedAssetCount: overview.unusedAssetCount,
+      unusedSizeInBytes: overview.unusedSizeInBytes,
+    }).toEqual({
+      assetCount: 0,
+      droppedAssetCount: 0,
+      unusedAssetCount: 0,
+      unusedSizeInBytes: 0,
+    });
   });
 
   test("read as nobody unless someone is named: no private alert is named by default", async () => {
