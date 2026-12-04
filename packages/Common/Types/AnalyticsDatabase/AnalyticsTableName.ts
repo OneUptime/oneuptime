@@ -173,15 +173,6 @@ enum AnalyticsTableName {
 }
 
 /*
- * ClickHouse tables intentionally excluded from ClickHouse backups (#10506):
- * Security Events' address vault and user vault retain re-identification
- * mappings for 30 days only (and obey erasure requests), so backups never
- * retain vault rows past 30 days or revive erased rows on restore. Both the
- * local storage tables and their Distributed wrappers are excluded; restore
- * and boot recreate them empty from their models
- * (AnalyticsTableManagement.createTables).
- */
-/*
  * Where monitor logs were kept until #12229 moved them to MonitorLogV4:
  * sorted by (projectId, time, monitorId), so a read of one monitor's logs
  * went through the project's. Nothing makes it on a new install, and
@@ -191,6 +182,20 @@ enum AnalyticsTableName {
  */
 export const FORMER_MONITOR_LOG_TABLE_NAME: string = "MonitorLogV3";
 
+/*
+ * ClickHouse tables intentionally excluded from ClickHouse backups (#10506):
+ * Security Events' address vault and user vault retain re-identification
+ * mappings for 30 days only (and obey erasure requests), so backups never
+ * retain vault rows past 30 days or revive erased rows on restore. Both the
+ * local storage tables and their Distributed wrappers are excluded; restore
+ * and boot recreate them empty from their models
+ * (AnalyticsTableManagement.createTables).
+ *
+ * Docker Compose's `npm run backup` leaves out the same tables (#12909):
+ * Scripts/Install/BackupClickhouse.sh lists them again, as the shell cannot
+ * read this file, and Tests/Ops/BackupRestoreScripts.test.js fails when the
+ * two lists differ. Change both together.
+ */
 export const CLICKHOUSE_TABLES_EXCLUDED_FROM_BACKUP: ReadonlyArray<string> = [
   "SecurityAddressVaultV1Local",
   "SecurityAddressVaultV1",
