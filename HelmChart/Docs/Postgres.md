@@ -618,7 +618,10 @@ needs; see the notes above for why. Its log says so once a minute, whatever
 error naming the migrations still missing, is restarted, and waits again: it
 never serves on the older schema. Look at the migrate Job then
 (`kubectl logs job/<release>-migrate-<revision>`), which has failed or is still
-retrying a migration that cannot get its locks.
+retrying a migration that cannot get its locks. The chart's diagnostic
+script, `./diagnose.sh`, says which: a migrate Job that failed, or has run for
+more than 15 minutes, with its log's last lines, and each Deployment whose new
+pods wait, with the images of its new and old ReplicaSets.
 
 Once the schema is there, the pod also waits, within what is left of that
 time, for the ClickHouse schema of its release, which the migrate Job syncs

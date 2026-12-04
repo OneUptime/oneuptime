@@ -17,6 +17,19 @@ PersistentVolumeClaim stuck in Pending, and a node that runs OneUptime's pods
 and is NotReady or short of memory or disk. The checks it runs inside a pod
 run in a Ready replica when there is one.
 
+It says when an upgrade is stuck. With the chart's default
+`migrate.hook: false`, `helm upgrade` returns at once: the migrate Job applies
+the new release's migrations in the background, and the new pods wait for
+them, not ready, while the old pods keep serving. A migrate Job that failed is
+critical, with the last 30 lines of its log and how to run it again; one that
+has run for more than 15 minutes, or tries again after a pod of it failed, is
+a warning. A Deployment whose new pods have not been Ready for more than five
+minutes is a finding that names the images of its new and old ReplicaSets,
+and quotes what a new pod says it waits for. Kubernetes deletes the migrate
+Job and its log a day after it finishes; OneUptime keeps the migration that
+failed and its error, and says so among its own findings below, asked of a pod
+of the release that still serves.
+
 It also prints what OneUptime says is wrong with itself, asked from inside the
 app pod: PostgreSQL, ClickHouse and Valkey answer, the migrations, ClickHouse's
 disks, the queues, the version, and the server's setup steps such as email and
@@ -124,6 +137,14 @@ rules:
     verbs: ["get", "list"]
   - apiGroups: ["metrics.k8s.io"]
     resources: ["pods"]
+    verbs: ["get", "list"]
+  # Whether an upgrade is stuck: the migrate Job, and the Deployments'
+  # rollouts with the ReplicaSets they are between.
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
     verbs: ["get", "list"]
   # How people reach OneUptime: the gateway's Service and address, the
   # app's TRUSTED_PROXY_HOPS, and the chart's Ingress or Gateway API routes.
