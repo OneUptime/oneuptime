@@ -8261,8 +8261,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         createManyBy.props,
       )) as TBaseModel;
 
+      // Time-ordered where the table has such ids (@TimeOrderedIds).
       if (!item._id) {
-        item._id = ObjectID.generate().toString();
+        item._id = item.generateIdForNewRow().toString();
       }
 
       preparedItems.push(item);
