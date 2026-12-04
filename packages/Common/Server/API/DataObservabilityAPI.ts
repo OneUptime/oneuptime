@@ -20,11 +20,6 @@ import {
   DataStoreKindInfo,
   getDataStoreKindInfo,
 } from "../../Types/DataSecurity/DataStoreKind";
-import {
-  DataAssetFreshness,
-  DataAssetFreshnessResult,
-  getDataAssetFreshness,
-} from "../../Types/DataObservability/DataAssetFreshness";
 import { isDataAssetUnused } from "../../Types/DataObservability/DataAssetReads";
 import {
   DataCheckHealthAnswer,
@@ -88,6 +83,8 @@ import AuditLogService from "../Services/AuditLogService";
 import ProjectUsageCache from "../Utils/ProjectProducts/ProjectUsageCache";
 import ProbeService from "../Services/ProbeService";
 import QueryHelper from "../Types/Database/QueryHelper";
+import { AggregateRow } from "../Types/Database/AggregateBy";
+import AggregateResultUtil from "../Types/Database/AggregateResultUtil";
 import { queueTableHealthCollection } from "../Utils/DataObservability/DataObservabilityJobs";
 import DataAlertExplanationReader from "../Utils/DataObservability/DataAlertExplanation";
 import DataAlertFeedbackRecorder from "../Utils/DataObservability/DataAlertFeedbackRecorder";
@@ -270,13 +267,31 @@ const OVERVIEW_LIST_LENGTH: number = 10;
 // What needs someone now, with what it was worked out from (readAttentionState).
 export interface DataObservabilityAttentionState {
   scope: DataObservabilityScope;
-  // The tables its reader may read, dropped ones among them.
-  assets: Array<DataAsset>;
   stores: Array<DataObservabilityStoreSummary>;
-  // Every late table, most overdue first.
+  // Every late table its reader may read, most overdue first.
   lateAssets: Array<DataObservabilityOverviewAsset>;
   attention: DataObservabilityAttention;
 }
+
+// How many of these late tables each database holds, by its id.
+const countLateTablesOfEachStore: (
+  lateTables: Array<DataObservabilityOverviewAsset>,
+) => Map<string, number> = (
+  lateTables: Array<DataObservabilityOverviewAsset>,
+): Map<string, number> => {
+  const counts: Map<string, number> = new Map();
+
+  for (const table of lateTables) {
+    if (!table.dataStoreId) {
+      continue;
+    }
+
+    const key: string = table.dataStoreId.toLowerCase();
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+
+  return counts;
+};
 
 const SCHEMA_CHANGE_EVENTS: Array<DataAssetFeedEventType> = [
   DataAssetFeedEventType.ColumnAdded,
@@ -1819,8 +1834,11 @@ export default class DataObservabilityAPI extends BaseAPI<
   /*
    * The databases Data Observability reads, with how their last collection
    * went. For a caller whose reads are narrowed (#6553), the ones holding a
-   * table they may read. The tables already read for the same request are
-   * passed in, so they are read once.
+   * table they may read. No table is read for them (#12739): each
+   * database's late tables are the late tables being read for the same
+   * request when they are passed in, and counted by the index on lateAt
+   * when not; the databases holding a table a narrowed caller may read are
+   * one grouped read.
    */
   public static async getStoreSummaries(
     projectId: ObjectID,
@@ -1828,7 +1846,7 @@ export default class DataObservabilityAPI extends BaseAPI<
     scope: DataObservabilityScope = DataObservabilityReadScope.wholeProject(
       projectId,
     ),
-    readableAssets?: Array<DataAsset> | undefined,
+    lateTables?: Promise<Array<DataObservabilityOverviewAsset>> | undefined,
   ): Promise<Array<DataObservabilityStoreSummary>> {
     const select: Select<DataStore> = {
       _id: true,
@@ -1850,8 +1868,15 @@ export default class DataObservabilityAPI extends BaseAPI<
       tableHealthDatabaseName: true,
       tableHealthRemovedAt: true,
     };
-    const stores: Array<DataStore> = [
-      ...(await DataStoreService.findBy({
+    // Read side by side: none waits on another.
+    const [databases, buckets, alertsByStore, lateByStore, readableStores]: [
+      Array<DataStore>,
+      Array<DataStore>,
+      Map<string, number>,
+      Map<string, number>,
+      Set<string> | null,
+    ] = await Promise.all([
+      DataStoreService.findBy({
         query: {
           projectId,
           isArchived: false,
@@ -1864,9 +1889,9 @@ export default class DataObservabilityAPI extends BaseAPI<
         skip: 0,
         limit: MAX_STORES,
         props: { isRoot: true },
-      })),
+      }),
       // Buckets count once someone named paths of them, and a project can have thousands that don't.
-      ...(await DataStoreService.findBy({
+      DataStoreService.findBy({
         query: {
           projectId,
           isArchived: false,
@@ -1879,42 +1904,20 @@ export default class DataObservabilityAPI extends BaseAPI<
         skip: 0,
         limit: MAX_STORES,
         props: { isRoot: true },
-      })),
-    ];
-
-    const lateByStore: Map<string, number> = new Map();
-    const alertsByStore: Map<string, number> =
-      await DataObservabilityAttentionReader.getAlertMonitorCountByStore(
-        projectId,
-      );
-    const assets: Array<DataAsset> =
-      readableAssets || (await this.readAssets(scope.assetQuery));
-    // The databases a narrowed caller sees: the ones holding a table they may read.
-    const storesWithReadableTables: Set<string> = new Set();
-
-    for (const asset of assets) {
-      if (!asset.dataStoreId) {
-        continue;
-      }
-
-      storesWithReadableTables.add(asset.dataStoreId.toString());
-
-      if (asset.isDropped) {
-        continue;
-      }
-
-      const result: DataAssetFreshnessResult = getDataAssetFreshness({
-        kind: asset.assetKind,
-        lastChangedAt: asset.lastChangedAt,
-        updateIntervalInSeconds: asset.updateIntervalInSeconds,
-        now,
-      });
-
-      if (result.freshness === DataAssetFreshness.Late) {
-        const key: string = asset.dataStoreId.toString();
-        lateByStore.set(key, (lateByStore.get(key) || 0) + 1);
-      }
-    }
+      }),
+      DataObservabilityAttentionReader.getAlertMonitorCountByStore(projectId),
+      lateTables
+        ? lateTables.then(countLateTablesOfEachStore)
+        : DataObservabilityAttentionReader.countLateTablesByStore({
+            scope,
+            now,
+          }),
+      // The databases a narrowed caller sees: the ones holding a table they may read.
+      scope.isWholeProject
+        ? Promise.resolve(null)
+        : this.getStoresHoldingReadableTables(scope),
+    ]);
+    const stores: Array<DataStore> = [...databases, ...buckets];
 
     // The Database Agents some are read through (#11148): whether each can read now.
     const agents: Map<string, DatabaseAgentOfServer> =
@@ -1938,8 +1941,8 @@ export default class DataObservabilityAPI extends BaseAPI<
         return (
           Boolean(store.id) &&
           isStoreConnected(store) &&
-          (scope.isWholeProject ||
-            storesWithReadableTables.has(store.id!.toString()))
+          (!readableStores ||
+            readableStores.has(store.id!.toString().toLowerCase()))
         );
       })
       .map((store: DataStore): DataObservabilityStoreSummary => {
@@ -1982,7 +1985,8 @@ export default class DataObservabilityAPI extends BaseAPI<
               ).toISOString()
             : null,
           assetCount: store.tableHealthAssetCount || 0,
-          lateAssetCount: lateByStore.get(store.id!.toString()) || 0,
+          lateAssetCount:
+            lateByStore.get(store.id!.toString().toLowerCase()) || 0,
           alertMonitorCount: alertsByStore.get(store.id!.toString()) || 0,
           skippedTables: (
             readSkippedTables(store.tableHealthSkippedTables, now)?.tables || []
@@ -2066,70 +2070,49 @@ export default class DataObservabilityAPI extends BaseAPI<
 
   /*
    * What needs someone now, for whoever asked, with what it is worked out
-   * from: the Overview's figures and its Needs Attention, and the Issues
-   * page, read the same way.
+   * from: the Overview's Needs Attention, the Issues page and Home's, read
+   * the same way. The late tables are read by the index on lateAt, and
+   * never every table the reader may read (#12739): the read costs what
+   * the late tables, the checks and the pipelines cost, however many tables
+   * the project watches.
    */
   public static async readAttentionState(data: {
     projectId: ObjectID;
     now: Date;
     reader: DatabaseCommonInteractionProps;
+    // The reader's scope, when the caller has it already.
+    scope?: DataObservabilityScope | undefined;
   }): Promise<DataObservabilityAttentionState> {
-    const scope: DataObservabilityScope = await DataObservabilityReadScope.get(
-      data.projectId,
-      data.reader,
-    );
-    const assets: Array<DataAsset> = await this.readAssets(scope.assetQuery);
-    const stores: Array<DataObservabilityStoreSummary> =
-      await this.getStoreSummaries(data.projectId, data.now, scope, assets);
-    const lateAssets: Array<DataObservabilityOverviewAsset> = [];
-
-    for (const asset of assets) {
-      if (asset.isDropped || !asset.id) {
-        continue;
-      }
-
-      const result: DataAssetFreshnessResult = getDataAssetFreshness({
-        kind: asset.assetKind,
-        lastChangedAt: asset.lastChangedAt,
-        updateIntervalInSeconds: asset.updateIntervalInSeconds,
-        now: data.now,
-      });
-
-      if (result.freshness === DataAssetFreshness.Late) {
-        lateAssets.push({
-          dataAssetId: asset.id.toString(),
-          assetKey: asset.assetKey || "",
-          dataStoreId: asset.dataStoreId?.toString() || null,
-          dataStoreName: asset.dataStoreName || "",
-          lastChangedAt: asset.lastChangedAt
-            ? OneUptimeDate.fromString(asset.lastChangedAt).toISOString()
-            : null,
-          updateIntervalInSeconds: asset.updateIntervalInSeconds ?? null,
-          overdueBySeconds: result.overdueBySeconds,
-        });
-      }
-    }
-
-    lateAssets.sort(
-      (
-        a: DataObservabilityOverviewAsset,
-        b: DataObservabilityOverviewAsset,
-      ) => {
-        return b.overdueBySeconds - a.overdueBySeconds;
-      },
-    );
-
-    const attention: DataObservabilityAttention =
-      await DataObservabilityAttentionReader.read({
+    const scope: DataObservabilityScope =
+      data.scope ||
+      (await DataObservabilityReadScope.get(data.projectId, data.reader));
+    /*
+     * Everything is read at once: the late tables; the databases, which
+     * count them once read; and the checks, pipelines and the rest, which
+     * wait for neither.
+     */
+    const lateTablesRead: Promise<Array<DataObservabilityOverviewAsset>> =
+      DataObservabilityAttentionReader.readLateTables({ scope, now: data.now });
+    const storesRead: Promise<Array<DataObservabilityStoreSummary>> =
+      this.getStoreSummaries(data.projectId, data.now, scope, lateTablesRead);
+    const [lateAssets, stores, attention]: [
+      Array<DataObservabilityOverviewAsset>,
+      Array<DataObservabilityStoreSummary>,
+      DataObservabilityAttention,
+    ] = await Promise.all([
+      lateTablesRead,
+      storesRead,
+      DataObservabilityAttentionReader.read({
         projectId: data.projectId,
         now: data.now,
         reader: data.reader,
-        stores,
-        lateAssets,
+        stores: storesRead,
+        lateAssets: lateTablesRead,
         scope,
-      });
+      }),
+    ]);
 
-    return { scope, assets, stores, lateAssets, attention };
+    return { scope, stores, lateAssets, attention };
   }
 
   // A page of what needs someone, worst first, filtered: the Issues page.
@@ -2163,14 +2146,24 @@ export default class DataObservabilityAPI extends BaseAPI<
     reader: DatabaseCommonInteractionProps = {},
   ): Promise<DataObservabilityOverview> {
     const now: Date = OneUptimeDate.getCurrentDate();
-    const [state, owners]: [
+    const scope: DataObservabilityScope = await DataObservabilityReadScope.get(
+      projectId,
+      reader,
+    );
+    /*
+     * Its figures - tables, dropped, unused - are worked out from every
+     * table the reader may read, read beside what needs someone.
+     */
+    const [state, assets, owners]: [
       DataObservabilityAttentionState,
+      Array<DataAsset>,
       { tableOwnerCount: number; ownerRuleCount: number },
     ] = await Promise.all([
-      this.readAttentionState({ projectId, now, reader }),
+      this.readAttentionState({ projectId, now, reader, scope }),
+      this.readAssets(scope.assetQuery),
       DataObservabilityAttentionReader.getOwnerCounts(projectId),
     ]);
-    const { scope, assets, stores, lateAssets, attention } = state;
+    const { stores, lateAssets, attention } = state;
     let assetCount: number = 0;
     let droppedAssetCount: number = 0;
     let unusedAssetCount: number = 0;
@@ -2555,6 +2548,37 @@ export default class DataObservabilityAPI extends BaseAPI<
     }
 
     return { dataStoreId: known.id.toString() };
+  }
+
+  /*
+   * The databases holding a table this scope may read, dropped tables
+   * among them: one grouped read, by database, that hands back no table.
+   */
+  private static async getStoresHoldingReadableTables(
+    scope: DataObservabilityScope,
+  ): Promise<Set<string>> {
+    const rows: Array<AggregateRow> = await DataAssetService.aggregateBy({
+      query: scope.assetQuery,
+      select: [{ expression: "COUNT(*)", alias: "tableCount" }],
+      groupBy: [
+        { expression: `"DataAsset"."dataStoreId"`, alias: "dataStoreId" },
+      ],
+      props: { isRoot: true },
+    });
+    const storeIds: Set<string> = new Set();
+
+    for (const row of rows) {
+      const storeId: string | null = AggregateResultUtil.toStringOrNull(
+        row,
+        "dataStoreId",
+      );
+
+      if (storeId) {
+        storeIds.add(storeId.toLowerCase());
+      }
+    }
+
+    return storeIds;
   }
 
   // The tables of the project its caller may read: their scope's query (DataObservabilityReadScope).

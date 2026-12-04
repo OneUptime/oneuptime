@@ -10,7 +10,8 @@ import { cleanup, render, renderHook, waitFor } from "@testing-library/react";
 import React from "react";
 
 /*
- * HOME'S PRODUCT SIGNALS JOIN ITS ONE REQUEST, AND NONE HOLDS IT BACK (#12726).
+ * HOME'S PRODUCT SIGNALS JOIN ITS ONE REQUEST, AND NONE HOLDS IT BACK
+ * (#12726, #12739).
  *
  * A project that uses Security Events, Data Security, Data Observability,
  * Exceptions and AI Insights opened Home with nine requests: Home's own,
@@ -19,13 +20,13 @@ import React from "react";
  * Observability's issues, the unresolved exceptions and the AI insights -
  * and Home waited for every one of them before it showed anything.
  *
- * Now the signals are read in Home's one request, on the server, and Data
- * Observability's issues - worked out from every table a project watches -
- * beside it. Nothing holds Home back: it shows when its request answers; a
- * signal the server was still reading comes back late and is read again on
- * its own; Data Observability's issues land when they are read. Only the
- * headline waits for a signal with nothing on screen yet - and only when
- * it would say all is well, and at most HOME_SIGNALS_HEADLINE_WAIT_MS.
+ * Now the signals are read in Home's one request, on the server - Data
+ * Observability's issues among them, since their late tables are read by
+ * an index (#12739). Nothing holds Home back: it shows when its request
+ * answers; a signal the server was still reading comes back late and is
+ * read again on its own. Only the headline waits for a signal with nothing
+ * on screen yet - and only when it would say all is well, and at most
+ * HOME_SIGNALS_HEADLINE_WAIT_MS.
  *
  * Everything below the hook is real - the batch, the request, the server's
  * code that answers it (HomeOverviewServerStandIn), down to the database,
@@ -62,7 +63,6 @@ import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/Database
 import SecurityCase from "../../../Models/DatabaseModels/SecurityCase";
 import SecurityCaseStatus from "../../../Models/DatabaseModels/SecurityCaseStatus";
 import TelemetryException from "../../../Models/DatabaseModels/TelemetryException";
-import HTTPResponse from "../../../Types/API/HTTPResponse";
 import {
   HOME_OVERVIEW_PARTS,
   HOME_OVERVIEW_SIGNALS,
@@ -70,7 +70,10 @@ import {
   HomeOverviewSignal,
 } from "../../../Types/Dashboard/DashboardHomeOverview";
 import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
-import { JSONObject } from "../../../Types/JSON";
+import {
+  DataAttentionItem,
+  DataAttentionKind,
+} from "../../../Types/DataObservability/DataObservabilityAttention";
 import ObjectID from "../../../Types/ObjectID";
 import ProductKey from "../../../Types/Product/ProductKey";
 import {
@@ -110,11 +113,41 @@ let rules: Record<string, TableRule> = {};
 let standIn: HomeOverviewServerStandIn;
 let requests: Array<HomeOverviewRequestSeen> = [];
 
-// Data Observability's issues: how many, when they are answered, and whether they fail.
+/*
+ * Data Observability's issues: how many, when the server has read them,
+ * and whether that read fails. Each read is held by the next of the holds,
+ * in turn.
+ */
 let dataObservabilityCount: number = 0;
-let dataObservabilityHeldUntil: Promise<void> | null = null;
-let dataObservabilityRequests: number = 0;
+let dataObservabilityHolds: Array<Promise<void>> = [];
+let dataObservabilityReads: number = 0;
 let dataObservabilityFails: boolean = false;
+
+// What needs someone in Data Observability: late tables, worst first.
+const dataObservabilityItems: (count: number) => Array<DataAttentionItem> = (
+  count: number,
+): Array<DataAttentionItem> => {
+  return Array.from(
+    { length: count },
+    (_value: unknown, index: number): DataAttentionItem => {
+      return {
+        kind: DataAttentionKind.TableLate,
+        name: `schema.table_${index}`,
+        where: "warehouse",
+        message: null,
+        overdueBySeconds: 3600 - index,
+        since: null,
+        dataStoreId: null,
+        dataAssetId: `55555555-5555-4555-8555-${String(index).padStart(12, "0")}`,
+        dataPipelineId: null,
+        dataCheckId: null,
+        dataProductId: null,
+        dataReconciliationId: null,
+        alert: null,
+      };
+    },
+  );
+};
 
 const gate: () => { held: Promise<void>; release: () => void } = (): {
   held: Promise<void>;
@@ -236,71 +269,50 @@ beforeEach(() => {
   ModelListCache.invalidateAll();
   rules = {};
   dataObservabilityCount = 5;
-  dataObservabilityHeldUntil = null;
-  dataObservabilityRequests = 0;
+  dataObservabilityHolds = [];
+  dataObservabilityReads = 0;
   dataObservabilityFails = false;
 
-  standIn = standInForHomeOverviewServer(
-    {
-      caseStatuses: (): Array<BaseModel> => {
-        return [openCaseStatus()];
-      },
-      findBy: (read: HomeOverviewTableRead): Promise<Array<BaseModel>> => {
-        const table: string = new read.modelType().tableName || "";
-
-        return answerFor<Array<BaseModel>>(
-          table,
-          "find",
-          (): Array<BaseModel> => {
-            return rowsOf(read.modelType, OPEN[table] || 0, read.limit || 5);
-          },
-        );
-      },
-      countBy: (read: HomeOverviewTableRead): Promise<number> => {
-        const table: string = new read.modelType().tableName || "";
-
-        return answerFor<number>(table, "count", (): number => {
-          return OPEN[table] || 0;
-        });
-      },
+  // Home's server, and the database it reads; any other POST is a bug.
+  standIn = standInForHomeOverviewServer({
+    caseStatuses: (): Array<BaseModel> => {
+      return [openCaseStatus()];
     },
-    {
-      otherPost: async (
-        requestOptions: JSONObject,
-      ): Promise<HTTPResponse<JSONObject>> => {
-        const url: string = String(requestOptions["url"]);
+    findBy: (read: HomeOverviewTableRead): Promise<Array<BaseModel>> => {
+      const table: string = new read.modelType().tableName || "";
 
-        if (!url.includes("/data-observability/issues")) {
-          throw new Error(`Unexpected POST in a Home test: ${url}`);
-        }
-
-        dataObservabilityRequests += 1;
-        const count: number = dataObservabilityCount;
-
-        if (dataObservabilityHeldUntil) {
-          await dataObservabilityHeldUntil;
-        }
-
-        if (dataObservabilityFails) {
-          throw new Error("The server is unavailable.");
-        }
-
-        return new HTTPResponse<JSONObject>(
-          200,
-          {
-            items: Array.from(
-              { length: Math.min(count, 5) },
-              (_value: unknown, index: number): JSONObject => {
-                return { kind: "TableLate", title: `schema.table_${index}` };
-              },
-            ),
-            totalCount: count,
-          },
-          {},
-        );
-      },
+      return answerFor<Array<BaseModel>>(
+        table,
+        "find",
+        (): Array<BaseModel> => {
+          return rowsOf(read.modelType, OPEN[table] || 0, read.limit || 5);
+        },
+      );
     },
-  );
+    countBy: (read: HomeOverviewTableRead): Promise<number> => {
+      const table: string = new read.modelType().tableName || "";
+
+      return answerFor<number>(table, "count", (): number => {
+        return OPEN[table] || 0;
+      });
+    },
+    dataObservabilityIssues: async (): Promise<Array<DataAttentionItem>> => {
+      dataObservabilityReads += 1;
+      // What it holds when it is asked; answered once let go.
+      const count: number = dataObservabilityCount;
+      const hold: Promise<void> | undefined = dataObservabilityHolds.shift();
+
+      if (hold) {
+        await hold;
+      }
+
+      if (dataObservabilityFails) {
+        throw new Error("The database is unavailable.");
+      }
+
+      return dataObservabilityItems(count);
+    },
+  });
   requests = standIn.requests;
 
   // Home reads through its one request: a list beside it is a bug.
@@ -319,10 +331,11 @@ interface HomeOpen {
   name: string;
   products: Array<ProductKey>;
   signals: Array<HomeOverviewSignal> | undefined;
+  // How many times the server works out what needs someone in Data Observability.
   dataObservability: number;
 }
 
-describe("Home's requests on open, by the products a project uses (#12726)", () => {
+describe("Home's requests on open, by the products a project uses (#12726, #12739)", () => {
   const OPENS: Array<HomeOpen> = [
     {
       name: "no product: one request",
@@ -358,13 +371,13 @@ describe("Home's requests on open, by the products a project uses (#12726)", () 
       dataObservability: 0,
     },
     {
-      name: "Data Observability: one request, and its issues beside it",
+      name: "Data Observability: one request, its issues in it, where it sent two",
       products: [ProductKey.DataObservability],
-      signals: undefined,
+      signals: [HomeOverviewSignal.OpenDataObservabilityIssues],
       dataObservability: 1,
     },
     {
-      name: "all five: one request with every signal, and Data Observability's issues beside it",
+      name: "all five: one request with every signal, Data Observability's issues among them",
       products: EVERY_PRODUCT,
       signals: [...HOME_OVERVIEW_SIGNALS],
       dataObservability: 1,
@@ -387,21 +400,23 @@ describe("Home's requests on open, by the products a project uses (#12726)", () 
         at: expect.any(Number),
       },
     ]);
-    expect(dataObservabilityRequests).toBe(open.dataObservability);
+    expect(dataObservabilityReads).toBe(open.dataObservability);
     // No list read beside it: no status list, no signal of its own.
     expect(ModelAPI.getList).not.toHaveBeenCalled();
   });
 
-  test("a project that uses all five opens Home with two requests, where it sent nine", async () => {
+  test("a project that uses all five opens Home with one request, where it sent nine", async () => {
     const rendered: ReturnType<typeof mountHome> = mountHome(EVERY_PRODUCT);
 
     await shown(rendered);
     await settled(rendered);
 
-    expect(requests.length + dataObservabilityRequests).toBe(2);
+    // Every POST of the page: Home's own, and nothing beside it (any other is a bug).
+    expect(standIn.post).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(1);
   });
 
-  test("each signal's rows and count come in the one answer, as models", async () => {
+  test("each signal's rows and count come in the one answer - as models, and Data Observability's as its items", async () => {
     const rendered: ReturnType<typeof mountHome> = mountHome(EVERY_PRODUCT);
 
     await shown(rendered);
@@ -421,15 +436,33 @@ describe("Home's requests on open, by the products a project uses (#12726)", () 
     );
     expect(data.newAiInsights?.count).toBe(3);
     expect(data.openDataObservabilityIssues?.count).toBe(5);
-    expect(data.openDataObservabilityIssues?.items).toHaveLength(5);
+    expect(data.openDataObservabilityIssues?.items).toEqual(
+      dataObservabilityItems(5),
+    );
+  });
+
+  test("Data Observability's first five issues of many, and how many there are", async () => {
+    dataObservabilityCount = 2100;
+
+    const rendered: ReturnType<typeof mountHome> = mountHome([
+      ProductKey.DataObservability,
+    ]);
+    const data: HomeOverviewData = await shown(rendered);
+
+    expect(data.openDataObservabilityIssues).toEqual({
+      items: dataObservabilityItems(5),
+      count: 2100,
+    });
+    expect(requests).toHaveLength(1);
   });
 });
 
-describe("no signal holds Home back (#12726)", () => {
-  test("Data Observability's issues: Home shows without them, and they land when they are read", async () => {
-    const dataObservability: { held: Promise<void>; release: () => void } =
-      gate();
-    dataObservabilityHeldUntil = dataObservability.held;
+describe("no signal holds Home back (#12726, #12739)", () => {
+  test("Data Observability's issues still being worked out when the rest is read come back late: Home shows the rest, and reads them again on their own", async () => {
+    // The first read sticks past the wait; the one after waits to be let go.
+    const stuck: { held: Promise<void>; release: () => void } = gate();
+    const again: { held: Promise<void>; release: () => void } = gate();
+    dataObservabilityHolds = [stuck.held, again.held];
 
     const rendered: ReturnType<typeof mountHome> = mountHome(EVERY_PRODUCT);
     const data: HomeOverviewData = await shown(rendered);
@@ -441,7 +474,19 @@ describe("no signal holds Home back (#12726)", () => {
     // The headline waits for it: nothing of it is on screen yet.
     expect(rendered.result.current.isAwaitingSignals).toBe(true);
 
-    dataObservability.release();
+    // Read again, alone: a request naming that signal and nothing else.
+    await waitFor(() => {
+      expect(requests).toHaveLength(2);
+    });
+    expect(requests[1]).toEqual({
+      parts: [],
+      totals: [],
+      signals: [HomeOverviewSignal.OpenDataObservabilityIssues],
+      tenantId: PROJECT_ID,
+      at: expect.any(Number),
+    });
+
+    again.release();
 
     await waitFor(() => {
       expect(
@@ -451,7 +496,8 @@ describe("no signal holds Home back (#12726)", () => {
     await waitFor(() => {
       expect(rendered.result.current.isAwaitingSignals).toBe(false);
     });
-    expect(requests).toHaveLength(1);
+    expect(requests).toHaveLength(2);
+    stuck.release();
   });
 
   test("a signal the server is still reading when the rest is read comes back late: Home shows the rest, and reads it again on its own", async () => {
@@ -516,7 +562,7 @@ describe("no signal holds Home back (#12726)", () => {
     expect(data.unresolvedExceptions?.count).toBe(230);
   });
 
-  test("Data Observability's issues failing are none, and Home shows the rest", async () => {
+  test("Data Observability's issues that cannot be worked out are none, and Home shows the rest", async () => {
     dataObservabilityFails = true;
 
     const rendered: ReturnType<typeof mountHome> = mountHome([
@@ -536,8 +582,11 @@ describe("no signal holds Home back (#12726)", () => {
   });
 
   test(`the headline waits for a signal with nothing on screen at most ${HOME_SIGNALS_HEADLINE_WAIT_MS} ms, then says what it knows`, async () => {
-    // Data Observability's issues never come.
-    dataObservabilityHeldUntil = new Promise<void>(() => {});
+    // Data Observability's issues never come: late in Home's request, and never read alone either.
+    dataObservabilityHolds = [
+      new Promise<void>(() => {}),
+      new Promise<void>(() => {}),
+    ];
 
     const rendered: ReturnType<typeof mountHome> = mountHome([
       ProductKey.DataObservability,
@@ -574,15 +623,19 @@ describe("no signal holds Home back (#12726)", () => {
       rendered.result.current.data?.openDataObservabilityIssues?.count,
     ).toBe(5);
 
-    // The next answer says 9, once it is let go.
+    /*
+     * The next answer says 9: worked out past the wait, so Refresh's request
+     * answers it late, and it is read again on its own - let go then.
+     */
+    const stuck: { held: Promise<void>; release: () => void } = gate();
     const next: { held: Promise<void>; release: () => void } = gate();
     dataObservabilityCount = 9;
-    dataObservabilityHeldUntil = next.held;
+    dataObservabilityHolds = [stuck.held, next.held];
 
     rendered.result.current.refresh();
 
     await waitFor(() => {
-      expect(requests).toHaveLength(2);
+      expect(requests).toHaveLength(3);
       expect(rendered.result.current.isRefreshing).toBe(false);
     });
 
@@ -598,11 +651,12 @@ describe("no signal holds Home back (#12726)", () => {
         rendered.result.current.data?.openDataObservabilityIssues?.count,
       ).toBe(9);
     });
+    stuck.release();
   });
 });
 
-describe("products found in use after Home's load (#12726)", () => {
-  test("their signals are read without the parts, in one request, and Data Observability's issues on their own", async () => {
+describe("products found in use after Home's load (#12726, #12739)", () => {
+  test("their signals are read without the parts, in one request - Data Observability's issues among them", async () => {
     const rendered: ReturnType<typeof mountHome> = mountHome([]);
 
     await shown(rendered);
@@ -627,11 +681,15 @@ describe("products found in use after Home's load (#12726)", () => {
     expect(requests[1]).toEqual({
       parts: [],
       totals: [],
-      signals: [HomeOverviewSignal.UnresolvedExceptions],
+      signals: [
+        HomeOverviewSignal.OpenDataObservabilityIssues,
+        HomeOverviewSignal.UnresolvedExceptions,
+      ],
       tenantId: PROJECT_ID,
       at: expect.any(Number),
     });
-    expect(dataObservabilityRequests).toBe(1);
+    expect(dataObservabilityReads).toBe(1);
+    expect(standIn.post).toHaveBeenCalledTimes(2);
     expect(ModelAPI.getList).not.toHaveBeenCalled();
   });
 });

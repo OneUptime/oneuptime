@@ -321,7 +321,7 @@ describe("Home's one batch", () => {
     expect(BATCH_BODY).toMatch(/await\s+fetchHomeOverviewRead\(\s*projectId,/);
   });
 
-  test("every part, both totals and the signals of the products in use are one request; Data Observability's issues set out beside it, never in it nor behind it (#12726)", () => {
+  test("every part, both totals and the signals of the products in use - Data Observability's issues among them - are one request (#12726, #12739)", () => {
     // The one request: the whole of Home, and the signals of what the project uses.
     expect(BATCH_BODY).toMatch(
       /fetchHomeOverviewRead\(\s*projectId,\s*\{\s*\.\.\.WHOLE_HOME_OVERVIEW,\s*signals: getHomeOverviewSignalsOf\(products\),\s*\},\s*ownedBy,\s*\)/,
@@ -329,22 +329,19 @@ describe("Home's one batch", () => {
 
     /*
      * The Owner chip's filter (#12701), if any, rides in that request, and
-     * the products' open work, which has no owners, is not read while it
-     * filters: no signal, and no Data Observability issues.
+     * the products' open work, which has no owners, is not asked for while
+     * it filters: no signal, Data Observability's issues included.
      */
     expect(BATCH_BODY).toContain(
       "const products: ReadonlyArray<ProductKey> = ownedBy ? [] : activeProducts;",
     );
-    expect(BATCH_BODY).toMatch(/\bproducts\.includes\(/);
-    expect(BATCH_BODY).not.toContain("activeProducts.includes(");
+    expect(BATCH_BODY).not.toContain(
+      "getHomeOverviewSignalsOf(activeProducts)",
+    );
 
-    // Data Observability's issues are set out before it is awaited, and never awaited here.
-    const setOut: number = BATCH_BODY.indexOf("readDataObservabilityLater()");
-    const awaited: number = BATCH_BODY.indexOf("await fetchHomeOverviewRead");
-
-    expect(setOut).toBeGreaterThan(-1);
-    expect(setOut).toBeLessThan(awaited);
-    expect(BATCH_BODY).not.toMatch(/await\s+dataObservability/);
+    // Data Observability's issues are a signal of it: no request of their own, beside it or after it.
+    expect(OVERVIEW_DATA_SOURCE).not.toContain("DataObservabilityApi");
+    expect(OVERVIEW_DATA_SOURCE).not.toContain("getIssues(");
 
     // What comes late is handed on as what lands later, not waited for.
     expect(BATCH_BODY).toContain(

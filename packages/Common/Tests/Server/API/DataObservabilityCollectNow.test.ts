@@ -400,6 +400,8 @@ describe("a store says when its last collection ended", () => {
       });
     }) as never);
     jest.spyOn(DataAssetService, "findBy").mockResolvedValue([] as never);
+    // Each database's late tables are counted, not read (#12739): none here.
+    jest.spyOn(DataAssetService, "aggregateBy").mockResolvedValue([] as never);
     jest
       .spyOn(DataObservabilityAttentionReader, "getAlertMonitorCountByStore")
       .mockResolvedValue(new Map());

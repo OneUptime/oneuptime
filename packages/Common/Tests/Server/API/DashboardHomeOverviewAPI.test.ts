@@ -16,6 +16,10 @@ import {
   withOwners,
 } from "../../../Server/API/DashboardHomeOverviewAPI";
 import OwnedByFilter from "../../../Server/Types/Database/OwnedByFilter";
+import DataObservabilityAPI, {
+  DataObservabilityAttentionState,
+} from "../../../Server/API/DataObservabilityAPI";
+import DataObservabilityReadScope from "../../../Server/Utils/DataObservability/DataObservabilityReadScope";
 import ReadReplicaRouting from "../../../Server/Infrastructure/Postgres/ReadReplicaRouting";
 import AIInsightService from "../../../Server/Services/AIInsightService";
 import AlertService from "../../../Server/Services/AlertService";
@@ -71,6 +75,10 @@ import {
   readDashboardHomeOverviewOwners,
   readDashboardHomeOverviewRequest,
 } from "../../../Types/Dashboard/DashboardHomeOverview";
+import {
+  DataAttentionItem,
+  DataAttentionKind,
+} from "../../../Types/DataObservability/DataObservabilityAttention";
 import DataSecurityIssueStatus from "../../../Types/DataSecurity/DataSecurityIssueStatus";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
@@ -1233,12 +1241,64 @@ interface SignalSpies {
   cases: ServiceSpies;
   runs: ServiceSpies;
   dataSecurityIssues: ServiceSpies;
+  // What needs someone in Data Observability, as its reader works it out (#12739).
+  dataObservability: SpyInstance;
   exceptions: ServiceSpies;
   insights: ServiceSpies;
 }
 
+// What needs someone in Data Observability: late tables, worst first.
+const dataObservabilityItems: (count: number) => Array<DataAttentionItem> = (
+  count: number,
+): Array<DataAttentionItem> => {
+  return Array.from(
+    { length: count },
+    (_value: unknown, index: number): DataAttentionItem => {
+      return {
+        kind: DataAttentionKind.TableLate,
+        name: `public.table_${index}`,
+        where: "warehouse",
+        message: null,
+        overdueBySeconds: 3600 - index,
+        since: null,
+        dataStoreId: null,
+        dataAssetId: `55555555-5555-4555-8555-${String(index).padStart(12, "0")}`,
+        dataPipelineId: null,
+        dataCheckId: null,
+        dataProductId: null,
+        dataReconciliationId: null,
+        alert: null,
+      };
+    },
+  );
+};
+
+const attentionStateOf: (
+  items: Array<DataAttentionItem>,
+) => DataObservabilityAttentionState = (
+  items: Array<DataAttentionItem>,
+): DataObservabilityAttentionState => {
+  return {
+    scope: DataObservabilityReadScope.wholeProject(PROJECT_ID),
+    stores: [],
+    lateAssets: [],
+    attention: {
+      items,
+      failingCheckCount: 0,
+      checkCount: 0,
+      pipelineCount: 0,
+      storeIdByCheckId: new Map(),
+    },
+  };
+};
+
 const spyOnSignals: () => SignalSpies = (): SignalSpies => {
   return {
+    dataObservability: jest
+      .spyOn(DataObservabilityAPI, "readAttentionState")
+      .mockResolvedValue(
+        attentionStateOf(dataObservabilityItems(7)) as never,
+      ) as unknown as SpyInstance,
     statuses: jest.spyOn(SecurityCaseStatusService, "findBy").mockResolvedValue(
       rows(SecurityCaseStatus, [
         {
@@ -1352,20 +1412,21 @@ describe("the signals a request asks for (#12726)", () => {
   test("a signal it does not know is said, never skipped", () => {
     expect(
       readDashboardHomeOverviewRequest({
-        signals: ["openSecurityCases", "openDataObservabilityIssues"],
+        signals: ["openSecurityCases", "openDataQualityTickets"],
       }).unknownNames,
-    ).toEqual(["openDataObservabilityIssues"]);
+    ).toEqual(["openDataQualityTickets"]);
     expect(
       readDashboardHomeOverviewRequest({ signals: "newAiInsights" })
         .unknownNames,
     ).toEqual(["newAiInsights"]);
   });
 
-  test("the signals are the open work of four products, Data Observability's not among them", () => {
+  test("the signals are the open work of five products, Data Observability's among them (#12739)", () => {
     expect([...HOME_OVERVIEW_SIGNALS]).toEqual([
       "openSecurityCases",
       "pendingSecurityApprovals",
       "openDataSecurityIssues",
+      "openDataObservabilityIssues",
       "unresolvedExceptions",
       "newAiInsights",
     ]);
@@ -1376,6 +1437,7 @@ describe("the signals a request asks for (#12726)", () => {
       openSecurityCases: ProductKey.SecurityEvents,
       pendingSecurityApprovals: ProductKey.SecurityEvents,
       openDataSecurityIssues: ProductKey.DataSecurity,
+      openDataObservabilityIssues: ProductKey.DataObservability,
       unresolvedExceptions: ProductKey.Exceptions,
       newAiInsights: ProductKey.AIInsights,
     });
@@ -1392,9 +1454,9 @@ describe("the signals a request asks for (#12726)", () => {
       HomeOverviewSignal.PendingSecurityApprovals,
       HomeOverviewSignal.NewAiInsights,
     ]);
-    expect(getHomeOverviewSignalsOf([ProductKey.DataObservability])).toEqual(
-      [],
-    );
+    expect(getHomeOverviewSignalsOf([ProductKey.DataObservability])).toEqual([
+      HomeOverviewSignal.OpenDataObservabilityIssues,
+    ]);
   });
 });
 
@@ -1645,6 +1707,122 @@ describe("each signal, as Home's own read of it was (#12726)", () => {
     ]) {
       expect(spy).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe("Data Observability's issues, as its Issues page reads them (#12739)", () => {
+  let signals: SignalSpies;
+  let loggedErrors: SpyInstance;
+
+  const readIssuesAs: (
+    props: DatabaseCommonInteractionProps,
+  ) => Promise<DashboardHomeOverviewSignalJSON> = async (
+    props: DatabaseCommonInteractionProps,
+  ): Promise<DashboardHomeOverviewSignalJSON> => {
+    return signalOf(
+      await readDashboardHomeOverview({
+        props,
+        request: {
+          parts: [],
+          totals: [],
+          signals: [HomeOverviewSignal.OpenDataObservabilityIssues],
+        },
+      }),
+      HomeOverviewSignal.OpenDataObservabilityIssues,
+    );
+  };
+
+  beforeEach(() => {
+    signals = spyOnSignals();
+    loggedErrors = jest
+      .spyOn(logger, "error")
+      .mockImplementation((() => {}) as never) as unknown as SpyInstance;
+  });
+
+  test("the first five of what needs someone, worst first, and how many there are: worked out for the reader, never as root", async () => {
+    expect(await readIssuesAs(readerProps())).toEqual({
+      items: dataObservabilityItems(7).slice(0, HOME_ATTENTION_LIST_LIMIT),
+      count: 7,
+    });
+
+    expect(signals.dataObservability).toHaveBeenCalledTimes(1);
+
+    const read: {
+      projectId: ObjectID;
+      now: Date;
+      reader: DatabaseCommonInteractionProps;
+    } = signals.dataObservability.mock.calls[0]![0] as {
+      projectId: ObjectID;
+      now: Date;
+      reader: DatabaseCommonInteractionProps;
+    };
+
+    expect(read.projectId).toEqual(PROJECT_ID);
+    expect(read.now).toBeInstanceOf(Date);
+    expect(read.reader.userId).toEqual(USER_ID);
+    expect(read.reader.tenantId).toEqual(PROJECT_ID);
+    expect(read.reader.isRoot).toBe(false);
+    expect(read.reader.userTenantAccessPermission).toEqual(
+      readerProps().userTenantAccessPermission,
+    );
+  });
+
+  test("nothing that needs someone: none", async () => {
+    signals.dataObservability.mockResolvedValue(attentionStateOf([]) as never);
+
+    expect(await readIssuesAs(readerProps())).toEqual({
+      items: [],
+      count: 0,
+    });
+  });
+
+  test("someone who may not read Data Observability reads none, and nothing is worked out for them", async () => {
+    const answer: DashboardHomeOverviewSignalJSON = await readIssuesAs(
+      readerProps({
+        userTenantAccessPermission: {
+          [PROJECT_ID.toString()]: {
+            projectId: PROJECT_ID,
+            permissions: [
+              {
+                permission: Permission.ReadSecurityPlaybookRun,
+                labelIds: [],
+                _type: "UserPermission" as const,
+              },
+            ],
+            _type: "UserTenantAccessPermission" as const,
+          },
+        },
+      }),
+    );
+
+    expect(answer).toEqual({ items: [], count: 0 });
+    expect(signals.dataObservability).not.toHaveBeenCalled();
+    // A refusal is the reader's, not a fault.
+    expect(loggedErrors).not.toHaveBeenCalled();
+  });
+
+  test("a server admin who is no member of the project reads none, as the Issues page answers them", async () => {
+    const answer: DashboardHomeOverviewSignalJSON = await readIssuesAs(
+      readerProps({ isMasterAdmin: true, userTenantAccessPermission: {} }),
+    );
+
+    expect(answer).toEqual({ items: [], count: 0 });
+    expect(signals.dataObservability).not.toHaveBeenCalled();
+    expect(loggedErrors).not.toHaveBeenCalled();
+  });
+
+  test("issues that cannot be worked out are none, and the failure is logged", async () => {
+    signals.dataObservability.mockRejectedValue(
+      new Error("canceling statement due to statement timeout") as never,
+    );
+
+    expect(await readIssuesAs(readerProps())).toEqual({
+      items: [],
+      count: 0,
+    });
+    expect(loggedErrors).toHaveBeenCalledWith(
+      expect.stringContaining("openDataObservabilityIssues"),
+    );
   });
 });
 
@@ -1973,6 +2151,19 @@ describe("the owner filter beside the signals (#12701, #12726)", () => {
       expect(OWNED_BY_QUERY_KEY in (read.query as JSONObject)).toBe(false);
     }
 
+    // Data Observability's issues (#12739) are worked out once, for the reader and the whole project.
+    expect(signals.dataObservability).toHaveBeenCalledTimes(1);
+    const dataObservabilityRead: {
+      projectId: ObjectID;
+      reader: DatabaseCommonInteractionProps;
+    } = signals.dataObservability.mock.calls[0]![0] as {
+      projectId: ObjectID;
+      reader: DatabaseCommonInteractionProps;
+    };
+    expect(dataObservabilityRead.projectId).toEqual(PROJECT_ID);
+    expect(dataObservabilityRead.reader.userId).toEqual(USER_ID);
+    expect(dataObservabilityRead.reader.isRoot).toBe(false);
+
     // Each signal answers as it does unfiltered.
     expect(signalOf(answer, HomeOverviewSignal.OpenSecurityCases).count).toBe(
       4,
@@ -1981,6 +2172,9 @@ describe("the owner filter beside the signals (#12701, #12726)", () => {
       signalOf(answer, HomeOverviewSignal.OpenDataSecurityIssues).count,
     ).toBe(12);
     expect(
+      signalOf(answer, HomeOverviewSignal.OpenDataObservabilityIssues).count,
+    ).toBe(7);
+    expect(
       signalOf(answer, HomeOverviewSignal.UnresolvedExceptions).count,
     ).toBe(230);
     expect(signalOf(answer, HomeOverviewSignal.NewAiInsights).count).toBe(3);
@@ -1988,9 +2182,16 @@ describe("the owner filter beside the signals (#12701, #12726)", () => {
 
   test("the signals read the same with the filter as without it", async () => {
     const signals: SignalSpies = spyOnSignals();
-    const read: (owners: OwnedBy | null) => Promise<Array<ReadCall>> = async (
+
+    interface SignalsRead {
+      reads: Array<ReadCall>;
+      // What Data Observability's reader was asked: whose, for which project.
+      dataObservability: Array<unknown>;
+    }
+
+    const read: (owners: OwnedBy | null) => Promise<SignalsRead> = async (
       owners: OwnedBy | null,
-    ): Promise<Array<ReadCall>> => {
+    ): Promise<SignalsRead> => {
       jest.clearAllMocks();
 
       await readDashboardHomeOverview({
@@ -2003,28 +2204,46 @@ describe("the owner filter beside the signals (#12701, #12726)", () => {
         },
       });
 
-      return [
-        signals.statuses,
-        signals.cases.findBy,
-        signals.runs.findBy,
-        signals.dataSecurityIssues.findBy,
-        signals.exceptions.findBy,
-        signals.insights.findBy,
-      ].flatMap((spy: SpyInstance): Array<ReadCall> => {
-        return callsOf(spy);
-      });
+      return {
+        reads: [
+          signals.statuses,
+          signals.cases.findBy,
+          signals.runs.findBy,
+          signals.dataSecurityIssues.findBy,
+          signals.exceptions.findBy,
+          signals.insights.findBy,
+        ].flatMap((spy: SpyInstance): Array<ReadCall> => {
+          return callsOf(spy);
+        }),
+        dataObservability: signals.dataObservability.mock.calls.map(
+          (call: Array<unknown>): unknown => {
+            const asked: {
+              projectId: ObjectID;
+              reader: DatabaseCommonInteractionProps;
+            } = call[0] as {
+              projectId: ObjectID;
+              reader: DatabaseCommonInteractionProps;
+            };
+
+            return { projectId: asked.projectId, reader: asked.reader };
+          },
+        ),
+      };
     };
 
-    const unfiltered: Array<ReadCall> = await read(null);
-    const filtered: Array<ReadCall> = await read(bySre());
+    const unfiltered: SignalsRead = await read(null);
+    const filtered: SignalsRead = await read(bySre());
 
-    expect(unfiltered.length).toBeGreaterThan(0);
-    expect(filtered).toHaveLength(unfiltered.length);
+    expect(unfiltered.reads.length).toBeGreaterThan(0);
+    expect(filtered.reads).toHaveLength(unfiltered.reads.length);
 
-    filtered.forEach((call: ReadCall, index: number) => {
-      expect(call.query).toEqual(unfiltered[index]!.query);
-      expect(call.select).toEqual(unfiltered[index]!.select);
-      expect(call.limit).toEqual(unfiltered[index]!.limit);
+    filtered.reads.forEach((call: ReadCall, index: number) => {
+      expect(call.query).toEqual(unfiltered.reads[index]!.query);
+      expect(call.select).toEqual(unfiltered.reads[index]!.select);
+      expect(call.limit).toEqual(unfiltered.reads[index]!.limit);
     });
+
+    expect(unfiltered.dataObservability).toHaveLength(1);
+    expect(filtered.dataObservability).toEqual(unfiltered.dataObservability);
   });
 });

@@ -174,6 +174,8 @@ function table(tableId: string, storeId: string, key: string): DataAsset {
 
 let scope: DataObservabilityScope;
 let assetQueries: Array<Record<string, unknown>>;
+// The queries tables were counted with, by database (#12739).
+let assetAggregates: Array<Record<string, unknown>>;
 let feedQueries: Array<Record<string, unknown>>;
 
 /*
@@ -192,6 +194,7 @@ function tablesFor(query: Record<string, unknown>): Array<DataAsset> {
 function stubSources(): void {
   scope = NARROWED;
   assetQueries = [];
+  assetAggregates = [];
   feedQueries = [];
 
   jest.spyOn(DataObservabilityReadScope, "get").mockImplementation(async () => {
@@ -218,6 +221,28 @@ function stubSources(): void {
     assetQueries.push(findBy.query);
     return tablesFor(findBy.query);
   }) as never);
+
+  // The tables counted by database, as the database groups them: both tables are late.
+  jest
+    .spyOn(DataAssetService, "aggregateBy")
+    .mockImplementation((async (aggregateBy: {
+      query: Record<string, unknown>;
+    }) => {
+      assetAggregates.push(aggregateBy.query);
+
+      const counts: Map<string, number> = new Map();
+
+      for (const found of tablesFor(aggregateBy.query)) {
+        const storeId: string = found.dataStoreId!.toString();
+        counts.set(storeId, (counts.get(storeId) || 0) + 1);
+      }
+
+      return Array.from(counts).map(
+        ([dataStoreId, count]: [string, number]) => {
+          return { dataStoreId, tableCount: count, lateTableCount: count };
+        },
+      );
+    }) as never);
 
   jest
     .spyOn(DataAssetFeedService, "countBy")
@@ -274,6 +299,38 @@ function lateTableItem(tableId: string, storeId: string): DataAttentionItem {
     dataReconciliationId: null,
     alert: null,
   };
+}
+
+/*
+ * The late tables' read (#12739): the caller's own query, with the late
+ * tables' conditions beside it - never every table they may read.
+ */
+function expectLateTablesRead(
+  query: Record<string, unknown> | undefined,
+  scopeQuery: Record<string, unknown>,
+): void {
+  expect(query).toBeDefined();
+  expect(query!["isDropped"]).toBe(false);
+  expect(query!["lateAt"]).toBeInstanceOf(FindOperator);
+
+  const rest: Record<string, unknown> = { ...query! };
+  delete rest["isDropped"];
+  delete rest["lateAt"];
+
+  expect(rest).toEqual(scopeQuery);
+}
+
+// The reads of tables made for the late ones, and the others.
+function lateTablesReads(): Array<Record<string, unknown>> {
+  return assetQueries.filter((query: Record<string, unknown>): boolean => {
+    return Boolean(query["lateAt"]);
+  });
+}
+
+function otherTablesReads(): Array<Record<string, unknown>> {
+  return assetQueries.filter((query: Record<string, unknown>): boolean => {
+    return !query["lateAt"];
+  });
 }
 
 type RouteHandler = (
@@ -432,22 +489,29 @@ describe("the Issues page", () => {
     });
 
     expect(outcome.error).toBeNull();
-    // The tables read are the caller's: their scope's query.
-    expect(assetQueries).toEqual([NARROWED.assetQuery]);
+    // The late tables read are the caller's: their scope's query - and no other table is read (#12739).
+    expect(assetQueries).toHaveLength(1);
+    expectLateTablesRead(assetQueries[0], NARROWED.assetQuery);
+    // The databases holding a table of theirs: counted by database, with the same query.
+    expect(assetAggregates).toEqual([NARROWED.assetQuery]);
     // Its checks and pipelines are read with the same scope.
     expect(reads).toHaveLength(1);
     expect(reads[0]!.scope).toBe(NARROWED);
     expect(reads[0]!.reader).toBe(READER);
     // Only the database holding a table of theirs.
     expect(
-      reads[0]!.stores.map((store: DataObservabilityStoreSummary): string => {
-        return store.dataStoreId;
-      }),
+      (await reads[0]!.stores).map(
+        (store: DataObservabilityStoreSummary): string => {
+          return store.dataStoreId;
+        },
+      ),
     ).toEqual([STORE_OWNED]);
     expect(
-      reads[0]!.lateAssets.map((late: { dataAssetId: string }): string => {
-        return late.dataAssetId;
-      }),
+      (await reads[0]!.lateAssets).map(
+        (late: { dataAssetId: string }): string => {
+          return late.dataAssetId;
+        },
+      ),
     ).toEqual([TABLE_OWNED]);
 
     const given: Parameters<typeof DataObservabilityIssues.answer>[0] = answer
@@ -496,7 +560,11 @@ describe("the Overview", () => {
     const overview: DataObservabilityOverview =
       await DataObservabilityAPI.getOverview(PROJECT, READER);
 
-    expect(assetQueries).toEqual([NARROWED.assetQuery]);
+    // The late tables by their lateAt, and every table for its figures: both the caller's (#12739).
+    expect(lateTablesReads()).toHaveLength(1);
+    expectLateTablesRead(lateTablesReads()[0], NARROWED.assetQuery);
+    expect(otherTablesReads()).toEqual([NARROWED.assetQuery]);
+    expect(assetAggregates).toEqual([NARROWED.assetQuery]);
     expect(overview.assetCount).toBe(1);
     expect(overview.lateAssetCount).toBe(1);
     expect(
@@ -530,6 +598,7 @@ describe("the Overview", () => {
 
   test("a narrowed caller who may read no table sees no database and no schema change", async () => {
     jest.spyOn(DataAssetService, "findBy").mockResolvedValue([] as never);
+    jest.spyOn(DataAssetService, "aggregateBy").mockResolvedValue([] as never);
 
     const overview: DataObservabilityOverview =
       await DataObservabilityAPI.getOverview(PROJECT, READER);
@@ -553,8 +622,13 @@ describe("the Overview", () => {
     const overview: DataObservabilityOverview =
       await DataObservabilityAPI.getOverview(PROJECT, READER);
 
-    expect(assetQueries).toEqual([{ projectId: PROJECT }]);
+    expect(lateTablesReads()).toHaveLength(1);
+    expectLateTablesRead(lateTablesReads()[0], { projectId: PROJECT });
+    expect(otherTablesReads()).toEqual([{ projectId: PROJECT }]);
+    // Every database is theirs to see: none is asked for by its tables.
+    expect(assetAggregates).toEqual([]);
     expect(overview.assetCount).toBe(2);
+    expect(overview.lateAssetCount).toBe(2);
     expect(
       overview.stores.map((store: DataObservabilityStoreSummary): string => {
         return store.name;
@@ -579,10 +653,24 @@ describe("the databases (stores route)", () => {
     expect(
       (outcome.sent!["stores"] as Array<JSONObject>).map(
         (store: JSONObject): unknown => {
-          return store["dataStoreId"];
+          return [store["dataStoreId"], store["lateAssetCount"]];
         },
       ),
-    ).toEqual([STORE_OWNED]);
+    ).toEqual([[STORE_OWNED, 1]]);
+    // No table read (#12739): its late tables counted, and the databases holding one of theirs, by database.
+    expect(assetQueries).toEqual([]);
+    expect(assetAggregates).toHaveLength(2);
+    expect(
+      assetAggregates.filter((query: Record<string, unknown>): boolean => {
+        return !query["lateAt"];
+      }),
+    ).toEqual([NARROWED.assetQuery]);
+    expectLateTablesRead(
+      assetAggregates.find((query: Record<string, unknown>): boolean => {
+        return Boolean(query["lateAt"]);
+      }),
+      NARROWED.assetQuery,
+    );
   });
 
   test("a caller reading the whole project is told of every one", async () => {
@@ -596,10 +684,17 @@ describe("the databases (stores route)", () => {
     expect(
       (outcome.sent!["stores"] as Array<JSONObject>).map(
         (store: JSONObject): unknown => {
-          return store["dataStoreId"];
+          return [store["dataStoreId"], store["lateAssetCount"]];
         },
       ),
-    ).toEqual([STORE_OWNED, STORE_NOT_OWNED]);
+    ).toEqual([
+      [STORE_OWNED, 1],
+      [STORE_NOT_OWNED, 1],
+    ]);
+    // Only the late tables are counted: every database is theirs to see.
+    expect(assetQueries).toEqual([]);
+    expect(assetAggregates).toHaveLength(1);
+    expectLateTablesRead(assetAggregates[0], { projectId: PROJECT });
   });
 });
 

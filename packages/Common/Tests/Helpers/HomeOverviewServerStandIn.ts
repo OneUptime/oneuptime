@@ -1,6 +1,11 @@
 import { jest } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
 import { readDashboardHomeOverview } from "../../Server/API/DashboardHomeOverviewAPI";
+import DataObservabilityAPI, {
+  DataObservabilityAttentionState,
+} from "../../Server/API/DataObservabilityAPI";
+import DataObservabilityReadScope from "../../Server/Utils/DataObservability/DataObservabilityReadScope";
+import { DataAttentionItem } from "../../Types/DataObservability/DataObservabilityAttention";
 import AIInsightService from "../../Server/Services/AIInsightService";
 import AlertService from "../../Server/Services/AlertService";
 import AlertStateService from "../../Server/Services/AlertStateService";
@@ -66,7 +71,11 @@ import { StateListType } from "../../Utils/StateListType";
  * The product signals the same request reads (#12726) are read from it too:
  * each signal's page and count, and the project's security case statuses,
  * which the server turns into the open ones the cases are scoped to. The
- * reader is the project's owner, who may read every product.
+ * reader is the project's owner, who may read every product. Data
+ * Observability's issues (#12739) are what needs someone in it, worked out
+ * from many records by its own reader (DataObservabilityAPI
+ * .readAttentionState, pinned on Postgres by DataObservabilityIssuesPostgres):
+ * here, the items the test says need someone, worst first.
  */
 
 // One read of a table, as the server makes it.
@@ -92,6 +101,14 @@ export interface HomeOverviewDatabase {
   ) => Promise<Array<BaseModel>> | Array<BaseModel>;
   // A part's or a signal's count, or a total.
   countBy: (read: HomeOverviewTableRead) => Promise<number> | number;
+  /*
+   * What needs someone in Data Observability, worst first (#12739): every
+   * item, of which the server answers the first rows and how many. None,
+   * when not given.
+   */
+  dataObservabilityIssues?:
+    | (() => Promise<Array<DataAttentionItem>> | Array<DataAttentionItem>)
+    | undefined;
 }
 
 // A request the stand-in answered: what it asked for, and for which project.
@@ -253,6 +270,28 @@ export function standInForHomeOverviewServer(
     .spyOn(SecurityCaseStatusService, "findBy")
     .mockImplementation((async (): Promise<Array<BaseModel>> => {
       return database.caseStatuses ? database.caseStatuses() : [];
+    }) as never);
+
+  // What needs someone in Data Observability, as its reader works it out (#12739).
+  jest
+    .spyOn(DataObservabilityAPI, "readAttentionState")
+    .mockImplementation((async (data: {
+      projectId: ObjectID;
+    }): Promise<DataObservabilityAttentionState> => {
+      return {
+        scope: DataObservabilityReadScope.wholeProject(data.projectId),
+        stores: [],
+        lateAssets: [],
+        attention: {
+          items: database.dataObservabilityIssues
+            ? await database.dataObservabilityIssues()
+            : [],
+          failingCheckCount: 0,
+          checkCount: 0,
+          pipelineCount: 0,
+          storeIdByCheckId: new Map(),
+        },
+      };
     }) as never);
 
   // No read replica here.

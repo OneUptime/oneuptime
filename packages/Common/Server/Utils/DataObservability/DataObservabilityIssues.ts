@@ -399,14 +399,14 @@ export default class DataObservabilityIssues {
     }
 
     try {
-      const rows: Array<OwnerRow> = [
-        ...(await this.readAssetOwners(Array.from(assetIds), data.reader)),
-        ...(await this.readPipelineOwners(
-          Array.from(pipelineIds),
-          data.reader,
-        )),
-        ...(await this.readProductOwners(Array.from(productIds), data.reader)),
-      ];
+      // The three kinds read side by side, their rows kept in this order.
+      const rows: Array<OwnerRow> = (
+        await Promise.all([
+          this.readAssetOwners(Array.from(assetIds), data.reader),
+          this.readPipelineOwners(Array.from(pipelineIds), data.reader),
+          this.readProductOwners(Array.from(productIds), data.reader),
+        ])
+      ).flat();
 
       for (const row of rows) {
         const owners: Array<DataObservabilityIssueOwner> =
