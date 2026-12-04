@@ -52943,7 +52943,6 @@
   "This server is not finished: {{count}} things to set up_one": "이 서버는 아직 준비되지 않았습니다: 설정할 항목 {{count}}개",
   "This server is not ready for custom domains yet": "이 서버는 아직 사용자 정의 도메인을 사용할 준비가 되지 않았습니다",
   "This server issues free certificates from Let's Encrypt.": "이 서버는 Let's Encrypt의 무료 인증서를 발급합니다.",
-  "This server issues no free certificates: LETS_ENCRYPT_ACCOUNT_KEY is not set (letsEncrypt.accountKey in the Helm chart). Serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain.": "이 서버는 무료 인증서를 발급하지 않습니다. LETS_ENCRYPT_ACCOUNT_KEY가 설정되지 않았습니다(Helm 차트에서는 letsEncrypt.accountKey). 사용자 정의 도메인의 HTTPS를 자체 프록시에서 제공하거나, 도메인마다 인증서를 업로드하세요.",
   "This server runs no global Runner: pick one of your Runners for this repository.": "이 서버는 글로벌 Runner를 실행하지 않습니다. 이 저장소에 사용할 내 Runner를 하나 선택하세요.",
   "This server runs no global Runner: pick one of your Runners for this step.": "이 서버에는 글로벌 Runner가 없습니다. 이 단계에 사용할 내 Runner를 하나 선택하세요.",
   "This server runs the nightly batch.": "이 서버는 야간 배치를 실행합니다.",
@@ -69003,5 +69002,6 @@
   "Me": "나",
   "Whose holidays these are, for whoever reads it later.": "누구의 휴일인지, 나중에 읽는 사람을 위해 적어 둡니다.",
   "Final day": "마지막 날",
-  "You are not in any team": "속한 팀이 없습니다"
+  "You are not in any team": "속한 팀이 없습니다",
+  "This server issues no free certificates. To have it order them from Let's Encrypt, set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) and restart OneUptime. Otherwise, serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain.": "This server issues no free certificates. To have it order them from Let's Encrypt, set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) and restart OneUptime. Otherwise, serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain."
 }

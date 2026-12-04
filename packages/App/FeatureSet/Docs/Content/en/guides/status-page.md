@@ -20,7 +20,7 @@ flowchart TB
 @tab OneUptime Cloud
 A custom domain and its free SSL certificate come with every plan. The Free plan has one status page per project: if you already have one, open its **Custom Domains** and start at the step that adds your domain. A new status page is public; making it private needs the Growth plan.
 @tab Self-hosted
-Your server needs a hostname of its own with an A record that points at it, such as `oneuptime.example.com`, answering on ports 80 and 443. Set it as `STATUS_PAGE_CNAME_RECORD` in `config.env` (`statusPage.cnameRecord` in the Helm chart), in place of the example value there. Free certificates also need `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey`): a private key made with openssl and encoded in base64. Restart OneUptime after changing them. **Add Custom Domain** checks the server first, and lists what is still missing.
+Your server needs a hostname of its own with an A record that points at it, such as `oneuptime.example.com`, answering on ports 80 and 443. Set it as `STATUS_PAGE_CNAME_RECORD` in `config.env` (`statusPage.cnameRecord` in the Helm chart), in place of the example value there. Free certificates come with `PROVISION_SSL=true` (`ssl.provision`), or `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true`) behind your own proxy. Restart OneUptime after changing them. **Add Custom Domain** checks the server first, and lists what is still missing.
 :::
 
 ## Steps
@@ -92,7 +92,7 @@ A CAA record on your domain that leaves out `letsencrypt.org` blocks the certifi
 :::
 
 :::details Self-hosted: the server is not ready for custom domains
-**Add Custom Domain** says **This server is not ready for custom domains yet**, with a line for each thing still missing and what to change: the settings in [What you need](#what-you-need). Without `LETS_ENCRYPT_ACCOUNT_KEY`, a verified domain says **Verified. Uses your own proxy's HTTPS.**: serve its HTTPS from your own proxy. [Status Page Branding & Domains](/docs/status-pages/branding-and-domains#before-you-start) has the detail.
+**Add Custom Domain** says **This server is not ready for custom domains yet**, with a line for each thing still missing and what to change: the settings in [What you need](#what-you-need). Without free certificates, a verified domain says **Verified. Uses your own proxy's HTTPS.**: serve its HTTPS from your own proxy. [Status Page Branding & Domains](/docs/status-pages/branding-and-domains#before-you-start) has the detail.
 :::
 
 ## What to do next

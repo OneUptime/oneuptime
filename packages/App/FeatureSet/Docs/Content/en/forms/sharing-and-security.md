@@ -112,7 +112,7 @@ A domain shows its form at its root, such as `https://report.acme.com`, and noth
 
 Forms use the status page CNAME record: `STATUS_PAGE_CNAME_RECORD` in `config.env`, or `statusPage.cnameRecord` in the Helm chart. To give form domains a target of their own, set `FORM_CNAME_RECORD`: in `config.env` for Docker Compose, or with the chart-wide `extraEnv` in the Helm chart. Without either, the **Custom Domains** page says custom domains are not enabled instead of showing a record, and OneUptime verifies no form domains and orders no certificates for them.
 
-The server must answer on port 80, where Let's Encrypt checks each domain. An installation without a Let's Encrypt account key, `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` in the Helm chart), orders no certificates: a form's domain is live as soon as its record is verified, served with your own proxy's HTTPS or a certificate you upload. With captcha on, a site key that lists the hostnames it works on must list the form's domains too.
+The server must answer on port 80, where Let's Encrypt checks each domain. Free certificates are on with `PROVISION_SSL=true` (`ssl.provision` in the Helm chart), or behind a proxy of your own with `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true`): OneUptime makes its Let's Encrypt account key and keeps it, unless you set one of your own in `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` in the Helm chart). An installation with none of these orders no certificates: a form's domain is live as soon as its record is verified, served with your own proxy's HTTPS or a certificate you upload. With captcha on, a site key that lists the hostnames it works on must list the form's domains too.
 
 ### Who can manage domains
 

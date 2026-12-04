@@ -124,19 +124,48 @@ const FRONTEND_ENV_ALLOW_PREFIXES: Array<string> = [
 
 /*
  * Whether this installation issues free (Let's Encrypt) certificates for its
- * custom domains: only with a Let's Encrypt account key. Self-hosted
- * installations that end TLS at their own proxy often have none, and there
- * a custom domain's HTTPS is the proxy's (or a certificate its owner
- * uploads) - so the Dashboard must not say "Issuing a free certificate"
- * about a verified domain for ever. The browser is told only whether there
- * is a key, as "true" or "false"; the key itself never leaves the server.
+ * custom domains: whenever it can order them, which takes a Let's Encrypt
+ * account key - one set in LETS_ENCRYPT_ACCOUNT_KEY, or the one OneUptime
+ * makes and keeps in PostgreSQL when PROVISION_SSL is on or
+ * CUSTOM_DOMAIN_CERTIFICATES=letsencrypt
+ * (GreenlockUtil.getOrCreateAcmeAccountKeyInBase64). Asking the variable
+ * alone said "no" on a Helm install with ssl.provision on, which orders and
+ * serves them all the same. Self-hosted installations that end TLS at their
+ * own proxy often have none of these, and there a custom domain's HTTPS is
+ * the proxy's (or a certificate its owner uploads) - so the Dashboard must
+ * not say "Issuing a free certificate" about a verified domain for ever. The
+ * browser is told only the answer, as "true" or "false"; the key itself
+ * never leaves the server.
  */
 export const CUSTOM_DOMAIN_FREE_CERTIFICATES_VARIABLE: string =
   "CUSTOM_DOMAIN_FREE_CERTIFICATES";
 
+/*
+ * CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the
+ * Helm chart) turns on free certificates for custom domains where OneUptime
+ * does not end TLS for its own address (PROVISION_SSL off: a proxy or load
+ * balancer of the operator's own does), without making a key by hand.
+ */
+export const LETS_ENCRYPT_CUSTOM_DOMAIN_CERTIFICATES: string = "letsencrypt";
+
+export const ordersCustomDomainCertificatesFromLetsEncrypt: (
+  value: string | undefined,
+) => boolean = (value: string | undefined): boolean => {
+  return (
+    (value || "").trim().toLowerCase() ===
+    LETS_ENCRYPT_CUSTOM_DOMAIN_CERTIFICATES
+  );
+};
+
 export const issuesFreeCustomDomainCertificates: () => boolean =
   (): boolean => {
-    return Boolean((process.env["LETS_ENCRYPT_ACCOUNT_KEY"] || "").trim());
+    return (
+      Boolean((process.env["LETS_ENCRYPT_ACCOUNT_KEY"] || "").trim()) ||
+      process.env["PROVISION_SSL"] === "true" ||
+      ordersCustomDomainCertificatesFromLetsEncrypt(
+        process.env["CUSTOM_DOMAIN_CERTIFICATES"],
+      )
+    );
   };
 
 export const getFrontendEnvVars: () => JSONObject = (): JSONObject => {
@@ -428,6 +457,12 @@ export const LetsEncryptNotificationEmail: Email = Email.fromString(
 
 export const LetsEncryptAccountKey: string =
   process.env["LETS_ENCRYPT_ACCOUNT_KEY"] || "";
+
+// CUSTOM_DOMAIN_CERTIFICATES=letsencrypt: see issuesFreeCustomDomainCertificates.
+export const CustomDomainCertificatesFromLetsEncrypt: boolean =
+  ordersCustomDomainCertificatesFromLetsEncrypt(
+    process.env["CUSTOM_DOMAIN_CERTIFICATES"],
+  );
 
 export const DatabasePort: Port = new Port(
   process.env["DATABASE_PORT"] || "5432",

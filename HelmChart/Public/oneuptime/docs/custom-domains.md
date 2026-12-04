@@ -4,12 +4,23 @@ Serve a status page from your own domain (e.g. `status.yourcompany.com`).
 
 ## Enable Let's Encrypt
 
-To provision certificates for custom status page domains, add these values:
+With `ssl.provision: true`, custom domains get free Let's Encrypt certificates
+already: OneUptime makes its Let's Encrypt account key and keeps it in
+PostgreSQL, so there is no key to make. When a proxy or load balancer of your
+own ends TLS for `host` (`ssl.provision: false`), turn them on with
+`letsEncrypt.enabled: true`. Custom domains must then reach OneUptime's
+gateway itself on ports 80 and 443.
 
 | Parameter                | Description                                                        | Default | Change |
 |--------------------------|--------------------------------------------------------------------|---------|:------:|
-| `letsEncrypt.accountKey` | A private key generated via `openssl`, then base64-encoded.        | `` | 🚨 |
+| `letsEncrypt.enabled`    | Free certificates for custom domains with `ssl.provision: false`.  | `false` |    |
+| `letsEncrypt.accountKey` | Optional: a key of your own instead of the one OneUptime makes. A private key generated via `openssl`, then base64-encoded. | `` |    |
 | `letsEncrypt.email`      | Email address registered with Let's Encrypt for notifications.     | `` | 🚨 |
+
+With none of `ssl.provision`, `letsEncrypt.enabled` and `letsEncrypt.accountKey`,
+OneUptime orders no certificates for custom domains: a domain is live as soon
+as its record is verified, served with your own proxy's HTTPS or a certificate
+uploaded for it.
 
 > OneUptime must be hosted on a server that is publicly accessible for
 > certificate provisioning and custom domains to work.

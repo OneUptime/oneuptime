@@ -1,0 +1,105 @@
+# Free Let's Encrypt certificates for the custom domains of status pages,
+# dashboards and forms (#12975). The server orders them whenever it has an
+# account key: letsEncrypt.accountKey, or the key it makes and keeps in
+# PostgreSQL when ssl.provision is on or letsEncrypt.enabled is true. So:
+#
+#   - ssl.provision: true needs no accountKey: LETS_ENCRYPT_ACCOUNT_KEY stays
+#     empty, and the server makes the key;
+#   - letsEncrypt.enabled -> CUSTOM_DOMAIN_CERTIFICATES=letsencrypt turns them
+#     on where ssl.provision is off (TLS for HOST ended by a proxy in front);
+#   - neither: the operator's own proxy serves custom domains' HTTPS, as before.
+suite: custom domain certificates
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: leaves free certificates to ssl.provision and the account key by default
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CUSTOM_DOMAIN_CERTIFICATES
+            value: ""
+      - isNullOrEmpty:
+          path: spec.template.spec.containers[0].env[?(@.name == "LETS_ENCRYPT_ACCOUNT_KEY")].value
+
+  - it: turns them on with letsEncrypt.enabled, without an account key
+    templates:
+      - templates/app.yaml
+    set:
+      letsEncrypt.enabled: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CUSTOM_DOMAIN_CERTIFICATES
+            value: letsencrypt
+      - isNullOrEmpty:
+          path: spec.template.spec.containers[0].env[?(@.name == "LETS_ENCRYPT_ACCOUNT_KEY")].value
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROVISION_SSL
+            value: "false"
+
+  - it: reaches the worker, which orders and renews certificates when it runs on its own
+    templates:
+      - templates/worker.yaml
+    set:
+      worker.enabled: true
+      letsEncrypt.enabled: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CUSTOM_DOMAIN_CERTIFICATES
+            value: letsencrypt
+
+  - it: needs no account key with ssl.provision
+    templates:
+      - templates/app.yaml
+    set:
+      ssl.provision: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROVISION_SSL
+            value: "true"
+      - isNullOrEmpty:
+          path: spec.template.spec.containers[0].env[?(@.name == "LETS_ENCRYPT_ACCOUNT_KEY")].value
+
+  - it: keeps an account key of the operator's own alongside letsEncrypt.enabled
+    templates:
+      - templates/app.yaml
+    set:
+      letsEncrypt.enabled: true
+      letsEncrypt.accountKey: pinned-key
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LETS_ENCRYPT_ACCOUNT_KEY
+            value: pinned-key
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CUSTOM_DOMAIN_CERTIFICATES
+            value: letsencrypt

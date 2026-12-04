@@ -2918,10 +2918,18 @@ cronJobs:
     extraVolumes: []
     extraVolumeMounts: []
 
-# Please add this information if you want to generate SSL certificates for your status page custom domains.
-# This is only required if you're using custom domains for status pages.
+# Free Let's Encrypt certificates for the custom domains of status pages,
+# dashboards and forms. With ssl.provision: true they are on already, and
+# OneUptime makes its own Let's Encrypt account key and keeps it in PostgreSQL:
+# nothing to set here.
 letsEncrypt:
-  # Generate a random private key via openssl, encode it to base64
+  # Turn free certificates for custom domains on when OneUptime does not end TLS
+  # for its own address (ssl.provision: false, your own proxy or load balancer
+  # in front). Custom domains must still reach OneUptime itself on ports 80 and
+  # 443. OneUptime makes and keeps the account key, as with ssl.provision.
+  enabled: false
+  # Optional: an account key of your own instead of the one OneUptime makes. A
+  # private key made with openssl, encoded in base64.
   # Example: "LS0tLS....1cbg=="
   accountKey:
   # Use an existing Secret for the Let's Encrypt account private key instead of

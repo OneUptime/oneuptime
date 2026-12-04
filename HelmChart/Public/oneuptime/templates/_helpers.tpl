@@ -3527,6 +3527,14 @@ values are set. Secrets can come from an existing Kubernetes secret.
 - name: LETS_ENCRYPT_NOTIFICATION_EMAIL
   value: {{ include "oneuptime.envValue" $.Values.letsEncrypt.email }}
 
+{{- /*
+letsEncrypt.enabled: free certificates for custom domains where OneUptime does
+not end TLS for its own address (ssl.provision off). The server makes and keeps
+the account key, as it does with ssl.provision.
+*/}}
+- name: CUSTOM_DOMAIN_CERTIFICATES
+  value: {{ ternary "letsencrypt" "" (eq (toString (($.Values.letsEncrypt).enabled)) "true") | quote }}
+
 - name: LETS_ENCRYPT_ACCOUNT_KEY
   {{- $leExistingSecret := include "oneuptime.letsEncrypt.existingSecretName" $ }}
   {{- if $leExistingSecret }}

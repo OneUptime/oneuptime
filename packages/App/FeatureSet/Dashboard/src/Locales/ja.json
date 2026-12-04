@@ -52943,7 +52943,6 @@
   "This server is not finished: {{count}} things to set up_one": "このサーバーはまだ準備中です：残り {{count}} 件の設定",
   "This server is not ready for custom domains yet": "このサーバーはまだカスタムドメインを使える状態ではありません",
   "This server issues free certificates from Let's Encrypt.": "このサーバーは Let's Encrypt の無料の証明書を発行します。",
-  "This server issues no free certificates: LETS_ENCRYPT_ACCOUNT_KEY is not set (letsEncrypt.accountKey in the Helm chart). Serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain.": "このサーバーは無料の証明書を発行しません: LETS_ENCRYPT_ACCOUNT_KEY が設定されていません（Helm チャートでは letsEncrypt.accountKey）。カスタムドメインの HTTPS は自前のプロキシで配信するか、ドメインごとに証明書をアップロードしてください。",
   "This server runs no global Runner: pick one of your Runners for this repository.": "このサーバーではグローバル Runner が動いていません。このリポジトリには自社の Runner を 1 つ選んでください。",
   "This server runs no global Runner: pick one of your Runners for this step.": "このサーバーにはグローバル Runner がありません。このステップには自社の Runner を 1 つ選んでください。",
   "This server runs the nightly batch.": "このサーバーは夜間バッチを実行しています。",
@@ -69003,5 +69002,6 @@
   "Me": "自分",
   "Whose holidays these are, for whoever reads it later.": "誰の休日かを、後で読む人のために書いておきます。",
   "Final day": "最終日",
-  "You are not in any team": "どのチームにも所属していません"
+  "You are not in any team": "どのチームにも所属していません",
+  "This server issues no free certificates. To have it order them from Let's Encrypt, set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) and restart OneUptime. Otherwise, serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain.": "This server issues no free certificates. To have it order them from Let's Encrypt, set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) and restart OneUptime. Otherwise, serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain."
 }

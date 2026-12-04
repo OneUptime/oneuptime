@@ -5311,6 +5311,9 @@
         "letsEncrypt": {
             "type": "object",
             "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
                 "accountKey": {
                     "type": [
                         "string",

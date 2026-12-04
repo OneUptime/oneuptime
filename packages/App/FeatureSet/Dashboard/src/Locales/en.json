@@ -52943,7 +52943,6 @@
   "This server is not finished: {{count}} things to set up_one": "This server is not finished: {{count}} thing to set up",
   "This server is not ready for custom domains yet": "This server is not ready for custom domains yet",
   "This server issues free certificates from Let's Encrypt.": "This server issues free certificates from Let's Encrypt.",
-  "This server issues no free certificates: LETS_ENCRYPT_ACCOUNT_KEY is not set (letsEncrypt.accountKey in the Helm chart). Serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain.": "This server issues no free certificates: LETS_ENCRYPT_ACCOUNT_KEY is not set (letsEncrypt.accountKey in the Helm chart). Serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain.",
   "This server runs no global Runner: pick one of your Runners for this repository.": "This server runs no global Runner: pick one of your Runners for this repository.",
   "This server runs no global Runner: pick one of your Runners for this step.": "This server runs no global Runner: pick one of your Runners for this step.",
   "This server runs the nightly batch.": "This server runs the nightly batch.",
@@ -69003,5 +69002,6 @@
   "Me": "Me",
   "Whose holidays these are, for whoever reads it later.": "Whose holidays these are, for whoever reads it later.",
   "Final day": "Final day",
-  "You are not in any team": "You are not in any team"
+  "You are not in any team": "You are not in any team",
+  "This server issues no free certificates. To have it order them from Let's Encrypt, set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) and restart OneUptime. Otherwise, serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain.": "This server issues no free certificates. To have it order them from Let's Encrypt, set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) and restart OneUptime. Otherwise, serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain."
 }

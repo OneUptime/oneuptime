@@ -52943,7 +52943,6 @@
   "This server is not finished: {{count}} things to set up_one": "此伺服器尚未完成設定：還有 {{count}} 項待設定",
   "This server is not ready for custom domains yet": "此伺服器尚未準備好使用自訂網域",
   "This server issues free certificates from Let's Encrypt.": "此伺服器會核發來自 Let's Encrypt 的免費憑證。",
-  "This server issues no free certificates: LETS_ENCRYPT_ACCOUNT_KEY is not set (letsEncrypt.accountKey in the Helm chart). Serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain.": "此伺服器不核發免費憑證：未設定 LETS_ENCRYPT_ACCOUNT_KEY（在 Helm chart 中為 letsEncrypt.accountKey）。請在您自己的代理上為自訂網域提供 HTTPS，或為每個網域上傳憑證。",
   "This server runs no global Runner: pick one of your Runners for this repository.": "此伺服器未執行全域 Runner：請為此儲存庫選擇您自己的一個 Runner。",
   "This server runs no global Runner: pick one of your Runners for this step.": "此伺服器沒有全域 Runner：請為此步驟選擇您自己的一個 Runner。",
   "This server runs the nightly batch.": "這台伺服器執行夜間批次作業。",
@@ -69003,5 +69002,6 @@
   "Me": "我",
   "Whose holidays these are, for whoever reads it later.": "這些是誰的假日，供日後閱讀的人參考。",
   "Final day": "最後一天",
-  "You are not in any team": "您不在任何團隊中"
+  "You are not in any team": "您不在任何團隊中",
+  "This server issues no free certificates. To have it order them from Let's Encrypt, set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) and restart OneUptime. Otherwise, serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain.": "This server issues no free certificates. To have it order them from Let's Encrypt, set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) and restart OneUptime. Otherwise, serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain."
 }

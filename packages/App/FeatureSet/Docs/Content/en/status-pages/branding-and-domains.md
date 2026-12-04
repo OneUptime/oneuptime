@@ -273,7 +273,7 @@ If an order fails, the domain's Status column says so, with the reason on the li
 
 If you uploaded your own certificate under **More fields**, OneUptime serves that one instead, within 15 minutes of saving. Upload its replacement before it expires by editing the domain.
 
-A self-hosted installation without a Let's Encrypt account key, `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` in the Helm chart), issues no free certificates. There, a domain is live as soon as its CNAME record is verified, and its Status column says so: serve its HTTPS at your own proxy or load balancer, or upload a certificate under **More fields**.
+A self-hosted installation issues free certificates when it has a Let's Encrypt account key. With `PROVISION_SSL=true` (`ssl.provision` in the Helm chart), OneUptime makes one and keeps it. Behind a proxy of your own, `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` in the Helm chart) does the same: custom domains must then reach the server itself on ports 80 and 443. `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` in the Helm chart) sets a key of your own instead. With none of these, it issues no free certificates. There, a domain is live as soon as its CNAME record is verified, and its Status column says so: serve its HTTPS at your own proxy or load balancer, or upload a certificate under **More fields**.
 
 ### Reissuing a certificate
 

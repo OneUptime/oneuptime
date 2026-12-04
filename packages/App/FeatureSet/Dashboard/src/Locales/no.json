@@ -52943,7 +52943,6 @@
   "This server is not finished: {{count}} things to set up_one": "Denne serveren er ikke ferdig: {{count}} ting gjenstår å sette opp",
   "This server is not ready for custom domains yet": "Denne serveren er ikke klar for egendefinerte domener ennå",
   "This server issues free certificates from Let's Encrypt.": "Denne serveren utsteder gratis sertifikater fra Let's Encrypt.",
-  "This server issues no free certificates: LETS_ENCRYPT_ACCOUNT_KEY is not set (letsEncrypt.accountKey in the Helm chart). Serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain.": "Denne serveren utsteder ingen gratis sertifikater: LETS_ENCRYPT_ACCOUNT_KEY er ikke satt (letsEncrypt.accountKey i Helm-charten). Lever HTTPS for egendefinerte domener via din egen proxy, eller last opp et sertifikat for hvert domene.",
   "This server runs no global Runner: pick one of your Runners for this repository.": "Denne serveren kjører ingen global Runner: velg en av dine Runnere for dette repositoryet.",
   "This server runs no global Runner: pick one of your Runners for this step.": "Denne serveren kjører ingen global Runner: velg en av dine Runnere for dette trinnet.",
   "This server runs the nightly batch.": "Denne serveren kjører nattjobben.",
@@ -69003,5 +69002,6 @@
   "Me": "Meg",
   "Whose holidays these are, for whoever reads it later.": "Hvem helligdagene gjelder, for den som leser det senere.",
   "Final day": "Siste dag",
-  "You are not in any team": "Du er ikke med i noe team"
+  "You are not in any team": "Du er ikke med i noe team",
+  "This server issues no free certificates. To have it order them from Let's Encrypt, set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) and restart OneUptime. Otherwise, serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain.": "This server issues no free certificates. To have it order them from Let's Encrypt, set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) and restart OneUptime. Otherwise, serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain."
 }
