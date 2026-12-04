@@ -682,8 +682,7 @@ function answer(): void {
       }
 
       return databaseAnswer(
-        filteredRows(partRowsOf(read.modelType, read.query), read.query)
-          .length,
+        filteredRows(partRowsOf(read.modelType, read.query), read.query).length,
         read.query[OWNED_BY_QUERY_KEY] !== undefined,
       );
     },

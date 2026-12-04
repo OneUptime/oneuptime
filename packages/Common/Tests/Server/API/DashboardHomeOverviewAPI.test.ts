@@ -55,6 +55,7 @@ import OwnedBy, {
 } from "../../../Types/BaseDatabase/OwnedBy";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import {
+  DashboardHomeOverviewRequest,
   DashboardHomeOverviewResponse,
   DashboardHomeOverviewSignalJSON,
   getHomeOverviewSignalsOf,
@@ -996,8 +997,13 @@ describe("filtered by owner", () => {
         { parts: ["activeIncidents"], totals: [] },
         { parts: ["activeIncidents"], totals: [], owners: null },
       ]) {
+        // Its signals always named (#12726): none, when it named none.
         expect(readDashboardHomeOverviewRequest(body)).toEqual({
-          request: { parts: [HomeOverviewPart.ActiveIncidents], totals: [] },
+          request: {
+            parts: [HomeOverviewPart.ActiveIncidents],
+            totals: [],
+            signals: [],
+          },
           unknownNames: [],
         });
         expect(
@@ -1877,5 +1883,148 @@ describe("who may read a project's Home (#12726)", () => {
       });
 
     expect(answer[HomeOverviewPart.ActiveIncidents]?.count).toBe(7);
+  });
+});
+
+/*
+ * THE OWNER FILTER BESIDE THE SIGNALS (#12701, #12726).
+ *
+ * Home names no signal while it filters by owner: none of that work has
+ * owners. But a request may still carry both - an older tab, or a script
+ * calling the API - and then the filter narrows the five parts alone, as it
+ * does with the totals: every signal is read for the whole project, exactly
+ * as it is unfiltered.
+ */
+describe("the owner filter beside the signals (#12701, #12726)", () => {
+  const SRE_TEAM: string = "66666666-6666-4666-8666-666666666661";
+
+  const bySre: () => OwnedBy = (): OwnedBy => {
+    return new OwnedBy({ match: OwnedByMatch.AnyOf, teamIds: [SRE_TEAM] });
+  };
+
+  test("a request may carry both, and each is read back as it was sent", () => {
+    const read: DashboardHomeOverviewRequest = readDashboardHomeOverviewRequest(
+      {
+        parts: ["activeIncidents"],
+        signals: ["newAiInsights", "unresolvedExceptions"],
+        owners: bySre().toJSON(),
+      },
+    ).request;
+
+    expect(read.parts).toEqual([HomeOverviewPart.ActiveIncidents]);
+    expect(read.signals).toEqual([
+      HomeOverviewSignal.UnresolvedExceptions,
+      HomeOverviewSignal.NewAiInsights,
+    ]);
+    expect(read.owners).toBeInstanceOf(OwnedBy);
+    expect(read.owners!.toJSON()).toEqual(bySre().toJSON());
+  });
+
+  test("only the parts are narrowed: every signal is read for the whole project", async () => {
+    const signals: SignalSpies = spyOnSignals();
+    const ownedBy: OwnedBy = bySre();
+
+    const answer: DashboardHomeOverviewResponse =
+      await readDashboardHomeOverview({
+        props: readerProps(),
+        request: {
+          parts: [...HOME_OVERVIEW_PARTS],
+          totals: [...HOME_OVERVIEW_TOTALS],
+          signals: [...HOME_OVERVIEW_SIGNALS],
+          owners: ownedBy,
+        },
+      });
+
+    // The parts carry the filter...
+    for (const spy of [incidents.findBy, alerts.findBy, maintenance.findBy]) {
+      expect(callsOf(spy).length).toBeGreaterThan(0);
+
+      for (const read of callsOf(spy)) {
+        expect(
+          (read.query as unknown as Record<string, unknown>)[
+            OWNED_BY_QUERY_KEY
+          ],
+        ).toBe(ownedBy);
+      }
+    }
+
+    // ... and no signal's read does, nor any of their statuses'.
+    const signalReads: Array<ReadCall> = [
+      signals.statuses,
+      signals.cases.findBy,
+      signals.cases.countBy,
+      signals.runs.findBy,
+      signals.runs.countBy,
+      signals.dataSecurityIssues.findBy,
+      signals.dataSecurityIssues.countBy,
+      signals.exceptions.findBy,
+      signals.exceptions.countBy,
+      signals.insights.findBy,
+      signals.insights.countBy,
+    ].flatMap((spy: SpyInstance): Array<ReadCall> => {
+      return callsOf(spy);
+    });
+
+    expect(signalReads.length).toBeGreaterThanOrEqual(
+      HOME_OVERVIEW_SIGNALS.length,
+    );
+
+    for (const read of signalReads) {
+      expect(OWNED_BY_QUERY_KEY in (read.query as JSONObject)).toBe(false);
+    }
+
+    // Each signal answers as it does unfiltered.
+    expect(signalOf(answer, HomeOverviewSignal.OpenSecurityCases).count).toBe(
+      4,
+    );
+    expect(
+      signalOf(answer, HomeOverviewSignal.OpenDataSecurityIssues).count,
+    ).toBe(12);
+    expect(
+      signalOf(answer, HomeOverviewSignal.UnresolvedExceptions).count,
+    ).toBe(230);
+    expect(signalOf(answer, HomeOverviewSignal.NewAiInsights).count).toBe(3);
+  });
+
+  test("the signals read the same with the filter as without it", async () => {
+    const signals: SignalSpies = spyOnSignals();
+    const read: (owners: OwnedBy | null) => Promise<Array<ReadCall>> = async (
+      owners: OwnedBy | null,
+    ): Promise<Array<ReadCall>> => {
+      jest.clearAllMocks();
+
+      await readDashboardHomeOverview({
+        props: readerProps(),
+        request: {
+          parts: [HomeOverviewPart.ActiveIncidents],
+          totals: [],
+          signals: [...HOME_OVERVIEW_SIGNALS],
+          owners: owners,
+        },
+      });
+
+      return [
+        signals.statuses,
+        signals.cases.findBy,
+        signals.runs.findBy,
+        signals.dataSecurityIssues.findBy,
+        signals.exceptions.findBy,
+        signals.insights.findBy,
+      ].flatMap((spy: SpyInstance): Array<ReadCall> => {
+        return callsOf(spy);
+      });
+    };
+
+    const unfiltered: Array<ReadCall> = await read(null);
+    const filtered: Array<ReadCall> = await read(bySre());
+
+    expect(unfiltered.length).toBeGreaterThan(0);
+    expect(filtered).toHaveLength(unfiltered.length);
+
+    filtered.forEach((call: ReadCall, index: number) => {
+      expect(call.query).toEqual(unfiltered[index]!.query);
+      expect(call.select).toEqual(unfiltered[index]!.select);
+      expect(call.limit).toEqual(unfiltered[index]!.limit);
+    });
   });
 });
