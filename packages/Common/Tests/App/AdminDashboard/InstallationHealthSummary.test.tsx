@@ -82,6 +82,7 @@ import InstallationHealthUtil, {
   InstallationHealthAnswer,
   InstallationHealthFacts,
   InstallationHealthFindingId,
+  InstallationHealthLevel,
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import { JSONObject } from "../../../Types/JSON";
 import {
@@ -92,6 +93,17 @@ import ServerSetupChecklistUtil, {
   SERVER_SETUP_CHECKS,
   SERVER_SETUP_STATUS_WORDS,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import {
+  INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
+  INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS,
+  INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,
+  INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX,
+  INSTALLATION_HEALTH_SCHEDULED_JOBS,
+} from "../../../Types/InstallationHealth/QueueWorkersHealth";
+import {
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE,
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
+} from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import {
   getUnexplainedServerErrorMessage,
@@ -310,6 +322,77 @@ describe("the card", () => {
     expect(rows[0]).toHaveTextContent(
       "Check that Valkey is running, and read its log for the reason.",
     );
+  });
+
+  /*
+   * #12784: the heartbeat someone outside watches - when the last was sent,
+   * to which host, and what it answered, never the URL; one the URL did not
+   * take is something to look at too. A server that sends none says nothing
+   * of it.
+   */
+  test("a server that sends a heartbeat says when the last went, to which host, and what it answered", async () => {
+    respond({
+      findings: [],
+      checked: [],
+      version: {},
+      checkedAt: EARLIER,
+      selfHeartbeat: {
+        host: "oneuptime.com",
+        lastAttempt: { at: EARLIER, statusCode: 200, error: null },
+      },
+    });
+
+    await renderIn("en");
+
+    expect(
+      screen.getByTestId("installation-health-all-right"),
+    ).toHaveTextContent("Everything looks right.");
+    expect(
+      withoutIsolateMarks(
+        screen.getByTestId("installation-health-heartbeat").textContent || "",
+      ),
+    ).toMatch(/^Heartbeat sent .+ to oneuptime\.com, which answered 200\.$/);
+  });
+
+  test("a heartbeat the URL did not take is something to look at", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        selfHeartbeat: {
+          host: "oneuptime.com",
+          lastAttempt: { at: EARLIER, statusCode: 404, error: null },
+        },
+      }),
+    );
+
+    await renderIn("en");
+
+    const row: HTMLElement = screen.getByTestId(
+      `installation-health-${InstallationHealthFindingId.SelfHeartbeatNotTaken}`,
+    );
+
+    expect(row).toHaveAttribute("data-level", InstallationHealthLevel.Warn);
+    expect(
+      withoutIsolateMarks(
+        within(row).getByTestId("installation-health-finding-words")
+          .textContent || "",
+      ),
+    ).toMatch(
+      /^The heartbeat URL answered 404 at .+, so whoever watches this server from outside does not hear from it\.$/,
+    );
+    expect(
+      withoutIsolateMarks(
+        screen.getByTestId("installation-health-heartbeat").textContent || "",
+      ),
+    ).toContain("which answered 404.");
+  });
+
+  test("a server that sends no heartbeat says nothing of one", async () => {
+    respond({ findings: [], checked: [], version: {}, checkedAt: EARLIER });
+
+    await renderIn("en");
+
+    expect(screen.queryByTestId("installation-health-heartbeat")).toBe(null);
   });
 
   test("a word too long for the line breaks in the card, rather than run out of it", async () => {
@@ -626,6 +709,15 @@ const CARD_WORDS: Array<string> = [
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
+  // Whether a server works the queues, and its fix for the install (#12927).
+  ...Object.values(INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS),
+  ...Object.values(INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX),
+  ...Object.values(INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX),
+  INSTALLATION_HEALTH_SCHEDULED_JOBS.other,
+  INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,
+  // The heartbeat someone outside watches (#12784).
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
+  ...Object.values(INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE),
   ...Object.values(INSTALLATION_HEALTH_WORDS).flatMap(
     (words: { title: string; words: string; fix: string }): Array<string> => {
       return [words.title, words.words, words.fix];

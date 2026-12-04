@@ -980,6 +980,9 @@ if (!isShippedSecretValue(secret)) {
           console.log("PRODUCT_NOTE|All telemetry products are switched off; set DISABLE_TELEMETRY_INGESTION=true to stop accepting telemetry batches.");
         }
       }
+      if (Array.isArray(answer.checked)) {
+        console.log("CHECKED|" + answer.checked.map(clean).join(","));
+      }
       console.log("VERSION|" + clean(answer.version && answer.version.current));
       if (/^[0-9a-f]{32}\.[0-9a-f]{64}$/.test(String(answer.addressProof || ""))) {
         console.log("PROOF|" + answer.addressProof);
@@ -999,7 +1002,7 @@ SERVER_ADDRESS_PROOF=""
 # Turns the script's lines into findings: fix is CRIT, warn is WARN.
 report_server_findings() {
   local output="$1"
-  local line level title sentence fix found=0
+  local line level title sentence fix found=0 checked=""
 
   while IFS= read -r line; do
     case "$line" in
@@ -1022,6 +1025,9 @@ report_server_findings() {
         ;;
       PRODUCT_NOTE\|*)
         [ -n "${line#PRODUCT_NOTE|}" ] && info "${line#PRODUCT_NOTE|}"
+        ;;
+      CHECKED\|*)
+        checked=",${line#CHECKED|},"
         ;;
       PROOF\|*)
         SERVER_ADDRESS_PROOF="${line#PROOF|}"
@@ -1046,7 +1052,17 @@ $output
 EOF
 
   if [ "$found" -eq 0 ]; then
-    ok "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up"
+    # The queues are moving only when the app read that a server works each
+    # of them and their scheduled jobs are on time: it lists queue-workers.
+    case "$checked" in
+      *,queue-workers,*)
+        ok "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up"
+        ;;
+      *)
+        ok "PostgreSQL, ClickHouse and Valkey answer, migrations are complete and the server is set up"
+        info "Whether a server takes jobs from the background queues could not be read: Valkey may not list its connections (CLIENT LIST), or OneUptime is older than this check."
+        ;;
+    esac
   fi
 }
 

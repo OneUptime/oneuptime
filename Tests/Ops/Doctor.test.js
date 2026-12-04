@@ -208,7 +208,8 @@ const serverAnswer = (findings, extra) => {
   return Object.assign(
     {
       findings: findings || [],
-      checked: ["postgres", "clickhouse", "valkey"],
+      // A server works every queue, its scheduled jobs on time (#12927).
+      checked: ["postgres", "clickhouse", "valkey", "queue-workers"],
       version: {
         current: "14.0.108",
         latest: "14.0.108",
@@ -906,6 +907,41 @@ describe("what the server says of itself", () => {
       ),
       finding("ok", "OneUptime 14.0.108, the latest release."),
     ]);
+  });
+
+  /*
+   * #12927: with no consumer, a scheduled-job queue shows nothing waiting
+   * while nothing runs. The queues are moving only where the server read
+   * that a server takes jobs from each, and their scheduled jobs are on
+   * time: where Valkey refuses CLIENT LIST, or from a server older than
+   * that check, the passing line says nothing of them, and a note says why.
+   */
+  test("the queues are moving only where the server read who works them", () => {
+    const unread = [
+      finding(
+        "ok",
+        "PostgreSQL, ClickHouse and Valkey answer, migrations are complete and the server is set up.",
+      ),
+      finding(
+        "note",
+        "Whether a server takes jobs from the background queues could not be read: Valkey may not list its connections (CLIENT LIST), or OneUptime is older than this check.",
+      ),
+      finding("ok", "OneUptime 14.0.108, the latest release."),
+    ];
+
+    expect(
+      serverFindings(
+        ok([], { checked: ["postgres", "clickhouse", "valkey"] }),
+        "https://oneuptime.example.com",
+      ),
+    ).toEqual(unread);
+    // A server from before any list of checks.
+    expect(
+      serverFindings(
+        ok([], { checked: undefined }),
+        "https://oneuptime.example.com",
+      ),
+    ).toEqual(unread);
   });
 
   test("each finding keeps its level, its title and its words, and a setup step says where to set it up", () => {

@@ -6,6 +6,9 @@ import {
 } from "../../FeatureSet/Workers/Jobs/ServerAlerts/TellMasterAdmins";
 import { runWithInstanceHealthLease } from "../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthLock";
 import RunCron from "../../FeatureSet/Workers/Utils/Cron";
+import OwnCheckRuns, {
+  OwnCheck,
+} from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import PushNotificationService from "Common/Server/Services/PushNotificationService";
 import UserPushService from "Common/Server/Services/UserPushService";
@@ -49,6 +52,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { SpyInstance } from "jest-mock";
 
 /*
  * TELLING MASTER ADMINS WHEN THE SERVER'S EMAIL OR GLOBAL PROBES STOP, AS A
@@ -312,12 +316,18 @@ describe("the job", () => {
     expect(registrations[0]![0]).toBe(SERVER_ALERTS_JOB_NAME);
     expect(registrations[0]![1]).toMatchObject({ schedule: EVERY_FIVE_MINUTE });
 
+    const recordSpy: SpyInstance<typeof OwnCheckRuns.record> = jest
+      .spyOn(OwnCheckRuns, "record")
+      .mockResolvedValue(undefined);
+
     getAnswer.mockResolvedValue(standing() as never);
     await (registrations[0]![2] as () => Promise<void>)();
 
     expect(runWithInstanceHealthLease).toHaveBeenCalledWith(
       expect.objectContaining({ jobName: SERVER_ALERTS_JOB_NAME }),
     );
+    // Each look is recorded, so OneUptime Health says when none has been for 15 minutes (#12927).
+    expect(recordSpy).toHaveBeenCalledWith(OwnCheck.ServerAlerts);
   });
 });
 
@@ -876,6 +886,67 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
       "Valkey on oneuptime.acme.io is healthy again",
       "PostgreSQL connections on oneuptime.acme.io are healthy again",
       "ClickHouse on oneuptime.acme.io is accepting telemetry inserts again",
+    ]);
+  });
+
+  /*
+   * #12784: no server takes the jobs of paging, notifications and the
+   * scheduled jobs. Told once, by every channel master admins chose;
+   * working again told once more, once the hour of the last message is over.
+   */
+  test("background work that stops is told once, and its coming back once more", async () => {
+    getAnswer.mockResolvedValue(standing() as never);
+    readBehind.mockResolvedValue([] as never);
+
+    const working: ServerAlertClusterSignals = {
+      backgroundWork: { isFailing: false, withoutWorkers: [], overdue: null },
+    };
+    const stopped: ServerAlertClusterSignals = {
+      backgroundWork: {
+        isFailing: true,
+        withoutWorkers: ["WorkerCritical", "WorkerNotifications", "Worker"],
+        overdue: null,
+      },
+    };
+    const pushTitles: () => Array<string> = (): Array<string> => {
+      return sent
+        .filter((item: Sent): boolean => {
+          return item.channel === "push";
+        })
+        .map((item: Sent): string => {
+          return item.title || "";
+        });
+    };
+
+    await tellMasterAdmins({ now: NOW, senders, clusterSignals: working });
+    expect(sent).toEqual([]);
+
+    await tellMasterAdmins({
+      now: later(5),
+      senders,
+      clusterSignals: stopped,
+    });
+    expect(sent).toHaveLength(3);
+    expect(pushTitles()).toEqual([
+      "Background work on oneuptime.acme.io stopped",
+    ]);
+
+    // Still stopped: nothing more.
+    sent = [];
+    await tellMasterAdmins({
+      now: later(10),
+      senders,
+      clusterSignals: stopped,
+    });
+    expect(sent).toEqual([]);
+
+    await tellMasterAdmins({
+      now: new Date(later(5).getTime() + SERVER_ALERT_MIN_INTERVAL_MS),
+      senders,
+      clusterSignals: working,
+    });
+    expect(pushTitles()).toEqual([
+      "Background work on oneuptime.acme.io runs again",
     ]);
   });
 

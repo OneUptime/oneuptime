@@ -6,6 +6,7 @@ Run OneUptime on your own Kubernetes cluster with the Helm chart. Your OneUptime
 - [Install the chart](#install-the-chart): One values file and two commands.
 - [Back up your data](#back-up-your-data): PostgreSQL and ClickHouse, to storage outside the cluster.
 - [Keep your keys](#keep-your-keys): What your backups cannot be read without.
+- [Watch OneUptime from outside](#watch-oneuptime-from-outside): Hear when it stops, from somewhere else.
 :::
 
 ## Install the chart
@@ -81,6 +82,25 @@ What OneUptime encrypts can only be read with the `encryptionSecret` it was encr
 oneuptimeSecret: <random string>
 encryptionSecret: <random string>
 ```
+
+## Watch OneUptime from outside
+
+OneUptime tells its master admins when its email, its probes or its databases fail, but it tells them from inside. When the cluster, PostgreSQL, Valkey or the worker pods stop, nothing inside it can tell anyone. So watch it from somewhere else too: from OneUptime Cloud, from a second OneUptime, or from any uptime service.
+
+Send a heartbeat: a request OneUptime sends every minute while it is well, that is while PostgreSQL, ClickHouse and Valkey answer and a server takes its background jobs. On OneUptime Cloud or another OneUptime, [create an Incoming Request monitor](/docs/monitor/incoming-request-monitor#creating-an-incoming-request-monitor) that goes offline when no request comes in, as in [Alert when pings stop](/docs/monitor/incoming-request-monitor#mark-as-offline-if-no-heartbeat-in-10-minutes-a-dead-mans-switch). Put its heartbeat URL in `values.yaml`, then apply the change:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  heartbeatUrl: https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+```
+
+```bash
+helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
+```
+
+Each request is a POST of the OneUptime version, and nothing else. The top of **OneUptime Health** in the Admin Dashboard shows when the last one was sent and what the URL answered.
+
+Point an HTTP monitor at `https://<host>/status/health` as well. It answers `200` while nothing on **OneUptime Health** needs fixing, and `503` while something does, or while OneUptime cannot tell. It needs no sign-in, so it says no more than `ok`, `degraded` or `unknown`. `/status/database`, `/status/global-cache` and `/status/analytics-database` answer `200` while PostgreSQL, Valkey and ClickHouse do.
 
 ## Next steps
 

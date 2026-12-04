@@ -169,7 +169,9 @@ function healthyFacts(
         totalInBytes: 100 * GB,
       },
     ],
-    queues: [{ name: "Worker", waiting: 3 }],
+    // A server works it, and its scheduled jobs are on time (#12927).
+    queues: [{ name: "Worker", waiting: 3, workers: 2, overdue: 0 }],
+    ownChecks: { alertsLateSince: null, capacityLateSince: null },
     version: {
       current: "14.0.108",
       latest: "14.0.108",

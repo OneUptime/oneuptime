@@ -1028,6 +1028,20 @@ fails and is logged.
 |----------------------------|------------------------------------------------|---------|
 | `instanceCheckIn.disabled` | Set to `true` to make no call at all.          | `false` |
 
+## Heartbeat
+
+Every minute, while PostgreSQL, ClickHouse and Valkey answer and a server takes
+the background jobs, the worker sends a POST of the OneUptime version to
+`selfMonitoring.heartbeatUrl`: the URL of an Incoming Request monitor on
+OneUptime Cloud or another OneUptime, or of any service that alerts when the
+requests stop. When OneUptime, its databases or its workers stop, so do the
+requests, and someone outside is told. See
+[Watch OneUptime from outside](https://oneuptime.com/docs/installation/kubernetes#watch-oneuptime-from-outside).
+
+| Parameter                     | Description                                             | Default |
+|-------------------------------|---------------------------------------------------------|---------|
+| `selfMonitoring.heartbeatUrl` | The URL to call. Leave it empty to make no call at all. | `""`    |
+
 ## Trusted proxies
 
 `X-Forwarded-For` is a list, and each proxy appends the address it accepted the
