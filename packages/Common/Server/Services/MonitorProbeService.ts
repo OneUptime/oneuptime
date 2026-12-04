@@ -289,6 +289,12 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
         id: monitorProbe.id,
         data: {
           lastMonitoringLog: prunedLog as any,
+          /*
+           * The steps' check times go with the log (MonitorProbeLastCheckTimes):
+           * cleared, the Monitors list reads them from the pruned log until
+           * the row's next result starts the column again.
+           */
+          lastCheckTimes: null,
         },
         props: {
           isRoot: true,
@@ -2266,6 +2272,8 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
             id: rowId,
             data: {
               lastMonitoringLog: {} as any,
+              // No step's check left, so none of their times (MonitorProbeLastCheckTimes).
+              lastCheckTimes: {} as any,
               lastPingAt: now,
               nextPingAt: now,
             },

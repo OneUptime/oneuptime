@@ -188,6 +188,8 @@ describe("MonitorProbeService update hooks for probe reassignment", () => {
         id: ROW_ID,
         data: expect.objectContaining({
           lastMonitoringLog: {},
+          // The steps' check times go with their checks (#12493).
+          lastCheckTimes: {},
         }),
         props: {
           isRoot: true,

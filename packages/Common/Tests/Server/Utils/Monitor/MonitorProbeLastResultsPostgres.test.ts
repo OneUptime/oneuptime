@@ -13,7 +13,11 @@
  *   - of the others, only the step judged is read, and only from an
  *     enabled, connected probe; a deleted probe or monitor probe is not one
  *     of the monitor's;
- *   - the write leaves every indexed column alone, so it can be HOT.
+ *   - the write leaves every indexed column alone, so it can be HOT;
+ *   - each step's check time and response time are kept beside the log
+ *     (lastCheckTimes, #12493), as the Monitors list reads them from it,
+ *     whichever statement stores the result, a row written before the
+ *     column starting it from its log.
  *
  * Opt in with RUN_POSTGRES_MONITOR_RESULT_PATH_TESTS=true against a
  * Postgres migrated to head (.github/workflows/postgres-schema-drift.yaml
@@ -35,8 +39,10 @@ import MonitorProbeLastResults, {
   MonitorProbeOfResult,
   MonitorProbesOfResult,
 } from "../../../../Server/Utils/Monitor/MonitorProbeLastResults";
+import { getLastCheckTimesOfLogSql } from "../../../../Server/Utils/Monitor/MonitorProbeLastCheckTimes";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
+import { SeededRandom, seededRandom } from "../../../Helpers/SeededRandom";
 import {
   afterAll,
   afterEach,
@@ -532,6 +538,430 @@ describePostgres("MonitorProbeLastResults against Postgres", () => {
     expect(byProbe(probes, disabled)?.resultForJudgedStep).toBeUndefined();
   });
 
+  /*
+   * #12493: each step's check time and response time, kept beside the log
+   * (MonitorProbeLastCheckTimes). The Monitors list reads them from the
+   * column, and from the log only where a row has none, so the column has
+   * to hold what the list would read from the log: Postgres reads both here,
+   * the column and the log through the list's own projection.
+   */
+  interface CheckTimes {
+    column: JSONObject | null;
+    fromLog: JSONObject | null;
+  }
+
+  async function checkTimes(fixture: ProbeFixture): Promise<CheckTimes> {
+    const rows: Array<CheckTimes> = await database.query(
+      `SELECT "lastCheckTimes" AS "column",
+              ${getLastCheckTimesOfLogSql('"lastMonitoringLog"')} AS "fromLog"
+         FROM "MonitorProbe"
+        WHERE "_id" = $1`,
+      [fixture.monitorProbeId.toString()],
+    );
+
+    return rows[0]!;
+  }
+
+  function timedCheck(data: {
+    name: string;
+    monitoredAt?: unknown;
+    responseTimeInMs?: unknown;
+  }): JSONObject {
+    const result: JSONObject = check(data.name);
+    delete result["monitoredAt"];
+    delete result["responseTimeInMs"];
+
+    if (data.monitoredAt !== undefined) {
+      result["monitoredAt"] = data.monitoredAt as JSONObject;
+    }
+
+    if (data.responseTimeInMs !== undefined) {
+      result["responseTimeInMs"] = data.responseTimeInMs as JSONObject;
+    }
+
+    return result;
+  }
+
+  type StoreResult = (data: {
+    monitorId: ObjectID;
+    fixture: ProbeFixture;
+    stepId: string;
+    result: JSONObject;
+  }) => Promise<boolean>;
+
+  // The three statements a probe's result is stored with.
+  const STATEMENTS: Array<[string, StoreResult]> = [
+    [
+      "persistResult (a verdict-changing check the fence held back)",
+      async (data: {
+        monitorId: ObjectID;
+        fixture: ProbeFixture;
+        stepId: string;
+        result: JSONObject;
+      }): Promise<boolean> => {
+        return await MonitorProbeLastResults.persistResult({
+          monitorId: data.monitorId,
+          reportingProbeId: data.fixture.probeId,
+          reportedStepId: data.stepId,
+          result: data.result,
+        });
+      },
+    ],
+    [
+      "storeResultAndReadProbes, reading no other probe's log",
+      async (data: {
+        monitorId: ObjectID;
+        fixture: ProbeFixture;
+        stepId: string;
+        result: JSONObject;
+      }): Promise<boolean> => {
+        return (
+          await MonitorProbeLastResults.storeResultAndReadProbes({
+            monitorId: data.monitorId,
+            reportingProbeId: data.fixture.probeId,
+            reportedStepId: data.stepId,
+            judgedStepId: data.stepId,
+            result: data.result,
+            skipReadOtherLogs: true,
+          })
+        ).isResultStored;
+      },
+    ],
+    [
+      "storeResultAndReadProbes, reading the step judged",
+      async (data: {
+        monitorId: ObjectID;
+        fixture: ProbeFixture;
+        stepId: string;
+        result: JSONObject;
+      }): Promise<boolean> => {
+        return (
+          await MonitorProbeLastResults.storeResultAndReadProbes({
+            monitorId: data.monitorId,
+            reportingProbeId: data.fixture.probeId,
+            reportedStepId: data.stepId,
+            judgedStepId: data.stepId,
+            result: data.result,
+          })
+        ).isResultStored;
+      },
+    ],
+  ];
+
+  test.each(STATEMENTS)(
+    "%s keeps each step's check time and response time beside the log, as the list reads them from it",
+    async (_statement: string, store: StoreResult) => {
+      const monitorId: ObjectID = ObjectID.generate();
+      const fixture: ProbeFixture = await addProbe({ monitorId });
+
+      expect(await checkTimes(fixture)).toEqual({
+        column: null,
+        fromLog: null,
+      });
+
+      expect(
+        await store({
+          monitorId,
+          fixture,
+          stepId: stepA,
+          result: timedCheck({
+            name: "A",
+            monitoredAt: "2026-12-03T10:00:00.000Z",
+            responseTimeInMs: 120,
+          }),
+        }),
+      ).toBe(true);
+
+      expect(await checkTimes(fixture)).toEqual({
+        column: {
+          [stepA]: {
+            monitoredAt: "2026-12-03T10:00:00.000Z",
+            responseTimeInMs: 120,
+          },
+        },
+        fromLog: {
+          [stepA]: {
+            monitoredAt: "2026-12-03T10:00:00.000Z",
+            responseTimeInMs: 120,
+          },
+        },
+      });
+
+      // Another step joins it; the first step's next check replaces its own.
+      await store({
+        monitorId,
+        fixture,
+        stepId: stepB,
+        result: timedCheck({
+          name: "B",
+          monitoredAt: "2026-12-03T10:00:01.000Z",
+          responseTimeInMs: 80.5,
+        }),
+      });
+      await store({
+        monitorId,
+        fixture,
+        stepId: stepA,
+        result: timedCheck({
+          name: "A again",
+          monitoredAt: "2026-12-03T10:01:00.000Z",
+          responseTimeInMs: 95,
+        }),
+      });
+
+      const after: CheckTimes = await checkTimes(fixture);
+
+      expect(after.column).toEqual({
+        [stepA]: {
+          monitoredAt: "2026-12-03T10:01:00.000Z",
+          responseTimeInMs: 95,
+        },
+        [stepB]: {
+          monitoredAt: "2026-12-03T10:00:01.000Z",
+          responseTimeInMs: 80.5,
+        },
+      });
+      expect(after.column).toEqual(after.fromLog);
+    },
+  );
+
+  test("a row stored before the column starts it from its log: every step of it, the new result's merged in", async () => {
+    const monitorId: ObjectID = ObjectID.generate();
+    const fixture: ProbeFixture = await addProbe({
+      monitorId,
+      lastMonitoringLog: {
+        [stepA]: timedCheck({
+          name: "old A",
+          monitoredAt: "2026-12-03T09:00:00.000Z",
+          responseTimeInMs: 100,
+        }),
+        [stepB]: timedCheck({
+          name: "old B",
+          monitoredAt: "2026-12-03T09:00:01.000Z",
+          responseTimeInMs: 200,
+        }),
+        // A check that is not an object counted for nothing in the list.
+        "a-text-check": "a check that is text",
+        "a-null-check": null,
+      },
+    });
+
+    expect((await checkTimes(fixture)).column).toBeNull();
+
+    await MonitorProbeLastResults.storeResultAndReadProbes({
+      monitorId,
+      reportingProbeId: fixture.probeId,
+      reportedStepId: stepA,
+      judgedStepId: stepA,
+      result: timedCheck({
+        name: "new A",
+        monitoredAt: "2026-12-03T09:01:00.000Z",
+        responseTimeInMs: 50,
+      }),
+    });
+
+    const after: CheckTimes = await checkTimes(fixture);
+
+    expect(after.column).toEqual({
+      [stepA]: {
+        monitoredAt: "2026-12-03T09:01:00.000Z",
+        responseTimeInMs: 50,
+      },
+      [stepB]: {
+        monitoredAt: "2026-12-03T09:00:01.000Z",
+        responseTimeInMs: 200,
+      },
+    });
+    expect(after.column).toEqual(after.fromLog);
+  });
+
+  test("a check with no time of its own or no response time, a typed date, a response time that is not a number: kept as the log holds them", async () => {
+    const monitorId: ObjectID = ObjectID.generate();
+    const fixture: ProbeFixture = await addProbe({ monitorId });
+    const typed: JSONObject = {
+      _type: "DateTime",
+      value: "2026-12-03T11:00:00.000Z",
+    };
+
+    await MonitorProbeLastResults.persistResult({
+      monitorId,
+      reportingProbeId: fixture.probeId,
+      reportedStepId: stepA,
+      result: timedCheck({ name: "timed out" }),
+    });
+    await MonitorProbeLastResults.persistResult({
+      monitorId,
+      reportingProbeId: fixture.probeId,
+      reportedStepId: stepB,
+      result: timedCheck({
+        name: "typed",
+        monitoredAt: typed,
+        responseTimeInMs: "12",
+      }),
+    });
+
+    const after: CheckTimes = await checkTimes(fixture);
+
+    expect(after.column).toEqual({
+      [stepA]: { monitoredAt: null, responseTimeInMs: null },
+      [stepB]: { monitoredAt: typed, responseTimeInMs: "12" },
+    });
+    expect(after.column).toEqual(after.fromLog);
+  });
+
+  test("a probe that is not the monitor's stores no check times, and the monitor's own are left as they were", async () => {
+    const monitorId: ObjectID = ObjectID.generate();
+    const own: ProbeFixture = await addProbe({ monitorId });
+    const elsewhere: ProbeFixture = await addProbe({
+      monitorId: ObjectID.generate(),
+    });
+
+    await MonitorProbeLastResults.persistResult({
+      monitorId,
+      reportingProbeId: own.probeId,
+      reportedStepId: stepA,
+      result: timedCheck({
+        name: "own",
+        monitoredAt: "2026-12-03T12:00:00.000Z",
+        responseTimeInMs: 7,
+      }),
+    });
+
+    await MonitorProbeLastResults.persistResult({
+      monitorId,
+      reportingProbeId: elsewhere.probeId,
+      reportedStepId: stepA,
+      result: timedCheck({
+        name: "intruder",
+        monitoredAt: "2026-12-03T12:00:01.000Z",
+        responseTimeInMs: 8,
+      }),
+    });
+
+    expect((await checkTimes(elsewhere)).column).toBeNull();
+    expect((await checkTimes(own)).column).toEqual({
+      [stepA]: {
+        monitoredAt: "2026-12-03T12:00:00.000Z",
+        responseTimeInMs: 7,
+      },
+    });
+  });
+
+  /*
+   * Results stored at random, by every statement, onto rows written before
+   * the column, rows whose column was cleared (a step pruned from the log)
+   * and rows emptied (moved to another probe): after every one, each row's
+   * column is the list's reading of its log, or there is none and the list
+   * reads the log.
+   */
+  test("whatever is stored, in whatever order, a row's column is its log's check times, or it has none", async () => {
+    const random: SeededRandom = seededRandom(12493);
+    const monitorId: ObjectID = ObjectID.generate();
+    const steps: Array<string> = [stepA, stepB, ObjectID.generate().toString()];
+    const rows: Array<ProbeFixture> = [];
+
+    for (let row: number = 0; row < 3; row++) {
+      rows.push(
+        await addProbe({
+          monitorId,
+          // One row as stored before the column: a log, no column.
+          lastMonitoringLog:
+            row === 0
+              ? {
+                  [stepB]: timedCheck({
+                    name: "before",
+                    monitoredAt: "2026-12-03T08:00:00.000Z",
+                    responseTimeInMs: 1,
+                  }),
+                }
+              : null,
+        }),
+      );
+    }
+
+    const monitoredAt: () => unknown = (): unknown => {
+      const at: string = new Date(
+        Date.parse("2026-12-03T10:00:00.000Z") + random(3600) * 1000,
+      ).toISOString();
+
+      switch (random(4)) {
+        case 0:
+          return undefined;
+        case 1:
+          return { _type: "DateTime", value: at };
+        default:
+          return at;
+      }
+    };
+
+    const responseTime: () => unknown = (): unknown => {
+      switch (random(5)) {
+        case 0:
+          return undefined;
+        case 1:
+          return -1;
+        case 2:
+          return String(random(1000));
+        default:
+          return random(100000) / 100;
+      }
+    };
+
+    let withColumn: number = 0;
+
+    for (let operation: number = 0; operation < 240; operation++) {
+      const fixture: ProbeFixture = rows[random(rows.length)]!;
+      const draw: number = random(20);
+
+      if (draw === 0) {
+        // A step pruned from the log, as MonitorProbeService does: the column cleared.
+        await database.query(
+          `UPDATE "MonitorProbe"
+              SET "lastMonitoringLog" = COALESCE("lastMonitoringLog", '{}'::jsonb) - $2::text,
+                  "lastCheckTimes" = NULL
+            WHERE "_id" = $1`,
+          [fixture.monitorProbeId.toString(), steps[random(steps.length)]!],
+        );
+      } else if (draw === 1) {
+        // Moved to another probe, as MonitorProbeService does: both emptied.
+        await database.query(
+          `UPDATE "MonitorProbe"
+              SET "lastMonitoringLog" = '{}'::jsonb, "lastCheckTimes" = '{}'::jsonb
+            WHERE "_id" = $1`,
+          [fixture.monitorProbeId.toString()],
+        );
+      } else {
+        const store: StoreResult = STATEMENTS[random(STATEMENTS.length)]![1];
+
+        expect(
+          await store({
+            monitorId,
+            fixture,
+            stepId: steps[random(steps.length)]!,
+            result: timedCheck({
+              name: `check ${operation}`,
+              monitoredAt: monitoredAt(),
+              responseTimeInMs: responseTime(),
+            }),
+          }),
+        ).toBe(true);
+      }
+
+      for (const row of rows) {
+        const read: CheckTimes = await checkTimes(row);
+
+        if (read.column !== null) {
+          withColumn++;
+          // An emptied log reads as no steps either way.
+          expect(read.column).toEqual(read.fromLog || {});
+        }
+      }
+    }
+
+    // Most reads had the column: the list read few logs.
+    expect(withColumn).toBeGreaterThan(240 * rows.length * 0.6);
+  });
+
   test("the write leaves every indexed column of MonitorProbe alone, so it can be HOT", async () => {
     const indexedColumns: Array<{ attname: string }> = await database.query(
       `SELECT DISTINCT a.attname
@@ -542,7 +972,11 @@ describePostgres("MonitorProbeLastResults against Postgres", () => {
         WHERE n.nspname = 'public' AND t.relname = 'MonitorProbe'`,
     );
 
-    const written: Array<string> = ["lastMonitoringLog", "updatedAt"];
+    const written: Array<string> = [
+      "lastMonitoringLog",
+      "lastCheckTimes",
+      "updatedAt",
+    ];
 
     expect(
       indexedColumns

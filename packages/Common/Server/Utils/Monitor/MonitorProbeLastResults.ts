@@ -8,6 +8,7 @@ import Redis from "../../Infrastructure/Redis";
 import MonitorProbeService from "../../Services/MonitorProbeService";
 import logger from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
+import { getLastCheckTimesAssignmentSql } from "./MonitorProbeLastCheckTimes";
 import { createHash } from "crypto";
 
 /*
@@ -56,9 +57,11 @@ function getLastLogPersistIntervalSeconds(): number {
  *     disconnected probe's column, and the reporting probe's own, are not
  *     read at all; a monitor checked by one probe reads none.
  *
- * The write touches lastMonitoringLog and updatedAt only - no indexed column
- * - so Postgres can make it a HOT update, given room on the page (the
- * table's fillfactor leaves it).
+ * The write touches lastMonitoringLog, lastCheckTimes (the two fields of
+ * each step the Monitors list reads, kept beside the log:
+ * MonitorProbeLastCheckTimes, #12493) and updatedAt only - no indexed
+ * column - so Postgres can make it a HOT update, given room on the page
+ * (the table's fillfactor leaves it).
  *
  * The statement is run as OneUptime, without hooks: MonitorProbe's writes
  * of a check result have none (see MonitorResource), and nobody may set
@@ -226,6 +229,7 @@ export default class MonitorProbeLastResults {
   }): Promise<boolean> {
     const sql: string = `UPDATE "MonitorProbe"
        SET "lastMonitoringLog" = COALESCE("lastMonitoringLog", '{}'::jsonb) || jsonb_build_object($3::text, $4::jsonb),
+           ${getLastCheckTimesAssignmentSql({ step: "$3", result: "$4" })},
            "updatedAt" = CURRENT_TIMESTAMP
      WHERE "monitorId" = $1 AND "probeId" = $2 AND "deletedAt" IS NULL
      RETURNING 1`;
@@ -323,6 +327,7 @@ export default class MonitorProbeLastResults {
         sql = `WITH "stored" AS (
           UPDATE "MonitorProbe"
              SET "lastMonitoringLog" = COALESCE("lastMonitoringLog", '{}'::jsonb) || jsonb_build_object($3::text, $4::jsonb),
+                 ${getLastCheckTimesAssignmentSql({ step: "$3", result: "$4" })},
                  "updatedAt" = CURRENT_TIMESTAMP
            WHERE "monitorId" = $1 AND "probeId" = $2 AND "deletedAt" IS NULL
            RETURNING 1
@@ -354,6 +359,7 @@ export default class MonitorProbeLastResults {
         sql = `WITH "stored" AS (
           UPDATE "MonitorProbe"
              SET "lastMonitoringLog" = COALESCE("lastMonitoringLog", '{}'::jsonb) || jsonb_build_object($4::text, $7::jsonb),
+                 ${getLastCheckTimesAssignmentSql({ step: "$4", result: "$7" })},
                  "updatedAt" = CURRENT_TIMESTAMP
            WHERE "monitorId" = $1 AND "probeId" = $2 AND "deletedAt" IS NULL
            RETURNING 1

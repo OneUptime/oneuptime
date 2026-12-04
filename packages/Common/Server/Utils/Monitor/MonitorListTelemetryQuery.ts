@@ -14,6 +14,7 @@ import {
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
 import MonitorListTelemetryUtil from "../../../Utils/Monitor/MonitorListTelemetryUtil";
+import { getLastCheckTimesOfLogSql } from "./MonitorProbeLastCheckTimes";
 
 /*
  * THE MONITOR LIST'S "LAST CHECKED" AND "RESPONSE TIME", READ WITHOUT THE
@@ -35,12 +36,16 @@ import MonitorListTelemetryUtil from "../../../Utils/Monitor/MonitorListTelemetr
  *      lastPingAt's (MonitorListTelemetryQuery.test.ts holds the two
  *      together), so a row with one has the other.
  *   2. Of those rows, each step's monitoredAt and responseTimeInMs, and
- *      nothing else, are read with a query (getLastChecksSql). Postgres
- *      still reads each row's log to take them out, but nothing else of it
- *      leaves the database. A Synthetic monitor's log is not read at all:
- *      the list read its rows without it, so its screenshots never came.
- *      Redaction does not change these two fields, so the values are the
- *      ones the list worked out.
+ *      nothing else, are read with a query (getLastChecksSql): from the
+ *      row's lastCheckTimes, which holds those two fields of each step
+ *      beside the log and is written with it (MonitorProbeLastCheckTimes,
+ *      #12493), so the log is not read at all. A row written before that
+ *      column, or since its log was cleared, has none: its two fields are
+ *      taken out of its log, as they were before, and nothing else of the
+ *      log leaves the database. A Synthetic monitor's checks are not read
+ *      at all: the list read its rows without them, so its screenshots
+ *      never came. Redaction does not change these two fields, so the
+ *      values are the ones the list worked out.
  *   3. Each monitor's values are worked out from its rows as the list did
  *      (MonitorListTelemetryUtil.getProbeTelemetry), in the same order. Each
  *      check is deserialized as the browser deserialized it.
@@ -57,24 +62,18 @@ export default class MonitorListTelemetryQuery {
    * $1 the rows (their ids), $2 the project, $3 the Synthetic monitor type.
    * A step's check that is not an object counted for nothing in the list,
    * so it is left out here. A field a check does not have is read as null,
-   * and counts as a missing one did.
+   * and counts as a missing one did. A row's lastCheckTimes holds the same
+   * two fields of the same steps as its log (MonitorProbeLastCheckTimes);
+   * the log is read only for a row without it, and Postgres evaluates a
+   * CASE's branches in order, so a row with it never has its log
+   * decompressed.
    */
   public static getLastChecksSql(): string {
     return `SELECT mp."_id" AS "monitorProbeId",
            CASE
              WHEN m."monitorType" = $3 THEN NULL
-             WHEN jsonb_typeof(mp."lastMonitoringLog") = 'object' THEN (
-               SELECT jsonb_object_agg(
-                        step.key,
-                        jsonb_build_object(
-                          'monitoredAt', step.value -> 'monitoredAt',
-                          'responseTimeInMs', step.value -> 'responseTimeInMs'
-                        )
-                      )
-                 FROM jsonb_each(mp."lastMonitoringLog") AS step
-                WHERE jsonb_typeof(step.value) = 'object'
-             )
-             ELSE NULL
+             WHEN jsonb_typeof(mp."lastCheckTimes") = 'object' THEN mp."lastCheckTimes"
+             ELSE ${getLastCheckTimesOfLogSql('mp."lastMonitoringLog"')}
            END AS "lastChecks"
       FROM "MonitorProbe" mp
       LEFT JOIN "Monitor" m ON m."_id" = mp."monitorId"

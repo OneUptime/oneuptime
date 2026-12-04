@@ -1313,6 +1313,7 @@ import { AddLlmProviderFastModelCost1809188920000 } from "./1809188920000-AddLlm
 import { AddSecurityBlockDestinationConfirmation1809188930000 } from "./1809188930000-AddSecurityBlockDestinationConfirmation";
 import { AddEpisodeOnCallPoliciesStartedAt1809188940000 } from "./1809188940000-AddEpisodeOnCallPoliciesStartedAt";
 import { AddDataSecurityScanAccountScope1809188950000 } from "./1809188950000-AddDataSecurityScanAccountScope";
+import { AddMonitorProbeLastCheckTimes1809188960000 } from "./1809188960000-AddMonitorProbeLastCheckTimes";
 
 export default [
   InitialMigration,
@@ -2630,4 +2631,5 @@ export default [
   AddSecurityBlockDestinationConfirmation1809188930000,
   AddEpisodeOnCallPoliciesStartedAt1809188940000,
   AddDataSecurityScanAccountScope1809188950000,
+  AddMonitorProbeLastCheckTimes1809188960000,
 ];
