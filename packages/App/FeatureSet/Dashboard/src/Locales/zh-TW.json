@@ -68953,5 +68953,6 @@
   "Profile Stack": "效能剖析堆疊",
   "Profile Stacks": "效能剖析堆疊",
   "Saved view: {{name}} (unsaved changes)": "已儲存的檢視：{{name}}（未儲存的變更）",
-  "Full-screen postmortem": "全螢幕事後分析"
+  "Full-screen postmortem": "全螢幕事後分析",
+  "Monitor Status History Retention (Days)": "監測器狀態歷史保留期（天）"
 }

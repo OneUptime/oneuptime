@@ -68953,5 +68953,6 @@
   "Profile Stack": "Profile Stack",
   "Profile Stacks": "Profile Stacks",
   "Saved view: {{name}} (unsaved changes)": "Saved view: {{name}} (unsaved changes)",
-  "Full-screen postmortem": "Full-screen postmortem"
+  "Full-screen postmortem": "Full-screen postmortem",
+  "Monitor Status History Retention (Days)": "Monitor Status History Retention (Days)"
 }

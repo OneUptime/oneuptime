@@ -68953,5 +68953,6 @@
   "Profile Stack": "Profilstack",
   "Profile Stacks": "Profilstackar",
   "Saved view: {{name}} (unsaved changes)": "Sparad vy: {{name}} (osparade ändringar)",
-  "Full-screen postmortem": "Efteranalys i helskärm"
+  "Full-screen postmortem": "Efteranalys i helskärm",
+  "Monitor Status History Retention (Days)": "Lagring av statushistorik för monitorer (dagar)"
 }

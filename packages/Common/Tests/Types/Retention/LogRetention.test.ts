@@ -235,6 +235,8 @@ describe("a stored length, read for the purge", () => {
       [LogRetentionKind.NotificationLogs]: 0,
       [LogRetentionKind.RunLogs]: 0,
       [LogRetentionKind.AIHistory]: 0,
+      // Monitor status history too (#12211).
+      [LogRetentionKind.MonitorStatusHistory]: 0,
     });
   });
 });

@@ -68953,5 +68953,6 @@
   "Profile Stack": "프로파일 스택",
   "Profile Stacks": "프로파일 스택",
   "Saved view: {{name}} (unsaved changes)": "저장된 보기: {{name}} (저장되지 않은 변경 사항)",
-  "Full-screen postmortem": "전체 화면 포스트모템"
+  "Full-screen postmortem": "전체 화면 포스트모템",
+  "Monitor Status History Retention (Days)": "모니터 상태 기록 보존 기간(일)"
 }

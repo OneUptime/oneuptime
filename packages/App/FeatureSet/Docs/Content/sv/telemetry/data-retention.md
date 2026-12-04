@@ -101,6 +101,16 @@ Tjänster, värdar, Kubernetes-kluster, Docker- och Podman-värdar, Docker Swarm
 | Körningsloggar: arbetsflödeskörningar, körningar av jourpolicyer och de larm de skickade, datapipelinekörningar och AI-loggar | 90 dagar om det inte ändras; på OneUptime Cloud 30 dagar, och 90 för datapipelinekörningar | På en installation i egen drift, **Körningsloggar** i Admin Dashboard |
 | Kontrollen bakom varje incident, larm och statusändring för en monitor, som **Visa loggar** visar den | I sin helhet i 90 dagar om det inte ändras, 90 dagar på OneUptime Cloud; därefter bara dess sammanfattning: statuskod, svarstid och de kriterier den uppfyllde | På en installation i egen drift, **Fullständiga kontroller** i Admin Dashboard |
 | OneUptime AI:s koduppgifter, utredningar av incidenter och larm och chattar, med varje steg AI tog | 90 dagar om det inte ändras, 90 dagar på OneUptime Cloud, räknat från det senaste meddelandet i en uppgift eller chatt; det som fortfarande pågår behålls, och det gör även en uppgift vars pull-förfrågan är öppen eller vars sammanfogade korrigering fortfarande kontrolleras i produktion | På en installation i egen drift, **Uppgifter, utredningar och chattar** i Admin Dashboard |
+| Varje monitors statusändringar, med kontrollen bakom varje, och dess feed | Alla om det inte ändras; på OneUptime Cloud feedobjekt i 3 år | På en installation i egen drift, **Statusbyten** i Admin Dashboard |
+
+### Statushistorik för monitorer
+
+Drifttid, statussidor och SLO:er beräknas utifrån varje monitors statusändringar, så alla sparas tills en administratör väljer en längd under **Statushistorik för monitorer** i Admin Dashboard: 400 dagar, eller 2, 3 eller 5 år. Därefter, varje dag:
+
+- Varje statusändring som slutade längre tillbaka än så raderas tillsammans med kontrollen bakom den, och likaså varje äldre objekt i en monitors feed.
+- En monitors aktuella status, och varje ändring som täcker en del av de senaste 90 dagarna, finns alltid kvar, så att statussidor, monitoröversikter och monitorgrupper aldrig förlorar en dag de visar.
+- Varje längd är längre än de 366 dagar som en SLO kan se tillbaka, så en SLO mäter samma sak.
+- Drifttid över ett intervall som börjar före den äldsta sparade ändringen räknar bara den tid som de sparade ändringarna täcker, och en monitors statustidslinje börjar vid den ändringen.
 
 ## Vad lagring kostar
 

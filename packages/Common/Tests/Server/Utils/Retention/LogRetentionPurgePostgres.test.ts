@@ -388,11 +388,15 @@ describePostgres(
       expect(stored).toEqual([
         { notificationLogRetentionInDays: 30, runLogRetentionInDays: 90 },
       ]);
-      // AI history (#12205) as the cloned settings hold it: the server's start.
+      /*
+       * AI history (#12205) as the cloned settings hold it: the server's
+       * start; and monitor status history (#12211), kept in full.
+       */
       expect(await ServerLogRetention.read()).toEqual({
         [LogRetentionKind.NotificationLogs]: 30,
         [LogRetentionKind.RunLogs]: 90,
         [LogRetentionKind.AIHistory]: 90,
+        [LogRetentionKind.MonitorStatusHistory]: 0,
       });
     });
 
@@ -542,6 +546,7 @@ describePostgres(
         [LogRetentionKind.NotificationLogs]: 0,
         [LogRetentionKind.RunLogs]: 90,
         [LogRetentionKind.AIHistory]: 90,
+        [LogRetentionKind.MonitorStatusHistory]: 0,
       });
 
       const ancientEmail: string = await addEmailLog(ago(3000 * DAY));

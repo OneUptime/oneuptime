@@ -68953,5 +68953,6 @@
   "Profile Stack": "Profielstack",
   "Profile Stacks": "Profielstacks",
   "Saved view: {{name}} (unsaved changes)": "Opgeslagen weergave: {{name}} (niet-opgeslagen wijzigingen)",
-  "Full-screen postmortem": "Postmortem op volledig scherm"
+  "Full-screen postmortem": "Postmortem op volledig scherm",
+  "Monitor Status History Retention (Days)": "Bewaring van statusgeschiedenis van monitoren (dagen)"
 }

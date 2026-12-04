@@ -68953,5 +68953,6 @@
   "Profile Stack": "प्रोफ़ाइल स्टैक",
   "Profile Stacks": "प्रोफ़ाइल स्टैक",
   "Saved view: {{name}} (unsaved changes)": "सहेजा गया व्यू: {{name}} (सहेजे नहीं गए बदलाव)",
-  "Full-screen postmortem": "फ़ुल स्क्रीन पोस्टमॉर्टम"
+  "Full-screen postmortem": "फ़ुल स्क्रीन पोस्टमॉर्टम",
+  "Monitor Status History Retention (Days)": "मॉनिटर स्थिति इतिहास प्रतिधारण (दिन)"
 }

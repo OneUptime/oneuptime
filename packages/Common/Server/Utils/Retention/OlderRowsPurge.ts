@@ -1,6 +1,9 @@
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import OneUptimeDate from "../../../Types/Date";
-import { LogRetentionKind } from "../../../Types/Retention/LogRetention";
+import {
+  LOG_RETENTION_KINDS_ON_EVERY_INSTALLATION,
+  LogRetentionKind,
+} from "../../../Types/Retention/LogRetention";
 import DatabaseService, {
   ServerLogRetentionOfTable,
 } from "../../Services/DatabaseService";
@@ -40,6 +43,14 @@ import TablePurgeWalk, {
  * and has no window of its own is purged by its kind's length; one with a
  * window of its own - OneUptime Cloud's - keeps it. A length of 0, or none,
  * keeps every log of its kind.
+ *
+ * A server's monitor status history (issue #12211, Types/Retention/
+ * MonitorStatusHistoryRetention) is kept in full unless its master admin
+ * picks a length, and the length applies on OneUptime Cloud too: the job
+ * hands it to every run, and it shortens the feed's own window where that
+ * is the longer. A status change is purged once it has ended before the
+ * cutoff; a monitor's current status, and every change that covers part of
+ * the last 90 days, stay (keepRowsOnDeleteByQuery).
  *
  * A table that holds rows still in flight - a workflow run waiting on a
  * Sleep, an on-call run still paging - says which rows the purge may take
@@ -116,8 +127,10 @@ export default class OlderRowsPurge {
    * What the service's table is purged by, or null when it keeps its rows:
    * its own window - a column and a number of days greater than 0 - or, for
    * a log table with none, the server's length for its kind of log, when
-   * greater than 0. Anything in the service list that is not a database
-   * service has no rows.
+   * greater than 0. A length every installation follows (monitor status
+   * history) is used instead of the table's own window where it is the
+   * shorter. Anything in the service list that is not a database service
+   * has no rows.
    */
   public static getWindow(
     service: unknown,
@@ -128,28 +141,45 @@ export default class OlderRowsPurge {
     }
 
     const ownDays: unknown = service.hardDeleteItemsOlderThanDays;
-
-    if (service.hardDeleteItemByColumnName && isWindowDays(ownDays)) {
-      return {
-        columnName: service.hardDeleteItemByColumnName,
-        days: ownDays,
-      };
-    }
+    const ownWindow: OlderRowsPurgeWindow | null =
+      service.hardDeleteItemByColumnName && isWindowDays(ownDays)
+        ? {
+            columnName: service.hardDeleteItemByColumnName,
+            days: ownDays,
+          }
+        : null;
 
     const kindOfLog: ServerLogRetentionOfTable | null =
       service.serverLogRetention;
     const serverDays: unknown = kindOfLog
       ? logRetention?.[kindOfLog.kind]
       : undefined;
+    const serverWindow: OlderRowsPurgeWindow | null =
+      kindOfLog && kindOfLog.columnName && isWindowDays(serverDays)
+        ? {
+            columnName: kindOfLog.columnName,
+            days: serverDays,
+          }
+        : null;
 
-    if (kindOfLog && kindOfLog.columnName && isWindowDays(serverDays)) {
-      return {
-        columnName: kindOfLog.columnName,
-        days: serverDays,
-      };
+    /*
+     * A length every installation follows (monitor status history, #12211)
+     * shortens a window of the table's own by the same column: OneUptime
+     * Cloud's three years of a monitor's feed, set shorter. The other kinds
+     * never do: where a table has a window of its own, it keeps it.
+     */
+    if (
+      ownWindow &&
+      serverWindow &&
+      kindOfLog &&
+      LOG_RETENTION_KINDS_ON_EVERY_INSTALLATION.includes(kindOfLog.kind) &&
+      serverWindow.columnName === ownWindow.columnName &&
+      serverWindow.days < ownWindow.days
+    ) {
+      return serverWindow;
     }
 
-    return null;
+    return ownWindow || serverWindow;
   }
 
   // Whether the service's table has rows to delete by age: whether it has a window (getWindow).

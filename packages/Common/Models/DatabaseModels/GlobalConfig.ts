@@ -2480,6 +2480,35 @@ export default class GlobalConfig extends GlobalConfigModel {
   })
   public fullCheckRetentionInDays?: number = undefined;
 
+  /*
+   * How long every monitor's status changes and feed are kept (issue
+   * #12211, Admin Dashboard > Settings > Data Retention; Types/Retention/
+   * MonitorStatusHistoryRetention): one of the choices, or empty to keep
+   * all of them, where every server starts and stays until its master admin
+   * picks one. Uptime, status pages and SLOs are worked out from these rows,
+   * so the shortest choice is longer than any SLO looks back. The daily
+   * purge by age (OlderRowsPurge) applies it on every installation,
+   * OneUptime Cloud included. Written only by master admins, checked by
+   * GlobalConfigService.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Monitor Status History Retention (Days)",
+    description:
+      "How long every monitor's status changes and feed are kept: 400, 730, 1095 or 1825 days. A monitor's current status and its changes of the last 90 days always stay. Empty (the default) keeps every one.",
+    example: 730,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public monitorStatusHistoryRetentionInDays?: number = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],

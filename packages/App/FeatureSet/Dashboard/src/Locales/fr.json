@@ -68953,5 +68953,6 @@
   "Profile Stack": "Stack de profil",
   "Profile Stacks": "Stacks de profil",
   "Saved view: {{name}} (unsaved changes)": "Vue enregistrée : {{name}} (modifications non enregistrées)",
-  "Full-screen postmortem": "Post-mortem en plein écran"
+  "Full-screen postmortem": "Post-mortem en plein écran",
+  "Monitor Status History Retention (Days)": "Rétention de l'historique de statut des moniteurs (jours)"
 }

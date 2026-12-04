@@ -68953,5 +68953,6 @@
   "Profile Stack": "プロファイルスタック",
   "Profile Stacks": "プロファイルスタック",
   "Saved view: {{name}} (unsaved changes)": "保存済みビュー: {{name}}（未保存の変更）",
-  "Full-screen postmortem": "全画面のポストモーテム"
+  "Full-screen postmortem": "全画面のポストモーテム",
+  "Monitor Status History Retention (Days)": "モニターのステータス履歴の保持期間 (日)"
 }

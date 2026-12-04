@@ -68953,5 +68953,6 @@
   "Profile Stack": "Stack del profilo",
   "Profile Stacks": "Stack dei profili",
   "Saved view: {{name}} (unsaved changes)": "Vista salvata: {{name}} (modifiche non salvate)",
-  "Full-screen postmortem": "Post-mortem a schermo intero"
+  "Full-screen postmortem": "Post-mortem a schermo intero",
+  "Monitor Status History Retention (Days)": "Conservazione della cronologia di stato dei monitor (giorni)"
 }

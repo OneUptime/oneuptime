@@ -101,6 +101,16 @@ Tjenester, værter, Kubernetes-klynger, Docker- og Podman-værter, Docker Swarm-
 | Kørselslogs: arbejdsgangskørsler, kørsler af vagtpolitikker og de kald, de sendte, datapipelinekørsler og AI-logs | 90 dage, medmindre det ændres; på OneUptime Cloud 30 dage og 90 for datapipelinekørsler | På en selvhostet installation, **Kørselslogs** i Admin Dashboard |
 | Det tjek, der ligger bag hver hændelse, advarsel og statusændring for en monitor, som **Vis logge** viser det | I sin helhed i 90 dage, medmindre det ændres, 90 dage på OneUptime Cloud; derefter kun dets resumé: statuskode, svartid og de kriterier, det opfyldte | På en selvhostet installation, **Fulde tjek** i Admin Dashboard |
 | OneUptime AI's kodeopgaver, undersøgelser af hændelser og advarsler og chats, med hvert skridt AI tog | 90 dage, medmindre det ændres, 90 dage på OneUptime Cloud, regnet fra den seneste besked i en opgave eller chat; det, der stadig er i gang, bevares, og det samme gør en opgave, hvis pull-anmodning er åben, eller hvis flettede rettelse stadig kontrolleres i produktion | På en selvhostet installation, **Opgaver, undersøgelser og chats** i Admin Dashboard |
+| Hver monitors statusændringer, med tjekket bag hver af dem, og dens feed | Alle, medmindre det ændres; på OneUptime Cloud feed-elementer i 3 år | På en selvhostet installation, **Statusskift** i Admin Dashboard |
+
+### Statushistorik for monitorer
+
+Oppetid, statussider og SLO'er beregnes ud fra hver monitors statusændringer, så alle gemmes, indtil en administrator vælger en længde under **Statushistorik for monitorer** i Admin Dashboard: 400 dage eller 2, 3 eller 5 år. Derefter, hver dag:
+
+- Hver statusændring, der sluttede for længere tid siden end det, slettes sammen med tjekket bag den, og det samme gør hvert element i en monitors feed, der er ældre end det.
+- En monitors aktuelle status og hver ændring, der dækker en del af de seneste 90 dage, bevares altid, så statussider, monitoroversigter og monitorgrupper aldrig mister en dag, de viser.
+- Hver længde er længere end de 366 dage, en SLO kan se tilbage, så en SLO måler det samme.
+- Oppetid over et interval, der starter før den ældste gemte ændring, tæller kun den tid, de gemte ændringer dækker, og en monitors statustidslinje starter ved den ændring.
 
 ## Hvad opbevaring koster
 

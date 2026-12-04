@@ -101,6 +101,16 @@ Los servicios, los hosts, los clústeres de Kubernetes, los hosts de Docker y Po
 | Registros de ejecución: ejecuciones de flujos de trabajo, ejecuciones de políticas de guardia y los avisos que enviaron, ejecuciones de canalizaciones de datos y registros de IA | 90 días, salvo que lo cambie; en OneUptime Cloud, 30 días, y 90 para las ejecuciones de canalizaciones de datos | En una instalación autoalojada, **Registros de ejecución** en el Admin Dashboard |
 | La comprobación detrás de cada incidente, alerta y cambio de estado de un monitor, tal como la muestra **Ver registros** | Completa durante 90 días, salvo que lo cambie, 90 días en OneUptime Cloud; después, solo su resumen: el código de estado, el tiempo de respuesta y los criterios que cumplió | En una instalación autoalojada, **Comprobaciones completas** en el Admin Dashboard |
 | Las tareas de código, las investigaciones de incidentes y alertas y los chats de OneUptime AI, con cada paso que dio la IA | 90 días, salvo que lo cambie, 90 días en OneUptime Cloud, contados desde el último mensaje de una tarea o un chat; lo que sigue en curso se conserva, y también una tarea cuya solicitud de extracción está abierta o cuya corrección fusionada aún se está comprobando en producción | En una instalación autoalojada, **Tareas, investigaciones y chats** en el Admin Dashboard |
+| Los cambios de estado de cada monitor, con la comprobación detrás de cada uno, y su feed | Todos, salvo que lo cambie; en OneUptime Cloud, los elementos del feed durante 3 años | En una instalación autoalojada, **Cambios de estado** en el Admin Dashboard |
+
+### Historial de estado de los monitores
+
+El tiempo de actividad, las páginas de estado y los SLO se calculan a partir de los cambios de estado de cada monitor, por lo que todos se conservan hasta que un administrador elige una duración en **Historial de estado de los monitores** en el Admin Dashboard: 400 días, o 2, 3 o 5 años. Después, cada día:
+
+- Cada cambio de estado que terminó hace más tiempo que eso se elimina, con la comprobación que lo originó, y también cada elemento del feed de un monitor más antiguo que eso.
+- El estado actual de un monitor y cada cambio que cubre parte de los últimos 90 días siempre se conservan, para que las páginas de estado, los resúmenes de monitores y los grupos de monitores nunca pierdan un día que muestran.
+- Cada duración es mayor que los 366 días que un SLO puede mirar hacia atrás, así que un SLO mide lo mismo.
+- El tiempo de actividad de un rango que empieza antes del cambio más antiguo conservado cuenta solo el tiempo que cubren los cambios conservados, y la línea de tiempo de estado de un monitor empieza en ese cambio.
 
 ## Lo que cuesta la retención
 
