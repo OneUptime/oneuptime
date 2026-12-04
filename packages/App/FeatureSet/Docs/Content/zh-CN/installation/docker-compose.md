@@ -631,6 +631,8 @@ npm run doctor
 
 它会列出出错的地方，最严重的排在最前，每行都附有确切的修复方法，最后显示 **Everything looks right.** 或需要修复的问题数量。它会检查每个容器，并显示未运行容器日志的最后几行，还会检查 `config.env`、`HOST` 能否到达这台服务器、前面的代理是否传递了主机名和 `X-Forwarded-Proto`、`PROVISION_SSL` 开启时的证书以及可用磁盘空间。它还会询问 OneUptime 对自身的了解：PostgreSQL、ClickHouse 和 Valkey、迁移、队列、版本，以及服务器的设置步骤，例如电子邮件和探测器。标记为 • 的行是值得了解的信息，并非故障，也不计入数量：这台服务器上关闭了哪些产品，以及是在哪里设置的。如果 `SERVER_PRODUCTS` 中有 OneUptime 不认识的名称，会标记为 ! 提醒你查看。`npm start` 结束时也会做同样的检查，只列出需要处理的问题。
 
+When OneUptime is not ready, the doctor asks the app what it sees of itself from inside its container, so the answer does not depend on the ingress. When the app is not running, it checks each database from its own container instead: whether PostgreSQL accepts the `DATABASE_PASSWORD` in `config.env`, and if not why, whether Valkey answers and how full it is, and whether ClickHouse answers.
+
 如需同时查看每个服务最近的错误（每条都标明服务名称）：
 
 ```bash

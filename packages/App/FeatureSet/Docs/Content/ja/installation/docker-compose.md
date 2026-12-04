@@ -631,6 +631,8 @@ npm run doctor
 
 問題を重要なものから順に一覧にし、各行に正確な直し方を示し、最後に **Everything looks right.** か直すべき項目の数を表示します。すべてのコンテナーを確認して動いていないもののログの最後の行を示すほか、`config.env`、`HOST` がこのサーバーに届くか、前段のプロキシーがホスト名と `X-Forwarded-Proto` を引き継いでいるか、`PROVISION_SSL` がオンのときの証明書、空きディスク容量を確認します。さらに OneUptime 自身に見えている状態も尋ねます。PostgreSQL、ClickHouse、Valkey、移行、キュー、バージョン、そしてメールやプローブなどサーバーのセットアップ手順です。• の付いた行は知っておくとよい情報で、問題ではなく、数にも入りません。このサーバーでオフになっている製品と、それがどこで設定されたかです。OneUptime が知らない名前が `SERVER_PRODUCTS` にあると、確認すべき項目として ! が付きます。`npm start` も最後に同じ確認を行い、対応が必要なものだけを表示します。
 
+When OneUptime is not ready, the doctor asks the app what it sees of itself from inside its container, so the answer does not depend on the ingress. When the app is not running, it checks each database from its own container instead: whether PostgreSQL accepts the `DATABASE_PASSWORD` in `config.env`, and if not why, whether Valkey answers and how full it is, and whether ClickHouse answers.
+
 各サービスの最近のエラーもサービス名付きで表示するには、次を実行します。
 
 ```bash

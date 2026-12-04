@@ -56,6 +56,14 @@ const {
 const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const {
+  APP_ANSWER_MARK,
+  POSTGRES_MARK,
+  VALKEY_MARK,
+  CLICKHOUSE_MARK,
+  POSTGRES_CHECK_SCRIPT,
+  CHANGE_PASSWORD_DOCS_URL,
+} = require("../../Scripts/Install/DoctorInContainers");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
 const ROOT_PACKAGE = JSON.parse(
@@ -127,10 +135,13 @@ const running = (service, extra) => {
 
 /*
  * A fake `docker`: { containers, logs: { service: text }, free (bytes),
- * dockerFails } -> runCommand(command, args), recording each call.
+ * dockerFails, exec: { service: result, or (args, options) => result } }
+ * -> runCommand(command, args, options), recording each call, and what
+ * each was given on standard input (null for nothing) in `inputs`.
  */
 const fakeDocker = (state) => {
   const calls = [];
+  const inputs = [];
   const given = state || {};
   const containers =
     given.containers ||
@@ -138,11 +149,25 @@ const fakeDocker = (state) => {
       return running(service);
     });
 
-  const runCommand = (command, args) => {
+  const runCommand = (command, args, options) => {
     calls.push([command].concat(args).join(" "));
+    inputs.push(options && options.input !== undefined ? options.input : null);
     const ok = (stdout) => {
       return { status: 0, stdout: stdout, stderr: "" };
     };
+
+    // docker compose exec -T <service> <command...>
+    if (args[0] === "compose" && args[1] === "exec") {
+      const exec = (given.exec || {})[args[3]];
+
+      if (typeof exec === "function") {
+        return exec(args.slice(4), options || {});
+      }
+
+      if (exec !== undefined) {
+        return exec;
+      }
+    }
 
     if (command === "df") {
       return ok(
@@ -193,7 +218,7 @@ const fakeDocker = (state) => {
     return { status: 1, stdout: "", stderr: `unexpected ${command}` };
   };
 
-  return { runCommand: runCommand, calls: calls };
+  return { runCommand: runCommand, calls: calls, inputs: inputs };
 };
 
 // The server's answer: a healthy one, or with these findings.
@@ -254,6 +279,30 @@ const GET_OF_THE_DOCTORS_PATH = {
   status: 401,
   body: JSON.stringify({ message: "Unauthorized: Access token is required." }),
   json: { message: "Unauthorized: Access token is required." },
+};
+
+/*
+ * What a container printed for a check of DoctorInContainers.js (#12808):
+ * the app's answer to the doctor's question, or a datastore check's mark,
+ * then what the datastore said.
+ */
+const appAnswered = (status, answer) => {
+  return {
+    status: 0,
+    stdout: `${APP_ANSWER_MARK}${JSON.stringify({
+      status: status,
+      body: typeof answer === "string" ? answer : JSON.stringify(answer),
+    })}\n`,
+    stderr: "",
+  };
+};
+
+const checkSaid = (mark, word, lines) => {
+  return {
+    status: 0,
+    stdout: `${[`${mark}${word}`].concat(lines || []).join("\n")}\n`,
+    stderr: "",
+  };
 };
 
 /*
@@ -759,6 +808,452 @@ describe("OneUptime at the ingress", () => {
       "OneUptime does not answer at http://localhost:8080 on this server (connection refused), so nobody can use it.",
     );
     expect(failing.message).toContain("(HTTP 502)");
+  });
+
+  test("an app that is not ready names the check that failed, and it is said (#12808)", () => {
+    const answer = (status, message) => {
+      return {
+        status: status,
+        body: JSON.stringify({ message: message }),
+        json: { message: message },
+      };
+    };
+
+    expect(
+      ingressFindings(
+        "http://localhost",
+        answer(500, "Postgres is not connected"),
+      )[0].message,
+    ).toBe(
+      "OneUptime is not ready at http://localhost on this server (HTTP 500: Postgres is not connected), so nobody can use it.",
+    );
+    expect(
+      ingressFindings(
+        "http://localhost",
+        answer(503, "  Server is\n shutting down. "),
+      )[0].message,
+    ).toBe(
+      "OneUptime is not ready at http://localhost on this server (HTTP 503: Server is shutting down), so nobody can use it.",
+    );
+    // The ingress's own error page, or a body without a message, says nothing more.
+    expect(
+      ingressFindings("http://localhost", {
+        status: 502,
+        body: "<html>502 Bad Gateway</html>",
+        json: null,
+      })[0].message,
+    ).toBe(
+      "OneUptime does not answer at http://localhost on this server (HTTP 502), so nobody can use it.",
+    );
+    expect(
+      ingressFindings("http://localhost", answer(503, ""))[0].message,
+    ).toBe(
+      "OneUptime does not answer at http://localhost on this server (HTTP 503), so nobody can use it.",
+    );
+  });
+});
+
+describe("when OneUptime is not ready at the ingress, asked inside the containers (#12808)", () => {
+  const POSTGRES_DOES_NOT_ANSWER = {
+    id: "postgres",
+    level: "fix",
+    title: "PostgreSQL",
+    words:
+      "PostgreSQL does not answer, so OneUptime cannot read or save anything.",
+    fix: "Check that PostgreSQL is running, and read its log for the reason.",
+    values: {},
+    adminPath: "/admin/health/postgres",
+    guidePath: null,
+    sentence:
+      "PostgreSQL does not answer, so OneUptime cannot read or save anything.",
+    fixSentence:
+      "Check that PostgreSQL is running, and read its log for the reason.",
+  };
+  // What /status/ready answers while PostgreSQL is away (Common/Server/Infrastructure/Status.ts).
+  const POSTGRES_NOT_CONNECTED = {
+    status: 500,
+    body: JSON.stringify({ message: "Postgres is not connected" }),
+    json: { message: "Postgres is not connected" },
+  };
+  const NO_INGRESS = { error: "ECONNREFUSED" };
+  const BAD_GATEWAY = { status: 502, body: "<html>502 Bad Gateway</html>" };
+
+  const containersWith = (changes) => {
+    return SERVICES.map((service) => {
+      return changes[service] || running(service);
+    });
+  };
+  const APP_CRASHING = {
+    Service: "app",
+    State: "restarting",
+    Health: "",
+    ExitCode: 1,
+  };
+  const PASSWORD_REFUSED = checkSaid(POSTGRES_MARK, "refused", [
+    'psql: error: connection to server at "postgres" (172.18.0.2), port 5432 failed: FATAL:  password authentication failed for user "postgres"',
+  ]);
+  const PASSWORD_ACCEPTED = checkSaid(POSTGRES_MARK, "accepted");
+  const VALKEY_ANSWERS = checkSaid(VALKEY_MARK, "answered", [
+    "# Memory",
+    "used_memory:1048576",
+    "used_memory_human:1.00M",
+    "maxmemory:2147483648",
+    "maxmemory_human:2.00G",
+  ]);
+  const CLICKHOUSE_ANSWERS = checkSaid(CLICKHOUSE_MARK, "answered", ["Ok."]);
+  const DATASTORES_ANSWER = {
+    postgres: PASSWORD_ACCEPTED,
+    valkey: VALKEY_ANSWERS,
+    clickhouse: CLICKHOUSE_ANSWERS,
+  };
+
+  const execsIn = (result, service) => {
+    return result.docker.calls.filter((call) => {
+      return call.indexOf(`docker compose exec -T ${service} `) === 0;
+    });
+  };
+
+  test("PostgreSQL stopped after boot: readiness says so, and the server's own PostgreSQL finding is asked inside the app container", async () => {
+    const result = await runDoctor({
+      network: { ready: POSTGRES_NOT_CONNECTED },
+      docker: {
+        containers: containersWith({
+          postgres: {
+            Service: "postgres",
+            State: "exited",
+            Health: "",
+            ExitCode: 0,
+          },
+          app: running("app", { Health: "unhealthy" }),
+        }),
+        logs: {
+          postgres: "postgres-1  | LOG:  database system is shut down",
+          app: "app-1  | Ready check: failed",
+        },
+        exec: {
+          app: appAnswered(200, serverAnswer([POSTGRES_DOES_NOT_ANSWER])),
+        },
+      },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "✗ OneUptime is not ready at http://localhost on this server (HTTP 500: Postgres is not connected), so nobody can use it.",
+    );
+    expect(result.output).toContain(
+      [
+        "  ✗ PostgreSQL: PostgreSQL does not answer, so OneUptime cannot read or save anything.",
+        "      Fix: Check that PostgreSQL is running, and read its log for the reason. https://oneuptime.example.com/admin/health/postgres",
+      ].join("\n"),
+    );
+    expect(execsIn(result, "app")).toHaveLength(1);
+    expect(execsIn(result, "app")[0]).toContain(
+      "docker compose exec -T app node -e ",
+    );
+    expect(
+      result.network.requests.some((entry) => entry.url.endsWith(DOCTOR_PATH)),
+    ).toBe(false);
+    // The server said how its datastores are: they are not asked as well.
+    for (const datastore of ["postgres", "valkey", "clickhouse"]) {
+      expect(execsIn(result, datastore)).toEqual([]);
+    }
+  });
+
+  test("the ingress stopped and the app healthy: the server's findings are still said, and HOST is not asked for its proof", async () => {
+    const result = await runDoctor({
+      network: { ready: NO_INGRESS },
+      docker: {
+        containers: containersWith({
+          ingress: {
+            Service: "ingress",
+            State: "exited",
+            Health: "",
+            ExitCode: 1,
+          },
+        }),
+        logs: {
+          ingress:
+            "ingress-1  | nginx: [emerg] bind() to 0.0.0.0:80 failed (98: Address in use)",
+        },
+        exec: {
+          app: appAnswered(
+            200,
+            serverAnswer([EMAIL_NOT_SET_UP, PROBES_NOT_REPORTING]),
+          ),
+        },
+      },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "✗ The ingress service stopped (exit code 1). Its last lines:",
+    );
+    expect(result.output).toContain(
+      "✗ OneUptime does not answer at http://localhost on this server (connection refused), so nobody can use it.",
+    );
+    expect(result.output).toContain(
+      "✗ Email: Not set up yet: OneUptime cannot send invitations, password resets or alerts by email.",
+    );
+    expect(result.output).toContain(
+      "! Probes: No global probe is reporting, so monitors that run on global probes are not checked.",
+    );
+    expect(
+      result.network.requests.map((entry) => {
+        return entry.url;
+      }),
+    ).toEqual([`http://localhost${READY_PATH}`]);
+  });
+
+  test("the app container not running: it says PostgreSQL refuses config.env's DATABASE_PASSWORD, which reaches psql on standard input only", async () => {
+    const result = await runDoctor({
+      network: { ready: BAD_GATEWAY },
+      docker: {
+        containers: containersWith({ app: APP_CRASHING }),
+        logs: {
+          app: 'app-1  | error: password authentication failed for user "postgres"',
+        },
+        exec: Object.assign({}, DATASTORES_ANSWER, {
+          postgres: PASSWORD_REFUSED,
+        }),
+      },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      [
+        "  ✗ PostgreSQL refuses the DATABASE_PASSWORD in config.env, so OneUptime cannot use its database.",
+        '        connection to server at "postgres" (172.18.0.2), port 5432 failed: FATAL: password authentication failed for user "postgres"',
+        `      Fix: PostgreSQL keeps the password it was created with: put that one back in DATABASE_PASSWORD, or change it in PostgreSQL and in config.env together, as ${CHANGE_PASSWORD_DOCS_URL} shows. Then run npm start.`,
+      ].join("\n"),
+    );
+    // The app does not run: it is not asked.
+    expect(execsIn(result, "app")).toEqual([]);
+
+    // config.env's connection as arguments; its password on standard input, and on no command line.
+    const at = result.docker.calls.indexOf(execsIn(result, "postgres")[0]);
+
+    expect(result.docker.calls[at]).toBe(
+      [
+        "docker",
+        "compose",
+        "exec",
+        "-T",
+        "postgres",
+        "sh",
+        "-c",
+        POSTGRES_CHECK_SCRIPT,
+        "oneuptime-doctor",
+        "postgres",
+        "5432",
+        "postgres",
+        "oneuptimedb",
+      ].join(" "),
+    );
+    expect(result.docker.inputs[at]).toBe(`${"c".repeat(64)}\n`);
+    for (const call of result.docker.calls) {
+      expect(call).not.toContain("c".repeat(64));
+    }
+  });
+
+  test("the app container not running and PostgreSQL taking the password: a note, so it is said either way; what passed, with --all", async () => {
+    const options = {
+      network: { ready: BAD_GATEWAY },
+      docker: {
+        containers: containersWith({
+          app: { Service: "app", State: "exited", Health: "", ExitCode: 1 },
+        }),
+        exec: DATASTORES_ANSWER,
+      },
+    };
+    const result = await runDoctor(options);
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "  • PostgreSQL accepts the DATABASE_PASSWORD in config.env, so the app can sign in to its database.",
+    );
+    expect(result.output).not.toContain("Valkey answers");
+
+    const all = await runDoctor(Object.assign({ argv: ["--all"] }, options));
+
+    expect(all.output).toContain(
+      "  ✓ Valkey answers, and holds 1.00M of the 2.00G it may use.",
+    );
+    expect(all.output).toContain("  ✓ ClickHouse answers.");
+  });
+
+  test("the cluster key never leaves the app container: on no command line, on no standard input, and not through the ingress", async () => {
+    const asked = [];
+    const result = await runDoctor({
+      network: { ready: POSTGRES_NOT_CONNECTED },
+      docker: {
+        exec: {
+          app: (args, options) => {
+            asked.push({ args: args, input: options.input });
+            return appAnswered(200, serverAnswer([]));
+          },
+        },
+      },
+    });
+
+    expect(asked).toHaveLength(1);
+    expect(asked[0].args[0]).toBe("node");
+    // The script reads the key the container runs with.
+    expect(asked[0].args[2]).toContain("process.env.ONEUPTIME_SECRET");
+    expect(asked[0].input).toBeUndefined();
+    for (const call of result.docker.calls) {
+      expect(call).not.toContain(SECRET);
+      expect(call).not.toContain(encodeURIComponent(SECRET));
+    }
+    expect(
+      result.docker.inputs.filter((input) => {
+        return input !== null && input.indexOf(SECRET) !== -1;
+      }),
+    ).toEqual([]);
+    for (const entry of result.network.requests) {
+      expect(entry.headers.clusterkey).toBeUndefined();
+    }
+  });
+
+  test("an app that runs with a key it refuses from everyone: said as a key it did not accept, and the datastores are checked", async () => {
+    const result = await runDoctor({
+      network: { ready: POSTGRES_NOT_CONNECTED },
+      docker: {
+        exec: Object.assign({}, DATASTORES_ANSWER, {
+          app: {
+            status: 0,
+            stdout: `${APP_ANSWER_MARK}${JSON.stringify({ skipped: true })}\n`,
+            stderr: "",
+          },
+        }),
+      },
+    });
+
+    expect(result.output).toContain(
+      "! OneUptime did not accept ONEUPTIME_SECRET from config.env, so it runs with another one and the doctor cannot ask it how it is.",
+    );
+    expect(result.output).toContain(
+      "• PostgreSQL accepts the DATABASE_PASSWORD in config.env",
+    );
+  });
+
+  test("an app too old to have the doctor's endpoint: the update advice, and the datastores are checked", async () => {
+    const result = await runDoctor({
+      network: { ready: POSTGRES_NOT_CONNECTED },
+      docker: {
+        exec: Object.assign({}, DATASTORES_ANSWER, {
+          app: appAnswered(404, "Not Found"),
+        }),
+      },
+    });
+
+    expect(result.output).toContain(
+      "! This version of OneUptime cannot tell the doctor how its databases, migrations, queues and setup are.",
+    );
+    expect(execsIn(result, "postgres")).toHaveLength(1);
+  });
+
+  test("an app that does not answer inside its container either: the datastores are checked", async () => {
+    const result = await runDoctor({
+      network: { ready: BAD_GATEWAY },
+      docker: {
+        containers: containersWith({
+          app: running("app", { Health: "starting" }),
+        }),
+        exec: Object.assign({}, DATASTORES_ANSWER, {
+          app: {
+            status: 0,
+            stdout: `${APP_ANSWER_MARK}${JSON.stringify({ error: "ECONNREFUSED" })}\n`,
+            stderr: "",
+          },
+          postgres: PASSWORD_REFUSED,
+        }),
+      },
+    });
+
+    expect(execsIn(result, "app")).toHaveLength(1);
+    expect(result.output).toContain("! The app service is still starting.");
+    expect(result.output).toContain(
+      "✗ PostgreSQL refuses the DATABASE_PASSWORD in config.env, so OneUptime cannot use its database.",
+    );
+  });
+
+  test("a datastore that fails its health check is left to the services check, with its log", async () => {
+    const result = await runDoctor({
+      network: { ready: BAD_GATEWAY },
+      docker: {
+        containers: containersWith({
+          app: APP_CRASHING,
+          postgres: running("postgres", { Health: "unhealthy" }),
+        }),
+        logs: { postgres: "postgres-1  | FATAL:  could not open file" },
+        exec: DATASTORES_ANSWER,
+      },
+    });
+
+    expect(result.output).toContain(
+      "✗ The postgres service runs, but fails its health check. Its last lines:",
+    );
+    expect(execsIn(result, "postgres")).toEqual([]);
+    expect(execsIn(result, "valkey")).toHaveLength(1);
+    expect(result.output).not.toContain("accepts the DATABASE_PASSWORD");
+  });
+
+  test("a datastore check that cannot run says so, and never that all is well", async () => {
+    const result = await runDoctor({
+      network: { ready: BAD_GATEWAY },
+      docker: {
+        containers: containersWith({ app: APP_CRASHING }),
+        exec: Object.assign({}, DATASTORES_ANSWER, {
+          postgres: {
+            status: 1,
+            stdout: "",
+            stderr: 'service "postgres" is not running\n',
+          },
+        }),
+      },
+    });
+
+    expect(result.output).toContain(
+      '• The doctor could not check whether PostgreSQL accepts the DATABASE_PASSWORD in config.env: service "postgres" is not running.',
+    );
+    expect(result.output).not.toContain(
+      "accepts the DATABASE_PASSWORD in config.env, so",
+    );
+  });
+
+  test("a placeholder ONEUPTIME_SECRET: the app is not asked, and the datastores are", async () => {
+    const result = await runDoctor({
+      config: healthyConfig([
+        "ONEUPTIME_SECRET=please-change-this-to-random-value",
+      ]),
+      network: { ready: POSTGRES_NOT_CONNECTED },
+      docker: { exec: DATASTORES_ANSWER },
+    });
+
+    expect(execsIn(result, "app")).toEqual([]);
+    expect(execsIn(result, "postgres")).toHaveLength(1);
+  });
+
+  test("OneUptime ready at the ingress: nothing is asked inside the containers", async () => {
+    const result = await runDoctor({ docker: { exec: DATASTORES_ANSWER } });
+
+    expect(result.code).toBe(0);
+    expect(
+      result.docker.calls.filter((call) => {
+        return call.indexOf("docker compose exec ") === 0;
+      }),
+    ).toEqual([]);
+  });
+
+  test("after npm start, which uses no Docker, nothing is asked inside the containers either", async () => {
+    const result = await runDoctor({
+      argv: ["--after-start"],
+      network: { ready: POSTGRES_NOT_CONNECTED },
+      docker: { exec: DATASTORES_ANSWER },
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.docker.calls).toEqual([]);
   });
 });
 
@@ -2580,14 +3075,20 @@ describe("npm run doctor", () => {
     expect(result.code).toBe(1);
   });
 
-  test("OneUptime not answering at the ingress is something to fix, and the server is not asked", async () => {
+  test("OneUptime not answering at the ingress is something to fix, and the server is asked inside the app container, never through the ingress (#12808)", async () => {
     const result = await runDoctor({
       network: { ready: { error: "ECONNREFUSED" } },
+      docker: {
+        exec: { app: appAnswered(200, serverAnswer([EMAIL_NOT_SET_UP])) },
+      },
     });
 
     expect(result.code).toBe(1);
     expect(result.output).toContain(
       "✗ OneUptime does not answer at http://localhost on this server (connection refused)",
+    );
+    expect(result.output).toContain(
+      "✗ Email: Not set up yet: OneUptime cannot send invitations, password resets or alerts by email.",
     );
     expect(
       result.network.requests.some((entry) => entry.url.endsWith(DOCTOR_PATH)),
@@ -3068,6 +3569,13 @@ describe("the Docker Compose guide", () => {
     expect(check).toContain("A name in `SERVER_PRODUCTS`");
     expect(check).toContain(
       "`HelmChart/Public/diagnose.sh` prints it, then checks the address people open and its certificate.",
+    );
+    // Asked inside the containers when OneUptime is not ready (#12808).
+    expect(check).toContain(
+      "When OneUptime is not ready, the doctor asks the app what it sees of itself from inside its container",
+    );
+    expect(check).toContain(
+      "whether PostgreSQL accepts the `DATABASE_PASSWORD` in `config.env`, and if not why",
     );
     expect(
       guide.slice(guide.indexOf("\n## Troubleshooting\n")).split("\n")[3],

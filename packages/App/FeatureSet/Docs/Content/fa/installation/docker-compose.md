@@ -631,6 +631,8 @@ npm run doctor
 
 این دستور آنچه را درست نیست فهرست می‌کند، مهم‌ترین اول، هر خط با راه‌حل دقیق، و با **Everything looks right.** یا شمار مواردی که باید درست شوند تمام می‌شود. هر کانتینر را بررسی می‌کند و آخرین خط‌های گزارش هر کانتینری را که اجرا نمی‌شود نشان می‌دهد، و همچنین `config.env`، رسیدن `HOST` به این سرور و این‌که پراکسیِ جلوی آن نام میزبان و `X-Forwarded-Proto` را منتقل کند، گواهی را وقتی `PROVISION_SSL` روشن است، و فضای آزاد دیسک را بررسی می‌کند. از خود OneUptime هم می‌پرسد دربارهٔ خودش چه می‌بیند: PostgreSQL، ClickHouse و Valkey، مهاجرت‌ها، صف‌ها، نسخه، و مراحل راه‌اندازی سرور مانند ایمیل و پراب‌ها. خط‌هایی که با • علامت خورده‌اند دانستنی‌اند، نه خطا، و شمرده نمی‌شوند: این‌که کدام محصولات روی این سرور خاموش‌اند و این کجا تعیین شده است. نامی در `SERVER_PRODUCTS` که OneUptime نمی‌شناسد با ! علامت می‌خورد تا نگاهی به آن بیندازید. `npm start` هم با همین بررسی‌ها تمام می‌شود و فقط مواردی را که رسیدگی می‌خواهند می‌گوید.
 
+When OneUptime is not ready, the doctor asks the app what it sees of itself from inside its container, so the answer does not depend on the ingress. When the app is not running, it checks each database from its own container instead: whether PostgreSQL accepts the `DATABASE_PASSWORD` in `config.env`, and if not why, whether Valkey answers and how full it is, and whether ClickHouse answers.
+
 برای دیدن خطاهای اخیر هر سرویس هم، هر کدام با نام سرویس:
 
 ```bash

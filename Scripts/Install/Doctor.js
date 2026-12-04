@@ -18,6 +18,11 @@ const {
 } = require("./ReplacePlaceholderSecrets");
 const { ingressRequestOf } = require("./FollowIngressPort");
 const {
+  APP_SERVICE,
+  askTheApp,
+  datastoreFindings,
+} = require("./DoctorInContainers");
+const {
   CONFIG_FILE,
   dockerFindings,
   freeDiskBytes,
@@ -74,6 +79,13 @@ const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
  * nothing.
  * The Admin Dashboard's OneUptime Health page shows the same answer in
  * every edition, and on Kubernetes HelmChart/Public/diagnose.sh prints it.
+ *
+ * When OneUptime is not ready at the ingress, or the ingress does not
+ * answer, the doctor asks the app inside its container instead, with the
+ * key the container runs with, which never leaves it; and when the app
+ * cannot answer, it checks each datastore from its own container: whether
+ * PostgreSQL accepts config.env's DATABASE_PASSWORD, and whether Valkey and
+ * ClickHouse answer (DoctorInContainers.js, #12808).
  *
  * The server's answer also says which products it switches off for every
  * project, and what SERVER_PRODUCTS held that it did not know (#7481).
@@ -1004,18 +1016,51 @@ const answerOf = (response) => {
 };
 
 /*
+ * What the app said is not ready, from /status/ready's JSON body, which
+ * names the check that failed ("Postgres is not connected", "Valkey is not
+ * connected", "OneUptime is starting..."). Null for any other answer: the
+ * ingress's own error pages are not JSON.
+ */
+const notReadyReasonOf = (response) => {
+  if (
+    !response ||
+    response.error ||
+    response.status === 200 ||
+    !response.json ||
+    typeof response.json.message !== "string"
+  ) {
+    return null;
+  }
+
+  const message = response.json.message
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/\.$/, "");
+
+  if (!message) {
+    return null;
+  }
+
+  return message.length > 200 ? `${message.slice(0, 200)}...` : message;
+};
+
+/*
  * Pure: whether OneUptime answers at the ingress on this server, from the
- * answer to GET <ingress>/status/ready.
+ * answer to GET <ingress>/status/ready, and what the app said is not ready.
  */
 const ingressFindings = (ingressUrl, response) => {
   if (response && response.status === 200) {
     return [finding("ok", `OneUptime answers at ${ingressUrl}.`)];
   }
 
+  const reason = notReadyReasonOf(response);
+
   return [
     finding(
       "fix",
-      `OneUptime does not answer at ${ingressUrl} on this server (${answerOf(response)}), so nobody can use it.`,
+      reason
+        ? `OneUptime is not ready at ${ingressUrl} on this server (${answerOf(response)}: ${reason}), so nobody can use it.`
+        : `OneUptime does not answer at ${ingressUrl} on this server (${answerOf(response)}), so nobody can use it.`,
       "Check the services above. While OneUptime starts, this takes a few minutes; then run npm run doctor again.",
     ),
   ];
@@ -1500,11 +1545,15 @@ const linesOf = (entry) => {
 };
 
 const defaultRunCommand = (command, args, options) => {
+  // Standard input only for a command given some: a secret it reads there.
+  const input = options ? options.input : undefined;
+
   return spawnSync(command, args, {
     cwd: (options && options.cwd) || process.cwd(),
     env: (options && options.env) || process.env,
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
+    input: input,
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     timeout: COMMAND_TIMEOUT_MS,
     maxBuffer: 64 * 1024 * 1024,
   });
@@ -1644,7 +1693,8 @@ const succeeded = (result) => {
  * Runs every check and prints what it found. Returns the exit code: 1 when
  * something is marked ✗, 0 otherwise (always 0 after `npm start`).
  * Options, every effect passed in: cwd, env, log, argv, runCommand
- * (spawnSync's signature), request(url, { method, headers }),
+ * (spawnSync's signature; its options may hold `input`, for standard
+ * input), request(url, { method, headers }),
  * certificate(hostname, port), interfaces, now.
  */
 const run = async (options) => {
@@ -1713,11 +1763,12 @@ const run = async (options) => {
   const settings = readSettings(rawConfig);
   // Compose gets config.env's settings over the shell's, as npm start exports them.
   const composeEnv = Object.assign({}, env, Object.fromEntries(settings));
-  const runInCwd = (command, args) => {
-    return (given.runCommand || defaultRunCommand)(command, args, {
-      cwd: cwd,
-      env: composeEnv,
-    });
+  const runInCwd = (command, args, extra) => {
+    return (given.runCommand || defaultRunCommand)(
+      command,
+      args,
+      Object.assign({ cwd: cwd, env: composeEnv }, extra || {}),
+    );
   };
   const logsOf = (service, lines) => {
     const result = runInCwd("docker", [
@@ -1751,6 +1802,10 @@ const run = async (options) => {
     !docker.findings.some((entry) => {
       return entry.level === "stop";
     });
+  // The install's services, those whose container runs, and of those the ones that pass their health check.
+  let serviceNames = [];
+  let runningServices = [];
+  let healthyServices = [];
 
   if (dockerWorks) {
     const services = runInCwd("docker", ["compose", "config", "--services"]);
@@ -1791,14 +1846,36 @@ const run = async (options) => {
         return entry;
       });
 
+      serviceNames = String(services.stdout || "")
+        .split("\n")
+        .map((line) => {
+          return line.trim();
+        })
+        .filter(Boolean);
+      runningServices = parsedContainers
+        .filter((entry) => {
+          return String(entry.State || "").toLowerCase() === "running";
+        })
+        .map((entry) => {
+          return entry.Service;
+        });
+      healthyServices = parsedContainers
+        .filter((entry) => {
+          const health = String(entry.Health || "").toLowerCase();
+
+          return (
+            runningServices.indexOf(entry.Service) !== -1 &&
+            health !== "unhealthy" &&
+            health !== "starting"
+          );
+        })
+        .map((entry) => {
+          return entry.Service;
+        });
+
       add(
         serviceFindings(
-          String(services.stdout || "")
-            .split("\n")
-            .map((line) => {
-              return line.trim();
-            })
-            .filter(Boolean),
+          serviceNames,
           parsedContainers,
           (service) => {
             return logsOf(service);
@@ -1860,6 +1937,41 @@ const run = async (options) => {
       addressProof = answer.json.addressProof || null;
       // Which products the server switches off (#7481).
       add(productsFindings(answer.json.products, publicUrl));
+    }
+  } else if (dockerWorks && !(ready && ready.status === 200)) {
+    /*
+     * Not ready at the ingress, or no ingress to answer: the app's own
+     * diagnosis, asked inside its container with the key it runs with,
+     * which never leaves it; and each datastore's, asked inside theirs,
+     * when the app cannot give it (DoctorInContainers.js, #12808).
+     */
+    const inside =
+      runningServices.indexOf(APP_SERVICE) !== -1 &&
+      secret &&
+      !isPlaceholderValue(secret)
+        ? askTheApp(runInCwd, DOCTOR_PATH)
+        : null;
+
+    if (inside && inside.status === 200 && inside.json) {
+      add(serverFindings(inside, publicUrl));
+      add(productsFindings(inside.json.products, publicUrl));
+    } else {
+      if (inside && (inside.skipped || inside.status === 404)) {
+        // It runs with a key it refuses from everyone, or has no doctor's endpoint.
+        add(
+          serverFindings(inside.skipped ? { status: 401 } : inside, publicUrl),
+        );
+      }
+
+      add(
+        datastoreFindings(
+          runInCwd,
+          settings,
+          serviceNames,
+          healthyServices,
+          finding,
+        ),
+      );
     }
   }
 
