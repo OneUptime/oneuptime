@@ -628,11 +628,9 @@ const healthyCluster = (options) => {
       [`${namespace}/${release}-valkey`]: { "valkey-password": "vk-password" },
     },
     refused: [],
+    // Every pod's: kubectl top -l picks of them as kubectl does.
     top: {
       pods: pods
-        .filter((entry) => {
-          return entry.metadata.labels.appname === "oneuptime";
-        })
         .map((entry) => {
           return `${entry.metadata.name}   50m   300Mi\n`;
         })

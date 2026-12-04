@@ -30,6 +30,11 @@ spec:
         app.kubernetes.io/part-of: clickhouse
         app.kubernetes.io/managed-by: {{ .Release.Service }}
         shard: "0"
+        # The labels every other OneUptime pod carries, so `kubectl get pods
+        # -l appname=oneuptime` and diagnose.sh list ClickHouse too (#12813).
+        # On the pods only: the selector above cannot change.
+        app: {{ .Release.Name }}-clickhouse
+        appname: oneuptime
       annotations:
         # Roll the pod when clickhouse.configuration changes — a ConfigMap edit alone
         # never restarts a StatefulSet, and config.xml is baked at pod start by the

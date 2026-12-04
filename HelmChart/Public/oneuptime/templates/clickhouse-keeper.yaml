@@ -155,6 +155,11 @@ spec:
         app.kubernetes.io/component: clickhouse-keeper
         app.kubernetes.io/part-of: oneuptime
         app.kubernetes.io/managed-by: Helm
+        # The labels every other OneUptime pod carries, so `kubectl get pods
+        # -l appname=oneuptime` and diagnose.sh list Keeper too (#12813).
+        # On the pods only: the selector above cannot change.
+        app: {{ .Release.Name }}-clickhouse-keeper
+        appname: oneuptime
     spec:
       terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $keeper.terminationGracePeriodSeconds "Default" 60) }}
       nodeSelector:

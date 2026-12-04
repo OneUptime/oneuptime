@@ -123,6 +123,13 @@ spec:
   templates:
     podTemplates:
       - name: clickhouse-pod-template
+        # The pods get their labels from here, not from the installation's
+        # own metadata: the label every other OneUptime pod carries, so
+        # `kubectl get pods -l appname=oneuptime` and diagnose.sh list
+        # ClickHouse too (#12813).
+        metadata:
+          labels:
+            appname: oneuptime
         spec:
           terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $altinity.terminationGracePeriodSeconds "Default" 120) }}
           nodeSelector:

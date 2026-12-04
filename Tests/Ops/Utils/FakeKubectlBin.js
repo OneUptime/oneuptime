@@ -752,7 +752,29 @@ const main = () => {
       return fail("error: Metrics API not available");
     }
 
-    stdout += text;
+    if (request.positional[1] !== "pods") {
+      stdout += text;
+      return finish(0);
+    }
+
+    // The rows of the namespace's pods, of those -l picks when it is given.
+    stdout += text
+      .split("\n")
+      .filter((line) => {
+        const name = line.split(/\s+/)[0];
+
+        return (cluster.pods || []).some((pod) => {
+          return (
+            pod.metadata.name === name &&
+            pod.metadata.namespace === request.namespace &&
+            matchesSelector(pod, request.selector)
+          );
+        });
+      })
+      .map((line) => {
+        return `${line}\n`;
+      })
+      .join("");
     return finish(0);
   }
 

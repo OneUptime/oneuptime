@@ -468,10 +468,76 @@ discover() {
 # 1. Pod health
 # ---------------------------------------------------------------------------
 
+# OneUptime's pods (#12813): those labelled appname=oneuptime, and those of
+# the release that carry no such label - the ClickHouse and Keeper pods of a
+# release installed before they had it (app.kubernetes.io/instance), and the
+# pods CloudNativePG and the Altinity operator make for it (cnpg.io/cluster,
+# clickhouse.altinity.com/chi). The namespace's pods are read once, for the
+# pod listing and kubectl top.
+ONEUPTIME_PODS_JSONPATH='{range .items[*]}R|{.metadata.name}|{.status.phase}|{.spec.nodeName}|{range .status.conditions[?(@.type=="Ready")]}{.status}{end}|{.metadata.labels.appname}|{.metadata.labels.app}|{.metadata.labels.app\.kubernetes\.io/instance}|{.metadata.labels.app\.kubernetes\.io/name}|{.metadata.labels.cnpg\.io/cluster}|{.metadata.labels.clickhouse\.altinity\.com/chi}|{.status.reason}{"\n"}{range .status.initContainerStatuses[*]}I|{.name}|{.restartCount}|{.state.waiting.reason}{"\n"}{end}{range .status.containerStatuses[*]}C|{.name}|{.restartCount}|{.state.waiting.reason}{"\n"}{end}{end}'
+
+# Of the namespace's pods, OneUptime's, a line each,
+#   P|name|phase|node|ready|component|reason
+# then one per init container (I) and container (C), in the pod's order:
+#   I|name|restarts|waiting reason
+# A component is a pod's app label without "<release>-" (app, probe-one,
+# clickhouse), else what its operator or app.kubernetes.io/name names it.
+ONEUPTIME_POD_LINES=""
+# The names of the namespace's other pods, a line each.
+OTHER_POD_NAMES=""
+# Whether they were read: no, yes, or failed (kube_error says why).
+ONEUPTIME_PODS_READ=no
+
+read_oneuptime_pods() {
+  local listed
+  if ! listed=$(kc get pods -o jsonpath="$ONEUPTIME_PODS_JSONPATH" 2>"$KUBE_ERR_FILE"); then
+    ONEUPTIME_PODS_READ=failed
+    return 1
+  fi
+  ONEUPTIME_POD_LINES=$(printf '%s\n' "$listed" | awk -F'|' -v release="$RELEASE" '
+    $1 == "R" {
+      ours = ($6 == "oneuptime" || $8 == release || $10 == release "-postgresql-cnpg" || $11 == release "-clickhouse-altinity")
+      if (!ours) next
+      if (index($7, release "-") == 1) component = substr($7, length(release) + 2)
+      else if ($10 == release "-postgresql-cnpg") component = "postgresql"
+      else if ($11 == release "-clickhouse-altinity") component = "clickhouse"
+      else if ($9 != "") component = $9
+      else if ($7 != "") component = $7
+      else component = $2
+      print "P|" $2 "|" $3 "|" $4 "|" $5 "|" component "|" $12
+      next
+    }
+    ours && ($1 == "I" || $1 == "C") { print }')
+  OTHER_POD_NAMES=$(printf '%s\n' "$listed" | awk -F'|' -v release="$RELEASE" '
+    $1 == "R" && !($6 == "oneuptime" || $8 == release || $10 == release "-postgresql-cnpg" || $11 == release "-clickhouse-altinity") { print $2 }')
+  ONEUPTIME_PODS_READ=yes
+}
+
+# Whether OneUptime's pods could be read: read the first time it is asked.
+oneuptime_pods_listed() {
+  if [ "$ONEUPTIME_PODS_READ" = no ]; then
+    read_oneuptime_pods
+  fi
+  [ "$ONEUPTIME_PODS_READ" = yes ]
+}
+
+# OneUptime's pods, a name a line.
+oneuptime_pod_names() {
+  printf '%s\n' "$ONEUPTIME_POD_LINES" | awk -F'|' '$1 == "P" { print $2 }'
+}
+
+# What kubectl printed of the namespace's pods (a table, kubectl top) without
+# the rows of pods that are not OneUptime's: its header and its own words
+# stay. A row starts with its pod's name.
+without_other_pods() {
+  awk -v others="$(printf '%s\n' "$OTHER_POD_NAMES" | tr '\n' ' ')" '
+    BEGIN { n = split(others, list, " "); for (i = 1; i <= n; i++) other[list[i]] = 1 }
+    !($1 in other)'
+}
+
 check_pod_health() {
   section "Pod health"
-  local all_pods
-  if ! all_pods=$(kc get pods -l appname=oneuptime -o wide 2>"$KUBE_ERR_FILE"); then
+  if ! oneuptime_pods_listed; then
     local why
     why=$(kube_error)
     why="${why:-kubectl gave no reason}"
@@ -481,22 +547,26 @@ check_pod_health() {
       "Run '$(kubectl_words) -n $NAMESPACE get pods' and fix what it says, then run this again."
     return
   fi
-  if [ -z "$all_pods" ]; then
+  if [ -z "$ONEUPTIME_POD_LINES" ]; then
     crit "No OneUptime pods found in namespace $NAMESPACE."
     add_finding "CRIT" "cluster" \
-      "No pods found with label appname=oneuptime in namespace $NAMESPACE" \
+      "No pods found with label appname=oneuptime or app.kubernetes.io/instance=$RELEASE in namespace $NAMESPACE" \
       "Verify the helm release is installed: helm -n $NAMESPACE list"
     return
   fi
-  echo "$all_pods" | sed 's/^/    /'
+  local all_pods
+  if all_pods=$(kc get pods -o wide 2>/dev/null); then
+    printf '%s\n' "$all_pods" | without_other_pods | sed 's/^/    /'
+  else
+    oneuptime_pod_names | sed 's/^/    /'
+  fi
   read_events
 
   # Pending pods no node was found for. (One with a node waits for its init
   # containers, its image or its volumes: check_pod_signals says which.)
   local pending
-  pending=$(kc get pods -l appname=oneuptime \
-    --field-selector=status.phase=Pending,spec.nodeName= \
-    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{end}' 2>/dev/null)
+  pending=$(printf '%s\n' "$ONEUPTIME_POD_LINES" \
+    | awk -F'|' '$1 == "P" && $3 == "Pending" && $4 == "" { printf "%s ", $2 }')
   if [ -n "$pending" ]; then
     local scheduler
     scheduler=$(latest_event Pod "${pending%% *}" FailedScheduling)
@@ -657,7 +727,8 @@ latest_event() {
 
 # Every pod in the namespace, a line each (P), then one per init container
 # (I) and container (C), then its Ready condition (R). The namespace whole:
-# ClickHouse's pods and CloudNativePG's carry no appname label.
+# the ClickHouse pods of a release installed before #12813 carry no appname
+# label.
 POD_SIGNALS_JSONPATH='{range .items[*]}P|{.metadata.name}|{.status.phase}|{.status.reason}|{.spec.nodeName}|{.metadata.deletionTimestamp}|{.status.message}{"\n"}{range .status.initContainerStatuses[*]}I|{.name}|{.restartCount}|{.state.waiting.reason}|{.state.terminated.reason}|{.lastState.terminated.reason}|{.lastState.terminated.finishedAt}|{.lastState.terminated.exitCode}|{.state.waiting.message}{"\n"}{end}{range .status.containerStatuses[*]}C|{.name}|{.restartCount}|{.state.waiting.reason}|{.state.terminated.reason}|{.lastState.terminated.reason}|{.lastState.terminated.finishedAt}|{.lastState.terminated.exitCode}|{.state.waiting.message}{"\n"}{end}{range .status.conditions[?(@.type=="Ready")]}R|{.status}|{.lastTransitionTime}{"\n"}{end}{end}'
 
 # The nodes the namespace's pods run on, space-separated, as
@@ -1418,8 +1489,15 @@ check_deployment_rollouts() {
 check_resources() {
   section "Resource usage"
 
+  # OneUptime's pods of the namespace's (#12813): -l appname=oneuptime
+  # alone leaves out the ClickHouse pods of a release installed before they
+  # carried that label. When the pods could not be read, that label's.
   local top_out
-  top_out=$(kc top pods -l appname=oneuptime --no-headers 2>&1)
+  if oneuptime_pods_listed; then
+    top_out=$(kc top pods --no-headers 2>&1 | without_other_pods)
+  else
+    top_out=$(kc top pods -l appname=oneuptime --no-headers 2>&1)
+  fi
   case "$top_out" in
     *"(Forbidden)"*)
       local why
@@ -2069,7 +2147,7 @@ check_storage() {
   # component|label selector|data path|the setting that sizes the volume.
   # The chart mounts Postgres' data at /var/lib/postgresql/data (this looked
   # at Bitnami's old /bitnami/postgresql, found nothing, and skipped it), and
-  # its ClickHouse pods carry app.kubernetes.io labels, not app=.
+  # its ClickHouse pods carry app.kubernetes.io labels (app= only since #12813).
   local mounts=(
     "postgresql|app=${RELEASE}-postgresql|/var/lib/postgresql/data|postgresql.primary.persistence.size"
     "postgresql|cnpg.io/cluster=${RELEASE}-postgresql-cnpg,cnpg.io/instanceRole=primary|/var/lib/postgresql/data|postgresOperator.cnpg.persistence.size"
