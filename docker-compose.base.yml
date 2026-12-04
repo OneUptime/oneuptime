@@ -279,6 +279,8 @@ x-common-runtime-variables: &common-runtime-variables
   LATEST_RELEASE_CHECK_URL: ${LATEST_RELEASE_CHECK_URL:-}
   SECURITY_ADVISORIES_CHECK_URL: ${SECURITY_ADVISORIES_CHECK_URL:-}
   DISABLE_INSTANCE_CHECK_IN: ${DISABLE_INSTANCE_CHECK_IN:-false}
+  # The heartbeat someone outside watches: empty, no call is made.
+  SELF_HEARTBEAT_URL: ${SELF_HEARTBEAT_URL:-}
 
   # A self-hosted multi-tenant install keeps Forgejo, Gitea and Git
   # repositories, and the GitLab ones GitLab makes no short-lived token for,

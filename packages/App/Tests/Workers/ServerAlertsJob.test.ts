@@ -889,6 +889,67 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
     ]);
   });
 
+  /*
+   * #12784: no server takes the jobs of paging, notifications and the
+   * scheduled jobs. Told once, by every channel master admins chose;
+   * working again told once more, once the hour of the last message is over.
+   */
+  test("background work that stops is told once, and its coming back once more", async () => {
+    getAnswer.mockResolvedValue(standing() as never);
+    readBehind.mockResolvedValue([] as never);
+
+    const working: ServerAlertClusterSignals = {
+      backgroundWork: { isFailing: false, withoutWorkers: [], overdue: null },
+    };
+    const stopped: ServerAlertClusterSignals = {
+      backgroundWork: {
+        isFailing: true,
+        withoutWorkers: ["WorkerCritical", "WorkerNotifications", "Worker"],
+        overdue: null,
+      },
+    };
+    const pushTitles: () => Array<string> = (): Array<string> => {
+      return sent
+        .filter((item: Sent): boolean => {
+          return item.channel === "push";
+        })
+        .map((item: Sent): string => {
+          return item.title || "";
+        });
+    };
+
+    await tellMasterAdmins({ now: NOW, senders, clusterSignals: working });
+    expect(sent).toEqual([]);
+
+    await tellMasterAdmins({
+      now: later(5),
+      senders,
+      clusterSignals: stopped,
+    });
+    expect(sent).toHaveLength(3);
+    expect(pushTitles()).toEqual([
+      "Background work on oneuptime.acme.io stopped",
+    ]);
+
+    // Still stopped: nothing more.
+    sent = [];
+    await tellMasterAdmins({
+      now: later(10),
+      senders,
+      clusterSignals: stopped,
+    });
+    expect(sent).toEqual([]);
+
+    await tellMasterAdmins({
+      now: new Date(later(5).getTime() + SERVER_ALERT_MIN_INTERVAL_MS),
+      senders,
+      clusterSignals: working,
+    });
+    expect(pushTitles()).toEqual([
+      "Background work on oneuptime.acme.io runs again",
+    ]);
+  });
+
   test("when Valkey and PostgreSQL are disconnected, default cluster readers return null without throwing or writing", async () => {
     getAnswer.mockResolvedValue(standing() as never);
     readBehind.mockResolvedValue([] as never);

@@ -37,11 +37,13 @@ import {
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
 import OwnCheckRuns from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
 import { readQueueWorkersContext } from "Common/Server/Utils/InstanceHealth/QueueWorkersContext";
+import SelfHeartbeat from "Common/Server/Utils/InstanceHealth/SelfHeartbeat";
 import {
   InstallationHealthOwnChecks,
   InstallationHealthQueue,
   InstallationHealthQueueWorkers,
 } from "Common/Types/InstallationHealth/QueueWorkersHealth";
+import { InstallationHealthSelfHeartbeat } from "Common/Types/InstallationHealth/SelfHeartbeatHealth";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
 import GreenlockUtil, {
@@ -1134,6 +1136,11 @@ export interface InstallationHealthReaders {
   queueWorkers?: () => InstallationHealthQueueWorkers;
   // OneUptime's own checks that are late (#12927); null when their runs could not be read.
   ownChecks?: () => Promise<InstallationHealthOwnChecks | null>;
+  /*
+   * The heartbeat someone outside watches (#12784); null on a server that
+   * sends none, or while it could not be read.
+   */
+  selfHeartbeat?: () => Promise<InstallationHealthSelfHeartbeat | null>;
   latestVersion: () => Promise<string | null>;
   serverSetup: () => Promise<ServerSetupChecklistAnswer>;
   // Which products the server switches off (#7481): what Settings > Products reads.
@@ -1526,6 +1533,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   },
   ownChecks: (): Promise<InstallationHealthOwnChecks | null> => {
     return OwnCheckRuns.getOwnChecks();
+  },
+  selfHeartbeat: (): Promise<InstallationHealthSelfHeartbeat | null> => {
+    return SelfHeartbeat.getSelfHeartbeat();
   },
   latestVersion: async (): Promise<string | null> => {
     const config: GlobalConfig | null = await GlobalConfigService.findOneById({
@@ -1932,6 +1942,16 @@ export async function getInstallationHealthFacts(
         )
       : null;
 
+  // The heartbeat last sent, which is in Valkey too (#12784).
+  const selfHeartbeat: InstallationHealthSelfHeartbeat | null =
+    isValkeyConnected && readers.selfHeartbeat
+      ? await readOr<InstallationHealthSelfHeartbeat | null>(
+          readers.selfHeartbeat,
+          null,
+          "the heartbeat last sent",
+        )
+      : null;
+
   const postgresMigrations: JSONObject | undefined = migrations?.[
     "postgres"
   ] as JSONObject | undefined;
@@ -1982,6 +2002,8 @@ export async function getInstallationHealthFacts(
       }),
     queueWorkers: queueWorkers,
     ownChecks: ownChecks,
+    // Only on a server that sends one: facts without it are as before.
+    ...(selfHeartbeat ? { selfHeartbeat: selfHeartbeat } : {}),
     globalProbesBehind: globalProbesBehind,
     probeWorkRefusals: probeWorkRefusals,
     probeFleetDiagnostics: probeFleetDiagnostics,

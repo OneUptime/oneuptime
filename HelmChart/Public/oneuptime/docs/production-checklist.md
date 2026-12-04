@@ -152,6 +152,30 @@ So that an upgrade happens only when you choose it:
   Keep your keys (above) with the backups: what OneUptime encrypted cannot be
   read with a different `encryptionSecret`.
 
+### Watch OneUptime from outside
+
+OneUptime tells its master admins about itself from inside: when the cluster,
+PostgreSQL, Valkey or the worker pods stop, nothing inside it can tell anyone.
+
+- [ ] **Send a heartbeat to someone outside.** On OneUptime Cloud or another
+  OneUptime, create an
+  [Incoming Request monitor](https://oneuptime.com/docs/monitor/incoming-request-monitor#mark-as-offline-if-no-heartbeat-in-10-minutes-a-dead-mans-switch)
+  that goes offline when no request comes in, and give the chart its
+  heartbeat URL. OneUptime calls it every minute while PostgreSQL, ClickHouse
+  and Valkey answer and a server takes its background jobs:
+
+  ```yaml
+  selfMonitoring:
+    heartbeatUrl: https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+  ```
+
+- [ ] **Point an HTTP monitor at `https://<host>/status/health`.** It answers
+  `200` while nothing on the Admin Dashboard's **OneUptime Health** page needs
+  fixing, and `503` while something does. `/status/database`,
+  `/status/global-cache` and `/status/analytics-database` answer `200` while
+  PostgreSQL, Valkey and ClickHouse do. See
+  [Watch OneUptime from outside](https://oneuptime.com/docs/installation/kubernetes#watch-oneuptime-from-outside).
+
 ### Stay current
 
 - [ ] **Update OneUptime at least once a week.** We release updates every day.

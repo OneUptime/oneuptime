@@ -43,6 +43,11 @@ import QueueWorkersHealthUtil, {
   InstallationHealthQueueWorkers,
   QueueWorkersVerdict,
 } from "./QueueWorkersHealth";
+import SelfHeartbeatHealthUtil, {
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
+  InstallationHealthSelfHeartbeat,
+  SelfHeartbeatAttempt,
+} from "./SelfHeartbeatHealth";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
   ServerSetupCheckResult,
@@ -50,6 +55,7 @@ import ServerSetupChecklistUtil, {
   ServerSetupChecklistAnswer,
   ServerSetupStatus,
   SERVER_SETUP_ADMIN_PATHS,
+  ServerInstallKind,
 } from "../ServerSetup/ServerSetupChecklist";
 
 /*
@@ -66,6 +72,8 @@ import ServerSetupChecklistUtil, {
  *     scheduled jobs are on time, and OneUptime's own checks - master
  *     admins' alerts, the capacity emails - ran lately (#12927,
  *     QueueWorkersHealth);
+ *   - the heartbeat someone outside watches, where one is set up, reached
+ *     its URL (#12784, SelfHeartbeatHealth);
  *   - the global probes keep up: none is behind, its monitors checked or
  *     its network devices polled later than their interval (#9488, #9499,
  *     Types/Probe/ProbeBehind), with how far behind (#11543) - and, for one
@@ -144,6 +152,8 @@ export enum InstallationHealthFindingId {
   ScheduledJobsOverdue = "scheduled-jobs-overdue",
   // OneUptime's own checks - master admins' alerts, capacity emails - have not run lately (#12927).
   OwnChecksNotRunning = "own-checks-not-running",
+  // The heartbeat URL did not take the last heartbeat (#12784).
+  SelfHeartbeatNotTaken = "self-heartbeat-not-taken",
   /*
    * A global probe that is behind: its finding's id is this and the
    * probe's id ("global-probe-behind-<id>"), one finding a probe.
@@ -234,12 +244,19 @@ export const INSTALLATION_HEALTH_GUIDES: {
   probeBehind: string;
   upgrading: string;
   queueWorkers: string;
+  selfHeartbeat: string;
+  selfHeartbeatOnKubernetes: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
   upgrading: "/docs/installation/upgrading",
   // Who works the queues on each install, and what to do when none does (#12927).
   queueWorkers:
     "/docs/self-hosted/architecture#when-no-server-works-the-queues",
+  // Watching OneUptime from outside, and its heartbeat (#12784), on Docker Compose and on Kubernetes.
+  selfHeartbeat:
+    "/docs/installation/docker-compose#watch-oneuptime-from-outside",
+  selfHeartbeatOnKubernetes:
+    "/docs/installation/kubernetes#watch-oneuptime-from-outside",
 };
 
 /*
@@ -506,6 +523,20 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       'They run as background jobs. Fix the queue workers first when they are listed here; otherwise restart the servers that work the queues, and read their log for "Queue job failed".',
+    ),
+  },
+  /*
+   * The heartbeat URL did not take the last heartbeat (#12784): these are
+   * the words when it did not answer; when it answered with a status that
+   * is not 2xx, INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS.
+   */
+  [InstallationHealthFindingId.SelfHeartbeatNotTaken]: {
+    title: translationKey("Heartbeat"),
+    words: translationKey(
+      "The heartbeat URL did not answer at {{time}}, so whoever watches this server from outside does not hear from it.",
+    ),
+    fix: translationKey(
+      "Check that SELF_HEARTBEAT_URL in config.env, or selfMonitoring.heartbeatUrl in the Helm chart's values, is your Incoming Request monitor's URL, and that this server can reach it.",
     ),
   },
   /*
@@ -1028,6 +1059,12 @@ export interface InstallationHealthFacts {
    */
   ownChecks?: InstallationHealthOwnChecks | null | undefined;
   /*
+   * The heartbeat someone outside watches (#12784): null on a server that
+   * sends none, or while it could not be read; left out by a reader that
+   * does not ask.
+   */
+  selfHeartbeat?: InstallationHealthSelfHeartbeat | null | undefined;
+  /*
    * The global probes that are behind - their monitors checked, or their
    * network devices polled, later than their interval (#9488, #9499) - each
    * with since when and on what (ProbeBehind). Empty when none is; null
@@ -1126,6 +1163,12 @@ export interface InstallationHealthAnswer {
    * be read, and from a server older than this field.
    */
   products: InstallationHealthProducts | null;
+  /*
+   * The heartbeat someone outside watches (#12784), for the card's line:
+   * when the last was sent, to which host, and what it answered. Null or
+   * left out on a server that sends none, and from one older than this.
+   */
+  selfHeartbeat?: InstallationHealthSelfHeartbeat | null | undefined;
   /*
    * A proof this installation answers at its custom-domain-readiness
    * address (CustomDomainServerReadiness): `npm run doctor` asks HOST for
@@ -2435,6 +2478,50 @@ export default class InstallationHealthUtil {
   }
 
   /*
+   * The heartbeat URL that did not take the last heartbeat (#12784): worth
+   * a look, since whoever watches from outside then hears nothing while
+   * all is well, and is not warned when it is not. Its guide is the
+   * install's own.
+   */
+  public static selfHeartbeatFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const attempt: SelfHeartbeatAttempt | null =
+      facts.selfHeartbeat?.lastAttempt || null;
+
+    if (!attempt || SelfHeartbeatHealthUtil.isTaken(attempt)) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.SelfHeartbeatNotTaken
+      ];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.SelfHeartbeatNotTaken,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words:
+          attempt.statusCode === null
+            ? catalogue.words
+            : INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
+        fix: catalogue.fix,
+        values:
+          attempt.statusCode === null
+            ? {}
+            : { status: String(attempt.statusCode) },
+        times: { time: attempt.at },
+        guidePath:
+          facts.queueWorkers?.installKind === ServerInstallKind.Kubernetes
+            ? INSTALLATION_HEALTH_GUIDES.selfHeartbeatOnKubernetes
+            : INSTALLATION_HEALTH_GUIDES.selfHeartbeat,
+      }),
+    ];
+  }
+
+  /*
    * Each global probe that is behind, the one behind longest first: worth
    * a look, since its monitors are checked, if less often than set (#9488),
    * and the same of its network devices (#9499), each with its own fix. A
@@ -2776,6 +2863,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.migrationFindings(facts),
       ...InstallationHealthUtil.queueWorkerFindings(facts),
       ...InstallationHealthUtil.ownCheckFindings(facts),
+      ...InstallationHealthUtil.selfHeartbeatFindings(facts),
       ...InstallationHealthUtil.diskFindings(facts),
       ...InstallationHealthUtil.tlsCertificateFindings(facts),
       ...InstallationHealthUtil.enterpriseLicenseFindings(facts),
@@ -2840,6 +2928,10 @@ export default class InstallationHealthUtil {
       checked: InstallationHealthUtil.getChecked(data.facts),
       version: data.facts.version,
       products: InstallationHealthUtil.getProducts(data.facts.serverProducts),
+      // Only from a server that sends one: an answer without it is as before.
+      ...(data.facts.selfHeartbeat
+        ? { selfHeartbeat: data.facts.selfHeartbeat }
+        : {}),
       addressProof: data.addressProof,
       checkedAt: data.checkedAt,
     };
@@ -3051,6 +3143,11 @@ export default class InstallationHealthUtil {
         isUpdateCheckDisabled: version["isUpdateCheckDisabled"] === true,
       },
       products: InstallationHealthUtil.parseProducts(value["products"]),
+      ...(SelfHeartbeatHealthUtil.read(value["selfHeartbeat"])
+        ? {
+            selfHeartbeat: SelfHeartbeatHealthUtil.read(value["selfHeartbeat"]),
+          }
+        : {}),
       addressProof: readText(value["addressProof"], 200),
       checkedAt: readText(value["checkedAt"], 100) || "",
     };

@@ -112,6 +112,7 @@ Everything else reaches out only when you turn it on, and each has a page that n
 | `oneuptime.com` | Activating an Enterprise license online | [Enterprise Edition](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Certificates OneUptime orders itself: for your install's address with `PROVISION_SSL=true` (`ssl.provision` in the Helm chart), and for status pages' own domains | [Status page certificates](/docs/status-pages/branding-and-domains#ssl-certificates) |
 | ClamAV's signature updates, from `database.clamav.net` | Malware scanning of the files people send, once you turn on the ClamAV bundled with OneUptime | [Malware scanning](/docs/forms/sharing-and-security#malware-scanning) |
+| The heartbeat URL you set, such as an Incoming Request monitor's on OneUptime Cloud | Telling someone outside OneUptime when it, its databases or its workers stop | [Watch OneUptime from outside](/docs/installation/docker-compose#watch-oneuptime-from-outside) |
 
 Connections the other way - SendGrid delivering inbound email, Slack and Microsoft Teams calling back - need the ingress to be reachable from the internet. Which private addresses the app and the probes may reach is up to you: see [Private Network Access](/docs/self-hosted/private-network-access).
 

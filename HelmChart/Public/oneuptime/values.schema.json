@@ -4158,6 +4158,18 @@
             },
             "additionalProperties": false
         },
+        "selfMonitoring": {
+            "type": "object",
+            "properties": {
+                "heartbeatUrl": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                }
+            },
+            "additionalProperties": false
+        },
         "trustedProxyHops": {
             "type": "integer",
             "minimum": 0

@@ -2281,6 +2281,16 @@ updateCheck:
 instanceCheckIn:
   disabled: false
 
+# A URL this installation calls every minute while it is well: PostgreSQL,
+# ClickHouse and Valkey answer, and a server takes its background jobs. Point
+# it at an Incoming Request monitor on OneUptime Cloud or another OneUptime, or
+# at any service that alerts when the calls stop, and someone outside hears
+# when OneUptime, its databases or its workers stop. Each call is a POST of the
+# OneUptime version it runs, nothing else. Leave it empty to make no call.
+# See https://oneuptime.com/docs/installation/kubernetes#watch-oneuptime-from-outside
+selfMonitoring:
+  heartbeatUrl:
+
 # How many reverse proxies that YOU run sit in front of OneUptime and append to
 # the X-Forwarded-For header. This decides which address OneUptime treats as the
 # client for IP allowlists (status pages, public dashboards) and IP rate limits.

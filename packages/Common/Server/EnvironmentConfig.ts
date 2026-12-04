@@ -2063,6 +2063,17 @@ export const DisableInstanceCheckIn: boolean =
   process.env["DISABLE_INSTANCE_CHECK_IN"] === "true";
 
 /*
+ * The URL a worker calls every minute while this OneUptime is well, so that
+ * someone outside it hears when it stops (#12784): an Incoming Request
+ * monitor's on OneUptime Cloud or another OneUptime, or any service that
+ * alerts when the calls stop. Empty: no call is made
+ * (Utils/InstanceHealth/SelfHeartbeat).
+ */
+export const SelfHeartbeatUrl: string = (
+  process.env["SELF_HEARTBEAT_URL"] || ""
+).trim();
+
+/*
  * On-call calendar feeds: the public, token-in-URL .ics endpoints that Google
  * Calendar / Outlook / Apple Calendar poll for on-call shifts
  * (/api/on-call-calendar/{user,schedule,project}/<token>/...).

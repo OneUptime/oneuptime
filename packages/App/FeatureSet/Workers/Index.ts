@@ -382,6 +382,12 @@ import "./Jobs/SecurityAutomaticResponse/AutomaticResponseSweeps";
 import "./Jobs/InstanceHealth/EvaluateClickhouseCapacity";
 import "./Jobs/InstanceHealth/EvaluateInstanceCapacity";
 
+/*
+ * The heartbeat someone outside OneUptime watches (#12784): every minute,
+ * to SELF_HEARTBEAT_URL, while the datastores answer and the queues move.
+ */
+import "./Jobs/InstanceHealth/SendSelfHeartbeat";
+
 // Derived / recording-rule metrics.
 import "./Jobs/Metrics/ComputeRecordingRules";
 
@@ -616,6 +622,7 @@ import "./Jobs/InstanceUpdate/CheckForNewVersion";
  * its global probes stop working, and when they work again (#6879).
  */
 import "./Jobs/ServerAlerts/TellMasterAdmins";
+import { startServerAlertsStandby } from "./Jobs/ServerAlerts/ServerAlertsStandby";
 
 // Tells oneuptime.com once a day which URL and version this install runs.
 import "./Jobs/InstanceCheckIn/CheckIn";
@@ -666,6 +673,14 @@ const WorkersFeatureSet: FeatureSet = {
        * Edition. Like core's cron imports above, this runs in every role.
        */
       await EnterpriseLoader.registerWorkerJobs();
+
+      /*
+       * Master admins' alerts, run by this server itself when no server has
+       * run them from the queues for minutes (#12784): the app's servers
+       * keep telling master admins while no worker takes jobs, under the
+       * job's own lease, so each change is told once.
+       */
+      startServerAlertsStandby();
 
       // attach bull board to the app, gated behind ENABLE_QUEUE_DASHBOARD
       if (EnableQueueDashboard) {
