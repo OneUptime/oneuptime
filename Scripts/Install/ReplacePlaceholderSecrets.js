@@ -40,6 +40,13 @@ const { ok, warn: warnLine, listed } = require("./StartOutput");
  *     presents it on every request, so both pick up a fresh value together;
  *     a shipped value keeps the global Runner off (SeedBundledGlobalRunner)
  *     and never authenticates (RunnerService.findByIdAndKey).
+ *   - ONEUPTIME_SETUP_TOKEN: what the sign-up that creates a new server's
+ *     first account, its admin, must hold (#12837,
+ *     Common/Server/Utils/FirstAdmin/FirstAdminSetupToken). npm start prints
+ *     the sign-up link that holds it (Tests/Scripts/status-check.sh). Nothing
+ *     is stored from it, and a server that has an account does not use it.
+ *     The server never takes a shipped value as its token: it uses one of
+ *     its own, and writes the link that holds it to the app's log.
  *   - CLICKHOUSE_PASSWORD and VALKEY_PASSWORD, below: the passwords of the
  *     ClickHouse and Valkey that Docker Compose runs.
  */
@@ -49,6 +56,7 @@ const GENERATED_SECRETS = [
   "GLOBAL_PROBE_1_KEY",
   "GLOBAL_PROBE_2_KEY",
   "GLOBAL_RUNNER_KEY",
+  "ONEUPTIME_SETUP_TOKEN",
 ];
 
 /*

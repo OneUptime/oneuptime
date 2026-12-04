@@ -210,6 +210,19 @@ x-common-runtime-variables: &common-runtime-variables
 
   ENCRYPTION_SECRET: ${ENCRYPTION_SECRET}
 
+  # A new server's first account, its admin (#12837): only a sign-up that
+  # holds ONEUPTIME_SETUP_TOKEN creates it, or the app as it starts, from
+  # ONEUPTIME_FIRST_ADMIN_*. Every container that checks the token or prints
+  # the link holding it takes the same one. Defaulted so a config.env without
+  # them starts: the app then writes its own link to its log.
+  ONEUPTIME_SETUP_TOKEN: ${ONEUPTIME_SETUP_TOKEN:-}
+  ONEUPTIME_FIRST_ADMIN_EMAIL: ${ONEUPTIME_FIRST_ADMIN_EMAIL:-}
+  ONEUPTIME_FIRST_ADMIN_PASSWORD: ${ONEUPTIME_FIRST_ADMIN_PASSWORD:-}
+  ONEUPTIME_FIRST_ADMIN_NAME: ${ONEUPTIME_FIRST_ADMIN_NAME:-}
+  # Sign-up turned off from a new server's first start. Admin Dashboard >
+  # Settings > Authentication decides from then on.
+  DISABLE_SIGNUP: ${DISABLE_SIGNUP:-false}
+
   BILLING_PRIVATE_KEY: ${BILLING_PRIVATE_KEY}
   BILLING_PUBLIC_KEY: ${BILLING_PUBLIC_KEY}
   BILLING_ENABLED: ${BILLING_ENABLED}
@@ -1085,6 +1098,9 @@ services:
       E2E_TEST_REGISTERED_USER_PASSWORD: ${E2E_TEST_REGISTERED_USER_PASSWORD}
       E2E_TEST_STATUS_PAGE_URL: ${E2E_TEST_STATUS_PAGE_URL}
       E2E_TESTS_FAILED_WEBHOOK_URL: ${E2E_TESTS_FAILED_WEBHOOK_URL}
+      # The stack's setup token: the suites' sign-ups carry it, so a fresh
+      # stack's first one creates its admin (packages/E2E/Config.ts, #12837).
+      ONEUPTIME_SETUP_TOKEN: ${ONEUPTIME_SETUP_TOKEN:-}
       # "<current>/<total>" runs one shard of the default suite (see
       # packages/E2E/Sharding/Sharding.ts). The release workflows set it per
       # job; empty, the whole suite runs.
