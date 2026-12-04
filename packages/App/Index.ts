@@ -41,6 +41,7 @@ import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import { Datastore } from "Common/Server/Infrastructure/DatastoreWait";
 import InstanceEncryptionKeyCheckService from "Common/Server/Services/InstanceEncryptionKeyCheckService";
 import InstanceTokenSigningKeyService from "Common/Server/Services/InstanceTokenSigningKeyService";
+import InstanceVapidKeyService from "Common/Server/Services/InstanceVapidKeyService";
 import Queue from "Common/Server/Infrastructure/Queue";
 import QueueHandover from "Common/Server/Infrastructure/QueueHandover";
 import Redis from "Common/Server/Infrastructure/Redis";
@@ -242,6 +243,15 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * and it refuses a token signed with it.
      */
     await InstanceTokenSigningKeyService.loadTokenSigningKey();
+
+    /*
+     * Before anything pushes to a browser or serves env.js: an installation
+     * whose environment sets neither VAPID key pushes to browsers with a key
+     * pair of its own, kept in Postgres and shared by every app and worker
+     * process (VapidKeys, #12843). Never stops the boot: without a pair,
+     * browser push is off and the setup checklist says so.
+     */
+    await InstanceVapidKeyService.loadVapidKeys();
 
     /*
      * An installation whose ONEUPTIME_SECRET is unset or a value the

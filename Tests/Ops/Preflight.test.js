@@ -2781,6 +2781,7 @@ describe("run as a script", () => {
       "ConfigSettings.js",
       "MergeEnvTemplate.js",
       "ConfigFileAccess.js",
+      "VapidKeys.js",
     ]) {
       fs.copyFileSync(
         path.join(REPO_ROOT, "Scripts", "Install", file),

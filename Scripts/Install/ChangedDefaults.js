@@ -106,6 +106,15 @@ const CHANGED_DEFAULTS = [
     saidBy:
       "LogLevel.js logLevelFindings: LOG_LEVEL at ERROR, and what it keeps out of the logs",
   },
+  // #12843: every server told push services OneUptime's support desk ran it.
+  {
+    key: "VAPID_SUBJECT",
+    oldShipped: ["mailto:support@oneuptime.com"],
+    newDefault: "",
+    lastShippedIn: "18.4.0",
+    why: "the push services that deliver browser notifications are given this server's own address, https:// and HOST, to reach you on, not OneUptime's support desk",
+    migrate: "auto",
+  },
   {
     key: "DATABASE_BACKUP_PASSWORD",
     oldShipped: ["${DATABASE_PASSWORD}"],

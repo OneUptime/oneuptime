@@ -71,6 +71,16 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 18.4.0)** — **Browser notifications work without keys
+  you make.** With `vapid.publicKey` and `vapid.privateKey` empty, as the
+  chart ships them, OneUptime makes a VAPID key pair on its first start and
+  keeps it in Postgres, the private key encrypted, so people can register
+  their browsers for notifications with no `npx web-push` step. A pair set in
+  your values keeps winning. `vapid.subject` is now empty by default, which
+  means `https://` and `host`, where it was OneUptime's own
+  `mailto:support@oneuptime.com`; a subject you set stays. See
+  [Web push notifications](configuration.md#web-push-notifications).
+
 - **Unreleased (after 18.3.0)** — **Session replay is off unless you turn it
   on.** The chart had no session replay values, so a Helm install ran with
   replay on, while Docker Compose ships it off. Both are off now: recordings

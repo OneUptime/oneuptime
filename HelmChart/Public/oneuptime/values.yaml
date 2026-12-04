@@ -2282,12 +2282,18 @@ outboundConnections:
   # logs the reason.
   blockPrivateNetwork: false
 
-# VAPID Configuration for Web Push Notifications
-# Generate VAPID keys using: npx web-push generate-vapid-keys
+# VAPID Configuration for Web Push Notifications: the key pair browsers
+# subscribe to notifications with. With publicKey and privateKey both empty,
+# OneUptime makes a pair of its own on its first start and keeps it in
+# Postgres, the private key encrypted, across restarts and upgrades. To use a
+# pair of your own, set both. Keep the pair: a browser registered with one gets
+# no notification signed with another.
 vapid:
   publicKey:
   privateKey:
-  subject: mailto:support@oneuptime.com
+  # Where the browsers' push services can reach you: an https:// address, or
+  # mailto: and an email address. Empty means https:// and host.
+  subject: ""
   # Read the private key from a Secret you manage instead of privateKey, to
   # keep it out of these values (Helm stores them with every revision). Create
   # it in the release's namespace:

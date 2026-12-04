@@ -19,6 +19,7 @@ import {
 import { toInlineScriptJson } from "../../Utils/InlineScriptJson";
 import { getServerInstallKind } from "./ServerSetup/ServerInstallKind";
 import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../Types/InstallationHealth/InstallKindWords";
+import VapidKeys, { VAPID_PUBLIC_KEY_SETTING } from "./VapidKeys";
 
 export const FRONTEND_ENVIRONMENT_CACHE_CONTROL: string =
   "private, no-store, no-cache, must-revalidate";
@@ -71,6 +72,20 @@ export const getFrontendEnvironmentVariables: (
     isEnterpriseEditionExpected && !isEnterpriseEditionLoaded
       ? "true"
       : "false";
+
+  /*
+   * The public key browsers subscribe to push with (#12843): of the pair the
+   * server pushes with - VAPID_PUBLIC_KEY with VAPID_PRIVATE_KEY, or the
+   * installation's own when neither is set - and none when there is no
+   * pair, so the Dashboard never registers a browser nothing is pushed to.
+   */
+  const vapidPublicKey: string | null = VapidKeys.getPublicKey();
+
+  if (vapidPublicKey) {
+    frontendEnv[VAPID_PUBLIC_KEY_SETTING] = vapidPublicKey;
+  } else {
+    delete frontendEnv[VAPID_PUBLIC_KEY_SETTING];
+  }
 
   /*
    * How the installation names and shows itself, only when the enterprise

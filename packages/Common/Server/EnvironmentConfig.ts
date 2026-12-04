@@ -2781,8 +2781,13 @@ export const VapidPublicKey: string | undefined =
 export const VapidPrivateKey: string | undefined =
   process.env["VAPID_PRIVATE_KEY"]?.trim() || undefined;
 
+/*
+ * Who a browser's push service can reach about this server's pushes
+ * (#12843): VAPID_SUBJECT, or this server's own address - never OneUptime's
+ * support desk, which it was for every server.
+ */
 export const VapidSubject: string =
-  process.env["VAPID_SUBJECT"] || "mailto:support@oneuptime.com";
+  process.env["VAPID_SUBJECT"]?.trim() || `https://${Host || "localhost"}`;
 
 export const ExpoAccessToken: string | undefined =
   process.env["EXPO_ACCESS_TOKEN"] || undefined;
