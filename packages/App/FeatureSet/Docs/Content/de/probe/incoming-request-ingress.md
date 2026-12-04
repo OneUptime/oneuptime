@@ -52,7 +52,7 @@ Setzen Sie `PROBE_INGRESS_PORT` auf den Port, den der Listener verwenden soll. J
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
@@ -73,7 +73,7 @@ services:
       - ONEUPTIME_URL=https://oneuptime.com
       - PROBE_INGRESS_PORT=3875
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 
 Ohne `network_mode: host` veröffentlichen Sie den Port unter `ports:` als `"3875:3875"`.

@@ -55,10 +55,11 @@ Cada instância do OneUptime fornece o script de instalação da própria versã
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
   -d oneuptime/probe:release
 ```
 @tab Docker Compose
@@ -71,8 +72,9 @@ services:
       - PROBE_KEY=<probe-key>
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 
 Depois inicie-a com `docker compose up -d`.
@@ -119,6 +121,8 @@ ONEUPTIME_URL=https://oneuptime.com \
 :::
 
 A rede do host (`--network host`, `network_mode: host`) permite que a sonda use a própria rede do host, IPv6 incluído. Leia [Monitorar destinos IPv6](#monitorar-destinos-ipv6) antes de executá-la sem a rede do host.
+
+Each setup starts the probe again after it crashes and after its host restarts: Docker and Docker Compose with the `unless-stopped` restart policy, which the install script sets too, and Kubernetes with its Deployment. A probe started with an older command, without `--restart`, stays stopped after a reboot: give it the policy with `docker update --restart unless-stopped oneuptime-probe`.
 
 Sem a rede do host, como no Deployment do Kubernetes acima ou com Docker em uma rede bridge, as verificações da sonda saem da máquina pelo endereço do próprio host, que a sonda não consegue ver de dentro do seu contêiner. `PROBE_HOST_IP_ADDRESSES` informa esse endereço a ela, para que [Eventos de segurança](/docs/telemetry/security-events) reconheça as consultas, descobertas e verificações de monitores da sonda como trabalho dela. O Deployment do Kubernetes o define a partir de `status.hostIPs`, que contém os dois endereços de um nó dual-stack; no Kubernetes anterior à 1.29, use `status.hostIP`. Em uma rede bridge do Docker, informe você mesmo o endereço do host, por exemplo `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`.
 
@@ -198,10 +202,11 @@ Escreva o endereço de um proxy como `http://proxy.example.com:8080`, ou `http:/
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
   -e HTTP_PROXY_URL=http://proxy.example.com:8080 \
   -e HTTPS_PROXY_URL=http://proxy.example.com:8080 \
   -e NO_PROXY=localhost,.internal.example.com \
@@ -217,11 +222,12 @@ services:
       - PROBE_KEY=<probe-key>
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
       - HTTP_PROXY_URL=http://proxy.example.com:8080
       - HTTPS_PROXY_URL=http://proxy.example.com:8080
       - NO_PROXY=localhost,.internal.example.com
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml title="oneuptime-probe.yaml"
@@ -312,7 +318,7 @@ Se você não pode usar a rede do host, conecte a sonda a uma rede Docker com IP
 
 ```bash
 docker network create --ipv6 oneuptime-probe-ipv6
-docker run --name oneuptime-probe --network oneuptime-probe-ipv6 -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:release
+docker run --name oneuptime-probe --network oneuptime-probe-ipv6 --restart unless-stopped -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:release
 ```
 
 O Docker Engine 27 e posteriores escolhem uma sub-rede IPv6 para a rede e mascaram o IPv6 de saída da sonda atrás do endereço do host. Versões mais antigas precisam de uma sub-rede IPv6 explícita (por exemplo `docker network create --ipv6 --subnet fd00:0:0:1::/64 oneuptime-probe-ipv6`) e de `"ip6tables": true` com `"experimental": true` em `/etc/docker/daemon.json`. Com Docker Compose, remova `network_mode: host` e defina `enable_ipv6: true` na rede da sonda.
@@ -480,8 +486,16 @@ Enquanto ela está atrasada com seus dispositivos, a página dela diz quantos co
 
 ### Outros problemas
 
-:::details A sonda para logo depois de iniciar
-O log dela diz o que falta: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` ou `PROBE_ID is not set`. Quando as três estão definidas mas o ID e a chave não correspondem a nenhuma sonda, a sonda tenta 10 vezes, com 30 segundos de intervalo, e então para com `Unable to register probe after 10 attempts`. Copie o ID e a chave de novo com **Mostrar ID e chave**.
+:::details The probe stops right after it starts
+Its log names what is missing: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`, or `PROBE_ID is not set`. When all three are set but the ID and key do not match a probe, OneUptime refuses them and the probe stops at once, with OneUptime's answer in its log: `No probe has this ID and key`. Copy the ID and key again with **Show ID and Key**.
+:::
+
+:::details The probe started while OneUptime could not be reached
+It keeps trying, and connects as soon as OneUptime answers: 30 seconds after the first failure, then twice as long after each one, up to every 5 minutes. Each failure is logged with what went wrong and when the probe tries again, starting `Failed to register probe`. Until it connects, `/status/ready` answers that it is not registered yet.
+:::
+
+:::details The probe is Disconnected after its host restarted
+It was started without a restart policy, so it stayed stopped. Start it with `docker start oneuptime-probe`, then give it the policy with `docker update --restart unless-stopped oneuptime-probe`, so that it starts by itself after the next restart.
 :::
 
 :::details A sonda funcionava até alguém redefinir a chave dela

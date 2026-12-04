@@ -55,10 +55,11 @@ sequenceDiagram
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
   -d oneuptime/probe:release
 ```
 @tab Docker Compose
@@ -71,8 +72,9 @@ services:
       - PROBE_KEY=<probe-key>
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 
 سپس آن را با `docker compose up -d` راه بیندازید.
@@ -119,6 +121,8 @@ ONEUPTIME_URL=https://oneuptime.com \
 :::
 
 شبکهٔ میزبان (`--network host`، `network_mode: host`) به پراب امکان می‌دهد از شبکهٔ خود میزبان، از جمله IPv6، استفاده کند. پیش از اجرای آن بدون شبکهٔ میزبان، [پایش مقصدهای IPv6](#پایش-مقصدهای-ipv6) را بخوانید.
+
+Each setup starts the probe again after it crashes and after its host restarts: Docker and Docker Compose with the `unless-stopped` restart policy, which the install script sets too, and Kubernetes with its Deployment. A probe started with an older command, without `--restart`, stays stopped after a reboot: give it the policy with `docker update --restart unless-stopped oneuptime-probe`.
 
 بدون شبکهٔ میزبان، مانند Deployment کوبرنتیز بالا یا Docker روی یک شبکهٔ bridge، بررسی‌های پراب از نشانی خود میزبان از دستگاه بیرون می‌روند، نشانی‌ای که پراب از درون کانتینرش نمی‌بیند. `PROBE_HOST_IP_ADDRESSES` آن نشانی را به پراب می‌گوید تا [رویدادهای امنیتی](/docs/telemetry/security-events) نظرسنجی‌ها، کشف‌ها و بررسی‌های مانیتور پراب را کار خود آن بشناسد. Deployment کوبرنتیز آن را از `status.hostIPs` می‌گیرد که هر دو نشانی یک گرهٔ دوپشته‌ای را دارد؛ در کوبرنتیز قدیمی‌تر از 1.29 از `status.hostIP` استفاده کنید. روی یک شبکهٔ bridge در Docker، نشانی میزبان را خودتان بدهید، مانند `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`.
 
@@ -198,10 +202,11 @@ OneUptime همچنین نشانی‌ای را که پراب از آن اعلام
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
   -e HTTP_PROXY_URL=http://proxy.example.com:8080 \
   -e HTTPS_PROXY_URL=http://proxy.example.com:8080 \
   -e NO_PROXY=localhost,.internal.example.com \
@@ -217,11 +222,12 @@ services:
       - PROBE_KEY=<probe-key>
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
       - HTTP_PROXY_URL=http://proxy.example.com:8080
       - HTTPS_PROXY_URL=http://proxy.example.com:8080
       - NO_PROXY=localhost,.internal.example.com
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml title="oneuptime-probe.yaml"
@@ -312,7 +318,7 @@ This probe cannot send IPv6 traffic (ping6: connect: Cannot assign requested add
 
 ```bash
 docker network create --ipv6 oneuptime-probe-ipv6
-docker run --name oneuptime-probe --network oneuptime-probe-ipv6 -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:release
+docker run --name oneuptime-probe --network oneuptime-probe-ipv6 --restart unless-stopped -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:release
 ```
 
 Docker Engine ۲۷ و نسخه‌های بعدی یک زیرشبکهٔ IPv6 برای شبکه برمی‌گزینند و IPv6 خروجی پراب را پشت نشانی میزبان masquerade می‌کنند. نسخه‌های قدیمی‌تر به یک زیرشبکهٔ IPv6 صریح (برای نمونه `docker network create --ipv6 --subnet fd00:0:0:1::/64 oneuptime-probe-ipv6`) و `"ip6tables": true` همراه با `"experimental": true` در `/etc/docker/daemon.json` نیاز دارند. با Docker Compose، `network_mode: host` را بردارید و `enable_ipv6: true` را روی شبکهٔ پراب بگذارید.
@@ -480,8 +486,16 @@ Docker Engine ۲۷ و نسخه‌های بعدی یک زیرشبکهٔ IPv6 بر
 
 ### مشکل‌های دیگر
 
-:::details پراب درست پس از راه‌اندازی متوقف می‌شود
-لاگش می‌گوید چه چیزی کم است: `PROBE_KEY is not set`، `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` یا `PROBE_ID is not set`. وقتی هر سه تنظیم شده‌اند اما شناسه و کلید با هیچ پرابی جور نیستند، پراب ۱۰ بار با فاصلهٔ ۳۰ ثانیه تلاش می‌کند، سپس با `Unable to register probe after 10 attempts` متوقف می‌شود. شناسه و کلید را دوباره با **نمایش شناسه و کلید** کپی کنید.
+:::details The probe stops right after it starts
+Its log names what is missing: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`, or `PROBE_ID is not set`. When all three are set but the ID and key do not match a probe, OneUptime refuses them and the probe stops at once, with OneUptime's answer in its log: `No probe has this ID and key`. Copy the ID and key again with **Show ID and Key**.
+:::
+
+:::details The probe started while OneUptime could not be reached
+It keeps trying, and connects as soon as OneUptime answers: 30 seconds after the first failure, then twice as long after each one, up to every 5 minutes. Each failure is logged with what went wrong and when the probe tries again, starting `Failed to register probe`. Until it connects, `/status/ready` answers that it is not registered yet.
+:::
+
+:::details The probe is Disconnected after its host restarted
+It was started without a restart policy, so it stayed stopped. Start it with `docker start oneuptime-probe`, then give it the policy with `docker update --restart unless-stopped oneuptime-probe`, so that it starts by itself after the next restart.
 :::
 
 :::details پراب کار می‌کرد تا کسی کلیدش را بازنشانی کرد

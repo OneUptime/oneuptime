@@ -100,10 +100,11 @@ describe("the custom probe setup card", () => {
 
     expect(firstCommand).not.toBeNull();
     expect(firstCommand!.textContent?.trim().split("\n")).toEqual([
-      "docker run --name oneuptime-probe --network host \\",
+      "docker run --name oneuptime-probe --network host --restart unless-stopped \\",
       `  -e PROBE_KEY=${PROBE_KEY} \\`,
       `  -e PROBE_ID=${PROBE_ID.toString()} \\`,
       `  -e ONEUPTIME_URL=${HTTP_PROTOCOL}${HOST} \\`,
+      "  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \\",
       "  -d oneuptime/probe:release",
     ]);
   });

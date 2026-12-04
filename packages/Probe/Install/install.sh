@@ -17,8 +17,16 @@
 #   ONEUPTIME_PROBE_DIR                   install directory (default: ./oneuptime-probe)
 #   PROBE_ALLOW_PRIVATE_NETWORK_MONITORS  set "true" to monitor RFC 1918 / internal
 #                                         targets (default: "false")
-#   PROBE_SYSLOG_RECEIVER_ENABLED         set "false" to disable TCP/UDP 5140 listener
-#   PROBE_NETFLOW_RECEIVER_ENABLED        set "false" to disable UDP 2055/4739/6343 listener
+#   PROBE_SYSLOG_RECEIVER_ENABLED         set "true" to turn on the TCP/UDP 5140 listener
+#                                         (default: "false")
+#   PROBE_NETFLOW_RECEIVER_ENABLED        set "true" to turn on the UDP 2055/4739/6343
+#                                         listener (default: "false")
+#
+# The probe runs on the host's network (network_mode: host), as the docker run
+# command OneUptime shows does: it pings and polls devices on the machine's own
+# network, IPv6 included, and receives the SNMP traps, syslog and flow records
+# those devices send to the machine's address. It restarts after a crash or a
+# reboot of the host (restart: unless-stopped).
 
 set -euo pipefail
 
@@ -105,6 +113,7 @@ cat > "$COMPOSE_FILE" <<'EOF'
 services:
   oneuptime-probe:
     image: oneuptime/probe:${PROBE_IMAGE_TAG:-release}
+    network_mode: host
     restart: unless-stopped
     env_file:
       - ./.env

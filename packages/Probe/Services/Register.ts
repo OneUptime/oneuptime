@@ -14,6 +14,10 @@ import ProbeAPIRequest, {
   getProbeBuildDeclaration,
 } from "../Utils/ProbeAPIRequest";
 import ProbeReadiness from "../Utils/ProbeReadiness";
+import RegistrationRetry, {
+  ProbeRegistrationAnswerError,
+  ProbeRegistrationRefusedError,
+} from "../Utils/RegistrationRetry";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -177,36 +181,47 @@ export default class Register {
       throw shippedKeyRefusal;
     }
 
-    // register probe with 5 retry and 15 seocnd interval between each retry.
+    /*
+     * Until OneUptime answers, however long that takes, so a probe started
+     * while OneUptime is upgraded or away outlives it; but not past a
+     * refusal no retry changes, such as a wrong ID or key: the probe says
+     * OneUptime's words and stops (RegistrationRetry).
+     */
+    let failedAttempts: number = 0;
 
-    let currentRetry: number = 0;
-    let isRegistered: boolean = false;
-
-    const maxRetry: number = 10;
-
-    const retryIntervalInSeconds: number = 30;
-
-    while (currentRetry < maxRetry) {
+    for (;;) {
       try {
-        logger.debug(`Registering probe. Attempt: ${currentRetry + 1}`);
+        logger.debug(`Registering probe. Attempt: ${failedAttempts + 1}`);
         await Register._registerProbe();
         logger.debug(`Probe registered successfully.`);
-        isRegistered = true;
-        break;
+        return;
       } catch (error) {
-        logger.error(
-          `Failed to register probe. Retrying after ${retryIntervalInSeconds} seconds...`,
-        );
-        logger.error(error);
-        currentRetry++;
-        await Sleep.sleep(retryIntervalInSeconds * 1000);
-      }
-    }
+        const refusal: ProbeRegistrationRefusedError | null =
+          RegistrationRetry.getRefusal(error);
 
-    if (!isRegistered) {
-      throw new Error(
-        `Unable to register probe after ${maxRetry} attempts. Check PROBE_KEY / REGISTER_PROBE_KEY / connectivity to ${PROBE_INGEST_URL.toString()}.`,
-      );
+        if (refusal) {
+          logger.error(refusal.message);
+          throw refusal;
+        }
+
+        failedAttempts++;
+
+        const waitMs: number = RegistrationRetry.getWaitMs({
+          failedAttempts: failedAttempts,
+          error: error,
+        });
+
+        logger.error(
+          RegistrationRetry.describeRetry({
+            failedAttempts: failedAttempts,
+            error: error,
+            waitMs: waitMs,
+            url: PROBE_INGEST_URL.toString(),
+          }),
+        );
+
+        await Sleep.sleep(waitMs);
+      }
     }
   }
 
@@ -238,7 +253,13 @@ export default class Register {
             ? result.message || JSON.stringify(result.data || {})
             : "Unknown registration error";
 
-        throw new Error(`Probe registration failed: ${errorMessage}`);
+        throw new ProbeRegistrationAnswerError({
+          statusCode: result.statusCode,
+          headers: result.headers,
+          serverMessage:
+            result instanceof HTTPErrorResponse ? result.statedMessage : "",
+          message: `Probe registration failed: ${errorMessage}`,
+        });
       }
 
       logger.debug("Probe Registered");
@@ -287,7 +308,15 @@ export default class Register {
             ? aliveResult.message || JSON.stringify(aliveResult.data || {})
             : "Unknown alive validation error";
 
-        throw new Error(`Probe validation failed: ${errorMessage}`);
+        throw new ProbeRegistrationAnswerError({
+          statusCode: aliveResult.statusCode,
+          headers: aliveResult.headers,
+          serverMessage:
+            aliveResult instanceof HTTPErrorResponse
+              ? aliveResult.statedMessage
+              : "",
+          message: `Probe validation failed: ${errorMessage}`,
+        });
       }
 
       LocalCache.setString("PROBE", "PROBE_ID", PROBE_ID.toString() as string);

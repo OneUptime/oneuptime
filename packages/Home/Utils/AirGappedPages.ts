@@ -1015,7 +1015,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
         ariaLabel: "Run a probe from your own registry",
         language: "bash",
         text: [
-          "docker run --name oneuptime-probe --network host \\",
+          "docker run --name oneuptime-probe --network host --restart unless-stopped \\",
           "  -e PROBE_KEY=<probe-key> \\",
           "  -e PROBE_ID=<probe-id> \\",
           "  -e ONEUPTIME_URL=https://oneuptime.example.com \\",
@@ -2373,7 +2373,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
           "      - PROBE_ID=<probe-id>",
           "      - ONEUPTIME_URL=https://oneuptime.example.com",
           "    network_mode: host",
-          "    restart: always",
+          "    restart: unless-stopped",
         ].join("\n"),
         separator: ": ",
       },

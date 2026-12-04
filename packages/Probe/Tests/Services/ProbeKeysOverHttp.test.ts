@@ -39,11 +39,27 @@ import {
 import { AddressInfo } from "net";
 import util from "util";
 
+/*
+ * Sleeps are not waited. A probe that gets no answer keeps trying to
+ * register for as long as it takes (#12959), so a test that wants the
+ * attempt and not the wait stops it at its first wait of this long.
+ */
+const mockSleep: { stopAtWaitsOfMs: number | null } = {
+  stopAtWaitsOfMs: null,
+};
+
 jest.mock("Common/Types/Sleep", () => {
   return {
     __esModule: true,
     default: {
-      sleep: async (): Promise<void> => {},
+      sleep: async (ms: number): Promise<void> => {
+        if (
+          mockSleep.stopAtWaitsOfMs !== null &&
+          ms >= mockSleep.stopAtWaitsOfMs
+        ) {
+          throw new Error(`Stopped at a wait of ${ms} ms`);
+        }
+      },
     },
   };
 });
@@ -602,9 +618,16 @@ describe.each([
         registerProbeKey: REGISTER_PROBE_KEY,
       });
 
-      await expect(probe.Register.registerProbe()).rejects.toThrow(
-        "Unable to register probe",
-      );
+      // It tries again after a wait, for as long as it takes: stopped there.
+      mockSleep.stopAtWaitsOfMs = 30 * 1000;
+
+      try {
+        await expect(probe.Register.registerProbe()).rejects.toThrow(
+          "Stopped at a wait of 30000 ms",
+        );
+      } finally {
+        mockSleep.stopAtWaitsOfMs = null;
+      }
 
       // The failure is logged, with where the request went.
       expect(printed.join("\n")).toContain("Failed to register probe");

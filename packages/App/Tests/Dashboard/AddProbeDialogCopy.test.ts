@@ -92,12 +92,33 @@ describe("the command the run step prints", () => {
 
   test("names the probe, its key and the server, one option per line", () => {
     expect(command.split("\n")).toEqual([
-      "docker run --name oneuptime-probe --network host \\",
+      "docker run --name oneuptime-probe --network host --restart unless-stopped \\",
       "  -e PROBE_KEY=c0ffee00-1111-4222-8333-444455556666 \\",
       "  -e PROBE_ID=c5d2e7d0-7f7b-4b6e-9a1e-2d1e8d6d9b10 \\",
       "  -e ONEUPTIME_URL=https://oneuptime.example.com \\",
+      "  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \\",
       "  -d oneuptime/probe:release",
     ]);
+  });
+
+  /*
+   * A probe started without a restart policy stayed stopped after its host
+   * rebooted or it crashed (#12959). Every way to run one restarts it:
+   * ProbeInstallRecipes.
+   */
+  test("restarts the probe after a crash or a reboot, unless someone stops it", () => {
+    expect(command.split("\n")[0]).toContain("--restart unless-stopped");
+  });
+
+  /*
+   * Most custom probes are run to check internal addresses, which a probe
+   * refuses until whoever runs it says so: the choice is in the command,
+   * at the probe's own default, as install.sh writes it.
+   */
+  test("offers the private-network choice, off as the probe's default is", () => {
+    expect(command).toContain(
+      "  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \\",
+    );
   });
 
   /*
