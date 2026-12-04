@@ -164,6 +164,30 @@ export function readAwsError(response: CloudHttpResponse): {
   return { code: type ? bareCode(type) : null, message };
 }
 
+// Text as one sentence: ended with a period, unless it already ends one.
+function asSentence(text: string): string {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
+/*
+ * What an answer the agent cannot read was, when its Content-Type says it
+ * is not the format asked for: " (it answered application/json)".
+ */
+function describeOtherFormat(
+  response: CloudHttpResponse,
+  expected: "xml" | "json",
+): string {
+  if (response.truncated) {
+    return " (the answer is too large)";
+  }
+
+  const type: string = shortenCloudText(
+    (response.headers["content-type"] || "").split(";")[0] || "",
+  ).toLowerCase();
+
+  return type && !type.includes(expected) ? ` (it answered ${type})` : "";
+}
+
 export interface AwsCallNames {
   // The IAM action the call needs: "ecs:UpdateService".
   permission: string;
@@ -224,9 +248,10 @@ export class AwsClient {
       throw new CloudApiError({
         status: response.status,
         code: null,
-        description: `AWS answered ${data.permission}, but not with XML the agent can read${
-          response.truncated ? " (the answer is too large)" : ""
-        }.`,
+        description: `AWS answered ${data.permission}, but not with XML the agent can read${describeOtherFormat(
+          response,
+          "xml",
+        )}.`,
         isAccessDenied: false,
       });
     }
@@ -314,9 +339,10 @@ export class AwsClient {
       throw new CloudApiError({
         status: response.status,
         code: null,
-        description: `AWS answered ${permission}, but not with JSON the agent can read${
-          response.truncated ? " (the answer is too large)" : ""
-        }.`,
+        description: `AWS answered ${permission}, but not with JSON the agent can read${describeOtherFormat(
+          response,
+          "json",
+        )}.`,
         isAccessDenied: false,
       });
     }
@@ -396,9 +422,12 @@ export class AwsClient {
       readAwsError(response);
     const said: string = shortenCloudText(error.message);
     const code: string | null = error.code;
-    const head: string = `AWS refused ${permission} (HTTP ${response.status}${
-      code ? ` ${code}` : ""
-    })${said ? `: ${said}` : ""}`;
+    // One sentence, whether AWS ended its message with a period (STS often does) or not.
+    const head: string = asSentence(
+      `AWS refused ${permission} (HTTP ${response.status}${
+        code ? ` ${code}` : ""
+      })${said ? `: ${said}` : ""}`,
+    );
     const isRedirect: boolean = response.status >= 300 && response.status < 400;
     const isAccessDenied: boolean =
       (code !== null && ACCESS_DENIED_CODES.includes(code)) ||
@@ -418,7 +447,7 @@ export class AwsClient {
       return new CloudApiError({
         status: response.status,
         code,
-        description: `${head}. AWS did not accept the credentials of ${this.options.identityName}: they may have expired, or the agent's clock may be off.`,
+        description: `${head} AWS did not accept the credentials of ${this.options.identityName}: they may have expired, or the agent's clock may be off.`,
         isAccessDenied: false,
       });
     }
@@ -427,8 +456,8 @@ export class AwsClient {
       status: response.status,
       code,
       description: isAccessDenied
-        ? `${head}. ${this.options.describeMissingPermission(permission)}`
-        : `${head}.`,
+        ? `${head} ${this.options.describeMissingPermission(permission)}`
+        : head,
       isAccessDenied,
     });
   }
