@@ -30,6 +30,10 @@ import React, { FunctionComponent, ReactElement } from "react";
  *     row and in Settings > Emails, and every other email still goes out.
  *     It goes once an email goes out through the same settings again - a
  *     real one, or a test, which takes the same way to the mail service;
+ *   - the server's own SMS, calls or push fail (#12938), since when and
+ *     what the provider said: every on-call page by that channel fails,
+ *     the channels that wake people at night. Never one recipient's
+ *     refusal (#12941), and never while the channel is not set up;
  *   - the server's global probes have all stopped reporting, so monitors
  *     that run on them are not checked.
  *
@@ -37,7 +41,7 @@ import React, { FunctionComponent, ReactElement } from "react";
  * one of the few things a banner is for (NoAlwaysOnInfoBannersGuard lists
  * it): an exception the reader must act on, drawn only while it lasts, and
  * gone by itself once email is set up and sends, or a probe reports. Email
- * comes first: one banner at a time.
+ * comes first, then SMS, calls and push: one banner at a time.
  *
  * Nobody else sees it (GET /global-config/sending-status answers master
  * admins only): a project's owners read why an email was not sent in their
@@ -48,14 +52,20 @@ import React, { FunctionComponent, ReactElement } from "react";
 export enum ServerSendingAlertKind {
   EmailNotSetUp = "email-not-set-up",
   EmailFailing = "email-failing",
+  // The server's own SMS, calls or push, set up and failing (#12938).
+  SmsFailing = "sms-failing",
+  CallFailing = "call-failing",
+  PushFailing = "push-failing",
   GlobalProbesSilent = "global-probes-silent",
 }
 
 export interface ServerSendingAlert {
   kind: ServerSendingAlertKind;
-  // Email failing: since when, and why, as the server words it.
+  // A channel failing: since when, and why, as the server words it.
   failingSince?: string | null | undefined;
   lastFailure?: string | null | undefined;
+  // What it sent was not delivered (#12936), rather than not sent.
+  isUndelivered?: boolean | undefined;
 }
 
 export const SERVER_SENDING_ALERT_COPY: {
@@ -70,6 +80,19 @@ export const SERVER_SENDING_ALERT_COPY: {
   probesSilentTitle: string;
   probesSilentDescription: string;
   seeGlobalProbes: string;
+  smsFailingTitle: string;
+  smsFailingDescription: string;
+  smsUndeliveredDescription: string;
+  callFailingTitle: string;
+  callFailingDescription: string;
+  callUndeliveredDescription: string;
+  pushFailingTitle: string;
+  pushFailingDescription: string;
+  pushUndeliveredDescription: string;
+  twilioSaid: string;
+  pushServiceSaid: string;
+  checkCallAndSmsSettings: string;
+  checkPushSettings: string;
 } = {
   emailNotSetUpTitle: translationKey("Email is not set up"),
   emailNotSetUpDescription: translationKey(
@@ -90,11 +113,56 @@ export const SERVER_SENDING_ALERT_COPY: {
     "Monitors that run on global probes are not being checked.",
   ),
   seeGlobalProbes: translationKey("See global probes"),
+  smsFailingTitle: translationKey("SMS is failing"),
+  smsFailingDescription: translationKey(
+    "No SMS has gone out through this server's Twilio account since {{time}}.",
+  ),
+  smsUndeliveredDescription: translationKey(
+    "SMS this server sent have not been delivered since {{time}}.",
+  ),
+  callFailingTitle: translationKey("Phone calls are failing"),
+  callFailingDescription: translationKey(
+    "No phone call has gone out through this server's Twilio account since {{time}}.",
+  ),
+  callUndeliveredDescription: translationKey(
+    "Phone calls this server made have not reached anyone since {{time}}.",
+  ),
+  pushFailingTitle: translationKey("Push notifications are failing"),
+  pushFailingDescription: translationKey(
+    "No push notification has gone out from this server since {{time}}.",
+  ),
+  pushUndeliveredDescription: translationKey(
+    "Push notifications this server sent have not been delivered since {{time}}.",
+  ),
+  twilioSaid: translationKey("Twilio said: {{reason}}"),
+  pushServiceSaid: translationKey("The push service said: {{reason}}"),
+  checkCallAndSmsSettings: translationKey("Check call and SMS settings"),
+  checkPushSettings: translationKey("Check push notification settings"),
 };
+
+// The server's own channels that page people, in the order the banner says them (#12938).
+const PAGING_CHANNEL_ALERTS: ReadonlyArray<{
+  channel: ServerSendingChannel;
+  kind: ServerSendingAlertKind;
+}> = [
+  {
+    channel: ServerSendingChannel.SMS,
+    kind: ServerSendingAlertKind.SmsFailing,
+  },
+  {
+    channel: ServerSendingChannel.Call,
+    kind: ServerSendingAlertKind.CallFailing,
+  },
+  {
+    channel: ServerSendingChannel.Push,
+    kind: ServerSendingAlertKind.PushFailing,
+  },
+];
 
 /*
  * What the banner says for an answer, or null when it says nothing: email
- * first (not set up, then failing), then the global probes.
+ * first (not set up, then failing), then SMS, calls and push failing
+ * (#12938), then the global probes.
  */
 export const getServerSendingAlert: (
   answer: ServerSendingStatusAnswer | null,
@@ -122,6 +190,20 @@ export const getServerSendingAlert: (
     };
   }
 
+  for (const paging of PAGING_CHANNEL_ALERTS) {
+    const status: ServerChannelStatus | null =
+      ServerSendingStatusUtil.getChannel(answer, paging.channel);
+
+    if (status && status.state === ServerSendingState.Failing) {
+      return {
+        kind: paging.kind,
+        failingSince: status.failingSince,
+        lastFailure: status.lastFailure,
+        ...(status.isUndelivered ? { isUndelivered: true } : {}),
+      };
+    }
+  }
+
   if (ServerSendingStatusUtil.areGlobalProbesSilent(answer.globalProbes)) {
     return { kind: ServerSendingAlertKind.GlobalProbesSilent };
   }
@@ -134,6 +216,13 @@ export interface ComponentProps {
   emailSettingsLink: Route | URL;
   // Where the global probes are listed: the Admin Dashboard's Settings > Probes.
   globalProbesLink: Route | URL;
+  /*
+   * Where SMS and calls, and push, are set up: the Admin Dashboard's
+   * Settings > Call and SMS and Settings > Push Notifications (#12938).
+   * Left out, their banners name no link.
+   */
+  callAndSmsSettingsLink?: Route | URL | undefined;
+  pushSettingsLink?: Route | URL | undefined;
   /*
    * Where the emails that failed are listed, when the page has such a
    * list: the project's Notification Logs, in the Dashboard.
@@ -239,6 +328,64 @@ const ServerSendingTopAlert: FunctionComponent<ComponentProps> = (
             <></>
           )}
         </>
+      );
+      break;
+    }
+    case ServerSendingAlertKind.SmsFailing:
+    case ServerSendingAlertKind.CallFailing:
+    case ServerSendingAlertKind.PushFailing: {
+      const since: string = alert.failingSince
+        ? OneUptimeDate.getDateAsLocalFormattedString(
+            OneUptimeDate.fromString(alert.failingSince),
+          )
+        : "";
+      const isPush: boolean = alert.kind === ServerSendingAlertKind.PushFailing;
+      const isSms: boolean = alert.kind === ServerSendingAlertKind.SmsFailing;
+
+      title = isPush
+        ? SERVER_SENDING_ALERT_COPY.pushFailingTitle
+        : isSms
+          ? SERVER_SENDING_ALERT_COPY.smsFailingTitle
+          : SERVER_SENDING_ALERT_COPY.callFailingTitle;
+
+      const what: string = isPush
+        ? alert.isUndelivered
+          ? SERVER_SENDING_ALERT_COPY.pushUndeliveredDescription
+          : SERVER_SENDING_ALERT_COPY.pushFailingDescription
+        : isSms
+          ? alert.isUndelivered
+            ? SERVER_SENDING_ALERT_COPY.smsUndeliveredDescription
+            : SERVER_SENDING_ALERT_COPY.smsFailingDescription
+          : alert.isUndelivered
+            ? SERVER_SENDING_ALERT_COPY.callUndeliveredDescription
+            : SERVER_SENDING_ALERT_COPY.callFailingDescription;
+
+      description = translator.translateTemplate(what, { time: since });
+
+      // What the provider said, after OneUptime's words (Docs/ux/README.md#errors).
+      if (alert.lastFailure) {
+        description = `${description} ${translator.translateTemplate(
+          isPush
+            ? SERVER_SENDING_ALERT_COPY.pushServiceSaid
+            : SERVER_SENDING_ALERT_COPY.twilioSaid,
+          { reason: alert.lastFailure },
+        )}`;
+      }
+
+      const settingsLink: Route | URL | undefined = isPush
+        ? props.pushSettingsLink
+        : props.callAndSmsSettingsLink;
+
+      action = settingsLink ? (
+        link(
+          settingsLink,
+          isPush
+            ? SERVER_SENDING_ALERT_COPY.checkPushSettings
+            : SERVER_SENDING_ALERT_COPY.checkCallAndSmsSettings,
+          "server-sending-alert-action",
+        )
+      ) : (
+        <></>
       );
       break;
     }

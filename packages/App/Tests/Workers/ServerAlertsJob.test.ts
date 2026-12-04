@@ -1101,3 +1101,79 @@ describe("a custom channel that stops delivering", () => {
     );
   });
 });
+
+/*
+ * #12938: the server's own SMS, calls and push are subjects as email is.
+ * A wrong auth token after SMS has worked is told by push and the Admin
+ * Notification Email - never by SMS - with Twilio's code and what it
+ * means, never Twilio's own words; and once more when an SMS goes out
+ * again.
+ */
+describe("the server's SMS that stops working", () => {
+  function smsFailing(): ServerSendingStatusAnswer {
+    const answer: ServerSendingStatusAnswer = standing();
+
+    answer.channels = answer.channels.map(
+      (status: ServerChannelStatus): ServerChannelStatus => {
+        return status.channel === ServerSendingChannel.SMS
+          ? ({
+              ...status,
+              state: ServerSendingState.Failing,
+              failingSince: later(4).toISOString(),
+              lastFailure: "Authenticate (Twilio error 20003)",
+            } as ServerChannelStatus)
+          : status;
+      },
+    );
+
+    return answer;
+  }
+
+  test("is told by push and the Admin Notification Email, never by SMS, with Twilio's code", async () => {
+    await runAt(NOW, standing());
+    sent = [];
+
+    await runAt(later(5), smsFailing());
+
+    expect(
+      sent.map((one: Sent): string => {
+        return one.channel;
+      }),
+    ).toEqual(["push", "email"]);
+    expect(sent[1]).toMatchObject({ to: "ops@example.test" });
+    expect(sent[1]!.title).toBe("SMS from oneuptime.acme.io stopped working");
+    expect(sent[1]!.text).toContain(
+      "Twilio error 20003: Twilio did not accept the account's credentials.",
+    );
+    expect(sent[1]!.text).not.toContain("Authenticate");
+    expect(
+      (
+        stored.serverAlertState?.[ServerAlertSubject.SMS] as
+          | JSONObject
+          | undefined
+      )?.["told"],
+    ).toBe(ServerAlertCondition.Failing);
+
+    // An SMS goes out again: told once the hour is over, never by SMS.
+    sent = [];
+    await runAt(later(5 + SERVER_ALERT_MIN_INTERVAL_MS / 60000), standing());
+
+    expect(
+      sent.map((one: Sent): string => {
+        return one.channel;
+      }),
+    ).toEqual(["push", "email"]);
+    expect(sent[0]!.title).toBe("SMS from oneuptime.acme.io works again");
+  });
+
+  test("WhatsApp and Telegram that could not be read say nothing of them", async () => {
+    await runAt(NOW, standing());
+
+    expect(
+      stored.serverAlertState?.[ServerAlertSubject.WhatsApp],
+    ).toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledWith(
+      "Could not read where WhatsApp and Telegram stand; master admins are told nothing of them this time.",
+    );
+  });
+});

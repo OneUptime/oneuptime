@@ -106,6 +106,10 @@ function planOf(data: {
 
 const WORKING_STATE: ServerAlertState = {
   [ServerAlertSubject.Email]: told(ServerAlertCondition.Working),
+  // The server's SMS, calls and push, which answer() says work (#12938).
+  [ServerAlertSubject.SMS]: told(ServerAlertCondition.Working),
+  [ServerAlertSubject.Call]: told(ServerAlertCondition.Working),
+  [ServerAlertSubject.Push]: told(ServerAlertCondition.Working),
   [ServerAlertSubject.GlobalProbes]: told(ServerAlertCondition.Working),
 };
 

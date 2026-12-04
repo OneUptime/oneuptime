@@ -22,6 +22,9 @@ import ProbeWorkRefusalsUtil, {
   ProbeWorkRefusal,
   ProbeWorkRefusals,
 } from "../Probe/ProbeWorkRefusals";
+import ServerChannelAlerts, {
+  ServerAlertExtendedChannel,
+} from "./ServerChannelAlerts";
 import ServerSendingStatusUtil, {
   ServerChannelStatus,
   ServerSendingChannel,
@@ -69,11 +72,16 @@ import ServerSendingStatusUtil, {
  *     one whose pages fail, and back (CustomChannelAlerts). A custom
  *     channel is often how a page reaches a phone at all, and its failures
  *     went to the server's log alone.
+ *   - SMS, calls, push, WhatsApp and Telegram (#12938): each of the
+ *     server's own channels that pages people, working -> failing, and
+ *     back (ServerChannelAlerts), with for how long and, for SMS and
+ *     calls, Twilio's error code and what it means.
  *
  * Through what, as master admins chose on Settings > Emails: a push to the
  * master admins' own devices, an SMS to the number they gave, and - for the
  * probes and their work only - the Admin Notification Email. Never through the channel it
- * is about (email is never told by email), never through one the server
+ * is about (email is never told by email, SMS never by SMS, push never by
+ * push), never through one the server
  * cannot send through right now, and never to anyone but the master admins:
  * no project member is ever paged.
  *
@@ -91,6 +99,15 @@ import ServerSendingStatusUtil, {
 
 export enum ServerAlertSubject {
   Email = "email",
+  /*
+   * The server's own SMS, calls and push, which page people at night, and
+   * its WhatsApp and Telegram (#12938, ServerChannelAlerts).
+   */
+  SMS = "sms",
+  Call = "call",
+  Push = "push",
+  WhatsApp = "whatsapp",
+  Telegram = "telegram",
   // A custom notification channel that stops delivering pages (#12943).
   CustomChannels = "customChannels",
   GlobalProbes = "globalProbes",
@@ -153,6 +170,8 @@ export interface ServerAlertClusterSignals {
     | undefined;
   // The custom notification channels that are on, and how their pages go (#12943).
   customChannels?: ServerAlertCustomChannelsSignal | null | undefined;
+  // Where WhatsApp and Telegram stand (#12938).
+  extendedChannels?: Array<ServerAlertExtendedChannel> | null | undefined;
 }
 
 export enum ServerAlertCondition {
@@ -270,6 +289,11 @@ export interface ServerAlertPlan {
 
 const SUBJECTS: ReadonlyArray<ServerAlertSubject> = [
   ServerAlertSubject.Email,
+  ServerAlertSubject.SMS,
+  ServerAlertSubject.Call,
+  ServerAlertSubject.Push,
+  ServerAlertSubject.WhatsApp,
+  ServerAlertSubject.Telegram,
   ServerAlertSubject.CustomChannels,
   ServerAlertSubject.GlobalProbes,
   ServerAlertSubject.GlobalProbesBehind,
@@ -513,6 +537,23 @@ export default class ServerAlertsUtil {
     probeWorkRefusals?: ProbeWorkRefusals | null,
     clusterSignals?: ServerAlertClusterSignals | null,
   ): ServerAlertCondition | null {
+    // SMS, calls, push, WhatsApp and Telegram (#12938).
+    if (ServerChannelAlerts.isChannelSubject(subject)) {
+      const isFailing: boolean | null = ServerChannelAlerts.isFailing({
+        subject: subject,
+        answer: answer,
+        extendedChannels: clusterSignals?.extendedChannels,
+      });
+
+      if (isFailing === null) {
+        return null;
+      }
+
+      return isFailing
+        ? ServerAlertCondition.Failing
+        : ServerAlertCondition.Working;
+    }
+
     if (subject === ServerAlertSubject.BackgroundWork) {
       if (!clusterSignals?.backgroundWork) {
         return null;
@@ -628,7 +669,8 @@ export default class ServerAlertsUtil {
   /*
    * The channels a message about the thing may go through: those master
    * admins chose, that the server can send through now - never email for
-   * email, and email only to the Admin Notification Email.
+   * email, SMS for SMS or push for push (#12938), and email only to the
+   * Admin Notification Email.
    */
   public static getChannels(
     subject: ServerAlertSubject,
@@ -654,6 +696,13 @@ export default class ServerAlertsUtil {
       if (
         subject === ServerAlertSubject.Email &&
         channel === ServerAlertChannel.Email
+      ) {
+        return false;
+      }
+
+      if (
+        ServerChannelAlerts.getSendingChannel(subject) ===
+        SENDING_CHANNEL_OF[channel]
       ) {
         return false;
       }
@@ -787,8 +836,22 @@ export default class ServerAlertsUtil {
     clusterSignals?: ServerAlertClusterSignals | null;
     // When it is said: how long they have refused is counted to it.
     now?: Date | undefined;
+    // Where the server stands, for the words of SMS, calls and push (#12938).
+    answer?: ServerSendingStatusAnswer | undefined;
   }): { title: string; body: string } {
     const server: string = data.serverName;
+
+    // SMS, calls, push, WhatsApp and Telegram (#12938).
+    if (ServerChannelAlerts.isChannelSubject(data.message.subject)) {
+      return ServerChannelAlerts.getText({
+        subject: data.message.subject,
+        isFailing: data.message.condition === ServerAlertCondition.Failing,
+        server: server,
+        answer: data.answer || { channels: [], globalProbes: data.probes },
+        extendedChannels: data.clusterSignals?.extendedChannels,
+        now: data.now || new Date(),
+      });
+    }
 
     if (data.message.subject === ServerAlertSubject.BackgroundWork) {
       return ServerAlertsUtil.getBackgroundWorkText({

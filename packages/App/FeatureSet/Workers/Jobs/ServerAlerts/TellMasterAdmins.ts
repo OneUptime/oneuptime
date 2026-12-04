@@ -36,7 +36,9 @@ import ProbeAlarmLog, {
   ProbeAlarm,
 } from "Common/Server/Utils/Probe/ProbeAlarmLog";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
-import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
+import ServerSendingStatus, {
+  ServerExtendedChannelHealthStatus,
+} from "Common/Server/Utils/ServerSending/ServerSendingStatus";
 import CustomChannelHealthReader from "Common/Server/Utils/Notification/CustomChannelHealthReader";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import EmptyResponseData from "Common/Types/API/EmptyResponse";
@@ -54,6 +56,7 @@ import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
 import PushDeviceType from "Common/Types/PushNotification/PushDeviceType";
 import PushNotificationMessage from "Common/Types/PushNotification/PushNotificationMessage";
+import { ServerAlertExtendedChannel } from "Common/Types/ServerSending/ServerChannelAlerts";
 import ServerAlertsUtil, {
   ServerAlertBackgroundWorkSignal,
   ServerAlertChannel,
@@ -102,6 +105,10 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  * How the custom notification channels' pages go (#12943) is read as
  * OneUptime Health reads it (CustomChannelHealthReader): a channel that is
  * on and failing is told, and all of them delivering again.
+ *
+ * The server's own SMS, calls and push are read with the rest of where it
+ * stands (ServerSendingStatus), and WhatsApp and Telegram from their own
+ * statuses (#12938): one that stops sending is told, never through itself.
  *
  * While one has been behind for minutes, every run also raises an alarm in
  * the server log (GlobalProbesBehind.getAlarmText, ProbeAlarmLog): an error
@@ -534,6 +541,37 @@ const readCustomChannels: () => Promise<ServerAlertCustomChannelsSignal | null> 
     }
   };
 
+/*
+ * Where WhatsApp and Telegram stand (#12938), or null when they could not
+ * be read: nothing is said of them this time.
+ */
+const readExtendedChannels: () => Promise<Array<ServerAlertExtendedChannel> | null> =
+  async (): Promise<Array<ServerAlertExtendedChannel> | null> => {
+    try {
+      const statuses: Array<ServerExtendedChannelHealthStatus> =
+        await ServerSendingStatus.getExtendedChannelStatuses();
+
+      return statuses.map(
+        (
+          status: ServerExtendedChannelHealthStatus,
+        ): ServerAlertExtendedChannel => {
+          return {
+            channel: status.channel,
+            state: status.state,
+            failingSince: status.failingSince,
+            lastFailure: status.lastFailure,
+          };
+        },
+      );
+    } catch (err) {
+      logger.warn(
+        "Could not read where WhatsApp and Telegram stand; master admins are told nothing of them this time.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  };
+
 export const tellMasterAdmins: (options?: {
   now?: Date;
   senders?: ServerAlertSenders;
@@ -591,18 +629,21 @@ export const tellMasterAdmins: (options?: {
       postgresConnections,
       clickhouseBackpressure,
       customChannels,
+      extendedChannels,
     ]: [
       ServerAlertBackgroundWorkSignal | null,
       ServerAlertValkeySignal | null,
       ServerAlertPostgresConnectionsSignal | null,
       ServerAlertClickhouseBackpressureSignal | null,
       ServerAlertCustomChannelsSignal | null,
+      Array<ServerAlertExtendedChannel> | null,
     ] = await Promise.all([
       readBackgroundWork(),
       readValkeyPressure(),
       readPostgresConnections(),
       readClickhouseBackpressure(),
       readCustomChannels(),
+      readExtendedChannels(),
     ]);
 
     clusterSignals = {
@@ -611,6 +652,7 @@ export const tellMasterAdmins: (options?: {
       postgresConnections,
       clickhouseBackpressure,
       customChannels,
+      extendedChannels,
     };
   }
 
@@ -636,6 +678,7 @@ export const tellMasterAdmins: (options?: {
       probeWorkRefusals: probeWorkRefusals,
       clusterSignals: clusterSignals,
       now: now,
+      answer: answer,
     });
 
     const sentThrough: Array<ServerAlertChannel> = [];

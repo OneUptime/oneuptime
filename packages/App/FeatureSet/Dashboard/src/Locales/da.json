@@ -69133,5 +69133,18 @@
   "Reasons": "Reasons",
   "Slack App Health": "Slack App Health",
   "Warn Count": "Warn Count",
-  "Worst Finding": "Worst Finding"
+  "Worst Finding": "Worst Finding",
+  "Check call and SMS settings": "Check call and SMS settings",
+  "Check push notification settings": "Check push notification settings",
+  "No SMS has gone out through this server's Twilio account since {{time}}.": "No SMS has gone out through this server's Twilio account since {{time}}.",
+  "No phone call has gone out through this server's Twilio account since {{time}}.": "No phone call has gone out through this server's Twilio account since {{time}}.",
+  "No push notification has gone out from this server since {{time}}.": "No push notification has gone out from this server since {{time}}.",
+  "Phone calls are failing": "Phone calls are failing",
+  "Phone calls this server made have not reached anyone since {{time}}.": "Phone calls this server made have not reached anyone since {{time}}.",
+  "Push notifications are failing": "Push notifications are failing",
+  "Push notifications this server sent have not been delivered since {{time}}.": "Push notifications this server sent have not been delivered since {{time}}.",
+  "SMS is failing": "SMS is failing",
+  "SMS this server sent have not been delivered since {{time}}.": "SMS this server sent have not been delivered since {{time}}.",
+  "The push service said: {{reason}}": "The push service said: {{reason}}",
+  "Twilio said: {{reason}}": "Twilio said: {{reason}}"
 }
