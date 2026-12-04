@@ -36,6 +36,8 @@ jest.mock("../../../Server/Utils/Logger", () => {
       warn: jest.fn(),
       error: jest.fn(),
     },
+    // As Logger.ts has it (#12873).
+    OPERATOR_NOTICE: { "oneuptime.log.notice": true },
   };
 });
 
@@ -176,9 +178,11 @@ describe("ProcessFaults", () => {
         /^Uncaught exception in app \(APP_ROLE=worker\), version 10\.0\.5\. Exiting with code 1 so Docker or Kubernetes starts it again, after up to 10 s finishing its work and saving its data\. Set EXIT_ON_UNCAUGHT_EXCEPTION=false to keep it running instead\. TypeError: Cannot read properties of undefined \(reading 'monitorId'\)\n\s+at /,
       );
       expect(lastErrorLine()).toContain(error.stack!);
+      // An OPERATOR_NOTICE: printed at every LOG_LEVEL but OFF (#12873).
       expect(errorLog.mock.calls[0]![1]).toEqual({
         "exception.type": "TypeError",
         "exception.stacktrace": error.stack,
+        "oneuptime.log.notice": true,
       });
 
       expect(shutdown).toHaveBeenCalledTimes(1);
@@ -301,6 +305,9 @@ describe("ProcessFaults", () => {
       expect(lastErrorLine()).toBe(
         "The process did not exit within 15 s of an uncaught exception. Exiting now.",
       );
+      expect(errorLog.mock.calls[errorLog.mock.calls.length - 1]![1]).toEqual({
+        "oneuptime.log.notice": true,
+      });
     });
 
     test("a graceful shutdown that fails still ends the process", async () => {
@@ -316,6 +323,9 @@ describe("ProcessFaults", () => {
       expect(lastErrorLine()).toMatch(
         /^The graceful shutdown after an uncaught exception failed\. Exiting now\. Error: handlers are broken/,
       );
+      expect(errorLog.mock.calls[errorLog.mock.calls.length - 1]![1]).toEqual({
+        "oneuptime.log.notice": true,
+      });
     });
   });
 
@@ -330,6 +340,11 @@ describe("ProcessFaults", () => {
         /^Unhandled promise rejection in app, version 10\.0\.5\. The process keeps running\. TypeError: Query read timeout\n\s+at /,
       );
       expect(lastErrorLine()).not.toContain("[object Promise]");
+      expect(errorLog.mock.calls[0]![1]).toEqual({
+        "exception.type": "TypeError",
+        "exception.stacktrace": reason.stack,
+        "oneuptime.log.notice": true,
+      });
       expect(rejectionCount).toHaveBeenCalledWith(1);
       expect(shutdown).not.toHaveBeenCalled();
       expect(process.exitCode).toBe(exitCodeBefore);

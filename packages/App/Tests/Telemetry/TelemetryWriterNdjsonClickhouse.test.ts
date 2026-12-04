@@ -211,7 +211,11 @@ integration(
         format: "JSONEachRow",
       })) as unknown as { text: () => Promise<string> };
 
-      return (await result.text()).split("\n").filter(Boolean).sort().join("\n");
+      return (await result.text())
+        .split("\n")
+        .filter(Boolean)
+        .sort()
+        .join("\n");
     }
 
     /*

@@ -1,6 +1,7 @@
 import { readPage } from "./DocsContentSupport";
 import { escapeRegExp } from "./DocsTranslationChecks";
 import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
+import { INSTALLATION_HEALTH_GUIDES } from "Common/Types/InstallationHealth/InstallationHealth";
 import StateMoveUtil, { StateMoveRecord } from "Common/Utils/StateMove";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
@@ -43,6 +44,20 @@ const mergeEnvScript: {
     envContents: string,
   ) => { contents: string; carriedOver: Array<string> };
 } = require(path.join(REPO_DIR, "Scripts", "Install", "MergeEnvTemplate.js"));
+
+// The defaults a release changed on purpose, as `npm run update` reads them (#12836).
+interface ChangedDefault {
+  key: string;
+  oldShipped: Array<string>;
+  newDefault: string;
+  lastShippedIn: string;
+  migrate: "auto" | "tell";
+}
+
+const changedDefaultsScript: {
+  KEEP_SETTING: string;
+  CHANGED_DEFAULTS: Array<ChangedDefault>;
+} = require(path.join(REPO_DIR, "Scripts", "Install", "ChangedDefaults.js"));
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
 
 const PLACEHOLDER_SECRET: string = "please-change-this-to-random-value";
@@ -251,10 +266,19 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
   });
 
   it("updates Docker Compose with npm run update: settings merged in, images pulled, the stack restarted with --remove-orphans, ending with OneUptime is up!", () => {
-    expect(page).toContain("git checkout release\ngit pull\nnpm run update");
+    // npm run update fetches and moves the checkout itself, after its guard (#12882).
+    expect(page).toContain("git checkout release\nnpm run update\n");
     expect(page).toContain(
-      "`npm run update` adds new settings to your `config.env` without changing yours, pulls the new images and restarts OneUptime.",
+      "`npm run update` adds new settings to your `config.env` without changing yours, pulls the new images and restarts OneUptime. It updates this folder's files too, once it has checked the version that runs: when the update would skip a major version, it stops before it changes anything and prints the command for each major version in turn.",
     );
+    const update: string = source("Scripts/Install/Update.js");
+
+    expect(update).toContain('} = require("./RunningVersion");');
+    expect(update).toMatch(/runGit\(\["fetch"\]/);
+    expect(update).toMatch(/\["merge",\s*"--ff-only"/);
+    expect(
+      update.indexOf("const backupResult = handlePreUpdateBackup("),
+    ).toBeLessThan(update.indexOf("if (!moveCheckout(plan,"));
     expect(page).toContain(
       "On Docker Compose, `npm run update` ends with **OneUptime is up!**",
     );
@@ -319,6 +343,57 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
     expect(job).toContain("kind: Job");
   });
 
+  it("refuses a Helm upgrade that skips a major version, in the chart and in the migration Job, unless migrate.allowMajorSkip (#12864)", () => {
+    expect(page).toContain(
+      "`helm upgrade` refuses an upgrade that skips a major version, and so does the migration Job: take the latest chart of each major version in turn, with `--version`. To skip one anyway, with a backup you have checked, set `migrate.allowMajorSkip: true` for that upgrade.",
+    );
+
+    // Off by default, and the schema knows it.
+    expect(
+      objectAt(yamlOf(`${CHART}/values.yaml`), "migrate")["allowMajorSkip"],
+    ).toBe(false);
+    expect(
+      objectAt(
+        JSON.parse(source(`${CHART}/values.schema.json`)) as Record<
+          string,
+          unknown
+        >,
+        "properties",
+        "migrate",
+        "properties",
+        "allowMajorSkip",
+      )["type"],
+    ).toBe("boolean");
+
+    // helm upgrade: from the version the app Deployment runs, where lookup reads the cluster.
+    const guard: string = source(`${CHART}/templates/major-version-guard.yaml`);
+
+    expect(guard).toContain("{{- if not .Values.migrate.allowMajorSkip }}");
+    expect(guard).toContain('lookup "apps/v1" "Deployment"');
+    expect(guard).toContain("Refusing to skip multiple major versions");
+
+    // The migration Job: told of the override as npm run update reads it, and checking before it migrates anything.
+    expect(source(`${CHART}/templates/migrate-job.yaml`)).toContain(
+      "- name: ONEUPTIME_ALLOW_MAJOR_SKIP",
+    );
+    expect(source("Scripts/Install/Update.js")).toContain(
+      "isTruthy(environment.ONEUPTIME_ALLOW_MAJOR_SKIP)",
+    );
+    expect(
+      source("packages/Common/Server/Utils/Database/MigratedVersion.ts"),
+    ).toContain('environment["ONEUPTIME_ALLOW_MAJOR_SKIP"]');
+
+    const migrate: string = source("packages/App/Migrate.ts");
+    const check: number = migrate.indexOf(
+      "await MigratedVersion.refuseMajorVersionSkip(",
+    );
+
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(
+      migrate.indexOf("await PostgresAppInstance.connect();"),
+    );
+  });
+
   it("makes the migrations a blocking pre-upgrade hook with migrate.hook: true", () => {
     expect(page).toContain(
       "On Helm with `migrate.hook: true`, `helm upgrade` waits for the migrations, by default for 5 minutes.",
@@ -353,7 +428,7 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
 
     expect(scheduledBackup).toContain("kind: ScheduledBackup");
     expect(scheduledBackup).toContain(
-      "{{- if and $cnpg.enabled $backup.enabled }}",
+      '{{- if and (include "oneuptime.postgres.onCnpg" .) $backup.enabled }}',
     );
   });
 });
@@ -383,6 +458,101 @@ describe("Upgrading: the notes for each version", () => {
 
     expect(page).toContain(
       `- [Upgrading from OneUptime ${newest.from} → ${newest.to}](#${newest.anchor}): The newest major version.`,
+    );
+  });
+});
+
+describe("Upgrading: settings whose default changed, held to the list npm run update reads (#12836)", () => {
+  const page: string = englishPage();
+  const HEADING: string = "### Settings whose default changed";
+
+  // The table's rows: each cell, its inline code read as plain text.
+  const rows: Array<Array<string>> = ((): Array<Array<string>> => {
+    const lines: Array<string> = page.split("\n");
+    const start: number = lines.indexOf(HEADING);
+
+    expect(start).toBeGreaterThan(-1);
+
+    const found: Array<Array<string>> = [];
+
+    for (const line of lines.slice(start + 1)) {
+      if (line.startsWith("#")) {
+        break;
+      }
+
+      if (line.startsWith("| `")) {
+        found.push(
+          line
+            .slice(2, -2)
+            .split(" | ")
+            .map((cell: string): string => {
+              return cell.trim();
+            }),
+        );
+      }
+    }
+
+    return found;
+  })();
+
+  it("lists every default npm run update knows, with its old and new value, the last release of the old one and what the update does", () => {
+    for (const entry of changedDefaultsScript.CHANGED_DEFAULTS) {
+      const row: Array<string> | undefined = rows.find(
+        (cells: Array<string>): boolean => {
+          return cells[0]!.split(", ").includes(`\`${entry.key}\``);
+        },
+      );
+
+      expect({ key: entry.key, listed: row !== undefined }).toEqual({
+        key: entry.key,
+        listed: true,
+      });
+      expect(row![1]).toContain(`\`${entry.oldShipped[0]}\``);
+      expect(row![1]).toContain(`up to ${entry.lastShippedIn}`);
+      expect(row![2]).toBe(
+        entry.newDefault === "" ? "empty" : `\`${entry.newDefault}\``,
+      );
+      expect(row![4]).toMatch(
+        entry.migrate === "auto"
+          ? /^Sets the new default$/
+          : /^Says so, and leaves (it|them)$/,
+      );
+    }
+  });
+
+  it("lists no setting npm run update does not know", () => {
+    const known: Array<string> = changedDefaultsScript.CHANGED_DEFAULTS.map(
+      (entry: ChangedDefault): string => {
+        return `\`${entry.key}\``;
+      },
+    );
+
+    for (const cells of rows) {
+      for (const setting of cells[0]!.split(", ")) {
+        expect({ setting, known: known.includes(setting) }).toEqual({
+          setting,
+          known: true,
+        });
+      }
+    }
+  });
+
+  it("keeps an old default with the setting npm run update and npm run doctor read, for good or for one update", () => {
+    const keep: string = changedDefaultsScript.KEEP_SETTING;
+
+    expect(keep).toBe("ONEUPTIME_KEEP_OLD_DEFAULTS");
+    expect(page).toContain(
+      `To keep an old default, name its setting in \`${keep}\` in \`config.env\``,
+    );
+    expect(page).toContain(`run \`${keep}=true npm run update\`.`);
+    expect(source("Scripts/Install/Update.js")).toContain(
+      `environment.${keep}`,
+    );
+  });
+
+  it("is where OneUptime Health's warning on telemetry writes points", () => {
+    expect(INSTALLATION_HEALTH_GUIDES.changedDefaults).toBe(
+      `/docs/installation/upgrading#${slugifyMarkdownHeading(HEADING.slice(4))}`,
     );
   });
 });

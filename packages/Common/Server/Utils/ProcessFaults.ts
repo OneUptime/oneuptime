@@ -1,6 +1,6 @@
 import { AppVersion } from "../EnvironmentConfig";
 import GracefulShutdown from "./GracefulShutdown";
-import logger, { LogAttributes } from "./Logger";
+import logger, { LogAttributes, OPERATOR_NOTICE } from "./Logger";
 import ProcessLiveness from "./ProcessLiveness";
 import Telemetry from "./Telemetry";
 import AppMetrics from "./Telemetry/AppMetrics";
@@ -47,6 +47,9 @@ import { inspect } from "util";
  *
  * Both are counted in the process's metrics (AppMetrics) and in the runtime
  * section of the support bundle (Admin Health).
+ *
+ * Every line written here is an OPERATOR_NOTICE: printed at every LOG_LEVEL
+ * but OFF (#12873).
  */
 
 // The graceful shutdown after an uncaught exception ends within this.
@@ -155,7 +158,10 @@ export default class ProcessFaults {
 
     const where: string = this.describeProcess(env);
     const stack: string = this.describe(error);
-    const attributes: LogAttributes = this.exceptionAttributes(error);
+    const attributes: LogAttributes = {
+      ...this.exceptionAttributes(error),
+      ...OPERATOR_NOTICE,
+    };
 
     if (this.exitStarted || GracefulShutdown.isInProgress()) {
       this.count("shutting_down");
@@ -213,7 +219,10 @@ export default class ProcessFaults {
 
     const where: string = this.describeProcess(env);
     const stack: string = this.describe(reason);
-    const attributes: LogAttributes = this.exceptionAttributes(reason);
+    const attributes: LogAttributes = {
+      ...this.exceptionAttributes(reason),
+      ...OPERATOR_NOTICE,
+    };
 
     if (
       this.exitsOnUnhandledRejection(env) &&
@@ -307,6 +316,7 @@ export default class ProcessFaults {
       );
       logger.error(
         `The process did not exit within ${overdueAfterMs / 1000} s of ${cause}. Exiting now.`,
+        OPERATOR_NOTICE,
       );
       process.exit(1);
     }, overdueAfterMs);
@@ -320,6 +330,7 @@ export default class ProcessFaults {
     }).catch((error: unknown) => {
       logger.error(
         `The graceful shutdown after ${cause} failed. Exiting now. ${ProcessFaults.describe(error)}`,
+        OPERATOR_NOTICE,
       );
       process.exit(1);
     });

@@ -873,3 +873,169 @@ describe("Policy at a glance - Who gets paged escalation order", () => {
     );
   });
 });
+
+/*
+ * A SCHEDULE IN ITS OFF HOURS, IN POLICY AT A GLANCE (#12654).
+ *
+ * A schedule that covers only its layers' active hours, outside them, has
+ * nobody on call and nobody is meant to be: a page that reaches nobody
+ * waits until the hours begin. Its step says "Off hours" in a plain pill,
+ * and it is no level that "would still notify no one if reached now". A
+ * schedule with nobody on call inside its hours - or around the clock - is
+ * warned of exactly as before.
+ */
+describe("Policy at a glance - a schedule in its off hours", () => {
+  const RULE_ONE: string = "0c200000-0000-4000-8000-000000002001";
+  const RULE_TWO: string = "0c200000-0000-4000-8000-000000002002";
+  const OFFICE: string = "0c200000-0000-4000-8000-000000002101";
+  const NIGHTS: string = "0c200000-0000-4000-8000-000000002102";
+
+  function hoursFromNow(hours: number): Date {
+    return new Date(Date.now() + hours * 3600 * 1000);
+  }
+
+  function serve(data: {
+    officeOffHoursUntil: Date | null;
+    withUncoveredNights: boolean;
+  }): void {
+    getListMock.mockImplementation(async (params: any): Promise<any> => {
+      if (params.modelType === OnCallDutyPolicyEscalationRule) {
+        return list([
+          makeRule({ id: RULE_ONE, order: 1, wait: 15 }),
+          ...(data.withUncoveredNights
+            ? [makeRule({ id: RULE_TWO, order: 2, wait: 10 })]
+            : []),
+        ]);
+      }
+
+      if (params.modelType === OnCallDutyPolicyEscalationRuleSchedule) {
+        return list([
+          makeScheduleJoin({
+            ruleId: RULE_ONE,
+            scheduleId: OFFICE,
+            name: "Office hours",
+            covered: false,
+          }),
+          ...(data.withUncoveredNights
+            ? [
+                makeScheduleJoin({
+                  ruleId: RULE_TWO,
+                  scheduleId: NIGHTS,
+                  name: "Nights",
+                  covered: false,
+                }),
+              ]
+            : []),
+        ]);
+      }
+
+      if (params.modelType === OnCallDutyPolicySchedule) {
+        const office: OnCallDutyPolicySchedule = new OnCallDutyPolicySchedule();
+        office._id = OFFICE;
+
+        if (data.officeOffHoursUntil) {
+          office.rosterOffHoursUntil = data.officeOffHoursUntil;
+        }
+
+        const nights: OnCallDutyPolicySchedule = new OnCallDutyPolicySchedule();
+        nights._id = NIGHTS;
+
+        return list(data.withUncoveredNights ? [office, nights] : [office]);
+      }
+
+      return list([]);
+    });
+
+    getItemMock.mockResolvedValue({
+      repeatPolicyIfNoOneAcknowledges: false,
+      repeatPolicyIfNoOneAcknowledgesNoOfTimes: 0,
+    } as never);
+  }
+
+  async function renderSummary(): Promise<Array<HTMLElement>> {
+    render(
+      <OnCallPolicySummary
+        onCallDutyPolicyId={POLICY_ID}
+        projectId={PROJECT_ID}
+      />,
+    );
+
+    await screen.findByTestId("policy-summary-escalation-chain");
+
+    return screen.getAllByTestId("policy-summary-escalation-step");
+  }
+
+  test("REGRESSION (#12654): the step says Off hours, and no level is said to notify no one", async () => {
+    serve({
+      officeOffHoursUntil: hoursFromNow(10),
+      withUncoveredNights: false,
+    });
+
+    const steps: Array<HTMLElement> = await renderSummary();
+
+    expect(
+      within(steps[0]!).getByTestId("policy-summary-schedule-off-hours"),
+    ).toHaveTextContent("Off hours");
+    expect(
+      within(steps[0]!).queryByTestId("policy-summary-schedule-uncovered"),
+    ).toBeNull();
+    expect(document.body).not.toHaveTextContent("would still notify no one");
+  });
+
+  test("the schedule's own pill is plain, not the amber of a schedule nobody is on call in", async () => {
+    serve({
+      officeOffHoursUntil: hoursFromNow(10),
+      withUncoveredNights: false,
+    });
+
+    const steps: Array<HTMLElement> = await renderSummary();
+    const pill: HTMLElement = within(steps[0]!).getByTestId(
+      "policy-summary-schedule-pill",
+    );
+
+    serve({ officeOffHoursUntil: null, withUncoveredNights: false });
+    cleanup();
+
+    const uncoveredSteps: Array<HTMLElement> = await renderSummary();
+    const uncoveredPill: HTMLElement = within(uncoveredSteps[0]!).getByTestId(
+      "policy-summary-schedule-pill",
+    );
+
+    expect(pill.getAttribute("style")).not.toBe(
+      uncoveredPill.getAttribute("style"),
+    );
+  });
+
+  test("a schedule nobody is on call in, beside one in its off hours, is still warned of: one level", async () => {
+    serve({ officeOffHoursUntil: hoursFromNow(10), withUncoveredNights: true });
+
+    const steps: Array<HTMLElement> = await renderSummary();
+
+    expect(
+      within(steps[0]!).getByTestId("policy-summary-schedule-off-hours"),
+    ).toBeInTheDocument();
+    expect(
+      within(steps[1]!).getByTestId("policy-summary-schedule-uncovered"),
+    ).toHaveTextContent("No one on call");
+    expect(document.body).toHaveTextContent(
+      "1 level has responders assigned, but every one of them is an on-call schedule with no one on call right now",
+    );
+  });
+
+  test("once the moment its roster gives has passed, nobody on call is warned of again", async () => {
+    serve({
+      officeOffHoursUntil: hoursFromNow(-1),
+      withUncoveredNights: false,
+    });
+
+    const steps: Array<HTMLElement> = await renderSummary();
+
+    expect(
+      within(steps[0]!).queryByTestId("policy-summary-schedule-off-hours"),
+    ).toBeNull();
+    expect(
+      within(steps[0]!).getByTestId("policy-summary-schedule-uncovered"),
+    ).toHaveTextContent("No one on call");
+    expect(document.body).toHaveTextContent("would still notify no one");
+  });
+});

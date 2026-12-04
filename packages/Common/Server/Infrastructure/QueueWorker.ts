@@ -17,6 +17,8 @@ import {
 } from "../../Types/Telemetry/UnitOfWork";
 import Telemetry, { Span, SpanKind, SpanStatusCode } from "../Utils/Telemetry";
 import Redis from "./Redis";
+import { getQueueWorkerName } from "./QueueLiveness";
+import { AppVersion } from "../EnvironmentConfig";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 import logger from "../Utils/Logger";
 import ProcessLiveness from "../Utils/ProcessLiveness";
@@ -161,6 +163,20 @@ export default class QueueWorker {
       (entry: WorkerWaitingToStart) => {
         return entry.queueName;
       },
+    );
+  }
+
+  /*
+   * The queues this process built a worker for, started or still waiting
+   * to start (#12927): OneUptime Health tells a server that works the
+   * queues itself from one that leaves them to worker containers or pods.
+   */
+  public static getQueuesWorkedHere(): Array<QueueName> {
+    return Array.from(
+      new Set<QueueName>([
+        ...QueueWorker.jobsAtOnceByQueue.keys(),
+        ...QueueWorker.getQueuesWaitingToStart(),
+      ]),
     );
   }
 
@@ -486,10 +502,18 @@ export default class QueueWorker {
     const stalledInterval: number =
       options.stalledInterval ?? (lockDuration >= 120_000 ? 120_000 : 60_000);
 
+    /*
+     * Named by its release: BullMQ names the worker's connection
+     * bull:<queue>:w:<name>, so OneUptime Health can say which releases
+     * work each queue (QueueLiveness, #12927).
+     */
+    const workerName: string | undefined = getQueueWorkerName(AppVersion);
+
     const worker: Worker = context.with(ROOT_CONTEXT, () => {
       return new Worker(queueName, instrumentedJobHandler, {
         connection,
         concurrency: options.concurrency,
+        ...(workerName ? { name: workerName } : {}),
         // Started by runWorker, never by the constructor (see the top).
         autorun: false,
         stalledInterval,

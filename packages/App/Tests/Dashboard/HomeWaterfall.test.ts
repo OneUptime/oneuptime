@@ -318,13 +318,25 @@ describe("Home's one batch", () => {
     const awaits: Array<string> = BATCH_BODY.match(/\bawait\b/g) || [];
 
     expect(awaits.length).toBe(1);
-    expect(BATCH_BODY).toMatch(/await\s+fetchHomeOverviewRead\(projectId,/);
+    expect(BATCH_BODY).toMatch(/await\s+fetchHomeOverviewRead\(\s*projectId,/);
   });
 
   test("every part, both totals and the signals of the products in use - Data Observability's issues among them - are one request (#12726, #12739)", () => {
     // The one request: the whole of Home, and the signals of what the project uses.
     expect(BATCH_BODY).toMatch(
-      /fetchHomeOverviewRead\(projectId, \{\s*\.\.\.WHOLE_HOME_OVERVIEW,\s*signals: getHomeOverviewSignalsOf\(activeProducts\),\s*\}\)/,
+      /fetchHomeOverviewRead\(\s*projectId,\s*\{\s*\.\.\.WHOLE_HOME_OVERVIEW,\s*signals: getHomeOverviewSignalsOf\(products\),\s*\},\s*ownedBy,\s*\)/,
+    );
+
+    /*
+     * The Owner chip's filter (#12701), if any, rides in that request, and
+     * the products' open work, which has no owners, is not asked for while
+     * it filters: no signal, Data Observability's issues included.
+     */
+    expect(BATCH_BODY).toContain(
+      "const products: ReadonlyArray<ProductKey> = ownedBy ? [] : activeProducts;",
+    );
+    expect(BATCH_BODY).not.toContain(
+      "getHomeOverviewSignalsOf(activeProducts)",
     );
 
     // Data Observability's issues are a signal of it: no request of their own, beside it or after it.
@@ -538,17 +550,28 @@ describe("Home and its cards", () => {
   test("the batch and every card key their fetch effects on the id's string form", () => {
     /*
      * Belt and braces on the consumer side: a caller that rebuilds the
-     * ObjectID every render must not re-fire the requests.
+     * ObjectID every render must not re-fire the requests. Home's owner
+     * filter (#12701) likewise: the batch and Upcoming maintenance read
+     * again when it changes, keyed on its string form, never on the
+     * OwnedBy built again on each render.
      */
     const hookEffect: string = useEffectContaining(
       OVERVIEW_HOOK_SOURCE,
       "load({ isRefresh: false })",
     );
 
-    expect(hookEffect).toMatch(/\[\s*projectIdString\s*\]\s*\)$/);
+    expect(hookEffect).toMatch(
+      /\[\s*projectIdString\s*,\s*ownerFilterKey\s*\]\s*\)$/,
+    );
     expect(OVERVIEW_HOOK_SOURCE).toMatch(
       /projectIdString[^;]*=[^;]*projectId\.toString\(\)/,
     );
+
+    for (const source of [OVERVIEW_HOOK_SOURCE, UPCOMING_SOURCE]) {
+      expect(source).toMatch(
+        /ownerFilterKey: string = ownedBy \? ownedBy\.toString\(\) : "";/,
+      );
+    }
 
     const keyedOnProjectAndRefresh: RegExp =
       /\[\s*projectIdString\s*,\s*props\.refreshKey\s*\]\s*\)$/;
@@ -557,7 +580,7 @@ describe("Home and its cards", () => {
      * changes, too (#8963): its own key, bumped as it hears one.
      */
     const keyedOnProjectRefreshAndChanges: RegExp =
-      /\[\s*projectIdString\s*,\s*props\.refreshKey\s*,\s*liveRefreshKey\s*\]\s*\)$/;
+      /\[\s*projectIdString\s*,\s*ownerFilterKey\s*,\s*props\.refreshKey\s*,\s*liveRefreshKey\s*\]\s*\)$/;
 
     for (const [name, source, needle, keyedOn] of [
       [

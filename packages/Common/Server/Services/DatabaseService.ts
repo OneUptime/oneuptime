@@ -103,6 +103,7 @@ import ListChangesUtil, { ListChanges } from "../../Types/Database/ListChanges";
 import PresentedKey from "../Utils/PresentedKey/PresentedKey";
 import PresentedKeysAtRest from "../Utils/PresentedKey/PresentedKeysAtRest";
 import PasswordHash from "../Utils/PasswordHash";
+import RehashOnUse from "../Utils/EncryptionSecretRotation/RehashOnUse";
 import PostgresErrorTranslator, {
   TranslatedPostgresException,
 } from "../Utils/Database/PostgresErrorTranslator";
@@ -2917,7 +2918,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     }
 
     // The record a key is checked on: found by its hash, or the one named.
-    const found: TBaseModel | null = metadata.lookupHashColumn
+    let found: TBaseModel | null = metadata.lookupHashColumn
       ? await this.findOneBy({
           query: {
             ...query,
@@ -2934,6 +2935,30 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
           select: select,
           props: data.props,
         });
+
+    /*
+     * While ENCRYPTION_SECRET is rotated (#12875): a key whose lookup hash
+     * the previous secret made, and the rotation has not made again yet.
+     */
+    const previousSecret: ObjectID | null = RehashOnUse.getPreviousSecret();
+
+    if (!found && metadata.lookupHashColumn && previousSecret) {
+      found = await this.findOneBy({
+        query: {
+          ...query,
+          [metadata.lookupHashColumn]: new HashedString(
+            PresentedKey.hashUnder(
+              presentedKey,
+              metadata.type,
+              previousSecret,
+            )!,
+            true,
+          ),
+        } as Query<TBaseModel>,
+        select: select,
+        props: data.props,
+      });
+    }
 
     let match: TBaseModel | null = this.withPresentedKeyChecked({
       record: found,
@@ -3168,14 +3193,35 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       salt: salt,
     });
 
-    if (!isValid) {
+    /*
+     * While ENCRYPTION_SECRET is rotated (#12875): a password hashed before
+     * it was, with the previous secret as its pepper - hashed again below,
+     * with the current one, as any hash not written today is.
+     */
+    const isUnderPreviousSecret: boolean =
+      !isValid &&
+      (await PasswordHash.verifyUnderPreviousSecret({
+        plainValue: data.plainValue,
+        storedValue: storedHash,
+        salt: salt,
+      }));
+
+    if (!isValid && !isUnderPreviousSecret) {
       return false;
+    }
+
+    if (saltColumnName && data.item.id) {
+      await RehashOnUse.markPresented({
+        tableName: this.model.tableName || "",
+        columnName: data.columnName,
+        recordId: data.item.id,
+      });
     }
 
     if (
       saltColumnName &&
       data.item.id &&
-      PasswordHash.needsUpgrade(storedHash)
+      (isUnderPreviousSecret || PasswordHash.needsUpgrade(storedHash))
     ) {
       try {
         const newSalt: string = PasswordHash.generateSalt();
@@ -11546,9 +11592,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
        * Fast path for root unordered batch purges (e.g. OlderRowsPurge,
        * SoftDeletedRowsPurge) on tables with no delete hooks, cascades, files,
        * rule limits, or cache invalidations requiring pre-fetched rows (#11747):
-       * issues one `DELETE FROM "Table" WHERE "_id" IN (SELECT "_id" FROM
-       * "Table" WHERE ... LIMIT $limit)` with no ORDER BY instead of a sorted
-       * pre-fetch SELECT plus a 1000-UUID DELETE.
+       * issues one `DELETE FROM "Table" WHERE "_id" = ANY(ARRAY(SELECT "_id"
+       * FROM "Table" WHERE ... LIMIT $limit))` with no ORDER BY instead of a
+       * sorted pre-fetch SELECT plus a 1000-UUID DELETE.
        */
       const directDeleteResult: number | null =
         await this.tryDirectHardDeleteFastPath({
@@ -11875,6 +11921,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       .setFindOptions({ where: serializedQuery as any })
       .limit(limit);
 
+    /*
+     * = ANY(ARRAY(...)), not IN (...): the batch's keys are read once, by
+     * the subquery's own plan, and each row is then found by its primary key.
+     * Given IN, Postgres may hash the keys and scan the whole table for them,
+     * as it does whenever it expects the batch to be large beside the table:
+     * the prune of stale inventory relationships read every row of the table
+     * on each batch (#12217).
+     */
     const deleteQueryBuilder: ReturnType<
       ReturnType<Repository<TBaseModel>["createQueryBuilder"]>["delete"]
     > = repository
@@ -11882,7 +11936,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       .delete()
       .from(this.modelType)
       .where(
-        `"${primaryColumn.databaseName}" IN (${subQueryBuilder.getQuery()})`,
+        `"${primaryColumn.databaseName}" = ANY(ARRAY(${subQueryBuilder.getQuery()}))`,
       )
       .setParameters(subQueryBuilder.getParameters());
 

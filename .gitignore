@@ -136,7 +136,12 @@ IronBank/**/*.deb
 config.env
 config.env.tmp
 config.env.temp
+# What npm run doctor -- --fix keeps of config.env, and a write it did not finish (Scripts/Install/WriteConfig.js).
+config.env.bak-*
+config.env.tmp-*
 logs.txt
+# The release npm start last started (Scripts/Install/RunningVersion.js).
+/.oneuptime/
 
 */Cert.crt
 */Key.key
@@ -183,6 +188,9 @@ Backups/*.backup.partial
 Backups/clickhouse-*/
 Backups/*.sql
 Backups/*.tar
+# What the nightly backup npm start schedules did (backup.sh --scheduled).
+Backups/backup.log
+Backups/backup.log.1
 
 .env
 

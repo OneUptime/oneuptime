@@ -2,8 +2,8 @@
   ".": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2026-12-04",
-      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. The root package is private repository tooling (lint, install and docs scripts) that no image installs. minimatch comes in through jest's test lookup and coverage (glob, test-exclude), eslint and its plugins (eslint, eslint-plugin-react, typescript-eslint) and typeorm's glob, which loads entities and migrations only when they are given as path strings; each matches patterns from this repository's own configuration."
+      "expires": "2027-01-01",
+      "reason": "minimatch has no fixed release in the line its dependents ask for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 9.x release (9.0.9) is still affected (checked on 2026-12-04). The affected copy is the one glob 10.5.0 asks for (^9.0.4), the glob that jest 30.4's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) and typeorm 0.3 ask for (^10.5.0); 11 is a new major that glob 10 does not take. Its globparts amplification needs a glob pattern somebody else writes. The root package is private repository tooling (lint, install and docs scripts) that no image installs: jest matches patterns from this repository's own configuration, and typeorm's glob loads entities and migrations only when they are given as path strings. The copy eslint and its plugins use (3.1.5) is outside the advisory's range, and typescript-eslint's (11.0.9) has the fix."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
@@ -12,15 +12,15 @@
     },
     {
       "advisory": "GHSA-3g3m-2fjr-6pw4",
-      "expires": "2026-12-04",
-      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 to 14.0.1 and is fixed in 14.0.2 (published 2026-10-27), and the latest 10.x and 13.x releases (10.5.0, 13.0.6) are still affected (checked on 2026-10-31); 14 is a new major that none of them takes. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. The root package is private repository tooling (lint, install and docs scripts) that no image installs. glob comes in through jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime, test-exclude) and typeorm, which walks only for entities and migrations given as path strings; each walks this repository's own paths."
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the line its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 up to 13.0.7 and 14.0.0 to 14.0.1 (fixed in 13.0.7 and 14.0.2), and the latest 10.x release (10.5.0) is still affected (checked on 2026-12-04). The affected copy, 10.5.0, is the one jest 30.4's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) and typeorm 0.3 ask for (^10.5.0), and the fixed releases are new majors that neither takes. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. The root package is private repository tooling (lint, install and docs scripts) that no image installs: jest walks this repository's own paths, and typeorm walks only for entities and migrations given as path strings. test-exclude's copy (7.2.3) is outside the advisory's range."
     }
   ],
   "Scripts/TerraformProvider": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2026-12-04",
-      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. Here every copy is only reachable through devDependencies - jest's test lookup and coverage (glob, test-exclude) - so no production install has it, and those tools match patterns from this repository's own configuration."
+      "expires": "2027-01-01",
+      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 9.x and 10.x releases (9.0.9, 10.2.6) are still affected (checked on 2026-12-04). The affected copies are the 10.2.6 that jest's glob 13.0.7 and test-exclude 7 ask for (^10.2.2) and the 9.0.9 that test-exclude's glob 10.5.0 asks for (^9.0.4); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage - so no production install has it, and those tools match patterns from this repository's own configuration."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
@@ -29,8 +29,8 @@
     },
     {
       "advisory": "GHSA-3g3m-2fjr-6pw4",
-      "expires": "2026-12-04",
-      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 to 14.0.1 and is fixed in 14.0.2 (published 2026-10-27), and the latest 10.x and 13.x releases (10.5.0, 13.0.6) are still affected (checked on 2026-10-31); 14 is a new major that none of them takes. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime, test-exclude) - so no production install has it, and jest walks this repository's own test and coverage paths."
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the line its dependent asks for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 up to 13.0.7 and 14.0.0 to 14.0.1 (fixed in 13.0.7 and 14.0.2), and the latest 10.x release (10.5.0) is still affected (checked on 2026-12-04). jest's own glob here is 13.0.7, which has the fix; the affected copy is test-exclude 7's (^10.4.1), and babel-plugin-istanbul asks for test-exclude ^7.0.1, in its latest release too, not 8, the first to take glob 13. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. That copy is only reachable through devDependencies - jest's coverage - so no production install has it, and it walks this repository's own coverage paths."
     },
     {
       "advisory": "GHSA-qxr8-q827-836c",
@@ -41,8 +41,8 @@
   "Scripts/CrossplaneProvider": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2026-12-04",
-      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. Here every copy is only reachable through devDependencies - jest's test lookup and coverage (glob, test-exclude) - so no production install has it, and those tools match patterns from this repository's own configuration."
+      "expires": "2027-01-01",
+      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 9.x and 10.x releases (9.0.9, 10.2.6) are still affected (checked on 2026-12-04). The affected copies are the 10.2.6 that jest's glob 13.0.7 and test-exclude 7 ask for (^10.2.2) and the 9.0.9 that test-exclude's glob 10.5.0 asks for (^9.0.4); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage - so no production install has it, and those tools match patterns from this repository's own configuration."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
@@ -51,8 +51,8 @@
     },
     {
       "advisory": "GHSA-3g3m-2fjr-6pw4",
-      "expires": "2026-12-04",
-      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 to 14.0.1 and is fixed in 14.0.2 (published 2026-10-27), and the latest 10.x and 13.x releases (10.5.0, 13.0.6) are still affected (checked on 2026-10-31); 14 is a new major that none of them takes. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime, test-exclude) - so no production install has it, and jest walks this repository's own test and coverage paths."
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the line its dependent asks for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 up to 13.0.7 and 14.0.0 to 14.0.1 (fixed in 13.0.7 and 14.0.2), and the latest 10.x release (10.5.0) is still affected (checked on 2026-12-04). jest's own glob here is 13.0.7, which has the fix; the affected copy is test-exclude 7's (^10.4.1), and babel-plugin-istanbul asks for test-exclude ^7.0.1, in its latest release too, not 8, the first to take glob 13. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. That copy is only reachable through devDependencies - jest's coverage - so no production install has it, and it walks this repository's own coverage paths."
     },
     {
       "advisory": "GHSA-qxr8-q827-836c",
@@ -63,8 +63,8 @@
   "Tests/Ops": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2026-12-04",
-      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. Here every copy is only reachable through devDependencies - jest's test lookup and coverage (glob, test-exclude) - so no production install has it, and those tools match patterns from this repository's own configuration."
+      "expires": "2027-01-01",
+      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 9.x and 10.x releases (9.0.9, 10.2.6) are still affected (checked on 2026-12-04). The affected copies are the 10.2.6 that jest's glob 13.0.7 and test-exclude 7 ask for (^10.2.2) and the 9.0.9 that test-exclude's glob 10.5.0 asks for (^9.0.4); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage - so no production install has it, and those tools match patterns from this repository's own configuration."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
@@ -73,8 +73,8 @@
     },
     {
       "advisory": "GHSA-3g3m-2fjr-6pw4",
-      "expires": "2026-12-04",
-      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 to 14.0.1 and is fixed in 14.0.2 (published 2026-10-27), and the latest 10.x and 13.x releases (10.5.0, 13.0.6) are still affected (checked on 2026-10-31); 14 is a new major that none of them takes. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime, test-exclude) - so no production install has it, and jest walks this repository's own test and coverage paths."
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the line its dependent asks for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 up to 13.0.7 and 14.0.0 to 14.0.1 (fixed in 13.0.7 and 14.0.2), and the latest 10.x release (10.5.0) is still affected (checked on 2026-12-04). jest's own glob here is 13.0.7, which has the fix; the affected copy is test-exclude 7's (^10.4.1), and babel-plugin-istanbul asks for test-exclude ^7.0.1, in its latest release too, not 8, the first to take glob 13. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. That copy is only reachable through devDependencies - jest's coverage - so no production install has it, and it walks this repository's own coverage paths."
     },
     {
       "advisory": "GHSA-qxr8-q827-836c",
@@ -85,8 +85,8 @@
   "packages/App": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2026-12-04",
-      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The rest is development tooling - jest's test lookup and coverage (glob, test-exclude) and nodemon's file watcher - matching this repository's own patterns."
+      "expires": "2027-01-01",
+      "reason": "minimatch has no fixed release in the line its dependent asks for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 10.x release (10.2.6) is still affected (checked on 2026-12-04); nodemon asks for ^10.2.1, in its latest release (3.1.14) too, and 11 is a new major. Its globparts amplification needs a glob pattern somebody else writes. The affected copy is nodemon's, development tooling whose file watcher matches this repository's own patterns, so no production install has it. The copy a production install has, through ejs > jake > filelist (5.1.9), and jest's (3.1.5) are outside the advisory's range."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
@@ -97,8 +97,8 @@
   "packages/App/FeatureSet/Accounts": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2026-12-04",
-      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The same copy also serves nodemon's file watcher, development tooling matching this repository's own patterns."
+      "expires": "2027-01-01",
+      "reason": "minimatch has no fixed release in the line its dependent asks for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 10.x release (10.2.6) is still affected (checked on 2026-12-04); nodemon asks for ^10.2.1, in its latest release (3.1.14) too, and 11 is a new major. Its globparts amplification needs a glob pattern somebody else writes. The affected copy is the one nodemon's file watcher uses, development tooling matching this repository's own patterns, so no production install has it. The copy a production install has, through ejs > jake > filelist (5.1.9), is outside the advisory's range."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
@@ -109,8 +109,8 @@
   "packages/App/FeatureSet/AdminDashboard": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2026-12-04",
-      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The same copy also serves nodemon's file watcher, development tooling matching this repository's own patterns."
+      "expires": "2027-01-01",
+      "reason": "minimatch has no fixed release in the line its dependent asks for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 10.x release (10.2.6) is still affected (checked on 2026-12-04); nodemon asks for ^10.2.1, in its latest release (3.1.14) too, and 11 is a new major. Its globparts amplification needs a glob pattern somebody else writes. The affected copy is the one nodemon's file watcher uses, development tooling matching this repository's own patterns, so no production install has it. The copy a production install has, through ejs > jake > filelist (5.1.9), is outside the advisory's range."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
@@ -121,8 +121,8 @@
   "packages/App/FeatureSet/BrowserRecorder": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2026-12-04",
-      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. Here every copy is only reachable through devDependencies - jest's test lookup and coverage (glob, test-exclude) - so no production install has it, and those tools match patterns from this repository's own configuration."
+      "expires": "2027-01-01",
+      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 9.x and 10.x releases (9.0.9, 10.2.6) are still affected (checked on 2026-12-04). The affected copies are the 10.2.6 that jest's glob 13.0.7 and test-exclude 7 ask for (^10.2.2) and the 9.0.9 that test-exclude's glob 10.5.0 asks for (^9.0.4); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage - so no production install has it, and those tools match patterns from this repository's own configuration."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
@@ -131,8 +131,8 @@
     },
     {
       "advisory": "GHSA-3g3m-2fjr-6pw4",
-      "expires": "2026-12-04",
-      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 to 14.0.1 and is fixed in 14.0.2 (published 2026-10-27), and the latest 10.x and 13.x releases (10.5.0, 13.0.6) are still affected (checked on 2026-10-31); 14 is a new major that none of them takes. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime, test-exclude) - so no production install has it, and jest walks this repository's own test and coverage paths."
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the line its dependent asks for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 up to 13.0.7 and 14.0.0 to 14.0.1 (fixed in 13.0.7 and 14.0.2), and the latest 10.x release (10.5.0) is still affected (checked on 2026-12-04). jest's own glob here is 13.0.7, which has the fix; the affected copy is test-exclude 7's (^10.4.1), and babel-plugin-istanbul asks for test-exclude ^7.0.1, in its latest release too, not 8, the first to take glob 13. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. That copy is only reachable through devDependencies - jest's coverage - so no production install has it, and it walks this repository's own coverage paths."
     },
     {
       "advisory": "GHSA-qxr8-q827-836c",
@@ -143,8 +143,8 @@
   "packages/App/FeatureSet/Dashboard": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2026-12-04",
-      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The same copy also serves nodemon's file watcher, development tooling matching this repository's own patterns."
+      "expires": "2027-01-01",
+      "reason": "minimatch has no fixed release in the line its dependent asks for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 10.x release (10.2.6) is still affected (checked on 2026-12-04); nodemon asks for ^10.2.1, in its latest release (3.1.14) too, and 11 is a new major. Its globparts amplification needs a glob pattern somebody else writes. The affected copy is the one nodemon's file watcher uses, development tooling matching this repository's own patterns, so no production install has it. The copy a production install has, through ejs > jake > filelist (5.1.9), is outside the advisory's range."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
@@ -155,8 +155,8 @@
   "packages/App/FeatureSet/PublicDashboard": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2026-12-04",
-      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The rest is development tooling - nodemon's file watcher - matching this repository's own patterns."
+      "expires": "2027-01-01",
+      "reason": "minimatch has no fixed release in the line its dependent asks for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 10.x release (10.2.6) is still affected (checked on 2026-12-04); nodemon asks for ^10.2.1, in its latest release (3.1.14) too, and 11 is a new major. Its globparts amplification needs a glob pattern somebody else writes. The affected copy is the one nodemon's file watcher uses, development tooling matching this repository's own patterns, so no production install has it. The copy a production install has, through ejs > jake > filelist (5.1.9), is outside the advisory's range."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
@@ -167,8 +167,8 @@
   "packages/App/FeatureSet/StatusPage": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2026-12-04",
-      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The same copy also serves nodemon's file watcher, development tooling matching this repository's own patterns."
+      "expires": "2027-01-01",
+      "reason": "minimatch has no fixed release in the line its dependent asks for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 10.x release (10.2.6) is still affected (checked on 2026-12-04); nodemon asks for ^10.2.1, in its latest release (3.1.14) too, and 11 is a new major. Its globparts amplification needs a glob pattern somebody else writes. The affected copy is the one nodemon's file watcher uses, development tooling matching this repository's own patterns, so no production install has it. The copy a production install has, through ejs > jake > filelist (5.1.9), is outside the advisory's range."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
@@ -179,8 +179,8 @@
   "packages/Common": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2026-12-04",
-      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it through ejs > jake and jake's filelist, which ejs loads only in its command-line tool (bin/cli.js), never from lib/ejs.js, which render and renderFile use; through archiver (readdir-glob, and archiver-utils' glob), which match patterns only for archive.glob() and archive.directory(), while Common only appends buffers (MicrosoftTeamsAPI's app package); and through typeorm's glob, which loads entities and migrations given as path strings, while Common gives TypeORM classes. The rest is jest's test lookup and coverage (glob, test-exclude), development tooling."
+      "expires": "2027-01-01",
+      "reason": "minimatch has no fixed release in the line its dependents ask for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 9.x release (9.0.9) is still affected (checked on 2026-12-04). The affected copies are the ones that the glob 10.5.0 of archiver-utils and of typeorm asks for (^9.0.4): archiver-utils asks for glob ^10.0.0, in its latest release (5.0.2) too, typeorm 0.3 for ^10.5.0, and 11 is a new major that glob 10 does not take. Its globparts amplification needs a glob pattern somebody else writes. archiver-utils' glob matches patterns only for archive.glob() and archive.directory(), while Common only appends buffers (MicrosoftTeamsAPI's app package), and typeorm's loads entities and migrations given as path strings, while Common gives TypeORM classes: neither runs. The copies that ejs > jake > filelist and readdir-glob bring (5.1.9) and jest's (3.1.5) are outside the advisory's range."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
@@ -189,15 +189,15 @@
     },
     {
       "advisory": "GHSA-3g3m-2fjr-6pw4",
-      "expires": "2026-12-04",
-      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 to 14.0.1 and is fixed in 14.0.2 (published 2026-10-27), and the latest 10.x and 13.x releases (10.5.0, 13.0.6) are still affected (checked on 2026-10-31); 14 is a new major that none of them takes. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. A production install has it only through archiver-utils, whose glob runs for archive.glob() and archive.directory(), while Common only appends buffers (MicrosoftTeamsAPI's app package), and through typeorm, whose glob loads entities and migrations given as path strings, while Common gives TypeORM classes: neither walk ever runs. jest's glob here (7.2.3) is not affected."
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the line its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 up to 13.0.7 and 14.0.0 to 14.0.1 (fixed in 13.0.7 and 14.0.2), and the latest 10.x release (10.5.0) is still affected (checked on 2026-12-04); archiver-utils asks for ^10.0.0, in its latest release (5.0.2) too, and typeorm 0.3 for ^10.5.0. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. A production install has it only through archiver-utils, whose glob runs for archive.glob() and archive.directory(), while Common only appends buffers (MicrosoftTeamsAPI's app package), and through typeorm, whose glob loads entities and migrations given as path strings, while Common gives TypeORM classes: neither walk ever runs. jest's glob here (7.2.3) is outside the advisory's range."
     }
   ],
   "packages/Home": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2026-12-04",
-      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The rest is development tooling - jest's test lookup and coverage (glob, test-exclude) and nodemon's file watcher - matching this repository's own patterns."
+      "expires": "2027-01-01",
+      "reason": "minimatch has no fixed release in the line its dependent asks for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 10.x release (10.2.6) is still affected (checked on 2026-12-04); nodemon asks for ^10.2.1, in its latest release (3.1.14) too, and 11 is a new major. Its globparts amplification needs a glob pattern somebody else writes. The affected copy is nodemon's, development tooling whose file watcher matches this repository's own patterns, so no production install has it. The copy a production install has, through ejs > jake > filelist (5.1.9), and jest's (3.1.5) are outside the advisory's range."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
@@ -208,8 +208,8 @@
   "packages/MobileApp": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2026-12-04",
-      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. The copy a production install has comes through Expo's build tooling (@expo/cli, @expo/metro-config, @expo/config-plugins and @expo/fingerprint, through glob), which runs on a developer's or the CI machine with this repository's own app config and is not part of the app's bundle. The rest is jest's tooling (jest-expo, @testing-library/react-native), development only."
+      "expires": "2027-01-01",
+      "reason": "minimatch has no fixed release in the line its dependent asks for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 10.x release (10.2.6) is still affected (checked on 2026-12-04); @expo/fingerprint asks for ^10.2.6, in its latest release (0.22.0) too, and 11 is a new major. Its globparts amplification needs a glob pattern somebody else writes. The affected copy is @expo/fingerprint's: Expo's build tooling, which runs on a developer's or the CI machine with this repository's own app config and is not part of the app's bundle. Expo's glob (14.0.6) uses minimatch 11.0.8, which has the fix, and jest's copies (3.1.5) are outside the advisory's range."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
@@ -220,8 +220,8 @@
   "packages/Probe": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2026-12-04",
-      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The rest is development tooling - jest's test lookup and coverage (glob, test-exclude) and nodemon's file watcher - matching this repository's own patterns."
+      "expires": "2027-01-01",
+      "reason": "minimatch has no fixed release in the line its dependent asks for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 10.x release (10.2.6) is still affected (checked on 2026-12-04); nodemon asks for ^10.2.1, in its latest release (3.1.14) too, and 11 is a new major. Its globparts amplification needs a glob pattern somebody else writes. The affected copy is nodemon's, development tooling whose file watcher matches this repository's own patterns, so no production install has it. The copy a production install has, through ejs > jake > filelist (5.1.9), and jest's (3.1.5) are outside the advisory's range."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
@@ -232,8 +232,8 @@
   "packages/Runner": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2026-12-04",
-      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The rest is development tooling - jest's test lookup and coverage (glob, test-exclude) and nodemon's file watcher - matching this repository's own patterns."
+      "expires": "2027-01-01",
+      "reason": "minimatch has no fixed release in the line its dependent asks for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 10.x release (10.2.6) is still affected (checked on 2026-12-04); nodemon asks for ^10.2.1, in its latest release (3.1.14) too, and 11 is a new major. Its globparts amplification needs a glob pattern somebody else writes. The affected copy is nodemon's, development tooling whose file watcher matches this repository's own patterns, so no production install has it. The copy a production install has, through ejs > jake > filelist (5.1.9), and jest's (3.1.5) are outside the advisory's range."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",
@@ -244,8 +244,8 @@
   "packages/TestServer": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2026-12-04",
-      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The rest is development tooling - jest's test lookup and coverage (glob, test-exclude) and nodemon's file watcher - matching this repository's own patterns."
+      "expires": "2027-01-01",
+      "reason": "minimatch has no fixed release in the line its dependent asks for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 10.x release (10.2.6) is still affected (checked on 2026-12-04); nodemon asks for ^10.2.1, in its latest release (3.1.14) too, and 11 is a new major. Its globparts amplification needs a glob pattern somebody else writes. The affected copy is nodemon's, development tooling whose file watcher matches this repository's own patterns, so no production install has it. The copy a production install has, through ejs > jake > filelist (5.1.9), and jest's (3.1.5) are outside the advisory's range."
     },
     {
       "advisory": "GHSA-c859-jr93-m5j4",

@@ -15,6 +15,7 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const {
   datastoreWaitOf,
+  linesSinceDatastoreWait,
   composeCheckOf,
   datastoreWaitFindingOf,
 } = require("../../Scripts/Install/DatastoreWaitLine");
@@ -38,6 +39,10 @@ const POSTGRES_STARTING =
 // A cause the app could not place keeps its own dots.
 const UNKNOWN_WITH_DOTS =
   "Waiting for ClickHouse at ch.example.com:8443: unexpected error: getaddrinfo EBUSY ch.example.com. Trying again in 5 s.";
+
+// A schema migration started, and not done (MigrationProgressLog.ts, #12884).
+const MIGRATION_STARTED =
+  "Applying schema migration AddFooIndex1809230000000 (3 of 12).";
 
 const finding = (level, message, fix, details) => {
   return {
@@ -81,6 +86,18 @@ describe("the doctor reads the line", () => {
     ).toBe("ClickHouse");
     expect(datastoreWaitOf(["nothing about a datastore"])).toBeNull();
     expect(datastoreWaitOf(undefined)).toBeNull();
+  });
+
+  test("what the service said since its last wait: all of it when it never waited", () => {
+    expect(
+      linesSinceDatastoreWait([MIGRATION_STARTED, POSTGRES_STARTING, "a"]),
+    ).toEqual(["a"]);
+    expect(linesSinceDatastoreWait([WRONG_PASSWORD])).toEqual([]);
+    expect(linesSinceDatastoreWait(["a", MIGRATION_STARTED])).toEqual([
+      "a",
+      MIGRATION_STARTED,
+    ]);
+    expect(linesSinceDatastoreWait(undefined)).toEqual([]);
   });
 
   test("what to check reads without the Helm chart's settings on Docker Compose", () => {
@@ -143,6 +160,32 @@ describe("npm run doctor says why the app is not healthy yet", () => {
     expect(findings[0].level).toBe("warn");
     expect(findings[0].message).toBe(
       "The app service is waiting for ClickHouse at clickhouse:8123: connection refused (ECONNREFUSED). Its last lines:",
+    );
+  });
+
+  /*
+   * A migration in progress is said too (MigrationProgress.js, #12884):
+   * whichever of the two the service said last is what it does now.
+   */
+  test("waited, connected, and now applies a migration: the migration", () => {
+    const findings = serviceFindings(["app"], [app("starting")], () => {
+      return [POSTGRES_STARTING, MIGRATION_STARTED];
+    });
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0].message).toBe(
+      "The app service is applying schema migration AddFooIndex1809230000000 (3 of 12), and answers once the migrations are done. Its last lines:",
+    );
+  });
+
+  test("a migration cut short by a lost PostgreSQL, then a wait for it: the wait", () => {
+    const findings = serviceFindings(["app"], [app("unhealthy")], () => {
+      return [MIGRATION_STARTED, POSTGRES_STARTING];
+    });
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0].message).toBe(
+      "The app service is waiting for PostgreSQL at postgres:5432: starting up (57P03). Its last lines:",
     );
   });
 

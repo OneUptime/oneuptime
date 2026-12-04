@@ -34,6 +34,7 @@ import OnCallDutyPolicyScheduleService, {
   ScheduleLayerReads,
 } from "./OnCallDutyPolicyScheduleService";
 import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
+import { OffHoursAt } from "../../Types/OnCallDutyPolicy/ScheduleOnCallHours";
 import ProjectCallSMSConfigService from "./ProjectCallSMSConfigService";
 import ProjectService from "./ProjectService";
 import SmsLogService from "./SmsLogService";
@@ -1342,6 +1343,30 @@ export class OnCallTestPageService extends BaseService {
   }
 
   /*
+   * Whether a schedule nobody is on call in is in its off hours (#12654):
+   * it covers only its layers' active hours, and they begin later. A
+   * schedule whose hours cannot be read is not: nobody on call in it is the
+   * gap it was always said to be.
+   */
+  private async readOffHoursOfSchedule(data: {
+    scheduleId: ObjectID;
+    layerReads: ScheduleLayerReads;
+  }): Promise<OffHoursAt> {
+    try {
+      return await OnCallDutyPolicyScheduleService.getOffHoursInSchedule(
+        data.scheduleId,
+        { layerReads: data.layerReads },
+      );
+    } catch (err) {
+      logger.error(
+        `Could not tell whether on-call schedule ${data.scheduleId.toString()} is in its off hours; taking it as not.`,
+      );
+      logger.error(err);
+      return { isOffHours: false, onCallHoursBeginAt: null };
+    }
+  }
+
+  /*
    * Who one level of a policy pages right now: its people, each team's
    * accepted members and whoever is on call in its schedules - a user
    * override sending a person's page to who covers them, or skipping them
@@ -1483,10 +1508,27 @@ export class OnCallTestPageService extends BaseService {
         );
 
       if (!onCall) {
-        notPaged.push({
-          code: OnCallTestPageNotPagedCode.NobodyOnCall,
-          scheduleName: scheduleName,
+        /*
+         * Nobody is meant to be on call in its off hours (#12654): said as
+         * such, until when - not as the gap nobody on call is otherwise.
+         */
+        const offHours: OffHoursAt = await this.readOffHoursOfSchedule({
+          scheduleId: scheduleRow.onCallDutyPolicyScheduleId,
+          layerReads: layerReads,
         });
+
+        notPaged.push(
+          offHours.isOffHours && offHours.onCallHoursBeginAt
+            ? {
+                code: OnCallTestPageNotPagedCode.OffHours,
+                scheduleName: scheduleName,
+                onCallHoursBeginAt: offHours.onCallHoursBeginAt.toISOString(),
+              }
+            : {
+                code: OnCallTestPageNotPagedCode.NobodyOnCall,
+                scheduleName: scheduleName,
+              },
+        );
         continue;
       }
 
@@ -2899,6 +2941,12 @@ export function getNotPagedMessage(notPaged: NotPagedValues): string {
       return `Nobody is next in the rotation of schedule ${notPaged.scheduleName || ""}.`;
     case OnCallTestPageNotPagedCode.NobodyOnCall:
       return `Nobody is on call in schedule ${notPaged.scheduleName || ""} now.`;
+    case OnCallTestPageNotPagedCode.OffHours:
+      return notPaged.onCallHoursBeginAt
+        ? `Schedule ${notPaged.scheduleName || ""} is off hours until ${OneUptimeDate.getDateAsUserFriendlyFormattedString(
+            OneUptimeDate.fromString(notPaged.onCallHoursBeginAt),
+          )}: nobody is meant to be on call in it now.`
+        : `Schedule ${notPaged.scheduleName || ""} is off hours: nobody is meant to be on call in it now.`;
     case OnCallTestPageNotPagedCode.AwayWithNobodyCovering:
       return `${notPaged.userName || "Someone"} is away until ${
         notPaged.awayUntil

@@ -153,7 +153,7 @@ describe("the Backup API", () => {
     return row;
   }
 
-  async function writeBackupFiles(): Promise<void> {
+  async function writeBackupFiles(manifest: JSONObject = {}): Promise<void> {
     const dump: Buffer = Buffer.from(
       `PGDMP${JSON.stringify(postgres.live())}`,
       "utf8",
@@ -188,6 +188,7 @@ describe("the Backup API", () => {
           sizeInBytes: 2,
           fileCount: 1,
         },
+        ...manifest,
       }),
     );
   }
@@ -517,6 +518,54 @@ describe("the Backup API", () => {
         }),
       ).rejects.toThrow(
         "Choose what to restore: PostgreSQL, ClickHouse or both.",
+      );
+    });
+
+    test("a backup made with another ENCRYPTION_SECRET is queued only once that is acknowledged (#12874)", async () => {
+      // Encrypted with a key this installation does not have.
+      await writeBackupFiles({
+        encryptionCheck: "U2FsdGVkX19vdGhlcnNlY3JldA==",
+      });
+
+      for (const acknowledgedWarnings of [
+        undefined,
+        [],
+        ["older-version"],
+        "encryption-secret-differs",
+      ]) {
+        await expect(
+          BackupApiHandlers.restore({
+            body: {
+              backupRunId: BACKUP_ID,
+              confirmation: "restore",
+              acknowledgedWarnings,
+            } as JSONObject,
+            props: MASTER_ADMIN,
+          }),
+        ).rejects.toThrow(
+          /This backup was made with another ENCRYPTION_SECRET\..* Acknowledge it to restore this backup\.$/,
+        );
+      }
+
+      expect(tables.runs.rows).toHaveLength(1);
+
+      const answer: JSONObject = await BackupApiHandlers.restore({
+        body: {
+          backupRunId: BACKUP_ID,
+          confirmation: "restore",
+          acknowledgedWarnings: ["encryption-secret-differs"],
+        },
+        props: MASTER_ADMIN,
+      });
+
+      // The run keeps it: its first step asks again.
+      expect(tables.runs.get(String(answer["backupRunId"]))).toEqual(
+        expect.objectContaining({
+          runnerState: {
+            takeBackupFirst: true,
+            acknowledgedWarnings: ["encryption-secret-differs"],
+          },
+        }),
       );
     });
 

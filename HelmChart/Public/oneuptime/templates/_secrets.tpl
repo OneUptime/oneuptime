@@ -67,8 +67,30 @@ Argo CD renders with, cannot read the copies the cluster keeps (#12853).
 {{- end -}}
 {{- end -}}
 {{- $globalRunner := .Values.globalRunner | default dict -}}
-{{- if and $globalRunner.enabled (not $globalRunner.key) (not (($globalRunner.existingSecret | default dict).name)) -}}
+{{- /* globalRunner.key set in the values is kept here too, as the other keys are, so that no pod spec holds it (#12865). */ -}}
+{{- if and $globalRunner.enabled $globalRunner.key -}}
+{{- $keys = append $keys (dict "key" "global-runner-key" "setting" "globalRunner.key" "value" (toString $globalRunner.key | trim)) -}}
+{{- else if and $globalRunner.enabled (not (($globalRunner.existingSecret | default dict).name)) -}}
 {{- $keys = append $keys (dict "key" "global-runner-key" "setting" "globalRunner.key") -}}
+{{- end -}}
+{{- /*
+  The cold tier's credentials set in the values (clickhouse.tieredStorage for
+  the ClickHouse the chart runs, clickhouseOperator.altinity.storage for the
+  Altinity operator's), which the ClickHouse pods read from here (#12865):
+  see oneuptime.clickhouse.tieredStorageInline in templates/_helpers.tpl.
+*/ -}}
+{{- $coldTiers := list -}}
+{{- /* With the StatefulSet, and with the installation, whenever each renders (templates/_database-operators.tpl). */ -}}
+{{- if and (include "oneuptime.clickhouse.standalone" .) (.Values.clickhouse.tieredStorage | default dict).enabled -}}
+{{- $coldTiers = append $coldTiers (dict "Storage" .Values.clickhouse.tieredStorage "KeyPrefix" "clickhouse-tiered-storage" "ValuePrefix" "clickhouse.tieredStorage") -}}
+{{- end -}}
+{{- if and (include "oneuptime.altinity.on" .) (.Values.clickhouseOperator.altinity.storage | default dict).enabled -}}
+{{- $coldTiers = append $coldTiers (dict "Storage" .Values.clickhouseOperator.altinity.storage "KeyPrefix" "clickhouse-altinity-storage" "ValuePrefix" "clickhouseOperator.altinity.storage") -}}
+{{- end -}}
+{{- range $coldTier := $coldTiers -}}
+{{- range $key, $credential := include "oneuptime.clickhouse.tieredStorageInline" $coldTier | fromJson -}}
+{{- $keys = append $keys (dict "key" $key "setting" $credential.setting "value" $credential.value) -}}
+{{- end -}}
 {{- end -}}
 {{- $secrets = append $secrets (dict "name" (printf "%s-secrets" $release) "namespace" $namespace "type" "Opaque" "labels" dict "fixed" dict "keys" $keys) -}}
 
@@ -98,7 +120,7 @@ Argo CD renders with, cannot read the copies the cluster keeps (#12853).
 {{- end -}}
 
 {{- /* The built-in PostgreSQL's password. */ -}}
-{{- if and .Values.postgresql.enabled (not .Values.postgresOperator.cnpg.enabled) (not (include "oneuptime.postgresql.existingSecretName" .)) -}}
+{{- if and (include "oneuptime.postgres.standalone" .) (not (include "oneuptime.postgresql.existingSecretName" .)) -}}
 {{- $entry := dict "key" "postgres-password" "setting" "postgresql.auth.postgresPassword" -}}
 {{- $password := .Values.postgresql.auth.postgresPassword | default .Values.postgresql.auth.password -}}
 {{- if $password -}}
@@ -110,7 +132,7 @@ Argo CD renders with, cannot read the copies the cluster keeps (#12853).
 
 {{- /* The superuser of the CloudNativePG cluster (postgresOperator.cnpg). */ -}}
 {{- $cnpg := .Values.postgresOperator.cnpg -}}
-{{- if $cnpg.enabled -}}
+{{- if include "oneuptime.cnpg.on" . -}}
 {{- $entry := dict "key" "password" "setting" "postgresOperator.cnpg.postgresPassword" -}}
 {{- if $cnpg.postgresPassword -}}
 {{- $_ := set $entry "value" (toString $cnpg.postgresPassword) -}}
@@ -121,7 +143,7 @@ Argo CD renders with, cannot read the copies the cluster keeps (#12853).
 
 {{- /* The built-in ClickHouse's password. */ -}}
 {{- $altinity := .Values.clickhouseOperator.altinity -}}
-{{- if and .Values.clickhouse.enabled (not .Values.clickhouse.auth.existingSecret.name) (not $altinity.enabled) -}}
+{{- if and (include "oneuptime.clickhouse.standalone" .) (not .Values.clickhouse.auth.existingSecret.name) -}}
 {{- $entry := dict "key" "admin-password" "setting" "clickhouse.auth.password" -}}
 {{- if .Values.clickhouse.auth.password -}}
 {{- $_ := set $entry "value" (toString .Values.clickhouse.auth.password) -}}
@@ -132,14 +154,18 @@ Argo CD renders with, cannot read the copies the cluster keeps (#12853).
 {{- $secrets = append $secrets (dict "name" (printf "%s-clickhouse" $release) "namespace" $namespace "type" "Opaque" "labels" $labels "fixed" dict "keys" (list $entry)) -}}
 {{- end -}}
 
-{{- /* The ClickHouse installation the Altinity operator runs, and the operator's own user. */ -}}
-{{- if $altinity.enabled -}}
+{{- /* The ClickHouse installation the Altinity operator runs. */ -}}
+{{- if include "oneuptime.altinity.on" . -}}
 {{- $entry := dict "key" "admin-password" "setting" "clickhouseOperator.altinity.auth.password" -}}
 {{- if ($altinity.auth).password -}}
 {{- $_ := set $entry "value" (toString $altinity.auth.password) -}}
 {{- end -}}
 {{- $labels := dict "app.kubernetes.io/name" "clickhouse" "app.kubernetes.io/instance" $release "app.kubernetes.io/component" "clickhouse" "app.kubernetes.io/part-of" "oneuptime" "app.kubernetes.io/managed-by" .Release.Service -}}
 {{- $secrets = append $secrets (dict "name" (printf "%s-clickhouse-altinity" $release) "namespace" $namespace "type" "Opaque" "labels" $labels "fixed" dict "keys" (list $entry)) -}}
+{{- end -}}
+
+{{- /* The Altinity operator's own user, when the release installs the operator. */ -}}
+{{- if include "oneuptime.altinity.operatorInstalled" . -}}
 {{- /*
   The operator reads its own user's credentials when it starts and gives them
   to every installation it reconciles, so the Secret it reads them from is
@@ -158,6 +184,77 @@ Argo CD renders with, cannot read the copies the cluster keeps (#12853).
 {{- end -}}
 {{- end -}}
 {{- toYaml (dict "secrets" $secrets) -}}
+{{- end -}}
+
+
+{{/*
+The release's keys that the values set, as JSON by their key in
+<release>-secrets, each trimmed as oneuptime.envValue trims it:
+
+  {"oneuptime-secret": "...", "encryption-secret": "...", "register-probe-key": "...",
+   "global-runner-key": "...", "probe-<name>": "..."}
+
+oneuptime.generatedSecrets writes them into <release>-secrets, under the same
+conditions, and every pod reads them from there by secretKeyRef, as it reads a
+generated key, so that no pod spec holds one (#12865). Each wins over a Secret
+of the user's, as it always did. Takes Values; any context that has it will do.
+*/}}
+{{- define "oneuptime.releaseKeys.inline" -}}
+{{- $inline := dict -}}
+{{- range $setting := list (list "oneuptimeSecret" "oneuptime-secret") (list "registerProbeKey" "register-probe-key") (list "encryptionSecret" "encryption-secret") -}}
+{{- $value := index $.Values (index $setting 0) -}}
+{{- if $value -}}
+{{- $_ := set $inline (index $setting 1) (toString $value | trim) -}}
+{{- end -}}
+{{- end -}}
+{{- range $name, $probe := $.Values.probes -}}
+{{- $probe = $probe | default dict -}}
+{{- if $probe.key -}}
+{{- $_ := set $inline (printf "probe-%s" $name) (toString $probe.key | trim) -}}
+{{- end -}}
+{{- end -}}
+{{- $globalRunner := $.Values.globalRunner | default dict -}}
+{{- if and $globalRunner.enabled $globalRunner.key -}}
+{{- $_ := set $inline "global-runner-key" (toString $globalRunner.key | trim) -}}
+{{- end -}}
+{{- toJson $inline -}}
+{{- end -}}
+
+{{/*
+The Secret a pod reads a key of oneuptime.releaseKeys.inline from:
+<release>-secrets, or ReleaseKeysSecret when the context gives one. The
+migrate Job of an upgrade with migrate.hook gives <release>-migrate-keys
+(templates/migrate-job.yaml): as a pre-upgrade hook, it runs before Helm
+writes the keys this upgrade sets into <release>-secrets.
+*/}}
+{{- define "oneuptime.releaseKeys.secretName" -}}
+{{- .ReleaseKeysSecret | default (printf "%s-secrets" .Release.Name) -}}
+{{- end -}}
+
+{{/*
+An env entry whose value changes with the keys of oneuptime.releaseKeys.inline
+that a pod reads (Keys, by their key in <release>-secrets): Kubernetes does
+not restart a pod when a Secret its environment reads changes, so this changes
+the pod template instead, and the pods restart with the new key, as they did
+while it was in the spec. Renders nothing when the values set none of them.
+Not for a Job or CronJob, whose next pod reads the Secret as it is then.
+
+  {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret")) }}
+  {{- . | trim | nindent 12 }}
+  {{- end }}
+*/}}
+{{- define "oneuptime.releaseKeys.revisionEnv" -}}
+{{- $inline := include "oneuptime.releaseKeys.inline" . | fromJson -}}
+{{- $read := dict -}}
+{{- range $key := .Keys -}}
+{{- if hasKey $inline $key -}}
+{{- $_ := set $read $key (index $inline $key) -}}
+{{- end -}}
+{{- end -}}
+{{- if $read }}
+- name: ONEUPTIME_SECRETS_REVISION
+  value: {{ toJson $read | sha256sum | quote }}
+{{- end -}}
 {{- end -}}
 
 

@@ -6,6 +6,7 @@ import CommunityHealthOverview from "./CommunityHealthOverview";
 import { EnterpriseHealthNote } from "./EnterpriseHealthUpgrade";
 import HealthPage from "./HealthPage";
 import InstallationHealthSummary from "./InstallationHealthSummary";
+import NetworkCheckCard from "./NetworkCheckCard";
 import Route from "Common/Types/API/Route";
 import React, { FunctionComponent, ReactElement } from "react";
 
@@ -13,7 +14,10 @@ import React, { FunctionComponent, ReactElement } from "react";
  * The OneUptime Health landing page.
  *
  * It opens with what needs attention on this server, in every edition
- * (InstallationHealthSummary, the same findings as `npm run doctor`).
+ * (InstallationHealthSummary, the same findings as `npm run doctor`), and
+ * whether live updates reach this browser (#12776), then the Network check:
+ * whether the server reaches the services its settings use, run when the
+ * admin asks (#12778).
  *
  * Every edition gets ClickHouse capacity at a glance and the tools that need
  * no Enterprise license (capacity and pruning, the instance log, probes,
@@ -28,7 +32,8 @@ const Health: FunctionComponent = (): ReactElement => {
       title="Overview"
       currentRoute={RouteMap[PageMap.HEALTH] as Route}
     >
-      <InstallationHealthSummary />
+      <InstallationHealthSummary checkLiveUpdates={true} />
+      <NetworkCheckCard />
       <EnterprisePluginPage
         plugin={getAdminDashboardPlugins().HealthOverview}
         renderUpsell={(): ReactElement => {

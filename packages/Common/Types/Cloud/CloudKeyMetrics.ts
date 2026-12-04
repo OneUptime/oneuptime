@@ -1988,11 +1988,15 @@ export const AZURE_KEY_METRICS: ReadonlyArray<AzureTypeKeyMetrics> = [
   },
   {
     type: "Microsoft.Network/networkInterfaces",
+    /*
+     * A private endpoint's own network interface reports none: Azure
+     * Monitor cannot resolve it (#12990), and the reads leave it out.
+     */
     metrics: [
-      azure("BytesReceivedRate", G.Network),
-      azure("BytesSentRate", G.Network),
-      azure("PacketsReceivedRate", G.Network),
-      azure("PacketsSentRate", G.Network),
+      when(C.Kind, azure("BytesReceivedRate", G.Network)),
+      when(C.Kind, azure("BytesSentRate", G.Network)),
+      when(C.Kind, azure("PacketsReceivedRate", G.Network)),
+      when(C.Kind, azure("PacketsSentRate", G.Network)),
     ],
   },
   {

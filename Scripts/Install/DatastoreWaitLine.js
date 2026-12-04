@@ -47,6 +47,26 @@ const datastoreWaitOf = (lines) => {
   return null;
 };
 
+/*
+ * The lines after the last such line, or all of them when there is none:
+ * what the service said since it last waited for a datastore. The app
+ * applies its migrations once connected to PostgreSQL, in the round that
+ * connects, so a migration said before its last wait was cut short, and the
+ * wait is what it does now; one said after it is what it does now
+ * (MigrationProgress.js, #12884).
+ */
+const linesSinceDatastoreWait = (lines) => {
+  const all = Array.isArray(lines) ? lines : [];
+
+  for (let index = all.length - 1; index >= 0; index--) {
+    if (DATASTORE_WAIT_LINE.test(String(all[index] || ""))) {
+      return all.slice(index + 1);
+    }
+  }
+
+  return all;
+};
+
 // What to check, as it reads where OneUptime runs with Docker Compose.
 const composeCheckOf = (check) => {
   return String(check || "").replace(/ \(Helm: [^)]*\)/g, "");
@@ -82,6 +102,7 @@ const datastoreWaitFindingOf = (service, lines, level, finding) => {
 module.exports = {
   DATASTORE_WAIT_LINE,
   datastoreWaitOf,
+  linesSinceDatastoreWait,
   composeCheckOf,
   datastoreWaitFindingOf,
 };

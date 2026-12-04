@@ -16,6 +16,9 @@
 # - A password and existingSecret.name both set rendered the variable with two
 #   valueFrom, and the Secret won without a word. That is now refused, as it is
 #   for the built-in PostgreSQL (oneuptime.externalPasswordSecret).
+# - pgbouncer in front of a PostgreSQL with neither a password nor a Secret
+#   read a key <release>-external-postgres never holds, so its pods waited for
+#   ever. That is now refused, naming the values that give it the password.
 suite: the databases OneUptime is pointed at
 release:
   name: ou
@@ -234,6 +237,34 @@ tests:
               secretKeyRef:
                 name: own-postgres
                 key: password
+
+  # Without a password, pgbouncer's pods read a key <release>-external-postgres
+  # does not hold, and waited for it for ever.
+  - it: refuses pgbouncer with your PostgreSQL but no password, and names what to set
+    templates:
+      - templates/pgbouncer.yaml
+    set:
+      pgbouncer.enabled: true
+      postgresql.enabled: false
+      externalPostgres.host: db.example.com
+    asserts:
+      - failedTemplate:
+          errorMessage: "pgbouncer is on (pgbouncer.enabled, or the scale profile), but externalPostgres.password and externalPostgres.existingSecret.name are both empty: pgbouncer signs the app in to your PostgreSQL with its password, and its pods do not start without one. Set externalPostgres.password, or externalPostgres.existingSecret.name to a Secret that holds it."
+
+  - it: lets your PostgreSQL go without a password when pgbouncer is off, as before
+    templates:
+      - templates/app.yaml
+    set:
+      postgresql.enabled: false
+      externalPostgres.host: db.example.com
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_PASSWORD
 
   - it: reads the passwordKey you set
     templates:

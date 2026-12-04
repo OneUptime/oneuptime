@@ -4,6 +4,7 @@ import {
 } from "../OnCallDutyPolicy/OnCallPageChannel";
 import {
   OnCallTestPageNotPaged,
+  OnCallTestPageNotPagedCode,
   OnCallTestPageReachedThrough,
   OnCallTestPageRecordKind,
 } from "../OnCallDutyPolicy/OnCallTestPage";
@@ -1071,6 +1072,24 @@ export function getWhoIsToldPagedPolicies(
   return [...event.policies, ...getWhoIsToldEpisodePolicies(event)];
 }
 
+/*
+ * Whether a level reaches nobody only because the schedules it pages are in
+ * their off hours (#12654): each target that reaches nobody is one, so
+ * nobody is meant to be on call, and a page waits for their on-call hours.
+ * Anything else that reaches nobody - an empty team, a gap - is a break.
+ */
+export function isReachingNobodyOnlyInOffHours(
+  notPagedCodes: Array<OnCallTestPageNotPaged> | null | undefined,
+): boolean {
+  return (
+    Boolean(notPagedCodes) &&
+    notPagedCodes!.length > 0 &&
+    notPagedCodes!.every((notPaged: OnCallTestPageNotPaged): boolean => {
+      return notPaged.code === OnCallTestPageNotPagedCode.OffHours;
+    })
+  );
+}
+
 // Every person a policy reaches across its first and later escalation levels.
 function getAllPolicyPeople(policy: WhoIsToldPolicy): Array<WhoIsToldPerson> {
   if (!policy.laterLevels || policy.laterLevels.length === 0) {
@@ -1252,7 +1271,15 @@ export function getWhoIsToldBreaks(data: {
         continue;
       }
 
-      if (policy.people.length === 0) {
+      /*
+       * Nobody now only because its schedules are in their off hours
+       * (#12654) is no break: nobody is meant to be on call, and a page
+       * waits until their on-call hours begin.
+       */
+      if (
+        policy.people.length === 0 &&
+        !isReachingNobodyOnlyInOffHours(policy.notPagedCodes)
+      ) {
         add({
           kind: WhoIsToldBreakKind.PolicyReachesNobody,
           fix: WhoIsToldFix.OnCallPolicy,
@@ -1288,6 +1315,10 @@ export function getWhoIsToldBreaks(data: {
       // Inspect escalation levels 2+ so gaps in backup tiers surface before an outage.
       for (const laterLevel of policy.laterLevels || []) {
         if (laterLevel.people.length === 0) {
+          if (isReachingNobodyOnlyInOffHours(laterLevel.notPagedCodes)) {
+            continue;
+          }
+
           add({
             kind: WhoIsToldBreakKind.PolicyLaterLevelReachesNobody,
             fix: WhoIsToldFix.OnCallPolicy,

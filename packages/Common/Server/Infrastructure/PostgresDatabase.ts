@@ -17,11 +17,13 @@ import QueueJobConnections, {
 } from "./Postgres/QueueJobConnections";
 import DatabaseDataSourceOptions from "./Postgres/DataSourceOptions";
 import SchemaMigrationRunner, {
+  SCHEMA_MIGRATION_LOCK_POLICY,
   SchemaMigrationLockTimeoutError,
 } from "./Postgres/SchemaMigrationRunner";
 import SchemaMigrationWait, {
   SchemaMigrationWaitTimeoutError,
 } from "./Postgres/SchemaMigrationWait";
+import { SchemaMigrationRunnerLockTimeoutError } from "./Postgres/SchemaMigrationRunnerLock";
 import { recordSchemaMigrationFailureBestEffort } from "../Utils/Database/MigrationFailureLog";
 import Exception from "../../Types/Exception/Exception";
 import DatastoreWait, { Datastore } from "./DatastoreWait";
@@ -439,13 +441,15 @@ export default class Database {
         target: this.describeTarget(dataSourceOptions),
         /*
          * The runner already spent its whole retry window on a lock, or the
-         * wait its whole timeout; another round of either would only hold
-         * the deploy longer.
+         * wait its whole timeout - for the migrate Job, or for its turn while
+         * another process applied the migrations (#12890); another round of
+         * either would only hold the deploy longer.
          */
         isFatal: (err: unknown): boolean => {
           return (
             err instanceof SchemaMigrationLockTimeoutError ||
-            err instanceof SchemaMigrationWaitTimeoutError
+            err instanceof SchemaMigrationWaitTimeoutError ||
+            err instanceof SchemaMigrationRunnerLockTimeoutError
           );
         },
         attempt: async (): Promise<DataSource> => {
@@ -460,6 +464,13 @@ export default class Database {
             if (runsSchemaMigrations) {
               await SchemaMigrationRunner.runPendingMigrations(
                 dataSourceOptions,
+                SCHEMA_MIGRATION_LOCK_POLICY,
+                /*
+                 * This pool sees whether a migration that runs long waits
+                 * for a lock: the migrations' own connection is busy with
+                 * it (#12884).
+                 */
+                { observer: dataSource },
               );
             } else {
               /*

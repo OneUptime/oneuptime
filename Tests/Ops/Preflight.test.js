@@ -70,6 +70,7 @@ const {
   hasDockerCompose,
   renderCompose,
 } = require("./Utils/ComposePorts");
+const { installModulesRequiredBy } = require("./Utils/InstallModules");
 
 const SCRIPT_PATH = "./Scripts/Install/Preflight.js";
 const TEMPLATE = fs.readFileSync(
@@ -82,9 +83,9 @@ const ROOT_PACKAGE = JSON.parse(
 const INSTALL_STEP_IN_SCRIPT = /node (\.\/Scripts\/Install\/[\w.-]+\.js)/g;
 // The shell scripts a script runs: WithConfig.sh, which loads config.env.
 const SHELL_STEP_IN_SCRIPT = /sh (\.\/Scripts\/Install\/[\w.-]+\.sh)/g;
-// The step that starts Compose, with config.env's settings loaded.
+// The step that starts Compose, with config.env's settings loaded, and the doctor when it fails.
 const COMPOSE_UP_STEP =
-  "sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d $npm_config_services";
+  "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d $npm_config_services";
 
 const GB = 1000 * 1000 * 1000;
 
@@ -2660,6 +2661,7 @@ describe("run as a script", () => {
       "ReplacePlaceholderSecrets.js",
       "StartOutput.js",
       "MemoryBudget.js",
+      "ScaleTiers.js",
     ]) {
       fs.copyFileSync(
         path.join(REPO_ROOT, "Scripts", "Install", file),
@@ -2763,8 +2765,8 @@ describe("npm start", () => {
    * the repository's layout - no config.env, as a fresh clone has - with the
    * `docker` above on PATH.
    */
-  function npmStart(behaviour, renderedStack) {
-    const directory = workspace(null);
+  function npmStart(behaviour, renderedStack, config) {
+    const directory = workspace(config === undefined ? null : config);
     const calls = path.join(directory, "docker-calls.log");
 
     try {
@@ -2779,12 +2781,10 @@ describe("npm start", () => {
           );
         }
       }
-      // The modules the steps require besides one another.
-      for (const file of [
-        "StartOutput.js",
-        "MemoryBudget.js",
-        "DatastoreWaitLine.js",
-      ]) {
+      // The modules the steps require besides one another (Utils/InstallModules.js).
+      for (const file of installModulesRequiredBy(
+        fs.readdirSync(path.join(directory, "Scripts", "Install")),
+      )) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),
           path.join(directory, "Scripts", "Install", file),
@@ -2842,10 +2842,37 @@ describe("npm start", () => {
         placeholder: value.includes("please-change-this"),
       }).toEqual({ key, placeholder: false });
     }
-    expect(result.calls.slice(-2)).toEqual([
+    // Compose starts; npm start records the release the app runs (RunningVersion.js).
+    expect(result.calls.slice(-4)).toEqual([
       "compose up --remove-orphans -d",
+      "compose ps --all --quiet app",
+      expect.stringMatching(
+        /^ps --all --quiet --filter label=com\.docker\.compose\.project\.working_dir=/,
+      ),
       "status-check",
     ]);
+  });
+
+  test("config.env handing the queues to workers Compose would not start stops npm start before Compose starts anything (#12928)", async () => {
+    const result = npmStart(
+      null,
+      await renderedOnFreePorts(),
+      `${TEMPLATE}\nDISABLE_QUEUE_WORKERS=true\n`,
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain(
+      "  ✗ DISABLE_QUEUE_WORKERS=true leaves the queues to worker containers, and none would run: this Compose project has no worker service",
+    );
+    expect(result.output).toContain(
+      "Add COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml and COMPOSE_PROFILES=worker to config.env, or set DISABLE_QUEUE_WORKERS=false",
+    );
+    expect(
+      result.calls.filter((call) => {
+        return call.startsWith("compose up") || call.startsWith("compose run");
+      }),
+    ).toEqual([]);
+    expect(result.calls).not.toContain("status-check");
   });
 
   test("a check that fails stops npm start before Compose starts anything", () => {
@@ -2884,7 +2911,10 @@ describe("the scripts run on an older Node.js", () => {
   scripts.push("./Scripts/Install/StartOutput.js");
   scripts.push("./Scripts/Install/MergeEnvTemplate.js");
   scripts.push("./Scripts/Install/MemoryBudget.js");
-  scripts.push("./Scripts/Install/DatastoreWaitLine.js");
+  // And the others the steps require, npm run doctor's among them.
+  for (const file of installModulesRequiredBy(scripts)) {
+    scripts.push(`./Scripts/Install/${file}`);
+  }
 
   // Code without its comments and string literals.
   function codeOf(source) {
@@ -3001,5 +3031,438 @@ describe("built-in HTTPS (sslFindings)", () => {
     expect(malformed).toHaveLength(1);
     expect(malformed[0].level).toBe("warn");
     expect(malformed[0].message).toContain("base64-encoded PEM private key");
+  });
+});
+
+/*
+ * The scale overlay's tiers (#12928). npm run update ends in npm start, whose
+ * `docker compose up --remove-orphans` used to read docker-compose.yml alone
+ * and remove the worker containers the guide started with -f and --profile,
+ * while config.env kept DISABLE_QUEUE_WORKERS=true: nothing worked the
+ * queues, and nothing said so. The guide now names the overlay and its
+ * profiles in config.env, and npm start stops before Compose starts anything
+ * while config.env hands work to a tier the project would not run.
+ */
+describe("the scale overlay's tiers", () => {
+  const {
+    ELSEWHERE_SETTING,
+    composeSettingsFor,
+    startFindings,
+    tiersHandedWork,
+  } = require("../../Scripts/Install/ScaleTiers");
+
+  const GUIDE = fs.readFileSync(
+    path.join(
+      REPO_ROOT,
+      "packages",
+      "App",
+      "FeatureSet",
+      "Docs",
+      "Content",
+      "en",
+      "installation",
+      "docker-compose.md",
+    ),
+    "utf8",
+  );
+
+  // The config.env lines of the guide's section on the scale overlay.
+  function guideLines() {
+    const section = GUIDE.slice(
+      GUIDE.indexOf("### Scale overlay and opt-in profiles"),
+    );
+    const open = '```ini title="config.env"\n';
+    const start = section.indexOf(open) + open.length;
+
+    return section.slice(start, section.indexOf("\n```", start)).split("\n");
+  }
+
+  // config.example.env's settings with `lines` added, as WithConfig.sh exports them.
+  function valuesWith(lines) {
+    return Object.fromEntries(
+      readSettings(`${TEMPLATE}\n${lines.join("\n")}\n`),
+    );
+  }
+
+  // The stock project's rendered config, with `extra` services.
+  function projectWith(extra) {
+    const config = renderedConfig();
+
+    Object.assign(config.services, extra || {});
+
+    return config;
+  }
+
+  const TIER_SERVICES = {
+    worker: { deploy: { replicas: 2 } },
+    "telemetry-writer": { deploy: { replicas: 2 } },
+    pgbouncer: {},
+  };
+
+  test("the guide names the overlay and its profiles in config.env, with each profile's settings", () => {
+    expect(guideLines()).toEqual([
+      "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml",
+      "COMPOSE_PROFILES=worker,telemetry-writer,pgbouncer",
+      "DISABLE_QUEUE_WORKERS=true",
+      "TELEMETRY_WRITER_URL=http://telemetry-writer:3002",
+      "DATABASE_HOST=pgbouncer",
+      "DATABASE_PORT=6432",
+    ]);
+    // No longer -f and --profile on a command line, which nothing kept.
+    expect(GUIDE).not.toContain("--profile worker");
+    // An active COMPOSE_FILE= would be merged into every config.env by npm run update.
+    expect(readSettings(TEMPLATE).has("COMPOSE_FILE")).toBe(false);
+    expect(readSettings(TEMPLATE).has("COMPOSE_PROFILES")).toBe(false);
+    expect(TEMPLATE).toContain(
+      "#   COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml\n#   COMPOSE_PROFILES=worker\n",
+    );
+    expect(TEMPLATE).toContain(`#   ${ELSEWHERE_SETTING}=worker\n`);
+  });
+
+  test("the stock install, whose app works every queue, hands no tier work and hears nothing", () => {
+    expect(tiersHandedWork(valuesWith([]))).toEqual([]);
+    expect(startFindings(valuesWith([]), renderedConfig())).toEqual([]);
+  });
+
+  test("DISABLE_QUEUE_WORKERS=true with no worker service stops npm start, naming COMPOSE_PROFILES and DISABLE_QUEUE_WORKERS", () => {
+    const findings = startFindings(
+      valuesWith(["DISABLE_QUEUE_WORKERS=true"]),
+      renderedConfig(),
+    );
+
+    expect(findings).toEqual([
+      {
+        level: "stop",
+        message:
+          "DISABLE_QUEUE_WORKERS=true leaves the queues to worker containers, and none would run: this Compose project has no worker service, so nothing would send notifications, run scheduled jobs or process probe results and telemetry. Add COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml and COMPOSE_PROFILES=worker to config.env, or set DISABLE_QUEUE_WORKERS=false, so the app works the queues. If the workers run on another server and share this one's Valkey, set ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker.",
+      },
+    ]);
+  });
+
+  test.each([
+    [
+      "DATABASE_HOST=pgbouncer",
+      "pgbouncer",
+      "so OneUptime could not reach its database",
+      "set DATABASE_HOST=postgres and DATABASE_PORT=5432",
+    ],
+    [
+      "TELEMETRY_WRITER_URL=http://telemetry-writer:3002",
+      "telemetry-writer",
+      "so logs, traces and metrics would not be stored",
+      "empty TELEMETRY_WRITER_URL",
+    ],
+  ])(
+    "%s with no %s service stops npm start too",
+    (setting, service, consequence, instead) => {
+      const findings = startFindings(valuesWith([setting]), renderedConfig());
+
+      expect(
+        findings.map((finding) => {
+          return finding.level;
+        }),
+      ).toEqual(["stop"]);
+      expect(findings[0].message).toContain(
+        `${setting} ${service === "pgbouncer" ? "connects OneUptime to PostgreSQL through a pgbouncer container" : "sends telemetry's ClickHouse inserts to telemetry-writer containers"}, and none would run: this Compose project has no ${service} service, ${consequence}.`,
+      );
+      expect(findings[0].message).toContain(
+        `Add COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml and COMPOSE_PROFILES=${service} to config.env, or ${instead}`,
+      );
+      expect(findings[0].message).toContain(
+        `set ${ELSEWHERE_SETTING}=${service}.`,
+      );
+    },
+  );
+
+  test("each tier missing has its own line, and each gives the whole COMPOSE_PROFILES to set", () => {
+    const findings = startFindings(
+      valuesWith([
+        "DISABLE_QUEUE_WORKERS=true",
+        "TELEMETRY_WRITER_URL=http://telemetry-writer:3002/",
+        "DATABASE_HOST=pgbouncer",
+      ]),
+      renderedConfig(),
+    );
+
+    expect(
+      findings.map((finding) => {
+        return finding.level;
+      }),
+    ).toEqual(["stop", "stop", "stop"]);
+    for (const finding of findings) {
+      expect(finding.message).toContain(
+        "COMPOSE_PROFILES=worker,telemetry-writer,pgbouncer to config.env",
+      );
+    }
+  });
+
+  test.each([
+    "DISABLE_QUEUE_WORKERS=false",
+    "DISABLE_QUEUE_WORKERS=",
+    // The app turns its queue workers off for "true" alone (EnvironmentConfig.ts).
+    "DISABLE_QUEUE_WORKERS=TRUE",
+    "DISABLE_QUEUE_WORKERS=1",
+    "TELEMETRY_WRITER_URL=",
+    "TELEMETRY_WRITER_URL=https://writer.example.com:3002",
+    "DATABASE_HOST=postgres",
+    "DATABASE_HOST=db.example.com",
+  ])("%s hands no tier work", (setting) => {
+    expect(startFindings(valuesWith([setting]), renderedConfig())).toEqual([]);
+  });
+
+  test("with every tier config.env hands work to in the project: one line, and npm start goes on", () => {
+    expect(
+      startFindings(valuesWith(guideLines()), projectWith(TIER_SERVICES)),
+    ).toEqual([
+      {
+        level: "ok",
+        message:
+          "The worker, telemetry-writer and pgbouncer services that config.env hands work to start with OneUptime.",
+      },
+    ]);
+  });
+
+  test("a worker service with no replica runs no worker", () => {
+    const findings = startFindings(
+      valuesWith(guideLines().concat(["WORKER_REPLICAS=0"])),
+      projectWith(
+        Object.assign({}, TIER_SERVICES, {
+          worker: { deploy: { replicas: 0 } },
+        }),
+      ),
+    );
+
+    expect(findings[0]).toEqual({
+      level: "stop",
+      message:
+        "DISABLE_QUEUE_WORKERS=true leaves the queues to worker containers, and none would run: WORKER_REPLICAS is 0, so nothing would send notifications, run scheduled jobs or process probe results and telemetry. Set WORKER_REPLICAS to 1 or more in config.env, or set DISABLE_QUEUE_WORKERS=false, so the app works the queues.",
+    });
+    expect(findings[1].level).toBe("ok");
+  });
+
+  test("a tier that runs on another server is named in ONEUPTIME_TIERS_ON_OTHER_HOSTS, and not looked for here", () => {
+    expect(
+      startFindings(
+        valuesWith([
+          "DISABLE_QUEUE_WORKERS=true",
+          `${ELSEWHERE_SETTING}=worker`,
+        ]),
+        renderedConfig(),
+      ),
+    ).toEqual([
+      {
+        level: "ok",
+        message:
+          "worker runs on another server, as ONEUPTIME_TIERS_ON_OTHER_HOSTS says, so npm start does not look for it here.",
+      },
+    ]);
+
+    // Only the tiers it names.
+    expect(
+      startFindings(
+        valuesWith([
+          "DISABLE_QUEUE_WORKERS=true",
+          "DATABASE_HOST=pgbouncer",
+          `${ELSEWHERE_SETTING}=Worker`,
+        ]),
+        renderedConfig(),
+      ).map((finding) => {
+        return finding.level;
+      }),
+    ).toEqual(["stop", "ok"]);
+  });
+
+  test("a word in ONEUPTIME_TIERS_ON_OTHER_HOSTS that names no tier is said, and the check still runs", () => {
+    const findings = startFindings(
+      valuesWith([
+        "DISABLE_QUEUE_WORKERS=true",
+        `${ELSEWHERE_SETTING}=workers`,
+      ]),
+      renderedConfig(),
+    );
+
+    expect(findings[0]).toEqual({
+      level: "warn",
+      message:
+        "ONEUPTIME_TIERS_ON_OTHER_HOSTS in config.env names workers, which is no tier of the scale overlay: name worker, telemetry-writer or pgbouncer.",
+    });
+    expect(findings[1].level).toBe("stop");
+  });
+
+  describe("what to add to config.env", () => {
+    test("COMPOSE_PROFILES keeps the profiles it lists, ClamAV's among them", () => {
+      expect(
+        composeSettingsFor({ COMPOSE_PROFILES: "clamav" }, ["worker"], false),
+      ).toEqual([
+        "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml",
+        "COMPOSE_PROFILES=clamav,worker",
+      ]);
+    });
+
+    test("with no COMPOSE_FILE, docker-compose.override.yml stays, last, as Compose reads it now", () => {
+      expect(composeSettingsFor({}, ["worker"], true)).toEqual([
+        "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml:docker-compose.override.yml",
+        "COMPOSE_PROFILES=worker",
+      ]);
+    });
+
+    test("a COMPOSE_FILE with the overlay already needs only the profile", () => {
+      expect(
+        composeSettingsFor(
+          {
+            COMPOSE_FILE: "./docker-compose.yml:./docker-compose.scale.yml",
+            COMPOSE_PROFILES: "worker",
+          },
+          ["worker", "pgbouncer"],
+          true,
+        ),
+      ).toEqual(["COMPOSE_PROFILES=worker,pgbouncer"]);
+    });
+
+    test("COMPOSE_FILE keeps its files, and its separator", () => {
+      expect(
+        composeSettingsFor(
+          {
+            COMPOSE_FILE: "docker-compose.yml;docker-compose.mine.yml",
+            COMPOSE_PATH_SEPARATOR: ";",
+          },
+          ["worker"],
+          false,
+        ),
+      ).toEqual([
+        "COMPOSE_FILE=docker-compose.yml;docker-compose.scale.yml;docker-compose.mine.yml",
+        "COMPOSE_PROFILES=worker",
+      ]);
+    });
+
+    test("nothing missing, nothing to add", () => {
+      expect(composeSettingsFor({}, [], true)).toEqual([]);
+    });
+  });
+
+  describe("in npm start's checks", () => {
+    test("config.env handing the queues to no worker stops the start, and Compose renders the project once", async () => {
+      let renders = 0;
+      const result = await runWith({
+        config: `${TEMPLATE}\nDISABLE_QUEUE_WORKERS=true\n`,
+        docker: healthyDocker({
+          "docker compose config": () => {
+            renders += 1;
+            return answered(JSON.stringify(renderedConfig()));
+          },
+        }),
+      });
+
+      expect(result.code).toBe(1);
+      expect(
+        result.lines.filter((line) => {
+          return line.startsWith("  ✗ DISABLE_QUEUE_WORKERS=true");
+        }),
+      ).toHaveLength(1);
+      expect(result.lines).toContain(
+        `OneUptime did not start. Fix what is marked ✗, then run npm start again. The Docker Compose guide has more: ${DOCS_URL}`,
+      );
+      expect(renders).toBe(1);
+    });
+
+    test("the guide's settings, with the tiers in the project: a ✓, and the start goes on", async () => {
+      const result = await runWith({
+        config: `${TEMPLATE}\n${guideLines().join("\n")}\n`,
+        docker: healthyDocker({
+          "docker compose config": answered(
+            JSON.stringify(projectWith(TIER_SERVICES)),
+          ),
+        }),
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.lines).toContain(
+        "  ✓ The worker, telemetry-writer and pgbouncer services that config.env hands work to start with OneUptime.",
+      );
+    });
+
+    test("ONEUPTIME_SKIP_PREFLIGHT=true skips it with the rest", async () => {
+      const result = await runWith({
+        config: `${TEMPLATE}\nDISABLE_QUEUE_WORKERS=true\n`,
+        env: { PATH: process.env.PATH, [SKIP_SETTING]: "true" },
+      });
+
+      expect(result.code).toBe(0);
+    });
+  });
+
+  /*
+   * Compose itself, reading the repository's files with the settings
+   * config.env would hand it, as `docker compose up --remove-orphans` and
+   * `docker compose pull` do when npm start and npm run update run them
+   * through WithConfig.sh.
+   */
+  describeWithCompose("with Docker Compose", () => {
+    // What Compose renders with config.example.env and `lines`, and nothing of the shell's COMPOSE_*.
+    function rendered(lines) {
+      return renderCompose(
+        [],
+        Object.assign(
+          { COMPOSE_FILE: undefined, COMPOSE_PROFILES: undefined },
+          Object.fromEntries(readSettings(lines.join("\n"))),
+        ),
+      );
+    }
+
+    test("the guide's config.env lines give Compose the three tiers, and give the app their settings", () => {
+      const project = rendered(guideLines());
+
+      expect(Object.keys(project.services)).toEqual(
+        expect.arrayContaining(["worker", "telemetry-writer", "pgbouncer"]),
+      );
+      expect(project.services.app.environment).toEqual(
+        expect.objectContaining({
+          DISABLE_QUEUE_WORKERS: "true",
+          TELEMETRY_WRITER_URL: "http://telemetry-writer:3002",
+          DATABASE_HOST: "pgbouncer",
+        }),
+      );
+      expect(
+        startFindings(valuesWith(guideLines()), project).map((finding) => {
+          return finding.level;
+        }),
+      ).toEqual(["ok"]);
+    });
+
+    test.each([[[]], [["COMPOSE_PROFILES=clamav"]]])(
+      "the settings alone (%j), as the guide used to leave them, stop npm start; what it says to add gives Compose the tiers",
+      (before) => {
+        const settingsOnly = before.concat(
+          guideLines().filter((line) => {
+            return !line.startsWith("COMPOSE_");
+          }),
+        );
+        const stops = startFindings(
+          valuesWith(settingsOnly),
+          rendered(settingsOnly),
+        );
+
+        expect(
+          stops.map((finding) => {
+            return finding.level;
+          }),
+        ).toEqual(["stop", "stop", "stop"]);
+
+        const add =
+          /Add (COMPOSE_FILE=\S+) and (COMPOSE_PROFILES=\S+) to config\.env/.exec(
+            stops[0].message,
+          );
+        const fixed = settingsOnly.concat([add[1], add[2]]);
+        const project = rendered(fixed);
+
+        expect(
+          startFindings(valuesWith(fixed), project).map((finding) => {
+            return finding.level;
+          }),
+        ).toEqual(["ok"]);
+        // ClamAV's profile stays on.
+        expect(Boolean(project.services.clamav)).toBe(before.length > 0);
+      },
+    );
   });
 });
