@@ -10,10 +10,7 @@ import RecommendationType from "Common/Types/Recommendation/RecommendationType";
 import MonitorRecommendationCoverageApi from "../Recommendations/MonitorRecommendationCoverageApi";
 import RecommendationDismissalUtil from "../Recommendations/RecommendationDismissalUtil";
 import RecommendationFilterUtil from "../Recommendations/RecommendationFilterUtil";
-import {
-  RecommendationStatus,
-  RecommendationViewModel,
-} from "../Recommendations/RecommendationViewModel";
+import { RecommendationViewModel } from "../Recommendations/RecommendationViewModel";
 
 /*
  * "Will I hear about it when this part is in trouble?" for a part's own
@@ -120,27 +117,8 @@ export async function loadResourcePartAlertCoverage(data: {
   });
 }
 
-/*
- * The alerts nobody turned on or dismissed yet: what "Turn on" ticks on the
- * Recommendations page. A dismissed one stays dismissed - the team said no
- * to it there, and restoring it is that page's call.
- */
-export function getResourcePartAlertsToTurnOn(
-  viewModels: Array<RecommendationViewModel>,
-): Array<string> {
-  return viewModels
-    .filter((viewModel: RecommendationViewModel): boolean => {
-      return viewModel.status === RecommendationStatus.Available;
-    })
-    .map((viewModel: RecommendationViewModel): string => {
-      return viewModel.recommendation.recommendationId;
-    });
-}
-
-export function countResourcePartAlertsOn(
-  viewModels: Array<RecommendationViewModel>,
-): number {
-  return viewModels.filter((viewModel: RecommendationViewModel): boolean => {
-    return viewModel.status === RecommendationStatus.Created;
-  }).length;
-}
+// What the alerts read here say, kept apart for the card's page (#12704).
+export {
+  countResourcePartAlertsOn,
+  getResourcePartAlertsToTurnOn,
+} from "./ResourcePartAlertStatus";

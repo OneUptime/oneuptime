@@ -23,10 +23,7 @@ import {
   RecommendationStatus,
   RecommendationViewModel,
 } from "../Recommendations/RecommendationViewModel";
-import {
-  getResourcePartAlertsToTurnOn,
-  loadResourcePartAlertCoverage,
-} from "./ResourcePartAlertCoverage";
+import { getResourcePartAlertsToTurnOn } from "./ResourcePartAlertStatus";
 
 /*
  * "Will I hear about it when this part is in trouble?" on a part's own page:
@@ -84,13 +81,20 @@ const ResourcePartAlertsCard: FunctionComponent<ComponentProps> = (
   useEffect(() => {
     let ignore: boolean = false;
 
-    loadResourcePartAlertCoverage({
-      resourceType: props.resourceType,
-      templateIds: props.templateIds,
-      resourceId: props.resourceId,
-      resourceIdentifier: props.resourceIdentifier,
-      context: props.context,
-    })
+    /*
+     * The reading comes with the card's first read, not with the page
+     * (#12704): it is built from every monitor type's alert templates.
+     */
+    import("./ResourcePartAlertCoverage")
+      .then((coverage: typeof import("./ResourcePartAlertCoverage")) => {
+        return coverage.loadResourcePartAlertCoverage({
+          resourceType: props.resourceType,
+          templateIds: props.templateIds,
+          resourceId: props.resourceId,
+          resourceIdentifier: props.resourceIdentifier,
+          context: props.context,
+        });
+      })
       .then((loaded: Array<RecommendationViewModel>) => {
         if (ignore) {
           return;

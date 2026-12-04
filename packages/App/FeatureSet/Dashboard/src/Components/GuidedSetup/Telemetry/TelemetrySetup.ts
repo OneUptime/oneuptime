@@ -7,7 +7,7 @@ import {
   TELEMETRY_RECOMMENDED_TEMPLATE_IDS,
   TelemetryRecommendedTemplate,
   getTelemetryRecommendedTemplateIds,
-} from "Common/Utils/GuidedSetup/ServiceMonitorRecords";
+} from "Common/Utils/GuidedSetup/TelemetryRecommendedTemplates";
 
 /*
  * GUIDED SETUP: SEND LOGS, METRICS AND TRACES, THEN GET ALERTED ON THEM
