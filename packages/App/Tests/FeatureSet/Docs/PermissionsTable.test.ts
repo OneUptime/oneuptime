@@ -15,10 +15,8 @@ import {
   toTableCell,
 } from "../../../FeatureSet/Docs/Utils/PermissionsTable";
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
-import Permission, {
-  PermissionGroup,
-  PermissionHelper,
-} from "Common/Types/Permission";
+import Permission, { PermissionGroup } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import PermissionDescriptions, {
   DescribedPermissionProps,
 } from "Common/Types/PermissionDescriptions";
@@ -27,7 +25,7 @@ import { beforeEach, describe, expect, it } from "@jest/globals";
 /*
  * The permission docs pages exist to be trustworthy: a reader grants access
  * based on what they say. These tests hold the generator to that — every
- * assertion below is derived from Common/Types/Permission.ts rather than from
+ * assertion below is derived from Common/Types/PermissionHelper.ts rather than from
  * a copy of its contents, so they keep passing as permissions are added and
  * start failing the moment the page stops matching the product.
  */

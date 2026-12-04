@@ -31,10 +31,8 @@ import {
   ALERT_OWNERS_ADDED_ONE_ALERT,
   ALERT_OWNERS_IN_FIELD_ONE_ALERT,
 } from "../../../FeatureSet/Dashboard/src/Components/Incident/AlertOwnersOnDeclare";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import ReminderStopState from "Common/Types/Reminder/ReminderStopState";
 import {
   FEED_OPTIONS_TEXT,

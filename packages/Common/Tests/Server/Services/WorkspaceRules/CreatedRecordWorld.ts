@@ -149,10 +149,8 @@ import RuleSetCache from "../../../../Server/Utils/Rules/RuleSetCache";
 import WorkflowListeners from "../../../../Server/Utils/Workflow/WorkflowListeners";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import PermissionScope from "../../../../Types/Database/AccessControl/PermissionScope";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../../../Types/Permission";
+import Permission, { UserPermission } from "../../../../Types/Permission";
+import { PermissionHelper } from "../../../../Types/PermissionHelper";
 import UserType from "../../../../Types/UserType";
 import WorkspaceRuleWorld, {
   ALERT_ID,

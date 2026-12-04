@@ -32,9 +32,9 @@ import { ColumnAccessControl } from "Common/Types/BaseDatabase/AccessControl";
 import { JSONObject } from "Common/Types/JSON";
 import Permission, {
   PermissionGroup,
-  PermissionHelper,
   PermissionProps,
 } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { describe, expect, it, jest } from "@jest/globals";
 import fs from "fs";
 import path from "path";

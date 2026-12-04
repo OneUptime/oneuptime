@@ -19,10 +19,8 @@ import DatabaseCommonInteractionPropsUtil, {
 import PermissionScope from "../../../../../Types/Database/AccessControl/PermissionScope";
 import { RecordOwners } from "../../../../../Types/LabelAccess/LabelAccess";
 import ObjectID from "../../../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../../../../Types/Permission";
+import Permission, { UserPermission } from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 import UserType from "../../../../../Types/UserType";
 import { ON_HIGHEST_PLAN } from "../../../TestingUtils/RequestPlan";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";

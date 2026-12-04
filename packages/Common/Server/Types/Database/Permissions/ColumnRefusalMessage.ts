@@ -1,9 +1,7 @@
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import { NoneReadReason } from "../../../../Types/Database/RelationReadersUtil";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../../Types/Permission";
+import { PermissionHelper } from "../../../../Types/PermissionHelper";
 
 /*
  * The words a refusal of one column says, for the five things a request does

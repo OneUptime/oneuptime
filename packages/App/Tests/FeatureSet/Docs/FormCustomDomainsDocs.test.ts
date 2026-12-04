@@ -25,7 +25,8 @@ import {
   FORM_CUSTOM_DOMAIN_API_PATH,
   FORM_CUSTOM_DOMAIN_SUBMIT_API_PATH,
 } from "Common/Types/Form/FormCustomDomain";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import CertificateReissueUtil from "Common/Utils/CertificateReissue";
 
 /*

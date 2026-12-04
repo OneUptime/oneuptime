@@ -25,7 +25,8 @@ import {
   AI_CONTEXT_PROMPT_HEADING,
   withAiContext,
 } from "Common/Server/Utils/AI/AiContext/AiContextPrompt";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";

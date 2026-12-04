@@ -4,7 +4,7 @@ import MonitorType, {
   MonitorTypeCategory,
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
-import { PermissionHelper } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import {
   getApiBaseUrl,
   getCurlCommand,

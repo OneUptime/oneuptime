@@ -35,7 +35,8 @@ import {
 } from "../../../FeatureSet/Dashboard/src/Components/CustomDomain/CustomDomainCopy";
 import { CREATED_IMPORT_RESULT } from "../../../FeatureSet/Dashboard/src/Utils/ImportResultWords";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";

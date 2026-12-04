@@ -19,10 +19,8 @@ import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException
 import Model from "../../Models/DatabaseModels/ApiKeyPermission";
 import Label from "../../Models/DatabaseModels/Label";
 import ObjectID from "../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../Types/Permission";
+import Permission, { UserPermission } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import {
   getApiKeyRoleCopyChangeRefusedMessage,
   getPermissionTitleForSentence,

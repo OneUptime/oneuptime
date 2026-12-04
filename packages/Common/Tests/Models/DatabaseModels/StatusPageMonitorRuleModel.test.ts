@@ -6,9 +6,9 @@ import Migrations from "../../../Server/Infrastructure/Postgres/SchemaMigrations
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
 import Permission, {
   PermissionGroup,
-  PermissionHelper,
   PermissionProps,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { describe, expect, it } from "@jest/globals";
 
 /*

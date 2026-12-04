@@ -50,6 +50,8 @@ interface Page {
   // Left out for a page its frontend's entry draws (#12415).
   route?: string | undefined;
   ceiling: number;
+  // The modules its first load leaves out, by their paths from packages/ (#12645).
+  leavesOut?: Array<string> | undefined;
 }
 
 interface Measured extends Page {
@@ -63,6 +65,8 @@ interface Measured extends Page {
   gzipBytes: number;
   over: boolean;
   headroom: number;
+  // What its first load carries of the modules it leaves out.
+  leftOutLoaded: Array<string>;
 }
 
 interface LanguageCores {
@@ -603,6 +607,81 @@ describe("a page's first load", () => {
     expect(Budgets.describe(measured)).toContain(
       ` in 1 files (the entry, Index-0123ABCD.js, ${(measured.entry.bytes / 1024).toFixed(1)} KiB of it), ceiling 1024.0 KiB, `,
     );
+  });
+
+  test("fails the run where it carries a module its page leaves out, and says which, but not for one only a later chunk carries (#12645)", () => {
+    const leaving: (leavesOut: Array<string>) => Page = (
+      leavesOut: Array<string>,
+    ): Page => {
+      return { ...pageWithCeiling(1024 * 1024), leavesOut: leavesOut };
+    };
+    const outputs: Record<string, unknown> = (
+      METAFILE as { outputs: Record<string, unknown> }
+    ).outputs;
+    // A module of Common as a frontend's build names it.
+    const TABLE: string = "../../../Common/Types/PermissionHelper.ts";
+
+    // React is in the chunk the entry imports statically.
+    const carried: Measured = Budgets.measurePage(
+      METAFILE,
+      leaving(["node_modules/react/index.js"]),
+      sentOf,
+    );
+
+    expect(carried.leftOutLoaded).toEqual(["node_modules/react/index.js"]);
+    expect(carried.over).toBe(false);
+    expect(Budgets.report([carried]).failed).toBe(true);
+    expect(Budgets.describe(carried)).toContain(
+      "It loads node_modules/react/index.js, which it leaves out (leavesOut).",
+    );
+
+    // Common's module only in the chunk the entry loads lazily: left out.
+    const lazily: Measured = Budgets.measurePage(
+      {
+        outputs: {
+          ...outputs,
+          "public/dist/chunk-LAZY1234.js": {
+            imports: [],
+            inputs: { [TABLE]: { bytesInOutput: 295841 } },
+          },
+        },
+      },
+      leaving(["Common/Types/PermissionHelper.ts"]),
+      sentOf,
+    );
+
+    expect(lazily.leftOutLoaded).toEqual([]);
+    expect(Budgets.report([lazily]).failed).toBe(false);
+    expect(Budgets.describe(lazily)).not.toContain("leavesOut");
+
+    // The same module in the chunk the entry imports statically: loaded.
+    const statically: Measured = Budgets.measurePage(
+      {
+        outputs: {
+          ...outputs,
+          "public/dist/chunk-SHARED12.js": {
+            imports: [],
+            inputs: {
+              "node_modules/react/index.js": { bytesInOutput: 9000 },
+              [TABLE]: { bytesInOutput: 295841 },
+            },
+          },
+        },
+      },
+      leaving(["Common/Types/PermissionHelper.ts"]),
+      sentOf,
+    );
+
+    expect(statically.leftOutLoaded).toEqual([
+      "Common/Types/PermissionHelper.ts",
+    ]);
+    expect(Budgets.report([statically]).failed).toBe(true);
+
+    // A page that leaves nothing out carries nothing it leaves out.
+    expect(
+      Budgets.measurePage(METAFILE, pageWithCeiling(1024 * 1024), sentOf)
+        .leftOutLoaded,
+    ).toEqual([]);
   });
 
   test("says so where its frontend's build wrote no stylesheet", () => {
@@ -1211,6 +1290,44 @@ describe("the pages' ceilings", () => {
         expect(ceiling).toBe(twoPercentAbove);
       }
     }
+  });
+
+  test("the status page's says beside it what keeping PermissionHelper's table out of its first load took off it, its ceiling lowered with it, and it leaves the table out (#12645)", () => {
+    const statusPage: Page | undefined = Budgets.PAGES.find(
+      (page: Page): boolean => {
+        return page.frontend === "StatusPage";
+      },
+    );
+    const note: RegExpMatchArray | null = source.match(
+      /\/\/ 2026-12-04: ([\d,]+) bytes \([\d.]+ KiB\), PermissionHelper's table in a module of its own, which only a page that shows a permission's title loads \(#12645\): ([\d,]+) bytes less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\.\n((?:\s*\/\/ [^\n]*\n)*)\s*ceiling: (\d+) \* KIB,/,
+    );
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+
+    expect(note).not.toBeNull();
+
+    const twoPercentAbove: number = Math.ceil((bytes(note![1]!) * 1.02) / 1024);
+    const ceiling: number = Number(note![4]);
+
+    // The table was some 12 KB of the page's brotli.
+    expect(bytes(note![2]!)).toBeGreaterThan(11 * 1024);
+    expect(ceiling).toBeLessThanOrEqual(twoPercentAbove);
+    // A later change's note between it and the ceiling may have lowered it further.
+    if (note![3]!.trim().length === 0) {
+      expect(ceiling).toBe(twoPercentAbove);
+    }
+    expect(statusPage?.ceiling).toBe(ceiling * 1024);
+    // Under that 2%, the table could come back unnoticed: the run fails on it instead.
+    expect(statusPage?.leavesOut).toEqual(["Common/Types/PermissionHelper.ts"]);
+    // No other page leaves it out: each loads the permission gate, which names permissions by their titles.
+    expect(
+      Budgets.PAGES.filter((page: Page): boolean => {
+        return (page.leavesOut || []).length > 0;
+      }).map((page: Page): string => {
+        return page.frontend;
+      }),
+    ).toEqual(["StatusPage"]);
   });
 
   test("a page its entry draws has no route, and one a route draws names it", () => {

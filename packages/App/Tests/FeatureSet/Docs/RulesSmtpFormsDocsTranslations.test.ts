@@ -35,7 +35,7 @@ import Incident from "Common/Models/DatabaseModels/Incident";
 import MonitorLabelRule from "Common/Models/DatabaseModels/MonitorLabelRule";
 import ProjectSmtpConfig from "Common/Models/DatabaseModels/ProjectSmtpConfig";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
-import { PermissionHelper } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { isRightToLeftLanguage } from "Common/Types/ReadingDirection";
 import {
   DEFAULT_LANGUAGE,

@@ -18,9 +18,9 @@ import UserOverrideTeamAccess, {
 } from "../../../Types/OnCallDutyPolicy/UserOverrideTeamAccess";
 import Permission, {
   PermissionGroup,
-  PermissionHelper,
   UserPermission,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import PermissionDescriptions, {
   DescribedPermissionProps,
 } from "../../../Types/PermissionDescriptions";

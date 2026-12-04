@@ -155,10 +155,8 @@ import Route from "../../../Types/API/Route";
 import OneUptimeDate from "../../../Types/Date";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import ObjectID from "../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../../Types/Permission";
+import Permission, { UserPermission } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import PermissionDescriptions, {
   DescribedPermissionProps,
 } from "../../../Types/PermissionDescriptions";

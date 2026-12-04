@@ -40,7 +40,8 @@ import {
 import { DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS } from "Common/Types/Rum/SessionReplay";
 import { PRODUCT_ANALYTICS_SOURCE_PERSON_KEY_SQL } from "Common/Models/AnalyticsModels/RumProductAnalyticsSession";
 import RumProductAnalyticsSavedView from "Common/Models/DatabaseModels/RumProductAnalyticsSavedView";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import ProductKey from "Common/Types/Product/ProductKey";
 import { withProductLevelsOf } from "Common/Types/Product/ProductLevels";
 import { PRODUCT_ANALYTICS_SAVED_VIEWS_PER_APPLICATION_MAX } from "Common/Types/Rum/ProductAnalyticsSavedViews";
@@ -73,14 +74,14 @@ const SOURCES: Record<string, string> = {
     "packages/Common/UI/Components/TelemetryViewer/components/SavedViewsDropdown.tsx",
   widgetFrame: `${DASHBOARD}/Components/Dashboard/Components/DashboardProductAnalyticsWidget.tsx`,
   telemetryApi: "packages/Common/Server/API/TelemetryAPI.ts",
-  permissions: "packages/Common/Types/Permission.ts",
+  permissions: "packages/Common/Types/PermissionHelper.ts",
 };
 
 // A bold span: **Active users**.
 const BOLD: RegExp = /\*\*([^*]+)\*\*/g;
 // A tile's or a column's title in a page's source: title: "Active users",
 const TITLE: RegExp = /title: "([^"]+)"/g;
-// A Permission.ts entry: the enum member, then its title.
+// A row of the permission table (Types/PermissionHelper.ts): the enum member, then its title.
 const PERMISSION_TITLE: RegExp =
   /permission: Permission\.(\w+),\s*title: "([^"]+)"/g;
 

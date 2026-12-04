@@ -1,6 +1,6 @@
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import { ColumnAccessControl } from "Common/Types/BaseDatabase/AccessControl";
-import { PermissionHelper } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import ComponentMetadata, {
   ReturnValue,
 } from "Common/Types/Workflow/Component";

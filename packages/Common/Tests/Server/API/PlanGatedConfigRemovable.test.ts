@@ -2,7 +2,7 @@ import { withoutLastModifiedStamp } from "../TestingUtils/LastModifiedStamp";
 import BaseAPI from "../../../Server/API/BaseAPI";
 import DatabaseRequestType from "../../../Server/Types/BaseDatabase/DatabaseRequestType";
 import TablePermission from "../../../Server/Types/Database/Permissions/TablePermission";
-import HeldPermissionsUtil from "../../../Types/HeldPermissions";
+import PermissionRefusalUtil from "../../../Types/PermissionRefusal";
 import WorkspaceNotificationSummaryAPI from "../../../Server/API/WorkspaceNotificationSummaryAPI";
 import ApiKeyPermissionService from "../../../Server/Services/ApiKeyPermissionService";
 import ApiKeyService from "../../../Server/Services/ApiKeyService";
@@ -183,9 +183,11 @@ const tableRefusal: (subject: Subject, type: DatabaseRequestType) => string = (
   subject: Subject,
   type: DatabaseRequestType,
 ): string => {
-  return HeldPermissionsUtil.getMissingPermissionRefusal({
+  return PermissionRefusalUtil.getMissingPermissionRefusal({
     operation: type,
-    records: HeldPermissionsUtil.getRecordsInSentence(new subject.modelType()),
+    records: PermissionRefusalUtil.getRecordsInSentence(
+      new subject.modelType(),
+    ),
     permissions: TablePermission.getTablePermission(subject.modelType, type),
   });
 };

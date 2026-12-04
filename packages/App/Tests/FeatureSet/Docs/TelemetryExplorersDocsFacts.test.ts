@@ -68,7 +68,8 @@ import MetricPipelineRuleFilterCondition, {
   MetricPipelineRuleFilterCheckOn,
   MetricPipelineRuleFilterConditionType,
 } from "Common/Types/Metrics/MetricPipelineRuleFilterCondition";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import ProductKey from "Common/Types/Product/ProductKey";
 import { withoutProductLevels } from "./DocsProductLevels";
 import ErrorClass, {

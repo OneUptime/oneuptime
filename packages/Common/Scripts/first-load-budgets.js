@@ -124,7 +124,10 @@ const TAILWIND_RUNTIME_FOLDER = path.join("public", "assets", "js");
  * `npm install` of Common and of each frontend. A checkout whose installs
  * differ - older ones, or packages linked from one frontend into another's
  * node_modules for development - can measure tens of KiB either way, so
- * measure in fresh installs before moving a ceiling.
+ * measure in fresh installs before moving a ceiling. A page may also name
+ * modules its first load leaves out (leavesOut, by their paths from
+ * packages/), which the run fails on: one the ceiling's 2% would let back in
+ * unnoticed (loadedLeftOut, #12645).
  */
 const PAGES = [
   {
@@ -183,7 +186,14 @@ const PAGES = [
     // 2026-12-03: 747,765 bytes (730.2 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,478 bytes less; plain http's gzip counts 904,102, 16,106 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 736,086 bytes (718.8 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 12,347 bytes less; plain http's gzip counts 890,025, 14,691 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 729,789 bytes (712.7 KiB), its scripts written in ES2020 as the source is, not rewritten for ES2017 (#12418): 6,570 bytes less; plain http's gzip counts 882,377, 7,736 less. The ceiling lowered to about 2% above it.
-    ceiling: 727 * KIB,
+    // 2026-12-04: 718,430 bytes (701.6 KiB), PermissionHelper's table in a module of its own, which only a page that shows a permission's title loads (#12645): 12,403 bytes less; plain http's gzip counts 863,921, 19,729 less. The ceiling lowered to about 2% above it.
+    ceiling: 716 * KIB,
+    /*
+     * PermissionHelper's table, which a status page shows nothing of: some
+     * 12 KiB, under the ceiling's 2%, were a module of its first load to
+     * import it again (#12645).
+     */
+    leavesOut: ["Common/Types/PermissionHelper.ts"],
   },
   {
     frontend: "PublicDashboard",
@@ -485,12 +495,39 @@ function headAssets(builtFiles, sentOfBuilt, sentOfRuntime) {
 }
 
 /*
+ * Of the modules a page says its first load leaves out (`leavesOut`, each
+ * by its path from packages/: "Common/Types/PermissionHelper.ts"), those
+ * one of its outputs carries. A ceiling stands about 2% above what a page
+ * measured, and a module can come back under that unnoticed: the
+ * permission table, which a status page shows nothing of, is less than a
+ * status page's 2% (#12645).
+ */
+function loadedLeftOut(metafile, outputs, leavesOut = []) {
+  const loaded = new Set();
+
+  for (const output of outputs) {
+    for (const [input, info] of Object.entries(
+      metafile.outputs[output].inputs || {},
+    )) {
+      const module = input.replace(/^(\.\.\/)+/, "");
+
+      if (info.bytesInOutput > 0 && leavesOut.includes(module)) {
+        loaded.add(module);
+      }
+    }
+  }
+
+  return Array.from(loaded).sort();
+}
+
+/*
  * One page's first load: its outputs - its frontend's entry and its route's
  * chunk, or the entry alone for a page with no route (#12415), and what
  * they import statically - what a browser is sent for them, its entry's
  * share of it, what its <head> loads (headAssets), and the ceiling's
- * verdict on what it is sent over https. sentOf(file) says what a browser
- * is sent for a built file, by its metafile path (sentBytes).
+ * verdict on what it is sent over https, and what of the modules it leaves
+ * out it carries (loadedLeftOut). sentOf(file) says what a browser is sent
+ * for a built file, by its metafile path (sentBytes).
  */
 function measurePage(
   metafile,
@@ -535,6 +572,8 @@ function measurePage(
     nearCeiling:
       !over && page.ceiling - bytes < page.ceiling * WARNING_HEADROOM_SHARE,
     heaviest: over ? heaviest(metafile, outputs) : [],
+    // What it carries of the modules it leaves out: the run fails on one.
+    leftOutLoaded: loadedLeftOut(metafile, outputs, page.leavesOut),
   };
 }
 
@@ -676,17 +715,33 @@ function describeEntry(result) {
   return ` (the entry, ${result.entry.name}, ${kib(result.entry.bytes)} of it)`;
 }
 
+// What to do about a module a page's first load carries though it leaves it out.
+function describeLeftOutLoaded(result) {
+  const loaded = result.leftOutLoaded || [];
+
+  if (loaded.length === 0) {
+    return [];
+  }
+
+  return [
+    `  It loads ${loaded.join(", ")}, which it leaves out (leavesOut). Find the module of its first load that imports it (esbuild's metafile, analyze=true), and import what that needs from a module that does not, as packages/Common/Scripts/first-load-budgets.js says beside the page.`,
+  ];
+}
+
 /*
  * "Accounts sign-in (/accounts/login): 638.5 KiB as brotli over https
  * (755.2 KiB as gzip over plain http) in 98 files (the entry, ...) and its
  * <head>'s ..., ceiling 652.0 KiB, 13.5 KiB under it", or what to do over
- * it.
+ * it, and about a module it leaves out that it loads.
  */
 function describe(result) {
   const line = `${result.frontend} ${result.page}: ${kib(result.bytes)} as brotli over https (${kib(result.gzipBytes)} as gzip over plain http) in ${result.outputs.length} files${describeEntry(result)}${describeHead(result)}, ceiling ${kib(result.ceiling)}`;
 
   if (!result.over) {
-    return `${line}, ${kib(result.headroom)} under it`;
+    return [
+      `${line}, ${kib(result.headroom)} under it`,
+      ...describeLeftOutLoaded(result),
+    ].join("\n");
   }
 
   return [
@@ -696,6 +751,7 @@ function describe(result) {
       return `    ${kib(bytes).padStart(12)}  ${name}`;
     }),
     "  Keep what this page does not need out of its static imports (import() it where it is used), or raise the ceiling in packages/Common/Scripts/first-load-budgets.js, saying when and why.",
+    ...describeLeftOutLoaded(result),
   ].join("\n");
 }
 
@@ -806,8 +862,9 @@ function describeSingleCopies(result) {
  * then a line for each frontend's languages (measureLanguageCores), with
  * the same warning; then, for each frontend checked for its copies
  * (singleCopies), what describeSingleCopies says of it. A page or a
- * language over its ceiling fails the run, as does a package a frontend's
- * code imports from two installs.
+ * language over its ceiling fails the run, as do a page that loads a module
+ * it leaves out (leavesOut, #12645) and a package a frontend's code imports
+ * from two installs.
  */
 function report(results, copies = [], cores = []) {
   return {
@@ -828,7 +885,7 @@ function report(results, copies = [], cores = []) {
     ],
     failed:
       results.some((result) => {
-        return result.over;
+        return result.over || (result.leftOutLoaded || []).length > 0;
       }) ||
       cores.some((result) => {
         return result.over;

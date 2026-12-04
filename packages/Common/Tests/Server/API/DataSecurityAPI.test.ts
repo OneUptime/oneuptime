@@ -159,10 +159,10 @@ import { JSONObject } from "../../../Types/JSON";
 import Name from "../../../Types/Name";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   UserPermission,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import SecuritySeverity from "../../../Types/SecuritySeverity";
 import UserType from "../../../Types/UserType";
 import ComplianceFramework, {

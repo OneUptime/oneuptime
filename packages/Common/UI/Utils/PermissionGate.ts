@@ -7,11 +7,11 @@ import HeldPermissionsUtil, {
 } from "../../Types/HeldPermissions";
 import ObjectID from "../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   PermissionProps,
   UserPermission,
   UserTenantAccessPermission,
 } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import { isProductLevelPermission } from "../../Types/Product/ProductLevels";
 import { ColumnAccessControl } from "../../Types/BaseDatabase/AccessControl";
 import Select from "../../Types/BaseDatabase/Select";

@@ -22,7 +22,8 @@ import AnalyticsTableColumn from "../../../../../Types/AnalyticsDatabase/TableCo
 import Dictionary from "../../../../../Types/Dictionary";
 import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../../../../Types/ObjectID";
-import Permission, { PermissionHelper } from "../../../../../Types/Permission";
+import Permission from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 import UserType from "../../../../../Types/UserType";
 import { describe, expect, jest, test } from "@jest/globals";
 

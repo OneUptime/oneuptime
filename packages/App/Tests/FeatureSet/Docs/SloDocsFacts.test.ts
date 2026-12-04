@@ -14,10 +14,8 @@ import {
   AUDIT_LOG_MIN_RETENTION_IN_DAYS,
 } from "Common/Types/AuditLog/AuditLogRetention";
 import ColumnLength from "Common/Types/Database/ColumnLength";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import SliType from "Common/Types/ServiceLevelObjective/SliType";
 import SloMultiMonitorMode from "Common/Types/ServiceLevelObjective/SloMultiMonitorMode";
 import SloStatus from "Common/Types/ServiceLevelObjective/SloStatus";

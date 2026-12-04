@@ -54,7 +54,8 @@ import TelemetryIngestionBudget from "Common/Server/Utils/Telemetry/TelemetryIng
 import { getTelemetryIngestionBudgetHttpStatus } from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetHttp";
 import { GRPC_RESOURCE_EXHAUSTED_CODE } from "Common/Server/Utils/Telemetry/GoogleRpcStatus";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import {
   getTelemetryIngestionBudgetDay,
   getTelemetryIngestionBudgetSignalSlug,
