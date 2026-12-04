@@ -2842,7 +2842,6 @@
   "Add at least one rule, or close without saving.": "請至少新增一條規則，或不儲存直接關閉。",
   "Add attribute": "Add attribute",
   "Add balance": "儲值餘額",
-  "Add both records, then click Check now. As soon as the TXT record is found, we add this domain and check its CNAME record, and after that we keep checking every 15 minutes.": "新增這兩筆記錄，然後按一下「立即檢查」。一找到 TXT 記錄，我們就會新增此網域並檢查它的 CNAME 記錄，之後每 15 分鐘檢查一次。",
   "Add call": "Add call",
   "Add case": "新增分支",
   "Add charts, values, tables and logs": "新增圖表、數值、表格和日誌",
@@ -56812,9 +56811,6 @@
   "We are investigating a security issue": "We are investigating a security issue",
   "We are issuing a free SSL certificate for {{domain}}. It is usually live within 15 minutes.": "我們正在為 {{domain}} 核發免費的 SSL 憑證，通常會在 15 分鐘內生效。",
   "We called {{destination}} at {{sentAt}} and read out a 6-digit code.": "我們已於 {{sentAt}} 致電 {{destination}} 並念出 6 位數驗證碼。",
-  "We check for this record every 15 minutes, and once it is live we issue a free SSL certificate for this domain. Added it already? Click Check now.": "我們每 15 分鐘檢查一次此記錄，一旦生效，就會為此網域核發免費的 SSL 憑證。已經新增了嗎？請按一下「立即檢查」。",
-  "We check for this record every 15 minutes, and once it is live we serve this domain with the certificate you uploaded. Added it already? Click Check now.": "我們每 15 分鐘檢查一次此記錄，一旦生效，就會使用您上傳的憑證提供此網域。已經新增了嗎？請按一下「立即檢查」。",
-  "We check for this record every 15 minutes. Added it already? Click Check now.": "我們每 15 分鐘檢查一次此記錄。已經新增了嗎？請按一下「立即檢查」。",
   "We checked from this server. People outside your network must reach {{target}} on the same ports.": "我們是從此伺服器檢查的。您網路外的人也必須能透過相同的連接埠連到 {{target}}。",
   "We could not check paid feature access. Try again before continuing.": "We could not check paid feature access. Try again before continuing.",
   "We could not check what this deletes: {{error}} Deleting a notification method also deletes every notification rule that uses it.": "無法檢查會刪除哪些內容：{{error}} 刪除通知方式也會刪除使用它的所有通知規則。",
@@ -68948,5 +68944,9 @@
   "Its probe, {{probe}}, is {{count}} hours behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "其探測器 {{probe}} 的網路裝置輪詢落後 {{count}} 小時，因此該裝置正在排隊等待輪詢。在被輪詢之前，其監測器會保留上次輪詢的狀態。",
   "Its probe, {{probe}}, is {{count}} hours behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "其探測器 {{probe}} 的網路裝置輪詢落後 {{count}} 小時，因此該裝置正在排隊等待輪詢。在被輪詢之前，其監測器會保留上次輪詢的狀態。",
   "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "其探測器 {{probe}} 的網路裝置輪詢落後 {{count}} 分鐘，因此該裝置正在排隊等待輪詢。在被輪詢之前，其監測器會保留上次輪詢的狀態。",
-  "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "其探測器 {{probe}} 的網路裝置輪詢落後 {{count}} 分鐘，因此該裝置正在排隊等待輪詢。在被輪詢之前，其監測器會保留上次輪詢的狀態。"
+  "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "其探測器 {{probe}} 的網路裝置輪詢落後 {{count}} 分鐘，因此該裝置正在排隊等待輪詢。在被輪詢之前，其監測器會保留上次輪詢的狀態。",
+  "Add both records, then click Check now. As soon as the TXT record is found, we add this domain and check its CNAME record. After that we keep checking it every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that.": "新增這兩筆記錄，然後按一下「立即檢查」。一找到 TXT 記錄，我們就會新增此網域並檢查它的 CNAME 記錄。此後，我們會在第一個小時內每 15 分鐘檢查一次，第一天內每小時一次，前 30 天內每天一次，之後每週一次。",
+  "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Added it already? Click Check now.": "我們會在第一個小時內每 15 分鐘檢查一次此記錄，第一天內每小時一次，前 30 天內每天一次，之後每週一次。已經新增了嗎？請按一下「立即檢查」。",
+  "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we issue a free SSL certificate for this domain. Added it already? Click Check now.": "我們會在第一個小時內每 15 分鐘檢查一次此記錄，第一天內每小時一次，前 30 天內每天一次，之後每週一次。一旦生效，就會為此網域核發免費的 SSL 憑證。已經新增了嗎？請按一下「立即檢查」。",
+  "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we serve this domain with the certificate you uploaded. Added it already? Click Check now.": "我們會在第一個小時內每 15 分鐘檢查一次此記錄，第一天內每小時一次，前 30 天內每天一次，之後每週一次。一旦生效，就會使用您上傳的憑證提供此網域。已經新增了嗎？請按一下「立即檢查」。"
 }

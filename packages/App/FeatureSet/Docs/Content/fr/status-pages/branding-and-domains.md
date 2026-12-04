@@ -255,14 +255,14 @@ OneUptime suit toute la chaîne CNAME : un enregistrement qui pointe vers un nom
 
 Une fois l'enregistrement CNAME trouvé, la boîte de dialogue indique « Votre enregistrement CNAME est vérifié. » et ce qui arrive ensuite au certificat. Le certificat gratuit est commandé à ce moment-là. Si les requêtes vers l'adresse n'atteignent toujours pas OneUptime, par exemple parce qu'un proxy devant un serveur auto-hébergé ne transmet pas l'adresse, la boîte de dialogue le signale : le certificat ne peut pas être émis tant qu'elles ne l'atteignent pas.
 
-OneUptime vérifie l'enregistrement CNAME de chaque domaine non vérifié toutes les 15 minutes et vérifie le vôtre dès qu'il est actif, que vous reveniez ou non. Tant qu'un domaine n'est pas vérifié et que son certificat n'est pas en place, sa ligne a une action **Configuration DNS** qui ouvre la même boîte de dialogue. Sur un domaine vérifié dont la commande de certificat échoue sans cesse, ou dont le certificat a expiré, **Vérifier maintenant** y passe une nouvelle commande et montre pourquoi la dernière a échoué. Elle commande au plus une fois par domaine toutes les 15 minutes ; entre-temps, OneUptime continue d'essayer de lui-même.
+OneUptime vérifie l'enregistrement CNAME de chaque domaine non vérifié et vérifie le vôtre dès qu'il est actif, que vous reveniez ou non : toutes les 15 minutes pendant la première heure après l'ajout du domaine, toutes les heures pendant le premier jour, chaque jour pendant les 30 premiers jours, puis chaque semaine. Modifier le domaine, ou un **Vérifier maintenant** qui ne trouve aucun enregistrement, fait tout recommencer. Tant qu'un domaine n'est pas vérifié et que son certificat n'est pas en place, sa ligne a une action **Configuration DNS** qui ouvre la même boîte de dialogue. Sur un domaine vérifié dont la commande de certificat échoue sans cesse, ou dont le certificat a expiré, **Vérifier maintenant** y passe une nouvelle commande et montre pourquoi la dernière a échoué. Elle commande au plus une fois par domaine toutes les 15 minutes ; entre-temps, OneUptime continue d'essayer de lui-même.
 
 ### Certificats SSL
 
 Chaque domaine personnalisé reçoit un certificat gratuit de Let's Encrypt, émis et renouvelé automatiquement. Il n'y a rien à cliquer :
 
 - **Vérifier maintenant** commande le certificat dès que l'enregistrement est trouvé. La boîte de dialogue indique alors que le certificat est généralement actif en moins de 15 minutes.
-- Quand la vérification toutes les 15 minutes vérifie un domaine, elle commande le certificat du domaine dans la même vérification.
+- Quand une vérification planifiée vérifie un domaine, elle commande le certificat du domaine dans la même vérification.
 - Le renouvellement est automatique, bien avant l'expiration du certificat. Si votre DNS ne répond pas un instant pendant le renouvellement d'un certificat, le certificat continue d'être servi et est renouvelé lors d'une tentative ultérieure. Une vérification DNS en échec ne retire jamais un certificat encore valide.
 
 Un nouveau certificat est servi dans les 15 minutes qui suivent son émission, car c'est la fréquence à laquelle les certificats sont écrits sur les serveurs qui répondent pour votre domaine. La colonne Statut dit _généralement_ en moins de 15 minutes : quand beaucoup de domaines attendent en même temps, ils sont traités quelques-uns à la fois.
@@ -294,7 +294,7 @@ La colonne **Statut** indique où en est chaque domaine sur le chemin de HTTPS, 
 
 | Ce qu'indique la colonne Statut | Ce que cela signifie |
 | --------------------------- | ------------- |
-| En attente du DNS : ajoutez l'enregistrement CNAME. | L'enregistrement CNAME n'est pas encore trouvé. Ouvrez **Configuration DNS** pour l'enregistrement, ajoutez-le chez votre fournisseur DNS, puis cliquez sur **Vérifier maintenant** ou attendez la vérification toutes les 15 minutes. |
+| En attente du DNS : ajoutez l'enregistrement CNAME. | L'enregistrement CNAME n'est pas encore trouvé. Ouvrez **Configuration DNS** pour l'enregistrement, ajoutez-le chez votre fournisseur DNS, puis cliquez sur **Vérifier maintenant** ou attendez la prochaine vérification planifiée. |
 | Émission d'un certificat gratuit, généralement en moins de 15 minutes. | L'enregistrement est vérifié, et le certificat est en cours de commande ou d'écriture. Rien à faire. |
 | Impossible d'émettre un certificat gratuit pour l'instant. Nous continuons d'essayer. | L'enregistrement est vérifié, mais la commande de son certificat a échoué, pour la raison indiquée sur la ligne en dessous. Corrigez la cause, puis ouvrez **Configuration DNS** et cliquez sur **Vérifier maintenant** pour commander de nouveau tout de suite. |
 | Certificat expiré. Nous continuons d'essayer de le renouveler. | Le certificat du domaine a expiré parce que ses renouvellements ont échoué. Ouvrez **Configuration DNS** et cliquez sur **Vérifier maintenant** pour le renouveler tout de suite et voir pourquoi. |

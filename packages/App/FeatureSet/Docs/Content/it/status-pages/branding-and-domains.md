@@ -255,14 +255,14 @@ OneUptime segue l'intera catena di CNAME, quindi conta anche un record che punta
 
 Una volta trovato il record CNAME, la finestra di dialogo dice «Il tuo record CNAME è verificato.» e cosa succede poi al certificato. Il certificato gratuito viene ordinato in quel momento. Se le richieste all'indirizzo continuano a non raggiungere OneUptime, per esempio perché un proxy davanti a un server self-hosted non inoltra l'indirizzo, la finestra di dialogo lo dice: il certificato non può essere emesso finché non lo raggiungono.
 
-OneUptime controlla il record CNAME di ogni dominio non verificato ogni 15 minuti e verifica il vostro non appena è attivo, che torniate o no. Finché un dominio non è verificato e il suo certificato non è pronto, la sua riga ha un'azione **Configurazione DNS** che apre la stessa finestra di dialogo. Su un dominio verificato il cui ordine di certificato continua a fallire, o il cui certificato è scaduto, **Verifica ora** lì ordina di nuovo e mostra perché l'ultimo ordine è fallito. Ordina al massimo una volta per dominio ogni 15 minuti; nel frattempo, OneUptime continua a riprovare da solo.
+OneUptime controlla il record CNAME di ogni dominio non verificato e verifica il vostro non appena è attivo, che torniate o no: ogni 15 minuti per la prima ora dopo l'aggiunta del dominio, ogni ora per il primo giorno, ogni giorno per i primi 30 giorni e poi ogni settimana. Se modificate il dominio, o se **Verifica ora** non trova alcun record, si ricomincia da capo. Finché un dominio non è verificato e il suo certificato non è pronto, la sua riga ha un'azione **Configurazione DNS** che apre la stessa finestra di dialogo. Su un dominio verificato il cui ordine di certificato continua a fallire, o il cui certificato è scaduto, **Verifica ora** lì ordina di nuovo e mostra perché l'ultimo ordine è fallito. Ordina al massimo una volta per dominio ogni 15 minuti; nel frattempo, OneUptime continua a riprovare da solo.
 
 ### Certificati SSL
 
 Ogni dominio personalizzato riceve un certificato gratuito da Let's Encrypt, emesso e rinnovato automaticamente. Non c'è nulla da cliccare:
 
 - **Verifica ora** ordina il certificato nel momento in cui il record viene trovato. La finestra di dialogo dice poi che il certificato è di solito attivo entro 15 minuti.
-- Quando il controllo ogni 15 minuti verifica un dominio, ordina il certificato del dominio nello stesso controllo.
+- Quando un controllo programmato verifica un dominio, ordina il certificato del dominio nello stesso controllo.
 - Il rinnovo è automatico, ben prima della scadenza del certificato. Se il vostro DNS non risponde per un momento mentre un certificato viene rinnovato, il certificato continua a essere servito e viene rinnovato in un tentativo successivo. Un controllo DNS fallito non rimuove mai un certificato ancora valido.
 
 Un nuovo certificato viene servito entro 15 minuti dalla sua emissione, perché è la frequenza con cui i certificati vengono scritti sui server che rispondono per il vostro dominio. La colonna Stato dice _di solito_ entro 15 minuti: quando molti domini sono in attesa insieme, vengono elaborati pochi alla volta.
@@ -294,7 +294,7 @@ La colonna **Stato** dice a che punto è ogni dominio sulla strada verso HTTPS, 
 
 | Cosa dice la colonna Stato | Cosa significa |
 | --------------------------- | ------------- |
-| In attesa del DNS: aggiungi il record CNAME. | Il record CNAME non è ancora stato trovato. Aprite **Configurazione DNS** per vedere il record, aggiungetelo presso il vostro provider DNS, poi fate clic su **Verifica ora** o attendete il controllo ogni 15 minuti. |
+| In attesa del DNS: aggiungi il record CNAME. | Il record CNAME non è ancora stato trovato. Aprite **Configurazione DNS** per vedere il record, aggiungetelo presso il vostro provider DNS, poi fate clic su **Verifica ora** o attendete il prossimo controllo programmato. |
 | Emissione di un certificato gratuito, di solito entro 15 minuti. | Il record è verificato, e il certificato viene ordinato o scritto. Non c'è niente da fare. |
 | Non è ancora stato possibile emettere un certificato gratuito. Continuiamo a provare. | Il record è verificato, ma l'ordine del suo certificato è fallito, per il motivo indicato nella riga sotto. Risolvete la causa, poi aprite **Configurazione DNS** e fate clic su **Verifica ora** per ordinare di nuovo subito. |
 | Certificato scaduto. Continuiamo a provare a rinnovarlo. | Il certificato del dominio è scaduto perché i suoi rinnovi sono falliti. Aprite **Configurazione DNS** e fate clic su **Verifica ora** per rinnovarlo subito e vedere perché. |

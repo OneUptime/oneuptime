@@ -3996,7 +3996,7 @@ describe("status page branding", () => {
 });
 
 describe("custom domain timings", () => {
-  it("unverified domains are checked every 15 minutes, as the page says", () => {
+  it("unverified domains are checked every 15 minutes in their first hour, as the page says", () => {
     expect(EVERY_FIFTEEN_MINUTE).toBe("*/15 * * * *");
     expect(
       oneLine(
@@ -4007,8 +4007,9 @@ describe("custom domain timings", () => {
     ).toContain(
       '"StatusPageCerts:VerifyCnameWhoseCnameisNotVerified", { schedule: IsDevelopment ? EVERY_FIFTEEN_MINUTE : EVERY_FIFTEEN_MINUTE,',
     );
+    // After the first hour, less often (CustomDomainCheckScheduleDocs, #12687).
     expect(BRANDING).toContain(
-      "OneUptime checks the CNAME record of every unverified domain every 15 minutes",
+      "OneUptime checks the CNAME record of every unverified domain and verifies yours as soon as it is live, whether or not you come back: every 15 minutes for the first hour after the domain is added,",
     );
   });
 

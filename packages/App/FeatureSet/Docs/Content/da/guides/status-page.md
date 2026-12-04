@@ -75,7 +75,7 @@ Hold **DNS-opsætning** åben, og klik på **Tjek nu**. Under hver post står de
 - På **Brugerdefinerede domæner** står der **Certifikat udstedt, fornyes automatisk.** under domænets **Status**. Der kan stå **Udsteder et gratis certifikat, normalt inden for 15 minutter.** et stykke tid, selvom siden allerede åbner.
 - På **Hjem** markerer tjeklisten **Udgiv en statusside** som udført: det sker, så snart en statusside viser en monitor. Var det det sidste trin, er tjeklisten væk.
 
-Mere skal der ikke til: OneUptime fornyer selv certifikatet. Når domænet står på listen, tjekker OneUptime dets CNAME-post hvert 15. minut og bekræfter det, når posten er live, også selvom du lukker **DNS-opsætning**.
+Mere skal der ikke til: OneUptime fornyer selv certifikatet. Når domænet står på listen, tjekker OneUptime dets CNAME-post hvert 15. minut, derefter sjældnere, og bekræfter det, når posten er live, også selvom du lukker **DNS-opsætning**.
 
 ## Hvad der kan gå galt
 
