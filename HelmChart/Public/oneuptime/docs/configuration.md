@@ -115,6 +115,46 @@ ends with a space keeps it. Older charts stored it with that line ending, which
 the database refused. The passwords of the built-in databases are stored as
 written: their server and the pods read the same Secret.
 
+### Secrets mounted as files
+
+A pod can also read a secret from a file, such as one the Secrets Store CSI
+Driver mounts from HashiCorp Vault, AWS Secrets Manager, Azure Key Vault or
+Google Secret Manager. Set `NAME_FILE` to the file's path, and OneUptime reads
+`NAME` from it, without the spaces and line breaks around it. That works for
+`ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`,
+`CLICKHOUSE_PASSWORD`, Valkey's passwords, the server's `GLOBAL_EMAIL_` and
+`GLOBAL_TWILIO_AUTH_TOKEN` secrets, `VAPID_PRIVATE_KEY` and
+`LETS_ENCRYPT_ACCOUNT_KEY`, as it did for `DATABASE_PASSWORD`.
+
+Mount the files and set `NAME_FILE` with the top-level `extraVolumes`,
+`extraVolumeMounts` and `extraEnv`, which reach every service that reads
+these secrets:
+
+```yaml
+extraVolumes:
+  - name: oneuptime-secrets
+    csi:
+      driver: secrets-store.csi.k8s.io
+      readOnly: true
+      volumeAttributes:
+        secretProviderClass: oneuptime-secrets
+extraVolumeMounts:
+  - name: oneuptime-secrets
+    mountPath: /mnt/secrets
+    readOnly: true
+extraEnv:
+  - name: ENCRYPTION_SECRET_FILE
+    value: /mnt/secrets/encryption-secret
+```
+
+The chart still sets `ENCRYPTION_SECRET` from its Secret. The file wins, and
+each pod's log names the file as it starts. Put the key the install runs with in
+the file: a new key cannot read what OneUptime has encrypted. A file a pod
+cannot read, or an empty one, stops the pod, and its log names the setting and
+the file. The passwords of the built-in databases stay in the chart's Secrets,
+which the databases read. See the
+[Hardening Guide](https://oneuptime.com/docs/self-hosted/hardening#kubernetes).
+
 ### Probe and Runner identity keys
 
 `PROBE_KEY` and the bundled global Runner's key (`GLOBAL_RUNNER_KEY`) are not

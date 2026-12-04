@@ -28,6 +28,26 @@ import ObjectID from "../Types/ObjectID";
 import Port from "../Types/Port";
 import Hostname from "../Types/API/Hostname";
 import ConfigLogLevel from "./Types/ConfigLogLevel";
+import {
+  SecretFileRead,
+  describeSecretFileRead,
+  readSecretsFromFiles,
+} from "./Utils/SecretFiles";
+
+/*
+ * Each secret can come from a file (#12881): with ENCRYPTION_SECRET_FILE set,
+ * ENCRYPTION_SECRET is that file's contents (Utils/SecretFiles). Read before
+ * every setting below, so they and every other read of process.env in this
+ * process get the file's value. Said as the process starts, whatever
+ * LOG_LEVEL is, as Logger cannot be imported here.
+ */
+export const SecretFileReads: ReadonlyArray<SecretFileRead> =
+  readSecretsFromFiles(process.env);
+
+for (const secretFileRead of SecretFileReads) {
+  // eslint-disable-next-line no-console
+  console.log(describeSecretFileRead(secretFileRead));
+}
 
 export const getAllEnvVars: () => JSONObject = (): JSONObject => {
   return process.env;

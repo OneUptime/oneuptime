@@ -615,6 +615,10 @@ describe("ONEUPTIME_UPDATE_TO: a release of one's choosing", () => {
 
         expect(settings.get("APP_TAG")).toBe("enterprise-17.3.0");
         expect(settings.get("ONEUPTIME_HTTP_PORT")).toBe("80");
+        // It holds every password and key: its owner's alone (#12881).
+        expect(
+          fs.statSync(path.join(directory, "config.env")).mode & 0o777,
+        ).toBe(0o600);
       },
     );
   });

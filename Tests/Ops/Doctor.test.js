@@ -112,8 +112,11 @@ const healthyConfig = (overrides) => {
 const workspace = (config) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "doctor-"));
 
+  // Readable by its owner alone, as npm start makes it (#12881).
   if (config !== null) {
-    fs.writeFileSync(path.join(directory, "config.env"), config);
+    fs.writeFileSync(path.join(directory, "config.env"), config, {
+      mode: 0o600,
+    });
   }
 
   return directory;
@@ -340,6 +343,13 @@ const runDoctor = async (options) => {
     fs.writeFileSync(path.join(directory, name), given.files[name]);
   }
 
+  const configPath = path.join(directory, "config.env");
+
+  // config.env's mode, when the test is of who can read it (#12881).
+  if (given.configMode !== undefined) {
+    fs.chmodSync(configPath, given.configMode);
+  }
+
   const docker = fakeDocker(given.docker);
   const network = fakeNetwork(given.network);
   const certificates = [];
@@ -375,6 +385,9 @@ const runDoctor = async (options) => {
       network: network,
       certificates: certificates,
       cwd: directory,
+      configMode: fs.existsSync(configPath)
+        ? fs.statSync(configPath).mode & 0o777
+        : null,
     };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
@@ -597,6 +610,114 @@ describe("config.env", () => {
       "ONEUPTIME_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
     );
   });
+
+  test("ENCRYPTION_SECRET and the ACME account key OneUptime reads from files, NAME_FILE, are the files': what config.env holds for them says nothing (#12881)", () => {
+    const findings = configFindings(
+      settingsOf(
+        healthyConfig([
+          "ENCRYPTION_SECRET=please-change-this-to-random-value",
+          "ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret",
+          "LETS_ENCRYPT_ACCOUNT_KEY=",
+          "LETS_ENCRYPT_ACCOUNT_KEY_FILE=/run/secrets/acme_account_key",
+        ]).split("\n"),
+      ),
+      {},
+    );
+
+    expect(findings).toEqual([]);
+  });
+
+  test("a secret other containers read from config.env is still said, file or not: the ingress reads ONEUPTIME_SECRET there", () => {
+    const messages = configFindings(
+      settingsOf(
+        healthyConfig([
+          "ONEUPTIME_SECRET=please-change-this-to-random-value",
+          "ONEUPTIME_SECRET_FILE=/run/secrets/oneuptime_secret",
+        ]).split("\n"),
+      ),
+      {},
+    ).map((entry) => {
+      return entry.message;
+    });
+
+    expect(messages).toContain(
+      "ONEUPTIME_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
+    );
+  });
+
+  test("the same placeholders, with no file named, are still said", () => {
+    const messages = configFindings(
+      settingsOf(
+        healthyConfig([
+          "ENCRYPTION_SECRET=please-change-this-to-random-value",
+          "LETS_ENCRYPT_ACCOUNT_KEY=",
+        ]).split("\n"),
+      ),
+      {},
+    ).map((entry) => {
+      return entry.message;
+    });
+
+    expect(messages).toContain(
+      "ENCRYPTION_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
+    );
+    expect(messages).toContain(
+      "PROVISION_SSL=true, but LETS_ENCRYPT_ACCOUNT_KEY in config.env is empty, so Let's Encrypt certificate orders cannot reuse a pinned account key across restarts.",
+    );
+  });
+});
+
+describe("who can read config.env (#12881)", () => {
+  test("one other users of this server can read is worth a look, and is left as it is", async () => {
+    const result = await runDoctor({ configMode: 0o644 });
+
+    expect(result.output).toContain(
+      "  ! Other users of this server can read config.env (mode 644), and it holds OneUptime's passwords and keys.",
+    );
+    expect(result.output).toContain(
+      "      Fix: Run chmod 600 config.env, or npm run doctor -- --fix, so only you can.",
+    );
+    expect(result.configMode).toBe(0o644);
+  });
+
+  test("one only its owner can read says nothing", async () => {
+    const result = await runDoctor({});
+
+    expect(result.output).not.toContain("config.env (mode");
+    expect(result.configMode).toBe(0o600);
+  });
+
+  test("--fix makes it its owner's alone, says so, and leaves its settings as they were", async () => {
+    const result = await runDoctor({ argv: ["--fix"], configMode: 0o664 });
+
+    expect(result.output).toMatch(
+      /  ✓ Fixed: Made config\.env private: only .+ can read and change it now \(mode 600\)\./,
+    );
+    expect(result.output).not.toContain("No safe automatic fixes");
+    expect(result.output).not.toContain("Other users of this server");
+    expect(result.configMode).toBe(0o600);
+    expect(result.output).toContain("Everything looks right.");
+  });
+
+  const runsAsRoot =
+    typeof process.getuid === "function" && process.getuid() === 0;
+
+  // Root reads every file, so only another user can run this.
+  (runsAsRoot ? test.skip : test)(
+    "one this user cannot read stops the check, saying what to run",
+    async () => {
+      const result = await runDoctor({ configMode: 0o000 });
+
+      expect(result.code).toBe(1);
+      expect(result.output).toBe(
+        [
+          "  ✗ config.env is here, but its mode, 000, lets nobody read it.",
+          "      Fix: Run chmod 600 config.env: then only you can.",
+        ].join("\n"),
+      );
+      expect(result.docker.calls).toEqual([]);
+    },
+  );
 });
 
 describe("the services", () => {
@@ -3599,22 +3720,23 @@ describe("day2ConfigFindings", () => {
     "127.0.1.1:8443",
     "[::1]",
     "app.localhost",
-  ])("warns when HTTP_PROTOCOL=https is paired with loopback HOST=%s", (host) => {
-    const findings = day2ConfigFindings(
-      settingsOf(["HTTP_PROTOCOL=https", `HOST=${host}`]),
-    );
+  ])(
+    "warns when HTTP_PROTOCOL=https is paired with loopback HOST=%s",
+    (host) => {
+      const findings = day2ConfigFindings(
+        settingsOf(["HTTP_PROTOCOL=https", `HOST=${host}`]),
+      );
 
-    expect(findings.length).toBe(1);
-    expect(findings[0].level).toBe("warn");
-    expect(findings[0].message).toContain(`loopback HOST=${host}`);
-    expect(findings[0].fix).toContain("HTTP_PROTOCOL=http");
-  });
+      expect(findings.length).toBe(1);
+      expect(findings[0].level).toBe("warn");
+      expect(findings[0].message).toContain(`loopback HOST=${host}`);
+      expect(findings[0].fix).toContain("HTTP_PROTOCOL=http");
+    },
+  );
 
   test("does not warn for HTTP_PROTOCOL=http on localhost or https on a real domain", () => {
     expect(
-      day2ConfigFindings(
-        settingsOf(["HTTP_PROTOCOL=http", "HOST=localhost"]),
-      ),
+      day2ConfigFindings(settingsOf(["HTTP_PROTOCOL=http", "HOST=localhost"])),
     ).toEqual([]);
     expect(
       day2ConfigFindings(

@@ -134,6 +134,8 @@ All of OneUptime's settings live in `config.env`. Start from the example:
 cp config.example.env config.env
 ```
 
+`config.env` will hold every password and key of your install. `npm start` makes it readable and writable by you alone (mode `600`) before it writes them, and warns about a `config.env` that other users of the server can read. See [Keep secrets in your secret store](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store).
+
 `config.example.env` lists the settings most installs change. Every other setting OneUptime's server reads works in `config.env` too, such as `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50` for the sign-in rate limit: `npm start` passes it to OneUptime, and a setting you do not set keeps its default.
 
 `npm start` warns about a name in `config.env` that no part of OneUptime reads, and names the setting you probably meant:
@@ -196,16 +198,17 @@ Then finish setting up the server at `/admin/setup`, where email, SMS and calls 
 > [!IMPORTANT]
 > Keep the secrets once OneUptime has started. PostgreSQL takes its password only when it creates its database, and changing `ENCRYPTION_SECRET` later makes every value encrypted with the old one unreadable. That is why `npm start` sets `DATABASE_PASSWORD` and `ENCRYPTION_SECRET` only on a new install, before PostgreSQL creates its database.
 
-With the Docker CLI, replace the placeholders yourself before the first start:
+With the Docker CLI, make `config.env` yours alone and replace the placeholders yourself before the first start:
 
 ```bash
+chmod 600 config.env
 while grep -q "please-change-this-to-random-value" config.env; do
   sed -i "0,/please-change-this-to-random-value/{s/please-change-this-to-random-value/$(openssl rand -hex 32)/}" config.env
 done
 grep -c "please-change-this" config.env
 ```
 
-The last command prints `0`: no placeholder is left. The loop uses GNU `sed`, which every Linux server has.
+The last command prints `0`: no placeholder is left. The loop uses GNU `sed`, which every Linux server has, and which keeps the file's mode.
 
 ## Set up HTTPS
 
@@ -406,7 +409,7 @@ Docker Compose runs one copy of every service on one server, which suits small t
 
 | Area | What to do |
 | --- | --- |
-| **Secrets** | No value in `config.env` is still a `please-change-this-to-random-value` placeholder. See [Generate random secrets](#generate-random-secrets), and [Change the database password](#change-the-database-password) for an installation that started with the placeholder `DATABASE_PASSWORD`. |
+| **Secrets** | No value in `config.env` is still a `please-change-this-to-random-value` placeholder. See [Generate random secrets](#generate-random-secrets), and [Change the database password](#change-the-database-password) for an installation that started with the placeholder `DATABASE_PASSWORD`. Only you can read `config.env`: `npm run doctor` says when other users of the server can, and `npm run doctor -- --fix` changes that. See [Keep secrets in your secret store](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store). |
 | **HTTPS** | People reach OneUptime over HTTPS and `HTTP_PROTOCOL=https` is set. See [Set up HTTPS](#set-up-https). |
 | **Sign-ups** | Once your team has accounts, turn off **Let people sign up** under **Settings > Authentication** in the Admin Dashboard. |
 | **Sign-in links** | The sign-in page offers to email people a link that signs them in, which needs a mail server. If you do not want that, turn off **Let people sign in with an emailed link** under **Settings > Authentication** in the Admin Dashboard. See [Sign in with an emailed link](/docs/introduction/your-account#sign-in-with-an-emailed-link). |
@@ -446,7 +449,7 @@ Leave `DATABASE_BACKUP_PASSWORD` empty in `config.env` to reuse `DATABASE_PASSWO
 npm run backup
 ```
 
-It runs Docker directly without `sudo` and writes `Backups/db-<date>T<time>Z-v<version>.backup`, named for when it started, in UTC, and the OneUptime version that made it. After a good backup it deletes the ones made more than `BACKUP_KEEP_DAYS` days before it (14 by default; 0 keeps them all), and it refuses to start when the folder has less room than the last backup's size and a fifth more, rather than fill the disk the database lives on. Run it at least once a day, and back up `config.env` (especially `ENCRYPTION_SECRET`) separately.
+It runs Docker directly without `sudo` and writes `Backups/db-<date>T<time>Z-v<version>.backup`, named for when it started, in UTC, and the OneUptime version that made it. After a good backup it deletes the ones made more than `BACKUP_KEEP_DAYS` days before it (14 by default; 0 keeps them all), and it refuses to start when the folder has less room than the last backup's size and a fifth more, rather than fill the disk the database lives on. Run it at least once a day, and back up `config.env` (especially `ENCRYPTION_SECRET`, or the file `ENCRYPTION_SECRET_FILE` names) separately. Run it as the user who owns `config.env`, or as root: nobody else can read a private `config.env`.
 
 Each run tells OneUptime how it went, so Server Setup in the Admin Dashboard shows when the last backup finished, and says so when a backup failed or the last one is more than a week old. A run whose dump failed says so and ends with an error, so a cron job can tell.
 

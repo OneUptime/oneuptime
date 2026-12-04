@@ -58,12 +58,16 @@ const SHELLS = [
  * the command `command`. By default the command prints its environment, one
  * NUL-separated NAME=value at a time.
  */
-function withConfig({ config, env, command, shell, files }) {
+function withConfig({ config, env, command, shell, files, mode }) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-with-"));
 
   try {
     if (config !== null && config !== undefined) {
       fs.writeFileSync(path.join(directory, "config.env"), config);
+    }
+    // config.env's mode, when the test is of who can read it (#12881).
+    if (mode !== undefined) {
+      fs.chmodSync(path.join(directory, "config.env"), mode);
     }
     for (const file of files || []) {
       fs.writeFileSync(path.join(directory, file), "");
@@ -280,6 +284,39 @@ describe("what the command gets", () => {
     expect(echo.stdout).toBe("two words|*||");
     expect(failing.status).toBe(3);
   });
+
+  test("a config.env readable by its owner alone works for its owner (#12881)", () => {
+    const run = withConfig({ config: "PLAIN=value\n", mode: 0o600 });
+
+    expect(run.status).toBe(0);
+    expect(environmentOf(run.stdout).get("PLAIN")).toBe("value");
+  });
+
+  // Root reads every file, so only another user can run this.
+  (typeof process.getuid === "function" && process.getuid() === 0
+    ? test.skip
+    : test)(
+    "a config.env this user cannot read stops it before the command, saying what to run, in every shell",
+    () => {
+      for (const [name, shell] of SHELLS) {
+        const run = withConfig({
+          config: "PLAIN=value\n",
+          mode: 0o000,
+          shell: shell,
+          command: ["sh", "-c", "echo the command ran"],
+        });
+
+        expect({ shell: name, status: run.status }).toEqual({
+          shell: name,
+          status: 1,
+        });
+        expect(run.stdout).toBe("");
+        expect(run.stderr).toBe(
+          "./config.env is here, but its mode lets nobody read it. Run chmod 600 ./config.env: then only you can.\n",
+        );
+      }
+    },
+  );
 
   test("with no command it says how to use it, and fails", () => {
     const run = withConfig({ config: "PLAIN=value\n", command: [] });

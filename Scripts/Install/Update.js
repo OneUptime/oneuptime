@@ -22,6 +22,7 @@ const {
 const { setSetting } = require("./EditConfig");
 const { readSettings } = require("./ReplacePlaceholderSecrets");
 const { applyChangedDefaults } = require("./ChangedDefaults");
+const { PRIVATE_MODE } = require("./ConfigFileAccess");
 
 /*
  * WHY
@@ -746,7 +747,8 @@ const moveCheckout = (plan, options) => {
 /*
  * Sets APP_TAG in config.env to the release ONEUPTIME_UPDATE_TO picked, so
  * npm start runs its images. Without config.env, makes it from the release's
- * config.example.env first, as npm start would.
+ * config.example.env first, as npm start would: private, mode 600, as it
+ * holds every password and key (ConfigFileAccess.js).
  */
 const pinAppTag = (options) => {
   const fileSystem = options.fileSystem || fs;
@@ -762,6 +764,7 @@ const pinAppTag = (options) => {
     fileSystem.writeFileSync(
       configPath,
       fileSystem.readFileSync(templatePath, "utf8"),
+      { mode: PRIVATE_MODE },
     );
     log(
       ok(

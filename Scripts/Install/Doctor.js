@@ -11,6 +11,7 @@ const {
   GENERATED_SECRETS,
   assignedKeyOf,
   datastorePasswordDecisions,
+  isConfigValueUnused,
   isPlaceholderValue,
   isValidLetsEncryptAccountKey,
   readSettings,
@@ -38,6 +39,11 @@ const {
   withoutFindingsSaid,
 } = require("./ChangedDefaults");
 const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
+const {
+  makePrivate,
+  sharedFindingOf,
+  unreadableFindingOf,
+} = require("./ConfigFileAccess");
 
 /*
  * WHY
@@ -437,8 +443,13 @@ const sslConfigFindings = (settings) => {
   const email = String(
     settings.get("LETS_ENCRYPT_NOTIFICATION_EMAIL") || "",
   ).trim();
+  // A key read from a file (LETS_ENCRYPT_ACCOUNT_KEY_FILE) is not in config.env.
+  const keyInConfig = !isConfigValueUnused(
+    settings,
+    "LETS_ENCRYPT_ACCOUNT_KEY",
+  );
 
-  if (!accountKey) {
+  if (keyInConfig && !accountKey) {
     findings.push(
       finding(
         "fix",
@@ -446,7 +457,7 @@ const sslConfigFindings = (settings) => {
         "Run npm run doctor -- --fix (or npm start) to generate and save a valid ACME account key in config.env.",
       ),
     );
-  } else if (!isValidLetsEncryptAccountKey(accountKey)) {
+  } else if (keyInConfig && !isValidLetsEncryptAccountKey(accountKey)) {
     findings.push(
       finding(
         "fix",
@@ -489,9 +500,14 @@ const configFindings = (settings, interfaces) => {
     pickedPortFindings(settings).concat(hostFindings(settings, interfaces)),
   ).concat(sslConfigFindings(settings));
 
+  // One OneUptime reads from a file instead (NAME_FILE) is the file's, whatever config.env holds.
   const isPlaceholder = (name) => {
     const value = settings.get(name);
-    return typeof value === "string" && isPlaceholderValue(value.trim());
+    return (
+      typeof value === "string" &&
+      isPlaceholderValue(value.trim()) &&
+      !isConfigValueUnused(settings, name)
+    );
   };
 
   // What npm start gives a value of its own on any start.
@@ -1701,6 +1717,14 @@ const run = async (options) => {
     return afterStart ? 0 : 1;
   }
 
+  // A config.env this user cannot read: whose it is (ConfigFileAccess.js).
+  const unreadable = unreadableFindingOf(configPath, "npm run doctor");
+
+  if (unreadable) {
+    log(linesOf(finding("fix", unreadable.message, unreadable.fix)).join("\n"));
+    return afterStart ? 0 : 1;
+  }
+
   let rawConfig = fs.readFileSync(configPath, "utf8");
 
   if (shouldFix) {
@@ -1708,6 +1732,16 @@ const run = async (options) => {
       makeSecret: given.makeSecret,
       makeLetsEncryptKey: given.makeLetsEncryptKey,
     });
+    // config.env made its owner's alone, when others can read it.
+    const madePrivate = makePrivate(configPath);
+
+    if (madePrivate) {
+      log(
+        madePrivate.changed
+          ? `  ${MARKS.ok} Fixed: ${madePrivate.line}`
+          : `  ${MARKS.warn} ${madePrivate.line}`,
+      );
+    }
 
     if (fixed.fixes.length > 0) {
       fs.writeFileSync(configPath, fixed.contents);
@@ -1718,7 +1752,7 @@ const run = async (options) => {
       log(
         `  ${MARKS.note} Run npm start so running containers pick up the updated ${CONFIG_FILE}.`,
       );
-    } else {
+    } else if (!madePrivate) {
       log(
         `  ${MARKS.ok} No safe automatic fixes were needed in ${CONFIG_FILE}.`,
       );
@@ -1750,6 +1784,13 @@ const run = async (options) => {
   };
 
   add(configFindings(settings, interfaces));
+
+  // A config.env other users of this server can read (ConfigFileAccess.js).
+  const shared = sharedFindingOf(configPath);
+
+  if (shared) {
+    add([finding("warn", shared.message, shared.fix)]);
+  }
 
   // A name in config.env that reaches no part of OneUptime (ConfigSettings.js).
   add(

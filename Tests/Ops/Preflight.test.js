@@ -245,8 +245,11 @@ function workspace(config, files) {
     fs.copyFileSync(path.join(REPO_ROOT, file), path.join(directory, file));
   }
 
+  // Readable by its owner alone, as npm start makes it (#12881).
   if (config !== null && config !== undefined) {
-    fs.writeFileSync(path.join(directory, "config.env"), config);
+    fs.writeFileSync(path.join(directory, "config.env"), config, {
+      mode: 0o600,
+    });
   }
 
   return directory;
@@ -255,6 +258,10 @@ function workspace(config, files) {
 async function runWith(options) {
   const lines = [];
   const directory = workspace(options.config, options.files);
+
+  if (options.configMode !== undefined) {
+    fs.chmodSync(path.join(directory, "config.env"), options.configMode);
+  }
 
   try {
     const code = await run({
@@ -283,6 +290,9 @@ async function runWith(options) {
       lines: lines,
       config: fs.existsSync(path.join(directory, "config.env"))
         ? fs.readFileSync(path.join(directory, "config.env"), "utf8")
+        : null,
+      configMode: fs.existsSync(path.join(directory, "config.env"))
+        ? fs.statSync(path.join(directory, "config.env")).mode & 0o777
         : null,
     };
   } finally {
@@ -2440,6 +2450,77 @@ describe("config.env", () => {
     }
   });
 
+  test("created private, mode 600: it holds every password and key, and the template is readable by all (#12881)", () => {
+    const directory = workspace(null);
+    const configPath = path.join(directory, "config.env");
+
+    try {
+      fs.chmodSync(path.join(directory, "config.example.env"), 0o644);
+      prepareConfig(directory);
+
+      expect(fs.statSync(configPath).mode & 0o777).toBe(0o600);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("filled private too, whatever mode the empty file had", () => {
+    const directory = workspace("");
+    const configPath = path.join(directory, "config.env");
+
+    try {
+      fs.chmodSync(configPath, 0o664);
+      prepareConfig(directory);
+
+      expect(fs.statSync(configPath).mode & 0o777).toBe(0o600);
+      expect(fs.readFileSync(configPath, "utf8")).toBe(TEMPLATE);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("an existing config.env keeps its mode: npm start says who else can read it, and npm run doctor -- --fix changes that", () => {
+    const directory = workspace("HOST=oneuptime.example.com\n");
+    const configPath = path.join(directory, "config.env");
+
+    try {
+      fs.chmodSync(configPath, 0o644);
+
+      expect(prepareConfig(directory).finding).toBeNull();
+      expect(fs.statSync(configPath).mode & 0o777).toBe(0o644);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  const runsAsRoot =
+    typeof process.getuid === "function" && process.getuid() === 0;
+
+  // Root reads every file, so only another user can run this.
+  (runsAsRoot ? test.skip : test)(
+    "one this user cannot read stops the start, saying what to run, and is not changed",
+    () => {
+      const directory = workspace("HOST=oneuptime.example.com\n");
+      const configPath = path.join(directory, "config.env");
+
+      try {
+        fs.chmodSync(configPath, 0o000);
+
+        const result = prepareConfig(directory);
+
+        expect(result.finding).toEqual({
+          level: "stop",
+          message:
+            "config.env is here, but its mode, 000, lets nobody read it. Run chmod 600 config.env: then only you can.",
+        });
+        expect(result.settings.size).toBe(0);
+        expect(fs.statSync(configPath).mode & 0o777).toBe(0o000);
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("with neither file, the start stops: npm start runs in the wrong folder", () => {
     const directory = fs.mkdtempSync(
       path.join(os.tmpdir(), "oneuptime-preflight-"),
@@ -2469,6 +2550,36 @@ describe("a start, from the first line to the last", () => {
       "  ! HOST is localhost, so only this computer can open OneUptime. To open it from other computers, set HOST in config.env to this server's domain name or IP address, such as HOST=203.0.113.5, then run npm start again.",
     ]);
     expect(result.config).toBe(TEMPLATE);
+  });
+
+  test("a config.env the README's cp made, which no start has given its secrets yet, is made private before they are written (#12881)", async () => {
+    const result = await runWith({ config: TEMPLATE, configMode: 0o664 });
+
+    expect(result.code).toBe(0);
+    expect(result.lines.slice(0, 2)).toEqual([
+      "Checking this server before OneUptime starts:",
+      expect.stringMatching(
+        /^  ✓ Made config\.env private: only .+ can read and change it now \(mode 600\)\.$/,
+      ),
+    ]);
+    expect(result.configMode).toBe(0o600);
+    expect(result.config).toBe(TEMPLATE);
+  });
+
+  test("an older config.env other users of this server can read is said, right after config.env, left as it is, and the start goes on", async () => {
+    const config = TEMPLATE.replace(
+      "ONEUPTIME_SECRET=please-change-this-to-random-value",
+      `ONEUPTIME_SECRET=${"a".repeat(64)}`,
+    );
+    const result = await runWith({ config: config, configMode: 0o664 });
+
+    expect(config).not.toBe(TEMPLATE);
+    expect(result.code).toBe(0);
+    expect(result.lines.slice(0, 2)).toEqual([
+      "Checking this server before OneUptime starts:",
+      "  ! Other users of this server can read and change config.env (mode 664), and it holds OneUptime's passwords and keys. Run chmod 600 config.env, or npm run doctor -- --fix, so only you can.",
+    ]);
+    expect(result.configMode).toBe(0o664);
   });
 
   test("something that stops the start says so last, with the guide and the way around the checks", async () => {
@@ -2668,6 +2779,7 @@ describe("run as a script", () => {
       "ScaleTiers.js",
       "ConfigSettings.js",
       "MergeEnvTemplate.js",
+      "ConfigFileAccess.js",
     ]) {
       fs.copyFileSync(
         path.join(REPO_ROOT, "Scripts", "Install", file),
@@ -2797,6 +2909,8 @@ describe("npm start", () => {
         // The names config.env may hold, and the settings renamed or removed.
         "ConfigSettings.js",
         "MergeEnvTemplate.js",
+        // Who may read config.env.
+        "ConfigFileAccess.js",
       ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),

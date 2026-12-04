@@ -561,6 +561,8 @@ describe("npm start runs it", () => {
         // The names config.env may hold, and the settings renamed or removed.
         "ConfigSettings.js",
         "MergeEnvTemplate.js",
+        // Who may read config.env.
+        "ConfigFileAccess.js",
       ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),
