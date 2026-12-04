@@ -122,6 +122,21 @@ Hvert id, en anmodning filtrerer efter eller skriver - `_id`, et felt som `monit
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
 
+### Optælling efter gruppe
+
+`POST /api/<resource>/count-by-group` fortæller i én anmodning, hvor mange af de poster, en `query` matcher, der har hver værdi af ét til tre felter: monitorerne med hver status, for eksempel, og hvor mange af dem der er sat på pause. Angiv felterne i `groupBy`, hvert én gang:
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+Svaret er `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`: hver gruppes værdi af hvert felt, og hvor mange poster der har dem. En værdi er JSON: et ID som tekst, en dato som ISO-tekst, `null` for ingen. De største grupper kommer først, højst 1.000 af dem, og `hasMore` er `true`, når der var flere.
+
+Et felt med få værdier kan grupperes: ID'et på en anden post, en kontakt, kort tekst som en status eller en type, eller et tal. Postens eget `_id`, et felt, der er unikt for hver post, en hemmelighed og en dato kan ikke, og en `groupBy`, der nævner et af dem, afvises med en `400`, ligesom en, der nævner intet felt, mere end tre eller et felt to gange. Et felt, du ikke må læse, afvises med en `422`, som en liste, der vælger det, ville blive. Ligesom `/count` tæller den kun de poster, du må læse: en privat hændelse kun for dem, der må se den. Nogle ressourcer afviser en optælling efter gruppe med en `400`, blandt dem advarsler: deres læsninger holder poster skjult for nogle læsere på måder, en optælling efter gruppe ikke kan følge. Tæl dem med `/count`, én værdi ad gangen. Den [fulde API-reference](/reference) viser de felter, hver ressource kan grupperes efter.
+
 ### Statuskoder
 
 | Kode | Hvad den betyder | Læs mere |

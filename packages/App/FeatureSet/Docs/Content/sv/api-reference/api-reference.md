@@ -122,6 +122,21 @@ Varje id som en begäran filtrerar på eller skriver - `_id`, ett fält som `mon
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
 
+### Räkna per grupp
+
+`POST /api/<resource>/count-by-group` berättar i en enda begäran hur många av posterna som en `query` matchar som har varje värde av ett till tre fält: monitorerna med varje status, till exempel, och hur många av dem som är pausade. Ange fälten i `groupBy`, vart och ett en gång:
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+Svaret är `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`: varje grupps värde i varje fält, och hur många poster som har dem. Ett värde är JSON: ett ID som text, ett datum som ISO-text, `null` för inget. De största grupperna kommer först, högst 1 000 av dem, och `hasMore` är `true` när det fanns fler.
+
+Ett fält med få värden kan grupperas: ID:t för en annan post, en brytare, kort text som en status eller en typ, eller ett tal. Postens eget `_id`, ett fält som är unikt för varje post, en hemlighet och ett datum kan inte det, och en `groupBy` som anger ett av dem avvisas med en `400`, liksom en som inte anger något fält, fler än tre eller ett fält två gånger. Ett fält du inte får läsa avvisas med en `422`, som en lista som väljer det skulle avvisas. Liksom `/count` räknar den bara de poster du får läsa: en privat incident bara för dem som får se den. Vissa resurser avvisar en räkning per grupp med en `400`, bland dem larm: deras läsningar döljer poster för vissa läsare på sätt som en räkning per grupp inte kan följa. Räkna dem med `/count`, ett värde i taget. Den [fullständiga API-referensen](/reference) visar fälten som varje resurs kan grupperas efter.
+
 ### Statuskoder
 
 | Kod | Vad den betyder | Läs mer |

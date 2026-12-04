@@ -30,6 +30,11 @@ import {
 } from "../../Types/Database/ListChanges";
 import { FIELDS_LEFT_OUT_HEADER } from "../../Types/API/FieldsLeftOut";
 import {
+  COUNT_BY_GROUP_MAX_COLUMNS,
+  COUNT_BY_GROUP_MAX_GROUPS,
+  COUNT_BY_GROUP_ROUTE,
+} from "../../Types/Database/CountByGroup";
+import {
   DeleteChoicesOfTable,
   getDeleteChoiceApiName,
   getDeleteChoices,
@@ -39,6 +44,7 @@ import {
   getListOrderFacts,
   listOrderFactsToJSON,
 } from "../../Utils/DeveloperDocs/ListOrderFacts";
+import { getCountByGroupColumns } from "../../Utils/DeveloperDocs/CountByGroupFacts";
 import {
   doesTableMatchOpenApiGroups,
   OpenApiSpecGroupKey,
@@ -109,6 +115,55 @@ const SHARED_FIELD_SCHEMAS: Readonly<Record<string, SchemaObject>> = {
 function sharedField(name: string): ReferenceObject {
   return { $ref: `#/components/schemas/${name}` };
 }
+
+/*
+ * WHAT A GROUPED COUNT ANSWERS, DESCRIBED ONCE (#12670).
+ *
+ * POST <path>/count-by-group (Types/Database/CountByGroup) answers the same
+ * shape on every resource that answers it: the groups, the largest first,
+ * and whether there were more. Published once, by this name, as each
+ * grouped count's answer; what each resource may group by is its own
+ * <Table>GroupBySchema.
+ */
+export const COUNT_BY_GROUP_ANSWER_SCHEMA_NAME: string = "CountByGroupAnswer";
+
+const COUNT_BY_GROUP_ANSWER_SCHEMA: SchemaObject = {
+  type: "object",
+  description: `How many of the records the query matches have each value of the fields named in groupBy: the largest groups first, at most ${COUNT_BY_GROUP_MAX_GROUPS.toLocaleString("en-US")} of them.`,
+  properties: {
+    groups: {
+      type: "array",
+      maxItems: COUNT_BY_GROUP_MAX_GROUPS,
+      items: {
+        type: "object",
+        properties: {
+          values: {
+            type: "object",
+            description:
+              "The group's value of each field named in groupBy, by the field's name: an ID as text, a date as ISO text, null for none.",
+            additionalProperties: {
+              oneOf: [
+                { type: "string", nullable: true },
+                { type: "number" },
+                { type: "boolean" },
+              ],
+            },
+          },
+          count: {
+            type: "integer",
+            minimum: 0,
+            description: "How many of the matched records have those values.",
+          },
+        },
+      },
+    },
+    hasMore: {
+      type: "boolean",
+      description:
+        "True when there were more groups: the smallest are left out.",
+    },
+  },
+};
 
 /*
  * THE ERROR ANSWERS, DESCRIBED ONCE (#12677).
@@ -493,6 +548,13 @@ export default class OpenAPIUtil {
       registry.registerComponent("schemas", name, schema);
     }
 
+    // Published once; each grouped count refers to it.
+    registry.registerComponent(
+      "schemas",
+      COUNT_BY_GROUP_ANSWER_SCHEMA_NAME,
+      COUNT_BY_GROUP_ANSWER_SCHEMA,
+    );
+
     // Published once; every endpoint refers to them.
     for (const response of [...GENERIC_ERROR_RESPONSES, NOT_FOUND_RESPONSE]) {
       registry.registerComponent("responses", response.name, {
@@ -582,6 +644,10 @@ export default class OpenAPIUtil {
       });
 
       this.generateCountApiSpec({
+        modelType: ModelClass,
+        registry,
+      });
+      this.generateCountByGroupApiSpec({
         modelType: ModelClass,
         registry,
       });
@@ -841,6 +907,67 @@ export default class OpenAPIUtil {
                   count: { type: "number" },
                 },
               },
+            },
+          },
+        },
+        ...this.getGenericStatusResponseSchema(),
+      },
+    });
+  }
+
+  /*
+   * POST <path>/count-by-group (#12670): how many of the records a query
+   * matches have each value of one to three fields, in one request - for a
+   * model an API key may read, that has a field to group by, and whose
+   * service answers a grouped count (DeveloperDocs/CountByGroupFacts). What
+   * it groups by is the model's <Table>GroupBySchema (registerQuerySchemas,
+   * registered for these models alone); its answer is the shared
+   * CountByGroupAnswer.
+   */
+  public static generateCountByGroupApiSpec(data: {
+    modelType: new () => DatabaseBaseModel;
+    registry: OpenAPIRegistry;
+  }): void {
+    const modelType: new () => DatabaseBaseModel = data.modelType;
+    const model: DatabaseBaseModel = new modelType();
+    const tableName: string = model.tableName || "UnknownModel";
+    const singularModelName: string = getApiSingularName(model) || tableName;
+
+    if (getCountByGroupColumns(model).length === 0) {
+      return;
+    }
+
+    data.registry.registerPath({
+      method: "post",
+      path: `${model.crudApiPath}${COUNT_BY_GROUP_ROUTE}`,
+      operationId: `countByGroup${tableName}`,
+      summary: `Count ${singularModelName} by group`,
+      description: `How many of the ${singularModelName} items the query matches have each value of the fields named in groupBy: from 1 to ${COUNT_BY_GROUP_MAX_COLUMNS} of them, each once. A field you may not read is refused.`,
+      tags: [singularModelName],
+      parameters: [...OpenAPIUtil.getDefaultApiHeaders()],
+      requestBody: {
+        required: true,
+        content: {
+          "application/json": {
+            schema: {
+              type: "object",
+              required: ["groupBy"],
+              properties: {
+                query: { $ref: `#/components/schemas/${tableName}QuerySchema` },
+                groupBy: {
+                  $ref: `#/components/schemas/${tableName}GroupBySchema`,
+                },
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        "200": {
+          description: "Successful response",
+          content: {
+            "application/json": {
+              schema: sharedField(COUNT_BY_GROUP_ANSWER_SCHEMA_NAME),
             },
           },
         },
@@ -1398,14 +1525,19 @@ export default class OpenAPIUtil {
     const sortSchema: ModelSchemaType = ModelSchema.getSortModelSchema({
       modelType: modelType,
     });
-    const groupBySchema: ModelSchemaType = ModelSchema.getGroupByModelSchema({
-      modelType: modelType,
-    });
+    // What a grouped count groups by, for a model the spec documents one of.
+    const groupBySchema: ReturnType<typeof ModelSchema.getGroupByModelSchema> =
+      ModelSchema.getGroupByModelSchema({
+        modelType: modelType,
+      });
 
     registry.register(querySchemaName, querySchema);
     registry.register(selectSchemaName, selectSchema);
     registry.register(sortSchemaName, sortSchema);
-    registry.register(groupBySchemaName, groupBySchema);
+
+    if (groupBySchema) {
+      registry.register(groupBySchemaName, groupBySchema);
+    }
   }
 
   // Analytics-specific methods
