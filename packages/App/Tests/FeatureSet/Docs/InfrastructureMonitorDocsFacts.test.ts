@@ -3420,7 +3420,7 @@ describe(`${SERVER}`, () => {
       "if ranked[i].cpuPercent != ranked[j].cpuPercent {\n\t\t\t\treturn ranked[i].cpuPercent > ranked[j].cpuPercent",
     );
     expect(page).toContain(
-      "| Processes | Up to 100 processes, the ones using the most CPU, then memory: name, PID,",
+      "| Processes | Up to 100 processes, the ones using the most CPU, then memory, and any other process the monitor's process filters name: name, PID,",
     );
     expect(page).toContain(
       "| Disks | For each mounted disk, except read-only images (snaps, ISOs) and `/dev`: mount path, device, file system, total, used and free space, usage % as `df` counts it,",
@@ -3447,6 +3447,43 @@ describe(`${SERVER}`, () => {
     );
     expect(page).toContain(
       "When the agent cannot read the server's processes, its report has no process list, and no process filter matches, whether it checks that a process is executing or that it is not.",
+    );
+  });
+
+  /*
+   * The key check's answer names what the monitor's process filters look
+   * for; the agent asks it when it starts and every 5 minutes, looks for
+   * those among the processes it leaves out, and says in each report what
+   * it looked for. A value it did not look for is not known to have
+   * stopped (#12655).
+   */
+  it("checks a process filter on every process, from what the agent is told to look for", () => {
+    const procs: string = source("agents/InfrastructureAgent/utils/procs.go");
+    const route: string = source(
+      "packages/App/FeatureSet/Telemetry/API/ServerMonitorIngest/ServerMonitor.ts",
+    );
+    const watch: string = source(
+      "packages/Common/Utils/Monitor/ServerProcessWatch.ts",
+    );
+
+    expect(agent).toContain("var watchedProcessesRefresh = 5 * time.Minute\n");
+    expect(agent).toContain("watched.Store(names)");
+    expect(agent).toContain("utils.CollectServerProcessesWatching(watchedNow)");
+    expect(procs).toContain(
+      "watchedProcesses(watch, serverProcesses, ranked[next:], totalMemory)",
+    );
+    expect(route).toContain("ServerProcessWatch.fromMonitorSteps(");
+    expect(watch).toContain(
+      "if (lookedFor === false && !listsEveryProcess) {\n      return { presence: ProcessPresence.Unknown, matches: [] };",
+    );
+    expect(page).toContain(
+      "A process filter checks every process on the server, not only the 100 a report lists. When the agent starts, and every 5 minutes after, it asks OneUptime for the names, command lines and PIDs the monitor's process filters name,",
+    );
+    expect(page).toContain(
+      "a process outside them is not known to be running or stopped, so neither condition is met.",
+    );
+    expect(page).toContain(
+      "An agent of version 18.3.0 or older does not ask, and a process outside the 100 it lists counts as not executing",
     );
   });
 

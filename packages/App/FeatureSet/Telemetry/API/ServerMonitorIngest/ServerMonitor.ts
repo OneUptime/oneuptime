@@ -18,6 +18,7 @@ import ProjectService from "Common/Server/Services/ProjectService";
 import TelemetryQueueService from "../../Services/Queue/TelemetryQueueService";
 import { ingestMetricsMiddleware } from "../../Middleware/IngestRequestMetrics";
 import OneUptimeDate from "Common/Types/Date";
+import ServerProcessWatch from "Common/Utils/Monitor/ServerProcessWatch";
 
 const router: ExpressRouter = Express.getRouter();
 
@@ -136,6 +137,7 @@ router.get(
           },
           select: {
             _id: true,
+            monitorSteps: true,
           },
           props: {
             isRoot: true,
@@ -146,7 +148,17 @@ router.get(
         throw new BadDataException(ExceptionMessages.MonitorNotFound);
       }
 
-      return Response.sendEmptySuccessResponse(req, res);
+      /*
+       * With the answer, what the monitor's process filters name: the agent
+       * looks for them among every process, not only the 100 it details,
+       * from now until it asks again, 5 minutes on (#12655). An older agent
+       * reads only the status.
+       */
+      return Response.sendJsonObjectResponse(req, res, {
+        watchedProcesses: ServerProcessWatch.fromMonitorSteps(
+          monitor.monitorSteps,
+        ) as JSONObject,
+      });
     } catch (err) {
       return next(err);
     }

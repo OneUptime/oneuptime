@@ -1217,6 +1217,159 @@ describe("ServerMonitorCriteria.isMonitorInstanceCriteriaFilterMet", () => {
    * window recorded for the monitor. The DB-backed lookup is spied so these
    * tests stay deterministic.
    */
+  /*
+   * A report details at most 100 processes. The agent is told what the
+   * monitor's process filters name, looks for those among every process,
+   * reports the ones it finds, and says what it looked for (#12655).
+   */
+  describe("a process outside the ones the agent details", () => {
+    // A busy host: 801 processes, of which the report details these.
+    const busyHost: Array<ServerProcess> = [
+      buildProcess({ pid: 10, name: "java", command: "java -jar app.jar" }),
+      buildProcess({ pid: 20, name: "postgres", command: "postgres" }),
+    ];
+
+    function report(input: {
+      processes?: Array<ServerProcess> | undefined;
+      watchedProcesses?: ServerMonitorResponse["watchedProcesses"];
+      numProcesses?: number | undefined;
+    }): ServerMonitorResponse {
+      return {
+        ...buildServerResponse({
+          processes: input.processes ?? busyHost,
+          metrics: {
+            ...buildMetrics({}),
+            hostMetrics: { numProcesses: input.numProcesses ?? 801 },
+          },
+        }),
+        watchedProcesses: input.watchedProcesses,
+      };
+    }
+
+    const filters: Array<{ checkOn: CheckOn; value: string }> = [
+      { checkOn: CheckOn.ServerProcessName, value: "nginx" },
+      { checkOn: CheckOn.ServerProcessCommand, value: "nginx: master process" },
+      { checkOn: CheckOn.ServerProcessPID, value: "4321" },
+    ];
+
+    test("a value the agent looked for among every process and did not find is not executing", async () => {
+      const lookedFor: ServerMonitorResponse = report({
+        watchedProcesses: {
+          names: ["nginx"],
+          commands: ["nginx: master process"],
+          pids: ["4321"],
+        },
+      });
+
+      for (const filter of filters) {
+        expect(
+          await evaluate(lookedFor, {
+            ...filter,
+            filterType: FilterType.IsNotExecuting,
+          }),
+        ).toContain("is not executing.");
+        expect(
+          await evaluate(lookedFor, {
+            ...filter,
+            filterType: FilterType.IsExecuting,
+          }),
+        ).toBeNull();
+      }
+    });
+
+    test("a process the agent found outside the top ones is executing", async () => {
+      const found: ServerMonitorResponse = report({
+        processes: [
+          ...busyHost,
+          buildProcess({
+            pid: 4321,
+            name: "nginx",
+            command: "nginx: master process",
+          }),
+        ],
+        watchedProcesses: {
+          names: ["nginx"],
+          commands: ["nginx: master process"],
+          pids: ["4321"],
+        },
+      });
+
+      for (const filter of filters) {
+        expect(
+          await evaluate(found, {
+            ...filter,
+            filterType: FilterType.IsExecuting,
+          }),
+        ).toContain("is executing.");
+        expect(
+          await evaluate(found, {
+            ...filter,
+            filterType: FilterType.IsNotExecuting,
+          }),
+        ).toBeNull();
+      }
+    });
+
+    test("a value the agent has not been told to look for yet is neither executing nor not", async () => {
+      // A filter added since the agent last asked what to look for.
+      const notLookedFor: ServerMonitorResponse = report({
+        watchedProcesses: { names: [], commands: [], pids: [] },
+      });
+
+      for (const filter of filters) {
+        for (const filterType of [
+          FilterType.IsExecuting,
+          FilterType.IsNotExecuting,
+        ]) {
+          expect(
+            await evaluate(notLookedFor, {
+              ...filter,
+              filterType: filterType,
+            }),
+          ).toBeNull();
+        }
+      }
+    });
+
+    test("a report that details every process the agent found judges any value", async () => {
+      const everyProcess: ServerMonitorResponse = report({
+        numProcesses: busyHost.length,
+        watchedProcesses: { names: [], commands: [], pids: [] },
+      });
+
+      for (const filter of filters) {
+        expect(
+          await evaluate(everyProcess, {
+            ...filter,
+            filterType: FilterType.IsNotExecuting,
+          }),
+        ).toContain("is not executing.");
+      }
+    });
+
+    test("compares the value it looked for as the filter's, trimmed and in lower case", async () => {
+      expect(
+        await evaluate(report({ watchedProcesses: { names: ["nginx"] } }), {
+          checkOn: CheckOn.ServerProcessName,
+          filterType: FilterType.IsNotExecuting,
+          value: "  NGINX ",
+        }),
+      ).toContain("is not executing.");
+    });
+
+    test("an agent that is not told what to look for is judged on the processes it details, as before", async () => {
+      // An agent older than #12655, or one whose OneUptime names nothing.
+      for (const filter of filters) {
+        expect(
+          await evaluate(report({}), {
+            ...filter,
+            filterType: FilterType.IsNotExecuting,
+          }),
+        ).toContain("is not executing.");
+      }
+    });
+  });
+
   describe("evaluate over time", () => {
     /** The window produced a usable value. */
     function usable(
@@ -1754,5 +1907,43 @@ describe("the observation a Server / VM criteria is explained with", () => {
       expect(observation).toContain("The agent's report had no process list");
       expect(observation).not.toContain("was not running");
     }
+  });
+  test("says whether a process outside the ones reported is known not to run (#12655)", () => {
+    const reported: Array<ServerProcess> = [
+      buildProcess({ pid: 10, name: "java" }),
+      buildProcess({ pid: 20, name: "postgres" }),
+    ];
+    const busyHost: (
+      watched: ServerMonitorResponse["watchedProcesses"],
+    ) => ServerMonitorResponse = (
+      watched: ServerMonitorResponse["watchedProcesses"],
+    ): ServerMonitorResponse => {
+      return {
+        ...buildServerResponse({
+          processes: reported,
+          metrics: { ...buildMetrics({}), hostMetrics: { numProcesses: 801 } },
+        }),
+        watchedProcesses: watched,
+      };
+    };
+    const filter: CriteriaFilter = {
+      checkOn: CheckOn.ServerProcessName,
+      filterType: FilterType.IsNotExecuting,
+      value: "nginx",
+    };
+
+    expect(observe(busyHost({ names: ["nginx"] }), filter)).toContain(
+      "Process nginx was not running.",
+    );
+
+    const notLookedFor: string | null = observe(
+      busyHost({ names: [] }),
+      filter,
+    );
+    expect(notLookedFor).toContain(
+      "Process nginx is not among the 2 processes the agent reported",
+    );
+    expect(notLookedFor).toContain("whether it was running is not known");
+    expect(notLookedFor).not.toContain("was not running.");
   });
 });

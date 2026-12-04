@@ -205,7 +205,7 @@ Hver rapport indeholder serverens værtsnavn og:
 | Belastning | Belastningsgennemsnit over 1, 5 og 15 minutter |
 | Netværk | For hver grænseflade: sendte og modtagne bytes og pakker, fejl og tabte pakker ind og ud; plus etablerede og lyttende forbindelser |
 | Vært | Styresystem, platform og version, kerneversion og arkitektur, oppetid, opstartstidspunkt, virtualisering og antal processer |
-| Processer | Op til 100 processer, dem der bruger mest CPU og derefter hukommelse: navn, PID, kommando, CPU i %, hukommelse, status, tråde, bruger og starttidspunkt; en proces, hvis kommandolinje ikke kan læses, f.eks. en beskyttet Windows-proces, uden sin kommando |
+| Processer | Op til 100 processer, dem der bruger mest CPU og derefter hukommelse, og enhver anden proces, som monitorens procesfiltre navngiver: navn, PID, kommando, CPU i %, hukommelse, status, tråde, bruger og starttidspunkt; en proces, hvis kommandolinje ikke kan læses, f.eks. en beskyttet Windows-proces, uden sin kommando |
 
 Værdier, som styresystemet ikke leverer, udelades, og et kriterium for en værdi, rapporten ikke har, er ikke opfyldt: en manglende værdi er ikke 0. Monitorens fane **Metrikker** viser diagrammer over tilgængelighed, CPU, hukommelse, diskforbrug og disk-I/O, belastningsgennemsnit, swap, netværkstrafik og -fejl, forbindelser, oppetid og antal processer.
 
@@ -229,6 +229,8 @@ Kriterier afgør, hvornår monitoren er online, forringet eller offline, og hvor
 | Serverprocessens PID | Om en proces med dette PID kører | Kører, Kører ikke |
 
 **Disksti** tager et monteringspunkt eller en enhed, f.eks. `/`, `/mnt/data`, `C:\` eller `/dev/sda1`; tomt er den `/`. Angiv `*` for at kontrollere hver disk, agenten rapporterer: hver disk, der krydser tærsklen, får sin egen advarsel, så en anden disk, der fyldes op, ikke skjules bag den førstes åbne advarsel. Store og små bogstaver og en afsluttende `/` eller `\` er ligegyldige, og en enhed står for den disk, der er monteret fra den. En sti, der ikke navngiver nogen disk, agenten rapporterer, matcher ikke. Kan agenten ikke læse serverens processer, har dens rapport ingen procesliste, og intet procesfilter matcher, hvad enten det kontrollerer, at en proces kører, eller at den ikke gør.
+
+Et procesfilter kontrollerer hver proces på serveren, ikke kun de 100, en rapport viser. Når agenten starter, og hvert 5. minut derefter, spørger den OneUptime om de navne, kommandolinjer og PID'er, som monitorens procesfiltre navngiver, og hver rapport tilføjer en proces for hver af dem, den finder blandt resten. Et filter, der er tilføjet eller ændret, siden agenten sidst spurgte, kontrollerer kun de processer, rapporten viser, indtil agenten spørger igen: en proces blandt dem kører, og om en proces uden for dem kører eller ej, vides ikke, så ingen af betingelserne er opfyldt. En agent i version 18.3.0 eller ældre spørger ikke, og en proces uden for de 100, den viser, regnes for ikke at køre: opgrader den, så hver proces kontrolleres.
 
 ### Evaluér over en periode
 

@@ -205,7 +205,7 @@ Hver rapport inneholder serverens vertsnavn og:
 | Belastning | Belastningsgjennomsnitt over 1, 5 og 15 minutter |
 | Nettverk | For hvert grensesnitt: sendte og mottatte byte og pakker, feil og forkastede pakker inn og ut; pluss etablerte og lyttende tilkoblinger |
 | Vert | Operativsystem, plattform og versjon, kjerneversjon og arkitektur, oppetid, oppstartstidspunkt, virtualisering og antall prosesser |
-| Prosesser | Opptil 100 prosesser, de som bruker mest CPU og deretter minne: navn, PID, kommando, CPU i %, minne, status, tråder, bruker og starttidspunkt; en prosess der kommandolinjen ikke kan leses, for eksempel en beskyttet Windows-prosess, uten kommandoen sin |
+| Prosesser | Opptil 100 prosesser, de som bruker mest CPU og deretter minne, og enhver annen prosess som monitorens prosessfiltre navngir: navn, PID, kommando, CPU i %, minne, status, tråder, bruker og starttidspunkt; en prosess der kommandolinjen ikke kan leses, for eksempel en beskyttet Windows-prosess, uten kommandoen sin |
 
 Verdier som operativsystemet ikke leverer, utelates, og et kriterium for en verdi rapporten ikke har, er ikke oppfylt: en manglende verdi er ikke 0. Monitorens fane **Målinger** viser diagrammer over tilgjengelighet, CPU, minne, diskbruk og disk-I/O, belastningsgjennomsnitt, swap, nettverkstrafikk og -feil, tilkoblinger, oppetid og antall prosesser.
 
@@ -229,6 +229,8 @@ Kriterier avgjør når monitoren er tilkoblet, redusert eller offline, og når d
 | PID for serverprosess | Om en prosess med denne PID-en kjører | Kjører, Kjører ikke |
 
 **Diskbane** tar et monteringspunkt eller en enhet, for eksempel `/`, `/mnt/data`, `C:\` eller `/dev/sda1`; tom er den `/`. Skriv inn `*` for å kontrollere hver disk agenten rapporterer: hver disk som krysser terskelen, får sitt eget varsel, slik at en ny disk som fylles opp, ikke skjules bak det åpne varselet for den første. Store og små bokstaver og en avsluttende `/` eller `\` spiller ingen rolle, og en enhet står for disken som er montert fra den. En bane som ikke navngir noen disk agenten rapporterer, samsvarer ikke. Når agenten ikke kan lese serverens prosesser, har rapporten ingen prosessliste, og ingen prosessfilter samsvarer, enten det kontrollerer at en prosess kjører eller at den ikke gjør det.
+
+Et prosessfilter kontrollerer hver prosess på serveren, ikke bare de 100 en rapport viser. Når agenten starter, og hvert 5. minutt etter det, spør den OneUptime om navnene, kommandolinjene og PID-ene som monitorens prosessfiltre navngir, og hver rapport legger til en prosess for hver av dem den finner blant resten. Et filter som er lagt til eller endret siden agenten sist spurte, kontrollerer bare prosessene rapporten viser til agenten spør igjen: en prosess blant dem kjører, og om en prosess utenfor dem kjører eller ikke, er ukjent, så ingen av betingelsene er oppfylt. En agent i versjon 18.3.0 eller eldre spør ikke, og en prosess utenfor de 100 den viser, regnes som at den ikke kjører: oppgrader den for å få hver prosess kontrollert.
 
 ### Evaluer over en tidsperiode
 

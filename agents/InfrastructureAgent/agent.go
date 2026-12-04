@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-co-op/gocron/v2"
@@ -35,6 +36,42 @@ const (
 	maxRetryAfterJitter    = 15 * time.Second
 	agentVersionHeader     = "X-OneUptime-Agent-Version"
 )
+
+// watchedProcessesRefresh is how often the agent asks OneUptime again what its
+// monitor's process filters name (#12655): a filter added or changed is looked
+// for among every process within this long. Variable so tests can wait less.
+var watchedProcessesRefresh = 5 * time.Minute
+
+// maxKeyCheckAnswer bounds how much of OneUptime's answer to the key check is
+// read: the watched processes, at most 50 values of each kind.
+const maxKeyCheckAnswer = 1 << 20
+
+// watched is what the monitor's process filters name, as OneUptime last said
+// when it checked the key: nil until it has said, or when it does not - a
+// OneUptime from before #12655 answers with the status alone.
+var watched atomic.Pointer[model.WatchedProcesses]
+
+// watchedProcessesOf reads the watched processes from OneUptime's answer to the
+// key check, or nil when it names none.
+func watchedProcessesOf(body io.Reader) *model.WatchedProcesses {
+	var answer struct {
+		WatchedProcesses *model.WatchedProcesses `json:"watchedProcesses"`
+	}
+	if err := json.NewDecoder(io.LimitReader(body, maxKeyCheckAnswer)).Decode(&answer); err != nil {
+		return nil
+	}
+	return utils.NormalizeWatchedProcesses(answer.WatchedProcesses)
+}
+
+// refreshWatchedProcesses asks OneUptime once what the monitor's process
+// filters name. An answer that does not accept the key, or no answer, keeps
+// what it last said: the reports say whether the key is refused.
+func refreshWatchedProcesses(ctx context.Context, secretKey string, oneuptimeUrl string, proxyUrl string) {
+	verification, _, names := askAboutSecretKey(ctx, secretKey, oneuptimeUrl, proxyUrl)
+	if verification == keyAccepted {
+		watched.Store(names)
+	}
+}
 
 // currentAgentVersion returns the trimmed build version stamped via ldflags
 // (or "dev" in unversioned builds). Empty string omits version metadata.
@@ -296,6 +333,19 @@ func NewAgent(ctx context.Context, secretKey string, oneuptimeUrl string, proxyU
 		return ag
 	}
 
+	// What the monitor's process filters name, asked again every 5 minutes:
+	// the key check above told the agent first.
+	_, err = scheduler.NewJob(
+		gocron.DurationJob(watchedProcessesRefresh),
+		gocron.NewTask(refreshWatchedProcesses, ag.SecretKey, ag.OneUptimeURL, ag.ProxyURL),
+		gocron.WithSingletonMode(gocron.LimitModeReschedule),
+	)
+	if err != nil {
+		slog.Error(err.Error())
+		os.Exit(1)
+		return ag
+	}
+
 	ag.scheduler = scheduler
 	ag.mainJob = job
 
@@ -397,7 +447,10 @@ func collectMetricsJobWithBackoff(ctx context.Context, secretKey string, oneupti
 		return
 	}
 
-	servProcesses, processCount := utils.CollectServerProcesses()
+	// The processes the monitor's filters name are looked for among every
+	// process, and reported with the top ones when found (#12655).
+	watchedNow := watched.Load()
+	servProcesses, processCount := utils.CollectServerProcessesWatching(watchedNow)
 	if servProcesses == nil {
 		slog.Warn("Failed to get server processes; the report has no process list")
 	}
@@ -429,6 +482,12 @@ func collectMetricsJobWithBackoff(ctx context.Context, secretKey string, oneupti
 		Processes:                  servProcesses,
 		Hostname:                   utils.GetHostname(),
 		AgentVersion:               agentVer,
+	}
+	// What the agent looked for, so OneUptime can tell a process that is not
+	// running from one outside the top ones. Nothing was looked for without a
+	// process list.
+	if servProcesses != nil && watchedNow != nil {
+		metricsReport.WatchedProcesses = watchedNow
 	}
 
 	reqData := struct {
@@ -581,9 +640,17 @@ func verifySecretKey(ctx context.Context, secretKey string, oneuptimeUrl string,
 }
 
 func verifySecretKeyWithRetryAfter(ctx context.Context, secretKey string, oneuptimeUrl string, proxyUrl string) (keyVerification, time.Duration) {
+	verification, retryAfter, _ := askAboutSecretKey(ctx, secretKey, oneuptimeUrl, proxyUrl)
+	return verification, retryAfter
+}
+
+// askAboutSecretKey asks OneUptime once whether it accepts the secret key, and
+// returns, with the answer and its Retry-After, what the monitor's process
+// filters name when it accepts it (#12655): nil when OneUptime names nothing.
+func askAboutSecretKey(ctx context.Context, secretKey string, oneuptimeUrl string, proxyUrl string) (keyVerification, time.Duration, *model.WatchedProcesses) {
 	if secretKey == "" {
 		slog.Error("Secret key is empty")
-		return keyRefused, 0
+		return keyRefused, 0, nil
 	}
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, oneuptimeUrl+"/server-monitor/secret-key/verify/"+secretKey, nil)
@@ -591,7 +658,7 @@ func verifySecretKeyWithRetryAfter(ctx context.Context, secretKey string, oneupt
 		// A URL that cannot be parsed is quoted whole in the error, the secret
 		// key at its end.
 		slog.Error(utils.RedactSecret(err.Error(), secretKey))
-		return keyRefused, 0
+		return keyRefused, 0, nil
 	}
 
 	if agentVer := currentAgentVersion(); agentVer != "" {
@@ -602,20 +669,23 @@ func verifySecretKeyWithRetryAfter(ctx context.Context, secretKey string, oneupt
 	if err != nil {
 		if ctx.Err() != nil {
 			// The agent is stopping, which NewAgent logs.
-			return keyNotVerified, 0
+			return keyNotVerified, 0, nil
 		}
 		// Same *url.Error leak as the ingest request above: the verify URL also
 		// ends in the secret.
 		slog.Error(utils.RedactSecret(err.Error(), secretKey))
-		return keyVerificationOfError(err), 0
+		return keyVerificationOfError(err), 0, nil
 	}
 	defer resp.Body.Close()
 
 	verification := keyVerificationOfStatus(resp.StatusCode)
-	if verification != keyAccepted {
+	var names *model.WatchedProcesses
+	if verification == keyAccepted {
+		names = watchedProcessesOf(resp.Body)
+	} else {
 		slog.Error("Secret key verification failed with status code " + strconv.Itoa(resp.StatusCode))
 	}
-	return verification, parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+	return verification, parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()), names
 }
 
 // checkIfSecretKeyIsValid asks OneUptime whether it accepts the secret key
@@ -628,9 +698,12 @@ func checkIfSecretKeyIsValid(ctx context.Context, secretKey string, oneuptimeUrl
 	var wait time.Duration
 
 	for {
-		verification, retryAfter := verifySecretKeyWithRetryAfter(ctx, secretKey, oneuptimeUrl, proxyUrl)
+		verification, retryAfter, names := askAboutSecretKey(ctx, secretKey, oneuptimeUrl, proxyUrl)
 		switch verification {
 		case keyAccepted:
+			// What the monitor's process filters name, which the reports
+			// look for from the first one (#12655).
+			watched.Store(names)
 			return true
 		case keyRefused:
 			return false
