@@ -11,8 +11,10 @@
  * `refused` lists "<verb> <resource>" (a group after a dot, a subresource
  * after a slash: "create pods/exec", "get secrets", "list
  * pods.metrics.k8s.io"), and "<verb> <resource> -A" for a list across every
- * namespace alone; `contexts` names the contexts --context may name, and
- * `unreachable` is the error of a cluster that does not answer.
+ * namespace alone. `rules`, when given, are a Role's: what they do not
+ * allow, in the namespace, is refused too. `contexts` names the contexts
+ * --context may name, and `unreachable` is the error of a cluster that does
+ * not answer.
  *
  * Every call is logged, its first line to <folder>/calls.log, and recorded
  * under <folder>/replay, its arguments' md5 naming its answer, so a kubectl
@@ -165,11 +167,54 @@ const refusalKey = (verb, resource, group) => {
   return `${verb} ${resource}${group ? `.${group}` : ""}`;
 };
 
-const isRefused = (key, allNamespaces) => {
-  const refused = cluster.refused || [];
+// Whether a Role's rule lets "<verb> <resource>.<group>" happen to `name`.
+const allows = (rule, key, name) => {
+  const [verb, what] = key.split(" ");
+  const slash = what.indexOf("/");
+  const base = slash === -1 ? what : what.slice(0, slash);
+  const dot = base.indexOf(".");
+  const resource =
+    (dot === -1 ? base : base.slice(0, dot)) +
+    (slash === -1 ? "" : what.slice(slash));
+  const group = dot === -1 ? "" : base.slice(dot + 1);
+  const has = (list, value) => {
+    return (list || []).includes("*") || (list || []).includes(value);
+  };
+  const names = rule.resourceNames || [];
 
   return (
-    refused.includes(key) || (allNamespaces && refused.includes(`${key} -A`))
+    has(rule.verbs, verb) &&
+    has(rule.apiGroups, group) &&
+    has(rule.resources, resource) &&
+    (names.length === 0 || (name !== undefined && names.includes(name)))
+  );
+};
+
+/*
+ * Whether RBAC refuses "<verb> <resource>.<group>": `refused` lists it, or
+ * `rules` (a Role's) are given and none of them allows it. A Role holds in
+ * its own namespace alone, so with `rules` a list across every namespace,
+ * or of a cluster-scoped resource, is refused.
+ */
+const isRefused = (key, allNamespaces, name, clusterScoped) => {
+  const refused = cluster.refused || [];
+
+  if (
+    refused.includes(key) ||
+    (allNamespaces && refused.includes(`${key} -A`))
+  ) {
+    return true;
+  }
+
+  if (!cluster.rules) {
+    return false;
+  }
+
+  return (
+    Boolean(allNamespaces || clusterScoped) ||
+    !cluster.rules.some((rule) => {
+      return allows(rule, key, name);
+    })
   );
 };
 
@@ -642,6 +687,8 @@ const main = () => {
     isRefused(
       refusalKey(access.verb, access.resource, access.group),
       access.all,
+      access.name,
+      access.clusterScoped,
     )
   ) {
     if (verb === "exec" || verb === "logs") {

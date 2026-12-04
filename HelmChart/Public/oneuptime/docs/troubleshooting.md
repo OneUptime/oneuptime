@@ -47,6 +47,85 @@ It needs `kubectl`, with access to the cluster, and bash 3.2 or later: the
 `/bin/bash` that comes with macOS runs it, and so does the bash of CentOS 7
 or Amazon Linux 2. The report's first lines name the bash that ran it.
 
+It runs against kubectl's current context. To check another cluster
+without switching to it, name its context:
+
+```console
+./diagnose.sh --context staging
+```
+
+If the cluster does not answer, or does not accept your credentials, it says
+so with kubectl's error and stops. If OneUptime runs in more than one
+namespace, it lists them and asks for `--namespace`.
+
+## What it needs from Kubernetes
+
+Before its checks, the script asks Kubernetes what it may do in OneUptime's
+namespace (`kubectl auth can-i`). A check it may not run, or that Kubernetes
+turns away, is skipped, and the summary lists it under COULD NOT CHECK with
+the permission it needs, so a quiet report never just means that nothing was
+looked at.
+
+Cluster admins can run it as they are. For anyone else, this Role gives what
+it needs and nothing more: it reads, and runs read-only commands (`node`,
+`psql`, `clickhouse-client`, `valkey-cli`, `df`) inside OneUptime's pods. Set
+the namespace, the Secrets' names (they start with your release name) and
+the user, then `kubectl apply -f` it:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: oneuptime-diagnose
+  namespace: oneuptime
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events", "persistentvolumeclaims"]
+    verbs: ["get", "list"]
+  # OneUptime's own checks and the database checks run inside the pods:
+  # kubectl exec asks for create, and for get when it goes over WebSockets.
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create", "get"]
+  # The databases' passwords, and no other Secret. With CloudNativePG,
+  # PostgreSQL's is oneuptime-postgresql-cnpg-superuser.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames:
+      - oneuptime-postgresql
+      - oneuptime-clickhouse
+      - oneuptime-valkey
+    verbs: ["get"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list"]
+  - apiGroups: ["keda.sh"]
+    resources: ["scaledobjects"]
+    verbs: ["get", "list"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: oneuptime-diagnose
+  namespace: oneuptime
+subjects:
+  - kind: User
+    name: you@example.com
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: oneuptime-diagnose
+  apiGroup: rbac.authorization.k8s.io
+```
+
+A Role cannot list pods in every namespace, so with it pass `--namespace`, or
+set the namespace in your context: the script looks there when Kubernetes
+does not let it look everywhere. `kubectl auth can-i --list -n oneuptime`
+shows what you may do.
+
 ## Output
 
 The script prints findings as it runs and ends with a summary grouped by
@@ -70,7 +149,7 @@ post-sync job or `helm upgrade ... && ./diagnose.sh` can act on the result:
 |---|---|
 | `0` | Every check ran, and none found anything critical. |
 | `1` | Something needs fixing: at least one finding is `CRITICAL`. |
-| `2` | It could not run its checks, or some of them: there is no `kubectl`, or a check could not run a command in a pod or read the Secret it needs. The summary lists those under COULD NOT CHECK. |
+| `2` | It could not run its checks, or some of them: there is no `kubectl`, the cluster cannot be reached, or Kubernetes did not give a permission a check needs (see [What it needs from Kubernetes](#what-it-needs-from-kubernetes)). The summary lists those under COULD NOT CHECK. |
 
 With `--exit-zero` it exits `0` whatever it finds. An option it does not know
 still exits `2`.
@@ -81,5 +160,6 @@ still exits `2`.
 ./diagnose.sh --help              # show all flags
 ./diagnose.sh --no-color          # plain text (for piping/logging)
 ./diagnose.sh --output report.txt # custom report file path to send to OneUptime support
+./diagnose.sh --context staging   # check the cluster of another kubectl context
 ./diagnose.sh --exit-zero         # exit 0 whatever it finds
 ```

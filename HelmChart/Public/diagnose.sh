@@ -16,6 +16,7 @@
 #   ./diagnose.sh                                # auto-detect namespace
 #   ./diagnose.sh -n my-namespace                # specify namespace
 #   ./diagnose.sh -n my-namespace -r my-release  # specify helm release name
+#   ./diagnose.sh --context staging              # a kubectl context, not the current one
 #   ./diagnose.sh --no-color                     # disable color output
 #   ./diagnose.sh --output report.txt            # custom report file
 #   ./diagnose.sh --exit-zero                    # exit 0 whatever it finds
@@ -31,6 +32,11 @@
 #
 # Requirements: kubectl with access to the cluster, and bash 3.2 or later:
 # the /bin/bash macOS ships runs it. jq and curl are optional.
+# In OneUptime's namespace Kubernetes has to let you get and list pods,
+# pods/log, events, persistentvolumeclaims, horizontalpodautoscalers and
+# pod metrics, create pods/exec, and get the Secrets that hold the
+# databases' passwords. It names each check it skips for want of one, and
+# why. The chart's docs/troubleshooting.md has a Role that gives just that.
 # The script only runs read queries; it does not modify cluster state.
 
 # nounset catches typos. Before bash 4.4 it also refuses "${list[@]}" of an
@@ -46,6 +52,7 @@ set -o pipefail
 
 NAMESPACE=""
 RELEASE=""
+KUBE_CONTEXT=""
 USE_COLOR=1
 REPORT_FILE=""
 LOG_LOOKBACK_LINES=500
@@ -69,6 +76,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -n|--namespace) option_value "$@"; NAMESPACE="$2"; shift 2 ;;
     -r|--release)   option_value "$@"; RELEASE="$2"; shift 2 ;;
+    --context)      option_value "$@"; KUBE_CONTEXT="$2"; shift 2 ;;
     --output)       option_value "$@"; REPORT_FILE="$2"; shift 2 ;;
     --no-color)     USE_COLOR=0; shift ;;
     --exit-zero)    EXIT_ZERO=1; shift ;;
@@ -132,14 +140,25 @@ require_kubectl() {
     echo "ERROR: kubectl not found on PATH" >&2
     finish 2
   fi
-  if ! kubectl version --client=true --output=json >/dev/null 2>&1 && \
-     ! kubectl version --client >/dev/null 2>&1; then
+  if ! kube version --client=true --output=json >/dev/null 2>&1 && \
+     ! kube version --client >/dev/null 2>&1; then
     echo "ERROR: kubectl is not working" >&2
     finish 2
   fi
 }
 
-kc() { kubectl -n "$NAMESPACE" "$@"; }
+# Every kubectl call: with --context when one was given, and with nothing on
+# stdin, so a kubeconfig without credentials fails rather than waiting for a
+# user name nobody types.
+kube() {
+  if [ -n "$KUBE_CONTEXT" ]; then
+    kubectl --context "$KUBE_CONTEXT" "$@" </dev/null
+  else
+    kubectl "$@" </dev/null
+  fi
+}
+
+kc() { kube -n "$NAMESPACE" "$@"; }
 
 # What kubectl said on stderr the last time a check kept it, so a check that
 # could not run can say why. start_kube_errors points it at a file of the
@@ -174,10 +193,87 @@ kube_error() {
 kc_exec() {
   local pod="$1"; shift
   if [ -n "${EXEC_CONTAINER:-}" ]; then
-    kubectl -n "$NAMESPACE" exec "$pod" -c "$EXEC_CONTAINER" -- "$@" 2>"$KUBE_ERR_FILE"
+    kube -n "$NAMESPACE" exec "$pod" -c "$EXEC_CONTAINER" -- "$@" 2>"$KUBE_ERR_FILE"
   else
-    kubectl -n "$NAMESPACE" exec "$pod" -- "$@" 2>"$KUBE_ERR_FILE"
+    kube -n "$NAMESPACE" exec "$pod" -- "$@" 2>"$KUBE_ERR_FILE"
   fi
+}
+
+# What Kubernetes lets this kubeconfig do in the namespace, as check_access
+# asked it: yes, no, or unknown when it would not say (and the check tries).
+# A check that meets a refusal it was not warned of sets its own to no.
+# Until check_access runs, and when the tests source this script,
+# everything is tried.
+ACCESS_EXEC=yes
+ACCESS_LOGS=yes
+ACCESS_EVENTS=yes
+ACCESS_PVCS=yes
+
+# What each needs, for the checks that skip without it.
+EXEC_CHECKS="OneUptime's own checks, the address people open, PostgreSQL, ClickHouse, Valkey, and how full their volumes are"
+LOGS_CHECKS="the app, worker and probe logs, and nginx's access log"
+EVENTS_CHECKS="the namespace's recent warning events"
+PVCS_CHECKS="the PersistentVolumeClaims, and how full they are"
+
+# Whether Kubernetes lets this kubeconfig do something in the namespace:
+# yes, no or unknown, from kubectl auth can-i <verb> <resource> [flags].
+can_i() {
+  local answer
+  answer=$(kube auth can-i "$@" -n "$NAMESPACE" 2>/dev/null)
+  case "$answer" in
+    yes*) echo yes ;;
+    no*)  echo no ;;
+    *)    echo unknown ;;
+  esac
+}
+
+# Whether kubectl's last error, as kube_error reads it, is Kubernetes saying
+# no: RBAC, or an admission policy that turns exec away.
+kube_refused() {
+  case "$(kube_error)" in
+    *"(Forbidden)"*) return 0 ;;
+  esac
+  return 1
+}
+
+# The kubectl command a person types against this cluster, for the commands
+# this suggests.
+kubectl_words() {
+  if [ -n "$KUBE_CONTEXT" ]; then
+    printf 'kubectl --context %s' "$KUBE_CONTEXT"
+  else
+    printf 'kubectl'
+  fi
+}
+
+# Kubernetes does not let this kubeconfig do something the checks need:
+# said once, in the summary, as checks that could not run, and which.
+# $1 = what it may not do ("exec into pods"), $2 = what to ask kubectl auth
+# can-i, $3 = the checks it leaves out, $4 = kubectl's refusal, when a
+# check met one rather than asking first.
+refused_access() {
+  local what="$1" asked="$2" checks="$3" why="${4:-}"
+  skipped "Kubernetes does not let you $what in $NAMESPACE${why:+ ($why)}, so these are not checked: $checks"
+  add_finding "SKIP" "access" \
+    "Kubernetes does not let you $what in namespace $NAMESPACE${why:+ ($why)}, so these were not checked: $checks" \
+    "Ask your cluster's admin to let you $what in $NAMESPACE (the Role in the chart's docs/troubleshooting.md gives all this script needs), then run it again. To see what you may do: $(kubectl_words) auth can-i $asked -n $NAMESPACE"
+}
+
+# What a check prints when Kubernetes did not let it run.
+not_allowed() {
+  skipped "Not checked: Kubernetes does not let you $1 in $NAMESPACE."
+}
+
+# A check's kubectl call failed, and not because Kubernetes refused it: said,
+# with kubectl's error, as a check that could not run. $1 = component,
+# $2 = what it could not do.
+could_not() {
+  local why
+  why=$(kube_error)
+  why="${why:-kubectl gave no reason}"
+  skipped "Could not $2: $why"
+  add_finding "SKIP" "$1" "Could not $2 ($why)" \
+    "Run this again. If it fails the same way, kubectl's error says what stopped it."
 }
 
 # Return the first ready pod matching a label selector, or empty.
@@ -215,26 +311,121 @@ b64decode() {
 # Discovery
 # ---------------------------------------------------------------------------
 
+# Whether the cluster answers at all, before anything is asked of it: a VPN
+# that is down, an expired token or a context kubectl does not have would
+# otherwise read as no OneUptime there. $1 = the context, as printed.
+require_cluster() {
+  local ctx="$1" said
+  if kube get --raw /version --request-timeout=10s >/dev/null 2>"$KUBE_ERR_FILE"; then
+    return 0
+  fi
+  said=$(kube_error)
+  said="${said:-kubectl gave no reason}"
+  case "$said" in
+    *"context \""*"\" does not exist"*)
+      echo "ERROR: kubectl has no context named ${KUBE_CONTEXT}: $said" >&2
+      echo "kubectl config get-contexts lists the ones it has." >&2
+      ;;
+    *Unauthorized*|*"must be logged in"*|*"getting credentials"*|"error: EOF")
+      echo "ERROR: the cluster of context $ctx did not accept your credentials: $said" >&2
+      echo "Sign in to it again, or renew the token your kubeconfig holds, and run this again." >&2
+      ;;
+    *)
+      echo "ERROR: the cluster of context $ctx cannot be reached: $said" >&2
+      echo "Check that its address is right and reachable from here (a VPN, a bastion), and run this again." >&2
+      ;;
+  esac
+  finish 2
+}
+
+# The namespace OneUptime runs in, when -n named none: the one whose pods
+# carry OneUptime's label. With none, or more than one (staging beside
+# production), it stops and asks for -n rather than pick. When Kubernetes
+# does not let this kubeconfig list pods in every namespace, it looks in
+# the namespace of the context.
+find_namespace() {
+  local found why="" own="" count
+  if found=$(kube get pods -A -l appname=oneuptime \
+      -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' 2>"$KUBE_ERR_FILE"); then
+    found=$(printf '%s\n' "$found" | grep -v '^$' | sort -u)
+  else
+    why=$(kube_error)
+    own=$(kube config view --minify -o jsonpath='{..namespace}' 2>/dev/null)
+    own="${own:-default}"
+    # Read whole, not piped to grep -q: kubectl writes a line at a time, and
+    # one written after grep has quit fails the pipe under pipefail.
+    found=$(kube -n "$own" get pods -l appname=oneuptime -o name 2>/dev/null)
+    if [ -n "$found" ]; then
+      found="$own"
+      NAMESPACE_NOTE="the context's: Kubernetes does not let you list pods in every namespace"
+    fi
+  fi
+  count=$(printf '%s\n' "$found" | grep -c .)
+  if [ "$count" -gt 1 ]; then
+    echo "ERROR: OneUptime runs in more than one namespace:" >&2
+    printf '%s\n' "$found" | sed 's/^/  /' >&2
+    echo "Pass the one to check: ./diagnose.sh --namespace <name>" >&2
+    finish 2
+  fi
+  NAMESPACE="$found"
+  if [ -z "$NAMESPACE" ]; then
+    echo "ERROR: could not auto-detect OneUptime namespace." >&2
+    if [ -n "$why" ]; then
+      echo "Kubernetes did not let you list pods in every namespace ($why), and the context's namespace, $own, runs none of OneUptime's." >&2
+    fi
+    echo "Pass --namespace <name>." >&2
+    finish 2
+  fi
+}
+
+# Why the namespace is the one it is, when that is not plain.
+NAMESPACE_NOTE=""
+
+# What Kubernetes lets this kubeconfig do in the namespace, asked before any
+# check (kubectl auth can-i), so a check it may not run is skipped and named
+# rather than failing in silence. Nothing can be checked without listing
+# pods, so it stops there.
+check_access() {
+  if [ "$(can_i list pods)" = "no" ]; then
+    echo "ERROR: Kubernetes does not let you list pods in namespace $NAMESPACE, so nothing here can be checked." >&2
+    echo "Ask your cluster's admin for the Role in the chart's docs/troubleshooting.md, which gives all this script needs. To see what you may do: $(kubectl_words) auth can-i --list -n $NAMESPACE" >&2
+    finish 2
+  fi
+  ACCESS_EXEC=$(can_i create pods --subresource=exec)
+  ACCESS_LOGS=$(can_i get pods --subresource=log)
+  ACCESS_EVENTS=$(can_i list events)
+  ACCESS_PVCS=$(can_i list persistentvolumeclaims)
+
+  [ "$ACCESS_EXEC" = "no" ] && refused_access "exec into pods" "create pods --subresource=exec" "$EXEC_CHECKS"
+  [ "$ACCESS_LOGS" = "no" ] && refused_access "read pod logs" "get pods --subresource=log" "$LOGS_CHECKS"
+  [ "$ACCESS_EVENTS" = "no" ] && refused_access "list events" "list events" "$EVENTS_CHECKS"
+  [ "$ACCESS_PVCS" = "no" ] && refused_access "list PersistentVolumeClaims" "list persistentvolumeclaims" "$PVCS_CHECKS"
+  # Secrets are not asked about here: a Role may name the few it gives
+  # (resourceNames), which kubectl auth can-i get secrets answers no to.
+  # The PostgreSQL, ClickHouse and Valkey checks each say whether they could
+  # read their password, and what kubectl said when they could not.
+  return 0
+}
+
 discover() {
   section "Discovery"
   require_kubectl
 
   local ctx
-  ctx=$(kubectl config current-context 2>/dev/null || echo "unknown")
+  if [ -n "$KUBE_CONTEXT" ]; then
+    ctx="$KUBE_CONTEXT"
+  else
+    ctx=$(kube config current-context 2>/dev/null || echo "unknown")
+  fi
   step "kube context : $ctx"
   step "started at   : $TS"
   step "bash         : ${BASH_VERSION}"
+  require_cluster "$ctx"
 
   if [ -z "$NAMESPACE" ]; then
-    NAMESPACE=$(kubectl get pods -A -l appname=oneuptime \
-      -o jsonpath='{.items[0].metadata.namespace}' 2>/dev/null)
-    if [ -z "$NAMESPACE" ]; then
-      echo "ERROR: could not auto-detect OneUptime namespace." >&2
-      echo "Pass --namespace <name>." >&2
-      finish 2
-    fi
+    find_namespace
   fi
-  step "namespace    : $NAMESPACE"
+  step "namespace    : $NAMESPACE${NAMESPACE_NOTE:+ ($NAMESPACE_NOTE)}"
 
   if [ -z "$RELEASE" ]; then
     # Release name is the prefix of "<release>-app" pod's `app` label.
@@ -252,6 +443,7 @@ discover() {
   fi
   step "release      : $RELEASE"
   step "report file  : $REPORT_FILE"
+  check_access
 }
 
 # ---------------------------------------------------------------------------
@@ -261,7 +453,16 @@ discover() {
 check_pod_health() {
   section "Pod health"
   local all_pods
-  all_pods=$(kc get pods -l appname=oneuptime -o wide 2>/dev/null)
+  if ! all_pods=$(kc get pods -l appname=oneuptime -o wide 2>"$KUBE_ERR_FILE"); then
+    local why
+    why=$(kube_error)
+    why="${why:-kubectl gave no reason}"
+    skipped "Could not list the pods: $why"
+    add_finding "SKIP" "cluster" \
+      "Could not list OneUptime's pods in namespace $NAMESPACE ($why), so their health was not checked" \
+      "Run '$(kubectl_words) -n $NAMESPACE get pods' and fix what it says, then run this again."
+    return
+  fi
   if [ -z "$all_pods" ]; then
     crit "No OneUptime pods found in namespace $NAMESPACE."
     add_finding "CRIT" "cluster" \
@@ -318,6 +519,10 @@ check_pod_health() {
   done <<< "$restarts_out"
 
   # Recent events that look bad.
+  if [ "$ACCESS_EVENTS" = "no" ]; then
+    not_allowed "list events"
+    return
+  fi
   local events
   events=$(kc get events --sort-by=.lastTimestamp 2>/dev/null \
     | grep -E "Warning|Error|Failed|Evicted|FailedScheduling|OOM" \
@@ -337,6 +542,17 @@ check_resources() {
 
   local top_out
   top_out=$(kc top pods -l appname=oneuptime --no-headers 2>&1)
+  case "$top_out" in
+    *"(Forbidden)"*)
+      local why
+      why=$(printf '%s\n' "$top_out" | grep '(Forbidden)' | tail -n 1 | cut -c1-300)
+      skipped "Could not read the pods' CPU and memory: $why"
+      add_finding "SKIP" "metrics" \
+        "Could not read the pods' CPU and memory ($why), so their use against their limits was not checked" \
+        "Ask your cluster's admin to let you get and list pods.metrics.k8s.io in $NAMESPACE (the Role in the chart's docs/troubleshooting.md gives all this script needs). To see what you may do: $(kubectl_words) auth can-i list pods.metrics.k8s.io -n $NAMESPACE"
+      return
+      ;;
+  esac
   if echo "$top_out" | grep -qiE "metrics.*not available|metrics-server|error"; then
     warn "kubectl top is unavailable (metrics-server not installed?)"
     add_finding "WARN" "cluster" \
@@ -391,7 +607,7 @@ check_resources() {
 
   # Node pressure.
   local nodes
-  nodes=$(kubectl top nodes --no-headers 2>/dev/null || true)
+  nodes=$(kube top nodes --no-headers 2>/dev/null || true)
   if [ -n "$nodes" ]; then
     info "Node resource usage:"
     echo "$nodes" | sed 's/^/      /'
@@ -464,6 +680,10 @@ check_postgres() {
     return
   fi
   step "pod: $pod"
+  if [ "$ACCESS_EXEC" = "no" ]; then
+    not_allowed "exec into pods"
+    return
+  fi
 
   local pw db user why=""
   if ! pw=$(secret_value "$secret" "$secret_key"); then
@@ -570,6 +790,10 @@ check_clickhouse() {
     return
   fi
   step "pod: $pod"
+  if [ "$ACCESS_EXEC" = "no" ]; then
+    not_allowed "exec into pods"
+    return
+  fi
 
   local pw user db
   if ! pw=$(secret_value "${RELEASE}-clickhouse" "admin-password"); then
@@ -682,7 +906,7 @@ check_valkey() {
   if [ -z "$queue_env_pod" ]; then
     queue_env_pod=$(first_ready_pod "app=${RELEASE}-worker")
   fi
-  if [ -n "$queue_env_pod" ]; then
+  if [ -n "$queue_env_pod" ] && [ "$ACCESS_EXEC" != "no" ]; then
     queue_valkey_host=$(kc_exec "$queue_env_pod" printenv VALKEY_QUEUE_HOST 2>/dev/null | tr -d '\r')
     [ -z "$queue_valkey_host" ] && queue_valkey_host=$(kc_exec "$queue_env_pod" printenv REDIS_QUEUE_HOST 2>/dev/null | tr -d '\r')
     queue_valkey_port=$(kc_exec "$queue_env_pod" printenv VALKEY_QUEUE_PORT 2>/dev/null | tr -d '\r')
@@ -715,6 +939,10 @@ check_valkey() {
     return
   fi
   step "pod: $pod"
+  if [ "$ACCESS_EXEC" = "no" ]; then
+    not_allowed "exec into pods"
+    return
+  fi
 
   # The valkey image ships a redis-cli symlink, but not the reverse.
   local cli="valkey-cli"
@@ -835,7 +1063,18 @@ check_valkey() {
 check_storage() {
   section "Storage / PVCs"
   local pvcs
-  pvcs=$(kc get pvc 2>/dev/null)
+  if [ "$ACCESS_PVCS" = "no" ]; then
+    not_allowed "list PersistentVolumeClaims"
+    return
+  fi
+  if ! pvcs=$(kc get pvc 2>"$KUBE_ERR_FILE"); then
+    if kube_refused; then
+      refused_access "list PersistentVolumeClaims" "list persistentvolumeclaims" "$PVCS_CHECKS" "$(kube_error)"
+    else
+      could_not "storage" "list the PersistentVolumeClaims"
+    fi
+    return
+  fi
   if [ -z "$pvcs" ]; then
     info "No PVCs in namespace."
     return
@@ -856,6 +1095,10 @@ check_storage() {
     "redis|app=${RELEASE}-redis|/data|redis.master.persistence.size"
   )
 
+  if [ "$ACCESS_EXEC" = "no" ]; then
+    skipped "How full the volumes are is not checked: Kubernetes does not let you exec into pods in $NAMESPACE."
+    return
+  fi
   local entry
   for entry in ${mounts[@]+"${mounts[@]}"}; do
     local comp selector path size_key
@@ -889,6 +1132,10 @@ check_storage() {
 
 check_logs() {
   section "Application logs (last ${LOG_LOOKBACK_LINES} lines)"
+  if [ "$ACCESS_LOGS" = "no" ]; then
+    not_allowed "read pod logs"
+    return
+  fi
   local components="app worker probe global-runner home"
   for comp in $components; do
     local pod
@@ -901,8 +1148,18 @@ check_logs() {
     fi
     [ -z "$pod" ] && continue
 
-    local errs
-    errs=$(kc logs "$pod" --tail="$LOG_LOOKBACK_LINES" 2>/dev/null \
+    # A log that could not be read is not a log without errors.
+    local log errs
+    if ! log=$(kc logs "$pod" --tail="$LOG_LOOKBACK_LINES" 2>"$KUBE_ERR_FILE"); then
+      if kube_refused; then
+        ACCESS_LOGS=no
+        refused_access "read pod logs" "get pods --subresource=log" "$LOGS_CHECKS" "$(kube_error)"
+        return
+      fi
+      could_not "$comp" "read the $comp log ($pod)"
+      continue
+    fi
+    errs=$(printf '%s\n' "$log" \
       | grep -iE "error|timeout|econnrefused|slow query|stalled|out of memory" \
       | grep -viE "no error|errorhandler|errorboundary" \
       | sort | uniq -c | sort -rn | head -n 5 || true)
@@ -944,7 +1201,14 @@ check_logs() {
 check_autoscaling() {
   section "Autoscaling (HPA / KEDA)"
   local hpa
-  hpa=$(kc get hpa 2>/dev/null)
+  if ! hpa=$(kc get hpa 2>"$KUBE_ERR_FILE"); then
+    if kube_refused; then
+      refused_access "list HorizontalPodAutoscalers" "list horizontalpodautoscalers.autoscaling" "the HorizontalPodAutoscalers" "$(kube_error)"
+    else
+      could_not "autoscaling" "list the HorizontalPodAutoscalers"
+    fi
+    hpa=""
+  fi
   if [ -n "$hpa" ]; then
     echo "$hpa" | sed 's/^/    /'
     # Look for HPAs at maxReplicas.
@@ -981,9 +1245,22 @@ check_ingress() {
     return
   fi
   step "pod: $pod"
+  if [ "$ACCESS_LOGS" = "no" ]; then
+    not_allowed "read pod logs"
+    return
+  fi
 
-  local errs
-  errs=$(kc logs "$pod" --tail=2000 2>/dev/null \
+  local log errs
+  if ! log=$(kc logs "$pod" --tail=2000 2>"$KUBE_ERR_FILE"); then
+    if kube_refused; then
+      ACCESS_LOGS=no
+      refused_access "read pod logs" "get pods --subresource=log" "$LOGS_CHECKS" "$(kube_error)"
+    else
+      could_not "nginx" "read nginx's access log ($pod)"
+    fi
+    return
+  fi
+  errs=$(printf '%s\n' "$log" \
     | grep -E "\" 5[0-9]{2} | \" 499 " \
     | awk '{print $9}' | sort | uniq -c | sort -rn | head -n 5)
   if [ -n "$errs" ]; then
@@ -1167,12 +1444,23 @@ check_server_findings() {
     return
   fi
   step "pod: $pod"
+  if [ "$ACCESS_EXEC" = "no" ]; then
+    not_allowed "exec into pods"
+    return
+  fi
 
   local output
   output=$(kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT")
   if [ -z "$output" ]; then
     APP_EXEC_ERROR=$(kube_error)
     APP_EXEC_ERROR="${APP_EXEC_ERROR:-kubectl exec gave no output}"
+    # Refused (RBAC, or a policy that turns exec away): every check that
+    # runs something in a pod would be, so they are named once and skipped.
+    if kube_refused; then
+      ACCESS_EXEC=no
+      refused_access "exec into pods" "create pods --subresource=exec" "$EXEC_CHECKS" "$APP_EXEC_ERROR"
+      return
+    fi
     skipped "Could not run node in $pod, so OneUptime's own checks did not run: $APP_EXEC_ERROR"
     add_finding "SKIP" "app" \
       "Could not run node in the app pod $pod ($APP_EXEC_ERROR), so OneUptime could not say how its databases, migrations, queues and setup are" \
@@ -1522,6 +1810,10 @@ check_external_address() {
     info "No running app pod, so the address people open was not checked."
     return
   fi
+  if [ "$ACCESS_EXEC" = "no" ]; then
+    not_allowed "exec into pods"
+    return
+  fi
 
   local output
   output=$(kc_exec "$pod" node -e "$EXTERNAL_ADDRESS_SCRIPT" "$SERVER_ADDRESS_PROOF")
@@ -1630,14 +1922,19 @@ print_summary() {
   echo
   echo "1. Address ${C_RED}CRITICAL${C_RST} findings first — they cause data loss or outages."
   echo "2. Most changes are made in your helm values.yaml, then:"
-  echo "     helm upgrade ${RELEASE} oneuptime/oneuptime -n ${NAMESPACE} -f values.yaml"
+  echo "     helm upgrade ${RELEASE} oneuptime/oneuptime -n ${NAMESPACE} -f values.yaml${KUBE_CONTEXT:+ --kube-context $KUBE_CONTEXT}"
   echo "3. After each change, re-run this script to confirm the issue is gone:"
-  echo "     ./diagnose.sh -n ${NAMESPACE} -r ${RELEASE}"
+  echo "     ./diagnose.sh${KUBE_CONTEXT:+ --context $KUBE_CONTEXT} -n ${NAMESPACE} -r ${RELEASE}"
   echo "4. If issues persist, attach ${REPORT_FILE}"
   echo "   to a support ticket at https://oneuptime.com/support"
   if [ "$n_skip" -gt 0 ]; then
     echo "5. The checks under ${C_YEL}COULD NOT CHECK${C_RST} did not run, so this report cannot say"
     echo "   whether those parts are healthy. Each says what stopped it."
+  fi
+  if [ -n "$KUBE_CONTEXT" ]; then
+    echo
+    echo "This checked the cluster of context ${KUBE_CONTEXT}. The kubectl commands in the"
+    echo "findings use your current context: add --context ${KUBE_CONTEXT} to them."
   fi
 }
 
