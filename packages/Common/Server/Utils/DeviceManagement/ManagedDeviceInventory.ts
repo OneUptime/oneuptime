@@ -1210,6 +1210,11 @@ export default class ManagedDeviceInventory {
    * to it; otherwise handed back to telemetry - its source "discovered", no
    * pointer to a device, and the facts only the import keeps current taken
    * off - so it ages out as any host telemetry stops reporting does.
+   *
+   * The prune finds what it ages out by coarseLastSeenAt, lastSeenAt a day at
+   * a time (#12217), which the import's own bumps of lastSeenAt never write.
+   * So a host handed back takes it, from its lastSeenAt: without it the
+   * prune would never find the host once telemetry stopped reporting it.
    */
   public static async releaseHost(data: {
     item: ManagedDeviceHostCandidate;
@@ -1248,6 +1253,9 @@ export default class ManagedDeviceInventory {
         resourceType: null,
         resourceId: null,
         descriptiveAttributes: attributes,
+        ...(data.item.lastSeenAt
+          ? { coarseLastSeenAt: data.item.lastSeenAt }
+          : {}),
       } as never,
       props: { isRoot: true, ignoreHooks: true },
     });

@@ -20,6 +20,7 @@ import {
   EntityRelationshipEdge,
 } from "../../../Utils/Telemetry/EntityRelationship";
 import { canonicalizeEntityValue } from "../../../Utils/Telemetry/EntityKey";
+import { getCoarseLastSeenAtToWrite } from "./InventoryLastSeen";
 import crypto from "crypto";
 
 /*
@@ -583,9 +584,17 @@ async function markLegacyHostRetirementCompletedBestEffort(data: {
  * its `lastSeenAt` bumped immediately (instead of waiting a full throttle
  * window). A create failure with NO winning row is a real error (e.g. a
  * column constraint violation) and is surfaced at warn.
+ *
+ * The bump carries `coarseLastSeenAt`, the copy of lastSeenAt the prune's
+ * index holds, only when the row has none or it is a day or more behind
+ * (InventoryLastSeen): every other bump changes no indexed column, so it
+ * can be a HOT update (#12217). `buildModel` sets both on a new row.
  */
 export async function reconcileByNaturalKey<
-  TBaseModel extends BaseModel & { lastSeenAt?: Date },
+  TBaseModel extends BaseModel & {
+    lastSeenAt?: Date;
+    coarseLastSeenAt?: Date;
+  },
 >(data: {
   service: DatabaseService<TBaseModel>;
   query: Query<TBaseModel>;
@@ -618,7 +627,8 @@ export async function reconcileByNaturalKey<
   beforeCreate?: (() => Promise<boolean>) | undefined;
 }): Promise<void> {
   const select: Select<TBaseModel> = {
-    ...({ _id: true } as Select<TBaseModel>),
+    // The coarse copy, to know whether this bump moves it.
+    ...({ _id: true, coarseLastSeenAt: true } as Select<TBaseModel>),
     ...(data.select || {}),
   };
 
@@ -627,9 +637,15 @@ export async function reconcileByNaturalKey<
   ) => QueryDeepPartialEntity<TBaseModel> = (
     existing: TBaseModel,
   ): QueryDeepPartialEntity<TBaseModel> => {
+    const coarseLastSeenAt: Date | undefined = getCoarseLastSeenAtToWrite({
+      coarseLastSeenAt: existing.coarseLastSeenAt,
+      lastSeenAt: data.lastSeenAt,
+    });
+
     // Unresolved generic mapped type — TS cannot prove overlap directly.
     return {
       lastSeenAt: data.lastSeenAt,
+      ...(coarseLastSeenAt ? { coarseLastSeenAt } : {}),
       ...(data.buildUpdate ? data.buildUpdate(existing) : {}),
     } as unknown as QueryDeepPartialEntity<TBaseModel>;
   };
@@ -650,8 +666,9 @@ export async function reconcileByNaturalKey<
      * Heartbeat write: single-statement UPDATE, no hooks and no `version`
      * bump (InventoryItem/Relationship enable no update workflow/realtime/
      * audit). buildBump returns only plain values — lastSeenAt plus, at most,
-     * the descriptiveAttributes / labels JSON columns — which the primitive
-     * persists via the driver transformer path. See ServiceService.updateLastSeen.
+     * coarseLastSeenAt once a day and the descriptiveAttributes / labels JSON
+     * columns — which the primitive persists via the driver transformer path.
+     * See ServiceService.updateLastSeen.
      *
      * SKIP LOCKED: a contended bump yields rather than queueing behind the
      * writer that already holds the row. Registry rows for shared entities (a

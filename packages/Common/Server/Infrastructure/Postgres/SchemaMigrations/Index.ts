@@ -1320,6 +1320,10 @@ import { IndexEveryKeyToUser1809189220000 } from "./1809189220000-IndexEveryKeyT
 import { IndexWhatCrossProjectSweepsRead1809189230000 } from "./1809189230000-IndexWhatCrossProjectSweepsRead";
 import { MarkIncidentEpisodePublicNotesAsTold1809189240000 } from "./1809189240000-MarkIncidentEpisodePublicNotesAsTold";
 import { IndexIncidentEpisodePublicNotesStillToTell1809189250000 } from "./1809189250000-IndexIncidentEpisodePublicNotesStillToTell";
+import { AddInventoryCoarseLastSeenAt1809189400000 } from "./1809189400000-AddInventoryCoarseLastSeenAt";
+import { SwapInventoryLastSeenIndexes1809189410000 } from "./1809189410000-SwapInventoryLastSeenIndexes";
+import { DropOpenStackResourceLastSeenIndex1809189420000 } from "./1809189420000-DropOpenStackResourceLastSeenIndex";
+import { SetOpenStackResourceFillfactor1809189430000 } from "./1809189430000-SetOpenStackResourceFillfactor";
 
 export default [
   InitialMigration,
@@ -2644,4 +2648,8 @@ export default [
   IndexWhatCrossProjectSweepsRead1809189230000,
   MarkIncidentEpisodePublicNotesAsTold1809189240000,
   IndexIncidentEpisodePublicNotesStillToTell1809189250000,
+  AddInventoryCoarseLastSeenAt1809189400000,
+  SwapInventoryLastSeenIndexes1809189410000,
+  DropOpenStackResourceLastSeenIndex1809189420000,
+  SetOpenStackResourceFillfactor1809189430000,
 ];

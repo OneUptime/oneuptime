@@ -85,6 +85,14 @@ import JobDeadline, {
 } from "Common/Server/Utils/JobDeadline";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import { EVERY_THREE_HOURS } from "Common/Utils/CronTime";
+import InventoryItem from "Common/Models/DatabaseModels/InventoryItem";
+import Query from "Common/Server/Types/Database/Query";
+import {
+  COARSE_LAST_SEEN_STEP_IN_MS,
+  getStaleEntitiesQuery,
+  getStaleRelationshipsQuery,
+} from "Common/Server/Utils/Telemetry/InventoryLastSeen";
+import { FindOperator } from "typeorm";
 
 // Imported for its side effect too: RunCron (mocked above) records the handler.
 import { PRUNE_STALE_ENTITIES_TIME_LIMIT_MS } from "../../../../FeatureSet/Workers/Jobs/TelemetryEntity/PruneStaleEntities";
@@ -95,6 +103,7 @@ interface DeleteCall {
   query: {
     entityType?: EntityType;
     source?: EntitySource;
+    coarseLastSeenAt?: unknown;
     lastSeenAt?: unknown;
   };
 }
@@ -330,6 +339,86 @@ describe("relationship pruning is scoped to discovered edges", () => {
 
     for (const call of relationshipDeleteCalls()) {
       expect(call.query.source).not.toBe(EntitySource.Manual);
+    }
+  });
+});
+
+/*
+ * Each delete finds its rows by the index of coarseLastSeenAt - lastSeenAt a
+ * day at a time - of discovered rows, and decides by lastSeenAt (#12217).
+ * The query is InventoryLastSeen's; InventoryLastSeenWritesPostgres runs it.
+ */
+describe("each delete narrows by the coarse copy, and decides by lastSeenAt", () => {
+  // The value a QueryHelper.lessThan compares with.
+  function cutoffOf(operator: unknown): Date {
+    const parameters: Record<string, unknown> =
+      (operator as FindOperator<unknown>).objectLiteralParameters || {};
+    const values: Array<unknown> = Object.values(parameters);
+    expect(values).toHaveLength(1);
+    return values[0] as Date;
+  }
+
+  function sqlOf(operator: unknown): string {
+    return (operator as FindOperator<unknown>).getSql!("column");
+  }
+
+  test("every delete, of items and of edges, is bounded by coarseLastSeenAt and lastSeenAt before one cutoff", async () => {
+    await runTick();
+
+    const calls: Array<DeleteCall> = [
+      ...entityDeleteCalls(),
+      ...relationshipDeleteCalls(),
+    ];
+    expect(calls.length).toBeGreaterThan(1);
+
+    for (const call of calls) {
+      expect(sqlOf(call.query.coarseLastSeenAt)).toMatch(/^\(column < :\w+\)$/);
+      expect(sqlOf(call.query.lastSeenAt)).toMatch(/^\(column < :\w+\)$/);
+      expect(cutoffOf(call.query.coarseLastSeenAt)).toEqual(
+        cutoffOf(call.query.lastSeenAt),
+      );
+    }
+  });
+
+  test("is InventoryLastSeen's query for its type, or for the edges", async () => {
+    await runTick();
+
+    for (const call of entityDeleteCalls()) {
+      const expected: Query<InventoryItem> = getStaleEntitiesQuery({
+        entityType: call.query.entityType!,
+        seenBefore: cutoffOf(call.query.lastSeenAt),
+      });
+      expect(Object.keys(call.query).sort()).toEqual(
+        Object.keys(expected).sort(),
+      );
+      expect(call.query.source).toBe(expected.source);
+    }
+    for (const call of relationshipDeleteCalls()) {
+      expect(Object.keys(call.query).sort()).toEqual(
+        Object.keys(
+          getStaleRelationshipsQuery({ seenBefore: new Date() }),
+        ).sort(),
+      );
+    }
+  });
+
+  test("every time to live is a day or more, so the coarse copy narrows a sweep to its due rows and the few a day's step leaves behind", async () => {
+    const tickAt: number = Date.now();
+    await runTick();
+
+    for (const call of [...entityDeleteCalls(), ...relationshipDeleteCalls()]) {
+      expect(
+        tickAt - cutoffOf(call.query.lastSeenAt).getTime(),
+      ).toBeGreaterThanOrEqual(COARSE_LAST_SEEN_STEP_IN_MS - 60 * 1000);
+    }
+    // The edges' is the longest entity time to live: 30 days.
+    for (const call of relationshipDeleteCalls()) {
+      expect(
+        Math.round(
+          (tickAt - cutoffOf(call.query.lastSeenAt).getTime()) /
+            COARSE_LAST_SEEN_STEP_IN_MS,
+        ),
+      ).toBe(30);
     }
   });
 });

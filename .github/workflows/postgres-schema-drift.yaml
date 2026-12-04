@@ -2144,6 +2144,9 @@ jobs:
           FIND_ALL_BY_KEYSET_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           FIND_ALL_BY_KEYSET_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           FIND_ALL_BY_KEYSET_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          INVENTORY_LAST_SEEN_WRITES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          INVENTORY_LAST_SEEN_WRITES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          INVENTORY_LAST_SEEN_WRITES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           KEYS_TO_USER_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           KEYS_TO_USER_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           KEYS_TO_USER_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -2187,6 +2190,7 @@ jobs:
           RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS: "true"
           RUN_POSTGRES_DELETE_WORKFLOW_EVENTS_TESTS: "true"
           RUN_POSTGRES_FIND_ALL_BY_KEYSET_TESTS: "true"
+          RUN_POSTGRES_INVENTORY_LAST_SEEN_WRITES_TESTS: "true"
           RUN_POSTGRES_KEYS_TO_USER_TESTS: "true"
           RUN_POSTGRES_MAINTENANCE_MONITORS_PAUSED_TOGETHER_TESTS: "true"
           RUN_POSTGRES_METRIC_TYPE_UNIQUE_NAME_TESTS: "true"
@@ -2232,6 +2236,7 @@ jobs:
           Tests/Server/Infrastructure/Postgres/MarkIncidentEpisodePublicNotesAsToldPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/KeysToUserPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/CrossProjectSweepIndexesPostgres.test.ts
+          Tests/Server/Services/InventoryLastSeenWritesPostgres.test.ts
           Tests/Server/Services/FindAllByKeysetPostgres.test.ts
           Tests/Server/Services/TelemetryUsageClaimPostgres.test.ts
           Tests/Server/Services/OnCallPoliciesStartPostgres.test.ts
