@@ -38,6 +38,13 @@ const STORED_DATA_USES: Record<string, string> = {
     "signs with it only when the operator chose it",
   "packages/Common/Server/Utils/Encryption.ts":
     "encrypts the @TableColumn({ encrypted: true }) columns",
+  // Rotating it, with ENCRYPTION_SECRET_PREVIOUS set (#12875).
+  "packages/App/RotateEncryptionSecret.ts":
+    "encrypts again with it every stored value ENCRYPTION_SECRET_PREVIOUS encrypted (npm run rotate-encryption-secret, the Helm chart's rotation Job)",
+  "packages/Common/Server/Utils/EncryptionSecretRotation/PreviousEncryptionSecret.ts":
+    "tells ENCRYPTION_SECRET_PREVIOUS apart from it, so a previous secret that is the same one is none",
+  "packages/Common/Server/Utils/EncryptionSecretRotation/RehashOnUse.ts":
+    "keys again the stored hash of a credential presented while it is rotated, found under ENCRYPTION_SECRET_PREVIOUS",
   "packages/Common/Server/Utils/PasswordHash.ts":
     "peppers the stored password hashes",
   "packages/Common/Server/Services/DatabaseService.ts":
