@@ -19,8 +19,12 @@ const {
 const { ingressRequestOf } = require("./FollowIngressPort");
 const {
   APP_SERVICE,
+  FREE_DISK_FIX,
   askTheApp,
   datastoreFindings,
+  diskOf,
+  volumeDiskFindings,
+  volumeDisksOf,
 } = require("./DoctorInContainers");
 const {
   DEFAULT_REFERENCE_SINCE,
@@ -80,7 +84,9 @@ const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
  *     used: the server says how that request reached it.
  *   - The certificate, when PROVISION_SSL is on: issued, for which name,
  *     expiring when; when not, the reason from the app's log.
- *   - Free disk where Docker keeps its images and volumes.
+ *   - Free disk where Docker keeps its images and volumes, and where each
+ *     database's volume is, read inside its container: a volume on another
+ *     disk, or Docker Desktop's virtual machine (DoctorInContainers.js).
  *
  * What the server sees of itself, asked of the ingress with the cluster key
  * from config.env (ONEUPTIME_SECRET), never of HOST, so the key does not
@@ -1847,7 +1853,7 @@ const diskFindings = (freeBytes, rootDirectory) => {
       finding(
         "fix",
         `The disk at ${rootDirectory}, where Docker keeps OneUptime's images and databases, is nearly full: ${Math.round(freeBytes / (1000 * 1000))} MB free. The databases stop when it fills.`,
-        "Free up space: docker system prune removes images no container uses.",
+        FREE_DISK_FIX,
       ),
     ];
   }
@@ -2330,6 +2336,21 @@ const run = async (options) => {
       diskFindings(
         freeDiskBytes(runInCwd, docker.docker.rootDirectory),
         docker.docker.rootDirectory,
+      ),
+    );
+
+    // The disk each database's volume is on, read inside its container (#12825).
+    const rootDf = docker.docker.rootDirectory
+      ? runInCwd("df", ["-Pk", docker.docker.rootDirectory])
+      : null;
+
+    add(
+      volumeDiskFindings(
+        succeeded(rootDf) ? diskOf(rootDf.stdout) : null,
+        docker.docker.rootDirectory,
+        volumeDisksOf(runInCwd, runningServices),
+        MINIMUM_FREE_DISK_TO_RUN_BYTES,
+        finding,
       ),
     );
   }

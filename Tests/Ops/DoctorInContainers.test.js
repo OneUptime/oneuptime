@@ -37,8 +37,17 @@ const {
   clickhouseAnswerOf,
   clickhouseFindings,
   datastoreFindings,
+  DATA_DIRECTORIES,
+  FREE_DISK_FIX,
+  diskOf,
+  volumeDisksOf,
+  volumeDiskFindings,
 } = require("../../Scripts/Install/DoctorInContainers");
-const { DOCTOR_PATH, finding } = require("../../Scripts/Install/Doctor");
+const {
+  DOCTOR_PATH,
+  MINIMUM_FREE_DISK_TO_RUN_BYTES,
+  finding,
+} = require("../../Scripts/Install/Doctor");
 const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
@@ -853,5 +862,206 @@ describe("which datastores are checked", () => {
         "The doctor could not check whether PostgreSQL accepts the DATABASE_PASSWORD in config.env: this install runs no postgres container to check it from.",
       ),
     ]);
+  });
+});
+
+/*
+ * The free disk where each datastore keeps its data, read with df inside
+ * its container (#12825): the disk its volume is on, wherever that is - on
+ * Docker Desktop, inside its virtual machine, whose disk this computer
+ * cannot read.
+ */
+describe("the disk each datastore's volume is on", () => {
+  const GB = 1000 * 1000 * 1000;
+  const disk = (filesystem, totalBytes, freeBytes) => {
+    return {
+      filesystem: filesystem,
+      totalBytes: totalBytes,
+      freeBytes: freeBytes,
+    };
+  };
+  const ROOT = disk("/dev/sda1", 500 * GB, 200 * GB);
+  const findingsOf = (rootDisk, volumeDisks) => {
+    return volumeDiskFindings(
+      rootDisk,
+      "/var/lib/docker",
+      volumeDisks,
+      MINIMUM_FREE_DISK_TO_RUN_BYTES,
+      finding,
+    );
+  };
+
+  test("df's POSIX answer, as GNU df and BusyBox's write it", () => {
+    expect(
+      diskOf(
+        "Filesystem     1024-blocks     Used Available Capacity Mounted on\n/dev/sda1        50620216 30108436  20495396      60% /var/lib/postgresql/data\n",
+      ),
+    ).toEqual({
+      filesystem: "/dev/sda1",
+      totalBytes: 50620216 * 1024,
+      freeBytes: 20495396 * 1024,
+    });
+    expect(
+      diskOf(
+        "Filesystem           1024-blocks    Used Available Capacity Mounted on\noverlay               61255492  4518832  53595300   8% /data",
+      ),
+    ).toEqual({
+      filesystem: "overlay",
+      totalBytes: 61255492 * 1024,
+      freeBytes: 53595300 * 1024,
+    });
+  });
+
+  test("anything else is no disk", () => {
+    for (const output of [
+      "",
+      "Filesystem 1024-blocks Used Available Capacity Mounted on",
+      "df: /data: No such file or directory",
+      "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 lots 0 some 1% /",
+      "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100",
+    ]) {
+      expect(diskOf(output)).toBe(null);
+    }
+  });
+
+  test("df runs inside each datastore that runs, on the target of its volume", () => {
+    const calls = [];
+    const disks = volumeDisksOf(
+      (command, args) => {
+        calls.push([command].concat(args).join(" "));
+
+        return args[3] === "clickhouse"
+          ? { status: 1, stdout: "", stderr: "df: not found" }
+          : ok(
+              "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 50 40 50% /x",
+            );
+      },
+      ["app", "valkey", "clickhouse", "postgres"],
+    );
+
+    expect(calls).toEqual([
+      "docker compose exec -T postgres df -Pk /var/lib/postgresql/data",
+      "docker compose exec -T clickhouse df -Pk /var/lib/clickhouse",
+      "docker compose exec -T valkey df -Pk /data",
+    ]);
+    expect(disks).toEqual([
+      { service: "postgres", disk: disk("/dev/sda1", 102400, 40960) },
+      { service: "clickhouse", disk: null },
+      { service: "valkey", disk: disk("/dev/sda1", 102400, 40960) },
+    ]);
+    expect(
+      volumeDisksOf(() => {
+        throw new Error("nothing runs, so nothing is asked");
+      }, ["app"]),
+    ).toEqual([]);
+  });
+
+  test("the targets are those docker-compose.yml mounts each datastore's volume on", () => {
+    const compose = require("js-yaml").load(
+      fs.readFileSync(
+        path.join(__dirname, "../../docker-compose.base.yml"),
+        "utf8",
+      ),
+    );
+
+    for (const service of Object.keys(DATA_DIRECTORIES)) {
+      // Its named volume's target, not the configuration files it mounts.
+      const targets = compose.services[service].volumes
+        .map((volume) => {
+          return String(volume).split(":");
+        })
+        .filter((parts) => {
+          return Object.keys(compose.volumes).indexOf(parts[0]) !== -1;
+        })
+        .map((parts) => {
+          return parts[1].replace(/\/$/, "");
+        });
+
+      expect({ service, targets }).toEqual({
+        service,
+        targets: [DATA_DIRECTORIES[service]],
+      });
+    }
+  });
+
+  test("volumes on the disk at Docker's root are not said again: that disk is checked on its own", () => {
+    expect(
+      findingsOf(ROOT, [
+        { service: "postgres", disk: ROOT },
+        { service: "clickhouse", disk: ROOT },
+      ]),
+    ).toEqual([]);
+    // The same disk under another name, as a container may see it.
+    expect(
+      findingsOf(ROOT, [
+        {
+          service: "postgres",
+          disk: disk("/dev/root", 500 * GB, 200 * GB - 50 * 1000 * 1000),
+        },
+      ]),
+    ).toEqual([]);
+  });
+
+  test("a volume on another disk is checked, the volumes on one disk together", () => {
+    const other = disk("/dev/sdb1", 100 * GB, 1.5 * GB);
+
+    expect(
+      findingsOf(ROOT, [
+        { service: "postgres", disk: other },
+        { service: "clickhouse", disk: other },
+        { service: "valkey", disk: ROOT },
+      ]),
+    ).toEqual([
+      finding(
+        "fix",
+        "The disk the postgres and clickhouse volumes are on is nearly full: 1500 MB free. The databases stop when it fills.",
+        FREE_DISK_FIX,
+      ),
+    ]);
+    expect(
+      findingsOf(ROOT, [
+        { service: "postgres", disk: disk("/dev/sdb1", 100 * GB, 60 * GB) },
+      ]),
+    ).toEqual([
+      finding("ok", "60 GB free on the disk the postgres volume is on."),
+    ]);
+  });
+
+  test("with Docker's root unread, as on Docker Desktop, the volumes' disk is the one checked, with where Docker Desktop sets its size", () => {
+    const vm = disk("/dev/vda1", 62 * GB, 1 * GB);
+
+    expect(
+      findingsOf(null, [
+        { service: "postgres", disk: vm },
+        { service: "clickhouse", disk: vm },
+        { service: "valkey", disk: null },
+      ]),
+    ).toEqual([
+      finding(
+        "fix",
+        "The disk the postgres and clickhouse volumes are on is nearly full: 1000 MB free. The databases stop when it fills.",
+        `${FREE_DISK_FIX} On Docker Desktop, Settings > Resources sets how much disk Docker may use.`,
+      ),
+    ]);
+  });
+
+  test("when no disk could be read, it says it could not check: never nothing", () => {
+    for (const volumeDisks of [[], [{ service: "postgres", disk: null }]]) {
+      expect(findingsOf(null, volumeDisks)).toEqual([
+        finding(
+          "note",
+          "Free disk could not be checked: Docker keeps its images and data at /var/lib/docker this computer cannot read, as Docker Desktop does inside its virtual machine, and no OneUptime database runs to read it from. On Docker Desktop, Settings > Resources shows how much disk Docker may use.",
+        ),
+      ]);
+    }
+  });
+
+  test("the fix removes images no container uses, not only untagged ones, and never a volume", () => {
+    expect(FREE_DISK_FIX).toContain(
+      "docker image prune -a --filter until=168h",
+    );
+    expect(FREE_DISK_FIX).toContain("docker system prune -a");
+    expect(FREE_DISK_FIX).not.toMatch(/prune[^.:]*--volumes/);
+    expect(FREE_DISK_FIX).toContain("never add --volumes");
   });
 });

@@ -70,6 +70,7 @@ const {
   CLICKHOUSE_MARK,
   POSTGRES_CHECK_SCRIPT,
   CHANGE_PASSWORD_DOCS_URL,
+  FREE_DISK_FIX,
 } = require("../../Scripts/Install/DoctorInContainers");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
@@ -162,9 +163,11 @@ const running = (service, extra) => {
 
 /*
  * A fake `docker`: { containers, logs: { service: text }, free (bytes),
- * dockerFails, exec: { service: result, or (args, options) => result } }
- * -> runCommand(command, args, options), recording each call, and what
- * each was given on standard input (null for nothing) in `inputs`.
+ * dockerFails, exec: { service: result, or (args, options) => result },
+ * volumeDisks: { service: result of df on its volume, inside its
+ * container; the disk at Docker's root unless given } } ->
+ * runCommand(command, args, options), recording each call, and what each
+ * was given on standard input (null for nothing) in `inputs`.
  */
 const fakeDocker = (state) => {
   const calls = [];
@@ -176,12 +179,24 @@ const fakeDocker = (state) => {
       return running(service);
     });
 
+  // df's answer for the disk at Docker's root directory.
+  const rootDf = () => {
+    return `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 500000000 100000000 ${Math.round((given.free === undefined ? 200 * 1000 * 1000 * 1000 : given.free) / 1024)} 20% /`;
+  };
+
   const runCommand = (command, args, options) => {
     calls.push([command].concat(args).join(" "));
     inputs.push(options && options.input !== undefined ? options.input : null);
     const ok = (stdout) => {
       return { status: 0, stdout: stdout, stderr: "" };
     };
+
+    // df inside a database's container, on its volume (#12825).
+    if (args[0] === "compose" && args[1] === "exec" && args[4] === "df") {
+      const disk = (given.volumeDisks || {})[args[3]];
+
+      return disk === undefined ? ok(rootDf()) : disk;
+    }
 
     // docker compose exec -T <service> <command...>
     if (args[0] === "compose" && args[1] === "exec") {
@@ -197,9 +212,7 @@ const fakeDocker = (state) => {
     }
 
     if (command === "df") {
-      return ok(
-        `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 500000000 100000000 ${Math.round((given.free === undefined ? 200 * 1000 * 1000 * 1000 : given.free) / 1024)} 20% /`,
-      );
+      return given.rootDf === undefined ? ok(rootDf()) : given.rootDf;
     }
 
     if (args[0] === "info") {
@@ -1527,9 +1540,13 @@ describe("when OneUptime is not ready at the ingress, asked inside the container
     clickhouse: CLICKHOUSE_ANSWERS,
   };
 
+  // What was asked inside a service's container, but df on its volume (#12825).
   const execsIn = (result, service) => {
     return result.docker.calls.filter((call) => {
-      return call.indexOf(`docker compose exec -T ${service} `) === 0;
+      return (
+        call.indexOf(`docker compose exec -T ${service} `) === 0 &&
+        call.indexOf(`docker compose exec -T ${service} df `) !== 0
+      );
     });
   };
 
@@ -1854,7 +1871,7 @@ describe("when OneUptime is not ready at the ingress, asked inside the container
     expect(execsIn(result, "postgres")).toHaveLength(1);
   });
 
-  test("OneUptime ready at the ingress: nothing is asked inside the containers", async () => {
+  test("OneUptime ready at the ingress: nothing is asked inside the containers but the free disk of each database's volume", async () => {
     const result = await runDoctor({ docker: { exec: DATASTORES_ANSWER } });
 
     expect(result.code).toBe(0);
@@ -1862,7 +1879,11 @@ describe("when OneUptime is not ready at the ingress, asked inside the container
       result.docker.calls.filter((call) => {
         return call.indexOf("docker compose exec ") === 0;
       }),
-    ).toEqual([]);
+    ).toEqual([
+      "docker compose exec -T postgres df -Pk /var/lib/postgresql/data",
+      "docker compose exec -T clickhouse df -Pk /var/lib/clickhouse",
+      "docker compose exec -T valkey df -Pk /data",
+    ]);
   });
 
   test("after npm start, which uses no Docker, nothing is asked inside the containers either", async () => {
@@ -3157,8 +3178,142 @@ describe("disk", () => {
     expect(full.fix).toContain("docker system prune");
   });
 
+  /*
+   * #12825: `docker system prune` without -a removes only the images no tag
+   * names, so earlier OneUptime versions' images, which fill the disk after
+   * updates, stayed. The fix names commands that remove every image no
+   * container uses, and never a volume.
+   */
+  test("nearly full: the fix removes the images no container uses, not only untagged ones, and never a volume", () => {
+    const full = diskFindings(
+      MINIMUM_FREE_DISK_TO_RUN_BYTES - 1,
+      "/var/lib/docker",
+    )[0];
+    const commands = full.fix.match(/docker [a-z]+ prune[^,:.]*/g);
+
+    expect(commands).toEqual([
+      "docker image prune -a --filter until=168h removes the images no container uses that are more than a week old",
+      "docker system prune -a removes every image",
+    ]);
+    expect(full.fix).toContain(
+      "Neither removes a volume, where OneUptime keeps its data: never add --volumes.",
+    );
+    expect(full.fix.split("--volumes").length - 1).toBe(1);
+  });
+
   test("a disk it cannot measure says nothing", () => {
     expect(diskFindings(null, "/var/lib/docker")).toEqual([]);
+  });
+});
+
+describe("the disk each database's volume is on, read inside its container (#12825)", () => {
+  const LOW = "1500000";
+  const dfSaid = (filesystem, totalKilobytes, freeKilobytes) => {
+    return {
+      status: 0,
+      stdout: `Filesystem     1024-blocks      Used Available Capacity Mounted on\n${filesystem} ${totalKilobytes} 0 ${freeKilobytes} 50% /var/lib/postgresql/data\n`,
+      stderr: "",
+    };
+  };
+  const DOCKER_DESKTOP = {
+    status: 1,
+    stdout: "",
+    stderr: "df: /var/lib/docker: No such file or directory",
+  };
+  const allVolumesOn = (result) => {
+    return { postgres: result, clickhouse: result, valkey: result };
+  };
+
+  test("on Docker Desktop, whose disk this computer cannot read, the disk its volumes are on is read inside the databases", async () => {
+    const result = await runDoctor({
+      argv: ["--all"],
+      docker: {
+        rootDf: DOCKER_DESKTOP,
+        volumeDisks: allVolumesOn(dfSaid("/dev/vda1", "61255492", "41000000")),
+      },
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toContain(
+      "  ✓ 42 GB free on the disk the postgres, clickhouse and valkey volumes are on.",
+    );
+    expect(result.output).not.toContain("Free disk could not be checked");
+  });
+
+  test("on Docker Desktop, a nearly full disk is something to fix, with where Docker Desktop sets its size", async () => {
+    const result = await runDoctor({
+      docker: {
+        rootDf: DOCKER_DESKTOP,
+        volumeDisks: allVolumesOn(dfSaid("/dev/vda1", "61255492", LOW)),
+      },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      [
+        "  ✗ The disk the postgres, clickhouse and valkey volumes are on is nearly full: 1536 MB free. The databases stop when it fills.",
+        `      Fix: ${FREE_DISK_FIX} On Docker Desktop, Settings > Resources sets how much disk Docker may use.`,
+      ].join("\n"),
+    );
+  });
+
+  test("on Docker Desktop with no database running to read it from, it says it could not check", async () => {
+    const result = await runDoctor({
+      docker: {
+        rootDf: DOCKER_DESKTOP,
+        containers: SERVICES.filter((service) => {
+          return ["postgres", "clickhouse", "valkey"].indexOf(service) === -1;
+        }).map((service) => {
+          return running(service);
+        }),
+      },
+    });
+
+    expect(result.output).toContain(
+      "  • Free disk could not be checked: Docker keeps its images and data at /var/lib/docker this computer cannot read, as Docker Desktop does inside its virtual machine, and no OneUptime database runs to read it from. On Docker Desktop, Settings > Resources shows how much disk Docker may use.",
+    );
+    expect(
+      result.docker.calls.filter((call) => {
+        return call.indexOf(" df -Pk ") !== -1;
+      }),
+    ).toEqual([]);
+  });
+
+  test("a volume on another disk, such as a bind mount, is checked as Docker's own disk is", async () => {
+    const result = await runDoctor({
+      docker: {
+        volumeDisks: { postgres: dfSaid("/dev/sdb1", "103081248", LOW) },
+      },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      [
+        "  ✗ The disk the postgres volume is on is nearly full: 1536 MB free. The databases stop when it fills.",
+        `      Fix: ${FREE_DISK_FIX}`,
+      ].join("\n"),
+    );
+    // The disk at Docker's root has room, and is not said twice.
+    expect(result.output).not.toContain("/var/lib/docker");
+  });
+
+  test("volumes on Docker's own disk are not said again, and a database df cannot answer in is left out", async () => {
+    const result = await runDoctor({
+      argv: ["--all"],
+      docker: {
+        volumeDisks: {
+          valkey: { status: 1, stdout: "", stderr: "df: not found" },
+        },
+      },
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toContain(
+      "  ✓ 200 GB free for Docker's images and data.",
+    );
+    expect(result.output).not.toContain("volume is on");
+    expect(result.output).not.toContain("volumes are on");
+    expect(result.output).not.toContain("Free disk could not be checked");
   });
 });
 
@@ -4197,6 +4352,13 @@ describe("the Docker Compose guide", () => {
     expect(check).toContain(
       "whether PostgreSQL accepts the `DATABASE_PASSWORD` in `config.env`, and if not why",
     );
+    // The disk each database's volume is on, and the fix that keeps volumes (#12825).
+    expect(check).toContain(
+      "Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on",
+    );
+    expect(check).toContain(
+      "the fix removes the images no container uses, such as those of earlier OneUptime versions, and never a volume.",
+    );
     // Each error's time, the window and a reference's lines (#12824).
     expect(check).toContain(
       "It shows the errors of the last hour, each with its time. To read further back, add how far, such as `--since 6h` or `--since 2d`",
@@ -4256,6 +4418,7 @@ describe("the Docker Compose guide", () => {
         "```bash\nnpm run doctor -- --logs --reference 1a2b3c4d\n```",
       );
       expect(check).toContain("`--since 6h`");
+      expect(check).toContain("from inside each database's container");
       expect(check).toContain("`1`");
       expect(check).toContain("**Everything looks right.**");
       expect(check).toContain("HelmChart/Public/diagnose.sh");

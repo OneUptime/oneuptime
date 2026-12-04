@@ -1,7 +1,9 @@
 // What `npm run doctor` asks inside this install's containers when OneUptime
-// is not ready at the ingress: the app's own diagnosis, then each datastore.
+// is not ready at the ingress: the app's own diagnosis, then each datastore;
+// and, always, the disk each datastore's volume is on.
 
 const { CONFIG_FILE } = require("./Preflight");
+const { gigabytes, listed } = require("./StartOutput");
 
 /*
  * WHY
@@ -32,6 +34,13 @@ const { CONFIG_FILE } = require("./Preflight");
  * No secret goes on a command line, where any user of the server could read
  * it: DATABASE_PASSWORD reaches psql on standard input, and Valkey's
  * password is the one its container runs with.
+ *
+ * The free disk where each datastore keeps its data is read inside its
+ * container too, with df on its data directory (#12825): that is the disk
+ * its volume is on wherever it is - the disk Docker keeps everything on,
+ * another one a bind mount or the volume's options put it on, or Docker
+ * Desktop's virtual machine, whose disk this computer cannot read - with
+ * no image to pull and no container to start.
  *
  * CommonJS with no dependencies and no syntax newer than Node.js 12, as the
  * other install scripts. Every effect is passed in: runCommand has
@@ -677,6 +686,154 @@ const clickhouseFindings = (answer, finding) => {
  * container runs and passes its health check (a datastore that does not is
  * the services check's to say, with its log).
  */
+/*
+ * Where each datastore keeps its data inside its container: the target of
+ * its volume in docker-compose.yml.
+ */
+const DATA_DIRECTORIES = {
+  [POSTGRES_SERVICE]: "/var/lib/postgresql/data",
+  [CLICKHOUSE_SERVICE]: "/var/lib/clickhouse",
+  [VALKEY_SERVICE]: "/data",
+};
+
+/*
+ * How to free space on a nearly full disk: the images no container uses,
+ * earlier OneUptime versions' among them, which `docker system prune`
+ * without -a leaves (it removes only the images no tag names). Never a
+ * volume: OneUptime's data is in its volumes.
+ */
+const FREE_DISK_FIX =
+  "Free up space: docker image prune -a --filter until=168h removes the images no container uses that are more than a week old, such as those of earlier OneUptime versions, and docker system prune -a removes every image, stopped container and network no container uses. Neither removes a volume, where OneUptime keeps its data: never add --volumes.";
+
+/*
+ * Pure: the disk `df -Pk <path>` (POSIX output, 1024-byte blocks) names:
+ * { filesystem, totalBytes, freeBytes }, or null for anything else.
+ */
+const diskOf = (output) => {
+  const lines = String(output || "")
+    .trim()
+    .split("\n");
+  const fields = (lines[lines.length - 1] || "").trim().split(/\s+/);
+
+  if (
+    lines.length < 2 ||
+    fields.length < 6 ||
+    !/^\d+$/.test(fields[1]) ||
+    !/^\d+$/.test(fields[3])
+  ) {
+    return null;
+  }
+
+  return {
+    filesystem: fields[0],
+    totalBytes: Number(fields[1]) * 1024,
+    freeBytes: Number(fields[3]) * 1024,
+  };
+};
+
+/*
+ * The disk each running datastore's volume is on, read with df inside its
+ * container: [{ service, disk }] in the order of DATA_DIRECTORIES, disk
+ * null when df did not answer there.
+ */
+const volumeDisksOf = (runCommand, runningServices) => {
+  return Object.keys(DATA_DIRECTORIES)
+    .filter((service) => {
+      return runningServices.indexOf(service) !== -1;
+    })
+    .map((service) => {
+      const result = runCommand("docker", [
+        "compose",
+        "exec",
+        "-T",
+        service,
+        "df",
+        "-Pk",
+        DATA_DIRECTORIES[service],
+      ]);
+
+      return {
+        service: service,
+        disk:
+          result && !result.error && result.status === 0
+            ? diskOf(result.stdout)
+            : null,
+      };
+    });
+};
+
+/*
+ * Pure: free disk where each datastore's volume is (volumeDisksOf).
+ * `rootDisk` is the disk at Docker's root directory, which the doctor
+ * checks on its own, or null when this computer cannot read it, as on
+ * Docker Desktop. A volume on another disk - a bind mount, a volume's
+ * options, Docker Desktop's virtual machine - is checked as that one is,
+ * the volumes on one disk together, below `minimumFreeBytes` something to
+ * fix. When no disk could be read, a note says so: free disk is never left
+ * unsaid.
+ */
+const volumeDiskFindings = (
+  rootDisk,
+  rootDirectory,
+  volumeDisks,
+  minimumFreeBytes,
+  finding,
+) => {
+  // One disk: the same size, and the same name or as good as the same free space.
+  const sameDisk = (one, other) => {
+    return (
+      one.totalBytes === other.totalBytes &&
+      (one.filesystem === other.filesystem ||
+        Math.abs(one.freeBytes - other.freeBytes) < one.totalBytes / 100)
+    );
+  };
+  const disks = [];
+
+  for (const entry of volumeDisks) {
+    if (!entry.disk || (rootDisk && sameDisk(entry.disk, rootDisk))) {
+      continue;
+    }
+
+    const known = disks.find((disk) => {
+      return sameDisk(disk.disk, entry.disk);
+    });
+
+    if (known) {
+      known.volumes.push(entry.service);
+    } else {
+      disks.push({ disk: entry.disk, volumes: [entry.service] });
+    }
+  }
+
+  if (!rootDisk && disks.length === 0) {
+    return [
+      finding(
+        "note",
+        `Free disk could not be checked: Docker keeps its images and data at ${rootDirectory || "a path"} this computer cannot read, as Docker Desktop does inside its virtual machine, and no OneUptime database runs to read it from. On Docker Desktop, Settings > Resources shows how much disk Docker may use.`,
+      ),
+    ];
+  }
+
+  return disks.map((entry) => {
+    const volumes = `the ${listed(entry.volumes)} ${entry.volumes.length === 1 ? "volume is" : "volumes are"} on`;
+
+    if (entry.disk.freeBytes < minimumFreeBytes) {
+      return finding(
+        "fix",
+        `The disk ${volumes} is nearly full: ${Math.round(entry.disk.freeBytes / (1000 * 1000))} MB free. The databases stop when it fills.`,
+        rootDisk
+          ? FREE_DISK_FIX
+          : `${FREE_DISK_FIX} On Docker Desktop, Settings > Resources sets how much disk Docker may use.`,
+      );
+    }
+
+    return finding(
+      "ok",
+      `${gigabytes(entry.disk.freeBytes)} free on the disk ${volumes}.`,
+    );
+  });
+};
+
 const datastoreFindings = (
   runCommand,
   settings,
@@ -738,4 +895,9 @@ module.exports = {
   clickhouseAnswerOf,
   clickhouseFindings,
   datastoreFindings,
+  DATA_DIRECTORIES,
+  FREE_DISK_FIX,
+  diskOf,
+  volumeDisksOf,
+  volumeDiskFindings,
 };
