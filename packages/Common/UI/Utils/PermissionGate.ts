@@ -505,6 +505,17 @@ export default class PermissionGate {
   }
 
   /*
+   * How many projects the server last said the signed-in user belongs to:
+   * the projects of the global snapshot, 0 before it lands. It decides no
+   * permission - what they may do in each project is still asked of check
+   * and holdsAnyOf - it only tells whether a view across projects shows
+   * more than the project open (Active Incidents' All Projects, #12665).
+   */
+  public static countProjectsTheUserBelongsTo(): number {
+    return PermissionUtil.getGlobalPermissions()?.projectIds?.length || 0;
+  }
+
+  /*
    * Whether the reader's permissions may reach some records of the project
    * and not others: a grant limited to labels or to the records they own,
    * or a team's block on some labels (HeldPermissionsUtil.fromRows keeps
