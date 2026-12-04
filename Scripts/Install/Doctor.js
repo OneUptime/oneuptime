@@ -257,6 +257,8 @@ const TROUBLESHOOTING_COVERAGE = {
     "Detected: probe-1 not running, and the server's probe check (no global probe reporting).",
   "You need one service's DEBUG lines":
     "Not: there is nothing to detect. The Admin Dashboard raises one service's log level for a while, in OneUptime Health > Diagnostic Logs.",
+  "An error message gives a reference":
+    "Not: there is nothing to detect. The reference names one request, which a search of the ingress's and the app's logs for it finds (#12828).",
 };
 
 /*
