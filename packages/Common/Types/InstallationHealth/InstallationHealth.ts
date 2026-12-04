@@ -52,6 +52,13 @@ import {
   MigrationFixOn,
   getMigrationFixOn,
 } from "./MigrateJob";
+import {
+  ProbeFixWords,
+  ProbeHelmDeploymentRunning,
+  getDevicePollFixOnDeployment,
+  getInvertedBatchingFixOnDeployment,
+  getProbeFixOnDeployment,
+} from "./ProbeFixOnDeployment";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -747,9 +754,10 @@ export const INSTALLATION_HEALTH_ABOUT_DEVICES: InstallationHealthPluralWords =
  * cannot tell whose settings in config.env it is set by, the fix names the
  * Helm value and both Docker Compose probes' settings, each with the
  * GLOBAL_PROBE_n_NAME it goes with; one that says whose it is gets its own
- * (INSTALLATION_HEALTH_COMPOSE_PROBE_FIX). More copies than one are the
- * Helm chart's to run: Docker Compose runs each of its probes as one
- * container on the host's network and one port.
+ * (INSTALLATION_HEALTH_COMPOSE_PROBE_FIX). These are the words for a probe
+ * whose copies OneUptime did not hear from: the Helm chart's probes, Docker
+ * Compose's needing more copies than its one, and probes run by hand have
+ * their own (ProbeFixOnDeployment, #12962).
  */
 export const INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX: Readonly<{
   oneCopy: string;
@@ -911,6 +919,14 @@ export interface InstallationHealthProbeBehind {
    * it: the fix then names both probes' settings.
    */
   configEnvPrefix?: string | undefined;
+  /*
+   * How the Helm chart runs the probe, when every copy heard from lately
+   * says the same (getProbeHelmDeployment, #12962): its values and its
+   * autoscaler, so its fix names those. Null when its copies say it is not
+   * the chart's - Docker Compose's, by configEnvPrefix, or run by hand -
+   * left out when none was heard from, and by a reader that does not ask.
+   */
+  helm?: ProbeHelmDeploymentRunning | null | undefined;
 }
 
 // Valkey INFO snapshot evaluated by the doctor (primary or dedicated queue instance).
@@ -1822,6 +1838,9 @@ export default class InstallationHealthUtil {
           INSTALLATION_HEALTH_WORDS[
             InstallationHealthFindingId.ProbeInvertedBatching
           ];
+        // The settings the replica that raised it is set by (#12962).
+        const ownFix: ProbeFixWords | null =
+          getInvertedBatchingFixOnDeployment(worst);
 
         findings.push(
           InstallationHealthUtil.finding({
@@ -1829,11 +1848,12 @@ export default class InstallationHealthUtil {
             level: InstallationHealthLevel.Warn,
             title: words.title,
             words: words.words,
-            fix: words.fix,
+            fix: ownFix?.fix || words.fix,
             values: {
               probe: probeName,
               workers: String(worst?.monitoringWorkers ?? 0),
               fetchLimit: String(worst?.monitorFetchLimit ?? 0),
+              ...ownFix?.values,
             },
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
           }),
@@ -2447,6 +2467,7 @@ export default class InstallationHealthUtil {
             ? InstallationHealthUtil.getDevicePollFix(
                 probe.capacity,
                 composeSetting,
+                probe.helm,
               )
             : null;
         const ownFix: string | null = composeSetting
@@ -2454,6 +2475,11 @@ export default class InstallationHealthUtil {
             ? INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePolls
             : INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.monitorChecks
           : null;
+        // The chart's probe, or one run by hand, in its own words (#12962).
+        const deployedFix: ProbeFixWords | null =
+          composeSetting || isWorkRefused
+            ? null
+            : getProbeFixOnDeployment({ helm: probe.helm, work: work });
         const plurals: Record<string, InstallationHealthPlural> = {
           ...(behindBy
             ? {
@@ -2477,7 +2503,7 @@ export default class InstallationHealthUtil {
             ? INSTALLATION_HEALTH_PROBE_WORK_REFUSED_FIX
             : sizedFix
               ? sizedFix.fix
-              : ownFix || installFix,
+              : ownFix || deployedFix?.fix || installFix,
           values: {
             probe: probe.name,
             ...(hasTime
@@ -2487,7 +2513,7 @@ export default class InstallationHealthUtil {
               ? sizedFix.values
               : composeSetting
                 ? { setting: composeSetting }
-                : {}),
+                : deployedFix?.values || {}),
           },
           plurals: Object.keys(plurals).length > 0 ? plurals : undefined,
           times: hasTime ? { time: probe.since } : undefined,
@@ -2530,6 +2556,7 @@ export default class InstallationHealthUtil {
   public static getDevicePollFix(
     capacity: ProbeDevicePollCapacity | undefined,
     setting: string | null = null,
+    helm?: ProbeHelmDeploymentRunning | null | undefined,
   ): InstallationHealthDevicePollFix | null {
     if (!capacity) {
       return null;
@@ -2563,6 +2590,17 @@ export default class InstallationHealthUtil {
     }
 
     const value: string = capacity.suggestedPollsAtOnceEach.toString();
+    // In the words of how the probe is run: the chart's, Compose's copies, by hand (#12962).
+    const deployedFix: ProbeFixWords | null = getDevicePollFixOnDeployment({
+      helm: helm,
+      setting: setting,
+      copies: capacity.suggestedCopies,
+      value: value,
+    });
+
+    if (deployedFix) {
+      return { ...deployedFix, plurals: plurals };
+    }
 
     if (capacity.suggestedCopies === 1) {
       return setting

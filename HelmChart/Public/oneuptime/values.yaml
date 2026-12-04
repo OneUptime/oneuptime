@@ -2473,7 +2473,8 @@ probes:
     # room, so this sets how fast a fleet can be polled. This probe is a
     # global probe: raise it when OneUptime Health in the Admin Dashboard
     # says the probe is behind on its network devices - it says what to set
-    # this and replicaCount to - and give the probe the CPU and memory to
+    # this and replicaCount to (or, while KEDA or the HPA scales the probe,
+    # their minReplicas and maxReplicas) - and give the probe the CPU and memory to
     # match. Its replicas share its devices, and each polls this many at once.
     networkDevicePollConcurrency:
     # How many SNMP OIDs this probe asks for in one GET. Unset uses the probe's
