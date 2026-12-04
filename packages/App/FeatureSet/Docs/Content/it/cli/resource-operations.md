@@ -1,6 +1,6 @@
 # Operazioni sulle risorse
 
-Ogni tipo di record è un comando a sé, come `incident`, `monitor` o `status-page`, con le operazioni che l'API accetta per esso: per la maggior parte, `list`, `get`, `create`, `update`, `delete` e `count`. Questa pagina mostra ogni operazione, con i filtri, la paginazione e i flag con cui si scrive un record, e i comandi che fanno ciò che fanno i pulsanti della dashboard.
+Ogni tipo di record è un comando a sé, come `incident`, `monitor` o `status-page`, con le operazioni che l'API accetta per esso: per la maggior parte, `list`, `get`, `create`, `update`, `delete`, `count` e `count-by-group`. Questa pagina mostra ogni operazione, con i filtri, la paginazione e i flag con cui si scrive un record, e i comandi che fanno ciò che fanno i pulsanti della dashboard.
 
 :::cards
 - [Trovare il comando di un record](#trovare-il-comando-di-un-record): oneuptime resources li elenca tutti.
@@ -39,7 +39,7 @@ L'elenco mostra ogni tipo di record con il suo comando, i suoi nomi, il suo tipo
 
 Mostra un solo tipo con `oneuptime resources --type database` o `--type analytics`. Il [Riferimento dei comandi](/docs/cli/command-reference#risorse) elenca ogni comando.
 
-Una risorsa accetta le operazioni che l'API accetta per essa. La maggior parte le accetta tutte e sei; una che OneUptime scrive da sé, come un log delle email, è di sola lettura. `oneuptime <resource> --help` elenca i sottocomandi di una risorsa.
+Una risorsa accetta le operazioni che l'API accetta per essa. La maggior parte le accetta tutte e sette; una che OneUptime scrive da sé, come un log delle email, è di sola lettura. `oneuptime <resource> --help` elenca i sottocomandi di una risorsa.
 
 ## Vedere i campi di una risorsa
 
@@ -236,6 +236,22 @@ oneuptime incident count --query '{"currentIncidentState":{"isResolvedState":fal
 ```
 
 La CLI stampa un solo numero, lo stesso in una tabella e in JSON, così uno script può leggerlo così com'è.
+
+## Contare i record per campo
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+```bash
+# How many incidents are in each state
+oneuptime incident count-by-group --group-by currentIncidentStateId
+
+# Monitors by status and type, archived ones left out
+oneuptime monitor count-by-group --group-by currentMonitorStatusId,monitorType --query '{"isArchived":false}'
+```
+
+`--group-by` accetta da uno a tre campi, separati da virgole, e `oneuptime <resource> count-by-group --help` elenca i campi per cui una risorsa si raggruppa. La CLI stampa una riga per ogni valore con il suo conteggio, i più grandi prima; JSON stampa la risposta di OneUptime, con i suoi `groups` e `hasMore`. Oltre 1.000 gruppi stampa i 1.000 più grandi e dice che ce ne sono altri. I record che la chiave non può leggere non vengono contati.
 
 ## Risoluzione dei problemi
 

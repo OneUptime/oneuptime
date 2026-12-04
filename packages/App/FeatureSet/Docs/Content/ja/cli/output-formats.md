@@ -149,6 +149,7 @@ NO_COLOR=1 oneuptime incident list
 | 何も見つからない `list` | `No results found.` | `[]` |
 | `get` または `create` | フィールドごとに一行 | レコード |
 | `count` | 数値 | 数値 |
+| `count-by-group` | グループごとに一行(件数つき) | `groups` と `hasMore` |
 | `update` | 空の行 | `{}` |
 | `delete` | `Monitor <id> deleted successfully.` | レコードの `_id` と `"deleted": true` |
 | `acknowledge`、`resolve`、`start`、`end` | `Incident <id> acknowledged: it is in Acknowledged now.` | レコードの `_id`、`action`、変わったかどうかの `changed`、`state` |

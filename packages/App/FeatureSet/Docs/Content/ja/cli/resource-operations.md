@@ -1,6 +1,6 @@
 # リソース操作
 
-レコードの種類ごとに `incident`、`monitor`、`status-page` のような独自のコマンドがあり、API がその種類に受け付ける操作を持ちます。ほとんどの種類では `list`、`get`、`create`、`update`、`delete`、`count` です。このページでは、フィルター、ページ送り、レコードを書くためのフラグとともに各操作を説明し、ダッシュボードのボタンと同じことをするコマンドも紹介します。
+レコードの種類ごとに `incident`、`monitor`、`status-page` のような独自のコマンドがあり、API がその種類に受け付ける操作を持ちます。ほとんどの種類では `list`、`get`、`create`、`update`、`delete`、`count`、`count-by-group` です。このページでは、フィルター、ページ送り、レコードを書くためのフラグとともに各操作を説明し、ダッシュボードのボタンと同じことをするコマンドも紹介します。
 
 :::cards
 - [レコードのコマンドを見つける](#レコードのコマンドを見つける): oneuptime resources ですべてを一覧表示します。
@@ -39,7 +39,7 @@ oneuptime resources
 
 `oneuptime resources --type database` または `--type analytics` で一つのタイプだけを表示できます。[コマンド リファレンス](/docs/cli/command-reference#リソース)にすべてのコマンドがあります。
 
-リソースは、API がそのリソースに受け付ける操作を受け付けます。ほとんどは 6 つすべてを受け付けますが、メールログのように OneUptime 自身が書き込むリソースは読み取り専用です。`oneuptime <resource> --help` はリソースのサブコマンドを一覧表示します。
+リソースは、API がそのリソースに受け付ける操作を受け付けます。ほとんどは 7 つすべてを受け付けますが、メールログのように OneUptime 自身が書き込むリソースは読み取り専用です。`oneuptime <resource> --help` はリソースのサブコマンドを一覧表示します。
 
 ## リソースのフィールドを見る
 
@@ -236,6 +236,22 @@ oneuptime incident count --query '{"currentIncidentState":{"isResolvedState":fal
 ```
 
 CLI は数値を 1 つだけ表示します。表でも JSON でも同じなので、スクリプトはそのまま読み取れます。
+
+## フィールドごとにレコードの件数を取得する
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+```bash
+# How many incidents are in each state
+oneuptime incident count-by-group --group-by currentIncidentStateId
+
+# Monitors by status and type, archived ones left out
+oneuptime monitor count-by-group --group-by currentMonitorStatusId,monitorType --query '{"isArchived":false}'
+```
+
+`--group-by` には 1 つから 3 つのフィールドをカンマ区切りで指定します。リソースでグループ化できるフィールドは `oneuptime <resource> count-by-group --help` で一覧表示できます。CLI は値ごとの件数を多い順に 1 行ずつ表示し、JSON では OneUptime の応答を `groups` と `hasMore` とともに表示します。グループが 1,000 を超えると、多い方から 1,000 個を表示し、ほかにもあることを伝えます。キーが読み取れないレコードは数えません。
 
 ## トラブルシューティング
 

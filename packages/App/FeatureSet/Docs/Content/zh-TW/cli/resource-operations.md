@@ -1,6 +1,6 @@
 # 資源操作
 
-每種記錄都有自己的命令，例如 `incident`、`monitor` 或 `status-page`，並帶有 API 為它接受的操作：大多數是 `list`、`get`、`create`、`update`、`delete` 和 `count`。本頁介紹每個操作，以及篩選、分頁和書寫記錄所用的旗標，還有執行儀表板按鈕所做動作的命令。
+每種記錄都有自己的命令，例如 `incident`、`monitor` 或 `status-page`，並帶有 API 為它接受的操作：大多數是 `list`、`get`、`create`、`update`、`delete`、`count` 和 `count-by-group`。本頁介紹每個操作，以及篩選、分頁和書寫記錄所用的旗標，還有執行儀表板按鈕所做動作的命令。
 
 :::cards
 - [找到某種記錄的命令](#找到某種記錄的命令): oneuptime resources 會把它們全部列出。
@@ -39,7 +39,7 @@ oneuptime resources
 
 用 `oneuptime resources --type database` 或 `--type analytics` 只顯示一種類型。[命令參考](/docs/cli/command-reference#資源) 列出了每個命令。
 
-資源接受 API 為它接受的操作。大多數資源接受全部六種；由 OneUptime 自己寫入的資源（例如電子郵件日誌）是唯讀的。`oneuptime <resource> --help` 列出資源的子命令。
+資源接受 API 為它接受的操作。大多數資源接受全部七種；由 OneUptime 自己寫入的資源（例如電子郵件日誌）是唯讀的。`oneuptime <resource> --help` 列出資源的子命令。
 
 ## 檢視資源的欄位
 
@@ -236,6 +236,22 @@ oneuptime incident count --query '{"currentIncidentState":{"isResolvedState":fal
 ```
 
 CLI 只印出一個數字，在表格和 JSON 中都一樣，所以指令碼可以直接讀取它。
+
+## 依欄位統計記錄
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+```bash
+# How many incidents are in each state
+oneuptime incident count-by-group --group-by currentIncidentStateId
+
+# Monitors by status and type, archived ones left out
+oneuptime monitor count-by-group --group-by currentMonitorStatusId,monitorType --query '{"isArchived":false}'
+```
+
+`--group-by` 接受一到三個欄位，以逗號分隔，`oneuptime <resource> count-by-group --help` 會列出資源可以分組的欄位。CLI 為每個值印出一列及其數量，數量最多的在前；JSON 印出 OneUptime 的回應，包括其中的 `groups` 和 `hasMore`。分組超過 1,000 個時，它印出數量最多的 1,000 個，並說明還有更多。金鑰無權讀取的記錄不會被計入。
 
 ## 疑難排解
 

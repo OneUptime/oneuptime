@@ -1,6 +1,6 @@
 # Ressourceoperationer
 
-Hver slags post er sin egen kommando, for eksempel `incident`, `monitor` eller `status-page`, med de operationer, som API'et tager for den: for de fleste `list`, `get`, `create`, `update`, `delete` og `count`. Denne side viser hver operation med filtre, sider og de flag, en post skrives med, og de kommandoer, der gør det, som dashboardets knapper gør.
+Hver slags post er sin egen kommando, for eksempel `incident`, `monitor` eller `status-page`, med de operationer, som API'et tager for den: for de fleste `list`, `get`, `create`, `update`, `delete`, `count` og `count-by-group`. Denne side viser hver operation med filtre, sider og de flag, en post skrives med, og de kommandoer, der gør det, som dashboardets knapper gør.
 
 :::cards
 - [Find kommandoen til en post](#find-kommandoen-til-en-post): oneuptime resources viser dem alle.
@@ -39,7 +39,7 @@ Listen viser hver slags post med dens kommando, dens navne, dens type og dens AP
 
 Vis én type med `oneuptime resources --type database` eller `--type analytics`. [Kommandoreference](/docs/cli/command-reference#ressourcer) viser hver kommando.
 
-En ressource tager de operationer, som API'et tager for den. De fleste tager alle seks; en, som OneUptime selv skriver, for eksempel en e-maillog, kan kun læses. `oneuptime <resource> --help` viser en ressources underkommandoer.
+En ressource tager de operationer, som API'et tager for den. De fleste tager alle syv; en, som OneUptime selv skriver, for eksempel en e-maillog, kan kun læses. `oneuptime <resource> --help` viser en ressources underkommandoer.
 
 ## Se en ressources felter
 
@@ -236,6 +236,22 @@ oneuptime incident count --query '{"currentIncidentState":{"isResolvedState":fal
 ```
 
 CLI'en udskriver ét tal, det samme i en tabel og i JSON, så et script kan læse det, som det er.
+
+## Tæl poster efter et felt
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+```bash
+# How many incidents are in each state
+oneuptime incident count-by-group --group-by currentIncidentStateId
+
+# Monitors by status and type, archived ones left out
+oneuptime monitor count-by-group --group-by currentMonitorStatusId,monitorType --query '{"isArchived":false}'
+```
+
+`--group-by` tager et til tre felter adskilt af kommaer, og `oneuptime <resource> count-by-group --help` viser de felter, en ressource grupperer efter. CLI'en udskriver en række for hver værdi med dens antal, de største først; JSON udskriver OneUptimes svar med dets `groups` og `hasMore`. Over 1.000 grupper udskriver den de 1.000 største og siger, at der er flere. Poster, som nøglen ikke må læse, tælles ikke med.
 
 ## Fejlfinding
 

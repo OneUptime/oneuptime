@@ -149,6 +149,7 @@ NO_COLOR=1 oneuptime incident list
 | `list`, который ничего не нашёл | `No results found.` | `[]` |
 | `get` или `create` | Строка на каждое поле | Запись |
 | `count` | Число | Число |
+| `count-by-group` | Строка на каждую группу, с её числом | `groups` и `hasMore` |
 | `update` | Пустая строка | `{}` |
 | `delete` | `Monitor <id> deleted successfully.` | `_id` записи и `"deleted": true` |
 | `acknowledge`, `resolve`, `start` или `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | `_id` записи, действие `action`, признак изменения `changed` и её `state` |

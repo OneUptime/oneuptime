@@ -107,7 +107,7 @@ oneuptime resources
 | `oneuptime data-checks apply` | 프로젝트의 데이터 검사를 저장소의 파일과 일치시킵니다 | [명령 참조](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | 빌드 후 dbt 프로젝트의 아티팩트를 데이터 관측 가능성으로 보냅니다 | [명령 참조](/docs/cli/command-reference#oneuptime-dbt-upload) |
 | `oneuptime dsym upload <paths...>` | 빌드 후 iOS 앱의 dSYM을 보내, 크래시와 앱 멈춤을 함수 이름으로 읽을 수 있게 합니다 | [모바일 설정](/docs/rum/mobile-setup#dsym-업로드하기) |
-| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | 한 종류의 레코드를 다룹니다 | [리소스 작업](/docs/cli/resource-operations) |
+| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count`, `count-by-group` | 한 종류의 레코드를 다룹니다 | [리소스 작업](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | 리소스의 필드와 그것을 설정하는 플래그를 나열합니다 | [리소스 작업](/docs/cli/resource-operations#리소스의-필드-보기) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | 인시던트, 경고, 예정된 유지 관리에 대해 대시보드 버튼과 같은 일을 합니다 | [리소스 작업](/docs/cli/resource-operations#인지-해결-메모-추가) |
 | `oneuptime <resource> breakdown`, `export` | 기간의 클라우드 지출을 나누어 보여 주거나 FOCUS 1.2 파일로 내보냅니다(`cloud-cost`용) | [보고서와 내보내기](/docs/telemetry/cloud-costs#보고서와-내보내기) |

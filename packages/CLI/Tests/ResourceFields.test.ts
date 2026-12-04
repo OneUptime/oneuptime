@@ -95,6 +95,8 @@ describe("a resource's fields", () => {
         "update",
         "delete",
         "count",
+        // Incidents count by group (#12709).
+        "count-by-group",
         "fields",
         "acknowledge",
         "resolve",
@@ -209,7 +211,7 @@ describe("a resource's fields", () => {
       `A field without a flag is set in --data, such as --data '{"<field>": <value>}'.`,
     );
     expect(table.split("\n")[0]).toBe(
-      `${resource("data-source").pluralName}: oneuptime data-source list, get, create, update, delete, count, fields`,
+      `${resource("data-source").pluralName}: oneuptime data-source list, get, create, update, delete, count, count-by-group, fields`,
     );
   });
 

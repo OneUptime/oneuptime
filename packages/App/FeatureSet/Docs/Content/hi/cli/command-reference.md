@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident, monitor<br/>और हर संसाधन"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -104,7 +104,7 @@ oneuptime context delete <name>
 
 ## संसाधन कमांड
 
-`<resource>` किसी तरह के रिकॉर्ड की कमांड है, [संसाधन](#संसाधन) टेबल से, जैसे `incident` या `monitor`। किसी संसाधन के पास वे संचालन होते हैं जो API उसके लिए लेता है, ज़्यादातर के पास सभी छह, और `oneuptime <resource> --help` उसके अपने संचालन सूचीबद्ध करती है। उदाहरणों के लिए [संसाधन संचालन](/docs/cli/resource-operations) देखें।
+`<resource>` किसी तरह के रिकॉर्ड की कमांड है, [संसाधन](#संसाधन) टेबल से, जैसे `incident` या `monitor`। किसी संसाधन के पास वे संचालन होते हैं जो API उसके लिए लेता है, ज़्यादातर के पास सभी सात, और `oneuptime <resource> --help` उसके अपने संचालन सूचीबद्ध करती है। उदाहरणों के लिए [संसाधन संचालन](/docs/cli/resource-operations) देखें।
 
 ### `oneuptime <resource> list`
 
@@ -193,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | विकल्प | ज़रूरी | यह क्या है |
 | --- | --- | --- |
+| `--query <json>` | नहीं | एक फ़िल्टर, JSON के रूप में। इसके बिना, हर वह रिकॉर्ड जिसे कुंजी पढ़ सकती है |
+
+### `oneuptime <resource> count-by-group`
+
+एक से तीन फ़ील्ड के मानों के अनुसार रिकॉर्ड गिनती है, और हर मान के लिए उसकी गिनती के साथ एक पंक्ति प्रिंट करती है, सबसे बड़े पहले, 1,000 पंक्तियों तक।
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| विकल्प | ज़रूरी | यह क्या है |
+| --- | --- | --- |
+| `--group-by <fields>` | हाँ | एक से तीन फ़ील्ड, कॉमा से अलग किए हुए, जैसे `currentIncidentStateId`। `oneuptime <resource> count-by-group --help` वे फ़ील्ड सूचीबद्ध करती है जिनके अनुसार कोई संसाधन समूह बनाता है |
 | `--query <json>` | नहीं | एक फ़िल्टर, JSON के रूप में। इसके बिना, हर वह रिकॉर्ड जिसे कुंजी पढ़ सकती है |
 
 ### `oneuptime <resource> fields`
@@ -323,6 +336,7 @@ CLI, OneUptime के साथ रिलीज़ होता है, इस�
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | कोई नहीं, या `--workflows-run-as` के साथ `miscDataProps` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query` और `groupBy` |
 
 कोई कार्रवाई आपके प्रोजेक्ट की स्थितियाँ और रिकॉर्ड पढ़ती है, फिर रिकॉर्ड की स्थिति टाइमलाइन में एक पंक्ति बनाती है, जैसे डैशबोर्ड का बटन करता है: किसी घटना पर `acknowledge` एक `incident-state-timeline` बनाता है। `add-note` एक `incident-internal-note` बनाता है, या `--public` के साथ एक `incident-public-note`। ईमेल फ़्लैग पहले उस पते वाले प्रोजेक्ट के टीम सदस्यों को सूचीबद्ध करता है। जब OneUptime कोई ऐसा फ़ील्ड अस्वीकार करता है जिसे कुंजी पढ़ नहीं सकती, तो list या get उसके बिना फिर से माँगता है।
 

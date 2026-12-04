@@ -119,6 +119,25 @@ export function isCountByGroupRefused(model: DatabaseBaseModel): boolean {
 export function getCountByGroupColumns(
   model: DatabaseBaseModel,
 ): Array<string> {
+  return groupableColumnsOf(model, Infinity);
+}
+
+/*
+ * Whether a resource answers a grouped count by any field: what
+ * getCountByGroupColumns says, read only to its first field. Whether a
+ * resource has the CLI's count-by-group (CliCommands, #12709), asked of
+ * the one a run dispatches to, and of every resource where the docs and
+ * the CLI's tests list them all.
+ */
+export function hasCountByGroupColumns(model: DatabaseBaseModel): boolean {
+  return groupableColumnsOf(model, 1).length > 0;
+}
+
+// The fields a grouped count groups by, up to `atMost` of them (above).
+function groupableColumnsOf(
+  model: DatabaseBaseModel,
+  atMost: number,
+): Array<string> {
   if (
     isCountByGroupRefused(model) ||
     isApiExcludedForPermissions(model.readRecordPermissions)
@@ -131,6 +150,10 @@ export function getCountByGroupColumns(
   const names: Array<string> = [];
 
   for (const name of Object.keys(columns)) {
+    if (names.length >= atMost) {
+      break;
+    }
+
     const column: TableColumnMetadata | undefined = columns[name];
 
     if (
