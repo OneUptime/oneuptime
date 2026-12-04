@@ -496,9 +496,13 @@ const HostOverview: FunctionComponent<
         "system.filesystem.usage",
         AggregationType.Avg,
       );
-      fsUsageAggregate.groupBy = {
-        attributes: true,
-      };
+      // Grouped by the filesystem and state each value is read by (#12507).
+      fsUsageAggregate.groupByAttributeKeys = [
+        "mountpoint",
+        "state",
+        "device",
+        "type",
+      ];
 
       /*
        * `system.network.io` is a cumulative counter per (device,
@@ -512,9 +516,8 @@ const HostOverview: FunctionComponent<
         "system.network.io",
         AggregationType.Max,
       );
-      networkAggregate.groupBy = {
-        attributes: true,
-      };
+      // Grouped by the device and direction each counter's rate is taken per (#12507).
+      networkAggregate.groupByAttributeKeys = ["device", "direction"];
 
       /*
        * `process.cpu.utilization` aggregated by attributes gives one
@@ -529,9 +532,8 @@ const HostOverview: FunctionComponent<
         "process.cpu.utilization",
         AggregationType.Avg,
       );
-      processFallbackAggregate.groupBy = {
-        attributes: true,
-      };
+      // Grouped by the process each value is counted by (#12507).
+      processFallbackAggregate.groupByAttributeKeys = ["resource.process.pid"];
       processFallbackAggregate.query.time = new InBetween<Date>(
         tileWindowStart,
         endDate,

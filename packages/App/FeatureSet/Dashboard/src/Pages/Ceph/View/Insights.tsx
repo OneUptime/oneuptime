@@ -73,6 +73,11 @@ function buildQuery(
       },
       ...(spec.groupByAttributes
         ? {
+            /*
+             * Still each series' whole map (#12507): with no getSeries this chart
+             * draws every series of the fleet as one line, and what it should draw
+             * instead - a line each, or one total - is #12723.
+             */
             groupBy: {
               attributes: true,
             },
