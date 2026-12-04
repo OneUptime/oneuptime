@@ -352,7 +352,10 @@ export default class HolidayCalendarUtil {
         isTouched = true;
 
         if (periodStart > start) {
-          kept.push({ startTime: new Date(start), endTime: new Date(periodStart) });
+          kept.push({
+            startTime: new Date(start),
+            endTime: new Date(periodStart),
+          });
         }
 
         start = Math.max(start, periodEnd);

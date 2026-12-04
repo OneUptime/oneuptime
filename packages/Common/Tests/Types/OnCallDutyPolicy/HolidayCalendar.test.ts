@@ -192,9 +192,9 @@ describe("HolidayCalendarUtil.getPeriods", () => {
     expect(describePeriods(periods, COPENHAGEN)).toEqual([
       "2026-03-29 00:00 - 2026-03-30 00:00",
     ]);
-    expect(
-      periods[0]!.endsAt.getTime() - periods[0]!.startsAt.getTime(),
-    ).toBe(23 * 60 * 60 * 1000);
+    expect(periods[0]!.endsAt.getTime() - periods[0]!.startsAt.getTime()).toBe(
+      23 * 60 * 60 * 1000,
+    );
   });
 
   test("and one on the day they fall back lasts 25 hours", () => {
@@ -206,9 +206,9 @@ describe("HolidayCalendarUtil.getPeriods", () => {
     expect(describePeriods(periods, COPENHAGEN)).toEqual([
       "2026-10-25 00:00 - 2026-10-26 00:00",
     ]);
-    expect(
-      periods[0]!.endsAt.getTime() - periods[0]!.startsAt.getTime(),
-    ).toBe(25 * 60 * 60 * 1000);
+    expect(periods[0]!.endsAt.getTime() - periods[0]!.startsAt.getTime()).toBe(
+      25 * 60 * 60 * 1000,
+    );
   });
 
   test("where the clocks change at midnight, the day starts when it first shows", () => {
@@ -325,25 +325,43 @@ describe("HolidayCalendarUtil.getPeriodAt", () => {
 
   test("a moment from the first instant of a holiday to just before its end is in it", () => {
     expect(
-      HolidayCalendarUtil.getPeriodAt(at("2026-12-25 00:00", COPENHAGEN), periods),
+      HolidayCalendarUtil.getPeriodAt(
+        at("2026-12-25 00:00", COPENHAGEN),
+        periods,
+      ),
     ).toBe(periods[0]);
     expect(
-      HolidayCalendarUtil.getPeriodAt(at("2026-12-25 23:59", COPENHAGEN), periods),
+      HolidayCalendarUtil.getPeriodAt(
+        at("2026-12-25 23:59", COPENHAGEN),
+        periods,
+      ),
     ).toBe(periods[0]);
     expect(
-      HolidayCalendarUtil.getPeriodAt(at("2026-12-31 12:00", COPENHAGEN), periods),
+      HolidayCalendarUtil.getPeriodAt(
+        at("2026-12-31 12:00", COPENHAGEN),
+        periods,
+      ),
     ).toBe(periods[1]);
   });
 
   test("and one outside every holiday is in none", () => {
     expect(
-      HolidayCalendarUtil.getPeriodAt(at("2026-12-24 23:59", COPENHAGEN), periods),
+      HolidayCalendarUtil.getPeriodAt(
+        at("2026-12-24 23:59", COPENHAGEN),
+        periods,
+      ),
     ).toBe(null);
     expect(
-      HolidayCalendarUtil.getPeriodAt(at("2026-12-26 00:00", COPENHAGEN), periods),
+      HolidayCalendarUtil.getPeriodAt(
+        at("2026-12-26 00:00", COPENHAGEN),
+        periods,
+      ),
     ).toBe(null);
     expect(
-      HolidayCalendarUtil.getPeriodAt(at("2027-01-01 00:00", COPENHAGEN), periods),
+      HolidayCalendarUtil.getPeriodAt(
+        at("2027-01-01 00:00", COPENHAGEN),
+        periods,
+      ),
     ).toBe(null);
   });
 });

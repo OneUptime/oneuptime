@@ -489,11 +489,13 @@ describePostgres("holiday calendars on a migrated Postgres", () => {
     ]);
 
     // As the schedules and the rule engines read them: typed in and from the link alike.
-    const read: Map<string, Array<HolidayDates>> =
-      await HolidayService.getHolidaysOfCalendars([
-        new ObjectID(DENMARK),
-        new ObjectID(DENMARK.toUpperCase()),
-      ]);
+    const read: Map<
+      string,
+      Array<HolidayDates>
+    > = await HolidayService.getHolidaysOfCalendars([
+      new ObjectID(DENMARK),
+      new ObjectID(DENMARK.toUpperCase()),
+    ]);
 
     expect(Array.from(read.keys())).toEqual([DENMARK]);
     expect(

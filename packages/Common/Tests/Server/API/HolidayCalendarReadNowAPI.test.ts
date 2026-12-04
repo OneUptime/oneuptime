@@ -150,7 +150,11 @@ describe("POST /holiday-calendar/:id/read-now", () => {
       .spyOn(HolidayCalendarService, "findOneById")
       .mockResolvedValue(readCalendar());
 
-    request = { headers: {}, params: {}, body: {} } as unknown as OneUptimeRequest;
+    request = {
+      headers: {},
+      params: {},
+      body: {},
+    } as unknown as OneUptimeRequest;
     response = {
       send: jest.fn(),
       json: jest.fn(),

@@ -91,10 +91,7 @@ export const DANISH_HOLIDAYS_CALENDAR: string = calendar(
       extra: ["RRULE:FREQ=YEARLY"],
     }),
   ],
-  [
-    "X-WR-CALNAME:Helligdage i Danmark",
-    "X-WR-TIMEZONE:Europe/Copenhagen",
-  ],
+  ["X-WR-CALNAME:Helligdage i Danmark", "X-WR-TIMEZONE:Europe/Copenhagen"],
 );
 
 // The holidays a read of it on HOLIDAYS_READ_AT keeps, in order.

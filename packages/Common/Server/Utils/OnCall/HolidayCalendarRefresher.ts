@@ -339,12 +339,11 @@ export default class HolidayCalendarRefresher {
       return { read: true, error: expanded.error, changed: false };
     }
 
-    const holidays: Array<NamedHoliday> = HolidayCalendarUtil.fromCalendarEvents(
-      {
+    const holidays: Array<NamedHoliday> =
+      HolidayCalendarUtil.fromCalendarEvents({
         events: expanded.events,
         today: moment.utc(now).format(HOLIDAY_DATE_FORMAT),
-      },
-    ).holidays;
+      }).holidays;
 
     const digest: string = this.getContentDigest(holidays);
 

@@ -98,12 +98,7 @@ export default class HolidayCalendarAPI extends BaseAPI<
             throw new NotFoundException(HOLIDAY_CALENDAR_NOT_FOUND_MESSAGE);
           }
 
-          return Response.sendEntityResponse(
-            req,
-            res,
-            status,
-            HolidayCalendar,
-          );
+          return Response.sendEntityResponse(req, res, status, HolidayCalendar);
         } catch (err) {
           next(err);
         }

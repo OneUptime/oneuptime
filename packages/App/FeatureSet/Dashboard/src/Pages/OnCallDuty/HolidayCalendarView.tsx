@@ -187,7 +187,8 @@ const HolidayCalendarView: FunctionComponent<
               endsOn: true,
             },
             title: "Final day",
-            description: "For a holiday of more than one day. Empty: it is one day.",
+            description:
+              "For a holiday of more than one day. Empty: it is one day.",
             fieldType: FormFieldSchemaType.Date,
             required: false,
             customValidation: (values: FormValues<Holiday>): string | null => {

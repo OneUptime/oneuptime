@@ -91,9 +91,9 @@ describe("a page held on Thursday 24 December at 17:00 in Copenhagen", () => {
 
   test("and at 08:00 on Christmas Day without the calendar", () => {
     expect(nextStart({ at: "2026-12-24 17:00" })).toBe("Fri 2026-12-25 08:00");
-    expect(
-      nextStart({ at: "2026-12-24 17:00", holidays: [] }),
-    ).toBe("Fri 2026-12-25 08:00");
+    expect(nextStart({ at: "2026-12-24 17:00", holidays: [] })).toBe(
+      "Fri 2026-12-25 08:00",
+    );
   });
 
   test("with Christmas and the New Year off, it pages on the first working day after each", () => {

@@ -14,7 +14,14 @@ import { getTableColumns } from "../../../../Types/Database/TableColumn";
 import { MigrationInterface, QueryRunner } from "typeorm";
 import fs from "fs";
 import path from "path";
-import { afterEach, beforeAll, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 
 /*
  * The two migrations behind holiday calendars (#12639). The first,
@@ -126,9 +133,7 @@ function createTable(table: string): string {
 describe("the holiday calendar migrations", () => {
   test("name themselves after their timestamps", () => {
     expect(new AddHolidayCalendars1809189240000().name).toBe(TABLES_MIGRATION);
-    expect(new AddHolidayCalendarKeys1809189250000().name).toBe(
-      KEYS_MIGRATION,
-    );
+    expect(new AddHolidayCalendarKeys1809189250000().name).toBe(KEYS_MIGRATION);
   });
 
   test("are registered once each, after every older migration, the keys right after the tables", () => {
@@ -164,7 +169,9 @@ describe("the holiday calendar migrations", () => {
 
     expect(
       files.filter((file: string): boolean => {
-        return file.startsWith(`${timestampOf(AddHolidayCalendars1809189240000)}-`);
+        return file.startsWith(
+          `${timestampOf(AddHolidayCalendars1809189240000)}-`,
+        );
       }),
     ).toEqual(["1809189240000-AddHolidayCalendars.ts"]);
     expect(
@@ -215,9 +222,9 @@ describe("the holiday calendar migrations", () => {
     for (const sql of tablesUp) {
       for (const table of [LAYERS, ...RULES]) {
         expect(sql).not.toContain(`ON "${table}"`);
-        expect(
-          sql.startsWith(`ALTER TABLE "${table}" ADD CONSTRAINT`),
-        ).toBe(false);
+        expect(sql.startsWith(`ALTER TABLE "${table}" ADD CONSTRAINT`)).toBe(
+          false,
+        );
       }
     }
   });
@@ -375,10 +382,10 @@ describe("the holiday calendar migrations", () => {
   });
 
   test("every column the migrations add is one the models declare", () => {
-    const declares: (
+    const declares: (model: new () => BaseModel, column: string) => boolean = (
       model: new () => BaseModel,
       column: string,
-    ) => boolean = (model: new () => BaseModel, column: string): boolean => {
+    ): boolean => {
       return Boolean(getTableColumns(new model())[column]);
     };
 

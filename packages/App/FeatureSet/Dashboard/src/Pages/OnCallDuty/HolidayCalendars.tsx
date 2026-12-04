@@ -123,7 +123,8 @@ const HolidayCalendars: FunctionComponent<
               name: true,
             },
             title: "Name",
-            description: "The name schedule layers and on-call rules pick it by.",
+            description:
+              "The name schedule layers and on-call rules pick it by.",
             fieldType: FormFieldSchemaType.Text,
             required: true,
             placeholder: "Denmark",

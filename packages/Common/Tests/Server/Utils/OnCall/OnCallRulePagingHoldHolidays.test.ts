@@ -38,7 +38,11 @@ function onClock(date: Date | undefined): string | undefined {
 
 function officeHoursRule(calendarId?: string): OnCallRuleWhenToPageSettings {
   const rule: OnCallRuleWhenToPageSettings = {
-    id: { toString: (): string => "rule-1" },
+    id: {
+      toString: (): string => {
+        return "rule-1";
+      },
+    },
     whenToPage: OnCallRuleWhenToPage.WorkingHours,
     workingHours: WorkingHours.fromSimpleHours({
       days: [0, 1, 2, 3, 4],
@@ -50,7 +54,11 @@ function officeHoursRule(calendarId?: string): OnCallRuleWhenToPageSettings {
   };
 
   if (calendarId) {
-    rule.workingHoursHolidayCalendarId = { toString: (): string => calendarId };
+    rule.workingHoursHolidayCalendarId = {
+      toString: (): string => {
+        return calendarId;
+      },
+    };
   }
 
   return rule;

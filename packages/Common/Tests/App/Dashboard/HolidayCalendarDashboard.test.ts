@@ -78,7 +78,10 @@ const DENMARK: string = "6a1e0000-0000-4000-8000-0000000000d1";
 const SWEDEN: string = "6a1e0000-0000-4000-8000-0000000000d2";
 const ALEX: string = "6a1e0000-0000-4000-8000-0000000000a1";
 
-const CHRISTMAS: HolidayDates = { startsOn: "2026-12-25", endsOn: "2026-12-25" };
+const CHRISTMAS: HolidayDates = {
+  startsOn: "2026-12-25",
+  endsOn: "2026-12-25",
+};
 const SECOND_CHRISTMAS_DAY: HolidayDates = {
   startsOn: "2026-12-26",
   endsOn: "2026-12-26",
@@ -161,19 +164,27 @@ describe("the project's calendars, for a schedule's layers", () => {
 
   test("holidays are read from a year back: the previews draw the weeks around today", () => {
     expect(HOLIDAYS_READ_BACK_IN_DAYS).toBe(366);
-    expect(getFirstDayOfHolidaysRead(new Date("2026-12-03T10:00:00.000Z"))).toBe(
-      "2025-12-02",
-    );
-    expect(getFirstDayOfHolidaysRead(new Date("2027-03-01T00:30:00.000Z"))).toBe(
-      "2026-02-28",
-    );
+    expect(
+      getFirstDayOfHolidaysRead(new Date("2026-12-03T10:00:00.000Z")),
+    ).toBe("2025-12-02");
+    expect(
+      getFirstDayOfHolidaysRead(new Date("2027-03-01T00:30:00.000Z")),
+    ).toBe("2026-02-28");
   });
 
   test("the holidays read are grouped by calendar, a holiday with no last day being one day", () => {
     const grouped: HolidaysByCalendar = groupHolidaysByCalendar([
-      holiday({ calendarId: DENMARK, startsOn: "2026-12-24", endsOn: "2026-12-26" }),
+      holiday({
+        calendarId: DENMARK,
+        startsOn: "2026-12-24",
+        endsOn: "2026-12-26",
+      }),
       holiday({ calendarId: SWEDEN, startsOn: "2026-06-19" }),
-      holiday({ calendarId: DENMARK.toUpperCase(), startsOn: "2027-01-01", endsOn: "2027-01-01" }),
+      holiday({
+        calendarId: DENMARK.toUpperCase(),
+        startsOn: "2027-01-01",
+        endsOn: "2027-01-01",
+      }),
       // Read without the columns that place it: left out.
       holiday({ startsOn: "2026-12-31" }),
       holiday({ calendarId: SWEDEN }),
@@ -251,8 +262,11 @@ const PREVIEW_NOW: Date = new Date("2026-12-02T10:30:00.000Z");
  * moment - but on the layer's holidays. Its dates are fixed, so two copies
  * of it are the same layer.
  */
-function aroundTheClockLayer(holidayCalendarId?: string): OnCallDutyPolicyScheduleLayer {
-  const layer: OnCallDutyPolicyScheduleLayer = new OnCallDutyPolicyScheduleLayer();
+function aroundTheClockLayer(
+  holidayCalendarId?: string,
+): OnCallDutyPolicyScheduleLayer {
+  const layer: OnCallDutyPolicyScheduleLayer =
+    new OnCallDutyPolicyScheduleLayer();
 
   layer.id = new ObjectID("6a1e0000-0000-4000-8000-0000000000c1");
   layer.name = "Weekdays";
@@ -369,7 +383,9 @@ describe("a layer's preview, off on its calendar's holidays", () => {
 });
 
 describe("the Layers page's draft", () => {
-  function savedLayer(holidayCalendarId?: string): OnCallDutyPolicyScheduleLayer {
+  function savedLayer(
+    holidayCalendarId?: string,
+  ): OnCallDutyPolicyScheduleLayer {
     return aroundTheClockLayer(holidayCalendarId);
   }
 
@@ -393,9 +409,8 @@ describe("the Layers page's draft", () => {
     removed.holidayCalendarId = undefined as never;
     expect(hasLayerConfigChanged(saved, removed)).toBe(true);
 
-    const picked: OnCallDutyPolicyScheduleLayer = cloneScheduleLayer(
-      savedLayer(),
-    );
+    const picked: OnCallDutyPolicyScheduleLayer =
+      cloneScheduleLayer(savedLayer());
     picked.holidayCalendarId = new ObjectID(DENMARK);
     expect(hasLayerConfigChanged(savedLayer(), picked)).toBe(true);
 
@@ -470,9 +485,7 @@ describe("a calendar's link, as its pages show it", () => {
   });
 
   test("the link field takes an https or webcal link, and an empty one where the link is optional", () => {
-    expect(
-      getHolidayCalendarLinkProblem("", { isRequired: false }),
-    ).toBeNull();
+    expect(getHolidayCalendarLinkProblem("", { isRequired: false })).toBeNull();
     expect(
       getHolidayCalendarLinkProblem(
         "webcal://calendar.example.com/holidays/denmark.ics",

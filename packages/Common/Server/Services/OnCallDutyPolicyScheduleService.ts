@@ -2647,8 +2647,9 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       }
 
       // Off on the holidays of its calendar: nobody in it is on call on them (#12639).
-      const holidayCalendarId: string | undefined =
-        layer.holidayCalendarId?.toString().toLowerCase();
+      const holidayCalendarId: string | undefined = layer.holidayCalendarId
+        ?.toString()
+        .toLowerCase();
       if (holidayCalendarId) {
         props.holidays = data.holidays.get(holidayCalendarId) || [];
       }
@@ -2903,16 +2904,18 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
     >();
 
     // The holidays of every calendar a layer of these schedules is off on, read once.
-    const holidays: Map<string, Array<HolidayDates>> =
-      await this.readHolidaysOfLayers(
-        Array.from(snapshot.values()).flatMap(
-          (
-            entry: ScheduleLayersSnapshotEntry,
-          ): Array<OnCallDutyPolicyScheduleLayer> => {
-            return entry.layers;
-          },
-        ),
-      );
+    const holidays: Map<
+      string,
+      Array<HolidayDates>
+    > = await this.readHolidaysOfLayers(
+      Array.from(snapshot.values()).flatMap(
+        (
+          entry: ScheduleLayersSnapshotEntry,
+        ): Array<OnCallDutyPolicyScheduleLayer> => {
+          return entry.layers;
+        },
+      ),
+    );
 
     for (const [scheduleId, entry] of snapshot) {
       byId.set(scheduleId, {

@@ -552,7 +552,10 @@ describe("working hours that leave a holiday calendar out", () => {
         }),
       ),
     ).toBe(
-      (template as string).replace("{{hours}}", "Mo–Fr 09:00–17:00 (Europe/London)"),
+      (template as string).replace(
+        "{{hours}}",
+        "Mo–Fr 09:00–17:00 (Europe/London)",
+      ),
     );
   });
 

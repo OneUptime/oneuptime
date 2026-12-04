@@ -139,7 +139,9 @@ const LayerHolidaysField: FunctionComponent<ComponentProps> = (
             className="text-sm text-gray-500"
             data-testid="layer-holidays-none-yet"
           >
-            {translator.translateText("This project has no holiday calendars yet.")}{" "}
+            {translator.translateText(
+              "This project has no holiday calendars yet.",
+            )}{" "}
             <Link
               to={holidayCalendarsRoute}
               openInNewTab={true}

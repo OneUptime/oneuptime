@@ -245,7 +245,9 @@ describe("the fields", () => {
       ),
     ).toBe(true);
     expect(
-      holidays.showIf!(asValues({ whenToPage: OnCallRuleWhenToPage.RightAway })),
+      holidays.showIf!(
+        asValues({ whenToPage: OnCallRuleWhenToPage.RightAway }),
+      ),
     ).toBe(false);
     expect(holidays.showIf!(asValues({}))).toBe(false);
 

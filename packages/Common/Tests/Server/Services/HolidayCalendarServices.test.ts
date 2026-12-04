@@ -135,7 +135,9 @@ function newHoliday(overrides: Partial<Holiday> = {}): Holiday {
   return holiday;
 }
 
-function newCalendar(overrides: Partial<HolidayCalendar> = {}): HolidayCalendar {
+function newCalendar(
+  overrides: Partial<HolidayCalendar> = {},
+): HolidayCalendar {
   const calendar: HolidayCalendar = new HolidayCalendar();
   calendar.projectId = PROJECT_ID;
   calendar.name = "  US office  ";
@@ -182,11 +184,11 @@ beforeEach(() => {
   getJestSpyOn(HolidayService, "tellCalendarsChanged").mockImplementation(
     async (input: unknown): Promise<void> => {
       told.push(
-        (input as { holidayCalendarIds: Array<ObjectID> }).holidayCalendarIds.map(
-          (id: ObjectID): string => {
-            return id.toString();
-          },
-        ),
+        (
+          input as { holidayCalendarIds: Array<ObjectID> }
+        ).holidayCalendarIds.map((id: ObjectID): string => {
+          return id.toString();
+        }),
       );
     },
   );
@@ -349,13 +351,12 @@ describe("a holiday calendar", () => {
       }),
     ]);
 
-    const read: HolidayCalendar | null = await HolidayCalendarService.findOneById(
-      {
+    const read: HolidayCalendar | null =
+      await HolidayCalendarService.findOneById({
         id: new ObjectID(CALENDAR_ID),
         select: { _id: true, name: true, calendarHost: true },
         props: member([Permission.OnCallViewer]),
-      },
-    );
+      });
 
     expect(read?.name).toBe("Denmark");
     expect(read?.calendarHost).toBe("calendar.example.com");
@@ -496,7 +497,10 @@ describe("a holiday calendar", () => {
     expect(tellSpy).toHaveBeenCalledTimes(1);
 
     const call: { scheduleIds: Array<ObjectID>; projectId: unknown } = tellSpy
-      .mock.calls[0]![0] as { scheduleIds: Array<ObjectID>; projectId: unknown };
+      .mock.calls[0]![0] as {
+      scheduleIds: Array<ObjectID>;
+      projectId: unknown;
+    };
 
     expect(call.scheduleIds).toEqual([SCHEDULE_ID]);
     expect(String(call.projectId)).toBe(PROJECT_ID.toString());
@@ -588,15 +592,21 @@ describe("a holiday typed in", () => {
       props: member(),
     });
 
-    expect(holidays.get(created.id!.toString())?.["endsOn"]).toBe(
-      "2026-12-31",
-    );
+    expect(holidays.get(created.id!.toString())?.["endsOn"]).toBe("2026-12-31");
   });
 
   test.each([
     ["no name", { name: "   " }, HOLIDAY_NAME_MISSING_MESSAGE],
-    ["a first day that is not a date", { startsOn: "25/12/2026" }, HOLIDAY_DATE_NOT_A_DATE_MESSAGE],
-    ["a day that does not exist", { startsOn: "2026-02-30" }, HOLIDAY_DATE_NOT_A_DATE_MESSAGE],
+    [
+      "a first day that is not a date",
+      { startsOn: "25/12/2026" },
+      HOLIDAY_DATE_NOT_A_DATE_MESSAGE,
+    ],
+    [
+      "a day that does not exist",
+      { startsOn: "2026-02-30" },
+      HOLIDAY_DATE_NOT_A_DATE_MESSAGE,
+    ],
     [
       "a last day before its first",
       { startsOn: "2026-12-26", endsOn: "2026-12-25" },
@@ -773,10 +783,12 @@ describe("a holiday the calendar's link gave", () => {
 
 describe("the holidays the engines read", () => {
   test("each calendar's, by its id in lower case, typed in and from the link alike", async () => {
-    const read: Map<string, Array<HolidayDates>> =
-      await HolidayService.getHolidaysOfCalendars([
-        new ObjectID(CALENDAR_ID.toUpperCase()),
-      ]);
+    const read: Map<
+      string,
+      Array<HolidayDates>
+    > = await HolidayService.getHolidaysOfCalendars([
+      new ObjectID(CALENDAR_ID.toUpperCase()),
+    ]);
 
     expect(Array.from(read.keys())).toEqual([CALENDAR_ID.toLowerCase()]);
     expect(
@@ -830,13 +842,15 @@ describe("the holidays the engines read", () => {
       new Error("database went away"),
     );
 
-    const read: Map<string, Array<HolidayDates>> =
-      await HolidayService.getHolidaysOfRules([
-        {
-          whenToPage: OnCallRuleWhenToPage.WorkingHours,
-          workingHoursHolidayCalendarId: new ObjectID(CALENDAR_ID),
-        },
-      ]);
+    const read: Map<
+      string,
+      Array<HolidayDates>
+    > = await HolidayService.getHolidaysOfRules([
+      {
+        whenToPage: OnCallRuleWhenToPage.WorkingHours,
+        workingHoursHolidayCalendarId: new ObjectID(CALENDAR_ID),
+      },
+    ]);
 
     expect(read.size).toBe(0);
     expect(logger.error).toHaveBeenCalled();

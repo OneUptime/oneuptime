@@ -343,8 +343,9 @@ export class Service extends ProjectReferencesService<Model> {
     });
 
     for (const holiday of holidays) {
-      const calendarId: string | undefined =
-        holiday.holidayCalendarId?.toString().toLowerCase();
+      const calendarId: string | undefined = holiday.holidayCalendarId
+        ?.toString()
+        .toLowerCase();
 
       if (!calendarId || !holiday.startsOn) {
         continue;
@@ -453,7 +454,9 @@ export class Service extends ProjectReferencesService<Model> {
 
   // Forgets every holiday a calendar's link gave it: the link was removed or replaced.
   @CaptureSpan()
-  public async deleteLinkHolidaysOfCalendar(calendarId: ObjectID): Promise<void> {
+  public async deleteLinkHolidaysOfCalendar(
+    calendarId: ObjectID,
+  ): Promise<void> {
     await this.getRepository().manager.query(
       DELETE_LINK_HOLIDAYS_OF_CALENDAR_SQL,
       [calendarId.toString()],

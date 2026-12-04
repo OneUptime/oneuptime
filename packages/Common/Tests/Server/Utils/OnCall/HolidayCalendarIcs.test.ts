@@ -267,9 +267,7 @@ describe("the holidays the link's events give", () => {
       .add(HOLIDAYS_PER_CALENDAR + 299, "days")
       .format("YYYY-MM-DD");
 
-    expect(result.holidays[result.holidays.length - 1]!.startsOn).toBe(
-      lastDay,
-    );
+    expect(result.holidays[result.holidays.length - 1]!.startsOn).toBe(lastDay);
     expect(
       result.holidays.some((holiday: NamedHoliday): boolean => {
         return holiday.startsOn === today;
@@ -279,14 +277,12 @@ describe("the holidays the link's events give", () => {
     // The oldest are the ones left out, and the list is still in order.
     expect(result.holidays[0]!.startsOn > "2020-01-01").toBe(true);
     expect(
-      result.holidays.every(
-        (holiday: NamedHoliday, index: number): boolean => {
-          return (
-            index === 0 ||
-            result.holidays[index - 1]!.startsOn <= holiday.startsOn
-          );
-        },
-      ),
+      result.holidays.every((holiday: NamedHoliday, index: number): boolean => {
+        return (
+          index === 0 ||
+          result.holidays[index - 1]!.startsOn <= holiday.startsOn
+        );
+      }),
     ).toBe(true);
   });
 });

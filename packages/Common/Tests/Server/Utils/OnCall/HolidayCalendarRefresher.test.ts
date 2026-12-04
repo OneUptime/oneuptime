@@ -190,22 +190,21 @@ beforeEach(() => {
     );
   });
 
-  getJestSpyOn(HolidayService, "replaceLinkHolidaysOfCalendar").mockImplementation(
-    async (input: unknown): Promise<void> => {
-      world.replaced.push(
-        (input as { holidays: Array<NamedHoliday> }).holidays,
-      );
-    },
-  );
+  getJestSpyOn(
+    HolidayService,
+    "replaceLinkHolidaysOfCalendar",
+  ).mockImplementation(async (input: unknown): Promise<void> => {
+    world.replaced.push((input as { holidays: Array<NamedHoliday> }).holidays);
+  });
 
   getJestSpyOn(HolidayService, "tellCalendarsChanged").mockImplementation(
     async (input: unknown): Promise<void> => {
       world.told.push(
-        (input as { holidayCalendarIds: Array<ObjectID> }).holidayCalendarIds.map(
-          (id: ObjectID): string => {
-            return id.toString();
-          },
-        ),
+        (
+          input as { holidayCalendarIds: Array<ObjectID> }
+        ).holidayCalendarIds.map((id: ObjectID): string => {
+          return id.toString();
+        }),
       );
     },
   );
@@ -385,9 +384,11 @@ describe("a read that fails keeps the holidays of the last good one", () => {
     async (error: ExternalCalendarReadError, httpStatus: number | null) => {
       arrange({ fetched: { ok: false, error: error, httpStatus: httpStatus } });
 
-      expect(await HolidayCalendarRefresher.readCalendar(CALENDAR_ID)).toEqual(
-        { read: true, error: error, changed: false },
-      );
+      expect(await HolidayCalendarRefresher.readCalendar(CALENDAR_ID)).toEqual({
+        read: true,
+        error: error,
+        changed: false,
+      });
       expect(world.replaced).toEqual([]);
       expect(world.told).toEqual([]);
       expect(statusWrite()).toEqual({
@@ -404,9 +405,11 @@ describe("a read that fails keeps the holidays of the last good one", () => {
     async (error: ExpansionError) => {
       arrange({ expanded: { ok: false, error: error } });
 
-      expect(await HolidayCalendarRefresher.readCalendar(CALENDAR_ID)).toEqual(
-        { read: true, error: error, changed: false },
-      );
+      expect(await HolidayCalendarRefresher.readCalendar(CALENDAR_ID)).toEqual({
+        read: true,
+        error: error,
+        changed: false,
+      });
       expect(world.replaced).toEqual([]);
       expect(statusWrite()).toEqual({
         lastReadAttemptAt: NOW,
@@ -543,7 +546,9 @@ describe("the Workers' job", () => {
 
   test("a whole batch due is followed by the next, until one is short", async () => {
     getJestSpyOn(HolidayCalendarService, "findBy")
-      .mockResolvedValueOnce(dueCalendars(400, HOLIDAY_CALENDAR_READ_BATCH_SIZE))
+      .mockResolvedValueOnce(
+        dueCalendars(400, HOLIDAY_CALENDAR_READ_BATCH_SIZE),
+      )
       .mockResolvedValueOnce(dueCalendars(500, 3));
     getJestSpyOn(HolidayCalendarService, "claimForRead").mockResolvedValue(
       true,
