@@ -18,6 +18,11 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * own linking it, a guide opening in a new tab. A healthy server says so in
  * one line, and a read that fails says so rather than drawing nothing. In
  * every language the Admin Dashboard speaks.
+ *
+ * With the Workers' record (#12786): each finding says since when it has
+ * been there and how often it was there in the last 7 days, what cleared in
+ * the last 24 hours is listed under the findings, and a record the Workers
+ * stopped writing says since when. Re-check asks for a live answer.
  */
 
 const mockGet: MockFunction = getJestMockFunction();
@@ -67,6 +72,12 @@ import InstallationHealthSummary, {
   INSTALLATION_HEALTH_API_ROUTE,
   INSTALLATION_HEALTH_COPY,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstallationHealthSummary";
+import {
+  FINDINGS_HISTORY_API_ROUTE,
+  FINDINGS_HISTORY_COPY,
+  formatHistoryDuration,
+  formatHistoryMoment,
+} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/FindingsHistoryData";
 import HealthIndex from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Index";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
@@ -224,6 +235,111 @@ const respond: (data: JSONObject) => void = (data: JSONObject): void => {
   mockGet.mockResolvedValue(new HTTPResponse<JSONObject>(200, data, {}));
 };
 
+// The route a call to the API asked, from /admin/health/ on.
+function routeOf(call: Array<unknown>): string {
+  const pathname: string = new globalThis.URL(
+    String((call[0] as { url: URL }).url),
+  ).pathname;
+
+  return pathname.slice(pathname.indexOf("/admin/health/"));
+}
+
+// The calls that asked the doctor, and not the Workers' record.
+function doctorCalls(): Array<Array<unknown>> {
+  return mockGet.mock.calls.filter((call: Array<unknown>): boolean => {
+    return routeOf(call) === INSTALLATION_HEALTH_API_ROUTE;
+  });
+}
+
+const HOUR: number = 60 * 60 * 1000;
+
+/*
+ * A text as a reader reads it: without the isolates a sentence sets its
+ * values in, and with the no-break space that holds a figure to its unit as
+ * a space.
+ */
+function asRead(text: string): string {
+  return withoutIsolateMarks(text).replace(/\u00a0/g, " ");
+}
+
+function readText(element: HTMLElement): string {
+  return asRead(element.textContent || "");
+}
+
+function hoursAgo(hours: number): string {
+  return new Date(Date.now() - hours * HOUR).toISOString();
+}
+
+// A period of the Workers' record, as GET /findings-history answers it.
+function periodOf(data: {
+  findingKey: string;
+  level?: "fix" | "warn";
+  openedAt: string;
+  closedAt?: string | null;
+  title?: string;
+  words?: string;
+}): JSONObject {
+  const finding: JSONObject = {
+    id: data.findingKey,
+    level: data.level || "fix",
+    title: data.title || "Background jobs",
+    words: data.words || "Jobs are waiting.",
+    fix: null,
+    values: {},
+    adminPath: null,
+    guidePath: null,
+    sentence: data.words || "Jobs are waiting.",
+    fixSentence: null,
+  };
+
+  return {
+    findingKey: data.findingKey,
+    kind: data.findingKey,
+    level: data.level || "fix",
+    lastLevel: data.level || "fix",
+    openedAt: data.openedAt,
+    lastSeenAt: data.closedAt || hoursAgo(0),
+    clearedAt: data.closedAt || null,
+    closedAt: data.closedAt || null,
+    checkCount: 4,
+    finding: finding,
+    worstFinding: finding,
+  };
+}
+
+function historyOf(
+  periods: Array<JSONObject>,
+  data: { isRecording?: boolean; lastCheckAt?: string } = {},
+): JSONObject {
+  return {
+    from: hoursAgo(8 * 24),
+    to: hoursAgo(0),
+    timezone: "UTC",
+    firstCheckAt: hoursAgo(40 * 24),
+    lastCheckAt: data.lastCheckAt || hoursAgo(0),
+    isRecording: data.isRecording ?? true,
+    periods: periods,
+    days: [],
+    gaps: [],
+  };
+}
+
+// The doctor answers `doctor`; the Workers' record answers `history`.
+function respondWith(data: {
+  doctor: JSONObject;
+  history: JSONObject | HTTPErrorResponse;
+}): void {
+  mockGet.mockImplementation(async (call: unknown): Promise<unknown> => {
+    if (routeOf([call]) === FINDINGS_HISTORY_API_ROUTE) {
+      return data.history instanceof HTTPErrorResponse
+        ? data.history
+        : new HTTPResponse<JSONObject>(200, data.history, {});
+    }
+
+    return new HTTPResponse<JSONObject>(200, data.doctor, {});
+  });
+}
+
 async function renderIn(
   locale: string,
   element: React.ReactElement = <InstallationHealthSummary />,
@@ -342,7 +458,8 @@ describe("the card", () => {
     expect(command.querySelector("code")).toHaveTextContent("npm run doctor");
     expect(command.querySelector("code")).toHaveAttribute("dir", "ltr");
     expect(within(command).getByRole("button")).toHaveAccessibleName("Copy");
-    expect(description.textContent).toBe(INSTALLATION_HEALTH_COPY.description);
+    // "5 minutes" is held on one line, as a page holds a figure to its unit.
+    expect(readText(description)).toBe(INSTALLATION_HEALTH_COPY.description);
   });
 
   test("a step of the server setup checklist, in its own words, sends the admin to Server setup", async () => {
@@ -453,7 +570,7 @@ describe("the card", () => {
       await flush();
 
       expect(screen.getAllByRole("listitem").length).toBe(4);
-      expect(mockGet).toHaveBeenCalledTimes(3);
+      expect(doctorCalls()).toHaveLength(3);
     } finally {
       window.history.pushState({}, "", "/");
     }
@@ -572,7 +689,7 @@ describe("the card", () => {
     });
     await flush();
 
-    expect(mockGet).toHaveBeenCalledTimes(2);
+    expect(doctorCalls()).toHaveLength(2);
     expect(screen.getByTestId("installation-health-all-right")).toBeVisible();
     expect(screen.queryByTestId("installation-health-fix-count")).toBeNull();
     expect(screen.queryByTestId("installation-health-warn-count")).toBeNull();
@@ -605,6 +722,204 @@ describe("the card", () => {
   });
 });
 
+describe("the card, with the Workers' record (#12786)", () => {
+  test("loading it serves the answer the Workers kept; Re-check asks for a live one", async () => {
+    respond(answerOf(busyFacts()));
+
+    await renderIn("en");
+
+    expect(String((doctorCalls()[0]![0] as { url: URL }).url)).not.toContain(
+      "live=",
+    );
+
+    await act(async () => {
+      screen
+        .getByRole("button", { name: INSTALLATION_HEALTH_COPY.recheck })
+        .click();
+    });
+    await flush();
+
+    expect(String((doctorCalls()[1]![0] as { url: URL }).url)).toContain(
+      "live=true",
+    );
+  });
+
+  test("asks the record for today and the 7 days before it, in the reader's zone", async () => {
+    respond(answerOf(busyFacts()));
+
+    await renderIn("en");
+
+    const call: Array<unknown> | undefined = mockGet.mock.calls.find(
+      (candidate: Array<unknown>): boolean => {
+        return routeOf(candidate) === FINDINGS_HISTORY_API_ROUTE;
+      },
+    );
+    const url: globalThis.URL = new globalThis.URL(
+      String((call![0] as { url: URL }).url),
+    );
+
+    expect(url.searchParams.get("days")).toBe("8");
+    expect(url.searchParams.get("timezone")).toBeTruthy();
+  });
+
+  test("each finding says since when it has been there, and how often it was there before", async () => {
+    const openedAt: string = hoursAgo(2 + 40 / 60);
+
+    respondWith({
+      doctor: answerOf(busyFacts()),
+      history: historyOf([
+        periodOf({ findingKey: InstallationHealthFindingId.Valkey, openedAt }),
+        ...[1, 2, 3, 4].map((day: number): JSONObject => {
+          return periodOf({
+            findingKey: InstallationHealthFindingId.Valkey,
+            openedAt: hoursAgo(day * 24 + 1),
+            closedAt: hoursAgo(day * 24),
+          });
+        }),
+        // Longer ago than 7 days: not counted.
+        periodOf({
+          findingKey: InstallationHealthFindingId.Valkey,
+          openedAt: hoursAgo(8 * 24 + 1),
+          closedAt: hoursAgo(7 * 24 + 23),
+        }),
+      ]),
+    });
+
+    await renderIn("en");
+
+    const valkey: HTMLElement = screen.getByTestId(
+      `installation-health-${InstallationHealthFindingId.Valkey}`,
+    );
+    const since: HTMLElement = within(valkey).getByTestId(
+      "installation-health-finding-since",
+    );
+
+    expect(readText(since)).toContain(
+      asRead(
+        `Since ${formatHistoryMoment(openedAt)} (${formatHistoryDuration(
+          (2 * 60 + 40) * 60,
+        )})`,
+      ),
+    );
+    expect(
+      within(valkey).getByTestId("installation-health-finding-also-seen"),
+    ).toHaveTextContent("Also seen 4 times in the last 7 days");
+
+    // A finding the record has no open period for says nothing of when.
+    expect(
+      within(
+        screen.getByTestId(
+          `installation-health-${InstallationHealthFindingId.ClickhouseDisk}`,
+        ),
+      ).queryByTestId("installation-health-finding-since"),
+    ).toBeNull();
+  });
+
+  test("a Fix that came and went overnight is listed in the morning, with its start and its end", async () => {
+    const openedAt: string = hoursAgo(7);
+    const closedAt: string = hoursAgo(7 - 20 / 60);
+
+    respondWith({
+      doctor: { findings: [], checked: [], version: {}, checkedAt: EARLIER },
+      history: historyOf([
+        periodOf({
+          findingKey: InstallationHealthFindingId.QueueBacklog,
+          openedAt,
+          closedAt,
+        }),
+        // Cleared longer ago than a day: not listed.
+        periodOf({
+          findingKey: InstallationHealthFindingId.ClickhouseDisk,
+          openedAt: hoursAgo(30),
+          closedAt: hoursAgo(29),
+          title: "ClickHouse disk",
+        }),
+      ]),
+    });
+
+    await renderIn("en");
+
+    // Nothing needs attention now...
+    expect(screen.getByTestId("installation-health-all-right")).toBeVisible();
+
+    // ...and what did overnight is listed, with when.
+    const cleared: HTMLElement = screen.getByTestId(
+      "installation-health-cleared",
+    );
+
+    expect(cleared).toHaveTextContent(FINDINGS_HISTORY_COPY.clearedRecently);
+
+    const rows: Array<HTMLElement> = within(cleared).getAllByTestId(
+      "installation-health-cleared-period",
+    );
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("Background jobs");
+    expect(readText(within(rows[0]!).getByTestId("history-period-when"))).toBe(
+      asRead(
+        `Needed fixing from ${formatHistoryMoment(openedAt)} to ${formatHistoryMoment(
+          closedAt,
+        )} (${formatHistoryDuration(20 * 60)}).`,
+      ),
+    );
+  });
+
+  test("a record the Workers stopped writing says since when, and the answer is still today's", async () => {
+    const lastCheckAt: string = hoursAgo(3);
+
+    respondWith({
+      doctor: answerOf(busyFacts()),
+      history: historyOf([], { isRecording: false, lastCheckAt }),
+    });
+
+    await renderIn("en");
+
+    expect(
+      readText(screen.getByTestId("installation-health-not-recorded")),
+    ).toBe(
+      asRead(
+        `No check has been recorded since ${formatHistoryMoment(
+          lastCheckAt,
+        )}. The Workers may have stopped.`,
+      ),
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+  });
+
+  test("a record that cannot be read never hides what needs attention", async () => {
+    respondWith({
+      doctor: answerOf(busyFacts()),
+      history: new HTTPErrorResponse(500, { message: "No record." }, {}),
+    });
+
+    await renderIn("en");
+
+    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+    expect(screen.queryByTestId("installation-health-cleared")).toBeNull();
+    expect(screen.queryByTestId("installation-health-not-recorded")).toBeNull();
+    expect(
+      screen.queryByTestId("installation-health-finding-since"),
+    ).toBeNull();
+    expect(screen.getByTestId("installation-health")).not.toHaveTextContent(
+      "No record.",
+    );
+  });
+
+  test("links the last 30 days, on OneUptime Health's History page", async () => {
+    respond(answerOf(busyFacts()));
+
+    await renderIn("en");
+
+    const link: HTMLElement = screen.getByTestId(
+      "installation-health-see-history",
+    );
+
+    expect(link.tagName).toBe("A");
+    expect(readText(link)).toBe(FINDINGS_HISTORY_COPY.seeHistory);
+    expect(link).toHaveAttribute("href", "/admin/health/history");
+  });
+});
+
 /*
  * Every word the card can show: its own, each finding's title, words and
  * fix, and the checklist's titles and status words, which the card reuses.
@@ -620,6 +935,16 @@ const CARD_WORDS: Array<string> = [
   INSTALLATION_HEALTH_COPY.checkedAt,
   INSTALLATION_HEALTH_COPY.fixCount.other,
   INSTALLATION_HEALTH_COPY.warnCount.other,
+  // What the Workers' record says on the card (#12786).
+  FINDINGS_HISTORY_COPY.since,
+  FINDINGS_HISTORY_COPY.alsoSeen.other,
+  FINDINGS_HISTORY_COPY.clearedRecently,
+  FINDINGS_HISTORY_COPY.neededFixing,
+  FINDINGS_HISTORY_COPY.wasWarning,
+  FINDINGS_HISTORY_COPY.needsFixing,
+  FINDINGS_HISTORY_COPY.isWarning,
+  FINDINGS_HISTORY_COPY.notRecordedSince,
+  FINDINGS_HISTORY_COPY.seeHistory,
   INSTALLATION_HEALTH_SETUP_FIX,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,

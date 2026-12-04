@@ -216,6 +216,8 @@ export const TABLES_OF_NO_PRODUCT: Readonly<Record<string, string>> =
         "DataMigration",
         "MigrationFailure",
         "InstanceHealthLog",
+        "InstanceHealthFindingPeriod",
+        "InstanceHealthCheckRun",
         "InstanceReceivingPeriod",
         "InstanceIngestLossPeriod",
         "InstanceTokenSigningKey",

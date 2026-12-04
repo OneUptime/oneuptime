@@ -290,6 +290,15 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
       };
     },
   ),
+  // OneUptime Health's record of what needed attention, and when (#12786).
+  ...["InstanceHealthFindingPeriod", "InstanceHealthCheckRun"].map(
+    (table: string): { table: string; migration: string } => {
+      return {
+        table,
+        migration: "1809210000000-AddInstanceHealthFindingHistory.ts",
+      };
+    },
+  ),
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

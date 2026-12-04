@@ -22,6 +22,9 @@ import { ClickhouseAppInstance } from "Common/Server/Infrastructure/ClickhouseDa
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import Queue from "Common/Server/Infrastructure/Queue";
 import Redis from "Common/Server/Infrastructure/Redis";
+import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
+import InstanceHealthCheckRunService from "Common/Server/Services/InstanceHealthCheckRunService";
+import InstanceHealthFindingPeriodService from "Common/Server/Services/InstanceHealthFindingPeriodService";
 import ClusterKeyAuthorization, {
   CLUSTER_KEY_IN_URL_MESSAGE,
   CLUSTER_KEY_NOT_FOUND_MESSAGE,
@@ -74,6 +77,11 @@ import {
   ServerProductsSource,
 } from "Common/Types/Product/ServerProductsAnswer";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
+import {
+  InstallationHealthHistoryAnswer,
+  InstallationHealthHistoryPeriod,
+  parseInstallationHealthHistoryAnswer,
+} from "Common/Types/InstallationHealth/InstallationHealthHistory";
 
 /*
  * /api/admin/health/doctor (#6826): what is wrong with this installation,
@@ -1053,6 +1061,250 @@ describe("over HTTP", () => {
     expect(body).toHaveProperty("tlsCertificates");
     expect(body).toHaveProperty("configWarnings");
     expect(Array.isArray(body["configWarnings"])).toBe(true);
+    // PostgreSQL does not answer: the record cannot be read, and says so.
+    expect(body).toHaveProperty("doctorHistory", null);
+  });
+
+  /*
+   * THE ANSWER THE WORKERS KEPT, AND THE RECORD OF WHAT NEEDED ATTENTION
+   * (#12786). A GET is served the answer the Workers checked in the last 5
+   * minutes, so loading OneUptime Health asks no datastore; Re-check
+   * (?live=true) and an older answer check again. A POST - `npm run doctor`,
+   * diagnose.sh - always checks live.
+   */
+  describe("the answer the Workers kept", () => {
+    const kept: (secondsAgo: number) => string = (
+      secondsAgo: number,
+    ): string => {
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        {
+          facts: {
+            isPostgresConnected: true,
+            isClickhouseConnected: true,
+            isValkeyConnected: true,
+            migrations: { pending: 0, failure: null },
+            clickhouseDisks: [],
+            queues: [],
+            globalProbesBehind: [],
+            version: {
+              current: "18.1.0",
+              latest: "18.2.0",
+              isUpdateAvailable: true,
+              isUpdateCheckDisabled: false,
+            },
+            serverSetup: null,
+          },
+          addressProof: null,
+          checkedAt: new Date(Date.now() - secondsAgo * 1000).toISOString(),
+        },
+      );
+
+      return JSON.stringify(answer);
+    };
+
+    let setString: SpyInstance<typeof GlobalCache.setString>;
+
+    beforeEach(() => {
+      setString = jest
+        .spyOn(GlobalCache, "setString")
+        .mockResolvedValue(undefined);
+    });
+
+    test("GET is served the answer kept in the last 5 minutes, and asks no datastore again", async () => {
+      signInAs(session(true));
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(kept(60));
+
+      const result: Asked = await ask("GET", {});
+
+      expect(result.status).toBe(200);
+      expect(findingIds(result.answer)).toEqual([
+        InstallationHealthFindingId.UpdateAvailable,
+      ]);
+      expect(setString).not.toHaveBeenCalled();
+    });
+
+    test("an answer kept more than 5 minutes ago is not served: the Workers stopped, and it checks live", async () => {
+      signInAs(session(true));
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(kept(6 * 60));
+
+      const result: Asked = await ask("GET", {});
+
+      expect(findingIds(result.answer)).toEqual(EVERY_DATASTORE_DOWN);
+      // Kept for the next reader, without a proof.
+      expect(setString).toHaveBeenCalledTimes(1);
+      expect(
+        JSON.parse(setString.mock.calls[0]![2] as string)["addressProof"],
+      ).toBe(null);
+    });
+
+    test("Re-check (?live=true) checks again, unless the answer is seconds old", async () => {
+      signInAs(session(true));
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(kept(60));
+
+      expect(findingIds((await ask("GET", {}, "?live=true")).answer)).toEqual(
+        EVERY_DATASTORE_DOWN,
+      );
+
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(kept(5));
+
+      expect(findingIds((await ask("GET", {}, "?live=true")).answer)).toEqual([
+        InstallationHealthFindingId.UpdateAvailable,
+      ]);
+    });
+
+    test("POST always checks live, with its proof, whatever was kept", async () => {
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(kept(5));
+
+      const result: Asked = await ask(
+        "POST",
+        ClusterKeyAuthorization.getClusterKeyHeaders(),
+      );
+
+      expect(findingIds(result.answer)).toEqual(EVERY_DATASTORE_DOWN);
+      expect(result.answer!.addressProof).toBe("nonce.signature");
+    });
+  });
+
+  describe("GET /findings-history", () => {
+    const PERIOD: InstallationHealthHistoryPeriod = {
+      findingKey: "queue-backlog",
+      kind: "queue-backlog",
+      level: InstallationHealthLevel.Fix,
+      lastLevel: InstallationHealthLevel.Fix,
+      openedAt: new Date(Date.now() - 7 * 60 * 60 * 1000).toISOString(),
+      lastSeenAt: new Date(Date.now() - 6.8 * 60 * 60 * 1000).toISOString(),
+      clearedAt: new Date(Date.now() - 6.7 * 60 * 60 * 1000).toISOString(),
+      closedAt: new Date(Date.now() - 6.7 * 60 * 60 * 1000).toISOString(),
+      checkCount: 4,
+      finding: {
+        id: "queue-backlog",
+        level: InstallationHealthLevel.Fix,
+        title: "Background jobs",
+        words: "Jobs are waiting.",
+        fix: null,
+        values: {},
+        adminPath: null,
+        guidePath: null,
+        sentence: "Jobs are waiting.",
+        fixSentence: null,
+      },
+      worstFinding: {
+        id: "queue-backlog",
+        level: InstallationHealthLevel.Fix,
+        title: "Background jobs",
+        words: "Jobs are waiting.",
+        fix: null,
+        values: {},
+        adminPath: null,
+        guidePath: null,
+        sentence: "Jobs are waiting.",
+        fixSentence: null,
+      },
+    };
+
+    const askHistory: (
+      headers: Record<string, string>,
+      query?: string,
+    ) => Promise<{ status: number; body: JSONObject }> = async (
+      headers: Record<string, string>,
+      query: string = "",
+    ): Promise<{ status: number; body: JSONObject }> => {
+      const response: globalThis.Response = await fetch(
+        `${baseUrl}/api/admin/health/findings-history${query}`,
+        { method: "GET", headers },
+      );
+
+      return {
+        status: response.status,
+        body: (await response.json()) as JSONObject,
+      };
+    };
+
+    beforeEach(() => {
+      jest
+        .spyOn(InstanceHealthFindingPeriodService, "readPeriods")
+        .mockResolvedValue([PERIOD]);
+      jest.spyOn(InstanceHealthCheckRunService, "readRuns").mockResolvedValue({
+        samples: [
+          {
+            checkedAt: new Date(Date.now() - 2 * 60 * 1000),
+            fixCount: 0,
+            warnCount: 0,
+            isComplete: true,
+          },
+        ],
+        firstCheckAt: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000),
+        lastCheckAt: new Date(Date.now() - 2 * 60 * 1000),
+      });
+    });
+
+    test("as a master admin: the record of the days asked, counted in the reader's zone", async () => {
+      signInAs(session(true));
+
+      const result: { status: number; body: JSONObject } = await askHistory(
+        {},
+        "?days=7&timezone=Asia%2FKolkata",
+      );
+
+      expect(result.status).toBe(200);
+
+      const history: InstallationHealthHistoryAnswer | null =
+        parseInstallationHealthHistoryAnswer(result.body);
+
+      expect(history).not.toBeNull();
+      expect(history!.timezone).toBe("Asia/Kolkata");
+      expect(history!.days).toHaveLength(7);
+      expect(history!.isRecording).toBe(true);
+      expect(history!.periods).toEqual([PERIOD]);
+    });
+
+    test("with the master API key too; 30 days and UTC unless asked", async () => {
+      const result: { status: number; body: JSONObject } = await askHistory({
+        apikey: MASTER_API_KEY,
+      });
+
+      expect(result.status).toBe(200);
+      expect(result.body["timezone"]).toBe("UTC");
+      expect((result.body["days"] as JSONArray).length).toBe(30);
+    });
+
+    test("is refused to anyone who is not a master admin", async () => {
+      signInAs(session(false));
+
+      expect((await askHistory({})).status).toBe(422);
+      expect(
+        (await askHistory(ClusterKeyAuthorization.getClusterKeyHeaders()))
+          .status,
+      ).toBe(422);
+    });
+
+    test("the support bundle carries the last 30 days of it, in UTC (#12796)", async () => {
+      signInAs(session(true));
+      jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+      jest.spyOn(Queue, "getQueueStats").mockResolvedValue({
+        waiting: 0,
+        active: 0,
+        completed: 0,
+        failed: 0,
+        delayed: 0,
+        repeatable: 0,
+        total: 0,
+      });
+      jest.spyOn(Queue, "getFailedJobsWithDetails").mockResolvedValue([]);
+
+      const response: globalThis.Response = await fetch(
+        `${baseUrl}/api/admin/health/support-bundle`,
+        { method: "GET" },
+      );
+      const body: JSONObject = (await response.json()) as JSONObject;
+      const history: InstallationHealthHistoryAnswer | null =
+        parseInstallationHealthHistoryAnswer(body["doctorHistory"]);
+
+      expect(history).not.toBeNull();
+      expect(history!.timezone).toBe("UTC");
+      expect(history!.days).toHaveLength(30);
+      expect(history!.periods).toEqual([PERIOD]);
+    });
   });
 });
 

@@ -208,6 +208,8 @@ const TIME_CHARTS: Record<string, string> = {
     "An AI conversation replay's scrubber.",
   "packages/App/FeatureSet/Dashboard/src/Components/Slo/SloBudgetBar.tsx":
     "An SLO's error budget bar.",
+  "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/FindingsTimeline.tsx":
+    "OneUptime Health's 30 days of findings, its daily scores and their days.",
 };
 
 describe("time charts read left to right in every language", () => {

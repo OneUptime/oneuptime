@@ -590,7 +590,10 @@ test.describe("Admin > OneUptime Health on the Community Edition", () => {
 
     expect(cardBox!.y).toBeLessThan(toolsBox!.y);
 
-    // The page read the doctor's answer, ClickHouse at a glance and who shares an address.
+    /*
+     * The page read the doctor's answer and the Workers' record of it
+     * (#12786), ClickHouse at a glance and who shares an address.
+     */
     expect(
       new Set(
         (await recordOf(page)).reads.map((url: string): string => {
@@ -600,6 +603,7 @@ test.describe("Admin > OneUptime Health on the Community Edition", () => {
     ).toEqual(
       new Set([
         "/api/admin/health/doctor",
+        "/api/admin/health/findings-history",
         "/api/admin/health/clickhouse-capacity",
         "/api/admin/health/visitor-addresses",
       ]),

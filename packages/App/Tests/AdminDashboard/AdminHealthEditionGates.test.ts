@@ -158,6 +158,8 @@ import Queue from "Common/Server/Infrastructure/Queue";
 import Redis from "Common/Server/Infrastructure/Redis";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import InstanceHealthLogService from "Common/Server/Services/InstanceHealthLogService";
+import InstanceHealthCheckRunService from "Common/Server/Services/InstanceHealthCheckRunService";
+import InstanceHealthFindingPeriodService from "Common/Server/Services/InstanceHealthFindingPeriodService";
 import Express, {
   createExpressApp,
   ExpressApplication,
@@ -207,12 +209,14 @@ const ENTERPRISE_ROUTES: Array<string> = [
  * the API reference does not list it (VisitorAddressesRoute.test.ts).
  * /doctor (what is wrong with the installation, #6826) answers a POST too,
  * which takes the cluster key instead, for `npm run doctor` and diagnose.sh
- * (InstallationHealthRoute.test.ts).
+ * (InstallationHealthRoute.test.ts). /findings-history is its record: what
+ * needed attention, and when (#12786).
  */
 const COMMUNITY_ROUTES: Array<string> = [
   "/capacity",
   "/clickhouse-capacity",
   "/doctor",
+  "/findings-history",
   "/instance-health-logs",
   "/migrations",
   "/support-bundle",
@@ -548,6 +552,14 @@ beforeEach(() => {
   });
   jest.spyOn(Queue, "getFailedJobsWithDetails").mockResolvedValue([]);
   jest.spyOn(InstanceHealthLogService, "findBy").mockResolvedValue([] as never);
+  jest
+    .spyOn(InstanceHealthFindingPeriodService, "readPeriods")
+    .mockResolvedValue([]);
+  jest.spyOn(InstanceHealthCheckRunService, "readRuns").mockResolvedValue({
+    samples: [],
+    firstCheckAt: null,
+    lastCheckAt: null,
+  });
 });
 
 afterEach(() => {
@@ -950,6 +962,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "config",
           "configWarnings",
           "doctor",
+          // What needed attention in the last 30 days (#12786, #12796).
+          "doctorHistory",
           "generatedAt",
           "globalProbesBehind",
           "instance",
@@ -1160,6 +1174,8 @@ describe("the master admin API reference matches the routes", () => {
       "/overview": true,
       // What needs attention (#6826): every edition.
       "/doctor": false,
+      // And its record, what needed attention and when (#12786).
+      "/findings-history": false,
       "/queues": true,
       "/queues/{queueName}/failed-jobs": true,
       "/clickhouse-capacity": false,

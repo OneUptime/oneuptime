@@ -11,6 +11,13 @@ disks, the queues, the version, and the server's setup steps such as email and
 probes. These are the same findings `npm run doctor` prints on Docker Compose
 and the Admin Dashboard shows at the top of **OneUptime Health**.
 
+OneUptime's background jobs check them every 5 minutes and keep what they
+find for 90 days. **OneUptime Health > History** in the Admin Dashboard shows
+the last 30 days: when each problem began, when it cleared, and each day's
+share of checks that found nothing to fix. If the last check is more than 15
+minutes old, the page says so: check that the app pods, or the worker pods if
+you run them apart, are running. The script always checks right away.
+
 Then it checks the address people open, the `host` in your values, as the
 doctor does on Docker Compose:
 

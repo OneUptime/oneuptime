@@ -382,6 +382,13 @@ import "./Jobs/SecurityAutomaticResponse/AutomaticResponseSweeps";
 import "./Jobs/InstanceHealth/EvaluateClickhouseCapacity";
 import "./Jobs/InstanceHealth/EvaluateInstanceCapacity";
 
+/*
+ * What needs attention, checked every five minutes on every edition and
+ * kept: the answer OneUptime Health serves, and the history of each
+ * finding (#12786).
+ */
+import "./Jobs/InstanceHealth/RecordFindings";
+
 // Derived / recording-rule metrics.
 import "./Jobs/Metrics/ComputeRecordingRules";
 
