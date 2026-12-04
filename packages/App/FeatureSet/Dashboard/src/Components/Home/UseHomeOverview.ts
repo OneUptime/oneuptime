@@ -5,6 +5,7 @@ import {
   HomeOverviewData,
   HomeProductAttentionSignals,
 } from "./HomeOverviewData";
+import OwnedBy from "Common/Types/BaseDatabase/OwnedBy";
 import ObjectID from "Common/Types/ObjectID";
 import ProductKey from "Common/Types/Product/ProductKey";
 import API from "Common/UI/Utils/API/API";
@@ -44,6 +45,11 @@ import {
  *   again, once what it shows is older than STALE_AFTER_MS, or at once when
  *   something it counts changed meanwhile - once either way. Nothing polls:
  *   a tab nobody reads makes no requests.
+ * - Filtered by owner (#12701), every read - the first, Refresh, one after a
+ *   change - is narrowed to what the Owner chip matches, and the products'
+ *   own open work, which has no owners, is not read. Another filter is
+ *   another page: what was counted for the last one leaves the screen at
+ *   once, and an answer for it that arrives late is dropped.
  */
 
 export const HOME_OVERVIEW_STALE_AFTER_MS: number = 60 * 1000;
@@ -83,13 +89,22 @@ interface LoadOptions {
 const useHomeOverview: (
   projectId: ObjectID | null,
   activeProducts?: ReadonlyArray<ProductKey>,
+  ownedBy?: OwnedBy | null,
 ) => UseHomeOverviewResult = (
   projectId: ObjectID | null,
   activeProducts: ReadonlyArray<ProductKey> = [],
+  ownedBy: OwnedBy | null = null,
 ): UseHomeOverviewResult => {
   const projectIdString: string | null = projectId
     ? projectId.toString()
     : null;
+
+  /*
+   * The owner filter by its VALUE, as the server reads it ("" when Home is
+   * not filtered): a caller that builds the filter again on every render
+   * must not re-fire the batch.
+   */
+  const ownerFilterKey: string = ownedBy ? ownedBy.toString() : "";
 
   /*
    * Keep only the active products that produce Home attention signals, in
@@ -124,6 +139,11 @@ const useHomeOverview: (
   const signalProductsRef: MutableRefObject<Array<ProductKey>> =
     useRef<Array<ProductKey>>(signalProducts);
   signalProductsRef.current = signalProducts;
+  // The owner filter on show: every read narrows itself to it.
+  const ownedByRef: MutableRefObject<OwnedBy | null> = useRef<OwnedBy | null>(
+    ownedBy,
+  );
+  ownedByRef.current = ownedBy;
   // Tracks which product signal set the last batch or side-load already fetched.
   const fetchedSignalKeyRef: MutableRefObject<string> = useRef<string>("");
   const pendingSignalsRef: MutableRefObject<HomeProductAttentionSignals | null> =
@@ -155,7 +175,11 @@ const useHomeOverview: (
       }
 
       try {
-        const productsToQuery: Array<ProductKey> = signalProductsRef.current;
+        const readOwnedBy: OwnedBy | null = ownedByRef.current;
+        // Filtered by owner, the products' open work is not read (it has no owners).
+        const productsToQuery: Array<ProductKey> = readOwnedBy
+          ? []
+          : signalProductsRef.current;
         const productsKeyForRequest: string = productsToQuery.join(",");
         fetchedSignalKeyRef.current = productsKeyForRequest;
         pendingSignalsRef.current = null;
@@ -163,6 +187,7 @@ const useHomeOverview: (
         const reading: Promise<HomeOverviewData> = fetchHomeOverview(
           new ObjectID(projectIdString),
           productsToQuery,
+          readOwnedBy,
         );
         readInFlight.current = reading;
 
@@ -212,7 +237,10 @@ const useHomeOverview: (
   );
 
   useEffect(() => {
-    // A new project: nothing of the last one may stay on screen.
+    /*
+     * A new project, or another owner filter: nothing counted for the last
+     * one may stay on screen.
+     */
     setData(null);
     hasData.current = false;
     setLoadedAt(null);
@@ -237,8 +265,9 @@ const useHomeOverview: (
     /*
      * Keyed on the id's string VALUE, not the ObjectID instance: a caller
      * that builds the id again on every render must not re-fire the batch.
+     * The owner filter likewise.
      */
-  }, [projectIdString]);
+  }, [projectIdString, ownerFilterKey]);
 
   /*
    * When ProjectProducts finishes loading after Home mounted and discovers
@@ -249,6 +278,8 @@ const useHomeOverview: (
   useEffect(() => {
     if (
       !projectIdString ||
+      // Filtered by owner, the products' open work is not shown.
+      ownerFilterKey ||
       !signalProductsKey ||
       signalProductsKey === fetchedSignalKeyRef.current
     ) {
@@ -281,7 +312,7 @@ const useHomeOverview: (
     return () => {
       isCurrent = false;
     };
-  }, [projectIdString, signalProductsKey]);
+  }, [projectIdString, signalProductsKey, ownerFilterKey]);
 
   /*
    * A change to what the batch counts: read it again, quietly. A read

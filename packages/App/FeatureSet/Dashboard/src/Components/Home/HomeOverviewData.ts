@@ -9,6 +9,8 @@ import IncidentStateUtil from "../../Utils/IncidentState";
 import ScheduledMaintenanceStateUtil from "../../Utils/ScheduledMaintenanceState";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
+import OwnedBy, { OWNED_BY_QUERY_KEY } from "Common/Types/BaseDatabase/OwnedBy";
+import Query from "Common/Types/BaseDatabase/Query";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
@@ -52,6 +54,14 @@ import SecurityPlaybookRunStatus from "Common/Types/SecurityPlaybook/SecurityPla
  * the ModelListCache the side menu and header share) and chains its list off
  * them. Nothing in fetchHomeOverview awaits a state list itself: the monitor
  * and SLO reads go out at once, next to those three chains, not behind them.
+ *
+ * Filtered by owner (#12701), each read of a kind with owners - incidents,
+ * alerts, monitors, maintenance and SLOs - carries the Owner chip's filter,
+ * and the server answers it inside that same query (OwnedBy): the same
+ * requests, each narrowed to what the chip matches, and held to every
+ * permission the unfiltered read is held to and to a read of the owner
+ * tables. The filter only ever narrows a read; it never shows a record the
+ * reader could not see without it.
  */
 
 // How many rows of each kind the attention list shows before "View all".
@@ -129,6 +139,24 @@ export interface HomeCounts {
   totalSlos: number;
 }
 
+/*
+ * The Owner chip's filter as a read's query adds it: under "owners", or
+ * nothing when Home is not filtered. The same key every list's chip writes
+ * (OwnerFacetQuery), so Home's numbers and the lists they open count one set
+ * of records.
+ */
+export const getOwnedByQuery: <TModel extends BaseModel>(
+  ownedBy: OwnedBy | null | undefined,
+) => Query<TModel> = <TModel extends BaseModel>(
+  ownedBy: OwnedBy | null | undefined,
+): Query<TModel> => {
+  if (!ownedBy) {
+    return {} as Query<TModel>;
+  }
+
+  return { [OWNED_BY_QUERY_KEY]: ownedBy } as unknown as Query<TModel>;
+};
+
 type EmptyListFunction = <TModel>() => HomeList<TModel>;
 
 const emptyList: EmptyListFunction = <TModel>(): HomeList<TModel> => {
@@ -171,8 +199,10 @@ const idsOfStates: IdsOfStatesFunction = (
  */
 export const fetchActiveIncidents: (
   projectId: ObjectID,
+  ownedBy?: OwnedBy | null,
 ) => Promise<HomeList<Incident>> = async (
   projectId: ObjectID,
+  ownedBy: OwnedBy | null = null,
 ): Promise<HomeList<Incident>> => {
   const unresolvedIncidentStates: Array<IncidentState> =
     await IncidentStateUtil.getUnresolvedIncidentStates(projectId);
@@ -190,6 +220,7 @@ export const fetchActiveIncidents: (
         currentIncidentStateId: new Includes(
           idsOfStates(unresolvedIncidentStates),
         ),
+        ...getOwnedByQuery<Incident>(ownedBy),
       },
       select: {
         _id: true,
@@ -222,8 +253,10 @@ export const fetchActiveIncidents: (
 // Open alerts, the same way: above the resolved state, newest first.
 export const fetchActiveAlerts: (
   projectId: ObjectID,
+  ownedBy?: OwnedBy | null,
 ) => Promise<HomeList<Alert>> = async (
   projectId: ObjectID,
+  ownedBy: OwnedBy | null = null,
 ): Promise<HomeList<Alert>> => {
   const unresolvedAlertStates: Array<AlertState> =
     await AlertStateUtil.getUnresolvedAlertStates(projectId);
@@ -238,6 +271,7 @@ export const fetchActiveAlerts: (
       query: {
         projectId: projectId,
         currentAlertStateId: new Includes(idsOfStates(unresolvedAlertStates)),
+        ...getOwnedByQuery<Alert>(ownedBy),
       },
       select: {
         _id: true,
@@ -274,8 +308,10 @@ export const fetchActiveAlerts: (
  */
 export const fetchNotOperationalMonitors: (
   projectId: ObjectID,
+  ownedBy?: OwnedBy | null,
 ) => Promise<HomeList<Monitor>> = async (
   projectId: ObjectID,
+  ownedBy: OwnedBy | null = null,
 ): Promise<HomeList<Monitor>> => {
   return toHomeList<Monitor>(
     await ModelAPI.getList<Monitor>({
@@ -283,6 +319,7 @@ export const fetchNotOperationalMonitors: (
       query: {
         projectId: projectId,
         ...NotOperationalMonitorQuery.getQuery(projectId),
+        ...getOwnedByQuery<Monitor>(ownedBy),
       },
       select: {
         _id: true,
@@ -312,8 +349,10 @@ export const fetchNotOperationalMonitors: (
  */
 export const fetchOngoingMaintenance: (
   projectId: ObjectID,
+  ownedBy?: OwnedBy | null,
 ) => Promise<HomeList<ScheduledMaintenance>> = async (
   projectId: ObjectID,
+  ownedBy: OwnedBy | null = null,
 ): Promise<HomeList<ScheduledMaintenance>> => {
   const inProgressStates: Array<ScheduledMaintenanceState> =
     await ScheduledMaintenanceStateUtil.getInProgressScheduledMaintenanceStates(
@@ -332,6 +371,7 @@ export const fetchOngoingMaintenance: (
         currentScheduledMaintenanceStateId: new Includes(
           idsOfStates(inProgressStates),
         ),
+        ...getOwnedByQuery<ScheduledMaintenance>(ownedBy),
       },
       select: {
         _id: true,
@@ -367,8 +407,10 @@ export const fetchOngoingMaintenance: (
  */
 export const fetchSlosNeedingAttention: (
   projectId: ObjectID,
+  ownedBy?: OwnedBy | null,
 ) => Promise<HomeList<ServiceLevelObjective>> = async (
   projectId: ObjectID,
+  ownedBy: OwnedBy | null = null,
 ): Promise<HomeList<ServiceLevelObjective>> => {
   return toHomeList<ServiceLevelObjective>(
     await ModelAPI.getList<ServiceLevelObjective>({
@@ -378,6 +420,7 @@ export const fetchSlosNeedingAttention: (
         isEnabled: true,
         isArchived: false,
         sloStatus: new Includes([...SLO_STATUSES_AT_RISK]),
+        ...getOwnedByQuery<ServiceLevelObjective>(ownedBy),
       },
       select: {
         _id: true,
@@ -677,12 +720,22 @@ export const fetchProductAttentionSignals: (
   };
 };
 
+/*
+ * The batch, for the whole project or - `ownedBy` - for what the Owner chip
+ * matches (#12701). Filtered, the five kinds with owners are read narrowed
+ * to it, and the products' own open work is not read at all: a security
+ * case, a playbook run, a data issue, an exception and an AI insight have no
+ * owners, so none of them is anyone's in particular. The two totals stay the
+ * project's: they say whether the project has monitors and SLOs at all.
+ */
 export const fetchHomeOverview: (
   projectId: ObjectID,
   activeProducts?: ReadonlyArray<ProductKey>,
+  ownedBy?: OwnedBy | null,
 ) => Promise<HomeOverviewData> = async (
   projectId: ObjectID,
   activeProducts: ReadonlyArray<ProductKey> = [],
+  ownedBy: OwnedBy | null = null,
 ): Promise<HomeOverviewData> => {
   const [
     activeIncidents,
@@ -703,11 +756,11 @@ export const fetchHomeOverview: (
     number,
     HomeProductAttentionSignals,
   ] = await Promise.all([
-    fetchActiveIncidents(projectId),
-    fetchActiveAlerts(projectId),
-    fetchNotOperationalMonitors(projectId),
-    fetchOngoingMaintenance(projectId),
-    fetchSlosNeedingAttention(projectId),
+    fetchActiveIncidents(projectId, ownedBy),
+    fetchActiveAlerts(projectId, ownedBy),
+    fetchNotOperationalMonitors(projectId, ownedBy),
+    fetchOngoingMaintenance(projectId, ownedBy),
+    fetchSlosNeedingAttention(projectId, ownedBy),
     /*
      * The two totals tell "nothing is wrong" apart from "nothing is set up".
      * They ride in the same batch, so a new project pays for them in
@@ -731,7 +784,7 @@ export const fetchHomeOverview: (
         isArchived: false,
       },
     }),
-    fetchProductAttentionSignals(projectId, activeProducts),
+    fetchProductAttentionSignals(projectId, ownedBy ? [] : activeProducts),
   ]);
 
   return {

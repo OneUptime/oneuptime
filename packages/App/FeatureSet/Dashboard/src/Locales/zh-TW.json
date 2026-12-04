@@ -68948,5 +68948,11 @@
   "Add both records, then click Check now. As soon as the TXT record is found, we add this domain and check its CNAME record. After that we keep checking it every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that.": "新增這兩筆記錄，然後按一下「立即檢查」。一找到 TXT 記錄，我們就會新增此網域並檢查它的 CNAME 記錄。此後，我們會在第一個小時內每 15 分鐘檢查一次，第一天內每小時一次，前 30 天內每天一次，之後每週一次。",
   "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Added it already? Click Check now.": "我們會在第一個小時內每 15 分鐘檢查一次此記錄，第一天內每小時一次，前 30 天內每天一次，之後每週一次。已經新增了嗎？請按一下「立即檢查」。",
   "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we issue a free SSL certificate for this domain. Added it already? Click Check now.": "我們會在第一個小時內每 15 分鐘檢查一次此記錄，第一天內每小時一次，前 30 天內每天一次，之後每週一次。一旦生效，就會為此網域核發免費的 SSL 憑證。已經新增了嗎？請按一下「立即檢查」。",
-  "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we serve this domain with the certificate you uploaded. Added it already? Click Check now.": "我們會在第一個小時內每 15 分鐘檢查一次此記錄，第一天內每小時一次，前 30 天內每天一次，之後每週一次。一旦生效，就會使用您上傳的憑證提供此網域。已經新增了嗎？請按一下「立即檢查」。"
+  "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we serve this domain with the certificate you uploaded. Added it already? Click Check now.": "我們會在第一個小時內每 15 分鐘檢查一次此記錄，第一天內每小時一次，前 30 天內每天一次，之後每週一次。一旦生效，就會使用您上傳的憑證提供此網域。已經新增了嗎？請按一下「立即檢查」。",
+  "Anything the filter leaves out is not listed here.": "被篩選器排除的內容不會在此列出。",
+  "Clear the filter to see the whole project.": "清除篩選器即可檢視整個專案。",
+  "Counting only what matches the owner filter.": "僅計算符合擁有者篩選器的內容。",
+  "Nothing open matches the owner filter": "沒有符合擁有者篩選器的未解決事項",
+  "The next scheduled maintenance windows that match the owner filter, soonest first.": "符合擁有者篩選器的接下來的排定維護時段，最早開始的在前。",
+  "What is open right now that matches the owner filter, most urgent first. Open a row to respond.": "目前符合擁有者篩選器的所有未解決問題，最緊急的在前。開啟任一列即可處理。"
 }
