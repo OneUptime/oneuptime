@@ -18,7 +18,12 @@ import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObje
 import Query from "Common/Types/BaseDatabase/Query";
 import { Gray500 } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
+import {
+  CountByGroupRow,
+  CountByGroupValue,
+} from "Common/Types/Database/CountByGroup";
 import IconProp from "Common/Types/Icon/IconProp";
+import ObjectID from "Common/Types/ObjectID";
 import SloStatus from "Common/Types/ServiceLevelObjective/SloStatus";
 import {
   getSloDeploymentGateColor,
@@ -368,6 +373,92 @@ export const getSloStatusSummaryTileQuery: GetSloStatusSummaryTileQueryFunction 
 
     return query;
   };
+
+/*
+ * THE STRIP'S SEVEN NUMBERS IN ONE READ (#12442).
+ *
+ * Each tile asked a count of its own: seven counts of the project's live
+ * SLOs with the same filters, asked again with every read of the list
+ * below - every 5 s while SLOs changed. The strip asks one grouped count
+ * instead, of the live SLOs by whether they are turned on and by status,
+ * and works each tile's number out of the groups
+ * (countSloStatusSummaryTiles), as its own count
+ * (getSloStatusSummaryTileQuery) counted it.
+ */
+export const SLO_STATUS_SUMMARY_GROUP_BY: Array<"isEnabled" | "sloStatus"> = [
+  "isEnabled",
+  "sloStatus",
+];
+
+/*
+ * How often the strip reads again while SLOs change: at most once in this
+ * long, however many change (useLiveRefresh). The first change after a
+ * quiet spell shows at once.
+ */
+export const SLO_STATUS_SUMMARY_MIN_INTERVAL_IN_MS: number = 30 * 1000;
+
+// The SLOs the strip counts: the project's live ones. Each tile is a part of them.
+export type GetSloStatusSummaryQueryFunction = (
+  projectId: ObjectID,
+) => Query<ServiceLevelObjective>;
+
+export const getSloStatusSummaryQuery: GetSloStatusSummaryQueryFunction = (
+  projectId: ObjectID,
+): Query<ServiceLevelObjective> => {
+  return {
+    ...getSloListBaseQuery(),
+    projectId: projectId,
+  };
+};
+
+export type SloStatusSummaryCounts = Record<SloStatusSummaryTileKey, number>;
+
+/*
+ * Whether the SLOs of a group are the tile's, as the tile's own count reads
+ * them: turned on or off as the tile says, and in its status - any status,
+ * for Disabled.
+ */
+const isGroupOfTile: (
+  tile: SloStatusSummaryTile,
+  values: Record<string, CountByGroupValue>,
+) => boolean = (
+  tile: SloStatusSummaryTile,
+  values: Record<string, CountByGroupValue>,
+): boolean => {
+  if (values["isEnabled"] !== tile.isEnabled) {
+    return false;
+  }
+
+  return tile.sloStatus === null || values["sloStatus"] === tile.sloStatus;
+};
+
+/*
+ * Each tile's number, out of the live SLOs counted by whether they are
+ * turned on and by status (SLO_STATUS_SUMMARY_GROUP_BY). An SLO turned on
+ * with no status yet, or one no tile names, is in none of them, as no
+ * tile's count counted it.
+ */
+export type CountSloStatusSummaryTilesFunction = (
+  groups: ReadonlyArray<CountByGroupRow>,
+) => SloStatusSummaryCounts;
+
+export const countSloStatusSummaryTiles: CountSloStatusSummaryTilesFunction = (
+  groups: ReadonlyArray<CountByGroupRow>,
+): SloStatusSummaryCounts => {
+  const counts: SloStatusSummaryCounts = {} as SloStatusSummaryCounts;
+
+  for (const tile of SLO_STATUS_SUMMARY_TILES) {
+    counts[tile.key] = 0;
+
+    for (const group of groups) {
+      if (isGroupOfTile(tile, group.values)) {
+        counts[tile.key] += group.count;
+      }
+    }
+  }
+
+  return counts;
+};
 
 /*
  * The chips that produce exactly the rows the tile counts. Both chips are

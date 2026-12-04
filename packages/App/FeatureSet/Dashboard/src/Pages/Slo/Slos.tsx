@@ -64,14 +64,7 @@ import LabelsElement from "Common/UI/Components/Label/Labels";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
-import React, {
-  Fragment,
-  FunctionComponent,
-  MutableRefObject,
-  ReactElement,
-  useRef,
-  useState,
-} from "react";
+import React, { Fragment, FunctionComponent, ReactElement } from "react";
 import {
   getGlobalTranslator,
   translatePlural,
@@ -543,9 +536,6 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
     });
   };
 
-  const [summaryRefreshCount, setSummaryRefreshCount] = useState<number>(0);
-  const hasFetchedTableRef: MutableRefObject<boolean> = useRef<boolean>(false);
-
   return (
     <Fragment>
       <SloStatusSummaryCards
@@ -553,7 +543,13 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
         facetSelections={facetSelections}
         facetOperators={facetOperators}
         onTileClick={onSummaryTileClick}
-        refreshToken={summaryRefreshCount.toString()}
+        /*
+         * Read again when the page's list starts over for its first SLO. As
+         * SLOs change it reads again on its own, at most every 30 s, and a
+         * change made from the list reads it at once: not with the table's
+         * reads below (#12442).
+         */
+        refreshToken={firstRun.refreshToken}
       />
       <ModelTable<ServiceLevelObjective>
         modelType={ServiceLevelObjective}
@@ -573,21 +569,6 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
         emptyState={firstRun.getEmptyState(facetEmptyState)}
         onFetchSuccess={(data: Array<ServiceLevelObjective>) => {
           onResourcesFetched(data);
-
-          /*
-           * The strip's counts move when statuses or the set of live SLOs do
-           * - a bulk archive, the Refresh button picking up the worker's
-           * latest evaluation - and each of those ends in a table refetch.
-           * So every refetch after the first load (which the strip's own
-           * mount already counted) asks it to recount.
-           */
-          if (hasFetchedTableRef.current) {
-            setSummaryRefreshCount((count: number): number => {
-              return count + 1;
-            });
-          }
-
-          hasFetchedTableRef.current = true;
         }}
         isDeleteable={true}
         getDeleteConfirmation={usedBy.getDeleteConfirmation}

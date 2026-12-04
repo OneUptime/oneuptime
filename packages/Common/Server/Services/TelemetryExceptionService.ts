@@ -338,6 +338,26 @@ export class Service extends ProjectReferencesService<Model> {
     return super.countBy(countBy);
   }
 
+  /*
+   * A grouped count of exception groups (the Error Class facet's numbers,
+   * #12442) reads what a list and a count of them read: the same rewrite as
+   * the two above, which ParallelListCountReadHooksGuard holds alike.
+   */
+  protected override async narrowGroupedCountQuery(
+    query: Query<Model>,
+    props: DatabaseCommonInteractionProps,
+  ): Promise<Query<Model>> {
+    return await this.addExceptionScope(
+      Service.hideMergedExceptions(
+        await this.withMergedFingerprintAliases(
+          await Service.bindHashedAddressSearch(query, props),
+        ),
+      ),
+      props,
+      DatabaseRequestType.Read,
+    );
+  }
+
   // A read's message search, bound to the project's IP Address tokens (#10418).
   private static async bindHashedAddressSearch<TQuery>(
     query: TQuery,
