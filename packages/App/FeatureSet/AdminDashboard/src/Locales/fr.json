@@ -4275,6 +4275,7 @@
   "Out of date: the last backup finished on {{time}}, more than a week ago.": "Pas à jour : la dernière sauvegarde s'est terminée le {{time}}, il y a plus d'une semaine.",
   "Backed up with npm run backup.": "Sauvegardé avec npm run backup.",
   "npm run backup did not finish a backup. Run it on the server to see why.": "npm run backup n'a terminé aucune sauvegarde. Lancez-le sur le serveur pour voir pourquoi.",
+  "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.": "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.",
   "Send test push": "Envoyer une notification push de test",
   "The test push was accepted for {{to}}. If it does not show, look at the notification settings of that phone or browser.": "La notification push de test a été acceptée pour {{to}}. Si elle ne s'affiche pas, regardez les paramètres de notification de ce téléphone ou de ce navigateur.",
   "None of your devices took the test push: {{reason}}": "Aucun de vos appareils n'a reçu la notification push de test : {{reason}}",

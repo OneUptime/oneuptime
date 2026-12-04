@@ -4,7 +4,9 @@ import path from "path";
 import {
   BACKUP_SCRIPT_RUN_PATH,
   BACKUP_SCRIPT_RUN_URL_PATH,
+  BackupScriptClickhouseOutcome,
   BackupScriptRun,
+  isBackupScriptClickhouseFailed,
   readBackupScriptCheckIn,
   readBackupScriptRun,
   toBackupScriptRun,
@@ -120,6 +122,137 @@ describe("what the server keeps", () => {
         sizeInBytes: 99,
       }),
     ).toEqual({ succeeded: false, at: NOW.toISOString(), sizeInBytes: null });
+  });
+});
+
+/*
+ * #12910: `succeeded` is pg_dump's alone, and a run that was asked to back
+ * up ClickHouse says how that went beside it: ok, failed or skipped. A
+ * script from before it said so leaves it out, and its runs read as before.
+ */
+describe("how the ClickHouse part went", () => {
+  test("ok, failed and skipped are kept beside pg_dump's outcome", () => {
+    for (const clickhouse of Object.values(BackupScriptClickhouseOutcome)) {
+      expect(
+        readBackupScriptCheckIn({
+          succeeded: true,
+          sizeInBytes: 4096,
+          clickhouse: clickhouse,
+        }),
+      ).toEqual({ succeeded: true, sizeInBytes: 4096, clickhouse: clickhouse });
+    }
+
+    expect(Object.values(BackupScriptClickhouseOutcome).sort()).toEqual(
+      ["failed", "ok", "skipped"].sort(),
+    );
+  });
+
+  test("anything else is left out, as an older script leaves it out", () => {
+    for (const clickhouse of [undefined, null, "", "FAILED", true, 1, {}]) {
+      const checkIn: unknown = readBackupScriptCheckIn({
+        succeeded: true,
+        sizeInBytes: 1,
+        clickhouse: clickhouse,
+      });
+
+      expect(Object.keys(checkIn as Record<string, unknown>).sort()).toEqual(
+        ["sizeInBytes", "succeeded"].sort(),
+      );
+    }
+  });
+
+  test("the server keeps it, and reads it back whole", () => {
+    const run: BackupScriptRun = toBackupScriptRun({
+      checkIn: {
+        succeeded: true,
+        sizeInBytes: 10,
+        clickhouse: BackupScriptClickhouseOutcome.Failed,
+      },
+      now: NOW,
+    });
+
+    expect(run).toEqual({
+      at: NOW.toISOString(),
+      succeeded: true,
+      sizeInBytes: 10,
+      clickhouse: "failed",
+    });
+    expect(readBackupScriptRun(JSON.parse(JSON.stringify(run)))).toEqual(run);
+    // A damaged value reads as a run that never said, not as a failure.
+    expect(readBackupScriptRun({ ...run, clickhouse: "broken" })).toEqual({
+      at: NOW.toISOString(),
+      succeeded: true,
+      sizeInBytes: 10,
+    });
+  });
+
+  test("a run kept before it said how ClickHouse went reads as before", () => {
+    const run: BackupScriptRun | null = readBackupScriptRun({
+      at: NOW.toISOString(),
+      succeeded: true,
+      sizeInBytes: 10,
+    });
+
+    expect(run).toEqual({
+      at: NOW.toISOString(),
+      succeeded: true,
+      sizeInBytes: 10,
+    });
+    expect(isBackupScriptClickhouseFailed(run as BackupScriptRun)).toBe(false);
+  });
+
+  test("failed ClickHouse counts only when PostgreSQL was backed up: a failed pg_dump is the failure", () => {
+    const at: string = NOW.toISOString();
+
+    expect(
+      isBackupScriptClickhouseFailed({
+        at: at,
+        succeeded: true,
+        sizeInBytes: 10,
+        clickhouse: BackupScriptClickhouseOutcome.Failed,
+      }),
+    ).toBe(true);
+
+    for (const clickhouse of [
+      BackupScriptClickhouseOutcome.Ok,
+      BackupScriptClickhouseOutcome.Skipped,
+      undefined,
+    ]) {
+      expect(
+        isBackupScriptClickhouseFailed({
+          at: at,
+          succeeded: true,
+          sizeInBytes: 10,
+          clickhouse: clickhouse,
+        }),
+      ).toBe(false);
+    }
+
+    expect(
+      isBackupScriptClickhouseFailed({
+        at: at,
+        succeeded: false,
+        sizeInBytes: null,
+        clickhouse: BackupScriptClickhouseOutcome.Failed,
+      }),
+    ).toBe(false);
+  });
+
+  test("the script sends the same three words", () => {
+    const tool: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../..",
+        "Scripts/Install/BackupScriptRun.js",
+      ),
+      "utf8",
+    );
+
+    expect(tool).toContain(
+      `const CLICKHOUSE_OUTCOMES = ${JSON.stringify(
+        Object.values(BackupScriptClickhouseOutcome),
+      ).replace(/,/g, ", ")};`,
+    );
   });
 });
 

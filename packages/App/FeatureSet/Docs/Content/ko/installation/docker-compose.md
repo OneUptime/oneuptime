@@ -460,6 +460,8 @@ ClickHouse는 텔레메트리를 Docker 볼륨 `oneuptime_clickhouse`에 보관�
 - **소규모 인스턴스**: `--with-clickhouse` 옵션을 전달하여(`npm run backup -- --with-clickhouse` 또는 `config.env`에 `BACKUP_CLICKHOUSE=true` 설정) 각 ClickHouse 테이블을 `Backups/clickhouse-<day>/`로 내보냅니다.
 - **대용량 텔레메트리(네이티브 `BACKUP DATABASE`)**: `config.env`의 `CLICKHOUSE_BACKUP_DESTINATION`을 `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` 또는 `Disk('backups', 'clickhouse-{DAY}')` 같은 ClickHouse 백업 대상으로 설정하고 `npm run backup -- --clickhouse-native-backup`을 실행합니다(또는 `CLICKHOUSE_NATIVE_BACKUP=true` 설정). ClickHouse가 stdout으로 행을 스트리밍하지 않고 객체 스토리지나 백업 디스크에 직접 기록하며 `{DAY}`와 `{TIMESTAMP}` 자리 표시자는 자동으로 치환됩니다.
 
+When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.
+
 PostgreSQL을 복원하려면 PostgreSQL을 실행 상태로 두고 `config.env`에서 `DATABASE_RESTORE_*` 값을 설정한 뒤(`DATABASE_RESTORE_PASSWORD`를 비워 두면 `DATABASE_PASSWORD`를 재사용합니다) `DATABASE_RESTORE_FILENAME`을 복원할 백업(예: `db-31.backup`)으로 설정하세요. 그런 다음 `npm run restore`(또는 `bash restore.sh`)를 실행합니다. 복원 대상 데이터베이스는 이미 있어야 하며, 실행 중인 설치라면 이미 있습니다.
 
 > [!CAUTION]

@@ -460,6 +460,8 @@ ClickHouse はテレメトリを Docker ボリューム `oneuptime_clickhouse` �
 - **小規模インスタンス**: `--with-clickhouse` を渡して（`npm run backup -- --with-clickhouse`、または `config.env` に `BACKUP_CLICKHOUSE=true` を設定）、各 ClickHouse テーブルを `Backups/clickhouse-<day>/` へエクスポートします。
 - **大規模テレメトリ（ネイティブ `BACKUP DATABASE`）**: `config.env` の `CLICKHOUSE_BACKUP_DESTINATION` に `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` や `Disk('backups', 'clickhouse-{DAY}')` などの ClickHouse バックアップ先を設定し、`npm run backup -- --clickhouse-native-backup` を実行します（または `CLICKHOUSE_NATIVE_BACKUP=true` を設定します）。ClickHouse は stdout 経由で行を流さずにオブジェクトストレージやバックアップディスクへ直接書き込み、`{DAY}` と `{TIMESTAMP}` のプレースホルダーを自動的に展開します。
 
+When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.
+
 PostgreSQL を復元するには、PostgreSQL を起動したまま `config.env` で `DATABASE_RESTORE_*` を設定し（`DATABASE_RESTORE_PASSWORD` を空のままにすると `DATABASE_PASSWORD` が使われます）、`DATABASE_RESTORE_FILENAME` に復元するバックアップ（例: `db-31.backup`）を設定します。続いて `npm run restore`（または `bash restore.sh`）を実行します。復元先のデータベースはすでに存在している必要があります。稼働中のインストールであれば存在します。
 
 > [!CAUTION]

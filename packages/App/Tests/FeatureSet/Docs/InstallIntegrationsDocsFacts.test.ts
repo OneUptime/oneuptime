@@ -45,6 +45,7 @@ import NotFoundException from "Common/Types/Exception/NotFoundException";
 import Permission, { PermissionProps } from "Common/Types/Permission";
 import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS } from "Common/Types/Telemetry/TelemetryRetentionConfig";
+import { SERVER_SETUP_BACKUP_SCRIPT_WORDS } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import MicrosoftTeamsCloudUtil, {
   MICROSOFT_TEAMS_CLOUD_HOSTS,
@@ -2247,13 +2248,32 @@ describe("Docker Compose, against the compose files and scripts", () => {
     const backup: string = readSource("backup");
 
     expect(backup).toContain(
-      'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" || true',
+      'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" --clickhouse="$CLICKHOUSE_OUTCOME" || true',
     );
     expect(backup).toContain('exit "$BACKUP_EXIT"');
     expect(backup).toContain("BACKUP_EXIT=1");
 
     expect(page).toContain(
       "Each run tells OneUptime how it went, so Server Setup in the Admin Dashboard shows when the last backup finished, and says so when a backup failed or the last one is more than a week old. A run whose dump failed says so and ends with an error, so a cron job can tell.",
+    );
+  });
+
+  /*
+   * #12910: a run asked to back up ClickHouse tells OneUptime how that part
+   * went, and Server Setup calls a failed one failing, as the page says.
+   */
+  it("a run whose ClickHouse part failed ends with an error, and Server Setup says ClickHouse failed", () => {
+    const backup: string = readSource("backup");
+
+    expect(backup).toContain('CLICKHOUSE_OUTCOME="failed"');
+    expect(backup).toContain('CLICKHOUSE_OUTCOME="ok"');
+    expect(backup).toContain('CLICKHOUSE_OUTCOME="skipped"');
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseFailed).toContain(
+      "PostgreSQL was backed up, but the ClickHouse backup failed.",
+    );
+
+    expect(page).toContain(
+      "When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.",
     );
   });
 

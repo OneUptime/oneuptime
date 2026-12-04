@@ -460,6 +460,8 @@ O ClickHouse guarda sua telemetria no volume do Docker `oneuptime_clickhouse`. P
 - **Instâncias pequenas**: passe `--with-clickhouse` (`npm run backup -- --with-clickhouse`, ou defina `BACKUP_CLICKHOUSE=true` em `config.env`) para exportar cada tabela do ClickHouse para `Backups/clickhouse-<day>/`.
 - **Grandes volumes de telemetria (`BACKUP DATABASE` nativo)**: defina `CLICKHOUSE_BACKUP_DESTINATION` em `config.env` para um destino de backup do ClickHouse como `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` ou `Disk('backups', 'clickhouse-{DAY}')`, e execute `npm run backup -- --clickhouse-native-backup` (ou defina `CLICKHOUSE_NATIVE_BACKUP=true`). O ClickHouse grava diretamente no armazenamento de objetos ou no disco de backup sem transmitir linhas via stdout; os marcadores `{DAY}` e `{TIMESTAMP}` são expandidos automaticamente.
 
+When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.
+
 Para restaurar o PostgreSQL, mantenha o PostgreSQL em execução, configure `DATABASE_RESTORE_*` no `config.env` (deixar `DATABASE_RESTORE_PASSWORD` vazio reutiliza `DATABASE_PASSWORD`) e defina `DATABASE_RESTORE_FILENAME` com o backup a restaurar, por exemplo `db-31.backup`. Depois execute `npm run restore` (ou `bash restore.sh`). O banco de dados de destino já precisa existir; em uma instalação em funcionamento, ele existe.
 
 > [!CAUTION]

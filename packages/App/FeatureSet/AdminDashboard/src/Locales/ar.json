@@ -4275,6 +4275,7 @@
   "Out of date: the last backup finished on {{time}}, more than a week ago.": "قديم: انتهى آخر نسخ احتياطي في {{time}}، قبل أكثر من أسبوع.",
   "Backed up with npm run backup.": "يُنسخ احتياطيًا باستخدام npm run backup.",
   "npm run backup did not finish a backup. Run it on the server to see why.": "لم يُكمل npm run backup أي نسخة احتياطية. شغّله على الخادم لمعرفة السبب.",
+  "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.": "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.",
   "Send test push": "إرسال إشعار فوري اختباري",
   "The test push was accepted for {{to}}. If it does not show, look at the notification settings of that phone or browser.": "قُبل الإشعار الفوري الاختباري إلى {{to}}. إن لم يظهر، فراجع إعدادات الإشعارات في ذلك الهاتف أو المتصفح.",
   "None of your devices took the test push: {{reason}}": "لم يستلم أي من أجهزتك الإشعار الفوري الاختباري: {{reason}}",

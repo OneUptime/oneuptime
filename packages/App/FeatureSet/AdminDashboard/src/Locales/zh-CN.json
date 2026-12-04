@@ -4275,6 +4275,7 @@
   "Out of date: the last backup finished on {{time}}, more than a week ago.": "已过时：上一次备份于 {{time}} 完成，已超过一周。",
   "Backed up with npm run backup.": "使用 npm run backup 备份。",
   "npm run backup did not finish a backup. Run it on the server to see why.": "npm run backup 没有完成任何备份。请在服务器上运行它查看原因。",
+  "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.": "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.",
   "Send test push": "发送测试推送",
   "The test push was accepted for {{to}}. If it does not show, look at the notification settings of that phone or browser.": "发往 {{to}} 的测试推送已被接收。如果没有显示，请查看该手机或浏览器的通知设置。",
   "None of your devices took the test push: {{reason}}": "你的设备都没有收到测试推送：{{reason}}",

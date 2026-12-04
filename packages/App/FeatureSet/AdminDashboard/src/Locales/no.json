@@ -4275,6 +4275,7 @@
   "Out of date: the last backup finished on {{time}}, more than a week ago.": "Utdatert: Den siste sikkerhetskopien ble ferdig {{time}}, for mer enn en uke siden.",
   "Backed up with npm run backup.": "Sikkerhetskopieres med npm run backup.",
   "npm run backup did not finish a backup. Run it on the server to see why.": "npm run backup fullførte ingen sikkerhetskopi. Kjør den på serveren for å se hvorfor.",
+  "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.": "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.",
   "Send test push": "Send test-push",
   "The test push was accepted for {{to}}. If it does not show, look at the notification settings of that phone or browser.": "Test-pushen ble tatt imot for {{to}}. Vises den ikke, se i varslingsinnstillingene på den telefonen eller nettleseren.",
   "None of your devices took the test push: {{reason}}": "Ingen av enhetene dine tok imot test-pushen: {{reason}}",

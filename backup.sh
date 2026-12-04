@@ -134,7 +134,14 @@ fi
 
 # Optional ClickHouse analytics backup (--with-clickhouse, BACKUP_CLICKHOUSE=true,
 # or --clickhouse-native-backup / CLICKHOUSE_NATIVE_BACKUP=true).
+#
+# CLICKHOUSE_OUTCOME is what the server is told of it (#12910): ok, failed,
+# or skipped when it was not asked for or PostgreSQL failed first. It used to
+# change the exit status alone, so Server Setup said "Backed up with npm run
+# backup." while every ClickHouse backup failed.
+CLICKHOUSE_OUTCOME="skipped"
 if [ "$BACKUP_EXIT" -eq 0 ] && [ "$WITH_CLICKHOUSE" = "true" ]; then
+    CLICKHOUSE_OUTCOME="failed"
     CLICKHOUSE_DAY="${BACKUP_FILE_NAME#db-}"
     CLICKHOUSE_DAY="${CLICKHOUSE_DAY%.backup}"
     CLICKHOUSE_DB="${CLICKHOUSE_DATABASE:-oneuptime}"
@@ -164,6 +171,7 @@ if [ "$BACKUP_EXIT" -eq 0 ] && [ "$WITH_CLICKHOUSE" = "true" ]; then
                 --query="BACKUP DATABASE \`$CLICKHOUSE_DB\` TO $RESOLVED_CH_DEST" || CH_STATUS=$?
 
             if [ "$CH_STATUS" -eq 0 ]; then
+                CLICKHOUSE_OUTCOME="ok"
                 echo "ClickHouse native backup completed successfully (${CH_DEST_ENGINE})."
             else
                 echo "ClickHouse native backup failed with exit code $CH_STATUS." >&2
@@ -198,6 +206,7 @@ if [ "$BACKUP_EXIT" -eq 0 ] && [ "$WITH_CLICKHOUSE" = "true" ]; then
             done
 
             if [ "$CH_STATUS" -eq 0 ]; then
+                CLICKHOUSE_OUTCOME="ok"
                 echo "ClickHouse backup completed successfully: $CLICKHOUSE_DIR"
             else
                 echo "ClickHouse backup failed with exit code $CH_STATUS."
@@ -211,7 +220,7 @@ fi
 # server's backups rather than asking (Scripts/Install/BackupScriptRun.js).
 # It never changes the backup or this script's exit status.
 if command -v node >/dev/null 2>&1; then
-    node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" || true
+    node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" --clickhouse="$CLICKHOUSE_OUTCOME" || true
 else
     echo "OneUptime was not told about this backup: Node.js is not installed on this server."
 fi

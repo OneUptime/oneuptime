@@ -33,6 +33,7 @@ import ServerSetUpProblem, {
   ServerSetUpProblemWords,
 } from "../../../Types/ServerSending/ServerSetUpProblem";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
+import { BackupScriptClickhouseOutcome } from "../../../Types/Backup/BackupScriptRun";
 import { seededRandom, SeededRandom } from "../../Helpers/SeededRandom";
 
 /*
@@ -275,7 +276,11 @@ describe("the catalogue", () => {
                 finishedAt: EARLIER,
                 error: "boom",
               },
-        // npm run backup's last run: none, failed, fresh or a week old and more (#7026).
+        /*
+         * npm run backup's last run: none, failed, fresh or a week old and
+         * more (#7026), and its ClickHouse part unsaid, ok, failed or
+         * skipped (#12910).
+         */
         lastScriptBackup:
           random(2) === 0
             ? null
@@ -283,6 +288,12 @@ describe("the catalogue", () => {
                 at: daysBeforeNow([0.5, 3, 8, 30][random(4)]!),
                 succeeded: random(3) !== 0,
                 sizeInBytes: 1024,
+                clickhouse: [
+                  undefined,
+                  BackupScriptClickhouseOutcome.Ok,
+                  BackupScriptClickhouseOutcome.Failed,
+                  BackupScriptClickhouseOutcome.Skipped,
+                ][random(4)],
               },
         push: channel(ServerSendingChannel.Push, pick()),
         isBrowserPushSetUp: random(2) === 1,
@@ -1768,6 +1779,99 @@ describe("backups npm run backup made", () => {
     expect(ServerSetupChecklistUtil.getStatusWords(failed)).toBe(
       "Failing: the last backup failed on {{time}}.",
     );
+  });
+
+  /*
+   * #12910: a run asked to back up ClickHouse said pg_dump's outcome alone,
+   * so a ClickHouse backup that failed every night read "Backed up with npm
+   * run backup.". PostgreSQL backed up and ClickHouse failed is failing,
+   * and says which part failed.
+   */
+  test("a run that backed up PostgreSQL but failed its ClickHouse part is failing, and says which part failed", () => {
+    const failed: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: true,
+          sizeInBytes: 2048,
+          clickhouse: BackupScriptClickhouseOutcome.Failed,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(failed.status).toBe(ServerSetupStatus.Failing);
+    expect(failed.isFinished).toBe(false);
+    expect(failed.backupMadeBy).toBe(ServerSetupBackupMadeBy.Script);
+    expect(failed.reason).toBe(
+      SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseFailed,
+    );
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseFailed).toBe(
+      "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.",
+    );
+    // As a failed dump: the admin may still say the server is backed up.
+    expect(failed.canChoose).toBe(ServerSetupChoiceKind.Confirmed);
+    expect(ServerSetupChecklistUtil.getStatusWords(failed)).toBe(
+      "Failing: the last backup failed on {{time}}.",
+    );
+
+    // Out of date as well: the failure is what it says.
+    expect(
+      check(
+        freshFacts({
+          lastScriptBackup: {
+            at: daysBeforeNow(SERVER_SETUP_BACKUP_STALE_AFTER_DAYS + 1),
+            succeeded: true,
+            sizeInBytes: 2048,
+            clickhouse: BackupScriptClickhouseOutcome.Failed,
+          },
+        }),
+        ServerSetupCheckId.Backups,
+      ).status,
+    ).toBe(ServerSetupStatus.Failing);
+  });
+
+  test("a failed dump says the dump failed, whatever the ClickHouse part said", () => {
+    const failed: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: false,
+          sizeInBytes: null,
+          clickhouse: BackupScriptClickhouseOutcome.Skipped,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(failed.status).toBe(ServerSetupStatus.Failing);
+    expect(failed.reason).toBe(SERVER_SETUP_BACKUP_SCRIPT_WORDS.failed);
+  });
+
+  test("a run without ClickHouse, or whose ClickHouse part was backed up, or from a script that never said, is done as before", () => {
+    for (const clickhouse of [
+      BackupScriptClickhouseOutcome.Ok,
+      BackupScriptClickhouseOutcome.Skipped,
+      undefined,
+    ]) {
+      const done: ServerSetupCheckResult = check(
+        freshFacts({
+          lastScriptBackup: {
+            at: daysBeforeNow(1),
+            succeeded: true,
+            sizeInBytes: 2048,
+            clickhouse: clickhouse,
+          },
+        }),
+        ServerSetupCheckId.Backups,
+      );
+
+      expect(done.status).toBe(ServerSetupStatus.Done);
+      expect(done.reason).toBeNull();
+      expect(ServerSetupChecklistUtil.getStatusWords(done)).toBe(
+        SERVER_SETUP_BACKUP_SCRIPT_WORDS.done,
+      );
+    }
   });
 
   test("the latest word wins: a confirmation after the run says more than it, and the next run more than the confirmation", () => {

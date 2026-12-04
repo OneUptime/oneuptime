@@ -330,7 +330,9 @@ function runScript(scriptPath, options) {
      * fails ("fail") or writes nothing ("empty").
      * `docker run ... pg_restore ...` exits 2 when STUB_RESTORE="fail".
      * `docker compose exec ... clickhouse-client ...` answers SHOW TABLES /
-     * SHOW CREATE TABLE / SELECT for ClickHouse backup/restore tests.
+     * SHOW CREATE TABLE / SELECT for ClickHouse backup/restore tests;
+     * STUB_CH_EXPORT="fail" makes the export's SHOW TABLES fail (exit 4) and
+     * STUB_CH_NATIVE="fail" the native BACKUP DATABASE (exit 3).
      */
     const dockerLog = stub(
       "docker",
@@ -338,7 +340,7 @@ function runScript(scriptPath, options) {
         'if [ "$1" = "compose" ]; then',
         '  case "$*" in',
         '    *"BACKUP DATABASE"*) if [ "${STUB_CH_NATIVE:-ok}" = "fail" ]; then exit 3; fi; printf "id\\tBACKUP_CREATED\\n" ;;',
-        '    *"SHOW TABLES"*) printf "LogItem\\n" ;;',
+        '    *"SHOW TABLES"*) if [ "${STUB_CH_EXPORT:-ok}" = "fail" ]; then exit 4; fi; printf "LogItem\\n" ;;',
         '    *"SHOW CREATE TABLE"*) printf "CREATE TABLE LogItem (id String) ENGINE = MergeTree ORDER BY id\\n" ;;',
         '    *"FORMAT Native"*) printf "NATIVE_DATA" ;;',
         "  esac",
@@ -671,7 +673,9 @@ describe("backup.sh tells OneUptime how it went", () => {
       "0",
     ]);
     expect(run.nodeArguments[2]).toMatch(DUMP_NAME);
-    expect(run.nodeArguments).toHaveLength(3);
+    // ClickHouse was not asked for (#12910).
+    expect(run.nodeArguments[3]).toBe("--clickhouse=skipped");
+    expect(run.nodeArguments).toHaveLength(4);
   });
 
   test("pg_dump failed: said, reported with its exit status, and the script ends with an error", () => {
@@ -728,7 +732,7 @@ describe("backup.sh tells OneUptime how it went", () => {
 
   test("the report reads nothing of the key or the database password from the command line", () => {
     expect(backupCode).toContain(
-      'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" || true',
+      'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" --clickhouse="$CLICKHOUSE_OUTCOME" || true',
     );
 
     const reportLine = backupCode.split("\n").find((line) => {
@@ -913,6 +917,109 @@ describe("backup.sh and restore.sh P0 self-hosting fixes (#11687)", () => {
     expect(run.status).toBe(0);
     expect(run.stdout).toContain("ClickHouse backup completed successfully:");
     expect(run.databaseCommand).toContain("clickhouse-client");
+  });
+});
+
+/*
+ * #12910: the ClickHouse part of a run changed backup.sh's exit status
+ * alone, and the server heard pg_dump's outcome only, so Server Setup said
+ * "Backed up with npm run backup." while every ClickHouse backup failed.
+ * The report now says how it went - ok, failed, or skipped - beside
+ * pg_dump's exit status, which stays PostgreSQL's.
+ */
+describe("backup.sh tells OneUptime how its ClickHouse part went (#12910)", () => {
+  const nativeConfig = [
+    "DATABASE_PASSWORD=notarealpassword",
+    "DATABASE_BACKUP_HOST=localhost",
+    "DATABASE_BACKUP_PORT=5432",
+    "DATABASE_BACKUP_DIRECTORY=./Backups",
+    "CLICKHOUSE_PASSWORD=ch-secret",
+    "",
+  ];
+
+  const reported = (run) => {
+    return {
+      postgres: run.nodeArguments[1],
+      clickhouse: run.nodeArguments[3],
+    };
+  };
+
+  test("not asked for: skipped, and the run ends as it did", () => {
+    const run = runScript(BACKUP_PATH);
+
+    expect(run.status).toBe(0);
+    expect(reported(run)).toEqual({
+      postgres: "0",
+      clickhouse: "--clickhouse=skipped",
+    });
+  });
+
+  test("an export that finished: ok", () => {
+    const run = runScript(BACKUP_PATH, { args: ["--with-clickhouse"] });
+
+    expect(run.status).toBe(0);
+    expect(reported(run)).toEqual({
+      postgres: "0",
+      clickhouse: "--clickhouse=ok",
+    });
+  });
+
+  test("an export that failed: failed, beside pg_dump's success, and the run ends with an error", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--with-clickhouse"],
+      env: { STUB_CH_EXPORT: "fail" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain("Backup completed successfully:");
+    expect(run.stdout).toContain(
+      "ClickHouse backup failed: could not list tables",
+    );
+    expect(reported(run)).toEqual({
+      postgres: "0",
+      clickhouse: "--clickhouse=failed",
+    });
+  });
+
+  test("a native backup that finished: ok; one that failed, or had nowhere to go: failed", () => {
+    const done = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup=Disk('backups', 'manual')"],
+      config: nativeConfig,
+    });
+    const failed = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup=Disk('backups', 'fail')"],
+      config: nativeConfig,
+      env: { STUB_CH_NATIVE: "fail" },
+    });
+    const nowhere = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup"],
+      config: nativeConfig,
+    });
+
+    expect(done.status).toBe(0);
+    expect(reported(done).clickhouse).toBe("--clickhouse=ok");
+
+    for (const run of [failed, nowhere]) {
+      expect(run.status).toBe(1);
+      expect(reported(run)).toEqual({
+        postgres: "0",
+        clickhouse: "--clickhouse=failed",
+      });
+    }
+  });
+
+  test("pg_dump failed first: ClickHouse was not backed up, which is skipped, and the dump's failure is what is said", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--with-clickhouse"],
+      env: { STUB_DUMP: "fail" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.databaseCommand).not.toContain("clickhouse-client");
+    expect(reported(run)).toEqual({
+      postgres: "1",
+      clickhouse: "--clickhouse=skipped",
+    });
   });
 });
 

@@ -460,6 +460,8 @@ ClickHouse تله‌متری شما را در ولوم Docker به نام `oneup
 - **نصب‌های کوچک**: گزینهٔ `--with-clickhouse` را بدهید (`npm run backup -- --with-clickhouse` یا `BACKUP_CLICKHOUSE=true` را در `config.env` بگذارید) تا هر جدول ClickHouse به `Backups/clickhouse-<day>/` برون‌بری شود.
 - **حجم‌های بزرگ تله‌متری (`BACKUP DATABASE` بومی)**: مقدار `CLICKHOUSE_BACKUP_DESTINATION` را در `config.env` روی یک مقصد پشتیبان ClickHouse مانند `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` یا `Disk('backups', 'clickhouse-{DAY}')` بگذارید و `npm run backup -- --clickhouse-native-backup` را اجرا کنید (یا `CLICKHOUSE_NATIVE_BACKUP=true` را تنظیم کنید). ClickHouse بدون ارسال ردیف‌ها از طریق stdout مستقیماً در فضای ذخیره‌سازی شیء یا دیسک پشتیبان می‌نویسد؛ نگهدارنده‌های `{DAY}` و `{TIMESTAMP}` خودکار جایگزین می‌شوند.
 
+When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.
+
 برای بازیابی PostgreSQL، آن را در حال اجرا نگه دارید، مقادیر `DATABASE_RESTORE_*` را در `config.env` تنظیم کنید (خالی گذاشتن `DATABASE_RESTORE_PASSWORD` از `DATABASE_PASSWORD` استفاده می‌کند) و `DATABASE_RESTORE_FILENAME` را روی پشتیبان مورد نظر مانند `db-31.backup` بگذارید. سپس `npm run restore` (یا `bash restore.sh`) را اجرا کنید. پایگاه داده مقصد باید از پیش وجود داشته باشد؛ در نصب در حال اجرا وجود دارد.
 
 > [!CAUTION]
