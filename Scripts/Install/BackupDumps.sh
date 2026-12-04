@@ -356,8 +356,8 @@ backup_dumps_have_room() {
 # Deletes from <folder> the dumps made more than <days> days before the dump
 # <kept> - by the days they were made on, in UTC - with the ClickHouse export
 # folder of each (clickhouse-<the same name>), and what a run stopped that
-# long ago left (<name>.partial). Never <kept>, and never a file backup.sh
-# did not name. Says what it deleted.
+# long ago left (<name>.partial, clickhouse-<the same name>.partial). Never
+# <kept>, and never a file backup.sh did not name. Says what it deleted.
 backup_dumps_prune() {
     local folder="$1" days="$2" kept="$3"
     local cutoff path name dump made_at export_folder
@@ -398,6 +398,11 @@ backup_dumps_prune() {
             else
                 echo "Could not delete ${export_folder##*/}, its ClickHouse export."
             fi
+        fi
+
+        # What an export that was stopped half way left (#12901).
+        if [ "$name" = "$dump" ] && [ -d "$export_folder.partial" ]; then
+            rm -rf -- "$export_folder.partial" || true
         fi
     done
 }

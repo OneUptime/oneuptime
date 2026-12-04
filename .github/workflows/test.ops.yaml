@@ -159,6 +159,9 @@ jobs:
       # restore.sh against a throwaway postgres:15 (RestoreRuntime.test.js):
       # a backup restores to exactly what was dumped after a newer release
       # added a table, and a step that fails leaves the database as it was.
+      # backup.sh and restore.sh --with-clickhouse run against ClickHouse as
+      # docker-compose.base.yml runs it (ClickhouseBackupRuntime.test.js):
+      # each table once, aggregates counted once, a failure leaving it as it was.
       #
       # RUN_NODE_HEAP_CONTAINER_TESTS runs the Node.js images' heap rule
       # (NodeImageHeapLimit.test.js) in node:26-alpine3.24 containers with

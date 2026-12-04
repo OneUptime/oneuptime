@@ -29,7 +29,8 @@
 # error.
 #
 # Pass --with-clickhouse (or set BACKUP_CLICKHOUSE=true) to also export
-# ClickHouse analytics tables alongside the PostgreSQL dump.
+# ClickHouse analytics tables alongside the PostgreSQL dump: each table that
+# holds rows, once (#12901), which restore.sh --with-clickhouse restores.
 # Pass --clickhouse-native-backup (or set CLICKHOUSE_NATIVE_BACKUP=true and
 # CLICKHOUSE_BACKUP_DESTINATION="S3('https://...', ...)" / "Disk('backups', ...)")
 # to run ClickHouse's native `BACKUP DATABASE` SQL directly to object storage or
@@ -344,40 +345,16 @@ if [ "$BACKUP_EXIT" -eq 0 ] && [ "$WITH_CLICKHOUSE" = "true" ]; then
                 BACKUP_EXIT=1
             fi
         fi
+    elif ! backup_clickhouse_is_name "$CLICKHOUSE_DB"; then
+        echo "ClickHouse backup failed: CLICKHOUSE_DATABASE is \"$CLICKHOUSE_DB\" in config.env, and backup.sh takes a name of letters, digits and _ only."
+        BACKUP_EXIT=1
     else
-        # Beside the dump, under its name, and deleted with it.
-        CLICKHOUSE_DIR="$BACKUP_FOLDER/$(backup_dump_clickhouse_folder "$BACKUP_FILE_NAME")"
-
-        echo "Starting ClickHouse backup for database $CLICKHOUSE_DB into $CLICKHOUSE_DIR...."
-        mkdir -p "$CLICKHOUSE_DIR"
-
-        CH_STATUS=0
-        CH_TABLES=""
-        CH_TABLES="$(backup_clickhouse_client --database="$CLICKHOUSE_DB" --query="SHOW TABLES" 2>/dev/null)" || CH_STATUS=$?
-
-        if [ "$CH_STATUS" -ne 0 ]; then
-            echo "ClickHouse backup failed: could not list tables in database $CLICKHOUSE_DB."
-            BACKUP_EXIT=1
+        # Each table that holds rows, once (#12901), beside the dump, under
+        # its name, and deleted with it.
+        if backup_clickhouse_export "$BACKUP_FOLDER" "$(backup_dump_clickhouse_folder "$BACKUP_FILE_NAME")" "$BACKUP_RESERVE"; then
+            CLICKHOUSE_OUTCOME="ok"
         else
-            for table in $CH_TABLES; do
-                # Security Events' vaults are never saved (#12909).
-                if backup_clickhouse_is_excluded "$table"; then
-                    continue
-                fi
-
-                backup_clickhouse_client --database="$CLICKHOUSE_DB" --query="SHOW CREATE TABLE \`$table\` FORMAT TabSeparatedRaw" \
-                    > "$CLICKHOUSE_DIR/${table}.ddl" || { CH_STATUS=$?; break; }
-                backup_clickhouse_client --database="$CLICKHOUSE_DB" --query="SELECT * FROM \`$table\` FORMAT Native" \
-                    > "$CLICKHOUSE_DIR/${table}.native" || { CH_STATUS=$?; break; }
-            done
-
-            if [ "$CH_STATUS" -eq 0 ]; then
-                CLICKHOUSE_OUTCOME="ok"
-                echo "ClickHouse backup completed successfully: $CLICKHOUSE_DIR"
-            else
-                echo "ClickHouse backup failed with exit code $CH_STATUS."
-                BACKUP_EXIT=1
-            fi
+            BACKUP_EXIT=1
         fi
     fi
 fi

@@ -505,7 +505,11 @@ ClickHouse는 텔레메트리를 Docker 볼륨 `oneuptime_clickhouse`에 보관�
 - **소규모 인스턴스**: `--with-clickhouse` 옵션을 전달하여(`npm run backup -- --with-clickhouse` 또는 `config.env`에 `BACKUP_CLICKHOUSE=true` 설정) 각 ClickHouse 테이블을 `Backups/clickhouse-<date>T<time>Z-v<version>/`로 내보냅니다.
 - **대용량 텔레메트리(네이티브 `BACKUP DATABASE`)**: `config.env`의 `CLICKHOUSE_BACKUP_DESTINATION`을 `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` 또는 `Disk('backups', 'clickhouse-{DAY}')` 같은 ClickHouse 백업 대상으로 설정하고 `npm run backup -- --clickhouse-native-backup`을 실행합니다(또는 `CLICKHOUSE_NATIVE_BACKUP=true` 설정). ClickHouse가 stdout으로 행을 스트리밍하지 않고 객체 스토리지나 백업 디스크에 직접 기록하며 `{DAY}`와 `{TIMESTAMP}` 자리 표시자는 자동으로 치환됩니다.
 
+`--with-clickhouse`는 행을 담고 있는 각 테이블을 한 번만 저장하며, 그 위에 만들어진 테이블과 뷰는 저장하지 않습니다. 이들은 OneUptime이 직접 다시 만듭니다. 행은 압축되지 않은 채로 기록되며, 폴더에 공간이 부족하면 실행이 거부됩니다. 두 방법 모두 Security Events의 주소 보관소와 사용자 보관소는 저장하지 않습니다. 이 보관소들은 주소나 사용자가 누구였는지를 30일 동안만 보관합니다.
+
 When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.
+
+PostgreSQL과 함께 ClickHouse를 복원하려면 `npm run restore -- --with-clickhouse`를 실행하세요. 내보낸 데이터를 새 ClickHouse 데이터베이스에 복원한 다음에야 OneUptime의 데이터베이스 자리에 놓으며, 기존 데이터베이스는 구체화된 뷰 없이 `oneuptime_old_<time>`으로 보관합니다. 어느 단계든 실패하면 ClickHouse의 데이터베이스는 그대로 유지됩니다. 복원된 데이터에 문제가 없으면 복원이 끝에 출력하는 명령으로 이전 데이터베이스를 삭제하세요.
 
 To restore PostgreSQL, keep PostgreSQL running and set `DATABASE_RESTORE_*` in `config.env` (leaving `DATABASE_RESTORE_PASSWORD` empty reuses `DATABASE_PASSWORD`). Then run `npm run restore` (or `bash restore.sh`): it restores the newest backup in the `Backups` folder, and before it asks, it shows when that backup was made, how old it is, its size and the version that made it, and lists the five newest. To restore another one, name it: `npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`, or set `DATABASE_RESTORE_FILENAME` to its name. Backups an older release named `db-<day of the month>.backup` restore the same way. Before it asks, it also checks that `ENCRYPTION_SECRET` is the key the backup was encrypted with, and stops when it is not: set `ENCRYPTION_SECRET` to the value it had on the installation that made the backup, then run it again.
 
