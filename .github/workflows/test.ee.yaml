@@ -162,6 +162,16 @@ jobs:
         if: ${{ !cancelled() && steps.install-common.outcome == 'success' && steps.install-app.outcome == 'success' }}
         working-directory: packages/App
         run: node node_modules/.bin/jest Tests/Dashboard/AuditLogScreensWordsExtracted.test.ts Tests/Dashboard/EnterpriseScreensWordsExtracted.test.ts --forceExit
+      # App's check that every sentence of the English locale is one the code
+      # spells whole, or one kept on purpose (#12562), over every code file
+      # of the repository, ee/'s included: the Enterprise screens spell some.
+      # The App Test job deletes ee/ first, and the check reads a directory
+      # that is not there as no code, so only this run holds every sentence
+      # to it. It only reads files.
+      - name: Run App's check of the English locale's sentences against the code with ee/ present
+        if: ${{ !cancelled() && steps.install-common.outcome == 'success' && steps.install-app.outcome == 'success' }}
+        working-directory: packages/App
+        run: node node_modules/.bin/jest Tests/Dashboard/I18nUnspelledSentences.test.ts --forceExit
       # App's docs facts that hold a page to code in ee/ as well as in core:
       # the identity pages to the SCIM server and its pages, the SCIM guide's
       # rule for who joins at once to the SCIM account policy, the SLO pages to
