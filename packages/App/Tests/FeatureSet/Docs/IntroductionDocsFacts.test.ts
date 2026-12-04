@@ -2546,8 +2546,10 @@ describe("Home Page & Shortcuts", () => {
   });
 
   /*
-   * Home follows what it counts as it changes (#8963): its batch hears every
-   * kind it counts (UseHomeOverview), and Upcoming maintenance its events.
+   * Home follows what it counts as it changes (#8963), one part at a time
+   * (#12439): each part hears its own kind (UseHomeOverview), at most twice
+   * a minute, the totals at most once in five; and Upcoming maintenance its
+   * events.
    */
   it("says Home follows what it counts as it changes, as the overview and Upcoming maintenance hear it", () => {
     expect(sectionOf(HOME, "### The headline")).toContain(
@@ -2575,8 +2577,35 @@ describe("Home Page & Shortcuts", () => {
       "ScheduledMaintenance",
       "ServiceLevelObjective",
     ]);
+    // Each kind is one part, heard on its own, at the pace the sentence says.
     expect(hook).toContain(
-      "useLiveRefresh({ modelTypes: HOME_OVERVIEW_LIVE_MODEL_TYPES,",
+      "useLiveRefresh({ modelTypes: [data.section.modelType],",
+    );
+    expect(hook).toContain(
+      "minIntervalInMs: HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS, });",
+    );
+    expect(hook).toContain(
+      "export const HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS: number = 30 * 1000;",
+    );
+    expect(hook).toContain(
+      "export const HOME_OVERVIEW_TOTALS_MIN_INTERVAL_IN_MS: number = 5 * 60 * 1000;",
+    );
+
+    for (const section of [
+      "INCIDENTS_SECTION",
+      "ALERTS_SECTION",
+      "MONITORS_SECTION",
+      "MAINTENANCE_SECTION",
+      "SLOS_SECTION",
+    ]) {
+      expect(hook).toContain(
+        `useSectionFollowsChanges({ section: ${section}, projectIdString, readAfterChange: readSectionAfterChange, });`,
+      );
+    }
+
+    // The first one of a total is read with its part, at once.
+    expect(hook).toContain(
+      "total && dataRef.current && dataRef.current[total] === 0",
     );
 
     const upcoming: string = oneLine(UPCOMING_SOURCE);
