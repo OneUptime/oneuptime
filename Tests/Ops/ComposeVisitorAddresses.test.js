@@ -123,7 +123,7 @@ describe("the compose files OneUptime ships keep OneUptime's network as installs
 
     // Docker Compose reads the override itself only when no file is named.
     expect(compose).toEqual([
-      "sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d $npm_config_services",
+      "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d $npm_config_services",
     ]);
     expect(scripts.update.trim().endsWith("&& npm run start")).toBe(true);
   });

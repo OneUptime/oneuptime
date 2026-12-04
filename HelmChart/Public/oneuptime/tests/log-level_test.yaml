@@ -229,4 +229,8 @@ tests:
       worker.enabled: true
       worker.logLevel: verbose
     asserts:
-      - failedTemplate: {}
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/worker/logLevel': value must be one of <nil>, '', 'DEBUG', 'INFO', 'WARN', 'ERROR', 'OFF'

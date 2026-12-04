@@ -113,9 +113,7 @@ describe("AddIncidentSlaOpenIndex1809188530000", () => {
     ).toHaveLength(1);
     expect(
       names.indexOf("AddIncidentSlaOpenIndex1809188530000"),
-    ).toBeGreaterThan(
-      names.indexOf("AddAlertCreatedAtIndex1809188520000"),
-    );
+    ).toBeGreaterThan(names.indexOf("AddAlertCreatedAtIndex1809188520000"));
     expect(new AddIncidentSlaOpenIndex1809188530000().name).toBe(
       "AddIncidentSlaOpenIndex1809188530000",
     );

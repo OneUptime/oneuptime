@@ -1767,8 +1767,17 @@ describe("turning them on", () => {
     expect(common).toContain(
       '- name: OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT\n  value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}',
     );
+    // The headers carry a token, so the pods read them from the Secret <release>-integrations (#12865).
     expect(common).toContain(
-      '- name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS\n  value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}',
+      '{{- $integrations := include "oneuptime.integrations.inline" $ | fromJson }}\n',
+    );
+    expect(common).toContain(
+      '- name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS\n  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "OPENTELEMETRY_EXPORTER_OTLP_HEADERS" "Optional" $.IntegrationsOptional) }}\n',
+    );
+    expect(
+      readRepoFile("HelmChart/Public/oneuptime/templates/_integrations.tpl"),
+    ).toContain(
+      '{{- $exporter := $values.openTelemetryExporter | default dict -}}\n{{- $credentials = append $credentials (list "OPENTELEMETRY_EXPORTER_OTLP_HEADERS" $exporter.headers ',
     );
 
     for (const service of ["app", "worker"]) {
@@ -1822,7 +1831,12 @@ describe("turning them on", () => {
 
     const app: string = nestedYamlBlock(yamlBlock(base, "services"), "app");
 
-    expect(app).toContain("<<: *common-runtime-variables");
+    /*
+     * Since #12878 the app also takes every setting by its own name
+     * (*settings-by-name), after the common runtime variables, which still
+     * hand it the exporter's endpoint and headers.
+     */
+    expect(app).toContain("<<: [*common-runtime-variables, *settings-by-name]");
     expect(app).toContain("DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_APP}");
   });
 
@@ -1930,9 +1944,12 @@ describe("turning them on", () => {
 
     const services: string = yamlBlock(base, "services");
 
-    // The app service runs the workers too, and has the common variables.
+    /*
+     * The app service runs the workers too, and has the common variables
+     * (and, since #12878, every setting by its own name after them).
+     */
     expect(nestedYamlBlock(services, "app")).toContain(
-      "<<: *common-runtime-variables",
+      "<<: [*common-runtime-variables, *settings-by-name]",
     );
 
     for (const service of ["probe-1", "probe-2", "global-runner"]) {

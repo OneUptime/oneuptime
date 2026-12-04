@@ -180,9 +180,13 @@ tests:
 
   # Issue #12834: none sends the pods' telemetry, logs included, to a
   # collector that asks for no header, and the pods read it as written.
+  # Since #12865 the chart keeps the headers in the Secret
+  # <release>-integrations and the pods read them from there, so the value
+  # written is checked in that Secret, and the pods' reference to it.
   - it: annotates the app's pods with headers set to none, which exports without a header
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -194,11 +198,23 @@ tests:
       - equal:
           path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
           value: "false"
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: none
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/app.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: none
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: annotates nothing with headers but no endpoint, which exports nothing
     templates:

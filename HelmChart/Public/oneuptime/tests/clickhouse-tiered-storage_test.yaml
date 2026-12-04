@@ -215,3 +215,191 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: 'clickhouse.tieredStorage.s3.useEnvironmentCredentials is false; set clickhouse.tieredStorage.s3.existingSecret.name or both accessKeyId and secretAccessKey.'
+
+  # ---------------------------------------------------------------------------
+  # A secret set inline (s3.secretAccessKey, gcs.secretAccessKey,
+  # azure.connectionString, azure.accountKey) is kept in <release>-secrets, and
+  # the ClickHouse pods read it from there: no pod spec holds it (#12865).
+  # ---------------------------------------------------------------------------
+  - it: keeps an inline S3 secret key in the release Secret, without the whitespace around it
+    templates:
+      - templates/secrets.yaml
+    documentSelector:
+      path: metadata.name
+      value: ou-secrets
+    set: &inlineS3
+      clickhouse.tieredStorage:
+        enabled: true
+        type: s3
+        s3:
+          endpoint: https://minio.internal:9000/bucket/
+          useEnvironmentCredentials: false
+          accessKeyId: AKIAEXAMPLE
+          secretAccessKey: "  sk-inline\n"
+    asserts:
+      - equal:
+          path: stringData.clickhouse-tiered-storage-s3-secret-access-key
+          value: sk-inline
+
+  - it: gives the ClickHouse pods the inline S3 secret key from the release Secret, and restarts them when it changes
+    templates:
+      - templates/clickhouse-statefulset.yaml
+    set: *inlineS3
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_S3_SECRET_ACCESS_KEY
+            valueFrom:
+              secretKeyRef:
+                name: ou-secrets
+                key: clickhouse-tiered-storage-s3-secret-access-key
+      # The id that goes with it is no secret, and stays in the spec.
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_S3_ACCESS_KEY_ID
+            value: AKIAEXAMPLE
+      # sha256 of {"clickhouse-tiered-storage-s3-secret-access-key":{"setting":"clickhouse.tieredStorage.s3.secretAccessKey","value":"sk-inline"}}.
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_SECRETS_REVISION
+            value: 1ec03643235872f8a6c8ddb8edcc44b44f579fc1c9888baa204211e4d4c6ebde
+      - notMatchRegexRaw:
+          pattern: sk-inline
+
+  - it: gives the ClickHouse pods an inline GCS secret key from the release Secret
+    templates:
+      - templates/clickhouse-statefulset.yaml
+    set:
+      clickhouse.tieredStorage:
+        enabled: true
+        type: gcs
+        gcs:
+          endpoint: https://storage.googleapis.com/bucket/clickhouse/
+          accessKeyId: GOOGEXAMPLE
+          secretAccessKey: gcs-secret-inline
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_GCS_SECRET_ACCESS_KEY
+            valueFrom:
+              secretKeyRef:
+                name: ou-secrets
+                key: clickhouse-tiered-storage-gcs-secret-access-key
+      - notMatchRegexRaw:
+          pattern: gcs-secret-inline
+
+  - it: gives the ClickHouse pods an inline Azure connection string from the release Secret
+    templates:
+      - templates/clickhouse-statefulset.yaml
+    set:
+      clickhouse.tieredStorage:
+        enabled: true
+        type: azure
+        azure:
+          containerName: clickhouse-cold
+          connectionString: DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=azure-key-inline
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_AZURE_CONNECTION_STRING
+            valueFrom:
+              secretKeyRef:
+                name: ou-secrets
+                key: clickhouse-tiered-storage-azure-connection-string
+      - notMatchRegexRaw:
+          pattern: azure-key-inline
+
+  - it: keeps the Altinity installation's inline Azure account key in the release Secret
+    templates:
+      - templates/secrets.yaml
+    documentSelector:
+      path: metadata.name
+      value: ou-secrets
+    set: &inlineAltinityAzure
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.storage:
+        enabled: true
+        type: azure
+        azure:
+          storageAccountUrl: https://oneuptimecold.blob.core.windows.net
+          containerName: clickhouse-cold
+          accountName: oneuptimecold
+          accountKey: azure-account-key-inline
+    asserts:
+      - equal:
+          path: stringData.clickhouse-altinity-storage-azure-account-key
+          value: azure-account-key-inline
+
+  - it: gives the Altinity installation's pods the inline Azure account key from the release Secret
+    templates:
+      - templates/clickhouse-altinity-chi.yaml
+    set: *inlineAltinityAzure
+    asserts:
+      - contains:
+          path: spec.templates.podTemplates[0].spec.containers[0].env
+          content:
+            name: CLICKHOUSE_AZURE_ACCOUNT_KEY
+            valueFrom:
+              secretKeyRef:
+                name: ou-secrets
+                key: clickhouse-altinity-storage-azure-account-key
+      - contains:
+          path: spec.templates.podTemplates[0].spec.containers[0].env
+          content:
+            name: CLICKHOUSE_AZURE_ACCOUNT_NAME
+            value: oneuptimecold
+      - contains:
+          path: spec.templates.podTemplates[0].spec.containers[0].env
+          content:
+            name: ONEUPTIME_SECRETS_REVISION
+          any: true
+      - notMatchRegexRaw:
+          pattern: azure-account-key-inline
+
+  - it: keeps no cold-tier secret in the release Secret when a Secret of the user's holds it
+    templates:
+      - templates/secrets.yaml
+    documentSelector:
+      path: metadata.name
+      value: ou-secrets
+    set:
+      clickhouse.tieredStorage:
+        enabled: true
+        type: s3
+        s3:
+          endpoint: https://minio.internal:9000/bucket/
+          useEnvironmentCredentials: false
+          secretAccessKey: ignored-beside-a-secret-of-yours
+          existingSecret:
+            name: minio-creds
+    asserts:
+      - notExists:
+          path: stringData.clickhouse-tiered-storage-s3-secret-access-key
+
+  - it: keeps no cold-tier secret, and adds no revision, with credentials from the environment
+    templates:
+      - templates/clickhouse-statefulset.yaml
+    set:
+      clickhouse.tieredStorage:
+        enabled: true
+        type: s3
+        s3:
+          endpoint: https://telemetry-cold.s3.us-east-1.amazonaws.com/clickhouse/
+          useEnvironmentCredentials: true
+          secretAccessKey: ignored-with-environment-credentials
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_SECRETS_REVISION
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_S3_SECRET_ACCESS_KEY
+          any: true

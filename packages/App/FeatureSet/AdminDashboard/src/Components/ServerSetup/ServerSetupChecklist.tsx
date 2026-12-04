@@ -10,9 +10,11 @@ import {
   ServerSendingChannel,
   ServerSendingState,
 } from "Common/Types/ServerSending/ServerSendingStatus";
+import { BackupScriptOffsiteOutcome } from "Common/Types/Backup/BackupScriptRun";
 import ServerSetupChecklistUtil, {
   getServerSetupBackupGuides,
   SERVER_SETUP_ADMIN_PATHS,
+  SERVER_SETUP_BACKUP_SCRIPT_WORDS,
   SERVER_SETUP_CHECKED_WORDS,
   SERVER_SETUP_CHECKS,
   SERVER_SETUP_GUIDES,
@@ -547,6 +549,14 @@ export const getServerSetupRow: (data: {
           template: SERVER_SETUP_CHECKED_WORDS.lastBackup,
           values: { time: time },
         });
+
+        // Kept on this server only: where to copy it (#12899).
+        if (check.backupOffsite === BackupScriptOffsiteOutcome.Skipped) {
+          checked.push({
+            template: SERVER_SETUP_BACKUP_SCRIPT_WORDS.hereOnly,
+            values: {},
+          });
+        }
       } else if (check.status === ServerSetupStatus.Failing && check.reason) {
         checked.push({ template: check.reason, values: {} });
       }

@@ -47,7 +47,7 @@
                 "argocd",
                 null
             ],
-            "description": "argocd when Argo CD installs the chart: the keys and database passwords are made in the cluster by a hook Job (secrets.generateInCluster), and the migrate Job is an Argo CD Sync hook. Empty for helm install / helm upgrade and Flux."
+            "description": "argocd when Argo CD installs the chart: the keys and database passwords are made in the cluster by a hook Job (secrets.generateInCluster), the migrate Job is an Argo CD Sync hook, and a hook Job grows the databases' disks, makes a database StatefulSet whose volume template changes again and runs the database-layout check in the cluster (templates/storage-sync-job.yaml). Empty for helm install / helm upgrade and Flux."
         },
         "ssl": {
             "type": "object",
@@ -1265,11 +1265,33 @@
                         "enabled": {
                             "type": "boolean"
                         },
+                        "migrateFrom": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "standalone"
+                            ]
+                        },
+                        "migrateStep": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "cutover"
+                            ]
+                        },
                         "instances": {
                             "type": "integer"
                         },
                         "synchronousReplicas": {
                             "type": "integer"
+                        },
+                        "dataDurability": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "required",
+                                "preferred"
+                            ]
                         },
                         "imageName": {
                             "type": "string"
@@ -1363,6 +1385,20 @@
                     "properties": {
                         "enabled": {
                             "type": "boolean"
+                        },
+                        "migrateFrom": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "standalone"
+                            ]
+                        },
+                        "migrateStep": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "cutover"
+                            ]
                         },
                         "image": {
                             "type": "object",
@@ -2305,6 +2341,10 @@
                 },
                 "hook": {
                     "type": "boolean"
+                },
+                "allowMajorSkip": {
+                    "type": "boolean",
+                    "description": "Let one upgrade skip a major version: the chart's check of the version the app Deployment runs (templates/major-version-guard.yaml) and the migrate Job's check of the version the database is migrated to (ONEUPTIME_ALLOW_MAJOR_SKIP) both let it through."
                 },
                 "gitopsSafeNaming": {
                     "type": "boolean"
@@ -3325,6 +3365,10 @@
             "additionalProperties": false,
             "description": "The in-cluster cache and BullMQ queue backend (Valkey, the BSD-licensed fork of Redis 7.2). Renamed from `redis:` in 13.0.0; the old key still works and is layered on top of whatever is set here."
         },
+        "chartDefaultsVersion": {
+            "type": "string",
+            "description": "The version of the chart this values.yaml comes with, stamped by the release pipeline. Do not set it: the notes compare it with the chart's version to tell an upgrade that kept an older chart's defaults, and its image.tag (helm upgrade --reuse-values)."
+        },
         "image": {
             "type": "object",
             "properties": {
@@ -3796,6 +3840,26 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "description": "A Secret of yours that holds the Measurement Protocol API secret, in place of measurementProtocolApiSecret (#12865).",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "measurementProtocolApiSecretKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key that holds it. Empty: measurementProtocolApiSecret."
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false
@@ -3820,6 +3884,26 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "description": "A Secret of yours that holds the webhook's secret, in place of secret (#12865).",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "secretKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key that holds it. Empty: secret."
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false
@@ -3844,6 +3928,26 @@
                         "string",
                         "null"
                     ]
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the CAPTCHA secret key, in place of secretKey (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "secretKeyKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: secretKey."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -3922,6 +4026,26 @@
                         "string",
                         "null"
                     ]
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the Expo access token, in place of accessToken (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "accessTokenKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: accessToken."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -4366,6 +4490,49 @@
             },
             "additionalProperties": false
         },
+        "sessionReplay": {
+            "type": "object",
+            "description": "Session replay on this server: whether it is offered, the switch that refuses every upload, and its limits. Every pod of OneUptime's server gets the same values.",
+            "properties": {
+                "enabledByDefault": {
+                    "type": "boolean",
+                    "description": "Offer session replay on this server (SESSION_REPLAY_ENABLED_BY_DEFAULT). Off, every recorder is told to stop, whatever a project's own settings say."
+                },
+                "ingestEnabled": {
+                    "type": "boolean",
+                    "description": "Accept recordings (SESSION_REPLAY_INGEST_ENABLED). false refuses every recording from every project at once."
+                },
+                "maxBytesPerProjectPerDay": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Bytes of recordings one project may upload in a day (SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY)."
+                },
+                "maxChunksPerProjectPerMinute": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Chunks one project may upload in a minute (SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE)."
+                },
+                "debug": {
+                    "type": "boolean",
+                    "description": "Make every recorder this server serves print its decisions to the browser console (SESSION_REPLAY_DEBUG)."
+                },
+                "trustedGeoHeader": {
+                    "type": "string",
+                    "description": "The one request header, lowercased, whose country is recorded with a session (SESSION_REPLAY_TRUSTED_GEO_HEADER). Empty records no country."
+                },
+                "inlineStagingMaxBytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Chunks up to this many bytes ride in the queue job; a larger one waits in Valkey (SESSION_REPLAY_INLINE_STAGING_MAX_BYTES)."
+                },
+                "workerConcurrency": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Chunks one pod decodes and stores at once (SESSION_REPLAY_WORKER_CONCURRENCY)."
+                }
+            },
+            "additionalProperties": false
+        },
         "incomingRequests": {
             "type": "object",
             "description": "What a grouped Incoming Request monitor keeps waiting to be evaluated, and how many requests one job evaluates. The app refuses a value outside these bounds too, and uses its default.",
@@ -4581,6 +4748,26 @@
                         "string",
                         "null"
                     ]
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the queue dashboard's secret, in place of secret (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "secretKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: secret."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -5770,6 +5957,26 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "description": "A Secret of yours that holds the e2e test user's password, in place of registeredUserPassword (#12865).",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "registeredUserPasswordKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key that holds it. Empty: registeredUserPassword."
+                                }
+                            },
+                            "additionalProperties": false
                         },
                         "statusPageUrl": {
                             "type": [
@@ -9414,6 +9621,26 @@
                         "string",
                         "null"
                     ]
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the inbound email webhook's secret, in place of webhookSecret (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "webhookSecretKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: webhookSecret."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -10396,10 +10623,18 @@
         },
         "testHook": {
             "type": "object",
-            "description": "The helm test hook pod.",
+            "description": "The helm test hook pod: `helm test <release> --logs` checks OneUptime from inside the cluster.",
             "properties": {
                 "enabled": {
                     "type": "boolean"
+                },
+                "external": {
+                    "type": "boolean",
+                    "description": "Also ask <httpProtocol>://<host> from inside the cluster, labelled as an external check."
+                },
+                "resources": {
+                    "type": "object",
+                    "description": "The test pod's resources. Empty: requests 50m CPU and 64Mi memory, and a 256Mi memory limit."
                 }
             },
             "additionalProperties": false
@@ -10421,7 +10656,11 @@
         },
         "allowDatabaseLayoutChange": {
             "type": "boolean",
-            "description": "Let one upgrade move an existing install between the built-in database StatefulSets and the operator-managed databases while its data is still in the other layout (templates/database-layout-guard.yaml)."
+            "description": "Let one upgrade move an existing install between the built-in database StatefulSets and the operator-managed databases while its data is still in the other layout (templates/database-layout-guard.yaml, and templates/storage-sync-job.yaml under gitops: argocd)."
+        },
+        "highAvailability": {
+            "type": "boolean",
+            "description": "Run a new install's PostgreSQL and ClickHouse highly available on the bundled operators, with the queue Valkey; an install whose data is in the built-in databases keeps them (templates/_database-operators.tpl)."
         },
         "sizing": {
             "type": "object",

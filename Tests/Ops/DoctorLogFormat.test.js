@@ -76,12 +76,14 @@ describe("the doctor, with LOG_FORMAT=json", () => {
   });
 
   test("the recent errors are read in a line's level and message, never in its keys", () => {
+    // As `docker compose logs --timestamps` prints them: Docker's time first.
+    const stamp = "2026-12-04T03:12:09.120456789Z";
     const output = [
-      `app-1  | ${jsonLine({ level: "ERROR", message: "Queue job failed", "error.class": "code-fault" })}`,
-      `app-1  | ${jsonLine({ level: "INFO", message: "Listed 3 monitors", "error.class": "user-error" })}`,
-      `app-1  | ${jsonLine({ level: "WARN", message: "Monitor ping failed: 503", "error.class": "user-error" })}`,
-      `worker-1  | ${TIME} ERROR [ref 1a2b3c4d] Workflow run failed: boom`,
-      `worker-1  | ${TIME} INFO Server started`,
+      `app-1  | ${stamp} ${jsonLine({ level: "ERROR", message: "Queue job failed", "error.class": "code-fault" })}`,
+      `app-1  | ${stamp} ${jsonLine({ level: "INFO", message: "Listed 3 monitors", "error.class": "user-error" })}`,
+      `app-1  | ${stamp} ${jsonLine({ level: "WARN", message: "Monitor ping failed: 503", "error.class": "user-error" })}`,
+      `worker-1  | ${stamp} ${TIME} ERROR [ref 1a2b3c4d] Workflow run failed: boom`,
+      `worker-1  | ${stamp} ${TIME} INFO Server started`,
     ].join("\n");
 
     expect(recentErrorsOf(output)).toEqual([

@@ -17,9 +17,10 @@
 #      byte as the chart's defaults do, with no GLOBAL_EMAIL_ variable.
 #   2. With the settings in the values, every workload that runs the server's
 #      env helper gets all 25 variables -- the ones the app reads, no more and
-#      no fewer -- each holding its value, and no other workload gets any; no
-#      password or key is written anywhere else: no Secret, ConfigMap or
-#      annotation of the chart holds a copy.
+#      no fewer -- each holding its value, and no other workload gets any; each
+#      password and key is kept in the Secret oneuptime-integrations, which
+#      every entry reads it from (#12865), and written nowhere else: no pod
+#      spec, other Secret, ConfigMap or annotation of the chart holds a copy.
 #   3. With email.existingSecret, exactly the same workloads read the one
 #      password the settings read from that Secret, and none as a plain value;
 #      a provider's key is read under its own name, or under
@@ -302,6 +303,34 @@ app_names="$(grep -o '"GLOBAL_EMAIL_[A-Z_]*"' "$APP_READER" | tr -d '"' | sort -
 chart_names="$(printf '%s\n' "${ENV_NAMES[@]}" | sort -u)"
 assert_eq "the suite checks every GLOBAL_EMAIL_ variable ServerEmailEnvironment.ts reads, and no other" "$app_names" "$chart_names"
 
+# The documents of a render that hold <text>, one "<kind>@<metadata.name>" per
+# line: where a credential set in the values ends up (#12865).
+documents_holding() {
+    # documents_holding <manifest> <text>
+    awk -v want="$2" '
+        /^---[[:space:]]*$/ { flush(); next }
+        { doc = doc $0 "\n" }
+        END { flush() }
+        function flush(   kind, name, n, i, lines, line) {
+            if (doc == "" || index(doc, want) == 0) { doc = ""; return }
+            kind = ""; name = ""
+            n = split(doc, lines, "\n")
+            for (i = 1; i <= n; i++) {
+                line = lines[i]
+                if (kind == "" && line ~ /^kind:[[:space:]]/) {
+                    sub(/^kind:[[:space:]]*/, "", line); kind = line
+                }
+                else if (name == "" && line ~ /^  name:[[:space:]]/) {
+                    sub(/^  name:[[:space:]]*/, "", line); name = line
+                }
+            }
+            gsub(/["\047]/, "", name)
+            print kind "@" name
+            doc = ""
+        }
+    ' "$1"
+}
+
 # ---------------------------------------------------------------------------
 # 1. Nothing changes for an install that leaves email.serverType empty.
 # ---------------------------------------------------------------------------
@@ -338,7 +367,7 @@ check_layout() {
     local label="$1"
     shift
     local plain_dir="${WORK_DIR}/${label}-plain.d" secret_dir="${WORK_DIR}/${label}-secret.d"
-    local expected missing workload index name with entries copies secret_entries value
+    local expected missing workload index name with copies secret_entries value held
 
     render_all_on "${WORK_DIR}/${label}-plain.yaml" "$@" "${SETTINGS[@]}" "${SECRET_SETTINGS[@]}"
     render_all_on "${WORK_DIR}/${label}-secret.yaml" "$@" "${SETTINGS[@]}" --set "email.existingSecret.name=${SECRET_NAME}"
@@ -359,10 +388,16 @@ check_layout() {
         done
         assert_eq "[${label}] every workload known to run the server's env helper gets ${name}" "" "$missing"
         assert_eq "[${label}] no other workload gets ${name} (a new one must be added to EXPECTED_WORKLOADS on purpose)" "$expected" "$with"
-        assert_eq "[${label}] every ${name} entry holds its value" "" "$(entries_other_than "$plain_dir" "$name" "value=${ENV_VALUES[$index]}")"
+        # A password or key, set in the values, is kept in
+        # oneuptime-integrations, which every entry reads it from (#12865).
+        held="value=${ENV_VALUES[$index]}"
+        case " ${SECRET_VALUES[*]} " in
+            *" ${ENV_VALUES[$index]} "*) held="secret=oneuptime-integrations/${name}" ;;
+        esac
+        assert_eq "[${label}] every ${name} entry holds its value" "" "$(entries_other_than "$plain_dir" "$name" "$held")"
     done
 
-    # Each password and key appears once per entry, and nowhere else in the
+    # Each password and key is in that Secret once, and nowhere else in the
     # whole render.
     for index in "${!ENV_NAMES[@]}"; do
         value="${ENV_VALUES[$index]}"
@@ -371,9 +406,10 @@ check_layout() {
             *) continue ;;
         esac
         name="${ENV_NAMES[$index]}"
-        entries="$(grep -c -- "- name: ${name}$" "${WORK_DIR}/${label}-plain.yaml" || true)"
         copies="$(grep -c -F -- "$value" "${WORK_DIR}/${label}-plain.yaml" || true)"
-        assert_eq "[${label}] the value of ${name} is written only into its entries, never copied into a Secret, ConfigMap or annotation" "$entries" "$copies"
+        assert_eq "[${label}] the value of ${name} is written once" "1" "$copies"
+        assert_eq "[${label}] the value of ${name} is written only into the Secret oneuptime-integrations, never into a pod spec, ConfigMap or annotation" "Secret@oneuptime-integrations" "$(documents_holding "${WORK_DIR}/${label}-plain.yaml" "$value")"
+        assert_absent "[${label}] no workload renders ${name} as a plain value" "$(entries_other_than "$plain_dir" "$name" "every-entry-is-listed")" ":value="
     done
 
     assert_eq "[${label}] with email.existingSecret, exactly the same workloads get GLOBAL_EMAIL_SMTP_PASSWORD" "$(workloads_with "$plain_dir" GLOBAL_EMAIL_SMTP_PASSWORD)" "$(workloads_with "$secret_dir" GLOBAL_EMAIL_SMTP_PASSWORD)"
@@ -381,8 +417,9 @@ check_layout() {
     secret_entries="$(entries_other_than "$secret_dir" GLOBAL_EMAIL_SMTP_PASSWORD "every-entry-is-listed")"
     assert_absent "[${label}] with email.existingSecret, no workload renders the password as a plain value" "$secret_entries" ":value="
     assert_absent "[${label}] with email.existingSecret, no workload renders a plain value beside the Secret" "$secret_entries" ":both"
-    # Sanity for the two lines above: the entry reader does see plain values.
-    assert_present "[${label}] (the entry reader sees the plain values it is meant to refuse)" "$(entries_other_than "$plain_dir" GLOBAL_EMAIL_SMTP_PASSWORD "every-entry-is-listed")" ":value=${PASSWORD}"
+    # Sanity for the lines above: the entry reader does see plain values, as
+    # the username's.
+    assert_present "[${label}] (the entry reader sees the plain values it is meant to refuse)" "$(entries_other_than "$plain_dir" GLOBAL_EMAIL_SMTP_USERNAME "every-entry-is-listed")" ":value=mailer@example.com"
     # Only the password the settings read comes from the Secret: the other
     # keys stay empty values.
     for name in GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET GLOBAL_EMAIL_SENDGRID_API_KEY GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY GLOBAL_EMAIL_MAILGUN_API_KEY GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN GLOBAL_EMAIL_RESEND_API_KEY; do

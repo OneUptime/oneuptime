@@ -7,6 +7,12 @@
  * event-loop stalls.
  */
 
+import {
+  ProbeHelmDeployment,
+  isSameProbeHelmDeployment,
+  readProbeHelmDeployment,
+} from "./ProbeDeployment";
+
 export const PROBE_REPLICA_DIAGNOSTICS_FIELD: string = "diagnostics";
 
 export const PROBE_REPLICA_DIAGNOSTICS_TTL_SECONDS: number = 5 * 60;
@@ -86,6 +92,12 @@ export interface ProbeReplicaDiagnostics {
    * probe from before it was reported.
    */
   configEnvPrefix?: string | undefined;
+  /*
+   * How the Helm chart runs it - probes.<name>, and the autoscaler that
+   * runs its replicas - when the chart does (ProbeDeployment, #12962). Left
+   * out otherwise, and by a probe from before it was reported.
+   */
+  helmDeployment?: ProbeHelmDeployment | undefined;
   monitorSlotsUsed: number;
   monitorSlotsTotal: number;
   syntheticSlotsUsed: number;
@@ -267,6 +279,9 @@ export function parseProbeReplicaDiagnostics(
   const configEnvPrefix: string | null = readProbeConfigEnvPrefix(
     record["configEnvPrefix"],
   );
+  const helmDeployment: ProbeHelmDeployment | null = readProbeHelmDeployment(
+    record["helmDeployment"],
+  );
 
   return {
     instanceId,
@@ -284,6 +299,7 @@ export function parseProbeReplicaDiagnostics(
         ? record["invertedBatching"] || computedInverted
         : computedInverted,
     ...(configEnvPrefix ? { configEnvPrefix: configEnvPrefix } : {}),
+    ...(helmDeployment ? { helmDeployment: helmDeployment } : {}),
     monitorSlotsUsed: readNonNegativeInteger(record["monitorSlotsUsed"], 0),
     monitorSlotsTotal: readNonNegativeInteger(record["monitorSlotsTotal"], 0),
     syntheticSlotsUsed: readNonNegativeInteger(record["syntheticSlotsUsed"], 0),
@@ -375,6 +391,59 @@ export function getProbeConfigEnvPrefix(data: {
   }
 
   return prefix;
+}
+
+/*
+ * How the Helm chart runs a probe whose copies were heard from within
+ * `withinMs` of `now` (helmDeployment, #12962), and how many copies those
+ * are: null when none was heard from, so OneUptime cannot tell. `helm` is
+ * null when one says none or another - a probe Docker Compose runs, one
+ * run by hand, one from before it was reported - since advice names the
+ * chart's values only when every copy is the chart's, alike.
+ */
+export function getProbeHelmDeployment(data: {
+  replicas: ReadonlyArray<ProbeReplicaDiagnostics>;
+  now: Date;
+  withinMs: number;
+}): { helm: ProbeHelmDeployment | null; running: number } | null {
+  const heardFrom: Set<string> = new Set<string>();
+  let helm: ProbeHelmDeployment | null = null;
+  let isAlike: boolean = true;
+
+  for (const replica of data.replicas) {
+    const reportedAtMs: number = new Date(replica.reportedAt).getTime();
+
+    if (
+      !Number.isFinite(reportedAtMs) ||
+      data.now.getTime() - reportedAtMs > data.withinMs
+    ) {
+      continue;
+    }
+
+    const replicaHelm: ProbeHelmDeployment | null = readProbeHelmDeployment(
+      replica.helmDeployment,
+    );
+
+    if (
+      !replicaHelm ||
+      (heardFrom.size > 0 &&
+        (!helm || !isSameProbeHelmDeployment(helm, replicaHelm)))
+    ) {
+      isAlike = false;
+    }
+
+    if (heardFrom.size === 0) {
+      helm = replicaHelm;
+    }
+
+    heardFrom.add(replica.instanceId);
+  }
+
+  if (heardFrom.size === 0) {
+    return null;
+  }
+
+  return { helm: isAlike ? helm : null, running: heardFrom.size };
 }
 
 function formatMiB(bytes: number): string {

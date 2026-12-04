@@ -232,7 +232,12 @@ describe("diagnose.sh: the gateway Service's address", () => {
       'Could not read the Service oneuptime-nginx, so this does not check its address: Error from server (Forbidden): services "oneuptime-nginx" is forbidden',
     );
     expect(result.stdout).not.toContain("has the external address");
-    expect(result.findings).toEqual([]);
+    // Listed under COULD NOT CHECK, as WP21's checks list theirs (#12816).
+    expect(result.findings).toEqual([
+      expect.stringMatching(
+        /^SKIP\|nginx\|Could not read the Service oneuptime-nginx, so this does not check its address \(Error from server \(Forbidden\)/,
+      ),
+    ]);
   });
 
   test("the check runs before the checks of how visitors reach OneUptime", () => {

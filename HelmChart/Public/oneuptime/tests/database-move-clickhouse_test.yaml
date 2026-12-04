@@ -1,0 +1,416 @@
+# Switching a running install from the built-in ClickHouse to the Altinity
+# operator took a runbook, and the switch it described was refused by the
+# layout guard (#12854). Now it is two upgrades:
+# clickhouseOperator.altinity.migrateFrom: standalone installs the operator and
+# Keeper and keeps OneUptime on the StatefulSet; migrateStep: cutover as well
+# has a pre-upgrade hook start the ClickHouseInstallation and wait for it,
+# then OneUptime switches. The StatefulSet keeps running with the telemetry so
+# far until migrateFrom is removed, so it can be copied over.
+suite: ClickHouse switches to the Altinity operator with chart values
+release:
+  name: ou
+  namespace: oneuptime
+templates:
+  - templates/clickhouse-altinity-move.yaml
+  - templates/clickhouse-altinity-chi.yaml
+  - templates/clickhouse-keeper.yaml
+  - templates/clickhouse-statefulset.yaml
+  - templates/clickhouse-service.yaml
+  - templates/clickhouse-configmap.yaml
+  - templates/secrets.yaml
+  - templates/app.yaml
+  - templates/migrate-job.yaml
+  - templates/database-layout-guard.yaml
+  - templates/NOTES.txt
+tests:
+  - it: renders no move Job before the cutover
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+    template: templates/clickhouse-altinity-move.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: keeps the built-in ClickHouse and OneUptime on it before the cutover, and brings Keeper
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+    asserts:
+      - template: templates/clickhouse-statefulset.yaml
+        containsDocument:
+          kind: StatefulSet
+          apiVersion: apps/v1
+          name: ou-clickhouse-shard0
+      - template: templates/clickhouse-service.yaml
+        containsDocument:
+          kind: Service
+          apiVersion: v1
+          name: ou-clickhouse
+          any: true
+      - template: templates/clickhouse-configmap.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/clickhouse-altinity-chi.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/clickhouse-keeper.yaml
+        containsDocument:
+          kind: StatefulSet
+          apiVersion: apps/v1
+          name: ou-clickhouse-keeper
+          any: true
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_HOST
+            value: ou-clickhouse.oneuptime.svc.cluster.local
+
+  - it: keeps the built-in ClickHouse's Secret and makes the installation's before the cutover
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+    template: templates/secrets.yaml
+    asserts:
+      - containsDocument:
+          kind: Secret
+          apiVersion: v1
+          name: ou-clickhouse
+          any: true
+      - containsDocument:
+          kind: Secret
+          apiVersion: v1
+          name: ou-clickhouse-altinity
+          any: true
+
+  - it: says what the next step is
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+    template: templates/NOTES.txt
+    asserts:
+      - matchRegexRaw:
+          pattern: "NEXT STEP -- switch OneUptime to the Altinity operator's ClickHouse\\."
+      - matchRegexRaw:
+          pattern: "helm upgrade ou oneuptime/oneuptime --namespace oneuptime --reset-then-reuse-values --set clickhouseOperator\\.altinity\\.migrateStep=cutover --timeout 30m\\n"
+
+  - it: starts the installation from a pre-upgrade hook in the cutover, ahead of the migrate hook
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+      clickhouseOperator.altinity.migrateStep: cutover
+    template: templates/clickhouse-altinity-move.yaml
+    asserts:
+      - documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-install,pre-upgrade
+      - documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-10"
+      - documentSelector:
+          path: kind
+          value: ConfigMap
+        matchRegex:
+          path: data["installation.yaml"]
+          pattern: "kind: ClickHouseInstallation\\n"
+      - documentSelector:
+          path: kind
+          value: ConfigMap
+        matchRegex:
+          path: data["installation.yaml"]
+          pattern: "meta\\.helm\\.sh/release-name: ou\\n"
+      - documentSelector:
+          path: kind
+          value: ConfigMap
+        matchRegex:
+          path: data["installation.yaml"]
+          pattern: "oneuptime\\.com/move-state: starting\\n"
+      - documentSelector:
+          path: kind
+          value: Role
+        equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["pods"]
+              verbs: ["get", "list", "watch"]
+            - apiGroups: ["clickhouse.altinity.com"]
+              resources: ["clickhouseinstallations"]
+              verbs: ["get", "list", "watch", "create", "patch"]
+
+  - it: switches OneUptime and the migrate Job to the installation in the cutover, and keeps the built-in ClickHouse
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+      clickhouseOperator.altinity.migrateStep: cutover
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_HOST
+            value: ou-clickhouse-altinity.oneuptime.svc.cluster.local
+      - template: templates/migrate-job.yaml
+        contains:
+          path: spec.template.spec.initContainers[1].env
+          content:
+            name: CHHOST
+            value: ou-clickhouse-altinity.oneuptime.svc.cluster.local
+      - template: templates/clickhouse-statefulset.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/clickhouse-altinity-chi.yaml
+        hasDocuments:
+          count: 0
+
+  - it: renders the installation's PodDisruptionBudget in the cutover
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+      clickhouseOperator.altinity.migrateStep: cutover
+      clickhouseOperator.altinity.cluster.replicasCount: 2
+    template: templates/clickhouse-altinity-chi.yaml
+    asserts:
+      - containsDocument:
+          kind: PodDisruptionBudget
+          apiVersion: policy/v1
+          name: ou-clickhouse-altinity
+      - containsDocument:
+          kind: ClickHouseInstallation
+          apiVersion: clickhouse.altinity.com/v1
+          name: ou-clickhouse-altinity
+          any: true
+        not: true
+
+  - it: takes the installation the hook created into the release in the upgrade after
+    kubernetesProvider:
+      scheme:
+        "clickhouse.altinity.com/v1/ClickHouseInstallation":
+          gvr:
+            group: "clickhouse.altinity.com"
+            version: "v1"
+            resource: "clickhouseinstallations"
+          namespaced: true
+      objects:
+        - kind: ClickHouseInstallation
+          apiVersion: clickhouse.altinity.com/v1
+          metadata:
+            name: ou-clickhouse-altinity
+            namespace: oneuptime
+            annotations:
+              oneuptime.com/move-state: done
+    capabilities:
+      apiVersions:
+        - clickhouse.altinity.com/v1
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+      clickhouseOperator.altinity.migrateStep: cutover
+    template: templates/clickhouse-altinity-chi.yaml
+    asserts:
+      - containsDocument:
+          kind: ClickHouseInstallation
+          apiVersion: clickhouse.altinity.com/v1
+          name: ou-clickhouse-altinity
+      - equal:
+          path: metadata.annotations["meta.helm.sh/release-name"]
+          value: ou
+
+  - it: says to copy the history over and how to finish
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+      clickhouseOperator.altinity.migrateStep: cutover
+    template: templates/NOTES.txt
+    asserts:
+      - matchRegexRaw:
+          pattern: "NEXT STEP -- finish switching OneUptime to the Altinity operator's ClickHouse\\."
+      - matchRegexRaw:
+          pattern: "clickhouseOperator\\.altinity\\.migrateFrom and migrateStep"
+
+  - it: stops rendering the built-in ClickHouse once migrateFrom is removed, and says to delete its volume
+    kubernetesProvider:
+      scheme:
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+      objects:
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-clickhouse-shard0-0
+            namespace: oneuptime
+    set:
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - template: templates/clickhouse-statefulset.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "kubectl delete pvc data-ou-clickhouse-shard0-0 --namespace oneuptime"
+
+  - it: refuses migrateFrom without the operator
+    set:
+      clickhouseOperator.altinity.migrateFrom: standalone
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "clickhouseOperator.altinity.migrateFrom is standalone, but clickhouseOperator.altinity.enabled is false: migrateFrom moves OneUptime from the built-in ClickHouse onto the Altinity operator. Set clickhouseOperator.altinity.enabled: true as well, or remove migrateFrom."
+
+  - it: refuses migrateStep without migrateFrom
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateStep: cutover
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "clickhouseOperator.altinity.migrateStep is cutover, but clickhouseOperator.altinity.migrateFrom is empty: the cutover moves OneUptime off the built-in ClickHouse that migrateFrom: standalone names. Set clickhouseOperator.altinity.migrateFrom: standalone as well, or remove migrateStep."
+
+  - it: refuses migrateFrom with the built-in ClickHouse turned off
+    set:
+      clickhouse.enabled: false
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "clickhouseOperator.altinity.migrateFrom is standalone, but clickhouse.enabled is false, which removes the built-in ClickHouse that keeps the telemetry so far. Keep clickhouse.enabled: true until you no longer need it; once migrateFrom is removed, the chart stops running it anyway."
+
+  - it: refuses the cutover on a cluster that does not serve the Altinity operator yet
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+      clickhouseOperator.altinity.migrateStep: cutover
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "clickhouseOperator.altinity.migrateStep is cutover, but this Kubernetes cluster does not serve the Altinity operator's API yet, so nothing could run the ClickHouse OneUptime would switch to. Run this upgrade without migrateStep first: it installs the operator and keeps OneUptime on the built-in ClickHouse. Then run it again with migrateStep: cutover."
+
+  - it: refuses a migrateFrom it does not know
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: external
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/clickhouseOperator/altinity/migrateFrom': value must be one of '', 'standalone'
+
+  - it: lets migrateFrom through while the telemetry is still in the StatefulSet
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-clickhouse-shard0
+            namespace: oneuptime
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: refuses to go back before the cutover once OneUptime writes to the installation
+    kubernetesProvider:
+      scheme:
+        "clickhouse.altinity.com/v1/ClickHouseInstallation":
+          gvr:
+            group: "clickhouse.altinity.com"
+            version: "v1"
+            resource: "clickhouseinstallations"
+          namespaced: true
+      objects:
+        - kind: ClickHouseInstallation
+          apiVersion: clickhouse.altinity.com/v1
+          metadata:
+            name: ou-clickhouse-altinity
+            namespace: oneuptime
+            annotations:
+              oneuptime.com/move-state: done
+    capabilities:
+      apiVersions:
+        - clickhouse.altinity.com/v1
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "clickhouseOperator.altinity.migrateStep is empty, but the cutover already switched OneUptime to the ClickHouseInstallation ou-clickhouse-altinity, and it has written telemetry there since. This upgrade would point OneUptime back at the built-in ClickHouse, which misses all of that. Keep migrateStep: cutover, or remove migrateFrom as well to finish the switch. To go back anyway, set allowDatabaseLayoutChange: true for that one upgrade."
+
+  - it: lets the finish through with the StatefulSet and the installation both there
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "clickhouse.altinity.com/v1/ClickHouseInstallation":
+          gvr:
+            group: "clickhouse.altinity.com"
+            version: "v1"
+            resource: "clickhouseinstallations"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-clickhouse-shard0
+            namespace: oneuptime
+        - kind: ClickHouseInstallation
+          apiVersion: clickhouse.altinity.com/v1
+          metadata:
+            name: ou-clickhouse-altinity
+            namespace: oneuptime
+            annotations:
+              oneuptime.com/move-state: done
+    capabilities:
+      apiVersions:
+        - clickhouse.altinity.com/v1
+    set:
+      clickhouseOperator.altinity.enabled: true
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
