@@ -351,7 +351,13 @@ const matchesFields = (object, fieldSelector) => {
     .every((term) => {
       const [key, value] = term.split("=");
 
-      return String(fieldOf(object, key)) === value;
+      // A field the object does not have is empty: spec.nodeName= is a pod
+      // no node was found for.
+      const field = fieldOf(object, key);
+
+      return (
+        String(field === undefined || field === null ? "" : field) === value
+      );
     });
 };
 
@@ -489,7 +495,7 @@ const get = (request) => {
     }
 
     return fail(
-      `Error from server (Forbidden): nodes "${stats ? stats[1] : raw}" is forbidden: User "fake" cannot get resource "nodes/proxy" in API group "" at the cluster scope`,
+      `Error from server (Forbidden): nodes "${stats ? stats[1] : raw}" is forbidden: User "${USER}" cannot get resource "nodes/proxy" in API group "" at the cluster scope`,
     );
   }
 

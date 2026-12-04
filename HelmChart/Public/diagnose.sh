@@ -471,52 +471,28 @@ check_pod_health() {
     return
   fi
   echo "$all_pods" | sed 's/^/    /'
+  read_events
 
-  # Pending pods.
+  # Pending pods no node was found for. (One with a node waits for its init
+  # containers, its image or its volumes: check_pod_signals says which.)
   local pending
   pending=$(kc get pods -l appname=oneuptime \
-    --field-selector=status.phase=Pending \
+    --field-selector=status.phase=Pending,spec.nodeName= \
     -o jsonpath='{range .items[*]}{.metadata.name}{" "}{end}' 2>/dev/null)
   if [ -n "$pending" ]; then
+    local scheduler
+    scheduler=$(latest_event Pod "${pending%% *}" FailedScheduling)
     crit "Pods stuck Pending: $pending"
     add_finding "CRIT" "scheduler" \
-      "Pods are Pending and not scheduled: $pending" \
+      "Pods are Pending and not scheduled: $pending${scheduler:+(the scheduler says: $scheduler)}" \
       "Run 'kubectl -n $NAMESPACE describe pod <name>' for each; common causes are insufficient CPU/memory in the cluster or PVCs that cannot bind. Add nodes or relax resource requests in values.yaml."
   fi
 
-  # CrashLoopBackOff / Error.
-  local bad
-  bad=$(kc get pods -l appname=oneuptime \
-    -o jsonpath='{range .items[*]}{.metadata.name}={.status.containerStatuses[*].state.waiting.reason}{"\n"}{end}' \
-    2>/dev/null | grep -E "CrashLoopBackOff|Error|ImagePullBackOff|CreateContainerConfigError" || true)
-  if [ -n "$bad" ]; then
-    crit "Pods in error state:"
-    echo "$bad" | sed 's/^/      /'
-    add_finding "CRIT" "pods" \
-      "Pods in CrashLoopBackOff or error state" \
-      "Run 'kubectl -n $NAMESPACE logs <pod> --previous' and 'kubectl -n $NAMESPACE describe pod <pod>'. CrashLoopBackOff typically means missing config/secret, failed migration, or a database the app cannot reach."
-  fi
-
-  # Restart counts and OOMKilled.
-  local restarts_out
-  restarts_out=$(kc get pods -l appname=oneuptime \
-    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.containerStatuses[0].restartCount}{" "}{.status.containerStatuses[0].lastState.terminated.reason}{"\n"}{end}' \
-    2>/dev/null)
-  while IFS=' ' read -r pod restarts last_reason; do
-    [ -z "$pod" ] && continue
-    if [ "${restarts:-0}" -ge 5 ]; then
-      warn "$pod restarted ${restarts} times (last: ${last_reason:-unknown})"
-      if [ "${last_reason:-}" = "OOMKilled" ]; then
-        add_finding "CRIT" "$pod" \
-          "OOMKilled — container memory limit too low (restarted ${restarts}x)" \
-          "Raise the container's memory limit in values.yaml for this component and run 'helm upgrade'. For clickhouse/postgresql/valkey, also raise the JVM/buffer-cache settings if applicable."
-      else
-        add_finding "WARN" "$pod" \
-          "Restarted ${restarts} times (last reason: ${last_reason:-unknown})" \
-          "Check 'kubectl -n $NAMESPACE logs $pod --previous' and 'kubectl -n $NAMESPACE describe pod $pod' for the termination cause."
-      fi
-    fi
-  done <<< "$restarts_out"
+  # Containers and init containers that cannot start, restarts and
+  # OOMKilled, pods Running but not Ready, evictions and volumes that would
+  # not mount, in every pod of the namespace; then the nodes they run on.
+  check_pod_signals
+  check_node_conditions
 
   # Recent events that look bad.
   if [ "$ACCESS_EVENTS" = "no" ]; then
@@ -531,6 +507,328 @@ check_pod_health() {
     info "Recent warning/error events:"
     echo "$events" | sed 's/^/      /'
   fi
+}
+
+# Seconds since 1970 of a time as the API server writes it, in UTC
+# ("2026-12-04T10:00:00Z", or with fractions of a second), in bash
+# arithmetic alone: date reads such a time differently on GNU, macOS and
+# BusyBox. Prints nothing for anything else.
+iso_epoch() {
+  local t="${1%%.*}"
+  t="${t%Z}"
+  case "$t" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]) ;;
+    *) return 0 ;;
+  esac
+  local y m d era yoe doy
+  y=$((10#${t:0:4})); m=$((10#${t:5:2})); d=$((10#${t:8:2}))
+  # Days from 1970-01-01 (Howard Hinnant's days_from_civil).
+  if [ "$m" -le 2 ]; then
+    y=$((y - 1))
+  fi
+  era=$((y / 400))
+  yoe=$((y - era * 400))
+  doy=$(( (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1 ))
+  echo $(( (era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468) * 86400 \
+    + 10#${t:11:2} * 3600 + 10#${t:14:2} * 60 + 10#${t:17:2} ))
+}
+
+# How long a number of seconds is, for a person: "12 minutes", "3 hours".
+span_words() {
+  local s="$1"
+  if [ "$s" -lt 120 ]; then
+    echo "$s seconds"
+  elif [ "$s" -lt 7200 ]; then
+    echo "$((s / 60)) minutes"
+  elif [ "$s" -lt 172800 ]; then
+    echo "$((s / 3600)) hours"
+  else
+    echo "$((s / 86400)) days"
+  fi
+}
+
+# The namespace's events, a line each and the latest first:
+# E|kind|name|reason|time|message. read_events reads them once, for the
+# checks that quote one; empty when Kubernetes does not let this kubeconfig
+# list events.
+POD_EVENTS=""
+
+read_events() {
+  local raw
+  POD_EVENTS=""
+  [ "$ACCESS_EVENTS" = "no" ] && return 0
+  raw=$(kc get events \
+    -o jsonpath='{range .items[*]}E|{.involvedObject.kind}|{.involvedObject.name}|{.reason}|{.lastTimestamp}|{.eventTime}|{.message}{"\n"}{end}' \
+    2>/dev/null) || return 0
+  # The events the scheduler writes have an eventTime and no lastTimestamp.
+  POD_EVENTS=$(printf '%s\n' "$raw" | while IFS='|' read -r tag kind name reason last at message; do
+      [ "$tag" = "E" ] || continue
+      case "$last" in
+        ""|null|"<nil>") last="$at" ;;
+      esac
+      last="${last%%.*}"
+      printf 'E|%s|%s|%s|%sZ|%s\n' "$kind" "$name" "$reason" "${last%Z}" "$message"
+    done | sort -t '|' -k 5,5r)
+}
+
+# The message of the latest event about the $1 (a kind) named $2, with the
+# reason $3 when given, and whose message holds $4 when given. Empty when
+# there is none.
+latest_event() {
+  local prefix="E|$1|$2|" found
+  if [ -n "${3:-}" ]; then
+    prefix="$prefix$3|"
+  fi
+  found=$(printf '%s\n' "$POD_EVENTS" | grep -F -- "$prefix")
+  if [ -n "${4:-}" ]; then
+    found=$(printf '%s\n' "$found" | grep -F -- "$4")
+  fi
+  printf '%s\n' "$found" | head -n 1 | cut -d '|' -f 6- | cut -c 1-300
+}
+
+# Every pod in the namespace, a line each (P), then one per init container
+# (I) and container (C), then its Ready condition (R). The namespace whole:
+# ClickHouse's pods and CloudNativePG's carry no appname label.
+POD_SIGNALS_JSONPATH='{range .items[*]}P|{.metadata.name}|{.status.phase}|{.status.reason}|{.spec.nodeName}|{.metadata.deletionTimestamp}|{.status.message}{"\n"}{range .status.initContainerStatuses[*]}I|{.name}|{.restartCount}|{.state.waiting.reason}|{.state.terminated.reason}|{.lastState.terminated.reason}|{.lastState.terminated.finishedAt}|{.state.waiting.message}{"\n"}{end}{range .status.containerStatuses[*]}C|{.name}|{.restartCount}|{.state.waiting.reason}|{.state.terminated.reason}|{.lastState.terminated.reason}|{.lastState.terminated.finishedAt}|{.state.waiting.message}{"\n"}{end}{range .status.conditions[?(@.type=="Ready")]}R|{.status}|{.lastTransitionTime}{"\n"}{end}{end}'
+
+# The nodes the namespace's pods run on, space-separated, as
+# check_pod_signals found them.
+POD_NODES=""
+
+# What stops OneUptime's pods, container by container: a container or init
+# container that cannot start (CrashLoopBackOff, an image it cannot pull, a
+# Secret it cannot find), restarts, OOMKilled in the last day whatever the
+# restart count, a pod Running but not Ready for over five minutes (with its
+# readiness probe's last failure), evicted pods, and volumes that would not
+# mount in the last hour.
+check_pod_signals() {
+  local signals now
+  if ! signals=$(kc get pods -o jsonpath="$POD_SIGNALS_JSONPATH" 2>"$KUBE_ERR_FILE"); then
+    could_not "pods" "read the pods' containers"
+    return
+  fi
+  now=$(date -u +%s)
+  POD_NODES=""
+
+  local line tag pod="" phase reason node deleting message flagged=0 waiting_pods=" "
+  local kind name restarts waiting terminated last_reason last_finished waiting_message
+  local at since killed ready since_ready probe evicted="" n_evicted=0
+  while IFS= read -r line; do
+    tag="${line%%|*}"
+    case "$tag" in
+      P)
+        IFS='|' read -r tag pod phase reason node deleting message <<< "$line"
+        flagged=0
+        if [ "$phase" = "Failed" ] && [ "$reason" = "Evicted" ]; then
+          n_evicted=$((n_evicted + 1))
+          if [ "$n_evicted" -le 3 ]; then
+            evicted="${evicted}${evicted:+; }$pod (${message:-evicted})"
+          fi
+        fi
+        # Finished, failed or going away: nothing of it to fix.
+        if [ "$phase" = "Succeeded" ] || [ "$phase" = "Failed" ] || [ -n "$deleting" ]; then
+          pod=""
+          continue
+        fi
+        if [ "$phase" = "Pending" ]; then
+          waiting_pods="$waiting_pods$pod "
+        fi
+        if [ -n "$node" ]; then
+          case " $POD_NODES " in
+            *" $node "*) ;;
+            *) POD_NODES="${POD_NODES:+$POD_NODES }$node" ;;
+          esac
+        fi
+        ;;
+      I|C)
+        [ -n "$pod" ] || continue
+        IFS='|' read -r tag name restarts waiting terminated last_reason last_finished waiting_message <<< "$line"
+        kind="Container"
+        if [ "$tag" = "I" ]; then
+          kind="Init container"
+          # An init container that failed holds the pod before it starts.
+          case "$terminated" in
+            ""|Completed) ;;
+            *) [ -z "$waiting" ] && waiting="$terminated" ;;
+          esac
+        fi
+        case "$waiting" in
+          CrashLoopBackOff|RunContainerError|Error|OOMKilled|ContainerCannotRun|StartError)
+            flagged=1
+            crit "$pod: $kind $name is in $waiting"
+            if [ "$tag" = "I" ]; then
+              add_finding "CRIT" "$pod" \
+                "$kind $name is in $waiting, so the pod never starts" \
+                "Read why it stopped: kubectl -n $NAMESPACE logs $pod -c $name --previous. OneUptime's init containers wait for PostgreSQL, ClickHouse or Valkey: one that keeps failing has not reached them."
+            else
+              add_finding "CRIT" "$pod" \
+                "$kind $name is in $waiting" \
+                "Read why it stopped: kubectl -n $NAMESPACE logs $pod -c $name --previous, and kubectl -n $NAMESPACE describe pod $pod. It is usually a setting or Secret it needs, a migration that failed, or a database it cannot reach."
+            fi
+            continue
+            ;;
+          ErrImagePull|ImagePullBackOff|ErrImageNeverPull|InvalidImageName)
+            flagged=1
+            crit "$pod: $kind $name cannot pull its image ($waiting)"
+            add_finding "CRIT" "$pod" \
+              "$kind $name cannot pull its image ($waiting)${waiting_message:+: $waiting_message}" \
+              "Check the image it names: image.tag and image.registry in values.yaml (global.imageRegistry when you mirror images, as an air-gapped install does), and that its node may pull from that registry (imagePullSecrets for a private one). kubectl -n $NAMESPACE describe pod $pod shows the pull error."
+            continue
+            ;;
+          CreateContainerConfigError|CreateContainerError|PreCreateHookError|PreStartHookError|PostStartHookError)
+            flagged=1
+            crit "$pod: $kind $name could not be created ($waiting)"
+            add_finding "CRIT" "$pod" \
+              "$kind $name could not be created ($waiting)${waiting_message:+: $waiting_message}" \
+              "The message names what it lacks, often a Secret or ConfigMap key: kubectl -n $NAMESPACE describe pod $pod shows it."
+            continue
+            ;;
+        esac
+        # OOMKilled in the last day, whatever the restart count, or earlier
+        # with 5 restarts or more.
+        since=""
+        if [ "$last_reason" = "OOMKilled" ]; then
+          at=$(iso_epoch "$last_finished")
+          if [ -n "$at" ]; then
+            since=$((now - at))
+          fi
+          if { [ -n "$since" ] && [ "$since" -le 86400 ]; } || [ "${restarts:-0}" -ge 5 ]; then
+            killed=""
+            if [ -n "$since" ]; then
+              killed=", killed $(span_words "$since") ago"
+            fi
+            crit "$pod: OOMKilled ($kind $name${killed}, restarted ${restarts:-0} times)"
+            add_finding "CRIT" "$pod" \
+              "OOMKilled — container memory limit too low ($kind $name${killed}, restarted ${restarts:-0}x)" \
+              "Raise the container's memory limit in values.yaml for this component and run 'helm upgrade'. For clickhouse/postgresql/valkey, also raise the JVM/buffer-cache settings if applicable."
+            continue
+          fi
+        fi
+        if [ "${restarts:-0}" -ge 5 ]; then
+          warn "$pod: $kind $name restarted ${restarts} times (last: ${last_reason:-unknown})"
+          add_finding "WARN" "$pod" \
+            "$kind $name restarted ${restarts} times (last reason: ${last_reason:-unknown})" \
+            "Check 'kubectl -n $NAMESPACE logs $pod -c $name --previous' and 'kubectl -n $NAMESPACE describe pod $pod' for the termination cause."
+        fi
+        ;;
+      R)
+        [ -n "$pod" ] && [ "$phase" = "Running" ] && [ "$flagged" = 0 ] || continue
+        IFS='|' read -r tag ready since_ready <<< "$line"
+        [ "$ready" = "False" ] || continue
+        at=$(iso_epoch "$since_ready")
+        [ -n "$at" ] && [ $((now - at)) -gt 300 ] || continue
+        since=$(span_words $((now - at)))
+        probe=$(latest_event Pod "$pod" Unhealthy "Readiness probe")
+        if [ -z "$probe" ]; then
+          if [ "$ACCESS_EVENTS" = "no" ]; then
+            probe="its readiness probe's failures are in its events, which Kubernetes does not let you list"
+          else
+            probe="no event says why: kubectl -n $NAMESPACE describe pod $pod shows its readiness probe"
+          fi
+        fi
+        crit "$pod is Running but not Ready for $since: $probe"
+        add_finding "CRIT" "$pod" \
+          "Running but not Ready for $since: $probe" \
+          "It gets no traffic until its readiness probe passes. Its log says why: kubectl -n $NAMESPACE logs $pod. OneUptime's pods are not ready while PostgreSQL, ClickHouse or Valkey cannot be reached."
+        ;;
+    esac
+  done <<< "$signals"
+
+  if [ "$n_evicted" -gt 0 ]; then
+    local were="pods were"
+    if [ "$n_evicted" -eq 1 ]; then
+      were="pod was"
+    elif [ "$n_evicted" -gt 3 ]; then
+      evicted="$evicted; and $((n_evicted - 3)) more"
+    fi
+    warn "$n_evicted $were evicted"
+    add_finding "WARN" "pods" \
+      "$n_evicted $were evicted from their nodes: $evicted" \
+      "Kubernetes evicts pods when a node runs short of memory or disk: give OneUptime's components memory requests near what they use (resources.requests in values.yaml), or add nodes. Evicted pods stay listed until deleted: kubectl -n $NAMESPACE delete pod --field-selector=status.phase=Failed"
+  fi
+
+  # Volumes that would not mount or attach in the last hour: critical while
+  # the pod still waits for them.
+  local seen="|" event_reason event_time event_message severity
+  while IFS='|' read -r tag kind name event_reason event_time event_message; do
+    [ "$tag" = "E" ] && [ "$kind" = "Pod" ] || continue
+    case "$event_reason" in
+      FailedMount|FailedAttachVolume) ;;
+      *) continue ;;
+    esac
+    case "$seen" in
+      *"|$name/$event_reason|"*) continue ;;
+    esac
+    seen="$seen$name/$event_reason|"
+    at=$(iso_epoch "$event_time")
+    [ -n "$at" ] && [ $((now - at)) -le 3600 ] || continue
+    severity="WARN"
+    case "$waiting_pods" in
+      *" $name "*) severity="CRIT" ;;
+    esac
+    warn "$name: $event_reason: $event_message"
+    add_finding "$severity" "$name" \
+      "$event_reason $(span_words $((now - at))) ago: $(printf '%s' "$event_message" | cut -c 1-300)" \
+      "kubectl -n $NAMESPACE describe pod $name names the volume, and kubectl -n $NAMESPACE describe pvc its claim. A volume still attached to a node that went away, or a storage driver in trouble, are the usual causes."
+  done <<< "$POD_EVENTS"
+}
+
+# The conditions of the nodes OneUptime's pods run on: NotReady is critical,
+# memory, disk or process ID pressure a warning. Nodes are the cluster's, so
+# a kubeconfig of one namespace usually may not read them; that is said, not
+# counted as a check that could not run.
+check_node_conditions() {
+  [ -n "$POD_NODES" ] || return 0
+  local conditions
+  if ! conditions=$(kube get nodes \
+      -o jsonpath='{range .items[*]}{.metadata.name}{range .status.conditions[*]}|{.type}={.status}{end}{"\n"}{end}' \
+      2>"$KUBE_ERR_FILE"); then
+    info "The nodes' conditions were not read: $(kube_error)"
+    return 0
+  fi
+  local line node all ready condition
+  while IFS= read -r line; do
+    node="${line%%|*}"
+    case " $POD_NODES " in
+      *" $node "*) ;;
+      *) continue ;;
+    esac
+    all="|${line#*|}|"
+    case "$all" in
+      *"|Ready=True|"*) ;;
+      *)
+        ready=$(printf '%s' "$all" | sed -n 's/.*|Ready=\([^|]*\)|.*/\1/p')
+        crit "Node $node is NotReady (Ready=${ready:-missing})"
+        add_finding "CRIT" "node/$node" \
+          "Node $node, which runs OneUptime's pods, is NotReady (Ready=${ready:-missing})" \
+          "kubectl describe node $node says why: its kubelet stopped, its network, or its own memory or disk. Its pods are moved after about five minutes; until then they cannot be reached."
+        ;;
+    esac
+    for condition in MemoryPressure DiskPressure PIDPressure; do
+      case "$all" in
+        *"|$condition=True|"*) ;;
+        *) continue ;;
+      esac
+      warn "Node $node has $condition"
+      case "$condition" in
+        MemoryPressure)
+          add_finding "WARN" "node/$node" \
+            "Node $node, which runs OneUptime's pods, has MemoryPressure: it evicts pods to free memory" \
+            "Give OneUptime's components memory requests near what they use (resources.requests in values.yaml), move the databases to nodes of their own, or add nodes."
+          ;;
+        DiskPressure)
+          add_finding "WARN" "node/$node" \
+            "Node $node, which runs OneUptime's pods, has DiskPressure: it evicts pods and removes images to free its disk" \
+            "Free space on the node's own disk (images, container logs, emptyDir volumes: kubectl describe node $node), or give it a larger one. Volumes of PersistentVolumeClaims are not on it."
+          ;;
+        PIDPressure)
+          add_finding "WARN" "node/$node" \
+            "Node $node, which runs OneUptime's pods, has PIDPressure: it is short of process IDs" \
+            "kubectl describe node $node; find the pod that starts processes without end, or raise the node's pid limit."
+          ;;
+      esac
+    done
+  done <<< "$conditions"
 }
 
 # ---------------------------------------------------------------------------
@@ -1060,6 +1358,53 @@ check_valkey() {
 # 6. Storage / PVCs
 # ---------------------------------------------------------------------------
 
+# How full a datastore's volume is, from the kubelet of its pod's node, for
+# a pod df cannot be run in. It sets KUBELET_VOLUME to a line laid out as
+# df's is (claim, size, used, available, use%), or says why it could not:
+# asking a kubelet needs nodes/proxy, which a cluster's admins have, and jq
+# to read its answer. Nothing when no pod has the selector's labels (that
+# database is not in the cluster).
+KUBELET_VOLUME=""
+
+volume_from_kubelet() {
+  local comp="$1" selector="$2"
+  local found pod node summary volumes
+  KUBELET_VOLUME=""
+  found=$(kc get pod -l "$selector" \
+    -o jsonpath='{range .items[*]}{.metadata.name}|{.spec.nodeName}{"\n"}{end}' 2>/dev/null | head -n 1)
+  [ -n "$found" ] || return 0
+  pod="${found%%|*}"
+  node="${found#*|}"
+  if [ -z "$node" ]; then
+    skipped "How full the $comp volume is was not checked: its pod $pod is not on a node."
+    return 0
+  fi
+  if ! command -v jq >/dev/null 2>&1; then
+    skipped "How full the $comp volume is was not checked: df could not run in its pod $pod, and reading it from the kubelet of $node needs jq."
+    return 0
+  fi
+  if ! summary=$(kube get --raw "/api/v1/nodes/$node/proxy/stats/summary" 2>"$KUBE_ERR_FILE"); then
+    skipped "How full the $comp volume is was not checked: df could not run in its pod $pod, and the kubelet of $node could not be asked: $(kube_error)"
+    return 0
+  fi
+  # The fullest of the pod's claims.
+  volumes=$(printf '%s' "$summary" | jq -r --arg ns "$NAMESPACE" --arg pod "$pod" '
+    [.pods[]? | select(.podRef.namespace == $ns and .podRef.name == $pod)
+      | .volume[]? | select(.pvcRef != null and (.capacityBytes // 0) > 0)
+      | {claim: .pvcRef.name, size: .capacityBytes, used: (.usedBytes // 0),
+         free: (.availableBytes // 0)}]
+    | sort_by(.used * 100 / .size) | last // empty
+    | [.claim, (.size / 1073741824 * 10 | floor / 10 | tostring) + "G",
+       (.used / 1073741824 * 10 | floor / 10 | tostring) + "G",
+       (.free / 1073741824 * 10 | floor / 10 | tostring) + "G",
+       ((.used * 100 / .size | floor | tostring) + "%")] | join(" ")' 2>/dev/null)
+  if [ -z "$volumes" ]; then
+    skipped "How full the $comp volume is was not checked: df could not run in its pod $pod, and the kubelet of $node has no figures for its volume."
+    return 0
+  fi
+  KUBELET_VOLUME="$volumes (from the kubelet of $node: df could not run in $pod)"
+}
+
 check_storage() {
   section "Storage / PVCs"
   local pvcs
@@ -1080,6 +1425,18 @@ check_storage() {
     return
   fi
   echo "$pvcs" | sed 's/^/    /'
+
+  # A claim that never bound: the pod that mounts it cannot start.
+  local claims claim claim_phase claim_event
+  claims=$(kc get pvc -o jsonpath='{range .items[*]}{.metadata.name}|{.status.phase}{"\n"}{end}' 2>/dev/null)
+  while IFS='|' read -r claim claim_phase; do
+    [ "$claim_phase" = "Pending" ] || continue
+    claim_event=$(latest_event PersistentVolumeClaim "$claim")
+    crit "PVC $claim is Pending${claim_event:+: $claim_event}"
+    add_finding "CRIT" "storage" \
+      "PersistentVolumeClaim $claim is Pending${claim_event:+: $claim_event}" \
+      "kubectl -n $NAMESPACE describe pvc $claim says why: often no default StorageClass (set global.storageClass in values.yaml), a provisioner that failed, or no volume in the zone of the pod's node. The pod that mounts it cannot start until it binds."
+  done <<< "$claims"
 
   # PVC fullness — only meaningful for pods we can exec into. Each entry:
   # component|label selector|data path|the setting that sizes the volume.
@@ -1105,9 +1462,16 @@ check_storage() {
     IFS='|' read -r comp selector path size_key <<<"$entry"
     local pod
     pod=$(first_ready_pod "$selector")
-    [ -z "$pod" ] && continue
-    local df_line
-    df_line=$(kc_exec "$pod" df -h "$path" 2>/dev/null | tail -n1)
+    local df_line=""
+    if [ -n "$pod" ]; then
+      df_line=$(kc_exec "$pod" df -h "$path" 2>/dev/null | tail -n1)
+    fi
+    # Not running, or df would not run in it (a database whose volume
+    # filled up crashes): the kubelet of its node keeps the volume's figures.
+    if [ -z "$df_line" ]; then
+      volume_from_kubelet "$comp" "$selector"
+      df_line="$KUBELET_VOLUME"
+    fi
     [ -z "$df_line" ] && continue
     local pct
     pct=$(echo "$df_line" | awk '{print $5}' | tr -d '%')
