@@ -161,7 +161,7 @@ describeWithBash("diagnose.sh says how visitors reach OneUptime", () => {
     });
 
     expect(result.findings).toEqual([
-      "WARN|ingress|TRUSTED_PROXY_HOPS is 1, below the 2 that visitors who come through your ingress controller (ingress class nginx) need, so OneUptime sees them all at one address: one visitor's failed sign-ins lock out the others, and IP allowlists match nobody.|Remove trustedProxyHops from your Helm values so the chart sets it from ingress.className, or set it to 2 (1 more for each proxy or CDN in front of your controller), and make the gateway's Service internal (nginx.service.type ClusterIP). Then run helm upgrade.",
+      "WARN|ingress|TRUSTED_PROXY_HOPS is 1, below the 2 that visitors who come through your ingress controller (ingress class nginx) need, so OneUptime sees them all at one address: one visitor's failed sign-ins lock out the others, and IP allowlists match nobody.|Remove trustedProxyHops from your Helm values so the chart sets it from ingress.className, or set it to 2 (1 more for each proxy or CDN in front of the controller), and make the gateway's Service internal (nginx.service.type ClusterIP). Then run helm upgrade.",
     ]);
   });
 
@@ -331,6 +331,8 @@ describeWithBash("diagnose.sh says how visitors reach OneUptime", () => {
     const source = fs.readFileSync(DIAGNOSE, "utf8");
     const main = source.slice(source.lastIndexOf("\ndiscover\n"));
 
-    expect(main).toContain("\ncheck_routing\ncheck_ingress\n");
+    expect(main).toContain(
+      "\ncheck_routing\ncheck_gateway_routes\ncheck_ingress\n",
+    );
   });
 });
