@@ -271,8 +271,7 @@ export default class IncidentPostmortemVersion extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

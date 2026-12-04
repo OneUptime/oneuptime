@@ -7,7 +7,6 @@ import SecurityBlock from "../../../../Models/DatabaseModels/SecurityBlock";
 import SecurityDetection from "../../../../Models/DatabaseModels/SecurityDetection";
 import TelemetryExceptionActivity from "../../../../Models/DatabaseModels/TelemetryExceptionActivity";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
-import User from "../../../../Models/DatabaseModels/User";
 import UserOnCallLog from "../../../../Models/DatabaseModels/UserOnCallLog";
 import UserOnCallLogTimeline from "../../../../Models/DatabaseModels/UserOnCallLogTimeline";
 import UserTotpAuth from "../../../../Models/DatabaseModels/UserTotpAuth";
@@ -485,11 +484,10 @@ describe("the models declare what the migration builds", () => {
   /*
    * The logs this covers keep growing, and a delete of what their keys name
    * reads them inside its transaction. A key added to one later needs an
-   * index that leads with it too - all but the ones naming the user who did
-   * something (created it, acknowledged it), which every table has and
-   * #12212 deals with across all of them.
+   * index that leads with it too. The columns naming the user who did
+   * something (created it, acknowledged it) keep no key at all (#12212).
    */
-  test("on these logs, every key but those naming the user who did something has an index that leads with it", () => {
+  test("on these logs, every key has an index that leads with it", () => {
     const missing: Array<string> = [];
 
     for (const model of new Set<ModelType>([
@@ -505,10 +503,7 @@ describe("the models declare what the migration builds", () => {
       );
 
       for (const key of keysOf(model)) {
-        const namesWhoDidIt: boolean =
-          key.parent === User.name && key.onDelete === "SET NULL";
-
-        if (!namesWhoDidIt && !leading.has(key.column)) {
+        if (!leading.has(key.column)) {
           missing.push(`${model.name}.${key.column} -> ${key.parent}`);
         }
       }

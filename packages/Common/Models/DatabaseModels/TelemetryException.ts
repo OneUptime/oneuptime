@@ -493,8 +493,7 @@ export default class TelemetryException extends DatabaseBaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -885,8 +884,7 @@ export default class TelemetryException extends DatabaseBaseModel {
       cascade: false,
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "markedAsResolvedByUserId" })
@@ -967,8 +965,7 @@ export default class TelemetryException extends DatabaseBaseModel {
       cascade: false,
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "markedAsArchivedByUserId" })
@@ -1798,8 +1795,7 @@ export default class TelemetryException extends DatabaseBaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "mergedByUserId" })

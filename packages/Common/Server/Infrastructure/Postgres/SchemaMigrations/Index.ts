@@ -1314,6 +1314,7 @@ import { AddSecurityBlockDestinationConfirmation1809188930000 } from "./18091889
 import { AddEpisodeOnCallPoliciesStartedAt1809188940000 } from "./1809188940000-AddEpisodeOnCallPoliciesStartedAt";
 import { AddDataSecurityScanAccountScope1809188950000 } from "./1809188950000-AddDataSecurityScanAccountScope";
 import { AddMonitorProbeLastCheckTimes1809188960000 } from "./1809188960000-AddMonitorProbeLastCheckTimes";
+import { DropWhoDidItKeysToUser1809189200000 } from "./1809189200000-DropWhoDidItKeysToUser";
 
 export default [
   InitialMigration,
@@ -2632,4 +2633,5 @@ export default [
   AddEpisodeOnCallPoliciesStartedAt1809188940000,
   AddDataSecurityScanAccountScope1809188950000,
   AddMonitorProbeLastCheckTimes1809188960000,
+  DropWhoDidItKeysToUser1809189200000,
 ];

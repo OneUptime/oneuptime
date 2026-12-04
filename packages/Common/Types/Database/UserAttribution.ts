@@ -38,6 +38,14 @@ import { RecordActorUtil } from "./RecordActor";
  * person a request does choose - whom to page, who owns a resource - is named
  * for that (`userId`, `ownerUserId`), never `<act>ByUser`.
  *
+ * Nor does such a column keep a foreign key to "User": its relation says
+ * createForeignKeyConstraints: false (#12212). Who did something stays true
+ * when their account is deleted - which waits until they are in no project
+ * - so the record keeps naming them, and the relation finds no user. A key
+ * cleared the column instead, which reads as OneUptime having done it, and
+ * cleared it in every table that has one, each read from end to end inside
+ * the account's delete. KeysToUser.test.ts holds every model to it.
+ *
  * Every record also keeps what created it and what last changed it, by kind
  * - a person, an API key, a workflow, an MCP client, a server admin or
  * OneUptime itself - on the base model (RecordActor, #10290). Those columns

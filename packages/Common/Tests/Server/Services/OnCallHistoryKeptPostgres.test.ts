@@ -4,6 +4,7 @@ import OnlineDdl from "../../../Server/Infrastructure/Postgres/OnlineDdl";
 import { KeepOnCallHistoryWhenItsSettingsAreDeleted1809182510000 } from "../../../Server/Infrastructure/Postgres/SchemaMigrations/1809182510000-KeepOnCallHistoryWhenItsSettingsAreDeleted";
 import { KeepOwnersWhenTheirPictureFileIsDeleted1809182520000 } from "../../../Server/Infrastructure/Postgres/SchemaMigrations/1809182520000-KeepOwnersWhenTheirPictureFileIsDeleted";
 import { KeepNotificationLogsWhenOnCallSettingsAreDeleted1809182530000 } from "../../../Server/Infrastructure/Postgres/SchemaMigrations/1809182530000-KeepNotificationLogsWhenOnCallSettingsAreDeleted";
+import { WHO_DID_IT_KEYS } from "../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189200000-DropWhoDidItKeysToUser";
 import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase";
 import OnCallDutyPolicyEscalationRuleService from "../../../Server/Services/OnCallDutyPolicyEscalationRuleService";
 import OnCallDutyPolicyExecutionLogService from "../../../Server/Services/OnCallDutyPolicyExecutionLogService";
@@ -164,6 +165,23 @@ const SET_NULL: Array<string> = [
   "UserOnCallLogTimeline.userBelongsToTeamId -> Team",
   "User.profilePictureId -> File",
 ];
+
+/*
+ * The keys of those that say who did something - who acknowledged, who was
+ * covered for - by name: a later migration dropped them, so the history
+ * keeps naming the person (DropWhoDidItKeysToUser, #12212).
+ */
+const DROPPED_SINCE: Map<string, string> = new Map<string, string>(
+  SET_NULL.flatMap((entry: string): Array<[string, string]> => {
+    const [table, column] = entry.split(" -> ")[0]!.split(".") as [
+      string,
+      string,
+    ];
+    const name: string | undefined = WHO_DID_IT_KEYS[table]?.[column];
+
+    return name ? [[entry, name]] : [];
+  }),
+);
 
 interface ForeignKeyRow {
   owner: string;
@@ -584,8 +602,15 @@ describePostgres(
     });
 
     describe("the migrated schema", () => {
-      test("every key the migrations changed sets NULL on delete, and is validated", async () => {
+      test("every key the migrations changed sets NULL on delete, and is validated - but those of who did something, which no longer are", async () => {
         const keys: Array<ForeignKeyRow> = await foreignKeysIn("public");
+
+        expect([...DROPPED_SINCE.keys()].sort()).toEqual([
+          "OnCallDutyPolicyExecutionLog.acknowledgedByUserId -> User",
+          "OnCallDutyPolicyExecutionLogTimeline.overridedByUserId -> User",
+          "UserOnCallLog.acknowledgedByUserId -> User",
+          "UserOnCallLog.overridedByUserId -> User",
+        ]);
 
         for (const expected of SET_NULL) {
           const key: ForeignKeyRow | undefined = keys.find(
@@ -593,6 +618,14 @@ describePostgres(
               return describeKey(row) === expected;
             },
           );
+
+          if (DROPPED_SINCE.has(expected)) {
+            expect({ key: expected, kept: Boolean(key) }).toEqual({
+              key: expected,
+              kept: false,
+            });
+            continue;
+          }
 
           expect({ key: expected, onDelete: key?.on_delete }).toEqual({
             key: expected,
@@ -647,9 +680,15 @@ describePostgres(
         const statements: Array<string> = [];
         const query: QueryRunner["query"] = queryRunner.query.bind(queryRunner);
 
+        const droppedSince: Set<string> = new Set<string>(
+          DROPPED_SINCE.values(),
+        );
+
         /*
          * Reads go through; anything else is refused before it runs, so a
-         * schema not at head fails here rather than being changed.
+         * schema not at head fails here rather than being changed. A key a
+         * later migration dropped on purpose (DROPPED_SINCE) reads as these
+         * left it: run again, they would put it back.
          */
         queryRunner.query = (async (
           sql: string,
@@ -661,6 +700,20 @@ describePostgres(
 
           if (!statement.startsWith("SELECT")) {
             throw new Error(`The migration changed the schema: ${statement}`);
+          }
+
+          if (
+            statement.includes("FROM pg_constraint con") &&
+            droppedSince.has(String(parameters?.[1]))
+          ) {
+            return [
+              {
+                isValidated: true,
+                onDelete: "n",
+                onUpdate: "a",
+                isSameTarget: true,
+              },
+            ];
           }
 
           return await query(sql, parameters);
@@ -872,7 +925,7 @@ describePostgres(
         ).toBeNull();
       });
 
-      test("the account of whoever acknowledged: the run, and the page, stay", async () => {
+      test("the account of whoever acknowledged: the run, and the page, stay - and keep naming who acknowledged (#12212)", async () => {
         const world: World = await seed();
 
         await deleteRow("User", world.acknowledger);
@@ -881,13 +934,13 @@ describePostgres(
           (await rowOf("OnCallDutyPolicyExecutionLog", world.finishedRun))![
             "acknowledgedByUserId"
           ],
-        ).toBeNull();
+        ).toBe(world.acknowledger);
         expect(
           (await rowOf("UserOnCallLog", world.page))!["acknowledgedByUserId"],
-        ).toBeNull();
+        ).toBe(world.acknowledger);
       });
 
-      test("the account of somebody another was covering for: the lines and the page stay", async () => {
+      test("the account of somebody another was covering for: the lines and the page stay - and keep naming them (#12212)", async () => {
         const world: World = await seed();
 
         await deleteRow("User", world.coveredFor);
@@ -897,10 +950,10 @@ describePostgres(
             "OnCallDutyPolicyExecutionLogTimeline",
             world.levelOneLine,
           ))!["overridedByUserId"],
-        ).toBeNull();
+        ).toBe(world.coveredFor);
         expect(
           (await rowOf("UserOnCallLog", world.page))!["overridedByUserId"],
-        ).toBeNull();
+        ).toBe(world.coveredFor);
       });
 
       test("a paged person's account: the run's lines about them stay; their own page goes with them", async () => {

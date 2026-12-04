@@ -1097,12 +1097,6 @@ describe("Form columns", () => {
       modelType: Project,
       onDelete: "CASCADE",
     },
-    {
-      relation: "createdByUser",
-      idColumn: "createdByUserId",
-      modelType: User,
-      onDelete: "SET NULL",
-    },
   ] as Array<RelationCase>)(
     "$relation points at its model through $idColumn, and is $onDelete on delete",
     ({ relation, idColumn, modelType, onDelete }: RelationCase) => {
@@ -1116,6 +1110,24 @@ describe("Form columns", () => {
       expect(relationArgs(Form, relation).options.onDelete).toBe(onDelete);
     },
   );
+
+  test("createdByUser points at the user through createdByUserId, and keeps no key: the form keeps naming them when their account goes (#12212)", () => {
+    const metadata: TableColumnMetadata =
+      model.getTableColumnMetadata("createdByUser");
+
+    expect(metadata.type).toBe(TableColumnType.Entity);
+    expect(metadata.modelType).toBe(User);
+    expect(metadata.manyToOneRelationColumn).toBe("createdByUserId");
+    expect(relationArgs(Form, "createdByUser").relationType).toBe(
+      "many-to-one",
+    );
+    expect(
+      relationArgs(Form, "createdByUser").options.createForeignKeyConstraints,
+    ).toBe(false);
+    expect(
+      relationArgs(Form, "createdByUser").options.onDelete,
+    ).toBeUndefined();
+  });
 });
 
 /*

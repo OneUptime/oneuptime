@@ -2131,6 +2131,9 @@ jobs:
           FIND_ALL_BY_KEYSET_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           FIND_ALL_BY_KEYSET_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           FIND_ALL_BY_KEYSET_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          KEYS_TO_USER_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          KEYS_TO_USER_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          KEYS_TO_USER_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           MAINTENANCE_MONITORS_PAUSED_TOGETHER_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           MAINTENANCE_MONITORS_PAUSED_TOGETHER_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           MAINTENANCE_MONITORS_PAUSED_TOGETHER_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -2170,6 +2173,7 @@ jobs:
           RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS: "true"
           RUN_POSTGRES_DELETE_WORKFLOW_EVENTS_TESTS: "true"
           RUN_POSTGRES_FIND_ALL_BY_KEYSET_TESTS: "true"
+          RUN_POSTGRES_KEYS_TO_USER_TESTS: "true"
           RUN_POSTGRES_MAINTENANCE_MONITORS_PAUSED_TOGETHER_TESTS: "true"
           RUN_POSTGRES_METRIC_TYPE_UNIQUE_NAME_TESTS: "true"
           RUN_POSTGRES_MONITOR_DELETE_CLEAN_UP_TESTS: "true"
@@ -2210,6 +2214,7 @@ jobs:
           Tests/Server/Infrastructure/Postgres/IndexesOnMarkdownAndCiphertextPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/MergeDuplicateMetricTypesAndAddUniqueNamePostgres.test.ts
           Tests/Server/Infrastructure/Postgres/IndexOnlyRowsStillToNotifyPostgres.test.ts
+          Tests/Server/Infrastructure/Postgres/KeysToUserPostgres.test.ts
           Tests/Server/Services/FindAllByKeysetPostgres.test.ts
           Tests/Server/Services/TelemetryUsageClaimPostgres.test.ts
           Tests/Server/Services/OnCallPoliciesStartPostgres.test.ts

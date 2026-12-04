@@ -392,12 +392,6 @@ describe("IncidentAlert columns", () => {
       modelType: Alert,
       onDelete: "CASCADE",
     },
-    {
-      relation: "createdByUser",
-      idColumn: "createdByUserId",
-      modelType: User,
-      onDelete: "SET NULL",
-    },
   ] as Array<RelationCase>)(
     "$relation points at its model through $idColumn, and is $onDelete on delete",
     ({ relation, idColumn, modelType, onDelete }: RelationCase) => {
@@ -422,6 +416,29 @@ describe("IncidentAlert columns", () => {
       expect(relationArgs?.options.onDelete).toBe(onDelete);
     },
   );
+
+  test("createdByUser points at the user through createdByUserId, and keeps no key: the link keeps naming them when their account goes (#12212)", () => {
+    const metadata: TableColumnMetadata =
+      model().getTableColumnMetadata("createdByUser");
+
+    expect(metadata.type).toBe(TableColumnType.Entity);
+    expect(metadata.modelType).toBe(User);
+    expect(metadata.manyToOneRelationColumn).toBe("createdByUserId");
+
+    const relationArgs: RelationMetadataArgs | undefined =
+      getMetadataArgsStorage().relations.find(
+        (candidate: RelationMetadataArgs) => {
+          return (
+            candidate.target === IncidentAlert &&
+            candidate.propertyName === "createdByUser"
+          );
+        },
+      );
+
+    expect(relationArgs?.relationType).toBe("many-to-one");
+    expect(relationArgs?.options.createForeignKeyConstraints).toBe(false);
+    expect(relationArgs?.options.onDelete).toBeUndefined();
+  });
 
   test("says nothing of who deleted a link: it is deleted outright", () => {
     expect(model().hasColumn("deletedByUser")).toBe(false);
