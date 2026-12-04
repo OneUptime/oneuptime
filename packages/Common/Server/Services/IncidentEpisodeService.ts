@@ -146,6 +146,9 @@ import {
   STATE_CHANGED_BY_EPISODE,
   STATE_CHANGED_WITH_EPISODE,
 } from "../../Utils/Monitor/StatusChangeNotes";
+import IncidentStatesChange, {
+  IncidentStatesChangeResult,
+} from "../Utils/Incident/IncidentStatesChange";
 
 /*
  * The two names of each reference this service reads off a write itself, ID
@@ -2193,21 +2196,29 @@ export class Service extends ProjectReferencesService<Model> {
    * a resolved incident of an episode its grouping rule reopened - is left
    * where it is, rather than sent a move its timeline would refuse. An
    * episode never reopens its incidents. Its members are read a page at a
-   * time, every one of them (#12329). Each move that is made is a row of
-   * the incident's timeline, written with `props`; one that still fails is
-   * logged, and the others go on.
+   * time, every one of them (#12329), and the incidents of each page that
+   * move are moved together, as OneUptime (IncidentStatesChange, #12683): a
+   * few statements for a few hundred incidents, each with a row of its
+   * timeline and an entry in its feed, its move posted to its own channels
+   * only, and what else its move does done for it afterwards. An incident,
+   * or a page of them, that cannot be moved is logged, and the others go
+   * on.
+   *
+   * How many moved - together or on their own - is what it returns: the
+   * episode's own change says so, once, wherever it is posted.
    */
   @CaptureSpan()
   public async cascadeStateToMemberIncidents(data: {
     projectId: ObjectID;
     episodeId: ObjectID;
     incidentStateId: ObjectID;
-    props: DatabaseCommonInteractionProps;
-  }): Promise<void> {
+  }): Promise<number> {
     const { projectId, episodeId } = data;
 
     // The project's list the incidents walk down, read once.
     let incidentStates: Array<IncidentState> | null = null;
+
+    let moved: number = 0;
 
     await IncidentEpisodeMemberService.forEachBatchByKeyset({
       query: {
@@ -2242,94 +2253,109 @@ export class Service extends ProjectReferencesService<Model> {
             },
           }));
 
-        await this.moveMemberIncidents({
+        moved += await this.moveMemberIncidents({
           ...data,
           incidentIds: memberIncidentIds,
           incidentStates: incidentStates,
         });
       },
     });
+
+    return moved;
   }
 
-  // A page of the episode's incidents moved into its state (cascadeStateToMemberIncidents).
+  /*
+   * A page of the episode's incidents moved into its state
+   * (cascadeStateToMemberIncidents): how many moved. None when the page
+   * could not be moved, which is logged.
+   */
   private async moveMemberIncidents(data: {
     projectId: ObjectID;
     episodeId: ObjectID;
     incidentStateId: ObjectID;
-    props: DatabaseCommonInteractionProps;
     incidentIds: Array<ObjectID>;
     incidentStates: Array<IncidentState>;
-  }): Promise<void> {
-    const { projectId, episodeId, incidentStateId, props } = data;
+  }): Promise<number> {
+    const { projectId, episodeId, incidentStateId } = data;
 
-    // Where each incident is now.
-    const memberIncidents: Array<Incident> = await IncidentService.findBy({
-      query: {
-        _id: QueryHelper.any(data.incidentIds),
-        projectId: projectId,
-      },
-      select: {
-        _id: true,
-        currentIncidentStateId: true,
-      },
-      props: {
-        isRoot: true,
-      },
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
-    });
-
-    // Update state for each member incident its own rule lets move there.
-    for (const memberIncident of memberIncidents) {
-      if (!memberIncident.id) {
-        continue;
-      }
-
-      if (
-        !StateMoveUtil.isMoveAllowed({
-          list: StateMoveUtil.getList(StateMoveRecord.Incident),
-          states: data.incidentStates,
-          fromStateId: memberIncident.currentIncidentStateId,
-          toStateId: incidentStateId,
-        })
-      ) {
-        logger.debug(
-          `Incident ${memberIncident.id.toString()} of episode ${episodeId.toString()} is in that state or past it already, so the episode leaves it where it is.`,
-          {
-            projectId: projectId.toString(),
-            incidentEpisodeId: episodeId.toString(),
-            incidentId: memberIncident.id.toString(),
-          } as LogAttributes,
-        );
-        continue;
-      }
-
-      const member: { incidentId: ObjectID } = {
-        incidentId: memberIncident.id,
-      };
-
-      try {
-        await IncidentService.changeIncidentState({
+    try {
+      // Where each incident is now.
+      const memberIncidents: Array<Incident> = await IncidentService.findBy({
+        query: {
+          _id: QueryHelper.any(data.incidentIds),
           projectId: projectId,
-          incidentId: member.incidentId,
-          incidentStateId: incidentStateId,
-          shouldNotifyStatusPageSubscribers: false,
-          isSubscribersNotified: false,
-          notifyOwners: false, // Don't send notifications for cascaded state changes
-          rootCause: STATE_CHANGED_BY_EPISODE,
-          stateChangeLog: undefined,
-          props: props,
-        });
-      } catch (error) {
-        logger.error(
-          `Failed to cascade state change to incident ${member.incidentId.toString()}: ${error}`,
-          {
-            projectId: projectId.toString(),
-            incidentEpisodeId: episodeId.toString(),
-            incidentId: member.incidentId.toString(),
-          } as LogAttributes,
-        );
+        },
+        select: {
+          _id: true,
+          currentIncidentStateId: true,
+        },
+        props: {
+          isRoot: true,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+      });
+
+      // Each member incident its own rule lets move there.
+      const toMove: Array<ObjectID> = [];
+
+      for (const memberIncident of memberIncidents) {
+        if (!memberIncident.id) {
+          continue;
+        }
+
+        if (
+          !StateMoveUtil.isMoveAllowed({
+            list: StateMoveUtil.getList(StateMoveRecord.Incident),
+            states: data.incidentStates,
+            fromStateId: memberIncident.currentIncidentStateId,
+            toStateId: incidentStateId,
+          })
+        ) {
+          logger.debug(
+            `Incident ${memberIncident.id.toString()} of episode ${episodeId.toString()} is in that state or past it already, so the episode leaves it where it is.`,
+            {
+              projectId: projectId.toString(),
+              incidentEpisodeId: episodeId.toString(),
+              incidentId: memberIncident.id.toString(),
+            } as LogAttributes,
+          );
+          continue;
+        }
+
+        toMove.push(memberIncident.id);
       }
+
+      if (toMove.length === 0) {
+        return 0;
+      }
+
+      /*
+       * Held to the rule again under each incident's lock, against its own
+       * timeline. What follows each move - its monitors given back, its
+       * linked alerts, its SLA, its own channels - runs on its own.
+       */
+      const result: IncidentStatesChangeResult =
+        await IncidentStatesChange.change({
+          projectId: projectId,
+          incidentStateId: incidentStateId,
+          incidentIds: toMove,
+          rootCause: STATE_CHANGED_BY_EPISODE,
+        });
+
+      return (
+        result.movedIncidentIds.length + result.movedAloneIncidentIds.length
+      );
+    } catch (error) {
+      logger.error(
+        `Failed to cascade the state change of episode ${episodeId.toString()} to ${data.incidentIds.length} of its incidents: ${error}`,
+        {
+          projectId: projectId.toString(),
+          incidentEpisodeId: episodeId.toString(),
+        } as LogAttributes,
+      );
+
+      return 0;
     }
   }
 

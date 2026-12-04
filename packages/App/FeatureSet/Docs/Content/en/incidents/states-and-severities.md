@@ -146,7 +146,7 @@ The order is enforced when a state change is written, not just when the list is 
 
 So when you add a state, put it where an incident would genuinely pass through it. Ordering it wrong does not just look odd — it makes transitions impossible. Moving a state later changes how the incidents already in it count, the moment you drop it.
 
-An episode moves its incidents only where they can go. When an episode changes state, each of its incidents is moved with it only if the incident's own order allows the move: an incident already in that state, or past it — resolved on its own, or in a state of yours after the resolved state — is left where it is.
+An episode moves its incidents only where they can go. When an episode changes state, each of its incidents is moved with it only if the incident's own order allows the move: an incident already in that state, or past it — resolved on its own, or in a state of yours after the resolved state — is left where it is. Each incident's move is recorded in its own timeline and feed. In Slack and Microsoft Teams, the episode's own state change says how many of its incidents moved with it: one message, not one per incident. An incident with a channel of its own is also told of its move there, as when it moves on its own. The other channels your incident rules post to are not told, so a channel that should hear of these moves needs an episode rule too.
 
 One move goes back up the list: a grouping rule's reopen. A rule set to reopen recently resolved episodes reopens a resolved episode when a matching incident arrives within its window, moving the episode back to your created state. That is OneUptime's own move — nothing you send can ask for it — and it does not reopen the episode's incidents.
 

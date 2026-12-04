@@ -288,6 +288,71 @@ describe("AIIncidentPostmortemRunner.isEnabledForProject", () => {
   });
 });
 
+/*
+ * What draftPostmortemOnResolve asks first, asked once for the incidents an
+ * episode resolves together (IncidentStatesChange, #12683): with drafting
+ * off, none of them is read.
+ */
+describe("AIIncidentPostmortemRunner.mayDraftInProject", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("reads the project's two switches as root, once", async () => {
+    const find: jest.SpyInstance = mockProject(draftOn());
+
+    expect(await AIIncidentPostmortemRunner.mayDraftInProject(PROJECT_ID)).toBe(
+      true,
+    );
+    expect(find).toHaveBeenCalledTimes(1);
+    expect(find).toHaveBeenCalledWith({
+      id: PROJECT_ID,
+      select: {
+        enableAi: true,
+        enableAutomaticPostmortemDraft: true,
+      },
+      props: { isRoot: true },
+    });
+  });
+
+  it("is off with the draft switch off or unset, with AI off, or with the project gone", async () => {
+    for (const project of [
+      draftOn({ enableAutomaticPostmortemDraft: false }),
+      draftOn({ enableAutomaticPostmortemDraft: undefined }),
+      draftOn({ enableAi: false }),
+      null,
+    ]) {
+      mockProject(project);
+
+      expect({
+        project: project,
+        mayDraft:
+          await AIIncidentPostmortemRunner.mayDraftInProject(PROJECT_ID),
+      }).toEqual({ project: project, mayDraft: false });
+    }
+  });
+
+  it("treats an unset Enable AI as on, as the draft does", async () => {
+    mockProject(draftOn({ enableAi: undefined }));
+
+    expect(await AIIncidentPostmortemRunner.mayDraftInProject(PROJECT_ID)).toBe(
+      true,
+    );
+  });
+
+  it("is off while the server has Incidents switched off, reading no project", async () => {
+    jest
+      .spyOn(AIIncidentPostmortemRunner, "isIncidentsSwitchedOff")
+      .mockResolvedValue(true);
+    const find: jest.SpyInstance = mockProject(draftOn());
+
+    expect(await AIIncidentPostmortemRunner.mayDraftInProject(PROJECT_ID)).toBe(
+      false,
+    );
+    expect(find).not.toHaveBeenCalled();
+  });
+});
+
 describe("AIIncidentPostmortemRunner.draftPostmortemOnResolve", () => {
   let incidentRead: jest.SpyInstance;
   let generate: jest.SpyInstance;

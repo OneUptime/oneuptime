@@ -86,6 +86,16 @@ import CountBy from "../Types/Database/CountBy";
 import { applyIncidentRelatedRecordPrivacyFilter } from "../Utils/Incident/IncidentPrivacyFilter";
 import PublicNoteApprovalPolicy from "../Utils/Notes/PublicNoteApprovalPolicy";
 import { PublicNoteApprovalEventType } from "../../Types/StatusPage/PublicNoteApproval";
+import { WorkflowEventOfRow } from "./DatabaseService";
+
+/*
+ * Why a state change that does not notify the status page's subscribers
+ * notified none, as its row says (StateChangeSubscriberNotification): one
+ * made through the timeline's create, and the incidents an episode moves
+ * together (IncidentStatesChange).
+ */
+export const INCIDENT_STATE_CHANGE_SUBSCRIBERS_SKIPPED_MESSAGE: string =
+  "Notifications skipped as subscribers are not to be notified for this incident state change.";
 
 export class Service extends ProjectReferencesService<IncidentStateTimeline> {
   // countBy rewrites the query as onBeforeFind does: list and count run at once.
@@ -482,8 +492,7 @@ export class Service extends ProjectReferencesService<IncidentStateTimeline> {
       StateChangeSubscriberNotification.applyToStateChange({
         stateChange: createBy.data,
         hasPublicNote: noteTellsSubscribers,
-        skippedMessage:
-          "Notifications skipped as subscribers are not to be notified for this incident state change.",
+        skippedMessage: INCIDENT_STATE_CHANGE_SUBSCRIBERS_SKIPPED_MESSAGE,
       });
 
       return {
@@ -741,8 +750,7 @@ export class Service extends ProjectReferencesService<IncidentStateTimeline> {
       incidentId: createdItem.incidentId,
     });
     const incidentNumberDisplay: string =
-      incidentNumberResult.numberWithPrefix ||
-      "#" + incidentNumberResult.number;
+      this.getIncidentNumberDisplay(incidentNumberResult);
 
     const projectId: ObjectID = createdItem.projectId!;
     const incidentId: ObjectID = createdItem.incidentId!;
@@ -764,16 +772,13 @@ export class Service extends ProjectReferencesService<IncidentStateTimeline> {
      * they are archived.
      */
     const stateChangePost: StateChangePost = {
-      feedInfoInMarkdown:
-        mdText`${stateEmoji} Changed **[Incident ${incidentNumberDisplay}](${incidentLink}) State** to **${stateName}**`.toString(),
-      /*
-       * The cause, when one was given. Without one the entry has no details:
-       * a "Cause:" with nothing after it opened an empty box in the feed.
-       */
-      moreInformationInMarkdown: createdItem.rootCause
-        ? mdText`**Cause:**
-${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
-        : undefined,
+      ...this.getStateChangeFeedText({
+        stateEmoji: stateEmoji,
+        incidentNumberDisplay: incidentNumberDisplay,
+        incidentLink: incidentLink,
+        stateName: stateName,
+        rootCause: createdItem.rootCause,
+      }),
       displayColor: incidentState?.color,
       userId: createdItem.createdByUserId || onCreate.createBy.props.userId,
       apiKeyActor: FeedApiKeyActorUtil.fromProps(onCreate.createBy.props),
@@ -798,7 +803,10 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
         }),
       ],
       archiveMessageInMarkdown: isLastIncidentState
-        ? mdText`**[Incident ${incidentNumberDisplay}](${incidentLink})** is resolved. Archiving channel.`.toString()
+        ? this.getArchiveMessage({
+            incidentNumberDisplay: incidentNumberDisplay,
+            incidentLink: incidentLink,
+          })
         : undefined,
     };
 
@@ -1218,6 +1226,104 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
   }
 
   /*
+   * How a state change names its incident: its number with the project's
+   * prefix, or "#" and its number.
+   */
+  public getIncidentNumberDisplay(incidentNumber: {
+    number: number | null;
+    numberWithPrefix: string | null;
+  }): string {
+    return incidentNumber.numberWithPrefix || "#" + incidentNumber.number;
+  }
+
+  /*
+   * A state change's feed entry, as the incident's feed shows it and Slack
+   * and Microsoft Teams are posted it: the incident moved into its new
+   * state, and why. The one wording for an incident moved on its own
+   * (onCreateSuccess) and for incidents moved together
+   * (IncidentStatesChange, #12683).
+   */
+  public getStateChangeFeedText(data: {
+    stateEmoji: string;
+    incidentNumberDisplay: string;
+    incidentLink: string;
+    stateName: string;
+    rootCause: string | undefined;
+  }): {
+    feedInfoInMarkdown: string;
+    moreInformationInMarkdown: string | undefined;
+  } {
+    return {
+      feedInfoInMarkdown:
+        mdText`${data.stateEmoji} Changed **[Incident ${data.incidentNumberDisplay}](${data.incidentLink}) State** to **${data.stateName}**`.toString(),
+      /*
+       * The cause, when one was given. Without one the entry has no details:
+       * a "Cause:" with nothing after it opened an empty box in the feed.
+       */
+      moreInformationInMarkdown: data.rootCause
+        ? mdText`**Cause:**
+${FeedMarkdown.asMarkdown(data.rootCause)}`.toString()
+        : undefined,
+    };
+  }
+
+  // What the incident's own channels are told at its last state, before they are archived.
+  public getArchiveMessage(data: {
+    incidentNumberDisplay: string;
+    incidentLink: string;
+  }): string {
+    return mdText`**[Incident ${data.incidentNumberDisplay}](${data.incidentLink})** is resolved. Archiving channel.`.toString();
+  }
+
+  /*
+   * ROWS OF MANY INCIDENTS' TIMELINES, WRITTEN AT ONCE BY ONEUPTIME
+   * (IncidentStatesChange, #12683): one INSERT for every few hundred, and
+   * each row's On Create workflow event, as a create of one posts it. Their
+   * hooks do not run - IncidentStatesChange does for the whole set what
+   * they would do for each, under each incident's own lock - so nothing
+   * else may call this.
+   */
+  @CaptureSpan()
+  public async createRowsOfStatesChange(
+    rows: Array<IncidentStateTimeline>,
+  ): Promise<Array<IncidentStateTimeline>> {
+    const created: Array<IncidentStateTimeline> = await this.createMany({
+      items: rows,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (this.getModel().enableWorkflowOn?.create) {
+      const written: Array<{ id: ObjectID; projectId: ObjectID }> = [];
+
+      for (const row of created) {
+        if (row.id && row.projectId) {
+          written.push({ id: row.id, projectId: row.projectId });
+        }
+      }
+
+      // Whether a workflow listens, asked once for them all.
+      const events: Map<string, WorkflowEventOfRow> =
+        await this.getWorkflowEventsOfRows({
+          rows: written,
+          triggerType: "on-create",
+        });
+
+      for (const row of written) {
+        await this.triggerWorkflowAfterWrite({
+          id: row.id,
+          projectId: row.projectId,
+          triggerType: "on-create",
+          event: events.get(row.id.toString().toLowerCase()),
+        });
+      }
+    }
+
+    return created;
+  }
+
+  /*
    * Archives the incident's channels, posting `messageInMarkdown` in them
    * first. Never throws: a failure is logged.
    */
@@ -1594,8 +1700,14 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
     );
   }
 
+  /*
+   * The incident's SLA as a move of its state leaves it: responded,
+   * resolved, or a new one for a reopen. For a change made here
+   * (onCreateSuccess), and for the incidents an episode moves together
+   * (IncidentStatesChange). What fails is logged, and thrown to the caller.
+   */
   @CaptureSpan()
-  private async trackSlaStateChange(data: {
+  public async trackSlaStateChange(data: {
     incidentId: ObjectID;
     projectId: ObjectID;
     // The new state counts as acknowledged (Common/Utils/AcknowledgedState).

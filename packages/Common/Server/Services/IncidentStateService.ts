@@ -292,7 +292,7 @@ export class Service extends DatabaseService<IncidentState> {
    * the project's. A list read for this answer is the database as it is now
    * (statesAsOneUptime.isKept), and is not read again to find the same.
    */
-  private async getAllIncidentStatesHaving(data: {
+  public async getAllIncidentStatesHaving(data: {
     projectId: ObjectID;
     stateId: ObjectID;
   }): Promise<Array<IncidentState>> {
