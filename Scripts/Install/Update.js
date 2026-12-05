@@ -52,6 +52,17 @@ const { postgresGoingBackRefusal } = require("./PostgresDataVersion");
  *      at a fixed commit - a release tag an operator pinned - stays where it
  *      is, and says so. ONEUPTIME_UPDATE_TO=<version> picks a release
  *      instead: its tag.
+ *
+ *      APP_TAG names the release channel too (#12895): release (and
+ *      enterprise-release) follows the release branch, stable (and
+ *      enterprise-stable) the stable branch, which moves only to a release
+ *      that has been out a week with no fix release. A checkout on the
+ *      other channel's branch moves to this one's: APP_TAG set to stable on
+ *      a checkout of release moves it to the stable branch, and git fetches
+ *      that branch from then on, also for a clone of one branch. When the
+ *      newest release on the channel is older than the one that runs, the
+ *      update stops with nothing changed: going back is a rollback, never a
+ *      side effect of a new setting.
  *   3. A major-version jump guard: skipping a major version in one update
  *      (14.x -> 18.x) skips the database migrations and setting changes of
  *      the ones between. Update.js stops it with one command for each major
@@ -98,6 +109,30 @@ const { postgresGoingBackRefusal } = require("./PostgresDataVersion");
  */
 
 const UPGRADING_DOCS_URL = "https://oneuptime.com/docs/installation/upgrading";
+
+// The branches of the release channels APP_TAG names (#12895).
+const RELEASE_BRANCH = "release";
+const STABLE_BRANCH = "stable";
+const CHANNEL_BRANCHES = [RELEASE_BRANCH, STABLE_BRANCH];
+
+/*
+ * The branch of the channel APP_TAG names: stable for stable and
+ * enterprise-stable, release for release, enterprise-release and nothing,
+ * and null for a version or a tag of one's own, which follow the branch the
+ * checkout is on.
+ */
+const channelBranchOf = (appTag) => {
+  const tag = String(appTag || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^enterprise-/, "");
+
+  if (tag === STABLE_BRANCH) {
+    return STABLE_BRANCH;
+  }
+
+  return tag === "" || tag === RELEASE_BRANCH ? RELEASE_BRANCH : null;
+};
 
 // What every release of OneUptime has (Scripts/Install/WithConfig.sh came in 14.0.94).
 const PIN_COMMAND = "node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG";
@@ -331,8 +366,9 @@ const checkMajorVersionJump = (
  *   understandsUpdateTo(version): whether that release's npm run update
  *     reads ONEUPTIME_UPDATE_TO
  *   branch: the branch the last step goes back to, with APP_TAG back at
- *     release (enterprise-release), when the install follows one; null pins
- *     the target release
+ *     its channel - release (enterprise-release) or stable
+ *     (enterprise-stable) - when the install follows one; null pins the
+ *     target release
  *   tagPrefix: "enterprise-" for the Enterprise Edition's images, else ""
  */
 const upgradeSteps = (options) => {
@@ -363,7 +399,11 @@ const upgradeSteps = (options) => {
     let command = "";
 
     if (step.branch) {
-      command = `git checkout ${step.branch} && ${PIN_COMMAND} ${prefix}release && npm run update`;
+      // APP_TAG back at the channel the branch is: stable, else release.
+      const channel =
+        step.branch === STABLE_BRANCH ? STABLE_BRANCH : RELEASE_BRANCH;
+
+      command = `git checkout ${step.branch} && ${PIN_COMMAND} ${prefix}${channel} && npm run update`;
     } else if (short && step.version) {
       command = `ONEUPTIME_UPDATE_TO=${step.version} npm run update`;
     } else {
@@ -586,13 +626,129 @@ const planRelease = (options) => {
   };
 };
 
+// Whether a remote's fetch refspecs bring `branch`: all its branches, or that one.
+const fetchesBranch = (refspecs, remote, branch) => {
+  return String(refspecs || "")
+    .split("\n")
+    .map((line) => {
+      return line.trim().replace(/^\+/, "");
+    })
+    .some((refspec) => {
+      return (
+        refspec === `refs/heads/*:refs/remotes/${remote}/*` ||
+        refspec === `refs/heads/${branch}:refs/remotes/${remote}/${branch}`
+      );
+    });
+};
+
+/*
+ * The plan that moves a checkout from one channel's branch to another's
+ * (#12895), found without moving it: the channel's branch fetched, and the
+ * version at its tip. A shallow clone takes only its tip: all of its
+ * history would be most of OneUptime's. A clone of one branch (the Docker
+ * Compose guide's) fetches only that one, so once the fetch has found the
+ * branch, the remote is told to fetch it too. Only then: a branch the
+ * remote does not have, as stable before its first release, would fail
+ * every git fetch after it, on any channel.
+ */
+const planChannelSwitch = (options) => {
+  const runGit = options.runGit;
+  const log = options.log;
+  const cwd = options.cwd;
+  const tracked = `${options.remote}/${options.branch}`;
+  const isShallow =
+    gitText(runGit, cwd, ["rev-parse", "--is-shallow-repository"]) === "true";
+
+  if (
+    !succeeded(
+      runGit(
+        [
+          "fetch",
+          ...(isShallow ? ["--depth=1"] : []),
+          options.remote,
+          `+refs/heads/${options.branch}:refs/remotes/${tracked}`,
+        ],
+        { cwd: cwd, inherit: true },
+      ),
+    )
+  ) {
+    log(
+      stop(
+        `git fetch could not get ${tracked}, the branch of the ${options.branch} channel APP_TAG names, so nothing was updated or restarted. git says why above. When it found no such branch, the ${options.branch} channel has no release yet: set APP_TAG back to what it was until it has one. Once git can get it, run npm run update again.`,
+      ),
+    );
+    return { stopped: true };
+  }
+
+  if (
+    !fetchesBranch(
+      gitText(runGit, cwd, [
+        "config",
+        "--get-all",
+        `remote.${options.remote}.fetch`,
+      ]),
+      options.remote,
+      options.branch,
+    )
+  ) {
+    runGit(
+      ["remote", "set-branches", "--add", options.remote, options.branch],
+      { cwd: cwd },
+    );
+  }
+
+  const latest = gitText(runGit, cwd, ["rev-parse", `refs/remotes/${tracked}`]);
+
+  if (!latest) {
+    log(
+      stop(
+        `git fetch found no ${tracked}, the branch of the ${options.branch} channel APP_TAG names, so nothing was updated or restarted.`,
+      ),
+    );
+    return { stopped: true };
+  }
+
+  return {
+    kind: "branch",
+    branch: options.branch,
+    upstream: tracked,
+    switchFrom: options.from,
+    target: versionAt(runGit, cwd, latest),
+    move: latest,
+  };
+};
+
+/*
+ * The branch to check out to follow the channel APP_TAG names, said to a
+ * checkout on no branch or on a branch of its own (#12895): { branch, then }.
+ * The stable branch once this clone has one. A clone of the release branch,
+ * as the Docker Compose guide makes, has none until npm run update first
+ * moves it there, which it does from the release branch.
+ */
+const branchToFollow = (runGit, cwd, channelBranch) => {
+  if (channelBranch !== STABLE_BRANCH) {
+    return { branch: RELEASE_BRANCH, then: "" };
+  }
+
+  return succeeded(
+    runGit(
+      ["rev-parse", "--verify", "--quiet", `refs/heads/${STABLE_BRANCH}`],
+      { cwd: cwd },
+    ),
+  )
+    ? { branch: STABLE_BRANCH, then: "" }
+    : { branch: RELEASE_BRANCH, then: ", which moves it to the stable branch" };
+};
+
 /*
  * Where the checkout goes, found without moving it: { kind, target, move,
  * branch, upstream, tag }, or { stopped: true } once a ✗ line has said why
  * the update cannot go on. kind is "not-a-checkout", "detached", "branch" or
  * "release" (ONEUPTIME_UPDATE_TO); target the version the update takes
  * OneUptime to; move the commit the checkout moves to once the guards pass,
- * or null when it stays.
+ * or null when it stays. A checkout on the other channel's branch than
+ * options.channelBranch (channelBranchOf) moves to the channel's: the plan
+ * then has switchFrom, the branch it leaves (#12895).
  */
 const planCheckout = (options) => {
   const runGit = options.runGit || runGitCommand;
@@ -641,9 +797,11 @@ const planCheckout = (options) => {
   });
 
   if (!succeeded(branch)) {
+    const follow = branchToFollow(runGit, cwd, options.channelBranch);
+
     log(
       warn(
-        "This checkout is at a fixed commit, not on a branch, so it was not pulled. To move it to another release, run ONEUPTIME_UPDATE_TO=<version> npm run update; to follow the latest release, check out the release branch (git checkout release) and run npm run update again.",
+        `This checkout is at a fixed commit, not on a branch, so it was not pulled. To move it to another release, run ONEUPTIME_UPDATE_TO=<version> npm run update; to follow ${options.channelBranch === STABLE_BRANCH ? "the stable channel" : "the latest release"}, check out the ${follow.branch} branch (git checkout ${follow.branch}) and run npm run update again${follow.then}.`,
       ),
     );
     return { kind: "detached", target: localVersion, move: null };
@@ -658,12 +816,29 @@ const planCheckout = (options) => {
   ]);
 
   if (!upstream) {
+    const follow = branchToFollow(runGit, cwd, options.channelBranch);
+
     log(
       stop(
-        `${name} follows no branch of a remote, so npm run update cannot tell which release to update to, and nothing was updated or restarted. Check out the release branch (git checkout release), then run npm run update again.`,
+        `${name} follows no branch of a remote, so npm run update cannot tell which release to update to, and nothing was updated or restarted. Check out the ${follow.branch} branch (git checkout ${follow.branch}), then run npm run update again${follow.then}.`,
       ),
     );
     return { stopped: true };
+  }
+
+  if (
+    options.channelBranch &&
+    name !== options.channelBranch &&
+    CHANNEL_BRANCHES.indexOf(name) !== -1
+  ) {
+    return planChannelSwitch({
+      runGit: runGit,
+      log: log,
+      cwd: cwd,
+      from: name,
+      branch: options.channelBranch,
+      remote: upstream.split("/")[0],
+    });
   }
 
   if (!succeeded(runGit(["fetch"], { cwd: cwd, inherit: true }))) {
@@ -703,6 +878,38 @@ const planCheckout = (options) => {
       runGit(["merge-base", "--is-ancestor", "HEAD", latest], { cwd: cwd }),
     )
   ) {
+    /*
+     * Or a clone of one commit (the Docker Compose guide's), which holds no
+     * history between that commit and what it moved to: on the stable
+     * branch, a release at or past the commit the clone began at (#12895).
+     * At its own release's tag - nothing committed here since - a newer
+     * release moves the checkout as a pull would have, keeping what was
+     * changed in it by hand.
+     */
+    const ownRelease = parseVersion(localVersion);
+
+    if (
+      ownRelease &&
+      gitText(runGit, cwd, ["rev-parse", "--is-shallow-repository"]) ===
+        "true" &&
+      gitText(runGit, cwd, [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        `refs/tags/${ownRelease}^{commit}`,
+      ]) === head
+    ) {
+      const shallowTarget = versionAt(runGit, cwd, latest);
+
+      if (shallowTarget && compareVersions(shallowTarget, ownRelease) > 0) {
+        plan.target = shallowTarget;
+        plan.move = latest;
+        plan.byReset = true;
+
+        return plan;
+      }
+    }
+
     log(
       stop(
         handEditedFilesMessage(`git pull could not bring ${name} up to date`),
@@ -726,6 +933,33 @@ const moveCheckout = (plan, options) => {
   const log = options.log || console.log;
   const cwd = options.cwd;
 
+  if (plan.kind === "branch" && plan.switchFrom) {
+    if (
+      !succeeded(
+        runGit(
+          ["checkout", "--quiet", "-B", plan.branch, "--track", plan.upstream],
+          { cwd: cwd, inherit: true },
+        ),
+      )
+    ) {
+      log(
+        stop(
+          handEditedFilesMessage(
+            `git checkout could not move this checkout to the ${plan.branch} branch`,
+          ),
+        ),
+      );
+      return false;
+    }
+
+    log(
+      ok(
+        `Moved this checkout from the ${plan.switchFrom} branch to ${plan.branch}, which npm run update follows from now on.`,
+      ),
+    );
+    return true;
+  }
+
   if (plan.kind === "branch") {
     if (!plan.move) {
       log(ok(`This checkout already has the latest ${plan.branch}.`));
@@ -734,10 +968,15 @@ const moveCheckout = (plan, options) => {
 
     if (
       !succeeded(
-        runGit(["merge", "--ff-only", "--quiet", plan.move], {
-          cwd: cwd,
-          inherit: true,
-        }),
+        runGit(
+          plan.byReset
+            ? ["reset", "--keep", "--quiet", plan.move]
+            : ["merge", "--ff-only", "--quiet", plan.move],
+          {
+            cwd: cwd,
+            inherit: true,
+          },
+        ),
       )
     ) {
       log(
@@ -1262,6 +1501,7 @@ const run = async (options) => {
     updateTo: flags.updateTo || pinnedBack || "",
     pinnedBack: Boolean(pinnedBack),
     localVersion: checkoutVersion,
+    channelBranch: channelBranchOf(appTag),
   });
 
   if (plan.stopped) {
@@ -1282,6 +1522,26 @@ const run = async (options) => {
         `Could not tell which release of OneUptime runs here (${running.answered === false ? "Docker did not answer" : "its app container names no version"}), so the major-version check starts from ${from.version || "nothing"}. If a git pull has already moved this checkout, check the upgrade guide yourself: ${UPGRADING_DOCS_URL}`,
       ),
     );
+  }
+
+  /*
+   * A checkout that moves to another channel's branch (#12895) goes
+   * forward, or nowhere: the newest release of the channel older than the
+   * one that runs - or, with nothing running, than the checkout's - would
+   * be a rollback, which a new APP_TAG never starts.
+   */
+  if (
+    plan.switchFrom &&
+    parseVersion(from.version) &&
+    parseVersion(targetVersion) &&
+    compareVersions(targetVersion, from.version) < 0
+  ) {
+    log(
+      stop(
+        `APP_TAG in config.env is ${appTag}, whose newest release, ${targetVersion} on the ${plan.branch} branch, is older than ${from.version}, ${from.runs ? "which runs here" : "this checkout's release"}. Going back to it would be a rollback, so nothing was updated or restarted, and the checkout is where it was. To stay on ${from.version} until the ${plan.branch} channel passes it, set APP_TAG to it (${PIN_COMMAND} ${tagPrefix}${from.version}), then back to ${appTag} once it has. To go back to ${targetVersion} anyway: ONEUPTIME_UPDATE_TO=${targetVersion} npm run update`,
+      ),
+    );
+    return 1;
   }
 
   const jump = checkMajorVersionJump(
@@ -1480,6 +1740,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  channelBranchOf,
   UPGRADING_DOCS_URL,
   parseUpdateFlags,
   parseMajorVersion,
