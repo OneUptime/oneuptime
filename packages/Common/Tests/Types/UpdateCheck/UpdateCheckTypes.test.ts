@@ -12,6 +12,7 @@ import UpdateStatusUtil, {
   UpdateStatus,
 } from "../../../Types/UpdateCheck/UpdateStatus";
 import { JSONObject } from "../../../Types/JSON";
+import { ReleaseChannel } from "../../../Types/UpdateCheck/ReleaseChannel";
 import { FastestRun, fastestRun } from "../../Helpers/FastestRun";
 import { generatedTexts } from "../../Helpers/GeneratedTexts";
 import { describe, expect, test } from "@jest/globals";
@@ -322,6 +323,26 @@ describe("the update status a browser reads", () => {
     expect(UpdateStatusUtil.fromJSON(UpdateStatusUtil.toJSON(STATUS))).toEqual(
       STATUS,
     );
+  });
+
+  // #12895: the stable channel's, and only it, is named.
+  test("names the stable channel, and no other", () => {
+    const stable: UpdateStatus = { ...STATUS, channel: ReleaseChannel.Stable };
+
+    expect(UpdateStatusUtil.toJSON(stable)["channel"]).toBe("stable");
+    expect(UpdateStatusUtil.fromJSON(UpdateStatusUtil.toJSON(stable))).toEqual(
+      stable,
+    );
+    expect(UpdateStatusUtil.toJSON(STATUS)).not.toHaveProperty("channel");
+
+    for (const channel of ["release", "beta", 1, null]) {
+      expect(
+        UpdateStatusUtil.fromJSON({
+          ...UpdateStatusUtil.toJSON(STATUS),
+          channel: channel,
+        }),
+      ).not.toHaveProperty("channel");
+    }
   });
 
   test("is nothing when it is not an object", () => {

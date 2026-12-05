@@ -16,6 +16,9 @@ import {
 import NewerReleasesUtil, {
   ReleaseRange,
 } from "../Types/UpdateCheck/NewerReleases";
+import ReleaseChannelUtil, {
+  ReleaseChannel,
+} from "../Types/UpdateCheck/ReleaseChannel";
 
 /*
  * Does a published security advisory affect the version this installation
@@ -64,6 +67,14 @@ export interface BuildUpdateStatusData {
   latestVersion: unknown;
   latestVersionPublishedAt: unknown;
   latestVersionCheckedAt: unknown;
+  /*
+   * The release channel the installation follows (#12895), and the one
+   * latestVersion was read for (GlobalConfig.latestReleaseChannel): a
+   * version read for the other channel is none. The release channel's
+   * when absent.
+   */
+  channel?: ReleaseChannel;
+  latestVersionChannel?: unknown;
   // GlobalConfig.securityAdvisories, as stored.
   advisories: unknown;
   advisoriesCheckedAt: unknown;
@@ -256,11 +267,18 @@ export default class SecurityAdvisoryMatcher {
    * the versions the advisories name as fixes). Null when nothing affects
    * the current version, when it cannot be compared, or when no release
    * fixes everything yet.
+   *
+   * A fix above the latest release is not released yet, as far as this
+   * installation knows - unless releasedUpTo says how far releases go
+   * instead: on the stable channel (#12895) the latest release is the
+   * newest stable one, and a fix released since is still the one to take
+   * (null: as far as the advisories say).
    */
   public static getRecommendedVersion(data: {
     currentVersion: unknown;
     latestVersion: unknown;
     advisories: Array<SecurityAdvisory>;
+    releasedUpTo?: unknown;
   }): string | null {
     if (!VersionUtil.parse(data.currentVersion)) {
       return null;
@@ -281,6 +299,10 @@ export default class SecurityAdvisoryMatcher {
     }
 
     const latest: string | null = VersionUtil.canonicalize(data.latestVersion);
+    const releasedUpTo: string | null =
+      data.releasedUpTo === undefined
+        ? latest
+        : VersionUtil.canonicalize(data.releasedUpTo);
     const isAbove: (version: string) => boolean = (
       version: string,
     ): boolean => {
@@ -325,7 +347,9 @@ export default class SecurityAdvisoryMatcher {
       }
 
       // Not released yet, as far as this installation knows.
-      return !latest || (VersionUtil.compare(version, latest) ?? 1) <= 0;
+      return (
+        !releasedUpTo || (VersionUtil.compare(version, releasedUpTo) ?? 1) <= 0
+      );
     });
 
     return (
@@ -347,8 +371,14 @@ export default class SecurityAdvisoryMatcher {
     const isVersionComparable: boolean = VersionUtil.isValid(currentVersion);
     const isChecking: boolean =
       data.isSelfHosted && !data.isUpdateCheckDisabled;
+    const channel: ReleaseChannel = data.channel || ReleaseChannel.Release;
     const latestVersion: string | null = VersionUtil.canonicalize(
-      data.latestVersion,
+      ReleaseChannelUtil.getLatestVersion({
+        followed: channel,
+        storedChannel: data.latestVersionChannel,
+        storedVersion:
+          typeof data.latestVersion === "string" ? data.latestVersion : null,
+      }),
     );
 
     const isUpdateAvailable: boolean =
@@ -372,6 +402,9 @@ export default class SecurityAdvisoryMatcher {
             currentVersion: currentVersion,
             latestVersion: latestVersion,
             advisories: advisories,
+            ...(channel === ReleaseChannel.Stable
+              ? { releasedUpTo: null }
+              : {}),
           })
         : null;
 
@@ -436,6 +469,10 @@ export default class SecurityAdvisoryMatcher {
         ? toIsoDate(data.lastCheckAttemptedAt)
         : null,
       lastCheckFailure: isChecking ? lastCheckFailure : null,
+      // Named only for the stable channel, which the notice says (#12895).
+      ...(isChecking && channel === ReleaseChannel.Stable
+        ? { channel: ReleaseChannel.Stable }
+        : {}),
     };
   }
 

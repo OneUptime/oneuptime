@@ -1,6 +1,7 @@
 import { JSONObject } from "../JSON";
 import VersionUtil from "../../Utils/VersionUtil";
 import NewerReleasesUtil, { ReleaseBreakingChanges } from "./NewerReleases";
+import { ReleaseChannel } from "./ReleaseChannel";
 import SecurityAdvisoryUtil, {
   MAX_SUMMARY_LENGTH,
   SecurityAdvisorySeverity,
@@ -103,6 +104,12 @@ export interface UpdateStatus {
   lastCheckAttemptedAt: string | null;
   // Why that attempt failed; null when it did not.
   lastCheckFailure: UpdateCheckFailure | null;
+  /*
+   * The release channel latestVersion is the newest release of, when it is
+   * the stable channel (#12895): the footer's notice says the newer release
+   * is the newest stable one. Absent on the release channel.
+   */
+  channel?: ReleaseChannel.Stable;
 }
 
 const MAX_ADVISORIES_SHOWN: number = 100;
@@ -234,6 +241,9 @@ export default class UpdateStatusUtil {
         json["lastCheckAttemptedAt"],
       ),
       lastCheckFailure: parseUpdateCheckFailure(json["lastCheckFailure"]),
+      ...(json["channel"] === ReleaseChannel.Stable
+        ? { channel: ReleaseChannel.Stable }
+        : {}),
     };
   }
 
@@ -277,6 +287,9 @@ export default class UpdateStatusUtil {
       advisoriesCheckedAt: status.advisoriesCheckedAt,
       lastCheckAttemptedAt: status.lastCheckAttemptedAt,
       lastCheckFailure: status.lastCheckFailure,
+      ...(status.channel === ReleaseChannel.Stable
+        ? { channel: ReleaseChannel.Stable }
+        : {}),
     };
   }
 

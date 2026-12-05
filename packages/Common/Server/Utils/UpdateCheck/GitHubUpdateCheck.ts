@@ -9,6 +9,9 @@ import NewerReleasesUtil, {
   NewerRelease,
   NewerReleases,
 } from "../../../Types/UpdateCheck/NewerReleases";
+import ReleaseChannelUtil, {
+  ReleaseChannel,
+} from "../../../Types/UpdateCheck/ReleaseChannel";
 import ReleaseNotesUtil from "../../../Types/UpdateCheck/ReleaseNotes";
 import SecurityAdvisoryUtil, {
   MAX_SUMMARY_LENGTH,
@@ -23,7 +26,9 @@ import VersionUtil from "../../../Utils/VersionUtil";
 /*
  * The questions the daily update check asks GitHub, and nothing else:
  *
- *   - which OneUptime release is the latest (releases/latest);
+ *   - which OneUptime release is the latest (releases/latest) or, on an
+ *     installation that follows the stable channel, the newest release
+ *     labelled stable (releases, #12895);
  *   - when an update is out, which releases came out above the version this
  *     installation runs, and the breaking changes each one's notes list
  *     (releases, #12885);
@@ -171,6 +176,132 @@ export default class GitHubUpdateCheck {
     }
 
     return URL.fromString(address.replace(LATEST_RELEASE_SUFFIX, "/releases"));
+  }
+
+  /*
+   * The newest release of the channel the installation follows (#12895):
+   * GitHub's latest release on the release channel; on the stable channel
+   * the newest release labelled stable, read from the list of releases,
+   * which a mirror at an address not shaped as GitHub's has none of. null
+   * when no release is labelled stable yet.
+   */
+  public static async fetchChannelRelease(data: {
+    channel: ReleaseChannel;
+    latestReleaseUrl: URL;
+  }): Promise<UpdateCheckResult<LatestRelease | null>> {
+    if (data.channel !== ReleaseChannel.Stable) {
+      return this.fetchLatestRelease(data.latestReleaseUrl);
+    }
+
+    const releasesUrl: URL | null = this.getReleasesUrl(data.latestReleaseUrl);
+
+    if (!releasesUrl) {
+      return failed(
+        UpdateCheckFailure.MalformedResponse,
+        "The latest release's address does not end in /releases/latest, so there is no list of releases to find the newest stable release in.",
+      );
+    }
+
+    return this.fetchNewestStableRelease(releasesUrl);
+  }
+
+  /*
+   * The newest release on the stable channel: of the releases that are not
+   * drafts or pre-releases, the newest whose notes carry the stable
+   * channel's label, which Scripts/Release/StableChannel.js puts there when
+   * it promotes one (STABLE_RELEASE_LABEL). The channel only moves up, and
+   * GitHub lists releases newest first, by when each was made: the newest
+   * labelled release on the first page that has one is the channel's - a
+   * page or two in, as it has been out a week. Read up to MAX_RELEASE_PAGES
+   * pages; null when none carries the label. One page that fails fails the
+   * read.
+   */
+  public static async fetchNewestStableRelease(
+    url: URL,
+  ): Promise<UpdateCheckResult<LatestRelease | null>> {
+    let newest: LatestRelease | null = null;
+
+    for (let page: number = 1; page <= MAX_RELEASE_PAGES; page++) {
+      const pageUrl: URL = URL.fromString(url.toString())
+        .addQueryParam("per_page", String(RELEASES_PER_PAGE))
+        .addQueryParam("page", String(page));
+
+      const response: UpdateCheckResult<HTTPResponse<JSONObject | JSONArray>> =
+        await this.get(pageUrl);
+
+      if (!response.ok) {
+        return response;
+      }
+
+      const payload: unknown = response.value.data;
+
+      if (!Array.isArray(payload)) {
+        return failed(
+          UpdateCheckFailure.MalformedResponse,
+          "The releases answer is not a JSON array.",
+        );
+      }
+
+      let readOnPage: number = 0;
+
+      for (const item of payload) {
+        if (
+          !item ||
+          typeof item !== "object" ||
+          Array.isArray(item) ||
+          typeof (item as JSONObject)["tag_name"] !== "string"
+        ) {
+          continue;
+        }
+
+        readOnPage++;
+
+        const json: JSONObject = item as JSONObject;
+
+        if (
+          json["draft"] === true ||
+          json["prerelease"] === true ||
+          !ReleaseChannelUtil.isStableRelease(json["body"])
+        ) {
+          continue;
+        }
+
+        const version: string | null = VersionUtil.canonicalize(
+          json["tag_name"],
+        );
+
+        if (
+          !version ||
+          VersionUtil.parse(version)?.prerelease ||
+          (newest && (VersionUtil.compare(version, newest.version) ?? 0) <= 0)
+        ) {
+          continue;
+        }
+
+        const publishedAtText: string | null = SecurityAdvisoryUtil.parseDate(
+          json["published_at"],
+        );
+
+        newest = {
+          version: version,
+          publishedAt: publishedAtText ? new Date(publishedAtText) : null,
+        };
+      }
+
+      // A page of things that are not releases is not GitHub's answer.
+      if (payload.length > 0 && readOnPage === 0) {
+        return failed(
+          UpdateCheckFailure.MalformedResponse,
+          "The releases answer holds no release.",
+        );
+      }
+
+      if (newest || payload.length < RELEASES_PER_PAGE) {
+        break;
+      }
+    }
+
+    return { ok: true, value: newest };
   }
 
   /*

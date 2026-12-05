@@ -299,6 +299,10 @@ x-common-runtime-variables: &common-runtime-variables
   DISABLE_UPDATE_CHECK: ${DISABLE_UPDATE_CHECK:-false}
   LATEST_RELEASE_CHECK_URL: ${LATEST_RELEASE_CHECK_URL:-}
   SECURITY_ADVISORIES_CHECK_URL: ${SECURITY_ADVISORIES_CHECK_URL:-}
+  # The release channel the update check offers releases of (#12895): the
+  # one APP_TAG names. stable and enterprise-stable are the stable
+  # channel's; anything else, a pinned version too, the release channel's.
+  UPDATE_CHANNEL: ${APP_TAG:-release}
   DISABLE_INSTANCE_CHECK_IN: ${DISABLE_INSTANCE_CHECK_IN:-false}
   # The heartbeat someone outside watches: empty, no call is made.
   SELF_HEARTBEAT_URL: ${SELF_HEARTBEAT_URL:-}

@@ -3,6 +3,7 @@ import UpdateStatusLoader from "../../../UI/Utils/UpdateStatus";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../Types/JSON";
 import { SecurityAdvisorySeverity } from "../../../Types/UpdateCheck/SecurityAdvisory";
+import { ReleaseChannel } from "../../../Types/UpdateCheck/ReleaseChannel";
 import UpdateStatusUtil, {
   UpdateState,
   UpdateStatus,
@@ -343,5 +344,73 @@ describe("the update notice, otherwise", () => {
     expect(card).toHaveTextContent(
       "Major versions have to be applied one at a time, so check the upgrade guide before you start.",
     );
+  });
+});
+
+/*
+ * The release channel the installation follows (#12895). On the stable
+ * channel the release the card offers is the newest stable one, so the card
+ * says which channel the installation follows, with an update out and with
+ * none. The release channel, the default, is not named: a pinned version is
+ * on it too, and follows nothing.
+ */
+describe("the update notice, on the stable channel", () => {
+  const STABLE_WORDS: string =
+    "Follows the stable channel: releases that have been out for a week with no fix release.";
+
+  it("says the installation follows the stable channel, beside the stable release it offers", async () => {
+    await footerReads(status({ channel: ReleaseChannel.Stable }));
+
+    const card: HTMLElement = await openDialog();
+
+    expect(
+      within(card).getByTestId("edition-update-channel"),
+    ).toHaveTextContent(STABLE_WORDS);
+    expect(card).toHaveTextContent("OneUptime v18.4.0 is available");
+    // The breaking changes up to that stable release, as on any channel.
+    expect(listed(card)).toHaveLength(3);
+  });
+
+  it("says it when the installation runs the newest stable release, too", async () => {
+    licenseJson = {
+      ...LICENSE,
+      currentVersion: "18.2.1",
+      latestVersion: "18.2.1",
+      isUpdateAvailable: false,
+    };
+    await footerReads(
+      status({
+        state: UpdateState.UpToDate,
+        channel: ReleaseChannel.Stable,
+        currentVersion: "18.2.1",
+        latestVersion: "18.2.1",
+        isUpdateAvailable: false,
+        breakingChanges: [],
+        breakingChangeCount: 0,
+        newerReleaseSince: null,
+      }),
+    );
+
+    const card: HTMLElement = await openDialog();
+
+    expect(within(card).getByText("Up to date")).toBeInTheDocument();
+    expect(
+      within(card).getByTestId("edition-update-channel"),
+    ).toHaveTextContent(STABLE_WORDS);
+  });
+
+  it("names no channel on the release channel, the default", async () => {
+    await footerReads(status());
+
+    const card: HTMLElement = await openDialog();
+
+    expect(within(card).queryByTestId("edition-update-channel")).toBeNull();
+    expect(card).not.toHaveTextContent("stable channel");
+  });
+
+  it("names no channel when the footer has read nothing", async () => {
+    const card: HTMLElement = await openDialog();
+
+    expect(within(card).queryByTestId("edition-update-channel")).toBeNull();
   });
 });

@@ -9,6 +9,7 @@ import {
   IsDevelopment,
   LatestReleaseCheckUrl,
   SecurityAdvisoriesCheckUrl,
+  UpdateChannel,
 } from "Common/Server/EnvironmentConfig";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import GitHubUpdateCheck, {
@@ -26,6 +27,9 @@ import SecurityAdvisoryUtil, {
 import NewerReleasesUtil, {
   NewerReleases,
 } from "Common/Types/UpdateCheck/NewerReleases";
+import ReleaseChannelUtil, {
+  ReleaseChannel,
+} from "Common/Types/UpdateCheck/ReleaseChannel";
 import UpdateCheckFailure from "Common/Types/UpdateCheck/UpdateCheckFailure";
 import VersionUtil from "Common/Utils/VersionUtil";
 import logger from "Common/Server/Utils/Logger";
@@ -42,7 +46,9 @@ import logger from "Common/Server/Utils/Logger";
  * OneUptime Health name. Whether a newer release is out, or an advisory
  * affects the version this installation runs, is worked out from them on
  * the server (SecurityAdvisoryMatcher), so no browser ever calls GitHub and
- * nothing about the installation is sent. Master admins see the result in
+ * nothing about the installation is sent. On the stable channel
+ * (UPDATE_CHANNEL, #12895) the latest release is the newest one labelled
+ * stable, and what was read for the other channel is read again. Master admins see the result in
  * the Dashboard's and the Admin Dashboard's footers and, for an advisory, a
  * notice on the Admin Dashboard's first page; the owners are emailed once
  * about each advisory that affects the version (SecurityAdvisoryNotification).
@@ -117,6 +123,7 @@ export async function runUpdateCheck(): Promise<void> {
     select: {
       latestReleaseVersion: true,
       latestReleaseCheckedAt: true,
+      latestReleaseChannel: true,
       securityAdvisories: true,
       securityAdvisoriesCheckedAt: true,
       securityAdvisoriesEmailed: true,
@@ -132,15 +139,24 @@ export async function runUpdateCheck(): Promise<void> {
   const isSelfHosted: boolean = !IsBillingEnabled;
   const now: Date = OneUptimeDate.getCurrentDate();
 
-  const isReleaseDue: boolean = hasPassed(
-    config?.latestReleaseCheckedAt
-      ? OneUptimeDate.addRemoveHours(
-          config.latestReleaseCheckedAt,
-          MIN_HOURS_BETWEEN_CHECKS,
-        )
-      : null,
-    now,
-  );
+  // The release channel the check follows, release or stable (#12895).
+  const channel: ReleaseChannel = ReleaseChannelUtil.getFollowed({
+    setting: UpdateChannel,
+    isSelfHosted: isSelfHosted,
+  });
+
+  // Due too when what is stored was read for the other channel.
+  const isReleaseDue: boolean =
+    ReleaseChannelUtil.fromStored(config?.latestReleaseChannel) !== channel ||
+    hasPassed(
+      config?.latestReleaseCheckedAt
+        ? OneUptimeDate.addRemoveHours(
+            config.latestReleaseCheckedAt,
+            MIN_HOURS_BETWEEN_CHECKS,
+          )
+        : null,
+      now,
+    );
 
   const areAdvisoriesDue: boolean =
     isSelfHosted &&
@@ -164,7 +180,11 @@ export async function runUpdateCheck(): Promise<void> {
     now,
   );
 
-  let latestVersion: string | null = config?.latestReleaseVersion || null;
+  let latestVersion: string | null = ReleaseChannelUtil.getLatestVersion({
+    followed: channel,
+    storedChannel: config?.latestReleaseChannel,
+    storedVersion: config?.latestReleaseVersion,
+  });
   let advisories: Array<SecurityAdvisory> = SecurityAdvisoryUtil.fromJSONArray(
     config?.securityAdvisories,
   );
@@ -198,16 +218,32 @@ export async function runUpdateCheck(): Promise<void> {
     };
 
     if (isReleaseDue) {
-      const release: UpdateCheckResult<LatestRelease> =
-        await GitHubUpdateCheck.fetchLatestRelease(LatestReleaseCheckUrl);
+      const release: UpdateCheckResult<LatestRelease | null> =
+        await GitHubUpdateCheck.fetchChannelRelease({
+          channel: channel,
+          latestReleaseUrl: LatestReleaseCheckUrl,
+        });
 
       if (release.ok) {
-        latestVersion = release.value.version;
-        update.latestReleaseVersion = release.value.version;
+        // Null on the stable channel until a release is labelled stable.
+        latestVersion = release.value ? release.value.version : null;
+        update.latestReleaseVersion = release.value
+          ? release.value.version
+          : (null as unknown as string);
         update.latestReleaseCheckedAt = now;
 
-        if (release.value.publishedAt) {
+        if (release.value?.publishedAt) {
           update.latestReleasePublishedAt = release.value.publishedAt;
+        } else if (!release.value) {
+          update.latestReleasePublishedAt = null as unknown as Date;
+        }
+
+        // Kept wherever it is not the release channel's null.
+        if (
+          channel !== ReleaseChannel.Release ||
+          config?.latestReleaseChannel
+        ) {
+          update.latestReleaseChannel = channel;
         }
       } else {
         failure = release.failure;
@@ -317,6 +353,7 @@ export async function runUpdateCheck(): Promise<void> {
     await notifyOwnersOfSecurityAdvisories({
       currentVersion: AppVersion,
       latestVersion: latestVersion,
+      isStableChannel: channel === ReleaseChannel.Stable,
       advisories: advisories,
       emailed: config?.securityAdvisoriesEmailed,
       adminNotificationEmail: config?.adminNotificationEmail,

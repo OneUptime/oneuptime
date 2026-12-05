@@ -14,6 +14,7 @@ import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../Types/JSON";
 import { SecurityAdvisorySeverity } from "../../../Types/UpdateCheck/SecurityAdvisory";
+import { ReleaseChannel } from "../../../Types/UpdateCheck/ReleaseChannel";
 import UpdateStatusUtil, {
   AffectingAdvisory,
   UpdateState,
@@ -354,6 +355,59 @@ describe("what the pill says on hover", () => {
     );
     expect(describeUpdateStatus(withChanges(3), english)).toBe(
       "Version 14.0.80 is available. This installation runs 14.0.60. 3 breaking changes between them: read them before you update.",
+    );
+  });
+
+  // #12895: the update notice says which channel the install follows.
+  test("on the stable channel, the update is the newest stable release, and says the installation follows that channel", () => {
+    expect(
+      describeUpdateStatus(
+        status({ latestVersion: "14.0.70", channel: ReleaseChannel.Stable }),
+        english,
+      ),
+    ).toBe(
+      "Version 14.0.70 is the newest stable release. This installation runs 14.0.60, and follows the stable channel.",
+    );
+    expect(
+      describeUpdateStatus(
+        status({
+          latestVersion: "14.0.70",
+          channel: ReleaseChannel.Stable,
+          breakingChanges: [
+            { version: "14.0.70", breakingChanges: ["Helm: Change 1"] },
+          ],
+          breakingChangeCount: 1,
+          areBreakingChangesKnown: true,
+        }),
+        english,
+      ),
+    ).toBe(
+      "Version 14.0.70 is the newest stable release. This installation runs 14.0.60, and follows the stable channel. 1 breaking change between them: read it before you update.",
+    );
+  });
+
+  test("on the stable channel, in every language the Dashboard has, as its locale words it", async () => {
+    for (const language of fs
+      .readdirSync(DASHBOARD_LOCALES)
+      .filter((file: string): boolean => {
+        return file.endsWith(".json");
+      })
+      .map((file: string): string => {
+        return file.replace(/\.json$/, "");
+      })) {
+      expect(
+        readLocale(language)[UPDATE_STATUS_PILL_COPY.stableUpdateDescription],
+      ).toEqual(expect.any(String));
+    }
+
+    await renderIn(
+      status({ latestVersion: "14.0.70", channel: ReleaseChannel.Stable }),
+    );
+
+    expect(
+      screen.getByTestId("update-status-pill").getAttribute("aria-label"),
+    ).toBe(
+      "Update available. Version 14.0.70 is the newest stable release. This installation runs 14.0.60, and follows the stable channel. Opens the upgrade guide in a new tab.",
     );
   });
 

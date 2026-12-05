@@ -1336,6 +1336,7 @@ import { AddLastMigratedVersionToGlobalConfig1809254000000 } from "./18092540000
 import { AddInstanceEncryptionKeyCheck1809260000000 } from "./1809260000000-AddInstanceEncryptionKeyCheck";
 import { AddEncryptionSecretRotation1809260010000 } from "./1809260010000-AddEncryptionSecretRotation";
 import { AddNewerReleasesToGlobalConfig1809272000000 } from "./1809272000000-AddNewerReleasesToGlobalConfig";
+import { AddLatestReleaseChannelToGlobalConfig1809272010000 } from "./1809272010000-AddLatestReleaseChannelToGlobalConfig";
 
 export default [
   InitialMigration,
@@ -2676,4 +2677,5 @@ export default [
   AddInstanceEncryptionKeyCheck1809260000000,
   AddEncryptionSecretRotation1809260010000,
   AddNewerReleasesToGlobalConfig1809272000000,
+  AddLatestReleaseChannelToGlobalConfig1809272010000,
 ];

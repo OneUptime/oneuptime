@@ -21,7 +21,11 @@ import {
   IsDevelopment,
   IsEncryptionSecretInsecure,
   IsTest,
+  UpdateChannel,
 } from "Common/Server/EnvironmentConfig";
+import ReleaseChannelUtil, {
+  ReleaseChannel,
+} from "Common/Types/UpdateCheck/ReleaseChannel";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
 import { EnterpriseLicenseSnapshot } from "Common/Server/Enterprise/EnterpriseLicenseSnapshot";
@@ -1455,6 +1459,14 @@ export async function readGlobalProbesBehind(): Promise<
   });
 }
 
+// The release channel the update check follows: UPDATE_CHANNEL's (#12895).
+function followedUpdateChannel(): ReleaseChannel {
+  return ReleaseChannelUtil.getFollowed({
+    setting: UpdateChannel,
+    isSelfHosted: !IsBillingEnabled,
+  });
+}
+
 /*
  * Each datastore is asked through the connection this process already holds
  * (no connection: it does not answer), as the support bundle's probes do.
@@ -1603,11 +1615,16 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   latestVersion: async (): Promise<string | null> => {
     const config: GlobalConfig | null = await GlobalConfigService.findOneById({
       id: ObjectID.getZeroObjectID(),
-      select: { latestReleaseVersion: true },
+      select: { latestReleaseVersion: true, latestReleaseChannel: true },
       props: { isRoot: true },
     });
 
-    return config?.latestReleaseVersion || null;
+    // The newest release of the channel this installation follows (#12895).
+    return ReleaseChannelUtil.getLatestVersion({
+      followed: followedUpdateChannel(),
+      storedChannel: config?.latestReleaseChannel,
+      storedVersion: config?.latestReleaseVersion,
+    });
   },
   update: async (): Promise<InstallationHealthUpdate | null> => {
     const config: GlobalConfig | null = await GlobalConfigService.findOneById({
@@ -1615,6 +1632,7 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
       select: {
         latestReleaseVersion: true,
         latestReleasePublishedAt: true,
+        latestReleaseChannel: true,
         securityAdvisories: true,
         newerReleases: true,
       },
@@ -1630,6 +1648,8 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
         latestVersion: config?.latestReleaseVersion,
         latestVersionPublishedAt: config?.latestReleasePublishedAt,
         latestVersionCheckedAt: null,
+        channel: followedUpdateChannel(),
+        latestVersionChannel: config?.latestReleaseChannel,
         advisories: config?.securityAdvisories,
         advisoriesCheckedAt: null,
         newerReleases: config?.newerReleases,

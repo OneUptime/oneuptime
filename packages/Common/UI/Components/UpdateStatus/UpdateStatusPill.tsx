@@ -5,6 +5,7 @@ import UpdateStatusUtil, {
   UpdateState,
   UpdateStatus,
 } from "../../../Types/UpdateCheck/UpdateStatus";
+import { ReleaseChannel } from "../../../Types/UpdateCheck/ReleaseChannel";
 import { getUpgradeGuideUrl } from "../../Utils/UpdateStatus";
 import {
   PluralTemplate,
@@ -22,6 +23,9 @@ import React, { FunctionComponent, ReactElement } from "react";
  *   - "Update available": a newer release is out. Amber, quiet: most
  *     releases are routine. On hover it counts the breaking changes the
  *     releases in between list (#12885), which minor releases carry too.
+ *     On the stable channel (#12895) the newer release is the newest
+ *     stable one, and the words say so, and that the installation follows
+ *     the stable channel.
  *   - "Security update": a published security advisory affects the version
  *     this installation runs, and a release fixes it. Red, with a shield:
  *     the one state worth interrupting someone for.
@@ -44,6 +48,7 @@ export const UPDATE_STATUS_PILL_COPY: {
   securityUpdate: string;
   securityAdvisory: string;
   updateDescription: string;
+  stableUpdateDescription: string;
   breakingChangesDescription: PluralTemplate;
   securityUpdateDescription: PluralTemplate;
   securityAdvisoryDescription: PluralTemplate;
@@ -54,6 +59,10 @@ export const UPDATE_STATUS_PILL_COPY: {
   securityAdvisory: translationKey("Security advisory"),
   updateDescription: translationKey(
     "Version {{latest}} is available. This installation runs {{current}}.",
+  ),
+  // On the stable channel, which the installation follows (#12895).
+  stableUpdateDescription: translationKey(
+    "Version {{latest}} is the newest stable release. This installation runs {{current}}, and follows the stable channel.",
   ),
   // After it, when the releases in between list any (#12885).
   breakingChangesDescription: {
@@ -101,7 +110,9 @@ export const describeUpdateStatus: (
   }
 
   const update: string = translator.translateTemplate(
-    UPDATE_STATUS_PILL_COPY.updateDescription,
+    status.channel === ReleaseChannel.Stable
+      ? UPDATE_STATUS_PILL_COPY.stableUpdateDescription
+      : UPDATE_STATUS_PILL_COPY.updateDescription,
     {
       latest: status.latestVersion || "",
       current: status.currentVersion,

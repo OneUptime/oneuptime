@@ -61,6 +61,8 @@ import {
  *   - it never asks about advisories, or emails anyone, on OneUptime Cloud;
  *   - it does nothing at all with DISABLE_UPDATE_CHECK, or for a build that
  *     reports no version;
+ *   - on the stable channel it reads the newest release labelled stable,
+ *     and reads again what it read for the other channel (#12895);
  *   - when GitHub cannot be reached it keeps the last good answer, records
  *     why, and asks again an hour later at the soonest;
  *   - it records an advisory as emailed only once somebody received it.
@@ -71,6 +73,8 @@ type Flags = {
   updateCheckDisabled: boolean;
   billingEnabled: boolean;
   host: string;
+  // UPDATE_CHANNEL (#12895).
+  updateChannel: string;
 };
 
 jest.mock("Common/Server/EnvironmentConfig", () => {
@@ -87,6 +91,7 @@ jest.mock("Common/Server/EnvironmentConfig", () => {
     updateCheckDisabled: false,
     billingEnabled: false,
     host: "oneuptime.acme.io",
+    updateChannel: "release",
   };
 
   const mocked: Record<string, unknown> = {
@@ -123,6 +128,12 @@ jest.mock("Common/Server/EnvironmentConfig", () => {
       "Host",
       (): unknown => {
         return flags.host;
+      },
+    ],
+    [
+      "UpdateChannel",
+      (): unknown => {
+        return flags.updateChannel;
       },
     ],
   ] as Array<[string, () => unknown]>) {
@@ -292,6 +303,7 @@ beforeEach(() => {
   flags.updateCheckDisabled = false;
   flags.billingEnabled = false;
   flags.host = "oneuptime.acme.io";
+  flags.updateChannel = "release";
 
   jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
 
@@ -739,6 +751,143 @@ describe("the releases in between", () => {
 
     expect(fetchReleasesAbove).not.toHaveBeenCalled();
     expect(writes()[0]).not.toHaveProperty("newerReleases");
+  });
+});
+
+/*
+ * #12895: an installation on the stable channel (UPDATE_CHANNEL, which
+ * Docker Compose sets to APP_TAG) is offered the newest release labelled
+ * stable, never a newer one, and what was read for the other channel is
+ * read again at once.
+ */
+describe("on the stable channel", () => {
+  let fetchNewestStableRelease: ReturnType<typeof jest.spyOn>;
+
+  beforeEach(() => {
+    flags.updateChannel = "stable";
+
+    fetchNewestStableRelease = jest
+      .spyOn(GitHubUpdateCheck, "fetchNewestStableRelease")
+      .mockResolvedValue({
+        ok: true,
+        value: {
+          version: "14.0.70",
+          publishedAt: new Date("2026-10-10T00:00:00.000Z"),
+        },
+      });
+  });
+
+  test("the latest release is the newest stable one, from the list of releases, kept with its channel", async () => {
+    await runUpdateCheck();
+
+    expect(fetchLatestRelease).not.toHaveBeenCalled();
+    expect(String(fetchNewestStableRelease.mock.calls[0]![0])).toBe(
+      "https://api.github.com/repos/OneUptime/oneuptime/releases",
+    );
+    expect(writes()[0]).toMatchObject({
+      latestReleaseVersion: "14.0.70",
+      latestReleasePublishedAt: new Date("2026-10-10T00:00:00.000Z"),
+      latestReleaseCheckedAt: NOW,
+      latestReleaseChannel: "stable",
+    });
+  });
+
+  test("a release read for the release channel is read again at once, and offered as none meanwhile", async () => {
+    const recently: Date = new Date("2026-10-30T07:00:00.000Z");
+
+    findOneById.mockResolvedValue(
+      stored({
+        latestReleaseVersion: "14.0.80",
+        latestReleaseCheckedAt: recently,
+        securityAdvisoriesCheckedAt: recently,
+        updateCheckLastAttemptAt: new Date("2026-10-30T06:00:00.000Z"),
+      }) as never,
+    );
+    fetchNewestStableRelease.mockResolvedValue({
+      ok: false,
+      failure: UpdateCheckFailure.RateLimited,
+      detail: "403",
+    });
+
+    await runUpdateCheck();
+
+    expect(fetchNewestStableRelease).toHaveBeenCalledTimes(1);
+    expect(fetchAdvisories).not.toHaveBeenCalled();
+    // 14.0.80 is no stable release: nothing in between is read for it.
+    expect(fetchReleasesAbove).not.toHaveBeenCalled();
+    expect(writes()[0]).toEqual({
+      updateCheckLastAttemptAt: NOW,
+      updateCheckLastFailure: UpdateCheckFailure.RateLimited,
+    });
+  });
+
+  test("no release labelled stable yet - before the first promotion - offers none", async () => {
+    findOneById.mockResolvedValue(
+      stored({
+        latestReleaseVersion: "14.0.80",
+        latestReleasePublishedAt: new Date("2026-10-20T00:00:00.000Z"),
+      }) as never,
+    );
+    fetchNewestStableRelease.mockResolvedValue({ ok: true, value: null });
+
+    await runUpdateCheck();
+
+    expect(fetchReleasesAbove).not.toHaveBeenCalled();
+    expect(writes()[0]).toMatchObject({
+      latestReleaseVersion: null,
+      latestReleasePublishedAt: null,
+      latestReleaseCheckedAt: NOW,
+      latestReleaseChannel: "stable",
+    });
+  });
+
+  test("back on the release channel, a stable release stored is read again, and the channel kept", async () => {
+    flags.updateChannel = "release";
+    findOneById.mockResolvedValue(
+      stored({
+        latestReleaseVersion: "14.0.70",
+        latestReleaseCheckedAt: new Date("2026-10-30T07:00:00.000Z"),
+        latestReleaseChannel: "stable",
+        securityAdvisoriesCheckedAt: new Date("2026-10-30T07:00:00.000Z"),
+        updateCheckLastAttemptAt: new Date("2026-10-30T06:00:00.000Z"),
+      }) as never,
+    );
+
+    await runUpdateCheck();
+
+    expect(fetchNewestStableRelease).not.toHaveBeenCalled();
+    expect(fetchLatestRelease).toHaveBeenCalledTimes(1);
+    expect(writes()[0]).toMatchObject({
+      latestReleaseVersion: "14.0.80",
+      latestReleaseChannel: "release",
+    });
+  });
+
+  test("an advisory's email names the release that fixes it, though it is newer than the stable one", async () => {
+    // 14.0.60 runs; 14.0.62 is stable; 14.0.67 fixes the advisory.
+    fetchNewestStableRelease.mockResolvedValue({
+      ok: true,
+      value: { version: "14.0.62", publishedAt: null },
+    });
+    fetchAdvisories.mockResolvedValue({ ok: true, value: [advisory()] });
+
+    await runUpdateCheck();
+
+    expect(
+      (sendMail.mock.calls[0]![0] as { vars: JSONObject }).vars[
+        "recommendedVersion"
+      ],
+    ).toBe("14.0.67");
+  });
+
+  test("OneUptime Cloud reads the newest release, whatever UPDATE_CHANNEL says", async () => {
+    flags.billingEnabled = true;
+
+    await runUpdateCheck();
+
+    expect(fetchNewestStableRelease).not.toHaveBeenCalled();
+    expect(fetchLatestRelease).toHaveBeenCalledTimes(1);
+    expect(writes()[0]).not.toHaveProperty("latestReleaseChannel");
   });
 });
 

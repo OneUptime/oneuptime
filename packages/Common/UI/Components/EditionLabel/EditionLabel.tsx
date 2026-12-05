@@ -64,6 +64,7 @@ import UpdateStatusUtil, {
   UpdateStatus,
 } from "../../../Types/UpdateCheck/UpdateStatus";
 import { ReleaseBreakingChanges } from "../../../Types/UpdateCheck/NewerReleases";
+import { ReleaseChannel } from "../../../Types/UpdateCheck/ReleaseChannel";
 import { getIsolatedLine } from "../IsolatedText/IsolatedLine";
 import { writeReaderDay, writeReaderMoment } from "../../Utils/ReaderMoments";
 import { ReadingDirection } from "../../../Types/ReadingDirection";
@@ -1371,6 +1372,16 @@ const EditionLabel: FunctionComponent<ComponentProps> = (
       : null;
 
   /*
+   * The stable channel, when the installation follows it (#12895), as the
+   * footer read it: the release the card offers is then the newest stable
+   * one, so the card says which channel it follows, whether an update is out
+   * or not. The release channel, every release, is the default and is not
+   * named: a pinned version is on it too, and follows nothing.
+   */
+  const isOnStableChannel: boolean =
+    updateStatus?.channel === ReleaseChannel.Stable;
+
+  /*
    * Rendered in both the enterprise and the community branch of the modal:
    * the version and update state belong to the installation, not the license.
    */
@@ -1402,6 +1413,16 @@ const EditionLabel: FunctionComponent<ComponentProps> = (
               {hasComparableVersion ? `v${currentVersion}` : currentVersion}
             </span>
           </p>
+          {hasComparableVersion && isOnStableChannel && (
+            <p
+              className="mt-1.5 text-xs leading-relaxed text-gray-500"
+              data-testid="edition-update-channel"
+            >
+              {translator.translateText(
+                "Follows the stable channel: releases that have been out for a week with no fix release.",
+              )}
+            </p>
+          )}
           {!hasComparableVersion && (
             <p className="mt-1.5 text-xs leading-relaxed text-gray-500">
               {translator.translateText(

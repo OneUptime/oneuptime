@@ -2088,6 +2088,32 @@ export default class GlobalConfig extends GlobalConfigModel {
   public latestReleaseCheckedAt?: Date = undefined;
 
   /*
+   * The release channel latestReleaseVersion is the newest release of
+   * (#12895, Types/UpdateCheck/ReleaseChannel.ts): "stable" on an
+   * installation that follows the stable channel (UPDATE_CHANNEL), else
+   * "release". A version read for the other channel - the channel changed
+   * since - is no answer, and the check reads it again. Null, as for a
+   * version read before there were channels, is the release channel.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Latest Release Channel",
+    description:
+      "The release channel the latest release version is the newest release of: release or stable. Null for the release channel.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public latestReleaseChannel?: string = undefined;
+
+  /*
    * The releases above the version this installation ran when the update
    * check last read them, with the breaking changes each one's notes list
    * (#12885, Types/UpdateCheck/NewerReleases.ts): a cache, like the

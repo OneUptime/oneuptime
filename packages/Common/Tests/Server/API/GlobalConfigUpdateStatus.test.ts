@@ -111,8 +111,28 @@ jest.mock("../../../Server/EnvironmentConfig", () => {
     },
   });
 
+  // The release channel it follows, per test (UPDATE_CHANNEL, #12895).
+  Object.defineProperty(mocked, "UpdateChannel", {
+    enumerable: true,
+    get: (): unknown => {
+      return (
+        (globalThis as unknown as Record<string, unknown>)[
+          "__updateStatusTestChannel"
+        ] || "release"
+      );
+    },
+  });
+
   return mocked;
 });
+
+const setChannel: (channel: string | undefined) => void = (
+  channel: string | undefined,
+): void => {
+  (globalThis as unknown as Record<string, unknown>)[
+    "__updateStatusTestChannel"
+  ] = channel;
+};
 
 const setAppVersion: (version: string) => void = (version: string): void => {
   (globalThis as unknown as Record<string, unknown>)[
@@ -292,6 +312,7 @@ describe("GET /global-config/update-status", () => {
       });
       expect(Object.keys(UPDATE_STATUS_CONFIG_SELECT).sort()).toEqual(
         [
+          "latestReleaseChannel",
           "latestReleaseCheckedAt",
           "latestReleasePublishedAt",
           "latestReleaseVersion",
@@ -478,6 +499,60 @@ describe("GET /global-config/update-status", () => {
 describe("buildUpdateStatusResponse", () => {
   afterEach(() => {
     setTestBillingEnabled(false);
+    setChannel(undefined);
+  });
+
+  // #12895: the release the check stored for the channel UPDATE_CHANNEL names.
+  it("on the stable channel, offers the stable release stored for it and names the channel; one stored for the release channel is none", () => {
+    setTestBillingEnabled(false);
+    setAppVersion("14.0.60");
+    setChannel("stable");
+
+    const stable: JSONObject = GlobalConfigAPI.buildUpdateStatusResponse(
+      storedConfig({
+        latestReleaseVersion: "14.0.70",
+        latestReleaseChannel: "stable",
+        securityAdvisories: [],
+      }),
+    );
+
+    expect(stable["latestVersion"]).toBe("14.0.70");
+    expect(stable["channel"]).toBe("stable");
+    expect(stable["state"]).toBe(UpdateState.UpdateAvailable);
+
+    const releaseChannels: JSONObject =
+      GlobalConfigAPI.buildUpdateStatusResponse(
+        storedConfig({
+          latestReleaseVersion: "14.0.80",
+          securityAdvisories: [],
+        }),
+      );
+
+    expect(releaseChannels["latestVersion"]).toBeNull();
+
+    // And back: a stable release stored is none on the release channel.
+    setChannel("release");
+
+    expect(
+      GlobalConfigAPI.buildUpdateStatusResponse(
+        storedConfig({
+          latestReleaseVersion: "14.0.70",
+          latestReleaseChannel: "stable",
+          securityAdvisories: [],
+        }),
+      )["latestVersion"],
+    ).toBeNull();
+  });
+
+  it("OneUptime Cloud follows the release channel, whatever UPDATE_CHANNEL says", () => {
+    setTestBillingEnabled(true);
+    setChannel("stable");
+
+    expect(GlobalConfigAPI.getUpdateChannel()).toBe("release");
+
+    setTestBillingEnabled(false);
+
+    expect(GlobalConfigAPI.getUpdateChannel()).toBe("stable");
   });
 
   it("follows the version that runs now, not the one that ran when the check stored the advisories", () => {

@@ -40,6 +40,7 @@ const EXPECTED_COLUMNS: Array<string> = [
   "latestReleaseVersion",
   "latestReleasePublishedAt",
   "latestReleaseCheckedAt",
+  "latestReleaseChannel",
   "newerReleases",
   "securityAdvisories",
   "securityAdvisoriesCheckedAt",
@@ -52,6 +53,8 @@ const FORGED_VALUES: Record<string, unknown> = {
   latestReleaseVersion: "0.0.1",
   latestReleasePublishedAt: new Date("2000-01-01T00:00:00.000Z"),
   latestReleaseCheckedAt: new Date("2099-01-01T00:00:00.000Z"),
+  // The other channel's release, offered as this one's (#12895).
+  latestReleaseChannel: "stable",
   // A breaking change nobody published, or none where there is one.
   newerReleases: {
     readAbove: "1.0.0",

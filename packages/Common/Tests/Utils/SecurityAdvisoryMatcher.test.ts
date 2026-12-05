@@ -15,6 +15,7 @@ import {
   UpdateStatus,
 } from "../../Types/UpdateCheck/UpdateStatus";
 import { JSONObject } from "../../Types/JSON";
+import { ReleaseChannel } from "../../Types/UpdateCheck/ReleaseChannel";
 import { SeededRandom, seededRandom } from "../Helpers/SeededRandom";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -814,6 +815,81 @@ describe("what an installation is told", () => {
     expect(status.lastCheckFailure).toBeNull();
     expect(status.latestVersionCheckedAt).toBeNull();
     expect(status.latestVersionPublishedAt).toBeNull();
+  });
+});
+
+/*
+ * #12895: on the stable channel, the latest release is the newest stable
+ * one, and the status says so; one read for the other channel is none.
+ */
+describe("the release channel the installation follows", () => {
+  test("the stable channel's release is offered, and the status names the channel", () => {
+    const status: UpdateStatus = SecurityAdvisoryMatcher.buildUpdateStatus({
+      ...baseStatusData(),
+      latestVersion: "14.0.70",
+      channel: ReleaseChannel.Stable,
+      latestVersionChannel: "stable",
+    });
+
+    expect(status.state).toBe(UpdateState.UpdateAvailable);
+    expect(status.latestVersion).toBe("14.0.70");
+    expect(status.channel).toBe(ReleaseChannel.Stable);
+  });
+
+  test("a release read for the other channel - before the channel changed - is none", () => {
+    const toStable: UpdateStatus = SecurityAdvisoryMatcher.buildUpdateStatus({
+      ...baseStatusData(),
+      channel: ReleaseChannel.Stable,
+      latestVersionChannel: null,
+    });
+
+    expect(toStable.latestVersion).toBeNull();
+    expect(toStable.isUpdateAvailable).toBe(false);
+    expect(toStable.state).toBe(UpdateState.Unknown);
+
+    const toRelease: UpdateStatus = SecurityAdvisoryMatcher.buildUpdateStatus({
+      ...baseStatusData(),
+      channel: ReleaseChannel.Release,
+      latestVersionChannel: "stable",
+    });
+
+    expect(toRelease.latestVersion).toBeNull();
+  });
+
+  test("the release channel's status names no channel, as before there were channels", () => {
+    expect(
+      SecurityAdvisoryMatcher.buildUpdateStatus(baseStatusData()),
+    ).not.toHaveProperty("channel");
+    expect(
+      SecurityAdvisoryMatcher.buildUpdateStatus({
+        ...baseStatusData(),
+        channel: ReleaseChannel.Release,
+        latestVersionChannel: "release",
+      }),
+    ).not.toHaveProperty("channel");
+  });
+
+  test("a security fix newer than the stable release is still the one to upgrade to", () => {
+    const status: UpdateStatus = SecurityAdvisoryMatcher.buildUpdateStatus({
+      ...baseStatusData(),
+      currentVersion: "14.0.60",
+      latestVersion: "14.0.62",
+      channel: ReleaseChannel.Stable,
+      latestVersionChannel: "stable",
+      advisories: [
+        SecurityAdvisoryUtil.toJSON(
+          advisory([
+            {
+              vulnerableVersionRange: "<= 14.0.66",
+              patchedVersions: "14.0.67",
+            },
+          ]),
+        ),
+      ],
+    });
+
+    expect(status.state).toBe(UpdateState.SecurityUpdate);
+    expect(status.recommendedVersion).toBe("14.0.67");
   });
 });
 
