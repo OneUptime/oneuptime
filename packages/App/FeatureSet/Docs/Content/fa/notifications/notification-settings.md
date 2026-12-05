@@ -63,7 +63,7 @@ flowchart TB
 
 **به‌عنوان مالک گروه مانیتور افزوده شد**، روی کارت **مانیتورها**، و **به‌عنوان مالک Runner افزوده شد**، روی کارت **داشبوردها و خودکارسازی**، به شما خبر می‌دهند وقتی کسی شما را به‌عنوان مالک یک گروه مانیتور یا یک Runner اضافه می‌کند.
 
-**Runner status changed**, on the **Dashboards & Automation** card, tells you once when a Runner you own goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner that keeps dropping out and coming back tells you once, not every time. A Runner with no owners tells the Project Owners. After OneUptime itself was down, Runners get 5 minutes to reconnect before any is reported offline.
+**وضعیت Runner تغییر کرد**، روی کارت **داشبوردها و خودکارسازی**، یک بار وقتی Runnerی که مالکش هستید پس از ۵ دقیقه بدون ضربان آفلاین می‌شود، و یک بار وقتی برمی‌گردد، به شما خبر می‌دهد. Runnerی که مدام قطع می‌شود و برمی‌گردد یک بار به شما خبر می‌دهد، نه هر بار. Runnerی که مالکی ندارد به مالکان پروژه خبر می‌دهد. پس از آنکه خود OneUptime از کار افتاده بود، Runnerها ۵ دقیقه فرصت دارند دوباره وصل شوند پیش از آنکه هیچ‌کدام آفلاین گزارش شود.
 
 **پراب یک نسخهٔ اصلی عقب است**، روی کارت **پراب‌ها**، یک بار به شما خبر می‌دهد وقتی پراب سفارشی‌ای که مالکش هستید یک نسخهٔ اصلی یا بیشتر از OneUptime عقب بیفتد، همراه با آنچه تا به‌روزرسانی ندارد. پرابی که مالکی ندارد به مالکان پروژه خبر می‌دهد.
 
