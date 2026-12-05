@@ -121,10 +121,14 @@ export const SERVER_ALERTS_COPY: {
   on: translationKey("On"),
   off: translationKey("Off"),
   none: translationKey("None"),
-  // How many devices push reaches now (#12787).
+  /*
+   * How many devices push reaches now (#12787). A plural is its two forms
+   * as written, so the strings check reads it as one, under the other
+   * form's key and its _one.
+   */
   pushReaches: {
-    one: translationKey("Push reaches {{count}} device of master admins."),
-    other: translationKey("Push reaches {{count}} devices of master admins."),
+    one: "Push reaches {{count}} device of master admins.",
+    other: "Push reaches {{count}} devices of master admins.",
   },
   pushReachesNoDevice: translationKey(
     "Push reaches no device yet: no master admin has signed in to the OneUptime app.",
