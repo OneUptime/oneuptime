@@ -12,6 +12,7 @@ import HistoryPeriodRow from "./HistoryPeriodRow";
 import { ChangedShortlyBefore } from "./InstanceChangeWords";
 import { InstallationHealthFindingsState } from "../../Utils/InstallationHealthFindings";
 import { VisitorAddressesInFinding } from "./VisitorAddressesSummary";
+import { AuditLogEntriesActions } from "../../Components/FailedJobs/FailedJobActions";
 import {
   getAddressFindings,
   getOpenedAt,
@@ -342,9 +343,15 @@ export const getFindingRowHistory: (data: {
 export const FindingRow: FunctionComponent<{
   finding: InstallationHealthFinding;
   history?: FindingRowHistory | null | undefined;
+  /*
+   * Once what the finding offers is done - its audit log entries retried
+   * or discarded (#12933) - so the card checks again.
+   */
+  onActed?: (() => void) | undefined;
 }> = (props: {
   finding: InstallationHealthFinding;
   history?: FindingRowHistory | null | undefined;
+  onActed?: (() => void) | undefined;
 }): ReactElement => {
   const translator: Translator = useTranslator();
   const finding: InstallationHealthFinding = props.finding;
@@ -442,6 +449,18 @@ export const FindingRow: FunctionComponent<{
         ) : (
           <></>
         )}
+        {finding.id === InstallationHealthFindingId.AuditLogEntriesNotStored ? (
+          /*
+           * The entries' failed jobs retried or discarded here, on every
+           * edition (#12933): they are stored nowhere else.
+           */
+          <AuditLogEntriesActions
+            count={finding.plurals?.["entries"]?.count || 0}
+            onDone={props.onActed}
+          />
+        ) : (
+          <></>
+        )}
         {finding.guidePath && !isServerSetupFinding(finding) ? (
           <Link
             to={new Route(finding.guidePath)}
@@ -534,11 +553,14 @@ export const FindingList: FunctionComponent<{
   history?: InstallationHealthHistoryAnswer | null | undefined;
   now?: Date | undefined;
   after?: ReactElement | undefined;
+  // Once what a finding offers is done (FindingRow's onActed).
+  onActed?: (() => void) | undefined;
 }> = (props: {
   findings: Array<InstallationHealthFinding>;
   history?: InstallationHealthHistoryAnswer | null | undefined;
   now?: Date | undefined;
   after?: ReactElement | undefined;
+  onActed?: (() => void) | undefined;
 }): ReactElement => {
   const now: Date = props.now || OneUptimeDate.getCurrentDate();
 
@@ -555,6 +577,7 @@ export const FindingList: FunctionComponent<{
                 findingKey: finding.id,
                 now: now,
               })}
+              onActed={props.onActed}
             />
           );
         },
@@ -790,7 +813,11 @@ const InstallationHealthSummary: FunctionComponent<
               )}
               onRefreshClick={handleRecheck}
             />
-            {findings.length > 0 ? <FindingList findings={findings} /> : <></>}
+            {findings.length > 0 ? (
+              <FindingList findings={findings} onActed={handleRecheck} />
+            ) : (
+              <></>
+            )}
           </div>
         ) : findings.length === 0 &&
           (state.answer.unchecked || []).length === 0 ? (
@@ -928,6 +955,7 @@ const InstallationHealthSummary: FunctionComponent<
               history={record}
               now={now}
               after={<UncheckedRows answer={state.answer} />}
+              onActed={handleRecheck}
             />
           </div>
         )}

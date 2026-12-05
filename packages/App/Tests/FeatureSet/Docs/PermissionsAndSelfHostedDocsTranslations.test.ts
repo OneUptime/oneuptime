@@ -253,6 +253,15 @@ const ADMIN_LABELS: Record<string, Record<string, string>> = {
   [ARCHITECTURE_PAGE]: {
     "OneUptime Health": "OneUptime Health",
     "Queue workers": "Queue workers",
+    /*
+     * Where a master admin retries or discards a queue's failed jobs on
+     * the Enterprise Edition (#12933), flat English keys of the Admin
+     * locales.
+     */
+    "Background Queues": "Background Queues",
+    "View failures": "View failures",
+    "Retry All": "Retry All",
+    "Discard All": "Discard All",
   },
 };
 
@@ -303,6 +312,12 @@ const ADMIN_PATHS: Record<string, Record<string, Array<string | null>>> = {
       null,
       "OneUptime Health",
       "Scheduled Jobs",
+    ],
+    // Where each retry or discard of failed jobs is recorded (#12933).
+    "Admin Dashboard > OneUptime Health > Instance Logs": [
+      null,
+      "OneUptime Health",
+      "Instance Logs",
     ],
   },
 };

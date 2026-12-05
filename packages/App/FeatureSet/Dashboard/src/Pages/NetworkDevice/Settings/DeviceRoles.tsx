@@ -144,7 +144,9 @@ const NetworkDeviceRolesPage: FunctionComponent<
            * The role as the map draws it: its shape with its icon inside
            * (#12555), in the key's grey - a list of roles says nothing about
            * whether anything is up. It replaced the shape's key, which read
-           * "rounded-square".
+           * "rounded-square". 24px, the height of the row's line: drawn at
+           * 28px it made every row of the list 4px taller than a table's
+           * 48px.
            */
           {
             field: { topologyShape: true },
@@ -176,7 +178,7 @@ const NetworkDeviceRolesPage: FunctionComponent<
                 <RoleNodePreview
                   shape={shape}
                   icon={icon}
-                  size={28}
+                  size={24}
                   className="text-gray-500"
                   label={label}
                 />

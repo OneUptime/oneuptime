@@ -11,6 +11,8 @@ jest.mock("../../../Server/Infrastructure/Redis", () => {
 });
 
 type MockBullQueue = {
+  // The queue's name, as Queue made it.
+  name: string;
   getRepeatableJobs: jest.Mock;
   removeRepeatableByKey: jest.Mock;
   getJob: jest.Mock;
@@ -35,8 +37,9 @@ const mockSharedClient: { on: jest.Mock } = { on: jest.fn() };
 jest.mock("bullmq", () => {
   return {
     __esModule: true,
-    Queue: jest.fn().mockImplementation(() => {
+    Queue: jest.fn().mockImplementation((name: string) => {
       const instance: MockBullQueue = {
+        name: name,
         getRepeatableJobs: jest.fn().mockResolvedValue([]),
         removeRepeatableByKey: jest.fn().mockResolvedValue(true),
         getJob: jest.fn().mockResolvedValue(undefined),
@@ -863,13 +866,58 @@ describe("Queue.cleanAllQueuesOnStartup and consolidated reconnect listener", ()
 
     for (const instance of mockBullQueueInstances) {
       expect(instance.clean).toHaveBeenCalledWith(0, 1000, "completed");
+      expect(instance.clean).not.toHaveBeenCalledWith(0, 1000, "failed");
+
+      // Kept however old: the next test.
+      if (instance.name === QueueName.AuditLogWrite) {
+        continue;
+      }
+
       expect(instance.clean).toHaveBeenCalledWith(
         24 * 60 * 60 * 1000,
         1000,
         "failed",
       );
-      expect(instance.clean).not.toHaveBeenCalledWith(0, 1000, "failed");
     }
+  });
+
+  /*
+   * #12933: a failed audit log write holds entries ClickHouse never stored,
+   * kept nowhere else. Every process that opened the queue removed those a
+   * day old, so the next deploy, restart or scale-up a day after the last
+   * try deleted them for good. They are kept now - up to the queue's count -
+   * until a master admin retries or discards them on OneUptime Health.
+   */
+  it("leaves every failed job of the audit log's queue, however old, and still sweeps its completed jobs", async () => {
+    const internals: QueueInternals = Queue as unknown as QueueInternals;
+    internals.cleanedQueueNames.clear();
+
+    for (const instance of mockBullQueueInstances) {
+      instance.clean.mockReset().mockResolvedValue([]);
+    }
+
+    await Queue.cleanAllQueuesOnStartup();
+
+    expect(
+      Object.values(QueueName).filter((queueName: QueueName): boolean => {
+        return Queue.keepsFailedJobsOnStartup(queueName);
+      }),
+    ).toEqual([QueueName.AuditLogWrite]);
+
+    const auditLogWrite: MockBullQueue | undefined =
+      mockBullQueueInstances.find((instance: MockBullQueue): boolean => {
+        return instance.name === QueueName.AuditLogWrite;
+      });
+
+    expect(auditLogWrite).toBeDefined();
+    expect(auditLogWrite?.clean).toHaveBeenCalledWith(0, 1000, "completed");
+    expect(
+      auditLogWrite?.clean.mock.calls.filter(
+        (call: Array<unknown>): boolean => {
+          return call[2] === "failed";
+        },
+      ),
+    ).toEqual([]);
   });
 
   it("attaches only a single ready listener on the shared BullMQ client across all 11 queues", async () => {

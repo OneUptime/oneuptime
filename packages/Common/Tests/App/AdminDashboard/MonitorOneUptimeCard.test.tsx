@@ -60,10 +60,14 @@ import MonitorOneUptimeCard, {
   MONITOR_ONEUPTIME_GUIDE,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/MonitorOneUptimeCard";
 import CommunityHealthOverview from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview";
+import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
+import RouteMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../Types/JSON";
 import { withNoBreakSpacesInLocale } from "../../../Types/NoBreakSpaces";
+import Navigation from "../../../UI/Utils/Navigation";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
+import type { SpyInstance } from "jest-mock";
 
 const APP_DIR: string = path.join(__dirname, "..", "..", "..", "..", "App");
 
@@ -89,6 +93,7 @@ const SENTENCES: Array<string> = [
   MONITOR_ONEUPTIME_COPY.title,
   MONITOR_ONEUPTIME_COPY.description,
   MONITOR_ONEUPTIME_COPY.readTheGuide,
+  MONITOR_ONEUPTIME_COPY.monitorThisOneUptime,
 ];
 
 type Locale = Record<string, unknown>;
@@ -199,6 +204,41 @@ describe("the Monitor OneUptime card", () => {
     await renderIn("en", <MonitorOneUptimeCard />);
 
     expect(mockGet).not.toHaveBeenCalled();
+  });
+
+  // #12833: a project on this server watches it, set up in one click.
+  test("on a self-hosted OneUptime, opens Settings > Monitor This OneUptime", async () => {
+    const navigate: SpyInstance<typeof Navigation.navigate> = jest
+      .spyOn(Navigation, "navigate")
+      .mockImplementation((): void => {
+        return;
+      });
+
+    await renderIn("en", <MonitorOneUptimeCard isBillingEnabled={false} />);
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: MONITOR_ONEUPTIME_COPY.monitorThisOneUptime,
+      }),
+    );
+
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(String(navigate.mock.calls[0]![0])).toBe(
+      RouteMap[PageMap.SETTINGS_SELF_MONITORING]!.toString(),
+    );
+  });
+
+  test("on OneUptime Cloud, which its own team watches, offers only the guide", async () => {
+    await renderIn("en", <MonitorOneUptimeCard isBillingEnabled={true} />);
+
+    expect(
+      screen.queryByRole("button", {
+        name: MONITOR_ONEUPTIME_COPY.monitorThisOneUptime,
+      }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: MONITOR_ONEUPTIME_COPY.readTheGuide }),
+    ).toBeInTheDocument();
   });
 });
 
