@@ -95,6 +95,14 @@ function facts(
     },
     serverSetup: null,
     postgresHealth: { totalConnections: 95, maxConnections: 100 },
+    // Queries waited for OneUptime's own pool as the check began and ended (#12767).
+    postgresPool: {
+      max: 50,
+      total: 50,
+      idle: 0,
+      waitingAtStart: 3,
+      waiting: 5,
+    },
     sharedVisitorAddresses: [{ address: "10.0.0.1", people: 6 }],
     runtimeConfig: {
       isTlsVerifyDisabled: false,
@@ -264,6 +272,8 @@ describe("OneUptime Health's fixes", () => {
     expect(CONVERTED.sort()).toEqual(
       [
         InstallationHealthFindingId.PostgresConnections,
+        // #12767: DATABASE_MAX_OPEN_CONNECTIONS, or deployment.databaseMaxOpenConnections.
+        InstallationHealthFindingId.PostgresPoolExhausted,
         InstallationHealthFindingId.GlobalProbeBehind,
         InstallationHealthFindingId.GlobalProbeDevicesBehind,
         InstallationHealthFindingId.SharedVisitorAddresses,
