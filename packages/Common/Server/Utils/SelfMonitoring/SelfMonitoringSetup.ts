@@ -527,7 +527,7 @@ export default class SelfMonitoringSetup {
 
     if (!operational || !offline) {
       throw new BadDataException(
-        "the project has no monitor status marked as operational or offline",
+        "The project has no monitor status marked as operational, or none marked as offline, so its monitors have no status to start in or to go to. Add them under Monitors > Settings > Monitor Status, then turn Monitor This OneUptime off and on again.",
       );
     }
 
