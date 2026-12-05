@@ -2613,6 +2613,13 @@ updateCheck:
   disabled: false
   url:
   securityAdvisoriesUrl:
+  # The release channel the check offers releases of (#12895): release, every
+  # release, or stable, the newest release that has been out a week with no
+  # fix release. Empty: the one image.tag names - stable for stable and
+  # enterprise-stable, else release. To follow the stable channel, upgrade to
+  # the chart of the newest stable release and set stable here: see
+  # /docs/installation/upgrading.
+  channel:
 
 # Once a day this installation tells oneuptime.com its URL and the OneUptime
 # version it runs, so OneUptime knows which installations still run a release
