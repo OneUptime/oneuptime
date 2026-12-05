@@ -141,6 +141,9 @@ const EVENT_TYPE_NAMES: Record<string, string> = {
   LogLevelRaised: translationKey("Log Level Raised"),
   LogLevelRaiseEnded: translationKey("Raised Log Level Ended"),
   LogLevelRaiseRanOut: translationKey("Raised Log Level Ran Out"),
+  // Settings > Monitor This OneUptime, turned on or off (#12833).
+  SelfMonitoringTurnedOn: translationKey("Monitor This OneUptime Turned On"),
+  SelfMonitoringTurnedOff: translationKey("Monitor This OneUptime Turned Off"),
 };
 
 const STATUS_NAMES: Record<string, string> = {
