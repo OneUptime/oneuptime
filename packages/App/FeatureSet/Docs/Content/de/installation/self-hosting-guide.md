@@ -93,14 +93,14 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
+Um TLS stattdessen an einem eigenen Ingress-Controller zu terminieren, lassen Sie `ssl.provision` aus, setzen `httpProtocol: https` und setzen `ingress.enabled: true` mit der `ingress.className` Ihres Controllers. Das Chart macht den Service seines Gateways dann intern und setzt `trustedProxyHops`, sodass OneUptime die eigene Adresse jedes Besuchers sieht.
 :::
 
-**Es hat funktioniert, wenn** `https://oneuptime.example.com` ohne Zertifikatswarnung öffnet. Das erste Zertifikat kommt meist innerhalb weniger Minuten. Probieren Sie OneUptime auf `localhost` aus? Überspringen Sie diesen Schritt: Ein Zertifikat braucht einen Domainnamen.
+**Es hat funktioniert, wenn** `https://oneuptime.example.com` ohne Zertifikatswarnung öffnet. Das erste Zertifikat kommt meist innerhalb weniger Minuten. Probieren Sie OneUptime auf `localhost` aus? Überspringen Sie diesen Schritt: Ein Zertifikat braucht einen Domainnamen. Von da an prüft OneUptime-Zustand im Admin Dashboard das Zertifikat, das Besucher unter dieser Adresse erhalten, gleich wer es ausliefert, und sendet den Master-Admins eine E-Mail, wenn Browser es ablehnen oder es bald abläuft. Ein Server, der seine eigene Adresse nicht öffnen kann, etwa hinter Hairpin-NAT oder Split-DNS, meldet, dass er nicht prüfen konnte: Ein SSL-Zertifikat-Monitor für die Adresse, in einem beliebigen Projekt, überwacht das Zertifikat stattdessen von außen.
 
 ## Das Admin-Konto anlegen
 
-Open the sign-up link that holds your server's setup token, and sign up. Das erste Konto auf einem neuen Server wird sein Master-Admin, der das Admin Dashboard unter `/admin` öffnen kann. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
+Öffnen Sie den Registrierungslink, der das Einrichtungstoken Ihres Servers enthält, und registrieren Sie sich. Das erste Konto auf einem neuen Server wird sein Master-Admin, der das Admin Dashboard unter `/admin` öffnen kann. Nur dieser Link kann es anlegen: Eine Registrierung ohne das Token wird abgelehnt. Bei Docker Compose gibt `npm start` den Link aus, sobald OneUptime läuft, und `npm run status-check` gibt ihn erneut aus. Beim Helm-Chart gibt `helm install` den Befehl aus, der ihn ausliest. Damit OneUptime das Konto stattdessen beim Start anlegt, siehe [Docker Compose](/docs/installation/docker-compose) oder [Kubernetes und Helm](/docs/installation/kubernetes).
 
 **Es hat funktioniert, wenn** `/admin` das Admin Dashboard öffnet. Solange E-Mail, HTTPS oder die Entscheidung über Registrierungen noch offen sind, öffnet es auf **Diesen Server fertig einrichten**.
 
@@ -145,7 +145,7 @@ Er prüft jeden Container, `config.env`, ob `HOST` diesen Server erreicht, das Z
 Führen Sie das Diagnoseskript des Charts gegen Ihren Cluster aus, wie die [Fehlerbehebungsanleitung des Charts](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) zeigt. Es liest nur und endet mit einer Zusammenfassung dessen, was es gefunden hat, das Schlimmste zuerst.
 :::
 
-**Es hat funktioniert, wenn** der Doctor mit **Everything looks right.** endet und mit `0` beendet. Er beendet sich mit `1`, wenn etwas zu beheben ist, und mit `2`, wenn er seine Prüfungen nicht ausführen konnte. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
+**Es hat funktioniert, wenn** der Doctor mit **Everything looks right.** endet und mit `0` beendet. Er beendet sich mit `1`, wenn etwas zu beheben ist, und mit `2`, wenn er seine Prüfungen nicht ausführen konnte. Unter Kubernetes beendet sich das Diagnoseskript genauso: mit `0`, wenn seine Zusammenfassung keinen Befund `CRITICAL` hat und jede Prüfung lief, mit `1`, wenn etwas zu beheben ist, und mit `2`, wenn es eine Prüfung nicht ausführen konnte, die seine Zusammenfassung dann unter `COULD NOT CHECK` auflistet.
 
 ## Etwas überwachen und alarmiert werden
 
