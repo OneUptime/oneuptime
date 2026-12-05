@@ -380,7 +380,8 @@ export interface SkipsMeasured {
 
 /*
  * The minutes of the run a monitor probe was handed out in none of, and
- * why. By the claim's rule it is due as the run starts and again at the
+ * why, by the moment each hand-out was stamped with (HandedOut.stampedAt).
+ * By the claim's rule it is due as the run starts and again at the
  * whole minute its last hand-out was stamped for, the next one after it.
  * So it misses a minute only where its probe's round for that minute
  * reached it after the minute had ended - stamped then for the minute
@@ -452,9 +453,10 @@ export interface BurstMeasured {
   // Minutes missed by when each result reached the server.
   skips: SkipsMeasured;
   /*
-   * Minutes missed by when each monitor probe was handed out: who the claim
-   * made wait. A check handed out just before a minute whose result lands
-   * just after it misses that minute by its result alone.
+   * Minutes missed by when each monitor probe was handed out - the moment
+   * the claim stamped it with (HandedOut.stampedAt): who the claim made
+   * wait. A check handed out just before a minute whose result lands just
+   * after it misses that minute by its result alone.
    */
   skipsHandedOut: SkipsMeasured;
   // Minutes a worker's round ran past, so the cron's next tick was skipped.
@@ -467,7 +469,19 @@ interface HandedOut {
   probeId: string;
   // The minute whose round handed it out: the tick the worker asked at.
   roundMinute: number;
+  // When the claim's answer, with it, came back.
   claimedAt: number;
+  /*
+   * When the claim handed it out: the moment it stamped it with - its
+   * lastPingAt, and the whole minute after it its nextPingAt - which the
+   * claim takes as it is asked (MonitorProbeService's currentDate, before
+   * its statement). Its answer comes back after the statement and, since
+   * #11746, the read of the steps that follows it (claimedAt): a claim
+   * asked just before a whole minute can be answered after it, and its
+   * monitors were handed out in the minute they were stamped for, not
+   * the next one.
+   */
+  stampedAt: number;
 }
 
 function percentile(values: Array<number>, share: number): number {
@@ -1004,6 +1018,8 @@ describePostgres(
                 probeId: data.probeId.toString(),
                 roundMinute: data.minute,
                 claimedAt: claimedAt,
+                // The claim takes its moment as it is called, synchronously.
+                stampedAt: sentAt,
               });
             }
           }
@@ -1229,7 +1245,7 @@ describePostgres(
           events: handedOut.map((handOut: HandedOut) => {
             return {
               monitorProbeId: handOut.monitorProbeId,
-              atMs: handOut.claimedAt,
+              atMs: handOut.stampedAt,
             };
           }),
           startAt,
@@ -1264,7 +1280,7 @@ describePostgres(
           minutesOf.get(handOut.monitorProbeId) || new Set<number>();
         minutes.add(
           data.startAt +
-            Math.floor((handOut.claimedAt - data.startAt) / MINUTE_MS) *
+            Math.floor((handOut.stampedAt - data.startAt) / MINUTE_MS) *
               MINUTE_MS,
         );
         minutesOf.set(handOut.monitorProbeId, minutes);
@@ -1276,7 +1292,7 @@ describePostgres(
           handOut.roundMinute,
           Math.max(
             lastByRound.get(handOut.roundMinute) ?? 0,
-            handOut.claimedAt,
+            handOut.stampedAt,
           ),
         );
         lastByRoundOf.set(handOut.monitorProbeId, lastByRound);

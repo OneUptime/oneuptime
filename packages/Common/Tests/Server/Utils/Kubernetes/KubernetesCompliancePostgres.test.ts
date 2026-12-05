@@ -795,8 +795,25 @@ describePostgres("A Kubernetes cluster's compliance on Postgres", () => {
       );
     }
 
-    // A run of the job, now.
+    /*
+     * A run of the job, now: after every change the test has made. A change
+     * marks its cluster due with the database's now(), to the microsecond
+     * (markComplianceSummaryDue); the job's now is a Date, to the
+     * millisecond. Asked within the millisecond of a change, a run reads it
+     * as not yet due - due at 12:00:00.000400, read at 12:00:00.000 - and
+     * scores the cluster only on the run after. So the run starts once the
+     * clock has left the millisecond it is asked in, as the job's next run
+     * always has.
+     */
     async function run(): Promise<ComplianceSummaryRefreshResult> {
+      const asked: number = Date.now();
+
+      while (Date.now() <= asked) {
+        await new Promise<void>((resolve: () => void): void => {
+          setTimeout(resolve, 1);
+        });
+      }
+
       return await KubernetesClusterComplianceSummary.refreshDueClusters({
         now: new Date(),
       });

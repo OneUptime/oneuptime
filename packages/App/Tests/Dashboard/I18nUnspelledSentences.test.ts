@@ -34,6 +34,21 @@ import {
  * changing nothing.
  */
 
+/*
+ * The report reads ee/ as well as packages/ (CODE_DIRECTORIES): the
+ * Enterprise screens spell sentences of en.json too - custom roles, Team
+ * Compliance, the audit log and its exports, the retention overrides. The
+ * App Test job deletes ee/ before it runs (core is the Community Edition by
+ * construction), and a directory that is not there is read as no code, so
+ * there every sentence only ee/ spells would look spelled by none. Without
+ * ee/ this holds what fewer files cannot get wrong - no sentence kept on
+ * purpose is spelled again - and the Enterprise Edition Test workflow
+ * (test.ee.yaml) runs it with ee/ present, where every sentence is held.
+ */
+const ENTERPRISE_PRESENT: boolean = fs.existsSync(
+  path.join(getDefaultContext().repositoryRoot, "ee"),
+);
+
 const FIX: string = `Run \`npm run i18n:unspelled\` in packages/App/FeatureSet/Dashboard. Take a sentence the code no longer uses out of every locale with \`npm run i18n:unspelled -- --remove\`, which also takes a listed sentence the code spells again off i18n/${NOT_SPELLED_WHOLE_FILE}. A sentence the page puts together while it runs, or is sent as data: spell it whole where it is looked up, or add it to i18n/${NOT_SPELLED_WHOLE_FILE} (src/Locales/README.md).`;
 
 describe("the sentences of en.json no code spells whole", () => {
@@ -54,6 +69,14 @@ describe("the sentences of en.json no code spells whole", () => {
         },
       };
       const summary: UnspelledSummary = runUnspelled(context);
+
+      if (!ENTERPRISE_PRESENT) {
+        expect({
+          fix: FIX,
+          keptButSpelled: summary.report.staleListed,
+        }).toEqual({ fix: FIX, keptButSpelled: [] });
+        return;
+      }
 
       expect({
         fix: FIX,
