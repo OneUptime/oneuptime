@@ -1,4 +1,4 @@
-suite: one-flag scale profiles and shipped sizing profiles
+suite: one-flag scale profiles
 release:
   name: ou
   namespace: oneuptime
@@ -696,58 +696,43 @@ tests:
             - at '/scale': value must be one of '', 'small', 'medium', 'large', 'petabyte', <nil>
 
   # ---------------------------------------------------------------------------
-  # 5. Fixed shipped profiles/small.yaml & profiles/production.yaml
+  # 5. What the removed profiles/production.yaml ran
   # ---------------------------------------------------------------------------
-  - it: profiles/small.yaml actually enables the worker, not the telemetry writer, and omits Valkey CPU limit
-    values:
-      - ../profiles/small.yaml
+  # The chart shipped two values overlays, profiles/small.yaml and
+  # profiles/production.yaml, that sized it with numbers of their own, and
+  # `-f profiles/...` worked only from a copy of the chart's files (#12870).
+  # docs/upgrade-notes.md has their users set scale: small or scale: medium,
+  # and with medium keep two of production.yaml's settings by hand: the cache
+  # Valkey's volume, which an install that ran the overlay keeps its queues
+  # on, and the gateway's traffic policy.
+  - it: runs what profiles/production.yaml ran under scale medium, with the cache Valkey's volume and the gateway's traffic policy kept by hand
+    set:
+      scale: medium
+      valkey.master.persistence.enabled: true
+      nginx.service.externalTrafficPolicy: Local
     templates:
       - templates/worker.yaml
-      - templates/telemetry-writer.yaml
-      - templates/valkey-statefulset.yaml
-    asserts:
-      - template: templates/worker.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
-        equal:
-          path: spec.replicas
-          value: 1
-      - template: templates/worker.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
-        notContains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: TELEMETRY_WRITER_URL
-          any: true
-      - template: templates/telemetry-writer.yaml
-        hasDocuments:
-          count: 0
-      - template: templates/valkey-statefulset.yaml
-        notExists:
-          path: spec.template.spec.containers[0].resources.limits.cpu
-      - template: templates/valkey-statefulset.yaml
-        equal:
-          path: spec.template.spec.containers[0].resources.limits.memory
-          value: 1Gi
-
-  - it: profiles/production.yaml enables worker and telemetryWriter, fixes PgBouncer pool math, and removes Valkey CPU limit
-    values:
-      - ../profiles/production.yaml
-    templates:
-      - templates/worker.yaml
+      - templates/critical-worker.yaml
       - templates/telemetry-writer.yaml
       - templates/pgbouncer.yaml
+      - templates/clickhouse-statefulset.yaml
       - templates/valkey-statefulset.yaml
+      - templates/valkey-configmap.yaml
+      - templates/nginx.yaml
     asserts:
       - template: templates/worker.yaml
         documentSelector:
           path: kind
-          value: Deployment
+          value: HorizontalPodAutoscaler
         equal:
-          path: spec.replicas
+          path: spec.minReplicas
+          value: 2
+      - template: templates/critical-worker.yaml
+        documentSelector:
+          path: kind
+          value: HorizontalPodAutoscaler
+        equal:
+          path: spec.minReplicas
           value: 2
       - template: templates/telemetry-writer.yaml
         documentSelector:
@@ -770,10 +755,53 @@ tests:
         matchRegex:
           path: data["pgbouncer.ini"]
           pattern: '(?m)^max_db_connections = 200$'
+      - template: templates/clickhouse-statefulset.yaml
+        documentSelector:
+          path: kind
+          value: StatefulSet
+        equal:
+          path: spec.volumeClaimTemplates[0].spec.resources.requests.storage
+          value: 200Gi
       - template: templates/valkey-statefulset.yaml
+        documentSelector:
+          path: metadata.name
+          value: ou-valkey
         notExists:
           path: spec.template.spec.containers[0].resources.limits.cpu
       - template: templates/valkey-statefulset.yaml
+        documentSelector:
+          path: metadata.name
+          value: ou-valkey
         equal:
           path: spec.template.spec.containers[0].resources.limits.memory
           value: 4Gi
+      - template: templates/valkey-statefulset.yaml
+        documentSelector:
+          path: metadata.name
+          value: ou-valkey
+        equal:
+          path: spec.volumeClaimTemplates[0].spec.resources.requests.storage
+          value: 20Gi
+      # 60% of the 4Gi limit with persistence on, leaving room for the fork
+      # that rewrites the append-only file (production.yaml set 2gb).
+      - template: templates/valkey-configmap.yaml
+        documentSelector:
+          path: metadata.name
+          value: ou-valkey-config
+        matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^maxmemory 2576980377$'
+      - template: templates/valkey-configmap.yaml
+        documentSelector:
+          path: metadata.name
+          value: ou-valkey-config
+        matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: '(?m)^appendonly yes$'
+      - template: templates/nginx.yaml
+        documentSelector:
+          path: kind
+          value: Service
+        equal:
+          path: spec.externalTrafficPolicy
+          value: Local

@@ -88,8 +88,48 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   ([Configuration](configuration.md#clickhouse-disk)); on an existing one they
   change nothing: use the page.
 
-- **Unreleased (after 18.3.0)** — **From `scale: medium` up, and with
-  `profiles/production.yaml`, paging runs on pods of its own.** The upgrade
+- **Unreleased (after 18.3.0)** — **`profiles/small.yaml` and
+  `profiles/production.yaml` are gone: `scale` alone sizes the chart.** The
+  two values files sized it with numbers of their own, which drifted from the
+  profiles', and `-f profiles/...` worked only from a copy of the chart's
+  files, never after `helm repo add`. An upgrade that still passes one stops
+  before it changes anything, with `open profiles/production.yaml: no such
+  file or directory`, or a 404 for the copy helm-chart.oneuptime.com served.
+  Put `scale` in your values instead:
+  - For `profiles/small.yaml`, `scale: small`. It runs the same pods at the
+    same sizes, each app and worker pod with at most 25 PostgreSQL
+    connections rather than 50, and a Valkey memory cap that follows its
+    limit (768 MiB rather than 512 MB). A new install's ClickHouse volume is
+    50Gi; an existing one keeps its size.
+  - For `profiles/production.yaml`, `scale: medium`, with two of the file's
+    settings that the profile does not make:
+
+    ```yaml
+    scale: medium
+    valkey:
+      master:
+        persistence:
+          enabled: true
+    nginx:
+      service:
+        externalTrafficPolicy: Local
+    ```
+
+    Keep Valkey's volume: an install that ran the file keeps its queues in
+    that Valkey, and an upgrade that took the volume away would fail. (A new
+    install under `medium` keeps its queues in a Valkey of their own, on a
+    volume, so its cache needs none.) Keep `externalTrafficPolicy: Local` if
+    OneUptime should see visitors' own addresses. `medium` also adds
+    HorizontalPodAutoscalers of 2 to 20 pods for nginx, the app, the workers,
+    the critical workers and the probe, which stay at 2 pods without the
+    metrics API (metrics-server), larger ClickHouse mark caches (2 GiB and
+    512 MiB), and two Valkey I/O threads.
+
+  A copy of either file in your own repository still works, as values of
+  your own, but no longer follows the chart. See [Sizing](sizing.md).
+
+- **Unreleased (after 18.3.0)** — **From `scale: medium` up, paging runs on
+  pods of its own.** The upgrade
   adds the Deployment `<release>-critical-worker`, two pods at least, which
   take on-call paging and escalations, the probes' results, the telemetry
   monitors' evaluations and new incidents' and alerts' follow-ups, with a
@@ -342,8 +382,9 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   - To run a service as before, with no requests and no limits, set its
     `resources` to `requests: {}`.
 
-- **Unreleased (after 18.3.0)** — `scale: small`, and the shipped
-  `profiles/small.yaml`, no longer run the telemetry writer tier. The upgrade
+- **Unreleased (after 18.3.0)** — `scale: small`, which replaces
+  `profiles/small.yaml` (see above), no longer runs the telemetry writer
+  tier. The upgrade
   removes its Deployment and Service, the app and the worker restart without
   `TELEMETRY_WRITER_URL`, and the worker writes telemetry to ClickHouse
   itself, as a stock install does. That frees the 512 MiB the writer pod

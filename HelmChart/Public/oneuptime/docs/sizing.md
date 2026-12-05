@@ -45,7 +45,9 @@ slow them. On `small` the worker runs them with the rest. Set
 
 Each profile also sets every pod's CPU and memory, the built-in databases'
 volume sizes, ClickHouse's mark caches and Valkey's I/O threads. Any setting
-you give yourself wins over the profile's.
+you give yourself wins over the profile's. Every number each profile sets is
+in [templates/_scale-profiles.tpl](../templates/_scale-profiles.tpl), the one
+place the chart defines them.
 
 No profile makes the databases highly available by itself: PostgreSQL,
 ClickHouse and Valkey stay single pods, and a node drain stops OneUptime until

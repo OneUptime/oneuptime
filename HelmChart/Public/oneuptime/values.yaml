@@ -79,7 +79,8 @@ gitops: ""
 # installation. With keda.enabled, the queue-driven tiers scale with KEDA. Any
 # explicit setting in your values file or --set flags always overrides the
 # profile. What each profile runs, and a report of what yours does:
-# docs/sizing.md (sizing.report below).
+# docs/sizing.md (sizing.report below). Every number each profile sets:
+# templates/_scale-profiles.tpl.
 scale: ""
 
 # The chart refuses to move an existing install between the built-in database

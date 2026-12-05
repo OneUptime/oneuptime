@@ -80,21 +80,6 @@ tests:
           name: ou-critical-worker
           any: true
 
-  - it: runs two of them with profiles/production.yaml, sized as under medium
-    values:
-      - ../profiles/production.yaml
-    template: templates/critical-worker.yaml
-    documentSelector:
-      path: kind
-      value: Deployment
-    asserts:
-      - equal:
-          path: spec.replicas
-          value: 2
-      - equal:
-          path: spec.template.spec.containers[0].resources.requests.memory
-          value: 1Gi
-
   - it: keeps them off under a profile when criticalWorker.enabled is false
     set:
       scale: medium
