@@ -137,9 +137,9 @@ services:
     build:
       context: .
       dockerfile: powerstore-exporter.Dockerfile
-    # Dell's release, and this image's own revision (-2): Compose builds the
+    # Dell's release, and this image's own revision (-3): Compose builds the
     # image only when no image has this tag, so the tag moves with either.
-    image: oneuptime-storage-array-agent/powerstore-exporter:1.0.3-2
+    image: oneuptime-storage-array-agent/powerstore-exporter:1.0.3-3
     # Built here, never pulled, so `docker compose pull` passes it over.
     pull_policy: never
     profiles: ["powerstore"]
