@@ -1497,6 +1497,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
    */
   [InstallationHealthFindingId.AuditLogEntriesNotStored]: {
     title: translationKey("Audit log"),
+    guide: ONEUPTIME_HEALTH_GUIDES.auditLogEntriesNotStored,
     words: translationKey(
       "At least {{entries}} could not be stored in ClickHouse. Each is kept until it is retried or discarded.",
     ),
@@ -2303,6 +2304,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.OutageNotificationsReachNobody]: {
     title: translationKey("Outage notifications reach nobody"),
+    guide: ONEUPTIME_HEALTH_GUIDES.outageNotificationsReachNobody,
     words: translationKey(
       "When this server's email stops working, no master admin is told: none has a device push reaches, and no number is texted.",
     ),

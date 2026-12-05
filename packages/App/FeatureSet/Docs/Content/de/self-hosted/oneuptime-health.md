@@ -510,6 +510,25 @@ echo "SELECT database, table, name, type FROM system.columns WHERE table = '<tab
 With `migrate.enabled: false`, the app pods sync it as they start: read `kubectl logs deploy/my-oneuptime-app --tail=2000` instead.
 :::
 
+### Audit log entries not stored
+
+A worker stores each audit log entry in ClickHouse, and tries again for about a day when ClickHouse refuses it. The finding says how many entries, at least, are still not stored: the audit log's queue keeps the jobs that hold them, the latest 10,000 jobs, until a master admin retries or discards them, and the entries are stored nowhere else. First find out why ClickHouse refuses inserts, such as a disk with no room: see [When ClickHouse refuses telemetry](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry). Once it accepts them, choose **Retry** under this finding on the first page of **OneUptime Health** in the Admin Dashboard. **Discard** removes them for good. See [When audit log entries could not be stored](/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored).
+
+:::tabs
+@tab Docker Compose
+`npm run doctor` says how many entries are not stored, until they are stored or discarded:
+
+```bash
+npm run doctor
+```
+@tab Kubernetes
+`helm test` says how many entries are not stored, until they are stored or discarded:
+
+```bash
+helm test my-oneuptime --logs
+```
+:::
+
 ## Telemetry and clocks
 
 ### Telemetry refused
@@ -889,6 +908,25 @@ microsoftTeamsApp:
 ```
 
 Then run `helm upgrade`.
+:::
+
+### Outage notifications reach nobody
+
+When this server's email stops working, OneUptime cannot tell the master admins by email. It tells them by push, on each device they signed in to the OneUptime app on, or by SMS, to the number given in the **Outage Notifications** card on **Settings > Notifications > Emails** in the Admin Dashboard. The finding says neither would reach anybody: no master admin has a device push reaches, and no number is texted. Sign in to the OneUptime app as a master admin, or give a number to text on that card, which goes through the server's own SMS settings. Then select **Send Test** there: it says what each way did. See [Be told when email or the probes stop](/docs/emails/email-providers#be-told-when-email-or-the-probes-stop).
+
+:::tabs
+@tab Docker Compose
+`npm run doctor` says so until push or SMS would reach a master admin:
+
+```bash
+npm run doctor
+```
+@tab Kubernetes
+`helm test` says so until push or SMS would reach a master admin:
+
+```bash
+helm test my-oneuptime --logs
+```
 :::
 
 ## Checks that could not run

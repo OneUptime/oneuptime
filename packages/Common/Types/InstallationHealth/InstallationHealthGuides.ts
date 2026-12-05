@@ -46,6 +46,7 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   clickhouseActiveParts: string;
   clickhouseDisk: string;
   clickhouseSchema: string;
+  auditLogEntriesNotStored: string;
   startupMigration: string;
   telemetryRefused: string;
   clocks: string;
@@ -63,6 +64,7 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   enterpriseLicense: string;
   messagingChannel: string;
   customChannel: string;
+  outageNotificationsReachNobody: string;
   workspaceApps: string;
   checksThatCouldNotRun: string;
 } = {
@@ -88,6 +90,8 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   clickhouseDisk: sectionOf("clickhouse-disk"),
   // What the ClickHouse schema sync could not change, and a failed startup migration (#12891).
   clickhouseSchema: sectionOf("clickhouse-schema"),
+  // Audit log entries ClickHouse refused, kept until retried or discarded (#12933).
+  auditLogEntriesNotStored: sectionOf("audit-log-entries-not-stored"),
   startupMigration: sectionOf("startup-migration"),
   // Every project's, one project's, and the further projects'.
   telemetryRefused: sectionOf("telemetry-refused"),
@@ -111,6 +115,10 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   enterpriseLicense: sectionOf("enterprise-license"),
   messagingChannel: sectionOf("messaging-channel"),
   customChannel: sectionOf("custom-channel"),
+  // No master admin would be told that email stopped (#12787).
+  outageNotificationsReachNobody: sectionOf(
+    "outage-notifications-reach-nobody",
+  ),
   // The Slack and Microsoft Teams apps; each app's own guide is the one each finding links (#12944).
   workspaceApps: sectionOf("slack-and-microsoft-teams"),
   // The checks OneUptime could not run: clocks, refusals, the key check.
