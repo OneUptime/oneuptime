@@ -1470,8 +1470,10 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         /*
          * #12952: Move Monitors, a master admin's move of every monitor of
          * one global probe to another, beside the global probes' list.
+         * #12954: Add to Existing Monitors, a master admin's adding of one
+         * global probe to the monitors made before it, beside it.
          */
-        "packages/Common/Server/API/ProbeAPI.ts": 2,
+        "packages/Common/Server/API/ProbeAPI.ts": 3,
         "packages/Common/Server/API/RunnerAPI.ts": 1,
         "packages/Common/Server/API/OpenSourceDeploymentAPI.ts": 2,
         // #12778: a master admin running the Network check from the Health page.

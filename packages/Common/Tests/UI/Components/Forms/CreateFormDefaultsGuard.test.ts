@@ -129,13 +129,6 @@ export const SWITCHES_OFF_THEIR_COLUMN_DEFAULT: Array<ListedSwitch> = [
       "AI features use only the default provider, so a provider added here is made the default unless the admin says otherwise. The column is off because only one provider of a project can be the default.",
   },
   {
-    file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Probes/Index.tsx",
-    form: "ModelTable: Settings > Global Probes",
-    key: "shouldAutoEnableProbeOnNewMonitors",
-    reason:
-      "A global probe a master admin adds here goes on new monitors unless they say otherwise, as a probe that registers itself does (#12954). The column keeps off, so a probe added another way is never put on every project's new monitors without someone asking.",
-  },
-  {
     file: "ee/Dashboard/TeamCompliance/ComplianceRuleForm.tsx",
     form: "ModelFormModal #1",
     key: "enabled",
