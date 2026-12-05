@@ -1954,6 +1954,11 @@ const DocsNav: NavGroup[] = [
         title: "Update and Security Checks",
         url: "/docs/self-hosted/update-checks",
       },
+      // Every setting OneUptime reads, made from Common/Server/Config/Settings.ts (#12879).
+      {
+        title: "Settings Reference",
+        url: "/docs/self-hosted/settings-reference",
+      },
       {
         title: "Architecture",
         url: "/docs/self-hosted/architecture",
