@@ -1191,7 +1191,7 @@ describe("the server setup checklist, in its own words", () => {
     );
 
     expect(finding.id).toBe("setup-backups");
-    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
     expect(finding.sentence).toBe(
       "Failing: the last backup failed on 2026-11-10 09:30 UTC for lack of disk space.",
     );
@@ -1214,7 +1214,7 @@ describe("the server setup checklist, in its own words", () => {
     );
 
     expect(finding.id).toBe("setup-backups");
-    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
     expect(finding.sentence).toBe(
       "Failing: the last backup, on 2026-11-10 09:30 UTC, was not copied off the server.",
     );
@@ -1244,6 +1244,48 @@ describe("the server setup checklist, in its own words", () => {
         }),
       ).toEqual([]);
     }
+  });
+
+  // #12788: backups set up that failed or stopped are something to fix; never set up, a warning.
+  test("backups that failed or stopped are something to fix", () => {
+    const dayMs: number = 24 * 60 * 60 * 1000;
+    const levelOf: (overrides: Partial<ServerSetupFacts>) => string = (
+      overrides: Partial<ServerSetupFacts>,
+    ): string => {
+      return only(healthyFacts({ serverSetup: checklist(overrides) })).level;
+    };
+
+    expect(
+      levelOf({
+        lastBackup: null,
+        lastScriptBackup: {
+          at: new Date(Date.now() - dayMs).toISOString(),
+          succeeded: false,
+          sizeInBytes: null,
+        },
+      }),
+    ).toBe(InstallationHealthLevel.Fix);
+    expect(
+      levelOf({
+        lastBackup: null,
+        lastScriptBackup: {
+          at: new Date(Date.now() - 8 * dayMs).toISOString(),
+          succeeded: true,
+          sizeInBytes: 2048,
+        },
+      }),
+    ).toBe(InstallationHealthLevel.Fix);
+    expect(
+      levelOf({
+        hasScheduledBackups: true,
+        lastBackup: {
+          succeeded: false,
+          finishedAt: EARLIER,
+          error: "disk full",
+        },
+      }),
+    ).toBe(InstallationHealthLevel.Fix);
+    expect(levelOf({ lastBackup: null })).toBe(InstallationHealthLevel.Warn);
   });
 
   test("a failing channel that says no why, or not whom it was sent through, says since when alone", () => {

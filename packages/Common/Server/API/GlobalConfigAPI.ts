@@ -40,12 +40,14 @@ import { ServerSendingStatusAnswer } from "../../Types/ServerSending/ServerSendi
 import ServerSetupChecklist from "../Utils/ServerSetup/ServerSetupChecklist";
 import ServerAlertReachReader from "../Utils/ServerAlerts/ServerAlertReachReader";
 import ServerAlertTest from "../Utils/ServerAlerts/ServerAlertTest";
+import ServerAlertToldReader from "../Utils/ServerAlerts/ServerAlertToldReader";
 import { ServerAlertReach } from "../../Types/ServerSending/ServerAlertReach";
 import {
   SERVER_ALERTS_ROUTE,
   SERVER_ALERTS_TEST_ROUTE,
   ServerAlertsAnswer,
   ServerAlertTestAnswer,
+  ServerAlertToldRow,
 } from "../../Types/ServerSending/ServerAlertsAnswer";
 import UserService from "../Services/UserService";
 import User from "../../Models/DatabaseModels/User";
@@ -599,6 +601,8 @@ export default class GlobalConfigAPI extends BaseAPI<
      * Notifications card says how many devices push reaches, and when
      * nobody would be told that the server's email stopped. Master admins
      * only. A reach that could not be read answers null, never "nobody".
+     * And what each subject last told, and where it goes now (#12788,
+     * ServerAlertToldReader), null when it could not be read.
      */
     this.router.get(
       SERVER_ALERTS_ROUTE,
@@ -614,7 +618,17 @@ export default class GlobalConfigAPI extends BaseAPI<
             logger.warn(err);
           }
 
-          const answer: ServerAlertsAnswer = { reach: reach };
+          // What each subject last told, and where it goes now (#12788).
+          let told: Array<ServerAlertToldRow> | null = null;
+
+          try {
+            told = await ServerAlertToldReader.read();
+          } catch (err) {
+            logger.warn("Could not read what outage notifications told.");
+            logger.warn(err);
+          }
+
+          const answer: ServerAlertsAnswer = { reach: reach, told: told };
 
           return Response.sendJsonObjectResponse(
             req,

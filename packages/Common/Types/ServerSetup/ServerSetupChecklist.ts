@@ -1361,6 +1361,29 @@ export default class ServerSetupChecklistUtil {
     );
   }
 
+  /*
+   * The Backups step alone, from the facts it reads, as the whole
+   * checklist answers it: for outage notifications (BackupAlerts, #12788),
+   * which read only those, so the step and the notification never disagree.
+   */
+  public static getBackupsCheck(
+    facts: Pick<
+      ServerSetupFacts,
+      | "lastBackup"
+      | "lastScriptBackup"
+      | "hasScheduledBackups"
+      | "installKind"
+      | "choices"
+    >,
+    now: Date,
+  ): ServerSetupCheckResult {
+    // evaluateBackups, and the result it builds, read no other fact.
+    return ServerSetupChecklistUtil.evaluateBackups(
+      facts as ServerSetupFacts,
+      now,
+    );
+  }
+
   private static evaluateUpdateChecks(
     facts: ServerSetupFacts,
   ): ServerSetupCheckResult {

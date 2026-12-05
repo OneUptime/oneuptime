@@ -246,6 +246,8 @@ Een bericht over de App-replica's noemt ze, zegt hoe lang ze de sondes hun werk 
 
 A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **Admin-meldings-e-mail** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
 
+A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again. Under its choices, the card lists everything it tells, when it last did, and where its next message goes.
+
 ## Problemen oplossen
 
 Een testmail die niet wordt verzonden, zegt waarom. Open voor elke andere e-mail het tabblad **E-mail** van **Projectinstellingen > Meldingen > Meldingslogboeken** en kies **Statusbericht bekijken** in de rij ervan.

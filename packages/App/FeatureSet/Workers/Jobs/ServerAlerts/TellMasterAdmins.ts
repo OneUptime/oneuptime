@@ -27,6 +27,9 @@ import ProbeAlarmLog, {
   ProbeAlarm,
 } from "Common/Server/Utils/Probe/ProbeAlarmLog";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
+import BackupsAlertReader, {
+  BACKUPS_ALERT_SELECT,
+} from "Common/Server/Utils/ServerAlerts/BackupsAlertReader";
 import CapacityEmailCoverage from "Common/Server/Utils/ServerAlerts/CapacityEmailCoverage";
 import MasterAdminRecipients from "Common/Server/Utils/ServerAlerts/MasterAdminRecipients";
 import ServerAlertReachReader from "Common/Server/Utils/ServerAlerts/ServerAlertReachReader";
@@ -45,6 +48,10 @@ import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
 import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
 import { ServerAlertExtendedChannel } from "Common/Types/ServerSending/ServerChannelAlerts";
+import { ServerAlertBackupsSignal } from "Common/Types/ServerSending/BackupAlerts";
+import FindingAlertsUtil, {
+  FINDING_ALERTS_STATE_KEY,
+} from "Common/Types/ServerSending/FindingAlerts";
 import { ServerAlertReach } from "Common/Types/ServerSending/ServerAlertReach";
 import ServerAlertsUtil, {
   ServerAlertBackgroundWorkSignal,
@@ -62,6 +69,7 @@ import ServerAlertsUtil, {
 } from "Common/Types/ServerSending/ServerAlerts";
 import { ServerSendingStatusAnswer } from "Common/Types/ServerSending/ServerSendingStatus";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
+import { FindingsTold, tellFindings } from "./TellFindings";
 
 /*
  * TELLING MASTER ADMINS WHEN THE SERVER'S EMAIL OR GLOBAL PROBES STOP
@@ -118,6 +126,14 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  * (QueueLiveness). This job is one of those jobs, so when none does it
  * does not run: a timer every server with the workers' jobs keeps runs the
  * same look then (ServerAlertsStandby).
+ *
+ * Where the server's backups stand (#12788) is read as the server setup
+ * checklist's Backups step reads it (BackupsAlertReader): one that failed
+ * or stopped is told, and backups that work again. Then what OneUptime
+ * Health finds to fix, from the findings' record (TellFindings): each
+ * finding nothing above tells, once it opens, once a day while it stays,
+ * and once it clears. What was told of each finding is kept beside the
+ * subjects', in the same state.
  */
 
 export const SERVER_ALERTS_JOB_NAME: string = "ServerAlerts:TellMasterAdmins";
@@ -164,7 +180,8 @@ export const SERVER_ALERT_SENDERS: ServerAlertSenders = {
  * sender: taken when any of them took it. Valkey under pressure and
  * PostgreSQL near its connection limit are said there by the capacity
  * emails already (CapacityEmailCoverage): while one speaks for the
- * message, it counts as told, and is not sent again.
+ * message, it counts as told, and is not sent again. A reminder (#12788)
+ * is sent all the same: a capacity email says it once, when it begins.
  */
 const emailMasterAdmins: (data: {
   message: ServerAlertMessage;
@@ -178,11 +195,12 @@ const emailMasterAdmins: (data: {
   now: Date;
 }): Promise<boolean> => {
   if (
-    await CapacityEmailCoverage.isToldByCapacityEmail({
+    !data.message.isReminder &&
+    (await CapacityEmailCoverage.isToldByCapacityEmail({
       subject: data.message.subject,
       condition: data.message.condition,
       now: data.now,
-    })
+    }))
   ) {
     return true;
   }
@@ -564,6 +582,28 @@ const readExtendedChannels: () => Promise<Array<ServerAlertExtendedChannel> | nu
     }
   };
 
+/*
+ * Where the server's backups stand (#12788), or null when they could not
+ * be read: nothing is said of them this time.
+ */
+const readBackups: (data: {
+  config: GlobalConfig | null;
+  now: Date;
+}) => Promise<ServerAlertBackupsSignal | null> = async (data: {
+  config: GlobalConfig | null;
+  now: Date;
+}): Promise<ServerAlertBackupsSignal | null> => {
+  try {
+    return await BackupsAlertReader.read(data);
+  } catch (err) {
+    logger.warn(
+      "Could not read where the server's backups stand; master admins are told nothing of them this time.",
+    );
+    logger.warn(err);
+    return null;
+  }
+};
+
 export const tellMasterAdmins: (options?: {
   now?: Date;
   senders?: ServerAlertSenders;
@@ -583,6 +623,7 @@ export const tellMasterAdmins: (options?: {
       isServerAlertPushOn: true,
       serverAlertState: true,
       adminNotificationEmail: true,
+      ...BACKUPS_ALERT_SELECT,
     },
     props: { isRoot: true },
   });
@@ -624,6 +665,7 @@ export const tellMasterAdmins: (options?: {
       clickhouseBackpressure,
       customChannels,
       extendedChannels,
+      backups,
     ]: [
       ServerAlertBackgroundWorkSignal | null,
       ServerAlertValkeySignal | null,
@@ -631,6 +673,7 @@ export const tellMasterAdmins: (options?: {
       ServerAlertClickhouseBackpressureSignal | null,
       ServerAlertCustomChannelsSignal | null,
       Array<ServerAlertExtendedChannel> | null,
+      ServerAlertBackupsSignal | null,
     ] = await Promise.all([
       readBackgroundWork(),
       readValkeyPressure(),
@@ -638,6 +681,7 @@ export const tellMasterAdmins: (options?: {
       readClickhouseBackpressure(),
       readCustomChannels(),
       readExtendedChannels(),
+      readBackups({ config, now }),
     ]);
 
     clusterSignals = {
@@ -647,6 +691,7 @@ export const tellMasterAdmins: (options?: {
       clickhouseBackpressure,
       customChannels,
       extendedChannels,
+      backups,
     };
   }
 
@@ -721,6 +766,24 @@ export const tellMasterAdmins: (options?: {
     hasStateChanged = true;
   }
 
+  // What OneUptime Health finds to fix (#12788), through the same channels.
+  const findings: FindingsTold = await tellFindings({
+    storedState: config?.serverAlertState?.[FINDING_ALERTS_STATE_KEY],
+    answer: answer,
+    settings: settings,
+    serverName: Host || "OneUptime",
+    now: now,
+    send: async (data: {
+      channel: ServerAlertChannel;
+      message: ServerAlertMessage;
+      text: { title: string; body: string };
+    }): Promise<boolean> => {
+      return await sendThrough({ ...data, settings, senders, now });
+    },
+  });
+
+  hasStateChanged = hasStateChanged || findings.hasStateChanged;
+
   if (!hasStateChanged) {
     return;
   }
@@ -731,8 +794,11 @@ export const tellMasterAdmins: (options?: {
    */
   const update: PartialEntity<GlobalConfig> = {};
 
-  (update as Record<string, unknown>)["serverAlertState"] =
-    ServerAlertsUtil.toJSON(state);
+  (update as Record<string, unknown>)["serverAlertState"] = {
+    ...ServerAlertsUtil.toJSON(state),
+    // What was told of each finding, kept beside the subjects' (#12788).
+    [FINDING_ALERTS_STATE_KEY]: FindingAlertsUtil.toJSON(findings.state),
+  };
 
   await GlobalConfigService.updateOneById({
     id: ObjectID.getZeroObjectID(),

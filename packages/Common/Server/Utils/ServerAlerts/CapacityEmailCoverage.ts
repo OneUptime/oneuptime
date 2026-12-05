@@ -4,6 +4,7 @@ import InstanceHealthLog, {
   InstanceHealthLogEventType,
   InstanceHealthLogStatus,
 } from "../../../Models/DatabaseModels/InstanceHealthLog";
+import { InstallationHealthFindingId } from "../../../Types/InstallationHealth/InstallationHealth";
 import {
   ServerAlertCondition,
   ServerAlertSubject,
@@ -25,6 +26,14 @@ import {
  * out still, or once it said it is over (a Resolved row that emailed it,
  * within the hour). Anything it cannot read speaks for nothing: the master
  * admins are told then, rather than not at all.
+ *
+ * So for what OneUptime Health finds to fix (FindingAlerts, #12788): a
+ * queue the workers are behind on, the certificate people get, and - on
+ * the Enterprise Edition, where a master admin turned them on - Valkey's
+ * persistence and PostgreSQL's wraparound each have an email of their own
+ * (FINDING_KIND_EMAIL_EVENT). While it is out, a message about the finding
+ * is not emailed to the master admins again; once the finding cleared,
+ * only an email that said it is over speaks for it.
  */
 
 const CAPACITY_EVENT_OF: Partial<
@@ -41,6 +50,20 @@ export const CAPACITY_RESOLVED_EMAIL_COVERS_MS: number = 60 * 60 * 1000;
 
 // The metadata a Resolved row keeps when its email went out (InstanceHealthNotification).
 export const RESOLVED_EMAIL_DELIVERED_KEY: string = "resolvedEmailDelivered";
+
+// The finding kinds an email of the Workers' own tells, by its stream (#12788).
+export const FINDING_KIND_EMAIL_EVENT: Readonly<
+  Record<string, InstanceHealthLogEventType>
+> = {
+  [InstallationHealthFindingId.QueueBacklog]:
+    InstanceHealthLogEventType.QueueBacklogNotification,
+  [InstallationHealthFindingId.TlsServedCertificate]:
+    InstanceHealthLogEventType.ServedCertificateNotification,
+  [InstallationHealthFindingId.ValkeyPersistenceFailed]:
+    InstanceHealthLogEventType.RedisPersistenceFailureNotification,
+  [InstallationHealthFindingId.PostgresWraparound]:
+    InstanceHealthLogEventType.PostgresWraparoundNotification,
+};
 
 export default class CapacityEmailCoverage {
   public static isCovered(subject: ServerAlertSubject): boolean {
@@ -102,5 +125,70 @@ export default class CapacityEmailCoverage {
       logger.warn(err);
       return false;
     }
+  }
+
+  /*
+   * From a finding's email stream's latest row: pure, for the tests. Out
+   * (NotificationActive) speaks for a finding to fix; only an email that
+   * said it is over, within the hour, for one that cleared - the streams
+   * that send none would otherwise leave it unsaid.
+   */
+  public static isFindingToldBy(data: {
+    log: InstanceHealthLog | null;
+    condition: ServerAlertCondition;
+    now: Date;
+  }): boolean {
+    if (data.condition === ServerAlertCondition.Failing) {
+      return data.log?.status === InstanceHealthLogStatus.NotificationActive;
+    }
+
+    return (
+      data.log?.status === InstanceHealthLogStatus.Resolved &&
+      CapacityEmailCoverage.isToldBy(data)
+    );
+  }
+
+  /*
+   * Whether emails of the Workers' own told every master admin what a
+   * message about these findings' kinds says: each kind has one, and it
+   * speaks for it (isFindingToldBy).
+   */
+  public static async areFindingsToldByEmail(data: {
+    kinds: Array<string>;
+    condition: ServerAlertCondition;
+    now: Date;
+  }): Promise<boolean> {
+    if (data.kinds.length === 0) {
+      return false;
+    }
+
+    for (const kind of data.kinds) {
+      const eventType: InstanceHealthLogEventType | undefined =
+        FINDING_KIND_EMAIL_EVENT[kind];
+
+      if (!eventType) {
+        return false;
+      }
+
+      try {
+        if (
+          !CapacityEmailCoverage.isFindingToldBy({
+            log: await getLatestInstanceHealthLog(eventType),
+            condition: data.condition,
+            now: data.now,
+          })
+        ) {
+          return false;
+        }
+      } catch (err) {
+        logger.warn(
+          `Could not read whether an email told master admins of the ${kind} finding; their own email says it.`,
+        );
+        logger.warn(err);
+        return false;
+      }
+    }
+
+    return true;
   }
 }

@@ -18,6 +18,8 @@ import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSending
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
 import CustomChannelHealthReader from "Common/Server/Utils/Notification/CustomChannelHealthReader";
 import CapacityEmailCoverage from "Common/Server/Utils/ServerAlerts/CapacityEmailCoverage";
+import BackupsAlertReader from "Common/Server/Utils/ServerAlerts/BackupsAlertReader";
+import FindingAlertsReader from "Common/Server/Utils/ServerAlerts/FindingAlertsReader";
 import logger, { OPERATOR_NOTICE } from "Common/Server/Utils/Logger";
 import {
   PROBE_ALARM_ATTRIBUTE_KEY,
@@ -32,14 +34,22 @@ import CustomChannelHealthUtil, {
   CustomChannelFailure,
   CustomChannelHealthFact,
 } from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
-import { InstallationHealthProbeBehind } from "Common/Types/InstallationHealth/InstallationHealth";
+import {
+  InstallationHealthFinding,
+  InstallationHealthLevel,
+  InstallationHealthProbeBehind,
+} from "Common/Types/InstallationHealth/InstallationHealth";
+import { InstallationHealthHistoryPeriod } from "Common/Types/InstallationHealth/InstallationHealthHistory";
 import { ProbeBehindWork } from "Common/Types/Probe/ProbeBehind";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
 import PushDeviceType from "Common/Types/PushNotification/PushDeviceType";
+import { ServerAlertBackupsSignal } from "Common/Types/ServerSending/BackupAlerts";
+import { FINDING_ALERTS_STATE_KEY } from "Common/Types/ServerSending/FindingAlerts";
 import {
   SERVER_ALERT_MIN_INTERVAL_MS,
+  SERVER_ALERT_REMINDER_MS,
   ServerAlertClusterSignals,
   ServerAlertCondition,
   ServerAlertSubject,
@@ -80,7 +90,10 @@ import { SpyInstance } from "jest-mock";
  *   - the pushes go to the master admins' own devices only;
  *   - while a global probe has been behind for minutes, every run raises
  *     an alarm in the server log, an error line, whatever master admins
- *     are told - on OneUptime Cloud with no channel chosen too.
+ *     are told - on OneUptime Cloud with no channel chosen too;
+ *   - backups that fail or stop, and what OneUptime Health finds to fix,
+ *     are told the same way, and what was told of each finding is kept
+ *     beside the subjects' (#12788).
  *
  * The database, where the server stands, and the senders are stood in for.
  */
@@ -184,6 +197,20 @@ jest.mock("Common/Server/Utils/Notification/CustomChannelHealthReader", () => {
   return { __esModule: true, default: { readChannelsThatAreOn: jest.fn() } };
 });
 
+// What OneUptime Health found, period by period, as the Workers keep it (#12788).
+jest.mock("Common/Server/Utils/ServerAlerts/FindingAlertsReader", () => {
+  return { __esModule: true, default: { readPeriods: jest.fn() } };
+});
+
+// Where the backups stand, as the server setup checklist reads them (#12788).
+jest.mock("Common/Server/Utils/ServerAlerts/BackupsAlertReader", () => {
+  return {
+    __esModule: true,
+    BACKUPS_ALERT_SELECT: {},
+    default: { read: jest.fn() },
+  };
+});
+
 jest.mock("Common/Server/Utils/Logger");
 
 // What the job module registered when it was imported, before any test ran.
@@ -204,6 +231,10 @@ const getAnswer: jest.Mock =
 const readBehind: jest.Mock = GlobalProbesBehind.read as unknown as jest.Mock;
 const readCustomChannels: jest.Mock =
   CustomChannelHealthReader.readChannelsThatAreOn as unknown as jest.Mock;
+const readFindingPeriods: jest.Mock =
+  FindingAlertsReader.readPeriods as unknown as jest.Mock;
+const readBackupsSignal: jest.Mock =
+  BackupsAlertReader.read as unknown as jest.Mock;
 
 const NOW: Date = new Date("2026-11-18T10:00:00.000Z");
 
@@ -300,6 +331,9 @@ beforeEach(() => {
   readBehind.mockResolvedValue([] as never);
   // Custom channels not active: nothing said of them.
   readCustomChannels.mockResolvedValue(null as never);
+  // Nothing found to fix, and backups never set up (#12788): a test says otherwise.
+  readFindingPeriods.mockResolvedValue([] as never);
+  readBackupsSignal.mockResolvedValue(null as never);
   // No master admin, and so no device (#12787): a test names its own.
   (UserService.findBy as unknown as jest.Mock).mockResolvedValue([] as never);
   (UserPushService.findBy as unknown as jest.Mock).mockResolvedValue(
@@ -435,6 +469,45 @@ describe("email that stops working", () => {
       }),
     ).toEqual(["push", "sms"]);
     expect(sent[0]!.text).toContain("works again");
+  });
+
+  // #12788: one message when it stops, one a day while it stays.
+  test("failing still a day after it was told, it is told once more, saying for how long", async () => {
+    const failing: ServerSendingStatusAnswer = standing({
+      [ServerSendingChannel.Email]: ServerSendingState.Failing,
+    });
+
+    await runAt(NOW, standing());
+    await runAt(later(5), failing);
+    sent = [];
+
+    // A minute short of a day since it was told: nothing more.
+    await runAt(later(5 + SERVER_ALERT_REMINDER_MS / 60000 - 1), failing);
+    expect(sent).toEqual([]);
+
+    await runAt(later(5 + SERVER_ALERT_REMINDER_MS / 60000), failing);
+
+    expect(
+      sent.map((one: Sent): string => {
+        return one.channel;
+      }),
+    ).toEqual(["push", "sms"]);
+    expect(sent[0]!.title).toBe(
+      "Still, after 24 hours: Email from oneuptime.acme.io stopped working",
+    );
+    expect(sent[1]!.text).toMatch(/^Still, after 24 hours: Email from /);
+    expect(
+      (stored.serverAlertState as JSONObject)[ServerAlertSubject.Email],
+    ).toMatchObject({
+      told: ServerAlertCondition.Failing,
+      toldAt: later(5 + SERVER_ALERT_REMINDER_MS / 60000).toISOString(),
+      since: later(5).toISOString(),
+    });
+
+    // Not again the run after.
+    sent = [];
+    await runAt(later(10 + SERVER_ALERT_REMINDER_MS / 60000), failing);
+    expect(sent).toEqual([]);
   });
 
   test("with no channel that can carry it, nothing is sent and nothing is thrown", async () => {
@@ -1359,6 +1432,27 @@ describe("master admins' own email, when nothing they chose takes it", () => {
         ServerAlertSubject.ValkeyPressure
       ],
     ).toMatchObject({ told: ServerAlertCondition.Failing });
+
+    /*
+     * A day on and under pressure still, the reminder is emailed to each
+     * of them (#12788): the capacity email said it once, when it began.
+     */
+    const dayOn: Date = new Date(later(5).getTime() + SERVER_ALERT_REMINDER_MS);
+
+    await tellMasterAdmins({
+      now: dayOn,
+      senders,
+      clusterSignals: VALKEY_FULL,
+    });
+
+    expect(channels()).toEqual([
+      "email ada@example.test",
+      "email grace@example.test",
+    ]);
+    expect(sent[0]!.title).toBe(
+      "Still, after 24 hours: Valkey on oneuptime.acme.io is under pressure",
+    );
+    expect(isTold).toHaveBeenCalledTimes(1);
   });
 
   test("not when a way master admins chose took it", async () => {
@@ -1429,5 +1523,353 @@ describe("master admins' own email, when nothing they chose takes it", () => {
     stored.serverAlertPhoneNumber = new Phone("+15550100");
     await runAt(later(130), standing());
     expect(noticed()).toBe(2);
+  });
+});
+
+/*
+ * #12788: the server's backups, read as the server setup checklist's
+ * Backups step reads them, and what OneUptime Health finds to fix, read
+ * from the findings' record, are told as every subject is: once when they
+ * fail, once when they work again, through the channels master admins
+ * chose. What was told of each finding is kept beside the subjects'.
+ */
+describe("backups, and what OneUptime Health finds to fix (#12788)", () => {
+  const BACKED_UP: ServerAlertBackupsSignal = {
+    isFailing: false,
+    isStale: false,
+    reason: null,
+    lastBackupAt: "2026-11-18T02:00:00.000Z",
+    isConfirmed: false,
+  };
+
+  const BACKUP_FAILED: ServerAlertBackupsSignal = {
+    isFailing: true,
+    isStale: false,
+    reason: "The last backup failed: pg_dump could not connect to PostgreSQL.",
+    lastBackupAt: "2026-11-18T09:30:00.000Z",
+    isConfirmed: false,
+  };
+
+  const OPENED_AT: string = "2026-11-18T09:30:00.000Z";
+
+  // A fix-level finding's period, last seen by the check at `seenAt`.
+  function findingPeriod(data: {
+    key: string;
+    kind: string;
+    title: string;
+    sentence: string;
+    seenAt: Date;
+    closedAt?: Date | undefined;
+  }): InstallationHealthHistoryPeriod {
+    const finding: InstallationHealthFinding = {
+      id: data.key,
+      level: InstallationHealthLevel.Fix,
+      title: data.title,
+      words: "",
+      fix: null,
+      values: {},
+      adminPath: null,
+      guidePath: null,
+      sentence: data.sentence,
+      fixSentence: null,
+    };
+    const closedAt: string | null = data.closedAt
+      ? data.closedAt.toISOString()
+      : null;
+
+    return {
+      findingKey: data.key,
+      kind: data.kind,
+      level: InstallationHealthLevel.Fix,
+      lastLevel: InstallationHealthLevel.Fix,
+      openedAt: OPENED_AT,
+      lastSeenAt: data.seenAt.toISOString(),
+      clearedAt: closedAt,
+      closedAt: closedAt,
+      checkCount: 3,
+      finding: finding,
+      worstFinding: finding,
+    };
+  }
+
+  function migrationFailed(
+    seenAt: Date,
+    closedAt?: Date | undefined,
+  ): InstallationHealthHistoryPeriod {
+    return findingPeriod({
+      key: "migration-failed",
+      kind: "migration-failed",
+      title: "Database migrations",
+      sentence:
+        "The migration AddMonitorIndex failed: OneUptime may not work as it should.",
+      seenAt: seenAt,
+      closedAt: closedAt,
+    });
+  }
+
+  function queueBehind(seenAt: Date): InstallationHealthHistoryPeriod {
+    return findingPeriod({
+      key: "queue-backlog-paging",
+      kind: "queue-backlog",
+      title: "Paging queue",
+      sentence: "Paging is 12 minutes behind.",
+      seenAt: seenAt,
+    });
+  }
+
+  function channels(): Array<string> {
+    return sent.map((one: Sent): string => {
+      return `${one.channel}${one.to ? ` ${one.to}` : ""}`;
+    });
+  }
+
+  function pushTitles(): Array<string> {
+    return sent
+      .filter((one: Sent): boolean => {
+        return one.channel === "push";
+      })
+      .map((one: Sent): string => {
+        return one.title || "";
+      });
+  }
+
+  function toldOfFindings(): JSONObject | undefined {
+    return (stored.serverAlertState as JSONObject | undefined)?.[
+      FINDING_ALERTS_STATE_KEY
+    ] as JSONObject | undefined;
+  }
+
+  function masterAdmins(...emails: Array<string>): void {
+    (UserService.findBy as unknown as jest.Mock).mockResolvedValue(
+      emails.map((email: string): User => {
+        const admin: User = new User();
+        admin.id = ObjectID.generate();
+        admin.email = new Email(email);
+        return admin;
+      }) as never,
+    );
+  }
+
+  test("a backup that fails is told once, naming why, and backups that work again once more", async () => {
+    readBackupsSignal.mockResolvedValue(BACKED_UP as never);
+    await runAt(NOW, standing());
+
+    // The first look only notes backups that work.
+    expect(sent).toEqual([]);
+    expect(readBackupsSignal).toHaveBeenCalledWith({
+      config: expect.objectContaining({
+        serverAlertPhoneNumber: stored.serverAlertPhoneNumber,
+      }),
+      now: NOW,
+    });
+
+    readBackupsSignal.mockResolvedValue(BACKUP_FAILED as never);
+    await runAt(later(5), standing());
+
+    expect(channels()).toEqual([
+      "push",
+      "sms +15550100",
+      "email ops@example.test",
+    ]);
+    expect(sent[0]).toEqual({
+      channel: "push",
+      title: "Backups of oneuptime.acme.io are failing",
+      text: "On oneuptime.acme.io: The last backup failed: pg_dump could not connect to PostgreSQL. See Server Setup in the Admin Dashboard.",
+    });
+
+    // Failing still: nothing more.
+    sent = [];
+    await runAt(later(10), standing());
+    expect(sent).toEqual([]);
+
+    // Backed up again, once the hour of the last message is over.
+    readBackupsSignal.mockResolvedValue({
+      ...BACKED_UP,
+      lastBackupAt: later(60).toISOString(),
+    } as never);
+    await runAt(
+      new Date(later(5).getTime() + SERVER_ALERT_MIN_INTERVAL_MS),
+      standing(),
+    );
+
+    expect(pushTitles()).toEqual(["Backups of oneuptime.acme.io work again"]);
+    expect(sent[0]!.text).toBe(
+      "A backup of oneuptime.acme.io finished 5 minutes ago.",
+    );
+  });
+
+  test("backups never set up, or that cannot be read, say nothing and stop nothing else", async () => {
+    // Never set up: the step's Warn says it, to whoever opens it.
+    await runAt(NOW, standing());
+
+    readBackupsSignal.mockRejectedValue(new Error("statement timeout"));
+    await runAt(
+      later(5),
+      standing({ [ServerSendingChannel.Email]: ServerSendingState.Failing }),
+    );
+
+    expect(channels()).toEqual(["push", "sms +15550100"]);
+    expect(
+      (stored.serverAlertState as JSONObject)[ServerAlertSubject.Backups],
+    ).toBeUndefined();
+  });
+
+  test("a finding to fix is told once it opens, and once it clears with how long it lasted, kept under findings", async () => {
+    await runAt(NOW, standing());
+
+    readFindingPeriods.mockResolvedValue([migrationFailed(later(5))] as never);
+    await runAt(later(5), standing());
+
+    expect(readFindingPeriods).toHaveBeenCalledWith(later(5));
+    expect(channels()).toEqual([
+      "push",
+      "sms +15550100",
+      "email ops@example.test",
+    ]);
+    expect(sent[0]).toEqual({
+      channel: "push",
+      title: "To fix on oneuptime.acme.io: Database migrations",
+      text: "On oneuptime.acme.io: The migration AddMonitorIndex failed: OneUptime may not work as it should. See OneUptime Health in the Admin Dashboard.",
+    });
+    expect(toldOfFindings()).toEqual({
+      "migration-failed": {
+        told: ServerAlertCondition.Failing,
+        openedAt: OPENED_AT,
+        since: OPENED_AT,
+        toldAt: later(5).toISOString(),
+        triedAt: later(5).toISOString(),
+      },
+    });
+    // The subjects' state beside it, as it was.
+    expect(
+      (stored.serverAlertState as JSONObject)[ServerAlertSubject.Email],
+    ).toMatchObject({ told: ServerAlertCondition.Working });
+
+    // Open still: nothing more, and nothing written.
+    sent = [];
+    updateOneById.mockClear();
+    readFindingPeriods.mockResolvedValue([migrationFailed(later(10))] as never);
+    await runAt(later(10), standing());
+
+    expect(sent).toEqual([]);
+    expect(updateOneById).not.toHaveBeenCalled();
+
+    // Cleared: told once more, with how long it lasted.
+    readFindingPeriods.mockResolvedValue([
+      migrationFailed(later(65), later(70)),
+    ] as never);
+    await runAt(later(75), standing());
+
+    expect(pushTitles()).toEqual([
+      "No longer to fix on oneuptime.acme.io: Database migrations",
+    ]);
+    expect(sent[0]!.text).toBe(
+      "On oneuptime.acme.io, OneUptime Health no longer finds this: Database migrations. It lasted 1 hour.",
+    );
+    expect(toldOfFindings()).toMatchObject({
+      "migration-failed": {
+        told: ServerAlertCondition.Working,
+        toldAt: later(75).toISOString(),
+      },
+    });
+  });
+
+  test("what was told of the findings is kept when the record cannot be read, and when a subject is told", async () => {
+    readFindingPeriods.mockResolvedValue([migrationFailed(NOW)] as never);
+    await runAt(NOW, standing());
+
+    const told: JSONObject | undefined = toldOfFindings();
+
+    expect(Object.keys(told || {})).toEqual(["migration-failed"]);
+
+    sent = [];
+    readFindingPeriods.mockRejectedValue(new Error("statement timeout"));
+    await runAt(
+      later(5),
+      standing({ [ServerSendingChannel.Email]: ServerSendingState.Failing }),
+    );
+
+    expect(channels()).toEqual(["push", "sms +15550100"]);
+    expect(
+      (stored.serverAlertState as JSONObject)[ServerAlertSubject.Email],
+    ).toMatchObject({ told: ServerAlertCondition.Failing });
+    expect(toldOfFindings()).toEqual(told);
+  });
+
+  test("not emailed to each master admin when an email of the Workers' own said it; else to each", async () => {
+    // Only each master admin's own email can carry a message.
+    stored.serverAlertPhoneNumber = undefined;
+    stored.adminNotificationEmail = undefined;
+    refusing.add("push");
+    masterAdmins("ada@example.test", "grace@example.test");
+    forgetReachLogged();
+
+    const areTold: SpyInstance<
+      typeof CapacityEmailCoverage.areFindingsToldByEmail
+    > = jest
+      .spyOn(CapacityEmailCoverage, "areFindingsToldByEmail")
+      .mockResolvedValue(true);
+
+    readFindingPeriods.mockResolvedValue([queueBehind(NOW)] as never);
+    await runAt(NOW, standing());
+
+    expect(sent).toEqual([]);
+    expect(areTold).toHaveBeenCalledWith({
+      kinds: ["queue-backlog"],
+      condition: ServerAlertCondition.Failing,
+      now: NOW,
+    });
+    // Told, as that email told it: not tried again an hour on.
+    expect(toldOfFindings()).toMatchObject({
+      "queue-backlog-paging": {
+        told: ServerAlertCondition.Failing,
+        toldAt: NOW.toISOString(),
+      },
+    });
+
+    // One no email of the Workers' own says: each master admin's own address.
+    areTold.mockResolvedValue(false);
+    readFindingPeriods.mockResolvedValue([
+      queueBehind(later(5)),
+      migrationFailed(later(5)),
+    ] as never);
+    await runAt(later(5), standing());
+
+    expect(channels()).toEqual([
+      "email ada@example.test",
+      "email grace@example.test",
+    ]);
+    expect(sent[0]!.title).toBe(
+      "To fix on oneuptime.acme.io: Database migrations",
+    );
+    expect(areTold).toHaveBeenLastCalledWith({
+      kinds: ["migration-failed"],
+      condition: ServerAlertCondition.Failing,
+      now: later(5),
+    });
+
+    /*
+     * A day on, both open still: the reminder is emailed to each of them,
+     * the queue's too - an email of the Workers' own said it once, when it
+     * began, and says no reminder (#12788).
+     */
+    sent = [];
+    areTold.mockClear();
+    areTold.mockResolvedValue(true);
+
+    const dayOn: Date = new Date(later(5).getTime() + 24 * 60 * 60 * 1000);
+
+    readFindingPeriods.mockResolvedValue([
+      queueBehind(dayOn),
+      migrationFailed(dayOn),
+    ] as never);
+    await runAt(dayOn, standing());
+
+    expect(channels()).toEqual([
+      "email ada@example.test",
+      "email grace@example.test",
+    ]);
+    expect(sent[0]!.title).toBe("2 things still to fix on oneuptime.acme.io");
+    expect(areTold).not.toHaveBeenCalled();
   });
 });

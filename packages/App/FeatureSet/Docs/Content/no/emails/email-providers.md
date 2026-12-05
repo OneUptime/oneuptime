@@ -246,6 +246,8 @@ En melding om App-replikaene nevner dem, sier hvor lenge de har avvist sondenes 
 
 A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **E-post for administratorvarslinger** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
 
+A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again. Under its choices, the card lists everything it tells, when it last did, and where its next message goes.
+
 ## Feilsøking
 
 En test-e-post som ikke blir sendt, sier hvorfor. For all annen e-post åpner du fanen **E-post** under **Prosjektinnstillinger > Varslinger > Varslingslogger** og velger **Vis statusmelding** i raden.

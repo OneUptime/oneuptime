@@ -128,9 +128,10 @@ const TWILIO_CODE_IN_TEXT: RegExp = /Twilio error (\d{4,6})\b/;
 
 /*
  * How long, in the largest whole unit that fits, as ServerAlerts says it:
- * "12 minutes", "11 hours", "2 days".
+ * "12 minutes", "11 hours", "2 days". Said by the backups' and the
+ * findings' notifications too (BackupAlerts, FindingAlerts).
  */
-const forHowLong: (ms: number) => string = (ms: number): string => {
+export const forHowLong: (ms: number) => string = (ms: number): string => {
   const amount: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(
     Math.max(0, ms),
   );

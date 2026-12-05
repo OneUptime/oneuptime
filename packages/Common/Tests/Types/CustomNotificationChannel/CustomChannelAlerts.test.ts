@@ -447,6 +447,8 @@ describe("as an Outage Notifications subject", () => {
       told: ServerAlertCondition.Failing,
       toldAt: NOW.toISOString(),
       triedAt: NOW.toISOString(),
+      // When master admins were first told, for its reminders (#12788).
+      since: NOW.toISOString(),
     });
   });
 });

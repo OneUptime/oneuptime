@@ -246,6 +246,8 @@ OneUptime 在啟動時讀取這些變數。如果其中有錯誤，例如不是�
 
 A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **管理員通知電子郵件** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
 
+A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again. Under its choices, the card lists everything it tells, when it last did, and where its next message goes.
+
 ## 疑難排解
 
 測試郵件寄送失敗時會顯示原因。對於其他郵件，請開啟 **專案設定 > 通知 > 通知日誌** 的 **電子郵件** 分頁，然後在對應的列上選擇 **檢視狀態訊息**。

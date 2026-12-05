@@ -10,11 +10,15 @@ import ServerAlertsAnswerUtil, {
   SERVER_ALERT_NOT_SENT_REASONS,
   SERVER_ALERTS_ROUTE,
   SERVER_ALERTS_TEST_ROUTE,
+  ServerAlertsAnswer,
   ServerAlertTestResult,
+  ServerAlertToldRow,
 } from "Common/Types/ServerSending/ServerAlertsAnswer";
 import {
   isServerAlertPushOnByDefault,
   ServerAlertChannel,
+  ServerAlertCondition,
+  ServerAlertSubject,
 } from "Common/Types/ServerSending/ServerAlerts";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -29,6 +33,7 @@ import {
   translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import { writeReaderMoment } from "Common/UI/Utils/ReaderMoments";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
@@ -88,6 +93,15 @@ export const SERVER_ALERTS_COPY: {
   testNotTaken: string;
   testNoReason: string;
   channels: Record<ServerAlertChannel, string>;
+  // What each subject tells, when it last did and where it goes (#12788).
+  toldTitle: string;
+  toldNever: string;
+  toldStopped: string;
+  toldOver: string;
+  goesTo: string;
+  goesNowhere: string;
+  subjects: Record<ServerAlertSubject, string>;
+  goesToChannels: Record<ServerAlertChannel, string>;
 } = {
   title: translationKey("Outage Notifications"),
   description: translationKey(
@@ -133,6 +147,70 @@ export const SERVER_ALERTS_COPY: {
       "Master admins' own email, sent to you alone for the test",
     ),
   },
+  toldTitle: translationKey("What master admins are told"),
+  toldNever: translationKey("Not told yet."),
+  toldStopped: translationKey("Last told {{time}}, that it stopped."),
+  toldOver: translationKey("Last told {{time}}, that it was over."),
+  goesTo: translationKey("Goes to: {{channels}}."),
+  goesNowhere: translationKey("Nothing can carry it now."),
+  subjects: {
+    [ServerAlertSubject.Email]: translationKey(
+      "This server's email stops working, and works again.",
+    ),
+    [ServerAlertSubject.SMS]: translationKey(
+      "This server's SMS stop going out, and go out again.",
+    ),
+    [ServerAlertSubject.Call]: translationKey(
+      "This server's phone calls stop going out, and go out again.",
+    ),
+    [ServerAlertSubject.Push]: translationKey(
+      "This server's push notifications stop going out, and go out again.",
+    ),
+    [ServerAlertSubject.WhatsApp]: translationKey(
+      "This server's WhatsApp messages stop going out, and go out again.",
+    ),
+    [ServerAlertSubject.Telegram]: translationKey(
+      "This server's Telegram messages stop going out, and go out again.",
+    ),
+    [ServerAlertSubject.CustomChannels]: translationKey(
+      "A custom notification channel stops delivering pages, and delivers again.",
+    ),
+    [ServerAlertSubject.GlobalProbes]: translationKey(
+      "Every global probe stops reporting, and one reports again.",
+    ),
+    [ServerAlertSubject.GlobalProbesBehind]: translationKey(
+      "A global probe falls behind its monitors, and catches up.",
+    ),
+    [ServerAlertSubject.ProbeWorkRefused]: translationKey(
+      "This server's replicas stop handing the probes their work, and hand it out again.",
+    ),
+    [ServerAlertSubject.BackgroundWork]: translationKey(
+      "No server takes the jobs of paging, notifications or the scheduled jobs, or they run late, and when they run again.",
+    ),
+    [ServerAlertSubject.ValkeyPressure]: translationKey(
+      "Valkey runs short of memory, and recovers.",
+    ),
+    [ServerAlertSubject.PostgresConnections]: translationKey(
+      "PostgreSQL nears its connection limit, and recovers.",
+    ),
+    [ServerAlertSubject.ClickhouseBackpressure]: translationKey(
+      "ClickHouse refuses telemetry, and takes it again.",
+    ),
+    [ServerAlertSubject.Backups]: translationKey(
+      "A backup fails, or none is made for a week, and backups work again.",
+    ),
+    [ServerAlertSubject.HealthFindings]: translationKey(
+      "OneUptime Health finds anything else to fix: once it is found, once a day while it stays, and once it is fixed.",
+    ),
+  },
+  goesToChannels: {
+    [ServerAlertChannel.Push]: translationKey("Push"),
+    [ServerAlertChannel.SMS]: translationKey("SMS"),
+    [ServerAlertChannel.Email]: translationKey("Admin Notification Email"),
+    [ServerAlertChannel.MasterAdmins]: translationKey(
+      "Master admins' own email",
+    ),
+  },
 };
 
 // Whether push is on, as the job reads it: nobody chose means the default.
@@ -144,9 +222,12 @@ export const isServerAlertPushOn: (value: unknown) => boolean = (
     : isServerAlertPushOnByDefault(BILLING_ENABLED);
 };
 
-// Whom outage notifications reach now, or null when it could not be read.
-export const readServerAlertReach: () => Promise<ServerAlertReach | null> =
-  async (): Promise<ServerAlertReach | null> => {
+/*
+ * Whom outage notifications reach now, and what each told last (#12788),
+ * or null when it could not be read.
+ */
+export const readServerAlertsAnswer: () => Promise<ServerAlertsAnswer | null> =
+  async (): Promise<ServerAlertsAnswer | null> => {
     try {
       const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
         await API.get<JSONObject>({
@@ -159,15 +240,83 @@ export const readServerAlertReach: () => Promise<ServerAlertReach | null> =
         return null;
       }
 
-      return ServerAlertsAnswerUtil.parseAnswer(response.data).reach;
+      return ServerAlertsAnswerUtil.parseAnswer(response.data);
     } catch {
       return null;
     }
   };
 
+// Whom outage notifications reach now, or null when it could not be read.
+export const readServerAlertReach: () => Promise<ServerAlertReach | null> =
+  async (): Promise<ServerAlertReach | null> => {
+    return (await readServerAlertsAnswer())?.reach || null;
+  };
+
+export const SERVER_ALERTS_TOLD_TEST_ID: string = "server-alerts-told";
+
+/*
+ * Every subject (#12788): what it tells, when it last told it, and where a
+ * message about it goes now. A list, read top to bottom.
+ */
+export const ServerAlertsToldList: FunctionComponent<{
+  told: Array<ServerAlertToldRow>;
+}> = (props: { told: Array<ServerAlertToldRow> }): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  return (
+    <div className="mt-6" data-testid={SERVER_ALERTS_TOLD_TEST_ID}>
+      <h3 className="text-sm font-medium text-gray-900">
+        {translator.translateText(SERVER_ALERTS_COPY.toldTitle)}
+      </h3>
+      <ul className="mt-2 divide-y divide-gray-100">
+        {props.told.map((row: ServerAlertToldRow) => {
+          const toldAt: Date | null = row.toldAt ? new Date(row.toldAt) : null;
+          const lastTold: string | undefined =
+            row.told && toldAt
+              ? translator.translateTemplate(
+                  row.told === ServerAlertCondition.Failing
+                    ? SERVER_ALERTS_COPY.toldStopped
+                    : SERVER_ALERTS_COPY.toldOver,
+                  { time: writeReaderMoment(toldAt) },
+                )
+              : translator.translateText(SERVER_ALERTS_COPY.toldNever);
+          const goesTo: string | undefined =
+            row.channels.length > 0
+              ? translator.translateTemplate(SERVER_ALERTS_COPY.goesTo, {
+                  channels: row.channels
+                    .map((channel: ServerAlertChannel): string => {
+                      return (
+                        translator.translateText(
+                          SERVER_ALERTS_COPY.goesToChannels[channel],
+                        ) || ""
+                      );
+                    })
+                    .join(", "),
+                })
+              : translator.translateText(SERVER_ALERTS_COPY.goesNowhere);
+
+          return (
+            <li key={row.subject} className="py-2" data-subject={row.subject}>
+              <p className="text-sm text-gray-900">
+                {translator.translateText(
+                  SERVER_ALERTS_COPY.subjects[row.subject],
+                )}
+              </p>
+              <p className="text-sm text-gray-500">
+                {lastTold} {goesTo}
+              </p>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+};
+
 const ServerAlertsCard: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
   const [reach, setReach] = useState<ServerAlertReach | null>(null);
+  const [told, setTold] = useState<Array<ServerAlertToldRow> | null>(null);
   const [isTestShown, setIsTestShown] = useState<boolean>(false);
   const [isTesting, setIsTesting] = useState<boolean>(false);
   const [testResults, setTestResults] = useState<Array<ServerAlertTestResult>>(
@@ -176,8 +325,9 @@ const ServerAlertsCard: FunctionComponent = (): ReactElement => {
   const [testError, setTestError] = useState<string>("");
 
   const readReach: () => void = (): void => {
-    void readServerAlertReach().then((value: ServerAlertReach | null) => {
-      setReach(value);
+    void readServerAlertsAnswer().then((value: ServerAlertsAnswer | null) => {
+      setReach(value?.reach || null);
+      setTold(value?.told || null);
     });
   };
 
@@ -355,16 +505,23 @@ const ServerAlertsCard: FunctionComponent = (): ReactElement => {
           modelId: ObjectID.getZeroObjectID(),
         }}
       >
-        {reach && !reach.reachesWhenEmailFails ? (
-          <div className="mt-4" data-testid={SERVER_ALERTS_NOBODY_TEST_ID}>
-            <Alert
-              type={AlertType.WARNING}
-              title={SERVER_ALERTS_COPY.reachesNobody}
-            />
-          </div>
-        ) : (
-          <></>
-        )}
+        <>
+          {reach && !reach.reachesWhenEmailFails ? (
+            <div className="mt-4" data-testid={SERVER_ALERTS_NOBODY_TEST_ID}>
+              <Alert
+                type={AlertType.WARNING}
+                title={SERVER_ALERTS_COPY.reachesNobody}
+              />
+            </div>
+          ) : (
+            <></>
+          )}
+          {told && told.length > 0 ? (
+            <ServerAlertsToldList told={told} />
+          ) : (
+            <></>
+          )}
+        </>
       </CardModelDetail>
 
       {isTestShown ? (

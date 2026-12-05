@@ -86,6 +86,7 @@ import ServerAlertsCard, {
   SERVER_ALERTS_NOBODY_TEST_ID,
   SERVER_ALERTS_REACH_TEST_ID,
   SERVER_ALERTS_TEST_RESULTS_TEST_ID,
+  SERVER_ALERTS_TOLD_TEST_ID,
   isServerAlertPushOn,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertsCard";
 import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
@@ -100,14 +101,20 @@ import {
   SERVER_ALERTS_ROUTE,
   SERVER_ALERTS_TEST_ROUTE,
   ServerAlertTestResult,
+  ServerAlertToldRow,
 } from "../../../Types/ServerSending/ServerAlertsAnswer";
-import { ServerAlertChannel } from "../../../Types/ServerSending/ServerAlerts";
+import {
+  ServerAlertChannel,
+  ServerAlertCondition,
+  ServerAlertSubject,
+} from "../../../Types/ServerSending/ServerAlerts";
 import {
   ServerChannelStatus,
   ServerSendingChannel,
   ServerSendingState,
 } from "../../../Types/ServerSending/ServerSendingStatus";
 import API from "../../../UI/Utils/API/API";
+import { writeReaderMoment } from "../../../UI/Utils/ReaderMoments";
 import UserUtil from "../../../UI/Utils/User";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
@@ -139,6 +146,8 @@ let stored: Partial<GlobalConfig> = {};
  * answers (#12787): null answers 500, as a server that could not read it.
  */
 let reach: ServerAlertReach | null = null;
+// What each subject last told, as the same answer gives it (#12788).
+let told: Array<ServerAlertToldRow> | null = null;
 // What POST /global-config/server-alerts/test answers.
 let testResults: Array<ServerAlertTestResult> = [];
 let fetched: Array<{ method: string; url: string }> = [];
@@ -213,6 +222,7 @@ beforeEach(() => {
   });
 
   reach = null;
+  told = null;
   testResults = [];
   fetched = [];
 
@@ -238,7 +248,7 @@ beforeEach(() => {
       if (url.endsWith(SERVER_ALERTS_ROUTE) && reach) {
         return new HTTPResponse<JSONObject>(
           200,
-          { reach: reach } as unknown as JSONObject,
+          { reach: reach, told: told } as unknown as JSONObject,
           {},
         );
       }
@@ -376,6 +386,83 @@ describe("whom it reaches", () => {
   });
 });
 
+/*
+ * #12788: every subject, what it tells, when it last told it, and where a
+ * message about it goes now - a list, read top to bottom.
+ */
+describe("what master admins are told", () => {
+  const STOPPED_AT: string = "2026-12-04T09:00:00.000Z";
+  const OVER_AT: string = "2026-12-03T18:30:00.000Z";
+
+  test("each subject, when it last told and of what, and where it goes", async () => {
+    reach = reachOf({ devices: 1 });
+    told = [
+      {
+        subject: ServerAlertSubject.Email,
+        told: ServerAlertCondition.Working,
+        toldAt: OVER_AT,
+        channels: [ServerAlertChannel.Push, ServerAlertChannel.SMS],
+      },
+      {
+        subject: ServerAlertSubject.Backups,
+        told: ServerAlertCondition.Failing,
+        toldAt: STOPPED_AT,
+        channels: [ServerAlertChannel.Push, ServerAlertChannel.MasterAdmins],
+      },
+      {
+        subject: ServerAlertSubject.HealthFindings,
+        told: null,
+        toldAt: null,
+        channels: [],
+      },
+    ];
+    await renderIn();
+
+    const list: HTMLElement = screen.getByTestId(SERVER_ALERTS_TOLD_TEST_ID);
+    const items: Array<HTMLElement> = within(list).getAllByRole("listitem");
+
+    expect(list).toHaveTextContent(SERVER_ALERTS_COPY.toldTitle);
+    expect(
+      items.map((item: HTMLElement): string | null => {
+        return item.getAttribute("data-subject");
+      }),
+    ).toEqual([
+      ServerAlertSubject.Email,
+      ServerAlertSubject.Backups,
+      ServerAlertSubject.HealthFindings,
+    ]);
+
+    expect(items[0]).toHaveTextContent(
+      SERVER_ALERTS_COPY.subjects[ServerAlertSubject.Email],
+    );
+    expect(items[0]).toHaveTextContent(
+      `Last told ${writeReaderMoment(new Date(OVER_AT))}, that it was over. Goes to: Push, SMS.`,
+    );
+
+    expect(items[1]).toHaveTextContent(
+      SERVER_ALERTS_COPY.subjects[ServerAlertSubject.Backups],
+    );
+    expect(items[1]).toHaveTextContent(
+      `Last told ${writeReaderMoment(new Date(STOPPED_AT))}, that it stopped. Goes to: Push, Master admins' own email.`,
+    );
+
+    expect(items[2]).toHaveTextContent(
+      SERVER_ALERTS_COPY.subjects[ServerAlertSubject.HealthFindings],
+    );
+    expect(items[2]).toHaveTextContent(
+      `${SERVER_ALERTS_COPY.toldNever} ${SERVER_ALERTS_COPY.goesNowhere}`,
+    );
+  });
+
+  test("what was told, unread, shows no list", async () => {
+    reach = reachOf({ devices: 1 });
+    await renderIn();
+
+    expect(screen.getByTestId(SERVER_ALERTS_REACH_TEST_ID)).toBeTruthy();
+    expect(screen.queryByTestId(SERVER_ALERTS_TOLD_TEST_ID)).toBeNull();
+  });
+});
+
 describe("Send Test", () => {
   async function sendTest(): Promise<HTMLElement> {
     fireEvent.click(
@@ -475,6 +562,15 @@ describe("in every language", () => {
     SERVER_ALERTS_COPY.testTook,
     SERVER_ALERTS_COPY.testNotTaken,
     ...Object.values(SERVER_ALERTS_COPY.channels),
+    // #12788: what each subject tells, when it last did, and where it goes.
+    SERVER_ALERTS_COPY.toldTitle,
+    SERVER_ALERTS_COPY.toldNever,
+    SERVER_ALERTS_COPY.toldStopped,
+    SERVER_ALERTS_COPY.toldOver,
+    SERVER_ALERTS_COPY.goesTo,
+    SERVER_ALERTS_COPY.goesNowhere,
+    ...Object.values(SERVER_ALERTS_COPY.subjects),
+    ...Object.values(SERVER_ALERTS_COPY.goesToChannels),
   ];
 
   test("English holds every word as itself", () => {

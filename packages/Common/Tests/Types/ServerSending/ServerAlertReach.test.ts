@@ -213,7 +213,7 @@ describe("what the Admin Dashboard reads back", () => {
       ServerAlertsAnswerUtil.parseAnswer(
         JSON.parse(JSON.stringify({ reach: reach })),
       ),
-    ).toEqual({ reach: reach });
+    ).toEqual({ reach: reach, told: null });
   });
 
   test("an answer that is not one reaches nobody, or could not be read", () => {
@@ -221,6 +221,7 @@ describe("what the Admin Dashboard reads back", () => {
       expect(ServerAlertReachUtil.parse(value)).toBeNull();
       expect(ServerAlertsAnswerUtil.parseAnswer({ reach: value })).toEqual({
         reach: null,
+        told: null,
       });
     }
 

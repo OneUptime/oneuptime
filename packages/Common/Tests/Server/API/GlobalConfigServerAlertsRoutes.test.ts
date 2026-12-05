@@ -26,6 +26,7 @@ import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
 import UserService from "../../../Server/Services/UserService";
 import ServerAlertReachReader from "../../../Server/Utils/ServerAlerts/ServerAlertReachReader";
 import ServerAlertTest from "../../../Server/Utils/ServerAlerts/ServerAlertTest";
+import ServerAlertToldReader from "../../../Server/Utils/ServerAlerts/ServerAlertToldReader";
 import { ExpressRouter } from "../../../Server/Utils/Express";
 import { expressErrorHandler } from "../../../Server/Utils/StartServer";
 import User from "../../../Models/DatabaseModels/User";
@@ -34,7 +35,12 @@ import { JSONObject } from "../../../Types/JSON";
 import JSONWebTokenData from "../../../Types/JsonWebTokenData";
 import ObjectID from "../../../Types/ObjectID";
 import { ServerAlertReach } from "../../../Types/ServerSending/ServerAlertReach";
-import { ServerAlertChannel } from "../../../Types/ServerSending/ServerAlerts";
+import {
+  ServerAlertChannel,
+  ServerAlertCondition,
+  ServerAlertSubject,
+} from "../../../Types/ServerSending/ServerAlerts";
+import { ServerAlertToldRow } from "../../../Types/ServerSending/ServerAlertsAnswer";
 import {
   afterAll,
   afterEach,
@@ -71,6 +77,22 @@ if (
 const ROUTE: string = "/api/global-config/server-alerts";
 const TEST_ROUTE: string = "/api/global-config/server-alerts/test";
 const ADA: string = "a1a1a1a1-0000-4000-8000-000000000001";
+
+// What each subject last told (#12788), as ServerAlertToldReader reads it.
+const TOLD: Array<ServerAlertToldRow> = [
+  {
+    subject: ServerAlertSubject.Backups,
+    told: ServerAlertCondition.Failing,
+    toldAt: "2026-12-04T09:00:00.000Z",
+    channels: [ServerAlertChannel.Push, ServerAlertChannel.MasterAdmins],
+  },
+  {
+    subject: ServerAlertSubject.HealthFindings,
+    told: null,
+    toldAt: null,
+    channels: [],
+  },
+];
 
 const REACH: ServerAlertReach = {
   push: {
@@ -158,6 +180,7 @@ describe("the Outage Notifications card's routes, over HTTP", () => {
   let server: http.Server;
   let port: number;
   let reachRead: jest.SpyInstance;
+  let toldRead: jest.SpyInstance;
   let testSend: jest.SpyInstance;
   let userRead: jest.SpyInstance;
 
@@ -190,6 +213,9 @@ describe("the Outage Notifications card's routes, over HTTP", () => {
     reachRead = jest
       .spyOn(ServerAlertReachReader, "read")
       .mockResolvedValue(REACH);
+    toldRead = jest
+      .spyOn(ServerAlertToldReader, "read")
+      .mockResolvedValue(TOLD);
     testSend = jest.spyOn(ServerAlertTest, "send").mockResolvedValue([
       { channel: ServerAlertChannel.Push, took: true, said: null },
       {
@@ -240,6 +266,7 @@ describe("the Outage Notifications card's routes, over HTTP", () => {
     }
 
     expect(reachRead).not.toHaveBeenCalled();
+    expect(toldRead).not.toHaveBeenCalled();
     expect(testSend).not.toHaveBeenCalled();
   });
 
@@ -250,7 +277,7 @@ describe("the Outage Notifications card's routes, over HTTP", () => {
         .mockResolvedValue({ kind: "user", session: session(true) });
     });
 
-    test("whom they reach now", async () => {
+    test("whom they reach now, and what each subject last told (#12788)", async () => {
       const result: HttpResult = await request({
         port: port,
         path: ROUTE,
@@ -258,11 +285,12 @@ describe("the Outage Notifications card's routes, over HTTP", () => {
       });
 
       expect(result.status).toBe(200);
-      expect(result.body).toEqual({ reach: REACH });
+      expect(result.body).toEqual({ reach: REACH, told: TOLD });
     });
 
     test("whom they reach, unread, is null - never nobody", async () => {
       reachRead.mockRejectedValue(new Error("statement timeout"));
+      toldRead.mockRejectedValue(new Error("statement timeout"));
 
       const result: HttpResult = await request({
         port: port,
@@ -271,7 +299,7 @@ describe("the Outage Notifications card's routes, over HTTP", () => {
       });
 
       expect(result.status).toBe(200);
-      expect(result.body).toEqual({ reach: null });
+      expect(result.body).toEqual({ reach: null, told: null });
     });
 
     test("Send Test tries every way chosen, their own email at the admin who pressed it", async () => {

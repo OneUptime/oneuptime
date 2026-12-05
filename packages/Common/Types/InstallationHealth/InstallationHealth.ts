@@ -5758,6 +5758,18 @@ export default class InstallationHealthUtil {
         level = InstallationHealthLevel.Fix;
       }
 
+      /*
+       * Backups that were set up, and failed or stopped (#12788): a restore
+       * is needed on the day nobody expects. Never set up stays a warning.
+       */
+      if (
+        check.id === ServerSetupCheckId.Backups &&
+        (check.status === ServerSetupStatus.Failing ||
+          check.status === ServerSetupStatus.Stale)
+      ) {
+        level = InstallationHealthLevel.Fix;
+      }
+
       // With what the provider said, when the check says it (#12942).
       const words: string =
         InstallationHealthSetupReason.getWords(check) ||

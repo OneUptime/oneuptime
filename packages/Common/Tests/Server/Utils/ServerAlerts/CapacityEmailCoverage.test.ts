@@ -202,3 +202,119 @@ describe("which outage notifications a capacity email speaks for", () => {
     ).toBe(false);
   });
 });
+
+/*
+ * #12788: what OneUptime Health finds that an email of the Workers' own
+ * says too - a queue behind, the certificate people get, the Enterprise
+ * Edition's Valkey persistence and PostgreSQL wraparound - is not emailed
+ * to the master admins again while that email is out; once it cleared,
+ * only an email that said it is over speaks for it.
+ */
+describe("which findings an email of the Workers' own speaks for", () => {
+  test("one to fix while its email is out; one cleared only once an email said it is over", () => {
+    expect(
+      CapacityEmailCoverage.isFindingToldBy({
+        log: log(InstanceHealthLogStatus.NotificationActive),
+        condition: ServerAlertCondition.Failing,
+        now: NOW,
+      }),
+    ).toBe(true);
+    expect(
+      CapacityEmailCoverage.isFindingToldBy({
+        log: log(InstanceHealthLogStatus.Failed),
+        condition: ServerAlertCondition.Failing,
+        now: NOW,
+      }),
+    ).toBe(false);
+    // Out still while it cleared: no email said it is over.
+    expect(
+      CapacityEmailCoverage.isFindingToldBy({
+        log: log(InstanceHealthLogStatus.NotificationActive),
+        condition: ServerAlertCondition.Working,
+        now: NOW,
+      }),
+    ).toBe(false);
+    expect(
+      CapacityEmailCoverage.isFindingToldBy({
+        log: log(InstanceHealthLogStatus.Resolved, { isEmailed: true }),
+        condition: ServerAlertCondition.Working,
+        now: NOW,
+      }),
+    ).toBe(true);
+    expect(
+      CapacityEmailCoverage.isFindingToldBy({
+        log: log(InstanceHealthLogStatus.Resolved, { isEmailed: false }),
+        condition: ServerAlertCondition.Working,
+        now: NOW,
+      }),
+    ).toBe(false);
+    expect(
+      CapacityEmailCoverage.isFindingToldBy({
+        log: null,
+        condition: ServerAlertCondition.Failing,
+        now: NOW,
+      }),
+    ).toBe(false);
+  });
+
+  test("every finding in a message, each from its own stream", async () => {
+    latestLog.mockImplementation(async (eventType: string) => {
+      return eventType ===
+        InstanceHealthLogEventType.QueueBacklogNotification ||
+        eventType === InstanceHealthLogEventType.ServedCertificateNotification
+        ? log(InstanceHealthLogStatus.NotificationActive)
+        : null;
+    });
+
+    expect(
+      await CapacityEmailCoverage.areFindingsToldByEmail({
+        kinds: ["queue-backlog", "tls-served-certificate"],
+        condition: ServerAlertCondition.Failing,
+        now: NOW,
+      }),
+    ).toBe(true);
+    expect(
+      latestLog.mock.calls.map((call: Array<string>) => {
+        return call[0];
+      }),
+    ).toEqual([
+      InstanceHealthLogEventType.QueueBacklogNotification,
+      InstanceHealthLogEventType.ServedCertificateNotification,
+    ]);
+
+    // One its email is not out for, or one no email says: the master admins are told.
+    expect(
+      await CapacityEmailCoverage.areFindingsToldByEmail({
+        kinds: ["queue-backlog", "valkey-persistence-failed"],
+        condition: ServerAlertCondition.Failing,
+        now: NOW,
+      }),
+    ).toBe(false);
+    expect(
+      await CapacityEmailCoverage.areFindingsToldByEmail({
+        kinds: ["queue-backlog", "migration-failed"],
+        condition: ServerAlertCondition.Failing,
+        now: NOW,
+      }),
+    ).toBe(false);
+    expect(
+      await CapacityEmailCoverage.areFindingsToldByEmail({
+        kinds: [],
+        condition: ServerAlertCondition.Failing,
+        now: NOW,
+      }),
+    ).toBe(false);
+  });
+
+  test("a read that fails speaks for nothing", async () => {
+    latestLog.mockRejectedValue(new Error("connection terminated"));
+
+    expect(
+      await CapacityEmailCoverage.areFindingsToldByEmail({
+        kinds: ["queue-backlog"],
+        condition: ServerAlertCondition.Failing,
+        now: NOW,
+      }),
+    ).toBe(false);
+  });
+});

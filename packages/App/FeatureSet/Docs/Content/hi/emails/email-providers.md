@@ -246,6 +246,8 @@ App रेप्लिका के बारे में संदेश उ�
 
 A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **एडमिन सूचना ईमेल** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
 
+A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again. Under its choices, the card lists everything it tells, when it last did, and where its next message goes.
+
 ## समस्या निवारण
 
 जो परीक्षण ईमेल नहीं जाता, वह इसकी वजह बताता है। किसी भी दूसरे ईमेल के लिए, **प्रोजेक्ट सेटिंग्स > सूचनाएं > सूचना लॉग** का **ईमेल** टैब खोलें और उसकी पंक्ति पर **स्थिति संदेश देखें** चुनें।

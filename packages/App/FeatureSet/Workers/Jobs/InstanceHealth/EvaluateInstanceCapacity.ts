@@ -19,6 +19,7 @@ import {
   InstanceCapacityLatestLogs,
   readInstanceCapacity,
 } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
+import InstanceHealthToldElsewhere from "Common/Server/Utils/InstanceHealth/InstanceHealthToldElsewhere";
 import OwnCheckRuns, {
   OwnCheck,
 } from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
@@ -72,6 +73,14 @@ export async function evaluateInstanceCapacity(): Promise<void> {
         isEnabled: true,
         latestLog: latestLogs[result.check],
         check: check,
+        // And that it is over, with how long it lasted (#12788).
+        sendsResolvedEmail: true,
+        // Not again where the Enterprise Edition's own email told it (#12788).
+        isToldElsewhere: (): Promise<boolean> => {
+          return InstanceHealthToldElsewhere.isToldElsewhere(
+            INSTANCE_CAPACITY_EVENT_TYPES[result.check],
+          );
+        },
       });
     } catch (error) {
       logger.error(

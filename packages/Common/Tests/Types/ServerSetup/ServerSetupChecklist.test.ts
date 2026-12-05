@@ -2924,3 +2924,57 @@ describe("a row whose messages went out and were not delivered", () => {
     expect(done!.checks[0]!.isUndelivered).toBeUndefined();
   });
 });
+
+/*
+ * #12788: outage notifications read the Backups step alone, from the facts
+ * it reads, so the step and the notification never disagree.
+ */
+describe("the Backups step alone", () => {
+  test("is the step the whole checklist answers, whatever the backups", () => {
+    const cases: Array<ServerSetupFacts> = [
+      freshFacts(),
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: false,
+          sizeInBytes: null,
+          refused: BackupScriptRefusal.NoRoom,
+        },
+      }),
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(SERVER_SETUP_BACKUP_STALE_AFTER_DAYS + 1),
+          succeeded: true,
+          sizeInBytes: 2048,
+        },
+        installKind: ServerInstallKind.DockerCompose,
+      }),
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(2),
+          succeeded: false,
+          sizeInBytes: null,
+        },
+        choices: chose(
+          ServerSetupCheckId.Backups,
+          ServerSetupChoiceKind.Confirmed,
+        ),
+      }),
+      freshFacts({
+        hasScheduledBackups: true,
+        lastBackup: {
+          succeeded: false,
+          finishedAt: EARLIER,
+          error: "pg_dump: connection refused",
+        },
+      }),
+      finishedFacts(),
+    ];
+
+    for (const facts of cases) {
+      expect(ServerSetupChecklistUtil.getBackupsCheck(facts, NOW)).toEqual(
+        check(facts, ServerSetupCheckId.Backups),
+      );
+    }
+  });
+});

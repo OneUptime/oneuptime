@@ -1,6 +1,7 @@
 import CustomChannelAlerts, {
   ServerAlertCustomChannelsSignal,
 } from "../CustomNotificationChannel/CustomChannelAlerts";
+import BackupAlerts, { ServerAlertBackupsSignal } from "./BackupAlerts";
 import {
   InstallationHealthProbeBehind,
   InstallationHealthValkeySnapshot,
@@ -76,6 +77,12 @@ import ServerSendingStatusUtil, {
  *     server's own channels that pages people, working -> failing, and
  *     back (ServerChannelAlerts), with for how long and, for SMS and
  *     calls, Twilio's error code and what it means.
+ *   - backups (#12788): backed up -> the last backup failed, or none for
+ *     a week, and back (BackupAlerts), as the server setup checklist's
+ *     Backups step says it. Never set up says nothing.
+ *   - what OneUptime Health finds to fix (#12788): each finding nothing
+ *     above tells, once it opens, once a day while it stays and once it
+ *     clears (FindingAlerts, read by the job from the findings' record).
  *
  * Through what, as master admins chose on Settings > Emails: a push to the
  * master admins' own devices, an SMS to the number they gave, and - for the
@@ -85,15 +92,18 @@ import ServerSendingStatusUtil, {
  * cannot send through right now, and never to anyone but the master admins:
  * no project member is ever paged.
  *
- * Only a change is told, and at most one message about a thing an hour
+ * Only a change is told (and a reminder, below), and at most one message about a thing an hour
  * (SERVER_ALERT_MIN_INTERVAL_MS): a change while that hour runs waits for
  * it, and is said then only if it still holds, so email that flaps says
  * what it last settled on, once. The first look at a thing - a new server,
  * or the first run after an upgrade - notes where it stands, and tells one
  * already failing once (#12787; getFirstLook). A change
  * no channel can carry is not told, nothing is thrown, and it goes out once
- * a channel can carry it. What was last told is kept on the server
- * (GlobalConfig.serverAlertState), written only when it changes.
+ * a channel can carry it. A thing master admins were told stopped, and
+ * that fails still, is told again a day after it was last told
+ * (SERVER_ALERT_REMINDER_MS, #12788), with for how long. What was last
+ * told is kept on the server (GlobalConfig.serverAlertState), written only
+ * when it changes.
  *
  * Pure: the job, its tests and the Admin Dashboard read the same rules.
  */
@@ -126,6 +136,13 @@ export enum ServerAlertSubject {
   PostgresConnections = "postgresConnections",
   // ClickHouse refusing telemetry inserts under backpressure (#12025).
   ClickhouseBackpressure = "clickhouseBackpressure",
+  // The last backup failed, or none for a week (#12788, BackupAlerts).
+  Backups = "backups",
+  /*
+   * What OneUptime Health finds to fix that nothing above tells (#12788):
+   * told finding by finding (FindingAlerts), never by getCondition.
+   */
+  HealthFindings = "healthFindings",
 }
 
 export interface ServerAlertValkeySnapshot
@@ -173,6 +190,8 @@ export interface ServerAlertClusterSignals {
   customChannels?: ServerAlertCustomChannelsSignal | null | undefined;
   // Where WhatsApp and Telegram stand (#12938).
   extendedChannels?: Array<ServerAlertExtendedChannel> | null | undefined;
+  // Where the server's backups stand (#12788, BackupAlerts.evaluate).
+  backups?: ServerAlertBackupsSignal | null | undefined;
 }
 
 export enum ServerAlertCondition {
@@ -193,6 +212,13 @@ export enum ServerAlertChannel {
 
 // At most one message about a thing in this long.
 export const SERVER_ALERT_MIN_INTERVAL_MS: number = 60 * 60 * 1000;
+
+/*
+ * A thing that still fails is told again this long after it was last told
+ * (#12788), as OneUptime Health's findings are (FindingAlerts): one
+ * message when it stops, one a day while it stays, one when it works.
+ */
+export const SERVER_ALERT_REMINDER_MS: number = 24 * 60 * 60 * 1000;
 
 /*
  * Where a probe behind is explained, and its fix: the finding OneUptime
@@ -226,6 +252,11 @@ export interface ServerAlertSubjectState {
   toldAt: string | null;
   // When it was last tried, told or not.
   triedAt: string | null;
+  /*
+   * While it fails: when master admins were first told it stopped, so a
+   * reminder says for how long (#12788). Left out otherwise.
+   */
+  since?: string | undefined;
 }
 
 export type ServerAlertState = {
@@ -296,6 +327,12 @@ export interface ServerAlertMessage {
   subject: ServerAlertSubject;
   condition: ServerAlertCondition;
   channels: Array<ServerAlertChannel>;
+  /*
+   * That it still fails, a day after master admins were told (#12788),
+   * and since when they were first told; left out for a change.
+   */
+  isReminder?: boolean | undefined;
+  since?: string | undefined;
 }
 
 export interface ServerAlertPlan {
@@ -320,6 +357,8 @@ const SUBJECTS: ReadonlyArray<ServerAlertSubject> = [
   ServerAlertSubject.ValkeyPressure,
   ServerAlertSubject.PostgresConnections,
   ServerAlertSubject.ClickhouseBackpressure,
+  ServerAlertSubject.Backups,
+  ServerAlertSubject.HealthFindings,
 ];
 
 // The server's own channel each alert channel goes out through.
@@ -357,10 +396,16 @@ const readSubjectState: (value: unknown) => ServerAlertSubjectState | null = (
     return null;
   }
 
+  const since: string | null = readTime(json["since"]);
+
   return {
     told: json["told"] as ServerAlertCondition,
     toldAt: readTime(json["toldAt"]),
     triedAt: readTime(json["triedAt"]),
+    // Kept only while it fails, and only when it was kept (#12788).
+    ...(since && json["told"] === ServerAlertCondition.Failing
+      ? { since: since }
+      : {}),
   };
 };
 
@@ -613,6 +658,21 @@ export default class ServerAlertsUtil {
         : ServerAlertCondition.Working;
     }
 
+    if (subject === ServerAlertSubject.Backups) {
+      if (!clusterSignals?.backups) {
+        return null;
+      }
+
+      return clusterSignals.backups.isFailing
+        ? ServerAlertCondition.Failing
+        : ServerAlertCondition.Working;
+    }
+
+    // Told finding by finding (FindingAlerts): nothing to say here.
+    if (subject === ServerAlertSubject.HealthFindings) {
+      return null;
+    }
+
     if (subject === ServerAlertSubject.CustomChannels) {
       const isFailing: boolean | null = CustomChannelAlerts.isFailing(
         clusterSignals?.customChannels,
@@ -788,7 +848,14 @@ export default class ServerAlertsUtil {
         hasStateChanged = true;
       }
 
-      if (told.told === condition) {
+      // Failing still, a day after it was told: told once more (#12788).
+      const isReminder: boolean = ServerAlertsUtil.isReminderDue(
+        told,
+        condition,
+        data.now,
+      );
+
+      if (told.told === condition && !isReminder) {
         continue;
       }
 
@@ -807,7 +874,17 @@ export default class ServerAlertsUtil {
         continue;
       }
 
-      messages.push({ subject, condition, channels });
+      messages.push(
+        isReminder
+          ? {
+              subject,
+              condition,
+              channels,
+              isReminder: true,
+              since: told.since || told.toldAt || undefined,
+            }
+          : { subject, condition, channels },
+      );
     }
 
     return { messages, state, hasStateChanged };
@@ -850,8 +927,35 @@ export default class ServerAlertsUtil {
   }
 
   /*
+   * Whether a thing that was told it stopped, and fails still, is told
+   * again (#12788): a day after it was last told. Never for one the first
+   * look only noted failing - nobody was told of it, so nothing reminds.
+   */
+  public static isReminderDue(
+    told: ServerAlertSubjectState,
+    condition: ServerAlertCondition,
+    now: Date,
+  ): boolean {
+    if (
+      condition !== ServerAlertCondition.Failing ||
+      told.told !== ServerAlertCondition.Failing ||
+      !told.toldAt
+    ) {
+      return false;
+    }
+
+    const toldAt: number = Date.parse(told.toldAt);
+
+    return (
+      !Number.isNaN(toldAt) &&
+      now.getTime() - toldAt >= SERVER_ALERT_REMINDER_MS
+    );
+  }
+
+  /*
    * The state once a message was tried: told, when any channel carried it;
    * else only tried, so it is tried again an hour later at the soonest.
+   * While it fails, when master admins were first told is kept (#12788).
    */
   public static afterSending(data: {
     state: ServerAlertState;
@@ -863,16 +967,34 @@ export default class ServerAlertsUtil {
     const previous: ServerAlertSubjectState | undefined =
       data.state[data.message.subject];
 
+    if (data.sentThrough.length === 0) {
+      return {
+        ...data.state,
+        [data.message.subject]: {
+          told: previous?.told || data.message.condition,
+          toldAt: previous?.toldAt || null,
+          triedAt: now,
+          ...(previous?.since ? { since: previous.since } : {}),
+        },
+      };
+    }
+
+    // A reminder keeps when it was first told; a thing that stops starts now.
+    const since: string | undefined =
+      data.message.condition !== ServerAlertCondition.Failing
+        ? undefined
+        : previous?.told === ServerAlertCondition.Failing
+          ? previous.since || previous.toldAt || now
+          : now;
+
     return {
       ...data.state,
-      [data.message.subject]:
-        data.sentThrough.length > 0
-          ? { told: data.message.condition, toldAt: now, triedAt: now }
-          : {
-              told: previous?.told || data.message.condition,
-              toldAt: previous?.toldAt || null,
-              triedAt: now,
-            },
+      [data.message.subject]: {
+        told: data.message.condition,
+        toldAt: now,
+        triedAt: now,
+        ...(since ? { since: since } : {}),
+      },
     };
   }
 
@@ -897,6 +1019,18 @@ export default class ServerAlertsUtil {
     answer?: ServerSendingStatusAnswer | undefined;
   }): { title: string; body: string } {
     const server: string = data.serverName;
+
+    // Still failing, a day on (#12788): the change's words, said again.
+    if (data.message.isReminder) {
+      return ServerAlertsUtil.getReminderText({
+        text: ServerAlertsUtil.getText({
+          ...data,
+          message: { ...data.message, isReminder: false },
+        }),
+        since: data.message.since,
+        now: data.now || new Date(),
+      });
+    }
 
     // SMS, calls, push, WhatsApp and Telegram (#12938).
     if (ServerChannelAlerts.isChannelSubject(data.message.subject)) {
@@ -943,6 +1077,32 @@ export default class ServerAlertsUtil {
         : {
             title: `ClickHouse on ${server} is accepting telemetry inserts again`,
             body: `ClickHouse on ${server} is accepting telemetry inserts again and ingestion has resumed.`,
+          };
+    }
+
+    if (data.message.subject === ServerAlertSubject.Backups) {
+      return BackupAlerts.getText({
+        isFailing: data.message.condition === ServerAlertCondition.Failing,
+        server: server,
+        signal: data.clusterSignals?.backups || null,
+        now: data.now || new Date(),
+      });
+    }
+
+    /*
+     * Said finding by finding, in OneUptime Health's words
+     * (FindingAlertsUtil.getText): these stand in only for a message that
+     * names none.
+     */
+    if (data.message.subject === ServerAlertSubject.HealthFindings) {
+      return data.message.condition === ServerAlertCondition.Failing
+        ? {
+            title: `To fix on ${server}`,
+            body: `OneUptime Health finds something to fix on ${server}. ${BEHIND_SEE_WHY}`,
+          }
+        : {
+            title: `No longer to fix on ${server}`,
+            body: `OneUptime Health no longer finds what it told of on ${server}.`,
           };
     }
 
@@ -996,6 +1156,28 @@ export default class ServerAlertsUtil {
           title: `Global probes of ${server} report again`,
           body: `Global probes of ${server} report again: ${reporting} of ${total}.`,
         };
+  }
+
+  /*
+   * A reminder's words (#12788): the change's own, after how long it has
+   * failed since master admins were first told - how long, never since
+   * what time (see forHowLong) - in the title, and in the body, which an
+   * SMS carries alone.
+   */
+  public static getReminderText(data: {
+    text: { title: string; body: string };
+    since: string | null | undefined;
+    now: Date;
+  }): { title: string; body: string } {
+    const since: number = data.since ? Date.parse(data.since) : NaN;
+    const still: string = Number.isNaN(since)
+      ? "Still"
+      : `Still, after ${forHowLong(data.now.getTime() - since)}`;
+
+    return {
+      title: `${still}: ${data.text.title}`,
+      body: `${still}: ${data.text.body}`,
+    };
   }
 
   /*
