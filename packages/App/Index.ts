@@ -21,6 +21,8 @@ import AdminLogLevelAPI from "./API/AdminLogLevel";
 import RaisedLogLevelStore, {
   raisedLogLevelServicesOf,
 } from "Common/Server/Utils/RaisedLogLevelStore";
+import AdminSelfMonitoringAPI from "./API/AdminSelfMonitoring";
+import SelfMonitoringWatcher from "Common/Server/Utils/SelfMonitoring/SelfMonitoringWatcher";
 import IngressCertificatesAPI from "./API/IngressCertificates";
 import EnterpriseLoader from "./Utils/EnterpriseLoader";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
@@ -133,9 +135,14 @@ const isClickhouseConnectNonFatal: boolean =
 
 const init: PromiseVoidFunction = async (): Promise<void> => {
   try {
-    // Initialize telemetry
+    /*
+     * Initialize telemetry. Every App process may send its own to the
+     * project that watches this OneUptime, once a master admin turns that
+     * on (Admin Dashboard > Settings > Monitor This OneUptime, #12833).
+     */
     Telemetry.init({
       serviceName: APP_NAME,
+      selfMonitoring: true,
     });
 
     // Initialize profiling (opt-in via ENABLE_PROFILING env var)
@@ -438,6 +445,15 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     );
 
     /*
+     * Whether this OneUptime monitors itself (Admin Dashboard > Settings >
+     * Monitor This OneUptime, #12833): read now and every minute, so this
+     * process starts or stops sending its own telemetry without a restart,
+     * and answers the global probes' /alive with the key to send theirs
+     * with.
+     */
+    SelfMonitoringWatcher.start();
+
+    /*
      * Connect to Clickhouse database.
      * Non-analytics roles (such as dedicated OTLP/probe ingest or status-page
      * pods, or pods with CLICKHOUSE_CONNECT_NON_FATAL=true) log a warning and
@@ -565,6 +581,13 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * OneUptime Health > Diagnostic Logs (App/API/AdminLogLevel.ts, #12835).
      */
     expressApp.use("/api/admin/log-level", AdminLogLevelAPI);
+
+    /*
+     * Monitor This OneUptime: master admins turn on, in Admin Dashboard >
+     * Settings, a project that watches this OneUptime
+     * (App/API/AdminSelfMonitoring.ts, #12833).
+     */
+    expressApp.use("/api/admin/self-monitoring", AdminSelfMonitoringAPI);
 
     /*
      * The TLS certificates nginx serves, for the ingress's certificate fetch

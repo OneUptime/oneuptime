@@ -1482,6 +1482,11 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * Diagnostic Logs): the server's own logging, of no one product.
          */
         "packages/App/API/AdminLogLevel.ts": 2,
+        /*
+         * #12833: Monitor This OneUptime, a master admin turning on or off
+         * the project that watches this OneUptime (Settings).
+         */
+        "packages/App/API/AdminSelfMonitoring.ts": 1,
         "packages/App/FeatureSet/Notification/API/BroadcastEmail.ts": 2,
         /*
          * #7380: Notification/API/ServerAwsIdentity.ts, beside it, registers
