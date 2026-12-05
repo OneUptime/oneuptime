@@ -7,7 +7,7 @@ Run OneUptime on your own Kubernetes cluster with the Helm chart. Your OneUptime
 - [Back up your data](#back-up-your-data): PostgreSQL and ClickHouse, to storage outside the cluster.
 - [Keep your keys](#keep-your-keys): What your backups cannot be read without.
 - [Watch OneUptime from outside](#watch-oneuptime-from-outside): Hear when it stops, from somewhere else.
-- [Troubleshooting](#troubleshooting): diagnose.sh, OneUptime Health, and what to check first.
+- [Troubleshooting](#troubleshooting): diagnose.sh, the pods' logs, OneUptime Health, and what to check first.
 :::
 
 ## Install the chart
@@ -56,6 +56,17 @@ firstAdmin:
 ```
 
 Once the server has an account, neither is used, and you can delete that Secret. To have sign-up off from the first start, so that only people invited to a project can create an account, also set `disableSignup: true`. OneUptime reads it once, while the server is new: from then on, **Let people sign up** under **Settings > Authentication** in the Admin Dashboard decides.
+
+### Check your installation
+
+When something does not work, run `diagnose.sh` on a computer whose `kubectl` reaches the cluster. It checks a Helm install as the doctor checks Docker Compose: every pod and why one does not start, an upgrade that is stuck, PostgreSQL, ClickHouse and Valkey, what OneUptime says is wrong with itself, the address people open and its certificate, and the ingress. It only reads, and it ends with what it found, worst first, each with its fix. Every OneUptime serves the script of its own release:
+
+```bash
+curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
+bash diagnose.sh
+```
+
+It finds the release and its namespace itself; name them with `--namespace` and `--release` when it cannot. While OneUptime does not answer, download the script from `https://oneuptime.com/install/diagnose`, the latest release's, which checks earlier releases too. It exits with `1` when something needs fixing, and with `2` when it could not run a check.
 
 ## Back up your data
 
@@ -112,13 +123,28 @@ Point an HTTP monitor at `https://<host>/status/health` as well. It answers `200
 
 ## Troubleshooting
 
-Start with `diagnose.sh`, in the `HelmChart/Public` folder of the OneUptime repository. Run it where `kubectl` reaches the cluster. It checks the pods, the databases, the volumes, the ingress and the address people open, then prints what OneUptime says is wrong with itself, each with its fix and a link to its guide:
+Start with [`diagnose.sh`](#check-your-installation), on a computer whose `kubectl` reaches the cluster. It checks the pods, the databases, the volumes, the ingress and the address people open, then prints what OneUptime says is wrong with itself, each with its fix and a link to its guide:
 
 ```bash
-./diagnose.sh --release my-oneuptime
+bash diagnose.sh
 ```
 
 The Admin Dashboard lists the same findings at the top of **OneUptime Health**, and [OneUptime Health](/docs/self-hosted/oneuptime-health) explains each one, with the commands that confirm and fix it. `helm test my-oneuptime --logs` asks OneUptime for them from inside the cluster, with nothing to download.
+
+To see the errors each of OneUptime's pods logged in the last hour too, each line with its pod and its time, add `--logs`. `--since` reads further back, and `--component` reads one component's pods, such as nginx's:
+
+```bash
+bash diagnose.sh --logs
+bash diagnose.sh --logs --since 6h --component nginx
+```
+
+It reads every replica and every container, init containers too, and for a container that restarted, the run before the restart, whose log says why it stopped. Each component shows its last 10 errors and how many there were. Without the script, `kubectl` reads the same logs, as every pod of OneUptime carries the label `appname=oneuptime`:
+
+```bash
+kubectl logs -l appname=oneuptime --all-containers --prefix --timestamps --since=1h --tail=-1 --ignore-errors | grep -iwE 'error|fatal|exception|panic|failed|unhandled'
+```
+
+With a label, `kubectl logs` reads only the last 10 lines of each log unless `--tail=-1` says otherwise, and stops at the first pod still starting unless `--ignore-errors` says otherwise.
 
 ### What the chart warns about
 
@@ -139,12 +165,19 @@ kubectl logs <pod> --previous --tail=200
 ```
 
 - **Pending:** no node has the CPU or memory the pod asks for, or its volume claim is not bound. `kubectl describe pod` says which.
-- **CrashLoopBackOff:** its log says why. `OOMKilled` in `kubectl describe pod` means it needs more memory: raise `resources.limits.memory` in its section of your Helm values, then run `helm upgrade`.
+- **Running, but not ready:** as it starts, each pod of the app, the workers, the telemetry writer and ingest waits until PostgreSQL, Valkey and ClickHouse answer, so Kubernetes does not restart it. Its log says which one it waits for and why, such as a password the database refuses. Fix what the line names in your Helm values, then run `helm upgrade`. After an upgrade, the new pods also wait for the release's migrations: see [The migrate Job failed](#the-migrate-job-failed).
+- **CrashLoopBackOff:** the log of the run before the last restart says why it stopped, and `diagnose.sh` names the container, how its last run ended and the first error line of that run's log. `OOMKilled` in `kubectl describe pod` means it needs more memory: raise `resources.limits.memory` in its section of your Helm values, then run `helm upgrade`.
 - **ImagePullBackOff:** the cluster cannot pull the image. Check that its nodes reach the registry.
+
+What the app's pods wait for, in their log:
+
+```bash
+kubectl logs deployment/my-oneuptime-app | grep "Waiting for"
+```
 
 ### The migrate Job failed
 
-Each `helm upgrade` runs the database migrations in a Job before it updates the pods. When the Job fails, the upgrade fails, and the pods keep the version they ran. Read its log:
+With the chart's default `migrate.hook: false`, `helm upgrade` returns at once: the migrate Job applies the new release's database migrations in the background, and the new pods wait for them, not ready, while the old pods keep serving. With `migrate.hook: true`, `helm upgrade` waits for the Job, and fails when it fails. `diagnose.sh` says when the Job failed, with the end of its log, or has run for more than 15 minutes. Read its log:
 
 ```bash
 kubectl get jobs -l app=my-oneuptime-migrate

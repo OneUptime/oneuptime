@@ -43,7 +43,10 @@ const runShell = (command, log) => {
       "RELEASE=oneuptime",
       `LOG_FILE="${logFile}"`,
       'kc() { cat "$LOG_FILE"; }',
-      'first_ready_pod() { printf "%s" "oneuptime-app-abc"; }',
+      // OneUptime's pods, as read_oneuptime_pods reads them: one, the app's
+      // (check_logs reads a pod of each component, #12811).
+      "ONEUPTIME_PODS_READ=yes",
+      'ONEUPTIME_POD_LINES="P|oneuptime-app-abc|Running|node-1|True|app|"',
       command,
     ].join("\n");
     const result = spawnSync("bash", ["--norc", "-c", script], {

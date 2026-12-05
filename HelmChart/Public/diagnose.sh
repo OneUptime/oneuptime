@@ -21,6 +21,9 @@
 #   ./diagnose.sh -n my-namespace                # specify namespace
 #   ./diagnose.sh -n my-namespace -r my-release  # specify helm release name
 #   ./diagnose.sh --context staging              # a kubectl context, not the current one
+#   ./diagnose.sh --logs                         # and the errors each pod logged in the last hour
+#   ./diagnose.sh --logs --since 6h              # in the last 6 hours (90m, 2d)
+#   ./diagnose.sh --logs --component nginx       # of one component's pods
 #   ./diagnose.sh --no-color                     # disable color output
 #   ./diagnose.sh --output report.txt            # custom report file
 #   ./diagnose.sh --exit-zero                    # exit 0 whatever it finds
@@ -33,6 +36,13 @@
 # repository. --quiet prints nothing when every check ran and none found
 # anything critical or worth a warning, else only those. With either, the
 # report file is written only when --output names one.
+#
+# With --logs it also shows the errors each of OneUptime's pods logged, as
+# npm run doctor -- --logs does on Docker Compose: every replica, its init
+# containers, and the run a restart replaced, whose log says why it
+# stopped. Each line comes with its pod and its time, the last 10 of each
+# component (a pod's app label: app, nginx, clickhouse, migrate...).
+# --since and --component read the logs too.
 #
 # Exit codes, the same as npm run doctor's on Docker Compose:
 #   0  every check ran, and none found anything CRITICAL
@@ -70,6 +80,12 @@ KUBE_CONTEXT=""
 USE_COLOR=1
 REPORT_FILE=""
 LOG_LOOKBACK_LINES=500
+# --logs (#12811): the errors each pod logged since how long ago, as
+# kubectl logs --since takes it (logs_since_of), and of which component's
+# pods, every component's when empty.
+SHOW_LOGS=0
+LOGS_SINCE=1h
+LOGS_COMPONENT=""
 EXIT_ZERO=0
 # text, or json and quiet (--json, --quiet): what standard output gets (#12821).
 REPORT_MODE=text
@@ -88,11 +104,56 @@ option_value() {
   fi
 }
 
+# --since as kubectl logs --since takes it, or empty when it names no time:
+# a duration (90m, 6h, 1h30m, 1.5h, 45s), or days (2d), which kubectl takes
+# as hours (48h).
+logs_since_of() {
+  local given="$1" count
+  if printf '%s' "$given" | grep -Eq '^[0-9]+[dhms]$'; then
+    count=$(printf '%s' "$given" | sed 's/^0*//; s/.$//')
+    [ -n "$count" ] || return 0
+    case "$given" in
+      *d) printf '%sh' "$((count * 24))" ;;
+      *)  printf '%s%s' "$count" "${given#"${given%?}"}" ;;
+    esac
+  elif printf '%s' "$given" | grep -Eq '^([0-9]+(\.[0-9]+)?[hms])+$' && printf '%s' "$given" | grep -q '[1-9]'; then
+    printf '%s' "$given"
+  fi
+}
+
+# A --since in words: "in the last hour", "in the last 6 hours", "in the
+# last 2 days", "in the last 1h30m".
+logs_window_words() {
+  local since="$1" count unit
+  if ! printf '%s' "$since" | grep -Eq '^[0-9]+[hms]$'; then
+    printf 'in the last %s' "$since"
+    return 0
+  fi
+  count=${since%?}
+  case "$since" in
+    *h) unit=hour ;;
+    *m) unit=minute ;;
+    *)  unit=second ;;
+  esac
+  if [ "$unit" = hour ] && [ "$count" -ge 48 ] && [ $((count % 24)) -eq 0 ]; then
+    count=$((count / 24))
+    unit=day
+  fi
+  if [ "$count" = 1 ]; then
+    printf 'in the last %s' "$unit"
+  else
+    printf 'in the last %s %ss' "$count" "$unit"
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     -n|--namespace) option_value "$@"; NAMESPACE="$2"; shift 2 ;;
     -r|--release)   option_value "$@"; RELEASE="$2"; shift 2 ;;
     --context)      option_value "$@"; KUBE_CONTEXT="$2"; shift 2 ;;
+    --logs)         SHOW_LOGS=1; shift ;;
+    --since)        option_value "$@"; LOGS_SINCE="$2"; SHOW_LOGS=1; shift 2 ;;
+    --component)    option_value "$@"; LOGS_COMPONENT="$2"; SHOW_LOGS=1; shift 2 ;;
     --output)       option_value "$@"; REPORT_FILE="$2"; shift 2 ;;
     --no-color)     USE_COLOR=0; shift ;;
     --exit-zero)    EXIT_ZERO=1; shift ;;
@@ -102,6 +163,12 @@ while [ $# -gt 0 ]; do
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+
+if [ -z "$(logs_since_of "$LOGS_SINCE")" ]; then
+  echo "--since $LOGS_SINCE is not a time to read the logs from. Give how far back to read, such as --since 30m, --since 6h or --since 2d." >&2
+  exit 2
+fi
+LOGS_SINCE=$(logs_since_of "$LOGS_SINCE")
 
 if [ ! -t 1 ] || [ "$REPORT_MODE" != "text" ]; then
   USE_COLOR=0
@@ -259,7 +326,7 @@ ACCESS_PVCS=yes
 
 # What each needs, for the checks that skip without it.
 EXEC_CHECKS="OneUptime's own checks, the address people open, PostgreSQL, ClickHouse, Valkey, and how full their volumes are"
-LOGS_CHECKS="the app, worker and probe logs, nginx's access log, and the log of a container that stopped"
+LOGS_CHECKS="each OneUptime component's log, nginx's access log, and the log of a container that stopped"
 EVENTS_CHECKS="the namespace's recent warning events"
 PVCS_CHECKS="the PersistentVolumeClaims, and how full they are"
 
@@ -585,10 +652,97 @@ discover() {
 # 1. Pod health
 # ---------------------------------------------------------------------------
 
+# OneUptime's pods (#12813): those labelled appname=oneuptime, and those of
+# the release that carry no such label - the ClickHouse and Keeper pods of a
+# release installed before they had it (app.kubernetes.io/instance), and the
+# pods CloudNativePG and the Altinity operator make for it (cnpg.io/cluster,
+# clickhouse.altinity.com/chi). The namespace's pods are read once, for the
+# pod listing and kubectl top.
+ONEUPTIME_PODS_JSONPATH='{range .items[*]}R|{.metadata.name}|{.status.phase}|{.spec.nodeName}|{range .status.conditions[?(@.type=="Ready")]}{.status}{end}|{.metadata.labels.appname}|{.metadata.labels.app}|{.metadata.labels.app\.kubernetes\.io/instance}|{.metadata.labels.app\.kubernetes\.io/name}|{.metadata.labels.cnpg\.io/cluster}|{.metadata.labels.clickhouse\.altinity\.com/chi}|{.status.reason}{"\n"}{range .status.initContainerStatuses[*]}I|{.name}|{.restartCount}|{.state.waiting.reason}{"\n"}{end}{range .status.containerStatuses[*]}C|{.name}|{.restartCount}|{.state.waiting.reason}{"\n"}{end}{end}'
+
+# Of the namespace's pods, OneUptime's, a line each,
+#   P|name|phase|node|ready|component|reason
+# then one per init container (I) and container (C), in the pod's order:
+#   I|name|restarts|waiting reason
+# A component is a pod's app label without "<release>-" (app, probe-one,
+# clickhouse), else what its operator or app.kubernetes.io/name names it.
+ONEUPTIME_POD_LINES=""
+# The names of the namespace's other pods, a line each.
+OTHER_POD_NAMES=""
+# Whether they were read: no, yes, or failed (kube_error says why).
+ONEUPTIME_PODS_READ=no
+
+read_oneuptime_pods() {
+  local listed
+  if ! listed=$(kc get pods -o jsonpath="$ONEUPTIME_PODS_JSONPATH" 2>"$KUBE_ERR_FILE"); then
+    ONEUPTIME_PODS_READ=failed
+    return 1
+  fi
+  ONEUPTIME_POD_LINES=$(printf '%s\n' "$listed" | awk -F'|' -v release="$RELEASE" '
+    $1 == "R" {
+      ours = ($6 == "oneuptime" || $8 == release || $10 == release "-postgresql-cnpg" || $11 == release "-clickhouse-altinity")
+      if (!ours) next
+      if (index($7, release "-") == 1) component = substr($7, length(release) + 2)
+      else if ($10 == release "-postgresql-cnpg") component = "postgresql"
+      else if ($11 == release "-clickhouse-altinity") component = "clickhouse"
+      else if ($9 != "") component = $9
+      else if ($7 != "") component = $7
+      else component = $2
+      print "P|" $2 "|" $3 "|" $4 "|" $5 "|" component "|" $12
+      next
+    }
+    ours && ($1 == "I" || $1 == "C") { print }')
+  OTHER_POD_NAMES=$(printf '%s\n' "$listed" | awk -F'|' -v release="$RELEASE" '
+    $1 == "R" && !($6 == "oneuptime" || $8 == release || $10 == release "-postgresql-cnpg" || $11 == release "-clickhouse-altinity") { print $2 }')
+  ONEUPTIME_PODS_READ=yes
+}
+
+# Whether OneUptime's pods could be read: read the first time it is asked.
+oneuptime_pods_listed() {
+  if [ "$ONEUPTIME_PODS_READ" = no ]; then
+    read_oneuptime_pods
+  fi
+  [ "$ONEUPTIME_PODS_READ" = yes ]
+}
+
+# OneUptime's pods, a name a line.
+oneuptime_pod_names() {
+  printf '%s\n' "$ONEUPTIME_POD_LINES" | awk -F'|' '$1 == "P" { print $2 }'
+}
+
+# The components of OneUptime's pods, a name a line, each once (#12811):
+# from their app labels, so each probe, nginx and the datastores are among
+# them. Given a name, those it names: itself, or the components it starts
+# ("probe" names probe-one and probe-two).
+oneuptime_components() {
+  printf '%s\n' "$ONEUPTIME_POD_LINES" | awk -F'|' -v only="${1:-}" '
+    $1 == "P" && !seen[$6]++ && (only == "" || $6 == only || index($6, only "-") == 1) { print $6 }'
+}
+
+# The first pod of a component whose Ready condition is True, else the
+# first Running one, or empty: the pod first_ready_pod picks, of OneUptime's
+# pods as they were read.
+component_ready_pod() {
+  printf '%s\n' "$ONEUPTIME_POD_LINES" | awk -F'|' -v component="$1" '
+    $1 == "P" && $6 == component && $3 == "Running" {
+      if ($5 == "True") { print $2; ready = 1; exit }
+      if (running == "") running = $2
+    }
+    END { if (!ready && running != "") print running }'
+}
+
+# What kubectl printed of the namespace's pods (a table, kubectl top) without
+# the rows of pods that are not OneUptime's: its header and its own words
+# stay. A row starts with its pod's name.
+without_other_pods() {
+  awk -v others="$(printf '%s\n' "$OTHER_POD_NAMES" | tr '\n' ' ')" '
+    BEGIN { n = split(others, list, " "); for (i = 1; i <= n; i++) other[list[i]] = 1 }
+    !($1 in other)'
+}
+
 check_pod_health() {
   section "Pod health"
-  local all_pods
-  if ! all_pods=$(kc get pods -l appname=oneuptime -o wide 2>"$KUBE_ERR_FILE"); then
+  if ! oneuptime_pods_listed; then
     local why
     why=$(kube_error)
     why="${why:-kubectl gave no reason}"
@@ -598,22 +752,26 @@ check_pod_health() {
       "Run '$(kubectl_words) -n $NAMESPACE get pods' and fix what it says, then run this again."
     return
   fi
-  if [ -z "$all_pods" ]; then
+  if [ -z "$ONEUPTIME_POD_LINES" ]; then
     crit "No OneUptime pods found in namespace $NAMESPACE."
     add_finding "CRIT" "pods-missing" "cluster" \
-      "No pods found with label appname=oneuptime in namespace $NAMESPACE" \
+      "No pods found with label appname=oneuptime or app.kubernetes.io/instance=$RELEASE in namespace $NAMESPACE" \
       "Verify the helm release is installed: helm -n $NAMESPACE list"
     return
   fi
-  echo "$all_pods" | sed 's/^/    /'
+  local all_pods
+  if all_pods=$(kc get pods -o wide 2>/dev/null); then
+    printf '%s\n' "$all_pods" | without_other_pods | sed 's/^/    /'
+  else
+    oneuptime_pod_names | sed 's/^/    /'
+  fi
   read_events
 
   # Pending pods no node was found for. (One with a node waits for its init
   # containers, its image or its volumes: check_pod_signals says which.)
   local pending
-  pending=$(kc get pods -l appname=oneuptime \
-    --field-selector=status.phase=Pending,spec.nodeName= \
-    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{end}' 2>/dev/null)
+  pending=$(printf '%s\n' "$ONEUPTIME_POD_LINES" \
+    | awk -F'|' '$1 == "P" && $3 == "Pending" && $4 == "" { printf "%s ", $2 }')
   if [ -n "$pending" ]; then
     local scheduler
     scheduler=$(latest_event Pod "${pending%% *}" FailedScheduling)
@@ -774,7 +932,8 @@ latest_event() {
 
 # Every pod in the namespace, a line each (P), then one per init container
 # (I) and container (C), then its Ready condition (R). The namespace whole:
-# ClickHouse's pods and CloudNativePG's carry no appname label.
+# the ClickHouse pods of a release installed before #12813 carry no appname
+# label.
 POD_SIGNALS_JSONPATH='{range .items[*]}P|{.metadata.name}|{.status.phase}|{.status.reason}|{.spec.nodeName}|{.metadata.deletionTimestamp}|{.status.message}{"\n"}{range .status.initContainerStatuses[*]}I|{.name}|{.restartCount}|{.state.waiting.reason}|{.state.terminated.reason}|{.lastState.terminated.reason}|{.lastState.terminated.finishedAt}|{.lastState.terminated.exitCode}|{.state.waiting.message}{"\n"}{end}{range .status.containerStatuses[*]}C|{.name}|{.restartCount}|{.state.waiting.reason}|{.state.terminated.reason}|{.lastState.terminated.reason}|{.lastState.terminated.finishedAt}|{.lastState.terminated.exitCode}|{.state.waiting.message}{"\n"}{end}{range .status.conditions[?(@.type=="Ready")]}R|{.status}|{.lastTransitionTime}{"\n"}{end}{end}'
 
 # The nodes the namespace's pods run on, space-separated, as
@@ -1691,8 +1850,15 @@ EOF
 check_resources() {
   section "Resource usage"
 
+  # OneUptime's pods of the namespace's (#12813): -l appname=oneuptime
+  # alone leaves out the ClickHouse pods of a release installed before they
+  # carried that label. When the pods could not be read, that label's.
   local top_out
-  top_out=$(kc top pods -l appname=oneuptime --no-headers 2>&1)
+  if oneuptime_pods_listed; then
+    top_out=$(kc top pods --no-headers 2>&1 | without_other_pods)
+  else
+    top_out=$(kc top pods -l appname=oneuptime --no-headers 2>&1)
+  fi
   case "$top_out" in
     *"(Forbidden)"*)
       local why
@@ -2431,7 +2597,7 @@ check_storage() {
   # component|label selector|data path|the setting that sizes the volume.
   # The chart mounts Postgres' data at /var/lib/postgresql/data (this looked
   # at Bitnami's old /bitnami/postgresql, found nothing, and skipped it), and
-  # its ClickHouse pods carry app.kubernetes.io labels, not app=.
+  # its ClickHouse pods carry app.kubernetes.io labels (app= only since #12813).
   local mounts=(
     "postgresql|app=${RELEASE}-postgresql|/var/lib/postgresql/data|postgresql.primary.persistence.size"
     "postgresql|cnpg.io/cluster=${RELEASE}-postgresql-cnpg,cnpg.io/instanceRole=primary|/var/lib/postgresql/data|postgresOperator.cnpg.persistence.size"
@@ -2480,7 +2646,7 @@ check_storage() {
 }
 
 # ---------------------------------------------------------------------------
-# 7. Logs scan (app, worker, probe)
+# 7. Logs scan (a ready pod of each component)
 # ---------------------------------------------------------------------------
 
 # As it starts, a pod waits for PostgreSQL, Valkey and ClickHouse, and its log
@@ -2522,16 +2688,19 @@ check_logs() {
     not_allowed "read pod logs"
     return
   fi
-  local components="app worker critical-worker telemetry-writer ingest probe global-runner home"
+  # Each component of OneUptime's pods, from their app labels (#12811):
+  # nginx, ingest, the telemetry writer, the critical workers (#12914), each
+  # probe and the datastores too, where a list written here missed some and
+  # named one long gone.
+  if ! oneuptime_pods_listed; then
+    skipped "Not checked: OneUptime's pods could not be listed."
+    return
+  fi
+  local components comp
+  components=$(oneuptime_components)
   for comp in $components; do
     local pod
-    pod=$(first_ready_pod "app=${RELEASE}-${comp}")
-    if [ -z "$pod" ]; then
-      # Probes have suffixes — try a glob via grep on names.
-      pod=$(kc get pod -l appname=oneuptime \
-        -o jsonpath='{range .items[?(@.status.phase=="Running")]}{.metadata.name}{"\n"}{end}' \
-        2>/dev/null | grep -E "^${RELEASE}-${comp}" | head -n1)
-    fi
+    pod=$(component_ready_pod "$comp")
     [ -z "$pod" ] && continue
 
     # A log that could not be read is not a log without errors.
@@ -2581,6 +2750,161 @@ check_logs() {
       fi
     fi
   done
+}
+
+# ---------------------------------------------------------------------------
+# 7b. --logs: the errors every OneUptime pod logged (#12811)
+# ---------------------------------------------------------------------------
+
+# How many of each component's errors --logs shows: its last ones.
+LOGS_ERRORS_SHOWN=10
+
+# The errors of a container's log, as kubectl logs --timestamps prints it: a
+# line "N|<how many>", then the last LOGS_ERRORS_SHOWN of them, a line each,
+# "<time>|<who>|<line>": the time kubelet gave it to the nanosecond, to sort
+# by; $1, who logged it; and the line, after that time unless it starts with
+# a time of its own (OneUptime's, nginx's, PostgreSQL's, ClickHouse's), as
+# npm run doctor -- --logs shows a line. A line is an error when it says so
+# in the words crash_cause looks for (ERROR_WORDS), and is no stack frame. A
+# LOG_FORMAT=json line reads as its level, reference and message (#12829),
+# whose keys are no words of the line.
+log_errors_of() {
+  sed -E \
+    -e 's/^([^ ]+ )\{"time":"[^"]*","level":"([A-Z]+)",("service":"[^"]*",)?"message":"(([^"\\]|\\.)*)","reference":"([^"]*)".*$/\1\2 [ref \6] \4/' \
+    -e 's/^([^ ]+ )\{"time":"[^"]*","level":"([A-Z]+)",("service":"[^"]*",)?"message":"(([^"\\]|\\.)*)".*$/\1\2 \4/' \
+  | awk -v who="$1" -v most="$LOGS_ERRORS_SHOWN" '
+    BEGIN { most = most + 0 }
+    {
+      time = $1
+      text = substr($0, length(time) + 2)
+      if (text ~ /^[ \t]+at /) next
+      if ((" " tolower(text) " ") !~ /[^a-z0-9_](error|fatal|exception|panic|failed|unhandled)[^a-z0-9_]/) next
+      # kubelet leaves out the trailing zeros of a fraction of a second.
+      fraction = ""
+      if (substr(time, 20, 1) == ".") { fraction = substr(time, 21); sub(/[^0-9].*$/, "", fraction) }
+      key = substr(time, 1, 19) "." substr(fraction "000000000", 1, 9)
+      if (text !~ /^[0-9][0-9][0-9][0-9][^0-9][0-9][0-9][^0-9][0-9][0-9][T ][0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) {
+        if (substr(time, 11, 1) == "T") text = substr(time, 1, 10) " " substr(time, 12, 8) " UTC  " text
+        else text = time "  " text
+      }
+      count++
+      kept[count % most] = key "|" who "|" substr(text, 1, 300)
+    }
+    END {
+      print "N|" count + 0
+      for (i = (count > most ? count - most + 1 : 1); i <= count; i++) print kept[i % most]
+    }'
+}
+
+# What read_log_errors found of a component's containers: their errors, as
+# log_errors_of gives them without the count, and how many there were.
+LOG_ERRORS=""
+LOG_ERRORS_COUNT=0
+
+# Reads the errors of a container's log for --logs into LOG_ERRORS.
+# $1 = who logged it, as shown; $2 = pod; $3 = container; $4 = previous for
+# the run a restart replaced. Fails when Kubernetes refused it, said once.
+read_log_errors() {
+  local who="$1" pod="$2" container="$3" previous="${4:-}" errors count why failed=0
+  # Read as it comes, never held whole: a busy nginx logs hundreds of
+  # megabytes in a day. Under pipefail the pipe fails when kubectl does.
+  if [ "$previous" = previous ]; then
+    errors=$(kc logs "$pod" -c "$container" --previous --timestamps --since="$LOGS_SINCE" 2>"$KUBE_ERR_FILE" | log_errors_of "$who") || failed=$?
+  else
+    errors=$(kc logs "$pod" -c "$container" --timestamps --since="$LOGS_SINCE" 2>"$KUBE_ERR_FILE" | log_errors_of "$who") || failed=$?
+  fi
+  if [ "$failed" -ne 0 ]; then
+    if kube_refused; then
+      ACCESS_LOGS=no
+      refused_access "read pod logs" "get pods --subresource=log" "$LOGS_CHECKS" "$(kube_error)"
+      return 1
+    fi
+    why=$(kube_error)
+    # The kubelet keeps one run before the last, while the pod lives.
+    if [ "$previous" = previous ] && printf '%s' "$why" | grep -q 'not found'; then
+      return 0
+    fi
+    info "Could not read the log of $who: ${why:-kubectl gave no reason}"
+    return 0
+  fi
+  count=$(printf '%s\n' "$errors" | sed -n '1s/^N|//p')
+  LOG_ERRORS_COUNT=$((LOG_ERRORS_COUNT + ${count:-0}))
+  LOG_ERRORS=$(printf '%s\n%s' "$LOG_ERRORS" "$(printf '%s\n' "$errors" | sed '1d')")
+}
+
+# --logs: the errors each of OneUptime's pods logged in the window, of every
+# container (init containers too) and of the run a restart replaced, whose
+# log says why it stopped. The last LOGS_ERRORS_SHOWN of each component,
+# each line with its pod and its time, as npm run doctor -- --logs shows
+# each service's on Docker Compose.
+check_recent_errors() {
+  [ "$SHOW_LOGS" = 1 ] || return 0
+  local window
+  window=$(logs_window_words "$LOGS_SINCE")
+  section "Errors logged ${window}${LOGS_COMPONENT:+ by $LOGS_COMPONENT}"
+  if [ "$ACCESS_LOGS" = "no" ]; then
+    not_allowed "read pod logs"
+    return
+  fi
+  if ! oneuptime_pods_listed; then
+    skipped "Not read: OneUptime's pods could not be listed."
+    return
+  fi
+  local components
+  components=$(oneuptime_components "$LOGS_COMPONENT")
+  if [ -z "$components" ]; then
+    local known
+    known=$(oneuptime_components | tr '\n' ' ' | sed 's/ $//; s/ /, /g')
+    skipped "No OneUptime pod is of component $LOGS_COMPONENT. Its components: ${known:-none}."
+    add_finding "SKIP" "logs-component-unknown" "logs" \
+      "No OneUptime pod is of component $LOGS_COMPONENT, so no log was read" \
+      "Run it again with --component and one of: ${known:-none}."
+    return
+  fi
+  local comp containers pod container restarts waiting who pods_read
+  for comp in $components; do
+    LOG_ERRORS=""
+    LOG_ERRORS_COUNT=0
+    # Each container of the component's pods: pod|container|restarts|waiting
+    # reason|who, who being the pod for its first container, the pod and
+    # the container for an init container or another.
+    containers=$(printf '%s\n' "$ONEUPTIME_POD_LINES" | awk -F'|' -v component="$comp" '
+      $1 == "P" { ours = ($6 == component); pod = $2; first = 1; next }
+      !ours { next }
+      $1 == "C" && first { print pod "|" $2 "|" $3 "|" $4 "|" pod; first = 0; next }
+      $1 == "I" || $1 == "C" { print pod "|" $2 "|" $3 "|" $4 "|" pod "/" $2 }')
+    pods_read=$(printf '%s\n' "$containers" | cut -d '|' -f 1 | grep -v '^$' | sort -u | wc -l | tr -d ' ')
+    while IFS='|' read -r pod container restarts waiting who; do
+      [ -n "$container" ] || continue
+      # One that waits to start and never ran has no log yet. One that
+      # waits to start again (CrashLoopBackOff) shows its last run's.
+      if [ -z "$waiting" ] || [ "${restarts:-0}" != 0 ]; then
+        read_log_errors "$who" "$pod" "$container" || return
+      fi
+      # The run a restart replaced, while the container runs again.
+      if [ -z "$waiting" ] && [ "${restarts:-0}" != 0 ]; then
+        read_log_errors "$who (previous)" "$pod" "$container" previous || return
+      fi
+    done <<EOF
+$containers
+EOF
+    local pods_word="pods"
+    [ "$pods_read" = 1 ] && pods_word="pod"
+    if [ "$LOG_ERRORS_COUNT" -eq 0 ]; then
+      ok "$comp ($pods_read $pods_word): no errors"
+      continue
+    fi
+    if [ "$LOG_ERRORS_COUNT" -gt "$LOGS_ERRORS_SHOWN" ]; then
+      warn "$comp ($pods_read $pods_word): $LOG_ERRORS_COUNT errors, the last $LOGS_ERRORS_SHOWN:"
+    elif [ "$LOG_ERRORS_COUNT" -eq 1 ]; then
+      warn "$comp ($pods_read $pods_word): 1 error:"
+    else
+      warn "$comp ($pods_read $pods_word): $LOG_ERRORS_COUNT errors:"
+    fi
+    printf '%s\n' "$LOG_ERRORS" | grep -v '^$' | LC_ALL=C sort -t '|' -k 1,1 | tail -n "$LOGS_ERRORS_SHOWN" \
+      | awk -F'|' '{ print "      " $2 "  " substr($0, length($1) + length($2) + 3) }'
+  done
+  note "To read the logs whole: $(kubectl_words) logs -n $NAMESPACE -l appname=oneuptime --all-containers --prefix --timestamps --since=$LOGS_SINCE --tail=-1"
 }
 
 # ---------------------------------------------------------------------------
@@ -3448,6 +3772,71 @@ check_chart_findings() {
 }
 
 # ---------------------------------------------------------------------------
+# 10c. Settings whose default changed (#12836)
+#
+# The chart's values.yaml set telemetryWaitForAsyncInsert to false from
+# 11.6.0, and 18.1.0 changed it to true. A values file copied from an older
+# chart keeps false through every upgrade, as if someone had chosen it:
+# OneUptime then acknowledges telemetry, audit log entries and metrics before
+# ClickHouse has stored them, and a write ClickHouse refuses, or holds when it
+# stops, is lost. OneUptime's own checks say so (Telemetry writes, the
+# finding telemetry-fire-and-forget) when they run; read here from the
+# environment the chart gives OneUptime's pods, it is said when they cannot
+# too, as npm run doctor says it of config.env
+# (Scripts/Install/ChangedDefaults.js).
+# ---------------------------------------------------------------------------
+
+check_changed_defaults() {
+  section "Settings whose default changed"
+  local listed why
+  if ! listed=$(kc get pods -l appname=oneuptime \
+    -o jsonpath='{range .items[*]}{.metadata.name}{range .spec.containers[*]}{"|"}{.env[?(@.name=="TELEMETRY_WAIT_FOR_ASYNC_INSERT")].value}{end}{"\n"}{end}' \
+    2>"$KUBE_ERR_FILE"); then
+    why=$(kube_error)
+    why="${why:-kubectl gave no reason}"
+    skipped "Could not read OneUptime's pods ($why), so their settings were not checked."
+    add_finding "SKIP" "telemetry-writes-unchecked" "Telemetry writes" \
+      "Could not read OneUptime's pods ($why), so whether they acknowledge telemetry before ClickHouse has stored it was not checked" \
+      "Run '$(kubectl_words) -n $NAMESPACE get pods -l appname=oneuptime' and fix what it says, then run this again."
+    return
+  fi
+  # A line a pod: its name, then each container's value, the last of two
+  # being the one it runs with (extraEnv). Off as OneUptime reads it
+  # (AnalyticsDatabaseService): false or 0, in any case.
+  local off value
+  off=$(printf '%s\n' "$listed" | awk -F'|' '
+    {
+      for (i = 2; i <= NF; i++) {
+        n = split($i, values, " ")
+        if (n > 0 && (tolower(values[n]) == "false" || values[n] == "0")) { count++; if (value == "") value = values[n]; break }
+      }
+    }
+    END { if (count) print count "|" value }')
+  if [ -z "$off" ]; then
+    ok "telemetryWaitForAsyncInsert: OneUptime acknowledges telemetry once ClickHouse has stored it"
+    return
+  fi
+  value="${off#*|}"
+  off="${off%%|*}"
+  local pods_word="pods run"
+  [ "$off" = 1 ] && pods_word="pod runs"
+  local said=0 f
+  for f in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
+    case "$f" in
+      "WARN|Telemetry writes|"*|"CRIT|Telemetry writes|"*) said=1 ;;
+    esac
+  done
+  if [ "$said" = 1 ]; then
+    info "telemetryWaitForAsyncInsert is false, the chart's default before 18.1.0: $off of OneUptime's $pods_word with TELEMETRY_WAIT_FOR_ASYNC_INSERT=$value, as OneUptime's own checks said above (Telemetry writes)."
+    return
+  fi
+  warn "telemetryWaitForAsyncInsert is false, the chart's default before 18.1.0: $off of OneUptime's $pods_word with TELEMETRY_WAIT_FOR_ASYNC_INSERT=$value, so OneUptime acknowledges telemetry before ClickHouse has stored it."
+  add_finding "WARN" "telemetry-fire-and-forget" "Telemetry writes" \
+    "telemetryWaitForAsyncInsert is false, the chart's default before 18.1.0 ($off of OneUptime's $pods_word with TELEMETRY_WAIT_FOR_ASYNC_INSERT=$value), so OneUptime acknowledges telemetry, audit log entries and metrics before ClickHouse has stored them: a write ClickHouse refuses, or holds when it stops, is lost" \
+    "Set telemetryWaitForAsyncInsert to true in your Helm values, or remove it (true is the default since 18.1.0), and run helm upgrade, so each write is acknowledged once ClickHouse has stored it. https://oneuptime.com/docs/installation/upgrading#settings-whose-default-changed"
+}
+
+# ---------------------------------------------------------------------------
 # 11. The address people open, and its certificate (#7051)
 #
 # What `npm run doctor` checks from a Docker Compose host, from both sides of
@@ -4162,12 +4551,14 @@ check_chart_findings
 check_server_findings
 check_external_address
 check_images
+check_changed_defaults
 check_resources
 check_postgres
 check_clickhouse
 check_valkey
 check_storage
 check_logs
+check_recent_errors
 check_autoscaling
 check_gateway_address
 check_routing

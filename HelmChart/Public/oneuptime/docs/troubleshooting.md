@@ -135,6 +135,15 @@ set back. To start them with the key they have anyway, set
 `ALLOW_ENCRYPTION_SECRET_MISMATCH` to `"true"` in the chart's `extraEnv`; see
 [Secrets](https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database).
 
+A values file copied from the chart before 18.1.0 holds
+`telemetryWaitForAsyncInsert: false`, the chart's default then: OneUptime
+acknowledges telemetry, audit log entries and metrics before ClickHouse has
+stored them, so a write ClickHouse refuses is lost. The script reads the
+setting from the environment of OneUptime's pods and warns, when OneUptime's
+own checks cannot run too. Set it to `true`, or remove it, and run
+`helm upgrade`; see
+[Settings whose default changed](https://oneuptime.com/docs/installation/upgrading#settings-whose-default-changed).
+
 Then it checks the address people open, the `host` in your values, as the
 doctor does on Docker Compose:
 
@@ -242,7 +251,7 @@ queue: `Queue worker for <queue> stopped taking jobs`.
 ## Run it
 
 ```console
-curl -sLO https://raw.githubusercontent.com/OneUptime/oneuptime/main/HelmChart/Public/diagnose.sh
+curl -fsSL https://oneuptime.example.com/install/diagnose -o diagnose.sh
 chmod +x diagnose.sh
 
 # Auto-detects namespace and helm release name
@@ -251,6 +260,14 @@ chmod +x diagnose.sh
 # Or specify them explicitly
 ./diagnose.sh --namespace my-namespace --release my-oneuptime
 ```
+
+Every OneUptime serves the `diagnose.sh` of its own release at
+`/install/diagnose`: put the address you open OneUptime at in place of
+`https://oneuptime.example.com`. `helm install` and `helm upgrade` print the
+commands for your release. While OneUptime does not answer, download it from
+`https://oneuptime.com/install/diagnose` instead, the latest release's, which
+checks earlier releases too. Inside an air gap, the folder `air-gap.sh save`
+writes holds it.
 
 It needs `kubectl`, with access to the cluster, and bash 3.2 or later: the
 `/bin/bash` that comes with macOS runs it, and so does the bash of CentOS 7
@@ -387,6 +404,42 @@ directory. Attach this file to support tickets at
 [oneuptime.com/support](https://oneuptime.com/support) so we can help diagnose
 faster.
 
+## Errors in the logs
+
+With `--logs` the report also shows the errors each of OneUptime's pods
+logged in the last hour, as `npm run doctor -- --logs` does on Docker
+Compose: nginx, the app, the workers, ingest, the telemetry writer, the
+probes, PostgreSQL, ClickHouse, Valkey and the migrate Job. It reads every
+replica and every container, init containers too, and for a container that
+restarted, the run before the restart, whose log says why it stopped. Each
+line starts with its pod and its time, and each component shows its last 10
+errors and how many there were:
+
+```console
+./diagnose.sh --logs                     # the last hour
+./diagnose.sh --logs --since 6h          # the last 6 hours (90m, 2d)
+./diagnose.sh --logs --component nginx   # nginx's pods only
+```
+
+A component is what a pod's `app` label names after the release name:
+`app`, `nginx`, `clickhouse`, `migrate`, `probe-one`; `--component probe`
+reads every probe. A line is an error when it says error, fatal, exception,
+panic, failed or unhandled, the words the doctor looks for; a stack trace's
+frames are left out.
+
+Without the script, kubectl reads the same logs, as every pod of OneUptime
+carries the label `appname=oneuptime`:
+
+```console
+kubectl logs -n <namespace> -l appname=oneuptime --all-containers --prefix --timestamps --since=1h --tail=-1 --ignore-errors \
+  | grep -iwE 'error|fatal|exception|panic|failed|unhandled'
+```
+
+With a label, kubectl reads only the last 10 lines of each log unless
+`--tail=-1` says otherwise, and stops at the first pod still starting unless
+`--ignore-errors` says otherwise. The run before a pod's last restart:
+`kubectl logs <pod> -n <namespace> --previous`.
+
 ## Exit codes
 
 It exits the way `npm run doctor` does on Docker Compose, so a pipeline, a
@@ -438,6 +491,7 @@ With either, the report file is written only when `--output` names one.
 ./diagnose.sh --no-color          # plain text (for piping/logging)
 ./diagnose.sh --output report.txt # custom report file path to send to OneUptime support
 ./diagnose.sh --context staging   # check the cluster of another kubectl context
+./diagnose.sh --logs              # and the errors each pod logged (--since, --component)
 ./diagnose.sh --exit-zero         # exit 0 whatever it finds
 ./diagnose.sh --json              # the run as one JSON document
 ./diagnose.sh --quiet             # nothing when all is well
