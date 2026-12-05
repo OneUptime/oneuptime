@@ -3187,8 +3187,27 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     );
 
     expect(collision[0].level).toBe("fix");
-    expect(collision[0].fix).toContain("PROBE_SYSLOG_RECEIVER_ENABLED=false");
-    expect(collision[0].fix).toContain("PROBE_NETFLOW_RECEIVER_ENABLED=false");
+    expect(collision[0].fix).toContain(
+      "GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED=false",
+    );
+    expect(collision[0].fix).toContain(
+      "GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED=false",
+    );
+
+    // Every config.env setting Doctor's probe-port hint names must be mapped
+    // in docker-compose.base.yml and documented in config.example.env (#12979).
+    const composeBase = fs.readFileSync(
+      path.join(REPO_ROOT, "docker-compose.base.yml"),
+      "utf8",
+    );
+    const namedSettings = [
+      ...new Set(collision[0].fix.match(/GLOBAL_PROBE_1_[A-Z0-9_]+/g) || []),
+    ];
+    expect(namedSettings.length).toBeGreaterThanOrEqual(2);
+    for (const setting of namedSettings) {
+      expect(composeBase).toContain(`\${${setting}`);
+      expect(TEMPLATE).toContain(`${setting}=`);
+    }
   });
 
   /*
