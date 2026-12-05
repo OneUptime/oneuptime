@@ -183,7 +183,8 @@ const appPod = (cluster) => {
  * A cluster in trouble, so that the checks of the pods' containers take
  * their branches (#12812, #12814): an app replica crash-looping on
  * PostgreSQL's password, its previous run's log read, listed before a
- * healthy one; the worker held by an init container; ClickHouse
+ * healthy one, and on the next release's image (#12822); the worker held
+ * by an init container; ClickHouse
  * OOM-killed; the probe Running and not Ready; an evicted pod, and one no
  * node was found for; the node under DiskPressure; and a claim Pending.
  * With events to quote, as kubelet and the scheduler write them.
@@ -198,6 +199,7 @@ const clusterInTrouble = () => {
     readySince: ago(HOUR),
     containers: [
       status("oneuptime-app", {
+        image: "oneuptime/app:18.4.1",
         state: waiting("CrashLoopBackOff", "back-off 2m40s"),
         lastState: terminated("Error", 1, ago(3 * MINUTE)),
         restartCount: 4,
@@ -325,6 +327,7 @@ const expectTheTroubledRun = (result, cluster, bashVersion) => {
     "CRIT storage",
     "WARN pods",
     "WARN node/node-1",
+    "WARN images",
     "WARN postgresql",
   ]);
   expect(result.findings[1].message).toContain(

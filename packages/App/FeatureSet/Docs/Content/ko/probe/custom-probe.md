@@ -55,24 +55,26 @@ sequenceDiagram
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
-  -d oneuptime/probe:release
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 
 그런 다음 `docker compose up -d`(으)로 시작합니다.
@@ -100,7 +102,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
               valueFrom:
@@ -146,6 +148,10 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 호스트 네트워킹(`--network host`, `network_mode: host`)을 쓰면 프로브가 IPv6를 포함한 호스트 자체의 네트워크를 사용합니다. 호스트 네트워킹 없이 실행하기 전에 [IPv6 대상 모니터링](#ipv6-대상-모니터링)을 읽어 보세요.
 
+Each setup starts the probe again after it crashes and after its host restarts: Docker and Docker Compose with the `unless-stopped` restart policy, which the install script sets too, and Kubernetes with its Deployment. A probe started with an older command, without `--restart`, stays stopped after a reboot: give it the policy with `docker update --restart unless-stopped oneuptime-probe`.
+
+Each setup starts the probe from the image of the release this OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, as the install script and the command on the probe's page do, so the probe runs every check OneUptime hands it. These docs name the release of the OneUptime that serves them: on a self-hosted OneUptime, open them there, or copy the command from the probe's page.
+
 위의 Kubernetes Deployment나 브리지 네트워크의 Docker처럼 호스트 네트워크를 쓰지 않으면, 프로브의 검사는 호스트 자체의 주소로 머신을 나가지만 프로브는 컨테이너 안에서 그 주소를 볼 수 없습니다. `PROBE_HOST_IP_ADDRESSES`로 그 주소를 알려 주면 [보안 이벤트](/docs/telemetry/security-events)가 프로브의 폴링, 검색, 모니터 검사를 프로브 자신의 작업으로 알아봅니다. Kubernetes Deployment는 듀얼 스택 노드의 두 주소를 모두 담은 `status.hostIPs`에서 값을 가져옵니다. 1.29보다 오래된 Kubernetes에서는 `status.hostIP`를 사용하세요. Docker 브리지 네트워크에서는 `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`처럼 호스트의 주소를 직접 지정하세요.
 
 The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kubernetes gives the probe a variable for every Service in its namespace, and one called `redis`, `database` or `clickhouse` gives it a value such as `REDIS_PORT=tcp://10.96.12.7:6379` under the name of a OneUptime setting: the probe ignores it and says so in its log. With its 2Gi memory limit, the probe runs one synthetic check at a time: [Synthetic Monitor](/docs/monitor/synthetic-monitor) says what more checks at once need. Kubernetes restarts the probe when `/status/live` stops answering, and counts it ready once `/status/ready` says it has connected to OneUptime.
@@ -170,30 +176,43 @@ The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kuber
 
 ## 프로브 업데이트
 
-프로브는 시작할 때 사용한 이미지의 버전으로 실행됩니다. 업데이트하려면 같은 프로브 ID와 키로 더 새로운 이미지에서 프로브를 다시 시작하세요. `oneuptime/probe:release` 이미지는 항상 최신 버전입니다.
+A probe runs the release of the image it was started from. To update it, start it again with the same probe ID and key from the image of the release OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. The `oneuptime/probe:release` image is always the newest release, which can be newer than a self-hosted OneUptime.
 
 :::tabs
 @tab Docker
 ```bash
-docker pull oneuptime/probe:release
+docker pull oneuptime/probe:{{PROBE_IMAGE_TAG}}
 docker rm -f oneuptime-probe
 ```
 
 그런 다음 [프로브 실행](#프로브-실행)의 명령을 다시 실행하세요.
 @tab Docker Compose
+
+Set the probe's `image` in `docker-compose.yml` to `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, then:
+
 ```bash
 docker compose pull oneuptime-probe
 docker compose up -d oneuptime-probe
 ```
 @tab Kubernetes
 ```bash
-kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<version>
+kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
-`<version>`을 `17.1.0`처럼 실행할 버전으로 바꾸고, 같은 이미지를 `oneuptime-probe.yaml`에도 적으세요. 그래야 파일을 다시 적용해도 그 이미지가 유지됩니다.
+Write the same image in `oneuptime-probe.yaml`, so that applying the file again keeps it.
+@tab install.sh
+```bash
+./oneuptime-probe/update.sh
+```
+
+`update.sh` is in the probe's folder, `./oneuptime-probe` unless you set `ONEUPTIME_PROBE_DIR`. It asks OneUptime which release it runs, starts the probe from that release's image and writes the release into the probe's `.env`. When OneUptime cannot be reached, it changes nothing and says so. For a probe installed before the install script wrote `update.sh`, run `install.sh` again with the same ID and key.
+
+To keep the probe on OneUptime's release with nobody running `update.sh`, set `ONEUPTIME_PROBE_DAILY_UPDATE=true` when you run `install.sh`: it adds `update.sh` to the crontab of the user who runs it, once a day.
 :::
 
 프로브 페이지의 **프로브 상태** 에 실행 중인 버전이 표시됩니다. 17.1.0보다 오래된 프로브는 [일회용 코드 시크릿](/docs/monitor/monitor-secrets#일회용-코드로-로그인)의 코드를 만들 수 없습니다. 프로브 페이지가 이를 알려 주며, 프로브가 검사하는 모니터의 양식도 마찬가지입니다. JSON 배열, 단일 값 또는 텍스트인 API 모니터의 요청 본문을 보내기에는 너무 오래된 프로브도 마찬가지입니다.
+
+A probe on a later release than OneUptime, such as one started from `oneuptime/probe:release` before a self-hosted OneUptime was upgraded to it, says so on its page too, with the image of OneUptime's release to start it from.
 
 프로브가 OneUptime보다 메이저 릴리스 하나 이상 뒤처지면, 소유자에게 프로브에 없는 기능과 이 섹션 링크가 한 번 알려집니다. 소유자가 없는 프로브는 프로젝트 소유자에게 알립니다. 다시 알림을 받는 것은 더 나중 메이저 릴리스에 뒤처지거나, 업데이트한 뒤 다시 뒤처질 때뿐입니다. 받는 방법은 각자 **사용자 설정 → 알림 설정**의 **프로브가 메이저 릴리스 하나 뒤처짐**에서 고르며, 처음에는 이메일로 받습니다. 마이너 릴리스만 뒤처진 프로브는 해당 페이지에 그렇게 표시될 뿐 아무에게도 알리지 않습니다.
 
@@ -227,30 +246,32 @@ OneUptime은 프로브가 체크인하는 주소도 OneUptime에 보이는 그�
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
   -e HTTP_PROXY_URL=http://proxy.example.com:8080 \
   -e HTTPS_PROXY_URL=http://proxy.example.com:8080 \
   -e NO_PROXY=localhost,.internal.example.com \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
       - HTTP_PROXY_URL=http://proxy.example.com:8080
       - HTTPS_PROXY_URL=http://proxy.example.com:8080
       - NO_PROXY=localhost,.internal.example.com
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml title="oneuptime-probe.yaml"
@@ -270,7 +291,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
               valueFrom:
@@ -361,7 +382,7 @@ This probe cannot send IPv6 traffic (ping6: connect: Cannot assign requested add
 
 ```bash
 docker network create --ipv6 oneuptime-probe-ipv6
-docker run --name oneuptime-probe --network oneuptime-probe-ipv6 -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:release
+docker run --name oneuptime-probe --network oneuptime-probe-ipv6 --restart unless-stopped -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
 Docker Engine 27 이상은 네트워크에 쓸 IPv6 서브넷을 고르고, 프로브의 나가는 IPv6를 호스트 주소 뒤로 마스커레이드합니다. 그보다 오래된 버전에는 명시적인 IPv6 서브넷(예: `docker network create --ipv6 --subnet fd00:0:0:1::/64 oneuptime-probe-ipv6`)과 `/etc/docker/daemon.json`의 `"ip6tables": true` 및 `"experimental": true`가 필요합니다. Docker Compose에서는 `network_mode: host`를 제거하고 프로브의 네트워크에 `enable_ipv6: true`를 설정합니다.
@@ -545,9 +566,17 @@ When more than one probe checks the same monitors, OneUptime also names a probe 
 ### 그 밖의 문제
 
 :::details 프로브가 시작하자마자 멈춥니다
-로그에 무엇이 빠졌는지 나옵니다: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` 또는 `PROBE_ID is not set`. 세 가지가 모두 설정되어 있는데 ID와 키가 어떤 프로브와도 맞지 않으면, 프로브는 30초 간격으로 10번 시도한 뒤 `Unable to register probe after 10 attempts`와 함께 멈춥니다. **ID 및 키 표시** 로 ID와 키를 다시 복사하세요.
+Its log names what is missing: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`, or `PROBE_ID is not set`. When all three are set but the ID and key do not match a probe, OneUptime refuses them and the probe stops at once, with OneUptime's answer in its log: `No probe has this ID and key`. Copy the ID and key again with **Show ID and Key**.
 
 When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
+:::
+
+:::details The probe started while OneUptime could not be reached
+It keeps trying, and connects as soon as OneUptime answers: 30 seconds after the first failure, then twice as long after each one, up to every 5 minutes. Each failure is logged with what went wrong and when the probe tries again, starting `Failed to register probe`. Until it connects, `/status/ready` answers that it is not registered yet.
+:::
+
+:::details The probe is Disconnected after its host restarted
+It was started without a restart policy, so it stayed stopped. Start it with `docker start oneuptime-probe`, then give it the policy with `docker update --restart unless-stopped oneuptime-probe`, so that it starts by itself after the next restart.
 :::
 
 :::details 누군가 키를 재설정하기 전까지는 프로브가 작동했습니다

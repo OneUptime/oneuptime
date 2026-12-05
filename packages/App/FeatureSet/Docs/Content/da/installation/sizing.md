@@ -72,6 +72,8 @@ En flåde på **10 clustere**, hver med cirka 10 noder og 100 pods, der logger p
 
 Lageret vokser **lineært med opbevaringen**: Et vindue på 90 dage koster cirka tre gange så meget som et på 30.
 
+Once the server runs, **Admin Dashboard → OneUptime-tilstand → Kapacitet** shows how full ClickHouse's disk is, its last 30 days and when it fills, and the master admins get an email at 80%, or once it is forecast to fill within 14 days, and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+
 ### Hukommelse og disktype
 
 - **Brug NVMe eller SSD.** Telemetri er skrivetung med udbrud af aggregeringslæsninger; ClickHouse har det svært på roterende diske.

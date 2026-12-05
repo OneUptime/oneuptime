@@ -55,24 +55,26 @@ sequenceDiagram
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
-  -d oneuptime/probe:release
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 
 その後、 `docker compose up -d` で起動します。
@@ -100,7 +102,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
               valueFrom:
@@ -146,6 +148,10 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 ホストネットワーク (`--network host`、 `network_mode: host`) を使うと、プローブはホスト自身のネットワークを IPv6 も含めて使えます。ホストネットワークなしで実行する前に、 [IPv6 の宛先を監視する](#ipv6-の宛先を監視する) をお読みください。
 
+Each setup starts the probe again after it crashes and after its host restarts: Docker and Docker Compose with the `unless-stopped` restart policy, which the install script sets too, and Kubernetes with its Deployment. A probe started with an older command, without `--restart`, stays stopped after a reboot: give it the policy with `docker update --restart unless-stopped oneuptime-probe`.
+
+Each setup starts the probe from the image of the release this OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, as the install script and the command on the probe's page do, so the probe runs every check OneUptime hands it. These docs name the release of the OneUptime that serves them: on a self-hosted OneUptime, open them there, or copy the command from the probe's page.
+
 ホストのネットワークを使わない場合 (上の Kubernetes の Deployment や、Docker のブリッジネットワーク) 、プローブのチェックはホスト自身のアドレスからマシンを出ていきますが、プローブはコンテナーの中からそのアドレスを見られません。 `PROBE_HOST_IP_ADDRESSES` でそのアドレスを伝えると、 [セキュリティイベント](/docs/telemetry/security-events) はプローブのポーリング、検出、モニターチェックをプローブ自身の作業と見分けます。Kubernetes の Deployment では、デュアルスタックのノードの両方のアドレスを持つ `status.hostIPs` から設定します。1.29 より前の Kubernetes では `status.hostIP` を使います。Docker のブリッジネットワークでは、 `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20` のようにホストのアドレスを自分で指定します。
 
 The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kubernetes gives the probe a variable for every Service in its namespace, and one called `redis`, `database` or `clickhouse` gives it a value such as `REDIS_PORT=tcp://10.96.12.7:6379` under the name of a OneUptime setting: the probe ignores it and says so in its log. With its 2Gi memory limit, the probe runs one synthetic check at a time: [Synthetic Monitor](/docs/monitor/synthetic-monitor) says what more checks at once need. Kubernetes restarts the probe when `/status/live` stops answering, and counts it ready once `/status/ready` says it has connected to OneUptime.
@@ -170,30 +176,43 @@ The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kuber
 
 ## プローブを更新する
 
-プローブは、起動元のイメージのバージョンで動きます。更新するには、同じプローブ ID とキーで、より新しいイメージからプローブを起動し直します。 `oneuptime/probe:release` イメージは常に最新のバージョンです。
+A probe runs the release of the image it was started from. To update it, start it again with the same probe ID and key from the image of the release OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. The `oneuptime/probe:release` image is always the newest release, which can be newer than a self-hosted OneUptime.
 
 :::tabs
 @tab Docker
 ```bash
-docker pull oneuptime/probe:release
+docker pull oneuptime/probe:{{PROBE_IMAGE_TAG}}
 docker rm -f oneuptime-probe
 ```
 
 その後、 [プローブを実行する](#プローブを実行する) のコマンドをもう一度実行します。
 @tab Docker Compose
+
+Set the probe's `image` in `docker-compose.yml` to `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, then:
+
 ```bash
 docker compose pull oneuptime-probe
 docker compose up -d oneuptime-probe
 ```
 @tab Kubernetes
 ```bash
-kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<version>
+kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
-`<version>` は `17.1.0` のように実行するバージョンに置き換え、同じイメージを `oneuptime-probe.yaml` にも書いてください。そうすれば、ファイルをもう一度適用してもそのイメージのままです。
+Write the same image in `oneuptime-probe.yaml`, so that applying the file again keeps it.
+@tab install.sh
+```bash
+./oneuptime-probe/update.sh
+```
+
+`update.sh` is in the probe's folder, `./oneuptime-probe` unless you set `ONEUPTIME_PROBE_DIR`. It asks OneUptime which release it runs, starts the probe from that release's image and writes the release into the probe's `.env`. When OneUptime cannot be reached, it changes nothing and says so. For a probe installed before the install script wrote `update.sh`, run `install.sh` again with the same ID and key.
+
+To keep the probe on OneUptime's release with nobody running `update.sh`, set `ONEUPTIME_PROBE_DAILY_UPDATE=true` when you run `install.sh`: it adds `update.sh` to the crontab of the user who runs it, once a day.
 :::
 
 プローブのページの **プローブステータス** に、実行中のバージョンが表示されます。17.1.0 より古いプローブは [ワンタイムコードのシークレット](/docs/monitor/monitor-secrets#ワンタイムコードでサインインする) のコードを作れません。そのことはプローブのページに表示され、プローブがチェックするモニターのフォームにも表示されます。JSON の配列、単一の値、またはテキストである API モニターのリクエストボディを送るには古すぎるプローブも同じです。
+
+A probe on a later release than OneUptime, such as one started from `oneuptime/probe:release` before a self-hosted OneUptime was upgraded to it, says so on its page too, with the image of OneUptime's release to start it from.
 
 プローブが OneUptime よりメジャーリリース 1 つ以上遅れると、その所有者に 1 回だけ、足りないものとこのセクションへのリンクが通知されます。所有者のいないプローブはプロジェクト所有者に通知します。再び通知されるのは、より新しいメジャーリリースに遅れたとき、または更新後に再び遅れたときだけです。受け取り方は各自が **ユーザー設定 → 通知設定** の **プローブがメジャーリリース 1 つ分遅れている** で選びます。最初はメールです。マイナーリリースだけ遅れているプローブは、そのページにそう表示され、誰にも通知されません。
 
@@ -227,30 +246,32 @@ OneUptime は、プローブのチェックイン元のアドレスも OneUptime
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
   -e HTTP_PROXY_URL=http://proxy.example.com:8080 \
   -e HTTPS_PROXY_URL=http://proxy.example.com:8080 \
   -e NO_PROXY=localhost,.internal.example.com \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
       - HTTP_PROXY_URL=http://proxy.example.com:8080
       - HTTPS_PROXY_URL=http://proxy.example.com:8080
       - NO_PROXY=localhost,.internal.example.com
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml title="oneuptime-probe.yaml"
@@ -270,7 +291,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
               valueFrom:
@@ -361,7 +382,7 @@ This probe cannot send IPv6 traffic (ping6: connect: Cannot assign requested add
 
 ```bash
 docker network create --ipv6 oneuptime-probe-ipv6
-docker run --name oneuptime-probe --network oneuptime-probe-ipv6 -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:release
+docker run --name oneuptime-probe --network oneuptime-probe-ipv6 --restart unless-stopped -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
 Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選び、プローブの外向きの IPv6 をホストのアドレスの背後でマスカレードします。それより古いバージョンでは、明示的な IPv6 サブネット (例: `docker network create --ipv6 --subnet fd00:0:0:1::/64 oneuptime-probe-ipv6`) と、 `/etc/docker/daemon.json` の `"ip6tables": true` と `"experimental": true` が必要です。Docker Compose では、 `network_mode: host` を外し、プローブのネットワークに `enable_ipv6: true` を設定します。
@@ -545,9 +566,17 @@ When more than one probe checks the same monitors, OneUptime also names a probe 
 ### その他の問題
 
 :::details プローブが起動直後に停止する
-ログに足りないものが示されます: `PROBE_KEY is not set`、 `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`、または `PROBE_ID is not set`。3 つとも設定されていても ID とキーがどのプローブとも一致しない場合、プローブは 30 秒間隔で 10 回試してから、 `Unable to register probe after 10 attempts` で停止します。 **ID とキーを表示** で ID とキーをもう一度コピーしてください。
+Its log names what is missing: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`, or `PROBE_ID is not set`. When all three are set but the ID and key do not match a probe, OneUptime refuses them and the probe stops at once, with OneUptime's answer in its log: `No probe has this ID and key`. Copy the ID and key again with **Show ID and Key**.
 
 When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
+:::
+
+:::details The probe started while OneUptime could not be reached
+It keeps trying, and connects as soon as OneUptime answers: 30 seconds after the first failure, then twice as long after each one, up to every 5 minutes. Each failure is logged with what went wrong and when the probe tries again, starting `Failed to register probe`. Until it connects, `/status/ready` answers that it is not registered yet.
+:::
+
+:::details The probe is Disconnected after its host restarted
+It was started without a restart policy, so it stayed stopped. Start it with `docker start oneuptime-probe`, then give it the policy with `docker update --restart unless-stopped oneuptime-probe`, so that it starts by itself after the next restart.
 :::
 
 :::details 誰かがキーをリセットするまでプローブは動いていた

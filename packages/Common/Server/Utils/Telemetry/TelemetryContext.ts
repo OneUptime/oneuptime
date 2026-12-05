@@ -1,4 +1,4 @@
-import { DisableTelemetry } from "../../EnvironmentConfig";
+import SelfMonitoringState from "./SelfMonitoringState";
 import { AsyncLocalStorage } from "async_hooks";
 
 export type TelemetryContextAttributeValue =
@@ -94,7 +94,7 @@ export default class TelemetryContext {
     attributes: TelemetryContextAttributes,
     fn: () => T,
   ): T {
-    if (DisableTelemetry) {
+    if (SelfMonitoringState.isTelemetryDisabled()) {
       return this.runWithRequestIdOnly(attributes, fn, { isolated: false });
     }
 
@@ -121,7 +121,7 @@ export default class TelemetryContext {
     attributes: TelemetryContextAttributes,
     fn: () => T,
   ): T {
-    if (DisableTelemetry) {
+    if (SelfMonitoringState.isTelemetryDisabled()) {
       return this.runWithRequestIdOnly(attributes, fn, { isolated: true });
     }
 
@@ -166,7 +166,7 @@ export default class TelemetryContext {
    * disabled, so it is always safe to call.
    */
   public static setAttributes(attributes: TelemetryContextAttributes): void {
-    if (DisableTelemetry) {
+    if (SelfMonitoringState.isTelemetryDisabled()) {
       return;
     }
 

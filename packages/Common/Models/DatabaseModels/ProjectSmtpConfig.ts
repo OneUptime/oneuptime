@@ -1310,7 +1310,7 @@ export default class ProjectSmtpConfig extends BaseModel {
     type: TableColumnType.Boolean,
     title: "Failing Notice Sent to Owners",
     description:
-      "Whether the project's owners were emailed that this SMTP config stopped sending, since it last worked.",
+      "Whether the Project Owners were emailed that this SMTP config stopped sending, since it last worked.",
     defaultValue: false,
   })
   @Column({

@@ -978,7 +978,7 @@ Il ricevitore è attivo per impostazione predefinita e ascolta su UDP 162. Confi
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Quanti trap inoltra al minuto prima di scartare il resto. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | L'ID del motore SNMPv3 della sonda, in esadecimale (da 5 a 32 ottetti). Impostalo solo per mantenere l'ID del motore di un ricevitore che questa sonda sostituisce. | Ricavato dall'ID della sonda |
 
-Se la sonda gira in Docker, pubblica la porta UDP perché i trap possano raggiungerla:
+With host networking, which every setup on the [Custom Probes](/docs/probe/custom-probe) page uses, the probe takes traps at the host's own address. Without it, publish the UDP port so traps can reach it:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe

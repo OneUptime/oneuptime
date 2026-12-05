@@ -13,9 +13,11 @@ import ServerSendingStatusUtil, {
   ServerSendingState,
 } from "../ServerSending/ServerSendingStatus";
 import { SERVER_SETUP_UNDELIVERED_WORDS } from "./ServerSetupUndeliveredWords";
+import { SERVER_SETUP_CREDENTIALS_WORDS } from "./ServerSetupCredentialsWords";
 import ServerSetUpProblem, {
   ServerSetUpProblemWords,
 } from "../ServerSending/ServerSetUpProblem";
+import { readMasterAdminEmails } from "./MasterAdminTwoFactor";
 import WorkspaceAppHealthUtil, {
   WORKSPACE_APP_GUIDES,
   WORKSPACE_APPS_TITLE,
@@ -23,6 +25,9 @@ import WorkspaceAppHealthUtil, {
   WorkspaceAppState,
   WorkspaceAppStatus,
 } from "../Workspace/WorkspaceAppHealth";
+import GlobalRunnerHeartbeatsUtil, {
+  GlobalRunnerHeartbeats,
+} from "../Runner/GlobalRunnerHeartbeats";
 
 /*
  * WHAT A NEW SELF-HOSTED SERVER NEEDS, AND WHERE EACH STANDS.
@@ -36,8 +41,9 @@ import WorkspaceAppHealthUtil, {
  *   - required:    email, HTTPS, who can sign up;
  *   - recommended: SMS and calls, a probe that reports, backups, update
  *                  checks;
- *   - optional:    browser push, the Slack and Microsoft Teams apps, an
- *                  LLM provider, single sign-on.
+ *   - optional:    a global Runner that heartbeats, while there is one
+ *                  (#12963), browser push, the Slack and Microsoft Teams
+ *                  apps, an LLM provider, single sign-on.
  *
  * Whether each is done is worked out from the server's real state on every
  * read (Server/Utils/ServerSetup/ServerSetupChecklist reads the facts and
@@ -61,8 +67,12 @@ export enum ServerSetupCheckId {
   Email = "email",
   Https = "https",
   Signups = "signups",
+  // Two-factor authentication for every master admin (#12782).
+  MasterAdminTwoFactor = "master-admin-two-factor",
   SmsAndCalls = "sms-and-calls",
   Probes = "probes",
+  // Whether a global Runner heartbeats (#12963): only while there is one.
+  GlobalRunners = "global-runners",
   Backups = "backups",
   UpdateChecks = "update-checks",
   BrowserPush = "browser-push",
@@ -144,6 +154,8 @@ export interface ServerSetupCheckDefinition {
  */
 export enum ServerInstallKind {
   DockerCompose = "docker-compose",
+  // The standalone compose.quickstart.yml: Docker Compose without the npm scripts (#12839).
+  DockerComposeQuickstart = "docker-compose-quickstart",
   Kubernetes = "kubernetes",
   Unknown = "unknown",
 }
@@ -156,6 +168,7 @@ export enum ServerInstallKind {
 export const SERVER_SETUP_GUIDES: {
   https: string;
   backups: string;
+  backupsOnQuickstart: string;
   backupsOnKubernetes: string;
   updateChecks: string;
   browserPush: string;
@@ -172,6 +185,13 @@ export const SERVER_SETUP_GUIDES: {
    */
   backups: "/docs/installation/docker-compose#back-up-and-restore",
   /*
+   * The standalone quickstart's own steps (#12839): it has no npm run
+   * backup, and its keys live in its Docker volumes, which a backup of it
+   * has to carry.
+   */
+  backupsOnQuickstart:
+    "/docs/installation/docker-compose#back-up-the-quickstart",
+  /*
    * What a Kubernetes install backs up with instead: the Kubernetes and
    * Helm docs page's Back up your data, as the Helm chart's production
    * checklist says it - the cloud's backups of the volumes, or
@@ -187,7 +207,10 @@ export const SERVER_SETUP_GUIDES: {
 
 // A guide to how to back up, for one kind of install.
 export interface ServerSetupBackupGuide {
-  installKind: ServerInstallKind.DockerCompose | ServerInstallKind.Kubernetes;
+  installKind:
+    | ServerInstallKind.DockerCompose
+    | ServerInstallKind.DockerComposeQuickstart
+    | ServerInstallKind.Kubernetes;
   path: string;
 }
 
@@ -212,6 +235,13 @@ export const getServerSetupBackupGuides: (
   switch (installKind) {
     case ServerInstallKind.DockerCompose:
       return [dockerCompose];
+    case ServerInstallKind.DockerComposeQuickstart:
+      return [
+        {
+          installKind: ServerInstallKind.DockerComposeQuickstart,
+          path: SERVER_SETUP_GUIDES.backupsOnQuickstart,
+        },
+      ];
     case ServerInstallKind.Kubernetes:
       return [kubernetes];
     default:
@@ -240,8 +270,10 @@ export const SERVER_SETUP_ADMIN_PATHS: {
   setup: string;
   email: string;
   authentication: string;
+  users: string;
   callAndSms: string;
   probes: string;
+  globalRunners: string;
   backups: string;
   llmProviders: string;
   singleSignOn: string;
@@ -249,8 +281,11 @@ export const SERVER_SETUP_ADMIN_PATHS: {
   setup: "/admin/setup",
   email: "/admin/settings/smtp",
   authentication: "/admin/settings/authentication",
+  // Who is a master admin, and who has two-factor authentication on.
+  users: "/admin/users",
   callAndSms: "/admin/settings/call-and-sms",
   probes: "/admin/settings/probes",
+  globalRunners: "/admin/settings/global-runners",
   // Scheduled backups are the Enterprise Edition's (ee/AdminDashboard/Backups).
   backups: "/admin/settings/backups",
   llmProviders: "/admin/settings/llm-providers",
@@ -284,6 +319,14 @@ export const SERVER_SETUP_CHECKS: ReadonlyArray<ServerSetupCheckDefinition> = [
     tests: [],
   },
   {
+    id: ServerSetupCheckId.MasterAdminTwoFactor,
+    tier: ServerSetupCheckTier.Recommended,
+    title: translationKey("Two-factor authentication for master admins"),
+    adminPath: SERVER_SETUP_ADMIN_PATHS.users,
+    choice: null,
+    tests: [],
+  },
+  {
     id: ServerSetupCheckId.SmsAndCalls,
     tier: ServerSetupCheckTier.Recommended,
     title: translationKey("SMS and calls"),
@@ -313,6 +356,20 @@ export const SERVER_SETUP_CHECKS: ReadonlyArray<ServerSetupCheckDefinition> = [
     title: translationKey("Update checks"),
     guidePath: SERVER_SETUP_GUIDES.updateChecks,
     choice: ServerSetupChoiceKind.Skipped,
+    tests: [],
+  },
+  /*
+   * Listed only while there is a global Runner, and Runbooks or Code is on
+   * to send it work (#12963): an install that turned its own off has none.
+   * Optional, so OneUptime Health says a silent one once, in its own
+   * finding, and not again as an open step.
+   */
+  {
+    id: ServerSetupCheckId.GlobalRunners,
+    tier: ServerSetupCheckTier.Optional,
+    title: translationKey("Global Runners"),
+    adminPath: SERVER_SETUP_ADMIN_PATHS.globalRunners,
+    choice: null,
     tests: [],
   },
   {
@@ -399,6 +456,18 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
       "Anyone who can open this server can create an account, as chosen.",
     ),
   },
+  [ServerSetupCheckId.MasterAdminTwoFactor]: {
+    [ServerSetupStatus.NotSetUp]: translationKey(
+      "Not every master admin has it on: a password alone signs them in, and a master admin can change every setting of this server.",
+    ),
+    // The master admins could not be read: never done for want of an answer.
+    [ServerSetupStatus.Failing]: translationKey(
+      "Could not read which master admins have two-factor authentication on.",
+    ),
+    [ServerSetupStatus.Done]: translationKey(
+      "Every master admin signs in with a second factor.",
+    ),
+  },
   [ServerSetupCheckId.SmsAndCalls]: {
     [ServerSetupStatus.NotSetUp]: translationKey(
       "Not set up yet: on-call alerts can only go out by email and push.",
@@ -424,6 +493,14 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
       "A global probe is reporting, so monitors are being checked.",
     ),
     [ServerSetupStatus.Skipped]: translationKey("Marked as not needed."),
+  },
+  [ServerSetupCheckId.GlobalRunners]: {
+    [ServerSetupStatus.NotSetUp]: translationKey(
+      "No global Runner is heartbeating, so runbook steps that use global Runners wait and then fail.",
+    ),
+    [ServerSetupStatus.Done]: translationKey(
+      "A global Runner is heartbeating, so runbook steps that use global Runners run.",
+    ),
   },
   [ServerSetupCheckId.Backups]: {
     [ServerSetupStatus.NotSetUp]: translationKey(
@@ -619,6 +696,12 @@ export interface ServerSetupFacts {
    */
   isServedCertificateRefused?: boolean | undefined;
   areSignupsClosed: boolean;
+  /*
+   * The master admins who sign in with a password alone, by email
+   * (#12782): no two-factor authentication, a password of their own, not
+   * blocked. Null when they could not be read; left out by an older server.
+   */
+  masterAdminsWithoutTwoFactor?: Array<string> | null | undefined;
   email: ServerChannelStatus;
   sms: ServerChannelStatus;
   call: ServerChannelStatus;
@@ -627,6 +710,12 @@ export interface ServerSetupFacts {
   smsSentThrough: string | null;
   callSentThrough: string | null;
   globalProbes: ServerGlobalProbesStatus | null;
+  /*
+   * The global Runners and their last heartbeats (#12963): none while
+   * Runbooks and Code are both switched off; null when they could not be
+   * read, and left out by an older server - the check is not listed then.
+   */
+  globalRunners?: GlobalRunnerHeartbeats | null | undefined;
   updateChecks: {
     isDisabled: boolean;
     lastCheckedAt: string | null;
@@ -704,6 +793,12 @@ export interface ServerSetupCheckResult {
    * otherwise, and by an older server.
    */
   isUndelivered?: boolean | undefined;
+  /*
+   * Failing because the provider refused the credentials when they were
+   * last checked (#12949), at `time`: the status line says so
+   * (getStatusWords). Left out otherwise, and by an older server.
+   */
+  isCredentialsRefused?: boolean | undefined;
   // Per channel, for SMS and calls: what went out when.
   channels: Array<ServerChannelStatus & { sentThrough: string | null }>;
   choice: ServerSetupChoice | null;
@@ -730,6 +825,8 @@ export interface ServerSetupCheckResult {
    * findings. Left out by an older server.
    */
   workspaceApps?: Array<WorkspaceAppStatus> | undefined;
+  // The master admins without two-factor authentication, by email (MasterAdminTwoFactor only).
+  masterAdminsWithoutTwoFactor?: Array<string> | undefined;
   /*
    * What else the check says, as the server wrote it: what is wrong with a
    * setting that leaves the check as it stands - GLOBAL_TWILIO_CALL_VOICE's
@@ -949,6 +1046,17 @@ export default class ServerSetupChecklistUtil {
     });
   }
 
+  /*
+   * The time a failing channel's check says: since when it fails - or,
+   * while it fails because its credentials were refused, when they were
+   * checked (#12949).
+   */
+  private static getFailingTime(status: ServerChannelStatus): string | null {
+    return status.isCredentialsRefused && status.credentialsCheckedAt
+      ? status.credentialsCheckedAt
+      : status.failingSince;
+  }
+
   // A channel that sends: its status, from the channel's own state.
   private static channelStatus(status: ServerChannelStatus): ServerSetupStatus {
     switch (status.state) {
@@ -973,6 +1081,8 @@ export default class ServerSetupChecklistUtil {
     reasonWords?: ServerSetUpProblemWords | null | undefined;
     // Failing because what was sent was not delivered (#12936).
     isUndelivered?: boolean | undefined;
+    // Failing because the credentials were refused when checked (#12949).
+    isCredentialsRefused?: boolean | undefined;
     channels?: ServerSetupCheckResult["channels"] | undefined;
     tests?: Array<ServerSendingChannel> | undefined;
     // What else the check says (ServerSetupCheckResult.notes).
@@ -1016,6 +1126,9 @@ export default class ServerSetupChecklistUtil {
       ...(data.isUndelivered && data.status === ServerSetupStatus.Failing
         ? { isUndelivered: true }
         : {}),
+      ...(data.isCredentialsRefused && data.status === ServerSetupStatus.Failing
+        ? { isCredentialsRefused: true }
+        : {}),
       channels: data.channels || [],
       choice: choice,
       /*
@@ -1044,8 +1157,9 @@ export default class ServerSetupChecklistUtil {
       facts: facts,
       time:
         status === ServerSetupStatus.Failing
-          ? facts.email.failingSince
+          ? ServerSetupChecklistUtil.getFailingTime(facts.email)
           : facts.email.lastWorkedAt,
+      isCredentialsRefused: facts.email.isCredentialsRefused,
       sentThrough: facts.emailSentThrough,
       reason:
         status === ServerSetupStatus.Failing
@@ -1134,10 +1248,11 @@ export default class ServerSetupChecklistUtil {
         id: ServerSetupCheckId.SmsAndCalls,
         status: ServerSetupStatus.Failing,
         facts: facts,
-        time: first.failingSince,
+        time: ServerSetupChecklistUtil.getFailingTime(first),
         sentThrough: first.sentThrough,
         reason: first.lastFailure,
         isUndelivered: first.isUndelivered,
+        isCredentialsRefused: first.isCredentialsRefused,
         channels: channels,
         tests: tests,
         notes: notes,
@@ -1455,6 +1570,46 @@ export default class ServerSetupChecklistUtil {
   }
 
   /*
+   * Two-factor authentication for master admins (#12782): done once every
+   * master admin who signs in with a password has it on, and naming the
+   * others. Failing while they could not be read: never done for want of
+   * an answer. Left out by facts that do not say (an older server).
+   */
+  private static evaluateMasterAdminTwoFactor(
+    facts: ServerSetupFacts,
+  ): Array<ServerSetupCheckResult> {
+    if (facts.masterAdminsWithoutTwoFactor === undefined) {
+      return [];
+    }
+
+    if (!Array.isArray(facts.masterAdminsWithoutTwoFactor)) {
+      return [
+        ServerSetupChecklistUtil.result({
+          id: ServerSetupCheckId.MasterAdminTwoFactor,
+          status: ServerSetupStatus.Failing,
+          facts: facts,
+        }),
+      ];
+    }
+
+    const emails: Array<string> = readMasterAdminEmails(
+      facts.masterAdminsWithoutTwoFactor,
+    );
+    const result: ServerSetupCheckResult = ServerSetupChecklistUtil.result({
+      id: ServerSetupCheckId.MasterAdminTwoFactor,
+      status:
+        emails.length > 0 ? ServerSetupStatus.NotSetUp : ServerSetupStatus.Done,
+      facts: facts,
+    });
+
+    return [
+      emails.length > 0
+        ? { ...result, masterAdminsWithoutTwoFactor: emails }
+        : result,
+    ];
+  }
+
+  /*
    * The Slack and Microsoft Teams apps the server runs with (#12944): not
    * set up while neither is; failing while either is refused, or set up in
    * part, since the first failure began; done once each that is set up has
@@ -1495,6 +1650,30 @@ export default class ServerSetupChecklistUtil {
     };
   }
 
+  /*
+   * Whether a global Runner heartbeats now (#12963): listed only while
+   * there is one to send work to - none is while Runbooks and Code are both
+   * off, or the install turned its own off - and never when they could not
+   * be read.
+   */
+  private static evaluateGlobalRunners(
+    facts: ServerSetupFacts,
+  ): Array<ServerSetupCheckResult> {
+    if (!facts.globalRunners || facts.globalRunners.runners.length === 0) {
+      return [];
+    }
+
+    return [
+      ServerSetupChecklistUtil.evaluateYesNo({
+        id: ServerSetupCheckId.GlobalRunners,
+        isDone: GlobalRunnerHeartbeatsUtil.isAnyHeartbeating(
+          facts.globalRunners,
+        ),
+        facts: facts,
+      }),
+    ];
+  }
+
   // Every check, in the catalogue's order, as they stand at `now`.
   public static evaluate(
     facts: ServerSetupFacts,
@@ -1508,6 +1687,7 @@ export default class ServerSetupChecklistUtil {
         isDone: facts.areSignupsClosed,
         facts: facts,
       }),
+      ...ServerSetupChecklistUtil.evaluateMasterAdminTwoFactor(facts),
       ServerSetupChecklistUtil.evaluateSmsAndCalls(facts),
       ServerSetupChecklistUtil.evaluateYesNo({
         id: ServerSetupCheckId.Probes,
@@ -1516,6 +1696,7 @@ export default class ServerSetupChecklistUtil {
       }),
       ServerSetupChecklistUtil.evaluateBackups(facts, now),
       ServerSetupChecklistUtil.evaluateUpdateChecks(facts),
+      ...ServerSetupChecklistUtil.evaluateGlobalRunners(facts),
       ServerSetupChecklistUtil.evaluatePush(facts),
       ServerSetupChecklistUtil.evaluateWorkspaceApps(facts),
       ServerSetupChecklistUtil.evaluateYesNo({
@@ -1581,7 +1762,21 @@ export default class ServerSetupChecklistUtil {
     backupRefused?: BackupScriptRefusal | undefined;
     backupOffsite?: BackupScriptOffsiteOutcome | undefined;
     isUndelivered?: boolean | undefined;
+    isCredentialsRefused?: boolean | undefined;
   }): string {
+    /*
+     * The credentials refused when they were checked (#12949): said so,
+     * not that nothing went out - nothing may have been sent.
+     */
+    if (
+      check.status === ServerSetupStatus.Failing &&
+      check.isCredentialsRefused &&
+      (check.id === ServerSetupCheckId.Email ||
+        check.id === ServerSetupCheckId.SmsAndCalls)
+    ) {
+      return SERVER_SETUP_CREDENTIALS_WORDS.refused;
+    }
+
     // Sent, and not delivered (#12936): said so, not that nothing went out.
     if (check.status === ServerSetupStatus.Failing && check.isUndelivered) {
       if (check.id === ServerSetupCheckId.SmsAndCalls) {
@@ -1700,6 +1895,10 @@ export default class ServerSetupChecklistUtil {
         row["isUndelivered"] === true
           ? { isUndelivered: true }
           : {}),
+        ...(status === ServerSetupStatus.Failing &&
+        row["isCredentialsRefused"] === true
+          ? { isCredentialsRefused: true }
+          : {}),
         channels: channels,
         choice:
           isObject(storedChoice) &&
@@ -1764,6 +1963,14 @@ export default class ServerSetupChecklistUtil {
           ? {
               workspaceApps: WorkspaceAppHealthUtil.parseStatuses(
                 row["workspaceApps"],
+              ),
+            }
+          : {}),
+        ...(id === ServerSetupCheckId.MasterAdminTwoFactor &&
+        readMasterAdminEmails(row["masterAdminsWithoutTwoFactor"]).length > 0
+          ? {
+              masterAdminsWithoutTwoFactor: readMasterAdminEmails(
+                row["masterAdminsWithoutTwoFactor"],
               ),
             }
           : {}),

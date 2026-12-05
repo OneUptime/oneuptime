@@ -44,6 +44,8 @@ npm start
 ```
 
 **제대로 되었다면** `npm start`가 **OneUptime is up!** 와 열어야 할 주소로 끝납니다. 첫 시작은 Docker가 이미지를 내려받는 동안 몇 분 걸립니다. `npm start`가 그 전에 멈추면 무엇을 바꿔야 하는지 알려 줍니다. 자세한 내용은 [Docker Compose](/docs/installation/docker-compose)에 있습니다.
+
+OneUptime을 체험만 하려면 [독립 실행 빠른 시작](/docs/installation/docker-compose#독립-실행-빠른-시작-클론-없음-nodejs-없음)이 파일 하나로 시작합니다. 클론도 Node.js도 필요 없지만, 업데이트, 백업, 점검을 하는 스크립트는 없습니다.
 @tab Kubernetes
 도메인 이름이나 IP 주소를 `http://` 없이 적은 `values.yaml`을 만듭니다:
 
@@ -104,7 +106,7 @@ Open the sign-up link that holds your server's setup token, and sign up. 새 서
 
 ## 서버 설정 마치기
 
-Admin Dashboard의 **서버 설정** 페이지(`/admin/setup`)는 새 서버에 필요한 것을 중요한 순서대로 보여 줍니다. 이메일, HTTPS, 가입할 수 있는 사람은 필수입니다. SMS와 전화, 글로벌 프로브, 백업, 업데이트 확인은 권장 사항입니다. 각 항목에는 설정하는 곳을 여는 버튼이 있고, `npm start`는 마지막에 이 페이지의 주소를 출력합니다.
+Admin Dashboard의 **서버 설정** 페이지(`/admin/setup`)는 새 서버에 필요한 것을 중요한 순서대로 보여 줍니다. 이메일, HTTPS, 가입할 수 있는 사람은 필수입니다. 모든 마스터 관리자의 2단계 인증, SMS와 전화, 글로벌 프로브, 백업, 업데이트 확인은 권장 사항입니다. 각 마스터 관리자는 Dashboard의 자기 프로필에서 2단계 인증을 켜며, 그때까지 아직 켜지 않은 사람이 체크리스트와 OneUptime 상태 페이지에 표시됩니다. 각 항목에는 설정하는 곳을 여는 버튼이 있고, `npm start`는 마지막에 이 페이지의 주소를 출력합니다.
 
 :::steps
 ### 이메일 설정

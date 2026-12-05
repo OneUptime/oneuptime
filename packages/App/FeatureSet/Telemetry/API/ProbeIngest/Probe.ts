@@ -3,6 +3,7 @@ import { readProbeBatchBody } from "../../Middleware/ProbeBatchBody";
 import { ProbeExpressRequest } from "../../Types/Request";
 import ProbeRequest from "../../Utils/ProbeRequest";
 import ProbeRaisedLogLevel from "../../Utils/ProbeRaisedLogLevel";
+import ProbeSelfMonitoring from "../../Utils/ProbeSelfMonitoring";
 import Email from "Common/Types/Email";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -312,15 +313,26 @@ router.post(
         ? await ProbeRaisedLogLevel.answerFor(probeId)
         : {};
 
+      /*
+       * The key a global probe sends its own telemetry with, while a master
+       * admin has Monitor This OneUptime on (#12833): told the same way.
+       */
+      const selfMonitoring: JSONObject = probeId
+        ? await ProbeSelfMonitoring.answerFor(probeId)
+        : {};
+
       if (pendingWork) {
         return Response.sendJsonObjectResponse(req, res, {
           ...ProbePendingWorkState.toResponse(pendingWork, Date.now()),
           ...raisedLogLevel,
+          ...selfMonitoring,
         });
       }
 
-      if (Object.keys(raisedLogLevel).length > 0) {
-        return Response.sendJsonObjectResponse(req, res, raisedLogLevel);
+      const told: JSONObject = { ...raisedLogLevel, ...selfMonitoring };
+
+      if (Object.keys(told).length > 0) {
+        return Response.sendJsonObjectResponse(req, res, told);
       }
 
       return Response.sendEmptySuccessResponse(req, res);

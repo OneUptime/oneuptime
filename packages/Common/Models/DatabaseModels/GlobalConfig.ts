@@ -2538,19 +2538,24 @@ export default class GlobalConfig extends GlobalConfigModel {
     read: [],
     update: [],
   })
+  /*
+   * On by default, as every other capacity check is (#12783): a server says
+   * it is running out of room unasked. Turned off, ClickHouse's disk sends
+   * no email and no Master Admin Alert.
+   */
   @TableColumn({
     type: TableColumnType.Boolean,
     title: "ClickHouse Capacity Notifications",
     description:
       "Notify master administrators when ClickHouse capacity rises above the configured threshold.",
-    defaultValue: false,
+    defaultValue: true,
     isDefaultValueColumn: true,
     required: true,
   })
   @Column({
     type: ColumnType.Boolean,
     nullable: false,
-    default: false,
+    default: true,
   })
   public clickhouseCapacityNotificationEnabled?: boolean = undefined;
 
@@ -3496,6 +3501,34 @@ export default class GlobalConfig extends GlobalConfigModel {
     nullable: true,
   })
   public helpAndSupport?: JSONObject = undefined;
+
+  /*
+   * Whether this OneUptime sends its own metrics, traces and logs to a
+   * project of its own (issue #12833, Types/SelfMonitoring/SelfMonitoring):
+   * { enabled, projectId, telemetryIngestionKeyId, dashboardId, monitorIds,
+   * changedAt, changedByUserId }. Null until a master admin turns on Admin
+   * Dashboard > Settings > Monitor This OneUptime; what was made is kept
+   * while it is off. The App's services read it every minute, and tell the
+   * global probes. Written by OneUptime only (isRoot), through the page's
+   * own route, which makes the project, its key, dashboard and monitors:
+   * GlobalConfigService refuses a write through the CRUD API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Self Monitoring",
+    description:
+      "Whether this OneUptime sends its own metrics, traces and logs to a project of its own, which project, and who turned it on or off.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public selfMonitoring?: JSONObject = undefined;
 
   /*
    * Self-hosted opt-in (issue #11265): whether SMS and voice call notifications

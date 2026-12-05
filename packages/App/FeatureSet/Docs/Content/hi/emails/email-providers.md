@@ -246,6 +246,8 @@ App रेप्लिका के बारे में संदेश उ�
 
 A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **एडमिन सूचना ईमेल** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
 
+OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+
 ## समस्या निवारण
 
 जो परीक्षण ईमेल नहीं जाता, वह इसकी वजह बताता है। किसी भी दूसरे ईमेल के लिए, **प्रोजेक्ट सेटिंग्स > सूचनाएं > सूचना लॉग** का **ईमेल** टैब खोलें और उसकी पंक्ति पर **स्थिति संदेश देखें** चुनें।

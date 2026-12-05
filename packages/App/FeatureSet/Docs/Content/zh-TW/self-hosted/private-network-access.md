@@ -136,7 +136,7 @@ outboundConnections:
 
 此設定不適用於全域 LLM 供應商，它由管理員而不是專案設定（透過 `GLOBAL_LLM_PROVIDER_*` 變數、Helm chart 的 `vllm.globalProvider`，或在管理員儀表板的 **設定** > **全域 LLM 供應商** 中設定）：這樣的供應商仍然可以存取私有位址，不過回送和連結本機對它同樣維持拒絕。
 
-只有確切的值 `true` 才會開啟它。在 `BILLING_ENABLED=true` 的執行個體上，無論你如何設定，它都一律開啟。它不會改變上方的 Webhook 設定或下方的探測器設定允許哪些目標；每道關卡都各自設定。但它會改變拒絕訊息的措辭，Webhook 和工作流程請求也一樣：開啟後，被拒絕的主機名稱在回報時不會說明它解析到什麼（請參閱[驗證是否生效](#驗證是否生效)）。
+值 `true`（不分大小寫）會開啟它；其他任何值都會讓它保持關閉，而且 OneUptime 會記錄一則指明該值的警告。在 `BILLING_ENABLED=true` 的執行個體上，無論你如何設定，它都一律開啟。它不會改變上方的 Webhook 設定或下方的探測器設定允許哪些目標；每道關卡都各自設定。但它會改變拒絕訊息的措辭，Webhook 和工作流程請求也一樣：開啟後，被拒絕的主機名稱在回報時不會說明它解析到什麼（請參閱[驗證是否生效](#驗證是否生效)）。
 
 在 Docker Compose 中，`config.env` 裡有一行 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false`（如果你的 `config.env` 比它更早，請新增這一行）。把這一行改為 `true`，而不是再新增一行，然後執行 `npm run start`，以新值重新建立容器；`docker compose restart` 不會重新讀取 `config.env`。在 Kubernetes 中，在 values 檔案中設定它並升級發行版本；chart 會把它傳給 app 和 worker 的 Pod。
 

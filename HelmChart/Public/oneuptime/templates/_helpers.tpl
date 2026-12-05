@@ -531,6 +531,11 @@ the operator in values.yaml or --set always wins.
 {{- $scale := include "oneuptime.scale" . -}}
 {{- if eq $scale "small" }}
 workerEnabled: true
+# The critical workers (#12914) take paging and the probes' results off the
+# workers, so a telemetry flood cannot slow them: two more pods. Here the one
+# worker does not autoscale, and they would cost more than they save; medium
+# and up run them. criticalWorker.enabled: true turns them on here too.
+criticalWorkerEnabled: false
 # The telemetry writer keeps ClickHouse's inserts at a fixed count however
 # far the workers scale. Here one worker, which does not autoscale, already
 # makes at most telemetryFanInMaxConcurrentInserts (4) at once, so the tier
@@ -568,6 +573,7 @@ replicas:
   nginx: 1
   app: 1
   worker: 1
+  criticalWorker: 1
   telemetryWriter: 1
   ingest: 1
   home: 1
@@ -594,6 +600,15 @@ resources:
       cpu: "2"
       memory: 2Gi
   worker:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1536Mi
+  # One Node.js process uses at most one CPU, and these take no bulk
+  # telemetry: less than the workers' from large up.
+  criticalWorker:
     requests:
       cpu: 250m
       memory: 512Mi
@@ -674,6 +689,7 @@ resources:
       memory: 1Gi
 {{- else if eq $scale "medium" }}
 workerEnabled: true
+criticalWorkerEnabled: true
 telemetryWriterEnabled: true
 ingestEnabled: false
 pgbouncerEnabled: true
@@ -704,6 +720,7 @@ replicas:
   nginx: 2
   app: 2
   worker: 2
+  criticalWorker: 2
   telemetryWriter: 2
   ingest: 2
   home: 2
@@ -730,6 +747,15 @@ resources:
       cpu: "4"
       memory: 4Gi
   worker:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 3Gi
+  # One Node.js process uses at most one CPU, and these take no bulk
+  # telemetry: less than the workers' from large up.
+  criticalWorker:
     requests:
       cpu: 500m
       memory: 1Gi
@@ -809,6 +835,7 @@ resources:
       memory: 4Gi
 {{- else if eq $scale "large" }}
 workerEnabled: true
+criticalWorkerEnabled: true
 telemetryWriterEnabled: true
 ingestEnabled: true
 pgbouncerEnabled: true
@@ -839,6 +866,7 @@ replicas:
   nginx: 3
   app: 3
   worker: 4
+  criticalWorker: 3
   telemetryWriter: 4
   ingest: 3
   home: 2
@@ -871,6 +899,15 @@ resources:
     limits:
       cpu: "4"
       memory: 8Gi
+  # One Node.js process uses at most one CPU, and these take no bulk
+  # telemetry: less than the workers' from large up.
+  criticalWorker:
+    requests:
+      cpu: "1"
+      memory: 2Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
   telemetryWriter:
     requests:
       cpu: "2"
@@ -942,6 +979,7 @@ resources:
       memory: 16Gi
 {{- else if eq $scale "petabyte" }}
 workerEnabled: true
+criticalWorkerEnabled: true
 telemetryWriterEnabled: true
 ingestEnabled: true
 pgbouncerEnabled: true
@@ -972,6 +1010,7 @@ replicas:
   nginx: 4
   app: 4
   worker: 8
+  criticalWorker: 4
   telemetryWriter: 8
   ingest: 6
   home: 3
@@ -1004,6 +1043,15 @@ resources:
     limits:
       cpu: "8"
       memory: 16Gi
+  # One Node.js process uses at most one CPU, and these take no bulk
+  # telemetry: less than the workers' from large up.
+  criticalWorker:
+    requests:
+      cpu: "1"
+      memory: 4Gi
+    limits:
+      cpu: "2"
+      memory: 8Gi
   telemetryWriter:
     requests:
       cpu: "4"
@@ -1085,6 +1133,24 @@ true
 {{- else if $scale -}}
 {{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
 {{- if $cfg.workerEnabled -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Whether the critical workers run (#12914): "true" or empty.
+criticalWorker.enabled decides when it is set; left unset, the scale profile
+does (medium and up run them).
+*/}}
+{{- define "oneuptime.criticalWorker.enabled" -}}
+{{- $flag := ((.Values).criticalWorker | default dict).enabled -}}
+{{- if not (or (kindIs "invalid" $flag) (eq (toString $flag) "")) -}}
+{{- if $flag -}}true{{- end -}}
+{{- else -}}
+{{- $scale := include "oneuptime.scale" . -}}
+{{- if $scale -}}
+{{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
+{{- if $cfg.criticalWorkerEnabled -}}true{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -1210,6 +1276,12 @@ app:
   limits:
     memory: 4Gi
 worker:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 3Gi
+criticalWorker:
   requests:
     cpu: 250m
     memory: 512Mi
@@ -1510,7 +1582,8 @@ what it holds (HelmChart/Docs/IncreaseClickhouseShards.md).
 {{/*
 Whether a tier runs under KEDA: "true" or empty. <tier>.keda.enabled decides
 when it is set. Left unset, the queue-driven tiers a scale profile runs -
-worker, telemetryWriter and ingest - go on KEDA once keda.enabled is on, so
+worker, criticalWorker, telemetryWriter and ingest - go on KEDA once
+keda.enabled is on, so
 `scale` plus `keda.enabled: true` puts the whole profile under KEDA. The
 callers still require keda.enabled itself (the global flag gates every
 ScaledObject).
@@ -1523,7 +1596,7 @@ Usage: include "oneuptime.keda.tierEnabled" (dict "Values" .Values "Tier" "worke
 {{- if $flag -}}true{{- end -}}
 {{- else if $V.keda.enabled -}}
 {{- $scale := include "oneuptime.scale" (dict "Values" $V) -}}
-{{- if and $scale (has .Tier (list "worker" "telemetryWriter" "ingest")) -}}true{{- end -}}
+{{- if and $scale (has .Tier (list "worker" "criticalWorker" "telemetryWriter" "ingest")) -}}true{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -3918,6 +3991,9 @@ project's owners about its custom domains' certificates (#12983).
 - name: CLICKHOUSE_IS_HOST_HTTPS
   {{- if or $chAltinity.enabled $.Values.clickhouse.enabled }}
   value: {{ false | squote }}
+  {{- else if (($.Values.externalClickhouse.tls).enabled) }}
+  {{- /* TLS to ClickHouse is HTTPS: with isHostHttps false, a CA went over plain HTTP, unused (#12856). */}}
+  value: {{ true | squote }}
   {{- else }}
   value: {{ $.Values.externalClickhouse.isHostHttps | squote }}
   {{- end }}
@@ -4044,6 +4120,8 @@ project's owners about its custom domains' certificates (#12983).
 # do nothing here.
 {{- else }}
 {{- if $.Values.externalClickhouse.tls.enabled }}
+{{- /* TLS with no CA too, and the CA, certificate and key from a Secret of yours (#12856, _datastore-tls.tpl). */}}
+{{ include "oneuptime.datastoreTls.env" (dict "Prefix" "CLICKHOUSE_TLS" "Material" (include "oneuptime.externalClickhouse.tlsMaterial" $ | fromYaml)) }}
 
 {{- if $.Values.externalClickhouse.tls.ca }}
 - name: CLICKHOUSE_TLS_CA
@@ -4127,6 +4205,8 @@ project's owners about its custom domains' certificates (#12983).
 ## CACHE TLS BLOCK -- only an external cache can carry certificates.
 {{- if not $valkey.enabled }}
 {{- if $externalValkey.tls.enabled }}
+{{- /* TLS with no CA too, and the CA, certificate and key from a Secret of yours (#12856, _datastore-tls.tpl). */}}
+{{ include "oneuptime.datastoreTls.env" (dict "Prefix" (printf "%s_TLS" $name) "Material" (include "oneuptime.externalValkey.tlsMaterial" $ | fromYaml)) }}
 
 {{- if $externalValkey.tls.ca }}
 - name: {{ $name }}_TLS_CA
@@ -4420,6 +4500,10 @@ project's owners about its custom domains' certificates (#12983).
 # SSL env below so it can talk TLS straight to a managed backend.)
 {{- else }}
 {{- if $.Values.externalPostgres.ssl.enabled }}
+{{- /* TLS with no CA too, the CA, certificate and key from a Secret of yours, and whether the certificate is checked (#12856, _datastore-tls.tpl). */}}
+{{ include "oneuptime.datastoreTls.env" (dict "Prefix" "DATABASE_SSL" "Material" (include "oneuptime.externalPostgres.tlsMaterial" $ | fromYaml)) }}
+- name: DATABASE_SSL_REJECT_UNAUTHORIZED
+  value: {{ include "oneuptime.externalPostgres.sslVerify" $ | quote }}
 
 {{- if $.Values.externalPostgres.ssl.ca }}
 - name: DATABASE_SSL_CA
@@ -4566,6 +4650,27 @@ project's owners about its custom domains' certificates (#12983).
   value: {{ include "oneuptime.envValue" $helpAndSupport.mobileApp }}
 - name: HELP_AND_SUPPORT_INVITE_MESSAGE
   value: {{ include "oneuptime.envValue" $helpAndSupport.inviteMessage }}
+
+{{- /*
+  ClickHouse's disk (#12783): each sets the ClickHouse page of OneUptime
+  Health once, when the server is new - its notifications, on unless set to
+  false, and automatic pruning, off unless set to true - checked as the page
+  checks it. The page holds the settings from then on. Empty keeps a setting
+  on OneUptime's default.
+*/}}
+{{- $clickhouseCapacity := ($.Values.clickhouseCapacity | default dict) }}
+{{- $clickhouseCapacityNotifications := ($clickhouseCapacity.notifications | default dict) }}
+{{- $clickhouseCapacityPruning := ($clickhouseCapacity.pruning | default dict) }}
+- name: CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED
+  value: {{ include "oneuptime.envValue" $clickhouseCapacityNotifications.enabled }}
+- name: CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT
+  value: {{ include "oneuptime.envValue" $clickhouseCapacityNotifications.thresholdPercent }}
+- name: CLICKHOUSE_DATA_PRUNING_ENABLED
+  value: {{ include "oneuptime.envValue" $clickhouseCapacityPruning.enabled }}
+- name: CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT
+  value: {{ include "oneuptime.envValue" $clickhouseCapacityPruning.thresholdPercent }}
+- name: CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT
+  value: {{ include "oneuptime.envValue" $clickhouseCapacityPruning.targetPercent }}
 
 - name: DISABLE_UPDATE_CHECK
   value: {{ default false $.Values.updateCheck.disabled | squote }}
@@ -4998,13 +5103,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- if $.PodSecurityContext }}
-      securityContext:
-        {{- toYaml $.PodSecurityContext | nindent 8 }}
-      {{- else if $.Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
-      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.PodSecurityContext "User" "node" "Indent" 6) }}
       {{- if $.hostAliases }}
       hostAliases:
         {{- toYaml $.hostAliases | nindent 8 }}
@@ -5036,13 +5135,7 @@ spec:
         - image: {{ include "oneuptime.image" (dict "Values" .Values "ServiceName" $.ServiceName) }}
         {{- end}}
           name: {{ printf "%s-%s" $.Release.Name $.ServiceName  }}
-          {{- if $.ContainerSecurityContext }}
-          securityContext:
-            {{- toYaml $.ContainerSecurityContext | nindent 12 }}
-          {{- else if $.Values.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
-          {{- end }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.ContainerSecurityContext "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             {{- include "oneuptime.env.common" . | nindent 12 }}
@@ -5318,6 +5411,9 @@ checks it.
 {{- if eq (include "oneuptime.worker.enabled" (dict "Values" $V)) "true" -}}
 {{- $services = append $services (dict "Key" "worker" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "worker" "Configured" $V.worker.resources) | fromYaml)) -}}
 {{- end -}}
+{{- if eq (include "oneuptime.criticalWorker.enabled" (dict "Values" $V)) "true" -}}
+{{- $services = append $services (dict "Key" "criticalWorker" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "criticalWorker" "Configured" $V.criticalWorker.resources) | fromYaml)) -}}
+{{- end -}}
 {{- if eq (include "oneuptime.telemetryWriter.enabled" (dict "Values" $V)) "true" -}}
 {{- $services = append $services (dict "Key" "telemetryWriter" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "telemetryWriter" "Configured" $V.telemetryWriter.resources) | fromYaml)) -}}
 {{- end -}}
@@ -5373,6 +5469,10 @@ tests/hpa-request-warning_test.yaml checks the two agree.
 {{- /* templates/worker.yaml: KEDA replaces the HPA when it scales the worker */ -}}
 {{- if and (eq (include "oneuptime.worker.enabled" (dict "Values" $V)) "true") (not $V.worker.disableAutoscaler) (not (and $V.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "worker")))) -}}
 {{- $services = append $services (dict "Key" "worker" "Override" $V.worker.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "worker" "Configured" $V.worker.resources) | fromYaml)) -}}
+{{- end -}}
+{{- /* templates/critical-worker.yaml: KEDA replaces the HPA when it scales the critical workers */ -}}
+{{- if and (eq (include "oneuptime.criticalWorker.enabled" (dict "Values" $V)) "true") (not $V.criticalWorker.disableAutoscaler) (not (and $V.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "criticalWorker")))) -}}
+{{- $services = append $services (dict "Key" "criticalWorker" "Override" $V.criticalWorker.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "criticalWorker" "Configured" $V.criticalWorker.resources) | fromYaml)) -}}
 {{- end -}}
 {{- /* templates/probe.yaml: one Deployment and HPA per enabled probe */ -}}
 {{- range $key, $val := $V.probes -}}
@@ -5441,6 +5541,8 @@ tests/single-process-cpu-target-warning_test.yaml checks them.
 {{- /* KEDA: the ScaledObject's own CPU target, with its service's resources. */ -}}
 {{- $kedaApp := and $V.keda.enabled $V.app.enabled (($V.app.keda).enabled) (not $V.app.disableAutoscaler) -}}
 {{- $kedaWorker := and $V.keda.enabled $workerEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "worker")) (not $V.worker.disableAutoscaler) -}}
+{{- $criticalWorkerEnabled := eq (include "oneuptime.criticalWorker.enabled" (dict "Values" $V)) "true" -}}
+{{- $kedaCriticalWorker := and $V.keda.enabled $criticalWorkerEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "criticalWorker")) (not $V.criticalWorker.disableAutoscaler) -}}
 {{- $kedaTw := and $V.keda.enabled $twEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "telemetryWriter")) -}}
 {{- $kedaIngest := and $V.keda.enabled $ingestEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "ingest")) (not $V.ingest.disableAutoscaler) -}}
 {{- if $kedaApp -}}
@@ -5452,6 +5554,11 @@ tests/single-process-cpu-target-warning_test.yaml checks them.
 {{- $services = append $services (dict "Key" "worker" "Path" "worker.keda.targetCPUUtilizationPercentage" "Target" $V.worker.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "worker" "Configured" $V.worker.resources) | fromYaml)) -}}
 {{- else if and $workerEnabled (not $V.worker.disableAutoscaler) -}}
 {{- $services = append $services (dict "Key" "worker" "Override" $V.worker.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "worker" "Configured" $V.worker.resources) | fromYaml)) -}}
+{{- end -}}
+{{- if $kedaCriticalWorker -}}
+{{- $services = append $services (dict "Key" "criticalWorker" "Path" "criticalWorker.keda.targetCPUUtilizationPercentage" "Target" $V.criticalWorker.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "criticalWorker" "Configured" $V.criticalWorker.resources) | fromYaml)) -}}
+{{- else if and $criticalWorkerEnabled (not $V.criticalWorker.disableAutoscaler) -}}
+{{- $services = append $services (dict "Key" "criticalWorker" "Override" $V.criticalWorker.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "criticalWorker" "Configured" $V.criticalWorker.resources) | fromYaml)) -}}
 {{- end -}}
 {{- if $kedaIngest -}}
 {{- $services = append $services (dict "Key" "ingest" "Path" "ingest.keda.targetCPUUtilizationPercentage" "Target" $V.ingest.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "ingest" "Configured" $V.ingest.resources) | fromYaml)) -}}
@@ -5593,6 +5700,7 @@ up for, not measured throughput. docs/sizing.md.
 {{- if ($V.nginx).enabled -}}{{- $services = append $services (dict "Key" "nginx" "Svc" $V.nginx "Keda" false "StockDefault" 1) -}}{{- end -}}
 {{- if $V.app.enabled -}}{{- $services = append $services (dict "Key" "app" "Svc" $V.app "Keda" true "StockDefault" 1) -}}{{- end -}}
 {{- if $workerEnabled -}}{{- $services = append $services (dict "Key" "worker" "Svc" $V.worker "Keda" true "StockDefault" 1) -}}{{- end -}}
+{{- if eq (include "oneuptime.criticalWorker.enabled" (dict "Values" $V)) "true" -}}{{- $services = append $services (dict "Key" "criticalWorker" "Svc" $V.criticalWorker "Keda" true "StockDefault" 2) -}}{{- end -}}
 {{- if $ingestEnabled -}}{{- $services = append $services (dict "Key" "ingest" "Svc" $V.ingest "Keda" true "StockDefault" 2) -}}{{- end -}}
 {{- if $twEnabled -}}{{- $services = append $services (dict "Key" "telemetryWriter" "Svc" $V.telemetryWriter "Keda" true "OwnHpaOnly" true "StockDefault" 2) -}}{{- end -}}
 {{- end -}}
@@ -5694,6 +5802,7 @@ Tested in tests/capacity-budget-warnings_test.yaml.
 {{- $services := list -}}
 {{- if $V.app.enabled -}}{{- $services = append $services (dict "Key" "app" "Svc" $V.app "Keda" true "StockDefault" 1) -}}{{- end -}}
 {{- if $workerEnabled -}}{{- $services = append $services (dict "Key" "worker" "Svc" $V.worker "Keda" true "StockDefault" 1) -}}{{- end -}}
+{{- if eq (include "oneuptime.criticalWorker.enabled" (dict "Values" $V)) "true" -}}{{- $services = append $services (dict "Key" "criticalWorker" "Svc" $V.criticalWorker "Keda" true "StockDefault" 2) -}}{{- end -}}
 {{- if $ingestEnabled -}}{{- $services = append $services (dict "Key" "ingest" "Svc" $V.ingest "Keda" true "StockDefault" 2) -}}{{- end -}}
 {{- if $twEnabled -}}{{- $services = append $services (dict "Key" "telemetryWriter" "Svc" $V.telemetryWriter "Keda" true "OwnHpaOnly" true "StockDefault" 2) -}}{{- end -}}
 {{- if ($V.nginx).enabled -}}{{- $services = append $services (dict "Key" "nginx" "Svc" $V.nginx "Keda" false "StockDefault" 1) -}}{{- end -}}
@@ -6039,6 +6148,7 @@ spec:
     spec:
       serviceAccountName: {{ $name }}
       restartPolicy: Never
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $root.Values "User" "kubectl" "Indent" 6) }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" (dict) | nindent 8 }}
       {{- if $root.Values.imagePullSecrets }}
@@ -6047,8 +6157,11 @@ spec:
       {{- end }}
       containers:
         - name: apply
-          image: {{ include "oneuptime.imageReference" (dict "Values" $root.Values "Key" "kubectl" "Default" "bitnami/kubectl:latest") | quote }}
+          image: {{ include "oneuptime.kubectlImage" $root | quote }}
           imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $root.Values "Indent" 10) }}
+          resources:
+            {{- include "oneuptime.kubectlResources" $root | nindent 12 }}
           command:
             - /bin/bash
             - -c

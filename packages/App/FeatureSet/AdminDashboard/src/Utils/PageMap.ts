@@ -9,6 +9,10 @@ enum PageMap {
   HEALTH_HISTORY = "HEALTH_HISTORY",
   HEALTH_CAPACITY = "HEALTH_CAPACITY",
   HEALTH_QUEUES = "HEALTH_QUEUES",
+  // Every server process, its restarts and its failed boots (#12763).
+  HEALTH_PROCESSES = "HEALTH_PROCESSES",
+  // Every part of OneUptime and the release it runs (#12772).
+  HEALTH_VERSIONS = "HEALTH_VERSIONS",
   // Every scheduled job and how its runs went, on every edition (#12929).
   HEALTH_SCHEDULED_JOBS = "HEALTH_SCHEDULED_JOBS",
   HEALTH_INSTANCE_LOGS = "HEALTH_INSTANCE_LOGS",
@@ -69,6 +73,8 @@ enum PageMap {
   SETTINGS_API_KEY = "SETTINGS_API_KEY",
   SETTINGS_DATA_RETENTION = "SETTINGS_DATA_RETENTION",
   SETTINGS_INGESTION_BUDGETS = "SETTINGS_INGESTION_BUDGETS",
+  // A project that watches this OneUptime, turned on in one click (#12833).
+  SETTINGS_SELF_MONITORING = "SETTINGS_SELF_MONITORING",
 
   SEND_EMAIL = "SEND_EMAIL",
 

@@ -200,6 +200,35 @@ jobs:
           helm lint kubernetes-agent --set clusterName=ci-render-check
           helm template kubernetes-agent --values kubernetes-agent/values.yaml --set clusterName=ci-render-check > /dev/null
 
+      # Everything in HelmChart/Public is copied to OneUptime/helm-chart and
+      # served at https://helm-chart.oneuptime.com, so a shell script there is
+      # one anybody can pipe into a root shell. Only the scripts the docs give
+      # are published: the VM installer that used to sit there deleted the
+      # server's apt sources and could no longer install the chart (#12869).
+      # A script is a .sh or .bash file, or any file that starts with #!.
+      # Tests/Ops/HelmChartPublishedScripts runs this step.
+      - name: Publish only the shell scripts the docs give
+        working-directory: ./HelmChart/Public
+        run: |
+          allowed="diagnose.sh kubernetes-agent/troubleshoot.sh"
+          unexpected=""
+          while IFS= read -r -d '' file; do
+            file="${file#./}"
+            case "$file" in
+              *.sh|*.bash) ;;
+              *) [ "$(head -c 2 "$file" | tr -d '\000')" = "#!" ] || continue ;;
+            esac
+            case " ${allowed} " in
+              *" ${file} "*) ;;
+              *) unexpected="${unexpected} ${file}" ;;
+            esac
+          done < <(find . -type f -print0)
+          if [ -n "$unexpected" ]; then
+            echo "::error title=Shell script not published::HelmChart/Public would publish${unexpected} at https://helm-chart.oneuptime.com, and only ${allowed} are published there. Move the script out of HelmChart/Public, or add it to this list once the docs give it and a test covers it."
+            exit 1
+          fi
+          echo "HelmChart/Public publishes these shell scripts only: ${allowed}"
+
   # Publishes the charts only after push-release-tags has moved `release`.
   #
   # The kubernetes-agent chart installs the Kubernetes AI agent by default, as
@@ -353,6 +382,13 @@ jobs:
           done
           cp -r ./Public/* ../../helm-chart
           echo "Package copied successfully"
+          # cp only adds files, so a file HelmChart/Public no longer has stays
+          # served until it is removed here by name. install.sh was a VM
+          # installer that deleted the server's apt sources and could not
+          # install the current chart (#12869).
+          for retired in install.sh; do
+            rm -f "../../helm-chart/${retired}"
+          done
           # Index only the chart archives this run packaged, merged into the
           # existing index.yaml, so every earlier chart version keeps its
           # original created timestamp (#11714).

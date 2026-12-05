@@ -300,15 +300,18 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 
 # Serialize docker-pull fallbacks so concurrent workers never race on pulling/
 # removing the same image tag or fill the runner disk with multiple images.
+# noclobber makes the redirection create the lock file exclusively (O_EXCL),
+# so one worker holds it at a time. Not mkdir: uutils' mkdir, Ubuntu 26.04's
+# and so the runners', says it made a directory another worker made first.
 acquire_docker_lock() {
-	local lock_dir="${WORK_DIR}/docker.lock"
-	while ! mkdir "$lock_dir" 2>/dev/null; do
+	local lock="${WORK_DIR}/docker.lock"
+	while ! (set -o noclobber; : >"$lock") 2>/dev/null; do
 		sleep 0.05
 	done
 }
 
 release_docker_lock() {
-	rmdir "${WORK_DIR}/docker.lock" 2>/dev/null || true
+	rm -f "${WORK_DIR}/docker.lock"
 }
 
 TASK_REFS=()

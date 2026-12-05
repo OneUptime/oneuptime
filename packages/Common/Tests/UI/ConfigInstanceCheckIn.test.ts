@@ -109,8 +109,29 @@ describe("the daily check-in, as a page reads it", () => {
 
     expect(allowList).toContain('"DISABLE_INSTANCE_CHECK_IN"');
     expect(allowList).toContain('"BILLING_ENABLED"');
+    /*
+     * The server reads true in any case (#12876), and hands the page the
+     * switch as it read it - "true" or "false" - which the page compares
+     * with "true".
+     */
     expect(serverConfig).toContain(
-      'process.env["DISABLE_INSTANCE_CHECK_IN"] === "true"',
+      'parseBooleanEnvVar(\n  "DISABLE_INSTANCE_CHECK_IN",\n  false,\n);',
     );
+
+    const frontendEnvironment: string = fs.readFileSync(
+      path.join(COMMON_ROOT, "Server/Utils/FrontendEnvironment.ts"),
+      "utf8",
+    );
+    const switchesStart: number = frontendEnvironment.indexOf(
+      "export const FRONTEND_SWITCHES",
+    );
+
+    expect(switchesStart).toBeGreaterThan(-1);
+    expect(
+      frontendEnvironment.slice(
+        switchesStart,
+        frontendEnvironment.indexOf("];", switchesStart),
+      ),
+    ).toContain('"DISABLE_INSTANCE_CHECK_IN"');
   });
 });

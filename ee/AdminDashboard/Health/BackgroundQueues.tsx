@@ -18,6 +18,7 @@ import Button, {
 import Card from "Common/UI/Components/Card/Card";
 import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
 import API from "Common/UI/Utils/API/API";
 import { APP_API_URL } from "Common/UI/Config";
@@ -35,6 +36,15 @@ import { translatableTerm, translationKey } from "Common/Types/Translator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { LABEL_WITH_COLON } from "Common/UI/Utils/LabelWithColon";
+import {
+  QueueFailedJobsAction,
+  QueueFailedJobsActionAnswer,
+} from "Common/Types/InstallationHealth/QueueFailedJobsHealth";
+import {
+  FAILED_JOB_ACTIONS_COPY,
+  postFailedJobsAction,
+  showFailedJobsActionToast,
+} from "@oneuptime/admin-dashboard/Components/FailedJobs/FailedJobActions";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -116,6 +126,11 @@ const hasValue: (value: unknown) => boolean = (value: unknown): boolean => {
  * data (credentials are scrubbed server-side), so they are collapsed by default
  * with a warning. This is the "more information" an operator needs to act on a
  * failed count without dropping into the Bull Board inspector.
+ *
+ * And what to do with them (#12933): Retry All runs each failed job the
+ * queue keeps once more - the dialog's one primary action - and Discard All,
+ * beside Refresh, removes them with their data once asked, in a question
+ * that takes the dialog's place until it is answered.
  */
 export interface FailedJobsModalProps {
   queueName: string;
@@ -129,6 +144,11 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<HealthRequestError | null>(null);
   const [failedJobs, setFailedJobs] = useState<JSONArray>([]);
+  // How many failed jobs the queue keeps: more than the latest shown.
+  const [keptCount, setKeptCount] = useState<number>(0);
+  const [running, setRunning] = useState<QueueFailedJobsAction | null>(null);
+  const [isAskingToDiscard, setIsAskingToDiscard] = useState<boolean>(false);
+  const [actionError, setActionError] = useState<string>("");
   const [expandedSections, setExpandedSections] = useState<Set<string>>(
     new Set<string>(),
   );
@@ -148,7 +168,11 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
         throw response;
       }
 
-      setFailedJobs((response.data["failedJobs"] || []) as JSONArray);
+      const jobs: JSONArray = (response.data["failedJobs"] || []) as JSONArray;
+      const stats: JSONObject = (response.data["stats"] || {}) as JSONObject;
+
+      setFailedJobs(jobs);
+      setKeptCount(Math.max(toCount(stats["failed"]), jobs.length));
     } catch (err) {
       setError(toHealthRequestError(err));
     } finally {
@@ -161,6 +185,31 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
       // handled via setError
     });
   }, []);
+
+  // Retry or discard every failed job the queue keeps, then read them again.
+  const runAction: (action: QueueFailedJobsAction) => void = (
+    action: QueueFailedJobsAction,
+  ): void => {
+    setRunning(action);
+    setActionError("");
+
+    postFailedJobsAction({ queue: props.queueName, job: null, action: action })
+      .then((answer: QueueFailedJobsActionAnswer): Promise<void> => {
+        showFailedJobsActionToast({ answer: answer, translator: translator });
+        setIsAskingToDiscard(false);
+        setIsLoading(true);
+
+        return loadFailedJobs();
+      })
+      .catch((err: unknown): void => {
+        setActionError(API.getFriendlyMessage(err));
+      })
+      .finally((): void => {
+        setRunning(null);
+      });
+  };
+
+  const hasFailedJobs: boolean = !error && failedJobs.length > 0;
 
   const toggleSection: (key: string) => void = (key: string): void => {
     setExpandedSections((previous: Set<string>): Set<string> => {
@@ -461,6 +510,34 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
     );
   };
 
+  if (isAskingToDiscard) {
+    return (
+      <ConfirmModal
+        title={FAILED_JOB_ACTIONS_COPY.discardTitle}
+        description={translator.translatePlural(
+          FAILED_JOB_ACTIONS_COPY.discardQueue,
+          keptCount,
+          { queue: props.queueName },
+          { setsValuesApart: true },
+        )}
+        submitButtonText={FAILED_JOB_ACTIONS_COPY.discardAll}
+        submitButtonType={ButtonStyleType.DANGER}
+        isLoading={running === QueueFailedJobsAction.Discard}
+        error={actionError || undefined}
+        errorWhatFailed={translator.translateText(
+          FAILED_JOB_ACTIONS_COPY.notDiscarded,
+        )}
+        onClose={() => {
+          setActionError("");
+          setIsAskingToDiscard(false);
+        }}
+        onSubmit={() => {
+          runAction(QueueFailedJobsAction.Discard);
+        }}
+      />
+    );
+  }
+
   return (
     <Modal
       title={translator.translateTemplate("Failed jobs · {{queue}} queue", {
@@ -472,24 +549,58 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
       isBodyLoading={isLoading}
       /*
        * Refresh is a utility rather than what this viewer is for, so it sits
-       * on the footer's left as a plain button and the dialog has no primary
-       * action: its one way out, Close, is on the right.
+       * on the footer's left as a plain button, with Discard All, outlined
+       * red, beside it. Retry All is the dialog's one primary action, while
+       * the queue keeps failed jobs; its way out, Close, is beside it.
        */
       leftFooterElement={
-        <Button
-          title="Refresh"
-          icon={IconProp.Refresh}
-          buttonStyle={ButtonStyleType.NORMAL}
-          disabled={isLoading}
-          dataTestId="failed-jobs-refresh"
-          onClick={() => {
-            setIsLoading(true);
-            loadFailedJobs().catch(() => {
-              // handled via setError
-            });
-          }}
-        />
+        <div className="flex flex-wrap gap-2">
+          <Button
+            title="Refresh"
+            icon={IconProp.Refresh}
+            buttonStyle={ButtonStyleType.NORMAL}
+            disabled={isLoading || running !== null}
+            dataTestId="failed-jobs-refresh"
+            onClick={() => {
+              setIsLoading(true);
+              loadFailedJobs().catch(() => {
+                // handled via setError
+              });
+            }}
+          />
+          {hasFailedJobs ? (
+            <Button
+              title={FAILED_JOB_ACTIONS_COPY.discardAll}
+              icon={IconProp.Trash}
+              buttonStyle={ButtonStyleType.DANGER_OUTLINE}
+              disabled={isLoading || running !== null}
+              dataTestId="failed-jobs-discard-all"
+              onClick={() => {
+                setActionError("");
+                setIsAskingToDiscard(true);
+              }}
+            />
+          ) : (
+            <></>
+          )}
+        </div>
       }
+      submitButtonText={
+        hasFailedJobs ? FAILED_JOB_ACTIONS_COPY.retryAll : undefined
+      }
+      onSubmit={
+        hasFailedJobs
+          ? () => {
+              runAction(QueueFailedJobsAction.Retry);
+            }
+          : undefined
+      }
+      isLoading={running === QueueFailedJobsAction.Retry}
+      disableSubmitButton={isLoading || running !== null}
+      error={actionError || undefined}
+      errorWhatFailed={translator.translateText(
+        FAILED_JOB_ACTIONS_COPY.notRetried,
+      )}
       onClose={props.onClose}
       closeButtonText="Close"
     >

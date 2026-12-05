@@ -44,6 +44,8 @@ npm start
 ```
 
 **うまくいったかどうか:** `npm start` が **OneUptime is up!** と開くべきアドレスを表示して終われば完了です。初回の起動は、Docker がイメージをダウンロードするため数分かかります。`npm start` がその前に止まった場合は、何を変えればよいかを表示します。詳しくは [Docker Compose](/docs/installation/docker-compose) を参照してください。
+
+OneUptime を試すだけなら、[スタンドアロン・クイックスタート](/docs/installation/docker-compose#スタンドアロンクイックスタートクローン不要nodejs-不要)が 1 つのファイルから起動します。クローンも Node.js も不要ですが、アップデート、バックアップ、チェックを行うスクリプトはありません。
 @tab Kubernetes
 ドメイン名または IP アドレスを `http://` なしで書いた `values.yaml` を作成します:
 
@@ -104,7 +106,7 @@ Open the sign-up link that holds your server's setup token, and sign up. 新し�
 
 ## サーバーのセットアップを完了する
 
-Admin Dashboard の **サーバーの設定** ページ (`/admin/setup`) には、新しいサーバーに必要なものが重要な順に並びます。メール、HTTPS、サインアップできる人の選択は必須です。SMS と電話、グローバルプローブ、バックアップ、更新の確認は推奨です。各項目には設定場所を開くボタンがあり、`npm start` は最後にこのページのアドレスを表示します。
+Admin Dashboard の **サーバーの設定** ページ (`/admin/setup`) には、新しいサーバーに必要なものが重要な順に並びます。メール、HTTPS、サインアップできる人の選択は必須です。マスター管理者全員の 2 要素認証、SMS と電話、グローバルプローブ、バックアップ、更新の確認は推奨です。各マスター管理者は Dashboard の自分のプロフィールで 2 要素認証を有効にします。それまでは、まだ有効にしていない人がチェックリストと OneUptime のヘルスに表示されます。各項目には設定場所を開くボタンがあり、`npm start` は最後にこのページのアドレスを表示します。
 
 :::steps
 ### メールを設定する

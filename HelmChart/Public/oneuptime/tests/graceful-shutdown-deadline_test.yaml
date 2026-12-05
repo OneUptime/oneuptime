@@ -42,6 +42,21 @@ tests:
             name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
             value: "85000"
 
+  - it: gives the critical worker 90 - 0 - 5 = 85 seconds, as the worker
+    templates:
+      - templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      criticalWorker.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "85000"
+
   - it: gives the telemetry writer 90 - 10 - 5 = 75 seconds
     templates:
       - templates/telemetry-writer.yaml
