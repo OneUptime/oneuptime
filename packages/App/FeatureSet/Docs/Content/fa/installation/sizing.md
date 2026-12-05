@@ -72,7 +72,7 @@ ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × retention days ×
 
 فضای ذخیره‌سازی **به‌طور خطی با مدت نگهداری** بزرگ می‌شود: یک بازهٔ ۹۰ روزه حدود سه برابر یک بازهٔ ۳۰ روزه هزینه دارد.
 
-Once the server runs, **Admin Dashboard ← سلامت OneUptime ← ظرفیت** shows how full ClickHouse's disk is, its last 30 days and when it fills, and the master admins get an email at 80%, or once it is forecast to fill within 14 days, and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+وقتی سرور اجرا شد، **Admin Dashboard ← سلامت OneUptime ← ظرفیت** نشان می‌دهد دیسک ClickHouse چقدر پر است، ۳۰ روز گذشته‌اش، و کی پر می‌شود، و مدیران ارشد در ۸۰٪، یا وقتی پیش‌بینی شود که ظرف ۱۴ روز پر می‌شود، و دوباره در ۹۰٪ ایمیل می‌گیرند. [دیسک ClickHouse](/docs/self-hosted/clickhouse-disk) را ببینید.
 
 ### حافظه و نوع دیسک
 
@@ -106,7 +106,7 @@ PostgreSQL پیکربندی و وضعیت عملیاتی شما را نگه می
 
 هر کدام با Node.js اجرا می‌شود که اندازهٔ heap خود را بر پایهٔ محدودیت حافظهٔ کانتینرش (`resources.limits.memory`) تعیین می‌کند: ۷۵٪ محدودیت، دست‌کم ۲۵۶ MB و حداکثر ۸۰۹۶ MB. بدون محدودیت، heap می‌تواند تا ۸۰۹۶ MB بزرگ شود. باقی محدودیت برای حافظه‌ای است که Node.js بیرون از heap خود به کار می‌برد. برای اینکه اندازهٔ heap را خودتان انتخاب کنید، `NODE_OPTIONS` را روی `--max-old-space-size=` و پس از آن اندازه‌ای بر حسب MB تنظیم کنید، در `extraEnv` سرویس (با Docker Compose، در `environment` سرویس در یک فایل override). این مقدار بر اندازه‌ای که محدودیت می‌دهد مقدم است.
 
-چارت **KEDA** را همراه دارد تا برنامه، workerها، پراب‌ها و Runner سراسری بتوانند بر پایهٔ عقب‌ماندگی صف خود مقیاس بگیرند. `keda.enabled` را همراه `keda.enabled` خود هر سرویس روشن کنید (برای نمونه `app.keda.enabled`). با پروفایل `scale`، `keda.enabled` به‌تنهایی برای workerها، telemetry writer و لایهٔ دریافتی که پروفایل اجرا می‌کند کافی است: `keda.enabled` خود آن‌ها از ابتدا تنظیم نشده است و `false` هر کدام را بیرون از KEDA نگه می‌دارد. روی خوشه‌ای که هنوز KEDA ندارد، همان نصب آن را هم می‌آورد: [راهنمای KEDA](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md) چارت را ببینید. سرویس‌هایی که KEDA آن‌ها را مدیریت نمی‌کند می‌توانند به‌جای آن از مقیاس‌دهندهٔ خودکار مبتنی بر CPU یا حافظه (`autoscaling`) استفاده کنند.
+چارت **KEDA** را همراه دارد تا برنامه، workerها، پراب‌ها و Runner سراسری بتوانند بر پایهٔ عقب‌ماندگی صف خود مقیاس بگیرند. `keda.enabled` را همراه `keda.enabled` خود هر سرویس روشن کنید (برای نمونه `app.keda.enabled`). با پروفایل `scale`، `keda.enabled` به‌تنهایی برای workerها، workerهای بحرانی، telemetry writer و لایهٔ دریافتی که پروفایل اجرا می‌کند کافی است: `keda.enabled` خود آن‌ها از ابتدا تنظیم نشده است و `false` هر کدام را بیرون از KEDA نگه می‌دارد. روی خوشه‌ای که هنوز KEDA ندارد، همان نصب آن را هم می‌آورد: [راهنمای KEDA](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md) چارت را ببینید. سرویس‌هایی که KEDA آن‌ها را مدیریت نمی‌کند می‌توانند به‌جای آن از مقیاس‌دهندهٔ خودکار مبتنی بر CPU یا حافظه (`autoscaling`) استفاده کنند.
 
 لازم نیست برای رونوشت‌های برنامه نشست‌های چسبنده (sticky sessions) راه‌اندازی کنید. یک صفحه به‌روزرسانی‌های زندهٔ خود را به‌صورت یک WebSocket باز می‌کند: یک درخواست، که پس از آن اتصال نزد پاد برنامه‌ای می‌ماند که به آن پاسخ داده است. در شبکه‌ای که WebSocketها را مسدود می‌کند، مرورگر به HTTP long-polling روی می‌آورد که همهٔ درخواست‌هایش باید به همان پاد برنامه برسند، و درگاه ورودی آن‌ها را روی یک پاد نگه می‌دارد: پاسخ درگاه به نخستین درخواست کوکی `oneuptime_realtime_route` را تنظیم می‌کند که پاد برنامهٔ پاسخ‌دهنده را مشخص می‌کند، و درخواست‌های بعدی صفحه تا زمانی که آن پاد در حال اجراست به همان پاد می‌روند. این کار از راه مخزن‌های اتصال درگاه به برنامه انجام می‌شود: با `nginx.upstreamKeepalive.enabled: false`، درگاه هر درخواست را به هر پاد برنامه‌ای می‌فرستد و long-polling فقط با یک رونوشت برنامه کار می‌کند. اگر ingress controller خودتان به‌جای درگاه درخواست‌ها را به برنامه می‌فرستد (`nginx.enabled: false`)، در آن‌جا برای `/realtime` وابستگی مبتنی بر کوکی (cookie affinity) تنظیم کنید.
 
@@ -175,16 +175,16 @@ app:
 
 ## دسترس‌پذیری بالا
 
-ذخیره‌گاه‌های دادهٔ داخلی چارت به‌طور پیش‌فرض به‌صورت **نمونه‌های تکی** اجرا می‌شوند. برای دسترس‌پذیری بالا در محیط عملیاتی:
+ذخیره‌گاه‌های دادهٔ داخلی چارت به‌طور پیش‌فرض، زیر هر پروفایل `scale`، به‌صورت **نمونه‌های تکی** اجرا می‌شوند. در یک نصب تازه، `highAvailability: true` با یک تنظیم PostgreSQL و ClickHouse را دسترس‌پذیر بالا می‌کند:
 
 | ذخیره‌گاه داده | برای دسترس‌پذیری بالا |
 | --- | --- |
-| **PostgreSQL** | اپراتور همراه [CloudNativePG](https://cloudnative-pg.io) (`postgresOperator.cnpg.enabled`) را با **۳ نمونه** (`postgresOperator.cnpg.instances`) روشن کنید: یک نمونهٔ اصلی و دو نمونهٔ آمادهٔ داغ، با جابه‌جایی خودکار هنگام خرابی. |
-| **ClickHouse** | اپراتور همراه [Altinity](https://github.com/Altinity/clickhouse-operator) (`clickhouseOperator.altinity.enabled`) را با **۲ رونوشت یا بیشتر برای هر شارد** (`clickhouseOperator.altinity.cluster.replicasCount`) روشن کنید. ClickHouse Keeper همراه آن برای حد نصاب روی **۳ گره** اجرا می‌شود. وقتی دیسک یا حافظهٔ یک گره به حد رسید، شارد اضافه کنید (`shardsCount`). |
-| **Valkey** | چارت از آن رونوشت نمی‌گیرد. OneUptime را به یک Redis یا Valkey مدیریت‌شدهٔ بیرونی با جابه‌جایی خودکار هنگام خرابی (`externalValkey`) وصل کنید. OneUptime به یک میزبان و پورت وصل می‌شود، پس از نقطهٔ پایانی اصلی سرویس استفاده کنید، نه نقطهٔ پایانی حالت خوشه‌ای. |
+| **PostgreSQL** | `highAvailability: true` آن را روی اپراتور همراه [CloudNativePG](https://cloudnative-pg.io) (`postgresOperator.cnpg.enabled`) با **۳ نمونه** (`postgresOperator.cnpg.instances`) اجرا می‌کند: یک نمونهٔ اصلی و دو نمونهٔ آمادهٔ داغ، با جابه‌جایی خودکار هنگام خرابی. |
+| **ClickHouse** | `highAvailability: true` آن را روی اپراتور همراه [Altinity](https://github.com/Altinity/clickhouse-operator) (`clickhouseOperator.altinity.enabled`) با **۲ رونوشت یا بیشتر برای هر شارد** (`clickhouseOperator.altinity.cluster.replicasCount`) اجرا می‌کند. ClickHouse Keeper همراه آن برای حد نصاب روی **۳ گره** اجرا می‌شود. وقتی دیسک یا حافظهٔ یک گره به حد رسید، شارد اضافه کنید (`shardsCount`). |
+| **Valkey** | `highAvailability: true` به صف‌ها یک Valkey از آن خودشان، روی یک ولوم، می‌دهد، اما چارت از Valkey رونوشت نمی‌گیرد: کش یک **پاد تکی** می‌ماند. برای کشی که هنگام خرابی جابه‌جا شود، OneUptime را به یک Redis یا Valkey از آن خودتان با Sentinel (`externalValkey.sentinel`) وصل کنید، یا به نقطهٔ پایانی اصلی یک سرویس مدیریت‌شده (`externalValkey`)، نه نقطهٔ پایانی حالت خوشه‌ای. |
 
 > [!WARNING]
-> روشن کردن هر یک از این اپراتورها برای یک نصب موجود، یک پایگاه دادهٔ تازه و خالی راه می‌اندازد: هیچ‌کدام داده‌های پایگاه دادهٔ تک‌نمونه‌ای را که جایگزین می‌کند کپی نمی‌کند. داده‌های خود را همان‌طور که راهنماهای چارت شرح می‌دهند منتقل کنید – برای [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) و برای [ClickHouse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md).
+> `highAvailability: true` هیچ داده‌ای را جابه‌جا نمی‌کند. در یک نصب موجود، پایگاه‌های دادهٔ تک‌نمونه‌ای همان‌جا که هستند می‌مانند، و یادداشت‌های نصب ارتقایی را چاپ می‌کنند که هر کدام را روی اپراتورش می‌برد، همان‌طور که راهنماهای چارت شرح می‌دهند – برای [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) و برای [ClickHouse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md). روشن کردن هر یک از این اپراتورها به دست خودتان یک پایگاه دادهٔ تازه و خالی راه می‌اندازد، پس چارت تا وقتی داده‌ها منتقل نشده‌اند آن را نمی‌پذیرد.
 
 ## مدت نگهداری و اثر آن بر فضای ذخیره‌سازی
 
