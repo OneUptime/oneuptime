@@ -87,7 +87,7 @@ webhooks:
 
 | Setting | What it does |
 | --- | --- |
-| `global.imageRegistry` | Takes OneUptime's images, and the PostgreSQL, ClickHouse, Valkey, PgBouncer, vLLM and kubectl images, from your registry under the names `air-gap.sh push` used. |
+| `global.imageRegistry` | Takes OneUptime's images (the Runner's among them, which the chart's kubectl Jobs also run), and the PostgreSQL, ClickHouse, Valkey, PgBouncer and vLLM images, from your registry under the names `air-gap.sh push` used. |
 | `image.tag` | Pins the release you carried across. |
 | `imagePullSecrets` | Gives every pod the chart runs the pull secret for your registry. |
 | `updateCheck.disabled` | Stops the daily check for new releases and security advisories against GitHub's API. See [Update and Security Checks](/docs/self-hosted/update-checks). |

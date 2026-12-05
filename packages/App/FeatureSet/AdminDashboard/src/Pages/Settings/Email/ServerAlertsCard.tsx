@@ -183,6 +183,9 @@ export const SERVER_ALERTS_COPY: {
     [ServerAlertSubject.GlobalProbesBehind]: translationKey(
       "A global probe falls behind its monitors, and catches up.",
     ),
+    [ServerAlertSubject.GlobalRunners]: translationKey(
+      "A global Runner stops heartbeating, and heartbeats again.",
+    ),
     [ServerAlertSubject.ProbeWorkRefused]: translationKey(
       "This server's replicas stop handing the probes their work, and hand it out again.",
     ),
@@ -197,6 +200,9 @@ export const SERVER_ALERTS_COPY: {
     ),
     [ServerAlertSubject.ClickhouseBackpressure]: translationKey(
       "ClickHouse refuses telemetry, and takes it again.",
+    ),
+    [ServerAlertSubject.ClickhouseDisk]: translationKey(
+      "ClickHouse's disk is almost full, and has room again.",
     ),
     [ServerAlertSubject.Backups]: translationKey(
       "A backup fails, or none is made for a week, and backups work again.",

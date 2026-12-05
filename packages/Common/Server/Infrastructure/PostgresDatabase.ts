@@ -12,6 +12,7 @@ import {
   ProbeSchedulingMaxConcurrentRequests,
   ReceivesIngressTraffic,
 } from "../EnvironmentConfig";
+import { parseBooleanEnvVar } from "../Utils/EnvParse";
 import QueueJobConnections, {
   QueueJobConnectionLimits,
 } from "./Postgres/QueueJobConnections";
@@ -21,10 +22,14 @@ import SchemaMigrationRunner, {
   SchemaMigrationLockTimeoutError,
 } from "./Postgres/SchemaMigrationRunner";
 import SchemaMigrationWait, {
+  SCHEMA_MIGRATION_WAIT_POLICY,
   SchemaMigrationWaitTimeoutError,
 } from "./Postgres/SchemaMigrationWait";
+import ClickhouseSchemaSyncWait from "./Postgres/ClickhouseSchemaSyncWait";
 import { SchemaMigrationRunnerLockTimeoutError } from "./Postgres/SchemaMigrationRunnerLock";
 import { recordSchemaMigrationFailureBestEffort } from "../Utils/Database/MigrationFailureLog";
+import PostgresTlsVerification from "./Postgres/PostgresTlsVerification";
+import MigrationRunRecorder from "../Utils/Database/MigrationRunRecorder";
 import { recordSchemaMigrationsRan } from "./Postgres/SchemaMigrationsRanChange";
 import Exception from "../../Types/Exception/Exception";
 import DatastoreWait, { Datastore } from "./DatastoreWait";
@@ -430,6 +435,12 @@ export default class Database {
     const runsSchemaMigrations: boolean =
       (dataSourceOptions as { migrationsRun?: boolean }).migrationsRun === true;
 
+    /*
+     * Whether the line that PostgreSQL's certificate did not verify was
+     * said: once, on the first round it failed so (#12856).
+     */
+    let isTlsVerificationFailureLogged: boolean = false;
+
     try {
       /*
        * Each round connects, and applies or waits for the schema migrations;
@@ -470,9 +481,10 @@ export default class Database {
                   /*
                    * This pool sees whether a migration that runs long waits
                    * for a lock: the migrations' own connection is busy with
-                   * it (#12884).
+                   * it (#12884). And the run's row is written through it, for
+                   * every build to read (#12883).
                    */
-                  { observer: dataSource },
+                  { observer: dataSource, recorder: MigrationRunRecorder },
                 );
 
               /*
@@ -494,13 +506,45 @@ export default class Database {
                * The pool is not handed out meanwhile, so the process is not
                * connected, not started and not ready.
                */
+              const waitStartedAt: number = Date.now();
+
               await SchemaMigrationWait.waitForPendingMigrations(dataSource);
+
+              /*
+               * Then for the ClickHouse schema of this release, which the Job
+               * syncs right after (#12891): within what is left of the same
+               * timeout, and never failing the start.
+               */
+              await ClickhouseSchemaSyncWait.waitForSync(dataSource, {
+                ...SCHEMA_MIGRATION_WAIT_POLICY,
+                timeoutInMs: Math.max(
+                  0,
+                  SCHEMA_MIGRATION_WAIT_POLICY.timeoutInMs -
+                    (Date.now() - waitStartedAt),
+                ),
+              });
             }
 
             logger.debug("Postgres Database Connected");
             this.dataSource = dataSource;
             return dataSource;
           } catch (err) {
+            /*
+             * A certificate that did not verify: say that it was TLS
+             * verification that refused it, and what to set (#12856).
+             * DatastoreWait says each round that TLS failed; the App waits
+             * at boot without giving up, so this is said on the first.
+             */
+            const tlsVerificationFailure: string | null =
+              isTlsVerificationFailureLogged
+                ? null
+                : PostgresTlsVerification.describe(err);
+
+            if (tlsVerificationFailure) {
+              logger.error(tlsVerificationFailure);
+              isTlsVerificationFailureLogged = true;
+            }
+
             /*
              * As initialize() did when a migration failed: drop the pool,
              * without letting a failure to close it replace the real error.
@@ -649,7 +693,8 @@ export default class Database {
     const expectedJitOff: boolean =
       typeof rawStartupOptions === "string"
         ? JIT_OFF_STARTUP_OPTION_PATTERN.test(rawStartupOptions)
-        : PostgresDisableJit && process.env["DATABASE_DISABLE_JIT"] !== "false";
+        : PostgresDisableJit &&
+          parseBooleanEnvVar("DATABASE_DISABLE_JIT", true);
 
     const checkedAt: string = new Date().toISOString();
 

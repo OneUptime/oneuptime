@@ -55,13 +55,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- if $.Values.ingest.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.ingest.podSecurityContext | nindent 8 }}
-      {{- else if $.Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
-      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.ingest.podSecurityContext "User" "node" "Indent" 6) }}
       {{- if $.Values.ingest.hostAliases }}
       hostAliases:
         {{- toYaml $.Values.ingest.hostAliases | nindent 8 }}
@@ -122,13 +116,7 @@ spec:
             timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
             failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
           {{- end }}
-          {{- if $.Values.ingest.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.ingest.containerSecurityContext | nindent 12 }}
-          {{- else if $.Values.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
-          {{- end }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.ingest.containerSecurityContext "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "LogLevel" $.Values.ingest.logLevel) | nindent 12 }}
@@ -157,6 +145,9 @@ spec:
               value: "true"
             - name: DISABLE_TELEMETRY
               value: {{ $.Values.ingest.disableTelemetryCollection | quote }}
+            {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $.Values.ingest.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             - name: ENABLE_PROFILING
               value: {{ $.Values.ingest.enableProfiling | quote }}
             {{- include "oneuptime.env.telemetryWriterUrl" . | nindent 12 }}
@@ -185,6 +176,9 @@ spec:
             - containerPort: {{ $.Values.ingest.ports.mqtt | default 1883 }}
               protocol: TCP
               name: mqtt
+            {{- with (include "oneuptime.metrics.containerPort" (dict "Values" $.Values "DisableTelemetry" $.Values.ingest.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
           {{- if $ingestEffResources }}
           resources:
             {{- toYaml $ingestEffResources | nindent 12 }}

@@ -142,7 +142,7 @@ describe("what a capacity email speaks for", () => {
 });
 
 describe("which outage notifications a capacity email speaks for", () => {
-  test("Valkey and PostgreSQL connections, each from its own capacity stream", async () => {
+  test("Valkey, PostgreSQL connections and ClickHouse's disk, each from its own capacity stream", async () => {
     latestLog.mockResolvedValue(
       log(InstanceHealthLogStatus.NotificationActive),
     );
@@ -155,6 +155,11 @@ describe("which outage notifications a capacity email speaks for", () => {
       [
         ServerAlertSubject.PostgresConnections,
         InstanceHealthLogEventType.PostgresConnectionCapacityNotification,
+      ],
+      // Emailed by the capacity check since #12783.
+      [
+        ServerAlertSubject.ClickhouseDisk,
+        InstanceHealthLogEventType.ClickHouseCapacityNotification,
       ],
     ] as Array<[ServerAlertSubject, InstanceHealthLogEventType]>) {
       latestLog.mockClear();
@@ -304,6 +309,23 @@ describe("which findings an email of the Workers' own speaks for", () => {
         now: NOW,
       }),
     ).toBe(false);
+  });
+
+  test("ClickHouse's disk forecast to fill, by the capacity email that says when (#12799)", async () => {
+    latestLog.mockResolvedValue(
+      log(InstanceHealthLogStatus.NotificationActive),
+    );
+
+    expect(
+      await CapacityEmailCoverage.areFindingsToldByEmail({
+        kinds: ["clickhouse-disk-forecast"],
+        condition: ServerAlertCondition.Failing,
+        now: NOW,
+      }),
+    ).toBe(true);
+    expect(latestLog).toHaveBeenCalledWith(
+      InstanceHealthLogEventType.ClickHouseCapacityNotification,
+    );
   });
 
   test("a read that fails speaks for nothing", async () => {

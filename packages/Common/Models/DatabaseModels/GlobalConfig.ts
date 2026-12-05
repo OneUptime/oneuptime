@@ -2540,19 +2540,24 @@ export default class GlobalConfig extends GlobalConfigModel {
     read: [],
     update: [],
   })
+  /*
+   * On by default, as every other capacity check is (#12783): a server says
+   * it is running out of room unasked. Turned off, ClickHouse's disk sends
+   * no email and no Master Admin Alert.
+   */
   @TableColumn({
     type: TableColumnType.Boolean,
     title: "ClickHouse Capacity Notifications",
     description:
       "Notify master administrators when ClickHouse capacity rises above the configured threshold.",
-    defaultValue: false,
+    defaultValue: true,
     isDefaultValueColumn: true,
     required: true,
   })
   @Column({
     type: ColumnType.Boolean,
     nullable: false,
-    default: false,
+    default: true,
   })
   public clickhouseCapacityNotificationEnabled?: boolean = undefined;
 

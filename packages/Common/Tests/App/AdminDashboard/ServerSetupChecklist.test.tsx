@@ -122,11 +122,17 @@ import ServerSetupChecklistUtil, {
   ServerInstallKind,
   ServerSetupCheckDefinition,
   ServerSetupCheckId,
+  ServerSetupCheckTier,
   ServerSetupChecklistAnswer,
   ServerSetupChoiceKind,
   ServerSetupChoices,
   ServerSetupFacts,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import { SERVER_SETUP_CREDENTIALS_WORDS } from "../../../Types/ServerSetup/ServerSetupCredentialsWords";
+import {
+  MASTER_ADMIN_TWO_FACTOR_PROFILE_PATH,
+  SERVER_SETUP_MASTER_ADMINS_WITHOUT_TWO_FACTOR_WORDS,
+} from "../../../Types/ServerSetup/MasterAdminTwoFactor";
 import {
   SERVER_TEST_PUSH_REASONS,
   SERVER_TEST_SEND_WORDS,
@@ -239,6 +245,8 @@ function facts(overrides: Partial<ServerSetupFacts> = {}): ServerSetupFacts {
   return {
     isHttpsSetUp: false,
     areSignupsClosed: false,
+    // The first account, its master admin, signs in with a password alone (#12782).
+    masterAdminsWithoutTwoFactor: ["ada@example.com"],
     email: channel(ServerSendingChannel.Email, ServerSendingState.NotSetUp),
     sms: channel(ServerSendingChannel.SMS, ServerSendingState.NotSetUp),
     call: channel(ServerSendingChannel.Call, ServerSendingState.NotSetUp),
@@ -443,7 +451,10 @@ describe("the rows of a server that has just started", () => {
         return [target.id, target.tier, target.isFinished];
       }),
     ).toEqual(
-      SERVER_SETUP_CHECKS.map((definition: ServerSetupCheckDefinition) => {
+      SERVER_SETUP_CHECKS.filter((definition: ServerSetupCheckDefinition) => {
+        // Listed only while there is a global Runner (#12963); none here.
+        return definition.id !== ServerSetupCheckId.GlobalRunners;
+      }).map((definition: ServerSetupCheckDefinition) => {
         return [
           definition.id,
           definition.tier,
@@ -490,6 +501,26 @@ describe("the rows of a server that has just started", () => {
     ]);
   });
 
+  // #12782: who signs in with a password alone, and where each turns it on.
+  test("two-factor authentication for master admins: who has it off, and their own profile's page", () => {
+    const twoFactor: ServerSetupRow = row(
+      rows,
+      ServerSetupCheckId.MasterAdminTwoFactor,
+    );
+
+    expect(twoFactor.tier).toBe(ServerSetupCheckTier.Recommended);
+    expect(twoFactor.isFinished).toBe(false);
+    expect(words(twoFactor.status)).toBe(
+      "Not every master admin has it on: a password alone signs them in, and a master admin can change every setting of this server.",
+    );
+    expect(twoFactor.checked.map(words)).toEqual([
+      "Without it: ada@example.com.",
+    ]);
+    expect(actionsOf(twoFactor)).toEqual([
+      `guide | Turn it on in your profile | ${MASTER_ADMIN_TWO_FACTOR_PROFILE_PATH}`,
+    ]);
+  });
+
   test("SMS and calls: set them up, or use email and push only", () => {
     const sms: ServerSetupRow = row(rows, ServerSetupCheckId.SmsAndCalls);
 
@@ -507,6 +538,61 @@ describe("the rows of a server that has just started", () => {
       "route | See global probes | /admin/settings/probes",
       "choose | Not needed | secondary",
     ]);
+  });
+
+  /*
+   * #12963: listed, among the optional ones, while there is a global
+   * Runner; while none heartbeats, it opens the Global Runners page.
+   */
+  test("global Runners: listed while there is one, and see them while none heartbeats", () => {
+    const silent: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          globalRunners: {
+            runners: [
+              {
+                id: "runner-1",
+                name: "Global Runner",
+                lastAlive: "2026-11-10T09:00:00.000Z",
+                markedOfflineAt: "2026-11-10T09:05:00.000Z",
+              },
+            ],
+            silentBefore: EARLIER,
+          },
+        }),
+      ),
+      ServerSetupCheckId.GlobalRunners,
+    );
+
+    expect(words(silent.status)).toBe(
+      "No global Runner is heartbeating, so runbook steps that use global Runners wait and then fail.",
+    );
+    expect(actionsOf(silent)).toEqual([
+      "route | See global Runners | /admin/settings/global-runners",
+    ]);
+
+    const heartbeating: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          globalRunners: {
+            runners: [
+              {
+                id: "runner-1",
+                name: "Global Runner",
+                lastAlive: EARLIER,
+                markedOfflineAt: null,
+              },
+            ],
+            silentBefore: "2026-11-10T09:25:00.000Z",
+          },
+        }),
+      ),
+      ServerSetupCheckId.GlobalRunners,
+    );
+
+    expect(heartbeating.isFinished).toBe(true);
+    expect(actionsOf(heartbeating)).toEqual([]);
+    expect(row(rows, ServerSetupCheckId.GlobalRunners)).toBeUndefined();
   });
 
   test("backups on the Community Edition, on an install the server cannot tell: both guides, each named, or confirm", () => {
@@ -542,6 +628,25 @@ describe("the rows of a server that has just started", () => {
       ),
     ).toEqual([
       "guide | How to back up | /docs/installation/kubernetes#back-up-your-data",
+      "choose | This server is backed up | secondary",
+    ]);
+  });
+
+  // #12839: the standalone quickstart has no npm run backup; its own steps back up its keys too.
+  test("backups on the standalone quickstart: the quickstart's own steps", () => {
+    expect(
+      actionsOf(
+        row(
+          rowsFor(
+            answerFor({
+              installKind: ServerInstallKind.DockerComposeQuickstart,
+            }),
+          ),
+          ServerSetupCheckId.Backups,
+        ),
+      ),
+    ).toEqual([
+      "guide | How to back up | /docs/installation/docker-compose#back-up-the-quickstart",
       "choose | This server is backed up | secondary",
     ]);
   });
@@ -688,6 +793,34 @@ describe("what done was checked against", () => {
       `smtp.example.com accepted an email on [${EARLIER}].`,
     ]);
     expect(email.actions).toEqual([]);
+  });
+
+  test("two-factor authentication on for every master admin: done, nothing to do", () => {
+    const twoFactor: ServerSetupRow = row(
+      rowsFor(answerFor({ masterAdminsWithoutTwoFactor: [] })),
+      ServerSetupCheckId.MasterAdminTwoFactor,
+    );
+
+    expect(twoFactor.isFinished).toBe(true);
+    expect(words(twoFactor.status)).toBe(
+      "Every master admin signs in with a second factor.",
+    );
+    expect(twoFactor.checked).toEqual([]);
+    expect(twoFactor.actions).toEqual([]);
+  });
+
+  test("master admins the server could not read: failing, and it says so, never done", () => {
+    const twoFactor: ServerSetupRow = row(
+      rowsFor(answerFor({ masterAdminsWithoutTwoFactor: null })),
+      ServerSetupCheckId.MasterAdminTwoFactor,
+    );
+
+    expect(twoFactor.isFinished).toBe(false);
+    expect(twoFactor.isFailing).toBe(true);
+    expect(words(twoFactor.status)).toBe(
+      "Could not read which master admins have two-factor authentication on.",
+    );
+    expect(twoFactor.checked).toEqual([]);
   });
 
   test("email set up but untested: Send test email, and the settings", () => {
@@ -1181,9 +1314,13 @@ describe("the page", () => {
     expect(
       within(checklist).getByTestId("server-setup-required-progress"),
     ).toHaveTextContent("0 of 3 done");
+    /*
+     * Two-factor authentication for master admins (#12782) and outage
+     * notifications that reach someone (#12787) are recommended too.
+     */
     expect(
       within(checklist).getByTestId("server-setup-recommended-progress"),
-    ).toHaveTextContent("1 of 5 done");
+    ).toHaveTextContent("1 of 6 done");
     expect(
       within(checklist).queryByTestId("server-setup-browser-push"),
     ).toBeNull();
@@ -1478,6 +1615,7 @@ describe("the page", () => {
       answerFor({
         isHttpsSetUp: true,
         areSignupsClosed: true,
+        masterAdminsWithoutTwoFactor: [],
         email: channel(ServerSendingChannel.Email, ServerSendingState.Working),
         globalProbes: { total: 1, reporting: 1 },
         lastBackup: { succeeded: true, finishedAt: EARLIER, error: null },
@@ -1628,6 +1766,158 @@ describe("the push row, while the server's pushes fail", () => {
       ).split("{{time}}")[0]!,
     );
     expect(status).toContain(RELAY_DOWN);
+  });
+});
+
+/*
+ * #12949: when the server last checked a channel's credentials, without
+ * sending, under its row - taken, or why the check could not tell - and a
+ * refusal as the row's status, with when it was checked and what the
+ * provider said.
+ */
+describe("the credentials, checked without sending", () => {
+  const CHECKED: string = "2026-11-11T07:00:00.000Z";
+  const TWILIO_REFUSED: string =
+    "Twilio error 20003: Twilio did not accept the account's credentials.";
+
+  test("SMS and calls refused when checked: failing, when, and what Twilio said - once", () => {
+    const refused: Partial<ServerChannelStatus> = {
+      lastFailure: TWILIO_REFUSED,
+      credentialsCheckedAt: CHECKED,
+      isCredentialsRefused: true,
+    };
+    const sms: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          sms: channel(
+            ServerSendingChannel.SMS,
+            ServerSendingState.Failing,
+            refused,
+          ),
+          call: channel(
+            ServerSendingChannel.Call,
+            ServerSendingState.Failing,
+            refused,
+          ),
+        }),
+      ),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(sms.isFailing).toBe(true);
+    expect(words(sms.status)).toBe(
+      `Failing: Twilio refused this server's credentials when they were checked on [${CHECKED}].`,
+    );
+    expect(sms.checked.map(words)).toEqual([`Twilio said: ${TWILIO_REFUSED}`]);
+  });
+
+  test("email taken when checked, nothing sent yet: still to test, and when the credentials were taken", () => {
+    const email: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          email: channel(
+            ServerSendingChannel.Email,
+            ServerSendingState.Untested,
+            { credentialsCheckedAt: CHECKED },
+          ),
+        }),
+      ),
+      ServerSetupCheckId.Email,
+    );
+
+    expect(email.isFailing).toBe(false);
+    expect(email.isFinished).toBe(false);
+    expect(email.checked.map(words)).toEqual([
+      `smtp.example.com took this server's credentials when they were last checked, on [${CHECKED}].`,
+    ]);
+  });
+
+  test("SMS and calls through one Twilio account, checked together: said once", () => {
+    const sms: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          sms: channel(ServerSendingChannel.SMS, ServerSendingState.Working, {
+            credentialsCheckedAt: CHECKED,
+          }),
+          call: channel(ServerSendingChannel.Call, ServerSendingState.Working, {
+            credentialsCheckedAt: CHECKED,
+          }),
+        }),
+      ),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(
+      sms.checked.map(words).filter((line: string) => {
+        return line.includes("took this server's credentials");
+      }),
+    ).toEqual([
+      `Twilio took this server's credentials when they were last checked, on [${CHECKED}].`,
+    ]);
+  });
+
+  test("a check that could not tell says why, and the row stays as its sends say", () => {
+    const REASON: string =
+      "Twilio did not answer within 20 seconds. Run the Network check on Admin Health to see whether this server can reach it.";
+    const sms: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          sms: channel(ServerSendingChannel.SMS, ServerSendingState.Working, {
+            credentialsCheckedAt: CHECKED,
+            credentialsUnchecked: REASON,
+          }),
+        }),
+      ),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(sms.isFailing).toBe(false);
+    expect(sms.checked.map(words)).toContain(
+      `OneUptime could not check this server's credentials on [${CHECKED}]: ${REASON}`,
+    );
+  });
+
+  test("a channel that is not set up, or never checked, says nothing of a check", () => {
+    const rows: Array<ServerSetupRow> = rowsFor(
+      answerFor({
+        email: channel(
+          ServerSendingChannel.Email,
+          ServerSendingState.Working,
+          {},
+        ),
+      }),
+    );
+
+    for (const target of rows) {
+      expect(
+        target.checked.map(words).filter((line: string) => {
+          return line.includes("credentials");
+        }),
+      ).toEqual([]);
+    }
+  });
+
+  test("on the page, in the reader's words", async () => {
+    const checklist: HTMLElement = await renderIn(
+      "en",
+      answerFor({
+        sms: channel(ServerSendingChannel.SMS, ServerSendingState.Failing, {
+          lastFailure: TWILIO_REFUSED,
+          credentialsCheckedAt: CHECKED,
+          isCredentialsRefused: true,
+        }),
+      }),
+    );
+
+    const text: string = (checklist.textContent || "").replace(
+      /[\u2066-\u2069]/g,
+      "",
+    );
+
+    expect(text).toContain(
+      "Failing: Twilio refused this server's credentials when they were checked on ",
+    );
+    expect(text).toContain(`Twilio said: ${TWILIO_REFUSED}`);
   });
 });
 
@@ -1950,6 +2240,9 @@ const ALL_WORDS: Array<string> = Array.from(
       },
     ),
     ...Object.values(SERVER_SETUP_CHECKED_WORDS),
+    // Who has two-factor authentication off (#12782).
+    SERVER_SETUP_MASTER_ADMINS_WITHOUT_TWO_FACTOR_WORDS,
+    ...Object.values(SERVER_SETUP_CREDENTIALS_WORDS),
     SERVER_SETUP_COPY.title,
     SERVER_SETUP_COPY.description,
     SERVER_SETUP_COPY.allDone,

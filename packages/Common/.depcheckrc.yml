@@ -1,0 +1,11 @@
+# depcheck finds a package used by an import, a require() or a script of
+# package.json, where its name is written out. Common's Tailwind build
+# (UI/esbuild-tailwind.js, #12407) loads tailwindcss, postcss and
+# autoprefixer through loadBuildPackage, by a name it is given, so that a
+# frontend built from its own folder finds Common's copy, or App's.
+# tailwindcss and postcss are imported by name in Common's tests as well;
+# autoprefixer, which the build runs every frontend's stylesheet through,
+# is named nowhere else (Tests/UI/EsbuildTailwind.test.ts holds it to
+# Common's devDependencies).
+ignores:
+  - autoprefixer

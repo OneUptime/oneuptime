@@ -47,6 +47,7 @@ import {
   BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
 } from "../../../Types/Backup/BackupScriptRun";
+import { GlobalRunnerHeartbeats } from "../../../Types/Runner/GlobalRunnerHeartbeats";
 import { seededRandom, SeededRandom } from "../../Helpers/SeededRandom";
 
 /*
@@ -253,6 +254,38 @@ function daysBeforeNow(days: number): string {
   return new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000).toISOString();
 }
 
+/*
+ * The global Runners as a server reads them (#12963): unread, none - Runbooks
+ * and Code switched off, or the install's own turned off - one heartbeating,
+ * and one silent since the alive window.
+ */
+const GLOBAL_RUNNERS_SEEN: Array<GlobalRunnerHeartbeats | null> = [
+  null,
+  { runners: [], silentBefore: daysBeforeNow(0.01) },
+  {
+    runners: [
+      {
+        id: "runner-1",
+        name: "Global Runner",
+        lastAlive: NOW.toISOString(),
+        markedOfflineAt: null,
+      },
+    ],
+    silentBefore: daysBeforeNow(0.01),
+  },
+  {
+    runners: [
+      {
+        id: "runner-1",
+        name: "Global Runner",
+        lastAlive: daysBeforeNow(1),
+        markedOfflineAt: daysBeforeNow(0.9),
+      },
+    ],
+    silentBefore: daysBeforeNow(0.01),
+  },
+];
+
 describe("the catalogue", () => {
   test("every check, once, in the order it matters: required, recommended, optional", () => {
     expect(
@@ -263,11 +296,13 @@ describe("the catalogue", () => {
       ServerSetupCheckId.Email,
       ServerSetupCheckId.Https,
       ServerSetupCheckId.Signups,
+      ServerSetupCheckId.MasterAdminTwoFactor,
       ServerSetupCheckId.SmsAndCalls,
       ServerSetupCheckId.Probes,
       ServerSetupCheckId.Backups,
       ServerSetupCheckId.UpdateChecks,
       ServerSetupCheckId.OutageNotifications,
+      ServerSetupCheckId.GlobalRunners,
       ServerSetupCheckId.BrowserPush,
       ServerSetupCheckId.SlackAndMicrosoftTeams,
       ServerSetupCheckId.AiProvider,
@@ -289,6 +324,10 @@ describe("the catalogue", () => {
       ServerSetupCheckTier.Recommended,
       ServerSetupCheckTier.Recommended,
       ServerSetupCheckTier.Recommended,
+      // Outage notifications that reach someone (#12787).
+      ServerSetupCheckTier.Recommended,
+      // Global Runners (#12963), browser push, Slack and Teams (#12944), LLM, SSO.
+      ServerSetupCheckTier.Optional,
       ServerSetupCheckTier.Optional,
       ServerSetupCheckTier.Optional,
       ServerSetupCheckTier.Optional,
@@ -328,11 +367,13 @@ describe("the catalogue", () => {
       [ServerSetupCheckId.Email]: null,
       [ServerSetupCheckId.Https]: null,
       [ServerSetupCheckId.Signups]: ServerSetupChoiceKind.Skipped,
+      [ServerSetupCheckId.MasterAdminTwoFactor]: null,
       [ServerSetupCheckId.SmsAndCalls]: ServerSetupChoiceKind.Skipped,
       [ServerSetupCheckId.Probes]: ServerSetupChoiceKind.Skipped,
       [ServerSetupCheckId.Backups]: ServerSetupChoiceKind.Confirmed,
       [ServerSetupCheckId.UpdateChecks]: ServerSetupChoiceKind.Skipped,
       [ServerSetupCheckId.OutageNotifications]: ServerSetupChoiceKind.Skipped,
+      [ServerSetupCheckId.GlobalRunners]: null,
       [ServerSetupCheckId.BrowserPush]: null,
       [ServerSetupCheckId.SlackAndMicrosoftTeams]: null,
       [ServerSetupCheckId.AiProvider]: null,
@@ -360,6 +401,8 @@ describe("the catalogue", () => {
         call: channel(ServerSendingChannel.Call, pick()),
         globalProbes:
           random(3) === 0 ? null : { total: 2, reporting: random(3) },
+        // Global Runners unread, none, one heartbeating or silent (#12963).
+        globalRunners: GLOBAL_RUNNERS_SEEN[i % GLOBAL_RUNNERS_SEEN.length],
         updateChecks: {
           isDisabled: random(3) === 0,
           lastCheckedAt: random(2) ? EARLIER : null,
@@ -408,6 +451,9 @@ describe("the catalogue", () => {
           outageReach("sms"),
           outageReach("nobody"),
         ][random(4)],
+        masterAdminsWithoutTwoFactor: [["admin@example.com"], [], null][
+          random(3)
+        ],
         choices: {
           choices: Object.fromEntries(
             SERVER_SETUP_CHECKS.filter(
@@ -516,6 +562,7 @@ describe("the catalogue", () => {
       }).filter(Boolean),
       ...[
         ServerInstallKind.DockerCompose,
+        ServerInstallKind.DockerComposeQuickstart,
         ServerInstallKind.Kubernetes,
         ServerInstallKind.Unknown,
       ].flatMap((installKind: ServerInstallKind) => {
@@ -1918,6 +1965,38 @@ describe("how to back up, by how the server was installed", () => {
     }
   });
 
+  /*
+   * #12839: the standalone quickstart has no npm run backup, and its keys
+   * are in its Docker volumes: its admin is sent to the quickstart's own
+   * steps, which back up the volumes with the database.
+   */
+  test("the standalone quickstart: the quickstart's own steps, which carry its keys", () => {
+    expect(
+      getServerSetupBackupGuides(ServerInstallKind.DockerComposeQuickstart),
+    ).toEqual([
+      {
+        installKind: ServerInstallKind.DockerComposeQuickstart,
+        path: "/docs/installation/docker-compose#back-up-the-quickstart",
+      },
+    ]);
+
+    const guide: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../App/FeatureSet/Docs/Content/en/installation/docker-compose.md",
+      ),
+      "utf8",
+    );
+    const steps: string = guide
+      .split("\n### Back up the quickstart\n")[1]!
+      .split("\n### ")[0]!;
+
+    expect(steps).toContain("compose.quickstart.yml");
+    expect(steps).toContain("ENCRYPTION_SECRET");
+    expect(steps).toContain("oneuptime-secrets");
+    expect(steps).not.toContain("npm run backup");
+  });
+
   test("the chart's checklist says how a Kubernetes install backs up, and never asks for npm run backup", () => {
     const checklist: string = fs.readFileSync(
       path.join(
@@ -2976,5 +3055,133 @@ describe("the Backups step alone", () => {
         check(facts, ServerSetupCheckId.Backups),
       );
     }
+  });
+});
+
+/*
+ * #12949: a channel whose provider refused the server's credentials when
+ * they were checked, without sending, says that, and when they were
+ * checked - nothing may have been sent, so "have not gone out since" would
+ * say what did not happen.
+ */
+describe("a row whose credentials were refused when they were checked", () => {
+  const CHECKED: string = "2026-11-11T07:00:00.000Z";
+  const TWILIO_REFUSED: string =
+    "Twilio error 20003: Twilio did not accept the account's credentials.";
+
+  function refused(name: ServerSendingChannel): ServerChannelStatus {
+    return channel(name, ServerSendingState.Failing, {
+      failingSince: EARLIER,
+      lastFailure: TWILIO_REFUSED,
+      credentialsCheckedAt: CHECKED,
+      isCredentialsRefused: true,
+    });
+  }
+
+  test("SMS and calls: failing, when they were checked, and in Twilio's words", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: refused(ServerSendingChannel.SMS),
+        call: refused(ServerSendingChannel.Call),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(sms.status).toBe(ServerSetupStatus.Failing);
+    expect(sms.time).toBe(CHECKED);
+    expect(sms.reason).toBe(TWILIO_REFUSED);
+    expect(sms.sentThrough).toBe("Twilio");
+    expect(sms.isCredentialsRefused).toBe(true);
+    expect(ServerSetupChecklistUtil.getStatusWords(sms)).toBe(
+      "Failing: {{sentThrough}} refused this server's credentials when they were checked on {{time}}.",
+    );
+  });
+
+  test("Email: the same, through the mail server it names", () => {
+    const email: ServerSetupCheckResult = check(
+      freshFacts({
+        email: channel(ServerSendingChannel.Email, ServerSendingState.Failing, {
+          lastFailure:
+            "SendGrid did not accept the API key (HTTP 401): authorization required",
+          credentialsCheckedAt: CHECKED,
+          isCredentialsRefused: true,
+        }),
+        emailSentThrough: "SendGrid",
+      }),
+      ServerSetupCheckId.Email,
+    );
+
+    expect(email.status).toBe(ServerSetupStatus.Failing);
+    expect(email.time).toBe(CHECKED);
+    expect(email.isCredentialsRefused).toBe(true);
+    expect(ServerSetupChecklistUtil.getStatusWords(email)).toBe(
+      "Failing: {{sentThrough}} refused this server's credentials when they were checked on {{time}}.",
+    );
+  });
+
+  test("a channel whose sends are refused keeps the words it had, and its time", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: channel(ServerSendingChannel.SMS, ServerSendingState.Failing, {
+          credentialsCheckedAt: CHECKED,
+        }),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(sms.time).toBe(EARLIER);
+    expect(sms.isCredentialsRefused).toBeUndefined();
+    expect(ServerSetupChecklistUtil.getStatusWords(sms)).toBe(
+      "Failing: SMS or calls have not gone out since {{time}}.",
+    );
+  });
+
+  test("a browser reads it back as it was said, with when each channel was checked; on a row that does not fail, it is not read", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: refused(ServerSendingChannel.SMS),
+        call: refused(ServerSendingChannel.Call),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(JSON.stringify({ checks: [sms] })),
+      );
+
+    expect(read!.checks[0]!.isCredentialsRefused).toBe(true);
+    expect(read!.checks[0]!.time).toBe(CHECKED);
+    expect(
+      read!.checks[0]!.channels.map(
+        (status: ServerSetupCheckResult["channels"][number]) => {
+          return [
+            status.channel,
+            status.credentialsCheckedAt,
+            status.isCredentialsRefused,
+          ];
+        },
+      ),
+    ).toEqual([
+      [ServerSendingChannel.SMS, CHECKED, true],
+      [ServerSendingChannel.Call, CHECKED, true],
+    ]);
+
+    const done: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(
+          JSON.stringify({
+            checks: [
+              {
+                ...check(finishedFacts(), ServerSetupCheckId.SmsAndCalls),
+                isCredentialsRefused: true,
+              },
+            ],
+          }),
+        ),
+      );
+
+    expect(done!.checks[0]!.status).toBe(ServerSetupStatus.Done);
+    expect(done!.checks[0]!.isCredentialsRefused).toBeUndefined();
   });
 });

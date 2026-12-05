@@ -239,6 +239,8 @@ A new installation gets a random password of its own. Details: HelmChart/Docs/Cl
   data onto them (oneuptime.databaseOperators.notes, _database-operators.tpl).
 */}}
 {{- include "oneuptime.databaseOperators.notes" . }}
+{{- /* An externalPostgres reached over TLS whose certificate is not checked (#12856, _datastore-tls.tpl). */}}
+{{- include "oneuptime.datastoreTls.notes" . }}
 {{- /*
   Incoming email is on (inboundEmail.domain) with no webhook secret of the
   installation's own: the app refuses every email SendGrid delivers until
@@ -282,6 +284,35 @@ render the ScaledObjects:
 helm upgrade --install {{ .Release.Name }} oneuptime/oneuptime --namespace={{ .Release.Namespace }} -f values.yaml
 
 Details: HelmChart/Docs/Keda.md
+{{- end }}
+{{- /*
+  metrics.serviceMonitor and metrics.prometheusRule render only where the
+  cluster has Prometheus Operator's CRDs (templates/metrics.yaml), so that an
+  install without them still succeeds: say what was left out (#12831).
+*/}}
+{{- $metricsLeftOut := list }}
+{{- if and (.Values.metrics).serviceMonitor (.Values.metrics).serviceMonitor.enabled (not (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/ServiceMonitor")) }}
+{{- $metricsLeftOut = append $metricsLeftOut "ServiceMonitor (metrics.serviceMonitor)" }}
+{{- end }}
+{{- if and (.Values.metrics).prometheusRule (.Values.metrics).prometheusRule.enabled (not (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule")) }}
+{{- $metricsLeftOut = append $metricsLeftOut "PrometheusRule (metrics.prometheusRule)" }}
+{{- end }}
+{{- if $metricsLeftOut }}
+
+NOTE: No {{ join " or " $metricsLeftOut }} was installed: this cluster has no
+monitoring.coreos.com/v1 CRD for it. Install Prometheus Operator
+(kube-prometheus-stack installs it), then run helm upgrade again.
+{{- if include "oneuptime.metrics.endpointEnabled" . }}
+Meanwhile each OneUptime workload serves its metrics at /metrics on port {{ include "oneuptime.metrics.port" . }}
+of its Service {{ .Release.Name }}-<workload>-metrics, for a Prometheus of your own to scrape.
+{{- end }}
+Details: https://oneuptime.com/docs/self-hosted/monitor-oneuptime
+{{- else if and (.Values.metrics).prometheusRule (.Values.metrics).prometheusRule.enabled (not ((.Values.metrics).serviceMonitor).enabled) }}
+
+NOTE: The PrometheusRule's alerts read the metrics the chart's ServiceMonitor
+scrapes (metrics.serviceMonitor.enabled), from the jobs
+{{ .Release.Name }}-<workload>-metrics. Without it they fire only if your own
+scrape configuration gives the jobs those names.
 {{- end }}
 {{- /*
   A new runtime pod waits at boot for the migrate Job to apply the schema
@@ -404,6 +435,10 @@ Note: the {{ include "oneuptime.scale" $ }} profile gives {{ $volume.service }} 
 Note: {{ $volume.sizeKey }} is {{ $state.shrink }}, below the {{ $state.live }} {{ $volume.service }}'s volume already has. A volume cannot shrink, so it stays {{ $state.live }}.
 {{- end }}
 {{- end }}
+{{- /* Volumes that wait for a default StorageClass the cluster does not have (#12866). */}}
+{{- include "oneuptime.storageClassCheck" . }}
+{{- /* A namespace whose Pod Security refuses the pods, or OpenShift, without platform.preset (#12859). */}}
+{{- include "oneuptime.platformPreset.notes" . }}
 {{- if (.Values.sizing).report }}
 
 Sizing - what this configuration runs, from the chart's own numbers (sizing.report: true).

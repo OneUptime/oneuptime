@@ -1,22 +1,39 @@
+import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import Probe, {
   ProbeConnectionStatus,
 } from "../../../Models/DatabaseModels/Probe";
 import PostgresAppInstance from "../../Infrastructure/PostgresDatabase";
 import Queue, { QueueName } from "../../Infrastructure/Queue";
 import Redis from "../../Infrastructure/Redis";
+import GlobalConfigService from "../../Services/GlobalConfigService";
+import WorkerQueues from "../../Infrastructure/WorkerQueues";
 import MonitorProbeService from "../../Services/MonitorProbeService";
 import ProbeService from "../../Services/ProbeService";
+import {
+  ClickhouseDiskSnapshot,
+  getClickhouseDiskSnapshots,
+} from "../AnalyticsDatabase/ClickhouseCapacity";
 import logger from "../Logger";
 import { readTelemetryIngestSheddingSettingsFromEnv } from "../Telemetry/TelemetryIngestShedding";
 import { getRecentShedCount } from "../Telemetry/TelemetryWriterShedMetrics";
+import {
+  ClickhouseDiskForecastReads,
+  ClickhouseDiskOutlook,
+  getClickhouseDiskOutlooks,
+  readClickhouseDiskForecastReads,
+} from "./ClickhouseDiskForecasts";
 import {
   getQueueRedisInfoSnapshot,
   getRedisInfoSnapshot,
   RedisInfoSnapshot,
 } from "./RedisHealth";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
+import { getClickhouseDiskScope } from "../../../Types/InstanceCapacity/InstanceCapacityForecast";
 import {
+  CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT,
   INSTANCE_CAPACITY_QUEUES,
+  InstanceCapacityClickhouseDiskReading,
+  InstanceCapacityClickhouseDiskSettings,
   InstanceCapacityFacts,
   InstanceCapacityPostgresReading,
   InstanceCapacityProbeReading,
@@ -42,6 +59,11 @@ import { readQueueJobsRunBy } from "../../../Types/InstanceCapacity/QueueWait";
  *     of its prioritized set - and three fields of that job's hash, never
  *     its data, which for telemetry is the whole batch;
  *   - PostgreSQL: one aggregate over pg_stat_activity;
+ *   - ClickHouse's disks: one read of system.disks on every replica
+ *     (getClickhouseDiskSnapshots), and the ClickHouse page's settings
+ *     for them from the server's one GlobalConfig row; and when each
+ *     fills, from one grouped read of system.parts and the disks' hourly
+ *     samples (ClickhouseDiskForecasts, #12799);
  *   - the global probes: their rows, then one count a connected probe over
  *     the claim's own index (MonitorProbeService.countMonitorProbesLate).
  *
@@ -386,6 +408,76 @@ export async function readPostgresConnections(): Promise<InstanceCapacityPostgre
 }
 
 /*
+ * ClickHouse's writable local disks, every shard's and replica's, or null
+ * when ClickHouse could not be read: never an empty answer for a
+ * ClickHouse that did not answer.
+ */
+export async function readClickhouseDisks(): Promise<Array<InstanceCapacityClickhouseDiskReading> | null> {
+  try {
+    const disks: Array<ClickhouseDiskSnapshot> = await withReadTimeout(
+      "ClickHouse",
+      getClickhouseDiskSnapshots,
+    );
+
+    return disks.map(
+      (disk: ClickhouseDiskSnapshot): InstanceCapacityClickhouseDiskReading => {
+        return {
+          host: disk.host,
+          diskName: disk.diskName,
+          usedBytes: disk.usedInBytes,
+          totalBytes: disk.totalInBytes,
+        };
+      },
+    );
+  } catch (err) {
+    logger.warn("InstanceCapacity: could not read ClickHouse's disks.");
+    logger.warn(err);
+    return null;
+  }
+}
+
+/*
+ * What the ClickHouse page of OneUptime Health sets for its disk: whether
+ * it notifies, on unless turned off, and from what share used. A setting
+ * that could not be read is its default: the check still says how full
+ * the disk is, and the job, which cannot read its log then either, tells
+ * nobody anything.
+ */
+export async function readClickhouseDiskSettings(): Promise<InstanceCapacityClickhouseDiskSettings> {
+  try {
+    const config: GlobalConfig | null = await withReadTimeout(
+      "The ClickHouse capacity settings",
+      (): Promise<GlobalConfig | null> => {
+        return GlobalConfigService.findOneById({
+          id: ObjectID.getZeroObjectID(),
+          select: {
+            clickhouseCapacityNotificationEnabled: true,
+            clickhouseCapacityNotificationThresholdPercent: true,
+          },
+          props: { isRoot: true },
+        });
+      },
+    );
+
+    return {
+      isNotificationOn: config?.clickhouseCapacityNotificationEnabled !== false,
+      nearLimitPercent:
+        config?.clickhouseCapacityNotificationThresholdPercent ??
+        CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT,
+    };
+  } catch (err) {
+    logger.warn(
+      "InstanceCapacity: could not read the ClickHouse capacity settings; the defaults apply.",
+    );
+    logger.warn(err);
+    return {
+      isNotificationOn: true,
+      nearLimitPercent: CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT,
+    };
+  }
+}
+
+/*
  * Each connected global probe, with its monitors and how many of them are
  * more than PROBE_MONITOR_LATE_AFTER_MS past due, and whether the server
  * has a global probe at all. Global probes are few, so every one is read.
@@ -458,6 +550,77 @@ export async function readGlobalProbeBacklog(
   }
 }
 
+/*
+ * ClickHouse's disks, each with when it fills (#12799): read beside the
+ * disks, never in place of them. A disk whose forecast could not be read
+ * has none, and is judged by how full it is alone.
+ */
+export function withClickhouseDiskForecasts(data: {
+  disks: Array<InstanceCapacityClickhouseDiskReading>;
+  reads: ClickhouseDiskForecastReads | null;
+  now: Date;
+}): Array<InstanceCapacityClickhouseDiskReading> {
+  if (!data.reads || data.disks.length === 0) {
+    return data.disks;
+  }
+
+  try {
+    const outlooks: Map<string, ClickhouseDiskOutlook> =
+      getClickhouseDiskOutlooks({
+        disks: data.disks.map(
+          (
+            disk: InstanceCapacityClickhouseDiskReading,
+          ): {
+            host: string;
+            diskName: string;
+            usedInBytes: number;
+            totalInBytes: number;
+          } => {
+            return {
+              host: disk.host,
+              diskName: disk.diskName,
+              usedInBytes: Math.min(disk.usedBytes, disk.totalBytes),
+              totalInBytes: disk.totalBytes,
+            };
+          },
+        ),
+        reads: data.reads,
+        now: data.now,
+      });
+
+    return data.disks.map(
+      (
+        disk: InstanceCapacityClickhouseDiskReading,
+      ): InstanceCapacityClickhouseDiskReading => {
+        const outlook: ClickhouseDiskOutlook | undefined = outlooks.get(
+          getClickhouseDiskScope(disk.host, disk.diskName),
+        );
+
+        return outlook ? { ...disk, forecast: outlook.forecast } : disk;
+      },
+    );
+  } catch (err) {
+    logger.warn("InstanceCapacity: could not forecast ClickHouse's disks.");
+    logger.warn(err);
+    return data.disks;
+  }
+}
+
+// What the disks' forecasts are read from, or nothing when that cannot be read.
+export async function readClickhouseDiskForecastReadsOrNone(
+  nowMs: number,
+): Promise<ClickhouseDiskForecastReads | null> {
+  try {
+    return await readClickhouseDiskForecastReads(new Date(nowMs));
+  } catch (err) {
+    logger.warn(
+      "InstanceCapacity: could not read what ClickHouse's disks are forecast from.",
+    );
+    logger.warn(err);
+    return null;
+  }
+}
+
 // Whether the telemetry writers turned inserts away in the last minutes.
 export async function readTelemetryWriterShedding(): Promise<boolean> {
   try {
@@ -474,27 +637,50 @@ export async function readTelemetryWriterShedding(): Promise<boolean> {
 export async function readInstanceCapacityFacts(
   nowMs: number = Date.now(),
 ): Promise<InstanceCapacityFacts> {
-  const [valkey, queues, postgres, probes, isTelemetryWriterShedding]: [
+  const [
+    valkey,
+    queues,
+    postgres,
+    clickhouseDisks,
+    clickhouseDiskSettings,
+    probes,
+    isTelemetryWriterShedding,
+    clickhouseDiskForecastReads,
+  ]: [
     Array<InstanceCapacityValkeyReading>,
     Array<InstanceCapacityQueueReading>,
     InstanceCapacityPostgresReading | null,
+    Array<InstanceCapacityClickhouseDiskReading> | null,
+    InstanceCapacityClickhouseDiskSettings,
     {
       probes: Array<InstanceCapacityProbeReading> | null;
       hasGlobalProbes: boolean | null;
     },
     boolean,
+    ClickhouseDiskForecastReads | null,
   ] = await Promise.all([
     readValkeyMemory(),
     readQueueWaits(nowMs),
     readPostgresConnections(),
+    readClickhouseDisks(),
+    readClickhouseDiskSettings(),
     readGlobalProbeBacklog(nowMs),
     readTelemetryWriterShedding(),
+    readClickhouseDiskForecastReadsOrNone(nowMs),
   ]);
 
   return {
     valkey: valkey,
     queues: queues,
     postgres: postgres,
+    clickhouseDisks: clickhouseDisks
+      ? withClickhouseDiskForecasts({
+          disks: clickhouseDisks,
+          reads: clickhouseDiskForecastReads,
+          now: new Date(nowMs),
+        })
+      : null,
+    clickhouseDiskSettings: clickhouseDiskSettings,
     probes: probes.probes,
     hasGlobalProbes: probes.hasGlobalProbes,
     isTelemetryWriterShedding: isTelemetryWriterShedding,
@@ -504,5 +690,7 @@ export async function readInstanceCapacityFacts(
     installKind: getServerInstallKind(process.env),
     // The workers' in the words of who runs the jobs (#12931).
     queueJobsRunBy: readQueueJobsRunBy(process.env),
+    // The critical queues' in the critical workers' words (#12914).
+    criticalWorkerQueues: WorkerQueues.getCriticalWorkerQueues(),
   };
 }

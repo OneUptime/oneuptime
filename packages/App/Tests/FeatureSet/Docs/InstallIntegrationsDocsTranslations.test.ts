@@ -311,6 +311,8 @@ const ADMIN_KEYS: Record<string, string> = {
   Disconnected: "common.disconnected",
   // The Health page, which says when several people sign in from one address.
   "OneUptime Health": "OneUptime Health",
+  // Its Capacity page, which shows how full ClickHouse's disk is (#12783).
+  Capacity: "Capacity",
   // Its Diagnostic Logs page raises one service's log level for a while (#12835).
   "Diagnostic Logs": "Diagnostic Logs",
   "Back to LOG_LEVEL now": "Back to LOG_LEVEL now",
@@ -322,6 +324,8 @@ const ADMIN_KEYS: Record<string, string> = {
   "Monitoring and status pages": "Monitoring and status pages",
   "Incident response": "Incident response",
   "Choose products one by one": "Choose products one by one",
+  // Server Setup's answer for backups, which a quickstart's admin gives once theirs run (#12839).
+  "This server is backed up": "This server is backed up",
   // Settings > Data Retention: the limit on resolved incidents and alerts (#6941).
   "Data Retention": "sideMenu.settingsDataRetention",
   "Keep for at most": "Keep for at most",
@@ -354,6 +358,7 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
     "Monitoring and status pages",
     "Incident response",
     "Choose products one by one",
+    "This server is backed up",
   ],
   [TWILIO]: [
     "Admin Dashboard > Settings > Call and SMS",
@@ -365,6 +370,7 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
   [SIZING]: [
     "Keep for at most",
     "Admin Dashboard → Settings → Server → Data Retention",
+    "Admin Dashboard → OneUptime Health → Capacity",
   ],
   // Where the server says its Slack or Teams app stopped working (#12944).
   [SLACK]: ["OneUptime Health", "Server Setup"],
@@ -510,6 +516,10 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Large telemetry volumes (native `BACKUP DATABASE`)",
     // Watch OneUptime from outside (#12784): the production checklist's row.
     "Outside watch",
+    // Monitor OneUptime (#12832): the production checklist's row.
+    "Own metrics",
+    // Docker starts at every boot (#12846): the production checklist's row.
+    "Start at boot",
   ],
   [SIZING]: [
     "little CPU and memory",

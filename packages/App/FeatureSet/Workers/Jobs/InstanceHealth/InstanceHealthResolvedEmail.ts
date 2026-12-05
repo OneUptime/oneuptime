@@ -65,8 +65,9 @@ export function getIncidentStartedAt(
 
 /*
  * When the incident a stream's new pending row belongs to began: the one
- * it is in still - its email failed, or never finished, and is tried again
- * - or now, for one that begins.
+ * it is in still - its email failed, or never finished, and is tried again,
+ * or it was told near its limit and is told once more now it is critical
+ * (#12783, escalatesWhenCritical) - or now, for one that begins.
  */
 export function getIncidentStartedAtToKeep(
   latestLog: InstanceHealthLog | null | undefined,
@@ -74,7 +75,8 @@ export function getIncidentStartedAtToKeep(
 ): Date {
   const isOngoing: boolean =
     latestLog?.status === InstanceHealthLogStatus.Failed ||
-    latestLog?.status === InstanceHealthLogStatus.Running;
+    latestLog?.status === InstanceHealthLogStatus.Running ||
+    latestLog?.status === InstanceHealthLogStatus.NotificationActive;
 
   return (isOngoing ? getIncidentStartedAt(latestLog) : null) || now;
 }

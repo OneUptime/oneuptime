@@ -1,0 +1,189 @@
+# What the chart finds wrong with its values as it renders (#12860): the
+# warnings NOTES.txt prints once, at the end of helm install and helm upgrade,
+# which scroll away in a CI log and which Argo CD, rendering with helm
+# template, never shows. The chart renders them into the ConfigMap
+# <release>-chart-findings too (templates/chart-findings.yaml,
+# _chart-findings.tpl): findings.json for the app, which lists each on
+# Admin > OneUptime Health and in POST /api/admin/health/doctor, and
+# findings.txt, one line a finding, for diagnose.sh.
+#
+# Here: the ConfigMap's shape, a finding beside the NOTES.txt block it
+# repeats, and the app pod that reads it. Tests/Ops/HelmChartFindings.test.js
+# renders the chart with helm itself: every NOTES.txt warning of a dozen
+# installs beside the findings of the same values, and the same ConfigMap
+# from two renders.
+suite: chart findings
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: is an empty list when there is nothing to say, so the app tells nothing from not read
+    template: templates/chart-findings.yaml
+    set:
+      image.tag: "10.0.0"
+      nginx.service.externalTrafficPolicy: Local
+      secrets.generateInCluster: true
+    asserts:
+      - isKind:
+          of: ConfigMap
+      - equal:
+          path: metadata.name
+          value: ou-chart-findings
+      - equal:
+          path: data["findings.json"]
+          value: '{"findings":[],"version":1}'
+      - equal:
+          path: data["findings.txt"]
+          value: ""
+
+  - it: says incoming email is refused, as NOTES.txt does, with its fix and the value to change
+    templates:
+      - templates/chart-findings.yaml
+      - templates/NOTES.txt
+    set:
+      host: oneuptime.example.com
+      inboundEmail.domain: inbound.example.com
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: 'ACTION REQUIRED -- incoming email is refused until inboundEmail\.webhookSecret is set\.'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.json"]
+          pattern: '\{"covers":"inbound-email-secret-missing","fix":"Set inboundEmail\.webhookSecret to the long random value the Destination URL in SendGrid''s Inbound Parse settings ends with, and run helm upgrade\. If it ends with none, first change it to https://oneuptime\.example\.com/incoming-email/sendgrid/ and a new long random value \(openssl rand -hex 32 makes one\)\. Details: https://oneuptime\.com/docs/self-hosted/sendgrid-inbound-email","id":"inbound-email-webhook-secret-missing","setting":"inboundEmail\.webhookSecret","severity":"fix","words":"inboundEmail\.domain is set, but inboundEmail\.webhookSecret is empty or a placeholder, so incoming email is refused: '
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: '(^|\n)fix\|inbound-email-webhook-secret-missing\|inboundEmail\.domain is set, but inboundEmail\.webhookSecret is empty or a placeholder, so incoming email is refused: [^|\n]+\|Set inboundEmail\.webhookSecret to [^|\n]+(\n|$)'
+
+  - it: says nothing of incoming email with a webhook secret of the installation's own
+    templates:
+      - templates/chart-findings.yaml
+      - templates/NOTES.txt
+    set:
+      inboundEmail.domain: inbound.example.com
+      inboundEmail.webhookSecret: 3f9d0c2b7a1e4d6f8b5c9a0e2d4f6b8a
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'incoming email is refused'
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.json"]
+          pattern: 'inbound-email-webhook-secret-missing'
+
+  - it: names the extraEnv settings that no longer reach the cache, as NOTES.txt does
+    templates:
+      - templates/chart-findings.yaml
+      - templates/NOTES.txt
+    set:
+      extraEnv:
+        - name: REDIS_HOST
+          value: cache.example.com
+        - name: LOG_LEVEL
+          value: info
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: 'ACTION REQUIRED -- extraEnv overrides no longer reach the cache: REDIS_HOST\n'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: '(^|\n)fix\|legacy-cache-extra-env\|extraEnv sets REDIS_HOST, which no longer reach the cache: '
+
+  - it: says a floating image tag and the GitOps keys, worth a look, as NOTES.txt does
+    templates:
+      - templates/chart-findings.yaml
+      - templates/NOTES.txt
+    set:
+      image.tag: latest
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\nNote: image\.tag is latest, which moves to every new OneUptime release\.'
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\nNote for GitOps \(Argo CD / helm template\): the chart generates '
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: '(^|\n)warn\|image-tag-floating\|image\.tag is latest, which moves to every new OneUptime release: '
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: '(^|\n)warn\|generated-secrets-in-manifest\|For GitOps \(Argo CD, helm template\): the chart generates [^|\n]*encryptionSecret'
+
+  - it: leaves the GitOps keys out once Argo CD makes them in the cluster, as NOTES.txt does
+    templates:
+      - templates/chart-findings.yaml
+      - templates/NOTES.txt
+    set:
+      gitops: argocd
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'Note for GitOps'
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.json"]
+          pattern: 'generated-secrets-in-manifest'
+
+  - it: says the gateway is a second way in around the ingress controller, something to fix
+    templates:
+      - templates/chart-findings.yaml
+      - templates/NOTES.txt
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      nginx.service.type: LoadBalancer
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: 'ACTION REQUIRED -- ou-nginx is a second way in to OneUptime, around your ingress controller\.'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: '(^|\n)fix\|gateway-second-way-in\|ou-nginx is a second way in to OneUptime, around your ingress controller: [^|\n]*\|First point everything that still uses that address at your ingress controller: [^|\n]*Then run helm upgrade with nginx\.service\.type=ClusterIP'
+
+  - it: names each Node.js service without a memory limit, as NOTES.txt does
+    templates:
+      - templates/chart-findings.yaml
+      - templates/NOTES.txt
+    set:
+      app.resources:
+        requests:
+          cpu: 500m
+          memory: 1Gi
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\nWARNING: some Node\.js services run without a memory limit:\n  - app: set app\.resources\.limits\.memory\n'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: '(^|\n)warn\|node-memory-unlimited\|Some Node\.js services run without a memory limit, [^|\n]*: app: set app\.resources\.limits\.memory\.\|'
+
+  - it: has the app pod read them from the ConfigMap, mounted whole so a helm upgrade reaches a running pod
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-chart-findings
+            configMap:
+              name: ou-chart-findings
+              optional: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-chart-findings
+            mountPath: /etc/oneuptime/chart-findings
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CHART_FINDINGS_FILE
+            value: /etc/oneuptime/chart-findings/findings.json

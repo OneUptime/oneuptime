@@ -27,6 +27,7 @@ import LIMIT_MAX from "../Types/Database/LimitMax";
 import ObjectID from "../Types/ObjectID";
 import Port from "../Types/Port";
 import Hostname from "../Types/API/Hostname";
+import { cnameRecordTargetOf } from "../Types/CustomDomain/CnameRecordTarget";
 import ConfigLogLevel, {
   CONFIG_LOG_LEVELS,
   parseConfigLogLevel,
@@ -35,6 +36,13 @@ import ConfigLogFormat, {
   CONFIG_LOG_FORMATS,
   parseConfigLogFormat,
 } from "./Types/ConfigLogFormat";
+import {
+  ENVIRONMENT_CONFIG_WARNINGS,
+  parseBooleanEnvVar,
+  parseEnumEnvVar,
+  parseNumberEnvVar,
+  recordEnvironmentConfigWarningOnce,
+} from "./Utils/EnvParse";
 import { formatPlainLogLine } from "./Utils/LogLine";
 import {
   SecretFileRead,
@@ -192,7 +200,8 @@ export const issuesFreeCustomDomainCertificates: () => boolean =
   (): boolean => {
     return (
       Boolean((process.env["LETS_ENCRYPT_ACCOUNT_KEY"] || "").trim()) ||
-      process.env["PROVISION_SSL"] === "true" ||
+      // Exactly "true", as ProvisionSsl reads it (#12876).
+      parseBooleanEnvVar("PROVISION_SSL", false, { isExact: true }) ||
       ordersCustomDomainCertificatesFromLetsEncrypt(
         process.env["CUSTOM_DOMAIN_CERTIFICATES"],
       )
@@ -237,15 +246,20 @@ export const getFrontendEnvVars: () => JSONObject = (): JSONObject => {
 export interface EnvironmentConfigWarning {
   envVar: string;
   rawValue: string;
-  // What is used instead: a number, a word such as LOG_LEVEL's INFO, or nothing.
-  fallbackValue: number | string | null;
+  /*
+   * What is used instead: a number, a word such as LOG_LEVEL's INFO, true or
+   * false, or nothing.
+   */
+  fallbackValue: number | string | boolean | null;
   reason: string;
   message: string;
 }
 
 const STRICT_INTEGER_ENV_PATTERN: RegExp = /^-?\d+$/;
 
-const environmentConfigWarnings: Array<EnvironmentConfigWarning> = [];
+// Kept in Utils/EnvParse, whose parsers add to it too (#12876).
+const environmentConfigWarnings: Array<EnvironmentConfigWarning> =
+  ENVIRONMENT_CONFIG_WARNINGS;
 
 export function getEnvironmentConfigWarnings(): ReadonlyArray<EnvironmentConfigWarning> {
   return environmentConfigWarnings.map(
@@ -274,21 +288,14 @@ function recordEnvironmentConfigWarning(
     logWarning?: boolean | undefined;
   },
 ): void {
-  if (options?.recordWarning !== false) {
-    environmentConfigWarnings.push(warning);
-  }
-
-  if (options?.logWarning !== false) {
-    /*
-     * EnvironmentConfig cannot import Logger (Logger reads LogLevel from this
-     * module), so immediate validation warnings go to stderr via console.warn;
-     * StartServer also replays getEnvironmentConfigWarnings() through Logger
-     * at boot.
-     */
-    // In the shape of every other line: LOG_FORMAT's (#12829).
-    // eslint-disable-next-line no-console
-    console.warn(formatPlainLogLine("WARN", warning.message));
-  }
+  /*
+   * EnvironmentConfig cannot import Logger (Logger reads LogLevel from this
+   * module), so immediate validation warnings go to stderr via console.warn,
+   * in the shape of every other line (LOG_FORMAT's, #12829); StartServer also
+   * replays getEnvironmentConfigWarnings() through Logger at boot. A setting
+   * read again with the same value is kept and said once (#12876).
+   */
+  recordEnvironmentConfigWarningOnce(warning, options);
 }
 
 /*
@@ -383,23 +390,20 @@ export function parseIntEnvVar(
   return parsedValue;
 }
 
+/*
+ * A switch (true or false, in any case), one of a few words, and a number
+ * that need not be whole: read as strictly as parseIntEnvVar reads an
+ * integer, and refused as it refuses one, with a warning on the Health page
+ * (#12876). See Utils/EnvParse, where they live so that a module this one
+ * imports can read its settings with them too.
+ */
+export { parseBooleanEnvVar, parseEnumEnvVar, parseNumberEnvVar };
+
 const parsePositiveNumberFromEnv: (
   envKey: string,
   fallback: number,
 ) => number = (envKey: string, fallback: number): number => {
-  const rawValue: string | undefined = process.env[envKey];
-
-  if (!rawValue) {
-    return fallback;
-  }
-
-  const parsedValue: number = parseFloat(rawValue);
-
-  if (!Number.isFinite(parsedValue) || parsedValue <= 0) {
-    return fallback;
-  }
-
-  return parsedValue;
+  return parseNumberEnvVar(envKey, fallback, { min: 0, isMinExcluded: true });
 };
 
 /*
@@ -412,23 +416,11 @@ const parsePositiveIntegerFromEnv: (
   envKey: string,
   fallback: number,
 ) => number = (envKey: string, fallback: number): number => {
-  const rawValue: string | undefined = process.env[envKey];
-
-  if (rawValue === undefined || rawValue.trim() === "") {
-    return fallback;
-  }
-
-  const parsedValue: number = Number(rawValue.trim());
-
-  if (
-    !Number.isFinite(parsedValue) ||
-    !Number.isInteger(parsedValue) ||
-    parsedValue <= 0
-  ) {
-    return fallback;
-  }
-
-  return parsedValue;
+  return parseNumberEnvVar(envKey, fallback, {
+    min: 0,
+    isMinExcluded: true,
+    isInteger: true,
+  });
 };
 
 /*
@@ -456,23 +448,7 @@ const parseNonNegativeIntegerFromEnv: (
   envKey: string,
   fallback: number,
 ) => number = (envKey: string, fallback: number): number => {
-  const rawValue: string | undefined = process.env[envKey];
-
-  if (rawValue === undefined || rawValue.trim() === "") {
-    return fallback;
-  }
-
-  const parsedValue: number = Number(rawValue.trim());
-
-  if (
-    !Number.isFinite(parsedValue) ||
-    !Number.isInteger(parsedValue) ||
-    parsedValue < 0
-  ) {
-    return fallback;
-  }
-
-  return parsedValue;
+  return parseNumberEnvVar(envKey, fallback, { min: 0, isInteger: true });
 };
 
 export const IsBillingEnabled: boolean = BillingConfig.IsBillingEnabled;
@@ -501,10 +477,13 @@ export const CustomDomainCertificatesFromLetsEncrypt: boolean =
  * CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false: the owners of a project are not
  * emailed when one of its custom domains' certificates is about to stop
  * working for a cause of its own (#12983, CustomDomainCertificateNotices).
- * On unless set to false; the project's Setup health says it either way.
+ * On unless set to false, in any case (#12876); the project's Setup health
+ * says it either way.
  */
-export const CustomDomainCertificateEmails: boolean =
-  process.env["CUSTOM_DOMAIN_CERTIFICATE_EMAILS"] !== "false";
+export const CustomDomainCertificateEmails: boolean = parseBooleanEnvVar(
+  "CUSTOM_DOMAIN_CERTIFICATE_EMAILS",
+  true,
+);
 
 export const DatabasePort: Port = new Port(
   process.env["DATABASE_PORT"] || "5432",
@@ -566,11 +545,29 @@ export const DatabaseSslKey: string | undefined =
 export const DatabaseSslCert: string | undefined =
   process.env["DATABASE_SSL_CERT"] || undefined;
 
-export const DatabaseRejectUnauthorized: boolean =
-  process.env["DATABASE_SSL_REJECT_UNAUTHORIZED"] === "true";
+/*
+ * TLS with no CA, certificate or key (#12856): the server's certificate is
+ * then checked against the public CAs Node.js trusts, which sign many
+ * managed databases'. The Helm chart sets it from externalPostgres.ssl.enabled.
+ */
+export const DatabaseSslEnabled: boolean = parseBooleanEnvVar(
+  "DATABASE_SSL_ENABLED",
+  false,
+);
+
+/*
+ * Whether PostgreSQL's certificate is checked: signed by DATABASE_SSL_CA (or,
+ * without one, a public CA) for DATABASE_HOST. "true" or "false". Unset, it
+ * is checked when TLS has no CA, certificate or key, and not when it has
+ * one, as before (#12856): OneUptime Health says so.
+ */
+export const DatabaseRejectUnauthorized: boolean = parseBooleanEnvVar(
+  "DATABASE_SSL_REJECT_UNAUTHORIZED",
+  !DatabaseSslCa && !DatabaseSslCert && !DatabaseSslKey,
+);
 
 export const ShouldDatabaseSslEnable: boolean = Boolean(
-  DatabaseSslCa || (DatabaseSslCert && DatabaseSslKey),
+  DatabaseSslEnabled || DatabaseSslCa || (DatabaseSslCert && DatabaseSslKey),
 );
 
 /*
@@ -820,8 +817,10 @@ export const PostgresKeepAliveInitialDelayMs: number = parseIntEnvVar(
  * queries that run in 4ms. Set DATABASE_DISABLE_JIT=false to leave Postgres's
  * server default intact.
  */
-export const PostgresDisableJit: boolean =
-  process.env["DATABASE_DISABLE_JIT"] !== "false";
+export const PostgresDisableJit: boolean = parseBooleanEnvVar(
+  "DATABASE_DISABLE_JIT",
+  true,
+);
 
 /*
  * Postgres-side idle-session timeout (ms). Server-side backstop for orphaned
@@ -1035,8 +1034,10 @@ export const ClusterKeyWarning: string | null = IsClusterKeyShipped
   ? 'ONEUPTIME_SECRET is unset or still a value shipped in the OneUptime repository ("secret", or a "please-change-this-to-random-value" placeholder from config.example.env). OneUptime refuses that value from any caller. Its own services call each other with a key this installation derives for itself instead, so nothing needs changing for them. Anything else that calls OneUptime with ONEUPTIME_SECRET needs a long random value: npm start and npm run update put one in config.env for Docker Compose; with Helm, set oneuptimeSecret to one.'
   : null;
 
-export const EnableQueueDashboard: boolean =
-  process.env["ENABLE_QUEUE_DASHBOARD"] === "true";
+export const EnableQueueDashboard: boolean = parseBooleanEnvVar(
+  "ENABLE_QUEUE_DASHBOARD",
+  false,
+);
 
 export const QueueDashboardSecret: string =
   process.env["QUEUE_DASHBOARD_SECRET"] || "";
@@ -1135,6 +1136,18 @@ export function getCacheEnvVar(suffix: string): string | undefined {
 }
 
 /*
+ * The name getCacheEnvVar reads a setting from: what a warning names.
+ * REDIS_ only while it alone is set (neither set, the default is used and
+ * no name is said), so Tests/Ops/Utils/ServerEnvironmentReads finds both
+ * names read, as getCacheEnvVar reads them.
+ */
+export function getCacheEnvVarName(suffix: string): string {
+  return !process.env[`VALKEY_${suffix}`] && process.env[`REDIS_${suffix}`]
+    ? `REDIS_${suffix}`
+    : `VALKEY_${suffix}`;
+}
+
+/*
  * The cache does not require a password.
  *
  * The default hostname stays "redis" even though the compose service is now
@@ -1227,51 +1240,29 @@ const parsePositiveCacheInt: (suffix: string, fallback: number) => number = (
   suffix: string,
   fallback: number,
 ): number => {
-  const rawValue: string | undefined = getCacheEnvVar(suffix);
-
-  if (rawValue === undefined || rawValue.trim() === "") {
-    return fallback;
-  }
-
-  const parsedValue: number = Number(rawValue.trim());
-
-  if (
-    !Number.isFinite(parsedValue) ||
-    !Number.isInteger(parsedValue) ||
-    parsedValue <= 0
-  ) {
-    return fallback;
-  }
-
-  return parsedValue;
+  return parseNumberEnvVar(getCacheEnvVarName(suffix), fallback, {
+    min: 0,
+    isMinExcluded: true,
+    isInteger: true,
+  });
 };
 
 const parseNonNegativeCacheInt: (suffix: string, fallback: number) => number = (
   suffix: string,
   fallback: number,
 ): number => {
-  const rawValue: string | undefined = getCacheEnvVar(suffix);
-
-  if (rawValue === undefined || rawValue.trim() === "") {
-    return fallback;
-  }
-
-  const parsedValue: number = Number(rawValue.trim());
-
-  if (
-    !Number.isFinite(parsedValue) ||
-    !Number.isInteger(parsedValue) ||
-    parsedValue < 0
-  ) {
-    return fallback;
-  }
-
-  return parsedValue;
+  return parseNumberEnvVar(getCacheEnvVarName(suffix), fallback, {
+    min: 0,
+    isInteger: true,
+  });
 };
 
 export const RedisHostname: string = getCacheEnvVar("HOST") || "redis";
 export const RedisPort: Port = new Port(getCacheEnvVar("PORT") || "6379");
-export const RedisDb: number = Number(getCacheEnvVar("DB")) || 0;
+export const RedisDb: number = parseNumberEnvVar(getCacheEnvVarName("DB"), 0, {
+  min: 0,
+  isInteger: true,
+});
 export const RedisUsername: string = getCacheEnvVar("USERNAME") || "default";
 export const RedisPassword: string = getCacheEnvVar("PASSWORD") || "password";
 
@@ -1346,16 +1337,26 @@ export const RedisTlsCert: string | undefined = getCacheEnvVar("TLS_CERT");
 
 export const RedisTlsKey: string | undefined = getCacheEnvVar("TLS_KEY");
 
-export const RedisTlsSentinelMode: boolean =
-  getCacheEnvVar("TLS_SENTINEL_MODE") === "true";
-
-export const ShouldRedisTlsEnable: boolean = Boolean(
-  RedisTlsCa || (RedisTlsCert && RedisTlsKey),
+export const RedisTlsSentinelMode: boolean = parseBooleanEnvVar(
+  getCacheEnvVarName("TLS_SENTINEL_MODE"),
+  false,
 );
 
-export const RedisIPFamily: number = getCacheEnvVar("IP_FAMILY")
-  ? Number(getCacheEnvVar("IP_FAMILY"))
-  : 4;
+/*
+ * TLS with no CA, certificate or key (#12856), checked against the public
+ * CAs Node.js trusts, which sign ElastiCache's and Azure Cache for Redis'
+ * certificates. The Helm chart sets it from externalValkey.tls.enabled.
+ */
+export const RedisTlsEnabled: boolean =
+  getCacheEnvVar("TLS_ENABLED") === "true";
+
+export const ShouldRedisTlsEnable: boolean = Boolean(
+  RedisTlsEnabled || RedisTlsCa || (RedisTlsCert && RedisTlsKey),
+);
+
+export const RedisIPFamily: number = Number(
+  parseEnumEnvVar(getCacheEnvVarName("IP_FAMILY"), ["4", "6", "0"], "4"),
+);
 
 export const IsProduction: boolean =
   process.env["ENVIRONMENT"] === "production";
@@ -1386,7 +1387,7 @@ export const AnalyticsHost: string = process.env["ANALYTICS_HOST"] || "";
  * Defaults to on, so the hosted product needs no deploy change.
  */
 export const GoogleTagManagerEnabled: boolean =
-  IsBillingEnabled && process.env["GOOGLE_TAG_MANAGER_ENABLED"] !== "false";
+  IsBillingEnabled && parseBooleanEnvVar("GOOGLE_TAG_MANAGER_ENABLED", true);
 
 /*
  * The Google Analytics Measurement Protocol API secret, created in Google
@@ -1419,14 +1420,20 @@ export const MarketingWebhookUrl: string =
 export const MarketingWebhookSecret: string =
   process.env["MARKETING_WEBHOOK_SECRET"] || "";
 
-export const DisableAutomaticIncidentCreation: boolean =
-  process.env["DISABLE_AUTOMATIC_INCIDENT_CREATION"] === "true";
+export const DisableAutomaticIncidentCreation: boolean = parseBooleanEnvVar(
+  "DISABLE_AUTOMATIC_INCIDENT_CREATION",
+  false,
+);
 
-export const DisableAutomaticAlertCreation: boolean =
-  process.env["DISABLE_AUTOMATIC_ALERT_CREATION"] === "true";
+export const DisableAutomaticAlertCreation: boolean = parseBooleanEnvVar(
+  "DISABLE_AUTOMATIC_ALERT_CREATION",
+  false,
+);
 
-export const DisableTelemetryIngestion: boolean =
-  process.env["DISABLE_TELEMETRY_INGESTION"] === "true";
+export const DisableTelemetryIngestion: boolean = parseBooleanEnvVar(
+  "DISABLE_TELEMETRY_INGESTION",
+  false,
+);
 
 /*
  * The products this server starts with (#6815, Types/Product/
@@ -1447,8 +1454,10 @@ export const ServerProductsStartingValue: string =
  * single-container behavior). The process still mounts ingest endpoints and
  * enqueues jobs; only consumption is gated.
  */
-export const DisableQueueWorkers: boolean =
-  process.env["DISABLE_QUEUE_WORKERS"] === "true";
+export const DisableQueueWorkers: boolean = parseBooleanEnvVar(
+  "DISABLE_QUEUE_WORKERS",
+  false,
+);
 
 /*
  * Whether ingress traffic reaches this process: the agents', collectors',
@@ -1462,8 +1471,10 @@ export const DisableQueueWorkers: boolean =
  * process open the OTLP gRPC and MQTT listeners, which nothing reaches on it
  * (App/FeatureSet/Telemetry/Utils/TelemetryListeners.ts).
  */
-export const ReceivesIngressTraffic: boolean =
-  process.env["RECEIVES_INGRESS_TRAFFIC"] !== "false";
+export const ReceivesIngressTraffic: boolean = parseBooleanEnvVar(
+  "RECEIVES_INGRESS_TRAFFIC",
+  true,
+);
 
 /*
  * How this process shares its Postgres pool between queue jobs, probe
@@ -1534,18 +1545,29 @@ export const DatabaseMaxQueueJobConnections: number =
  * startup migrations each hold an advisory lock
  * (Postgres/SchemaMigrationRunnerLock.ts, Workers/Utils/DataMigration.ts).
  */
-export const RunDatabaseMigrationsOnBoot: boolean =
-  process.env["RUN_DATABASE_MIGRATIONS_ON_BOOT"] !== "false";
+export const RunDatabaseMigrationsOnBoot: boolean = parseBooleanEnvVar(
+  "RUN_DATABASE_MIGRATIONS_ON_BOOT",
+  true,
+);
 
 export const ClickhouseHost: Hostname = Hostname.fromString(
   process.env["CLICKHOUSE_HOST"] || "clickhouse",
 );
 
-export const StatusPageCNameRecord: string =
-  process.env["STATUS_PAGE_CNAME_RECORD"] || "";
+/*
+ * The address a custom domain points its CNAME record at: HOST's name in
+ * place of the placeholder config.example.env ships, when HOST is a domain
+ * name (Types/CustomDomain/CnameRecordTarget, #12849).
+ */
+export const StatusPageCNameRecord: string = cnameRecordTargetOf(
+  process.env["STATUS_PAGE_CNAME_RECORD"],
+  process.env["HOST"],
+);
 
-export const DashboardCNameRecord: string =
-  process.env["DASHBOARD_CNAME_RECORD"] || "";
+export const DashboardCNameRecord: string = cnameRecordTargetOf(
+  process.env["DASHBOARD_CNAME_RECORD"],
+  process.env["HOST"],
+);
 
 /*
  * What a form's own domain must point its CNAME record to, and the switch
@@ -1721,11 +1743,23 @@ export const ClickhouseTlsCert: string | undefined =
 export const ClickhouseTlsKey: string | undefined =
   process.env["CLICKHOUSE_TLS_KEY"] || undefined;
 
-export const ClickHouseIsHostHttps: boolean =
-  process.env["CLICKHOUSE_IS_HOST_HTTPS"] === "true";
+export const ClickHouseIsHostHttps: boolean = parseBooleanEnvVar(
+  "CLICKHOUSE_IS_HOST_HTTPS",
+  false,
+);
+
+/*
+ * TLS (HTTPS) with no CA, certificate or key (#12856), checked against the
+ * public CAs Node.js trusts, which sign ClickHouse Cloud's certificate. The
+ * Helm chart sets it from externalClickhouse.tls.enabled.
+ */
+export const ClickhouseTlsEnabled: boolean =
+  process.env["CLICKHOUSE_TLS_ENABLED"] === "true";
 
 export const ShouldClickhouseSslEnable: boolean = Boolean(
-  ClickhouseTlsCa || (ClickhouseTlsCert && ClickhouseTlsKey),
+  ClickhouseTlsEnabled ||
+    ClickhouseTlsCa ||
+    (ClickhouseTlsCert && ClickhouseTlsKey),
 );
 
 export const MaxClickhouseConnections: number = parseIntEnvVar(
@@ -1866,8 +1900,16 @@ const readLogFormat: () => ConfigLogFormat = (): ConfigLogFormat => {
 
 export const LogFormat: ConfigLogFormat = readLogFormat();
 
+/*
+ * Exactly "https" or "http", as the frontends read it (Common/UI/Config.ts):
+ * any other spelling is http there too, and is said (#12876).
+ */
 export const HttpProtocol: Protocol =
-  process.env["HTTP_PROTOCOL"] === "https" ? Protocol.HTTPS : Protocol.HTTP;
+  parseEnumEnvVar("HTTP_PROTOCOL", ["http", "https"], "http", {
+    isExact: true,
+  }) === "https"
+    ? Protocol.HTTPS
+    : Protocol.HTTP;
 
 export const Host: string = process.env["HOST"] || "";
 
@@ -1897,31 +1939,18 @@ export const Host: string = process.env["HOST"] || "";
  * 0 ignores X-Forwarded-For entirely and uses only the TCP peer address --
  * correct when the app is exposed directly with no proxy in front.
  */
-export const TrustedProxyHops: number = ((): number => {
-  const rawValue: string | undefined = process.env["TRUSTED_PROXY_HOPS"];
-
-  if (rawValue === undefined || rawValue.trim() === "") {
-    return 1;
-  }
-
-  const parsedValue: number = Number(rawValue.trim());
-
-  /*
-   * Anything that is not a whole, non-negative, finite count is a
-   * misconfiguration. Fall back to the shipped topology rather than to 0:
-   * 0 would silently attribute every request to the gateway's own address,
-   * which does not fail closed so much as make allowlists useless.
-   */
-  if (
-    !Number.isFinite(parsedValue) ||
-    !Number.isInteger(parsedValue) ||
-    parsedValue < 0
-  ) {
-    return 1;
-  }
-
-  return parsedValue;
-})();
+/*
+ * Anything that is not a whole, non-negative, finite count is a
+ * misconfiguration, and is said (#12876). Fall back to the shipped topology
+ * rather than to 0: 0 would silently attribute every request to the
+ * gateway's own address, which does not fail closed so much as make
+ * allowlists useless.
+ */
+export const TrustedProxyHops: number = parseNumberEnvVar(
+  "TRUSTED_PROXY_HOPS",
+  1,
+  { min: 0, isInteger: true },
+);
 
 /*
  * The request headers a CDN or load balancer in front of OneUptime writes
@@ -1960,7 +1989,17 @@ export const TrustedGeoCityHeader: string = readTrustedHeaderName(
   process.env["TRUSTED_GEO_CITY_HEADER"],
 );
 
-export const ProvisionSsl: boolean = process.env["PROVISION_SSL"] === "true";
+/*
+ * Exactly "true", as the ingress reads it too (Nginx/run.sh) and `npm start`
+ * checks it: any other spelling keeps it off, and says so (#12876).
+ */
+export const ProvisionSsl: boolean = parseBooleanEnvVar(
+  "PROVISION_SSL",
+  false,
+  {
+    isExact: true,
+  },
+);
 
 // One year: what browsers and security scanners expect of an HTTPS-only site.
 export const DEFAULT_HSTS_MAX_AGE_SECONDS: number = 365 * 24 * 60 * 60;
@@ -2029,8 +2068,10 @@ export const RequestBodyMaxJsonValues: number = parseClampedIntegerFromEnv(
   1000000,
 );
 
-export const CaptchaEnabled: boolean =
-  process.env["CAPTCHA_ENABLED"] === "true";
+export const CaptchaEnabled: boolean = parseBooleanEnvVar(
+  "CAPTCHA_ENABLED",
+  false,
+);
 
 export const CaptchaSecretKey: string = process.env["CAPTCHA_SECRET_KEY"] || "";
 
@@ -2055,9 +2096,7 @@ export const AllowedActiveMonitorCountInFreePlan: number = parseIntEnvVar(
 );
 
 function readAmount(variableName: string, fallback: number): number {
-  const amount: number = parseFloat(process.env[variableName] || "");
-
-  return Number.isFinite(amount) && amount >= 0 ? amount : fallback;
+  return parseNumberEnvVar(variableName, fallback, { min: 0 });
 }
 
 /*
@@ -2206,8 +2245,10 @@ export const DocsClientUrl: URL = new URL(
 
 export const IpWhitelist: string = process.env["IP_WHITELIST"] || "";
 
-export const DisableTelemetry: boolean =
-  process.env["DISABLE_TELEMETRY"] === "true";
+export const DisableTelemetry: boolean = parseBooleanEnvVar(
+  "DISABLE_TELEMETRY",
+  false,
+);
 
 /*
  * Master switch for fault classification (code-fault / user-error /
@@ -2220,8 +2261,10 @@ export const DisableTelemetry: boolean =
  * a running fleet rather than a redeploy, which matters because this runs on
  * the universal error path of every decorated method in the product.
  */
-export const TelemetryErrorClassEnabled: boolean =
-  process.env["TELEMETRY_ERROR_CLASS_ENABLED"] !== "false";
+export const TelemetryErrorClassEnabled: boolean = parseBooleanEnvVar(
+  "TELEMETRY_ERROR_CLASS_ENABLED",
+  true,
+);
 
 /*
  * Opt out of the daily update check against the GitHub API: "is a newer
@@ -2231,8 +2274,10 @@ export const TelemetryErrorClassEnabled: boolean =
  * Deliberately separate from DISABLE_TELEMETRY, which turns off the
  * OpenTelemetry SDK and says nothing about outbound calls.
  */
-export const DisableUpdateCheck: boolean =
-  process.env["DISABLE_UPDATE_CHECK"] === "true";
+export const DisableUpdateCheck: boolean = parseBooleanEnvVar(
+  "DISABLE_UPDATE_CHECK",
+  false,
+);
 
 /*
  * Opt out of the daily check-in with oneuptime.com: the install's URL and
@@ -2240,8 +2285,10 @@ export const DisableUpdateCheck: boolean =
  * with a security issue and can reach the admins who registered them. Like
  * the update check, separate from DISABLE_TELEMETRY.
  */
-export const DisableInstanceCheckIn: boolean =
-  process.env["DISABLE_INSTANCE_CHECK_IN"] === "true";
+export const DisableInstanceCheckIn: boolean = parseBooleanEnvVar(
+  "DISABLE_INSTANCE_CHECK_IN",
+  false,
+);
 
 /*
  * The URL a worker calls every minute while this OneUptime is well, so that
@@ -2264,8 +2311,10 @@ export const SelfHeartbeatUrl: string = (
  * have, instead of dropping the calendar the way a 404 would make them.
  * Nothing about the feeds is deleted; flip it back and they resume.
  */
-export const DisableOnCallCalendarFeed: boolean =
-  process.env["DISABLE_ON_CALL_CALENDAR_FEED"] === "true";
+export const DisableOnCallCalendarFeed: boolean = parseBooleanEnvVar(
+  "DISABLE_ON_CALL_CALENDAR_FEED",
+  false,
+);
 
 /*
  * Fixed-window rate limits for those same feed routes. Two counters, either of
@@ -2305,8 +2354,10 @@ export const OnCallCalendarFeedRateLimitPerIpPerWindow: number =
  * did before OAuth existed: API keys only. Nothing is deleted - the grants
  * people made are still there when it is flipped back.
  */
-export const DisableMcpOAuth: boolean =
-  process.env["DISABLE_MCP_OAUTH"] === "true";
+export const DisableMcpOAuth: boolean = parseBooleanEnvVar(
+  "DISABLE_MCP_OAUTH",
+  false,
+);
 
 /*
  * A client may identify itself with a Client ID Metadata Document: its client
@@ -2319,7 +2370,7 @@ export const DisableMcpOAuth: boolean =
  * (Dynamic Client Registration), which needs no outbound request at all.
  */
 export const DisableMcpOAuthClientIdMetadataDocuments: boolean =
-  process.env["DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS"] === "true";
+  parseBooleanEnvVar("DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS", false);
 
 /*
  * Source map ingestion and resolution limits.
@@ -2423,11 +2474,17 @@ export const SourceMapMaxBytesPerResolve: number = parsePositiveIntegerFromEnv(
   512 * 1024 * 1024,
 );
 
-export const EnableProfiling: boolean =
-  process.env["ENABLE_PROFILING"] === "true";
+export const EnableProfiling: boolean = parseBooleanEnvVar(
+  "ENABLE_PROFILING",
+  false,
+);
 
-export const IsEnterpriseEdition: boolean =
-  process.env["IS_ENTERPRISE_EDITION"] === "true";
+// Exactly "true", as isEnterpriseEditionRequested below reads it (#12876).
+export const IsEnterpriseEdition: boolean = parseBooleanEnvVar(
+  "IS_ENTERPRISE_EDITION",
+  false,
+  { isExact: true },
+);
 
 /*
  * Which edition this process should run (ONEUPTIME_EDITION):
@@ -2515,8 +2572,12 @@ export const OneUptimeEnterpriseDirectory: string | undefined =
  * the license server self-hosted customers activate against would be gone. The
  * boot refuses that combination unless this development escape hatch is set.
  */
-export const AllowBillingWithoutEnterprise: boolean =
-  process.env["ALLOW_BILLING_WITHOUT_ENTERPRISE"] === "true";
+// Exactly "true": an escape hatch is opened on purpose (#12876).
+export const AllowBillingWithoutEnterprise: boolean = parseBooleanEnvVar(
+  "ALLOW_BILLING_WITHOUT_ENTERPRISE",
+  false,
+  { isExact: true },
+);
 
 export const AverageSpanRowSizeInBytes: number = parsePositiveNumberFromEnv(
   "AVERAGE_SPAN_ROW_SIZE_IN_BYTES",
@@ -2928,9 +2989,11 @@ export enum InboundEmailProviderType {
   SendGrid = "SendGrid",
 }
 
-export const InboundEmailProvider: InboundEmailProviderType =
-  (process.env["INBOUND_EMAIL_PROVIDER"] as InboundEmailProviderType) ||
-  InboundEmailProviderType.SendGrid;
+export const InboundEmailProvider: InboundEmailProviderType = parseEnumEnvVar(
+  "INBOUND_EMAIL_PROVIDER",
+  Object.values(InboundEmailProviderType),
+  InboundEmailProviderType.SendGrid,
+);
 
 export const InboundEmailDomain: string | undefined =
   process.env["INBOUND_EMAIL_DOMAIN"] || undefined;
@@ -3007,11 +3070,11 @@ export const InboundEmailWebhookSecretWarning: string | null =
  */
 export const ClamAvHost: string = (process.env["CLAMAV_HOST"] || "").trim();
 
-export const ClamAvPort: number = ((): number => {
-  const port: number = Number((process.env["CLAMAV_PORT"] || "").trim());
-
-  return Number.isInteger(port) && port > 0 && port < 65536 ? port : 3310;
-})();
+export const ClamAvPort: number = parseNumberEnvVar("CLAMAV_PORT", 3310, {
+  min: 1,
+  max: 65535,
+  isInteger: true,
+});
 
 /*
  * The percent of completed incident and alert investigations that keep a

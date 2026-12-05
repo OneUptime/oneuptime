@@ -44,6 +44,8 @@ npm start
 ```
 
 **Es hat funktioniert, wenn** `npm start` mit **OneUptime is up!** und der zu öffnenden Adresse endet. Der erste Start dauert einige Minuten, während Docker die Images herunterlädt. Hält `npm start` vorher an, sagt es, was zu ändern ist. [Docker Compose](/docs/installation/docker-compose) hat alle Details.
+
+Nur zum Ausprobieren startet der [eigenständige Schnellstart](/docs/installation/docker-compose#eigenständiger-schnellstart-ohne-klonen-ohne-nodejs) OneUptime aus einer einzigen Datei, ohne Klonen und ohne Node.js, aber ohne die Skripte, die es aktualisieren, sichern und prüfen.
 @tab Kubernetes
 Legen Sie eine `values.yaml` mit Ihrem Domainnamen oder Ihrer IP-Adresse an, ohne `http://`:
 
@@ -104,7 +106,7 @@ Open the sign-up link that holds your server's setup token, and sign up. Das ers
 
 ## Den Server fertig einrichten
 
-Die Seite **Server-Einrichtung** des Admin Dashboards unter `/admin/setup` listet auf, was ein neuer Server braucht, das Wichtigste zuerst. E-Mail, HTTPS und wer sich registrieren darf, sind Pflicht. SMS und Anrufe, eine globale Sonde, Backups und Update-Prüfungen werden empfohlen. Jeder Punkt hat eine Schaltfläche, die die Stelle öffnet, an der er eingestellt wird, und `npm start` gibt am Ende die Adresse dieser Seite aus.
+Die Seite **Server-Einrichtung** des Admin Dashboards unter `/admin/setup` listet auf, was ein neuer Server braucht, das Wichtigste zuerst. E-Mail, HTTPS und wer sich registrieren darf, sind Pflicht. Zwei-Faktor-Authentifizierung für jeden Master-Administrator, SMS und Anrufe, eine globale Sonde, Backups und Update-Prüfungen werden empfohlen: Jeder Master-Administrator aktiviert die Zwei-Faktor-Authentifizierung in seinem eigenen Profil im Dashboard, und bis dahin nennen die Checkliste und die Seite OneUptime-Zustand alle, die das noch nicht getan haben. Jeder Punkt hat eine Schaltfläche, die die Stelle öffnet, an der er eingestellt wird, und `npm start` gibt am Ende die Adresse dieser Seite aus.
 
 :::steps
 ### E-Mail einrichten

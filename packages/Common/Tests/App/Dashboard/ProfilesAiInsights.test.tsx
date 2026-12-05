@@ -56,11 +56,37 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
           limit: request.limit,
         };
       },
-      count: async (request: {
+      /*
+       * The status strip's one grouped count (#12442): the insights the
+       * query finds, by the columns it groups on.
+       */
+      countByGroup: async (request: {
         query: Record<string, unknown>;
-      }): Promise<number> => {
+        groupBy: Array<string>;
+      }): Promise<unknown> => {
         countQueries.push(request.query);
-        return rows.length;
+
+        const groups: Map<
+          string,
+          { values: Record<string, unknown>; count: number }
+        > = new Map();
+
+        for (const row of rows as Array<Record<string, unknown>>) {
+          const values: Record<string, unknown> = {};
+
+          for (const column of request.groupBy) {
+            values[column] = row[column] ?? null;
+          }
+
+          const key: string = JSON.stringify(values);
+          const group: { values: Record<string, unknown>; count: number } =
+            groups.get(key) || { values: values, count: 0 };
+
+          group.count++;
+          groups.set(key, group);
+        }
+
+        return { groups: Array.from(groups.values()), hasMore: false };
       },
       getCommonHeaders: (): Record<string, string> => {
         return {};

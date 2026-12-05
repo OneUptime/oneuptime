@@ -59,13 +59,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- if $.Values.worker.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.worker.podSecurityContext | nindent 8 }}
-      {{- else if $.Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
-      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.worker.podSecurityContext "User" "node" "Indent" 6) }}
       {{- if $.Values.worker.hostAliases }}
       hostAliases:
         {{- toYaml $.Values.worker.hostAliases | nindent 8 }}
@@ -129,13 +123,7 @@ spec:
             timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
             failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
           {{- end }}
-          {{- if $.Values.worker.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.worker.containerSecurityContext | nindent 12 }}
-          {{- else if $.Values.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
-          {{- end }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.worker.containerSecurityContext "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "WorkerConcurrency" $.Values.worker.workerConcurrency "LogLevel" $.Values.worker.logLevel) | nindent 12 }}
@@ -164,6 +152,14 @@ spec:
             # This pod IS the worker role — it must consume the queues.
             - name: DISABLE_QUEUE_WORKERS
               value: "false"
+            {{- if eq (include "oneuptime.criticalWorker.enabled" (dict "Values" $.Values)) "true" }}
+            # Every queue but those the critical worker pods take - paging and
+            # the probes' results (criticalWorker.enabled, #12914) - so a
+            # telemetry flood here cannot slow them, and KEDA scales these pods
+            # on the rest alone.
+            - name: WORKER_QUEUES
+              value: "-critical"
+            {{- end }}
             # No ingress routes to this pod, so it never records that
             # OneUptime is receiving data: if every app pod is down while the
             # workers keep running, that time is still a receiving gap, and
@@ -182,6 +178,9 @@ spec:
               value: {{ $.Values.billing.callDefaultValueInCentsPerMinute | quote }}
             - name: DISABLE_TELEMETRY
               value: {{ $.Values.worker.disableTelemetryCollection | quote }}
+            {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $.Values.worker.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             - name: ENABLE_PROFILING
               value: {{ $.Values.worker.enableProfiling | quote }}
             - name: TELEMETRY_CONCURRENCY
@@ -232,6 +231,9 @@ spec:
             - containerPort: {{ $.Values.worker.ports.http }}
               protocol: TCP
               name: http
+            {{- with (include "oneuptime.metrics.containerPort" (dict "Values" $.Values "DisableTelemetry" $.Values.worker.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
           {{- if $workerEffResources }}
           resources:
             {{- toYaml $workerEffResources | nindent 12 }}

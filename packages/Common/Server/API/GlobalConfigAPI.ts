@@ -280,6 +280,10 @@ export default class GlobalConfigAPI extends BaseAPI<
                   lastWorkedAt: status.lastWorkedAt,
                   failingSince: status.failingSince,
                   lastFailure: status.lastFailure,
+                  // The last check of its credentials (#12949).
+                  credentialsCheckedAt: status.credentialsCheckedAt || null,
+                  credentialsUnchecked: status.credentialsUnchecked || null,
+                  isCredentialsRefused: status.isCredentialsRefused === true,
                 };
               },
             ),

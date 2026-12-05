@@ -917,8 +917,14 @@ export function useAiChat(options: {
   activeMessagesSinceRef.current = getOldestActiveMessageTime(messages);
   const backgroundReadRef: React.MutableRefObject<CoalescedRefresh | null> =
     useRef<CoalescedRefresh | null>(null);
-  const lastBackgroundReadAtRef: React.MutableRefObject<number> =
-    useRef<number>(0);
+  /*
+   * When the last of them started, on the monotonic clock: how long ago is
+   * an interval, not a time of day, so a wall clock set back - or held
+   * still - never leaves every tick looking just after a read.
+   */
+  const lastBackgroundReadAtRef: React.MutableRefObject<number | null> = useRef<
+    number | null
+  >(null);
 
   useEffect(() => {
     if (!enabled || !activeConversationId) {
@@ -927,7 +933,7 @@ export function useAiChat(options: {
 
     const backgroundRead: CoalescedRefresh = new CoalescedRefresh({
       refresh: (): Promise<void> => {
-        lastBackgroundReadAtRef.current = Date.now();
+        lastBackgroundReadAtRef.current = performance.now();
         return fetchMessages(activeConversationId, {
           since: activeMessagesSinceRef.current || undefined,
         });
@@ -951,9 +957,11 @@ export function useAiChat(options: {
    */
   useVisibilityAwareInterval(
     (): void => {
+      const lastReadAt: number | null = lastBackgroundReadAtRef.current;
+
       if (
-        Date.now() - lastBackgroundReadAtRef.current <
-        ASK_AI_POLL_SKIP_AFTER_READ_MS
+        lastReadAt !== null &&
+        performance.now() - lastReadAt < ASK_AI_POLL_SKIP_AFTER_READ_MS
       ) {
         return;
       }

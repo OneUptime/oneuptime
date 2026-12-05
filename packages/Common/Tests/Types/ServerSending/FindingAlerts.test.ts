@@ -243,6 +243,16 @@ describe("FindingAlerts: a finding that opens", () => {
           key: InstallationHealthFindingId.OutageNotificationsReachNobody,
           openedMinutesAgo: 60,
         }),
+        // ServerAlertSubject.GlobalRunners and ClickhouseDisk tell these (#12963, #12783).
+        period({
+          key: `${InstallationHealthFindingId.GlobalRunnerSilent}-runner-1`,
+          kind: InstallationHealthFindingId.GlobalRunnerSilent,
+          openedMinutesAgo: 60,
+        }),
+        period({
+          key: InstallationHealthFindingId.ClickhouseDisk,
+          openedMinutesAgo: 60,
+        }),
       ],
     });
 

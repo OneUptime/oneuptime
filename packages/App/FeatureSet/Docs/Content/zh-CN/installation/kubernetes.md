@@ -73,7 +73,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 按上面的计划，PostgreSQL 每天 03:00 备份一次。CloudNativePG 不会删除旧的卷快照，不再需要的请自己删除。
 
-OneUptime 看不到在它之外做的备份。你的备份运行起来后，请在 Admin Dashboard 的 **服务器设置** 页面上，点击备份一项的 **此服务器已有备份**。
+OneUptime 看不到在它之外做的备份。你的备份运行起来后，请在 Admin Dashboard 的 **服务器设置** 页面上，点击备份一项的 **此服务器已有备份**。 [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
 ## 保管你的密钥
 
@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [自托管指南](/docs/installation/self-hosting-guide): 从一个空集群到一台能呼叫你的服务器。
 - [升级](/docs/installation/upgrading): 每次升级前先备份。
 - [备份](/docs/installation/backups): 企业版的定时备份。
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

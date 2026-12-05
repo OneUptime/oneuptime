@@ -978,7 +978,7 @@ flowchart TB
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Сколько трапов в минуту он пересылает, прежде чем отбрасывать остальные. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | Идентификатор движка SNMPv3 зонда в шестнадцатеричном виде (от 5 до 32 октетов). Задавайте его, только чтобы сохранить идентификатор движка приёмника, который заменяет этот зонд. | Выводится из идентификатора зонда |
 
-Если зонд работает в Docker, опубликуйте UDP-порт, чтобы трапы могли до него дойти:
+With host networking, which every setup on the [Custom Probes](/docs/probe/custom-probe) page uses, the probe takes traps at the host's own address. Without it, publish the UDP port so traps can reach it:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe

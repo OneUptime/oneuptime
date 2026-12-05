@@ -15,7 +15,7 @@ Three rules keep an upgrade safe:
 
 - **Upgrade one major version at a time** (for example 6 → 7 → 8). Do not skip a major version.
 - **Skip minor and patch releases as you like** (for example 8.1 → 8.4), as long as you follow their release notes.
-- **Back up before every upgrade**, and check that you can restore the backup.
+- **Back up before every upgrade**, and [check that you can restore the backup](/docs/installation/disaster-recovery#rehearse-a-restore).
 
 ```mermaid title="Upgrade one major version at a time"
 flowchart TB
@@ -73,6 +73,8 @@ kubectl get pods -n <namespace>
 ```
 
 Then check your version again, as in the first step. If you have not reached your target version yet, go back to [Back up your data](#back-up-your-data) and take the next major version.
+
+If an older version runs again later - a rollback, or an old `APP_TAG` left in `config.env` - **Admin Dashboard → OneUptime Health** says the database was migrated by a newer version: how many migrations the older version does not know and, where the newer version recorded it, which version ran and since when. If the release notes say that rollback is safe, nothing needs doing. Otherwise run the newer version again, or restore the backup you took before the upgrade.
 :::
 
 ### Run the migrations again
@@ -371,9 +373,29 @@ self-hosted server must keep notification or run logs longer than 30 or 90
 days, or the whole checks behind incidents and alerts longer than 90 days, a
 synthetic monitor checks a private address, people sign in with OpenID
 Connect or paste images into records, or API keys, Terraform or workflows
-write runbooks, code repositories, Runners or the project's secrets.
+write runbooks, code repositories, Runners or the project's secrets, or a
+master admin turned off ClickHouse's disk notification.
 
 :::details Read the other changes in 18
+- **From the release after 18.3.0, ClickHouse's disk tells the master admins
+  when it is filling, on every self-hosted server, existing ones too.** Its
+  notification, **Notify on high capacity** on the ClickHouse page of
+  OneUptime Health, was off unless a master admin turned it on. It is on now
+  by default, and **the upgrade turns it on where it was off**: OneUptime
+  cannot tell a server whose admin turned it off from one whose admin never
+  opened the page. Master admins get an email when a ClickHouse disk reaches
+  the page's threshold (80% unless changed), another at 90%, and an outage
+  notification by push and SMS at 90%, through the channels chosen under
+  **Admin Dashboard → Settings → Notifications → Emails**. ClickHouse's disk
+  is listed with the other limits under
+  **Admin Dashboard → OneUptime Health → Capacity**, with its last 30 days and
+  when it fills. They also get the email when a disk is forecast to fill
+  within 14 days, however full it is, and the second one within 3 days. To
+  stay unnotified, turn **Notify on high capacity** off again after the
+  upgrade: it turns off the emails and the outage notification, and the disk
+  still shows on the Capacity page. Automatic pruning stays off unless you
+  turn it on. A new server can start with these set: see
+  [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
 - **A self-hosted server deletes notification logs after 30 days and run logs
   after 90 days, unless its admin keeps them longer.** Before 18, a
   self-hosted server kept for good every log of what its projects sent and

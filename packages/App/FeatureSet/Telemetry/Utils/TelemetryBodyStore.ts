@@ -1,6 +1,7 @@
 import { ClientType } from "Common/Server/Infrastructure/Redis";
 import JobDataRedis from "Common/Server/Infrastructure/JobDataRedis";
 import logger from "Common/Server/Utils/Logger";
+import { parseIntEnvVar } from "Common/Server/EnvironmentConfig";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import ObjectID from "Common/Types/ObjectID";
 import Sleep from "Common/Types/Sleep";
@@ -68,14 +69,7 @@ const KEY_PREFIX: string = "telemetry:body:";
 export const DEFAULT_BODY_TTL_SECONDS: number = 6 * 60 * 60;
 
 export function readBodyTtlSecondsFromEnv(): number {
-  const parsed: number = parseInt(
-    process.env["TELEMETRY_BODY_TTL_SECONDS"] || "",
-    10,
-  );
-
-  return Number.isFinite(parsed) && parsed > 0
-    ? parsed
-    : DEFAULT_BODY_TTL_SECONDS;
+  return parseIntEnvVar("TELEMETRY_BODY_TTL_SECONDS", DEFAULT_BODY_TTL_SECONDS);
 }
 
 const TTL_SECONDS: number = readBodyTtlSecondsFromEnv();

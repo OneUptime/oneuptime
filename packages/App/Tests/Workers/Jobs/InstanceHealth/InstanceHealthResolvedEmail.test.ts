@@ -146,11 +146,13 @@ describe("InstanceHealthNotification: saying it is over, and once", () => {
     check: InstanceHealthCheckResult;
     sendsResolvedEmail?: boolean | undefined;
     isToldElsewhere?: (() => Promise<boolean>) | undefined;
+    escalatesWhenCritical?: boolean | undefined;
   }) => Promise<void> = (data: {
     latestLog: InstanceHealthLog | null;
     check: InstanceHealthCheckResult;
     sendsResolvedEmail?: boolean | undefined;
     isToldElsewhere?: (() => Promise<boolean>) | undefined;
+    escalatesWhenCritical?: boolean | undefined;
   }): Promise<void> => {
     return evaluateInstanceHealthNotification({
       eventType: EVENT_TYPE,
@@ -352,6 +354,60 @@ describe("InstanceHealthNotification: saying it is over, and once", () => {
     expect(createSpy).not.toHaveBeenCalled();
     expect(mailSpy).not.toHaveBeenCalled();
   });
+
+  /*
+   * #12783: a capacity check told near its limit is told once more when it
+   * turns critical. One another notification told near its limit is told
+   * from here then, as any other - and from when it began, for how long it
+   * lasted.
+   */
+  test("told elsewhere near its limit, critical now: told once more, from when it began", async () => {
+    const isToldElsewhere: Mock<() => Promise<boolean>> = jest
+      .fn<() => Promise<boolean>>()
+      .mockResolvedValue(true);
+
+    await evaluate({
+      latestLog: null,
+      check: makeCheck(true),
+      sendsResolvedEmail: true,
+      escalatesWhenCritical: true,
+      isToldElsewhere: isToldElsewhere,
+    });
+
+    expect(mailSpy).not.toHaveBeenCalled();
+    expect(createSpy.mock.calls[0]![0].data.metadata).toEqual({
+      capacityCheck: { check: "valkey-memory" },
+      toldElsewhere: true,
+      notifiedAsCritical: false,
+    });
+
+    createSpy.mockClear();
+
+    await evaluate({
+      latestLog: makeLog(InstanceHealthLogStatus.NotificationActive, {
+        capacityCheck: { check: "valkey-memory" },
+        toldElsewhere: true,
+        notifiedAsCritical: false,
+      }),
+      check: makeCheck(true, { isCritical: true }),
+      sendsResolvedEmail: true,
+      escalatesWhenCritical: true,
+      isToldElsewhere: isToldElsewhere,
+    });
+
+    expect(mailSpy).toHaveBeenCalledTimes(2);
+
+    const escalated: InstanceHealthLog = createSpy.mock.calls[0]![0].data;
+
+    expect(escalated.status).toBe(InstanceHealthLogStatus.Running);
+    expect(escalated.message).toContain("It is critical now");
+    expect(escalated.metadata).toEqual({
+      capacityCheck: { check: "valkey-memory" },
+      notifiedAsCritical: true,
+      // When the row that noted it was made: the incident it is in still.
+      [INCIDENT_STARTED_AT_KEY]: new Date(NOW.getTime() - HOUR).toISOString(),
+    });
+  });
 });
 
 describe("InstanceHealthResolvedEmail", () => {
@@ -399,7 +455,21 @@ describe("InstanceHealthResolvedEmail", () => {
         NOW,
       ).toISOString(),
     ).toBe("2026-12-04T08:00:00.000Z");
-    expect(getIncidentStartedAtToKeep(kept, NOW)).toBe(NOW);
+    /*
+     * Out, and told once more now it is critical (#12783,
+     * escalatesWhenCritical): the same incident too.
+     */
+    expect(getIncidentStartedAtToKeep(kept, NOW).toISOString()).toBe(
+      "2026-12-04T08:00:00.000Z",
+    );
+    expect(
+      getIncidentStartedAtToKeep(
+        makeLog(InstanceHealthLogStatus.Resolved, {
+          [INCIDENT_STARTED_AT_KEY]: "2026-12-04T08:00:00.000Z",
+        }),
+        NOW,
+      ),
+    ).toBe(NOW);
     expect(getIncidentStartedAtToKeep(null, NOW)).toBe(NOW);
   });
 });

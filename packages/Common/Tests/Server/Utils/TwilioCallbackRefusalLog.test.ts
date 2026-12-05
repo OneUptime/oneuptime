@@ -6,6 +6,7 @@ import TwilioCallbackRefusalLog, {
   TwilioCallbackRefusalCounter,
 } from "../../../Server/Utils/TwilioCallbackRefusalLog";
 import { TWILIO_CALLBACK_REFUSED } from "../../../Server/Utils/TwilioWebhookSignature";
+import TwilioCallbackHealth from "../../../Server/Utils/TwilioCallbackHealth";
 import {
   afterEach,
   beforeEach,
@@ -14,6 +15,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { SpyInstance } from "jest-mock";
 import { messageOfPrintedLine } from "../../Helpers/PrintedLogLine";
 
 /*
@@ -216,5 +218,39 @@ describe("TwilioCallbackRefusalLog", () => {
 
     TwilioCallbackRefusalLog.counter.clear();
     expect(TwilioCallbackRefusalLog.counter.getCounts().size).toBe(0);
+  });
+});
+
+// What Admin Health says of the refusals is counted beside the log (#12940).
+describe("TwilioCallbackRefusalLog, for OneUptime Health", () => {
+  afterEach(() => {
+    TwilioCallbackHealth.clear();
+    TwilioCallbackRefusalLog.counter.clear();
+  });
+
+  test("every refusal is counted for OneUptime Health, by kind and with why - even those the log leaves to debug", () => {
+    setLevel(ConfigLogLevel.ERROR);
+    TwilioCallbackHealth.clear();
+    TwilioCallbackRefusalLog.counter.clear();
+
+    const counted: SpyInstance<typeof TwilioCallbackHealth.recordRefused> =
+      jest.spyOn(TwilioCallbackHealth, "recordRefused");
+
+    for (const callback of ["call-1", "call-2", "call-3"]) {
+      TwilioCallbackRefusalLog.record({
+        kind: TwilioCallbackKind.Keypad,
+        callback: `the keypad callback for on-call notification ${callback}`,
+        reason: REASON,
+      });
+    }
+
+    // One line in the log; three refusals counted.
+    expect(warnLines()).toHaveLength(1);
+    expect(counted).toHaveBeenCalledTimes(3);
+    expect(counted).toHaveBeenCalledWith({
+      kind: TwilioCallbackKind.Keypad,
+      reason: REASON,
+    });
+    expect(TwilioCallbackHealth.getPendingCount()).toBe(3);
   });
 });

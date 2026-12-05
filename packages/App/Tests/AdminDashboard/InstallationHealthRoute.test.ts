@@ -18,6 +18,7 @@ import AdminHealthRouter, {
   getRedactedConfigWarnings,
   InstallationHealthClickhouseHealthAnswering,
   InstallationHealthReaders,
+  readGlobalProbeReleases,
   readGlobalProbesBehind,
 } from "../../API/AdminHealth";
 import {
@@ -64,6 +65,7 @@ import InstallationHealthUtil, {
   InstallationHealthFacts,
   InstallationHealthFinding,
   InstallationHealthFindingId,
+  InstallationHealthGlobalProbeReleases,
   InstallationHealthLevel,
   InstallationHealthProbeBehind,
   InstallationHealthUnchecked,
@@ -82,6 +84,7 @@ import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { ProbeBehindWork } from "Common/Types/Probe/ProbeBehind";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
+import { GlobalRunnerHeartbeats } from "Common/Types/Runner/GlobalRunnerHeartbeats";
 import {
   ServerProductsPreset,
   getOffByPreset,
@@ -111,6 +114,11 @@ import {
   InstallationHealthOwnChecks,
   InstallationHealthQueueWorkers,
 } from "Common/Types/InstallationHealth/QueueWorkersHealth";
+import {
+  ProcessEnd,
+  ProcessEndedBoot,
+  ProcessFleet,
+} from "Common/Types/InstallationHealth/ProcessHealth";
 import { InstallationHealthScheduledJobs } from "Common/Types/InstallationHealth/ScheduledJobsHealth";
 import { QueueWaitReading } from "Common/Types/InstallationHealth/QueueBacklog";
 import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeConnectionErrors";
@@ -121,6 +129,14 @@ import {
   ServerSendingState,
 } from "Common/Types/ServerSending/ServerSendingStatus";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
+import TwilioCallbackHealth from "Common/Server/Utils/TwilioCallbackHealth";
+import SmsLogService from "Common/Server/Services/SmsLogService";
+import CallLogService from "Common/Server/Services/CallLogService";
+import PositiveNumber from "Common/Types/PositiveNumber";
+import {
+  InstallationHealthTwilioCallbacks,
+  TwilioCallbackKey,
+} from "Common/Types/InstallationHealth/TwilioCallbacks";
 import {
   CustomChannelFailure,
   CustomChannelHealthFact,
@@ -444,7 +460,7 @@ describe("the facts", () => {
    * that could not be read leave the answer as it was, and are not asked
    * for while Valkey does not answer.
    */
-  test("a scheduled job that keeps failing is named with its last error, and records unread leave the answer as it was", async () => {
+  test("a scheduled job that keeps failing is named with its last error, and records unread name the check as one that could not run", async () => {
     const failing: InstallationHealthScheduledJobs = {
       notRunning: [],
       failing: [
@@ -491,7 +507,23 @@ describe("the facts", () => {
     );
 
     expect(unread.scheduledJobs).toBe(null);
-    expect(InstallationHealthUtil.evaluate(unread)).toEqual([]);
+    // Nothing is said of the jobs: the check is named, with why (#12759).
+    expect(
+      InstallationHealthUtil.evaluate(unread).map(
+        (
+          finding: InstallationHealthFinding,
+        ): [string, string, string, string | undefined] => {
+          return [finding.id, finding.level, finding.sentence, finding.title];
+        },
+      ),
+    ).toEqual([
+      [
+        `${InstallationHealthFindingId.Unchecked}-${InstallationHealthCheck.ScheduledJobs}`,
+        InstallationHealthLevel.Warn,
+        "Could not be checked: ETIMEDOUT",
+        "Scheduled jobs",
+      ],
+    ]);
 
     const scheduledJobs: Mock<
       () => Promise<InstallationHealthScheduledJobs | null>
@@ -511,6 +543,254 @@ describe("the facts", () => {
 
     expect(scheduledJobs).not.toHaveBeenCalled();
     expect(withoutValkey.scheduledJobs).toBe(null);
+  });
+
+  /*
+   * #12763: every server process writes its version, memory and restarts to
+   * Valkey. Read, a process that keeps restarting is a finding. Unread, they
+   * are no process in trouble: a reader that fails, or gives nothing, is a
+   * check that could not run, named with why, and with Valkey down they are
+   * not asked for (#12759, as every other check since).
+   */
+  test("the server's processes are read from Valkey: one that keeps restarting is a finding, and unread they are named as not checked", async () => {
+    const nowMs: number = Date.now();
+    const at: (minutesAgo: number) => string = (minutesAgo: number): string => {
+      return new Date(nowMs - minutesAgo * 60 * 1000).toISOString();
+    };
+    const fleet: ProcessFleet = {
+      checkedAt: at(0),
+      installKind: ServerInstallKind.DockerCompose,
+      running: [
+        {
+          bootId: "boot-4",
+          hostname: "oneuptime-app-1",
+          role: "all",
+          version: "10.0.5",
+          startedAt: at(2),
+          reportedAt: at(0),
+          heapUsedBytes: 100 * 1024 * 1024,
+          heapLimitBytes: 2048 * 1024 * 1024,
+          rssBytes: 300 * 1024 * 1024,
+          memoryLimitBytes: null,
+          longestGcPauseMs: null,
+          samples: [],
+          uncleanRestartsLastHour: 3,
+        },
+      ],
+      ended: [1, 2, 3].map((index: number): ProcessEndedBoot => {
+        return {
+          bootId: `boot-${index}`,
+          hostname: "oneuptime-app-1",
+          role: "all",
+          version: "10.0.5",
+          startedAt: at(40 - index * 10),
+          endedAt: at(38 - index * 10),
+          end: ProcessEnd.Unclean,
+          error: null,
+          memoryPercent: 40,
+          isRestarted: true,
+        };
+      }),
+      missingRoles: [],
+    };
+
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        processes: async (): Promise<ProcessFleet | null> => {
+          return fleet;
+        },
+      }),
+    );
+
+    expect(facts.processes).toEqual(fleet);
+    expect(
+      InstallationHealthUtil.evaluate(facts).map(
+        (finding: InstallationHealthFinding): [string, string] => {
+          return [finding.id, finding.level];
+        },
+      ),
+    ).toEqual([
+      ["process-restarting-all-oneuptime-app-1", InstallationHealthLevel.Warn],
+    ]);
+
+    // A reader that fails: no processes, and named as not checked, with why.
+    const failed: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        processes: async (): Promise<ProcessFleet | null> => {
+          throw new Error("ETIMEDOUT");
+        },
+      }),
+    );
+
+    expect(failed.processes).toBeUndefined();
+    expect(failed.unchecked).toContainEqual({
+      check: InstallationHealthCheck.Processes,
+      reason: InstallationHealthUncheckedReason.Failed,
+      error: "ETIMEDOUT",
+    });
+    expect(findingIdsOf(failed)).toEqual(["unchecked-processes"]);
+
+    // One that gives nothing could not read their records: the same.
+    const unread: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        processes: async (): Promise<ProcessFleet | null> => {
+          return null;
+        },
+      }),
+    );
+
+    expect(unread.processes).toBeUndefined();
+    expect(unread.unchecked).toContainEqual({
+      check: InstallationHealthCheck.Processes,
+      reason: InstallationHealthUncheckedReason.Failed,
+      error: "their records in Valkey could not be read",
+    });
+    expect(findingIdsOf(unread)).toEqual(["unchecked-processes"]);
+
+    // With Valkey down, they are not asked for.
+    const processes: Mock<() => Promise<ProcessFleet | null>> = jest.fn(
+      async (): Promise<ProcessFleet | null> => {
+        return fleet;
+      },
+    );
+
+    const withoutValkey: InstallationHealthFacts =
+      await getInstallationHealthFacts(
+        readers({
+          isValkeyConnected: async (): Promise<boolean> => {
+            return false;
+          },
+          processes: processes,
+        }),
+      );
+
+    expect(processes).not.toHaveBeenCalled();
+    expect(withoutValkey.processes).toBeUndefined();
+    expect(withoutValkey.unchecked).toContainEqual({
+      check: InstallationHealthCheck.Processes,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Valkey,
+    });
+  });
+
+  test("the connected global probes' releases are read from PostgreSQL: one a minor release behind is a finding, and unread the global probes are named as not checked (#12772, #12759)", async () => {
+    const releases: InstallationHealthGlobalProbeReleases = {
+      checkedAt: new Date().toISOString(),
+      installKind: ServerInstallKind.DockerCompose,
+      probes: [{ probeId: "probe-1", name: "Probe-1", version: "18.3.2" }],
+    };
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        globalProbeReleases:
+          async (): Promise<InstallationHealthGlobalProbeReleases | null> => {
+            return releases;
+          },
+      }),
+    );
+
+    expect(facts.globalProbeReleases).toEqual(releases);
+
+    // Against a server on 18.4.0, whatever this test's own version is.
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate({
+        ...facts,
+        version: { ...facts.version, current: "18.4.0" },
+      });
+
+    expect(
+      findings.map((finding: InstallationHealthFinding): [string, string] => {
+        return [finding.id, finding.sentence];
+      }),
+    ).toEqual([
+      [
+        "global-probe-release-probe-1",
+        "Global probe Probe-1 runs 18.3.2; this OneUptime runs 18.4.0.",
+      ],
+    ]);
+    expect(findings[0]!.fixSentence).toBe(
+      "Run npm run update to update the probes Docker Compose runs. A probe you started yourself: pull oneuptime/probe:18.4.0 and start it again.",
+    );
+
+    /*
+     * A reader that fails, or PostgreSQL away: nothing read, and the global
+     * probes' check named as one that could not run (#12759).
+     */
+    const failed: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        globalProbeReleases:
+          async (): Promise<InstallationHealthGlobalProbeReleases | null> => {
+            throw new Error("ECONNRESET");
+          },
+      }),
+    );
+
+    expect(failed.globalProbeReleases).toBeUndefined();
+    expect(failed.unchecked).toContainEqual({
+      check: InstallationHealthCheck.GlobalProbes,
+      reason: InstallationHealthUncheckedReason.Failed,
+      error: "ECONNRESET",
+    });
+    expect(findingIdsOf(failed)).toEqual(["unchecked-global-probes"]);
+
+    const globalProbeReleases: Mock<
+      () => Promise<InstallationHealthGlobalProbeReleases | null>
+    > = jest.fn(
+      async (): Promise<InstallationHealthGlobalProbeReleases | null> => {
+        return releases;
+      },
+    );
+    const withoutPostgres: InstallationHealthFacts =
+      await getInstallationHealthFacts(
+        readers({
+          isPostgresConnected: async (): Promise<boolean> => {
+            return false;
+          },
+          globalProbeReleases: globalProbeReleases,
+        }),
+      );
+
+    expect(globalProbeReleases).not.toHaveBeenCalled();
+    expect(withoutPostgres.globalProbeReleases).toBeUndefined();
+    expect(withoutPostgres.unchecked).toContainEqual({
+      check: InstallationHealthCheck.GlobalProbes,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Postgres,
+    });
+  });
+
+  test("the global probes' releases are the connected global probes', each with the release it reported", async () => {
+    const reported: Probe = new Probe();
+    reported.id = new ObjectID("66666666-6666-4666-8666-666666666666");
+    reported.name = "Probe-EU";
+    reported.reportedVersion = "18.3.2";
+
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue({} as never);
+    // eslint-disable-next-line @typescript-eslint/typedef
+    const findBy = jest
+      .spyOn(ProbeService, "findBy")
+      .mockResolvedValue([reported] as never);
+
+    const releases: InstallationHealthGlobalProbeReleases | null =
+      await readGlobalProbeReleases();
+
+    expect(releases!.probes).toEqual([
+      {
+        probeId: "66666666-6666-4666-8666-666666666666",
+        name: "Probe-EU",
+        version: "18.3.2",
+      },
+    ]);
+
+    const query: Record<string, unknown> = (
+      findBy.mock.calls[0]![0] as unknown as { query: Record<string, unknown> }
+    ).query;
+
+    expect(query).toEqual({
+      isGlobalProbe: true,
+      connectionStatus: ProbeConnectionStatus.Connected,
+    });
   });
 
   test("the products switched off on the server are read, and are no finding: a choice is not a fault (#7481)", async () => {
@@ -736,6 +1016,78 @@ describe("the facts", () => {
       "Could not be checked: column does not exist",
     );
     expect(logger.error).toHaveBeenCalled();
+  });
+
+  /*
+   * #12963: a global Runner that stopped heartbeating is a finding, read
+   * while PostgreSQL answers; a failed read is none, and the check is then
+   * not said to have been made.
+   */
+  test("a global Runner that stopped heartbeating is a finding; it is read only while PostgreSQL answers, and a failed read is none", async () => {
+    const silent: GlobalRunnerHeartbeats = {
+      runners: [
+        {
+          id: "00000000-0000-0000-0000-000000000002",
+          name: "Global Runner",
+          lastAlive: "2026-11-18T09:00:00.000Z",
+          markedOfflineAt: "2026-11-18T09:05:00.000Z",
+        },
+      ],
+      silentBefore: "2026-11-18T09:55:00.000Z",
+    };
+
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        globalRunners: async (): Promise<GlobalRunnerHeartbeats | null> => {
+          return silent;
+        },
+      }),
+    );
+
+    expect(facts.globalRunners).toEqual(silent);
+    expect(
+      InstallationHealthUtil.evaluate(facts).map(
+        (finding: InstallationHealthFinding): string => {
+          return `${finding.level} ${finding.id}`;
+        },
+      ),
+    ).toEqual([
+      "fix global-runner-silent-00000000-0000-0000-0000-000000000002",
+    ]);
+
+    let asked: boolean = false;
+    const down: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isPostgresConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        globalRunners: async (): Promise<GlobalRunnerHeartbeats | null> => {
+          asked = true;
+          return silent;
+        },
+      }),
+    );
+
+    expect(asked).toBe(false);
+    expect(down.globalRunners).toBe(null);
+
+    const failed: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        globalRunners: async (): Promise<GlobalRunnerHeartbeats | null> => {
+          throw new Error("relation runner does not exist");
+        },
+      }),
+    );
+
+    expect(failed.globalRunners).toBe(null);
+    expect(InstallationHealthUtil.evaluate(failed)).toEqual([]);
+    expect(
+      InstallationHealthUtil.getAnswer({
+        facts: failed,
+        addressProof: null,
+        checkedAt: "2026-11-18T10:00:00.000Z",
+      }).checked,
+    ).not.toContain(InstallationHealthCheck.GlobalRunners);
   });
 
   test("the global probes behind are the connected ones whose late checks span a minute, since the first", async () => {
@@ -1546,10 +1898,16 @@ describe("the checks that could not run", () => {
 
     expect(getDataSource).not.toHaveBeenCalled();
     expect(isConnected).not.toHaveBeenCalled();
+    // Replication, refused inserts and retention (#12765, #12779): unread too.
     expect(snapshot).toEqual({
       isInsertBackpressureActive: false,
       failedMutations: null,
       maxPartsPerPartition: null,
+      replicas: null,
+      distributionQueue: null,
+      keeper: null,
+      insertRefusals: null,
+      retention: null,
     });
   });
 });
@@ -1801,8 +2159,12 @@ describe("every read within its deadline", () => {
       controller.signal,
     );
 
-    // Two of the disks, two of ClickHouse's health.
-    expect(asked).toHaveLength(4);
+    /*
+     * Two of the disks, and of ClickHouse's health two, three of its
+     * replication (#12765) and one of the telemetry past its retention
+     * (#12779).
+     */
+    expect(asked).toHaveLength(8);
     expect(
       asked.every((args: Asked): boolean => {
         return args.abort_signal === controller.signal;
@@ -2204,6 +2566,8 @@ describe("over HTTP", () => {
       }),
     ).toEqual(EVERY_DATASTORE_DOWN);
 
+    // Each limit, its last 30 days and when it runs out (#12799).
+    expect(body).toHaveProperty("capacity");
     expect(body).toHaveProperty("visitorAddresses");
     expect(body).toHaveProperty("globalProbesBehind");
     expect(body).toHaveProperty("probeWorkRefusals");
@@ -2211,6 +2575,8 @@ describe("over HTTP", () => {
     expect(body).toHaveProperty("postgresSessionDiagnostics");
     expect(body).toHaveProperty("postgresReadReplica");
     expect(body).toHaveProperty("tlsCertificates");
+    // Every server process (#12763): none read while Valkey is away.
+    expect(body["processes"]).toBe(null);
     expect(body).toHaveProperty("configWarnings");
     expect(Array.isArray(body["configWarnings"])).toBe(true);
     // PostgreSQL does not answer: the record cannot be read, and says so.
@@ -2954,6 +3320,7 @@ describe("a messaging channel's since when, where the doctor reads it (#12951)",
         },
       ]);
 
+    // Neither's credentials checked yet (#12949): not refused, and no time.
     expect(
       await DEFAULT_INSTALLATION_HEALTH_READERS.extendedSendingChannels!(),
     ).toEqual([
@@ -2962,13 +3329,175 @@ describe("a messaging channel's since when, where the doctor reads it (#12951)",
         state: ServerSendingState.Failing,
         lastFailure: "Unauthorized",
         failingSince: "2026-11-10T09:30:00.000Z",
+        isCredentialsRefused: false,
+        credentialsCheckedAt: null,
       },
       {
         channel: ServerExtendedSendingChannel.WhatsApp,
         state: ServerSendingState.NotSetUp,
         lastFailure: null,
         failingSince: null,
+        isCredentialsRefused: false,
+        credentialsCheckedAt: null,
       },
     ]);
+  });
+
+  // A bot token Telegram refused when it was checked, without sending (#12949).
+  test("a refusal when its credentials were checked: refused, and when", async () => {
+    jest
+      .spyOn(ServerSendingStatus, "getExtendedChannelStatuses")
+      .mockResolvedValue([
+        {
+          channel: ServerExtendedSendingChannel.Telegram,
+          state: ServerSendingState.Failing,
+          hasWorked: false,
+          lastWorkedAt: null,
+          failingSince: "2026-12-04T08:00:00.000Z",
+          lastFailure:
+            "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
+          setUpProblem: null,
+          credentialsCheckedAt: "2026-12-04T08:00:00.000Z",
+          credentialsUnchecked: null,
+          isCredentialsRefused: true,
+        },
+      ]);
+
+    expect(
+      await DEFAULT_INSTALLATION_HEALTH_READERS.extendedSendingChannels!(),
+    ).toEqual([
+      {
+        channel: ServerExtendedSendingChannel.Telegram,
+        state: ServerSendingState.Failing,
+        lastFailure:
+          "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
+        failingSince: "2026-12-04T08:00:00.000Z",
+        isCredentialsRefused: true,
+        credentialsCheckedAt: "2026-12-04T08:00:00.000Z",
+      },
+    ]);
+  });
+});
+
+// Twilio's callbacks, refused or never arriving, where the doctor reads them (#12940).
+describe("Twilio's callbacks, where the doctor reads them (#12940)", () => {
+  const CALLBACKS: InstallationHealthTwilioCallbacks = {
+    kinds: [
+      {
+        kind: TwilioCallbackKey.Keypad,
+        refused: 1,
+        lastRefusedAt: "2026-12-04T11:00:00.000Z",
+        lastRefusalReason: "It carries no X-Twilio-Signature header.",
+        lastAcceptedAt: null,
+      },
+    ],
+    unanswered: {
+      sms: 0,
+      calls: 0,
+      newestUnansweredAt: null,
+      newestAnsweredAt: null,
+    },
+    isOnCallCallsInUse: true,
+    readAt: "2026-12-04T12:00:00.000Z",
+  };
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("are read beside the rest, and a keypad press refused is something to fix", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        twilioCallbacks:
+          async (): Promise<InstallationHealthTwilioCallbacks> => {
+            return CALLBACKS;
+          },
+      }),
+    );
+
+    expect(facts.twilioCallbacks).toEqual(CALLBACKS);
+
+    const refused: InstallationHealthFinding | undefined =
+      InstallationHealthUtil.evaluate(facts).find(
+        (finding: InstallationHealthFinding): boolean => {
+          return finding.id === "twilio-callbacks-refused-keypad";
+        },
+      );
+
+    expect(refused?.level).toBe(InstallationHealthLevel.Fix);
+    expect(refused?.title).toBe("Twilio callbacks refused");
+  });
+
+  test("a reader that fails is null, and hides nothing else", async () => {
+    jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        twilioCallbacks: async (): Promise<never> => {
+          throw new Error("reader exploded");
+        },
+      }),
+    );
+
+    expect(facts.twilioCallbacks).toBe(null);
+    expect(facts.isPostgresConnected).toBe(true);
+  });
+
+  test("while PostgreSQL does not answer, they are not read", async () => {
+    let calls: number = 0;
+
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isPostgresConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        twilioCallbacks:
+          async (): Promise<InstallationHealthTwilioCallbacks> => {
+            calls++;
+            return CALLBACKS;
+          },
+      }),
+    );
+
+    expect(calls).toBe(0);
+    expect(facts.twilioCallbacks).toBe(null);
+  });
+
+  test("the server's reader scrubs why each kind was refused, as everything in the support bundle is", async () => {
+    jest.spyOn(TwilioCallbackHealth, "read").mockResolvedValue([
+      {
+        kind: TwilioCallbackKey.SmsStatus,
+        refused: 3,
+        lastRefusedAt: "2026-12-04T11:00:00.000Z",
+        lastRefusalReason:
+          "A proxy answered for it with Authorization: Bearer abc.def.ghi",
+        lastAcceptedAt: null,
+      },
+    ]);
+    jest
+      .spyOn(SmsLogService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest
+      .spyOn(CallLogService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest.spyOn(SmsLogService, "findOneBy").mockResolvedValue(null);
+    jest.spyOn(CallLogService, "findOneBy").mockResolvedValue(null);
+
+    const callbacks: InstallationHealthTwilioCallbacks | null =
+      await DEFAULT_INSTALLATION_HEALTH_READERS.twilioCallbacks!();
+
+    expect(callbacks?.kinds?.[0]?.refused).toBe(3);
+    expect(callbacks?.kinds?.[0]?.lastRefusalReason).toContain(
+      "***REDACTED***",
+    );
+    expect(JSON.stringify(callbacks)).not.toContain("abc.def.ghi");
+    expect(callbacks?.unanswered).toEqual({
+      sms: 0,
+      calls: 0,
+      newestUnansweredAt: null,
+      newestAnsweredAt: null,
+    });
   });
 });

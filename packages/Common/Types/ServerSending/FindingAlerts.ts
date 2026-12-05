@@ -40,14 +40,14 @@ import { ServerSendingStatusAnswer } from "./ServerSendingStatus";
  *     (getChannels), and when none takes it, tried again an hour later.
  *
  * What a subject of its own tells (FINDING_KINDS_TOLD_ELSEWHERE) - the
- * server's channels, its probes, its background work, Valkey's memory,
- * PostgreSQL's connections, ClickHouse's backpressure, its backups - is
- * never told again here, so one condition is one message to each
- * destination; and what an email of the Workers' own already told every
- * master admin - a queue behind, the certificate people get - is not
- * emailed to them again (the job reads CapacityEmailCoverage). Nor is a
- * finding the record has not seen lately: while the record stops, nothing
- * is known of what it holds.
+ * server's channels, its probes and global Runners, its background work,
+ * Valkey's memory, PostgreSQL's connections, ClickHouse's backpressure and
+ * disk, its backups - is never told again here, so one condition is one
+ * message to each destination; and what an email of the Workers' own
+ * already told every master admin - a queue behind, the certificate people
+ * get, ClickHouse's disk filling - is not emailed to them again (the job
+ * reads CapacityEmailCoverage). Nor is a finding the record has not seen
+ * lately: while the record stops, nothing is known of what it holds.
  *
  * Findings that open, stay or clear at once are told together, one
  * message a change. What was told is kept beside the subjects', under
@@ -100,6 +100,8 @@ export const FINDING_KINDS_TOLD_ELSEWHERE: ReadonlyArray<string> = [
   // ServerAlertSubject.GlobalProbesBehind.
   InstallationHealthFindingId.GlobalProbeBehind,
   InstallationHealthFindingId.GlobalProbeDevicesBehind,
+  // ServerAlertSubject.GlobalRunners (#12963).
+  InstallationHealthFindingId.GlobalRunnerSilent,
   // ServerAlertSubject.ProbeWorkRefused.
   InstallationHealthFindingId.ProbeWorkRefused,
   // ServerAlertSubject.BackgroundWork.
@@ -113,6 +115,8 @@ export const FINDING_KINDS_TOLD_ELSEWHERE: ReadonlyArray<string> = [
   InstallationHealthFindingId.PostgresConnections,
   // ServerAlertSubject.ClickhouseBackpressure.
   InstallationHealthFindingId.ClickhouseInsertBackpressure,
+  // ServerAlertSubject.ClickhouseDisk (#12783): its Fix is the subject's line.
+  InstallationHealthFindingId.ClickhouseDisk,
   // Whom these reach: nothing to tell through them.
   InstallationHealthFindingId.OutageNotificationsReachNobody,
 ];

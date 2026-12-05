@@ -44,6 +44,8 @@ npm start
 ```
 
 **Ha funzionato quando** `npm start` termina con **OneUptime is up!** e l'indirizzo da aprire. Il primo avvio richiede alcuni minuti, mentre Docker scarica le immagini. Se `npm start` si ferma prima, dice cosa cambiare. [Docker Compose](/docs/installation/docker-compose) ha tutti i dettagli.
+
+Solo per provare OneUptime, l'[avvio rapido autonomo](/docs/installation/docker-compose#avvio-rapido-autonomo-senza-clonazione-senza-nodejs) lo avvia da un solo file, senza clonare e senza Node.js, ma senza gli script che lo aggiornano, ne fanno il backup e lo controllano.
 @tab Kubernetes
 Crea un `values.yaml` con il tuo nome di dominio o indirizzo IP, senza `http://`:
 
@@ -104,7 +106,7 @@ Open the sign-up link that holds your server's setup token, and sign up. Il prim
 
 ## Completare la configurazione del server
 
-La pagina **Configurazione del server** dell'Admin Dashboard, su `/admin/setup`, elenca ciò che serve a un server nuovo, prima il più importante. Email, HTTPS e chi può registrarsi sono obbligatori. SMS e chiamate, una sonda globale, i backup e i controlli degli aggiornamenti sono consigliati. Ogni voce ha un pulsante che apre il punto in cui si imposta, e `npm start` termina stampando l'indirizzo di questa pagina.
+La pagina **Configurazione del server** dell'Admin Dashboard, su `/admin/setup`, elenca ciò che serve a un server nuovo, prima il più importante. Email, HTTPS e chi può registrarsi sono obbligatori. L'autenticazione a due fattori per ogni amministratore principale, SMS e chiamate, una sonda globale, i backup e i controlli degli aggiornamenti sono consigliati: ogni amministratore principale attiva l'autenticazione a due fattori nel proprio profilo nel Dashboard e, fino ad allora, la checklist e la pagina Integrità di OneUptime nominano chi non l'ha ancora fatto. Ogni voce ha un pulsante che apre il punto in cui si imposta, e `npm start` termina stampando l'indirizzo di questa pagina.
 
 :::steps
 ### Configurare l'email

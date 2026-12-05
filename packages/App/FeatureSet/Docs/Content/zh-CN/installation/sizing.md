@@ -72,6 +72,8 @@ ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × retention days ×
 
 存储 **与保留期成正比** 增长：90 天的窗口成本约为 30 天的三倍。
 
+Once the server runs, **Admin Dashboard → OneUptime 健康状况 → 容量** shows how full ClickHouse's disk is, its last 30 days and when it fills, and the master admins get an email at 80%, or once it is forecast to fill within 14 days, and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+
 ### 内存与磁盘类型
 
 - **使用 NVMe 或 SSD。** 遥测以写入为主，并伴有突发的聚合读取；在机械硬盘上 ClickHouse 会力不从心。

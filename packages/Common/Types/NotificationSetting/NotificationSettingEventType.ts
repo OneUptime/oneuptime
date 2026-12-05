@@ -112,6 +112,13 @@ enum NotificationSettingEventType {
    * RunnerOwners, on ResourceOwnersAdded).
    */
   SEND_RUNNER_OWNER_ADDED_NOTIFICATION = "Send notification when I am added as an owner of a runner",
+  /*
+   * A runner the person owns - or one of the project's, when it has no
+   * owners - goes offline, and comes back (#12963; Workers
+   * Runner:UpdateLiveStatus): told once for each time it is away, and once
+   * that it is back, as a probe's owners are.
+   */
+  SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION = "Send runner status changed notification when I am the owner of the runner",
   // On-call policies and schedules (#9700).
   SEND_ON_CALL_POLICY_OWNER_ADDED_NOTIFICATION = "Send notification when I am added as an owner of an on-call policy",
   SEND_ON_CALL_SCHEDULE_OWNER_ADDED_NOTIFICATION = "Send notification when I am added as an owner of an on-call schedule",
