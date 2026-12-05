@@ -31,7 +31,7 @@ sequenceDiagram
 
 - **Il piano Growth, su OneUptime Cloud.** Serve per creare una sonda. Un'installazione self-hosted non ha limiti di piano.
 - **Il permesso di creare sonde.** Ce l'hanno i Proprietari del progetto, gli Amministratori del progetto e i Membri del progetto, e anche chiunque abbia un ruolo che permette di creare sonde.
-- **Una macchina nella rete da monitorare.** Le servono Docker, Docker Compose o Kubernetes, un percorso verso i servizi che la sonda controllerà e HTTPS in uscita verso `ONEUPTIME_URL`.
+- **Una macchina nella rete da monitorare.** Le servono Docker, Docker Compose o Kubernetes, un percorso verso i servizi che la sonda controllerà e HTTPS in uscita verso `ONEUPTIME_URL`. Outbound HTTPS to the internet is optional: see [When a probe loses its internet access](#when-a-probe-loses-its-internet-access).
 
 ## Installare una sonda
 
@@ -79,6 +79,12 @@ services:
 
 Poi avviala con `docker compose up -d`.
 @tab Kubernetes
+Put the probe's key in a Secret first, so that the Deployment does not hold it:
+
+```bash
+kubectl create secret generic oneuptime-probe --from-literal=PROBE_KEY=<probe-key>
+```
+
 ```yaml title="oneuptime-probe.yaml"
 apiVersion: apps/v1
 kind: Deployment
@@ -93,12 +99,16 @@ spec:
       labels:
         app: oneuptime-probe
     spec:
+      enableServiceLinks: false
       containers:
         - name: oneuptime-probe
           image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
-              value: "<probe-key>"
+              valueFrom:
+                secretKeyRef:
+                  name: oneuptime-probe
+                  key: PROBE_KEY
             - name: PROBE_ID
               value: "<probe-id>"
             - name: ONEUPTIME_URL
@@ -107,6 +117,22 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIPs
+          resources:
+            requests:
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /status/live
+              port: 3874
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /status/ready
+              port: 3874
+            periodSeconds: 10
 ```
 
 Poi applicala con `kubectl apply -f oneuptime-probe.yaml`.
@@ -127,6 +153,8 @@ Each setup starts the probe again after it crashes and after its host restarts: 
 Each setup starts the probe from the image of the release this OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, as the install script and the command on the probe's page do, so the probe runs every check OneUptime hands it. These docs name the release of the OneUptime that serves them: on a self-hosted OneUptime, open them there, or copy the command from the probe's page.
 
 Senza la rete dell'host, come nel Deployment Kubernetes qui sopra o con Docker su una rete bridge, i controlli della sonda lasciano la macchina dall'indirizzo proprio dell'host, che la sonda non vede dal suo container. `PROBE_HOST_IP_ADDRESSES` le indica quell'indirizzo, così che [Eventi di sicurezza](/docs/telemetry/security-events) riconosca le interrogazioni, le scoperte e i controlli dei monitor della sonda come lavoro suo. Il Deployment Kubernetes lo imposta da `status.hostIPs`, che contiene i due indirizzi di un nodo dual-stack; su Kubernetes precedenti alla 1.29, usa `status.hostIP`. Su una rete bridge Docker, indica tu l'indirizzo dell'host, per esempio `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`.
+
+The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kubernetes gives the probe a variable for every Service in its namespace, and one called `redis`, `database` or `clickhouse` gives it a value such as `REDIS_PORT=tcp://10.96.12.7:6379` under the name of a OneUptime setting: the probe ignores it and says so in its log. With its 2Gi memory limit, the probe runs one synthetic check at a time: [Synthetic Monitor](/docs/monitor/synthetic-monitor) says what more checks at once need. Kubernetes restarts the probe when `/status/live` stops answering, and counts it ready once `/status/ready` says it has connected to OneUptime.
 
 ### Verificare che si connetta
 
@@ -190,13 +218,14 @@ Quando una sonda resta indietro di una o più versioni principali rispetto a One
 
 ## Cosa invia una sonda quando comunica
 
-Ogni richiesta della sonda porta il suo ID e la sua chiave, la versione che esegue e ciò che sa fare, e una volta al minuto comunica con gli indirizzi con cui si conosce. Nient'altro sulla tua rete viene inviato, oltre ai risultati dei suoi controlli.
+Every request the probe sends carries its ID and key, the release it runs and what it can do, and once a minute it checks in with the addresses it knows itself by and what went wrong on it since its last check-in. Nothing else about your network is sent, beyond the results of its checks and what its warnings and errors say.
 
 | Campo | Inviato | Cosa ne fa OneUptime |
 | --- | --- | --- |
 | `probeVersion` | Con ogni richiesta | Conserva la versione che la sonda esegue. La sua pagina e **Sonde personalizzate** indicano quando è più vecchia di OneUptime, e i suoi proprietari ricevono un avviso una volta quando resta indietro di una versione principale. |
 | `probeCapabilities` | Con ogni richiesta | Affida alla sonda solo il lavoro che sa fare. Un controllo che richiede una sonda più recente fallisce, con una frase che dice di aggiornarla. |
 | `probeInterfaceAddresses` | Una volta al minuto | Conserva gli indirizzi delle interfacce di rete della sonda, e quelli che le dà `PROBE_HOST_IP_ADDRESSES`. [Eventi di sicurezza](/docs/telemetry/security-events) riconosce da questi le interrogazioni, le scoperte e i controlli dei monitor della sonda nei tuoi flussi di rete, e la blocklist non li blocca mai. Gli indirizzi di loopback, link-local e multicast vengono esclusi. |
+| `recentProblems` | With a check-in, when there is something new | Keeps for 24 hours, in Valkey only, the warnings and errors the probe logged (the last 50 at most), each time it could not reach OneUptime, and the settings it printed at startup, sent once and then every hour. Keys and passwords are hidden, as in its log. Its page shows them under **Recent Problems** and **Startup Settings** to Project Owners and Project Admins. Not sent when the probe was started with `PROBE_SEND_RECENT_LOGS=false`. |
 
 OneUptime conserva anche l'indirizzo da cui la sonda comunica, come lo vede: il NAT della tua rete, se ne ha uno. La pagina della sonda li mostra entrambi in **Stato della sonda**, come **Indirizzo di comunicazione** e **Indirizzi delle interfacce**, a chi può leggere la sonda, e nessuno dei due per una sonda che non ha ancora comunicato.
 
@@ -259,12 +288,16 @@ spec:
       labels:
         app: oneuptime-probe
     spec:
+      enableServiceLinks: false
       containers:
         - name: oneuptime-probe
           image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
-              value: "<probe-key>"
+              valueFrom:
+                secretKeyRef:
+                  name: oneuptime-probe
+                  key: PROBE_KEY
             - name: PROBE_ID
               value: "<probe-id>"
             - name: ONEUPTIME_URL
@@ -279,6 +312,22 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIPs
+          resources:
+            requests:
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /status/live
+              port: 3874
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /status/ready
+              port: 3874
+            periodSeconds: 10
 ```
 :::
 
@@ -288,7 +337,7 @@ Cosa passa dal proxy:
 - **I controlli HTTP dei monitor**: monitor Website, API, Pagina di stato esterna, Custom Code, di certificato SSL, sintetici e di dominio. I monitor di certificato SSL e sintetici usano `HTTPS_PROXY_URL`, oppure `HTTP_PROXY_URL` quando è impostata solo quella.
 - **Non gli altri controlli.** Ping, Port, DNS, SNMP e gli altri controlli che non sono HTTP si connettono direttamente.
 
-Una voce di `NO_PROXY` è un nome host (`api.internal`), un dominio con un punto iniziale o `*.` per tutti i nomi sotto di esso (`.internal.example.com`), l'uno o l'altro con una `:port`, oppure `*` per tutto. Gli intervalli di IP non vengono letti: elenca ogni indirizzo. Funzionano anche i nomi in minuscolo `http_proxy`, `https_proxy` e `no_proxy`, e anche `HTTP_PROXY` e `HTTPS_PROXY`.
+A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, an address (`10.0.0.5`, `fd00::5`), an address range (`10.0.0.0/8`, `fd00::/8`), or `*` for everything. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it: list such names too. Every monitor reads the list the same way, and the probe logs a warning at startup for each entry it cannot read, which it ignores. The lowercase names `http_proxy`, `https_proxy` and `no_proxy`, and `HTTP_PROXY` and `HTTPS_PROXY`, work too.
 
 ## Monitorare destinazioni IPv6
 
@@ -377,6 +426,7 @@ La sonda legge le sue impostazioni dal proprio ambiente all'avvio: modificane un
 | `PROBE_CRL_CACHE_MAX_MB` | `64` | Memoria, in megabyte, in cui questa sonda conserva gli elenchi di revoca dei certificati (CRL), minimo 1. Ogni CRL viene conservata fino al successivo aggiornamento del suo emittente, al massimo un'ora, e poi viene scaricata di nuovo solo se è cambiata. Se le CRL usate dai tuoi monitor non ci stanno, la sonda ne scarica alcune prima della scadenza e registra un avviso al massimo una volta all'ora. |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Quanti dispositivi di rete la sonda interroga contemporaneamente. Aumentala per una sonda che interroga molti dispositivi. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Numero massimo di traceroute che la sonda esegue contemporaneamente dopo controlli di monitor di rete falliti, da 1 a 64. |
+| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Set to `false` to report every failed check of a public address while the probe has lost the internet access it had, instead of holding its result until the probe is back. See [When a probe loses its internet access](#when-a-probe-loses-its-internet-access). |
 
 I limiti entro cui gira un monitor sintetico (quanti contemporaneamente, la loro memoria e il loro disco) sono nella pagina [Monitor sintetico](/docs/monitor/synthetic-monitor).
 
@@ -394,6 +444,7 @@ I limiti entro cui gira un monitor sintetico (quanti contemporaneamente, la loro
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Numero massimo di risultati di polling di dispositivi di rete che la sonda raggruppa in una richiesta batch verso OneUptime, da 1 a 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Attesa massima in millisecondi prima che la sonda invii un batch parziale di risultati di dispositivi di rete, da 0 a 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Numero massimo di risultati di dispositivi di rete non inviati tenuti in memoria sulla sonda mentre OneUptime è occupato, da 1 a 20000. |
+| `PROBE_SEND_RECENT_LOGS` | `true` | Set to `false` to send none of the warnings and errors the probe logs, the times it could not reach OneUptime, or its startup settings with its check-ins: they stay in its own log. See [What a probe sends when it checks in](#cosa-invia-una-sonda-quando-comunica). |
 
 ### Rilevamento della rete
 
@@ -446,10 +497,12 @@ Il ricevitore syslog inoltra al massimo `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` mes
 
 Una sonda viene segnalata come `Disconnected` quando le sue richieste a OneUptime smettono di andare a buon fine. Il log della sonda dice dove si è bloccata ogni richiesta fallita, quindi raramente devi tirare a indovinare.
 
+Once the probe reaches OneUptime again, you can read the same on its page, without a shell on its host. **Recent Problems** says from when to when it could not reach OneUptime, how many requests failed, where they stalled and how its connectivity self-test went, and lists the warnings and errors it logged. **Startup Settings** shows the environment block it printed at startup. Both are shown to Project Owners and Project Admins, for 24 hours; a global probe's are under **OneUptime Health > Global Probes** in the Admin Dashboard. While the probe cannot reach OneUptime it can send nothing, so read its log.
+
 :::steps
 #### Leggere il blocco dell'ambiente stampato all'avvio
 
-Ogni sonda stampa all'avvio un blocco JSON con l'URL di OneUptime che usa, la scadenza delle sue richieste, le impostazioni del proxy, i resolver DNS ereditati, la versione di Node e del sistema operativo, e se la verifica TLS è stata disattivata. Allega questo blocco ogni volta che segnali un problema.
+Every probe prints one JSON block at boot with the OneUptime URL it is using, its request deadline, its proxy settings, the DNS resolvers it inherited, the Node/OS version, and whether TLS verification has been disabled. Its page shows it under **Startup Settings**. Include this block whenever you report a problem.
 
 #### Trovare il rapporto di errore
 
@@ -498,6 +551,17 @@ Una sonda interroga fino a `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivi d
 - Sposta alcuni dei suoi dispositivi su un'altra sonda.
 
 Finché resta indietro con i suoi dispositivi, la sua pagina dice quanti ne interroga al minuto, quanti dovrebbe interrogarne per interrogare ciascuno con la frequenza impostata, e a quale valore impostare `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`, e su quante copie, per stare al passo. L'avviso che ricevono i suoi proprietari dice lo stesso. Per le sonde che un OneUptime self-hosted esegue da sé, Integrità di OneUptime nel Pannello amministratore dice cosa impostare.
+
+### When a probe loses its internet access
+
+A probe that reaches the internet checks that it still does when it starts and every ten minutes: it asks google.com, facebook.com, microsoft.com, youtube.com and apple.com over HTTPS, through its proxy settings. When it reached one of them and now reaches none, it has lost its way out (a firewall or proxy change, a DNS resolver failing on its host, a NAT gateway outage), and every check of a public address fails with it. The probe then:
+
+- logs one line saying so, and reports when and why with its check-ins: OneUptime Health in the Admin Dashboard names it, and a custom probe's page says so under **Internet Access**;
+- holds the results of its failed checks of public addresses until it reaches the sites again, as OneUptime Cloud's probes do, so their monitors keep their status instead of all going down at once. A failed check asks the sites again, so holding starts with the first one. Checks of private addresses (RFC 1918, CGNAT and IPv6 unique-local addresses, single-label names, names ending in `.local` or `.internal`, and names that resolve to such addresses) are still reported, and so is every Test Monitor run.
+
+Set `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` to report every failed check as it is. A probe that has not reached any of these sites since it started, such as one in an air-gapped network, never holds a result: it reports every check as it always did.
+
+When more than one probe checks the same monitors, OneUptime also names a probe that fails what the others pass: more than 80% of its checks of at least 10 monitors that another probe saw up in the last 10 minutes. OneUptime Health says so, and a custom probe's page under **Other Probes**.
 
 ### Altri problemi
 

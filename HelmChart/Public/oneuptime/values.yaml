@@ -3021,6 +3021,11 @@ probes:
       httpsProxyUrl:
       # Comma-separated list of hosts that should bypass the proxy (optional)
       # Example: localhost,.internal.example.com,10.0.0.0/8
+      # An entry is a host name, a domain with a leading dot or "*." for every
+      # name under it, either with an optional :port, an address, an address
+      # range, or "*". A range matches a monitor whose URL holds an address in
+      # it, not a host name that resolves into it. The probe logs a warning at
+      # startup for each entry it cannot read.
       noProxy:
     # KEDA autoscaling configuration based on monitor queue metrics
     keda:
