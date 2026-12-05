@@ -251,7 +251,19 @@ term_handler() {
   if [ -n "$SIDECAR_RESTART_TIMER_PID" ]; then
     kill "$SIDECAR_RESTART_TIMER_PID" 2>/dev/null
   fi
+  # SIGQUIT waits for every open connection, and websockets, long-polls and gRPC
+  # streams can stay open for much longer than the grace period. Bound the
+  # graceful stop here rather than with worker_shutdown_timeout in nginx.conf,
+  # which would also force-close connections during reloads (certificate updates
+  # run nginx -s reload). If nginx has not exited after 10s, SIGTERM it (fast
+  # shutdown) so the wrapper exits before Docker's SIGKILL.
+  (
+    sleep 10
+    kill -TERM "$NGINX_PID" 2>/dev/null
+  ) &
+  NGINX_STOP_TIMER_PID=$!
   wait "$NGINX_PID" 2>/dev/null
+  kill "$NGINX_STOP_TIMER_PID" 2>/dev/null
   if [ -n "$SIDECAR_PID" ]; then
     wait "$SIDECAR_PID" 2>/dev/null
   fi
