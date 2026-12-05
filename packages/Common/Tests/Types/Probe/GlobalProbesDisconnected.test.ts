@@ -114,7 +114,12 @@ describe("which global probes are said to have stopped", () => {
     expect(GLOBAL_PROBE_LEFT_BEHIND_AFTER_MS).toBe(30 * 24 * 60 * 60 * 1000);
     expect(
       GlobalProbesDisconnectedUtil.isLeftBehind(
-        stopped({ id: PROBE_2, lastAlive: justOver, monitors: 0, unchecked: 0 }),
+        stopped({
+          id: PROBE_2,
+          lastAlive: justOver,
+          monitors: 0,
+          unchecked: 0,
+        }),
         NOW,
       ),
     ).toBe(true);
@@ -132,7 +137,12 @@ describe("which global probes are said to have stopped", () => {
     ).toBe(false);
     expect(
       GlobalProbesDisconnectedUtil.isLeftBehind(
-        stopped({ id: PROBE_2, lastAlive: justOver, monitors: 1, unchecked: 0 }),
+        stopped({
+          id: PROBE_2,
+          lastAlive: justOver,
+          monitors: 1,
+          unchecked: 0,
+        }),
         NOW,
       ),
     ).toBe(false);

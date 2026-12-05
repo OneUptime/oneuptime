@@ -203,9 +203,9 @@ describe("a global probe that stopped reporting while another still reports", ()
   });
 
   test("with every global probe stopped, nothing is said here: the setup checklist says it, as before", () => {
-    expect(
-      findingsOf([probe2({ monitors: 15, unchecked: 15 })], []),
-    ).toEqual([]);
+    expect(findingsOf([probe2({ monitors: 15, unchecked: 15 })], [])).toEqual(
+      [],
+    );
   });
 
   test("nothing is said while they were not read", () => {

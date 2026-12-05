@@ -215,9 +215,7 @@ describe("GlobalProbesDisconnectedReader.fromProbes", () => {
         ],
         now: NOW,
         // Only Probe-4 still has a monitor.
-        runQuery: answering([
-          { probeId: PROBE_4, monitors: 1, unchecked: 1 },
-        ]),
+        runQuery: answering([{ probeId: PROBE_4, monitors: 1, unchecked: 1 }]),
       });
 
     expect(
