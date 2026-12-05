@@ -295,10 +295,17 @@ const MARK_AS_TEMPLATE: string = "Mark as {{state}}";
 const ADMIN_KEYS: Record<string, string> = {
   "Admin Dashboard": "breadcrumbs.adminDashboard",
   "OneUptime Health": "OneUptime Health",
+  // OneUptime Health's Capacity page, which lists ClickHouse's disk (#12783).
+  Capacity: "Capacity",
   Settings: "navbar.settings",
   Authentication: "sideMenu.settingsAuthentication",
   "API Key": "sideMenu.settingsApiKey",
   "Data Retention": "sideMenu.settingsDataRetention",
+  // Where the outage notifications' channels are chosen (#12783).
+  Notifications: "sideMenu.settingsNotifications",
+  Emails: "sideMenu.settingsEmails",
+  // The ClickHouse page's switch for its disk notification (#12783).
+  "Notify on high capacity": "Notify on high capacity",
 };
 
 // The page's bold paths through the Admin Dashboard.
@@ -309,6 +316,9 @@ const ADMIN_PATHS: Array<string> = [
   "Admin Dashboard > Settings > API Key",
   // Where a self-hosted server's log lengths are set (#12202).
   "Admin Dashboard > Settings > Data Retention",
+  // Where ClickHouse's disk notification goes out, and where the disk is listed (#12783).
+  "Admin Dashboard → Settings → Notifications → Emails",
+  "Admin Dashboard → OneUptime Health → Capacity",
 ];
 
 /*
@@ -320,6 +330,13 @@ const SIGN_IN_LINK_LABELS: Array<string> = [
   "Email me a sign-in link",
   "Let people sign in with an emailed link",
 ];
+
+/*
+ * The Admin Dashboard's switches the page names, which a translation names
+ * as the Admin Dashboard draws them (ADMIN_KEYS): the ClickHouse page's
+ * disk notification (#12783).
+ */
+const ADMIN_SWITCHES: Array<string> = ["Notify on high capacity"];
 
 /*
  * Bold words that are Dashboard labels by coincidence: words of the page.
@@ -482,6 +499,8 @@ const PROSE_LEADS: Array<string> = [
   "A new on-call rule made through the API or with Terraform starts on Key updates only.",
   "The background check of Incoming Request monitors reads only the request as it came.",
   // Other changes in 18.
+  "From the release after 18.3.0, ClickHouse's disk tells the master admins when it is filling, on every self-hosted server, existing ones too.",
+  "the upgrade turns it on where it was off",
   "A self-hosted server deletes notification logs after 30 days and run logs after 90 days, unless its admin keeps them longer.",
   "Incidents, alerts and monitor status changes keep the whole check behind them for 90 days, then its summary, unless a self-hosted server's admin keeps it longer.",
   "A synthetic monitor's browser reaches a private address only on a probe that allows it, and never loopback, link-local or cloud metadata addresses.",
@@ -1058,6 +1077,14 @@ describe("the lists this test keeps", () => {
         value: english,
       });
     }
+
+    // Each switch the page names is drawn by one of them.
+    for (const label of ADMIN_SWITCHES) {
+      expect({ label, key: Boolean(ADMIN_KEYS[label]) }).toEqual({
+        label,
+        key: true,
+      });
+    }
   });
 
   it("draw the Health page's path as the Admin Dashboard's code names it", () => {
@@ -1163,6 +1190,7 @@ describe("the lists this test keeps", () => {
       ...FORMER_DASHBOARD_LABELS,
       ...ADMIN_PATHS,
       ...SIGN_IN_LINK_LABELS,
+      ...ADMIN_SWITCHES,
       ...Object.keys(MARK_AS),
       ...Object.keys(KEPT_IN_ENGLISH_SOME_TIMES),
     ]) {
@@ -1181,6 +1209,7 @@ describe("the lists this test keeps", () => {
       ...FORMER_DASHBOARD_LABELS,
       ...ADMIN_PATHS,
       ...SIGN_IN_LINK_LABELS,
+      ...ADMIN_SWITCHES,
       ...Object.keys(MARK_AS),
     ];
     const unlisted: Array<string> = boldLabels(englishPage()).filter(
@@ -1596,6 +1625,23 @@ describe.each(LANGUAGES)("the %s upgrade guide", (language: string) => {
       });
 
     expect(missing).toEqual([]);
+  });
+
+  it("names each Admin Dashboard switch as the Admin Dashboard draws it", () => {
+    const translated: string = translatedPage(language);
+    const tooFew: Array<string> = ADMIN_SWITCHES.map(
+      (label: string): [string, string] => {
+        return [label, adminLabel(language, label)];
+      },
+    )
+      .filter(([label, drawn]: [string, string]): boolean => {
+        return boldCount(translated, drawn) < boldCount(english, label);
+      })
+      .map(([label, drawn]: [string, string]): string => {
+        return `${label} -> ${drawn}: ${boldCount(translated, drawn)} of ${boldCount(english, label)}`;
+      });
+
+    expect(tooFew).toEqual([]);
   });
 
   it("keeps in English what stays English, as often as the English page names it", () => {

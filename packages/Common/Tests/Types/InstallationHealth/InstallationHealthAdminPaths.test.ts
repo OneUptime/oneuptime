@@ -56,10 +56,16 @@ const HEALTH_TYPES: ReadonlyArray<string> = [
  * The Enterprise Edition's own Settings pages (EnterpriseSettingsPage),
  * routes only where it is loaded. Settings > License is where a lapsed
  * license is fixed, and its findings show only on an Enterprise install
- * (below). The Backups step names its page but links its guide.
+ * (below). Settings > Custom Channels is where a custom channel that
+ * fails is fixed (#12943). Its finding shows only while custom channels
+ * are active, which takes the Enterprise Edition
+ * (CustomChannelHealthReader). Its path is written in ee/AdminDashboard/
+ * CustomChannels/CustomChannelsPaths.ts, which core never imports. The
+ * Backups step names its page but links its guide.
  */
 const ENTERPRISE_SETTINGS_PAGES: ReadonlyArray<string> = [
   getEnterpriseSettingsPageRoute(LICENSE_SETTINGS_PAGE_PATH).toString(),
+  getEnterpriseSettingsPageRoute("custom-channels").toString(),
   SERVER_SETUP_ADMIN_PATHS.backups,
 ];
 

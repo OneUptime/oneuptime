@@ -82,7 +82,7 @@ RunCron(
       logger.error(
         "Oversized stored checks: trimming the oversized checks kept before they were bounded failed. It is tried again next run.",
       );
-      logger.error(error);
+      throw error;
     }
   },
 );

@@ -188,6 +188,20 @@ const CATALOG: Array<Instrument> = [
     unit: "1",
   },
   {
+    getter: "getUncaughtExceptionCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "oneuptime.process.uncaught_exception.count",
+    unit: "1",
+  },
+  {
+    getter: "getUnhandledRejectionCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "oneuptime.process.unhandled_rejection.count",
+    unit: "1",
+  },
+  {
     getter: "getScheduledMaintenanceStateChangeFailureCounter",
     factory: "getCounter",
     kind: "counter",

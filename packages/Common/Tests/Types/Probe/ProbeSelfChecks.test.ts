@@ -1,0 +1,252 @@
+import ProbeSelfChecksUtil, {
+  ProbeBrowserSelfCheck,
+  ProbeIcmpSelfCheck,
+  ProbeReplicaSelfChecks,
+  ProbeSelfCheckState,
+  ProbeSelfChecks,
+} from "../../../Types/Probe/ProbeSelfChecks";
+import PingFallback, {
+  PingFallbackCause,
+  PingFallbackUtil,
+} from "../../../Types/Probe/PingFallback";
+import {
+  ProbeReplicaDiagnostics,
+  parseProbeReplicaDiagnostics,
+} from "../../../Types/Probe/ProbeReplicaDiagnostics";
+import { JSONObject } from "../../../Types/JSON";
+import { describe, expect, test } from "@jest/globals";
+
+/*
+ * A CUSTOM PROBE'S SELF-CHECKS, AS ITS PAGE READS THEM (#12955), AND A PING
+ * CHECKED OVER TCP PORT 80, AS ITS RESULT SAYS IT.
+ *
+ * Of each replica's diagnostics only its two self-checks and /dev/shm's
+ * free space leave the server; a self-check fails as OneUptime Health's
+ * finding says, with the same reason.
+ */
+
+const MIB: number = 1024 * 1024;
+
+function diagnostics(
+  overrides: Partial<ProbeReplicaDiagnostics> = {},
+): ProbeReplicaDiagnostics {
+  const parsed: ProbeReplicaDiagnostics | null = parseProbeReplicaDiagnostics(
+    {
+      instanceId: "replica-1",
+      hostname: "office-probe-7d9f",
+      reportedVersion: "10.0.1",
+      reportedAt: new Date().toISOString(),
+      uptimeSeconds: 60,
+      monitoringWorkers: 1,
+      monitorFetchLimit: 10,
+      monitorSlotsUsed: 1,
+      monitorSlotsTotal: 10,
+      syntheticSlotsUsed: 0,
+      syntheticSlotsTotal: 2,
+      icmpCapable: true,
+      icmpError: null,
+      icmpFallbackActive: false,
+      playwrightReady: true,
+      playwrightError: null,
+      devShmFreeBytes: 512 * MIB,
+      rssBytes: 200 * MIB,
+      heapUsedBytes: 100 * MIB,
+    },
+    new Date(),
+  );
+
+  expect(parsed).not.toBeNull();
+
+  return { ...parsed!, ...overrides };
+}
+
+function selfChecks(
+  replicas: Array<Partial<ProbeReplicaDiagnostics>>,
+): ProbeSelfChecks {
+  return ProbeSelfChecksUtil.fromReplicaDiagnostics(
+    replicas.map((overrides: Partial<ProbeReplicaDiagnostics>) => {
+      return diagnostics(overrides);
+    }),
+  );
+}
+
+describe("ProbeSelfChecksUtil.fromReplicaDiagnostics", () => {
+  test("hands on only the self-checks: no host name, version, settings or load", () => {
+    const checks: ProbeSelfChecks = selfChecks([
+      {
+        icmpCapable: false,
+        icmpError: "ICMP ping lacks CAP_NET_RAW / raw socket privileges",
+        icmpFallbackActive: true,
+      },
+    ]);
+
+    expect(checks.replicas).toEqual([
+      {
+        icmpCapable: false,
+        icmpFallbackActive: true,
+        icmpError: "ICMP ping lacks CAP_NET_RAW / raw socket privileges",
+        playwrightReady: true,
+        playwrightError: null,
+        devShmFreeBytes: 512 * MIB,
+      },
+    ]);
+
+    const json: string = JSON.stringify(ProbeSelfChecksUtil.toJSON(checks));
+    expect(json).not.toContain("office-probe-7d9f");
+    expect(json).not.toContain("replica-1");
+    expect(json).not.toContain("10.0.1");
+  });
+
+  test("reads back what it hands on, and nothing that is not its shape", () => {
+    const checks: ProbeSelfChecks = selfChecks([
+      { playwrightReady: false, playwrightError: "Chromium is missing" },
+    ]);
+
+    expect(
+      ProbeSelfChecksUtil.fromJSON(
+        JSON.parse(JSON.stringify(ProbeSelfChecksUtil.toJSON(checks))),
+      ),
+    ).toEqual(checks);
+
+    expect(ProbeSelfChecksUtil.fromJSON(null)).toEqual({ replicas: [] });
+    expect(ProbeSelfChecksUtil.fromJSON({ replicas: "all" })).toEqual({
+      replicas: [],
+    });
+    expect(
+      ProbeSelfChecksUtil.fromJSON({
+        replicas: [{ icmpCapable: "yes" }, 7, null],
+      } as unknown as JSONObject),
+    ).toEqual({ replicas: [] });
+  });
+});
+
+describe("ProbeSelfChecksUtil.getIcmp", () => {
+  test("a probe whose replicas can ping passes", () => {
+    const icmp: ProbeIcmpSelfCheck = ProbeSelfChecksUtil.getIcmp(
+      selfChecks([{}, {}]),
+    );
+
+    expect(icmp.state).toBe(ProbeSelfCheckState.Passing);
+    expect(icmp.reason).toBeNull();
+    expect(icmp.replicaCount).toBe(2);
+  });
+
+  test("a probe without CAP_NET_RAW fails, with the probe's own reason, checking ping monitors over TCP port 80", () => {
+    const icmp: ProbeIcmpSelfCheck = ProbeSelfChecksUtil.getIcmp(
+      selfChecks([
+        {},
+        {
+          icmpCapable: false,
+          icmpError: "ICMP ping lacks CAP_NET_RAW / raw socket privileges",
+          icmpFallbackActive: true,
+        },
+      ]),
+    );
+
+    expect(icmp).toEqual({
+      state: ProbeSelfCheckState.Failing,
+      reason: "ICMP ping lacks CAP_NET_RAW / raw socket privileges",
+      fallbackActive: true,
+      failingReplicaCount: 1,
+      replicaCount: 2,
+    });
+  });
+
+  test("a replica that gave no reason is given Health's", () => {
+    expect(
+      ProbeSelfChecksUtil.getIcmp(
+        selfChecks([{ icmpCapable: false, icmpFallbackActive: true }]),
+      ).reason,
+    ).toBe("native ICMP unavailable; falling back to TCP port 80.");
+    expect(
+      ProbeSelfChecksUtil.getIcmp(selfChecks([{ icmpCapable: false }])).reason,
+    ).toBe("native ICMP sockets are unavailable.");
+  });
+
+  test("no replica is not reported", () => {
+    expect(ProbeSelfChecksUtil.getIcmp({ replicas: [] }).state).toBe(
+      ProbeSelfCheckState.NotReported,
+    );
+  });
+});
+
+describe("ProbeSelfChecksUtil.getBrowser", () => {
+  test("a ready browser passes, and says /dev/shm's free space", () => {
+    const browser: ProbeBrowserSelfCheck = ProbeSelfChecksUtil.getBrowser(
+      selfChecks([
+        { devShmFreeBytes: 900 * MIB },
+        { devShmFreeBytes: 600 * MIB },
+      ]),
+    );
+
+    expect(browser.state).toBe(ProbeSelfCheckState.Passing);
+    expect(browser.devShmFreeBytes).toBe(600 * MIB);
+  });
+
+  test("a browser that is not ready fails, with the probe's reason and its /dev/shm figure", () => {
+    const browser: ProbeBrowserSelfCheck = ProbeSelfChecksUtil.getBrowser(
+      selfChecks([
+        {
+          playwrightReady: false,
+          playwrightError:
+            "/dev/shm has 64 MiB free; Chromium needs at least 128 MiB.",
+          devShmFreeBytes: 64 * MIB,
+        },
+      ]),
+    );
+
+    expect(browser).toEqual({
+      state: ProbeSelfCheckState.Failing,
+      reason: "/dev/shm has 64 MiB free; Chromium needs at least 128 MiB.",
+      devShmFreeBytes: 64 * MIB,
+      failingReplicaCount: 1,
+      replicaCount: 1,
+    });
+  });
+
+  test("too little /dev/shm fails, as Health says it does", () => {
+    const replica: ProbeReplicaSelfChecks = selfChecks([
+      { devShmFreeBytes: 100 * MIB },
+    ]).replicas[0]!;
+
+    expect(ProbeSelfChecksUtil.isBrowserFailing(replica)).toBe(true);
+  });
+});
+
+describe("PingFallbackUtil.read", () => {
+  test("reads a fallback as a probe marks it", () => {
+    const fallback: PingFallback = {
+      port: 80,
+      cause: PingFallbackCause.NoIcmpOnProbe,
+      reason: "ICMP ping lacks CAP_NET_RAW / raw socket privileges",
+    };
+
+    expect(PingFallbackUtil.read(JSON.parse(JSON.stringify(fallback)))).toEqual(
+      fallback,
+    );
+  });
+
+  test("anything else is no fallback", () => {
+    expect(PingFallbackUtil.read(undefined)).toBeUndefined();
+    expect(PingFallbackUtil.read("tcp-80")).toBeUndefined();
+    expect(
+      PingFallbackUtil.read({ port: 80, cause: "magic", reason: "" }),
+    ).toBeUndefined();
+    expect(
+      PingFallbackUtil.read({
+        port: 0,
+        cause: PingFallbackCause.NoIcmpOnProbe,
+      }),
+    ).toBeUndefined();
+  });
+
+  test("a reason too long is cut", () => {
+    expect(
+      PingFallbackUtil.read({
+        port: 80,
+        cause: PingFallbackCause.IcmpBlockedOutbound,
+        reason: "x".repeat(2000),
+      })?.reason,
+    ).toHaveLength(500);
+  });
+});

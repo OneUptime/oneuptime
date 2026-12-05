@@ -1,4 +1,5 @@
 import { formatHistoryMoment } from "./FindingsHistoryData";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import {
   InstanceChange,
   InstanceChangeField,
@@ -83,8 +84,8 @@ export const getInstanceChangeSentence: (data: {
   switch (change.kind) {
     case InstanceChangeKind.ProcessStarted:
       return translator.translateTemplate(INSTANCE_CHANGE_COPY.processStarted, {
-        hostname: change.hostname || "-",
-        role: change.role || "-",
+        hostname: change.hostname || EMPTY_VALUE_MARK,
+        role: change.role || EMPTY_VALUE_MARK,
         version: version(change.appVersion),
       });
     case InstanceChangeKind.VersionChanged:

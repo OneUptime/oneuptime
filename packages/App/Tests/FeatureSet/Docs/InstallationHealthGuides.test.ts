@@ -43,6 +43,18 @@ const INSTALLS: Array<ServerInstallKind> = [
   ServerInstallKind.Kubernetes,
 ];
 
+/*
+ * A finding only one install can show, and that install: the Helm chart's
+ * findings come from the chart, which a Docker Compose server does not run
+ * (#12860). Its guide covers that install.
+ */
+const ONE_INSTALL_ONLY: Partial<
+  Record<InstallationHealthFindingId, ServerInstallKind>
+> = {
+  [InstallationHealthFindingId.ChartConfiguration]:
+    ServerInstallKind.Kubernetes,
+};
+
 const TAB_TITLES: Record<string, string> = {
   [ServerInstallKind.DockerCompose]: "Docker Compose",
   [ServerInstallKind.Kubernetes]: "Kubernetes",
@@ -220,7 +232,9 @@ describe("the guide of every finding of OneUptime Health", () => {
   test.each(IDS)(
     "%s links, on Docker Compose and on Kubernetes, a guide that covers that install",
     (id: InstallationHealthFindingId) => {
-      for (const install of INSTALLS) {
+      const onlyOn: ServerInstallKind | undefined = ONE_INSTALL_ONLY[id];
+
+      for (const install of onlyOn ? [onlyOn] : INSTALLS) {
         const guide: string | null = InstallationHealthUtil.getGuide(
           id,
           install,

@@ -9,9 +9,12 @@ import {
 import RunDatabaseMigrations from "./FeatureSet/Workers/Utils/DataMigration";
 import RunStartupMigrations from "./FeatureSet/Workers/Utils/StartupMigration";
 import AnalyticsTableManagement from "./FeatureSet/Workers/Utils/AnalyticsDatabase/TableManegement";
+import ClickhouseSchemaSync from "./FeatureSet/Workers/Utils/AnalyticsDatabase/ClickhouseSchemaSync";
 import logger from "Common/Server/Utils/Logger";
 import MigratedVersion from "Common/Server/Utils/Database/MigratedVersion";
+import MigrationRunRecorder from "Common/Server/Utils/Database/MigrationRunRecorder";
 import Telemetry from "Common/Server/Utils/Telemetry";
+import { MigrationRunPhase } from "Common/Types/Database/MigrationRun";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 
 /*
@@ -48,6 +51,15 @@ const migrate: PromiseVoidFunction = async (): Promise<void> => {
     options: PostgresAppInstance.getDatasourceOptions(),
   });
 
+  /*
+   * One run in MigrationRun for every step below, kept up to date while it
+   * goes, with a heartbeat (#12883): while the new release's pods wait for
+   * this Job, the old release's pods answer OneUptime Health, and read
+   * there which migration it is on, or why it stopped. A refusal above
+   * begins none: nothing was migrated, and the Job's log says why.
+   */
+  MigrationRunRecorder.beginJob();
+
   logger.debug(
     `${APP_NAME}: connecting to Postgres (applies schema migrations)`,
   );
@@ -60,6 +72,9 @@ const migrate: PromiseVoidFunction = async (): Promise<void> => {
    * delays the migration instead of the migration blocking the table.
    */
   await PostgresAppInstance.connect();
+
+  // The pool the schema step wrote the run through, for the steps after it.
+  MigrationRunRecorder.useDataSource(PostgresAppInstance.getDataSource());
 
   /*
    * Before a data migration reads or writes a stored credential: whether
@@ -100,10 +115,12 @@ const migrate: PromiseVoidFunction = async (): Promise<void> => {
    * Both are idempotent (CREATE ... IF NOT EXISTS), so this is safe on upgrades.
    */
   logger.debug(`${APP_NAME}: ensuring ClickHouse tables + materialized views`);
-  await AnalyticsTableManagement.createTables();
-  await AnalyticsTableManagement.createMaterializedViews();
+  MigrationRunRecorder.enterPhase(MigrationRunPhase.ClickhouseSchema);
+  // With what it could not do, kept for the Migrations page (#12891).
+  await ClickhouseSchemaSync.run();
 
   logger.debug(`${APP_NAME}: running data migrations`);
+  MigrationRunRecorder.enterPhase(MigrationRunPhase.DataMigration);
   await RunDatabaseMigrations();
 
   /*
@@ -122,6 +139,7 @@ const migrate: PromiseVoidFunction = async (): Promise<void> => {
    * migrate Job / deploy over them either.
    */
   logger.debug(`${APP_NAME}: running startup migrations`);
+  MigrationRunRecorder.enterPhase(MigrationRunPhase.StartupMigration);
   try {
     await RunStartupMigrations();
   } catch (err) {
@@ -130,6 +148,7 @@ const migrate: PromiseVoidFunction = async (): Promise<void> => {
   }
 
   logger.debug(`${APP_NAME}: migrations complete`);
+  await MigrationRunRecorder.finishJob();
 };
 
 migrate()
@@ -140,6 +159,8 @@ migrate()
   .catch(async (err: Error) => {
     logger.error("Migrate failed:");
     logger.error(err);
+    // The run's row says why, after the Job and its log are gone (#12883).
+    await MigrationRunRecorder.fail(err);
     await Telemetry.shutdown();
     return process.exit(1);
   });

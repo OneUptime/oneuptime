@@ -32,6 +32,7 @@ import {
   SETUP_HEALTH_RECORD_KINDS_WITH_A_PAGE,
   SETUP_HEALTH_RESPONDER_REASON_ORDER,
   SETUP_HEALTH_WORDS,
+  SetupHealthCertificateEndingReason,
   SetupHealthCertificateReason,
   SetupHealthCheck,
   SetupHealthCollectorResourceFact,
@@ -1899,6 +1900,175 @@ describe("a custom domain's certificate", () => {
       expect(findingsFor(verified(overrides))).toEqual([]);
     },
   );
+
+  /*
+   * #12972: a certificate its owner uploaded, by when it expires - worth
+   * fixing from 30 days before, with the day it does, in the reader's way.
+   */
+  test("an uploaded certificate that expires in 20 days is worth fixing, with the day it does", () => {
+    const expiresAt: string = daysAgo(-20);
+    const findings: Array<SetupHealthFinding> = findingsFor(
+      verified({
+        isCustomCertificate: true,
+        uploadedCertificateExpiresAt: expiresAt,
+        certificate: null,
+      }),
+    );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      check: SetupHealthCheck.StatusPageDomainCertificateFailed,
+      level: SetupHealthLevel.WorthFixing,
+      reason: SetupHealthCertificateReason.UploadedExpiring,
+      fix: SetupHealthFix.StatusPageDomains,
+      fixRecordId: STATUS_PAGE,
+      startsAt: expiresAt,
+    });
+    expect(findings[0]!.sentence).toBe(
+      `The SSL certificate uploaded for status.acme.com expires on ${formatEnglishTime(expiresAt)}. Upload a renewed certificate before then, or status page Acme Status stops opening over HTTPS on it.`,
+    );
+  });
+
+  test("an uploaded certificate that has expired says so, and to upload a renewed one", () => {
+    const expiresAt: string = daysAgo(1);
+    const findings: Array<SetupHealthFinding> = findingsFor(
+      verified({
+        isCustomCertificate: true,
+        uploadedCertificateExpiresAt: expiresAt,
+      }),
+    );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.reason).toBe(
+      SetupHealthCertificateReason.UploadedExpired,
+    );
+    expect(findings[0]!.sentence).toBe(
+      `status.acme.com doesn't open status page Acme Status over HTTPS: the SSL certificate uploaded for it expired on ${formatEnglishTime(expiresAt)}. Upload a renewed certificate.`,
+    );
+  });
+
+  test.each([
+    ["with 40 days left", daysAgo(-40)],
+    ["whose expiry could not be read", null],
+    ["from before its expiry was kept", undefined],
+  ])(
+    "an uploaded certificate %s is no finding",
+    (_name: string, expiresAt: string | null | undefined) => {
+      expect(
+        findingsFor(
+          verified({
+            isCustomCertificate: true,
+            uploadedCertificateExpiresAt: expiresAt,
+          }),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  test("an unverified domain's uploaded certificate is no finding: the CNAME record comes first", () => {
+    expect(
+      findingsFor(
+        verified({
+          isCnameVerified: false,
+          isCustomCertificate: true,
+          uploadedCertificateExpiresAt: daysAgo(-3),
+        }),
+      ).map((finding: SetupHealthFinding): SetupHealthCheck => {
+        return finding.check;
+      }),
+    ).toEqual([SetupHealthCheck.StatusPageDomainNotVerified]);
+  });
+
+  /*
+   * #12983: what the daily run found about to stop a free certificate
+   * working, and emailed the project's owners of - at the top of the page,
+   * with the day it stops working, in the reader's way.
+   */
+  test("a domain whose CNAME record was removed, 20 days before its certificate expires, is at the top, with the day", () => {
+    const stopsWorkingAt: string = daysAgo(-20);
+    const findings: Array<SetupHealthFinding> = findingsFor(
+      verified({
+        certificate: { expiresAt: stopsWorkingAt, hasOrderFailed: true },
+        certificateNotice: {
+          reason: SetupHealthCertificateEndingReason.CnameRemoved,
+          why: "We could not renew the certificate of status.acme.com because its CNAME record could not be verified.",
+          stopsWorkingAt: stopsWorkingAt,
+        },
+      }),
+    );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      check: SetupHealthCheck.StatusPageDomainCertificateEnding,
+      level: SetupHealthLevel.WorthFixing,
+      reason: SetupHealthCertificateEndingReason.CnameRemoved,
+      fix: SetupHealthFix.StatusPageDomains,
+      fixRecordId: STATUS_PAGE,
+      startsAt: stopsWorkingAt,
+    });
+    expect(findings[0]!.sentence).toBe(
+      `status.acme.com no longer points to OneUptime, so its SSL certificate can't be renewed. Point its CNAME record back to OneUptime before ${formatEnglishTime(stopsWorkingAt)}, when status page Acme Status stops opening over HTTPS on it.`,
+    );
+    expect(SETUP_HEALTH_CHECK_ORDER[0]).toBe(
+      SetupHealthCheck.StatusPageDomainCertificateEnding,
+    );
+  });
+
+  test("a renewal failing for a day says Let's Encrypt's reason", () => {
+    const stopsWorkingAt: string = daysAgo(-10);
+    const why: string =
+      "Let's Encrypt refused the certificate for status.acme.com: CAA record for acme.com prevents issuance.";
+
+    const findings: Array<SetupHealthFinding> = findingsFor(
+      verified({
+        certificate: { expiresAt: stopsWorkingAt, hasOrderFailed: true },
+        certificateNotice: {
+          reason: SetupHealthCertificateEndingReason.RenewalFailing,
+          why: why,
+          stopsWorkingAt: stopsWorkingAt,
+        },
+      }),
+    );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.sentence).toBe(
+      `The SSL certificate of status.acme.com has failed to renew for more than a day: ${why} Status page Acme Status stops opening over HTTPS on it on ${formatEnglishTime(stopsWorkingAt)}.`,
+    );
+  });
+
+  test("a certificate renewed since, one past its date, or an uploaded one is no such finding", () => {
+    const stopsWorkingAt: string = daysAgo(-10);
+    const notice: SetupHealthDomainFact["certificateNotice"] = {
+      reason: SetupHealthCertificateEndingReason.CnameRemoved,
+      why: "We could not renew the certificate of status.acme.com.",
+      stopsWorkingAt: stopsWorkingAt,
+    };
+
+    for (const domain of [
+      verified({
+        certificate: { expiresAt: daysAgo(-89), hasOrderFailed: false },
+        certificateNotice: notice,
+      }),
+      verified({
+        certificate: { expiresAt: daysAgo(1), hasOrderFailed: true },
+        certificateNotice: { ...notice, stopsWorkingAt: daysAgo(1) },
+      }),
+      verified({
+        isCustomCertificate: true,
+        uploadedCertificateExpiresAt: daysAgo(-90),
+        certificate: null,
+        certificateNotice: notice,
+      }),
+    ]) {
+      expect(
+        findingsFor(domain).filter((finding: SetupHealthFinding): boolean => {
+          return (
+            finding.check === SetupHealthCheck.StatusPageDomainCertificateEnding
+          );
+        }),
+      ).toEqual([]);
+    }
+  });
 
   test("a domain an hour and more after it was added, or with no date, is past the grace", () => {
     expect(

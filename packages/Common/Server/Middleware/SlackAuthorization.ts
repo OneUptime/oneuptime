@@ -12,6 +12,7 @@ import { SlackAppSigningSecret } from "../EnvironmentConfig";
 import crypto from "crypto";
 import logger, { getLogAttributesFromRequest } from "../Utils/Logger";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import WorkspaceAppOutcomes from "../Utils/Workspace/WorkspaceAppOutcomes";
 
 /*
  * Slack sends the digest as "v0=" followed by the 64 hex characters of a
@@ -130,12 +131,24 @@ export default class SlackAuthorization {
         "Slack Signature Verification Failed.",
         getLogAttributesFromRequest(req),
       );
+
+      /*
+       * Signed, fresh and well formed, and still not this server's signing
+       * secret's: refused for 10 minutes, with nothing accepted since,
+       * OneUptime Health says SLACK_APP_SIGNING_SECRET is wrong (#12944).
+       * Told, never waited for.
+       */
+      void WorkspaceAppOutcomes.slackRequest(false);
+
       return Response.sendErrorResponse(
         req,
         res,
         new BadDataException("Slack Signature Verification Failed."),
       );
     }
+
+    // Slack's request matches the signing secret: it works (#12944).
+    void WorkspaceAppOutcomes.slackRequest(true);
 
     /*
      * URL verification and options loading have no side effects and need their

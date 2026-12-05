@@ -301,6 +301,8 @@ OneUptime проверяет CNAME-запись каждого неподтве�
 | Сертификат выпущен, обновляется автоматически. | Готово. Домен отдаёт свой сертификат по HTTPS, а OneUptime его продлевает. |
 | Сертификат выпущен, но обновить его не удалось. Мы продолжаем попытки. | Домен всё ещё отдаёт действующий сертификат, но его последнее продление не удалось по причине, указанной в строке ниже. OneUptime повторяет попытку задолго до истечения сертификата. |
 | Используется ваш загруженный сертификат. | Запись подтверждена, и домен отдаётся с загруженным вами сертификатом. |
+| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. The project's Setup health says so too. |
+| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
 | Подтверждено. Используется HTTPS вашего прокси. | В самостоятельно размещённой установке без ключа учётной записи Let's Encrypt запись подтверждена, и домен работает. Его HTTPS обеспечивает ваш собственный прокси, если только вы не загрузите сертификат. |
 
 :::details Домен долго остаётся в состоянии «Ожидание DNS» после добавления записи

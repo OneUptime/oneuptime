@@ -301,16 +301,21 @@ describe("the heartbeat, as OneUptime Health reads it", () => {
     });
   });
 
-  test("says nothing while what was sent cannot be read", async () => {
+  test("says nothing while Valkey is not connected", async () => {
     jest.spyOn(Redis, "isConnected").mockReturnValue(false);
 
     expect(await SelfHeartbeat.getSelfHeartbeat(URL_WITH_KEY)).toBe(null);
+  });
 
+  // #12759: OneUptime Health names the check as one that could not run, with why.
+  test("a read that fails throws, so it is never read as none sent", async () => {
     jest.spyOn(Redis, "isConnected").mockReturnValue(true);
     jest
       .spyOn(GlobalCache, "getString")
       .mockRejectedValue(new Error("Cache is not connected"));
 
-    expect(await SelfHeartbeat.getSelfHeartbeat(URL_WITH_KEY)).toBe(null);
+    await expect(SelfHeartbeat.getSelfHeartbeat(URL_WITH_KEY)).rejects.toThrow(
+      "Cache is not connected",
+    );
   });
 });

@@ -73,7 +73,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Met dit schema wordt er elke dag om 03:00 een back-up van PostgreSQL gemaakt. CloudNativePG verwijdert oude volume-snapshots niet, dus verwijder zelf de snapshots die u niet meer nodig hebt.
 
-OneUptime ziet geen back-ups die buiten OneUptime worden gemaakt. Zodra de uwe lopen, klikt u bij het onderdeel Back-ups op de pagina **Serverinstelling** van het Admin Dashboard op **Van deze server wordt een back-up gemaakt**.
+OneUptime ziet geen back-ups die buiten OneUptime worden gemaakt. Zodra de uwe lopen, klikt u bij het onderdeel Back-ups op de pagina **Serverinstelling** van het Admin Dashboard op **Van deze server wordt een back-up gemaakt**. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
 ## Uw sleutels bewaren
 
@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [Handleiding zelf hosten](/docs/installation/self-hosting-guide): Van een leeg cluster naar een server die u oproept.
 - [Upgraden](/docs/installation/upgrading): Maak een back-up vóór elke upgrade.
 - [Back-ups](/docs/installation/backups): De geplande back-ups van de Enterprise Edition.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

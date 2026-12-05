@@ -978,7 +978,7 @@ flowchart TB
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | बाक़ी को गिराने से पहले यह हर मिनट कितने ट्रैप आगे भेजता है। | `300` |
 | `PROBE_SNMP_ENGINE_ID` | प्रोब का SNMPv3 इंजन ID, हेक्स में (5 से 32 ऑक्टेट)। इसे केवल तब सेट करें जब इस प्रोब से बदले जा रहे रिसीवर का इंजन ID बनाए रखना हो। | प्रोब के ID से बनाया गया |
 
-अगर प्रोब Docker में चलता है, तो UDP पोर्ट पब्लिश करें ताकि ट्रैप उस तक पहुँच सकें:
+With host networking, which every setup on the [Custom Probes](/docs/probe/custom-probe) page uses, the probe takes traps at the host's own address. Without it, publish the UDP port so traps can reach it:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe

@@ -1,0 +1,263 @@
+import { JSONObject } from "../JSON";
+import {
+  MAX_REPLICA_DIAGNOSTICS_ERROR_LENGTH,
+  PROBE_REPLICA_DIAGNOSTICS_MAX_REPLICAS_PER_PROBE,
+  PROBE_REPLICA_DIAGNOSTICS_MIN_DEV_SHM_FREE_BYTES,
+  ProbeReplicaDiagnostics,
+} from "./ProbeReplicaDiagnostics";
+
+/*
+ * WHAT A CUSTOM PROBE'S OWN SELF-CHECKS FOUND, ON ITS PAGE (#12955).
+ *
+ * With every check-in, each replica of a probe reports whether it can send
+ * ICMP pings and run the synthetic browser, with /dev/shm's free space
+ * (ProbeReplicaDiagnostics, #12026). Only master admins saw it, as
+ * OneUptime Health's findings - while the probe's owners are the people
+ * whose ping monitors read Offline and the only ones who can grant the
+ * probe CAP_NET_RAW. The probe's page now shows it to them: GET
+ * /probe/:id/self-checks (ProbeAPI) answers the members of the probe's own
+ * project only - another project's probe, or a global probe, which is no
+ * project's, is not answered for.
+ *
+ * Only what the page shows leaves the server: of each replica that checked
+ * in within the last five minutes, its two self-checks and /dev/shm's free
+ * space - none of its host name, settings or load. No replicas is "not
+ * reported": a probe from before #12026, one that has not checked in, or a
+ * Valkey OneUptime could not read.
+ *
+ * A self-check fails as OneUptime Health's finding says it does
+ * (InstallationHealth ProbeIcmpUnavailable, ProbePlaywrightUnavailable),
+ * with the same reason.
+ */
+
+export const PROBE_SELF_CHECKS_ROUTE: string = "/self-checks";
+
+export interface ProbeReplicaSelfChecks {
+  icmpCapable: boolean;
+  // Ping and IP monitors are checked with a TCP connection to port 80.
+  icmpFallbackActive: boolean;
+  icmpError: string | null;
+  playwrightReady: boolean;
+  playwrightError: string | null;
+  devShmFreeBytes: number | null;
+}
+
+export interface ProbeSelfChecks {
+  // The replicas that checked in within the last five minutes.
+  replicas: Array<ProbeReplicaSelfChecks>;
+}
+
+export enum ProbeSelfCheckState {
+  Passing = "passing",
+  Failing = "failing",
+  NotReported = "not-reported",
+}
+
+export interface ProbeIcmpSelfCheck {
+  state: ProbeSelfCheckState;
+  // Why the first failing replica cannot ping, as Health says it.
+  reason: string | null;
+  // Whether that replica checks Ping and IP monitors over TCP port 80.
+  fallbackActive: boolean;
+  failingReplicaCount: number;
+  replicaCount: number;
+}
+
+export interface ProbeBrowserSelfCheck {
+  state: ProbeSelfCheckState;
+  // What the first failing replica's browser self-check found, if it said.
+  reason: string | null;
+  /*
+   * /dev/shm's free space: the first failing replica's, or when none fails
+   * the least any replica reported. Null when none reported it (not Linux).
+   */
+  devShmFreeBytes: number | null;
+  failingReplicaCount: number;
+  replicaCount: number;
+}
+
+const readText: (value: unknown) => string | null = (
+  value: unknown,
+): string | null => {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const trimmed: string = value.trim();
+
+  return trimmed
+    ? trimmed.slice(0, MAX_REPLICA_DIAGNOSTICS_ERROR_LENGTH)
+    : null;
+};
+
+const readBytes: (value: unknown) => number | null = (
+  value: unknown,
+): number | null => {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : null;
+};
+
+export default class ProbeSelfChecksUtil {
+  // Of each replica's diagnostics, only its self-checks.
+  public static fromReplicaDiagnostics(
+    replicas: Array<ProbeReplicaDiagnostics>,
+  ): ProbeSelfChecks {
+    return {
+      replicas: replicas
+        .slice(0, PROBE_REPLICA_DIAGNOSTICS_MAX_REPLICAS_PER_PROBE)
+        .map((replica: ProbeReplicaDiagnostics): ProbeReplicaSelfChecks => {
+          return {
+            icmpCapable: replica.icmpCapable,
+            icmpFallbackActive: replica.icmpFallbackActive,
+            icmpError: readText(replica.icmpError),
+            playwrightReady: replica.playwrightReady,
+            playwrightError: readText(replica.playwrightError),
+            devShmFreeBytes: readBytes(replica.devShmFreeBytes),
+          };
+        }),
+    };
+  }
+
+  public static toJSON(selfChecks: ProbeSelfChecks): JSONObject {
+    return {
+      replicas: selfChecks.replicas.map(
+        (replica: ProbeReplicaSelfChecks): JSONObject => {
+          return {
+            icmpCapable: replica.icmpCapable,
+            icmpFallbackActive: replica.icmpFallbackActive,
+            icmpError: replica.icmpError,
+            playwrightReady: replica.playwrightReady,
+            playwrightError: replica.playwrightError,
+            devShmFreeBytes: replica.devShmFreeBytes,
+          };
+        },
+      ),
+    };
+  }
+
+  // The server's answer, as the page reads it: anything else is no replica.
+  public static fromJSON(json: unknown): ProbeSelfChecks {
+    const replicas: unknown =
+      json && typeof json === "object" && !Array.isArray(json)
+        ? (json as JSONObject)["replicas"]
+        : undefined;
+
+    if (!Array.isArray(replicas)) {
+      return { replicas: [] };
+    }
+
+    const read: Array<ProbeReplicaSelfChecks> = [];
+
+    for (const value of replicas.slice(
+      0,
+      PROBE_REPLICA_DIAGNOSTICS_MAX_REPLICAS_PER_PROBE,
+    )) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        continue;
+      }
+
+      const replica: JSONObject = value as JSONObject;
+
+      if (
+        typeof replica["icmpCapable"] !== "boolean" ||
+        typeof replica["playwrightReady"] !== "boolean"
+      ) {
+        continue;
+      }
+
+      read.push({
+        icmpCapable: replica["icmpCapable"],
+        icmpFallbackActive: replica["icmpFallbackActive"] === true,
+        icmpError: readText(replica["icmpError"]),
+        playwrightReady: replica["playwrightReady"],
+        playwrightError: readText(replica["playwrightError"]),
+        devShmFreeBytes: readBytes(replica["devShmFreeBytes"]),
+      });
+    }
+
+    return { replicas: read };
+  }
+
+  public static isIcmpFailing(replica: ProbeReplicaSelfChecks): boolean {
+    return (
+      !replica.icmpCapable ||
+      replica.icmpFallbackActive ||
+      Boolean(replica.icmpError)
+    );
+  }
+
+  public static isBrowserFailing(replica: ProbeReplicaSelfChecks): boolean {
+    return (
+      !replica.playwrightReady ||
+      Boolean(replica.playwrightError) ||
+      (replica.devShmFreeBytes !== null &&
+        replica.devShmFreeBytes <
+          PROBE_REPLICA_DIAGNOSTICS_MIN_DEV_SHM_FREE_BYTES)
+    );
+  }
+
+  public static getIcmp(selfChecks: ProbeSelfChecks): ProbeIcmpSelfCheck {
+    const failing: Array<ProbeReplicaSelfChecks> = selfChecks.replicas.filter(
+      (replica: ProbeReplicaSelfChecks): boolean => {
+        return ProbeSelfChecksUtil.isIcmpFailing(replica);
+      },
+    );
+    const first: ProbeReplicaSelfChecks | undefined = failing[0];
+
+    return {
+      state: ProbeSelfChecksUtil.getState(selfChecks, failing),
+      reason: first
+        ? first.icmpError ||
+          (first.icmpFallbackActive
+            ? "native ICMP unavailable; falling back to TCP port 80."
+            : "native ICMP sockets are unavailable.")
+        : null,
+      fallbackActive: Boolean(first?.icmpFallbackActive),
+      failingReplicaCount: failing.length,
+      replicaCount: selfChecks.replicas.length,
+    };
+  }
+
+  public static getBrowser(selfChecks: ProbeSelfChecks): ProbeBrowserSelfCheck {
+    const failing: Array<ProbeReplicaSelfChecks> = selfChecks.replicas.filter(
+      (replica: ProbeReplicaSelfChecks): boolean => {
+        return ProbeSelfChecksUtil.isBrowserFailing(replica);
+      },
+    );
+    const first: ProbeReplicaSelfChecks | undefined = failing[0];
+
+    const reported: Array<number> = selfChecks.replicas
+      .map((replica: ProbeReplicaSelfChecks): number | null => {
+        return replica.devShmFreeBytes;
+      })
+      .filter((bytes: number | null): bytes is number => {
+        return bytes !== null;
+      });
+
+    return {
+      state: ProbeSelfChecksUtil.getState(selfChecks, failing),
+      reason: first?.playwrightError || null,
+      devShmFreeBytes: first
+        ? first.devShmFreeBytes
+        : reported.length > 0
+          ? Math.min(...reported)
+          : null,
+      failingReplicaCount: failing.length,
+      replicaCount: selfChecks.replicas.length,
+    };
+  }
+
+  private static getState(
+    selfChecks: ProbeSelfChecks,
+    failing: Array<ProbeReplicaSelfChecks>,
+  ): ProbeSelfCheckState {
+    if (selfChecks.replicas.length === 0) {
+      return ProbeSelfCheckState.NotReported;
+    }
+
+    return failing.length > 0
+      ? ProbeSelfCheckState.Failing
+      : ProbeSelfCheckState.Passing;
+  }
+}

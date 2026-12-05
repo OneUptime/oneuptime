@@ -75,7 +75,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 The schedule above backs PostgreSQL up every day at 03:00. CloudNativePG does not delete old volume snapshots, so delete the ones you no longer need yourself.
 
-OneUptime cannot see backups made outside it. Once yours run, click **This server is backed up** on the Backups item of the Admin Dashboard's **Server Setup** page.
+OneUptime cannot see backups made outside it. Once yours run, click **This server is backed up** on the Backups item of the Admin Dashboard's **Server Setup** page. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
 ## Keep your keys
 
@@ -114,6 +114,16 @@ Start with `diagnose.sh`, in the `HelmChart/Public` folder of the OneUptime repo
 ```
 
 The Admin Dashboard lists the same findings at the top of **OneUptime Health**, and [OneUptime Health](/docs/self-hosted/oneuptime-health) explains each one, with the commands that confirm and fix it. `helm test my-oneuptime --logs` asks OneUptime for them from inside the cluster, with nothing to download.
+
+### What the chart warns about
+
+`helm install` and `helm upgrade` end with the chart's warnings about your values: incoming email that is refused, settings that no longer reach the cache, a second way in around your ingress controller, autoscaling that cannot work, and more. They scroll away in a CI log, and Argo CD and Flux never show them. The chart also renders them into the ConfigMap `<release>-chart-findings`, which the app pods mount: **OneUptime Health** lists each warning with its fix, and `diagnose.sh` prints them before anything else.
+
+```bash
+kubectl get configmap my-oneuptime-chart-findings -o yaml
+```
+
+Change the value each warning names in your Helm values and run `helm upgrade`, or sync the application in Argo CD: a warning is gone once the chart renders without it. When **OneUptime Health** says it could not read them, run `helm upgrade` or sync again, so the chart writes the ConfigMap again.
 
 ### Pods are not ready
 
@@ -186,4 +196,5 @@ The top of **OneUptime Health** tests live updates from your browser, and says w
 - [Self-Hosting Guide](/docs/installation/self-hosting-guide): From an empty cluster to a server that pages you.
 - [Upgrading](/docs/installation/upgrading): Back up before every upgrade.
 - [Backups](/docs/installation/backups): The Enterprise Edition's scheduled backups.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

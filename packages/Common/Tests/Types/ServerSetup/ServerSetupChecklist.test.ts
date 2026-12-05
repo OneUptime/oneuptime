@@ -29,6 +29,12 @@ import ServerSetupChecklistUtil, {
   ServerSetupStatus,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { SERVER_SETUP_BROWSER_PUSH_WORDS } from "../../../Types/ServerSetup/ServerSetupBrowserPushWords";
+import {
+  WorkspaceApp,
+  WorkspaceAppProblem,
+  WorkspaceAppState,
+  WorkspaceAppStatus,
+} from "../../../Types/Workspace/WorkspaceAppHealth";
 import ServerSetUpProblem, {
   SERVER_EMAIL_SETTING_NAMES,
   ServerSetUpProblemWords,
@@ -39,6 +45,7 @@ import {
   BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
 } from "../../../Types/Backup/BackupScriptRun";
+import { GlobalRunnerHeartbeats } from "../../../Types/Runner/GlobalRunnerHeartbeats";
 import { seededRandom, SeededRandom } from "../../Helpers/SeededRandom";
 
 /*
@@ -93,6 +100,47 @@ function channel(
   };
 }
 
+// A Slack or Microsoft Teams app the server runs with, where it stands (#12944).
+function workspaceApp(
+  app: WorkspaceApp,
+  state: WorkspaceAppState,
+  overrides: Partial<WorkspaceAppStatus> = {},
+): WorkspaceAppStatus {
+  return {
+    app: app,
+    state: state,
+    failures:
+      state === WorkspaceAppState.Failing
+        ? [
+            {
+              problem:
+                app === WorkspaceApp.Slack
+                  ? WorkspaceAppProblem.SigningSecretRefused
+                  : WorkspaceAppProblem.SecretExpired,
+              since: EARLIER,
+              code: app === WorkspaceApp.Slack ? null : "AADSTS7000222",
+              error: null,
+              setting: null,
+            },
+          ]
+        : [],
+    lastWorkedAt: state === WorkspaceAppState.Working ? EARLIER : null,
+    lastCheckedAt: null,
+    checkProblem: null,
+    ...overrides,
+  };
+}
+
+function workspaceApps(
+  slack: WorkspaceAppState,
+  microsoftTeams: WorkspaceAppState,
+): Array<WorkspaceAppStatus> {
+  return [
+    workspaceApp(WorkspaceApp.Slack, slack),
+    workspaceApp(WorkspaceApp.MicrosoftTeams, microsoftTeams),
+  ];
+}
+
 // A server that has just started: nothing set up, nothing chosen.
 function freshFacts(
   overrides: Partial<ServerSetupFacts> = {},
@@ -135,6 +183,10 @@ function finishedFacts(): ServerSetupFacts {
     },
     lastBackup: { succeeded: true, finishedAt: EARLIER, error: null },
     isBrowserPushSetUp: true,
+    workspaceApps: workspaceApps(
+      WorkspaceAppState.Working,
+      WorkspaceAppState.Working,
+    ),
     hasAiProvider: true,
     hasSingleSignOn: true,
   });
@@ -168,6 +220,38 @@ function daysBeforeNow(days: number): string {
   return new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000).toISOString();
 }
 
+/*
+ * The global Runners as a server reads them (#12963): unread, none - Runbooks
+ * and Code switched off, or the install's own turned off - one heartbeating,
+ * and one silent since the alive window.
+ */
+const GLOBAL_RUNNERS_SEEN: Array<GlobalRunnerHeartbeats | null> = [
+  null,
+  { runners: [], silentBefore: daysBeforeNow(0.01) },
+  {
+    runners: [
+      {
+        id: "runner-1",
+        name: "Global Runner",
+        lastAlive: NOW.toISOString(),
+        markedOfflineAt: null,
+      },
+    ],
+    silentBefore: daysBeforeNow(0.01),
+  },
+  {
+    runners: [
+      {
+        id: "runner-1",
+        name: "Global Runner",
+        lastAlive: daysBeforeNow(1),
+        markedOfflineAt: daysBeforeNow(0.9),
+      },
+    ],
+    silentBefore: daysBeforeNow(0.01),
+  },
+];
+
 describe("the catalogue", () => {
   test("every check, once, in the order it matters: required, recommended, optional", () => {
     expect(
@@ -178,11 +262,14 @@ describe("the catalogue", () => {
       ServerSetupCheckId.Email,
       ServerSetupCheckId.Https,
       ServerSetupCheckId.Signups,
+      ServerSetupCheckId.MasterAdminTwoFactor,
       ServerSetupCheckId.SmsAndCalls,
       ServerSetupCheckId.Probes,
       ServerSetupCheckId.Backups,
       ServerSetupCheckId.UpdateChecks,
+      ServerSetupCheckId.GlobalRunners,
       ServerSetupCheckId.BrowserPush,
+      ServerSetupCheckId.SlackAndMicrosoftTeams,
       ServerSetupCheckId.AiProvider,
       ServerSetupCheckId.SingleSignOn,
     ]);
@@ -201,6 +288,10 @@ describe("the catalogue", () => {
       ServerSetupCheckTier.Recommended,
       ServerSetupCheckTier.Recommended,
       ServerSetupCheckTier.Recommended,
+      ServerSetupCheckTier.Recommended,
+      // Global Runners (#12963), browser push, Slack and Teams (#12944), LLM, SSO.
+      ServerSetupCheckTier.Optional,
+      ServerSetupCheckTier.Optional,
       ServerSetupCheckTier.Optional,
       ServerSetupCheckTier.Optional,
       ServerSetupCheckTier.Optional,
@@ -239,11 +330,14 @@ describe("the catalogue", () => {
       [ServerSetupCheckId.Email]: null,
       [ServerSetupCheckId.Https]: null,
       [ServerSetupCheckId.Signups]: ServerSetupChoiceKind.Skipped,
+      [ServerSetupCheckId.MasterAdminTwoFactor]: null,
       [ServerSetupCheckId.SmsAndCalls]: ServerSetupChoiceKind.Skipped,
       [ServerSetupCheckId.Probes]: ServerSetupChoiceKind.Skipped,
       [ServerSetupCheckId.Backups]: ServerSetupChoiceKind.Confirmed,
       [ServerSetupCheckId.UpdateChecks]: ServerSetupChoiceKind.Skipped,
+      [ServerSetupCheckId.GlobalRunners]: null,
       [ServerSetupCheckId.BrowserPush]: null,
+      [ServerSetupCheckId.SlackAndMicrosoftTeams]: null,
       [ServerSetupCheckId.AiProvider]: null,
       [ServerSetupCheckId.SingleSignOn]: null,
     });
@@ -262,12 +356,15 @@ describe("the catalogue", () => {
       };
       const facts: ServerSetupFacts = freshFacts({
         isHttpsSetUp: random(2) === 1,
+        isServedCertificateRefused: random(2) === 1,
         areSignupsClosed: random(2) === 1,
         email: channel(ServerSendingChannel.Email, pick()),
         sms: channel(ServerSendingChannel.SMS, pick()),
         call: channel(ServerSendingChannel.Call, pick()),
         globalProbes:
           random(3) === 0 ? null : { total: 2, reporting: random(3) },
+        // Global Runners unread, none, one heartbeating or silent (#12963).
+        globalRunners: GLOBAL_RUNNERS_SEEN[i % GLOBAL_RUNNERS_SEEN.length],
         updateChecks: {
           isDisabled: random(3) === 0,
           lastCheckedAt: random(2) ? EARLIER : null,
@@ -303,8 +400,15 @@ describe("the catalogue", () => {
               },
         push: channel(ServerSendingChannel.Push, pick()),
         isBrowserPushSetUp: random(2) === 1,
+        workspaceApps: workspaceApps(
+          Object.values(WorkspaceAppState)[random(4)]!,
+          Object.values(WorkspaceAppState)[random(4)]!,
+        ),
         hasAiProvider: random(2) === 1,
         hasSingleSignOn: random(2) === 1,
+        masterAdminsWithoutTwoFactor: [["admin@example.com"], [], null][
+          random(3)
+        ],
         choices: {
           choices: Object.fromEntries(
             SERVER_SETUP_CHECKS.filter(
@@ -413,6 +517,7 @@ describe("the catalogue", () => {
       }).filter(Boolean),
       ...[
         ServerInstallKind.DockerCompose,
+        ServerInstallKind.DockerComposeQuickstart,
         ServerInstallKind.Kubernetes,
         ServerInstallKind.Unknown,
       ].flatMap((installKind: ServerInstallKind) => {
@@ -486,6 +591,7 @@ describe("a server that has just started", () => {
       [ServerSetupCheckId.Backups, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.UpdateChecks, ServerSetupStatus.Done],
       [ServerSetupCheckId.BrowserPush, ServerSetupStatus.NotSetUp],
+      [ServerSetupCheckId.SlackAndMicrosoftTeams, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.AiProvider, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.SingleSignOn, ServerSetupStatus.NotSetUp],
     ]);
@@ -504,6 +610,123 @@ describe("a server that has just started", () => {
         return result.isFinished;
       }),
     ).toBe(true);
+  });
+});
+
+/*
+ * The Slack and Microsoft Teams apps the server runs with (#12944): an
+ * optional check, done once each app set up has worked with the settings
+ * it runs with, failing while one is refused or set up in part.
+ */
+describe("Slack and Microsoft Teams", () => {
+  test.each([
+    [
+      "neither set up",
+      WorkspaceAppState.NotSetUp,
+      WorkspaceAppState.NotSetUp,
+      ServerSetupStatus.NotSetUp,
+      null,
+    ],
+    [
+      "one set up and not checked yet",
+      WorkspaceAppState.Untested,
+      WorkspaceAppState.NotSetUp,
+      ServerSetupStatus.Untested,
+      null,
+    ],
+    [
+      "one failing, the other working",
+      WorkspaceAppState.Working,
+      WorkspaceAppState.Failing,
+      ServerSetupStatus.Failing,
+      EARLIER,
+    ],
+    [
+      "each set up working",
+      WorkspaceAppState.NotSetUp,
+      WorkspaceAppState.Working,
+      ServerSetupStatus.Done,
+      EARLIER,
+    ],
+  ])(
+    "%s",
+    (
+      _label: string,
+      slack: WorkspaceAppState,
+      microsoftTeams: WorkspaceAppState,
+      status: ServerSetupStatus,
+      time: string | null,
+    ) => {
+      const facts: ServerSetupFacts = freshFacts({
+        workspaceApps: workspaceApps(slack, microsoftTeams),
+      });
+      const result: ServerSetupCheckResult = check(
+        facts,
+        ServerSetupCheckId.SlackAndMicrosoftTeams,
+      );
+
+      expect(result).toMatchObject({
+        tier: ServerSetupCheckTier.Optional,
+        status: status,
+        time: time,
+        canChoose: null,
+        tests: [],
+        workspaceApps: workspaceApps(slack, microsoftTeams),
+      });
+    },
+  );
+
+  test("a server that says nothing of its apps: not set up", () => {
+    expect(
+      check(freshFacts(), ServerSetupCheckId.SlackAndMicrosoftTeams),
+    ).toMatchObject({ status: ServerSetupStatus.NotSetUp, workspaceApps: [] });
+  });
+
+  test("failing never brings the Dashboard's card back: it is optional", () => {
+    const answer: ServerSetupChecklistAnswer =
+      ServerSetupChecklistUtil.getAnswer({
+        facts: {
+          ...finishedFacts(),
+          workspaceApps: workspaceApps(
+            WorkspaceAppState.Failing,
+            WorkspaceAppState.Failing,
+          ),
+        },
+        readerUserId: null,
+        now: NOW,
+      });
+
+    expect(answer.openRequired).toEqual([]);
+  });
+
+  test("its apps reach the browser as the server sent them", () => {
+    const facts: ServerSetupFacts = freshFacts({
+      workspaceApps: workspaceApps(
+        WorkspaceAppState.Failing,
+        WorkspaceAppState.Working,
+      ),
+    });
+    const sent: ServerSetupChecklistAnswer = ServerSetupChecklistUtil.getAnswer(
+      { facts: facts, readerUserId: null, now: NOW },
+    );
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(JSON.parse(JSON.stringify(sent)));
+
+    expect(
+      ServerSetupChecklistUtil.getCheck(
+        read!,
+        ServerSetupCheckId.SlackAndMicrosoftTeams,
+      ),
+    ).toEqual(
+      ServerSetupChecklistUtil.getCheck(
+        sent,
+        ServerSetupCheckId.SlackAndMicrosoftTeams,
+      ),
+    );
+    // No other check carries them.
+    expect(
+      ServerSetupChecklistUtil.getCheck(read!, ServerSetupCheckId.BrowserPush),
+    ).not.toHaveProperty("workspaceApps");
   });
 });
 
@@ -611,6 +834,47 @@ describe("HTTPS and sign-ups", () => {
         .status,
     ).toBe(ServerSetupStatus.Done);
     expect(check(freshFacts(), ServerSetupCheckId.Https).canChoose).toBeNull();
+  });
+
+  /*
+   * #12970: HTTP_PROTOCOL=https with a certificate browsers refuse - the
+   * ingress's temporary one while Let's Encrypt has not issued HOST's, or
+   * an expired one at the operator's proxy - is not done: people get a
+   * warning. One that could not be read from the server says nothing
+   * against it.
+   */
+  test("HTTPS with a certificate browsers refuse is failing, not done", () => {
+    const https: ServerSetupCheckResult = check(
+      freshFacts({ isHttpsSetUp: true, isServedCertificateRefused: true }),
+      ServerSetupCheckId.Https,
+    );
+
+    expect(https.status).toBe(ServerSetupStatus.Failing);
+    expect(https.isFinished).toBe(false);
+    expect(ServerSetupChecklistUtil.getStatusWords(https)).toBe(
+      "Not working: browsers refuse the certificate people get at this server's address. OneUptime Health says why.",
+    );
+  });
+
+  test("HTTPS is done with a valid certificate, or one that could not be read; over plain HTTP it is not set up", () => {
+    for (const refused of [false, undefined]) {
+      expect(
+        check(
+          freshFacts({
+            isHttpsSetUp: true,
+            isServedCertificateRefused: refused,
+          }),
+          ServerSetupCheckId.Https,
+        ).status,
+      ).toBe(ServerSetupStatus.Done);
+    }
+
+    expect(
+      check(
+        freshFacts({ isHttpsSetUp: false, isServedCertificateRefused: true }),
+        ServerSetupCheckId.Https,
+      ).status,
+    ).toBe(ServerSetupStatus.NotSetUp);
   });
 
   test("sign-ups are done once off, or once an admin chose to keep them open", () => {
@@ -1579,6 +1843,38 @@ describe("how to back up, by how the server was installed", () => {
         ServerInstallKind.Kubernetes,
       ]);
     }
+  });
+
+  /*
+   * #12839: the standalone quickstart has no npm run backup, and its keys
+   * are in its Docker volumes: its admin is sent to the quickstart's own
+   * steps, which back up the volumes with the database.
+   */
+  test("the standalone quickstart: the quickstart's own steps, which carry its keys", () => {
+    expect(
+      getServerSetupBackupGuides(ServerInstallKind.DockerComposeQuickstart),
+    ).toEqual([
+      {
+        installKind: ServerInstallKind.DockerComposeQuickstart,
+        path: "/docs/installation/docker-compose#back-up-the-quickstart",
+      },
+    ]);
+
+    const guide: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../App/FeatureSet/Docs/Content/en/installation/docker-compose.md",
+      ),
+      "utf8",
+    );
+    const steps: string = guide
+      .split("\n### Back up the quickstart\n")[1]!
+      .split("\n### ")[0]!;
+
+    expect(steps).toContain("compose.quickstart.yml");
+    expect(steps).toContain("ENCRYPTION_SECRET");
+    expect(steps).toContain("oneuptime-secrets");
+    expect(steps).not.toContain("npm run backup");
   });
 
   test("the chart's checklist says how a Kubernetes install backs up, and never asks for npm run backup", () => {

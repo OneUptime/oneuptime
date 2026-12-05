@@ -139,6 +139,8 @@ config.env.temp
 # What npm run doctor -- --fix keeps of config.env, and a write it did not finish (Scripts/Install/WriteConfig.js).
 config.env.bak-*
 config.env.tmp-*
+# What npm run export-helm-values writes: the chart's values, config.env's keys in them (Scripts/Install/ExportHelmValues.js).
+oneuptime-values.yaml
 logs.txt
 # The release npm start last started (Scripts/Install/RunningVersion.js).
 /.oneuptime/

@@ -61,6 +61,33 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
           }}
           icon={IconProp.Logs}
         />
+        <SideMenuItem
+          link={{
+            title: "Processes",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.HEALTH_PROCESSES] as Route,
+            ),
+          }}
+          icon={IconProp.CPUChip}
+        />
+        <SideMenuItem
+          link={{
+            title: "Versions",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.HEALTH_VERSIONS] as Route,
+            ),
+          }}
+          icon={IconProp.Layers}
+        />
+        <SideMenuItem
+          link={{
+            title: "Scheduled Jobs",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.HEALTH_SCHEDULED_JOBS] as Route,
+            ),
+          }}
+          icon={IconProp.Clock}
+        />
         {/*
          * What OneUptime Health notified and pruned: a record of events,
          * not log lines, so not the logs icon (#12830).

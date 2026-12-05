@@ -23,8 +23,13 @@ spec:
   # Take a backup immediately when this ScheduledBackup is first created.
   immediate: {{ $backup.immediate }}
   method: volumeSnapshot
-  # Backup objects are owned by the cluster (garbage-collected with it).
-  backupOwnerReference: self
+  # The Backups it takes belong to nothing, so they outlive this
+  # ScheduledBackup (backup.enabled: false, helm uninstall) and the cluster
+  # (deleted to restore one of them, HelmChart/Docs/Postgres.md), and stay
+  # until you delete them. It used to be self: the ScheduledBackup owned its
+  # Backups, and deleting it deleted them (not their VolumeSnapshots, which
+  # belong to nothing either). Backups taken then keep that owner.
+  backupOwnerReference: none
   cluster:
     name: {{ .Release.Name }}-postgresql-cnpg
 {{- end }}

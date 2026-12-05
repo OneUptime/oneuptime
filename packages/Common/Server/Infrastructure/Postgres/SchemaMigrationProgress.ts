@@ -161,10 +161,20 @@ function backendPidOf(queryRunner: QueryRunner): number | null {
 
 type UpFunction = (queryRunner: QueryRunner) => Promise<unknown>;
 
+// A migration that starts: its name, and its place among the pending ones.
+export interface SchemaMigrationStart {
+  name: string;
+  index: number | null;
+  total: number | null;
+}
+
 export default class SchemaMigrationProgress {
   private readonly log: MigrationProgressLog;
   private readonly pendingAtStart: Array<string> | null;
   private readonly observer: DataSource | null;
+  private readonly onMigrationStarted:
+    | ((migration: SchemaMigrationStart) => void)
+    | null;
   private readonly restorers: Array<() => void> = [];
   private readonly startedNames: Array<string> = [];
   private backendPid: number | null = null;
@@ -176,9 +186,17 @@ export default class SchemaMigrationProgress {
     observer?: DataSource | null | undefined;
     heartbeatIntervalInMs?: number | undefined;
     now?: (() => number) | undefined;
+    /*
+     * Told of each migration as it starts: the run's row every build reads
+     * (MigrationRunRecorder, #12883).
+     */
+    onMigrationStarted?:
+      | ((migration: SchemaMigrationStart) => void)
+      | undefined;
   }) {
     this.pendingAtStart = options.pendingAtStart;
     this.observer = options.observer || null;
+    this.onMigrationStarted = options.onMigrationStarted || null;
     this.log = new MigrationProgressLog({
       kind: MigrationKind.Schema,
       total: options.pendingAtStart ? options.pendingAtStart.length : null,
@@ -291,7 +309,21 @@ export default class SchemaMigrationProgress {
 
     this.returned = null;
     this.backendPid = backendPidOf(queryRunner);
-    this.log.started({ name: name, index: this.indexOf(name) });
+
+    const index: number | null = this.indexOf(name);
+
+    this.log.started({ name: name, index: index });
+
+    // Never in the migration's way: a listener that throws is not heard.
+    try {
+      this.onMigrationStarted?.({
+        name: name,
+        index: index,
+        total: this.pendingAtStart ? this.pendingAtStart.length : null,
+      });
+    } catch {
+      // The log line above already said it.
+    }
   }
 
   private indexOf(name: string): number | null {

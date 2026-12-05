@@ -373,6 +373,8 @@ deployment:
     type: RollingUpdate
   # Default graceful shutdown window (seconds) for stateless Deployments.
   # Must exceed preStopSleepSeconds plus in-flight request drain time.
+  # OneUptime's pods are told this time, less the preStop sleep and 5
+  # seconds, as GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS (#12921).
   terminationGracePeriodSeconds: 60
   # Default preStop hook sleep (seconds) on stateless HTTP/gRPC services behind
   # a Kubernetes Service (app, nginx, home, ingest, telemetry-writer, pgbouncer)
@@ -972,12 +974,30 @@ postgresOperator:
     # Advanced: extra CloudNativePG AffinityConfiguration fields merged into
     # spec.affinity (e.g. podAntiAffinityType, topologyKey).
     affinity: {}
+    # Starts the cluster from one of its volume-snapshot backups (backup:,
+    # below) instead of empty. CloudNativePG reads this only when it creates
+    # the cluster: it restores nothing into a cluster that exists, and the
+    # chart refuses it then. HelmChart/Docs/Postgres.md ("Restore the
+    # CloudNativePG cluster from a volume snapshot") says how to bring a
+    # snapshot back: check it in a cluster of its own, delete this one, then
+    # upgrade with one of these set. Set one, not both.
+    recovery:
+      # A completed Backup of the cluster (kubectl get backups).
+      backupName: ""
+      # Or a VolumeSnapshot of its data volume (kubectl get volumesnapshots),
+      # for one whose Backup is gone.
+      volumeSnapshotName: ""
     # Scheduled volume-snapshot backups (native — no object store / WAL archiving).
+    # Each one holds the data as it was at that moment: restoring one brings
+    # that moment back, and loses what was written since.
+    # There is no point-in-time recovery between snapshots: that needs
+    # continuous WAL archiving to an object store (the Barman Cloud plugin),
+    # which this chart does not set up.
     #
     # NOTE: CloudNativePG does NOT auto-prune volume snapshots (retentionPolicy is an
-    # object-store-only, deprecated feature). Old snapshots accumulate until deleted —
-    # prune them externally, or use object-store backups (Barman Cloud Plugin) for
-    # automatic retention + point-in-time recovery.
+    # object-store-only, deprecated feature). Backups and their VolumeSnapshots
+    # accumulate until you delete them (kubectl delete backup <name>, and
+    # kubectl delete volumesnapshot -l cnpg.io/backupName=<name>).
     backup:
       enabled: false
       # 6-field cron WITH a leading seconds field (CNPG/robfig format, not k8s CronJob).
@@ -1658,6 +1678,9 @@ migrate:
   # minutes by default, with room for the rest of the boot, so a pod gives up by
   # itself rather than being killed by the probe (with startupProbe.enabled:
   # false the liveness probe kills a waiting pod after about two minutes).
+  # With what is left of it once the schema is there, the pod waits for the
+  # migrate Job to sync the ClickHouse schema of its release, then starts
+  # anyway, saying so.
   # 0 = do not wait: start on the schema as found, as before this setting.
   # Empty = the app's default (900).
   runtimeWaitTimeoutSeconds: 900
@@ -1684,9 +1707,8 @@ migrate:
   # initContainer and the migrate container (falls back to chart-wide
   # containerSecurityContext).
   containerSecurityContext: {}
-  # Resources for the wait-for-postgres init container, in this Job and in the
-  # app, nginx, worker, telemetry-writer and ingest pods, so they comply with
-  # LimitRange / ResourceQuota admission policies.
+  # Resources for this Job's wait-for-postgres init container, so it complies
+  # with LimitRange / ResourceQuota admission policies.
   waitForPostgres:
     resources:
       requests:
@@ -2596,6 +2618,32 @@ helpAndSupport:
   # plain text, up to 1000 characters.
   inviteMessage: ""
 
+# ClickHouse's disk - Admin Dashboard > OneUptime Health > ClickHouse - set
+# from here once, when the server is new: whether the master admins are told
+# that a ClickHouse disk is filling, and whether OneUptime deletes the oldest
+# telemetry to make room. From then on that page holds the settings, and a
+# value changed here later is not applied: change it on the page. Each value
+# is checked as the page checks it; one that would be refused is left out
+# and said in the log. Leave a value empty to keep OneUptime's own.
+# https://oneuptime.com/docs/self-hosted/clickhouse-disk
+clickhouseCapacity:
+  notifications:
+    # true or false; on unless set to false. Master admins get an email when
+    # a ClickHouse disk reaches thresholdPercent, another at 90%, and an
+    # outage notification by push and SMS at 90%.
+    enabled: ""
+    # A whole percent from 1 to 100; 80 unless set.
+    thresholdPercent: ""
+  pruning:
+    # true or false; off unless set to true. On, OneUptime permanently
+    # deletes the oldest telemetry partitions once a disk reaches
+    # thresholdPercent, until every disk is back to targetPercent.
+    enabled: ""
+    # A whole percent from 1 to 100; 90 unless set.
+    thresholdPercent: ""
+    # A whole percent from 1 to 100, lower than thresholdPercent; 80 unless set.
+    targetPercent: ""
+
 # Browser source maps, uploaded from CI so exception stack traces can be shown
 # with original file names and line numbers instead of minified ones.
 #
@@ -3121,6 +3169,9 @@ openTelemetryExporter:
   # Nothing is exported without a header; one OneUptime cannot read is logged
   # as a warning at startup. Headers set in OTEL_EXPORTER_OTLP_HEADERS (with
   # extraEnv) count too: the exporters send them as well, under these.
+  # For a collector that asks for no header - an OpenTelemetry Collector, the
+  # Datadog Agent's or Prometheus's OTLP receiver - set it to none to send
+  # without one.
   # The chart hands the value to every pod exactly as set. In a values file,
   # put a value that holds ': ' or ' #' in quotes: YAML reads those itself
   # before the chart sees the value.
@@ -3186,6 +3237,55 @@ openTelemetryExporter:
   # reason. Set false to have the agent collect these pods' logs too, for
   # example when this exporter sends to another project than the agent.
   skipAgentPodLogs: true
+
+# OneUptime's own metrics for a Prometheus to scrape (#12831): the same
+# metrics openTelemetryExporter sends, beside it or without it. Off by
+# default. See https://oneuptime.com/docs/self-hosted/monitor-oneuptime
+metrics:
+  prometheus:
+    # Serve them in Prometheus's text format at /metrics on port, in the app,
+    # worker, critical-worker, telemetry-writer, ingest and probe pods
+    # (OPENTELEMETRY_PROMETHEUS_PORT), each through a ClusterIP Service of its
+    # own, <release>-<workload>-metrics. No ingress, Gateway route or
+    # LoadBalancer serves it. A workload whose disableTelemetryCollection is
+    # true serves none. Counters and histograms are running totals, whatever
+    # openTelemetryExporter.metricsTemporality says.
+    enabled: false
+    port: 9464
+  serviceMonitor:
+    # A Prometheus Operator ServiceMonitor that scrapes those Services; it
+    # turns prometheus on too. Rendered only when the cluster has the
+    # monitoring.coreos.com/v1 ServiceMonitor CRD, as kube-prometheus-stack
+    # installs it.
+    enabled: false
+    # Empty: your Prometheus's own scrape interval and timeout.
+    interval: 30s
+    scrapeTimeout:
+    # Labels your Prometheus selects ServiceMonitors by, such as
+    # release: kube-prometheus-stack (its serviceMonitorSelector).
+    labels: {}
+  prometheusRule:
+    # Alert rules on these metrics: a job that on-call paging depends on
+    # failing, a scheduled job failing, a queue backlog that keeps growing,
+    # event-loop lag, queries waiting for a database connection, the share of
+    # 5xx answers, and a pod Prometheus cannot scrape. They read what the
+    # ServiceMonitor scrapes. Rendered only with the monitoring.coreos.com/v1
+    # PrometheusRule CRD.
+    enabled: false
+    # Labels your Prometheus selects rules by, such as
+    # release: kube-prometheus-stack (its ruleSelector).
+    labels: {}
+  grafanaDashboard:
+    # A ConfigMap holding a Grafana dashboard of these metrics, labelled
+    # grafana_dashboard: "1" for the Grafana sidecar to load, as
+    # kube-prometheus-stack's does.
+    enabled: false
+    # Empty: the release's namespace. Set Grafana's when its sidecar watches
+    # its own namespace only.
+    namespace:
+    # Such as grafana_folder: OneUptime, for a sidecar that reads folders.
+    annotations: {}
+    labels: {}
 
 # Browser RUM uses a separate, deliberately public credential. Only use a
 # OneUptime Browser ingestion key with an origin allowlist; never put a Server
@@ -3336,10 +3436,18 @@ cronJobs:
     extraVolumes: []
     extraVolumeMounts: []
 
-# Please add this information if you want to generate SSL certificates for your status page custom domains.
-# This is only required if you're using custom domains for status pages.
+# Free Let's Encrypt certificates for the custom domains of status pages,
+# dashboards and forms. With ssl.provision: true they are on already, and
+# OneUptime makes its own Let's Encrypt account key and keeps it in PostgreSQL:
+# nothing to set here.
 letsEncrypt:
-  # Generate a random private key via openssl, encode it to base64
+  # Turn free certificates for custom domains on when OneUptime does not end TLS
+  # for its own address (ssl.provision: false, your own proxy or load balancer
+  # in front). Custom domains must still reach OneUptime itself on ports 80 and
+  # 443. OneUptime makes and keeps the account key, as with ssl.provision.
+  enabled: false
+  # Optional: an account key of your own instead of the one OneUptime makes. A
+  # private key made with openssl, encoded in base64.
   # Example: "LS0tLS....1cbg=="
   accountKey:
   # Use an existing Secret for the Let's Encrypt account private key instead of
@@ -3352,6 +3460,11 @@ letsEncrypt:
   # Email address to register with letsencrypt for notifications
   # Example: "hello@yourcompany.com"
   email:
+  # A project's owners are emailed when a certificate of one of its custom
+  # domains - free or uploaded - is about to stop working for a cause only
+  # they can fix, such as a removed DNS record. false sends no such email;
+  # the project's Setup Health says it anyway.
+  customDomainCertificateEmails: true
 
 script:
   workflowScriptTimeoutInMs: 5000
@@ -3629,7 +3742,8 @@ app:
   # in the Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
   logLevel:
   # Optional App role for feature-set splitting: "all" (default, mounts every
-  # feature set), "ingest", "telemetry-writer", "status-page", or "worker".
+  # feature set), "ingest", "telemetry-writer", "status-page", "worker", or
+  # "critical-worker".
   role: "all"
   # Optional comma-separated list of FeatureSet names to mount (overrides role).
   enabledFeatures: ""
@@ -3906,8 +4020,9 @@ worker:
     # (docs/production-checklist.md), or set telemetryWriter.enabled to make it
     # a constant.
     maxReplicas: 100
-    # /metrics/queue-size reports the GLOBAL queue backlog (waiting + delayed
-    # jobs across worker + workflow + telemetry + runbook) and KEDA reads it as
+    # /metrics/queue-size reports the GLOBAL backlog (waiting + delayed jobs)
+    # of every queue these pods take jobs from - every queue, or every queue
+    # but the critical workers' while criticalWorker runs - and KEDA reads it as
     # an AverageValue, so desired replicas = backlog / this value — it is a
     # divisor over the fleet-wide total, not a per-pod trip point. ACTIVE jobs
     # are deliberately not counted: they are already being served, and telemetry
@@ -3945,6 +4060,96 @@ worker:
     # (e.g. all worker pods are down). Prevents HPA from flapping between
     # min/max when the queue-size metric goes <unknown>. Set replicas to 0 to disable.
     # Note: only applies to the metrics-api trigger, not cpu/memory.
+    fallback:
+      failureThreshold: 3
+      replicas: 2
+
+# Critical workers (#12914): worker pods of their own for the queues that page
+# the on-call and open incidents - on-call paging and escalations
+# (WorkerCritical), the probes' results (MonitorIngest), the telemetry
+# monitors' evaluations (TelemetryMonitorEvaluation) and new incidents' and
+# alerts' follow-ups (RecordCreatedFollowUp). While they run, the app and
+# worker pods are given WORKER_QUEUES=-critical and leave those queues to
+# them, so a flood of telemetry, which the workers take, cannot slow paging.
+# Subscriber notifications stay with the workers. The same image as `app`, in
+# the critical-worker role: no ingress, an HTTP port for its health probes and
+# KEDA's /metrics/queue-size alone. They take the worker's telemetry and
+# ClickHouse settings (worker.telemetryConcurrency, worker.telemetryFanIn...,
+# worker.clickhouse...).
+criticalWorker:
+  # Unset: on from scale: medium up, off otherwise. true or false decides it.
+  enabled:
+  # Pods while neither KEDA nor an HPA scales them: two, so that one pod's
+  # restart never stops paging.
+  replicaCount: 2
+  # LOG_LEVEL of these pods alone, as worker.logLevel. Empty follows logLevel.
+  logLevel:
+  # Override the per-pod Postgres pool ceiling (DATABASE_MAX_OPEN_CONNECTIONS)
+  # for these pods. Empty = inherit deployment.databaseMaxOpenConnections.
+  databaseMaxOpenConnections:
+  # A PriorityClass of your cluster for these pods, so that they are scheduled,
+  # and kept, ahead of the others when the nodes run short. Empty: none.
+  priorityClassName: ""
+  disableTelemetryCollection: false
+  enableProfiling: false
+  disableAutoscaler: false
+  # Per-service autoscaling (HorizontalPodAutoscaler) override, as
+  # worker.autoscaling, while KEDA does not scale these pods.
+  # autoscaling:
+  #   enabled: true
+  #   minReplicas: 2
+  #   maxReplicas: 10
+  ports:
+    http: 3002
+  # Empty: requests 250m CPU and 512Mi memory, and a 3Gi memory limit, or the
+  # scale profile's (see app.resources).
+  resources:
+  # Graceful shutdown window (seconds) so in-flight jobs complete before
+  # SIGKILL.
+  terminationGracePeriodSeconds: 90
+  preStopSleepSeconds: 0
+  # Override the automatic Node.js heap ceiling (MB).
+  nodeMaxHeapMb:
+  nodeSelector: {}
+  podSecurityContext: {}
+  hostAliases: []
+  affinity: {}
+  topologySpreadConstraints: []
+  containerSecurityContext: {}
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  # On by default, with the podDisruptionBudget block's minAvailable or
+  # maxUnavailable: a node drain never takes every pod that pages the on-call
+  # at once.
+  podDisruptionBudget:
+    enabled: true
+  # KEDA autoscaling on the critical queues' own backlog (waiting + delayed),
+  # read from these pods' /metrics/queue-size: never the telemetry the
+  # workers take, so a telemetry flood adds no critical worker.
+  keda:
+    # Unset: on under a scale profile once keda.enabled is on; true or false
+    # decides it.
+    enabled:
+    minReplicas: 2
+    maxReplicas: 20
+    # desired replicas = the critical queues' backlog / this value, as
+    # worker.keda.queueSizeThreshold. Low: a page or a probe's result that
+    # waits is late.
+    queueSizeThreshold: 10
+    # Scale up when average CPU utilization exceeds this percentage (0 to
+    # disable). If enabled, criticalWorker.resources.requests.cpu must also be
+    # set. Keep it at or under 100 / requests.cpu (in cores).
+    targetCPUUtilizationPercentage: 0
+    # Scale up when average memory utilization exceeds this percentage (0 to
+    # disable). If enabled, criticalWorker.resources.requests.memory must also
+    # be set.
+    targetMemoryUtilizationPercentage: 0
+    # Used only when minReplicas is 0, as worker.keda's.
+    pollingInterval: 30
+    cooldownPeriod: 300
+    # The replicas to keep when KEDA cannot read the metric (every critical
+    # worker pod down, say). Set replicas to 0 to disable.
     fallback:
       failureThreshold: 3
       replicas: 2

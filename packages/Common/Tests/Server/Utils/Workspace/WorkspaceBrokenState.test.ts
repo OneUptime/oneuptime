@@ -1,0 +1,623 @@
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import type { Mock } from "jest-mock";
+
+/*
+ * A SLACK OR MICROSOFT TEAMS CONNECTION, OR A RULE'S CHANNEL, THAT STOPPED
+ * TAKING POSTS, WRITTEN DOWN (#12939).
+ *
+ * How each post of a message went is written on the project's connection
+ * and on the rules whose channel it was: marked once, with since when and
+ * what the workspace said; cleared by the next post that goes out. The
+ * project's owners and admins are emailed once each time the connection
+ * breaks, by whichever server marks it first. Slack not answering now marks
+ * nothing, and nothing here ever stops a post.
+ *
+ * The connections, the rules and the project are stood in for: every write
+ * is kept, and a mark is claimed as the database claims it - only on a row
+ * that is not marked yet.
+ */
+
+interface StoredRow {
+  brokenSince: Date | null;
+  brokenReason: string | null;
+}
+
+const connectionRows: Map<string, StoredRow> = new Map<string, StoredRow>();
+const ruleRows: Map<string, StoredRow> = new Map<string, StoredRow>();
+const writes: Array<{ table: string; id: string; data: StoredRow }> = [];
+const sendEmailToOwnersAndWait: Mock = jest.fn();
+const getUsersHolding: Mock = jest.fn();
+const database: { isDown: boolean } = { isDown: false };
+
+const rowService: (
+  table: string,
+  rows: Map<string, StoredRow>,
+) => Record<string, unknown> = (
+  table: string,
+  rows: Map<string, StoredRow>,
+): Record<string, unknown> => {
+  return {
+    updateColumnsByIdWithoutHooks: async (data: {
+      id: { toString: () => string };
+      data: StoredRow;
+    }): Promise<void> => {
+      if (database.isDown) {
+        throw new Error("Postgres is away");
+      }
+
+      writes.push({ table: table, id: data.id.toString(), data: data.data });
+      Object.assign(rows.get(data.id.toString())!, data.data);
+    },
+    compareAndSetColumnsByIdWithoutHooks: async (data: {
+      id: { toString: () => string };
+      data: StoredRow;
+      expectedData: { brokenSince: Date | null };
+    }): Promise<boolean> => {
+      if (database.isDown) {
+        throw new Error("Postgres is away");
+      }
+
+      const row: StoredRow = rows.get(data.id.toString())!;
+
+      if (row.brokenSince !== data.expectedData.brokenSince) {
+        return false;
+      }
+
+      writes.push({ table: table, id: data.id.toString(), data: data.data });
+      Object.assign(row, data.data);
+      return true;
+    },
+  };
+};
+
+jest.mock(
+  "../../../../Server/Services/WorkspaceProjectAuthTokenService",
+  () => {
+    return {
+      __esModule: true,
+      default: rowService("connection", connectionRows),
+    };
+  },
+);
+
+jest.mock(
+  "../../../../Server/Services/WorkspaceNotificationRuleService",
+  () => {
+    return {
+      __esModule: true,
+      default: rowService("rule", ruleRows),
+    };
+  },
+);
+
+jest.mock("../../../../Server/Services/ProjectService", () => {
+  return {
+    __esModule: true,
+    default: {
+      findOneById: async (): Promise<unknown> => {
+        return { name: "Acme <Production>" };
+      },
+      getUsersHolding: (...args: Array<unknown>): unknown => {
+        return getUsersHolding(...args);
+      },
+      sendEmailToOwnersAndWait: (...args: Array<unknown>): unknown => {
+        return sendEmailToOwnersAndWait(...args);
+      },
+    },
+  };
+});
+
+import WorkspaceBrokenState, {
+  WorkspacePostOutcome,
+} from "../../../../Server/Utils/Workspace/WorkspaceBrokenState";
+import { WorkspaceSendMessageResponse } from "../../../../Server/Utils/Workspace/WorkspaceBase";
+import {
+  WorkspacePostRefusal,
+  WorkspacePostRefusalScope,
+} from "../../../../Server/Utils/Workspace/WorkspacePostRefusal";
+import { SlackRefusalException } from "../../../../Server/Utils/Workspace/Slack/SlackRefusal";
+import logger from "../../../../Server/Utils/Logger";
+import ObjectID from "../../../../Types/ObjectID";
+import Permission from "../../../../Types/Permission";
+import WorkspaceMessagePayload, {
+  WorkspacePayloadRule,
+} from "../../../../Types/Workspace/WorkspaceMessagePayload";
+import WorkspaceType from "../../../../Types/Workspace/WorkspaceType";
+
+const PROJECT_ID: ObjectID = new ObjectID(
+  "c1293900-0000-4000-8000-000000000001",
+);
+const SLACK_CONNECTION: string = "c1293900-0000-4000-8000-0000000000c1";
+const TEAMS_CONNECTION: string = "c1293900-0000-4000-8000-0000000000c2";
+const INCIDENTS_RULE: string = "c1293900-0000-4000-8000-0000000000a1";
+const ALERTS_RULE: string = "c1293900-0000-4000-8000-0000000000a2";
+const OWNER_ID: string = "c1293900-0000-4000-8000-0000000000e1";
+const ADMIN_ID: string = "c1293900-0000-4000-8000-0000000000e2";
+
+const EARLIER: Date = new Date("2026-12-01T09:00:00.000Z");
+
+function payload(data: {
+  channel: string;
+  rules?: Array<WorkspacePayloadRule> | undefined;
+  workspaceType?: WorkspaceType | undefined;
+}): WorkspaceMessagePayload {
+  return {
+    _type: "WorkspaceMessagePayload",
+    workspaceType: data.workspaceType || WorkspaceType.Slack,
+    messageBlocks: [],
+    channelNames: [data.channel],
+    channelIds: [],
+    ...(data.rules ? { notificationRules: data.rules } : {}),
+  };
+}
+
+function posted(channel: string): WorkspaceSendMessageResponse {
+  return {
+    workspaceType: WorkspaceType.Slack,
+    threads: [
+      {
+        channel: {
+          id: `C-${channel}`,
+          name: channel,
+          workspaceType: WorkspaceType.Slack,
+        },
+        threadId: "1765000000.000100",
+      },
+    ],
+  };
+}
+
+function refused(
+  channel: string,
+  refusal?: WorkspacePostRefusal | undefined,
+): WorkspaceSendMessageResponse {
+  return {
+    workspaceType: WorkspaceType.Slack,
+    threads: [],
+    errors: [
+      {
+        channel: {
+          id: `C-${channel}`,
+          name: channel,
+          workspaceType: WorkspaceType.Slack,
+        },
+        error: "Slack refused it.",
+        ...(refusal ? { refusal: refusal } : {}),
+      },
+    ],
+  };
+}
+
+function slackPost(data: {
+  response?: WorkspaceSendMessageResponse | undefined;
+  thrown?: unknown;
+  channel?: string | undefined;
+  rules?: Array<WorkspacePayloadRule> | undefined;
+}): WorkspacePostOutcome {
+  return {
+    workspaceType: WorkspaceType.Slack,
+    connection: {
+      id: new ObjectID(SLACK_CONNECTION),
+      brokenSince: connectionRows.get(SLACK_CONNECTION)!.brokenSince,
+    } as WorkspacePostOutcome["connection"],
+    payload: payload({
+      channel: data.channel || "incidents",
+      rules: data.rules,
+    }),
+    ...(data.response ? { response: data.response } : {}),
+    ...(data.thrown !== undefined ? { thrown: data.thrown } : {}),
+  };
+}
+
+function rule(id: string): WorkspacePayloadRule {
+  return { id: id, isBroken: Boolean(ruleRows.get(id)!.brokenSince) };
+}
+
+async function record(posts: Array<WorkspacePostOutcome>): Promise<void> {
+  await WorkspaceBrokenState.recordPosts({
+    projectId: PROJECT_ID,
+    posts: posts,
+  });
+}
+
+const CONNECTION_REFUSAL: WorkspacePostRefusal = {
+  scope: WorkspacePostRefusalScope.Connection,
+  code: "token_revoked",
+};
+
+const ARCHIVED: WorkspacePostRefusal = {
+  scope: WorkspacePostRefusalScope.Channel,
+  code: "is_archived",
+};
+
+beforeEach(() => {
+  connectionRows.clear();
+  ruleRows.clear();
+  writes.length = 0;
+  database.isDown = false;
+
+  connectionRows.set(SLACK_CONNECTION, {
+    brokenSince: null,
+    brokenReason: null,
+  });
+  connectionRows.set(TEAMS_CONNECTION, {
+    brokenSince: null,
+    brokenReason: null,
+  });
+  ruleRows.set(INCIDENTS_RULE, { brokenSince: null, brokenReason: null });
+  ruleRows.set(ALERTS_RULE, { brokenSince: null, brokenReason: null });
+
+  sendEmailToOwnersAndWait.mockReset();
+  sendEmailToOwnersAndWait.mockImplementation(async () => {
+    return 2;
+  });
+
+  getUsersHolding.mockReset();
+  getUsersHolding.mockImplementation(async (...args: Array<unknown>) => {
+    // The owner holds both; the admin only Project Admin.
+    return args[1] === Permission.ProjectOwner
+      ? [{ id: new ObjectID(OWNER_ID) }]
+      : [{ id: new ObjectID(OWNER_ID) }, { id: new ObjectID(ADMIN_ID) }];
+  });
+
+  jest.spyOn(logger, "warn").mockImplementation((() => {
+    return undefined;
+  }) as never);
+  jest.spyOn(logger, "error").mockImplementation((() => {
+    return undefined;
+  }) as never);
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+describe("the connection", () => {
+  test("is marked, with Slack's words, when Slack refuses with a code of the connection's", async () => {
+    await record([
+      slackPost({ response: refused("incidents", CONNECTION_REFUSAL) }),
+    ]);
+
+    const row: StoredRow = connectionRows.get(SLACK_CONNECTION)!;
+
+    expect(row.brokenSince).toBeInstanceOf(Date);
+    expect(row.brokenReason).toBe("token_revoked");
+  });
+
+  test("is marked when the whole post threw Slack's refusal", async () => {
+    await record([
+      slackPost({ thrown: new SlackRefusalException("account_inactive") }),
+    ]);
+
+    expect(connectionRows.get(SLACK_CONNECTION)!.brokenReason).toBe(
+      "account_inactive",
+    );
+  });
+
+  test("tells the project's owners and admins once, each of them once, with Connect again", async () => {
+    await record([
+      slackPost({ response: refused("incidents", CONNECTION_REFUSAL) }),
+    ]);
+
+    expect(sendEmailToOwnersAndWait).toHaveBeenCalledTimes(1);
+
+    const email: {
+      projectId: ObjectID;
+      owners: Array<{ id: ObjectID }>;
+      subject: string;
+      message: string;
+    } = sendEmailToOwnersAndWait.mock.calls[0]![0] as never;
+
+    expect(email.projectId.toString()).toBe(PROJECT_ID.toString());
+    expect(
+      email.owners.map((owner: { id: ObjectID }) => {
+        return owner.id.toString();
+      }),
+    ).toEqual([OWNER_ID, ADMIN_ID]);
+    expect(email.subject).toBe(
+      "Slack stopped taking OneUptime's posts for Acme <Production>",
+    );
+    // The project's name is the project's own words: escaped in the HTML.
+    expect(email.message).toContain("Acme &lt;Production&gt;");
+    expect(email.message).toContain("Slack said: token_revoked");
+    expect(email.message).toContain(
+      `/${PROJECT_ID.toString()}/settings/slack-integration`,
+    );
+  });
+
+  test("is not marked, nor anybody told, again while it stays broken: one email per episode", async () => {
+    await record([
+      slackPost({ response: refused("incidents", CONNECTION_REFUSAL) }),
+    ]);
+    const since: Date | null =
+      connectionRows.get(SLACK_CONNECTION)!.brokenSince;
+
+    await record([
+      slackPost({ response: refused("incidents", CONNECTION_REFUSAL) }),
+    ]);
+    await record([
+      slackPost({ thrown: new SlackRefusalException("invalid_auth") }),
+    ]);
+
+    expect(connectionRows.get(SLACK_CONNECTION)!.brokenSince).toBe(since);
+    expect(connectionRows.get(SLACK_CONNECTION)!.brokenReason).toBe(
+      "token_revoked",
+    );
+    expect(sendEmailToOwnersAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  test("two servers marking it at once: only the one that claims the mark emails", async () => {
+    // Another server marked it after this one read the connection.
+    const post: WorkspacePostOutcome = slackPost({
+      response: refused("incidents", CONNECTION_REFUSAL),
+    });
+    connectionRows.get(SLACK_CONNECTION)!.brokenSince = EARLIER;
+
+    await record([post]);
+
+    expect(sendEmailToOwnersAndWait).not.toHaveBeenCalled();
+    expect(connectionRows.get(SLACK_CONNECTION)!.brokenSince).toBe(EARLIER);
+  });
+
+  test("is cleared by the next post that goes out, and a new episode tells them again", async () => {
+    await record([
+      slackPost({ response: refused("incidents", CONNECTION_REFUSAL) }),
+    ]);
+    await record([slackPost({ response: posted("incidents") })]);
+
+    expect(connectionRows.get(SLACK_CONNECTION)).toEqual({
+      brokenSince: null,
+      brokenReason: null,
+    });
+
+    await record([
+      slackPost({ response: refused("incidents", CONNECTION_REFUSAL) }),
+    ]);
+
+    expect(sendEmailToOwnersAndWait).toHaveBeenCalledTimes(2);
+  });
+
+  test("a post that goes out while it works writes nothing", async () => {
+    await record([
+      slackPost({
+        response: posted("incidents"),
+        rules: [rule(INCIDENTS_RULE)],
+      }),
+    ]);
+
+    expect(writes).toEqual([]);
+  });
+
+  test("Slack not answering now - a rate limit, an outage - marks nothing", async () => {
+    await record([
+      slackPost({ thrown: new SlackRefusalException("ratelimited") }),
+      slackPost({ thrown: new SlackRefusalException("service_unavailable") }),
+      slackPost({ response: refused("incidents") }),
+      slackPost({ thrown: new Error("socket hang up") }),
+    ]);
+
+    expect(writes).toEqual([]);
+    expect(sendEmailToOwnersAndWait).not.toHaveBeenCalled();
+  });
+
+  test("a refusal of the connection says nothing of the rules' channels", async () => {
+    await record([
+      slackPost({
+        response: refused("incidents", CONNECTION_REFUSAL),
+        rules: [rule(INCIDENTS_RULE)],
+      }),
+    ]);
+
+    expect(ruleRows.get(INCIDENTS_RULE)!.brokenSince).toBeNull();
+  });
+
+  test("an email that cannot be sent leaves the mark, and is logged", async () => {
+    sendEmailToOwnersAndWait.mockImplementation(async () => {
+      throw new Error("The mail service is away");
+    });
+
+    await record([
+      slackPost({ response: refused("incidents", CONNECTION_REFUSAL) }),
+    ]);
+
+    expect(connectionRows.get(SLACK_CONNECTION)!.brokenSince).toBeInstanceOf(
+      Date,
+    );
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  test("a project with nobody to tell is marked all the same", async () => {
+    getUsersHolding.mockImplementation(async () => {
+      return [];
+    });
+
+    await record([
+      slackPost({ response: refused("incidents", CONNECTION_REFUSAL) }),
+    ]);
+
+    expect(connectionRows.get(SLACK_CONNECTION)!.brokenSince).toBeInstanceOf(
+      Date,
+    );
+    expect(sendEmailToOwnersAndWait).not.toHaveBeenCalled();
+  });
+});
+
+describe("a rule's channel", () => {
+  test("is marked on each rule that names it, with the channel and Slack's words", async () => {
+    await record([
+      slackPost({
+        response: refused("incidents", ARCHIVED),
+        rules: [rule(INCIDENTS_RULE), rule(ALERTS_RULE)],
+      }),
+    ]);
+
+    expect(ruleRows.get(INCIDENTS_RULE)!.brokenReason).toBe(
+      "#incidents: is_archived",
+    );
+    expect(ruleRows.get(ALERTS_RULE)!.brokenReason).toBe(
+      "#incidents: is_archived",
+    );
+    // A channel is the rule's to fix: the connection still works, and nobody is emailed.
+    expect(connectionRows.get(SLACK_CONNECTION)!.brokenSince).toBeNull();
+    expect(sendEmailToOwnersAndWait).not.toHaveBeenCalled();
+  });
+
+  test("stays marked with the time it was first refused", async () => {
+    await record([
+      slackPost({
+        response: refused("incidents", ARCHIVED),
+        rules: [rule(INCIDENTS_RULE)],
+      }),
+    ]);
+    const since: Date | null = ruleRows.get(INCIDENTS_RULE)!.brokenSince;
+
+    await record([
+      slackPost({
+        response: refused("incidents", ARCHIVED),
+        rules: [rule(INCIDENTS_RULE)],
+      }),
+    ]);
+
+    expect(ruleRows.get(INCIDENTS_RULE)!.brokenSince).toBe(since);
+    expect(
+      writes.filter((write: { table: string }) => {
+        return write.table === "rule";
+      }),
+    ).toHaveLength(1);
+  });
+
+  test("is cleared by the next post that goes out in it", async () => {
+    await record([
+      slackPost({
+        response: refused("incidents", ARCHIVED),
+        rules: [rule(INCIDENTS_RULE)],
+      }),
+    ]);
+    await record([
+      slackPost({
+        response: posted("incidents"),
+        rules: [rule(INCIDENTS_RULE)],
+      }),
+    ]);
+
+    expect(ruleRows.get(INCIDENTS_RULE)).toEqual({
+      brokenSince: null,
+      brokenReason: null,
+    });
+  });
+
+  /*
+   * A rule that names two channels, one of them archived: the message is
+   * judged whole, so the channel that takes its posts never clears what
+   * the other refused.
+   */
+  test("a rule with one channel refused and another taking its posts stays marked, message after message", async () => {
+    for (let message: number = 0; message < 3; message++) {
+      await record([
+        slackPost({
+          channel: "incidents",
+          response: refused("incidents", ARCHIVED),
+          rules: [rule(INCIDENTS_RULE)],
+        }),
+        slackPost({
+          channel: "ops",
+          response: posted("ops"),
+          rules: [rule(INCIDENTS_RULE)],
+        }),
+      ]);
+
+      expect(ruleRows.get(INCIDENTS_RULE)!.brokenReason).toBe(
+        "#incidents: is_archived",
+      );
+    }
+
+    expect(
+      writes.filter((write: { table: string }) => {
+        return write.table === "rule";
+      }),
+    ).toHaveLength(1);
+  });
+
+  test("a channel Slack has no answer for now is not marked, nor cleared", async () => {
+    await record([
+      slackPost({
+        response: refused("incidents", ARCHIVED),
+        rules: [rule(INCIDENTS_RULE)],
+      }),
+    ]);
+    await record([
+      slackPost({
+        thrown: new SlackRefusalException("ratelimited"),
+        rules: [rule(INCIDENTS_RULE)],
+      }),
+    ]);
+
+    expect(ruleRows.get(INCIDENTS_RULE)!.brokenReason).toBe(
+      "#incidents: is_archived",
+    );
+  });
+});
+
+describe("never stopping a post", () => {
+  test("a database that is away is logged, and recordPosts resolves", async () => {
+    database.isDown = true;
+
+    await expect(
+      record([
+        slackPost({ response: refused("incidents", CONNECTION_REFUSAL) }),
+      ]),
+    ).resolves.toBeUndefined();
+    expect(logger.warn).toHaveBeenCalled();
+  });
+});
+
+describe("Slack saying the app was uninstalled (markConnectionsBroken)", () => {
+  test("marks each connection, tells each project once, and goes on past one that fails", async () => {
+    connectionRows.delete(TEAMS_CONNECTION);
+
+    await WorkspaceBrokenState.markConnectionsBroken({
+      workspaceType: WorkspaceType.Slack,
+      connections: [
+        // Not stored: its write fails, and the next is marked all the same.
+        {
+          id: new ObjectID(TEAMS_CONNECTION),
+          projectId: new ObjectID("c1293900-0000-4000-8000-000000000002"),
+        },
+        { id: new ObjectID(SLACK_CONNECTION), projectId: PROJECT_ID },
+      ] as never,
+      reason: "app_uninstalled",
+    });
+
+    expect(connectionRows.get(SLACK_CONNECTION)!.brokenReason).toBe(
+      "app_uninstalled",
+    );
+    expect(sendEmailToOwnersAndWait).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalled();
+  });
+
+  test("a connection marked already is left as it is, and nobody is told again", async () => {
+    connectionRows.get(SLACK_CONNECTION)!.brokenSince = EARLIER;
+    connectionRows.get(SLACK_CONNECTION)!.brokenReason = "token_revoked";
+
+    await WorkspaceBrokenState.markConnectionsBroken({
+      workspaceType: WorkspaceType.Slack,
+      connections: [
+        { id: new ObjectID(SLACK_CONNECTION), projectId: PROJECT_ID },
+      ] as never,
+      reason: "app_uninstalled",
+    });
+
+    expect(connectionRows.get(SLACK_CONNECTION)).toEqual({
+      brokenSince: EARLIER,
+      brokenReason: "token_revoked",
+    });
+    expect(sendEmailToOwnersAndWait).not.toHaveBeenCalled();
+  });
+});

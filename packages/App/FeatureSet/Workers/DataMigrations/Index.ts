@@ -141,6 +141,7 @@ import KeepProductAnalyticsForTheLongestRetention from "./KeepProductAnalyticsFo
 import ReadWebAppVersionsInProductAnalyticsSessions from "./ReadWebAppVersionsInProductAnalyticsSessions";
 import ScrubSessionReplayAddresses from "./ScrubSessionReplayAddresses";
 import EncryptUploadedCertificateKeys from "./EncryptUploadedCertificateKeys";
+import AddCustomCertificateExpiresAt from "./AddCustomCertificateExpiresAt";
 import EncryptLetsEncryptKeys from "./EncryptLetsEncryptKeys";
 import AddAuditLogMcpClientColumns from "./AddAuditLogMcpClientColumns";
 import MaterializeAttributeMapKeysIndex from "./MaterializeAttributeMapKeysIndex";
@@ -2012,6 +2013,14 @@ const DataMigrations: Array<DataMigrationBase> = [
    * The reads move to it in step 2. Idempotent.
    */
   new MaterializeAttributeMapKeysIndex(),
+  /*
+   * When each uploaded certificate expires (#12972): read once from the
+   * certificate of every status page, dashboard and form domain saved
+   * before customCertificateExpiresAt was kept, after the schema migration
+   * that adds the column. One that cannot be read keeps none, and keeps
+   * serving as it did. Idempotent; before the two slots kept last.
+   */
+  new AddCustomCertificateExpiresAt(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

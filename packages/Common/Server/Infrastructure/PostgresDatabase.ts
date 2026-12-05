@@ -12,6 +12,7 @@ import {
   ProbeSchedulingMaxConcurrentRequests,
   ReceivesIngressTraffic,
 } from "../EnvironmentConfig";
+import { parseBooleanEnvVar } from "../Utils/EnvParse";
 import QueueJobConnections, {
   QueueJobConnectionLimits,
 } from "./Postgres/QueueJobConnections";
@@ -21,13 +22,16 @@ import SchemaMigrationRunner, {
   SchemaMigrationLockTimeoutError,
 } from "./Postgres/SchemaMigrationRunner";
 import SchemaMigrationWait, {
+  SCHEMA_MIGRATION_WAIT_POLICY,
   SchemaMigrationWaitTimeoutError,
 } from "./Postgres/SchemaMigrationWait";
+import ClickhouseSchemaSyncWait from "./Postgres/ClickhouseSchemaSyncWait";
 import { SchemaMigrationRunnerLockTimeoutError } from "./Postgres/SchemaMigrationRunnerLock";
 import { recordSchemaMigrationFailureBestEffort } from "../Utils/Database/MigrationFailureLog";
+import MigrationRunRecorder from "../Utils/Database/MigrationRunRecorder";
 import { recordSchemaMigrationsRan } from "./Postgres/SchemaMigrationsRanChange";
 import Exception from "../../Types/Exception/Exception";
-import Sleep from "../../Types/Sleep";
+import DatastoreWait, { Datastore } from "./DatastoreWait";
 import { DataSource, DataSourceOptions, QueryRunner } from "typeorm";
 import { createDatabase, dropDatabase } from "typeorm-extension";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
@@ -368,6 +372,16 @@ export default class Database {
     return snapshots;
   }
 
+  // Where a connection goes, without credentials: "postgres:5432".
+  private static describeTarget(options: DataSourceOptions): string {
+    const { host, port } = options as {
+      host?: string | undefined;
+      port?: number | undefined;
+    };
+
+    return `${host || "localhost"}:${port || 5432}`;
+  }
+
   @CaptureSpan()
   public static async connect(): Promise<DataSource> {
     /*
@@ -408,8 +422,6 @@ export default class Database {
       );
     }
 
-    let retry: number = 0;
-
     const dataSourceOptions: DataSourceOptions = this.getDatasourceOptions();
 
     /*
@@ -423,10 +435,29 @@ export default class Database {
       (dataSourceOptions as { migrationsRun?: boolean }).migrationsRun === true;
 
     try {
-      type ConnectToDatabaseFunction = () => Promise<DataSource>;
-
-      const connectToDatabase: ConnectToDatabaseFunction =
-        async (): Promise<DataSource> => {
+      /*
+       * Each round connects, and applies or waits for the schema migrations;
+       * DatastoreWait says why a round failed, and how long to wait for the
+       * next: until PostgreSQL answers while the App starts (BootStatus),
+       * three more rounds otherwise.
+       */
+      const dataSource: DataSource = await DatastoreWait.connect<DataSource>({
+        datastore: Datastore.Postgres,
+        target: this.describeTarget(dataSourceOptions),
+        /*
+         * The runner already spent its whole retry window on a lock, or the
+         * wait its whole timeout - for the migrate Job, or for its turn while
+         * another process applied the migrations (#12890); another round of
+         * either would only hold the deploy longer.
+         */
+        isFatal: (err: unknown): boolean => {
+          return (
+            err instanceof SchemaMigrationLockTimeoutError ||
+            err instanceof SchemaMigrationWaitTimeoutError ||
+            err instanceof SchemaMigrationRunnerLockTimeoutError
+          );
+        },
+        attempt: async (): Promise<DataSource> => {
           let dataSource: DataSource | null = null;
 
           try {
@@ -443,9 +474,10 @@ export default class Database {
                   /*
                    * This pool sees whether a migration that runs long waits
                    * for a lock: the migrations' own connection is busy with
-                   * it (#12884).
+                   * it (#12884). And the run's row is written through it, for
+                   * every build to read (#12883).
                    */
-                  { observer: dataSource },
+                  { observer: dataSource, recorder: MigrationRunRecorder },
                 );
 
               /*
@@ -467,7 +499,23 @@ export default class Database {
                * The pool is not handed out meanwhile, so the process is not
                * connected, not started and not ready.
                */
+              const waitStartedAt: number = Date.now();
+
               await SchemaMigrationWait.waitForPendingMigrations(dataSource);
+
+              /*
+               * Then for the ClickHouse schema of this release, which the Job
+               * syncs right after (#12891): within what is left of the same
+               * timeout, and never failing the start.
+               */
+              await ClickhouseSchemaSyncWait.waitForSync(dataSource, {
+                ...SCHEMA_MIGRATION_WAIT_POLICY,
+                timeoutInMs: Math.max(
+                  0,
+                  SCHEMA_MIGRATION_WAIT_POLICY.timeoutInMs -
+                    (Date.now() - waitStartedAt),
+                ),
+              });
             }
 
             logger.debug("Postgres Database Connected");
@@ -487,33 +535,10 @@ export default class Database {
               });
             }
 
-            /*
-             * The runner already spent its whole retry window on a lock, or
-             * the wait its whole timeout - for the migrate Job, or for its
-             * turn while another process applied the migrations; three more
-             * rounds of either would only hold the deploy longer.
-             */
-            if (
-              retry < 3 &&
-              !(err instanceof SchemaMigrationLockTimeoutError) &&
-              !(err instanceof SchemaMigrationWaitTimeoutError) &&
-              !(err instanceof SchemaMigrationRunnerLockTimeoutError)
-            ) {
-              logger.debug(
-                "Cannot connect to Postgres. Retrying again in 5 seconds",
-              );
-              // sleep for 5 seconds.
-
-              await Sleep.sleep(5000);
-
-              retry++;
-              return await connectToDatabase();
-            }
             throw err;
           }
-        };
-
-      const dataSource: DataSource = await connectToDatabase();
+        },
+      });
 
       /*
        * Verify that Postgres actually kept the runtime startup GUCs
@@ -645,7 +670,8 @@ export default class Database {
     const expectedJitOff: boolean =
       typeof rawStartupOptions === "string"
         ? JIT_OFF_STARTUP_OPTION_PATTERN.test(rawStartupOptions)
-        : PostgresDisableJit && process.env["DATABASE_DISABLE_JIT"] !== "false";
+        : PostgresDisableJit &&
+          parseBooleanEnvVar("DATABASE_DISABLE_JIT", true);
 
     const checkedAt: string = new Date().toISOString();
 

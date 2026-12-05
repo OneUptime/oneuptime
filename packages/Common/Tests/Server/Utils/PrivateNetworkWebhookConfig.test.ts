@@ -1,8 +1,21 @@
+import {
+  clearEnvironmentConfigWarnings,
+  EnvironmentConfigWarning,
+  getEnvironmentConfigWarnings,
+} from "../../../Server/EnvironmentConfig";
 import PrivateNetworkWebhookConfig, {
   AllowlistPattern,
   ParsedAllowlist,
 } from "../../../Server/Utils/PrivateNetworkWebhookConfig";
-import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * The instance half of the private-network webhook opt-in (issue #3424).
@@ -66,6 +79,36 @@ describe("PrivateNetworkWebhookConfig", () => {
         );
       },
     );
+
+    /*
+     * Failing closed is not failing silently (#12876): the near-miss is
+     * named once in the log and on the Health page's Environment
+     * configuration, however often the switch is read.
+     */
+    test("names a near-miss on the Health page, once", () => {
+      clearEnvironmentConfigWarnings();
+      const warnSpy: SpyInstance<typeof console.warn> = jest
+        .spyOn(console, "warn")
+        .mockImplementation((): void => {});
+
+      try {
+        process.env[ALLOW_ENV] = "TRUE";
+        PrivateNetworkWebhookConfig.isPrivateNetworkAllowed();
+        PrivateNetworkWebhookConfig.isPrivateNetworkAllowed();
+
+        expect(
+          getEnvironmentConfigWarnings().map(
+            (warning: EnvironmentConfigWarning): string => {
+              return `${warning.envVar}=${warning.rawValue}`;
+            },
+          ),
+        ).toEqual([`${ALLOW_ENV}=TRUE`]);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+        clearEnvironmentConfigWarnings();
+      }
+    });
   });
 
   describe("isConfiguredOnInstance", () => {

@@ -19,6 +19,10 @@ const {
 } = require("./ReplacePlaceholderSecrets");
 const { ingressRequestOf } = require("./FollowIngressPort");
 const {
+  SHIPPED_CNAME_PLACEHOLDER,
+  pointCnameRecordsAtHost,
+} = require("./PointCnameRecordsAtHost");
+const {
   APP_SERVICE,
   FREE_DISK_FIX,
   askTheApp,
@@ -54,7 +58,6 @@ const { rewriteConfig } = require("./WriteConfig");
 const {
   CONFIG_FILE,
   dockerFindings,
-  freeDiskBytes,
   hostFindings,
   isIpAddress,
   isValidLetsEncryptEmail,
@@ -65,7 +68,14 @@ const {
 } = require("./Preflight");
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
-const { runningFindings, hasOverrideFileIn } = require("./ScaleTiers");
+const { diskAt } = require("./DataDisk");
+const {
+  datastoreWaitFindingOf,
+  linesSinceDatastoreWait,
+} = require("./DatastoreWaitLine");
+const { runningFindings } = require("./ScaleTiers");
+const { composeEnvOf } = require("./ComposeFiles");
+const { outOfMemoryAdvice } = require("./LowRamProfile");
 const {
   changedDefaultFindings,
   readTemplateSettings,
@@ -83,6 +93,12 @@ const {
   migrationInProgressOf,
   migrationInProgressFinding,
 } = require("./MigrationProgress");
+const { containerRunFindings } = require("./ContainerRuns");
+const {
+  uncheckedCountOf,
+  uncheckedNotesOf,
+  uncheckedSummaryOf,
+} = require("./UncheckedChecks");
 const { scheduleBackups } = require("./BackupSchedule");
 const { checkOffsite } = require("./BackupOffsiteCheck");
 
@@ -117,6 +133,10 @@ const { checkOffsite } = require("./BackupOffsiteCheck");
  *   - A service starting, or failing its health check, while it applies a
  *     database migration: which one, and to let it finish
  *     (MigrationProgress.js, #12884).
+ *   - A running service that restarted in the last day and how its last
+ *     run ended, one close to its memory limit, and OneUptime's services
+ *     on different releases, or on another image than Compose would start
+ *     them on now (ContainerRuns.js, #12815, #12822).
  *   - The scale overlay's tiers config.env hands work to (a worker for
  *     DISABLE_QUEUE_WORKERS=true, ...): in the Compose project COMPOSE_FILE
  *     and COMPOSE_PROFILES make, or at least running (ScaleTiers.js).
@@ -248,6 +268,8 @@ const TROUBLESHOOTING_COVERAGE = {
     "Detected: probe-1 not running, and the server's probe check (no global probe reporting).",
   "You need one service's DEBUG lines":
     "Not: there is nothing to detect. The Admin Dashboard raises one service's log level for a while, in OneUptime Health > Diagnostic Logs.",
+  "An error message gives a reference":
+    "Not a fault to detect, but a lookup the doctor makes: npm run doctor -- --logs --reference 1a2b3c4d shows every service's lines that name the reference (DoctorLogs.js, #12824), as the entry's search of the app's and the ingress's logs does by hand (#12828).",
 };
 
 /*
@@ -349,7 +371,12 @@ const http2Findings = (settings) => {
   return [];
 };
 
-const FROM_PREFLIGHT_LEVEL = { stop: "fix", warn: "warn", ok: "ok" };
+const FROM_PREFLIGHT_LEVEL = {
+  stop: "fix",
+  warn: "warn",
+  ok: "ok",
+  note: "note",
+};
 
 const fromPreflight = (list) => {
   return list.map((entry) => {
@@ -357,7 +384,6 @@ const fromPreflight = (list) => {
   });
 };
 
-const SHIPPED_CNAME_PLACEHOLDER = "oneuptime.yourcompany.com";
 const PROBE_PASSIVE_PORT_PATTERN =
   /EADDRINUSE[^\n]*\b(5140|2055|4739|6343)\b|\b(5140|2055|4739|6343)\b[^\n]*EADDRINUSE/i;
 
@@ -459,7 +485,8 @@ const isUnexpandedDatabasePassword = (value) => {
  *     restore.sh inherit DATABASE_PASSWORD cleanly;
  *   - replaces the shipped placeholder `oneuptime.yourcompany.com` in
  *     STATUS_PAGE_CNAME_RECORD / DASHBOARD_CNAME_RECORD with HOST's hostname
- *     when HOST is a real non-loopback domain.
+ *     when HOST is a real non-loopback domain, as npm start does
+ *     (PointCnameRecordsAtHost.js).
  *
  * Deliberately NEVER rotates DATABASE_PASSWORD or ENCRYPTION_SECRET, which
  * would break access to an existing database or existing encrypted rows,
@@ -490,18 +517,7 @@ const applySafeConfigFixes = (contents, options) => {
     );
   }
 
-  const settings = readSettings(nextContents);
-  const host = String(settings.get("HOST") || "").trim();
-  const hostname = splitHost(host).hostname;
-  const hostIsRealDomain =
-    Boolean(hostname) &&
-    hostname.toLowerCase() !== "localhost" &&
-    hostname !== "127.0.0.1" &&
-    hostname !== "::1" &&
-    !isIpAddress(hostname);
-
   const clearedBackupKeys = [];
-  const updatedCnameKeys = [];
 
   const updatedLines = nextContents.split("\n").map((line) => {
     const key = assignedKeyOf(line);
@@ -532,22 +548,12 @@ const applySafeConfigFixes = (contents, options) => {
       return `${body.slice(0, eqIndex + 1)}${lineEnding}`;
     }
 
-    if (
-      hostIsRealDomain &&
-      (key === "STATUS_PAGE_CNAME_RECORD" ||
-        key === "DASHBOARD_CNAME_RECORD") &&
-      unquoted.toLowerCase() === SHIPPED_CNAME_PLACEHOLDER
-    ) {
-      if (updatedCnameKeys.indexOf(key) === -1) {
-        updatedCnameKeys.push(key);
-      }
-      return `${body.slice(0, eqIndex + 1)}${hostname}${lineEnding}`;
-    }
-
     return line;
   });
 
-  nextContents = updatedLines.join("\n");
+  const cnameResult = pointCnameRecordsAtHost(updatedLines.join("\n"));
+
+  nextContents = cnameResult.contents;
 
   if (clearedBackupKeys.length > 0) {
     fixes.push(
@@ -555,9 +561,9 @@ const applySafeConfigFixes = (contents, options) => {
     );
   }
 
-  if (updatedCnameKeys.length > 0) {
+  if (cnameResult.pointed.length > 0) {
     fixes.push(
-      `Updated ${updatedCnameKeys.join(", ")} from ${SHIPPED_CNAME_PLACEHOLDER} to ${hostname}.`,
+      `Updated ${cnameResult.pointed.join(", ")} from ${SHIPPED_CNAME_PLACEHOLDER} to ${cnameResult.target}.`,
     );
   }
 
@@ -682,8 +688,9 @@ const configFindings = (settings, interfaces) => {
 
   // What npm start gives a value of its own on any start.
   const placeholders = GENERATED_SECRETS.filter(isPlaceholder);
+  const decisions = datastorePasswordDecisions(settings);
 
-  for (const decision of datastorePasswordDecisions(settings)) {
+  for (const decision of decisions) {
     if (decision.decision === "generate") {
       for (const name of decision.entry.passwordSettings) {
         if (isPlaceholder(name) && placeholders.indexOf(name) === -1) {
@@ -693,12 +700,50 @@ const configFindings = (settings, interfaces) => {
     }
   }
 
+  /*
+   * The OneUptime Health findings the server says of the same settings
+   * (#12774), said here in place of them (withoutFindingsSaid): the
+   * datastore passwords' only while every one the server names is said
+   * here, which a password for a datastore OneUptime does not run is not.
+   */
+  const covers = [];
+  /*
+   * The server's finding of each of these secrets. A name here is a key
+   * alone: the doctor reads ONEUPTIME_SECRET's value once, where it presents
+   * it (ClusterKeyGuard).
+   */
+  const findingOfSecret = {
+    REGISTER_PROBE_KEY: "shipped-probe-key",
+    ONEUPTIME_SECRET: "shipped-cluster-key",
+  };
+
+  for (const name of Object.keys(findingOfSecret)) {
+    if (placeholders.indexOf(name) !== -1) {
+      covers.push(findingOfSecret[name]);
+    }
+  }
+
+  if (
+    (isPlaceholder("DATABASE_PASSWORD") ||
+      decisions.some((decision) => {
+        return decision.decision === "generate";
+      })) &&
+    !decisions.some((decision) => {
+      return decision.decision === "external";
+    })
+  ) {
+    covers.push("shipped-datastore-password");
+  }
+
   if (placeholders.length > 0) {
     findings.push(
-      finding(
-        "fix",
-        `${placeholders.join(", ")} in ${CONFIG_FILE} ${placeholders.length === 1 ? "is" : "are"} still the placeholder config.example.env ships, which everybody knows.`,
-        "Run npm start: it gives each its own random value and restarts OneUptime with it.",
+      Object.assign(
+        finding(
+          "fix",
+          `${placeholders.join(", ")} in ${CONFIG_FILE} ${placeholders.length === 1 ? "is" : "are"} still the placeholder config.example.env ships, which everybody knows.`,
+          "Run npm start: it gives each its own random value and restarts OneUptime with it.",
+        ),
+        { covers: covers },
       ),
     );
   }
@@ -710,10 +755,13 @@ const configFindings = (settings, interfaces) => {
    */
   if (isPlaceholder("DATABASE_PASSWORD")) {
     findings.push(
-      finding(
-        "warn",
-        `DATABASE_PASSWORD in ${CONFIG_FILE} is still the placeholder config.example.env ships, which everybody knows.`,
-        `Change it in PostgreSQL and in ${CONFIG_FILE} together: ${DOCS_URL}#change-the-database-password`,
+      Object.assign(
+        finding(
+          "warn",
+          `DATABASE_PASSWORD in ${CONFIG_FILE} is still the placeholder config.example.env ships, which everybody knows.`,
+          `Change it in PostgreSQL and in ${CONFIG_FILE} together: ${DOCS_URL}#change-the-database-password`,
+        ),
+        { covers: covers },
       ),
     );
   }
@@ -1077,6 +1125,30 @@ const coreSslLogLinesOf = (output, limit) => {
 };
 
 /*
+ * Pure: the reason on the app's last CoreSSL failure line, or null. The
+ * app writes Let's Encrypt's own reason and its next step there (#12969):
+ * "CoreSSL:EnsurePrimaryHostCertificate: failed to provision SSL for
+ * <host>: <reason>".
+ */
+const coreSslReasonOf = (sslLog) => {
+  const lines = sslLog || [];
+
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = String(lines[index]);
+    const match =
+      line.indexOf("CoreSSL") !== -1
+        ? /failed to provision SSL for \S+?: (.+)$/.exec(line)
+        : null;
+
+    if (match && match[1].trim()) {
+      return match[1].trim();
+    }
+  }
+
+  return null;
+};
+
+/*
  * Pure: every service of the install (`docker compose config --services`)
  * against its container, and the last lines of the log of each that is not
  * running well (from `logsOf(service)`). `settings` are config.env's.
@@ -1128,13 +1200,28 @@ const serviceFindings = (services, containers, logsOf, settings) => {
       return " Another process on the host already holds probe-1's passive listener port (5140 for Syslog, or 2055/4739/6343 for NetFlow/IPFIX/sFlow): set PROBE_SYSLOG_RECEIVER_ENABLED=false and/or PROBE_NETFLOW_RECEIVER_ENABLED=false in config.env and run npm start.";
     };
 
+    /*
+     * A service that is up but not healthy yet, whose log says it waits for
+     * PostgreSQL, Valkey or ClickHouse: which one, why, and what to check
+     * (#12920).
+     */
+    const waitingFinding =
+      state === "running" && (health === "unhealthy" || health === "starting")
+        ? datastoreWaitFindingOf(
+            service,
+            logsOf(service),
+            health === "unhealthy" ? "fix" : "warn",
+            finding,
+          )
+        : null;
+
     if (oomKilled && (state === "restarting" || state !== "running")) {
       const serviceLogs = logsOf(service);
       findings.push(
         finding(
           "fix",
           `The ${service} service was killed by the out-of-memory killer (OOMKilled). Its last lines:`,
-          `Give Docker more RAM, or run OneUptime with the low-RAM override (COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start) or set SERVER_PRODUCTS=monitoring-and-status-pages in ${CONFIG_FILE}.`,
+          outOfMemoryAdvice(settings),
           serviceLogs,
         ),
       );
@@ -1168,12 +1255,18 @@ const serviceFindings = (services, containers, logsOf, settings) => {
       );
     } else if (
       (health === "starting" || health === "unhealthy") &&
-      migrationInProgressOf(logsOf(service))
+      migrationInProgressOf(linesSinceDatastoreWait(logsOf(service)))
     ) {
-      // Busy with a migration, not hung: restarting it would start it over.
+      /*
+       * Busy with a migration, not hung: restarting it would start it over.
+       * Only one said since its last wait for a datastore, if any: one said
+       * before it was cut short, and the wait is what it does now (#12920).
+       */
       findings.push(
         migrationInProgressFinding(service, logsOf(service), finding),
       );
+    } else if (waitingFinding) {
+      findings.push(waitingFinding);
     } else if (health === "unhealthy") {
       const serviceLogs = logsOf(service);
       findings.push(
@@ -1660,8 +1753,20 @@ const serverGuideOf = (entry, fix) => {
  */
 const serverFindings = (response, publicUrl) => {
   if (!response || response.error) {
-    // The ingress check says OneUptime does not answer.
-    return [];
+    /*
+     * Asked only once /status/ready answered 200 (#12760): OneUptime is up,
+     * but did not say how it is, as when a datastore hangs. Nothing found
+     * here is no all-clear: it would end in "Everything looks right."
+     */
+    return [
+      finding(
+        "fix",
+        response && response.error === "ETIMEDOUT"
+          ? `OneUptime did not answer its own health check within ${REQUEST_TIMEOUT_MS / 1000} seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.`
+          : `OneUptime did not answer its own health check (${answerOf(response)}), so the doctor could not tell how its databases, migrations, queues and setup are.`,
+        "Read the app's log with npm run logs --services=app, then run npm run doctor again.",
+      ),
+    ];
   }
 
   if (response.status === 404) {
@@ -1680,6 +1785,20 @@ const serverFindings = (response, publicUrl) => {
         "warn",
         `OneUptime did not accept ONEUPTIME_SECRET from ${CONFIG_FILE}, so it runs with another one and the doctor cannot ask it how it is.`,
         `Run npm start, so OneUptime runs with the settings in ${CONFIG_FILE}.`,
+      ),
+    ];
+  }
+
+  /*
+   * Asked inside the app's container: it runs with a key it refuses from
+   * every caller, which the script there held back (DoctorInAppContainer.js).
+   */
+  if (response.skipped) {
+    return [
+      finding(
+        "warn",
+        "OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.",
+        `Set ONEUPTIME_SECRET in ${CONFIG_FILE} to a long random value (openssl rand -hex 32) and run npm start, so OneUptime runs with it.`,
       ),
     ];
   }
@@ -1718,6 +1837,20 @@ const serverFindings = (response, publicUrl) => {
         ),
         guide ? { guide: guide } : {},
       ),
+    );
+  }
+
+  /*
+   * The checks that could not run and are no finding of their own, a note
+   * for each reason (#12759, UncheckedChecks): while one is, nothing says
+   * the server is all right.
+   */
+  for (const note of uncheckedNotesOf(answer)) {
+    findings.push(
+      Object.assign(finding("note", note.message), {
+        uncheckedCount: note.count,
+        serverCheckedCount: note.checkedCount,
+      }),
     );
   }
 
@@ -2004,8 +2137,10 @@ const proxyFindings = (publicUrl, host, response) => {
  * validTo, altNames } or { error }; `sslLog` the app's last CoreSSL lines.
  */
 const certificateFindings = (hostname, certificate, now, sslLog) => {
-  const logFix =
-    "Check that HOST's DNS record points at this server and port 80 is open to the internet, so Let's Encrypt can check the domain.";
+  // The app's last CoreSSL line says why, and what to do (#12969).
+  const logFix = coreSslReasonOf(sslLog)
+    ? "Do what the app's last CoreSSL line above says: it gives Let's Encrypt's own reason, and the next step."
+    : "Check that HOST's DNS record points at this server and port 80 is open to the internet, so Let's Encrypt can check the domain.";
 
   if (!certificate || certificate.error) {
     return [
@@ -2068,8 +2203,8 @@ const certificateFindings = (hostname, certificate, now, sslLog) => {
   ];
 };
 
-// Pure: free disk where Docker keeps its images and volumes.
-const diskFindings = (freeBytes, rootDirectory) => {
+// Pure: free disk where Docker keeps its images and volumes, of a disk of `totalBytes` when df said its size.
+const diskFindings = (freeBytes, rootDirectory, totalBytes) => {
   if (
     freeBytes !== null &&
     freeBytes !== undefined &&
@@ -2084,7 +2219,9 @@ const diskFindings = (freeBytes, rootDirectory) => {
     ];
   }
 
-  return fromPreflight(resourceFindings(0, freeBytes, rootDirectory));
+  return fromPreflight(
+    resourceFindings(0, freeBytes, rootDirectory, null, totalBytes),
+  );
 };
 
 // "1 thing to fix.", "3 things to fix, and 2 worth a look.", "Everything looks right."
@@ -2109,6 +2246,13 @@ const summaryOf = (findings) => {
 
   if (toWarn > 0) {
     return `Nothing to fix. ${things(toWarn)} worth a look.`;
+  }
+
+  // Never while a check of the server's could not run (#12759).
+  const unchecked = uncheckedSummaryOf(findings);
+
+  if (unchecked) {
+    return unchecked;
   }
 
   return "Everything looks right.";
@@ -2302,7 +2446,8 @@ const succeeded = (result) => {
  * interfaces, now, backupSchedule (BackupSchedule.js's scheduleBackups'
  * signature), offsiteCheck (BackupOffsiteCheck.js's checkOffsite's), and
  * for --fix: ask(question) (resolves the answer, or null when no one can
- * answer), fileSystem (config.env's writes).
+ * answer), fileSystem (config.env's writes), host (this machine, as
+ * Preflight.js's dockerBootFindings takes it).
  */
 const run = async (options) => {
   const given = options || {};
@@ -2463,11 +2608,13 @@ const run = async (options) => {
   const settings = readSettings(rawConfig);
   // Compose gets config.env's settings over the shell's, as npm start exports them.
   const composeEnv = Object.assign({}, env, Object.fromEntries(settings));
+  // ...and the files WithConfig.sh hands it (ComposeFiles.js).
+  const filesEnv = composeEnvOf(composeEnv, cwd);
   const runInCwd = (command, args, extra) => {
     return (given.runCommand || defaultRunCommand)(
       command,
       args,
-      Object.assign({ cwd: cwd, env: composeEnv }, extra || {}),
+      Object.assign({ cwd: cwd, env: filesEnv }, extra || {}),
     );
   };
   // A command's output a line at a time, for --logs.
@@ -2478,7 +2625,7 @@ const run = async (options) => {
         ? streamOverRunCommand(given.runCommand)
         : defaultStreamCommand);
 
-    return stream(command, args, { cwd: cwd, env: composeEnv }, onLine);
+    return stream(command, args, { cwd: cwd, env: filesEnv }, onLine);
   };
   // What a finding shows of a service's log (logDetailsOf).
   const logsOf = (service, lines) => {
@@ -2534,7 +2681,7 @@ const run = async (options) => {
    */
   const docker = afterStart
     ? { findings: [], docker: null }
-    : dockerFindings(runInCwd);
+    : dockerFindings(runInCwd, Object.assign({ untold: true }, given.host));
   add(fromPreflight(docker.findings));
 
   const dockerWorks =
@@ -2660,6 +2807,32 @@ const run = async (options) => {
         ),
       );
 
+      /*
+       * A running service that restarted in the last day, how its last run
+       * ended, and one close to its memory limit: its state now does not
+       * say (ContainerRuns.js, #12815). And OneUptime's services on
+       * different releases, or on another image than Compose would start
+       * them on now (#12822).
+       */
+      add(
+        containerRunFindings({
+          runCommand: runInCwd,
+          services: serviceNames.filter(notWaiting),
+          containers: parsedContainers,
+          settings: settings,
+          now: now,
+          composeFile: composeEnv.COMPOSE_FILE,
+          composePathSeparator: composeEnv.COMPOSE_PATH_SEPARATOR,
+          heapHint: heapOutOfMemoryHint,
+          linesOf: (output) => {
+            return logDetailsOf(logLinesOf(output, ERROR_SEARCH_LINES));
+          },
+          appTag: composeEnv.APP_TAG,
+        }).map((entry) => {
+          return finding(entry.level, entry.message, entry.fix, entry.details);
+        }),
+      );
+
       // The scale overlay's tiers config.env hands work to (ScaleTiers.js).
       add(
         runningFindings({
@@ -2668,7 +2841,6 @@ const run = async (options) => {
           containers: parsedContainers,
           runCommand: runInCwd,
           cwd: cwd,
-          hasOverrideFile: hasOverrideFileIn(cwd, fs),
         }).map((entry) => {
           return finding(entry.level, entry.message, entry.fix);
         }),
@@ -2694,9 +2866,11 @@ const run = async (options) => {
       add(probeUrlFindings(rawConfig, parsedContainers, finding));
     }
 
+    const rootDiskSpace = diskAt(runInCwd, docker.docker.rootDirectory);
     const rootDisk = diskFindings(
-      freeDiskBytes(runInCwd, docker.docker.rootDirectory),
+      rootDiskSpace ? rootDiskSpace.freeBytes : null,
       docker.docker.rootDirectory,
+      rootDiskSpace ? rootDiskSpace.totalBytes : null,
     );
 
     add(rootDisk);
@@ -2773,14 +2947,13 @@ const run = async (options) => {
      * Not ready at the ingress, or no ingress to answer: the app's own
      * diagnosis, asked inside its container with the key it runs with,
      * which never leaves it; and each datastore's, asked inside theirs,
-     * when the app cannot give it (DoctorInContainers.js, #12808).
+     * when the app cannot give it (DoctorInContainers.js, #12808). The
+     * script in the container holds back a key the app refuses from every
+     * caller itself: config.env's key is for the request above alone
+     * (ClusterKeyGuard).
      */
     const inside =
-      runningServices.indexOf(APP_SERVICE) !== -1 &&
-      secret &&
-      !isPlaceholderValue(secret)
-        ? askTheApp(runInCwd, DOCTOR_PATH)
-        : null;
+      runningServices.indexOf(APP_SERVICE) !== -1 ? askTheApp(runInCwd) : null;
 
     if (inside && inside.status === 200 && inside.json) {
       add(serverFindings(inside, publicUrl));
@@ -2788,9 +2961,7 @@ const run = async (options) => {
     } else {
       if (inside && (inside.skipped || inside.status === 404)) {
         // It runs with a key it refuses from everyone, or has no doctor's endpoint.
-        add(
-          serverFindings(inside.skipped ? { status: 401 } : inside, publicUrl),
-        );
+        add(serverFindings(inside, publicUrl));
       }
 
       add(
@@ -2907,14 +3078,20 @@ const run = async (options) => {
   };
   const problems = ofLevel("fix").concat(ofLevel("warn"));
   const notes = ofLevel("note").filter((entry) => {
-    return !afterFailure && (!afterStart || entry.isReminder === true);
+    return (
+      !afterFailure &&
+      (!afterStart || entry.isReminder === true || entry.uncheckedCount > 0)
+    );
   });
   const shown = problems.concat(notes).concat(showAll ? ofLevel("ok") : []);
   const summary = summaryOf(findings);
 
   if (afterStart) {
     if (problems.length === 0) {
-      log(`${MARKS.ok} ${summary}`);
+      // No pass while a check of the server's could not run (#12759).
+      log(
+        `${uncheckedCountOf(findings) > 0 ? NOTE_MARK : MARKS.ok} ${summary}`,
+      );
 
       for (const entry of notes) {
         log(linesOf(entry).join("\n"));
@@ -3033,6 +3210,7 @@ module.exports = {
   withFewerFramesOf,
   logDetailsOf,
   coreSslLogLinesOf,
+  coreSslReasonOf,
   serviceFindings,
   dependsOnOf,
   waitingServicesOf,

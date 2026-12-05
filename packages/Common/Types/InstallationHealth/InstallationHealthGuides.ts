@@ -44,6 +44,8 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   clickhouseMutations: string;
   clickhouseActiveParts: string;
   clickhouseDisk: string;
+  clickhouseSchema: string;
+  startupMigration: string;
   telemetryRefused: string;
   clocks: string;
   probeBatching: string;
@@ -54,9 +56,13 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   liveUpdates: string;
   tlsCertificate: string;
   tlsCertificateVerification: string;
+  customDomainCertificates: string;
   environmentConfiguration: string;
+  masterAdminTwoFactor: string;
   enterpriseLicense: string;
   messagingChannel: string;
+  customChannel: string;
+  workspaceApps: string;
   checksThatCouldNotRun: string;
 } = {
   postgres: sectionOf("postgresql-does-not-answer"),
@@ -77,6 +83,9 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   clickhouseMutations: sectionOf("clickhouse-mutations"),
   clickhouseActiveParts: sectionOf("clickhouse-active-parts"),
   clickhouseDisk: sectionOf("clickhouse-disk"),
+  // What the ClickHouse schema sync could not change, and a failed startup migration (#12891).
+  clickhouseSchema: sectionOf("clickhouse-schema"),
+  startupMigration: sectionOf("startup-migration"),
   // Every project's, one project's, and the further projects'.
   telemetryRefused: sectionOf("telemetry-refused"),
   clocks: sectionOf("clocks-disagree"),
@@ -89,9 +98,18 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   liveUpdates: sectionOf("live-updates"),
   tlsCertificate: sectionOf("tls-certificate"),
   tlsCertificateVerification: sectionOf("tls-certificate-verification"),
+  // The projects' custom domains: the certificates OneUptime orders, and those uploaded (#12969, #12972).
+  customDomainCertificates: sectionOf("custom-domain-certificates"),
   environmentConfiguration: sectionOf("environment-configuration"),
+  // Master admins a password alone signs in (#12782).
+  masterAdminTwoFactor: sectionOf(
+    "two-factor-authentication-for-master-admins",
+  ),
   enterpriseLicense: sectionOf("enterprise-license"),
   messagingChannel: sectionOf("messaging-channel"),
+  customChannel: sectionOf("custom-channel"),
+  // The Slack and Microsoft Teams apps; each app's own guide is the one each finding links (#12944).
+  workspaceApps: sectionOf("slack-and-microsoft-teams"),
   // The checks OneUptime could not run: clocks, refusals, the key check.
   checksThatCouldNotRun: sectionOf("checks-that-could-not-run"),
 };
@@ -103,6 +121,14 @@ export const ONEUPTIME_HEALTH_GUIDES: {
  */
 export const LIVE_UPDATES_GUIDE_ON_KUBERNETES: string =
   "/docs/installation/kubernetes#live-updates-do-not-reach-the-browser";
+
+/*
+ * What the Helm chart warns about in your values (#12860), which only a
+ * Kubernetes install has: the chart's findings, and the one that says they
+ * could not be read.
+ */
+export const CHART_FINDINGS_GUIDE: string =
+  "/docs/installation/kubernetes#what-the-chart-warns-about";
 
 /*
  * Visitor addresses on Docker Compose (#12792): IPv6 for OneUptime's

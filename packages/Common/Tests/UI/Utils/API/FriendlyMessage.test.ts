@@ -9,6 +9,7 @@ import {
   meetsErrorMessageRule,
 } from "../../../../Types/Exception/ErrorMessageRule";
 import {
+  getServerMessageWithReference,
   getUnexplainedServerErrorMessage,
   readUnexplainedError,
   SERVER_DOWN_MESSAGE,
@@ -72,6 +73,100 @@ describe("a failure the server explained is shown as the server put it", () => {
   });
 });
 
+/*
+ * A failure the server explained names its reference too (#12828): a read
+ * that took too long, a provider that did not answer, a dependency that is
+ * down. Its words are kept, and the reference is said after them, with what
+ * to do next, as ErrorExplanation draws it.
+ */
+describe("a failure on the server it explained, with its reference", () => {
+  test("keeps the server's words, and the reference after them", () => {
+    const message: string = friendly(
+      new HTTPErrorResponse(
+        500,
+        { message: "The queue did not take the job.", reference: "a1b2c3d4" },
+        {},
+      ),
+    );
+
+    expect(message).toBe(
+      getServerMessageWithReference({
+        message: "The queue did not take the job.",
+        reference: "a1b2c3d4",
+        isCloud: false,
+      }),
+    );
+    expect(message).toBe(
+      "The queue did not take the job. Try again. If it keeps failing, give this reference to whoever runs your OneUptime server: a1b2c3d4.",
+    );
+    expect(readUnexplainedError(message)).toEqual({
+      kind: UnexplainedErrorKind.ServerMessageWithReference,
+      reference: "a1b2c3d4",
+      message: "The queue did not take the job.",
+    });
+  });
+
+  test("a 504 the API answered: what to narrow, and the reference (#4707)", () => {
+    expect(
+      readUnexplainedError(
+        friendly(
+          new HTTPErrorResponse(
+            504,
+            {
+              error: "This search took too long. Narrow the time range.",
+              reference: "a1b2c3d4",
+            },
+            {},
+          ),
+        ),
+      ),
+    ).toEqual({
+      kind: UnexplainedErrorKind.ServerMessageWithReference,
+      reference: "a1b2c3d4",
+      message: "This search took too long. Narrow the time range.",
+    });
+  });
+
+  test("a 502 the API answered with its reference is its own, never a gateway's", () => {
+    expect(
+      readUnexplainedError(
+        friendly(
+          new HTTPErrorResponse(
+            502,
+            {
+              error: "The SMTP server refused the sender address.",
+              reference: "a1b2c3d4",
+            },
+            {},
+          ),
+        ),
+      )?.message,
+    ).toBe("The SMTP server refused the sender address.");
+  });
+
+  test("a message in any script is kept as it came", () => {
+    expect(
+      readUnexplainedError(
+        friendly(
+          new HTTPErrorResponse(
+            503,
+            { message: "سرویس ایمیل پاسخ نداد.", reference: "a1b2c3d4" },
+            {},
+          ),
+        ),
+      )?.message,
+    ).toBe("سرویس ایمیل پاسخ نداد.");
+  });
+
+  test("a refusal names no reference, and is shown as it was", () => {
+    expect(
+      friendly(
+        new HTTPErrorResponse(400, { message: "Pick at least one probe." }, {}),
+      ),
+    ).toBe("Pick at least one probe.");
+  });
+});
+
 describe("a failure on the server nobody explained", () => {
   test("keeps the reference the server named", () => {
     const message: string = friendly(
@@ -89,12 +184,16 @@ describe("a failure on the server nobody explained", () => {
     expect(readUnexplainedError(message)?.reference).toBe("a1b2c3d4");
   });
 
-  test("builds the sentence from the reference, whatever words came with it", () => {
-    expect(
-      friendly(
-        new HTTPErrorResponse(500, { message: "x", reference: "a1b2c3d4" }, {}),
-      ),
-    ).toBe(getUnexplainedServerErrorMessage("a1b2c3d4"));
+  test("builds the sentence from the reference, whatever empty words came with it", () => {
+    for (const body of [
+      { message: "Server Error", reference: "a1b2c3d4" },
+      { error: "", reference: "a1b2c3d4" },
+      { reference: "a1b2c3d4" },
+    ]) {
+      expect(friendly(new HTTPErrorResponse(500, body, {}))).toBe(
+        getUnexplainedServerErrorMessage("a1b2c3d4"),
+      );
+    }
   });
 
   test("ignores a reference that is not one", () => {

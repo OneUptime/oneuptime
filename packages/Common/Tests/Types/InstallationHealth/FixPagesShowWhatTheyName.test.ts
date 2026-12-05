@@ -55,9 +55,26 @@ const NOT_SECTIONS: ReadonlyArray<string> = [
   path.join(ADMIN_DASHBOARD, "Enterprise"),
 ];
 
-// The pages outside OneUptime Health a sentence may name, by their title.
+/*
+ * The pages outside OneUptime Health a sentence may name, by their title.
+ * A global Runner that stopped is deleted on Settings > Global Runners
+ * (#12963). A custom channel that fails is tested on Settings > Custom
+ * Channels (#12943), the Enterprise Edition's own page: custom channels
+ * are an Enterprise feature, so its finding shows only where that page is.
+ */
 const OTHER_PAGES: ReadonlyMap<string, string> = new Map([
   ["Server Setup", path.join(ADMIN_DASHBOARD, "Pages/Setup/Index.tsx")],
+  [
+    "Global Runners",
+    path.join(ADMIN_DASHBOARD, "Pages/Settings/GlobalRunners/Index.tsx"),
+  ],
+  [
+    "Custom Channels",
+    path.join(
+      PACKAGES,
+      "../ee/AdminDashboard/CustomChannels/CustomChannelsSettingsPage.tsx",
+    ),
+  ],
 ]);
 
 // The pages the Enterprise Edition's dashboards are drawn on, and their titles.

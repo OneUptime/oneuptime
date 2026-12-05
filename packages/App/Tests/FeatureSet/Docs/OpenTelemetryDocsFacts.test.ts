@@ -385,17 +385,18 @@ describe("the OpenTelemetry page's ingestion keys", () => {
   });
 });
 
+// Both read by the shared parser since #12876, which takes true and false in any case.
 describe("the OpenTelemetry page's self-hosted switches", () => {
   it("names the ingestion kill switch and the value that turns it on", () => {
     expect(readSource("Common/Server/EnvironmentConfig.ts")).toContain(
-      'process.env["DISABLE_TELEMETRY_INGESTION"] === "true"',
+      'parseBooleanEnvVar(\n  "DISABLE_TELEMETRY_INGESTION",\n  false,\n);',
     );
     expect(englishPage()).toContain("`DISABLE_TELEMETRY_INGESTION=true`");
   });
 
   it("names the log exception switch and the value that turns it off", () => {
     expect(readSource("App/FeatureSet/Telemetry/Config.ts")).toContain(
-      'process.env["TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED"] !== "false"',
+      'parseBooleanEnvVar("TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED", true)',
     );
     expect(englishPage()).toContain(
       "`TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false`",

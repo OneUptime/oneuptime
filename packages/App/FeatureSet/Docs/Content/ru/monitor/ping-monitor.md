@@ -139,6 +139,8 @@ flowchart TB
 
 :::details Хост работает, но монитор говорит, что он не в сети
 Хост или брандмауэр перед ним не отвечает на эхо-запросы ICMP от зонда. Многие серверы и облачные сети по умолчанию отбрасывают ping. Разрешите эхо-запросы ICMP от зондов или вместо этого отслеживайте сервис на хосте с помощью [монитора портов](/docs/monitor/port-monitor). **Сетевой маршрут в момент сбоя** в неудачной проверке показывает, как далеко дошёл маршрут.
+
+If the check's result shows **Checked With**, the probe could not send pings and checked TCP port `80` instead, so a host that answers pings but has nothing on port `80`, such as a router, reads offline. Run the monitor on a probe that can send pings.
 :::
 
 :::details Проверка завершается ошибкой «This probe could not resolve» для хоста
@@ -147,6 +149,8 @@ DNS-сервер зонда не знает имя хоста. Проверьт�
 
 :::details Потеря пакетов и джиттер пусты
 Зонд, выполнивший проверку, не может отправлять ping, поэтому вместо этого проверил TCP-порт `80`, который не измеряет ни то, ни другое. Запустите монитор на зонде, которому разрешено отправлять ICMP.
+
+The check's result says so under **Checked With**, with the probe's reason. To give a [custom probe](/docs/probe/custom-probe) back its pings, grant its container `CAP_NET_RAW` or set `net.ipv4.ping_group_range`, then restart it; where its network blocks ICMP, allow outbound ICMP from it. The probe's page shows under **Self-Checks** whether it can send pings.
 :::
 
 ## Дальнейшие шаги

@@ -7,13 +7,13 @@ OneUptime checks itself every 5 minutes: its databases, its background jobs, its
 - [Datastores that do not answer](#datastores-that-do-not-answer): PostgreSQL, ClickHouse and Valkey.
 - [PostgreSQL health](#postgresql-health): Connections, lock waits, transaction ID age, the read replica and a pooler.
 - [Valkey health](#valkey-health): Its eviction policy, memory, connections and saving to disk.
-- [ClickHouse health](#clickhouse-health): Refused inserts, mutations, parts and its disk.
+- [ClickHouse health](#clickhouse-health): Refused inserts, mutations, parts, its disk and its schema.
 - [Telemetry and clocks](#telemetry-and-clocks): Refused telemetry, and clocks that disagree.
 - [Probes](#probes): Batching, pings, the synthetic browser and replicas.
-- [Address and certificates](#address-and-certificates): Visitor addresses, live updates and TLS.
-- [Settings, license and messaging](#settings-license-and-messaging): Environment variables, the Enterprise license and messaging channels.
+- [Address and certificates](#address-and-certificates): Visitor addresses, live updates, TLS and custom domains' certificates.
+- [Settings, license and messaging](#settings-license-and-messaging): Environment variables, startup migrations, master admins' two-factor authentication, the Enterprise license, messaging and custom channels, and Slack and Microsoft Teams.
 - [Checks that could not run](#checks-that-could-not-run): When OneUptime could not read what it checks.
-- [Findings with a guide of their own](#findings-with-a-guide-of-their-own): Migrations, queue workers, the heartbeat, the network and updates.
+- [Findings with a guide of their own](#findings-with-a-guide-of-their-own): Migrations and upgrades, background and scheduled jobs, processes and releases, ClickHouse's refused inserts and retention, the secrets, the heartbeat, the network and updates.
 :::
 
 ## Before you start
@@ -454,6 +454,31 @@ kubectl get pvc
 Raise `clickhouse.persistence.size` and run `helm upgrade`: the chart grows the volume in place when its storage class allows it. Or turn on automatic pruning under **ClickHouse capacity policy** on the **ClickHouse** page of OneUptime Health.
 :::
 
+A disk forecast to fill soon has the same fix: [When it fills](/docs/self-hosted/clickhouse-disk#when-it-fills) says how OneUptime forecasts it.
+
+### ClickHouse schema
+
+Each upgrade syncs ClickHouse's tables with the models of the release. The sync only adds: a column whose type differs from the model stays as it is, and a materialized view it cannot create is left out, so the telemetry that view fills stops filling. The **Migrations** page of OneUptime Health lists what the latest sync could not do. A data migration of the release may still change it. When none is left, open an issue on OneUptime's GitHub with what that page lists: changing a column, or rebuilding a view, is a data migration's job.
+
+:::tabs
+@tab Docker Compose
+OneUptime syncs the schema as it starts. Read what the sync logged, and the column's type in ClickHouse:
+
+```bash
+npm run logs --services=app | grep "ClickHouse schema sync"
+echo "SELECT database, table, name, type FROM system.columns WHERE table = '<table>' AND name = '<column>';" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+@tab Kubernetes
+The chart's migrate Job syncs the schema, once for each `helm upgrade`. Read what the sync logged, and the column's type in ClickHouse:
+
+```bash
+kubectl logs -l app=my-oneuptime-migrate --tail=-1 | grep "ClickHouse schema sync"
+echo "SELECT database, table, name, type FROM system.columns WHERE table = '<table>' AND name = '<column>';" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+With `migrate.enabled: false`, the app pods sync it as they start: read `kubectl logs deploy/my-oneuptime-app --tail=2000` instead.
+:::
+
 ## Telemetry and clocks
 
 ### Telemetry refused
@@ -670,6 +695,32 @@ Remove `NODE_TLS_REJECT_UNAUTHORIZED` from `config.env`. Put your certificate au
 Remove `NODE_TLS_REJECT_UNAUTHORIZED` from your Helm values and any `extraEnv`. Mount your certificate authority's certificate in the pods and name it with `NODE_EXTRA_CA_CERTS`. Then run `helm upgrade`.
 :::
 
+### Custom domain certificates
+
+OneUptime orders a certificate from Let's Encrypt for each custom domain projects add, and renews it by itself. When a domain's orders keep failing, the finding names it, by whose side the cause is on:
+
+- A cause only the domain's project can fix, such as its DNS or CAA record: nothing changes on this server. The domain's **Status**, on its project's **Custom Domains** page, says why, and OneUptime keeps trying.
+- A cause on this server's side, such as port 80 that Let's Encrypt cannot reach, or Let's Encrypt out of reach from here: each order logs Let's Encrypt's reason beside the domain. Fix it, and OneUptime renews them by itself.
+
+A certificate a project uploaded is renewed by the project alone: it uploads the renewed one on its **Custom Domains** page.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs --services=app | grep "Cannot order cert for domain"
+echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
+```
+
+Read `npm run logs --services=worker` too when the `worker` containers run. Open port 80 of this server to the internet, and let it reach Let's Encrypt.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
+echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
+```
+
+Read `kubectl logs deploy/my-oneuptime-worker` too with `worker.enabled`. Let Let's Encrypt reach port 80 through your load balancer or ingress, and the pods reach Let's Encrypt.
+:::
+
 ## Settings, license and messaging
 
 ### Environment configuration
@@ -690,6 +741,45 @@ kubectl get deploy my-oneuptime-app -o yaml | grep -A 1 '<SETTING>'
 ```
 
 Fix the value in your Helm values, then run `helm upgrade`.
+:::
+
+### Startup migration
+
+Each time OneUptime starts, and in each migrate Job on Kubernetes, its startup migrations apply what the environment sets, such as the LLM provider of `GLOBAL_LLM_PROVIDER_*`. One that fails is skipped so that OneUptime still starts, and what it applies did not apply. Its error, on the **Migrations** page of OneUptime Health and in the log, names what to fix, most often a setting. The finding is gone once the migration runs without failing.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs --services=app | grep -A 5 "Startup Migration Failed"
+```
+
+Fix the setting in `config.env`, then run `npm start`: OneUptime runs its startup migrations as it starts.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -A 5 "Startup Migration Failed"
+kubectl rollout restart deployment/my-oneuptime-app
+```
+
+Fix the value in your Helm values and run `helm upgrade`, or, when no value changes, restart the app pods: each runs the startup migrations as it starts.
+:::
+
+### Two-factor authentication for master admins
+
+A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over. The finding names each master admin a password alone signs in. Each of them turns on two-factor authentication on their own profile in the Dashboard, as [Turn on two-factor authentication](/docs/introduction/your-account#احراز-هویت-دومرحلهای-را-روشن-کنید) shows. Master admins whose accounts single sign-on made are left out: their identity provider asks for the second factor.
+
+:::tabs
+@tab Docker Compose
+`npm run doctor` names the master admins a password alone still signs in. Run it again once they have turned two-factor authentication on:
+
+```bash
+npm run doctor
+```
+@tab Kubernetes
+`helm test` names the master admins a password alone still signs in. Run it again once they have turned two-factor authentication on:
+
+```bash
+helm test my-oneuptime --logs
+```
 :::
 
 ### Enterprise license
@@ -722,6 +812,54 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i -E 'whatsapp|telegram'
 ```
 :::
 
+### Custom channel
+
+Pages through one of the server's custom channels have not got through since the time the finding names. The channel's **Status**, on **Settings > Custom Channels** in the Admin Dashboard, says why: the status its service answered, or that the service did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. Fix the service, then select **Send test** there: the next page or test that gets through clears the finding. See [When a channel stops delivering](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering).
+
+To see whether OneUptime reaches the service, ask from OneUptime's own server. Any HTTP status, even an error status, means it does; otherwise the error says why not:
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/my-oneuptime-app -- node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+```
+:::
+
+### Slack and Microsoft Teams
+
+The Slack and Microsoft Teams apps' settings are the server's, so when one stops working, it stops in every project at once. Each finding says what is wrong, with its fix, and links its app's guide: [Slack](/docs/self-hosted/slack-integration#when-oneuptime-health-says-the-slack-app-does-not-work) or [Microsoft Teams](/docs/self-hosted/microsoft-teams-integration#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work). Copy the values again from your Slack app's page at api.slack.com, or from the app registration in the Azure portal, then set them:
+
+:::tabs
+@tab Docker Compose
+```ini title="config.env"
+SLACK_APP_CLIENT_ID=
+SLACK_APP_CLIENT_SECRET=
+SLACK_APP_SIGNING_SECRET=
+MICROSOFT_TEAMS_APP_CLIENT_ID=
+MICROSOFT_TEAMS_APP_CLIENT_SECRET=
+MICROSOFT_TEAMS_APP_TENANT_ID=
+```
+
+Then run `npm start`.
+@tab Kubernetes
+```yaml title="values.yaml"
+slackApp:
+  clientId:
+  clientSecret:
+  signingSecret:
+microsoftTeamsApp:
+  clientId:
+  clientSecret:
+  tenantId:
+```
+
+Then run `helm upgrade`.
+:::
+
 ## Checks that could not run
 
 OneUptime says when it could not read what it checks, rather than call it healthy: the clocks of its datastores, whether it refuses telemetry, or whether `ENCRYPTION_SECRET` is the key the database was encrypted with. The reason is in the app's log, on a line that names `AdminHealth`. Most often a datastore did not answer: fix that finding first. Then choose **Re-check**.
@@ -743,13 +881,26 @@ These findings link to the guide that covers them, for Docker Compose and Kubern
 
 | Finding | Guide |
 | --- | --- |
-| Database migrations failed or still running | [Run the migrations again](/docs/installation/upgrading#run-the-migrations-again) |
+| Database migrations failed or still running, and an upgrade that stopped | [Run the migrations again](/docs/installation/upgrading#run-the-migrations-again) |
 | Background jobs, queue workers, scheduled jobs and OneUptime's own checks | [When no server works the queues](/docs/self-hosted/architecture) |
+| Background jobs that keep failing | [When background jobs keep failing](/docs/self-hosted/architecture) |
+| Scheduled jobs that do not run, keep failing or are skipped | [When a scheduled job stops or keeps failing](/docs/self-hosted/architecture) |
+| Process restarts, memory, event loop and missing processes | [When a process keeps restarting](/docs/self-hosted/architecture) |
+| Mixed versions, settings that differ between pods, and a global probe's release | [When parts of OneUptime run different releases or settings](/docs/self-hosted/architecture) |
+| Global Runners | [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating) |
+| ClickHouse refused inserts, read-only tables, Keeper and distributed inserts | [When ClickHouse refuses telemetry](/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry) |
+| Telemetry past its retention | [Telemetry past its retention](/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention) |
+| ClickHouse disk forecast to fill | [When it fills](/docs/self-hosted/clickhouse-disk#when-it-fills) |
 | Heartbeat | [Watch OneUptime from outside](/docs/installation/docker-compose), on [Kubernetes](/docs/installation/kubernetes) |
 | Not receiving, and lost telemetry | [When OneUptime is not receiving data](/docs/monitor/when-oneuptime-is-not-receiving) |
 | Global probes behind, and probe scheduling | [A probe is behind](/docs/probe/custom-probe#پرابی-عقب-مانده-است) |
-| Address | [Turn on HTTPS](/docs/installation/self-hosting-guide#https-را-روشن-کنید) |
+| Address, and the certificate people get at it | [Turn on HTTPS](/docs/installation/self-hosting-guide#https-را-روشن-کنید) |
 | DNS and network | [Other outbound connections](/docs/self-hosted/private-network-access#سایر-اتصالهای-خروجی) |
 | Encryption secret | [When ENCRYPTION_SECRET does not match the database](/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database), and [Rotate ENCRYPTION_SECRET](/docs/self-hosted/secrets#rotate-encryption_secret) for the one OneUptime shipped |
+| Global probe registration | [REGISTER_PROBE_KEY](/docs/self-hosted/secrets#register_probe_key) |
+| Cluster key | [ONEUPTIME_SECRET](/docs/self-hosted/secrets#oneuptime_secret) |
+| Datastore passwords | [Datastore passwords](/docs/self-hosted/secrets#datastore-passwords) |
+| Incoming email | [Configure OneUptime](/docs/self-hosted/sendgrid-inbound-email#پیکربندی-oneuptime) |
+| Helm chart, on Kubernetes | [What the chart warns about](/docs/installation/kubernetes) |
 | Telemetry writes | [Settings whose default changed](/docs/installation/upgrading#settings-whose-default-changed) |
-| Version | [Upgrading](/docs/installation/upgrading) |
+| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading) |

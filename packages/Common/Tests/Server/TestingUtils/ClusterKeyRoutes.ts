@@ -210,15 +210,17 @@ export const CLUSTER_KEY_ROUTE_CALLERS: Array<ClusterKeyRouteCaller> = [
 /*
  * The installation's own tools that present the cluster key (#6826): scripts
  * an operator runs on the server, which read the key from the installation's
- * own configuration - config.env on a Docker Compose host, the app pod's
- * environment on Kubernetes - and ask the app at an address of that server
- * alone, never at HOST, so the key never leaves it. They call three routes:
- * the doctor's POST, the one `npm run backup` tells the server it ran with
- * (#7026), and the one the ingress's certificate fetch asks for the TLS
- * certificates nginx serves (#12140), at the app's address where the ingress
- * proxies to it. ClusterKeyGuard holds each to how it is listed here, and
- * fails on any other file outside the product's own code that names the
- * key's header.
+ * own configuration - config.env on a Docker Compose host, the app's
+ * container or pod's environment, the file ONEUPTIME_SECRET_FILE names - and
+ * ask the app at an address of that server alone, never at HOST, so the key
+ * never leaves it. They call three routes: the doctor's POST (`npm run
+ * doctor` at the ingress and inside the app's container, diagnose.sh inside
+ * the app pod, `helm test` at the release's own Service), the one `npm run
+ * backup` tells the server it ran with (#7026), and the one the ingress's
+ * certificate fetch asks for the TLS certificates nginx serves (#12140), at
+ * the app's address where the ingress proxies to it. ClusterKeyGuard holds
+ * each to how it is listed here, and fails on any other file outside the
+ * product's own code that names the key's header.
  */
 export interface ClusterKeyRouteToolCaller {
   route: {
@@ -269,12 +271,13 @@ export interface ClusterKeyRouteToolCaller {
    * so presenting it only earns an HTTP 401 that says nothing of why
    * (#7588). The request is made only in the branch where it is not:
    * `if (... && !<check>(<the key>))`. The scripts on a Docker Compose host
-   * share ReplacePlaceholderSecrets' isPlaceholderValue; diagnose.sh's pod
-   * script, which cannot import anything of the repository's, and the
-   * ingress's certificate fetch, which runs without Common, keep their own
-   * copy of EnvironmentConfig.isShippedSecretValue, declared as
-   * `checkDeclaration` says, and ClusterKeyGuard runs each copy and the
-   * original over the same values.
+   * share ReplacePlaceholderSecrets' isPlaceholderValue; the scripts that run
+   * inside the app's container or pod, or in helm test's pod, which cannot
+   * import anything of the repository's, and the ingress's certificate
+   * fetch, which runs without Common, keep their own copy of
+   * EnvironmentConfig.isShippedSecretValue, declared as `checkDeclaration`
+   * says, and ClusterKeyGuard runs each copy and the original over the same
+   * values.
    */
   check: "isPlaceholderValue" | "isShippedSecretValue";
   // The check's declaration in the script, when the script declares it itself.
@@ -328,6 +331,28 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       checkDeclaration:
         'const isShippedSecretValue = (value) => { const trimmed = String(value || "").trim(); return trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1; };',
     },
+    /*
+     * `helm test` (#12858): its pod, with the key the chart gives every pod,
+     * at the Service the test adds in front of the release's app pods
+     * (<release>-test-app, ONEUPTIME_TEST_APP_URL).
+     */
+    {
+      route: DOCTOR_ROUTE,
+      tool: "HelmChart/Public/oneuptime/files/helm-test.js",
+      script: null,
+      calls: "doctorUrl",
+      address: [
+        'const DOCTOR_PATH = "/api/admin/health/doctor";',
+        "const doctorUrl = `${settings.appUrl}${DOCTOR_PATH}`;",
+      ],
+      path: "/api/admin/health/doctor",
+      key: 'process.env.ONEUPTIME_SECRET || ""',
+      presents: "encodeURIComponent(secret)",
+      client: "fetch",
+      check: "isShippedSecretValue",
+      checkDeclaration:
+        'const isShippedSecretValue = (value) => { const trimmed = String(value || "").trim(); return ( trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1 ); };',
+    },
     // `npm run doctor`: the ingress on this host, with the key in its config.env.
     {
       route: DOCTOR_ROUTE,
@@ -351,6 +376,25 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
           'const ingressHost = ingress ? ingress.host : "localhost";',
         ],
       },
+    },
+    /*
+     * `npm run doctor` when OneUptime is not ready at the ingress (#12808):
+     * DoctorInContainers.js runs it inside the app's container, with the
+     * key the container runs with, at the port the app serves on there.
+     */
+    {
+      route: DOCTOR_ROUTE,
+      tool: "Scripts/Install/DoctorInAppContainer.js",
+      script: null,
+      calls: '"http://127.0.0.1:" + port + "/api/admin/health/doctor"',
+      address: ['const port = process.env.PORT || "3002";'],
+      path: "/api/admin/health/doctor",
+      key: 'process.env.ONEUPTIME_SECRET || ""',
+      presents: "encodeURIComponent(secret)",
+      client: "fetch",
+      check: "isShippedSecretValue",
+      checkDeclaration:
+        'const isShippedSecretValue = (value) => { const trimmed = String(value || "").trim(); return ( trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1 ); };',
     },
     /*
      * `npm run backup`: backup.sh, through WithConfig.sh, hands it
@@ -383,7 +427,8 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
     },
     /*
      * The ingress's certificate fetch (#12140): in the ingress's container,
-     * with the key it holds, at the app's address where nginx proxies to it,
+     * with the key it holds - in the file ONEUPTIME_SECRET_FILE names, when
+     * it is set (#12881) - at the app's address where nginx proxies to it,
      * for the TLS certificates nginx serves.
      */
     {
@@ -397,7 +442,7 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
         'const certificatesUrl = "http://" + appHost + ":" + appPort + "/api/ingress/certificates";',
       ],
       path: "/api/ingress/certificates",
-      key: 'process.env.ONEUPTIME_SECRET || ""',
+      key: 'keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || ""',
       presents: "encodeURIComponent(secret)",
       client: "fetch",
       body: "requestBody",

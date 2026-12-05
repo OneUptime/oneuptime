@@ -13,6 +13,7 @@ import Express, {
 import logger from "Common/Server/Utils/Logger";
 import Response from "Common/Server/Utils/Response";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import QueueJobFailuresHealthUtil from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import {
   attachProjectNames,
@@ -169,7 +170,16 @@ export async function getHealthSummary(): Promise<JSONObject> {
       withoutWorkersQueues++;
     } else if ((toNumberOrNull(queueObject["overdue"]) || 0) > 0) {
       overdueQueues++;
-    } else if (failed > 0) {
+    } else if (
+      /*
+       * Failing by its failures now, counted by job name (#12932): a
+       * failed job it keeps from last week does not make it red.
+       */
+      QueueJobFailuresHealthUtil.isQueueFailing({
+        recentFailures: queueObject["recentFailures"],
+        failedJobsKept: failed,
+      })
+    ) {
       failingQueues++;
     } else {
       healthyQueues++;

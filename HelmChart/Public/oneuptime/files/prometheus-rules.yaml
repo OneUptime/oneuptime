@@ -1,0 +1,144 @@
+# Alert rules on OneUptime's own metrics (#12831), for a Prometheus that
+# scrapes them. templates/metrics.yaml renders them in a PrometheusRule when
+# metrics.prometheusRule.enabled is true, with the placeholder each selector
+# starts with replaced by this release's namespace and metrics Services (see
+# oneuptime.metrics.ruleSelector), so that they never read another release's
+# metrics, or another application's metric of the same name.
+#
+# The metrics, and what each alert means, are described at
+# https://oneuptime.com/docs/self-hosted/monitor-oneuptime
+# The thresholds are a start: to change one, leave prometheusRule off and
+# load a copy of this file, with the selector filled in, into your own rules.
+groups:
+  - name: oneuptime
+    rules:
+      - alert: OneUptimeCriticalJobFailing
+        expr: |
+          sum by (namespace, messaging_operation_name) (
+            increase(worker_job_count_total{ONEUPTIME_METRICS_SELECTOR, messaging_destination_name="WorkerCritical", outcome=~"failure|timeout"}[15m])
+          ) >= 3
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: A job that on-call paging depends on keeps failing.
+          description: >-
+            {{ $labels.messaging_operation_name }}, on the WorkerCritical queue
+            that runs on-call paging, escalations, heartbeat, online-status and
+            SLA checks, failed or timed out {{ $value | humanize }} times in 15
+            minutes. Pages and incidents it handles may not go out. Its errors
+            are in the worker's logs, or in the critical workers' logs where
+            they take the queue.
+          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimecriticaljobfailing
+      - alert: OneUptimeCronFailing
+        expr: |
+          sum by (namespace, job, cron_job) (
+            increase(oneuptime_cron_run_count_total{ONEUPTIME_METRICS_SELECTOR, outcome="error"}[15m])
+          ) >= 3
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: A scheduled job keeps failing.
+          description: >-
+            {{ $labels.cron_job }}, in {{ $labels.job }}, failed
+            {{ $value | humanize }} times in 15 minutes. In a probe, these jobs
+            fetch the monitors it checks and report that it is alive. Its
+            errors are in that workload's logs.
+          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimecronfailing
+      - alert: OneUptimeQueueBacklogGrowing
+        expr: |
+          max by (namespace, messaging_destination_name) (
+            queue_size{ONEUPTIME_METRICS_SELECTOR, state="waiting"}
+          ) > 1000
+          and
+          (
+            max by (namespace, messaging_destination_name) (
+              queue_size{ONEUPTIME_METRICS_SELECTOR, state="waiting"}
+            )
+            -
+            max by (namespace, messaging_destination_name) (
+              queue_size{ONEUPTIME_METRICS_SELECTOR, state="waiting"} offset 30m
+            )
+          ) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: A queue's backlog keeps growing.
+          description: >-
+            The {{ $labels.messaging_destination_name }} queue holds
+            {{ $value | humanize }} waiting jobs, more than 30 minutes ago: the
+            workers take them more slowly than they come. Add worker replicas,
+            or look for a slow job in the worker's traces.
+          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimequeuebackloggrowing
+      - alert: OneUptimeEventLoopLagHigh
+        expr: |
+          max by (namespace, job, pod) (
+            process_runtime_nodejs_eventloop_lag{ONEUPTIME_METRICS_SELECTOR, quantile="p99"}
+          ) > 500
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: A OneUptime process is too busy to answer in time.
+          description: >-
+            The event loop of {{ $labels.pod }} waited {{ $value | humanize }}
+            ms (p99): every request, job and timer in that process waits as
+            long. A CPU limit that throttles the pod, or one long synchronous
+            task, does this.
+          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimeeventlooplaghigh
+      - alert: OneUptimeDatabaseConnectionsWaiting
+        expr: |
+          max by (namespace, job, pod, db_pool_role) (
+            db_client_connection_count{ONEUPTIME_METRICS_SELECTOR, state="pending"}
+          ) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Queries wait for a database connection.
+          description: >-
+            {{ $value | humanize }} queries in {{ $labels.pod }} wait for a
+            Postgres connection ({{ $labels.db_pool_role }} pool), and have
+            for 10 minutes: its pool is full. Look for slow queries, or raise
+            the pool's size within what Postgres allows.
+          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimedatabaseconnectionswaiting
+      - alert: OneUptimeServerErrors
+        expr: |
+          (
+            sum by (namespace, job) (
+              rate(http_server_request_count_total{ONEUPTIME_METRICS_SELECTOR, status_class="5xx"}[5m])
+            )
+            /
+            sum by (namespace, job) (
+              rate(http_server_request_count_total{ONEUPTIME_METRICS_SELECTOR}[5m])
+            )
+          ) > 0.05
+          and
+          sum by (namespace, job) (
+            rate(http_server_request_count_total{ONEUPTIME_METRICS_SELECTOR}[5m])
+          ) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: OneUptime answers many requests with a server error.
+          description: >-
+            {{ $value | humanizePercentage }} of the requests {{ $labels.job }}
+            answered in the last 5 minutes were 5xx errors. Their causes are
+            in its logs and traces.
+          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimeservererrors
+      - alert: OneUptimeMetricsDown
+        expr: |
+          up{ONEUPTIME_METRICS_SELECTOR} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Prometheus cannot scrape a OneUptime pod.
+          description: >-
+            {{ $labels.pod }} ({{ $labels.job }}) has not answered Prometheus
+            for 5 minutes: it is down, restarting, or not serving its metrics.
+            The other OneUptime alerts cannot see it meanwhile.
+          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimemetricsdown

@@ -87,6 +87,20 @@ Runnerهای سراسری Runnerهایی هستند که OneUptime برای هم
 
 برای خاموش کردن Runner سراسری همراه، `GLOBAL_RUNNER_REPLICAS=0` را در `config.env` مربوط به Docker Compose تنظیم کنید، یا `globalRunner.enabled` را در چارت Helm روی `false` بگذارید. بدون هیچ Runner سراسری، **رانبوک‌ها ← Runnerها** فقط Runnerهای خودتان را فهرست می‌کند و هر گام JavaScript و هر مخزن کد یکی از آن‌ها را انتخاب می‌کند.
 
+### When a global Runner stops heartbeating
+
+A global Runner has no owners to tell, so OneUptime tells the master admins when one stops heartbeating:
+
+- **OneUptime Health**, in the Admin Dashboard, names each global Runner that has not heartbeated for 5 minutes, and since when. While no other global Runner heartbeats, it is something to fix, since runbook steps that use global Runners wait and then fail. It is gone as soon as the Runner heartbeats again.
+- The **Outage Notifications** say when a global Runner goes offline, and once more when none is, as they do when email or the global probes stop. See [Be told when email or the probes stop](/docs/emails/email-providers#باخبر-شدن-وقتی-ایمیل-یا-پرابها-از-کار-میافتند).
+- The checklist at `/admin/setup` says whether a global Runner heartbeats, while there is one.
+
+A global Runner that never heartbeated is not said to be offline, since nobody has started it yet, and the minutes OneUptime itself was down are not counted. While Runbooks and Code are both switched off on the server, nothing is said of global Runners.
+
+To bring one back, start its container again on its host, and read its log for the reason. For the install's own, check the `global-runner` service in Docker Compose, or the `globalRunner` deployment in the Helm chart. Delete a global Runner you added that is gone for good on the **Global Runners** page.
+
+The **Global Runners** page also says each one's release under its status, and when it is older than the server's: pull its image again and restart it.
+
 ## پیش از شروع
 
 - **میزبانی با Docker** در زیرساخت شما که بتواند از راه HTTPS به URL مربوط به OneUptime شما و به سیستم‌هایی که گام‌هایتان رویشان کار می‌کنند برسد.
@@ -243,6 +257,8 @@ sequenceDiagram
 ### هیچ عاملی آنلاین نیست
 
 اگر Runner انتخاب‌شده هنگام اجرای گام آفلاین باشد، کار تا گذشتن claim timeout به‌صورت `Pending` منتظر می‌ماند و سپس گام با «No runbook agent picked up this step before the wait window expired.» شکست می‌خورد. صفحه **Runnerها** جایی است که پیش از اجرای جدی یک رانبوک پوشش را بررسی می‌کنید. گامی روی یک Runner سراسری به‌جای آن با «No global Runner picked up this step before the wait window expired.» شکست می‌خورد.
+
+So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
 
 ### محدودیت خروجی
 

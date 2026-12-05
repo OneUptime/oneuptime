@@ -197,10 +197,14 @@ export default class CustomDomainOrders {
         };
       },
       (err: unknown): CustomDomainVerificationResult => {
-        logger.error("Cannot order cert for domain: " + domain.fullDomain, {
-          fullDomain: domain.fullDomain,
-        } as LogAttributes);
-        logger.error(err, {
+        // The reason on the line (#12969); the stack only at debug.
+        logger.error(
+          `Cannot order cert for domain: ${domain.fullDomain}: ${err instanceof Error ? err.message : String(err)}`,
+          {
+            fullDomain: domain.fullDomain,
+          } as LogAttributes,
+        );
+        logger.debug(err, {
           fullDomain: domain.fullDomain,
         } as LogAttributes);
 
@@ -350,11 +354,17 @@ export default class CustomDomainOrders {
 
         await data.orderIfMissing(domain);
       } catch (err) {
-        // one domain whose order fails must not stop the rest.
-        logger.error("Cannot order cert for domain: " + domain.fullDomain, {
-          fullDomain: domain.fullDomain,
-        } as LogAttributes);
-        logger.error(err, {
+        /*
+         * one domain whose order fails must not stop the rest.
+         * The reason on the line (#12969); the stack only at debug.
+         */
+        logger.error(
+          `Cannot order cert for domain: ${domain.fullDomain}: ${err instanceof Error ? err.message : String(err)}`,
+          {
+            fullDomain: domain.fullDomain,
+          } as LogAttributes,
+        );
+        logger.debug(err, {
           fullDomain: domain.fullDomain,
         } as LogAttributes);
       }

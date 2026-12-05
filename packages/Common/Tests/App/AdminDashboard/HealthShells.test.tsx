@@ -363,6 +363,21 @@ const CAPACITY: JSONObject = {
   ],
 };
 
+// What GET /admin/health/job-failures answers when no job failed (#12932).
+const NO_FAILED_JOBS: JSONObject = {
+  isChecked: true,
+  checkedAt: "2026-12-04T12:40:30.000Z",
+  jobs: [],
+};
+
+const isJobFailuresRequest: (request: {
+  url: { toString: () => string };
+}) => boolean = (request: { url: { toString: () => string } }): boolean => {
+  return new URL(String(request.url)).pathname.endsWith(
+    "/admin/health/job-failures",
+  );
+};
+
 beforeEach(() => {
   billingEnabledForTest = false;
   enterpriseEditionForTest = false;
@@ -372,9 +387,18 @@ beforeEach(() => {
   }
 
   apiGet.mockReset();
-  apiGet.mockImplementation(async (): Promise<{ data: JSONObject }> => {
-    return { data: CAPACITY };
-  });
+  apiGet.mockImplementation(
+    async (request: {
+      url: { toString: () => string };
+    }): Promise<{ data: JSONObject }> => {
+      // No background job failed in the last hour (#12932).
+      if (isJobFailuresRequest(request)) {
+        return { data: NO_FAILED_JOBS };
+      }
+
+      return { data: CAPACITY };
+    },
+  );
 });
 
 afterEach(() => {
@@ -719,6 +743,11 @@ describe("Health > Overview (the landing page)", () => {
 
       for (const page of [
         PageMap.HEALTH_CAPACITY,
+        // The processes (#12763) and the versions (#12772): the side menu's too.
+        PageMap.HEALTH_PROCESSES,
+        PageMap.HEALTH_VERSIONS,
+        // Each scheduled job's last run (#12929): the side menu's too.
+        PageMap.HEALTH_SCHEDULED_JOBS,
         PageMap.HEALTH_INSTANCE_LOGS,
         PageMap.HEALTH_PROBES,
         PageMap.HEALTH_MIGRATIONS,
@@ -787,14 +816,15 @@ describe("Health > Overview (the landing page)", () => {
 
     await screen.findByTestId("enterprise-health-note");
     await waitFor(() => {
-      expect(apiGet).toHaveBeenCalledTimes(6);
+      expect(apiGet).toHaveBeenCalledTimes(7);
     });
 
     /*
      * What needs attention (#6826) and the Workers' record of it (#12786),
      * ClickHouse capacity, downtime and lost telemetry (#12761), where people
-     * sign in from, and what the last Network check found (#12778) - never
-     * a new one: only its button runs one.
+     * sign in from, what the last Network check found (#12778) - never
+     * a new one: only its button runs one - and the background jobs that
+     * failed (#12932).
      */
     const routes: Array<string> = apiGet.mock.calls
       .map((call: Array<unknown>): string => {
@@ -810,6 +840,7 @@ describe("Health > Overview (the landing page)", () => {
       "/admin/health/clickhouse-capacity",
       "/admin/health/doctor",
       "/admin/health/findings-history",
+      "/admin/health/job-failures",
       "/admin/health/network",
       "/admin/health/receiving",
       "/admin/health/visitor-addresses",
@@ -817,9 +848,21 @@ describe("Health > Overview (the landing page)", () => {
   });
 
   test("shows the capacity endpoint's error instead of numbers", async () => {
-    apiGet.mockImplementation(async (): Promise<never> => {
-      throw new Error("ClickHouse capacity is unavailable");
-    });
+    apiGet.mockImplementation(
+      async (request: {
+        url: { toString: () => string };
+      }): Promise<{ data: JSONObject }> => {
+        /*
+         * The background jobs that failed (#12932) are read: a card that
+         * failed its read would say the same error, below the capacity's.
+         */
+        if (isJobFailuresRequest(request)) {
+          return { data: NO_FAILED_JOBS };
+        }
+
+        throw new Error("ClickHouse capacity is unavailable");
+      },
+    );
 
     render(<HealthLanding />);
 
@@ -970,6 +1013,14 @@ describe("the landing page's findings", () => {
 
       if (doctor && url.includes(INSTALLATION_HEALTH_API_ROUTE)) {
         return new HTTPResponse<JSONObject>(200, doctor, {});
+      }
+
+      /*
+       * The landing page reads the background jobs that failed too
+       * (#12932): none did, so its card stays out of what is read here.
+       */
+      if (isJobFailuresRequest(data as { url: { toString: () => string } })) {
+        return { data: NO_FAILED_JOBS };
       }
 
       if (url.includes(VISITOR_ADDRESSES_API_ROUTE)) {

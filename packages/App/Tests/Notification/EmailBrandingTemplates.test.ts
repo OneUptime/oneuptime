@@ -74,6 +74,7 @@ const TEMPLATES_THAT_NAME_THE_PRODUCT: ReadonlyArray<string> = [
   "ProbeOffline",
   "RedisHealthWarning",
   "SecurityAdvisoryAffectsInstallation",
+  "ServedCertificateWarning",
   "SignupAccountReadyEmail",
   "SignupWelcomeEmail",
   "TwoFactorBackupCodeUsed",

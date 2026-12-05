@@ -37,7 +37,7 @@ RunCron(
       await new AuditLogExporter().exportAll();
     } catch (error) {
       logger.error(`${EXPORT_AUDIT_LOGS_JOB_NAME}: the run failed:`);
-      logger.error(error);
+      throw error;
     }
   },
 );

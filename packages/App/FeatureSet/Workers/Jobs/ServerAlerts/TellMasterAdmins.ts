@@ -22,6 +22,10 @@ import UserPushService from "Common/Server/Services/UserPushService";
 import UserService from "Common/Server/Services/UserService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import {
+  readClickhouseDisks,
+  readClickhouseDiskSettings,
+} from "Common/Server/Utils/InstanceHealth/InstanceCapacity";
+import {
   getQueueRedisInfoSnapshot,
   getRedisInfoSnapshot,
   RedisInfoSnapshot,
@@ -36,9 +40,13 @@ import ProbeAlarmLog, {
   ProbeAlarm,
 } from "Common/Server/Utils/Probe/ProbeAlarmLog";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
+import GlobalRunnerHeartbeatsReader from "Common/Server/Utils/Runner/GlobalRunnerHeartbeatsReader";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
+import CustomChannelHealthReader from "Common/Server/Utils/Notification/CustomChannelHealthReader";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import EmptyResponseData from "Common/Types/API/EmptyResponse";
+import { ServerAlertCustomChannelsSignal } from "Common/Types/CustomNotificationChannel/CustomChannelAlerts";
+import { CustomChannelHealthFact } from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
@@ -47,14 +55,22 @@ import Email from "Common/Types/Email";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import { InstallationHealthProbeBehind } from "Common/Types/InstallationHealth/InstallationHealth";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
+import GlobalRunnerHeartbeatsUtil, {
+  GlobalRunnersOutage,
+} from "Common/Types/Runner/GlobalRunnerHeartbeats";
 import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
 import PushDeviceType from "Common/Types/PushNotification/PushDeviceType";
 import PushNotificationMessage from "Common/Types/PushNotification/PushNotificationMessage";
+import {
+  InstanceCapacityClickhouseDiskReading,
+  InstanceCapacityClickhouseDiskSettings,
+} from "Common/Types/InstanceCapacity/InstanceCapacity";
 import ServerAlertsUtil, {
   ServerAlertBackgroundWorkSignal,
   ServerAlertChannel,
   ServerAlertClickhouseBackpressureSignal,
+  ServerAlertClickhouseDiskSignal,
   ServerAlertClusterSignals,
   ServerAlertMessage,
   ServerAlertPlan,
@@ -95,6 +111,10 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  * writes to Valkey (ProbeSchedulingFleetMetrics.readWorkRefusals): the
  * episode of each replica's refusal alarm (#11321). With Valkey unreadable
  * nothing is said of them this time.
+ *
+ * How the custom notification channels' pages go (#12943) is read as
+ * OneUptime Health reads it (CustomChannelHealthReader): a channel that is
+ * on and failing is told, and all of them delivering again.
  *
  * While one has been behind for minutes, every run also raises an alarm in
  * the server log (GlobalProbesBehind.getAlarmText, ProbeAlarmLog): an error
@@ -506,6 +526,84 @@ const readClickhouseBackpressure: () => Promise<ServerAlertClickhouseBackpressur
     }
   };
 
+/*
+ * The custom notification channels that are on, and how their pages go
+ * (#12943), or null when custom channels are not active or could not be
+ * read: nothing is said of them this time.
+ */
+const readCustomChannels: () => Promise<ServerAlertCustomChannelsSignal | null> =
+  async (): Promise<ServerAlertCustomChannelsSignal | null> => {
+    try {
+      const channels: Array<CustomChannelHealthFact> | null =
+        await CustomChannelHealthReader.readChannelsThatAreOn();
+
+      return channels ? { channels: channels } : null;
+    } catch (err) {
+      logger.warn(
+        "Could not read how the custom channels' pages go; master admins are told nothing of them this time.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  };
+
+/*
+ * The global Runners marked offline (#12963), from the marks Workers
+ * Runner:UpdateLiveStatus keeps on them (GlobalRunnerHeartbeats.getOutage):
+ * a mark holds for minutes, so a look every five never misses a Runner that
+ * stopped for six, and none is made in the grace after OneUptime's own
+ * downtime. Null - nothing said of them - when PostgreSQL cannot be read,
+ * no global Runner ever heartbeated, or no Runner work runs on the server.
+ */
+export const readGlobalRunnersOutage: () => Promise<GlobalRunnersOutage | null> =
+  async (): Promise<GlobalRunnersOutage | null> => {
+    try {
+      if (!PostgresAppInstance.isConnected()) {
+        return null;
+      }
+
+      return GlobalRunnerHeartbeatsUtil.getOutage(
+        (await GlobalRunnerHeartbeatsReader.read()).runners,
+      );
+    } catch (err) {
+      logger.warn(
+        "Could not read the global Runners; master admins are told nothing of them this time.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  };
+
+/*
+ * ClickHouse's fullest disk against its critical line (#12783), or null
+ * when its disks could not be read or its notification is turned off on
+ * the ClickHouse page: a ClickHouse that does not answer never looks like
+ * one with room.
+ */
+const readClickhouseDisk: () => Promise<ServerAlertClickhouseDiskSignal | null> =
+  async (): Promise<ServerAlertClickhouseDiskSignal | null> => {
+    try {
+      const [disks, diskSettings]: [
+        Array<InstanceCapacityClickhouseDiskReading> | null,
+        InstanceCapacityClickhouseDiskSettings,
+      ] = await Promise.all([
+        readClickhouseDisks(),
+        readClickhouseDiskSettings(),
+      ]);
+
+      return ServerAlertsUtil.evaluateClickhouseDisk({
+        disks: disks,
+        settings: diskSettings,
+      });
+    } catch (err) {
+      logger.warn(
+        "Could not read ClickHouse's disks; master admins are told nothing of them this time.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  };
+
 export const tellMasterAdmins: (options?: {
   now?: Date;
   senders?: ServerAlertSenders;
@@ -562,16 +660,22 @@ export const tellMasterAdmins: (options?: {
       valkeyPressure,
       postgresConnections,
       clickhouseBackpressure,
+      customChannels,
+      clickhouseDisk,
     ]: [
       ServerAlertBackgroundWorkSignal | null,
       ServerAlertValkeySignal | null,
       ServerAlertPostgresConnectionsSignal | null,
       ServerAlertClickhouseBackpressureSignal | null,
+      ServerAlertCustomChannelsSignal | null,
+      ServerAlertClickhouseDiskSignal | null,
     ] = await Promise.all([
       readBackgroundWork(),
       readValkeyPressure(),
       readPostgresConnections(),
       readClickhouseBackpressure(),
+      readCustomChannels(),
+      readClickhouseDisk(),
     ]);
 
     clusterSignals = {
@@ -579,7 +683,12 @@ export const tellMasterAdmins: (options?: {
       valkeyPressure,
       postgresConnections,
       clickhouseBackpressure,
+      customChannels,
+      clickhouseDisk,
     };
+
+    // A global Runner offline (#12963).
+    clusterSignals.globalRunners = await readGlobalRunnersOutage();
   }
 
   const plan: ServerAlertPlan = ServerAlertsUtil.plan({

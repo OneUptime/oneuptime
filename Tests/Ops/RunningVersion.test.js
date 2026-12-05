@@ -197,6 +197,33 @@ describe("the app container", () => {
     );
   });
 
+  test("with docker-compose.override.yml beside a COMPOSE_FILE that leaves it out, Compose is asked with it last, as npm start hands it (#12841)", () => {
+    return inScratch(
+      "COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml\n",
+      async (directory) => {
+        fs.writeFileSync(
+          path.join(directory, "docker-compose.override.yml"),
+          "services: {}\n",
+        );
+        const docker = fakeDocker({
+          ids: ["0123456789ab"],
+          containers: [container("18.3.0")],
+        });
+
+        await readRunningVersion({
+          cwd: directory,
+          env: { PATH: "/usr/bin" },
+          runCommand: docker.runCommand,
+          request: noServer,
+        });
+
+        expect(docker.calls[0].env.COMPOSE_FILE).toBe(
+          "docker-compose.yml:docker-compose.low-ram.yml:docker-compose.override.yml",
+        );
+      },
+    );
+  });
+
   test("a running container counts over a stopped one, and the oldest release of those running", () => {
     const docker = fakeDocker({
       ids: ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"],
