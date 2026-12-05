@@ -31,7 +31,7 @@ sequenceDiagram
 
 - **OneUptime Cloud에서는 Growth 요금제.** 프로브를 만들려면 필요합니다. 자체 호스팅 설치에는 요금제 제한이 없습니다.
 - **프로브를 만들 권한.** 프로젝트 소유자, 프로젝트 관리자, 프로젝트 구성원에게 있으며, 역할이 프로브 생성을 허용하는 사람에게도 있습니다.
-- **모니터링할 네트워크 안의 머신.** Docker, Docker Compose 또는 Kubernetes, 프로브가 확인할 서비스까지의 경로, 그리고 `ONEUPTIME_URL`(으)로 나가는 HTTPS가 필요합니다.
+- **모니터링할 네트워크 안의 머신.** Docker, Docker Compose 또는 Kubernetes, 프로브가 확인할 서비스까지의 경로, 그리고 `ONEUPTIME_URL`(으)로 나가는 HTTPS가 필요합니다. Outbound HTTPS to the internet is optional: see [When a probe loses its internet access](#when-a-probe-loses-its-internet-access).
 
 ## 프로브 설치
 
@@ -405,6 +405,7 @@ Docker Engine 27 이상은 네트워크에 쓸 IPv6 서브넷을 고르고, 프�
 | `PROBE_CRL_CACHE_MAX_MB` | `64` | 이 프로브가 인증서 폐기 목록(CRL)을 보관하는 메모리(메가바이트), 최소 1. 각 CRL은 발급 기관의 다음 업데이트까지, 최대 1시간 동안 보관되며, 그 후에는 변경된 경우에만 다시 다운로드됩니다. 모니터가 사용하는 CRL이 다 들어가지 않으면 프로브는 그중 일부를 기한 전에 다운로드하고, 한 시간에 최대 한 번 경고를 로그에 남깁니다. |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | 프로브가 한 번에 폴링하는 네트워크 장치의 수. 많은 장치를 폴링하는 프로브라면 값을 높이세요. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | 실패한 네트워크 모니터 확인 후 프로브가 동시에 실행하는 트레이스루트의 최대 수, 1에서 64까지. |
+| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Set to `false` to report every failed check of a public address while the probe has lost the internet access it had, instead of holding its result until the probe is back. See [When a probe loses its internet access](#when-a-probe-loses-its-internet-access). |
 
 합성 모니터가 실행되는 한도(동시에 실행되는 수, 메모리, 디스크)는 [합성 모니터](/docs/monitor/synthetic-monitor) 페이지에 있습니다.
 
@@ -529,6 +530,17 @@ OneUptime이 프로브에 작업을 넘기지 않아 프로브가 지연될 수�
 - 디바이스 일부를 다른 프로브로 옮기세요.
 
 디바이스 폴링이 지연되는 동안 프로브 페이지에는 1분에 폴링하는 디바이스 수, 각 디바이스를 설정한 빈도로 폴링하는 데 필요한 수, 그리고 밀리지 않으려면 `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` 값을 얼마로 설정하고 복사본을 몇 개 실행해야 하는지가 표시됩니다. 소유자에게 가는 알림에도 같은 내용이 적혀 있습니다. 자체 호스팅 OneUptime이 직접 실행하는 프로브는 관리자 대시보드의 OneUptime 상태에 무엇을 설정해야 하는지가 표시됩니다.
+
+### When a probe loses its internet access
+
+A probe that reaches the internet checks that it still does when it starts and every ten minutes: it asks google.com, facebook.com, microsoft.com, youtube.com and apple.com over HTTPS, through its proxy settings. When it reached one of them and now reaches none, it has lost its way out (a firewall or proxy change, a DNS resolver failing on its host, a NAT gateway outage), and every check of a public address fails with it. The probe then:
+
+- logs one line saying so, and reports when and why with its check-ins: OneUptime Health in the Admin Dashboard names it, and a custom probe's page says so under **Internet Access**;
+- holds the results of its failed checks of public addresses until it reaches the sites again, as OneUptime Cloud's probes do, so their monitors keep their status instead of all going down at once. A failed check asks the sites again, so holding starts with the first one. Checks of private addresses (RFC 1918, CGNAT and IPv6 unique-local addresses, single-label names, names ending in `.local` or `.internal`, and names that resolve to such addresses) are still reported, and so is every Test Monitor run.
+
+Set `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` to report every failed check as it is. A probe that has not reached any of these sites since it started, such as one in an air-gapped network, never holds a result: it reports every check as it always did.
+
+When more than one probe checks the same monitors, OneUptime also names a probe that fails what the others pass: more than 80% of its checks of at least 10 monitors that another probe saw up in the last 10 minutes. OneUptime Health says so, and a custom probe's page under **Other Probes**.
 
 ### 그 밖의 문제
 

@@ -31,7 +31,7 @@ sequenceDiagram
 
 - **Growth-planen, på OneUptime Cloud.** Den krävs för att skapa en sond. En självhostad installation har inga plangränser.
 - **Behörighet att skapa sonder.** Projektägare, Projektadministratörer och Projektmedlemmar har den, och det har även alla vars roll tillåter att skapa sonder.
-- **En maskin i nätverket du vill övervaka.** Den behöver Docker, Docker Compose eller Kubernetes, en väg till tjänsterna som sonden ska kontrollera och utgående HTTPS till `ONEUPTIME_URL`.
+- **En maskin i nätverket du vill övervaka.** Den behöver Docker, Docker Compose eller Kubernetes, en väg till tjänsterna som sonden ska kontrollera och utgående HTTPS till `ONEUPTIME_URL`. Outbound HTTPS to the internet is optional: see [When a probe loses its internet access](#when-a-probe-loses-its-internet-access).
 
 ## Installera en sond
 
@@ -405,6 +405,7 @@ Sonden läser sina inställningar från sin miljö när den startar: ändra en o
 | `PROBE_CRL_CACHE_MAX_MB` | `64` | Minne, i megabyte, som den här sonden håller listor över återkallade certifikat (CRL:er) i, minst 1. Varje CRL behålls till utfärdarens nästa uppdatering, högst en timme, och laddas sedan ned igen bara om den har ändrats. Om de CRL:er dina monitorer använder inte får plats laddar sonden ned några av dem innan det är dags och loggar en varning högst en gång i timmen. |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Hur många nätverksenheter sonden pollar samtidigt. Höj den för en sond som pollar många enheter. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Maximalt antal traceroutes som sonden kör samtidigt efter misslyckade nätverksmonitorkontroller, från 1 till 64. |
+| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Set to `false` to report every failed check of a public address while the probe has lost the internet access it had, instead of holding its result until the probe is back. See [When a probe loses its internet access](#when-a-probe-loses-its-internet-access). |
 
 Gränserna som en syntetisk monitor körs inom (hur många samtidigt, deras minne och deras disk) finns på sidan [Syntetisk övervakning](/docs/monitor/synthetic-monitor).
 
@@ -529,6 +530,17 @@ En sond avfrågar upp till `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` nätverksenhe
 - Flytta några av dess enheter till en annan sond.
 
 Medan den ligger efter med sina enheter säger dess sida hur många den avfrågar per minut, hur många den behöver avfråga för att avfråga varje enhet så ofta som inställt, och vad `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` ska sättas till på hur många kopior för att hinna med. Aviseringen som dess ägare får säger detsamma. För de sonder som en självhostad OneUptime själv kör säger OneUptime-hälsa i Administratörspanelen vad som ska ställas in.
+
+### When a probe loses its internet access
+
+A probe that reaches the internet checks that it still does when it starts and every ten minutes: it asks google.com, facebook.com, microsoft.com, youtube.com and apple.com over HTTPS, through its proxy settings. When it reached one of them and now reaches none, it has lost its way out (a firewall or proxy change, a DNS resolver failing on its host, a NAT gateway outage), and every check of a public address fails with it. The probe then:
+
+- logs one line saying so, and reports when and why with its check-ins: OneUptime Health in the Admin Dashboard names it, and a custom probe's page says so under **Internet Access**;
+- holds the results of its failed checks of public addresses until it reaches the sites again, as OneUptime Cloud's probes do, so their monitors keep their status instead of all going down at once. A failed check asks the sites again, so holding starts with the first one. Checks of private addresses (RFC 1918, CGNAT and IPv6 unique-local addresses, single-label names, names ending in `.local` or `.internal`, and names that resolve to such addresses) are still reported, and so is every Test Monitor run.
+
+Set `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` to report every failed check as it is. A probe that has not reached any of these sites since it started, such as one in an air-gapped network, never holds a result: it reports every check as it always did.
+
+When more than one probe checks the same monitors, OneUptime also names a probe that fails what the others pass: more than 80% of its checks of at least 10 monitors that another probe saw up in the last 10 minutes. OneUptime Health says so, and a custom probe's page under **Other Probes**.
 
 ### Andra problem
 

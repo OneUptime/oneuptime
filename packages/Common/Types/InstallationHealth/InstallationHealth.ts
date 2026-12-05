@@ -32,6 +32,13 @@ import {
   ProbeReplicaIssueKind,
   readProbeConfigEnvPrefix,
 } from "../Probe/ProbeReplicaDiagnostics";
+import { ProbeDisagreement } from "../Probe/ProbeDisagreement";
+import ProbeEgressUtil, {
+  PROBE_EGRESS_LOST_NOT_HOLDING_WORDS,
+  PROBE_EGRESS_UNKNOWN_ERROR,
+  ProbeEgress,
+  ProbeEgressLoss,
+} from "../Probe/ProbeEgress";
 import ProbeClockSkewUtil, {
   PROBE_CLOCK_SKEW_AHEAD_WORDS,
   ProbeClockSkewVerdict,
@@ -331,6 +338,16 @@ export enum InstallationHealthFindingId {
    * checked in (#12967, ProbeClockSkew): one finding a probe.
    */
   ProbeClockSkew = "probe-clock-skew",
+  /*
+   * A probe that reached the internet and lost it (#12957, ProbeEgress):
+   * one finding a probe.
+   */
+  ProbeEgressLost = "probe-egress-lost",
+  /*
+   * A probe that failed most of its checks of monitors another probe saw
+   * up in the last ten minutes (#12957, ProbeDisagreement): one a probe.
+   */
+  ProbeDisagreement = "probe-disagreement",
   SharedVisitorAddresses = "shared-visitor-addresses",
   /*
    * The Admin Dashboard opened at another address than HTTP_PROTOCOL://HOST
@@ -1266,6 +1283,28 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey("Turn on NTP (chrony, systemd-timesyncd) on its host."),
   },
+  /*
+   * Its words say it holds the results of public addresses;
+   * PROBE_EGRESS_LOST_NOT_HOLDING_WORDS, that it does not.
+   */
+  [InstallationHealthFindingId.ProbeEgressLost]: {
+    title: translationKey("Probe internet access"),
+    words: translationKey(
+      "Probe {{probe}} lost its internet access at {{time}} ({{error}}). Until it is back, it holds the results of failed checks of public addresses, so their monitors keep their status: {{monitors}} so far.",
+    ),
+    fix: translationKey(
+      "Restore the probe's way out to the internet: its firewall rules, proxy (HTTP_PROXY, HTTPS_PROXY), DNS resolver and NAT gateway. Its checks of private addresses are still judged.",
+    ),
+  },
+  [InstallationHealthFindingId.ProbeDisagreement]: {
+    title: translationKey("Probe agreement"),
+    words: translationKey(
+      "Probe {{probe}} failed {{percent}}% of its checks of {{monitors}} in the last 10 minutes while other probes saw the same monitors up.",
+    ),
+    fix: translationKey(
+      "Compare what this probe can reach with what the other probes can: its firewall rules, proxy, DNS resolver and routes to those monitors' addresses.",
+    ),
+  },
   [InstallationHealthFindingId.SharedVisitorAddresses]: {
     title: translationKey("Shared visitor address"),
     words: translationKey(
@@ -1628,6 +1667,12 @@ export const INSTALLATION_HEALTH_BEHIND_BY: Readonly<
 export const INSTALLATION_HEALTH_PROBES: InstallationHealthPluralWords = {
   one: translationKey("{{count}} probe"),
   other: translationKey("{{count}} probes"),
+};
+
+// How many monitors a probe holds, or fails while others pass (#12957).
+export const INSTALLATION_HEALTH_MONITORS: InstallationHealthPluralWords = {
+  one: translationKey("{{count}} monitor"),
+  other: translationKey("{{count}} monitors"),
 };
 
 /*
@@ -3499,6 +3544,86 @@ export default class InstallationHealthUtil {
                 ...(amount.unit === "second"
                   ? CLOCK_SKEW_SECONDS
                   : INSTALLATION_HEALTH_BEHIND_BY[amount.unit]),
+              },
+            },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
+          }),
+        );
+      }
+
+      /*
+       * The internet access it had and lost (#12957, ProbeEgress): when,
+       * why, and the monitors of public addresses it holds meanwhile. Never
+       * a probe that did not reach the internet since it started.
+       */
+      const egressLoss: ProbeEgressLoss | null = ProbeEgressUtil.getLoss(
+        replicas.map(
+          (replica: ProbeReplicaDiagnostics): ProbeEgress | undefined => {
+            return replica.egress;
+          },
+        ),
+      );
+
+      if (egressLoss) {
+        const words: { title: string; words: string; fix: string } =
+          INSTALLATION_HEALTH_WORDS[
+            InstallationHealthFindingId.ProbeEgressLost
+          ];
+
+        findings.push(
+          InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.ProbeEgressLost}-${probeEntry.probeId}`,
+            level: InstallationHealthLevel.Fix,
+            title: words.title,
+            words: egressLoss.holdsResults
+              ? words.words
+              : PROBE_EGRESS_LOST_NOT_HOLDING_WORDS,
+            fix: words.fix,
+            values: {
+              probe: probeName,
+              error: egressLoss.error || PROBE_EGRESS_UNKNOWN_ERROR,
+            },
+            ...(egressLoss.holdsResults
+              ? {
+                  plurals: {
+                    monitors: {
+                      count: egressLoss.heldMonitorCount,
+                      ...INSTALLATION_HEALTH_MONITORS,
+                    },
+                  },
+                }
+              : {}),
+            times: { time: egressLoss.lostAt },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
+          }),
+        );
+      }
+
+      // Most of its checks failed while other probes saw them up (#12957).
+      const disagreement: ProbeDisagreement | undefined =
+        probeEntry.disagreement;
+
+      if (disagreement) {
+        const words: { title: string; words: string; fix: string } =
+          INSTALLATION_HEALTH_WORDS[
+            InstallationHealthFindingId.ProbeDisagreement
+          ];
+
+        findings.push(
+          InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.ProbeDisagreement}-${probeEntry.probeId}`,
+            level: InstallationHealthLevel.Warn,
+            title: words.title,
+            words: words.words,
+            fix: words.fix,
+            values: {
+              probe: probeName,
+              percent: String(disagreement.failedPercent),
+            },
+            plurals: {
+              monitors: {
+                count: disagreement.monitorCount,
+                ...INSTALLATION_HEALTH_MONITORS,
               },
             },
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,

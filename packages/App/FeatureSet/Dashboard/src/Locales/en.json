@@ -69173,5 +69173,18 @@
   "{{stage}} failed": "{{stage}} failed",
   "{{stage}} not attempted": "{{stage}} not attempted",
   "{{stage}} passed": "{{stage}} passed",
-  "What this probe found when it last tested itself, and what to do about any check that fails.": "What this probe found when it last tested itself, and what to do about any check that fails."
+  "What this probe found when it last tested itself, and what to do about any check that fails.": "What this probe found when it last tested itself, and what to do about any check that fails.",
+  "Compare what this probe can reach with what the other probes can: its firewall rules, proxy, DNS resolver and routes to those monitors' addresses.": "Compare what this probe can reach with what the other probes can: its firewall rules, proxy, DNS resolver and routes to those monitors' addresses.",
+  "Disagree": "Disagree",
+  "Internet Access": "Internet Access",
+  "Its checks of public addresses fail until it is back, and their monitors read as down (PROBE_HOLD_RESULTS_WHEN_OFFLINE=false).": "Its checks of public addresses fail until it is back, and their monitors read as down (PROBE_HOLD_RESULTS_WHEN_OFFLINE=false).",
+  "Lost at {{time}}: {{error}}": "Lost at {{time}}: {{error}}",
+  "Not Reached": "Not Reached",
+  "Other Probes": "Other Probes",
+  "Restore the probe's way out to the internet: its firewall rules, proxy (HTTP_PROXY, HTTPS_PROXY), DNS resolver and NAT gateway.": "Restore the probe's way out to the internet: its firewall rules, proxy (HTTP_PROXY, HTTPS_PROXY), DNS resolver and NAT gateway.",
+  "This probe failed {{percent}}% of its checks of {{count}} monitors in the last 10 minutes while other probes saw the same monitors up.": "This probe failed {{percent}}% of its checks of {{count}} monitors in the last 10 minutes while other probes saw the same monitors up.",
+  "This probe failed {{percent}}% of its checks of {{count}} monitors in the last 10 minutes while other probes saw the same monitors up._one": "This probe failed {{percent}}% of its checks of {{count}} monitor in the last 10 minutes while other probes saw the same monitors up.",
+  "This probe has not reached the internet since it started, so it reports every failed check as it is, as an air-gapped probe should.": "This probe has not reached the internet since it started, so it reports every failed check as it is, as an air-gapped probe should.",
+  "Until it is back, it holds the results of failed checks of public addresses, so their monitors keep their status: {{count}} monitors so far. Its checks of private addresses are still judged.": "Until it is back, it holds the results of failed checks of public addresses, so their monitors keep their status: {{count}} monitors so far. Its checks of private addresses are still judged.",
+  "Until it is back, it holds the results of failed checks of public addresses, so their monitors keep their status: {{count}} monitors so far. Its checks of private addresses are still judged._one": "Until it is back, it holds the results of failed checks of public addresses, so their monitors keep their status: {{count}} monitor so far. Its checks of private addresses are still judged."
 }

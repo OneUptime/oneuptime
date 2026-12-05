@@ -52,6 +52,8 @@ import ObjectID from "../../Types/ObjectID";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import CommonAPI from "./CommonAPI";
 import ProbeReplicaDiagnosticsStore from "../Utils/Probe/ProbeReplicaDiagnosticsStore";
+import ProbeAgreementStore from "../Utils/Probe/ProbeAgreementStore";
+import { ProbeDisagreement } from "../../Types/Probe/ProbeDisagreement";
 import { ProbeReplicaDiagnostics } from "../../Types/Probe/ProbeReplicaDiagnostics";
 import ProbeSelfChecksUtil, {
   PROBE_SELF_CHECKS_ROUTE,
@@ -389,12 +391,18 @@ export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
             await ProbeReplicaDiagnosticsStore.getProbeReplicaDiagnostics(
               probeId,
             );
+          // Whether it fails what the other probes pass (#12957).
+          const disagreement: ProbeDisagreement | null =
+            await ProbeAgreementStore.getDisagreement(probeId.toString());
 
           return Response.sendJsonObjectResponse(
             req,
             res,
             ProbeSelfChecksUtil.toJSON(
-              ProbeSelfChecksUtil.fromReplicaDiagnostics(replicas),
+              ProbeSelfChecksUtil.fromReplicaDiagnostics(
+                replicas,
+                disagreement,
+              ),
             ),
           );
         } catch (err) {

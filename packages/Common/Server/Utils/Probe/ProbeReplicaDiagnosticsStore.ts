@@ -2,6 +2,8 @@ import Redis, { ClientType } from "../../Infrastructure/Redis";
 import logger from "../Logger";
 import ObjectID from "../../../Types/ObjectID";
 import ProbeClockSkewUtil from "../../../Types/Probe/ProbeClockSkew";
+import { ProbeDisagreement } from "../../../Types/Probe/ProbeDisagreement";
+import ProbeAgreementStore from "./ProbeAgreementStore";
 import {
   PROBE_REPLICA_DIAGNOSTICS_MAX_REPLICAS_PER_PROBE,
   PROBE_REPLICA_DIAGNOSTICS_TTL_SECONDS,
@@ -324,12 +326,16 @@ export default class ProbeReplicaDiagnosticsStore {
               );
             const evaluation: ProbeReplicaEvaluation =
               evaluateProbeReplicaDiagnostics(replicas);
+            // Whether it fails what the other probes pass (#12957).
+            const disagreement: ProbeDisagreement | null =
+              await ProbeAgreementStore.getDisagreement(probeIdStr, now);
 
             return {
               probeId: probeIdStr,
               probeName: probe.name?.trim() || probeIdStr,
               replicas,
               evaluation,
+              ...(disagreement ? { disagreement: disagreement } : {}),
             };
           },
         ),

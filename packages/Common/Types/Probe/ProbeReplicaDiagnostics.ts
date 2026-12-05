@@ -8,6 +8,8 @@
  */
 
 import ProbeClockSkewUtil from "./ProbeClockSkew";
+import { ProbeDisagreement } from "./ProbeDisagreement";
+import ProbeEgressUtil, { ProbeEgress } from "./ProbeEgress";
 import {
   ProbeHelmDeployment,
   isSameProbeHelmDeployment,
@@ -131,6 +133,12 @@ export interface ProbeReplicaDiagnostics {
   playwrightReady: boolean;
   playwrightError: string | null;
   devShmFreeBytes: number | null;
+  /*
+   * Whether it reaches the internet, and since when it has not (#12957,
+   * ProbeEgress). Left out by a replica that has not asked yet, and by a
+   * probe from before it was reported.
+   */
+  egress?: ProbeEgress | undefined;
 }
 
 export enum ProbeReplicaIssueKind {
@@ -168,6 +176,11 @@ export interface ProbeFleetProbeDiagnostics {
   probeName: string;
   replicas: Array<ProbeReplicaDiagnostics>;
   evaluation: ProbeReplicaEvaluation;
+  /*
+   * When it failed most of its checks of monitors another probe saw up in
+   * the last ten minutes (#12957, ProbeAgreementStore); left out otherwise.
+   */
+  disagreement?: ProbeDisagreement | undefined;
 }
 
 export interface ProbeFleetDiagnosticsSummary {
@@ -327,6 +340,7 @@ export function parseProbeReplicaDiagnostics(
   const clockSkewMs: number | null = ProbeClockSkewUtil.readSkewMs(
     record["clockSkewMs"],
   );
+  const egress: ProbeEgress | null = ProbeEgressUtil.read(record["egress"]);
 
   return {
     instanceId,
@@ -399,6 +413,7 @@ export function parseProbeReplicaDiagnostics(
     playwrightReady,
     playwrightError,
     devShmFreeBytes: readNullableNonNegativeInteger(record["devShmFreeBytes"]),
+    ...(egress ? { egress: egress } : {}),
   };
 }
 

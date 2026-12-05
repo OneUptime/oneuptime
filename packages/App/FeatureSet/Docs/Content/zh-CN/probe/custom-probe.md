@@ -31,7 +31,7 @@ sequenceDiagram
 
 - **在 OneUptime Cloud 上需要 Growth 套餐。** 创建探测器需要它。自托管安装没有套餐限制。
 - **创建探测器的权限。** 项目所有者、项目管理员和项目成员拥有此权限，角色允许创建探测器的任何人也有。
-- **要监控的网络中的一台机器。** 它需要 Docker、Docker Compose 或 Kubernetes，一条通往探测器要检查的服务的路由，以及到 `ONEUPTIME_URL` 的出站 HTTPS。
+- **要监控的网络中的一台机器。** 它需要 Docker、Docker Compose 或 Kubernetes，一条通往探测器要检查的服务的路由，以及到 `ONEUPTIME_URL` 的出站 HTTPS。 Outbound HTTPS to the internet is optional: see [When a probe loses its internet access](#when-a-probe-loses-its-internet-access).
 
 ## 安装探测器
 
@@ -405,6 +405,7 @@ Docker Engine 27 及更高版本会为该网络选择一个 IPv6 子网，并把
 | `PROBE_CRL_CACHE_MAX_MB` | `64` | 此探测器保存证书吊销列表（CRL）所用的内存，单位为 MB，最小值为 1。每个 CRL 会保存到其颁发机构的下一次更新，最长 1 小时，之后只有在它有变化时才会重新下载。如果你的监视器使用的 CRL 放不下，探测器会提前重新下载其中一些，并且每小时最多记录一次警告日志。 |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | 探测器同时轮询的网络设备数量。轮询设备很多的探测器可以调高它。 |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | 探测器在网络监视器检查失败后同时运行路由追踪的最大数量，范围为 1 到 64。 |
+| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Set to `false` to report every failed check of a public address while the probe has lost the internet access it had, instead of holding its result until the probe is back. See [When a probe loses its internet access](#when-a-probe-loses-its-internet-access). |
 
 合成监视器运行时的限制（同时运行的数量、内存和磁盘）见 [合成监控](/docs/monitor/synthetic-monitor) 页面。
 
@@ -529,6 +530,17 @@ Every probe prints one JSON block at boot with the OneUptime URL it is using, it
 - 把它的一部分设备移到另一个探测器。
 
 在它的设备轮询滞后期间，它的页面会显示它每分钟轮询多少台设备、要按设置的频率轮询每台设备需要轮询多少台，以及要跟上进度应把 `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` 设为多少、运行多少个副本。它的所有者收到的通知也会说明同样的内容。对于自托管 OneUptime 自己运行的探测器，管理员仪表板中的 OneUptime 健康状况会说明应设置什么。
+
+### When a probe loses its internet access
+
+A probe that reaches the internet checks that it still does when it starts and every ten minutes: it asks google.com, facebook.com, microsoft.com, youtube.com and apple.com over HTTPS, through its proxy settings. When it reached one of them and now reaches none, it has lost its way out (a firewall or proxy change, a DNS resolver failing on its host, a NAT gateway outage), and every check of a public address fails with it. The probe then:
+
+- logs one line saying so, and reports when and why with its check-ins: OneUptime Health in the Admin Dashboard names it, and a custom probe's page says so under **Internet Access**;
+- holds the results of its failed checks of public addresses until it reaches the sites again, as OneUptime Cloud's probes do, so their monitors keep their status instead of all going down at once. A failed check asks the sites again, so holding starts with the first one. Checks of private addresses (RFC 1918, CGNAT and IPv6 unique-local addresses, single-label names, names ending in `.local` or `.internal`, and names that resolve to such addresses) are still reported, and so is every Test Monitor run.
+
+Set `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` to report every failed check as it is. A probe that has not reached any of these sites since it started, such as one in an air-gapped network, never holds a result: it reports every check as it always did.
+
+When more than one probe checks the same monitors, OneUptime also names a probe that fails what the others pass: more than 80% of its checks of at least 10 monitors that another probe saw up in the last 10 minutes. OneUptime Health says so, and a custom probe's page under **Other Probes**.
 
 ### 其他问题
 

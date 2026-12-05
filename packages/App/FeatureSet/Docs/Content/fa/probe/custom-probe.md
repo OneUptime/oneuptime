@@ -31,7 +31,7 @@ sequenceDiagram
 
 - **پلن Growth، در OneUptime Cloud.** ساختن پراب به آن نیاز دارد. نصب خودمیزبان هیچ محدودیت پلنی ندارد.
 - **اجازهٔ ساختن پراب.** مالکان پروژه، مدیران پروژه و عضو پروژه این اجازه را دارند، و هر کسی هم که نقشش اجازهٔ ساختن پراب را می‌دهد.
-- **ماشینی در شبکه‌ای که می‌خواهید پایش کنید.** به Docker، Docker Compose یا Kubernetes، مسیری به سرویس‌هایی که پراب بررسی خواهد کرد، و HTTPS خروجی به `ONEUPTIME_URL` نیاز دارد.
+- **ماشینی در شبکه‌ای که می‌خواهید پایش کنید.** به Docker، Docker Compose یا Kubernetes، مسیری به سرویس‌هایی که پراب بررسی خواهد کرد، و HTTPS خروجی به `ONEUPTIME_URL` نیاز دارد. Outbound HTTPS to the internet is optional: see [When a probe loses its internet access](#when-a-probe-loses-its-internet-access).
 
 ## نصب پراب
 
@@ -405,6 +405,7 @@ Docker Engine ۲۷ و نسخه‌های بعدی یک زیرشبکهٔ IPv6 بر
 | `PROBE_CRL_CACHE_MAX_MB` | `64` | حافظه‌ای، به مگابایت، که این پراب فهرست‌های لغو گواهی (CRL) را در آن نگه می‌دارد، حداقل ۱. هر CRL تا به‌روزرسانی بعدی صادرکننده‌اش، حداکثر یک ساعت، نگه داشته می‌شود و پس از آن فقط اگر تغییر کرده باشد دوباره دانلود می‌شود. اگر CRLهایی که مانیتورهای شما استفاده می‌کنند جا نشوند، پراب برخی از آن‌ها را پیش از موعد دانلود می‌کند و حداکثر ساعتی یک بار هشداری در لاگ می‌نویسد. |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | پراب هم‌زمان چند دستگاه شبکه را پرس‌وجو می‌کند. برای پرابی که دستگاه‌های زیادی را پرس‌وجو می‌کند، آن را بالا ببرید. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | حداکثر تعداد ردیابی مسیر شبکه که پراب پس از بررسی‌های ناموفق مانیتورهای شبکه به صورت هم‌زمان اجرا می‌کند، از 1 تا 64. |
+| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Set to `false` to report every failed check of a public address while the probe has lost the internet access it had, instead of holding its result until the probe is back. See [When a probe loses its internet access](#when-a-probe-loses-its-internet-access). |
 
 محدودیت‌هایی که یک مانیتور Synthetic در آن‌ها اجرا می‌شود (چندتا هم‌زمان، حافظه و دیسکشان) در صفحهٔ [مانیتور سینتتیک](/docs/monitor/synthetic-monitor) آمده‌اند.
 
@@ -529,6 +530,17 @@ Every probe prints one JSON block at boot with the OneUptime URL it is using, it
 - برخی از دستگاه‌هایش را به پراب دیگری منتقل کنید.
 
 تا وقتی در دستگاه‌هایش عقب است، صفحه‌اش می‌گوید در هر دقیقه از چند دستگاه سرکشی می‌کند، برای اینکه هر دستگاه به اندازهٔ تنظیم‌شده سرکشی شود باید از چند دستگاه سرکشی کند، و برای عقب نماندن `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` را روی چند نسخه و روی چه مقداری بگذارید. اعلانی که مالکانش دریافت می‌کنند هم همین را می‌گوید. برای پراب‌هایی که یک OneUptime خودمیزبان خودش اجرا می‌کند، سلامت OneUptime در داشبورد مدیریت می‌گوید چه چیزی را تنظیم کنید.
+
+### When a probe loses its internet access
+
+A probe that reaches the internet checks that it still does when it starts and every ten minutes: it asks google.com, facebook.com, microsoft.com, youtube.com and apple.com over HTTPS, through its proxy settings. When it reached one of them and now reaches none, it has lost its way out (a firewall or proxy change, a DNS resolver failing on its host, a NAT gateway outage), and every check of a public address fails with it. The probe then:
+
+- logs one line saying so, and reports when and why with its check-ins: OneUptime Health in the Admin Dashboard names it, and a custom probe's page says so under **Internet Access**;
+- holds the results of its failed checks of public addresses until it reaches the sites again, as OneUptime Cloud's probes do, so their monitors keep their status instead of all going down at once. A failed check asks the sites again, so holding starts with the first one. Checks of private addresses (RFC 1918, CGNAT and IPv6 unique-local addresses, single-label names, names ending in `.local` or `.internal`, and names that resolve to such addresses) are still reported, and so is every Test Monitor run.
+
+Set `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` to report every failed check as it is. A probe that has not reached any of these sites since it started, such as one in an air-gapped network, never holds a result: it reports every check as it always did.
+
+When more than one probe checks the same monitors, OneUptime also names a probe that fails what the others pass: more than 80% of its checks of at least 10 monitors that another probe saw up in the last 10 minutes. OneUptime Health says so, and a custom probe's page under **Other Probes**.
 
 ### مشکل‌های دیگر
 
