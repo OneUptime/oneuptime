@@ -74,7 +74,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Mit diesem Zeitplan wird PostgreSQL jeden Tag um 03:00 gesichert. CloudNativePG löscht alte Volume-Snapshots nicht: Löschen Sie die, die Sie nicht mehr brauchen, selbst.
 
-OneUptime sieht keine Backups, die außerhalb von OneUptime entstehen. Sobald Ihre laufen, klicken Sie beim Punkt Backups auf der Seite **Server-Einrichtung** des Admin Dashboard auf **Dieser Server wird gesichert**. [Notfallwiederherstellung](/docs/installation/disaster-recovery) sagt, wie viel jeder Weg verlieren kann und wie Sie eine Wiederherstellung proben.
+OneUptime sieht keine Backups, die außerhalb von OneUptime entstehen. Sobald Ihre laufen, klicken Sie beim Punkt Backups auf der Seite **Server-Einrichtung** des Admin Dashboard auf **Dieser Server wird gesichert**. [Notfallwiederherstellung](/docs/installation/disaster-recovery) sagt, wie viel jeder Weg verlieren kann und wie Sie eine Wiederherstellung üben.
 
 ## Ihre Schlüssel aufbewahren
 

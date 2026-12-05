@@ -5,7 +5,7 @@ Was Sie mit einem Datenträger, einem Volume oder einem ganzen Server verlieren,
 :::cards
 - [Was jedes Volume enthält](#was-jedes-volume-enthält): Was sein Verlust kostet, wie Sie es wiederherstellen und ob OneUptime es Ihnen meldet.
 - [Wie viel ein Backup verlieren kann](#wie-viel-ein-backup-verlieren-kann): Der Wiederherstellungspunkt und eine ungefähre Wiederherstellungszeit jeder Art des Sicherns.
-- [Eine Wiederherstellung proben](#eine-wiederherstellung-proben): Ein Backup dort wiederherstellen, wo es nichts ersetzt, es prüfen und die Zeit messen.
+- [Eine Wiederherstellung üben](#eine-wiederherstellung-üben): Ein Backup dort wiederherstellen, wo es nichts ersetzt, es prüfen und die Zeit messen.
 - [Diese Dinge außerhalb des Servers aufbewahren](#diese-dinge-außerhalb-des-servers-aufbewahren): Die Backups, die Schlüssel und die Lizenz.
 - [Wann Sie VALKEY_APPEND_ONLY einschalten](#wann-sie-valkey_append_only-einschalten): Wartende Arbeit über einen Neustart von Valkey hinweg behalten.
 :::
@@ -58,7 +58,7 @@ Eine Wiederherstellung bringt den Stand zum Zeitpunkt ihres Backups zurück und 
 | Die Snapshots Ihrer Cloud von den Volumes | Bis zur Zeit zwischen zwei Snapshots. | Meist Minuten, unabhängig von der Größe: Jedes Volume wird aus seinem Snapshot erstellt. |
 | Ein von Hand erstellter Dump des integrierten PostgreSQL des Charts | Alles seit dem letzten Dump. | Das Zurückkopieren, die Wiederherstellung von PostgreSQL (unten) und die Zeit, um OneUptime anzuhalten und wieder zu starten. |
 
-Zur Einordnung, mit `pg_restore` in einem Job, wie `npm run restore` es ausführt, auf einem ausgelasteten Cloud-Server mit SSD-Speicher und PostgreSQL 15: Die 1.200 Tabellen von OneUptime und ihre 4.900 Indizes, ohne Zeilen, brauchten anderthalb Minuten, und eine 2,5-GB-Tabelle mit drei Indizes, ein Dump von 370 MB, brauchte eine Minute. Rechnen Sie also mit einigen Minuten und etwa einer halben Minute mehr für jedes GB Datenbank. Tabellen mit vielen Indizes und langsamere Datenträger brauchen länger. Bei manchen Clouds liest sich ein aus einem Snapshot erstelltes Volume anfangs langsam, bis seine Daten aus dem Snapshot geholt wurden. Ihre eigenen Zahlen liefert eine Probe: siehe [Eine Wiederherstellung proben](#eine-wiederherstellung-proben).
+Zur Einordnung, mit `pg_restore` in einem Job, wie `npm run restore` es ausführt, auf einem ausgelasteten Cloud-Server mit SSD-Speicher und PostgreSQL 15: Die 1.200 Tabellen von OneUptime und ihre 4.900 Indizes, ohne Zeilen, brauchten anderthalb Minuten, und eine 2,5-GB-Tabelle mit drei Indizes, ein Dump von 370 MB, brauchte eine Minute. Rechnen Sie also mit einigen Minuten und etwa einer halben Minute mehr für jedes GB Datenbank. Tabellen mit vielen Indizes und langsamere Datenträger brauchen länger. Bei manchen Clouds liest sich ein aus einem Snapshot erstelltes Volume anfangs langsam, bis seine Daten aus dem Snapshot geholt wurden. Ihre eigenen Zahlen liefert eine Übung: siehe [Eine Wiederherstellung üben](#eine-wiederherstellung-üben).
 
 ### Keine Point-in-Time-Wiederherstellung
 
@@ -76,16 +76,16 @@ Auch ClickHouse hat keine Point-in-Time-Wiederherstellung: Ein ClickHouse-Backup
 
 Gemeinsam wiederhergestellt, funktionieren die beiden weiterhin zusammen: Die Telemetrie dieser Minuten kann Monitore, Vorfälle oder Dienste nennen, die das wiederhergestellte PostgreSQL nicht hat. Stellen Sie PostgreSQL allein wieder her, behält ClickHouse die seit dem Backup geschriebene Telemetrie, für Monitore und Dienste, die es vielleicht nicht mehr gibt.
 
-## Eine Wiederherstellung proben
+## Eine Wiederherstellung üben
 
 Solange ein Backup nicht wiederhergestellt wurde, wissen Sie nicht, ob es sich wiederherstellen lässt. Stellen Sie eines dort wieder her, wo es nichts ersetzt, prüfen Sie, was es enthält, und messen Sie die Zeit: Diese Zeit ist der größte Teil Ihrer Wiederherstellungszeit. Tun Sie es, sobald Ihre Backups laufen, nach jedem großen Upgrade und alle paar Monate.
 
-### Mit Docker Compose proben
+### Mit Docker Compose üben
 
 `npm run restore` stellt in eine Datenbank mit einem anderen Namen wieder her, während OneUptime mit seiner eigenen weiterläuft. Führen Sie es ohne `--with-clickhouse` aus, das die Tabellen von ClickHouse ersetzen würde.
 
 :::steps
-#### Die Wiederherstellung auf eine Probedatenbank richten
+#### Die Wiederherstellung auf eine Übungsdatenbank richten
 
 Setzen Sie `DATABASE_RESTORE_NAME` in `config.env` auf eine Datenbank, die es noch nicht gibt:
 
@@ -99,9 +99,9 @@ DATABASE_RESTORE_NAME=oneuptimedb_rehearsal
 time npm run restore
 ```
 
-Prüfen Sie, bevor der Befehl nachfragt, ob er `oneuptimedb_rehearsal` als Zieldatenbank nennt. Er prüft, ob `ENCRYPTION_SECRET` in `config.env` der Schlüssel ist, mit dem das Backup erstellt wurde (mit gesetztem `ENCRYPTION_SECRET_FILE` kann er das nicht und meldet das), stellt das Backup in `oneuptimedb_rehearsal` wieder her und lässt OneUptime weiterlaufen. Um die Kopie außerhalb des Servers zu proben, legen Sie sie zuerst in den Ordner `Backups` und geben ihren Namen an: `npm run restore -- db-<date>T<time>Z-v<version>.backup`.
+Prüfen Sie, bevor der Befehl nachfragt, ob er `oneuptimedb_rehearsal` als Zieldatenbank nennt. Er prüft, ob `ENCRYPTION_SECRET` in `config.env` der Schlüssel ist, mit dem das Backup erstellt wurde (mit gesetztem `ENCRYPTION_SECRET_FILE` kann er das nicht und meldet das), stellt das Backup in `oneuptimedb_rehearsal` wieder her und lässt OneUptime weiterlaufen. Um mit der Kopie zu üben, die den Server verlassen hat, legen Sie sie zuerst in den Ordner `Backups` und geben ihren Namen an: `npm run restore -- db-<date>T<time>Z-v<version>.backup`.
 
-#### Prüfen, was die Probedatenbank enthält
+#### Prüfen, was die Übungsdatenbank enthält
 
 ```bash
 echo 'SELECT (SELECT count(*) FROM "User") AS users, (SELECT count(*) FROM "Project") AS projects, (SELECT count(*) FROM "Monitor") AS monitors' | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d oneuptimedb_rehearsal'
@@ -109,7 +109,7 @@ echo 'SELECT (SELECT count(*) FROM "User") AS users, (SELECT count(*) FROM "Proj
 
 Die Zahlen sind die vom Tag des Backups.
 
-#### Die Probedatenbank löschen
+#### Die Übungsdatenbank löschen
 
 ```bash
 echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d postgres'
@@ -118,11 +118,11 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 Setzen Sie dann `DATABASE_RESTORE_NAME` in `config.env` wieder auf `oneuptimedb` oder auf Ihren `DATABASE_NAME`, falls Sie ihn geändert haben.
 :::
 
-Proben Sie einmal im Jahr den Verlust des ganzen Servers: Folgen Sie auf einem anderen Server [Von Docker Compose zu Docker Compose](/docs/installation/move#von-docker-compose-zu-docker-compose), nur mit dem, was Sie außerhalb des Servers aufbewahren.
+Üben Sie einmal im Jahr den Verlust des ganzen Servers: Folgen Sie auf einem anderen Server [Von Docker Compose zu Docker Compose](/docs/installation/move#von-docker-compose-zu-docker-compose), nur mit dem, was Sie außerhalb des Servers aufbewahren.
 
-### Die Backups der Enterprise Edition proben
+### Mit den Backups der Enterprise Edition üben
 
-Proben Sie auf einer Staging-Installation, nie in der Produktion: Eine Wiederherstellung ersetzt die Daten der Installation, auf der sie läuft. Eine wiederhergestellte Datenbank bringt außerdem die Backup-Einstellungen der Installation mit, die sie erstellt hat, daher halten die folgenden Schritte die Staging-Installation von Ihren Produktions-Backups fern.
+Üben Sie auf einer Staging-Installation, nie in der Produktion: Eine Wiederherstellung ersetzt die Daten der Installation, auf der sie läuft. Eine wiederhergestellte Datenbank bringt außerdem die Backup-Einstellungen der Installation mit, die sie erstellt hat, daher halten die folgenden Schritte die Staging-Installation von Ihren Produktions-Backups fern.
 
 :::steps
 #### Ein Backup mit ausgeschaltetem Zeitplan erstellen
@@ -146,7 +146,7 @@ Richten Sie auf der Staging-Installation unter **Einstellungen → Backups** den
 Melden Sie sich mit einem Konto aus der Produktion an, suchen Sie Ihre Monitore und öffnen Sie **OneUptime-Zustand**: Dort steht kein Befund **Verschlüsselungsgeheimnis**. Sichern Sie auf der Staging-Installation nichts mehr, stellen Sie dort nichts wieder her und löschen Sie dort keine Backups: Ihre Backup-Einstellungen sind jetzt die der Produktion. Deinstallieren Sie sie und löschen Sie ihren Bucket.
 :::
 
-### Auf Kubernetes proben
+### Auf Kubernetes üben
 
 - **Das integrierte PostgreSQL:** Stellen Sie einen Dump in eine neue Datenbank neben der von OneUptime wieder her, während OneUptime weiterläuft: Führen Sie die Schritte 2 und 3 von [Das integrierte PostgreSQL aus einem Dump wiederherstellen](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) aus, prüfen Sie die Zeilen und löschen Sie dann die neue Datenbank.
 - **CloudNativePG:** Stellen Sie einen Volume-Snapshot in einen eigenen Cluster neben dem von OneUptime wieder her: Führen Sie die Schritte 1 und 2 von [Den CloudNativePG-Cluster aus einem Volume-Snapshot wiederherstellen](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) aus, vergleichen Sie seine Daten mit denen von OneUptime und löschen Sie dann diesen Cluster: `kubectl delete cluster <release>-postgresql-check -n <namespace>`.
