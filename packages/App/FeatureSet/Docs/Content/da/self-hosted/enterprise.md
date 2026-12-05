@@ -55,7 +55,7 @@ Denne side beskriver, hvad hver udgave indeholder, hvordan du kører Enterprise 
 | [Sessionslængde](/docs/self-hosted/session-length): hvor længe folk forbliver logget ind, og hvor længe uden at bruge OneUptime | Nej | Ja | Ikke relevant |
 | Kapacitetsvisning for ClickHouse, kapacitetsadvarsler og automatisk oprydning af disken | Ja | Ja | Ikke relevant |
 | OneUptime Health: what needs attention, capacity with email alerts, outage notifications and the Health log | Ja | Ja | Ikke relevant |
-| Migration status, support bundle, global probes, what needed attention and when, and what changed on the server, in the Admin Dashboard | Ja | Ja | Ikke relevant |
+| Migration status, support bundle, diagnostic logs, global probes, PostgreSQL lock waits, why background jobs failed, what needed attention and when, and what changed on the server, in the Admin Dashboard | Ja | Ja | Ikke relevant |
 | Administration af Enterprise-licens, pladser og instanser | Nej | Ja | Ikke relevant |
 
 Single sign-on omfatter "Require SSO to sign in" for projekter, private statussider og hele instansen, i begge udgaver.

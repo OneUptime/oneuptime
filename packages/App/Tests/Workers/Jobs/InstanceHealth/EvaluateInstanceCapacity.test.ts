@@ -488,7 +488,8 @@ describe("a capacity check as the state machine takes it", () => {
       "Near the limit from 80%, healthy again below 75%. Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS. Near the limit too once it is forecast to fill within 14\u00A0days; within 3\u00A0days, master admins are emailed again.",
     );
     expect(near!.remediation).toBe(
-      "Give ClickHouse more disk: raise clickhouse.persistence.size in the Helm values (clickhouseOperator.altinity.persistence.size with the Altinity operator) and run helm upgrade. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page.",
+      // Where on the ClickHouse page pruning is (FixPagesShowWhatTheyName, #12791).
+      "Give ClickHouse more disk: raise clickhouse.persistence.size in the Helm values (clickhouseOperator.altinity.persistence.size with the Altinity operator) and run helm upgrade. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page.",
     );
     expect(near!.observedPercent).toBe(81);
     expect(near!.thresholdPercent).toBe(80);

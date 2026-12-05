@@ -100,9 +100,15 @@ import InstallationHealthUtil, {
   InstallationHealthFindingId,
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import {
+  LIVE_UPDATES_GUIDE_ON_KUBERNETES,
+  ONEUPTIME_HEALTH_GUIDES,
+} from "../../../Types/InstallationHealth/InstallationHealthGuides";
+import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../../Types/InstallationHealth/InstallKindWords";
+import {
   LiveUpdatesCheckOutcome,
   LiveUpdatesCheckResult,
 } from "../../../Types/InstallationHealth/LiveUpdatesCheck";
+import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { JSONObject } from "../../../Types/JSON";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import User from "../../../UI/Utils/User";
@@ -251,35 +257,81 @@ describe("live updates, tested from the Health page", () => {
   });
 
   test("a WebSocket a proxy does not forward: said beside the server's findings, with the proxy guide", async () => {
-    await renderCard();
-    await startTheTest();
+    // The proxy guide is Docker Compose's (#12794).
+    process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] =
+      ServerInstallKind.DockerCompose;
 
-    // Until the test says, the server's answer stands.
-    expect(screen.getByTestId("installation-health-all-right")).toBeVisible();
+    try {
+      await renderCard();
+      await startTheTest();
 
-    await testFinds(LiveUpdatesCheckOutcome.WebSocketBlocked);
+      // Until the test says, the server's answer stands.
+      expect(screen.getByTestId("installation-health-all-right")).toBeVisible();
 
-    const row: HTMLElement = screen.getByTestId(BLOCKED_ROW);
+      await testFinds(LiveUpdatesCheckOutcome.WebSocketBlocked);
 
-    expect(screen.queryByTestId("installation-health-all-right")).toBeNull();
-    // Counted in the card's verdict, in its words (#12795).
-    expect(
-      screen.getByTestId("installation-health-warn-count"),
-    ).toHaveTextContent("1 to watch");
-    expect(row).toHaveTextContent("Live updates");
-    expect(row).toHaveTextContent(
-      "Live updates cannot use WebSocket from this browser: a proxy in front of OneUptime does not forward the Upgrade header for /realtime/. Pages use long-polling meanwhile",
-    );
-    expect(row).toHaveTextContent(
-      "Have the proxy forward the Upgrade and Connection headers for /realtime/, as the proxy guide shows.",
-    );
-    expect(
-      within(row).getByRole("link", { name: "Read the guide" }),
-    ).toHaveAttribute(
-      "href",
-      "/docs/installation/docker-compose#configure-the-proxy",
-    );
+      const row: HTMLElement = screen.getByTestId(BLOCKED_ROW);
+
+      expect(screen.queryByTestId("installation-health-all-right")).toBeNull();
+      // Counted in the card's verdict, in its words (#12795).
+      expect(
+        screen.getByTestId("installation-health-warn-count"),
+      ).toHaveTextContent("1 to watch");
+      expect(row).toHaveTextContent("Live updates");
+      expect(row).toHaveTextContent(
+        "Live updates cannot use WebSocket from this browser: a proxy in front of OneUptime does not forward the Upgrade header for /realtime/. Pages use long-polling meanwhile",
+      );
+      expect(row).toHaveTextContent(
+        "Have the proxy forward the Upgrade and Connection headers for /realtime/, as the proxy guide shows.",
+      );
+      expect(
+        within(row).getByRole("link", { name: "Read the guide" }),
+      ).toHaveAttribute(
+        "href",
+        "/docs/installation/docker-compose#configure-the-proxy",
+      );
+    } finally {
+      delete process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY];
+    }
   });
+
+  test.each([
+    {
+      install: "Kubernetes",
+      installKind: ServerInstallKind.Kubernetes,
+      guide: LIVE_UPDATES_GUIDE_ON_KUBERNETES,
+    },
+    {
+      install: "an install it cannot tell",
+      installKind: undefined,
+      guide: ONEUPTIME_HEALTH_GUIDES.liveUpdates,
+    },
+  ])(
+    "a WebSocket a proxy does not forward, on $install: links the guide for it",
+    async (data: {
+      install: string;
+      installKind: ServerInstallKind | undefined;
+      guide: string;
+    }) => {
+      if (data.installKind) {
+        process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] = data.installKind;
+      }
+
+      try {
+        await renderCard();
+        await startTheTest();
+        await testFinds(LiveUpdatesCheckOutcome.WebSocketBlocked);
+
+        expect(
+          within(screen.getByTestId(BLOCKED_ROW)).getByRole("link", {
+            name: "Read the guide",
+          }),
+        ).toHaveAttribute("href", data.guide);
+      } finally {
+        delete process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY];
+      }
+    },
+  );
 
   test("a connection cut off: says after how long, in the reader's words", async () => {
     await renderCard();

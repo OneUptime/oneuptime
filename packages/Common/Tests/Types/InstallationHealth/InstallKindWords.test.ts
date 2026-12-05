@@ -355,8 +355,9 @@ describe("OneUptime Health's fixes", () => {
     expect(fixes[InstallationHealthFindingId.UpdateAvailable]).toContain(
       "helm upgrade",
     );
+    // The chart sets trustedProxyHops: the address is kept on the way in (#12792).
     expect(fixes[InstallationHealthFindingId.SharedVisitorAddresses]).toContain(
-      "trustedProxyHops",
+      "nginx.service.externalTrafficPolicy: Local in your Helm values",
     );
     expect(
       fixes[`${InstallationHealthFindingId.GlobalProbeBehind}-probe-one`],

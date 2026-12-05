@@ -28,6 +28,7 @@ import ServerSetupChecklistUtil, {
   ServerSetupFacts,
   ServerSetupStatus,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import { SERVER_SETUP_BROWSER_PUSH_WORDS } from "../../../Types/ServerSetup/ServerSetupBrowserPushWords";
 import {
   WorkspaceApp,
   WorkspaceAppProblem,
@@ -2796,6 +2797,137 @@ describe("the push row, while the server's pushes fail", () => {
     expect(read!.checks[0]!.status).toBe(ServerSetupStatus.Failing);
     expect(read!.checks[0]!.reason).toBe(RELAY_DOWN);
     expect(read!.checks[0]!.time).toBe(EARLIER);
+  });
+});
+
+/*
+ * #12793: browser push needs VAPID keys, which go in config.env on Docker
+ * Compose and in the Helm values on Kubernetes. The push row said
+ * config.env to every server, a Kubernetes one too. Not set up, it now
+ * names this install's place, and both, each named, while the server
+ * cannot tell; a browser reads the install back with the row.
+ */
+describe("where the push row says the VAPID keys go", () => {
+  const notSetUp: (
+    installKind: ServerInstallKind | undefined,
+  ) => ServerSetupCheckResult = (
+    installKind: ServerInstallKind | undefined,
+  ): ServerSetupCheckResult => {
+    return check(
+      freshFacts(installKind ? { installKind: installKind } : {}),
+      ServerSetupCheckId.BrowserPush,
+    );
+  };
+
+  const BOTH: string = SERVER_SETUP_STATUS_WORDS[
+    ServerSetupCheckId.BrowserPush
+  ][ServerSetupStatus.NotSetUp] as string;
+
+  test("config.env on Docker Compose, the Helm values on Kubernetes, and both while the server cannot tell", () => {
+    const dockerCompose: string = ServerSetupChecklistUtil.getStatusWords(
+      notSetUp(ServerInstallKind.DockerCompose),
+    );
+    const kubernetes: string = ServerSetupChecklistUtil.getStatusWords(
+      notSetUp(ServerInstallKind.Kubernetes),
+    );
+
+    expect(dockerCompose).toBe(
+      SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnDockerCompose,
+    );
+    expect(dockerCompose).toContain("config.env");
+    expect(dockerCompose).not.toContain("Helm");
+
+    expect(kubernetes).toBe(
+      SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnKubernetes,
+    );
+    expect(kubernetes).toContain("in the Helm values");
+    expect(kubernetes).toContain("vapid.publicKey and vapid.privateKey");
+    expect(kubernetes).not.toContain("config.env");
+
+    for (const unknown of [ServerInstallKind.Unknown, undefined]) {
+      expect(ServerSetupChecklistUtil.getStatusWords(notSetUp(unknown))).toBe(
+        BOTH,
+      );
+    }
+
+    expect(BOTH).toContain("in config.env on Docker Compose");
+    expect(BOTH).toContain("in the Helm values on Kubernetes");
+  });
+
+  test("each says what the keys are for, that a phone needs none, and takes no value", () => {
+    for (const sentence of [
+      SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnDockerCompose,
+      SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnKubernetes,
+      BOTH,
+    ]) {
+      expect(sentence).toMatch(
+        /^Not set up: browser notifications need VAPID keys.* Mobile push works without them\.$/,
+      );
+      expect(getTemplatePlaceholders(sentence)).toEqual([]);
+    }
+  });
+
+  test("set up, or failing, it says the same on every install", () => {
+    for (const installKind of Object.values(ServerInstallKind)) {
+      expect(
+        ServerSetupChecklistUtil.getStatusWords(
+          check(
+            freshFacts({ installKind: installKind, isBrowserPushSetUp: true }),
+            ServerSetupCheckId.BrowserPush,
+          ),
+        ),
+      ).toBe("Set up: people can get alerts as browser notifications.");
+      expect(
+        ServerSetupChecklistUtil.getStatusWords(
+          check(
+            freshFacts({
+              installKind: installKind,
+              push: channel(
+                ServerSendingChannel.Push,
+                ServerSendingState.Failing,
+              ),
+            }),
+            ServerSetupCheckId.BrowserPush,
+          ),
+        ),
+      ).toBe("Failing: push notifications have not gone out since {{time}}.");
+    }
+  });
+
+  test("the push row carries how the server was installed, and a browser reads it back", () => {
+    for (const installKind of Object.values(ServerInstallKind)) {
+      const push: ServerSetupCheckResult = notSetUp(installKind);
+
+      expect(push.installKind).toBe(installKind);
+
+      const read: ServerSetupChecklistAnswer | null =
+        ServerSetupChecklistUtil.parseAnswer(
+          JSON.parse(
+            JSON.stringify({ checks: [push], isHiddenForReader: false }),
+          ),
+        );
+
+      expect(read!.checks[0]!.installKind).toBe(installKind);
+      expect(ServerSetupChecklistUtil.getStatusWords(read!.checks[0]!)).toBe(
+        ServerSetupChecklistUtil.getStatusWords(push),
+      );
+    }
+
+    // A server that does not say (an older one), or says something else: unknown, so both.
+    expect(notSetUp(undefined).installKind).toBe(ServerInstallKind.Unknown);
+
+    for (const sent of [undefined, "helm", 3]) {
+      const read: ServerSetupCheckResult = ServerSetupChecklistUtil.parseAnswer(
+        {
+          checks: [
+            { id: "browser-push", status: "not-set-up", installKind: sent },
+          ],
+        },
+      )!.checks[0]!;
+
+      expect(read.installKind).toBe(ServerInstallKind.Unknown);
+      expect(ServerSetupChecklistUtil.getStatusWords(read)).toBe(BOTH);
+    }
   });
 });
 

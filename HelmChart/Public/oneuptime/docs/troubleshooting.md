@@ -1,4 +1,14 @@
-# Troubleshooting Performance Issues
+# Troubleshooting
+
+When OneUptime is unhealthy or slow on Kubernetes, start with `helm test` or
+the diagnostic script below. Both print what OneUptime says is wrong with
+itself, each with its fix. The
+[OneUptime Health guide](https://oneuptime.com/docs/self-hosted/oneuptime-health)
+explains every finding, with the commands that confirm and fix it on
+Kubernetes, and the Troubleshooting section of the
+[Kubernetes guide](https://oneuptime.com/docs/installation/kubernetes#troubleshooting)
+covers pods that are not ready, a failed migrate Job, the address and its
+certificate, a full volume and background jobs.
 
 ## First, run helm test
 

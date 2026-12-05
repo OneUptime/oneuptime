@@ -7,6 +7,7 @@ Run OneUptime on your own Kubernetes cluster with the Helm chart. Your OneUptime
 - [Back up your data](#back-up-your-data): PostgreSQL and ClickHouse, to storage outside the cluster.
 - [Keep your keys](#keep-your-keys): What your backups cannot be read without.
 - [Watch OneUptime from outside](#watch-oneuptime-from-outside): Hear when it stops, from somewhere else.
+- [Troubleshooting](#troubleshooting): diagnose.sh, OneUptime Health, and what to check first.
 :::
 
 ## Install the chart
@@ -108,6 +109,91 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 Each request is a POST of the OneUptime version, and nothing else. The top of **OneUptime Health** in the Admin Dashboard shows when the last one was sent and what the URL answered.
 
 Point an HTTP monitor at `https://<host>/status/health` as well. It answers `200` while nothing on **OneUptime Health** needs fixing, and `503` while something does, or while OneUptime cannot tell. It needs no sign-in, so it says no more than `ok`, `degraded` or `unknown`. `/status/database`, `/status/global-cache` and `/status/analytics-database` answer `200` while PostgreSQL, Valkey and ClickHouse do.
+
+## Troubleshooting
+
+Start with `diagnose.sh`, in the `HelmChart/Public` folder of the OneUptime repository. Run it where `kubectl` reaches the cluster. It checks the pods, the databases, the volumes, the ingress and the address people open, then prints what OneUptime says is wrong with itself, each with its fix and a link to its guide:
+
+```bash
+./diagnose.sh --release my-oneuptime
+```
+
+The Admin Dashboard lists the same findings at the top of **OneUptime Health**, and [OneUptime Health](/docs/self-hosted/oneuptime-health) explains each one, with the commands that confirm and fix it. `helm test my-oneuptime --logs` asks OneUptime for them from inside the cluster, with nothing to download.
+
+### What the chart warns about
+
+`helm install` and `helm upgrade` end with the chart's warnings about your values: incoming email that is refused, settings that no longer reach the cache, a second way in around your ingress controller, autoscaling that cannot work, and more. They scroll away in a CI log, and Argo CD and Flux never show them. The chart also renders them into the ConfigMap `<release>-chart-findings`, which the app pods mount: **OneUptime Health** lists each warning with its fix, and `diagnose.sh` prints them before anything else.
+
+```bash
+kubectl get configmap my-oneuptime-chart-findings -o yaml
+```
+
+Change the value each warning names in your Helm values and run `helm upgrade`, or sync the application in Argo CD: a warning is gone once the chart renders without it. When **OneUptime Health** says it could not read them, run `helm upgrade` or sync again, so the chart writes the ConfigMap again.
+
+### Pods are not ready
+
+```bash
+kubectl get pods
+kubectl describe pod <pod>
+kubectl logs <pod> --previous --tail=200
+```
+
+- **Pending:** no node has the CPU or memory the pod asks for, or its volume claim is not bound. `kubectl describe pod` says which.
+- **CrashLoopBackOff:** its log says why. `OOMKilled` in `kubectl describe pod` means it needs more memory: raise `resources.limits.memory` in its section of your Helm values, then run `helm upgrade`.
+- **ImagePullBackOff:** the cluster cannot pull the image. Check that its nodes reach the registry.
+
+### The migrate Job failed
+
+Each `helm upgrade` runs the database migrations in a Job before it updates the pods. When the Job fails, the upgrade fails, and the pods keep the version they ran. Read its log:
+
+```bash
+kubectl get jobs -l app=my-oneuptime-migrate
+kubectl logs -l app=my-oneuptime-migrate --prefix --tail=-1
+```
+
+Fix what the log names, then run the migrations again, as [Run the migrations again](/docs/installation/upgrading#run-the-migrations-again) shows.
+
+### The address does not open, or its certificate is not trusted
+
+`diagnose.sh` asks the address people open, from inside the cluster and from your computer, and says what it found. Then look at what stands in front of OneUptime:
+
+```bash
+kubectl get ingress,service
+kubectl describe certificate -A
+```
+
+With your own ingress controller (`ingress.enabled`), check that the Ingress has an address and that its host is your `host`. With cert-manager, `kubectl describe certificate` says why a certificate was not issued or renewed. [Turn on HTTPS](/docs/installation/self-hosting-guide#turn-on-https) covers each way.
+
+### A volume is full
+
+```bash
+kubectl get pvc
+kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresql/data
+kubectl exec my-oneuptime-clickhouse-shard0-0 -c clickhouse -- df -h /var/lib/clickhouse
+```
+
+Raise the volume's size in your Helm values, `postgresql.primary.persistence.size` or `clickhouse.persistence.size`, then run `helm upgrade`: the chart grows the claim in place when its storage class allows it. Automatic pruning, on the **ClickHouse** page of OneUptime Health, keeps ClickHouse's disk from filling.
+
+### Background jobs do not run
+
+The `app` pods run the background jobs, unless `worker.enabled` moves them to `my-oneuptime-worker` pods. While no pod takes a queue's jobs, paging and notifications wait:
+
+```bash
+kubectl get pods -l app=my-oneuptime-worker
+kubectl logs deploy/my-oneuptime-worker --tail=200
+```
+
+[When no server works the queues](/docs/self-hosted/architecture#when-no-server-works-the-queues) says how to have them taken again.
+
+### Live updates do not reach the browser
+
+Pages update on their own through a WebSocket to `/realtime/socket`, or by long-polling where a WebSocket cannot open. The chart's gateway passes both on, and keeps each page's long-polling requests on one app pod. Behind your own ingress controller, check that:
+
+- the Ingress points at the gateway, as it does unless you set `ingress.serviceName`;
+- the controller passes the `Upgrade` and `Connection` headers on: ingress-nginx and Traefik do by default;
+- the controller keeps a connection open for longer than a minute. With `ingress.className: nginx` the chart sets 300-second timeouts. For another controller, set its read and send timeouts above 60 seconds in `ingress.annotations`, then run `helm upgrade`.
+
+The top of **OneUptime Health** tests live updates from your browser, and says what stopped them.
 
 ## Next steps
 

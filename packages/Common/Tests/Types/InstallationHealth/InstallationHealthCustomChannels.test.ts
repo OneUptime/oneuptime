@@ -14,6 +14,7 @@ import InstallationHealthUtil, {
   InstallationHealthFindingId,
   InstallationHealthLevel,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import { ONEUPTIME_HEALTH_GUIDES } from "../../../Types/InstallationHealth/InstallationHealthGuides";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -129,7 +130,8 @@ describe("a custom channel whose pages fail", () => {
         },
         times: { since: SINCE.toISOString() },
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.customChannels,
-        guidePath: null,
+        // Every finding links its guide, with the commands for each install (#12794).
+        guidePath: ONEUPTIME_HEALTH_GUIDES.customChannel,
         sentence:
           "Custom channel CorpoApp pages everyone, and its pages have failed since 2026-12-04 08:12 UTC (HTTP 503), so on-call pages may reach nobody.",
         fixSentence:

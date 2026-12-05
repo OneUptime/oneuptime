@@ -2,6 +2,7 @@ import AdminModelAPI from "../../Utils/ModelAPI";
 import PageMap from "../../Utils/PageMap";
 import RouteMap from "../../Utils/RouteMap";
 import HealthPage from "./HealthPage";
+import ProbeReplicas from "./ProbeReplicas";
 import GlobalProbeStatusElement from "../../Components/Probe/GlobalProbeStatus";
 import Route from "Common/Types/API/Route";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
@@ -124,6 +125,8 @@ const HealthProbes: FunctionComponent = (): ReactElement => {
         ]}
         userPreferencesKey="admin-health-probes-table"
       />
+      {/* Each probe's copies, and what is wrong with each (#12791). */}
+      <ProbeReplicas />
     </HealthPage>
   );
 };

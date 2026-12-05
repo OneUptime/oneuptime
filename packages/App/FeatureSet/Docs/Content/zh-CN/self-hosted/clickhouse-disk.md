@@ -42,6 +42,8 @@ OneUptime forecasts when each ClickHouse disk fills from what ClickHouse already
 
 OneUptime keeps a sample of each disk, and of each other limit on the Capacity page, once an hour, for 400 days. The Workers delete older ones.
 
+To give a disk that fills more room, on Kubernetes raise `clickhouse.persistence.size` (`clickhouseOperator.altinity.persistence.size` with the Altinity operator) and run `helm upgrade`. On Docker Compose, grow the disk of the server it runs on. Or keep less telemetry: see [Give ClickHouse more room](#give-clickhouse-more-room).
+
 ## Change or Turn Off the Notification
 
 :::steps
@@ -107,6 +109,23 @@ Every ClickHouse table OneUptime keeps telemetry in is replicated, and ClickHous
 | **ClickHouse Keeper** | ClickHouse cannot reach Keeper. |
 | **ClickHouse distributed inserts** | Telemetry ClickHouse holds for its shards and could not send on, with the table. |
 
+Run the statements below in `clickhouse-client`, and read ClickHouse's log for the error, on your install:
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+npm run logs --services=clickhouse
+```
+@tab Kubernetes
+```bash
+kubectl exec -it my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --tail=200
+```
+
+Use your release's name for `my-oneuptime`. With the Altinity operator, `kubectl get pods` lists its ClickHouse and Keeper pods.
+:::
+
 To bring read-only tables back:
 
 :::steps
@@ -127,6 +146,14 @@ SYSTEM RESTART REPLICA oneuptime.LogItemV3Local;
 If ClickHouse says a table's metadata in Keeper is lost, run `SYSTEM RESTORE REPLICA` on it instead.
 :::
 
+For telemetry held for the shards, read why it could not be sent on:
+
+```sql
+SELECT database, table, error_count, data_files, last_exception FROM system.distribution_queue WHERE data_files > 0;
+```
+
+Fix what `last_exception` names, such as a shard that is down, a read-only table or a full disk. ClickHouse then sends the files by itself; `SYSTEM FLUSH DISTRIBUTED` on the table sends them at once.
+
 ## Telemetry Past Its Retention
 
 ClickHouse deletes telemetry past its retention in its background merges: a day's rows of one retention go together, at the first midnight after their retention ends. Merges cannot run on a nearly full disk, and a failed mutation can hold them up. Then the telemetry stays, and the disk fills faster than the retention settings allow.
@@ -135,6 +162,23 @@ OneUptime Health says so when ClickHouse still keeps telemetry it should have de
 
 - A partition counts only when all of it is past its retention, on every node. A day that still holds telemetry within its retention, on any shard, does not.
 - It is read from ClickHouse's parts, on every node. While a node does not answer, **Past retention** shows a dash: it cannot be told.
+
+Run the statements below in `clickhouse-client`, on your install:
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+npm run logs --services=clickhouse
+```
+@tab Kubernetes
+```bash
+kubectl exec -it my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --tail=200
+```
+
+Use your release's name for `my-oneuptime`. With the Altinity operator, `kubectl get pods` lists its ClickHouse and Keeper pods.
+:::
 
 To free that room:
 

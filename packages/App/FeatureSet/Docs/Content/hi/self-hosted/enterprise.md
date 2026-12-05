@@ -55,7 +55,7 @@ flowchart TB
 | [सत्र की अवधि](/docs/self-hosted/session-length): लोग कितनी देर तक साइन इन रहते हैं, और OneUptime का उपयोग किए बिना कितनी देर तक | नहीं | हाँ | लागू नहीं |
 | ClickHouse क्षमता दृश्य, क्षमता अलर्ट और डिस्क की स्वचालित सफ़ाई | हाँ | हाँ | लागू नहीं |
 | OneUptime Health: what needs attention, capacity with email alerts, outage notifications and the Health log | हाँ | हाँ | लागू नहीं |
-| Migration status, support bundle, global probes, what needed attention and when, and what changed on the server, in the Admin Dashboard | हाँ | हाँ | लागू नहीं |
+| Migration status, support bundle, diagnostic logs, global probes, PostgreSQL lock waits, why background jobs failed, what needed attention and when, and what changed on the server, in the Admin Dashboard | हाँ | हाँ | लागू नहीं |
 | Enterprise लाइसेंस, सीट और इंस्टेंस प्रबंधन | नहीं | हाँ | लागू नहीं |
 
 सिंगल साइन-ऑन में दोनों संस्करणों में प्रोजेक्ट, निजी स्थिति पृष्ठ और पूरे इंस्टेंस के लिए "Require SSO to sign in" शामिल है।
