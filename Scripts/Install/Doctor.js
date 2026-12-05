@@ -840,7 +840,9 @@ const serviceFindings = (services, containers, logsOf, settings) => {
         return "";
       }
 
-      return " Another process on the host already holds probe-1's passive listener port (5140 for Syslog, or 2055/4739/6343 for NetFlow/IPFIX/sFlow): set PROBE_SYSLOG_RECEIVER_ENABLED=false and/or PROBE_NETFLOW_RECEIVER_ENABLED=false in config.env and run npm start.";
+      const probeMatch = /^probe-(\d+)$/.exec(service);
+      const prefix = probeMatch ? `GLOBAL_PROBE_${probeMatch[1]}` : "GLOBAL_PROBE_1";
+      return ` Another process on the host already holds ${service}'s passive listener port (5140 for Syslog, 2055/4739/6343 for NetFlow/IPFIX/sFlow, or 162 for SNMP traps): set ${prefix}_SYSLOG_RECEIVER_ENABLED=false and/or ${prefix}_NETFLOW_RECEIVER_ENABLED=false in config.env and run npm start.`;
     };
 
     if (oomKilled && (state === "restarting" || state !== "running")) {

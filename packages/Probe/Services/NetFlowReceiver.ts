@@ -9,6 +9,7 @@ import {
   PROBE_NETFLOW_RECEIVER_ENABLED,
   PROBE_NETFLOW_RECEIVER_PORT,
   PROBE_SFLOW_RECEIVER_PORT,
+  probeEnvSettingName,
 } from "../Config";
 import FlowAddressNamer from "../Utils/NetFlow/FlowAddressNamer";
 import FlowAggregator from "../Utils/NetFlow/FlowAggregator";
@@ -206,8 +207,8 @@ export default class NetFlowReceiver {
             } else {
               logger.error(
                 `Flow collector could not bind UDP port ${port} (${errorCode}). Flow records sent to this port will not be received; monitoring is unaffected. ` +
-                  `Fix: free the port, or move the collector with PROBE_NETFLOW_RECEIVER_PORT / PROBE_IPFIX_RECEIVER_PORT / PROBE_SFLOW_RECEIVER_PORT (0 closes one), ` +
-                  `or set PROBE_NETFLOW_RECEIVER_ENABLED=false to turn the collector off.`,
+                  `Fix: free the port, or move the collector with ${probeEnvSettingName("NETFLOW_RECEIVER_PORT")} / ${probeEnvSettingName("IPFIX_RECEIVER_PORT")} / ${probeEnvSettingName("SFLOW_RECEIVER_PORT")} (0 closes one), ` +
+                  `or set ${probeEnvSettingName("NETFLOW_RECEIVER_ENABLED")}=false to turn the collector off.`,
               );
             }
           }

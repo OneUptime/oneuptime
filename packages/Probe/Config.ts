@@ -91,6 +91,10 @@ export const PROBE_CONFIG_ENV_PREFIX: string | null = readProbeConfigEnvPrefix(
   process.env["PROBE_CONFIG_ENV_PREFIX"],
 );
 
+export function probeEnvSettingName(suffix: string): string {
+  return `${PROBE_CONFIG_ENV_PREFIX || "PROBE"}_${suffix}`;
+}
+
 export const PROBE_ID: ObjectID | null = process.env["PROBE_ID"]
   ? new ObjectID(process.env["PROBE_ID"])
   : null;

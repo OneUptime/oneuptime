@@ -3,6 +3,7 @@ import {
   PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE,
   PROBE_SYSLOG_RECEIVER_ENABLED,
   PROBE_SYSLOG_RECEIVER_PORT,
+  probeEnvSettingName,
 } from "../Config";
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
 import ProbeUploadBody from "../Utils/ProbeUploadBody";
@@ -194,8 +195,8 @@ export default class SyslogReceiver {
               logger.error(
                 `Syslog receiver could not bind UDP port ${PROBE_SYSLOG_RECEIVER_PORT} (${errorCode}). ` +
                   `Syslog messages will not be received; monitoring checks are unaffected. ` +
-                  `Fix: run the probe with privileges for low ports, or set PROBE_SYSLOG_RECEIVER_PORT to a port above 1024, ` +
-                  `or set PROBE_SYSLOG_RECEIVER_ENABLED=false to silence this.`,
+                  `Fix: run the probe with privileges for low ports, or set ${probeEnvSettingName("SYSLOG_RECEIVER_PORT")} to a port above 1024, ` +
+                  `or set ${probeEnvSettingName("SYSLOG_RECEIVER_ENABLED")}=false to silence this.`,
               );
             }
           }
@@ -279,8 +280,8 @@ export default class SyslogReceiver {
         logger.error(
           `Syslog receiver could not listen on TCP port ${PROBE_SYSLOG_RECEIVER_PORT} (${errorCode}). ` +
             `Syslog sent over TCP will not be received; syslog over UDP and monitoring checks are unaffected. ` +
-            `Fix: set PROBE_SYSLOG_RECEIVER_PORT to a free port above 1024, ` +
-            `or set PROBE_SYSLOG_RECEIVER_ENABLED=false to silence this.`,
+            `Fix: set ${probeEnvSettingName("SYSLOG_RECEIVER_PORT")} to a free port above 1024, ` +
+            `or set ${probeEnvSettingName("SYSLOG_RECEIVER_ENABLED")}=false to silence this.`,
         );
       });
 
