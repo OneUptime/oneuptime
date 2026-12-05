@@ -5147,7 +5147,7 @@ up for, not measured throughput. docs/sizing.md.
 {{- /* Databases: where the data lives, and how many copies. */ -}}
 {{- $cnpg := $V.postgresOperator.cnpg -}}
 {{- if include "oneuptime.postgres.onCnpg" . -}}
-{{- $lines = append $lines (printf "  Postgres: CloudNativePG, %s instance(s), a %s volume each." (include "oneuptime.cnpg.instances" .) (toString (($cnpg.persistence).size | default "25Gi"))) -}}
+{{- $lines = append $lines (printf "  Postgres: CloudNativePG, %s instance(s), a %s volume each." (include "oneuptime.cnpg.instances" .) (include "oneuptime.effectivePersistenceSize" (dict "Values" $V "Service" "postgresql" "Configured" (($cnpg.persistence).size | default "25Gi") "StockDefault" "25Gi"))) -}}
 {{- else if $V.postgresql.enabled -}}
 {{- $state := include "oneuptime.persistence.state" (dict "Root" . "Service" "postgresql") | fromYaml -}}
 {{- $lines = append $lines (printf "  Postgres: built in, 1 pod, a %s volume." $state.render) -}}
@@ -5158,7 +5158,7 @@ up for, not measured throughput. docs/sizing.md.
 {{- if include "oneuptime.clickhouse.onAltinity" . -}}
 {{- $shards := int (include "oneuptime.altinity.shards" .) -}}
 {{- $replicas := int (include "oneuptime.altinity.replicas" .) -}}
-{{- $lines = append $lines (printf "  ClickHouse: Altinity operator, %d shard(s) x %d replica(s) = %d pods, a %s volume each." $shards $replicas (mul $shards $replicas) (toString (($altinity.persistence).size | default "25Gi"))) -}}
+{{- $lines = append $lines (printf "  ClickHouse: Altinity operator, %d shard(s) x %d replica(s) = %d pods, a %s volume each." $shards $replicas (mul $shards $replicas) (include "oneuptime.effectivePersistenceSize" (dict "Values" $V "Service" "clickhouse" "Configured" (($altinity.persistence).size | default "25Gi") "StockDefault" "25Gi"))) -}}
 {{- else if $V.clickhouse.enabled -}}
 {{- $state := include "oneuptime.persistence.state" (dict "Root" . "Service" "clickhouse") | fromYaml -}}
 {{- $lines = append $lines (printf "  ClickHouse: built in, 1 pod, a %s volume." $state.render) -}}

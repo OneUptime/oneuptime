@@ -80,7 +80,7 @@ helm upgrade --install my-oneuptime oneuptime/oneuptime \
 |---|---|---|
 | `small` | ~4-6 vCPU / 8-12 GiB RAM | Dedicated `worker`, Burstable resource requests/limits on every workload, auto-tuned PostgreSQL memory. No `telemetryWriter`: one worker that does not autoscale keeps ClickHouse's inserts bounded already (set `telemetryWriter.enabled: true` to run it anyway). |
 | `medium` | ~16+ vCPU / 32+ GiB RAM | The `telemetryWriter` tier, which keeps ClickHouse's inserts at a fixed count as the workers autoscale, the `criticalWorker` tier, which runs on-call paging and the probes' results apart from telemetry, two replicas of each stateless service, PodDisruptionBudgets, HPA (`minReplicas: 2`), PgBouncer with pool math divided across replicas, 2 GiB ClickHouse mark cache, Valkey I/O threads. The databases stay single pods: see `highAvailability` below. |
-| `large` | ~64+ vCPU / 128+ GiB RAM | Dedicated stateless `ingest` tier (`APP_ROLE=ingest`), `3-4` replicas per tier, `max_connections=1000`, 3x PgBouncer, 5 GiB ClickHouse mark cache, 1 TiB ClickHouse storage. |
+| `large` | ~64+ vCPU / 160+ GiB RAM | Dedicated stateless `ingest` tier (`APP_ROLE=ingest`), `3-4` replicas per tier, `max_connections=1000`, 3x PgBouncer, 5 GiB ClickHouse mark cache, 1 TiB ClickHouse storage. |
 | `petabyte` | ~160+ vCPU / 512+ GiB RAM | `4-8` replicas per tier, 16 GiB app/worker pods with lifted `NODE_MAX_HEAP_MB`, 64 GiB Postgres/ClickHouse sizing, 10 GiB ClickHouse mark cache (pair with `highAvailability: true` and S3 cold tiering). |
 
 Every explicit value in your `values.yaml` or `--set` flags always overrides the
