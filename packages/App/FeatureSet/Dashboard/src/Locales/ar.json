@@ -69138,5 +69138,21 @@
   "Reasons": "Reasons",
   "Slack App Health": "Slack App Health",
   "Warn Count": "Warn Count",
-  "Worst Finding": "Worst Finding"
+  "Worst Finding": "Worst Finding",
+  "ClickHouse Schema Sync": "ClickHouse Schema Sync",
+  "ClickHouse Schema Syncs": "ClickHouse Schema Syncs",
+  "Heartbeat At": "Heartbeat At",
+  "Hourly samples of how close this server is to each of its limits, for the capacity trends and forecasts.": "Hourly samples of how close this server is to each of its limits, for the capacity trends and forecasts.",
+  "Instance Capacity Sample": "Instance Capacity Sample",
+  "Instance Capacity Samples": "Instance Capacity Samples",
+  "Migration Index": "Migration Index",
+  "Migration Run": "Migration Run",
+  "Migration Runs": "Migration Runs",
+  "Migration Started At": "Migration Started At",
+  "Migration Total": "Migration Total",
+  "No page at this level was delivered": "No page at this level was delivered",
+  "No page at this level was delivered, so the policy moved on at once.": "No page at this level was delivered, so the policy moved on at once.",
+  "Runs of the database migrations: the release, the step and the migration each is on, its heartbeat, and how it ended.": "Runs of the database migrations: the release, the step and the migration each is on, its heartbeat, and how it ended.",
+  "Sampled At": "Sampled At",
+  "Syncs of ClickHouse's schema with the models: what each could not do, and whether it got through.": "Syncs of ClickHouse's schema with the models: what each could not do, and whether it got through."
 }
