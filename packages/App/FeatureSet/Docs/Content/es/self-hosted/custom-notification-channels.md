@@ -187,6 +187,14 @@ Una solicitud cuenta como entregada cuando tu servicio responde con un estado 2x
 
 El resultado de cada intento queda en el registro de guardia de la persona, con el nombre del canal y el estado con el que respondió tu servicio, nunca la URL. Un aviso que no se entrega no detiene la política de guardia: si nadie lo reconoce, se escala como siempre. Mantén una regla de correo o SMS más adelante en tus reglas si tu servicio es la única forma de llegar a las personas.
 
+### When a Channel Stops Delivering
+
+On the **Canales personalizados** page, each channel's **Estado** says how its pages go. **Fallando** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+
+While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#recibir-un-aviso-cuando-el-correo-o-las-sondas-se-detienen), and once more when the channels deliver again.
+
+The next page or **Enviar prueba** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+
 ## Solicitudes de prueba
 
 **Enviar prueba**, en la página del Admin Dashboard o en los métodos de notificación de una persona, envía una solicitud con `event` igual a `test`, la persona que lo pulsó como `user`, y `notificationId`, `record` y `actions` en `null`. Úsalo para probar tu servicio antes de que llegue un aviso real.

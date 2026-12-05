@@ -22,7 +22,8 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  *      lastSeenAt minus the threshold — anchored, not wall-clock — and a
  *      vCenter with no lastSeenAt yet falls back to the clock;
  *   4. one vCenter's prune failure is logged and the loop continues;
- *   5. the handler never throws, whatever fails underneath it;
+ *   5. a step that fails is logged and the other steps still run, and
+ *      a run whose scan fails is logged and ends as failed (#12930);
  *   6. the worker Index actually imports the job — a job file that is not
  *      imported never registers.
  *
@@ -509,10 +510,10 @@ describe("resilience", () => {
     );
   });
 
-  test("a failing connected-vCenter scan is logged and never thrown", async () => {
+  test("a failing connected-vCenter scan is logged, and fails the run", async () => {
     vcenterService.findBy.mockRejectedValue(new Error("postgres down"));
 
-    await expect(runTick()).resolves.toBeUndefined();
+    await expect(runTick()).rejects.toThrow("postgres down");
 
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining("cron failed"),
@@ -523,7 +524,7 @@ describe("resilience", () => {
     expect(resourceService.deleteStaleForVCenter).not.toHaveBeenCalled();
   });
 
-  test("a throwing threshold helper is caught by the outer guard and never thrown", async () => {
+  test("a throwing threshold helper is caught by the outer guard, logged, and fails the run", async () => {
     vcenterService.findBy.mockResolvedValue([
       makeVCenter({ id: VCENTER_A_ID, lastSeenAt: NOW }),
     ]);
@@ -531,7 +532,7 @@ describe("resilience", () => {
       throw new Error("bad env");
     });
 
-    await expect(runTick()).resolves.toBeUndefined();
+    await expect(runTick()).rejects.toThrow("bad env");
 
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining("cron failed"),
@@ -542,7 +543,7 @@ describe("resilience", () => {
     expect(resourceService.deleteStaleForVCenter).not.toHaveBeenCalled();
   });
 
-  test("a failing disconnect sweep AND a failing prune together still never throw", async () => {
+  test("a failing disconnect sweep AND a failing prune together are both logged, and the other steps still run", async () => {
     vcenterService.markDisconnectedVCenters.mockRejectedValue(
       new Error("redis exploded"),
     );
@@ -560,7 +561,7 @@ describe("resilience", () => {
 
   test("a tick that fails is isolated — the next tick starts clean", async () => {
     vcenterService.findBy.mockRejectedValueOnce(new Error("postgres down"));
-    await expect(runTick()).resolves.toBeUndefined();
+    await expect(runTick()).rejects.toThrow("postgres down");
 
     vcenterService.findBy.mockResolvedValue([
       makeVCenter({ id: VCENTER_A_ID, lastSeenAt: NOW }),

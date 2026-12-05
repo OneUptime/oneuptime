@@ -257,6 +257,9 @@ describeRuntime("restore.sh against a real PostgreSQL (#12896)", () => {
     for (const file of [
       "WithConfig.sh",
       "BackupDumps.sh",
+      // backup.sh sources it, though nothing here copies a dump off the server (#12899).
+      "BackupOffsite.sh",
+      "BackupClickhouse.sh",
       "ClearPermissionCaches.sh",
     ]) {
       fs.copyFileSync(

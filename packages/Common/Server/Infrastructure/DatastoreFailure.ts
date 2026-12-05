@@ -444,7 +444,7 @@ export default class DatastoreFailures {
       case DatastoreFailureKind.HostNotFound:
         return "Check DATABASE_HOST in config.env (Helm: externalPostgres.host).";
       case DatastoreFailureKind.Tls:
-        return "Check DATABASE_SSL_CA, DATABASE_SSL_CERT, DATABASE_SSL_KEY and DATABASE_SSL_REJECT_UNAUTHORIZED in config.env (Helm: externalPostgres.ssl).";
+        return "Check DATABASE_SSL_ENABLED, DATABASE_SSL_CA, DATABASE_SSL_CERT, DATABASE_SSL_KEY and DATABASE_SSL_REJECT_UNAUTHORIZED in config.env (Helm: externalPostgres.ssl).";
       case DatastoreFailureKind.Authentication:
         return "Check DATABASE_USERNAME and DATABASE_PASSWORD in config.env (Helm: postgresql.auth.postgresPassword, or externalPostgres.username and externalPostgres.password or its existingSecret).";
       case DatastoreFailureKind.DatabaseMissing:
@@ -473,7 +473,7 @@ export default class DatastoreFailures {
           ? "Check VALKEY_SENTINELS in config.env (Helm: externalValkey.sentinel.nodes)."
           : "Check VALKEY_HOST in config.env (Helm: externalValkey.host).";
       case DatastoreFailureKind.Tls:
-        return "Check VALKEY_TLS_CA, VALKEY_TLS_CERT and VALKEY_TLS_KEY in config.env (Helm: externalValkey.tls).";
+        return "Check VALKEY_TLS_ENABLED, VALKEY_TLS_CA, VALKEY_TLS_CERT and VALKEY_TLS_KEY in config.env (Helm: externalValkey.tls).";
       case DatastoreFailureKind.Authentication:
         return "Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret).";
       case DatastoreFailureKind.DatabaseMissing:
@@ -512,7 +512,7 @@ export default class DatastoreFailures {
       case DatastoreFailureKind.HostNotFound:
         return "Check CLICKHOUSE_HOST in config.env (Helm: externalClickhouse.host).";
       case DatastoreFailureKind.Tls:
-        return "Check CLICKHOUSE_IS_HOST_HTTPS, CLICKHOUSE_TLS_CA, CLICKHOUSE_TLS_CERT and CLICKHOUSE_TLS_KEY in config.env (Helm: externalClickhouse.isHostHttps and externalClickhouse.tls).";
+        return "Check CLICKHOUSE_IS_HOST_HTTPS, CLICKHOUSE_TLS_ENABLED, CLICKHOUSE_TLS_CA, CLICKHOUSE_TLS_CERT and CLICKHOUSE_TLS_KEY in config.env (Helm: externalClickhouse.isHostHttps and externalClickhouse.tls).";
       case DatastoreFailureKind.Authentication:
         return "Check CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in config.env (Helm: clickhouse.auth.password, or externalClickhouse.username and externalClickhouse.password or its existingSecret).";
       case DatastoreFailureKind.DatabaseMissing:

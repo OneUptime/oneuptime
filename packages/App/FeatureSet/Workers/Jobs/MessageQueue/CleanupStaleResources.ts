@@ -1,5 +1,7 @@
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import MessageQueueService from "Common/Server/Services/MessageQueueService";
 
@@ -34,7 +36,11 @@ const JOB_NAME: string = "MessageQueue:CleanupStaleResources";
 RunCron(
   JOB_NAME,
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async (): Promise<void> => {
+  async (
+    _deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
+    // A step that fails ends the run as failed once every step ran (#12930).
     let archived: number = 0;
 
     try {
@@ -43,6 +49,7 @@ RunCron(
       logger.error(
         `${JOB_NAME}: autoArchiveStaleMessageQueues failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      report.failed(err);
     }
 
     if (archived > 0) {

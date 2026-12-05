@@ -53,6 +53,30 @@ PersistentVolumeClaim stuck in Pending, and a node that runs OneUptime's pods
 and is NotReady or short of memory or disk. The checks it runs inside a pod
 run in a Ready replica when there is one.
 
+It says when an upgrade is stuck. With the chart's default
+`migrate.hook: false`, `helm upgrade` returns at once: the migrate Job applies
+the new release's migrations in the background, and the new pods wait for
+them, not ready, while the old pods keep serving. A migrate Job that failed is
+critical, with the last 30 lines of its log and how to run it again; one that
+has run for more than 15 minutes, or tries again after a pod of it failed, is
+a warning. A Deployment whose new pods have not been Ready for more than five
+minutes is a finding that names the images of its new and old ReplicaSets,
+and quotes what a new pod says it waits for. Kubernetes deletes the migrate
+Job and its log a day after it finishes; OneUptime keeps the migration that
+failed and its error, and says so among its own findings below, asked of a pod
+of the release that still serves.
+
+It lists the image each of OneUptime's pods runs, by digest, and warns when
+the pods of one of OneUptime's images (app, probe, runner, nginx) do not all
+run one build of it, naming the pods on each. A rollout that did not finish,
+or a moving tag such as `image.tag: release` with `pullPolicy: Always`, pulled
+again when one pod restarted, leaves pods on different releases side by side.
+A pod being replaced or still starting is not counted, nor is a Job's, such as
+the migrate Job's; the pods of a Deployment that is rolling out are left to the
+upgrade check above, which names its old and new images. With `helm` installed,
+it also prints the chart the release runs, with OneUptime's release, the
+revision and its status (`helm list`).
+
 It also prints what OneUptime says is wrong with itself, asked from inside the
 app pod: PostgreSQL, ClickHouse and Valkey answer, the migrations, ClickHouse's
 disks, the queues, telemetry it accepted and then lost and the times it was not
@@ -83,6 +107,16 @@ settings it changed and who saved them, never their values. A problem that
 began within 2 hours after an upgrade, a settings change or a migration run
 is shown with it, on the History and at the top of **OneUptime Health**.
 
+Before those, it prints what the chart found wrong with your values when it
+last rendered them: the warnings `helm install` and `helm upgrade` print at the
+end of their output (ACTION REQUIRED, WARNING, IGNORED VALUES, DEPRECATED and
+the notes worth a look), which scroll away in a CI log and which Argo CD never
+shows. The chart renders them into the ConfigMap `<release>-chart-findings`,
+which the script reads with `kubectl` alone, so it prints them when no app pod
+runs too. The app reads the same ConfigMap, and **OneUptime Health** lists each
+of them with its fix. `kubectl get configmap <release>-chart-findings -o yaml`
+shows them too.
+
 When `encryptionSecret` is not the key the database was encrypted with - after
 a reinstall that made a new `<release>-secrets` Secret, for example - the app,
 the workers and the migrate Job stop at start, so nothing is written with the
@@ -112,9 +146,9 @@ The script is **read-only** — it only runs `SELECT` queries and
 
 ## Pods that wait for PostgreSQL, Valkey or ClickHouse
 
-As it starts, each app, worker, telemetry-writer and ingest pod connects to
-PostgreSQL, Valkey and ClickHouse. It waits for each one until it answers, so
-Kubernetes does not restart it: `/status/live` answers, and `/status/ready`
+As it starts, each app, worker, critical-worker, telemetry-writer and ingest
+pod connects to PostgreSQL, Valkey and ClickHouse. It waits for each one until
+it answers, so Kubernetes does not restart it: `/status/live` answers, and `/status/ready`
 answers 503 with the one it waits for and why. Its log says the same each time
 it tries again, after 5, 10 and 20 seconds, then every 30 seconds:
 
@@ -353,6 +387,14 @@ rules:
   - apiGroups: ["metrics.k8s.io"]
     resources: ["pods"]
     verbs: ["get", "list"]
+  # Whether an upgrade is stuck: the migrate Job, and the Deployments'
+  # rollouts with the ReplicaSets they are between.
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list"]
   # How people reach OneUptime: the gateway's Service and address, the
   # app's TRUSTED_PROXY_HOPS, and the chart's Ingress or Gateway API routes.
   - apiGroups: [""]
@@ -393,6 +435,16 @@ the script read their conditions (`nodes`: get, list), or read how full a
 crashed database's volume is from its node (`nodes/proxy`: get). Without
 them it says so in a line and goes on; they are not counted under COULD NOT
 CHECK.
+
+StorageClasses are the cluster's too. The script lists them
+(`storageclasses`: list) only for a claim that is Pending and names no class,
+to say whether the cluster has the default class the claim waits for.
+Without that it says so in a line, and the claim's finding gives the usual
+causes.
+
+`helm list`, which the chart line asks, reads the release from its Secrets,
+and this Role does not let anyone list Secrets. Without that, the line says
+why the chart is not known, and nothing is counted under COULD NOT CHECK.
 
 ## Output
 

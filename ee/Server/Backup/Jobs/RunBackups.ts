@@ -33,7 +33,7 @@ RunCron(
       await backupScheduler.tick();
     } catch (error) {
       logger.error(`${RUN_BACKUPS_JOB_NAME}: the tick failed:`);
-      logger.error(error);
+      throw error;
     }
   },
 );

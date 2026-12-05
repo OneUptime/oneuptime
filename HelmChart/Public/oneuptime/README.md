@@ -71,7 +71,7 @@ helm upgrade --install my-oneuptime oneuptime/oneuptime \
 | Profile | Target Footprint | What it turns on automatically |
 |---|---|---|
 | `small` | ~4-6 vCPU / 8-12 GiB RAM | Dedicated `worker`, Burstable resource requests/limits on every workload, auto-tuned PostgreSQL memory. No `telemetryWriter`: one worker that does not autoscale keeps ClickHouse's inserts bounded already (set `telemetryWriter.enabled: true` to run it anyway). |
-| `medium` | ~16+ vCPU / 32+ GiB RAM | The `telemetryWriter` tier, which keeps ClickHouse's inserts at a fixed count as the workers autoscale, two replicas of each stateless service, PodDisruptionBudgets, HPA (`minReplicas: 2`), PgBouncer with pool math divided across replicas, 2 GiB ClickHouse mark cache, Valkey I/O threads. The databases stay single pods: see `highAvailability` below. |
+| `medium` | ~16+ vCPU / 32+ GiB RAM | The `telemetryWriter` tier, which keeps ClickHouse's inserts at a fixed count as the workers autoscale, the `criticalWorker` tier, which runs on-call paging and the probes' results apart from telemetry, two replicas of each stateless service, PodDisruptionBudgets, HPA (`minReplicas: 2`), PgBouncer with pool math divided across replicas, 2 GiB ClickHouse mark cache, Valkey I/O threads. The databases stay single pods: see `highAvailability` below. |
 | `large` | ~64+ vCPU / 128+ GiB RAM | Dedicated stateless `ingest` tier (`APP_ROLE=ingest`), `3-4` replicas per tier, `max_connections=1000`, 3x PgBouncer, 5 GiB ClickHouse mark cache, 1 TiB ClickHouse storage. |
 | `petabyte` | ~160+ vCPU / 512+ GiB RAM | `4-8` replicas per tier, 16 GiB app/worker pods with lifted `NODE_MAX_HEAP_MB`, 64 GiB Postgres/ClickHouse sizing, 10 GiB ClickHouse mark cache (pair with `highAvailability: true` and S3 cold tiering). |
 
@@ -103,6 +103,7 @@ The docs are split into focused guides:
 | [Sizing](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/sizing.md) | What each `scale` profile runs, a report of what your configuration runs, and when to move up. |
 | [Troubleshooting](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md) | Diagnose performance and health issues. |
 | [Releases & upgrade notes](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/upgrade-notes.md) | Release cadence, what each major version asks of you, breaking changes, and chart dependencies. |
+| [Move OneUptime](https://oneuptime.com/docs/installation/move) | Move a Docker Compose install or another cluster's release onto this chart, with its data and its keys: `npm run export-helm-values` writes the values from `config.env`. |
 
 ### Database migration runbooks
 

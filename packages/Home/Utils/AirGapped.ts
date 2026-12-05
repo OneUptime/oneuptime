@@ -340,6 +340,14 @@ export const AirGappedCapabilities: Array<AirGappedCapability> = [
   },
 ];
 
+/*
+ * "Every image a release's chart runs" includes the image of the chart's
+ * kubectl Jobs (the release's Runner), which the hook that grows a data
+ * volume runs and which `helm template` never shows (#12862): air-gap.sh
+ * lists it from a render of the cleanup CronJobs, which run it too.
+ * Tests/AirGappedFacts.test.ts and Tests/Ops/AirGapImagesComplete.test.js
+ * hold the list to every image the chart can run.
+ */
 export const AirGappedSteps: Array<AirGappedStep> = [
   {
     key: "mirror-images",

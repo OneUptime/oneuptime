@@ -82,7 +82,7 @@ RunCron(
       logger.error(
         "Aged stored checks: trimming the checks kept past their length failed. It is tried again next run.",
       );
-      logger.error(error);
+      throw error;
     }
   },
 );

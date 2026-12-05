@@ -224,7 +224,12 @@ describe("the job's schedule", () => {
     expect(recordMock).toHaveBeenCalledTimes(1);
   });
 
-  test("a tick that fails is logged, and the next tick runs", async () => {
+  /*
+   * A tick that fails ends its run as failed, as every scheduled job's does
+   * (#12930), so the queue and the run counter see it. The schedule runs
+   * the next tick all the same: a failed run is not retried.
+   */
+  test("a tick that fails is logged, and fails its job (#12930)", async () => {
     const errorSpy: jest.SpyInstance = jest
       .spyOn(logger, "error")
       .mockImplementation((): void => {});
@@ -238,7 +243,7 @@ describe("the job's schedule", () => {
       },
     )![2] as () => Promise<void>;
 
-    await expect(tick()).resolves.toBeUndefined();
+    await expect(tick()).rejects.toThrow("Valkey went away");
     expect(errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("Valkey went away"),
     );

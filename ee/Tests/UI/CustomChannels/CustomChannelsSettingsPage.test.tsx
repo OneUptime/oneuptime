@@ -137,7 +137,12 @@ import {
   LicensedFeature,
 } from "../../../Dashboard/Identity/License/EnterpriseLicenseMode";
 import AdminModelAPI from "@oneuptime/admin-dashboard/Utils/ModelAPI";
+import { CUSTOM_CHANNEL_HEALTH_TEST_ID } from "../../../AdminDashboard/CustomChannels/CustomChannelHealthCell";
 import CustomNotificationChannel from "Common/Models/DatabaseModels/CustomNotificationChannel";
+import CustomChannelHealthUtil, {
+  CustomChannelFailure,
+  CustomChannelOutcome,
+} from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import OneUptimeDate from "Common/Types/Date";
@@ -302,7 +307,7 @@ describe("the page", () => {
     );
   });
 
-  test("lists the channels through the Admin Dashboard's model API, with their URL, whether they are on and whether they page everyone", async () => {
+  test("lists the channels through the Admin Dashboard's model API, with how their pages go, their URL, whether they are on and whether they page everyone", async () => {
     await renderPage();
 
     expect(table()["modelType"]).toBe(CustomNotificationChannel);
@@ -312,7 +317,11 @@ describe("the page", () => {
       (table()["columns"] as Array<Column>).map((column: Column): string => {
         return column.title;
       }),
-    ).toEqual(["Name", "Webhook URL", "On", "Pages Everyone"]);
+    ).toEqual(["Name", "Status", "Webhook URL", "On", "Pages Everyone"]);
+    // How their pages go is read with the rows (#12943).
+    expect((table()["columns"] as Array<Column>)[1]!.field).toEqual({
+      deliveryHealth: true,
+    });
     expect(String(table()["deleteConfirmationWarning"])).toContain(
       "Everyone's on-call rules that use this channel are deleted with it.",
     );
@@ -756,5 +765,125 @@ describe("read the way they are written", () => {
     expect(within(dialog()).getByTestId("modal-title")).toHaveTextContent(
       "Send test: Custom channel",
     );
+  });
+});
+
+/*
+ * #12943: each row's Status says how the channel's pages go - failing since
+ * when and why, working, or untested - from what the sender wrote on it.
+ */
+describe("the Status column", () => {
+  const AT: Date = new Date("2026-12-04T08:12:00.000Z");
+
+  type StatusColumn = {
+    title: string;
+    getElement?: (item: CustomNotificationChannel) => ReactElement;
+    getExportValue?: (item: CustomNotificationChannel) => string;
+  };
+
+  function statusColumn(): StatusColumn {
+    return (table()["columns"] as Array<StatusColumn>).find(
+      (candidate: StatusColumn): boolean => {
+        return candidate.title === "Status";
+      },
+    )!;
+  }
+
+  function withHealth(
+    outcome: CustomChannelOutcome | null,
+  ): CustomNotificationChannel {
+    const channel: CustomNotificationChannel = corpoApp();
+
+    if (outcome) {
+      channel.deliveryHealth = CustomChannelHealthUtil.toJSON(
+        CustomChannelHealthUtil.withOutcome(
+          CustomChannelHealthUtil.readEntry(null),
+          outcome,
+          AT,
+        ),
+      );
+    }
+
+    return channel;
+  }
+
+  async function renderStatus(
+    channel: CustomNotificationChannel,
+  ): Promise<HTMLElement> {
+    await renderPage();
+
+    render(<>{statusColumn().getElement!(channel)}</>);
+
+    return screen.getByTestId(CUSTOM_CHANNEL_HEALTH_TEST_ID);
+  }
+
+  test("a page that ran out of retries: Failing since then, with the status its service answered", async () => {
+    const cell: HTMLElement = await renderStatus(
+      withHealth({
+        isDelivered: false,
+        failure: CustomChannelFailure.HttpStatus,
+        statusCode: 503,
+        attempts: 3,
+      }),
+    );
+
+    expect(cell).toHaveAttribute("data-state", "failing");
+    expect(within(cell).getByText("Failing")).toBeInTheDocument();
+    expect(
+      within(cell).getByTestId(`${CUSTOM_CHANNEL_HEALTH_TEST_ID}-since`),
+    ).toHaveTextContent(
+      `Failing since ${OneUptimeDate.getDateAsLocalShortDateTimeString(AT)} (HTTP 503).`,
+    );
+  });
+
+  test("a service that did not answer: how, in the reader's words, never its URL", async () => {
+    const cell: HTMLElement = await renderStatus(
+      withHealth({
+        isDelivered: false,
+        failure: CustomChannelFailure.Timeout,
+        attempts: 3,
+      }),
+    );
+
+    expect(
+      within(cell).getByTestId(`${CUSTOM_CHANNEL_HEALTH_TEST_ID}-since`),
+    ).toHaveTextContent("(no answer in time).");
+  });
+
+  test("working: when a page last got through", async () => {
+    const cell: HTMLElement = await renderStatus(
+      withHealth({ isDelivered: true }),
+    );
+
+    expect(cell).toHaveAttribute("data-state", "working");
+    expect(within(cell).getByText("Working")).toBeInTheDocument();
+    expect(cell).toHaveTextContent(
+      `Last delivered ${OneUptimeDate.getDateAsLocalShortDateTimeString(AT)}.`,
+    );
+  });
+
+  test("untested until a page or a test goes through it", async () => {
+    const cell: HTMLElement = await renderStatus(withHealth(null));
+
+    expect(cell).toHaveAttribute("data-state", "untested");
+    expect(within(cell).getByText("Untested")).toBeInTheDocument();
+    expect(cell).toHaveTextContent(
+      "Says how it is doing once a page or a test goes through it.",
+    );
+  });
+
+  test("exported as where it stands", async () => {
+    await renderPage();
+
+    expect(
+      statusColumn().getExportValue!(
+        withHealth({
+          isDelivered: false,
+          failure: CustomChannelFailure.ConnectionRefused,
+          attempts: 3,
+        }),
+      ),
+    ).toBe("failing");
+    expect(statusColumn().getExportValue!(withHealth(null))).toBe("untested");
   });
 });

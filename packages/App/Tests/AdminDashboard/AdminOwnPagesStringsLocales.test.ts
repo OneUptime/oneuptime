@@ -90,6 +90,9 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   SendGrid: "a product name",
   WhatsApp: "a product name",
   Telegram: "a product name",
+  // The apps a OneUptime Health finding is about (#12944).
+  Slack: "a product name",
+  "Microsoft Teams": "a product name",
   SMTP: "a protocol",
   "8012345678:ABCdefGHIjklMNOpqrsTUVwxyz-0987654321":
     "an example Telegram bot token, typed over",

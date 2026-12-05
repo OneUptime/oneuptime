@@ -55,24 +55,26 @@ sequenceDiagram
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
-  -d oneuptime/probe:release
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 
 Затем запустите его командой `docker compose up -d`.
@@ -93,7 +95,7 @@ spec:
     spec:
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
               value: "<probe-key>"
@@ -120,6 +122,10 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 Сеть хоста (`--network host`, `network_mode: host`) позволяет зонду пользоваться собственной сетью хоста, включая IPv6. Прочитайте [Мониторинг адресов IPv6](#мониторинг-адресов-ipv6), прежде чем запускать его без сети хоста.
 
+Each setup starts the probe again after it crashes and after its host restarts: Docker and Docker Compose with the `unless-stopped` restart policy, which the install script sets too, and Kubernetes with its Deployment. A probe started with an older command, without `--restart`, stays stopped after a reboot: give it the policy with `docker update --restart unless-stopped oneuptime-probe`.
+
+Each setup starts the probe from the image of the release this OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, as the install script and the command on the probe's page do, so the probe runs every check OneUptime hands it. These docs name the release of the OneUptime that serves them: on a self-hosted OneUptime, open them there, or copy the command from the probe's page.
+
 Без сети хоста, как в Deployment для Kubernetes выше или с Docker в bridge-сети, проверки зонда покидают машину с собственного адреса хоста, которого зонд не видит из своего контейнера. `PROBE_HOST_IP_ADDRESSES` сообщает ему этот адрес, чтобы [События безопасности](/docs/telemetry/security-events) узнавали опросы, обнаружение и проверки мониторов зонда как его собственную работу. Deployment для Kubernetes задаёт её из `status.hostIPs`, где оба адреса узла с двойным стеком; в Kubernetes старше 1.29 используйте `status.hostIP`. В bridge-сети Docker укажите адрес хоста сами, например `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`.
 
 ### Убедитесь, что он подключился
@@ -142,30 +148,43 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 ## Обновите зонд
 
-Зонд работает на версии образа, из которого он запущен, поэтому, чтобы обновить его, запустите его заново из более нового образа с тем же ID и ключом зонда. Образ `oneuptime/probe:release` — всегда самая новая версия.
+A probe runs the release of the image it was started from. To update it, start it again with the same probe ID and key from the image of the release OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. The `oneuptime/probe:release` image is always the newest release, which can be newer than a self-hosted OneUptime.
 
 :::tabs
 @tab Docker
 ```bash
-docker pull oneuptime/probe:release
+docker pull oneuptime/probe:{{PROBE_IMAGE_TAG}}
 docker rm -f oneuptime-probe
 ```
 
 Затем снова выполните команду из раздела [Запустите зонд](#запустите-зонд).
 @tab Docker Compose
+
+Set the probe's `image` in `docker-compose.yml` to `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, then:
+
 ```bash
 docker compose pull oneuptime-probe
 docker compose up -d oneuptime-probe
 ```
 @tab Kubernetes
 ```bash
-kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<version>
+kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
-Замените `<version>` на версию, которую нужно запустить, например `17.1.0`, и укажите тот же образ в `oneuptime-probe.yaml`, чтобы он сохранился при повторном применении файла.
+Write the same image in `oneuptime-probe.yaml`, so that applying the file again keeps it.
+@tab install.sh
+```bash
+./oneuptime-probe/update.sh
+```
+
+`update.sh` is in the probe's folder, `./oneuptime-probe` unless you set `ONEUPTIME_PROBE_DIR`. It asks OneUptime which release it runs, starts the probe from that release's image and writes the release into the probe's `.env`. When OneUptime cannot be reached, it changes nothing and says so. For a probe installed before the install script wrote `update.sh`, run `install.sh` again with the same ID and key.
+
+To keep the probe on OneUptime's release with nobody running `update.sh`, set `ONEUPTIME_PROBE_DAILY_UPDATE=true` when you run `install.sh`: it adds `update.sh` to the crontab of the user who runs it, once a day.
 :::
 
 Страница зонда показывает версию, на которой он работает, в разделе **Статус зонда**. Зонд старше 17.1.0 не умеет создавать коды [секрета для одноразовых кодов](/docs/monitor/monitor-secrets#вход-с-одноразовым-кодом): об этом говорит его страница, а также форма монитора, который он проверяет. То же касается зонда, слишком старого, чтобы отправить тело запроса API-монитора, которое является массивом JSON, одним значением или текстом.
+
+A probe on a later release than OneUptime, such as one started from `oneuptime/probe:release` before a self-hosted OneUptime was upgraded to it, says so on its page too, with the image of OneUptime's release to start it from.
 
 Когда зонд отстаёт от OneUptime на основной выпуск или больше, его владельцы получают оповещение один раз — с тем, чего ему не хватает, и ссылкой на этот раздел; зонд без владельцев оповещает Владельцев проекта. Повторно они получают оповещение, только когда он отстаёт от более позднего основного выпуска или снова отстаёт после обновления. Каждый выбирает, как узнавать об этом, в пункте **Зонд отстаёт на основной выпуск** в разделе **Настройки пользователя → Настройки уведомлений**: сначала по электронной почте. Зонд, отстающий только на дополнительные выпуски, сообщает об этом на своей странице, и никто не получает оповещения.
 
@@ -198,30 +217,32 @@ OneUptime также хранит адрес, с которого зонд вы�
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
   -e HTTP_PROXY_URL=http://proxy.example.com:8080 \
   -e HTTPS_PROXY_URL=http://proxy.example.com:8080 \
   -e NO_PROXY=localhost,.internal.example.com \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
       - HTTP_PROXY_URL=http://proxy.example.com:8080
       - HTTPS_PROXY_URL=http://proxy.example.com:8080
       - NO_PROXY=localhost,.internal.example.com
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml title="oneuptime-probe.yaml"
@@ -240,7 +261,7 @@ spec:
     spec:
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
               value: "<probe-key>"
@@ -312,7 +333,7 @@ This probe cannot send IPv6 traffic (ping6: connect: Cannot assign requested add
 
 ```bash
 docker network create --ipv6 oneuptime-probe-ipv6
-docker run --name oneuptime-probe --network oneuptime-probe-ipv6 -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:release
+docker run --name oneuptime-probe --network oneuptime-probe-ipv6 --restart unless-stopped -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
 Docker Engine 27 и новее выбирает для сети подсеть IPv6 и маскирует исходящий IPv6 зонда за адресом хоста. Более старым версиям нужна явная подсеть IPv6 (например, `docker network create --ipv6 --subnet fd00:0:0:1::/64 oneuptime-probe-ipv6`) и `"ip6tables": true` вместе с `"experimental": true` в `/etc/docker/daemon.json`. В Docker Compose уберите `network_mode: host` и задайте `enable_ipv6: true` для сети зонда.
@@ -481,9 +502,17 @@ Docker Engine 27 и новее выбирает для сети подсеть I
 ### Другие проблемы
 
 :::details Зонд останавливается сразу после запуска
-Его журнал называет, чего не хватает: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` или `PROBE_ID is not set`. Если все три заданы, но ID и ключ не подходят ни к одному зонду, зонд пытается 10 раз с интервалом 30 секунд, а затем останавливается с `Unable to register probe after 10 attempts`. Скопируйте ID и ключ заново через **Показать ID и ключ**.
+Its log names what is missing: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`, or `PROBE_ID is not set`. When all three are set but the ID and key do not match a probe, OneUptime refuses them and the probe stops at once, with OneUptime's answer in its log: `No probe has this ID and key`. Copy the ID and key again with **Show ID and Key**.
 
 When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
+:::
+
+:::details The probe started while OneUptime could not be reached
+It keeps trying, and connects as soon as OneUptime answers: 30 seconds after the first failure, then twice as long after each one, up to every 5 minutes. Each failure is logged with what went wrong and when the probe tries again, starting `Failed to register probe`. Until it connects, `/status/ready` answers that it is not registered yet.
+:::
+
+:::details The probe is Disconnected after its host restarted
+It was started without a restart policy, so it stayed stopped. Start it with `docker start oneuptime-probe`, then give it the policy with `docker update --restart unless-stopped oneuptime-probe`, so that it starts by itself after the next restart.
 :::
 
 :::details Зонд работал, пока кто-то не сбросил его ключ

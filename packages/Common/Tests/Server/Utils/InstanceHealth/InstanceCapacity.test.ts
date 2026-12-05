@@ -4,11 +4,16 @@ import Probe, {
 import PostgresAppInstance from "../../../../Server/Infrastructure/PostgresDatabase";
 import Queue, { QueueName } from "../../../../Server/Infrastructure/Queue";
 import Redis from "../../../../Server/Infrastructure/Redis";
+import GlobalConfigService from "../../../../Server/Services/GlobalConfigService";
+import WorkerQueues from "../../../../Server/Infrastructure/WorkerQueues";
 import MonitorProbeService from "../../../../Server/Services/MonitorProbeService";
 import ProbeService from "../../../../Server/Services/ProbeService";
+import * as ClickhouseCapacity from "../../../../Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
 import logger from "../../../../Server/Utils/Logger";
 import {
   getWaitingSinceMs,
+  readClickhouseDisks,
+  readClickhouseDiskSettings,
   readGlobalProbeBacklog,
   readInstanceCapacityFacts,
   readOldestWaitingMs,
@@ -615,6 +620,82 @@ describe("the telemetry writers", () => {
   });
 });
 
+describe("ClickHouse's disks (#12783)", () => {
+  const GB: number = 1000 * 1000 * 1000;
+
+  test("each replica's disk: its host, its name and its bytes", async () => {
+    jest
+      .spyOn(ClickhouseCapacity, "getClickhouseDiskSnapshots")
+      .mockResolvedValue([
+        {
+          shardNum: 1,
+          host: "chi-oneuptime-0-0",
+          diskName: "default",
+          path: "/var/lib/clickhouse/",
+          freeInBytes: 19 * GB,
+          unreservedInBytes: 19 * GB,
+          totalInBytes: 100 * GB,
+          usedInBytes: 81 * GB,
+          utilizationPercent: 81,
+        },
+      ]);
+
+    expect(await readClickhouseDisks()).toEqual([
+      {
+        host: "chi-oneuptime-0-0",
+        diskName: "default",
+        usedBytes: 81 * GB,
+        totalBytes: 100 * GB,
+      },
+    ]);
+  });
+
+  test("a ClickHouse that does not answer is null, never no disks", async () => {
+    jest
+      .spyOn(ClickhouseCapacity, "getClickhouseDiskSnapshots")
+      .mockRejectedValue(new Error("ClickHouse is not connected."));
+
+    expect(await readClickhouseDisks()).toBeNull();
+  });
+
+  test("the ClickHouse page's switch and threshold for them", async () => {
+    const find: SpyInstance<typeof GlobalConfigService.findOneById> = jest
+      .spyOn(GlobalConfigService, "findOneById")
+      .mockResolvedValue({
+        clickhouseCapacityNotificationEnabled: false,
+        clickhouseCapacityNotificationThresholdPercent: 70,
+      } as never);
+
+    expect(await readClickhouseDiskSettings()).toEqual({
+      isNotificationOn: false,
+      nearLimitPercent: 70,
+    });
+    expect(find).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: {
+          clickhouseCapacityNotificationEnabled: true,
+          clickhouseCapacityNotificationThresholdPercent: true,
+        },
+        props: { isRoot: true },
+      }),
+    );
+  });
+
+  test("on from 80% when nothing is saved, and when the settings cannot be read", async () => {
+    jest
+      .spyOn(GlobalConfigService, "findOneById")
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("connection terminated"));
+
+    for (let read: number = 0; read < 2; read++) {
+      expect(await readClickhouseDiskSettings()).toEqual({
+        isNotificationOn: true,
+        nearLimitPercent: 80,
+      });
+    }
+  });
+});
+
 describe("everything the checks read", () => {
   test("each part on its own: one that fails leaves the others read", async () => {
     // Valkey away: its memory, the queues and the shed counter are not read.
@@ -630,6 +711,14 @@ describe("everything the checks read", () => {
       }),
     } as never);
     jest.spyOn(ProbeService, "findBy").mockResolvedValue([] as never);
+    // ClickHouse away too: its disks are not known, and its settings are.
+    jest
+      .spyOn(ClickhouseCapacity, "getClickhouseDiskSnapshots")
+      .mockRejectedValue(new Error("ClickHouse is not connected."));
+    jest.spyOn(GlobalConfigService, "findOneById").mockResolvedValue({
+      clickhouseCapacityNotificationEnabled: true,
+      clickhouseCapacityNotificationThresholdPercent: 85,
+    } as never);
 
     const facts: InstanceCapacityFacts = await readInstanceCapacityFacts(NOW);
 
@@ -645,6 +734,8 @@ describe("everything the checks read", () => {
         return { queue, oldestWaitingMs: null };
       }),
       postgres: { inUse: 10, max: 100 },
+      clickhouseDisks: null,
+      clickhouseDiskSettings: { isNotificationOn: true, nearLimitPercent: 85 },
       probes: [],
       hasGlobalProbes: false,
       isTelemetryWriterShedding: false,
@@ -653,6 +744,8 @@ describe("everything the checks read", () => {
       installKind: getServerInstallKind(process.env),
       // And who runs the background jobs, which the workers' is (#12931).
       queueJobsRunBy: readQueueJobsRunBy(process.env),
+      // And the critical queues left to critical workers, whose is theirs (#12914).
+      criticalWorkerQueues: WorkerQueues.getCriticalWorkerQueues(process.env),
     });
   });
 });

@@ -108,6 +108,12 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS,
   INSTALLATION_HEALTH_TLS_NOT_ISSUED_REASON_WORDS,
   INSTALLATION_HEALTH_TLS_NOT_ISSUED_WORDS,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON,
+  INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES,
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
   INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
@@ -147,6 +153,7 @@ import {
 } from "../../../Types/InstallationHealth/ClockSkew";
 import { INSTALLATION_HEALTH_SETUP_REASON_WORDS } from "../../../Types/InstallationHealth/InstallationHealthSetupReason";
 import { JSONObject } from "../../../Types/JSON";
+import { ClickhouseInsertRefusalCode } from "../../../Types/AnalyticsDatabase/ClickhouseReplicationHealth";
 import {
   ServerSendingChannel,
   ServerSendingState,
@@ -169,9 +176,29 @@ import {
 } from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
 import { INSTALLATION_HEALTH_POSTGRES_WORDS } from "../../../Types/InstallationHealth/PostgresFindings";
 import { INSTALLATION_HEALTH_DATASTORE_ERROR_SENTENCES } from "../../../Types/InstallationHealth/DatastoreErrors";
+import {
+  INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS,
+  INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX,
+  INSTALLATION_HEALTH_UPGRADE_STUCK_FIX,
+  INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS,
+} from "../../../Types/InstallationHealth/UpgradeHealth";
+import {
+  INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_WORDS,
+} from "../../../Types/InstallationHealth/MigrationStepsHealth";
+import {
+  PROCESS_LOG_FIXES,
+  PROCESS_MEMORY_FIXES,
+  PROCESS_RESTARTING_WORDS,
+  PROCESS_RESTART_TIMES,
+} from "../../../Types/InstallationHealth/ProcessHealth";
 import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../../Types/InstallationHealth/InstallKindWords";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import { withPlainSpaces } from "../../../Types/NoBreakSpaces";
+import {
+  WORKSPACE_APP_PROBLEM_WORDS,
+  WORKSPACE_APP_TITLES,
+} from "../../../Types/Workspace/WorkspaceAppHealth";
 import {
   getUnexplainedServerErrorMessage,
   ERROR_REFERENCE_FIELD,
@@ -577,6 +604,14 @@ describe("the card", () => {
         ...busyFacts(),
         isValkeyConnected: true,
         clickhouseDisks: [],
+        // The server's processes were read (#12763), so their check ran.
+        processes: {
+          checkedAt: EARLIER,
+          installKind: ServerInstallKind.DockerCompose,
+          running: [],
+          ended: [],
+          missingRoles: [],
+        },
         version: {
           current: "14.0.108",
           latest: "14.0.108",
@@ -584,8 +619,47 @@ describe("the card", () => {
           isUpdateCheckDisabled: false,
         },
         serverSetup: null,
-        // Valkey did not list its connections: who works the queues is not known.
-        queues: [{ name: "Worker", waiting: 0, workers: null, overdue: null }],
+        /*
+         * Valkey did not list its connections: who works the queues is not
+         * known. Its failed jobs (#12932), the scheduled jobs' runs
+         * (#12929) and the global Runners were read, so their checks ran.
+         */
+        queues: [
+          {
+            name: "Worker",
+            waiting: 0,
+            workers: null,
+            overdue: null,
+            failures: {
+              lastFifteenMinutes: 0,
+              lastHour: 0,
+              lastAt: null,
+              job: null,
+              reason: null,
+            },
+          },
+        ],
+        scheduledJobs: { notRunning: [], failing: [], skipped: [] },
+        // No global Runner (#12963): read, so its check ran.
+        globalRunners: {
+          runners: [],
+          silentBefore: "2026-01-01T00:00:00.000Z",
+        },
+        /*
+         * Twilio's callbacks (#12940), listed only when both what was
+         * refused and what waited were read: read, so their check ran.
+         */
+        twilioCallbacks: {
+          kinds: [],
+          unanswered: {
+            sms: 0,
+            calls: 0,
+            newestUnansweredAt: null,
+            newestAnsweredAt: null,
+          },
+          isOnCallCallsInUse: false,
+          readAt: EARLIER,
+        },
         ownChecks: { alertsLateSince: null, capacityLateSince: null },
       }),
     );
@@ -1022,6 +1096,42 @@ describe("the card", () => {
     expect(
       within(row).getByRole("link", { name: "status1.acme.com" }),
     ).toHaveAttribute("href", "/admin/projects/project-1");
+  });
+
+  /*
+   * #12765: ClickHouse refused the logs' inserts - a read-only table - and
+   * still answered a ping, so the card said "Everything looks right." The
+   * refusal the writers kept is on the card at the next check.
+   */
+  test("an insert ClickHouse refused is on the card at the next check, which table and why", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        clickhouseHealth: {
+          insertRefusals: [
+            {
+              table: "LogItemV3",
+              code: ClickhouseInsertRefusalCode.TableIsReadOnly,
+              at: EARLIER,
+            },
+          ],
+        },
+      }),
+    );
+
+    await renderIn("en");
+
+    const row: HTMLElement = screen.getByTestId(
+      "installation-health-clickhouse-inserts-refused-242",
+    );
+
+    expect(row).toHaveAttribute("data-level", "fix");
+    expect(withoutIsolateMarks(row.textContent || "")).toContain(
+      "ClickHouse refused inserts into Log: TABLE_IS_READ_ONLY, most recently at",
+    );
+    expect(
+      within(row).getByRole("link", { name: "ClickHouse refused inserts" }),
+    ).toHaveAttribute("href", "/admin/health/clickhouse");
   });
 
   /*
@@ -1758,6 +1868,13 @@ const CARD_WORDS: Array<string> = [
   ...Object.values(INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE),
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
+  ...Object.values(INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX),
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES.other,
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
+  INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES.other,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+  // The same fix for each install (#12793).
+  ...Object.values(INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON),
   // Whether a server works the queues, and its fix for the install (#12927).
   ...Object.values(INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS),
   ...Object.values(INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX),
@@ -1767,6 +1884,20 @@ const CARD_WORDS: Array<string> = [
   // The heartbeat someone outside watches (#12784).
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
   ...Object.values(INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE),
+  // An upgrade that stopped, and its fix for the install (#12883).
+  ...Object.values(INSTALLATION_HEALTH_UPGRADE_STUCK_FIX),
+  // An upgrade under way, or whose runner went silent (#12883).
+  ...Object.values(INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS),
+  ...Object.values(INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS),
+  ...Object.values(INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX),
+  // What the ClickHouse schema sync could not do, and its fix (#12891).
+  ...Object.values(INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_WORDS),
+  ...Object.values(INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX),
+  // The server's processes: how a run ended, and each fix for the install (#12763).
+  ...Object.values(PROCESS_RESTARTING_WORDS),
+  PROCESS_RESTART_TIMES.other,
+  ...Object.values(PROCESS_LOG_FIXES),
+  ...Object.values(PROCESS_MEMORY_FIXES),
   // The checks that could not run, by name, and why (#12759).
   UNCHECKED_COPY.summary.other,
   ...Object.values(INSTALLATION_HEALTH_CHECK_TITLES),
@@ -1808,6 +1939,13 @@ const CARD_WORDS: Array<string> = [
   ...SERVER_SETUP_CHECKS.map((check: { title: string }): string => {
     return check.title;
   }),
+  // The Slack and Microsoft Teams apps' findings, a problem each (#12944).
+  ...Object.values(WORKSPACE_APP_TITLES),
+  ...Object.values(WORKSPACE_APP_PROBLEM_WORDS).flatMap(
+    (words: { words: string; fix: string }): Array<string> => {
+      return [words.words, words.fix];
+    },
+  ),
   ...Object.values(SERVER_SETUP_STATUS_WORDS).flatMap(
     (byStatus: Record<string, string | undefined>): Array<string> => {
       return Object.values(byStatus).filter(

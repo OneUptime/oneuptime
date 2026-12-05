@@ -17,6 +17,7 @@ import {
 } from "./CloudStreamKeptMetrics";
 import { DEFAULT_DOCS_LANGUAGE } from "./I18n";
 import { AppVersion, IpWhitelist } from "Common/Server/EnvironmentConfig";
+import ProbeImage from "Common/Types/Probe/ProbeImage";
 import fs from "fs";
 import path from "path";
 
@@ -71,6 +72,16 @@ export const TERRAFORM_PROVIDER_MATCHING_PLACEHOLDER: string =
  */
 export const CROSSPLANE_PROVIDER_VERSION_PLACEHOLDER: string =
   "{{CROSSPLANE_PROVIDER_VERSION}}";
+
+/*
+ * The tag of the custom probe's image of the release this OneUptime runs
+ * (#12960): the docs' commands start a probe from the release of the
+ * OneUptime that serves them, as the command on a probe's page and
+ * install.sh do, so a probe is as old as its server. Read from APP_VERSION
+ * alone, as the Dashboard reads it: a development build names the newest
+ * release, "release" (Types/Probe/ProbeImage).
+ */
+export const PROBE_IMAGE_TAG_PLACEHOLDER: string = "{{PROBE_IMAGE_TAG}}";
 
 const MAJOR_VERSION_PATTERN: RegExp = new RegExp("^v?(\\d+)\\.\\d+");
 // A release's version: "14.0.56", or "v14.0.56" as a tag writes it.
@@ -198,6 +209,11 @@ export function getCrossplaneProviderVersion(
   return "v<version>";
 }
 
+// "18.3.0" for OneUptime 18.3.0: the tag its probe's image carries.
+export function getProbeImageTag(version: unknown = AppVersion): string {
+  return ProbeImage.getTag(version);
+}
+
 function getIpWhitelistMarkdown(): string {
   if (!IpWhitelist) {
     return "- No IP addresses configured.";
@@ -276,6 +292,14 @@ export default class DocsPlaceholders {
         content,
         CROSSPLANE_PROVIDER_VERSION_PLACEHOLDER,
         getCrossplaneProviderVersion(),
+      );
+    }
+
+    if (content.includes(PROBE_IMAGE_TAG_PLACEHOLDER)) {
+      content = replaceAll(
+        content,
+        PROBE_IMAGE_TAG_PLACEHOLDER,
+        getProbeImageTag(),
       );
     }
 

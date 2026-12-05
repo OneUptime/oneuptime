@@ -42,7 +42,8 @@ import {
 import TelegramSendFailure from "Common/Types/Telegram/TelegramSendFailure";
 import Project from "Common/Models/DatabaseModels/Project";
 import TelegramLog from "Common/Models/DatabaseModels/TelegramLog";
-import API from "Common/Utils/API";
+import API, { RequestOutcome } from "Common/Utils/API";
+import { getNeverReachedRetryOptions } from "Common/Server/Utils/Notification/NeverReachedRequest";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Protocol from "Common/Types/API/Protocol";
@@ -130,6 +131,8 @@ export default class TelegramService {
     let sendError: Error | null = null;
     let botTokenForRedaction: string | undefined = undefined;
     let hasReachedProvider: boolean = false;
+    // Set once Telegram took it: it went out, whatever fails after (#12947).
+    let isTakenByProvider: boolean = false;
     // Whose the Bot API's refusal is, by its status (#12941): the server's unless it said.
     let failureScope: ServerSendingFailureScope =
       ServerSendingFailureScope.Server;
@@ -424,7 +427,12 @@ export default class TelegramService {
             "Content-Type": "application/json",
           },
           options: {
+            // Sent again only when it never reached Telegram (#12947).
+            ...getNeverReachedRetryOptions(),
             timeout: TELEGRAM_API_TIMEOUT_MS,
+            onRequestComplete: (outcome: RequestOutcome): void => {
+              telegramLog.attempts = outcome.attempts;
+            },
           },
         });
 
@@ -489,6 +497,7 @@ export default class TelegramService {
       telegramLog.statusMessage = telegramMessageId
         ? getMessageIdStatusMessage(telegramMessageId)
         : TELEGRAM_MESSAGE_SENT_MESSAGE;
+      isTakenByProvider = true;
 
       if (shouldChargeForMessage && project && messageCostInUSDCents > 0) {
         telegramLog.telegramCostInUSDCents = messageCostInUSDCents;
@@ -501,71 +510,90 @@ export default class TelegramService {
         });
       }
     } catch (error: unknown) {
-      telegramLog.telegramCostInUSDCents = 0;
-      telegramLog.status = TelegramStatus.Error;
-      const rawErrorMessage: string =
-        error instanceof Error && error.message
-          ? error.message
-          : `${error as string}`;
-      const safeErrorMessage: string = redactTelegramBotToken(
-        rawErrorMessage,
-        botTokenForRedaction,
-      );
-      const safeStack: string | undefined =
-        error instanceof Error && error.stack
-          ? redactTelegramBotToken(error.stack, botTokenForRedaction)
-          : undefined;
-
-      /*
-       * Never pass raw Axios error objects to logger.error — their config/request
-       * fields include the full Telegram Bot API URL containing config.botToken.
-       */
-      logger.error(`Failed to send Telegram message: ${safeErrorMessage}`);
-      if (safeStack) {
-        logger.error(safeStack);
-      }
-
-      telegramLog.statusMessage = safeErrorMessage;
-
-      /*
-       * A chat that blocked the bot, or that it cannot find, is that
-       * chat's: kept with it, and never says the server's Telegram fails
-       * (#12941).
-       */
-      if (hasReachedProvider) {
-        await ServerSendingOutcomes.recordFailed(
-          ServerExtendedSendingChannel.Telegram,
-          safeErrorMessage,
-          {
-            scope: failureScope,
-            recipient:
-              failureScope === ServerSendingFailureScope.Recipient
-                ? message.to
-                : undefined,
-          },
+      if (isTakenByProvider) {
+        /*
+         * Telegram took the message: it went out (#12947). What failed
+         * after leaves it sent, at its cost - a message said not sent
+         * might be sent again - and is the server's own, for its log.
+         */
+        logger.error(
+          "Telegram message went out; something failed after Telegram took it.",
         );
-      }
-
-      const hasHttpClientFields: boolean =
-        Boolean(error) &&
-        typeof error === "object" &&
-        ("config" in (error as Record<string, unknown>) ||
-          "request" in (error as Record<string, unknown>) ||
-          "response" in (error as Record<string, unknown>));
-
-      if (
-        error instanceof Error &&
-        !hasHttpClientFields &&
-        safeErrorMessage === error.message &&
-        (!error.stack || safeStack === error.stack)
-      ) {
-        sendError = error;
+        logger.error(
+          redactTelegramBotToken(
+            error instanceof Error && error.message
+              ? error.message
+              : `${error as string}`,
+            botTokenForRedaction,
+          ),
+        );
       } else {
-        const sanitizedError: Error = new Error(safeErrorMessage);
+        telegramLog.telegramCostInUSDCents = 0;
+        telegramLog.status = TelegramStatus.Error;
+        const rawErrorMessage: string =
+          error instanceof Error && error.message
+            ? error.message
+            : `${error as string}`;
+        const safeErrorMessage: string = redactTelegramBotToken(
+          rawErrorMessage,
+          botTokenForRedaction,
+        );
+        const safeStack: string | undefined =
+          error instanceof Error && error.stack
+            ? redactTelegramBotToken(error.stack, botTokenForRedaction)
+            : undefined;
+
+        /*
+         * Never pass raw Axios error objects to logger.error — their config/request
+         * fields include the full Telegram Bot API URL containing config.botToken.
+         */
+        logger.error(`Failed to send Telegram message: ${safeErrorMessage}`);
         if (safeStack) {
-          sanitizedError.stack = safeStack;
+          logger.error(safeStack);
         }
-        sendError = sanitizedError;
+
+        telegramLog.statusMessage = safeErrorMessage;
+
+        /*
+         * A chat that blocked the bot, or that it cannot find, is that
+         * chat's: kept with it, and never says the server's Telegram fails
+         * (#12941).
+         */
+        if (hasReachedProvider) {
+          await ServerSendingOutcomes.recordFailed(
+            ServerExtendedSendingChannel.Telegram,
+            safeErrorMessage,
+            {
+              scope: failureScope,
+              recipient:
+                failureScope === ServerSendingFailureScope.Recipient
+                  ? message.to
+                  : undefined,
+            },
+          );
+        }
+
+        const hasHttpClientFields: boolean =
+          Boolean(error) &&
+          typeof error === "object" &&
+          ("config" in (error as Record<string, unknown>) ||
+            "request" in (error as Record<string, unknown>) ||
+            "response" in (error as Record<string, unknown>));
+
+        if (
+          error instanceof Error &&
+          !hasHttpClientFields &&
+          safeErrorMessage === error.message &&
+          (!error.stack || safeStack === error.stack)
+        ) {
+          sendError = error;
+        } else {
+          const sanitizedError: Error = new Error(safeErrorMessage);
+          if (safeStack) {
+            sanitizedError.stack = safeStack;
+          }
+          sendError = sanitizedError;
+        }
       }
     }
 

@@ -46,6 +46,7 @@ RunCron(
       logger.error(
         `${WATCH_CLOUD_TAGS_JOB_NAME}: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

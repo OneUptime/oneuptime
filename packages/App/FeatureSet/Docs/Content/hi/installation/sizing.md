@@ -72,6 +72,8 @@ ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × retention days ×
 
 स्टोरेज **प्रतिधारण के अनुपात में** बढ़ता है: 90 दिन की अवधि की लागत 30 दिन की अवधि से लगभग तीन गुना होती है।
 
+Once the server runs, **Admin Dashboard → OneUptime स्वास्थ्य → क्षमता** shows how full ClickHouse's disk is, its last 30 days and when it fills, and the master admins get an email at 80%, or once it is forecast to fill within 14 days, and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+
 ### मेमोरी और डिस्क का प्रकार
 
 - **NVMe या SSD इस्तेमाल करें।** टेलीमेट्री में लिखना ज़्यादा होता है और एग्रीगेशन रीड बीच-बीच में तेज़ी से आते हैं; घूमने वाली डिस्क पर ClickHouse संघर्ष करता है।

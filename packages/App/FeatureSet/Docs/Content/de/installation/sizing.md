@@ -72,6 +72,8 @@ Eine Flotte von **10 Clustern** mit je etwa 10 Knoten und 100 Pods, die auf INFO
 
 Der Speicher wächst **linear mit der Aufbewahrung**: Ein Fenster von 90 Tagen kostet etwa dreimal so viel wie eines von 30 Tagen.
 
+Once the server runs, **Admin Dashboard → OneUptime-Zustand → Kapazität** shows how full ClickHouse's disk is, its last 30 days and when it fills, and the master admins get an email at 80%, or once it is forecast to fill within 14 days, and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+
 ### Arbeitsspeicher und Festplattentyp
 
 - **Verwenden Sie NVMe oder SSD.** Telemetrie ist schreiblastig, mit Schüben von Aggregationslesezugriffen; ClickHouse auf drehenden Festplatten hat Mühe.

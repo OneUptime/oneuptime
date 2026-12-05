@@ -21,6 +21,10 @@ import { translationKey } from "../Translator";
  * And a channel that pages people - SMS and calls, push - that was set up
  * and now fails is something to fix, not worth a look: `npm run doctor`
  * exits 1 for it. Not set up yet, or not tried yet, stays as it was.
+ *
+ * A channel whose provider refused the server's credentials when they
+ * were last checked, without sending (#12949), says that, and when they
+ * were checked, rather than that nothing has gone out.
  */
 
 // The longest reason a finding carries: what one line of a terminal shows.
@@ -38,6 +42,7 @@ export const INSTALLATION_HEALTH_SETUP_REASON_WORDS: {
   smsAndCallsUndelivered: string;
   push: string;
   pushUndelivered: string;
+  credentialsRefused: string;
 } = {
   email: translationKey(
     "Failing: emails have not gone out since {{time}}. {{sentThrough}} said: {{reason}}",
@@ -54,7 +59,20 @@ export const INSTALLATION_HEALTH_SETUP_REASON_WORDS: {
   pushUndelivered: translationKey(
     "Failing: push notifications sent since {{time}} were not delivered. {{reason}}",
   ),
+  // Email's, or SMS and calls', refused when they were checked (#12949).
+  credentialsRefused: translationKey(
+    "Failing: {{sentThrough}} refused this server's credentials when they were checked on {{time}}. {{sentThrough}} said: {{reason}}",
+  ),
 };
+
+// Who refused the credentials, when the check does not say whom it sent through.
+const UNNAMED_PROVIDER: string = "The provider";
+
+// The checks whose credentials the server checks (#12949).
+const CREDENTIALS_CHECKS: ReadonlyArray<ServerSetupCheckId> = [
+  ServerSetupCheckId.Email,
+  ServerSetupCheckId.SmsAndCalls,
+];
 
 // The checks of channels that page people: failing, they are something to fix.
 const PAGING_CHANNEL_CHECKS: ReadonlyArray<ServerSetupCheckId> = [
@@ -104,6 +122,11 @@ export default class InstallationHealthSetupReason {
 
     const hasSentThrough: boolean = Boolean((check.sentThrough || "").trim());
 
+    // The credentials refused when they were checked (#12949).
+    if (check.isCredentialsRefused && CREDENTIALS_CHECKS.includes(check.id)) {
+      return INSTALLATION_HEALTH_SETUP_REASON_WORDS.credentialsRefused;
+    }
+
     switch (check.id) {
       case ServerSetupCheckId.Email:
         return hasSentThrough
@@ -140,6 +163,12 @@ export default class InstallationHealthSetupReason {
 
     if (sentThrough) {
       values["sentThrough"] = sentThrough;
+    } else if (
+      check.status === ServerSetupStatus.Failing &&
+      check.isCredentialsRefused &&
+      CREDENTIALS_CHECKS.includes(check.id)
+    ) {
+      values["sentThrough"] = UNNAMED_PROVIDER;
     }
 
     return values;

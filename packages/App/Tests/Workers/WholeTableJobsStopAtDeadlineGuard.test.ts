@@ -67,8 +67,6 @@ const WHOLE_TABLE_JOBS_WITHOUT_A_DEADLINE: Record<string, string> = {
     DUE_SUBSCRIBER_NOTIFICATIONS,
   "packages/App/FeatureSet/Workers/Jobs/ScheduledMaintenance/SendSubscriberRemindersOnEventScheduled.ts":
     DUE_SUBSCRIBER_NOTIFICATIONS,
-  "packages/App/FeatureSet/Workers/Jobs/InstanceHealth/EvaluateClickhouseCapacity.ts":
-    "Its whole-table read is of the instance's master admins - a few - to tell them ClickHouse is running short; nothing per tenant.",
   "packages/App/FeatureSet/Workers/Jobs/NetworkDeviceDiscovery/RequeueRecurringScans.ts":
     "Reads only the discovery scans that are due: stranded In Progress past two hours, or recurring and due again. A read of what is due, not of every tenant.",
   "packages/App/FeatureSet/Workers/Jobs/Probe/UpdateBehind.ts":

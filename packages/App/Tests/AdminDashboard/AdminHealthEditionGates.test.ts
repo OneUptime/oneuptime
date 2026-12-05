@@ -207,7 +207,10 @@ const ENTERPRISE_ROUTES: Array<string> = [
 /*
  * Available on every edition. /visitor-addresses (where people sign in
  * from) takes a master admin's session only, never the master API key, so
- * the API reference does not list it (VisitorAddressesRoute.test.ts).
+ * the API reference does not list it (VisitorAddressesRoute.test.ts); so
+ * does /scheduled-jobs (each scheduled job's last run, #12929,
+ * ScheduledJobsHealthRoute.test.ts), and /job-failures (the background
+ * jobs that failed in the last hour, #12932, JobFailuresHealthRoute.test.ts).
  * /doctor (what is wrong with the installation, #6826) answers a POST too,
  * which takes the cluster key instead, for `npm run doctor` and diagnose.sh
  * (InstallationHealthRoute.test.ts). /findings-history is its record: what
@@ -223,10 +226,14 @@ const COMMUNITY_ROUTES: Array<string> = [
   "/doctor",
   "/findings-history",
   "/instance-health-logs",
+  "/job-failures",
   "/migrations",
   "/network",
+  "/processes",
   "/receiving",
+  "/scheduled-jobs",
   "/support-bundle",
+  "/versions",
   "/visitor-addresses",
 ];
 
@@ -846,6 +853,8 @@ describe("the Community routes answer on every edition", () => {
       ["valkey-memory", "unknown"],
       ["queue-backlog", "unknown"],
       ["postgres-connections", "unknown"],
+      // ClickHouse's disk is a capacity check on every server (#12783).
+      ["clickhouse-disk", "unknown"],
       ["probe-backlog", "unknown"],
     ]);
     expect(typeof result.body["checkedAt"]).toBe("string");
@@ -963,6 +972,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
       expect(result.status).toBe(200);
       expect(Object.keys(result.body).sort()).toEqual(
         [
+          // Each limit, its last 30 days and when it runs out (#12799).
+          "capacity",
           "clickhouse",
           "clickhouseDiagnostics",
           "clickhouseTelemetryIngestion",
@@ -985,10 +996,16 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "postgresSessionDiagnostics",
           "probeFleetDiagnostics",
           "probeWorkRefusals",
+          // Every server process, and the boots that ended in the last day (#12763).
+          "processes",
           "queueDiagnostics",
           "receivingHistory",
           "runtime",
           "tlsCertificates",
+          // Twilio's callbacks refused, and those never arriving (#12940).
+          "twilioCallbacks",
+          // Every part of OneUptime and the release it runs (#12772).
+          "versions",
           "visitorAddresses",
         ].sort(),
       );

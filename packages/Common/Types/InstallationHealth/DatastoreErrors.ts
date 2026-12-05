@@ -107,7 +107,7 @@ const VALKEY_SETTINGS: DatastoreSettingsByInstall = {
   [ServerInstallKind.DockerCompose]: {
     address: "VALKEY_HOST, VALKEY_PORT",
     credentials: "VALKEY_USERNAME, VALKEY_PASSWORD",
-    tls: "VALKEY_TLS_CA, VALKEY_TLS_CERT, VALKEY_TLS_KEY",
+    tls: "VALKEY_TLS_ENABLED, VALKEY_TLS_CA, VALKEY_TLS_CERT, VALKEY_TLS_KEY",
     database: "VALKEY_DB",
     disk: "",
   },
@@ -128,7 +128,7 @@ export const INSTALLATION_HEALTH_DATASTORE_SETTINGS: Readonly<
     [ServerInstallKind.DockerCompose]: {
       address: "DATABASE_HOST, DATABASE_PORT",
       credentials: "DATABASE_USERNAME, DATABASE_PASSWORD",
-      tls: "DATABASE_SSL_CA, DATABASE_SSL_CERT, DATABASE_SSL_KEY, DATABASE_SSL_REJECT_UNAUTHORIZED",
+      tls: "DATABASE_SSL_ENABLED, DATABASE_SSL_CA, DATABASE_SSL_CERT, DATABASE_SSL_KEY, DATABASE_SSL_REJECT_UNAUTHORIZED",
       database: "DATABASE_NAME",
       disk: "",
     },
@@ -136,7 +136,7 @@ export const INSTALLATION_HEALTH_DATASTORE_SETTINGS: Readonly<
       address: "externalPostgres.host, externalPostgres.port",
       credentials:
         "postgresql.auth.postgresPassword, externalPostgres.username, externalPostgres.password, externalPostgres.existingSecret",
-      tls: "externalPostgres.ssl.enabled, externalPostgres.ssl.ca, externalPostgres.ssl.cert, externalPostgres.ssl.key",
+      tls: "externalPostgres.ssl.enabled, externalPostgres.ssl.verify, externalPostgres.ssl.ca, externalPostgres.ssl.cert, externalPostgres.ssl.key",
       database: "externalPostgres.database",
       disk: "postgresql.primary.persistence.size",
     },
@@ -145,7 +145,7 @@ export const INSTALLATION_HEALTH_DATASTORE_SETTINGS: Readonly<
     [ServerInstallKind.DockerCompose]: {
       address: "CLICKHOUSE_HOST, CLICKHOUSE_PORT",
       credentials: "CLICKHOUSE_USER, CLICKHOUSE_PASSWORD",
-      tls: "CLICKHOUSE_IS_HOST_HTTPS, CLICKHOUSE_TLS_CA, CLICKHOUSE_TLS_CERT, CLICKHOUSE_TLS_KEY",
+      tls: "CLICKHOUSE_IS_HOST_HTTPS, CLICKHOUSE_TLS_ENABLED, CLICKHOUSE_TLS_CA, CLICKHOUSE_TLS_CERT, CLICKHOUSE_TLS_KEY",
       database: "CLICKHOUSE_DATABASE",
       disk: "",
     },

@@ -73,7 +73,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Med det här schemat säkerhetskopieras PostgreSQL varje dag kl. 03:00. CloudNativePG tar inte bort gamla volymögonblicksbilder, så ta själv bort dem du inte längre behöver.
 
-OneUptime ser inte säkerhetskopior som görs utanför OneUptime. När dina körs klickar du på **Den här servern säkerhetskopieras** vid punkten Säkerhetskopior på sidan **Serverkonfiguration** i Admin Dashboard.
+OneUptime ser inte säkerhetskopior som görs utanför OneUptime. När dina körs klickar du på **Den här servern säkerhetskopieras** vid punkten Säkerhetskopior på sidan **Serverkonfiguration** i Admin Dashboard. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
 ## Spara dina nycklar
 
@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [Guide för självhosting](/docs/installation/self-hosting-guide): Från ett tomt kluster till en server som larmar dig.
 - [Uppgradering](/docs/installation/upgrading): Säkerhetskopiera före varje uppgradering.
 - [Säkerhetskopior](/docs/installation/backups): Enterprise Editions schemalagda säkerhetskopior.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

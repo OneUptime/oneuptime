@@ -18363,7 +18363,11 @@ test.describe("an incident call's transcript (?calls=)", () => {
       body.locator("em, strong").filter({ hasText: "POOL" }),
     ).toHaveCount(0);
     await screenshotElement(entry, "feed-call-summary");
-    // And the AI card shows the same reading, for Use as root cause.
+    /*
+     * And the AI card shows the same reading, for Use as root cause, on
+     * Telemetry & AI: the card is drawn once its tab is opened (#12512).
+     */
+    await selectOverviewTab(page, "Telemetry & AI");
     await expect(
       callSummary(page).getByTestId("call-summary-status"),
     ).toHaveText("Not confirmed");
@@ -18404,8 +18408,11 @@ test.describe("an incident call's transcript (?calls=)", () => {
   }) => {
     await openReady(page, INCIDENT_PAGE, "calls=two");
 
+    // The AI card is drawn once Telemetry & AI is opened (#12512).
+    await selectOverviewTab(page, "Telemetry & AI");
     await expect(callSummary(page)).toContainText("From the Zoom meeting");
 
+    await selectOverviewTab(page, "Overview & Timeline");
     const rows: Locator = callsCard(page).getByTestId("event-video-call");
     await expect(rows).toHaveCount(2);
     await expect(

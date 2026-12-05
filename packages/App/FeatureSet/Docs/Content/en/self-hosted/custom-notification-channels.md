@@ -187,6 +187,14 @@ A request counts as delivered when your service answers with a 2xx status within
 
 Each attempt's outcome is in the person's on-call log, with the channel's name and the status your service answered, never the URL. A page that is not delivered does not stop the on-call policy: if nobody acknowledges, it escalates as usual. Keep an email or SMS rule later in your rules if your service is the only way people are reached.
 
+### When a Channel Stops Delivering
+
+On the **Custom Channels** page, each channel's **Status** says how its pages go. **Failing** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+
+While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#be-told-when-email-or-the-probes-stop), and once more when the channels deliver again.
+
+The next page or **Send test** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+
 ## Test Requests
 
 **Send test**, on the Admin Dashboard's page or a person's Notification Methods, sends a request with `event` set to `test`, the person who pressed it as `user`, and `notificationId`, `record` and `actions` set to `null`. Use it to try your service before a real page arrives.

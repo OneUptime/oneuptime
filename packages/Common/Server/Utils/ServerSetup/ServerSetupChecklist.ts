@@ -20,6 +20,8 @@ import { getServerInstallKind } from "./ServerInstallKind";
 import ServedCertificate from "../InstanceHealth/ServedCertificate";
 import { toServerEmailSettings } from "../ServerEmailSettings";
 import ServerSendingStatus from "../ServerSending/ServerSendingStatus";
+import WorkspaceAppHealthStatus from "../Workspace/WorkspaceAppHealthStatus";
+import GlobalRunnerHeartbeatsReader from "../Runner/GlobalRunnerHeartbeatsReader";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import logger from "../Logger";
 import QueryHelper from "../../Types/Database/QueryHelper";
@@ -37,6 +39,8 @@ import {
   BackupRunStatus,
 } from "../../../Types/Backup/BackupRunTypes";
 import { readBackupScriptRun } from "../../../Types/Backup/BackupScriptRun";
+import { GlobalRunnerHeartbeats } from "../../../Types/Runner/GlobalRunnerHeartbeats";
+import { MASTER_ADMINS_NAMED_LIMIT } from "../../../Types/ServerSetup/MasterAdminTwoFactor";
 import CallAndSmsProviders from "../../../Types/CallAndSMS/CallAndSmsProvider";
 import MailTransportType from "../../../Types/Email/MailTransportType";
 import { JSONObject } from "../../../Types/JSON";
@@ -70,8 +74,10 @@ import ServerSetupChecklistUtil, {
  * switch, the global probes, the update check, the last backup - the
  * Enterprise Edition's, and the last run `npm run backup` told the server of
  * (GlobalConfig.backupScriptLastRun, #7026) - how the server was installed
- * (ServerInstallKind, #9378), VAPID keys, the global LLM providers and single
- * sign-on, and what admins chose (GlobalConfig.serverSetupChoices).
+ * (ServerInstallKind, #9378), VAPID keys, the Slack and Microsoft Teams apps
+ * the server runs with (WorkspaceAppHealthStatus, #12944), the global LLM
+ * providers and single sign-on, and what admins chose
+ * (GlobalConfig.serverSetupChoices).
  *
  * Every read is as OneUptime itself, and the answer is for master admins
  * only (GET /global-config/setup-checklist). `npm run doctor` (#6826) calls
@@ -88,6 +94,8 @@ export const SERVER_SETUP_CONFIG_SELECT: Select<GlobalConfig> = {
   updateCheckLastFailure: true,
   serverSetupChoices: true,
   backupScriptLastRun: true,
+  slackAppHealth: true,
+  microsoftTeamsAppHealth: true,
 };
 
 /*
@@ -273,6 +281,45 @@ export default class ServerSetupChecklist {
   }
 
   /*
+   * The master admins who sign in with a password alone (#12782), by
+   * email: two-factor authentication off, a password of their own - not
+   * one OneUptime generated for an account single sign-on made - and not
+   * blocked. Never anyone who is not a master admin.
+   */
+  @CaptureSpan()
+  public static async readMasterAdminsWithoutTwoFactor(): Promise<
+    Array<string>
+  > {
+    const users: Array<User> = await UserService.findBy({
+      query: {
+        isMasterAdmin: true,
+        enableTwoFactorAuth: false,
+        isPasswordGenerated: false,
+        isBlocked: false,
+      },
+      select: {
+        email: true,
+      },
+      sort: {
+        email: SortOrder.Ascending,
+      },
+      limit: MASTER_ADMINS_NAMED_LIMIT,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return users
+      .map((user: User): string => {
+        return user.email ? user.email.toString() : "";
+      })
+      .filter((email: string): boolean => {
+        return email.length > 0;
+      });
+  }
+
+  /*
    * Every fact, from a settings row read with readConfig. The facts that
    * could not be read are added to `unreadable`, when given (#12759).
    */
@@ -291,6 +338,20 @@ export default class ServerSetupChecklist {
         return status.channel === channel;
       })!;
     };
+
+    /*
+     * Whether a global Runner heartbeats (#12963), read alongside the rest:
+     * orDefault never rejects, so it is awaited once the others are read.
+     */
+    const globalRunnersRead: Promise<GlobalRunnerHeartbeats | null> =
+      ServerSetupChecklist.orDefault<GlobalRunnerHeartbeats | null>(
+        () => {
+          return GlobalRunnerHeartbeatsReader.read();
+        },
+        null,
+        "the global Runners",
+        unreadable,
+      );
 
     const [
       globalProbes,
@@ -342,6 +403,20 @@ export default class ServerSetupChecklist {
       ),
     ]);
 
+    /*
+     * The master admins a password alone signs in (#12782). Null when they
+     * could not be read: the check then says so, never that all is well.
+     */
+    const masterAdminsWithoutTwoFactor: Array<string> | null =
+      await ServerSetupChecklist.orDefault<Array<string> | null>(
+        () => {
+          return ServerSetupChecklist.readMasterAdminsWithoutTwoFactor();
+        },
+        null,
+        "which master admins have two-factor authentication",
+        unreadable,
+      );
+
     const callAndSmsSentThrough: string = getCallAndSmsSentThrough(config);
 
     return {
@@ -351,6 +426,7 @@ export default class ServerSetupChecklist {
           SERVED_CERTIFICATE_FAILING_STATES.includes(servedCertificate.state),
       ),
       areSignupsClosed: config?.disableSignup === true,
+      masterAdminsWithoutTwoFactor: masterAdminsWithoutTwoFactor,
       email: statusOf(ServerSendingChannel.Email),
       sms: statusOf(ServerSendingChannel.SMS),
       call: statusOf(ServerSendingChannel.Call),
@@ -358,6 +434,7 @@ export default class ServerSetupChecklist {
       smsSentThrough: callAndSmsSentThrough,
       callSentThrough: callAndSmsSentThrough,
       globalProbes: globalProbes,
+      globalRunners: await globalRunnersRead,
       updateChecks: {
         isDisabled: DisableUpdateCheck,
         lastCheckedAt: config?.latestReleaseCheckedAt
@@ -371,6 +448,8 @@ export default class ServerSetupChecklist {
       installKind: getServerInstallKind(process.env),
       isBrowserPushSetUp: Boolean(VapidPublicKey && VapidPrivateKey),
       push: statusOf(ServerSendingChannel.Push),
+      // The Slack and Microsoft Teams apps the server runs with (#12944).
+      workspaceApps: WorkspaceAppHealthStatus.getStatusesFrom(config),
       hasAiProvider: hasAiProvider,
       hasSingleSignOn: hasSingleSignOn,
       choices: ServerSetupChecklistUtil.readChoices(config?.serverSetupChoices),

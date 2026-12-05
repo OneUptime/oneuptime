@@ -1581,8 +1581,9 @@ describe("the configuration and safety page", () => {
     expect(PRIVATE_NETWORK_WEBHOOK_CONFIG).toContain(
       'const ALLOWLIST_ENV_VAR: string = "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST";',
     );
+    // Read by the shared parser since #12876: true, in any case, turns it on.
     expect(EGRESS_GUARD).toContain(
-      'process.env["DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES"] === "true"',
+      'parseBooleanEnvVar("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", false)',
     );
 
     for (const variable of [
