@@ -785,7 +785,28 @@ describe("the Backup API", () => {
 
       await expect(
         BackupApiHandlers.delete({ body: { backupRunId: BACKUP_ID } }),
-      ).rejects.toThrow("A restore is reading this backup right now.");
+      ).rejects.toThrow(
+        "A restore or a restore drill is reading this backup right now. Delete it once that is done.",
+      );
+    });
+
+    test("refuses a backup the weekly restore drill is reading (#12907)", async () => {
+      seedBackup();
+      tables.runs.rows.push(
+        runRow({
+          kind: BackupRunKind.Drill,
+          trigger: BackupRunTrigger.Scheduled,
+          status: BackupRunStatus.Running,
+          restoredBackupRunId: BACKUP_ID,
+        }),
+      );
+
+      await expect(
+        BackupApiHandlers.delete({ body: { backupRunId: BACKUP_ID } }),
+      ).rejects.toThrow(
+        "A restore or a restore drill is reading this backup right now.",
+      );
+      expect(tables.runs.get(BACKUP_ID)).toBeDefined();
     });
 
     test("needs no license", async () => {

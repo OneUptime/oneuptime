@@ -106,7 +106,9 @@ import {
   BackupScriptRefusal,
 } from "../../../Types/Backup/BackupScriptRun";
 import { BackupFrequency } from "../../../Types/Backup/BackupSchedule";
+import { BackupRestoreChecks } from "../../../Types/Backup/BackupRestoreChecks";
 import { SERVER_SETUP_BACKUP_SCHEDULE_WORDS } from "../../../Types/ServerSetup/ServerSetupBackupSchedule";
+import { SERVER_SETUP_RESTORE_CHECK_WORDS } from "../../../Types/ServerSetup/ServerSetupRestoreChecks";
 import {
   ServerChannelStatus,
   ServerSendingChannel,
@@ -940,6 +942,75 @@ describe("what done was checked against", () => {
     expect(actionsOf(off)[0]).toBe(
       "route | Set up backups | /admin/settings/backups",
     );
+  });
+});
+
+/*
+ * #12907: a restore drill, or `npm run backup -- --verify`, restores a
+ * backup into a scratch database. The row says when one last passed and how
+ * long the restore took, and a check since that did not pass; with checks
+ * on a schedule and none passed in 30 days, it is out of date and says why.
+ */
+describe("what restoring the backups proved", () => {
+  const DAY: number = 24 * 60 * 60 * 1000;
+  const HOURS_AGO: string = new Date(
+    Date.now() - 2 * 60 * 60 * 1000,
+  ).toISOString();
+  const PASSED: string = new Date(Date.now() - 2 * DAY).toISOString();
+  const NOT_PASSED: string = new Date(Date.now() - DAY).toISOString();
+  const LONG_AGO: string = new Date(Date.now() - 40 * DAY).toISOString();
+
+  function backupsWith(restoreChecks: BackupRestoreChecks): ServerSetupRow {
+    return row(
+      rowsFor(
+        answerFor({
+          installKind: ServerInstallKind.DockerCompose,
+          lastScriptBackup: {
+            at: HOURS_AGO,
+            succeeded: true,
+            sizeInBytes: 52428800,
+            restoreChecks: restoreChecks,
+          },
+        }),
+      ),
+      ServerSetupCheckId.Backups,
+    );
+  }
+
+  test("a pass: when, and how long the restore took, then a check since that could not run", () => {
+    const backups: ServerSetupRow = backupsWith({
+      isScheduled: true,
+      firstAt: LONG_AGO,
+      passed: { at: PASSED, restoreSeconds: 412 },
+      notPassed: { at: NOT_PASSED, couldNotRun: true },
+    });
+
+    expect(backups.isFinished).toBe(true);
+    expect(words(backups.status)).toBe("Backed up with npm run backup.");
+    expect(backups.checked.map(words)).toEqual([
+      `The last backup finished on [${HOURS_AGO}].`,
+      `Restorable: checked on [${PASSED}], the restore took 7 min.`,
+      `The last restore check could not run on [${NOT_PASSED}].`,
+    ]);
+  });
+
+  test("checks on a schedule and none passed in 30 days: out of date, and why", () => {
+    const backups: ServerSetupRow = backupsWith({
+      isScheduled: true,
+      firstAt: LONG_AGO,
+      passed: { at: LONG_AGO, restoreSeconds: 30 },
+      notPassed: { at: NOT_PASSED, couldNotRun: false },
+    });
+
+    expect(backups.isFinished).toBe(false);
+    expect(words(backups.status)).toBe(
+      "Not proven restorable: no restore check has passed in 30 days.",
+    );
+    expect(backups.checked.map(words)).toEqual([
+      `The last backup finished on [${HOURS_AGO}].`,
+      `Restorable: checked on [${LONG_AGO}], the restore took under a minute.`,
+      `The last restore check failed on [${NOT_PASSED}]: the backup did not restore.`,
+    ]);
   });
 });
 
@@ -2023,6 +2094,8 @@ const ALL_WORDS: Array<string> = Array.from(
     ...Object.values(SERVER_SETUP_BACKUP_SCRIPT_WORDS),
     // What the Backups item says of the Enterprise Edition's schedule (#12900).
     ...Object.values(SERVER_SETUP_BACKUP_SCHEDULE_WORDS),
+    // What it says of restoring the backups (#12907).
+    ...Object.values(SERVER_SETUP_RESTORE_CHECK_WORDS),
     ...Object.values(SERVER_TEST_PUSH_REASONS),
     SERVER_TEST_PUSH_DESCRIPTION,
     // Settings > Call and SMS's check of its own gateway (#7029).

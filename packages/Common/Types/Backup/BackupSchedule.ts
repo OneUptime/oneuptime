@@ -247,3 +247,24 @@ export function getNextScheduledBackupAt(setting: {
     ),
   );
 }
+
+/*
+ * When the weekly restore drill runs next (#12907): at the schedule's time,
+ * on its day of the week, strictly after `after` - when a backup runs too,
+ * so the drill follows that backup and restores it. Every hour and every 6
+ * or 12 hours, the time is when the backups start from; daily and weekly,
+ * when they run.
+ */
+export function getNextRestoreDrillAt(
+  schedule: BackupSchedule,
+  after: Date,
+): Date {
+  return getNextBackupAt(
+    {
+      frequency: BackupFrequency.Weekly,
+      timeOfDay: schedule.timeOfDay,
+      dayOfWeek: schedule.dayOfWeek,
+    },
+    after,
+  );
+}

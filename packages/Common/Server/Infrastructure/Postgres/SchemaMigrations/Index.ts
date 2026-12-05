@@ -1339,6 +1339,7 @@ import { AddLastMigratedVersionToGlobalConfig1809254000000 } from "./18092540000
 import { AddInstanceEncryptionKeyCheck1809260000000 } from "./1809260000000-AddInstanceEncryptionKeyCheck";
 import { AddEncryptionSecretRotation1809260010000 } from "./1809260010000-AddEncryptionSecretRotation";
 import { AddBackupSettingRetryBackupAt1809283000000 } from "./1809283000000-AddBackupSettingRetryBackupAt";
+import { AddBackupSettingRestoreDrill1809283010000 } from "./1809283010000-AddBackupSettingRestoreDrill";
 import { AddProjectSenderSendingHealth1809311000000 } from "./1809311000000-AddProjectSenderSendingHealth";
 import { AddWorkspaceBrokenState1809311010000 } from "./1809311010000-AddWorkspaceBrokenState";
 import { AddCustomChannelDeliveryHealth1809311020000 } from "./1809311020000-AddCustomChannelDeliveryHealth";
@@ -2689,6 +2690,7 @@ export default [
   AddInstanceEncryptionKeyCheck1809260000000,
   AddEncryptionSecretRotation1809260010000,
   AddBackupSettingRetryBackupAt1809283000000,
+  AddBackupSettingRestoreDrill1809283010000,
   AddProjectSenderSendingHealth1809311000000,
   AddWorkspaceBrokenState1809311010000,
   AddCustomChannelDeliveryHealth1809311020000,

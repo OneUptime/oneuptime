@@ -51,6 +51,12 @@ const OFFSITE_LIBRARY_PATH = path.join(
   "Install",
   "BackupOffsite.sh",
 );
+const VERIFY_LIBRARY_PATH = path.join(
+  REPO_ROOT,
+  "Scripts",
+  "Install",
+  "BackupVerify.sh",
+);
 const CONFIG_EXAMPLE_PATH = path.join(REPO_ROOT, "config.example.env");
 
 const CONTAINER_DATA_DIR = "/var/lib/postgresql/data";
@@ -441,6 +447,7 @@ function runScript(scriptPath, options) {
       "WithConfig.sh",
       "BackupDumps.sh",
       "BackupOffsite.sh",
+      "BackupVerify.sh",
       "ClearPermissionCaches.sh",
     ]) {
       fs.copyFileSync(
@@ -611,6 +618,11 @@ function runScript(scriptPath, options) {
      * SHOW CREATE TABLE / SELECT for ClickHouse backup/restore tests;
      * STUB_CH_EXPORT="fail" makes the export's SHOW TABLES fail (exit 4) and
      * STUB_CH_NATIVE="fail" the native BACKUP DATABASE (exit 3).
+     * The restore check's scratch PostgreSQL (#12907): `docker run --detach`
+     * exits STUB_SCRATCH_RUN_EXIT, `docker exec <name> pg_isready` exits
+     * STUB_SCRATCH_READY_EXIT, `docker exec <name> df` says
+     * STUB_SCRATCH_AVAILABLE_KB of STUB_SCRATCH_TOTAL_KB are free (100 GB of
+     * 100 GB), and the projects it counts are STUB_PG_PROJECTS (3).
      */
     const dockerLog = stub(
       "docker",
@@ -623,6 +635,13 @@ function runScript(scriptPath, options) {
         realOpenssl
           ? `  exec ${JSON.stringify(realOpenssl)} "$@"`
           : "  printf 'Salted__'; exec cat",
+        "fi",
+        'if [ "$1" = "run" ] && [ "${2:-}" = "--detach" ]; then exit "${STUB_SCRATCH_RUN_EXIT:-0}"; fi',
+        'if [ "$1" = "exec" ]; then',
+        '  case "${3:-}" in',
+        '    pg_isready) exit "${STUB_SCRATCH_READY_EXIT:-0}" ;;',
+        "    df) printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n'; printf '/dev/stub %s 0 %s 1%% /var/lib/postgresql/data\\n' \"${STUB_SCRATCH_TOTAL_KB:-104857600}\" \"${STUB_SCRATCH_AVAILABLE_KB:-104857600}\"; exit 0 ;;",
+        "  esac",
         "fi",
         'if [ "$1" = "compose" ]; then',
         '  case "$*" in',
@@ -658,6 +677,7 @@ function runScript(scriptPath, options) {
         '      *" RENAME TO "*) if [ -n "${STUB_PG_RENAME_EXIT:-}" ]; then exit "$STUB_PG_RENAME_EXIT"; fi ;;',
         '      "SELECT NOT EXISTS "*) printf "false\\n" ;;',
         '      *pg_database_size*) printf "%s\\n" "${STUB_PG_DATABASE_SIZE:-}" ;;',
+        '      *\'count(*) FROM "Project"\'*) printf "%s\\n" "${STUB_PG_PROJECTS-3}" ;;',
         "    esac",
         "  done",
         "  exit 0",
@@ -1034,6 +1054,7 @@ describe("shell syntax", () => {
     ["restore.sh", RESTORE_PATH],
     ["Scripts/Install/BackupDumps.sh", DUMPS_LIBRARY_PATH],
     ["Scripts/Install/BackupOffsite.sh", OFFSITE_LIBRARY_PATH],
+    ["Scripts/Install/BackupVerify.sh", VERIFY_LIBRARY_PATH],
   ])("%s parses under bash -n", (_name, filePath) => {
     const result = spawnSync("bash", ["-n", filePath], { encoding: "utf8" });
     expect(result.stderr.trim()).toBe("");
@@ -1066,6 +1087,7 @@ describe("shell syntax", () => {
     ["restore.sh", RESTORE_PATH, "bash"],
     ["Scripts/Install/BackupDumps.sh", DUMPS_LIBRARY_PATH, "bash"],
     ["Scripts/Install/BackupOffsite.sh", OFFSITE_LIBRARY_PATH, "bash"],
+    ["Scripts/Install/BackupVerify.sh", VERIFY_LIBRARY_PATH, "bash"],
     ["Scripts/Install/ClearPermissionCaches.sh", CLEAR_CACHES_PATH, "sh"],
   ])("%s has no shellcheck errors", (_name, filePath, shell) => {
     // Severity "error" only: these scripts predate shellcheck and are full of
@@ -2691,6 +2713,243 @@ describe("Scripts/Install/BackupOffsite.sh --test (#12899)", () => {
     expect(run.stdout).toContain(
       "BACKUP_OFFSITE_DESTINATION is not s3://<bucket>/<folder>",
     );
+  });
+});
+
+/*
+ * #12907: a backup used to count when pg_dump exited 0 and its file was not
+ * empty, and nothing ever restored one. --verify, and BACKUP_VERIFY=weekly,
+ * restore the dump into a scratch PostgreSQL in Docker - no network, its
+ * data in a volume of its own - count its projects and remove it, and tell
+ * OneUptime how it went. A dump that does not restore, and a check that
+ * cannot run, end the run with an error; neither is ever told as ok.
+ */
+describe("backup.sh checks that a backup restores (#12907)", () => {
+  const SECONDS_A_DAY = 24 * 60 * 60;
+
+  // The dump the run made.
+  const dumpOf = (run) => {
+    return run.backups.find((name) => {
+      return DATED_DUMP_NAME.test(name);
+    });
+  };
+
+  // What the report was given after the dump, from --verified on.
+  const reportedCheck = (run) => {
+    return run.nodeArguments.slice(3).filter((argument) => {
+      return argument.startsWith("--verif");
+    });
+  };
+
+  // Every docker command of the scratch PostgreSQL, a line each.
+  const scratchCalls = (run) => {
+    return run.calls.filter((call) => {
+      return /oneuptime-restore-check-/.test(call);
+    });
+  };
+
+  const scratchName = (run) => {
+    const call = scratchCalls(run)[0] || "";
+    const match = /--name=(oneuptime-restore-check-[0-9]+-[0-9]+)/.exec(call);
+    return match ? match[1] : "";
+  };
+
+  const marked = (secondsAgo) => {
+    return {
+      "Backups/.restore-checked": `${Math.floor(Date.now() / 1000) - secondsAgo}\n`,
+    };
+  };
+
+  test("--verify: restored into a scratch PostgreSQL with no network, its projects counted, the scratch removed, and OneUptime told it restores", () => {
+    const run = runScript(BACKUP_PATH, { args: ["--verify"] });
+    const dump = dumpOf(run);
+    const name = scratchName(run);
+
+    expect(run.status).toBe(0);
+    expect(name).not.toBe("");
+    expect(run.stdout).toContain(`Checking that ${dump} restores`);
+    expect(run.stdout).toMatch(
+      new RegExp(
+        `Restore check passed: ${dump.replace(/\./g, "\\.")} restored in \\d+ s, with 3 projects\\. The scratch PostgreSQL is removed\\.`,
+      ),
+    );
+
+    const calls = scratchCalls(run);
+
+    // Started in postgres:15, the image backup.sh dumps with, cut off from every network, the backups read-only.
+    expect(calls[0]).toMatch(
+      /^docker run --detach --rm --network=none --name=oneuptime-restore-check-\S+ .*-e POSTGRES_HOST_AUTH_METHOD=trust --volume=\S+\/Backups:\/backups:ro postgres:15$/,
+    );
+    // The dump restored as restore.sh restores one, stopping at the first error.
+    expect(calls).toContainEqual(
+      `docker exec ${name} pg_restore --no-owner --no-acl --no-comments --no-publications --no-subscriptions --no-security-labels --exit-on-error --host=127.0.0.1 --username=postgres --dbname=restore_check /backups/${dump}`,
+    );
+    // Removed, with its volume, last.
+    expect(calls[calls.length - 1]).toBe(`docker rm --force --volumes ${name}`);
+
+    expect(reportedCheck(run)).toEqual(["--verified=ok", "--verify-seconds=0"]);
+    // When the check passed is kept, for BACKUP_VERIFY=weekly.
+    expect(run.backups).toContain(".restore-checked");
+    expect(run.backups).toContain(dump);
+  });
+
+  test("a dump that does not restore: said, OneUptime told, the run ends with an error, and the dump and nothing else is kept", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--verify"],
+      env: { STUB_RESTORE: "fail" },
+    });
+    const dump = dumpOf(run);
+    const name = scratchName(run);
+
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain("Backup completed successfully:");
+    expect(run.stdout).toContain(
+      `Restore check failed: pg_restore stopped with 2 restoring ${dump}, so this backup does not restore`,
+    );
+    expect(run.stdout).not.toContain("Restore check passed");
+    expect(reportedCheck(run)).toEqual([
+      "--verified=failed",
+      "--verify-seconds=0",
+    ]);
+    // pg_dump's own outcome is still the backup's.
+    expect(run.nodeArguments[1]).toBe("0");
+    expect(run.backups).toContain(dump);
+    expect(run.backups).not.toContain(".restore-checked");
+    expect(run.calls).toContain(`docker rm --force --volumes ${name}`);
+  });
+
+  test("a copy with no projects table is no backup of OneUptime's database: failed", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--verify"],
+      env: { STUB_PG_PROJECTS: "" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain("but it holds no projects table to read");
+    expect(reportedCheck(run)).toEqual([
+      "--verified=failed",
+      "--verify-seconds=0",
+    ]);
+  });
+
+  test("a check that cannot run says why, is told as unchecked - never as ok - and ends the run with an error", () => {
+    const noDocker = runScript(BACKUP_PATH, {
+      args: ["--verify"],
+      env: { STUB_SCRATCH_RUN_EXIT: "125" },
+    });
+    const notStarted = runScript(BACKUP_PATH, {
+      args: ["--verify"],
+      env: {
+        STUB_SCRATCH_READY_EXIT: "2",
+        BACKUP_VERIFY_READY_SECONDS: "1",
+      },
+    });
+
+    expect(noDocker.stdout).toContain(
+      "Restore check not run: Docker did not start a scratch PostgreSQL (postgres:15).",
+    );
+    expect(notStarted.stdout).toContain(
+      "Restore check not run: the scratch PostgreSQL did not start within 1 seconds.",
+    );
+
+    for (const run of [noDocker, notStarted]) {
+      expect(run.status).toBe(1);
+      expect(run.stdout).toContain("Backup completed successfully:");
+      expect(reportedCheck(run)).toEqual(["--verified=unchecked"]);
+      expect(run.calls.join("\n")).not.toMatch(/ pg_restore /);
+      expect(run.calls).toContain(
+        `docker rm --force --volumes ${scratchName(run)}`,
+      );
+      expect(run.backups).not.toContain(".restore-checked");
+    }
+  });
+
+  test("no room for the restored database beside 2 GB to spare: not restored, and said how much it needs", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--verify"],
+      env: {
+        // A 10 GB database, and 12 GB free: it needs 12 GB, and 2 GB besides.
+        STUB_PG_DATABASE_SIZE: String(10 * 1024 ** 3),
+        STUB_SCRATCH_AVAILABLE_KB: String(12 * 1024 ** 2),
+      },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain(
+      "Restore check not run: the disk Docker keeps the scratch PostgreSQL on has 12.0 GB free, and restoring this backup needs about 12.0 GB (the database's size and a fifth more) with 2.0 GB to spare",
+    );
+    expect(run.calls.join("\n")).not.toMatch(/ pg_restore /);
+    expect(reportedCheck(run)).toEqual(["--verified=unchecked"]);
+
+    const roomy = runScript(BACKUP_PATH, {
+      args: ["--verify"],
+      env: {
+        STUB_PG_DATABASE_SIZE: String(10 * 1024 ** 3),
+        STUB_SCRATCH_AVAILABLE_KB: String(14 * 1024 ** 2 + 1),
+      },
+    });
+
+    expect(roomy.status).toBe(0);
+    expect(reportedCheck(roomy)[0]).toBe("--verified=ok");
+  });
+
+  test("a dump that was not made is not checked", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--verify"],
+      env: { STUB_DUMP: "fail" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(scratchCalls(run)).toEqual([]);
+    expect(reportedCheck(run)).toEqual([]);
+  });
+
+  test("BACKUP_VERIFY=weekly: a run checks its dump when no check passed in the last week, and says checks run weekly either way", () => {
+    const weekly = ["BACKUP_VERIFY=weekly"];
+    const never = runScript(BACKUP_PATH, { extraConfig: weekly });
+    const yesterday = runScript(BACKUP_PATH, {
+      extraConfig: weekly,
+      files: marked(SECONDS_A_DAY),
+    });
+    const lastWeek = runScript(BACKUP_PATH, {
+      extraConfig: weekly,
+      files: marked(7 * SECONDS_A_DAY),
+    });
+
+    expect(never.status).toBe(0);
+    expect(reportedCheck(never)).toEqual([
+      "--verified=ok",
+      "--verify-seconds=0",
+      "--verify-weekly=true",
+    ]);
+
+    expect(yesterday.status).toBe(0);
+    expect(scratchCalls(yesterday)).toEqual([]);
+    expect(reportedCheck(yesterday)).toEqual(["--verify-weekly=true"]);
+
+    expect(lastWeek.status).toBe(0);
+    expect(reportedCheck(lastWeek)[0]).toBe("--verified=ok");
+  });
+
+  test("without --verify or BACKUP_VERIFY nothing is checked; a BACKUP_VERIFY that is not weekly is said, and checks nothing", () => {
+    const plain = runScript(BACKUP_PATH);
+    const typo = runScript(BACKUP_PATH, {
+      extraConfig: ["BACKUP_VERIFY=daily"],
+    });
+
+    for (const run of [plain, typo]) {
+      expect(run.status).toBe(0);
+      expect(scratchCalls(run)).toEqual([]);
+      expect(reportedCheck(run)).toEqual([]);
+    }
+
+    expect(typo.stdout).toContain(
+      'No weekly restore check: BACKUP_VERIFY is "daily" in config.env, which is neither weekly nor empty.',
+    );
+  });
+
+  test("config.example.env ships BACKUP_VERIFY empty: off until it is turned on", () => {
+    expect(readEnvExample("BACKUP_VERIFY")).toBe("");
   });
 });
 

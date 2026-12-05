@@ -19,6 +19,7 @@ import {
   BackupFrequency,
   formatBackupTimeOfDay,
   getNextBackupAt,
+  getNextRestoreDrillAt,
 } from "Common/Types/Backup/BackupSchedule";
 import {
   BackupRunKind,
@@ -31,9 +32,11 @@ import {
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "Common/Types/Date";
 import ObjectID from "Common/Types/ObjectID";
+import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import { getBackupFolderKey } from "./BackupLayout";
 import BackupNotifications from "./BackupNotifications";
 import BackupRunner from "./BackupRunner";
+import RestoreDrill, { getInterruptedDrillState } from "./RestoreDrill";
 import RestoreRunner from "./RestoreRunner";
 import { errorText } from "./Storage/BackupHttp";
 import { deleteBackupPrefix } from "./Storage/BackupStorage";
@@ -47,8 +50,10 @@ import { deleteBackupPrefix } from "./Storage/BackupStorage";
  *      and a scheduled backup runs again 10 minutes later, once;
  *   2. queues the scheduled backup once it is due (and moves the next one),
  *      behind a run that is going on, which it then follows;
- *   3. starts the oldest queued run - a backup, or a restore - and keeps
- *      the lock until it is done.
+ *   3. queues the weekly restore drill once it is due and nothing else is
+ *      queued or running, so it restores the backup just made (#12907);
+ *   4. starts the oldest queued run - a backup, a restore or a drill - and
+ *      keeps the lock until it is done.
  *
  * One run at a time, on the whole instance: the lock is in Valkey, held
  * (and refreshed) by the worker running it, and the heartbeat in
@@ -57,7 +62,8 @@ import { deleteBackupPrefix } from "./Storage/BackupStorage";
  * never meets the job's timeout; when the worker shuts down, the run is
  * stopped and failed, and its leftovers are cleaned up by the next tick.
  *
- * New backups need a license that includes backups; a restore never does.
+ * New backups need a license that includes backups, and so do restore
+ * drills; a restore never does.
  */
 
 export const BACKUP_LOCK_NAMESPACE: string = "backups";
@@ -96,6 +102,7 @@ interface CurrentRun {
 export interface BackupSchedulerDependencies {
   backupRunner?: BackupRunner | undefined;
   restoreRunner?: RestoreRunner | undefined;
+  restoreDrill?: RestoreDrill | undefined;
   now?: (() => Date) | undefined;
   isBackupsActive?: (() => boolean) | undefined;
   // Takes the instance's backup lock, or answers null when another worker holds it.
@@ -107,6 +114,7 @@ export default class BackupScheduler {
   private current: CurrentRun | null = null;
   private readonly backupRunner: BackupRunner;
   private readonly restoreRunner: RestoreRunner;
+  private readonly restoreDrill: RestoreDrill;
   private readonly now: () => Date;
   private readonly isBackupsActive: () => boolean;
   private readonly lock: () => Promise<{ release: () => Promise<void> } | null>;
@@ -122,6 +130,9 @@ export default class BackupScheduler {
       ((): Date => {
         return OneUptimeDate.getCurrentDate();
       });
+    this.restoreDrill =
+      dependencies.restoreDrill ||
+      new RestoreDrill({ backupRunner: this.backupRunner, now: this.now });
     this.isBackupsActive =
       dependencies.isBackupsActive ||
       ((): boolean => {
@@ -191,6 +202,7 @@ export default class BackupScheduler {
     try {
       await this.recoverStaleRuns();
       await this.queueScheduledBackup();
+      await this.queueScheduledDrill();
 
       const next: BackupRun | null = await this.claimNextRun();
 
@@ -248,13 +260,17 @@ export default class BackupScheduler {
       }
 
       let message: string;
+      let isCleanedUp: boolean = true;
 
       try {
         message =
           run.kind === BackupRunKind.Restore
             ? await this.restoreRunner.recoverInterrupted(run)
-            : await this.cleanUpInterruptedBackup(run);
+            : run.kind === BackupRunKind.Drill
+              ? await this.restoreDrill.recoverInterrupted(run)
+              : await this.cleanUpInterruptedBackup(run);
       } catch (error) {
+        isCleanedUp = false;
         message = `OneUptime stopped while this ran, and cleaning up after it failed: ${errorText(error)}.`;
       }
 
@@ -284,6 +300,15 @@ export default class BackupScheduler {
           finishedAt: now,
           error: message,
           steps: JSON.parse(JSON.stringify(steps)),
+          // A drill cut short proves nothing of the backup: it could not run (#12907).
+          ...(run.kind === BackupRunKind.Drill
+            ? {
+                runnerState: getInterruptedDrillState({
+                  runnerState: run.runnerState,
+                  isCleanedUp,
+                }),
+              }
+            : {}),
         } as never,
         props: { isRoot: true },
       });
@@ -500,6 +525,113 @@ export default class BackupScheduler {
   }
 
   /*
+   * The weekly restore drill (#12907), once it is due: queued, and the next
+   * one moved a week on. It is due at the schedule's time on its day of the
+   * week (getNextRestoreDrillAt), when a backup runs too, and waits while
+   * any run is queued or running - that backup first - so it restores the
+   * backup just made and never runs beside another run. Nothing happens
+   * while drills or backups are off, or while the license does not include
+   * backups; the next drill's time is forgotten then, so turning them on
+   * starts from then. A week with no backup at the destination to restore
+   * is skipped.
+   */
+  public async queueScheduledDrill(): Promise<BackupRun | null> {
+    const setting: BackupSetting | null =
+      await BackupSettingService.getSetting();
+
+    if (!setting?.id) {
+      return null;
+    }
+
+    if (
+      setting.isDrillEnabled !== true ||
+      setting.isEnabled === false ||
+      !this.isBackupsActive()
+    ) {
+      if (setting.nextDrillAt) {
+        await BackupSettingService.updateOneById({
+          id: setting.id,
+          data: { nextDrillAt: null } as never,
+          props: { isRoot: true },
+        });
+      }
+
+      return null;
+    }
+
+    const now: Date = this.now();
+    const schedule: {
+      frequency: BackupFrequency;
+      timeOfDay: string;
+      dayOfWeek: number;
+    } = {
+      frequency: setting.frequency || BackupFrequency.Daily,
+      timeOfDay: setting.timeOfDay || "02:00",
+      dayOfWeek: setting.dayOfWeek ?? 0,
+    };
+
+    if (!setting.nextDrillAt) {
+      await BackupSettingService.updateOneById({
+        id: setting.id,
+        data: { nextDrillAt: getNextRestoreDrillAt(schedule, now) },
+        props: { isRoot: true },
+      });
+      return null;
+    }
+
+    if (new Date(setting.nextDrillAt).getTime() > now.getTime()) {
+      return null;
+    }
+
+    const busy: number = (
+      await BackupRunService.countBy({
+        query: {
+          status: QueryHelper.any([
+            BackupRunStatus.Queued,
+            BackupRunStatus.Running,
+          ]),
+        },
+        props: { isRoot: true },
+      })
+    ).toNumber();
+
+    if (busy > 0) {
+      return null;
+    }
+
+    await BackupSettingService.updateOneById({
+      id: setting.id,
+      data: { nextDrillAt: getNextRestoreDrillAt(schedule, now) },
+      props: { isRoot: true },
+    });
+
+    const settings: BackupDestinationSettings =
+      await BackupSettingService.getDestinationSettings(setting.id);
+    const backup: BackupRun | null = await RestoreDrill.findBackupToDrill(
+      BackupSettingsUtil.getDestinationFingerprint(settings),
+    );
+
+    if (!backup) {
+      logger.info(
+        "Backups: the weekly restore drill is due, and there is no backup at the destination to restore yet; the next drill is in a week.",
+      );
+      return null;
+    }
+
+    const run: BackupRun = new BackupRun();
+    run.kind = BackupRunKind.Drill;
+    run.trigger = BackupRunTrigger.Scheduled;
+    run.status = BackupRunStatus.Queued;
+    run.includesPostgres = true;
+    run.includesClickhouse = backup.includesClickhouse === true;
+
+    return await BackupRunService.create({
+      data: run,
+      props: { isRoot: true },
+    });
+  }
+
+  /*
    * The oldest queued run, unless one is running. A queued backup that the
    * license no longer allows is cancelled with that reason.
    */
@@ -539,9 +671,12 @@ export default class BackupScheduler {
         return null;
       }
 
+      // A restore drill needs the license as a backup does (#12907).
       const refusal: string | null = next.cancelRequestedAt
         ? "Cancelled by a master admin before it started."
-        : next.kind === BackupRunKind.Backup && !this.isBackupsActive()
+        : (next.kind === BackupRunKind.Backup ||
+              next.kind === BackupRunKind.Drill) &&
+            !this.isBackupsActive()
           ? BACKUP_LICENSE_REQUIRED_MESSAGE
           : null;
 
@@ -602,6 +737,21 @@ export default class BackupScheduler {
             await this.notifyFailure({
               kind: BackupRunKind.Restore,
               trigger: run.trigger || BackupRunTrigger.Manual,
+              error,
+            });
+          },
+        });
+        return;
+      }
+
+      if (run.kind === BackupRunKind.Drill) {
+        await this.restoreDrill.run({
+          run,
+          signal: controller.signal,
+          onFailure: async (error: string): Promise<void> => {
+            await this.notifyFailure({
+              kind: BackupRunKind.Drill,
+              trigger: run.trigger || BackupRunTrigger.Scheduled,
               error,
             });
           },

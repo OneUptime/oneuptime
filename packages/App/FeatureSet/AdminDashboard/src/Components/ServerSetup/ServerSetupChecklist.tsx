@@ -12,6 +12,7 @@ import {
 } from "Common/Types/ServerSending/ServerSendingStatus";
 import { BackupScriptOffsiteOutcome } from "Common/Types/Backup/BackupScriptRun";
 import { SERVER_SETUP_BACKUP_SCHEDULE_WORDS } from "Common/Types/ServerSetup/ServerSetupBackupSchedule";
+import { getServerSetupRestoreCheckLines } from "Common/Types/ServerSetup/ServerSetupRestoreChecks";
 import ServerSetupChecklistUtil, {
   getServerSetupBackupGuides,
   SERVER_SETUP_ADMIN_PATHS,
@@ -607,7 +608,11 @@ export const getServerSetupRow: (data: {
       break;
 
     case ServerSetupCheckId.Backups:
-      if (check.status === ServerSetupStatus.Done && check.time) {
+      // Backups made on time that no restore check proved say when, as done ones do (#12907).
+      if (
+        (check.status === ServerSetupStatus.Done || check.isRestoreUnproven) &&
+        check.time
+      ) {
         checked.push({
           template: SERVER_SETUP_CHECKED_WORDS.lastBackup,
           values: { time: time },
@@ -630,6 +635,16 @@ export const getServerSetupRow: (data: {
         }
       } else if (check.status === ServerSetupStatus.Failing && check.reason) {
         checked.push({ template: check.reason, values: {} });
+      }
+
+      // When a restore drill or `npm run backup -- --verify` last restored a backup, and how long it took (#12907).
+      if (check.restoreChecks) {
+        checked.push(
+          ...getServerSetupRestoreCheckLines({
+            checks: check.restoreChecks,
+            formatTime: data.formatTime,
+          }),
+        );
       }
 
       if (

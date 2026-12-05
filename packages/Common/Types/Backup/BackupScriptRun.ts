@@ -16,7 +16,9 @@
  * asked for one (#12910), why a run that made no dump was refused
  * (#12897), and how its copy off the server went (#12899). Never a path, a
  * host, a destination or a credential.
- * One record, GlobalConfig.backupScriptLastRun, replaced by every run.
+ * One record, GlobalConfig.backupScriptLastRun, replaced by every run - but
+ * for its restore checks (#12907), carried from run to run, as most runs
+ * check nothing: when one last passed and how long its restore took.
  *
  * Who may tell it: only the server's operator. The script presents the
  * server's own cluster key (ONEUPTIME_SECRET, from config.env) to the
@@ -29,6 +31,15 @@
  * Pure, with no Node or browser APIs: the server, the checklist's rules and
  * their tests read it.
  */
+
+import {
+  addBackupRestoreCheck,
+  BackupRestoreCheckOutcome,
+  BackupRestoreChecks,
+  isBackupRestoreCheckOutcome,
+  readBackupRestoreChecks,
+  readBackupRestoreSeconds,
+} from "./BackupRestoreChecks";
 
 // Where the script tells the server, under the app's /api/admin/health.
 export const BACKUP_SCRIPT_RUN_PATH: string = "/backup-run";
@@ -99,6 +110,12 @@ export interface BackupScriptRun {
    * more of.
    */
   offsite?: BackupScriptOffsiteOutcome | undefined;
+  /*
+   * The restore checks of `npm run backup -- --verify` and BACKUP_VERIFY
+   * (#12907), carried from the runs before: left out until a run checked,
+   * or said checks run weekly.
+   */
+  restoreChecks?: BackupRestoreChecks | undefined;
 }
 
 // What the script sends: how the run went. The server keeps the time itself.
@@ -108,6 +125,15 @@ export interface BackupScriptCheckIn {
   clickhouse?: BackupScriptClickhouseOutcome | undefined;
   refused?: BackupScriptRefusal | undefined;
   offsite?: BackupScriptOffsiteOutcome | undefined;
+  /*
+   * How this run's restore check went (#12907): ok, failed, or unchecked
+   * when it could not run; left out when the run checked nothing.
+   */
+  verified?: BackupRestoreCheckOutcome | undefined;
+  // How long that check's restore took, in whole seconds.
+  verifySeconds?: number | null | undefined;
+  // Whether checks run weekly (BACKUP_VERIFY=weekly).
+  verifyWeekly?: boolean | undefined;
 }
 
 const isObject: (value: unknown) => value is Record<string, unknown> = (
@@ -185,6 +211,44 @@ const refusalOf: (
 };
 
 /*
+ * How a run's restore check went (#12907), to spread into a check-in:
+ * `verified` when it is ok, failed or unchecked, and only for a run that
+ * made its dump; how long the restore took when it is a whole number of
+ * seconds, beside a check that ran; and `verifyWeekly` when it is true.
+ */
+const restoreCheckOf: (
+  succeeded: boolean,
+  body: Record<string, unknown>,
+) => {
+  verified?: BackupRestoreCheckOutcome;
+  verifySeconds?: number;
+  verifyWeekly?: boolean;
+} = (
+  succeeded: boolean,
+  body: Record<string, unknown>,
+): {
+  verified?: BackupRestoreCheckOutcome;
+  verifySeconds?: number;
+  verifyWeekly?: boolean;
+} => {
+  const verified: unknown = body["verified"];
+  const seconds: number | null = readBackupRestoreSeconds(
+    body["verifySeconds"],
+  );
+  const hasCheck: boolean = succeeded && isBackupRestoreCheckOutcome(verified);
+
+  return {
+    ...(hasCheck ? { verified: verified as BackupRestoreCheckOutcome } : {}),
+    ...(hasCheck &&
+    verified !== BackupRestoreCheckOutcome.Unchecked &&
+    seconds !== null
+      ? { verifySeconds: seconds }
+      : {}),
+    ...(body["verifyWeekly"] === true ? { verifyWeekly: true } : {}),
+  };
+};
+
+/*
  * What a request to the route carries, or null when it is not a check-in:
  * `succeeded` must be true or false; a size that is not a whole number of
  * bytes is left out, and so is any size of a run that failed; `clickhouse`
@@ -213,6 +277,7 @@ export const readBackupScriptCheckIn: (
     ...clickhouseOutcomeOf(body["clickhouse"]),
     ...refusalOf(succeeded, body["refused"]),
     ...offsiteOutcomeOf(body["offsite"]),
+    ...restoreCheckOf(succeeded, body),
   };
 };
 
@@ -241,6 +306,9 @@ export const readBackupScriptRun: (value: unknown) => BackupScriptRun | null = (
   }
 
   const succeeded: boolean = value["succeeded"];
+  const restoreChecks: BackupRestoreChecks | null = readBackupRestoreChecks(
+    value["restoreChecks"],
+  );
 
   return {
     at: date.toISOString(),
@@ -249,17 +317,35 @@ export const readBackupScriptRun: (value: unknown) => BackupScriptRun | null = (
     ...clickhouseOutcomeOf(value["clickhouse"]),
     ...refusalOf(succeeded, value["refused"]),
     ...offsiteOutcomeOf(value["offsite"]),
+    ...(restoreChecks ? { restoreChecks: restoreChecks } : {}),
   };
 };
 
-// The run to keep for a check-in the server was handed at `now`.
+/*
+ * The run to keep for a check-in the server was handed at `now`, with the
+ * restore checks of the run before it carried on (#12907): `previous` is
+ * that run, when the server could read it.
+ */
 export const toBackupScriptRun: (data: {
   checkIn: BackupScriptCheckIn;
   now: Date;
+  previous?: BackupScriptRun | null | undefined;
 }) => BackupScriptRun = (data: {
   checkIn: BackupScriptCheckIn;
   now: Date;
+  previous?: BackupScriptRun | null | undefined;
 }): BackupScriptRun => {
+  const restoreChecks: BackupRestoreChecks | null = addBackupRestoreCheck({
+    previous: data.previous?.restoreChecks || null,
+    outcome: data.checkIn.succeeded ? data.checkIn.verified : undefined,
+    restoreSeconds:
+      data.checkIn.verifySeconds === undefined
+        ? null
+        : data.checkIn.verifySeconds,
+    isScheduled: data.checkIn.verifyWeekly === true,
+    now: data.now,
+  });
+
   return {
     at: data.now.toISOString(),
     succeeded: data.checkIn.succeeded,
@@ -267,6 +353,7 @@ export const toBackupScriptRun: (data: {
     ...clickhouseOutcomeOf(data.checkIn.clickhouse),
     ...refusalOf(data.checkIn.succeeded, data.checkIn.refused),
     ...offsiteOutcomeOf(data.checkIn.offsite),
+    ...(restoreChecks ? { restoreChecks: restoreChecks } : {}),
   };
 };
 

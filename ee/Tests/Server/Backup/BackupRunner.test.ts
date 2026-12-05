@@ -610,6 +610,23 @@ describe("BackupRunner", () => {
       expect(storage.keysUnder(`${FOLDER}${reading["name"]}/`)).toHaveLength(2);
     });
 
+    test("never deletes a backup the weekly restore drill is reading (#12907)", async () => {
+      const reading: StoredRow = seedBackup(60);
+      tables.runs.rows.push(
+        runRow({
+          kind: BackupRunKind.Drill,
+          trigger: BackupRunTrigger.Scheduled,
+          status: BackupRunStatus.Running,
+          restoredBackupRunId: reading["_id"],
+        }),
+      );
+
+      await runner.run({ run: queue() });
+
+      expect(tables.runs.get(String(reading["_id"]))).toBeDefined();
+      expect(storage.keysUnder(`${FOLDER}${reading["name"]}/`)).toHaveLength(2);
+    });
+
     test("a backup at a previous destination loses its row, and its files there are left alone", async () => {
       const elsewhere: StoredRow = seedBackup(50, {
         destinationFingerprint: "another-destination",

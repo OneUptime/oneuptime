@@ -418,17 +418,19 @@ describe("BackupSettingService, through the whole write", () => {
       expect(settings.inserts).toHaveLength(0);
     });
 
-    test.each(["nextBackupAt", "retryBackupAt", "lastFailureNotifiedAt"])(
-      "the scheduler's %s is OneUptime's to write",
-      async (column: string) => {
-        await expect(
-          BackupSettingService.create({
-            data: newS3Setting({ [column]: new Date("2026-10-24T13:00:00Z") }),
-            props: MASTER_ADMIN,
-          }),
-        ).rejects.toThrow(BACKUP_SETTING_BOOKKEEPING_MESSAGE);
-      },
-    );
+    test.each([
+      "nextBackupAt",
+      "retryBackupAt",
+      "nextDrillAt",
+      "lastFailureNotifiedAt",
+    ])("the scheduler's %s is OneUptime's to write", async (column: string) => {
+      await expect(
+        BackupSettingService.create({
+          data: newS3Setting({ [column]: new Date("2026-10-24T13:00:00Z") }),
+          props: MASTER_ADMIN,
+        }),
+      ).rejects.toThrow(BACKUP_SETTING_BOOKKEEPING_MESSAGE);
+    });
 
     test("needs a license that includes backups", async () => {
       installFakeEnterpriseModuleWithFeatures([EnterpriseFeature.AuditLogs]);
@@ -538,6 +540,15 @@ describe("BackupSettingService, through the whole write", () => {
       expect(new Date(lastUpdate()["nextBackupAt"] as Date).toISOString()).toBe(
         "2026-10-24T13:00:00.000Z",
       );
+      // The weekly restore drill follows the new schedule: the scheduler sets its next time (#12907).
+      expect(lastUpdate()["nextDrillAt"]).toBeNull();
+    });
+
+    test("turning restore drills on or off is a master admin's to change, and moves no backup (#12907)", async () => {
+      await update({ isDrillEnabled: true });
+
+      expect(lastUpdate()["isDrillEnabled"]).toBe(true);
+      expect(lastUpdate()["nextBackupAt"]).toBeUndefined();
     });
 
     test("turning backups back on starts the schedule from now, not from a missed time", async () => {
@@ -573,6 +584,9 @@ describe("BackupSettingService, through the whole write", () => {
     test("a master admin may not write the scheduler's bookkeeping", async () => {
       await expect(
         update({ nextBackupAt: new Date("2026-10-24T12:01:00.000Z") }),
+      ).rejects.toThrow(BACKUP_SETTING_BOOKKEEPING_MESSAGE);
+      await expect(
+        update({ nextDrillAt: new Date("2026-10-24T12:01:00.000Z") }),
       ).rejects.toThrow(BACKUP_SETTING_BOOKKEEPING_MESSAGE);
     });
 

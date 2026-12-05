@@ -208,4 +208,50 @@ describe("writing the last run", () => {
       },
     });
   });
+
+  // #12907: most runs check nothing; when one last restored is carried on.
+  test("the run before's restore checks are carried on to a run that checked nothing", async () => {
+    const restoreChecks: Record<string, unknown> = {
+      isScheduled: true,
+      firstAt: "2026-11-10T02:00:00.000Z",
+      passed: { at: "2026-11-10T02:00:00.000Z", restoreSeconds: 95 },
+      notPassed: null,
+    };
+    const config: GlobalConfig = new GlobalConfig();
+    config.backupScriptLastRun = {
+      ...RUN,
+      restoreChecks: restoreChecks,
+    } as never;
+    jest.spyOn(GlobalConfigService, "findOneById").mockResolvedValue(config);
+
+    const now: Date = new Date("2026-11-17T02:03:04.000Z");
+
+    expect(
+      await BackupScriptRuns.record({
+        checkIn: { succeeded: true, sizeInBytes: 123, verifyWeekly: true },
+        now: now,
+      }),
+    ).toEqual({
+      at: now.toISOString(),
+      succeeded: true,
+      sizeInBytes: 123,
+      restoreChecks: restoreChecks,
+    });
+  });
+
+  test("a run before that cannot be read never stops this one being kept: its checks start again", async () => {
+    jest
+      .spyOn(GlobalConfigService, "findOneById")
+      .mockRejectedValue(new Error("connection refused"));
+
+    const now: Date = new Date("2026-11-17T02:03:04.000Z");
+
+    expect(
+      await BackupScriptRuns.record({
+        checkIn: { succeeded: true, sizeInBytes: 123 },
+        now: now,
+      }),
+    ).toEqual({ at: now.toISOString(), succeeded: true, sizeInBytes: 123 });
+    expect(updateColumns).toHaveBeenCalledTimes(1);
+  });
 });

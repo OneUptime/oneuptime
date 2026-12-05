@@ -241,18 +241,38 @@ describe("the schedule's fields", () => {
     translator: createTranslator(undefined, "en"),
   });
 
-  test("how often, at what time, on which day, for how long, and ClickHouse - on the last step", () => {
+  test("how often, at what time, on which day, for how long, ClickHouse and the restore drill - on the last step", () => {
     expect(fields.map(nameOf)).toEqual([
       "frequency",
       "timeOfDay",
       "dayOfWeek",
       "retentionInDays",
       "includesClickhouse",
+      "isDrillEnabled",
     ]);
 
     for (const field of fields) {
       expect(field.stepId).toBe(BACKUP_SCHEDULE_STEP_ID);
     }
+  });
+
+  // #12907: off until turned on, as it needs room for a second copy of the data.
+  test("the weekly restore drill waits under More fields, and says what it needs", () => {
+    const drill: FormField = fieldNamed(fields, "isDrillEnabled");
+
+    expect(drill.collapsibleSection).toBeTruthy();
+    expect(drill.required).toBe(false);
+    expect(drill.title).toBe("Weekly restore drill");
+    expect(drill.description).toContain(
+      "It needs disk space for a second copy of the data.",
+    );
+    expect(
+      fields
+        .filter((field: FormField): boolean => {
+          return !field.collapsibleSection;
+        })
+        .map(nameOf),
+    ).not.toContain("isDrillEnabled");
   });
 
   test("every frequency is offered, in the order of how often", () => {
@@ -278,12 +298,14 @@ describe("the schedule's fields", () => {
       "frequency",
       "retentionInDays",
       "includesClickhouse",
+      "isDrillEnabled",
     ]);
     expect(shown(fields, { frequency: BackupFrequency.Daily })).toEqual([
       "frequency",
       "timeOfDay",
       "retentionInDays",
       "includesClickhouse",
+      "isDrillEnabled",
     ]);
     expect(
       shown(fields, {
@@ -295,6 +317,7 @@ describe("the schedule's fields", () => {
       "dayOfWeek",
       "retentionInDays",
       "includesClickhouse",
+      "isDrillEnabled",
     ]);
   });
 

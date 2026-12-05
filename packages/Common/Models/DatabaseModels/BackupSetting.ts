@@ -42,12 +42,13 @@ import { Column, Entity, JoinColumn, ManyToOne } from "typeorm";
  * (BackupDestinationCatalog); the server checks them on save. `secrets` is
  * encrypted at rest and never returned by the API, to anyone.
  *
- * nextBackupAt, retryBackupAt and lastFailureNotifiedAt are the
- * scheduler's bookkeeping, written by OneUptime alone.
+ * nextBackupAt, retryBackupAt, nextDrillAt and lastFailureNotifiedAt are
+ * the scheduler's bookkeeping, written by OneUptime alone.
  */
 export const BACKUP_SETTING_BOOKKEEPING_COLUMNS: Array<string> = [
   "nextBackupAt",
   "retryBackupAt",
+  "nextDrillAt",
   "lastFailureNotifiedAt",
 ];
 
@@ -278,6 +279,32 @@ export default class BackupSetting extends BaseModel {
   })
   public includesClickhouse?: boolean = undefined;
 
+  /*
+   * The weekly restore drill (#12907): the newest backup restored into
+   * scratch databases beside the live ones, checked and dropped. Off until
+   * a master admin turns it on: it needs room and time of its own.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: true,
+    type: TableColumnType.Boolean,
+    title: "Restore Drill",
+    description:
+      "Whether the newest backup is restored into a scratch database every week, checked and dropped.",
+    defaultValue: false,
+    isDefaultValueColumn: true,
+  })
+  @Column({
+    nullable: false,
+    type: ColumnType.Boolean,
+    default: false,
+  })
+  public isDrillEnabled?: boolean = undefined;
+
   @ColumnAccessControl({ create: [], read: [], update: [] })
   @TableColumn({
     type: TableColumnType.Date,
@@ -303,6 +330,18 @@ export default class BackupSetting extends BaseModel {
   })
   @Column({ type: ColumnType.Date, nullable: true })
   public retryBackupAt?: Date = undefined;
+
+  // When the weekly restore drill runs next (#12907). Empty while drills are off.
+  @ColumnAccessControl({ create: [], read: [], update: [] })
+  @TableColumn({
+    type: TableColumnType.Date,
+    required: false,
+    title: "Next Drill At",
+    description:
+      "When the weekly restore drill runs next. Empty while drills are off.",
+  })
+  @Column({ type: ColumnType.Date, nullable: true })
+  public nextDrillAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: [], update: [] })
   @TableColumn({

@@ -22,6 +22,7 @@ import BackupScheduler, {
   BACKUP_SHUTDOWN_HANDLER_NAME,
   STALE_RUN_AFTER_IN_MS,
 } from "../../../Server/Backup/BackupScheduler";
+import RestoreDrill from "../../../Server/Backup/RestoreDrill";
 import RestoreRunner from "../../../Server/Backup/RestoreRunner";
 import BackupRun from "Common/Models/DatabaseModels/BackupRun";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
@@ -48,6 +49,7 @@ import {
   runRow,
   silenceLogger,
   stepStatuses,
+  succeededBackupRow,
   useBackupTables,
 } from "./Fakes/BackupTestBed";
 import {
@@ -325,6 +327,280 @@ describe("BackupScheduler", () => {
       tables.settings.rows.length = 0;
 
       expect(await scheduler.queueScheduledBackup()).toBeNull();
+    });
+  });
+
+  /*
+   * #12907: the weekly restore drill, due at the schedule's time on its day
+   * of the week, waits behind the backup due then, and restores it.
+   */
+  describe("the weekly restore drill", () => {
+    // Sunday 25 October 2026, 02:00 UTC: the schedule's day and time.
+    const DUE: Date = new Date("2026-10-25T02:00:00.000Z");
+    const A_WEEK_ON: string = "2026-11-01T02:00:00.000Z";
+    const BACKUP_ID: string = "11111111-1111-4111-8111-111111111111";
+    const DRILL_ID: string = "44444444-4444-4444-8444-444444444444";
+
+    function nextDrillAt(): string | null {
+      const value: unknown = tables.settings.rows[0]!["nextDrillAt"];
+      return value ? new Date(value as Date).toISOString() : null;
+    }
+
+    function turnDrillsOn(nextAt: Date | null = DUE): void {
+      tables.settings.rows[0]!["isDrillEnabled"] = true;
+      tables.settings.rows[0]!["nextDrillAt"] = nextAt;
+    }
+
+    function succeededBackup(): StoredRow {
+      return succeededBackupRow({
+        id: BACKUP_ID,
+        startedAt: new Date("2026-10-24T02:00:00.000Z"),
+        name: "20261024T020000Z-11111111",
+        overrides: { includesClickhouse: false },
+      });
+    }
+
+    test("turned on: the first drill is set for the schedule's day and time, and nothing runs now", async () => {
+      turnDrillsOn(null);
+      tables.runs.rows.push(succeededBackup());
+
+      expect(await scheduler.queueScheduledDrill()).toBeNull();
+      expect(runs()).toHaveLength(1);
+      expect(nextDrillAt()).toBe(A_WEEK_ON);
+    });
+
+    test("once it is due: a scheduled drill of what the newest backup holds is queued, once, and the next one moved a week on", async () => {
+      turnDrillsOn();
+      tables.runs.rows.push(succeededBackup());
+
+      const queued: BackupRun | null = await scheduler.queueScheduledDrill();
+
+      expect(tables.runs.get(queued!.id!)).toEqual(
+        expect.objectContaining({
+          kind: BackupRunKind.Drill,
+          trigger: BackupRunTrigger.Scheduled,
+          status: BackupRunStatus.Queued,
+          includesPostgres: true,
+          includesClickhouse: false,
+        }),
+      );
+      expect(nextDrillAt()).toBe(A_WEEK_ON);
+      expect(await scheduler.queueScheduledDrill()).toBeNull();
+      expect(runs()).toHaveLength(2);
+    });
+
+    test("due while a backup waits or runs: it waits, still due, and is queued once that is done", async () => {
+      turnDrillsOn();
+      tables.runs.rows.push(
+        succeededBackup(),
+        runRow({
+          _id: "22222222-2222-4222-8222-222222222222",
+          trigger: BackupRunTrigger.Scheduled,
+          status: BackupRunStatus.Running,
+          heartbeatAt: NOW,
+        }),
+      );
+
+      expect(await scheduler.queueScheduledDrill()).toBeNull();
+      expect(nextDrillAt()).toBe(DUE.toISOString());
+
+      tables.runs.get("22222222-2222-4222-8222-222222222222")!["status"] =
+        BackupRunStatus.Succeeded;
+
+      expect((await scheduler.queueScheduledDrill())?.kind).toBe(
+        BackupRunKind.Drill,
+      );
+    });
+
+    test("with no backup at the destination to restore: nothing is queued, and the next drill is a week on", async () => {
+      turnDrillsOn();
+      // A backup at another destination is not this one's.
+      tables.runs.rows.push(
+        succeededBackupRow({
+          startedAt: new Date("2026-10-24T02:00:00.000Z"),
+          name: "20261024T020000Z-33333333",
+          overrides: { destinationFingerprint: "another-destination" },
+        }),
+      );
+
+      expect(await scheduler.queueScheduledDrill()).toBeNull();
+      expect(runs()).toHaveLength(1);
+      expect(nextDrillAt()).toBe(A_WEEK_ON);
+    });
+
+    test("drills off, backups off, or a license without backups: nothing is queued, and the next drill's time is forgotten", async () => {
+      const ways: Array<() => void> = [
+        (): void => {
+          tables.settings.rows[0]!["isDrillEnabled"] = false;
+        },
+        (): void => {
+          tables.settings.rows[0]!["isEnabled"] = false;
+        },
+        (): void => {
+          isActive = false;
+        },
+      ];
+
+      for (const turnOff of ways) {
+        tables.settings.rows[0]!["isEnabled"] = true;
+        isActive = true;
+        turnDrillsOn();
+        tables.runs.rows.length = 0;
+        tables.runs.rows.push(succeededBackup());
+        turnOff();
+
+        expect(await scheduler.queueScheduledDrill()).toBeNull();
+        expect(runs()).toHaveLength(1);
+        expect(nextDrillAt()).toBeNull();
+      }
+    });
+
+    test("a queued drill the license no longer allows fails with why", async () => {
+      isActive = false;
+      tables.runs.rows.push(
+        runRow({ _id: DRILL_ID, kind: BackupRunKind.Drill }),
+      );
+
+      expect(await scheduler.claimNextRun()).toBeNull();
+      expect(tables.runs.get(DRILL_ID)).toEqual(
+        expect.objectContaining({
+          status: BackupRunStatus.Failed,
+          error: BACKUP_LICENSE_REQUIRED_MESSAGE,
+        }),
+      );
+    });
+
+    test("end to end: the scheduled backup runs, and the next tick restores it in scratch databases and passes", async () => {
+      tables.settings.rows[0]!["nextBackupAt"] = DUE;
+      turnDrillsOn();
+
+      await scheduler.tick();
+      await scheduler.waitForCurrentRun();
+
+      // The backup first; the drill waited behind it.
+      expect(runs()).toHaveLength(1);
+      expect(runs()[0]!["status"]).toBe(BackupRunStatus.Succeeded);
+      expect(nextDrillAt()).toBe(DUE.toISOString());
+
+      await scheduler.tick();
+      await scheduler.waitForCurrentRun();
+
+      const drill: StoredRow = runs()[1]!;
+
+      expect(drill).toEqual(
+        expect.objectContaining({
+          kind: BackupRunKind.Drill,
+          trigger: BackupRunTrigger.Scheduled,
+          status: BackupRunStatus.Succeeded,
+        }),
+      );
+      expect(String(drill["restoredBackupRunId"])).toBe(
+        String(runs()[0]!["_id"]),
+      );
+      expect(stepStatuses(drill)).toEqual([
+        "check-backup: succeeded",
+        "restore-postgres: succeeded",
+        "restore-clickhouse: succeeded",
+        "clean-up: succeeded",
+      ]);
+      expect(nextDrillAt()).toBe(A_WEEK_ON);
+      expect(failures).toEqual([]);
+    });
+
+    test("a drill that fails is told to the master admins, as a drill", async () => {
+      // Queued, and then its backup went: nothing to restore.
+      tables.runs.rows.push(runRow({ kind: BackupRunKind.Drill }));
+
+      await scheduler.tick();
+      await scheduler.waitForCurrentRun();
+
+      expect(runs()[0]!["status"]).toBe(BackupRunStatus.Failed);
+      expect(failures).toEqual([
+        { kind: BackupRunKind.Drill, error: runs()[0]!["error"] as string },
+      ]);
+    });
+
+    test("a drill whose worker stopped: its scratch databases dropped, failed with what happened, and the admins told", async () => {
+      const recoverInterrupted: jest.SpiedFunction<
+        RestoreDrill["recoverInterrupted"]
+      > = jest.spyOn(RestoreDrill.prototype, "recoverInterrupted");
+      tables.runs.rows.push(
+        runRow({
+          _id: DRILL_ID,
+          kind: BackupRunKind.Drill,
+          trigger: BackupRunTrigger.Scheduled,
+          status: BackupRunStatus.Running,
+          heartbeatAt: new Date(NOW.getTime() - STALE_RUN_AFTER_IN_MS - 1000),
+          runnerState: { postgresDatabase: "oneuptimedb_drill_11111111" },
+          steps: [
+            {
+              key: BackupStepKey.CheckBackup,
+              status: BackupStepStatus.Succeeded,
+            },
+            {
+              key: BackupStepKey.RestorePostgres,
+              status: BackupStepStatus.Running,
+            },
+            {
+              key: BackupStepKey.RestoreClickhouse,
+              status: BackupStepStatus.Pending,
+            },
+            { key: BackupStepKey.CleanUp, status: BackupStepStatus.Pending },
+          ],
+        }),
+      );
+
+      expect(await scheduler.recoverStaleRuns()).toBe(1);
+
+      const row: StoredRow = tables.runs.get(DRILL_ID)!;
+
+      expect(recoverInterrupted).toHaveBeenCalledTimes(1);
+      expect(row["status"]).toBe(BackupRunStatus.Failed);
+      expect(row["error"]).toBe(
+        "OneUptime stopped while the restore drill ran (it may have been restarted). Its scratch databases were dropped (oneuptimedb_drill_11111111); nothing OneUptime uses was changed. The next drill runs on the schedule.",
+      );
+      expect(stepStatuses(row)).toEqual([
+        "check-backup: succeeded",
+        "restore-postgres: failed",
+        "restore-clickhouse: skipped",
+        "clean-up: skipped",
+      ]);
+      // Cut short, it proves nothing of the backup: it could not run, and its dropped database is no longer named.
+      expect(row["runnerState"]).toEqual({ couldNotRun: true });
+      // Not run again, as a scheduled backup is: the next drill is a week on.
+      expect(tables.settings.rows[0]!["retryBackupAt"]).toBeNull();
+      expect(failures).toEqual([
+        { kind: BackupRunKind.Drill, error: row["error"] as string },
+      ]);
+    });
+
+    test("a drill whose scratch database could not be dropped either: its row still names it, for whoever drops it by hand", async () => {
+      jest
+        .spyOn(RestoreDrill.prototype, "recoverInterrupted")
+        .mockRejectedValue(new Error("PostgreSQL is down."));
+      tables.runs.rows.push(
+        runRow({
+          _id: DRILL_ID,
+          kind: BackupRunKind.Drill,
+          trigger: BackupRunTrigger.Scheduled,
+          status: BackupRunStatus.Running,
+          heartbeatAt: new Date(NOW.getTime() - STALE_RUN_AFTER_IN_MS - 1000),
+          runnerState: { postgresDatabase: "oneuptimedb_drill_11111111" },
+        }),
+      );
+
+      expect(await scheduler.recoverStaleRuns()).toBe(1);
+
+      const row: StoredRow = tables.runs.get(DRILL_ID)!;
+
+      expect(row["status"]).toBe(BackupRunStatus.Failed);
+      expect(row["error"]).toBe(
+        "OneUptime stopped while this ran, and cleaning up after it failed: PostgreSQL is down.",
+      );
+      expect(row["runnerState"]).toEqual({
+        postgresDatabase: "oneuptimedb_drill_11111111",
+        couldNotRun: true,
+      });
     });
   });
 

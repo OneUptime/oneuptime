@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { BackupRestoreCheckOutcome } from "../../../Types/Backup/BackupRestoreChecks";
 import {
   BACKUP_SCRIPT_RUN_PATH,
   BACKUP_SCRIPT_RUN_URL_PATH,
@@ -445,6 +446,265 @@ describe("how the copy off the server went", () => {
     expect(tool).toContain(
       `const OFFSITE_OUTCOMES = ${JSON.stringify(
         Object.values(BackupScriptOffsiteOutcome),
+      ).replace(/,/g, ", ")};`,
+    );
+  });
+});
+
+/*
+ * #12907: `npm run backup -- --verify`, or BACKUP_VERIFY=weekly, restores
+ * the dump it made into a scratch database and says how that went. The
+ * server carries the checks from run to run, as most runs check nothing.
+ */
+describe("whether the backup restores", () => {
+  test("ok, failed and unchecked are kept beside a run that made its dump, with how long the restore took", () => {
+    expect(
+      readBackupScriptCheckIn({
+        succeeded: true,
+        sizeInBytes: 4096,
+        verified: "ok",
+        verifySeconds: 95,
+        verifyWeekly: true,
+      }),
+    ).toEqual({
+      succeeded: true,
+      sizeInBytes: 4096,
+      verified: BackupRestoreCheckOutcome.Passed,
+      verifySeconds: 95,
+      verifyWeekly: true,
+    });
+    expect(
+      readBackupScriptCheckIn({
+        succeeded: true,
+        sizeInBytes: 4096,
+        verified: "failed",
+        verifySeconds: 3,
+      }),
+    ).toEqual({
+      succeeded: true,
+      sizeInBytes: 4096,
+      verified: BackupRestoreCheckOutcome.Failed,
+      verifySeconds: 3,
+    });
+    // A check that could not run took no time to speak of.
+    expect(
+      readBackupScriptCheckIn({
+        succeeded: true,
+        sizeInBytes: 4096,
+        verified: "unchecked",
+        verifySeconds: 3,
+      }),
+    ).toEqual({
+      succeeded: true,
+      sizeInBytes: 4096,
+      verified: BackupRestoreCheckOutcome.Unchecked,
+    });
+
+    expect(Object.values(BackupRestoreCheckOutcome).sort()).toEqual(
+      ["failed", "ok", "unchecked"].sort(),
+    );
+  });
+
+  test("anything else is left out, as an older script leaves it out; a run that made no dump checked nothing", () => {
+    for (const verified of [undefined, null, "", "passed", true, 1, {}]) {
+      expect(
+        readBackupScriptCheckIn({
+          succeeded: true,
+          sizeInBytes: 1,
+          verified: verified,
+          verifySeconds: 5,
+        }),
+      ).toEqual({ succeeded: true, sizeInBytes: 1 });
+    }
+
+    for (const seconds of [-1, 1.5, "60", null, Number.NaN]) {
+      expect(
+        readBackupScriptCheckIn({
+          succeeded: true,
+          sizeInBytes: 1,
+          verified: "ok",
+          verifySeconds: seconds,
+        }),
+      ).toEqual({
+        succeeded: true,
+        sizeInBytes: 1,
+        verified: BackupRestoreCheckOutcome.Passed,
+      });
+    }
+
+    expect(
+      readBackupScriptCheckIn({
+        succeeded: false,
+        verified: "ok",
+        verifySeconds: 5,
+        verifyWeekly: "true",
+      }),
+    ).toEqual({ succeeded: false, sizeInBytes: null });
+  });
+
+  test("a pass is kept with when and how long; the runs after it that check nothing carry it on", () => {
+    const passed: BackupScriptRun = toBackupScriptRun({
+      checkIn: {
+        succeeded: true,
+        sizeInBytes: 10,
+        verified: BackupRestoreCheckOutcome.Passed,
+        verifySeconds: 95,
+        verifyWeekly: true,
+      },
+      now: NOW,
+    });
+
+    expect(passed.restoreChecks).toEqual({
+      isScheduled: true,
+      firstAt: NOW.toISOString(),
+      passed: { at: NOW.toISOString(), restoreSeconds: 95 },
+      notPassed: null,
+    });
+    expect(readBackupScriptRun(JSON.parse(JSON.stringify(passed)))).toEqual(
+      passed,
+    );
+
+    const nextDay: Date = new Date("2026-11-18T02:00:00.000Z");
+    const next: BackupScriptRun = toBackupScriptRun({
+      checkIn: { succeeded: true, sizeInBytes: 11, verifyWeekly: true },
+      now: nextDay,
+      previous: passed,
+    });
+
+    expect(next.at).toBe(nextDay.toISOString());
+    expect(next.restoreChecks).toEqual(passed.restoreChecks);
+  });
+
+  test("a failure, or a check that could not run, is kept beside the last pass; the next pass clears it", () => {
+    const passed: BackupScriptRun = toBackupScriptRun({
+      checkIn: {
+        succeeded: true,
+        sizeInBytes: 10,
+        verified: BackupRestoreCheckOutcome.Passed,
+        verifySeconds: 95,
+        verifyWeekly: true,
+      },
+      now: NOW,
+    });
+    const weekOn: Date = new Date("2026-11-24T02:00:00.000Z");
+    const failed: BackupScriptRun = toBackupScriptRun({
+      checkIn: {
+        succeeded: true,
+        sizeInBytes: 10,
+        verified: BackupRestoreCheckOutcome.Failed,
+        verifySeconds: 4,
+        verifyWeekly: true,
+      },
+      now: weekOn,
+      previous: passed,
+    });
+
+    expect(failed.restoreChecks).toEqual({
+      isScheduled: true,
+      firstAt: NOW.toISOString(),
+      passed: { at: NOW.toISOString(), restoreSeconds: 95 },
+      notPassed: { at: weekOn.toISOString(), couldNotRun: false },
+    });
+
+    const unchecked: BackupScriptRun = toBackupScriptRun({
+      checkIn: {
+        succeeded: true,
+        sizeInBytes: 10,
+        verified: BackupRestoreCheckOutcome.Unchecked,
+        verifyWeekly: true,
+      },
+      now: weekOn,
+      previous: passed,
+    });
+
+    expect(unchecked.restoreChecks?.notPassed).toEqual({
+      at: weekOn.toISOString(),
+      couldNotRun: true,
+    });
+
+    const twoWeeksOn: Date = new Date("2026-12-01T02:00:00.000Z");
+    const passedAgain: BackupScriptRun = toBackupScriptRun({
+      checkIn: {
+        succeeded: true,
+        sizeInBytes: 10,
+        verified: BackupRestoreCheckOutcome.Passed,
+        verifySeconds: 101,
+        verifyWeekly: true,
+      },
+      now: twoWeeksOn,
+      previous: failed,
+    });
+
+    expect(passedAgain.restoreChecks).toEqual({
+      isScheduled: true,
+      firstAt: NOW.toISOString(),
+      passed: { at: twoWeeksOn.toISOString(), restoreSeconds: 101 },
+      notPassed: null,
+    });
+  });
+
+  test("a run that made no dump checks nothing, and keeps the checks before it", () => {
+    const passed: BackupScriptRun = toBackupScriptRun({
+      checkIn: {
+        succeeded: true,
+        sizeInBytes: 10,
+        verified: BackupRestoreCheckOutcome.Passed,
+        verifySeconds: 95,
+      },
+      now: NOW,
+    });
+    const failedRun: BackupScriptRun = toBackupScriptRun({
+      checkIn: {
+        succeeded: false,
+        sizeInBytes: null,
+        verified: BackupRestoreCheckOutcome.Failed,
+      },
+      now: new Date("2026-11-18T02:00:00.000Z"),
+      previous: passed,
+    });
+
+    expect(failedRun.restoreChecks).toEqual({
+      isScheduled: false,
+      firstAt: NOW.toISOString(),
+      passed: { at: NOW.toISOString(), restoreSeconds: 95 },
+      notPassed: null,
+    });
+  });
+
+  test("never checked and not scheduled: nothing is kept, as before", () => {
+    expect(
+      toBackupScriptRun({
+        checkIn: { succeeded: true, sizeInBytes: 10 },
+        now: NOW,
+        previous: { at: NOW.toISOString(), succeeded: true, sizeInBytes: 9 },
+      }),
+    ).toEqual({ at: NOW.toISOString(), succeeded: true, sizeInBytes: 10 });
+  });
+
+  test("checks kept in a damaged form read as none, and the run around them still reads", () => {
+    expect(
+      readBackupScriptRun({
+        at: NOW.toISOString(),
+        succeeded: true,
+        sizeInBytes: 1,
+        restoreChecks: { passed: { at: NOW.toISOString() } },
+      }),
+    ).toEqual({ at: NOW.toISOString(), succeeded: true, sizeInBytes: 1 });
+  });
+
+  test("the script sends the same three words", () => {
+    const tool: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../..",
+        "Scripts/Install/BackupScriptRun.js",
+      ),
+      "utf8",
+    );
+
+    expect(tool).toContain(
+      `const VERIFY_OUTCOMES = ${JSON.stringify(
+        Object.values(BackupRestoreCheckOutcome),
       ).replace(/,/g, ", ")};`,
     );
   });

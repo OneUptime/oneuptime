@@ -12,6 +12,16 @@ import {
   ServerSetupBackupSchedule,
   ServerSetupBackupScheduleStop,
 } from "./ServerSetupBackupSchedule";
+import {
+  BackupRestoreChecks,
+  isBackupRestoreUnproven,
+} from "../Backup/BackupRestoreChecks";
+import {
+  readServerSetupRestoreChecks,
+  SERVER_SETUP_RESTORE_CHECK_WORDS,
+  ServerSetupRestoreChecks,
+  toServerSetupRestoreChecks,
+} from "./ServerSetupRestoreChecks";
 import ServerSendingStatusUtil, {
   ServerChannelStatus,
   ServerGlobalProbesStatus,
@@ -709,6 +719,13 @@ export interface ServerSetupFacts {
    */
   backupSchedule?: ServerSetupBackupSchedule | null | undefined;
   /*
+   * The Enterprise Edition's restore drills (#12907): whether they run
+   * weekly, and the newest that passed and failed. Null where none ran and
+   * none is scheduled; left out by an older server. `npm run backup`'s
+   * checks are its last run's (lastScriptBackup.restoreChecks).
+   */
+  restoreDrills?: BackupRestoreChecks | null | undefined;
+  /*
    * The last run of `npm run backup` that told the server it ran (#7026):
    * none on a server it never told, or whose script is older than that.
    */
@@ -800,6 +817,17 @@ export interface ServerSetupCheckResult {
   backupScheduleStop?: ServerSetupBackupScheduleStop | undefined;
   // When the schedule runs the next backup, as an ISO date, while it backs up on time (Backups only, #12900).
   nextBackupAt?: string | undefined;
+  /*
+   * What restoring the backups proved (Backups only, #12907): when a
+   * restore drill or `npm run backup -- --verify` last passed and how long
+   * its restore took, and a check since that did not pass.
+   */
+  restoreChecks?: ServerSetupRestoreChecks | undefined;
+  /*
+   * Out of date because checks run on a schedule and none passed in 30
+   * days (Backups only, #12907).
+   */
+  isRestoreUnproven?: boolean | undefined;
   /*
    * Each app, where it stands and why it fails (Slack and Microsoft Teams
    * only, #12944): what the row says under it, and OneUptime Health's
@@ -1275,6 +1303,8 @@ export default class ServerSetupChecklistUtil {
    *     apart from the backup, which is there; and a backup copied off the
    *     server is told from one on the server only.
    *   - Neither: the admin's confirmation, or not set up.
+   *
+   * What restoring them proved is said over this (withRestoreChecks, #12907).
    */
   private static evaluateBackups(
     facts: ServerSetupFacts,
@@ -1498,6 +1528,53 @@ export default class ServerSetupChecklistUtil {
     return answer;
   }
 
+  /*
+   * The Backups item with what restoring its backups proved (#12907): the
+   * restore drills of the schedule that made them, or the checks of the
+   * script that did. It says when one last passed, and a check since that
+   * did not. A backup done on time is out of date when checks run on a
+   * schedule and none passed in 30 days - never before the first check, nor
+   * in its first 30 days. Nothing else changes: a failing or out-of-date
+   * backup says that first, and no choice is offered for it, as "This
+   * server is backed up" proves no restore.
+   */
+  private static withRestoreChecks(data: {
+    answer: ServerSetupCheckResult;
+    facts: ServerSetupFacts;
+    now: Date;
+  }): ServerSetupCheckResult {
+    const checks: BackupRestoreChecks | null | undefined =
+      data.answer.backupMadeBy === ServerSetupBackupMadeBy.Script
+        ? data.facts.lastScriptBackup?.restoreChecks
+        : data.answer.backupMadeBy === ServerSetupBackupMadeBy.Schedule
+          ? data.facts.restoreDrills
+          : null;
+
+    if (!checks) {
+      return data.answer;
+    }
+
+    const said: ServerSetupRestoreChecks | null =
+      toServerSetupRestoreChecks(checks);
+    const answer: ServerSetupCheckResult = said
+      ? { ...data.answer, restoreChecks: said }
+      : data.answer;
+
+    if (
+      answer.status !== ServerSetupStatus.Done ||
+      !isBackupRestoreUnproven({ checks: checks, now: data.now })
+    ) {
+      return answer;
+    }
+
+    return {
+      ...answer,
+      status: ServerSetupStatus.Stale,
+      isFinished: ServerSetupChecklistUtil.isFinished(ServerSetupStatus.Stale),
+      isRestoreUnproven: true,
+    };
+  }
+
   private static evaluateUpdateChecks(
     facts: ServerSetupFacts,
   ): ServerSetupCheckResult {
@@ -1709,7 +1786,12 @@ export default class ServerSetupChecklistUtil {
         isDone: Boolean(facts.globalProbes && facts.globalProbes.reporting > 0),
         facts: facts,
       }),
-      ServerSetupChecklistUtil.evaluateBackups(facts, now),
+      // What restoring the backups proved (#12907), over how they are made.
+      ServerSetupChecklistUtil.withRestoreChecks({
+        answer: ServerSetupChecklistUtil.evaluateBackups(facts, now),
+        facts: facts,
+        now: now,
+      }),
       ServerSetupChecklistUtil.evaluateUpdateChecks(facts),
       ...ServerSetupChecklistUtil.evaluateGlobalRunners(facts),
       ServerSetupChecklistUtil.evaluatePush(facts),
@@ -1769,7 +1851,8 @@ export default class ServerSetupChecklistUtil {
    * where the Enterprise Edition's say "Backed up on a schedule.", and a
    * run refused for lack of disk space says that (#12897). Whether it was
    * copied off the server is said too, and a copy that failed (#12899).
-   * Scheduled backups that stopped say why (#12900).
+   * Scheduled backups that stopped say why (#12900), and backups no
+   * restore check proved for 30 days say that (#12907).
    */
   public static getStatusWords(check: {
     id: ServerSetupCheckId;
@@ -1778,6 +1861,7 @@ export default class ServerSetupChecklistUtil {
     backupRefused?: BackupScriptRefusal | undefined;
     backupOffsite?: BackupScriptOffsiteOutcome | undefined;
     backupScheduleStop?: ServerSetupBackupScheduleStop | undefined;
+    isRestoreUnproven?: boolean | undefined;
     isUndelivered?: boolean | undefined;
   }): string {
     // Sent, and not delivered (#12936): said so, not that nothing went out.
@@ -1832,6 +1916,15 @@ export default class ServerSetupChecklistUtil {
       check.backupScheduleStop
     ) {
       return getBackupScheduleStopWords(check.backupScheduleStop);
+    }
+
+    // Backups made on time that no restore check proved in 30 days (#12907).
+    if (
+      check.id === ServerSetupCheckId.Backups &&
+      check.status === ServerSetupStatus.Stale &&
+      check.isRestoreUnproven
+    ) {
+      return SERVER_SETUP_RESTORE_CHECK_WORDS.unproven;
     }
 
     return SERVER_SETUP_STATUS_WORDS[check.id][check.status] || "";
@@ -1977,6 +2070,16 @@ export default class ServerSetupChecklistUtil {
               ...(typeof row["nextBackupAt"] === "string" &&
               !Number.isNaN(new Date(row["nextBackupAt"]).getTime())
                 ? { nextBackupAt: row["nextBackupAt"] }
+                : {}),
+              ...(readServerSetupRestoreChecks(row["restoreChecks"])
+                ? {
+                    restoreChecks: readServerSetupRestoreChecks(
+                      row["restoreChecks"],
+                    ),
+                  }
+                : {}),
+              ...(row["isRestoreUnproven"] === true
+                ? { isRestoreUnproven: true }
                 : {}),
             }
           : {}),

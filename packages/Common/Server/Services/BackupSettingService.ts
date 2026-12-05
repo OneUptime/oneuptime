@@ -513,6 +513,10 @@ export class Service extends DatabaseService<Model> {
 
     (updateBy.data as unknown as { nextBackupAt?: Date }).nextBackupAt =
       getNextBackupAt(reset.schedule, OneUptimeDate.getCurrentDate());
+
+    // The weekly restore drill follows the new schedule: the scheduler sets its next time (#12907).
+    (updateBy.data as unknown as { nextDrillAt?: Date | null }).nextDrillAt =
+      null;
   }
 
   // The one row of backup settings, or null when backups are not set up. Root read.
@@ -530,8 +534,10 @@ export class Service extends DatabaseService<Model> {
         dayOfWeek: true,
         retentionInDays: true,
         includesClickhouse: true,
+        isDrillEnabled: true,
         nextBackupAt: true,
         retryBackupAt: true,
+        nextDrillAt: true,
         lastFailureNotifiedAt: true,
       },
       props: { isRoot: true },
