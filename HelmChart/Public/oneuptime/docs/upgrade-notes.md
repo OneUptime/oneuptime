@@ -71,6 +71,15 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — **The bundled ClickHouse restarts once on
+  this upgrade**, and with `clickhouseOperator.altinity` its pods and
+  ClickHouse Keeper's do. Their pods now carry `appname: oneuptime`, as
+  OneUptime's other pods do, so `kubectl get pods -l appname=oneuptime`,
+  `kubectl logs -l appname=oneuptime` and `diagnose.sh` (its pod listing, CPU
+  and memory against limits, and `--logs`) include them. Only the pods'
+  labels change: the StatefulSets' selectors stay as they are. See
+  [Errors in the logs](troubleshooting.md#errors-in-the-logs).
+
 - **Unreleased (after 18.3.0)** — ClickHouse's disk tells the master admins
   when it is filling, on every install, **existing ones too**: the upgrade
   turns **Notify on high capacity** (Admin Dashboard > OneUptime Health >
