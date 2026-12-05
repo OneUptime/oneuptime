@@ -2307,23 +2307,23 @@ two at a time, after installing Common (whose esbuild reads the configs), with
 
 ### `DashboardOfflineUiShards.test.js`
 
-App Test runs Event Overview and the OpenStack pages in thirds, and the
+App Test runs Event Overview in quarters, the OpenStack pages in thirds, and the
 Workflow Builder suite, Model Tables, Monitor Overview and Security Operations
 in halves, one part per Dashboard Offline UI group: a group's matrix sets
-`<suite>_shard` ("1/2", "2/2", or "1/3" to "3/3"), the job's env hands it to the
-suite's config as a variable of its own (`EVENT_OVERVIEW_SHARD`,
+`<suite>_shard` ("1/2", "2/2", "1/3" to "3/3", or "1/4" to "4/4"), the job's env
+hands it to the suite's config as a variable of its own (`EVENT_OVERVIEW_SHARD`,
 `WORKFLOW_BUILDER_SHARD`, `MODEL_TABLES_SHARD`, `MONITOR_OVERVIEW_SHARD`,
 `OPENSTACK_PAGES_SHARD`, `SECURITY_OPERATIONS_SHARD`), and the config passes it
 to Playwright's `shard`. The suite holds every part to running once, in a group
 that runs that suite and sets its key, with one count of parts; the env to
 naming the config's own variable, empty where a group sets none (the whole
 suite, as before); and each config to sharding by that variable. It reads each
-part's config as Playwright does, in a process of its own with the group's
-value (a config reads the environment when it is loaded), and holds it to the
-whole suite's config but for Playwright's `shard` and `fullyParallel`: a config
-never picks a part's tests by lists of its own, so the parts add up to the
-suite. Security Operations' `testIgnore`, the specs its two sibling suites
-run, is the same in every part.
+part's config as Playwright does, in a process of its own with the group's value
+(a config reads the environment when it is loaded), and holds it to the whole
+suite's config but for Playwright's `shard` and `fullyParallel`: a config never
+picks a part's tests by lists of its own, so the parts add up to the suite.
+Security Operations' `testIgnore`, the specs its two sibling suites run, is the
+same in every part.
 
 ### `E2EFixtureRouters.test.js`
 
