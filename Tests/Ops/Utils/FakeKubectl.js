@@ -305,8 +305,15 @@ const node = (name, conditions) => {
   };
 };
 
+/*
+ * A PersistentVolumeClaim. data: { namespace, labels, created, storageClass:
+ * the class it names, standard unless given; null for none, so that it takes
+ * the cluster's default one, and "" for the empty class }.
+ */
 const pvc = (name, phase, data) => {
   const given = data || {};
+  const storageClass =
+    given.storageClass === undefined ? "standard" : given.storageClass;
 
   return {
     apiVersion: "v1",
@@ -318,7 +325,7 @@ const pvc = (name, phase, data) => {
       creationTimestamp: given.created || ago(30 * DAY),
     },
     spec: {
-      storageClassName: given.storageClass || "standard",
+      storageClassName: storageClass === null ? undefined : storageClass,
       volumeName: phase === "Bound" ? `pvc-${name}` : undefined,
       resources: { requests: { storage: "25Gi" } },
     },
@@ -326,6 +333,30 @@ const pvc = (name, phase, data) => {
       { phase: phase },
       phase === "Bound" ? { capacity: { storage: "25Gi" } } : {},
     ),
+  };
+};
+
+/*
+ * A StorageClass, the cluster's default one when isDefault is "ga" or "beta"
+ * (the annotation that says so, storageclass.kubernetes.io/is-default-class,
+ * or the beta one before it).
+ */
+const storageClass = (name, isDefault) => {
+  const annotation = {
+    ga: "storageclass.kubernetes.io/is-default-class",
+    beta: "storageclass.beta.kubernetes.io/is-default-class",
+  }[isDefault];
+
+  return {
+    apiVersion: "storage.k8s.io/v1",
+    kind: "StorageClass",
+    metadata: Object.assign(
+      { name: name, creationTimestamp: ago(30 * DAY) },
+      annotation ? { annotations: { [annotation]: "true" } } : {},
+    ),
+    provisioner: "rancher.io/local-path",
+    reclaimPolicy: "Delete",
+    volumeBindingMode: "WaitForFirstConsumer",
   };
 };
 
@@ -586,9 +617,9 @@ const migrateJob = (release, data) => {
 /*
  * The answers of a healthy OneUptime, release `release` in `namespace`: its
  * app, worker, probe, ingress, PostgreSQL, Valkey and ClickHouse pods
- * Running and Ready on a Ready node, their volumes Bound, OneUptime's own
- * checks and the address check passing, the databases' queries quiet, and
- * logs with no errors.
+ * Running and Ready on a Ready node, their volumes Bound (of standard, the
+ * cluster's default StorageClass), OneUptime's own checks and the address
+ * check passing, the databases' queries quiet, and logs with no errors.
  */
 const healthyCluster = (options) => {
   const given = options || {};
@@ -648,6 +679,7 @@ const healthyCluster = (options) => {
       pvc(`data-${release}-valkey-0`, "Bound", { namespace: namespace }),
       pvc(`data-${release}-clickhouse-0`, "Bound", { namespace: namespace }),
     ],
+    storageclasses: [storageClass("standard", "ga")],
     events: [],
     hpas: [],
     secrets: {
@@ -1128,6 +1160,7 @@ module.exports = {
   runDiagnose,
   running,
   status,
+  storageClass,
   summaryOf,
   terminated,
   waiting,

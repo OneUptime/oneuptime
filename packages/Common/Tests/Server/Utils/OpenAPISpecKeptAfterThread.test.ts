@@ -23,8 +23,10 @@ import {
  * What OpenAPIUtil keeps of the specs its thread builds (#12168): the whole
  * spec once, the last 64 scoped specs, and one build for callers who ask
  * for the same spec while it is built. The thread's build is a stand-in
- * here, finished when each test says; OpenAPISpecThread.test.ts tests the
- * thread, and OpenAPISpecResponse.test.ts the real build in it.
+ * here, finished when each test says; the App's
+ * Tests/Utils/OpenAPISpecThread.test.ts tests the thread, and
+ * OpenAPISpecResponse.test.ts beside it the real build in it (with the App's
+ * ts-node, which the thread loads from the TypeScript sources).
  */
 
 interface PendingBuild {

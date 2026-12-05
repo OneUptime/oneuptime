@@ -10,8 +10,8 @@ import OpenAPISpecThread, {
   OpenAPISpecBuildError,
   OpenAPISpecBusyError,
   OpenAPISpecResponse,
-} from "../../../Server/Utils/OpenAPISpecThread";
-import { OpenApiSpecGroupKey } from "../../../Utils/ApiResourceCategories";
+} from "Common/Server/Utils/OpenAPISpecThread";
+import { OpenApiSpecGroupKey } from "Common/Utils/ApiResourceCategories";
 
 /*
  * The thread the App builds the OpenAPI spec in (#12168), against threads
@@ -19,6 +19,13 @@ import { OpenApiSpecGroupKey } from "../../../Utils/ApiResourceCategories";
  * does what the groups it is asked for say, and
  * Fixtures/OpenAPISpecThreadFailsToLoad.cjs. OpenAPISpecResponse.test.ts
  * builds the real spec in the real thread.
+ *
+ * Common's thread, tested here, in the App's tests: run from its
+ * TypeScript, as Jest runs it, the thread starts every worker with ts-node
+ * first, the fakes too, and ts-node is the App's (its own development server
+ * loads its TypeScript, Common's included, through it). Common does not
+ * install it, so its tests, which the Common Test job runs with Common's
+ * packages alone, could not start one.
  */
 
 const FAKE_THREAD: string = path.join(
@@ -79,7 +86,7 @@ describe("OpenAPISpecThread", () => {
       "OpenAPISpecWorker.cjs",
     );
     expect(path.dirname(OPENAPI_SPEC_WORKER_PATH)).toBe(
-      path.join(__dirname, "..", "..", "..", "Server", "Utils"),
+      path.join(__dirname, "..", "..", "..", "Common", "Server", "Utils"),
     );
     expect(fs.existsSync(OPENAPI_SPEC_WORKER_PATH)).toBe(true);
   });

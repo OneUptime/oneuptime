@@ -1,15 +1,13 @@
 import { afterAll, describe, expect, jest, test } from "@jest/globals";
 import crypto from "crypto";
-import express from "express";
 import fs from "fs";
 import { IntervalHistogram, monitorEventLoopDelay } from "perf_hooks";
 import zlib from "zlib";
-import LocalCache from "../../../Server/Infrastructure/LocalCache";
-import OpenAPIUtil, {
-  OpenAPISpecResponse,
-} from "../../../Server/Utils/OpenAPI";
-import OpenAPISpecThread from "../../../Server/Utils/OpenAPISpecThread";
-import { JSONObject } from "../../../Types/JSON";
+import LocalCache from "Common/Server/Infrastructure/LocalCache";
+import { createExpressApp } from "Common/Server/Utils/Express";
+import OpenAPIUtil, { OpenAPISpecResponse } from "Common/Server/Utils/OpenAPI";
+import OpenAPISpecThread from "Common/Server/Utils/OpenAPISpecThread";
+import { JSONObject } from "Common/Types/JSON";
 
 /*
  * The App builds the OpenAPI spec in a thread of its own (OpenAPISpecThread,
@@ -20,6 +18,11 @@ import { JSONObject } from "../../../Types/JSON";
  * seconds. These build the real spec in the real thread and hold the kept
  * response to being exactly that document, as JSON, without the App keeping
  * the document itself or its event loop waiting for it.
+ *
+ * In the App's tests: from the TypeScript sources, the thread loads the
+ * models through the App's ts-node, as the App's development server does.
+ * Common does not install ts-node, and the Common Test job runs Common's
+ * tests with Common's packages alone.
  */
 
 const WEAK_ETAG: RegExp = /^W\/"[0-9a-f]+-[A-Za-z0-9+/]{27}"$/u;
@@ -193,7 +196,7 @@ describe("the OpenAPI spec the App keeps", () => {
      * The route sent the document with res.send, which tagged its JSON with
      * Express's default weak ETag. A client holding that tag gets a 304.
      */
-    const expressEtag: string = express().get("etag fn")(json, "utf8");
+    const expressEtag: string = createExpressApp().get("etag fn")(json, "utf8");
 
     expect(response.etag).toBe(expressEtag);
   });

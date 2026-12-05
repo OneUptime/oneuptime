@@ -65,6 +65,12 @@ export const SUPPORT_BUNDLE_CONTENTS: ReadonlyArray<SupportBundleContent> = [
     ),
   },
   {
+    keys: ["twilioCallbacks"],
+    title: translationKey(
+      "Twilio's callbacks refused in the last day, and the SMS & calls still waiting for theirs",
+    ),
+  },
+  {
     keys: ["visitorAddresses"],
     title: translationKey(
       "Visitor IP addresses that several people signed in from",

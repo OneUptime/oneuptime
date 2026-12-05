@@ -68,6 +68,13 @@ import ClockSkewUtil, {
   ClockSkewVerdict,
 } from "./ClockSkew";
 import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
+import TwilioCallbacksUtil, {
+  InstallationHealthTwilioCallbacks,
+  TWILIO_CALLBACKS_NOT_REACHING_WORDS,
+  TWILIO_CALLBACKS_REFUSED_WORDS,
+  TwilioCallbackKey,
+  TwilioCallbacksUnanswered,
+} from "./TwilioCallbacks";
 import CustomChannelHealthUtil, {
   CustomChannelHealthFact,
 } from "../CustomNotificationChannel/CustomChannelHealth";
@@ -496,6 +503,8 @@ export enum InstallationHealthFindingId {
   NetworkTlsFailed = "network-tls-failed",
   NetworkProxyFailed = "network-proxy-failed",
   InsecureTlsBypass = "insecure-tls-bypass",
+  // PostgreSQL reached over TLS without checking its certificate (#12856).
+  DatabaseTlsUnverified = "database-tls-unverified",
   ShippedEncryptionSecret = "shipped-encryption-secret",
   /*
    * What the app says once at boot (#12774): REGISTER_PROBE_KEY or
@@ -556,6 +565,12 @@ export enum InstallationHealthFindingId {
   UploadedCertificatesExpiring = "uploaded-certificates-expiring",
   EnterpriseLicenseExpiring = "enterprise-license-expiring",
   ExtendedSendingChannelFailing = "extended-sending-channel-failing",
+  /*
+   * Twilio's callbacks (#12940, TwilioCallbacks): a kind of them refused in
+   * the last day - each kind's carries `-<kind>` - or none arriving at all.
+   */
+  TwilioCallbacksRefused = "twilio-callbacks-refused",
+  TwilioCallbacksNotReaching = "twilio-callbacks-not-reaching",
   /*
    * A custom notification channel whose pages fail (#12943):
    * "custom-channel-failing-<id>", one finding a channel.
@@ -625,6 +640,8 @@ export enum InstallationHealthCheck {
   TlsCertificates = "tls-certificates",
   EnterpriseLicense = "enterprise-license",
   ExtendedSendingChannels = "extended-sending-channels",
+  // Twilio's callbacks, refused or not arriving (#12940): listed only when both were read.
+  TwilioCallbacks = "twilio-callbacks",
   CustomChannels = "custom-channels",
   Version = "version",
   ServerSetup = "server-setup",
@@ -682,6 +699,8 @@ export const INSTALLATION_HEALTH_CHECK_TITLES: Readonly<
     translationKey("Enterprise license"),
   [InstallationHealthCheck.ExtendedSendingChannels]:
     translationKey("Messaging channel"),
+  // Twilio's callbacks, refused or not arriving (#12940).
+  [InstallationHealthCheck.TwilioCallbacks]: translationKey("Twilio callbacks"),
   [InstallationHealthCheck.CustomChannels]: translationKey("Custom channel"),
   [InstallationHealthCheck.Version]: translationKey("Version"),
   [InstallationHealthCheck.ServerSetup]: translationKey("Server setup"),
@@ -893,6 +912,8 @@ export const INSTALLATION_HEALTH_GUIDES: {
   address: string;
   proxy: string;
   network: string;
+  twilioCallbacksRefused: string;
+  twilioCallbacksNotReaching: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
   // What a global Runner that stopped heartbeating means, and its fix (#12963).
@@ -944,6 +965,11 @@ export const INSTALLATION_HEALTH_GUIDES: {
   // What OneUptime's server connects to, and through which proxy (#12778).
   network:
     "/docs/self-hosted/private-network-access#other-outbound-connections",
+  // What OneUptime Health says of Twilio's callbacks, and how to publish them (#12940).
+  twilioCallbacksRefused:
+    "/docs/self-hosted/twilio-integration#3-configure-network-access",
+  twilioCallbacksNotReaching:
+    "/docs/self-hosted/twilio-integration#publish-callbacks-from-a-private-deployment",
 };
 
 /*
@@ -1810,6 +1836,23 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Remove NODE_TLS_REJECT_UNAUTHORIZED=0 and configure your custom CA certificate via NODE_EXTRA_CA_CERTS instead.",
     ),
   },
+  [InstallationHealthFindingId.DatabaseTlsUnverified]: {
+    title: translationKey("PostgreSQL TLS certificate"),
+    words: translationKey(
+      "OneUptime connects to PostgreSQL over TLS but does not check its certificate (DATABASE_SSL_REJECT_UNAUTHORIZED is not true), even against a CA it was given: whoever can get between them can pose as the database and read what OneUptime sends it.",
+    ),
+    fix: translationKey(
+      "Have OneUptime check the certificate: DATABASE_SSL_REJECT_UNAUTHORIZED=true in config.env on Docker Compose, externalPostgres.ssl.verify: true in the Helm values on Kubernetes. Give the CA that signed it too, unless a public CA did.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Set DATABASE_SSL_REJECT_UNAUTHORIZED=true in config.env, with the CA that signed the certificate in DATABASE_SSL_CA unless a public CA did, and run npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Set externalPostgres.ssl.verify: true in the Helm values, with the CA that signed the certificate in externalPostgres.ssl.ca unless a public CA did, and run helm upgrade.",
+      ),
+    },
+  },
   [InstallationHealthFindingId.ShippedEncryptionSecret]: {
     title: translationKey("Encryption secret"),
     words: translationKey(
@@ -1998,6 +2041,45 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Verify the {{channel}} credentials and configuration in the Admin Dashboard under Settings.",
     ),
+  },
+  /*
+   * Each kind of callback refused says what its refusals stop
+   * (TWILIO_CALLBACKS_REFUSED_WORDS): an SMS's delivery status is the
+   * catalogue's.
+   */
+  [InstallationHealthFindingId.TwilioCallbacksRefused]: {
+    title: translationKey("Twilio callbacks refused"),
+    words: TWILIO_CALLBACKS_REFUSED_WORDS[TwilioCallbackKey.SmsStatus].words,
+    fix: translationKey(
+      "Check that every proxy between Twilio and OneUptime passes on the path, the query string, the body and the X-Twilio-Signature header unchanged, without a redirect, and that HOST and HTTP_PROTOCOL in config.env, or host and httpProtocol in your Helm values, name the address Twilio calls.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Check that every proxy between Twilio and OneUptime passes on the path, the query string, the body and the X-Twilio-Signature header unchanged, without a redirect, and that HOST and HTTP_PROTOCOL in config.env name the address Twilio calls.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Check that every proxy between Twilio and OneUptime passes on the path, the query string, the body and the X-Twilio-Signature header unchanged, without a redirect, and that host and httpProtocol in your Helm values name the address Twilio calls.",
+      ),
+    },
+  },
+  /*
+   * By what waited for its status: SMS, calls or both
+   * (TWILIO_CALLBACKS_NOT_REACHING_WORDS). SMS alone is the catalogue's.
+   */
+  [InstallationHealthFindingId.TwilioCallbacksNotReaching]: {
+    title: translationKey("Twilio callbacks are not reaching this server"),
+    words: TWILIO_CALLBACKS_NOT_REACHING_WORDS.sms,
+    fix: translationKey(
+      "Make OneUptime reachable from the internet for Twilio's callbacks, as the guide shows, and check that HOST and HTTP_PROTOCOL in config.env, or host and httpProtocol in your Helm values, name the address Twilio reaches it at.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Make OneUptime reachable from the internet for Twilio's callbacks, as the guide shows, and check that HOST and HTTP_PROTOCOL in config.env name the address Twilio reaches it at.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Make OneUptime reachable from the internet for Twilio's callbacks, as the guide shows, and check that host and httpProtocol in your Helm values name the address Twilio reaches it at.",
+      ),
+    },
   },
   [InstallationHealthFindingId.CustomChannelFailing]: {
     title: translationKey("Custom channel"),
@@ -2442,6 +2524,15 @@ export const INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS: string =
   );
 
 /*
+ * Variant wording for a messaging channel whose credentials were refused
+ * when they were last checked, without sending ({{checkedAt}}, #12949).
+ */
+export const INSTALLATION_HEALTH_MESSAGING_CHANNEL_CREDENTIALS_REFUSED_WORDS: string =
+  translationKey(
+    "{{channel}} refused this server's credentials when they were checked on {{checkedAt}}: {{error}}",
+  );
+
+/*
  * The fix of an address mismatch (#12777) on a server that can tell how it
  * was installed (ServerInstallKind): its own settings, and how to apply them.
  */
@@ -2770,6 +2861,12 @@ export interface InstallationHealthSharedVisitorAddress {
 // Runtime security and environment variable traps.
 export interface InstallationHealthRuntimeConfig {
   isTlsVerifyDisabled?: boolean | undefined;
+  /*
+   * PostgreSQL reached over TLS without checking its certificate
+   * (DATABASE_SSL_REJECT_UNAUTHORIZED not true, #12856). Left out by a
+   * server from before it.
+   */
+  isDatabaseTlsUnverified?: boolean | undefined;
   isEncryptionSecretShipped?: boolean | undefined;
   /*
    * What the app says once at boot (#12774, Server/Utils/InstanceHealth/
@@ -2853,6 +2950,13 @@ export interface InstallationHealthExtendedSendingChannel {
   lastFailure?: string | null | undefined;
   // Since when it fails, ISO (#12951). Left out by a server from before it.
   failingSince?: string | null | undefined;
+  /*
+   * Failing because the credentials were refused when they were last
+   * checked, and when that was, ISO (#12949). Left out by a server from
+   * before it.
+   */
+  isCredentialsRefused?: boolean | undefined;
+  credentialsCheckedAt?: string | null | undefined;
 }
 
 // The facts the server reads to answer.
@@ -3055,6 +3159,13 @@ export interface InstallationHealthFacts {
     | Array<InstallationHealthExtendedSendingChannel>
     | null
     | undefined;
+  /*
+   * Twilio's callbacks (#12940, TwilioCallbacks): those refused, as every
+   * App server counts them in Valkey, and the SMS and calls of the last
+   * day still waiting for theirs. Null when they could not be read; left
+   * out by a reader that does not ask.
+   */
+  twilioCallbacks?: InstallationHealthTwilioCallbacks | null | undefined;
   /*
    * The custom notification channels that are on, and how their pages go
    * (#12943, CustomChannelHealthReader): null while custom channels are
@@ -4308,6 +4419,21 @@ export default class InstallationHealthUtil {
         ...InstallationHealthUtil.bootWarningFindings(config, facts),
       );
 
+      /*
+       * A warning, not a fix: until the next major version, a CA given
+       * without verification on is not checked by default (#12856).
+       */
+      if (config.isDatabaseTlsUnverified === true) {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.DatabaseTlsUnverified,
+            level: InstallationHealthLevel.Warn,
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+            installKind: facts.installKind,
+          }),
+        );
+      }
+
       if (config.isTelemetryFireAndForget === true) {
         findings.push(
           InstallationHealthUtil.ofCatalogue({
@@ -5422,21 +5548,141 @@ export default class InstallationHealthUtil {
           ? entry.failingSince
           : null;
 
+      /*
+       * The credentials refused when they were last checked (#12949): when
+       * that was, in the reader's zone, rather than since when.
+       */
+      const checkedAt: string | null =
+        entry.isCredentialsRefused &&
+        entry.credentialsCheckedAt &&
+        !Number.isNaN(new Date(entry.credentialsCheckedAt).getTime())
+          ? entry.credentialsCheckedAt
+          : null;
+
       findings.push(
         InstallationHealthUtil.finding({
           id: `${InstallationHealthFindingId.ExtendedSendingChannelFailing}-${key}`,
           level: InstallationHealthLevel.Warn,
           title: catalogue.title,
-          words: since
-            ? INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS
-            : catalogue.words,
+          words: checkedAt
+            ? INSTALLATION_HEALTH_MESSAGING_CHANNEL_CREDENTIALS_REFUSED_WORDS
+            : since
+              ? INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS
+              : catalogue.words,
           fix: catalogue.fix,
           values: {
             channel: displayChannel,
             error: entry.lastFailure?.trim() || "Unknown error.",
           },
-          ...(since ? { times: { since: since } } : {}),
+          ...(checkedAt
+            ? { times: { checkedAt: checkedAt } }
+            : since
+              ? { times: { since: since } }
+              : {}),
           adminPath: adminPath,
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  /*
+   * Twilio's callbacks (#12940, TwilioCallbacks): each kind refused in the
+   * last day, keypad presses first, with how many, when the last was and
+   * why; and, when none arrive at all, the SMS and calls left waiting for
+   * theirs. Worth a look, and something to fix while on-call calls go out
+   * through Twilio - pressing 1 then does not work. A keypad press refused
+   * always is: it was a responder's acknowledgement.
+   */
+  public static twilioCallbackFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const callbacks: InstallationHealthTwilioCallbacks | null | undefined =
+      facts.twilioCallbacks;
+
+    if (!callbacks) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+    const refused: { title: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.TwilioCallbacksRefused
+      ];
+
+    for (const kind of TwilioCallbacksUtil.getRefusedKinds(callbacks)) {
+      const words: { words: string; one: string; other: string } =
+        TWILIO_CALLBACKS_REFUSED_WORDS[kind.kind];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.TwilioCallbacksRefused}-${kind.kind}`,
+          level: TwilioCallbacksUtil.isRefusalToFix(
+            kind.kind,
+            callbacks.isOnCallCallsInUse,
+          )
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: refused.title,
+          words: words.words,
+          fix: InstallationHealthUtil.getFix(
+            InstallationHealthFindingId.TwilioCallbacksRefused,
+            facts.installKind,
+          ),
+          values: {
+            reason: kind.lastRefusalReason || "Unknown reason.",
+          },
+          plurals: {
+            refused: {
+              count: kind.refused,
+              one: words.one,
+              other: words.other,
+            },
+          },
+          times: { time: kind.lastRefusedAt || "" },
+          guidePath: INSTALLATION_HEALTH_GUIDES.twilioCallbacksRefused,
+        }),
+      );
+    }
+
+    const unanswered: TwilioCallbacksUnanswered | null = callbacks.unanswered;
+
+    if (unanswered && TwilioCallbacksUtil.isNotReaching(callbacks)) {
+      const words: string =
+        unanswered.sms > 0 && unanswered.calls > 0
+          ? TWILIO_CALLBACKS_NOT_REACHING_WORDS.both
+          : unanswered.sms > 0
+            ? TWILIO_CALLBACKS_NOT_REACHING_WORDS.sms
+            : TWILIO_CALLBACKS_NOT_REACHING_WORDS.calls;
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.TwilioCallbacksNotReaching,
+          level: callbacks.isOnCallCallsInUse
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title:
+            INSTALLATION_HEALTH_WORDS[
+              InstallationHealthFindingId.TwilioCallbacksNotReaching
+            ].title,
+          words: words,
+          fix: InstallationHealthUtil.getFix(
+            InstallationHealthFindingId.TwilioCallbacksNotReaching,
+            facts.installKind,
+          ),
+          plurals: {
+            sms: {
+              count: unanswered.sms,
+              ...TWILIO_CALLBACKS_NOT_REACHING_WORDS.smsCount,
+            },
+            calls: {
+              count: unanswered.calls,
+              ...TWILIO_CALLBACKS_NOT_REACHING_WORDS.callsCount,
+            },
+          },
+          times: { time: unanswered.newestUnansweredAt || "" },
+          guidePath: INSTALLATION_HEALTH_GUIDES.twilioCallbacksNotReaching,
         }),
       );
     }
@@ -7416,6 +7662,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.networkFindings(facts),
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
+      ...InstallationHealthUtil.twilioCallbackFindings(facts),
       ...InstallationHealthUtil.customChannelFindings(facts),
       ...InstallationHealthUtil.workspaceAppFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
@@ -7481,6 +7728,8 @@ export default class InstallationHealthUtil {
             return QueueJobFailuresHealthUtil.isChecked(facts.queues);
           case InstallationHealthCheck.OwnChecks:
             return Boolean(facts.ownChecks);
+          case InstallationHealthCheck.TwilioCallbacks:
+            return TwilioCallbacksUtil.isChecked(facts.twilioCallbacks);
           // Left out when the global Runners could not be read (#12963).
           case InstallationHealthCheck.GlobalRunners:
             return Boolean(facts.globalRunners);

@@ -3,6 +3,7 @@ import URL from "../../../Types/API/URL";
 import ObjectID from "../../../Types/ObjectID";
 import SafeHtml from "../../../Types/SafeHtml";
 import { formatEnglishTime } from "../../../Types/SetupHealth/SetupHealth";
+import ProductBrandingText from "../ProductBrandingText";
 import WorkspaceType, {
   getWorkspaceTypeDisplayName,
 } from "../../../Types/Workspace/WorkspaceType";
@@ -57,6 +58,8 @@ export default class WorkspaceBrokenNotice {
     reason: string;
   }): WorkspaceBrokenEmail {
     const workspace: string = getWorkspaceTypeDisplayName(data.workspaceType);
+    // The installation's own name, as every email names it.
+    const productName: string = ProductBrandingText.getProductName();
 
     const link: string | null = WorkspaceBrokenNotice.getConnectionLink({
       projectId: data.projectId,
@@ -65,11 +68,11 @@ export default class WorkspaceBrokenNotice {
 
     const parts: Array<string> = [
       SafeHtml.escape(
-        `${workspace} has refused every post OneUptime makes for ${data.projectName} since ${formatEnglishTime(data.brokenSince.toISOString())}, so the incidents, alerts and other updates your notification rules post there don't arrive. Pages by SMS, phone call, push and email still go out.`,
+        `${workspace} has refused every post ${productName} makes for ${data.projectName} since ${formatEnglishTime(data.brokenSince.toISOString())}, so the incidents, alerts and other updates your notification rules post there don't arrive. Pages by SMS, phone call, push and email still go out.`,
       ),
       `${SafeHtml.escape(workspace)} said: ${SafeHtml.escape(data.reason)}`,
       SafeHtml.escape(
-        `This usually means the OneUptime app was removed from ${workspace}, or its access was revoked. Connect ${workspace} again in Project Settings > Workspace > ${workspace}: the notification rules are kept, and post again once it is connected. OneUptime emails you once each time the connection stops working.`,
+        `This usually means the ${productName} app was removed from ${workspace}, or its access was revoked. Connect ${workspace} again in Project Settings > Workspace > ${workspace}: the notification rules are kept, and post again once it is connected. ${productName} emails you once each time the connection stops working.`,
       ),
     ];
 
@@ -80,7 +83,7 @@ export default class WorkspaceBrokenNotice {
     }
 
     return {
-      subject: `${workspace} stopped taking OneUptime's posts for ${data.projectName}`,
+      subject: `${workspace} stopped taking ${productName}'s posts for ${data.projectName}`,
       html: parts.join(" <br/> <br/> "),
     };
   }

@@ -58,6 +58,15 @@ global:
   storageClass: "standard"
 ```
 
+Without one, the volumes wait for a default class, and so do the databases.
+`helm install` checks for you: when the cluster has no default class, it ends
+with a warning that lists the classes, and the commands that make one the
+default or install again with it named. To check, it lists the cluster's
+StorageClasses, which belong to the cluster: when you may act in one
+namespace alone, Kubernetes refuses, and `helm install` fails with
+`storageclasses.storage.k8s.io is forbidden`. Then name a class as above, or
+add `global.storageClassCheck: false`.
+
 ## 3. Install the chart
 
 ```console
