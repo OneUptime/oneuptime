@@ -3,6 +3,7 @@ import GlobalConfigService, {
   ROOT_ONLY_BACKUP_SCRIPT_COLUMNS,
 } from "../../../Server/Services/GlobalConfigService";
 import BackupScriptRuns from "../../../Server/Utils/ServerSetup/BackupScriptRuns";
+import { BackupScriptRunSource } from "../../../Types/Backup/BackupScriptRun";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import { OnCreate, OnUpdate } from "../../../Server/Types/Database/Hooks";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
@@ -252,6 +253,123 @@ describe("writing the last run", () => {
         now: now,
       }),
     ).toEqual({ at: now.toISOString(), succeeded: true, sizeInBytes: 123 });
+    expect(updateColumns).toHaveBeenCalledTimes(1);
+  });
+});
+
+/*
+ * #12904: a Kubernetes install's backups report when each finished. The
+ * report is kept at that time, so the same backup reported every hour is
+ * no newer; a report of an older backup than the one kept - two tools that
+ * report the same server's backups - leaves the newer one.
+ */
+describe("a Kubernetes install's own backups", () => {
+  const NOW: Date = new Date("2026-11-17T02:03:04.000Z");
+
+  function keep(run: Record<string, unknown>): void {
+    const config: GlobalConfig = new GlobalConfig();
+    config.backupScriptLastRun = run as never;
+    jest.spyOn(GlobalConfigService, "findOneById").mockResolvedValue(config);
+  }
+
+  test("a report is kept at the time its backup finished, with where it came from", async () => {
+    expect(
+      await BackupScriptRuns.record({
+        checkIn: {
+          succeeded: true,
+          sizeInBytes: null,
+          finishedAt: "2026-11-17T01:00:00.000Z",
+          source: BackupScriptRunSource.Kubernetes,
+        },
+        now: NOW,
+      }),
+    ).toEqual({
+      at: "2026-11-17T01:00:00.000Z",
+      succeeded: true,
+      sizeInBytes: null,
+      source: BackupScriptRunSource.Kubernetes,
+    });
+    expect(
+      (updateColumns.mock.calls[0]![0] as Record<string, any>)["data"],
+    ).toEqual({
+      backupScriptLastRun: {
+        at: "2026-11-17T01:00:00.000Z",
+        succeeded: true,
+        sizeInBytes: null,
+        source: "kubernetes",
+      },
+    });
+  });
+
+  test("a report of an older backup than the one kept leaves the kept one, and writes nothing", async () => {
+    const kept: Record<string, unknown> = {
+      at: "2026-11-17T01:00:00.000Z",
+      succeeded: true,
+      sizeInBytes: null,
+      source: "kubernetes",
+    };
+    keep(kept);
+
+    expect(
+      await BackupScriptRuns.record({
+        checkIn: {
+          succeeded: false,
+          sizeInBytes: null,
+          finishedAt: "2026-11-16T01:00:00.000Z",
+          source: BackupScriptRunSource.Kubernetes,
+        },
+        now: NOW,
+      }),
+    ).toEqual(kept);
+    expect(updateColumns).not.toHaveBeenCalled();
+  });
+
+  test("the same backup reported again is kept again, as it is; a newer one replaces it", async () => {
+    keep({
+      at: "2026-11-16T01:00:00.000Z",
+      succeeded: true,
+      sizeInBytes: null,
+      source: "kubernetes",
+    });
+
+    for (const finishedAt of [
+      "2026-11-16T01:00:00.000Z",
+      "2026-11-17T01:00:00.000Z",
+    ]) {
+      expect(
+        (
+          await BackupScriptRuns.record({
+            checkIn: {
+              succeeded: true,
+              sizeInBytes: null,
+              finishedAt: finishedAt,
+              source: BackupScriptRunSource.Kubernetes,
+            },
+            now: NOW,
+          })
+        ).at,
+      ).toBe(finishedAt);
+    }
+
+    expect(updateColumns).toHaveBeenCalledTimes(2);
+  });
+
+  test("a run kept with a time still to come, from a clock set wrong, never holds a report back", async () => {
+    keep({ at: "2026-12-01T00:00:00.000Z", succeeded: true, sizeInBytes: 1 });
+
+    expect(
+      (
+        await BackupScriptRuns.record({
+          checkIn: {
+            succeeded: true,
+            sizeInBytes: null,
+            finishedAt: "2026-11-17T01:00:00.000Z",
+            source: BackupScriptRunSource.Kubernetes,
+          },
+          now: NOW,
+        })
+      ).at,
+    ).toBe("2026-11-17T01:00:00.000Z");
     expect(updateColumns).toHaveBeenCalledTimes(1);
   });
 });

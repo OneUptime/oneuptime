@@ -28,6 +28,14 @@
  * and a master admin's browser are all refused. A master admin says a server
  * is backed up some other way on the checklist itself.
  *
+ * A Kubernetes install's own backups tell it the same way (#12904), through
+ * the app image's scripts/backup-check-in.js: the chart's CronJob runs it
+ * for CloudNativePG's, and any other tool in the app's pod. It says
+ * `"source": "kubernetes"` and, when it knows it, `finishedAt`. The time
+ * kept is then when the backup finished, so the
+ * same backup reported every hour does not look new, and the item goes out
+ * of date once the backups stop.
+ *
  * Pure, with no Node or browser APIs: the server, the checklist's rules and
  * their tests read it.
  */
@@ -89,9 +97,24 @@ export enum BackupScriptOffsiteOutcome {
   Skipped = "skipped",
 }
 
+// What made the backups a check-in reports (#12904).
+export enum BackupScriptRunSource {
+  // `npm run backup`, which says nothing of it: a check-in without a source.
+  Script = "script",
+  /*
+   * A Kubernetes install's own backups: CloudNativePG's, which the chart
+   * reports, or any other tool's, through the app image's
+   * scripts/backup-check-in.js.
+   */
+  Kubernetes = "kubernetes",
+}
+
 // One run of `npm run backup`, as the server keeps it.
 export interface BackupScriptRun {
-  // When the server was told, as an ISO date: the run had just finished.
+  /*
+   * When the server was told, as an ISO date: the run had just finished.
+   * When the backup finished, for a check-in that said so (#12904).
+   */
   at: string;
   // Whether pg_dump finished and wrote a dump that is not empty.
   succeeded: boolean;
@@ -116,12 +139,25 @@ export interface BackupScriptRun {
    * or said checks run weekly.
    */
   restoreChecks?: BackupRestoreChecks | undefined;
+  // What made the backup (#12904): left out for `npm run backup`.
+  source?: BackupScriptRunSource | undefined;
 }
 
-// What the script sends: how the run went. The server keeps the time itself.
+/*
+ * What the script sends: how the run went. The server keeps the time
+ * itself, unless the check-in says when the backup finished.
+ */
 export interface BackupScriptCheckIn {
   succeeded: boolean;
   sizeInBytes: number | null;
+  /*
+   * When the backup finished, as an ISO date (#12904): a report of a backup
+   * that ended before it was sent. Left out by `npm run backup`, which
+   * reports as it finishes.
+   */
+  finishedAt?: string | undefined;
+  // What made the backup (#12904): left out for `npm run backup`.
+  source?: BackupScriptRunSource | undefined;
   clickhouse?: BackupScriptClickhouseOutcome | undefined;
   refused?: BackupScriptRefusal | undefined;
   offsite?: BackupScriptOffsiteOutcome | undefined;
@@ -211,6 +247,51 @@ const refusalOf: (
 };
 
 /*
+ * `source`, to spread into a record, when the backups are a Kubernetes
+ * install's own; nothing for `npm run backup` (#12904).
+ */
+const sourceOf: (value: unknown) => {
+  source?: BackupScriptRunSource;
+} = (
+  value: unknown,
+): {
+  source?: BackupScriptRunSource;
+} => {
+  return value === BackupScriptRunSource.Kubernetes
+    ? { source: BackupScriptRunSource.Kubernetes }
+    : {};
+};
+
+// What made the backups a run reports: `npm run backup` unless it said otherwise (#12904).
+export const getBackupScriptRunSource: (
+  run: Pick<BackupScriptRun, "source">,
+) => BackupScriptRunSource = (
+  run: Pick<BackupScriptRun, "source">,
+): BackupScriptRunSource => {
+  return run.source || BackupScriptRunSource.Script;
+};
+
+/*
+ * When a check-in says its backup finished (#12904): an ISO date, `null`
+ * when it says nothing, or `undefined` when what it says is not a time.
+ */
+const readFinishedAt: (value: unknown) => string | null | undefined = (
+  value: unknown,
+): string | null | undefined => {
+  if (value === undefined || value === null) {
+    return null;
+  }
+
+  if (typeof value !== "string") {
+    return undefined;
+  }
+
+  const date: Date = new Date(value);
+
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+};
+
+/*
  * How a run's restore check went (#12907), to spread into a check-in:
  * `verified` when it is ok, failed or unchecked, and only for a run that
  * made its dump; how long the restore took when it is a whole number of
@@ -257,6 +338,13 @@ const restoreCheckOf: (
  * no-room; `offsite` is kept as `clickhouse` is. Nothing else the body
  * holds is read.
  *
+ * A Kubernetes install's report (#12904) says `"source": "kubernetes"`,
+ * and may say `finishedAt`. A check-in whose `finishedAt` is not a time,
+ * or whose source is another, is refused, so a check-in written wrong
+ * fails loudly. What only `npm run backup` says -
+ * its ClickHouse part, its refusal, its copy off the server, its restore
+ * checks - is not read from a Kubernetes report.
+ *
  * An older server reads `succeeded` and `sizeInBytes` alone, so it still
  * takes the newer script's check-in, as a run that backed up PostgreSQL.
  */
@@ -270,10 +358,38 @@ export const readBackupScriptCheckIn: (
   }
 
   const succeeded: boolean = body["succeeded"];
+  const finishedAt: string | null | undefined = readFinishedAt(
+    body["finishedAt"],
+  );
+  const source: unknown = body["source"];
+  const isKnownSource: boolean =
+    source === undefined ||
+    source === null ||
+    Object.values(BackupScriptRunSource).includes(
+      source as BackupScriptRunSource,
+    );
+
+  if (finishedAt === undefined || !isKnownSource) {
+    return null;
+  }
+
+  const sizeInBytes: number | null = succeeded
+    ? readSize(body["sizeInBytes"])
+    : null;
+
+  if (source === BackupScriptRunSource.Kubernetes) {
+    return {
+      succeeded: succeeded,
+      sizeInBytes: sizeInBytes,
+      ...(finishedAt ? { finishedAt: finishedAt } : {}),
+      source: BackupScriptRunSource.Kubernetes,
+    };
+  }
 
   return {
     succeeded: succeeded,
-    sizeInBytes: succeeded ? readSize(body["sizeInBytes"]) : null,
+    sizeInBytes: sizeInBytes,
+    ...(finishedAt ? { finishedAt: finishedAt } : {}),
     ...clickhouseOutcomeOf(body["clickhouse"]),
     ...refusalOf(succeeded, body["refused"]),
     ...offsiteOutcomeOf(body["offsite"]),
@@ -318,6 +434,7 @@ export const readBackupScriptRun: (value: unknown) => BackupScriptRun | null = (
     ...refusalOf(succeeded, value["refused"]),
     ...offsiteOutcomeOf(value["offsite"]),
     ...(restoreChecks ? { restoreChecks: restoreChecks } : {}),
+    ...sourceOf(value["source"]),
   };
 };
 
@@ -325,6 +442,12 @@ export const readBackupScriptRun: (value: unknown) => BackupScriptRun | null = (
  * The run to keep for a check-in the server was handed at `now`, with the
  * restore checks of the run before it carried on (#12907): `previous` is
  * that run, when the server could read it.
+ *
+ * A check-in that says when its backup finished (#12904) is kept at that
+ * time - at `now` when it says a time still to come - so a report sent
+ * again is no newer. A Kubernetes install's report carries no restore
+ * checks: those of `npm run backup` on a server it was moved from are not
+ * its own.
  */
 export const toBackupScriptRun: (data: {
   checkIn: BackupScriptCheckIn;
@@ -335,26 +458,66 @@ export const toBackupScriptRun: (data: {
   now: Date;
   previous?: BackupScriptRun | null | undefined;
 }): BackupScriptRun => {
-  const restoreChecks: BackupRestoreChecks | null = addBackupRestoreCheck({
-    previous: data.previous?.restoreChecks || null,
-    outcome: data.checkIn.succeeded ? data.checkIn.verified : undefined,
-    restoreSeconds:
-      data.checkIn.verifySeconds === undefined
-        ? null
-        : data.checkIn.verifySeconds,
-    isScheduled: data.checkIn.verifyWeekly === true,
-    now: data.now,
-  });
+  const finishedAt: number = data.checkIn.finishedAt
+    ? new Date(data.checkIn.finishedAt).getTime()
+    : NaN;
+  const at: Date =
+    Number.isNaN(finishedAt) || finishedAt > data.now.getTime()
+      ? data.now
+      : new Date(finishedAt);
+  const restoreChecks: BackupRestoreChecks | null =
+    data.checkIn.source === BackupScriptRunSource.Kubernetes
+      ? null
+      : addBackupRestoreCheck({
+          previous: data.previous?.restoreChecks || null,
+          outcome: data.checkIn.succeeded ? data.checkIn.verified : undefined,
+          restoreSeconds:
+            data.checkIn.verifySeconds === undefined
+              ? null
+              : data.checkIn.verifySeconds,
+          isScheduled: data.checkIn.verifyWeekly === true,
+          now: data.now,
+        });
 
   return {
-    at: data.now.toISOString(),
+    at: at.toISOString(),
     succeeded: data.checkIn.succeeded,
     sizeInBytes: data.checkIn.succeeded ? data.checkIn.sizeInBytes : null,
     ...clickhouseOutcomeOf(data.checkIn.clickhouse),
     ...refusalOf(data.checkIn.succeeded, data.checkIn.refused),
     ...offsiteOutcomeOf(data.checkIn.offsite),
     ...(restoreChecks ? { restoreChecks: restoreChecks } : {}),
+    ...sourceOf(data.checkIn.source),
   };
+};
+
+/*
+ * Whether the run the server kept is newer than one a check-in made
+ * (#12904): a report of an older backup, sent after a newer one was - as
+ * two tools that report the same server's backups may - is not kept, so
+ * the Backups item never goes back in time. A run kept with a time still
+ * to come, from a clock set wrong, is never newer.
+ */
+export const isKeptBackupScriptRunNewer: (data: {
+  kept: BackupScriptRun | null;
+  run: BackupScriptRun;
+  now: Date;
+}) => boolean = (data: {
+  kept: BackupScriptRun | null;
+  run: BackupScriptRun;
+  now: Date;
+}): boolean => {
+  if (!data.kept) {
+    return false;
+  }
+
+  const keptAt: number = new Date(data.kept.at).getTime();
+
+  return (
+    !Number.isNaN(keptAt) &&
+    keptAt <= data.now.getTime() &&
+    keptAt > new Date(data.run.at).getTime()
+  );
 };
 
 /*

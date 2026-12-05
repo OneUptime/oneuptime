@@ -3,6 +3,8 @@ import {
   BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
   BackupScriptRun,
+  BackupScriptRunSource,
+  getBackupScriptRunSource,
   isBackupScriptClickhouseFailed,
   isBackupScriptOffsiteFailed,
 } from "../Backup/BackupScriptRun";
@@ -22,6 +24,7 @@ import {
   ServerSetupRestoreChecks,
   toServerSetupRestoreChecks,
 } from "./ServerSetupRestoreChecks";
+import { SERVER_SETUP_KUBERNETES_BACKUP_WORDS } from "./ServerSetupKubernetesBackups";
 import ServerSendingStatusUtil, {
   ServerChannelStatus,
   ServerGlobalProbesStatus,
@@ -275,6 +278,8 @@ export enum ServerSetupBackupMadeBy {
   Schedule = "schedule",
   // `npm run backup`, which told the server it ran (#7026).
   Script = "script",
+  // A Kubernetes install's own backups, which told the server they ran (#12904).
+  Kubernetes = "kubernetes",
 }
 
 // The Admin Dashboard's pages each check is fixed on.
@@ -1301,7 +1306,9 @@ export default class ServerSetupChecklistUtil {
    *     says more than it, and the next run says more than the confirmation.
    *     Its copy off the server (#12899): failing when the copy failed, said
    *     apart from the backup, which is there; and a backup copied off the
-   *     server is told from one on the server only.
+   *     server is told from one on the server only. A Kubernetes install's
+   *     own backups report the same way (#12904), dated when the backup
+   *     finished, and are judged as the script's runs are, in their words.
    *   - Neither: the admin's confirmation, or not set up.
    *
    * What restoring them proved is said over this (withRestoreChecks, #12907).
@@ -1378,25 +1385,34 @@ export default class ServerSetupChecklistUtil {
 
       const isRefusedForRoom: boolean =
         !script.succeeded && script.refused === BackupScriptRefusal.NoRoom;
+      // A Kubernetes install's own backups, which reported it (#12904): where to look is the cluster.
+      const isKubernetes: boolean =
+        getBackupScriptRunSource(script) === BackupScriptRunSource.Kubernetes;
       const answer: ServerSetupCheckResult = withBackupFacts(
         ServerSetupChecklistUtil.result({
           id: ServerSetupCheckId.Backups,
           status: status,
           facts: facts,
           time: script.at,
-          reason: isRefusedForRoom
-            ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.noRoom
-            : !script.succeeded
-              ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.failed
-              : isClickhouseFailed
-                ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseFailed
-                : isCopyFailed
-                  ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.copyFailed
-                  : null,
+          reason: isKubernetes
+            ? !script.succeeded
+              ? SERVER_SETUP_KUBERNETES_BACKUP_WORDS.failed
+              : null
+            : isRefusedForRoom
+              ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.noRoom
+              : !script.succeeded
+                ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.failed
+                : isClickhouseFailed
+                  ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseFailed
+                  : isCopyFailed
+                    ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.copyFailed
+                    : null,
           // Offered while it fails or is out of date: the operator's word then.
           isChoiceApplicable: true,
         }),
-        ServerSetupBackupMadeBy.Script,
+        isKubernetes
+          ? ServerSetupBackupMadeBy.Kubernetes
+          : ServerSetupBackupMadeBy.Script,
       );
 
       if (isRefusedForRoom) {
@@ -1889,6 +1905,15 @@ export default class ServerSetupChecklistUtil {
       }
 
       return SERVER_SETUP_BACKUP_SCRIPT_WORDS.done;
+    }
+
+    // Backed up by a Kubernetes install's own backups, which reported it (#12904).
+    if (
+      check.id === ServerSetupCheckId.Backups &&
+      check.status === ServerSetupStatus.Done &&
+      check.backupMadeBy === ServerSetupBackupMadeBy.Kubernetes
+    ) {
+      return SERVER_SETUP_KUBERNETES_BACKUP_WORDS.done;
     }
 
     if (

@@ -5,6 +5,7 @@ import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import {
   BackupScriptCheckIn,
   BackupScriptRun,
+  isKeptBackupScriptRunNewer,
   readBackupScriptRun,
   toBackupScriptRun,
 } from "../../../Types/Backup/BackupScriptRun";
@@ -23,6 +24,11 @@ import ObjectID from "../../../Types/ObjectID";
  *
  * The run before's restore checks are carried on (#12907): most runs check
  * nothing, and when one last restored is what Server Setup says.
+ *
+ * A Kubernetes install's backups report when each finished (#12904), and
+ * may report a backup older than the one the server keeps - the chart's
+ * CronJob and a tool of the operator's both reporting, say. The newer run
+ * is kept then, and answered.
  */
 export default class BackupScriptRuns {
   @CaptureSpan()
@@ -30,11 +36,22 @@ export default class BackupScriptRuns {
     checkIn: BackupScriptCheckIn;
     now?: Date | undefined;
   }): Promise<BackupScriptRun> {
+    const now: Date = data.now || new Date();
+    const previous: BackupScriptRun | null =
+      await BackupScriptRuns.readPrevious();
     const run: BackupScriptRun = toBackupScriptRun({
       checkIn: data.checkIn,
-      now: data.now || new Date(),
-      previous: await BackupScriptRuns.readPrevious(),
+      now: now,
+      previous: previous,
     });
+
+    // A report of an older backup than the one kept: the item stays where it is.
+    if (
+      previous &&
+      isKeptBackupScriptRunNewer({ kept: previous, run: run, now: now })
+    ) {
+      return previous;
+    }
 
     await GlobalConfigService.writeBackupScriptLastRun(
       run as unknown as JSONObject,

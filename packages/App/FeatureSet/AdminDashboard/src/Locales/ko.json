@@ -4480,6 +4480,8 @@
   "Out of date: the last backup finished on {{time}}, more than a week ago.": "오래됨: 마지막 백업이 {{time}}에 끝났으며 일주일 이상 지났습니다.",
   "Backed up with npm run backup.": "npm run backup으로 백업하고 있습니다.",
   "npm run backup did not finish a backup. Run it on the server to see why.": "npm run backup이 백업을 끝내지 못했습니다. 이유를 보려면 서버에서 실행하세요.",
+  "Backed up, as your Kubernetes backups reported.": "Backed up, as your Kubernetes backups reported.",
+  "Your backups reported that the last one failed. Your backup tool says why: kubectl get backups.postgresql.cnpg.io lists the chart's CloudNativePG backups, with the error of each one that failed.": "Your backups reported that the last one failed. Your backup tool says why: kubectl get backups.postgresql.cnpg.io lists the chart's CloudNativePG backups, with the error of each one that failed.",
   "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.": "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.",
   "Send test push": "테스트 푸시 보내기",
   "The test push was accepted for {{to}}. If it does not show, look at the notification settings of that phone or browser.": "{{to}}에 보낼 테스트 푸시가 접수되었습니다. 표시되지 않으면 그 휴대폰이나 브라우저의 알림 설정을 확인하세요.",

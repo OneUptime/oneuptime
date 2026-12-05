@@ -43,7 +43,10 @@ import {
   BackupScriptClickhouseOutcome,
   BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
+  BackupScriptRun,
+  BackupScriptRunSource,
 } from "../../../Types/Backup/BackupScriptRun";
+import { SERVER_SETUP_KUBERNETES_BACKUP_WORDS } from "../../../Types/ServerSetup/ServerSetupKubernetesBackups";
 import { GlobalRunnerHeartbeats } from "../../../Types/Runner/GlobalRunnerHeartbeats";
 import { seededRandom, SeededRandom } from "../../Helpers/SeededRandom";
 
@@ -2528,6 +2531,161 @@ describe("backups npm run backup made", () => {
  * #7028: Send test push, on the push row, whenever push is not turned off
  * for the server - done or not: browsers set up says nothing of phones.
  */
+
+/*
+ * #12904: a Kubernetes install's own backups tell the server they ran, as
+ * npm run backup does - the chart's CronJob for CloudNativePG's, any other
+ * tool with the request the docs give - dated when each backup finished.
+ * The Backups item is then measured without an admin's click: done in
+ * their own words, failing, or out of date a week after the last one
+ * finished, saying where to look in the cluster.
+ */
+describe("backups a Kubernetes install's own backups reported", () => {
+  function reported(overrides: Partial<BackupScriptRun> = {}): BackupScriptRun {
+    return {
+      at: daysBeforeNow(1),
+      succeeded: true,
+      sizeInBytes: null,
+      source: BackupScriptRunSource.Kubernetes,
+      ...overrides,
+    };
+  }
+
+  test("one that completed is done, measured, in their words, with no admin's click", () => {
+    const backups: ServerSetupCheckResult = check(
+      freshFacts({
+        installKind: ServerInstallKind.Kubernetes,
+        lastScriptBackup: reported(),
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(backups.status).toBe(ServerSetupStatus.Done);
+    expect(backups.isFinished).toBe(true);
+    expect(backups.time).toBe(daysBeforeNow(1));
+    expect(backups.backupMadeBy).toBe(ServerSetupBackupMadeBy.Kubernetes);
+    expect(backups.canChoose).toBeNull();
+    expect(ServerSetupChecklistUtil.getStatusWords(backups)).toBe(
+      SERVER_SETUP_KUBERNETES_BACKUP_WORDS.done,
+    );
+    expect(SERVER_SETUP_KUBERNETES_BACKUP_WORDS.done).toBe(
+      "Backed up, as your Kubernetes backups reported.",
+    );
+  });
+
+  test("once none has finished for a week, out of date; the admin may still say it is backed up", () => {
+    const justInside: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: reported({
+          at: daysBeforeNow(SERVER_SETUP_BACKUP_STALE_AFTER_DAYS - 0.01),
+        }),
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(justInside.status).toBe(ServerSetupStatus.Done);
+
+    const stale: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: reported({
+          at: daysBeforeNow(SERVER_SETUP_BACKUP_STALE_AFTER_DAYS + 0.01),
+        }),
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(stale.status).toBe(ServerSetupStatus.Stale);
+    expect(stale.isFinished).toBe(false);
+    expect(stale.backupMadeBy).toBe(ServerSetupBackupMadeBy.Kubernetes);
+    expect(stale.canChoose).toBe(ServerSetupChoiceKind.Confirmed);
+    expect(ServerSetupChecklistUtil.getStatusWords(stale)).toBe(
+      "Out of date: the last backup finished on {{time}}, more than a week ago.",
+    );
+  });
+
+  test("one that failed is failing, saying where to look - in the cluster, never npm run backup", () => {
+    const failed: ServerSetupCheckResult = check(
+      freshFacts({ lastScriptBackup: reported({ succeeded: false }) }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(failed.status).toBe(ServerSetupStatus.Failing);
+    expect(failed.backupMadeBy).toBe(ServerSetupBackupMadeBy.Kubernetes);
+    expect(failed.reason).toBe(SERVER_SETUP_KUBERNETES_BACKUP_WORDS.failed);
+    expect(failed.canChoose).toBe(ServerSetupChoiceKind.Confirmed);
+    expect(ServerSetupChecklistUtil.getStatusWords(failed)).toBe(
+      "Failing: the last backup failed on {{time}}.",
+    );
+
+    for (const words of Object.values(SERVER_SETUP_KUBERNETES_BACKUP_WORDS)) {
+      expect(words).not.toContain("npm run backup");
+      expect(words).not.toContain("config.env");
+    }
+  });
+
+  test("an admin's word from before the backup finished says less than it; one from after says more, until the next backup", () => {
+    const confirmedBefore: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: reported({ at: daysBeforeNow(1) }),
+        choices: {
+          choices: {
+            [ServerSetupCheckId.Backups]: {
+              kind: ServerSetupChoiceKind.Confirmed,
+              at: daysBeforeNow(20),
+              byUserId: "ada",
+            },
+          },
+          hiddenBy: {},
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(confirmedBefore.status).toBe(ServerSetupStatus.Done);
+    expect(confirmedBefore.backupMadeBy).toBe(
+      ServerSetupBackupMadeBy.Kubernetes,
+    );
+
+    const confirmedAfter: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: reported({ at: daysBeforeNow(20) }),
+        choices: {
+          choices: {
+            [ServerSetupCheckId.Backups]: {
+              kind: ServerSetupChoiceKind.Confirmed,
+              at: daysBeforeNow(1),
+              byUserId: "ada",
+            },
+          },
+          hiddenBy: {},
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(confirmedAfter.status).toBe(ServerSetupStatus.Confirmed);
+  });
+
+  test("who made it is read back in a browser, with its words", () => {
+    const done: ServerSetupCheckResult = check(
+      freshFacts({ lastScriptBackup: reported() }),
+      ServerSetupCheckId.Backups,
+    );
+
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(JSON.stringify({ checks: [done] })),
+      );
+
+    expect(read!.checks[0]!.backupMadeBy).toBe(
+      ServerSetupBackupMadeBy.Kubernetes,
+    );
+    expect(ServerSetupChecklistUtil.getStatusWords(read!.checks[0]!)).toBe(
+      SERVER_SETUP_KUBERNETES_BACKUP_WORDS.done,
+    );
+  });
+});
+
 describe("the test push", () => {
   test("is offered while push is on, set up or not; never while it is off, or on a server that does not say", () => {
     for (const state of [

@@ -1355,6 +1355,18 @@
                                 },
                                 "online": {
                                     "type": "boolean"
+                                },
+                                "reportToOneUptime": {
+                                    "type": "object",
+                                    "properties": {
+                                        "enabled": {
+                                            "type": "boolean"
+                                        },
+                                        "schedule": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    "additionalProperties": false
                                 }
                             },
                             "additionalProperties": false

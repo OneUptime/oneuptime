@@ -4480,6 +4480,8 @@
   "Out of date: the last backup finished on {{time}}, more than a week ago.": "قدیمی: آخرین پشتیبان‌گیری در {{time}} تمام شد، بیش از یک هفته پیش.",
   "Backed up with npm run backup.": "با npm run backup پشتیبان گرفته می‌شود.",
   "npm run backup did not finish a backup. Run it on the server to see why.": "npm run backup هیچ پشتیبانی را تمام نکرد. آن را روی سرور اجرا کنید تا دلیلش را ببینید.",
+  "Backed up, as your Kubernetes backups reported.": "Backed up, as your Kubernetes backups reported.",
+  "Your backups reported that the last one failed. Your backup tool says why: kubectl get backups.postgresql.cnpg.io lists the chart's CloudNativePG backups, with the error of each one that failed.": "Your backups reported that the last one failed. Your backup tool says why: kubectl get backups.postgresql.cnpg.io lists the chart's CloudNativePG backups, with the error of each one that failed.",
   "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.": "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.",
   "Send test push": "فرستادن اعلان پوش آزمایشی",
   "The test push was accepted for {{to}}. If it does not show, look at the notification settings of that phone or browser.": "اعلان پوش آزمایشی برای {{to}} پذیرفته شد. اگر نشان داده نشد، تنظیمات اعلان آن گوشی یا مرورگر را ببینید.",

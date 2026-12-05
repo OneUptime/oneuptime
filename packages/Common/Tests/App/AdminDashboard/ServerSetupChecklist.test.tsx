@@ -104,11 +104,13 @@ import {
   BackupScriptClickhouseOutcome,
   BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
+  BackupScriptRunSource,
 } from "../../../Types/Backup/BackupScriptRun";
 import { BackupFrequency } from "../../../Types/Backup/BackupSchedule";
 import { BackupRestoreChecks } from "../../../Types/Backup/BackupRestoreChecks";
 import { SERVER_SETUP_BACKUP_SCHEDULE_WORDS } from "../../../Types/ServerSetup/ServerSetupBackupSchedule";
 import { SERVER_SETUP_RESTORE_CHECK_WORDS } from "../../../Types/ServerSetup/ServerSetupRestoreChecks";
+import { SERVER_SETUP_KUBERNETES_BACKUP_WORDS } from "../../../Types/ServerSetup/ServerSetupKubernetesBackups";
 import {
   ServerChannelStatus,
   ServerSendingChannel,
@@ -1232,6 +1234,75 @@ describe("backups npm run backup reported", () => {
   });
 });
 
+/*
+ * #12904: a Kubernetes install's own backups tell the server they ran -
+ * the chart's CronJob for CloudNativePG's, or any tool with the request the
+ * docs give - and the row is measured from them, with no admin's click:
+ * done in their words, or failing with where to look in the cluster, and
+ * the Kubernetes steps.
+ */
+describe("backups a Kubernetes install's own backups reported", () => {
+  const HOURS_AGO: string = new Date(
+    Date.now() - 2 * 60 * 60 * 1000,
+  ).toISOString();
+  const KUBERNETES_STEPS: Array<string> = [
+    "guide | How to back up | /docs/installation/kubernetes#back-up-your-data",
+    "choose | This server is backed up | secondary",
+  ];
+
+  test("a backup that completed: done, in their words, when it finished, nothing to do", () => {
+    const backups: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          installKind: ServerInstallKind.Kubernetes,
+          lastScriptBackup: {
+            at: HOURS_AGO,
+            succeeded: true,
+            sizeInBytes: null,
+            source: BackupScriptRunSource.Kubernetes,
+          },
+        }),
+      ),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(backups.isFinished).toBe(true);
+    expect(words(backups.status)).toBe(
+      "Backed up, as your Kubernetes backups reported.",
+    );
+    expect(backups.checked.map(words)).toEqual([
+      `The last backup finished on [${HOURS_AGO}].`,
+    ]);
+    expect(backups.actions).toEqual([]);
+  });
+
+  test("a backup that failed: failing, where to look in the cluster, the Kubernetes steps, or the operator's word", () => {
+    const backups: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          installKind: ServerInstallKind.Kubernetes,
+          lastScriptBackup: {
+            at: HOURS_AGO,
+            succeeded: false,
+            sizeInBytes: null,
+            source: BackupScriptRunSource.Kubernetes,
+          },
+        }),
+      ),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(backups.isFailing).toBe(true);
+    expect(words(backups.status)).toBe(
+      `Failing: the last backup failed on [${HOURS_AGO}].`,
+    );
+    expect(backups.checked.map(words)).toEqual([
+      SERVER_SETUP_KUBERNETES_BACKUP_WORDS.failed,
+    ]);
+    expect(actionsOf(backups)).toEqual(KUBERNETES_STEPS);
+  });
+});
+
 describe("a guide's address", () => {
   /*
    * #9438: the Kubernetes backup steps are a docs page of this server too,
@@ -2096,6 +2167,8 @@ const ALL_WORDS: Array<string> = Array.from(
     ...Object.values(SERVER_SETUP_BACKUP_SCHEDULE_WORDS),
     // What it says of restoring the backups (#12907).
     ...Object.values(SERVER_SETUP_RESTORE_CHECK_WORDS),
+    // What it says of a Kubernetes install's own backups (#12904).
+    ...Object.values(SERVER_SETUP_KUBERNETES_BACKUP_WORDS),
     ...Object.values(SERVER_TEST_PUSH_REASONS),
     SERVER_TEST_PUSH_DESCRIPTION,
     // Settings > Call and SMS's check of its own gateway (#7029).

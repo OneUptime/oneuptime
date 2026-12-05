@@ -9,8 +9,11 @@ import {
   BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
   BackupScriptRun,
+  BackupScriptRunSource,
+  getBackupScriptRunSource,
   isBackupScriptClickhouseFailed,
   isBackupScriptOffsiteFailed,
+  isKeptBackupScriptRunNewer,
   readBackupScriptCheckIn,
   readBackupScriptRun,
   toBackupScriptRun,
@@ -728,6 +731,234 @@ describe("where the script tells it", () => {
     expect(route).toContain(`"${BACKUP_SCRIPT_RUN_PATH}",`);
     expect(tool).toContain(
       `const BACKUP_SCRIPT_RUN_PATH = "${BACKUP_SCRIPT_RUN_URL_PATH}";`,
+    );
+  });
+});
+
+/*
+ * #12904: a Kubernetes install's own backups report the same way - the
+ * chart's CronJob for CloudNativePG's, any other tool with the request the
+ * docs give - saying `"source": "kubernetes"`, and when the backup finished.
+ * The server keeps that time, so the same backup reported every hour is no
+ * newer, and keeps the newer of two reports.
+ */
+describe("a Kubernetes install's own backups", () => {
+  const FINISHED_AT: string = "2026-11-16T03:01:13.000Z";
+
+  test("say where they come from and when the backup finished", () => {
+    expect(
+      readBackupScriptCheckIn({
+        succeeded: true,
+        finishedAt: "2026-11-16T03:01:13Z",
+        source: "kubernetes",
+      }),
+    ).toEqual({
+      succeeded: true,
+      sizeInBytes: null,
+      finishedAt: FINISHED_AT,
+      source: BackupScriptRunSource.Kubernetes,
+    });
+    expect(
+      readBackupScriptCheckIn({
+        succeeded: true,
+        sizeInBytes: 4096,
+        source: "kubernetes",
+      }),
+    ).toEqual({
+      succeeded: true,
+      sizeInBytes: 4096,
+      source: BackupScriptRunSource.Kubernetes,
+    });
+  });
+
+  test("a finishedAt that is not a time, or a source it does not know, is refused: a request copied wrong fails loudly", () => {
+    for (const body of [
+      { succeeded: true, finishedAt: "yesterday" },
+      { succeeded: true, finishedAt: 1763262073000 },
+      { succeeded: true, finishedAt: "" },
+      { succeeded: true, source: "velero" },
+      { succeeded: true, source: "Kubernetes" },
+      { succeeded: true, source: 1 },
+    ]) {
+      expect(readBackupScriptCheckIn(body)).toBeNull();
+    }
+
+    // Left out, or null, is `npm run backup`'s, as before.
+    expect(
+      readBackupScriptCheckIn({
+        succeeded: true,
+        sizeInBytes: 1,
+        finishedAt: null,
+        source: null,
+      }),
+    ).toEqual({ succeeded: true, sizeInBytes: 1 });
+    expect(
+      readBackupScriptCheckIn({
+        succeeded: true,
+        sizeInBytes: 1,
+        source: "script",
+      }),
+    ).toEqual({ succeeded: true, sizeInBytes: 1 });
+  });
+
+  test("what only npm run backup says is not read from them", () => {
+    expect(
+      readBackupScriptCheckIn({
+        succeeded: true,
+        source: "kubernetes",
+        clickhouse: "failed",
+        offsite: "failed",
+        verified: "ok",
+        verifySeconds: 10,
+        verifyWeekly: true,
+      }),
+    ).toEqual({
+      succeeded: true,
+      sizeInBytes: null,
+      source: BackupScriptRunSource.Kubernetes,
+    });
+    expect(
+      readBackupScriptCheckIn({
+        succeeded: false,
+        source: "kubernetes",
+        refused: "no-room",
+      }),
+    ).toEqual({
+      succeeded: false,
+      sizeInBytes: null,
+      source: BackupScriptRunSource.Kubernetes,
+    });
+  });
+
+  test("are kept at the time the backup finished, with their source, and read back whole", () => {
+    const run: BackupScriptRun = toBackupScriptRun({
+      checkIn: {
+        succeeded: true,
+        sizeInBytes: null,
+        finishedAt: FINISHED_AT,
+        source: BackupScriptRunSource.Kubernetes,
+      },
+      now: NOW,
+    });
+
+    expect(run).toEqual({
+      at: FINISHED_AT,
+      succeeded: true,
+      sizeInBytes: null,
+      source: BackupScriptRunSource.Kubernetes,
+    });
+    expect(readBackupScriptRun(JSON.parse(JSON.stringify(run)))).toEqual(run);
+    expect(getBackupScriptRunSource(run)).toBe(
+      BackupScriptRunSource.Kubernetes,
+    );
+  });
+
+  test("a finish still to come, from a clock set wrong, is kept at the time the server was told", () => {
+    expect(
+      toBackupScriptRun({
+        checkIn: {
+          succeeded: true,
+          sizeInBytes: null,
+          finishedAt: "2026-11-17T05:00:00.000Z",
+          source: BackupScriptRunSource.Kubernetes,
+        },
+        now: NOW,
+      }).at,
+    ).toBe(NOW.toISOString());
+  });
+
+  test("npm run backup's runs say no source, and read as its own", () => {
+    const run: BackupScriptRun = toBackupScriptRun({
+      checkIn: { succeeded: true, sizeInBytes: 10 },
+      now: NOW,
+    });
+
+    expect(run.source).toBeUndefined();
+    expect(getBackupScriptRunSource(run)).toBe(BackupScriptRunSource.Script);
+    expect(
+      readBackupScriptRun({
+        at: NOW.toISOString(),
+        succeeded: true,
+        sizeInBytes: 10,
+        source: "something else",
+      }),
+    ).toEqual({ at: NOW.toISOString(), succeeded: true, sizeInBytes: 10 });
+  });
+
+  test("carry no restore checks: those of npm run backup on a server it was moved from are not theirs", () => {
+    const run: BackupScriptRun = toBackupScriptRun({
+      checkIn: {
+        succeeded: true,
+        sizeInBytes: null,
+        source: BackupScriptRunSource.Kubernetes,
+      },
+      now: NOW,
+      previous: {
+        at: "2026-11-10T02:00:00.000Z",
+        succeeded: true,
+        sizeInBytes: 10,
+        restoreChecks: {
+          isScheduled: true,
+          firstAt: "2026-11-10T02:00:00.000Z",
+          passed: { at: "2026-11-10T02:00:00.000Z", restoreSeconds: 95 },
+          notPassed: null,
+        },
+      },
+    });
+
+    expect(run.restoreChecks).toBeUndefined();
+  });
+
+  test("the newer of two runs is kept: an older backup reported after a newer one is not", () => {
+    const kept: BackupScriptRun = {
+      at: "2026-11-17T01:00:00.000Z",
+      succeeded: true,
+      sizeInBytes: null,
+    };
+    const older: BackupScriptRun = {
+      at: FINISHED_AT,
+      succeeded: false,
+      sizeInBytes: null,
+      source: BackupScriptRunSource.Kubernetes,
+    };
+
+    expect(
+      isKeptBackupScriptRunNewer({ kept: kept, run: older, now: NOW }),
+    ).toBe(true);
+    // The same backup reported again replaces itself.
+    expect(
+      isKeptBackupScriptRunNewer({ kept: older, run: older, now: NOW }),
+    ).toBe(false);
+    expect(
+      isKeptBackupScriptRunNewer({ kept: older, run: kept, now: NOW }),
+    ).toBe(false);
+    expect(
+      isKeptBackupScriptRunNewer({ kept: null, run: older, now: NOW }),
+    ).toBe(false);
+    // A run kept with a time still to come is never newer.
+    expect(
+      isKeptBackupScriptRunNewer({
+        kept: { ...kept, at: "2026-11-18T00:00:00.000Z" },
+        run: older,
+        now: NOW,
+      }),
+    ).toBe(false);
+  });
+
+  test("the app image's check-in, which the chart's CronJob runs too, sends the same source to the same path", () => {
+    const checkIn: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../../packages/App/scripts/backup-check-in.js",
+      ),
+      "utf8",
+    );
+
+    expect(checkIn).toContain(
+      `const SOURCE = "${BackupScriptRunSource.Kubernetes}";`,
+    );
+    expect(checkIn).toContain(
+      `const BACKUP_CHECK_IN_PATH = "${BACKUP_SCRIPT_RUN_URL_PATH}";`,
     );
   });
 });

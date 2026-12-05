@@ -4480,6 +4480,8 @@
   "Out of date: the last backup finished on {{time}}, more than a week ago.": "古くなっています：前回のバックアップは {{time}} に終わり、1 週間以上前です。",
   "Backed up with npm run backup.": "npm run backup でバックアップしています。",
   "npm run backup did not finish a backup. Run it on the server to see why.": "npm run backup はバックアップを完了しませんでした。理由を確かめるには、サーバーで実行してください。",
+  "Backed up, as your Kubernetes backups reported.": "Backed up, as your Kubernetes backups reported.",
+  "Your backups reported that the last one failed. Your backup tool says why: kubectl get backups.postgresql.cnpg.io lists the chart's CloudNativePG backups, with the error of each one that failed.": "Your backups reported that the last one failed. Your backup tool says why: kubectl get backups.postgresql.cnpg.io lists the chart's CloudNativePG backups, with the error of each one that failed.",
   "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.": "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.",
   "Send test push": "テストプッシュを送信",
   "The test push was accepted for {{to}}. If it does not show, look at the notification settings of that phone or browser.": "テストプッシュは {{to}} 宛てに受け付けられました。表示されない場合は、その電話またはブラウザーの通知設定を確認してください。",
