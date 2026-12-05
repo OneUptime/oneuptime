@@ -66,6 +66,8 @@ jest.mock("../../../../Server/Utils/Logger", () => {
 
 import ServerSendingStatus from "../../../../Server/Utils/ServerSending/ServerSendingStatus";
 import ServerSendingOutcomes from "../../../../Server/Utils/ServerSending/ServerSendingOutcomes";
+import ServerSendingSettings from "../../../../Server/Utils/ServerSending/ServerSendingSettings";
+import { ServerCredentialsCheckResult } from "../../../../Types/ServerSending/ServerCredentialsCheck";
 import GlobalConfig, {
   EmailServerType,
 } from "../../../../Models/DatabaseModels/GlobalConfig";
@@ -791,5 +793,180 @@ describe("one recipient's refusal of SMS, calls or Telegram (#12941)", () => {
     });
 
     expect(telegram()).toBe(ServerSendingState.Failing);
+  });
+});
+
+/*
+ * #12949: what a check of the credentials found, written on the channels
+ * it speaks for, read fresh - and not on settings that changed while it
+ * ran, which it says nothing of.
+ */
+describe("a check of the credentials, without sending", () => {
+  const NOW: Date = new Date("2026-12-04T08:00:00.000Z");
+  const REFUSED: string =
+    "Twilio error 20003: Twilio did not accept the account's credentials.";
+
+  function statusOf(channel: ServerSendingChannel): ServerChannelStatus {
+    return ServerSendingStatus.getStatusFrom(
+      storedConfig as unknown as GlobalConfig,
+      channel,
+    );
+  }
+
+  function fingerprintOf(channel: ServerSendingChannel): string | null {
+    return (
+      ServerSendingSettings.getFingerprints(
+        channel,
+        storedConfig as unknown as GlobalConfig,
+      )?.current || null
+    );
+  }
+
+  test("refused: SMS and calls, which share the Twilio account, both fail, in Twilio's words, since the check", async () => {
+    storedConfig = row(TWILIO_SET_UP);
+
+    await ServerSendingStatus.recordCredentialsCheck({
+      channels: [
+        {
+          channel: ServerSendingChannel.SMS,
+          fingerprint: fingerprintOf(ServerSendingChannel.SMS),
+        },
+        {
+          channel: ServerSendingChannel.Call,
+          fingerprint: fingerprintOf(ServerSendingChannel.Call),
+        },
+      ],
+      outcome: {
+        result: ServerCredentialsCheckResult.Refused,
+        reason: REFUSED,
+      },
+      now: NOW,
+    });
+
+    expect(writeServerSendingHealth).toHaveBeenCalledTimes(1);
+
+    for (const channel of [
+      ServerSendingChannel.SMS,
+      ServerSendingChannel.Call,
+    ]) {
+      expect(statusOf(channel)).toMatchObject({
+        state: ServerSendingState.Failing,
+        hasWorked: false,
+        failingSince: NOW.toISOString(),
+        lastFailure: REFUSED,
+        credentialsCheckedAt: NOW.toISOString(),
+        isCredentialsRefused: true,
+      });
+    }
+
+    // Email, not checked, is as it was.
+    expect(statusOf(ServerSendingChannel.Email).credentialsCheckedAt).toBe(
+      undefined,
+    );
+  });
+
+  test("a send that goes out afterwards ends the refusal at once", async () => {
+    storedConfig = row(TWILIO_SET_UP);
+
+    await ServerSendingStatus.recordCredentialsCheck({
+      channels: [
+        {
+          channel: ServerSendingChannel.SMS,
+          fingerprint: fingerprintOf(ServerSendingChannel.SMS),
+        },
+      ],
+      outcome: {
+        result: ServerCredentialsCheckResult.Refused,
+        reason: REFUSED,
+      },
+      now: NOW,
+    });
+
+    await ServerSendingStatus.recordOutcome({
+      channel: ServerSendingChannel.SMS,
+      succeeded: true,
+    });
+
+    expect(statusOf(ServerSendingChannel.SMS).state).toBe(
+      ServerSendingState.Working,
+    );
+    expect(statusOf(ServerSendingChannel.SMS).isCredentialsRefused).toBe(
+      undefined,
+    );
+  });
+
+  test("taken: an untested channel stays untested, and says when its credentials were checked", async () => {
+    storedConfig = row(EMAIL_SET_UP);
+
+    await ServerSendingStatus.recordCredentialsCheck({
+      channels: [
+        {
+          channel: ServerSendingChannel.Email,
+          fingerprint: fingerprintOf(ServerSendingChannel.Email),
+        },
+      ],
+      outcome: { result: ServerCredentialsCheckResult.Accepted },
+      now: NOW,
+    });
+
+    expect(statusOf(ServerSendingChannel.Email)).toMatchObject({
+      state: ServerSendingState.Untested,
+      hasWorked: false,
+      credentialsCheckedAt: NOW.toISOString(),
+    });
+  });
+
+  test("settings that changed while the check ran: nothing is written", async () => {
+    storedConfig = row(TWILIO_SET_UP);
+
+    await ServerSendingStatus.recordCredentialsCheck({
+      channels: [
+        {
+          channel: ServerSendingChannel.SMS,
+          fingerprint: "the settings before they were saved",
+        },
+      ],
+      outcome: {
+        result: ServerCredentialsCheckResult.Refused,
+        reason: REFUSED,
+      },
+      now: NOW,
+    });
+
+    expect(writeServerSendingHealth).not.toHaveBeenCalled();
+    expect(statusOf(ServerSendingChannel.SMS).state).toBe(
+      ServerSendingState.Untested,
+    );
+  });
+
+  test("Telegram, refused: failing, and when it was checked", async () => {
+    storedConfig = row(TELEGRAM_SET_UP);
+
+    await ServerSendingStatus.recordCredentialsCheck({
+      channels: [
+        { channel: ServerExtendedSendingChannel.Telegram, fingerprint: null },
+      ],
+      outcome: {
+        result: ServerCredentialsCheckResult.Refused,
+        reason:
+          "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
+      },
+      now: NOW,
+    });
+
+    expect(
+      ServerSendingStatus.getExtendedChannelStatusFrom(
+        storedConfig as unknown as GlobalConfig,
+        ServerExtendedSendingChannel.Telegram,
+      ),
+    ).toMatchObject({
+      state: ServerSendingState.Failing,
+      failingSince: NOW.toISOString(),
+      lastFailure:
+        "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
+      credentialsCheckedAt: NOW.toISOString(),
+      credentialsUnchecked: null,
+      isCredentialsRefused: true,
+    });
   });
 });

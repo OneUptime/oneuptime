@@ -72,6 +72,13 @@ import ClockSkewUtil, {
   ClockSkewVerdict,
 } from "./ClockSkew";
 import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
+import TwilioCallbacksUtil, {
+  InstallationHealthTwilioCallbacks,
+  TWILIO_CALLBACKS_NOT_REACHING_WORDS,
+  TWILIO_CALLBACKS_REFUSED_WORDS,
+  TwilioCallbackKey,
+  TwilioCallbacksUnanswered,
+} from "./TwilioCallbacks";
 import CustomChannelHealthUtil, {
   CustomChannelHealthFact,
 } from "../CustomNotificationChannel/CustomChannelHealth";
@@ -89,6 +96,9 @@ import QueueJobFailuresHealthUtil, {
   INSTALLATION_HEALTH_BACKGROUND_JOBS_FAILING_WORDS,
   QueueJobFailureFindingWords,
 } from "./QueueJobFailuresHealth";
+import QueueFailedJobsHealthUtil, {
+  INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES,
+} from "./QueueFailedJobsHealth";
 import ScheduledJobsHealthUtil, {
   INSTALLATION_HEALTH_SCHEDULED_JOB_FAILING_WORDS,
   INSTALLATION_HEALTH_SCHEDULED_JOB_NOT_RUNNING_WORDS,
@@ -137,6 +147,16 @@ import ComponentVersionsUtil, {
   GlobalProbeReleaseSpec,
   GlobalProbeReplicaRead,
 } from "./ComponentVersions";
+import {
+  InstallationHealthChartFinding,
+  judgeChartFindings,
+} from "./ChartFindings";
+import { INSTALLATION_HEALTH_MASTER_ADMINS } from "../ServerSetup/MasterAdminTwoFactor";
+import {
+  INSTALLATION_HEALTH_DATABASE_MIGRATED_BY_WORDS,
+  INSTALLATION_HEALTH_MIGRATIONS,
+  InstallationHealthMigrationsAhead,
+} from "./DatabaseAheadHealth";
 import ServerSetupChecklistUtil, {
   ServerInstallKind,
   ServerSetupCheckDefinition,
@@ -362,12 +382,19 @@ export enum InstallationHealthFindingId {
    * applies from the environment did not apply.
    */
   StartupMigrationFailed = "startup-migration-failed",
+  // Migrations a newer OneUptime applied, after a rollback (#12775).
+  DatabaseNewerThanApp = "database-newer-than-app",
   ClickhouseDisk = "clickhouse-disk",
   // A ClickHouse disk forecast to fill within two weeks (#12799).
   ClickhouseDiskForecast = "clickhouse-disk-forecast",
   QueueBacklog = "queue-backlog",
   // A queue whose jobs keep failing: ten failures or more in the last 15 minutes (#12932).
   BackgroundJobsFailing = "background-jobs-failing",
+  /*
+   * Audit log entries ClickHouse did not store (#12933): the failed jobs
+   * the audit log's queue keeps until a master admin retries them.
+   */
+  AuditLogEntriesNotStored = "audit-log-entries-not-stored",
   /*
    * Queues no server takes jobs from (#12927): one finding naming them,
    * something to fix when paging or notifications stop.
@@ -497,7 +524,24 @@ export enum InstallationHealthFindingId {
   NetworkTlsFailed = "network-tls-failed",
   NetworkProxyFailed = "network-proxy-failed",
   InsecureTlsBypass = "insecure-tls-bypass",
+  // PostgreSQL reached over TLS without checking its certificate (#12856).
+  DatabaseTlsUnverified = "database-tls-unverified",
   ShippedEncryptionSecret = "shipped-encryption-secret",
+  /*
+   * What the app says once at boot (#12774): REGISTER_PROBE_KEY or
+   * ONEUPTIME_SECRET unset or a value the repository ships, datastore
+   * passwords that still hold one, and incoming email on without a webhook
+   * secret OneUptime may use.
+   */
+  ShippedProbeKey = "shipped-probe-key",
+  ShippedClusterKey = "shipped-cluster-key",
+  ShippedDatastorePassword = "shipped-datastore-password",
+  /*
+   * Master admins a password alone signs in (#12782), by email: the setup
+   * checklist's MasterAdminTwoFactor check, said with their names.
+   */
+  MasterAdminWithoutTwoFactor = "master-admin-without-2fa",
+  InboundEmailSecretMissing = "inbound-email-secret-missing",
   /*
    * TELEMETRY_WAIT_FOR_ASYNC_INSERT off, as config.env files made before
    * 18.1.0 had it (#12836): writes acknowledged before ClickHouse stores
@@ -512,6 +556,13 @@ export enum InstallationHealthFindingId {
   // The key check could not be read: said, never taken for a match.
   EncryptionSecretUnchecked = "encryption-secret-unchecked",
   InvalidEnvironmentConfig = "invalid-environment-config",
+  /*
+   * What the Helm chart found wrong with its values as it rendered (#12860,
+   * ChartFindings): each is "chart-configuration-" and the chart's id, in
+   * the chart's words. This id alone: the chart wrote them, and they could
+   * not be read.
+   */
+  ChartConfiguration = "chart-configuration",
   TlsCertificateExpiry = "tls-certificate-expiry",
   /*
    * Custom domains whose certificates fail to renew for a cause OneUptime
@@ -535,6 +586,12 @@ export enum InstallationHealthFindingId {
   UploadedCertificatesExpiring = "uploaded-certificates-expiring",
   EnterpriseLicenseExpiring = "enterprise-license-expiring",
   ExtendedSendingChannelFailing = "extended-sending-channel-failing",
+  /*
+   * Twilio's callbacks (#12940, TwilioCallbacks): a kind of them refused in
+   * the last day - each kind's carries `-<kind>` - or none arriving at all.
+   */
+  TwilioCallbacksRefused = "twilio-callbacks-refused",
+  TwilioCallbacksNotReaching = "twilio-callbacks-not-reaching",
   /*
    * A custom notification channel whose pages fail (#12943):
    * "custom-channel-failing-<id>", one finding a channel.
@@ -604,6 +661,8 @@ export enum InstallationHealthCheck {
   TlsCertificates = "tls-certificates",
   EnterpriseLicense = "enterprise-license",
   ExtendedSendingChannels = "extended-sending-channels",
+  // Twilio's callbacks, refused or not arriving (#12940): listed only when both were read.
+  TwilioCallbacks = "twilio-callbacks",
   CustomChannels = "custom-channels",
   Version = "version",
   ServerSetup = "server-setup",
@@ -661,6 +720,8 @@ export const INSTALLATION_HEALTH_CHECK_TITLES: Readonly<
     translationKey("Enterprise license"),
   [InstallationHealthCheck.ExtendedSendingChannels]:
     translationKey("Messaging channel"),
+  // Twilio's callbacks, refused or not arriving (#12940).
+  [InstallationHealthCheck.TwilioCallbacks]: translationKey("Twilio callbacks"),
   [InstallationHealthCheck.CustomChannels]: translationKey("Custom channel"),
   [InstallationHealthCheck.Version]: translationKey("Version"),
   [InstallationHealthCheck.ServerSetup]: translationKey("Server setup"),
@@ -865,13 +926,20 @@ export const INSTALLATION_HEALTH_GUIDES: {
   versions: string;
   scheduledJobs: string;
   backgroundJobsFailing: string;
+  auditLogEntriesNotStored: string;
   selfHeartbeat: string;
   selfHeartbeatOnKubernetes: string;
   encryptionSecretMismatch: string;
+  registerProbeKey: string;
+  oneuptimeSecret: string;
+  datastorePasswords: string;
+  inboundEmailSecret: string;
   runMigrationsAgain: string;
   address: string;
   proxy: string;
   network: string;
+  twilioCallbacksRefused: string;
+  twilioCallbacksNotReaching: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
   // Why a probe stopped reporting, read in its log (#12953).
@@ -903,6 +971,9 @@ export const INSTALLATION_HEALTH_GUIDES: {
   // A queue whose jobs keep failing (#12932).
   backgroundJobsFailing:
     "/docs/self-hosted/architecture#when-background-jobs-keep-failing",
+  // Audit log entries ClickHouse did not store, kept to be retried (#12933).
+  auditLogEntriesNotStored:
+    "/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored",
   // Watching OneUptime from outside, and its heartbeat (#12784), on Docker Compose and on Kubernetes.
   selfHeartbeat:
     "/docs/installation/docker-compose#watch-oneuptime-from-outside",
@@ -910,6 +981,12 @@ export const INSTALLATION_HEALTH_GUIDES: {
     "/docs/installation/kubernetes#watch-oneuptime-from-outside",
   encryptionSecretMismatch:
     "/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
+  // The other secrets, each with how it is changed and what that costs (#12774).
+  registerProbeKey: "/docs/self-hosted/secrets#register_probe_key",
+  oneuptimeSecret: "/docs/self-hosted/secrets#oneuptime_secret",
+  datastorePasswords: "/docs/self-hosted/secrets#datastore-passwords",
+  inboundEmailSecret:
+    "/docs/self-hosted/sendgrid-inbound-email#configure-oneuptime",
   // A failed or unfinished migration, on each install (#12889).
   runMigrationsAgain: "/docs/installation/upgrading#run-the-migrations-again",
   // HOST and HTTP_PROTOCOL, on Docker Compose and in the Helm values, side by side.
@@ -919,6 +996,11 @@ export const INSTALLATION_HEALTH_GUIDES: {
   // What OneUptime's server connects to, and through which proxy (#12778).
   network:
     "/docs/self-hosted/private-network-access#other-outbound-connections",
+  // What OneUptime Health says of Twilio's callbacks, and how to publish them (#12940).
+  twilioCallbacksRefused:
+    "/docs/self-hosted/twilio-integration#3-configure-network-access",
+  twilioCallbacksNotReaching:
+    "/docs/self-hosted/twilio-integration#publish-callbacks-from-a-private-deployment",
 };
 
 /*
@@ -1307,6 +1389,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Fix what the error names, in config.env on Docker Compose or in your values on Kubernetes for a setting, then start OneUptime again: it runs its startup migrations each time it starts.",
     ),
   },
+  [InstallationHealthFindingId.DatabaseNewerThanApp]: {
+    title: translationKey("Database migrations"),
+    words: translationKey(
+      "The database was migrated by a newer version of OneUptime than this one: it has {{migrations}} this version does not know.",
+    ),
+    fix: translationKey(
+      "If you rolled back on purpose and the release notes say that rollback is safe, or an upgrade is replacing this server, nothing needs doing. Otherwise run the newer version again (APP_TAG in config.env and npm run update, or image.tag in your Helm values and helm upgrade), or restore the backup taken before the upgrade: this version may fail where the newer one changed the database.",
+    ),
+  },
   [InstallationHealthFindingId.ClickhouseDisk]: {
     title: translationKey("ClickHouse disk"),
     words: translationKey(
@@ -1343,6 +1434,20 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     words: INSTALLATION_HEALTH_BACKGROUND_JOBS_FAILING_WORDS.one,
     fix: translationKey(
       'Read why the jobs fail on OneUptime Health, or in the log of the servers that work the queues, where each failure is logged as "Queue job failed". Fix what the error names, such as a mail server or a webhook that refuses OneUptime.',
+    ),
+  },
+  /*
+   * Audit log entries ClickHouse did not store (#12933): the failed jobs
+   * the audit log's queue keeps, each with one entry or more, so "at
+   * least" (INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES).
+   */
+  [InstallationHealthFindingId.AuditLogEntriesNotStored]: {
+    title: translationKey("Audit log"),
+    words: translationKey(
+      "At least {{entries}} could not be stored in ClickHouse. Each is kept until it is retried or discarded.",
+    ),
+    fix: translationKey(
+      "Once ClickHouse accepts inserts, retry them on the first page of OneUptime Health.",
     ),
   },
   /*
@@ -1792,6 +1897,23 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Remove NODE_TLS_REJECT_UNAUTHORIZED=0 and configure your custom CA certificate via NODE_EXTRA_CA_CERTS instead.",
     ),
   },
+  [InstallationHealthFindingId.DatabaseTlsUnverified]: {
+    title: translationKey("PostgreSQL TLS certificate"),
+    words: translationKey(
+      "OneUptime connects to PostgreSQL over TLS but does not check its certificate (DATABASE_SSL_REJECT_UNAUTHORIZED is not true), even against a CA it was given: whoever can get between them can pose as the database and read what OneUptime sends it.",
+    ),
+    fix: translationKey(
+      "Have OneUptime check the certificate: DATABASE_SSL_REJECT_UNAUTHORIZED=true in config.env on Docker Compose, externalPostgres.ssl.verify: true in the Helm values on Kubernetes. Give the CA that signed it too, unless a public CA did.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Set DATABASE_SSL_REJECT_UNAUTHORIZED=true in config.env, with the CA that signed the certificate in DATABASE_SSL_CA unless a public CA did, and run npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Set externalPostgres.ssl.verify: true in the Helm values, with the CA that signed the certificate in externalPostgres.ssl.ca unless a public CA did, and run helm upgrade.",
+      ),
+    },
+  },
   [InstallationHealthFindingId.ShippedEncryptionSecret]: {
     title: translationKey("Encryption secret"),
     words: translationKey(
@@ -1809,6 +1931,51 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
         "Set encryptionSecret to a new random key and encryptionSecretRotation.previousSecret to a Secret that holds the old one, upgrade, then set encryptionSecretRotation.runJob to true and upgrade again. Changing encryptionSecret alone makes stored credentials unreadable.",
       ),
     },
+  },
+  [InstallationHealthFindingId.ShippedProbeKey]: {
+    title: translationKey("Global probe registration"),
+    words: translationKey(
+      "REGISTER_PROBE_KEY is unset or still a value shipped in the OneUptime repository, so OneUptime refuses it and no probe can register as a global probe.",
+    ),
+    fix: translationKey(
+      "Set REGISTER_PROBE_KEY to a long random value (openssl rand -hex 32 makes one): in config.env and run npm start (Docker Compose), or as registerProbeKey in your Helm values and run helm upgrade (Kubernetes). Give every global probe you run elsewhere the same value.",
+    ),
+  },
+  [InstallationHealthFindingId.ShippedClusterKey]: {
+    title: translationKey("Cluster key"),
+    words: translationKey(
+      "ONEUPTIME_SECRET is unset or still a value shipped in the OneUptime repository, so OneUptime refuses it from every caller: a script or integration that calls OneUptime with it fails.",
+    ),
+    fix: translationKey(
+      "Set ONEUPTIME_SECRET to a long random value (openssl rand -hex 32 makes one): in config.env and run npm start (Docker Compose), or as oneuptimeSecret in your Helm values and run helm upgrade (Kubernetes).",
+    ),
+  },
+  [InstallationHealthFindingId.ShippedDatastorePassword]: {
+    title: translationKey("Datastore passwords"),
+    words: translationKey(
+      "These datastore passwords still hold a value shipped in the OneUptime repository, which is public: {{settings}}.",
+    ),
+    fix: translationKey(
+      "With Docker Compose, npm start gives the ClickHouse and Valkey it runs a random password; change PostgreSQL's in PostgreSQL first, then set the same value in config.env and run npm start. On Kubernetes, and for a datastore OneUptime does not run, change the password on the datastore first, then in your Helm values or config.env.",
+    ),
+  },
+  [InstallationHealthFindingId.MasterAdminWithoutTwoFactor]: {
+    title: translationKey("Two-factor authentication"),
+    words: translationKey(
+      "A password alone signs in {{admins}}: {{emails}}. A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over.",
+    ),
+    fix: translationKey(
+      "Each of them turns on two-factor authentication on their own profile in the Dashboard, under Two-factor authentication. Master admins whose accounts single sign-on made, with a password OneUptime generated, are left out: their identity provider asks for the second factor.",
+    ),
+  },
+  [InstallationHealthFindingId.InboundEmailSecretMissing]: {
+    title: translationKey("Incoming email"),
+    words: translationKey(
+      "INBOUND_EMAIL_DOMAIN is set, but INBOUND_EMAIL_WEBHOOK_SECRET is unset, blank or a placeholder, so OneUptime refuses every email delivered to the inbound domain: none reaches an Incoming Email monitor or a workflow.",
+    ),
+    fix: translationKey(
+      "Set INBOUND_EMAIL_WEBHOOK_SECRET to the long random value the Destination URL in SendGrid's Inbound Parse settings ends with, changing that URL first if it does not end with one of your own: in config.env and run npm start (Docker Compose), or as inboundEmail.webhookSecret in your Helm values and run helm upgrade (Kubernetes).",
+    ),
   },
   [InstallationHealthFindingId.EncryptionSecretMismatch]: {
     title: translationKey("Encryption secret"),
@@ -1851,7 +2018,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Invalid environment variable values fell back to defaults: {{vars}}.",
     ),
     fix: translationKey(
-      "Fix the formatting of those environment variables in config.env or your Helm values and restart OneUptime.",
+      "Fix them in config.env and run npm start (Docker Compose), or in your Helm values and run helm upgrade (Kubernetes).",
     ),
     fixOn: {
       [ServerInstallKind.DockerCompose]: translationKey(
@@ -1861,6 +2028,19 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
         "Fix the formatting of those environment variables in your Helm values, then apply them with helm upgrade.",
       ),
     },
+  },
+  /*
+   * The title of every finding the chart wrote, whose words and fix are
+   * the chart's own; the words and fix here say they could not be read.
+   */
+  [InstallationHealthFindingId.ChartConfiguration]: {
+    title: translationKey("Helm chart"),
+    words: translationKey(
+      "OneUptime could not read what the Helm chart found wrong with your values (the ConfigMap <release>-chart-findings, mounted into the app pod), so the warnings helm install and helm upgrade print are not on this page.",
+    ),
+    fix: translationKey(
+      "Run helm upgrade, or sync the application in Argo CD, so the chart writes them again, then check again. Until then, kubectl get configmap <release>-chart-findings -o yaml shows them.",
+    ),
   },
   [InstallationHealthFindingId.TlsCertificateExpiry]: {
     title: translationKey("TLS certificate"),
@@ -1922,6 +2102,45 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Verify the {{channel}} credentials and configuration in the Admin Dashboard under Settings.",
     ),
+  },
+  /*
+   * Each kind of callback refused says what its refusals stop
+   * (TWILIO_CALLBACKS_REFUSED_WORDS): an SMS's delivery status is the
+   * catalogue's.
+   */
+  [InstallationHealthFindingId.TwilioCallbacksRefused]: {
+    title: translationKey("Twilio callbacks refused"),
+    words: TWILIO_CALLBACKS_REFUSED_WORDS[TwilioCallbackKey.SmsStatus].words,
+    fix: translationKey(
+      "Check that every proxy between Twilio and OneUptime passes on the path, the query string, the body and the X-Twilio-Signature header unchanged, without a redirect, and that HOST and HTTP_PROTOCOL in config.env, or host and httpProtocol in your Helm values, name the address Twilio calls.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Check that every proxy between Twilio and OneUptime passes on the path, the query string, the body and the X-Twilio-Signature header unchanged, without a redirect, and that HOST and HTTP_PROTOCOL in config.env name the address Twilio calls.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Check that every proxy between Twilio and OneUptime passes on the path, the query string, the body and the X-Twilio-Signature header unchanged, without a redirect, and that host and httpProtocol in your Helm values name the address Twilio calls.",
+      ),
+    },
+  },
+  /*
+   * By what waited for its status: SMS, calls or both
+   * (TWILIO_CALLBACKS_NOT_REACHING_WORDS). SMS alone is the catalogue's.
+   */
+  [InstallationHealthFindingId.TwilioCallbacksNotReaching]: {
+    title: translationKey("Twilio callbacks are not reaching this server"),
+    words: TWILIO_CALLBACKS_NOT_REACHING_WORDS.sms,
+    fix: translationKey(
+      "Make OneUptime reachable from the internet for Twilio's callbacks, as the guide shows, and check that HOST and HTTP_PROTOCOL in config.env, or host and httpProtocol in your Helm values, name the address Twilio reaches it at.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Make OneUptime reachable from the internet for Twilio's callbacks, as the guide shows, and check that HOST and HTTP_PROTOCOL in config.env name the address Twilio reaches it at.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Make OneUptime reachable from the internet for Twilio's callbacks, as the guide shows, and check that host and httpProtocol in your Helm values name the address Twilio reaches it at.",
+      ),
+    },
   },
   [InstallationHealthFindingId.CustomChannelFailing]: {
     title: translationKey("Custom channel"),
@@ -2412,6 +2631,15 @@ export const INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS: string =
   );
 
 /*
+ * Variant wording for a messaging channel whose credentials were refused
+ * when they were last checked, without sending ({{checkedAt}}, #12949).
+ */
+export const INSTALLATION_HEALTH_MESSAGING_CHANNEL_CREDENTIALS_REFUSED_WORDS: string =
+  translationKey(
+    "{{channel}} refused this server's credentials when they were checked on {{checkedAt}}: {{error}}",
+  );
+
+/*
  * The fix of an address mismatch (#12777) on a server that can tell how it
  * was installed (ServerInstallKind): its own settings, and how to apply them.
  */
@@ -2470,7 +2698,7 @@ export const INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES: Readonly<
   [NetworkCheckService.MicrosoftTeams]: translationKey("Microsoft Teams"),
   [NetworkCheckService.Certificates]: translationKey("Let's Encrypt"),
   [NetworkCheckService.Updates]: translationKey("Update check"),
-  [NetworkCheckService.Ai]: translationKey("AI provider"),
+  [NetworkCheckService.Ai]: translationKey("LLM provider"),
   [NetworkCheckService.License]: translationKey("License server"),
 };
 
@@ -2740,7 +2968,32 @@ export interface InstallationHealthSharedVisitorAddress {
 // Runtime security and environment variable traps.
 export interface InstallationHealthRuntimeConfig {
   isTlsVerifyDisabled?: boolean | undefined;
+  /*
+   * PostgreSQL reached over TLS without checking its certificate
+   * (DATABASE_SSL_REJECT_UNAUTHORIZED not true, #12856). Left out by a
+   * server from before it.
+   */
+  isDatabaseTlsUnverified?: boolean | undefined;
   isEncryptionSecretShipped?: boolean | undefined;
+  /*
+   * What the app says once at boot (#12774, Server/Utils/InstanceHealth/
+   * BootWarningFacts): REGISTER_PROBE_KEY and ONEUPTIME_SECRET unset or a
+   * value the repository ships, the datastore passwords that still hold
+   * one - their settings' names, never a value - and incoming email on
+   * (INBOUND_EMAIL_DOMAIN) without a webhook secret OneUptime may use.
+   * Left out by a server from before them.
+   */
+  isRegisterProbeKeyShipped?: boolean | undefined;
+  isClusterKeyShipped?: boolean | undefined;
+  shippedDatastorePasswords?: Array<string> | undefined;
+  isInboundEmailSecretMissing?: boolean | undefined;
+  /*
+   * What the Helm chart found wrong with its values as it rendered (#12860,
+   * Server/Utils/InstanceHealth/ChartFindings): null when the chart wrote
+   * them and they could not be read; left out where no chart wrote them
+   * (Docker Compose, a chart from before them).
+   */
+  chartFindings?: Array<InstallationHealthChartFinding> | null | undefined;
   // TELEMETRY_WAIT_FOR_ASYNC_INSERT off: writes acknowledged before ClickHouse stores them.
   isTelemetryFireAndForget?: boolean | undefined;
   /*
@@ -2804,6 +3057,13 @@ export interface InstallationHealthExtendedSendingChannel {
   lastFailure?: string | null | undefined;
   // Since when it fails, ISO (#12951). Left out by a server from before it.
   failingSince?: string | null | undefined;
+  /*
+   * Failing because the credentials were refused when they were last
+   * checked, and when that was, ISO (#12949). Left out by a server from
+   * before it.
+   */
+  isCredentialsRefused?: boolean | undefined;
+  credentialsCheckedAt?: string | null | undefined;
 }
 
 // The facts the server reads to answer.
@@ -2828,6 +3088,8 @@ export interface InstallationHealthFacts {
       reason: string;
       at: string | null;
     } | null;
+    // Migrations a newer OneUptime applied (#12775); left out by a server from before it.
+    ahead?: InstallationHealthMigrationsAhead | null | undefined;
   } | null;
   /*
    * An upgrade to a newer release than this server runs that has not
@@ -3011,6 +3273,13 @@ export interface InstallationHealthFacts {
     | Array<InstallationHealthExtendedSendingChannel>
     | null
     | undefined;
+  /*
+   * Twilio's callbacks (#12940, TwilioCallbacks): those refused, as every
+   * App server counts them in Valkey, and the SMS and calls of the last
+   * day still waiting for theirs. Null when they could not be read; left
+   * out by a reader that does not ask.
+   */
+  twilioCallbacks?: InstallationHealthTwilioCallbacks | null | undefined;
   /*
    * The custom notification channels that are on, and how their pages go
    * (#12943, CustomChannelHealthReader): null while custom channels are
@@ -4260,6 +4529,25 @@ export default class InstallationHealthUtil {
       InstallationHealthUtil.getInvalidEnvVars(facts);
 
     if (config) {
+      findings.push(
+        ...InstallationHealthUtil.bootWarningFindings(config, facts),
+      );
+
+      /*
+       * A warning, not a fix: until the next major version, a CA given
+       * without verification on is not checked by default (#12856).
+       */
+      if (config.isDatabaseTlsUnverified === true) {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.DatabaseTlsUnverified,
+            level: InstallationHealthLevel.Warn,
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+            installKind: facts.installKind,
+          }),
+        );
+      }
+
       if (config.isTelemetryFireAndForget === true) {
         findings.push(
           InstallationHealthUtil.ofCatalogue({
@@ -4309,6 +4597,11 @@ export default class InstallationHealthUtil {
           installKind: facts.installKind,
         }),
       );
+    }
+
+    // What the Helm chart found wrong with its values as it rendered (#12860).
+    if (config) {
+      InstallationHealthUtil.addChartConfigurationFindings(config, findings);
     }
 
     return findings;
@@ -4397,6 +4690,195 @@ export default class InstallationHealthUtil {
     }
 
     return Array.from(named.values());
+  }
+
+  /*
+   * What the Helm chart found wrong with its values as it rendered (#12860,
+   * ChartFindings): the warnings helm install and helm upgrade print, which
+   * Argo CD never shows. Each in the chart's words, English as helm prints
+   * them, and with the value to change: something to fix where the chart
+   * says ACTION REQUIRED, worth a look otherwise. One the app says too is
+   * said once, in the chart's words, with the app's links
+   * (judgeChartFindings). Findings the chart wrote and that could not be
+   * read are said, never taken for none.
+   */
+  private static addChartConfigurationFindings(
+    config: InstallationHealthRuntimeConfig,
+    findings: Array<InstallationHealthFinding>,
+  ): void {
+    if (config.chartFindings === null) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ChartConfiguration,
+          level: InstallationHealthLevel.Warn,
+        }),
+      );
+      return;
+    }
+
+    if (!Array.isArray(config.chartFindings)) {
+      return;
+    }
+
+    const judged: {
+      say: Array<InstallationHealthChartFinding>;
+      replaces: Array<string>;
+    } = judgeChartFindings({
+      chartFindings: config.chartFindings,
+      appSays: {
+        [InstallationHealthFindingId.InboundEmailSecretMissing]:
+          config.isInboundEmailSecretMissing,
+      },
+    });
+    const replaced: Map<string, InstallationHealthFinding> = new Map<
+      string,
+      InstallationHealthFinding
+    >();
+
+    for (let index: number = findings.length - 1; index >= 0; index--) {
+      const finding: InstallationHealthFinding = findings[index]!;
+
+      if (judged.replaces.includes(finding.id)) {
+        replaced.set(finding.id, finding);
+        findings.splice(index, 1);
+      }
+    }
+
+    for (const chartFinding of judged.say) {
+      const stoodFor: InstallationHealthFinding | undefined =
+        chartFinding.covers ? replaced.get(chartFinding.covers) : undefined;
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.ChartConfiguration}-${chartFinding.id}`,
+          level:
+            chartFinding.level === "fix"
+              ? InstallationHealthLevel.Fix
+              : InstallationHealthLevel.Warn,
+          title:
+            INSTALLATION_HEALTH_WORDS[
+              InstallationHealthFindingId.ChartConfiguration
+            ].title,
+          words: chartFinding.words,
+          fix: chartFinding.fix,
+          values: chartFinding.setting ? { setting: chartFinding.setting } : {},
+          adminPath: stoodFor?.adminPath,
+          guidePath: stoodFor?.guidePath,
+        }),
+      );
+    }
+  }
+
+  /*
+   * What the app says once at boot about its settings (#12774), by the
+   * setting's name and never its value:
+   *
+   *   - REGISTER_PROBE_KEY refused: no global probe can register, something
+   *     to fix while global probes are expected, and only worth a look once
+   *     an admin chose to do without them (the setup checklist's Probes
+   *     step);
+   *   - ONEUPTIME_SECRET refused from every caller: OneUptime's own services
+   *     use a key of the installation's own instead, so only a caller from
+   *     outside fails, worth a look;
+   *   - datastore passwords still public, worth a look: the app cannot
+   *     change a datastore's password, and OneUptime works;
+   *   - incoming email refused, something to fix while it is on.
+   *
+   * The three secrets are silent in development, as the encryption secret
+   * is. Email that is refused is refused there too.
+   */
+  private static bootWarningFindings(
+    config: InstallationHealthRuntimeConfig,
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const findings: Array<InstallationHealthFinding> = [];
+    const isDevelopment: boolean = config.isDevelopment === true;
+
+    if (config.isRegisterProbeKeyShipped === true && !isDevelopment) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ShippedProbeKey,
+          level: InstallationHealthUtil.isProbesStepSkipped(facts)
+            ? InstallationHealthLevel.Warn
+            : InstallationHealthLevel.Fix,
+          guidePath: INSTALLATION_HEALTH_GUIDES.registerProbeKey,
+        }),
+      );
+    }
+
+    if (config.isClusterKeyShipped === true && !isDevelopment) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ShippedClusterKey,
+          level: InstallationHealthLevel.Warn,
+          guidePath: INSTALLATION_HEALTH_GUIDES.oneuptimeSecret,
+        }),
+      );
+    }
+
+    const datastorePasswords: Array<string> =
+      InstallationHealthUtil.settingNames(config.shippedDatastorePasswords);
+
+    if (datastorePasswords.length > 0 && !isDevelopment) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ShippedDatastorePassword,
+          level: InstallationHealthLevel.Warn,
+          values: { settings: datastorePasswords.join(", ") },
+          guidePath: INSTALLATION_HEALTH_GUIDES.datastorePasswords,
+        }),
+      );
+    }
+
+    if (config.isInboundEmailSecretMissing === true) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.InboundEmailSecretMissing,
+          level: InstallationHealthLevel.Fix,
+          guidePath: INSTALLATION_HEALTH_GUIDES.inboundEmailSecret,
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  /*
+   * Settings' names as a finding shows them: each an environment variable's
+   * name, once. Anything else is left out, so that a value handed over by
+   * mistake is never shown.
+   */
+  private static settingNames(names: Array<string> | undefined): Array<string> {
+    const kept: Array<string> = [];
+    const settingName: RegExp = /^[A-Z][A-Z0-9_]{0,99}$/;
+
+    for (const name of Array.isArray(names) ? names : []) {
+      const trimmed: string = typeof name === "string" ? name.trim() : "";
+
+      if (settingName.test(trimmed) && !kept.includes(trimmed)) {
+        kept.push(trimmed);
+      }
+    }
+
+    return kept;
+  }
+
+  /*
+   * Whether an admin chose to do without global probes: the setup
+   * checklist's Probes step skipped. Unread, they are expected, as Docker
+   * Compose and the Helm chart both run global probes from the start.
+   */
+  private static isProbesStepSkipped(facts: InstallationHealthFacts): boolean {
+    return Boolean(
+      facts.serverSetup?.checks.some(
+        (check: ServerSetupCheckResult): boolean => {
+          return (
+            check.id === ServerSetupCheckId.Probes &&
+            check.status === ServerSetupStatus.Skipped
+          );
+        },
+      ),
+    );
   }
 
   // The Admin Dashboard opened at another address than its links (#12777).
@@ -5180,21 +5662,141 @@ export default class InstallationHealthUtil {
           ? entry.failingSince
           : null;
 
+      /*
+       * The credentials refused when they were last checked (#12949): when
+       * that was, in the reader's zone, rather than since when.
+       */
+      const checkedAt: string | null =
+        entry.isCredentialsRefused &&
+        entry.credentialsCheckedAt &&
+        !Number.isNaN(new Date(entry.credentialsCheckedAt).getTime())
+          ? entry.credentialsCheckedAt
+          : null;
+
       findings.push(
         InstallationHealthUtil.finding({
           id: `${InstallationHealthFindingId.ExtendedSendingChannelFailing}-${key}`,
           level: InstallationHealthLevel.Warn,
           title: catalogue.title,
-          words: since
-            ? INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS
-            : catalogue.words,
+          words: checkedAt
+            ? INSTALLATION_HEALTH_MESSAGING_CHANNEL_CREDENTIALS_REFUSED_WORDS
+            : since
+              ? INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS
+              : catalogue.words,
           fix: catalogue.fix,
           values: {
             channel: displayChannel,
             error: entry.lastFailure?.trim() || "Unknown error.",
           },
-          ...(since ? { times: { since: since } } : {}),
+          ...(checkedAt
+            ? { times: { checkedAt: checkedAt } }
+            : since
+              ? { times: { since: since } }
+              : {}),
           adminPath: adminPath,
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  /*
+   * Twilio's callbacks (#12940, TwilioCallbacks): each kind refused in the
+   * last day, keypad presses first, with how many, when the last was and
+   * why; and, when none arrive at all, the SMS and calls left waiting for
+   * theirs. Worth a look, and something to fix while on-call calls go out
+   * through Twilio - pressing 1 then does not work. A keypad press refused
+   * always is: it was a responder's acknowledgement.
+   */
+  public static twilioCallbackFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const callbacks: InstallationHealthTwilioCallbacks | null | undefined =
+      facts.twilioCallbacks;
+
+    if (!callbacks) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+    const refused: { title: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.TwilioCallbacksRefused
+      ];
+
+    for (const kind of TwilioCallbacksUtil.getRefusedKinds(callbacks)) {
+      const words: { words: string; one: string; other: string } =
+        TWILIO_CALLBACKS_REFUSED_WORDS[kind.kind];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.TwilioCallbacksRefused}-${kind.kind}`,
+          level: TwilioCallbacksUtil.isRefusalToFix(
+            kind.kind,
+            callbacks.isOnCallCallsInUse,
+          )
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: refused.title,
+          words: words.words,
+          fix: InstallationHealthUtil.getFix(
+            InstallationHealthFindingId.TwilioCallbacksRefused,
+            facts.installKind,
+          ),
+          values: {
+            reason: kind.lastRefusalReason || "Unknown reason.",
+          },
+          plurals: {
+            refused: {
+              count: kind.refused,
+              one: words.one,
+              other: words.other,
+            },
+          },
+          times: { time: kind.lastRefusedAt || "" },
+          guidePath: INSTALLATION_HEALTH_GUIDES.twilioCallbacksRefused,
+        }),
+      );
+    }
+
+    const unanswered: TwilioCallbacksUnanswered | null = callbacks.unanswered;
+
+    if (unanswered && TwilioCallbacksUtil.isNotReaching(callbacks)) {
+      const words: string =
+        unanswered.sms > 0 && unanswered.calls > 0
+          ? TWILIO_CALLBACKS_NOT_REACHING_WORDS.both
+          : unanswered.sms > 0
+            ? TWILIO_CALLBACKS_NOT_REACHING_WORDS.sms
+            : TWILIO_CALLBACKS_NOT_REACHING_WORDS.calls;
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.TwilioCallbacksNotReaching,
+          level: callbacks.isOnCallCallsInUse
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title:
+            INSTALLATION_HEALTH_WORDS[
+              InstallationHealthFindingId.TwilioCallbacksNotReaching
+            ].title,
+          words: words,
+          fix: InstallationHealthUtil.getFix(
+            InstallationHealthFindingId.TwilioCallbacksNotReaching,
+            facts.installKind,
+          ),
+          plurals: {
+            sms: {
+              count: unanswered.sms,
+              ...TWILIO_CALLBACKS_NOT_REACHING_WORDS.smsCount,
+            },
+            calls: {
+              count: unanswered.calls,
+              ...TWILIO_CALLBACKS_NOT_REACHING_WORDS.callsCount,
+            },
+          },
+          times: { time: unanswered.newestUnansweredAt || "" },
+          guidePath: INSTALLATION_HEALTH_GUIDES.twilioCallbacksNotReaching,
         }),
       );
     }
@@ -5463,6 +6065,50 @@ export default class InstallationHealthUtil {
         },
         times: failure.attemptedAt ? { time: failure.attemptedAt } : undefined,
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+      }),
+    ];
+  }
+
+  /*
+   * A database a newer OneUptime migrated (#12775): worth a look, never
+   * more, since a documented rollback is one and nothing stops. How many
+   * migrations this version does not know, and the newer version that ran
+   * on it, from when, where that version recorded it.
+   */
+  public static databaseAheadFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const ahead: InstallationHealthMigrationsAhead | null | undefined =
+      facts.migrations?.ahead;
+
+    if (!ahead || !(ahead.count > 0)) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.DatabaseNewerThanApp
+      ];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.DatabaseNewerThanApp,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: ahead.migratedBy
+          ? INSTALLATION_HEALTH_DATABASE_MIGRATED_BY_WORDS
+          : catalogue.words,
+        fix: catalogue.fix,
+        values: ahead.migratedBy ? { version: ahead.migratedBy.version } : {},
+        plurals: {
+          migrations: {
+            count: ahead.count,
+            ...INSTALLATION_HEALTH_MIGRATIONS,
+          },
+        },
+        times: ahead.migratedBy ? { time: ahead.migratedBy.at } : undefined,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+        guidePath: INSTALLATION_HEALTH_GUIDES.upgrading,
       }),
     ];
   }
@@ -5752,6 +6398,49 @@ export default class InstallationHealthUtil {
           INSTALLATION_HEALTH_ADMIN_PATHS.overview,
         ),
         guidePath: INSTALLATION_HEALTH_GUIDES.backgroundJobsFailing,
+      }),
+    ];
+  }
+
+  /*
+   * Audit log entries ClickHouse did not store (#12933): while the audit
+   * log's queue keeps failed jobs, each holding one entry or more that is
+   * stored nowhere else. Worth a look: OneUptime works, but the audit log
+   * misses them until a master admin retries them - on the first page of
+   * OneUptime Health, where this finding offers it, or on Background
+   * Queues. Nothing is said where the queue's count was not read.
+   */
+  public static auditLogEntryFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const kept: number = QueueFailedJobsHealthUtil.getAuditLogWritesKept(
+      facts.queues,
+    );
+
+    if (kept === 0) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.AuditLogEntriesNotStored
+      ];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.AuditLogEntriesNotStored,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: catalogue.words,
+        fix: catalogue.fix,
+        plurals: {
+          entries: { count: kept, ...INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES },
+        },
+        adminPath: InstallationHealthUtil.getQueuesAdminPath(
+          facts,
+          INSTALLATION_HEALTH_ADMIN_PATHS.overview,
+        ),
+        guidePath: INSTALLATION_HEALTH_GUIDES.auditLogEntriesNotStored,
       }),
     ];
   }
@@ -6181,6 +6870,8 @@ export default class InstallationHealthUtil {
           isPostgresNearConnectionLimit: isPostgresNearConnectionLimit,
           isClickhouseRefusingInserts: isClickhouseRefusingInserts,
           hasTelemetryWriters: Boolean(facts.queueWorkers?.hasTelemetryWriters),
+          // A critical queue's is the critical workers' (#12914).
+          criticalWorkerQueues: facts.queueWorkers?.criticalWorkerQueues,
         }) || {
           fix:
             QueueWorkersHealthUtil.getBacklogFix(facts.queueWorkers, queue) ||
@@ -7073,6 +7764,30 @@ export default class InstallationHealthUtil {
         continue;
       }
 
+      // Master admins without two-factor authentication: said with their names (#12782).
+      if (
+        check.id === ServerSetupCheckId.MasterAdminTwoFactor &&
+        check.status === ServerSetupStatus.NotSetUp &&
+        check.masterAdminsWithoutTwoFactor &&
+        check.masterAdminsWithoutTwoFactor.length > 0
+      ) {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.MasterAdminWithoutTwoFactor,
+            level: InstallationHealthLevel.Warn,
+            values: { emails: check.masterAdminsWithoutTwoFactor.join(", ") },
+            plurals: {
+              admins: {
+                count: check.masterAdminsWithoutTwoFactor.length,
+                ...INSTALLATION_HEALTH_MASTER_ADMINS,
+              },
+            },
+            adminPath: SERVER_SETUP_ADMIN_PATHS.users,
+          }),
+        );
+        continue;
+      }
+
       /*
        * HTTPS on, with a certificate browsers refuse: the TLS finding of
        * the certificate people get says so, and why (#12970).
@@ -7159,6 +7874,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.upgradeFindings(facts),
       ...InstallationHealthUtil.clickhouseSchemaFindings(facts),
       ...InstallationHealthUtil.startupMigrationFindings(facts),
+      ...InstallationHealthUtil.databaseAheadFindings(facts),
       ...InstallationHealthUtil.queueWorkerFindings(facts),
       ...InstallationHealthUtil.scheduledJobFindings(facts),
       ...InstallationHealthUtil.ownCheckFindings(facts),
@@ -7175,10 +7891,12 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.networkFindings(facts),
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
+      ...InstallationHealthUtil.twilioCallbackFindings(facts),
       ...InstallationHealthUtil.customChannelFindings(facts),
       ...InstallationHealthUtil.workspaceAppFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
       ...InstallationHealthUtil.queueJobFailureFindings(facts),
+      ...InstallationHealthUtil.auditLogEntryFindings(facts),
       ...InstallationHealthUtil.receivingFindings(facts),
       ...InstallationHealthUtil.telemetryRefusedFindings(facts),
       ...InstallationHealthUtil.clockFindings(facts),
@@ -7241,6 +7959,8 @@ export default class InstallationHealthUtil {
             return QueueJobFailuresHealthUtil.isChecked(facts.queues);
           case InstallationHealthCheck.OwnChecks:
             return Boolean(facts.ownChecks);
+          case InstallationHealthCheck.TwilioCallbacks:
+            return TwilioCallbacksUtil.isChecked(facts.twilioCallbacks);
           // Left out when the global Runners could not be read (#12963).
           case InstallationHealthCheck.GlobalRunners:
             return Boolean(facts.globalRunners);

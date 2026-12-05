@@ -1,8 +1,8 @@
 {{/*
 OneUptime's own metrics for a Prometheus to scrape (#12831): the helpers the
-app, worker, telemetry-writer, ingest and probe templates include, and
-templates/metrics.yaml. Every one renders nothing while metrics are off, so a
-pod spec is then exactly what it was before.
+app, worker, critical-worker, telemetry-writer, ingest and probe templates
+include, and templates/metrics.yaml. Every one renders nothing while metrics
+are off, so a pod spec is then exactly what it was before.
 */}}
 
 {{/*
@@ -65,9 +65,9 @@ the ServiceMonitor reach. Usage as oneuptime.metrics.env, in ports.
 
 {{/*
 The workloads that serve their metrics, as a YAML list of their names: app,
-worker, telemetry-writer, ingest and probe-<key>, each when it is deployed and
-its telemetry is not turned off. Each name is the workload's own Service name
-after the release's, and its pods' app label.
+worker, critical-worker (#12914), telemetry-writer, ingest and probe-<key>,
+each when it is deployed and its telemetry is not turned off. Each name is the
+workload's own Service name after the release's, and its pods' app label.
 */}}
 {{- define "oneuptime.metrics.workloads" -}}
 {{- $workloads := list -}}
@@ -78,6 +78,9 @@ after the release's, and its pods' app label.
 {{- end -}}
 {{- if and (eq (include "oneuptime.worker.enabled" (dict "Values" .Values)) "true") (include "oneuptime.metrics.served" (dict "Values" .Values "DisableTelemetry" .Values.worker.disableTelemetryCollection)) -}}
 {{- $workloads = append $workloads "worker" -}}
+{{- end -}}
+{{- if and (eq (include "oneuptime.criticalWorker.enabled" (dict "Values" .Values)) "true") (include "oneuptime.metrics.served" (dict "Values" .Values "DisableTelemetry" .Values.criticalWorker.disableTelemetryCollection)) -}}
+{{- $workloads = append $workloads "critical-worker" -}}
 {{- end -}}
 {{- if and (eq (include "oneuptime.telemetryWriter.enabled" (dict "Values" .Values)) "true") (include "oneuptime.metrics.served" (dict "Values" .Values "DisableTelemetry" .Values.telemetryWriter.disableTelemetryCollection)) -}}
 {{- $workloads = append $workloads "telemetry-writer" -}}

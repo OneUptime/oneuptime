@@ -23,10 +23,12 @@
  */
 
 const fs = require("fs");
+const Module = require("module");
 const net = require("net");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const ts = require("typescript");
 const {
   SKIP_SETTING,
   DOCS_URL,
@@ -2736,8 +2738,8 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
     );
   });
 
-  test("with the scale overlay in config.env, a 16 GB server is sized too, its worker's and telemetry writer's heaps with the rest (#12918)", async () => {
-    const config = `${TEMPLATE}COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml\nCOMPOSE_PROFILES=worker,telemetry-writer\n`;
+  test("with the scale overlay in config.env, a 16 GB server is sized too, its workers', critical workers' and telemetry writers' heaps with the rest (#12918, #12914)", async () => {
+    const config = `${TEMPLATE}COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml\nCOMPOSE_PROFILES=worker,critical-worker,telemetry-writer\n`;
     const result = await runWith({
       config: config,
       docker: onServerOf(16000000000),
@@ -2746,6 +2748,7 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
 
     expect(result.code).toBe(0);
     expect(settings.get("WORKER_NODE_MAX_HEAP_MB")).toBe("512");
+    expect(settings.get("CRITICAL_WORKER_NODE_MAX_HEAP_MB")).toBe("512");
     expect(settings.get("TELEMETRY_WRITER_NODE_MAX_HEAP_MB")).toBe("384");
     expect(settings.get("APP_NODE_MAX_HEAP_MB")).toBe("1856");
     expect(settings.get("ONEUPTIME_MEMORY_SIZED_FOR")).toBe("16000000000");
@@ -2754,7 +2757,7 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
         return line.includes("memory limit");
       }),
     ).toEqual([
-      "  ✓ Sized each service's memory limit to the 16 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1856, WORKER_NODE_MAX_HEAP_MB=512, TELEMETRY_WRITER_NODE_MAX_HEAP_MB=384, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=3087007744, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With Valkey's memory and PostgreSQL's shared buffers, the limits come to 14 GB, 85% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
+      "  ✓ Sized each service's memory limit to the 16 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1856, WORKER_NODE_MAX_HEAP_MB=512, CRITICAL_WORKER_NODE_MAX_HEAP_MB=512, TELEMETRY_WRITER_NODE_MAX_HEAP_MB=384, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2013265920, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With Valkey's memory and PostgreSQL's shared buffers, the limits come to 14 GB, 85% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
     ]);
   });
 
@@ -3827,8 +3830,11 @@ describe("built-in HTTPS (sslFindings)", () => {
  */
 describe("the scale overlay's tiers", () => {
   const {
+    CRITICAL_QUEUE_NAMES,
     ELSEWHERE_SETTING,
+    QUEUE_NAMES,
     composeSettingsFor,
+    criticalQueuesLeftOut,
     startFindings,
     tiersHandedWork,
   } = require("../../Scripts/Install/ScaleTiers");
@@ -3877,6 +3883,7 @@ describe("the scale overlay's tiers", () => {
 
   const TIER_SERVICES = {
     worker: { deploy: { replicas: 2 } },
+    "critical-worker": { deploy: { replicas: 2 } },
     "telemetry-writer": { deploy: { replicas: 2 } },
     pgbouncer: {},
   };
@@ -3884,8 +3891,9 @@ describe("the scale overlay's tiers", () => {
   test("the guide names the overlay and its profiles in config.env, with each profile's settings", () => {
     expect(guideLines()).toEqual([
       "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml",
-      "COMPOSE_PROFILES=worker,telemetry-writer,pgbouncer",
+      "COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer",
       "DISABLE_QUEUE_WORKERS=true",
+      "WORKER_QUEUES=-critical",
       "TELEMETRY_WRITER_URL=http://telemetry-writer:3002",
       "DATABASE_HOST=pgbouncer",
       "DATABASE_PORT=6432",
@@ -3919,6 +3927,23 @@ describe("the scale overlay's tiers", () => {
           "DISABLE_QUEUE_WORKERS=true leaves the queues to worker containers, and none would run: this Compose project has no worker service, so nothing would send notifications, run scheduled jobs or process probe results and telemetry. Add COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml and COMPOSE_PROFILES=worker to config.env, or set DISABLE_QUEUE_WORKERS=false, so the app works the queues. If the workers run on another server and share this one's Valkey, set ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker.",
       },
     ]);
+  });
+
+  // The app reads true in any case (#12876), so npm start does too.
+  test("DISABLE_QUEUE_WORKERS=TRUE turns the app's queue workers off as true does, and stops npm start the same way", () => {
+    const findings = startFindings(
+      valuesWith(["DISABLE_QUEUE_WORKERS=TRUE"]),
+      renderedConfig(),
+    );
+
+    expect(
+      findings.map((finding) => {
+        return finding.level;
+      }),
+    ).toEqual(["stop"]);
+    expect(findings[0].message).toContain(
+      "DISABLE_QUEUE_WORKERS=TRUE leaves the queues to worker containers, and none would run",
+    );
   });
 
   test.each([
@@ -3981,8 +4006,7 @@ describe("the scale overlay's tiers", () => {
   test.each([
     "DISABLE_QUEUE_WORKERS=false",
     "DISABLE_QUEUE_WORKERS=",
-    // The app turns its queue workers off for "true" alone (EnvironmentConfig.ts).
-    "DISABLE_QUEUE_WORKERS=TRUE",
+    // The app reads true or false alone, in any case (EnvironmentConfig.ts).
     "DISABLE_QUEUE_WORKERS=1",
     "TELEMETRY_WRITER_URL=",
     "TELEMETRY_WRITER_URL=https://writer.example.com:3002",
@@ -3999,7 +4023,7 @@ describe("the scale overlay's tiers", () => {
       {
         level: "ok",
         message:
-          "The worker, telemetry-writer and pgbouncer services that config.env hands work to start with OneUptime.",
+          "The worker, critical-worker, telemetry-writer and pgbouncer services that config.env hands work to start with OneUptime.",
       },
     ]);
   });
@@ -4066,9 +4090,169 @@ describe("the scale overlay's tiers", () => {
     expect(findings[0]).toEqual({
       level: "warn",
       message:
-        "ONEUPTIME_TIERS_ON_OTHER_HOSTS in config.env names workers, which is no tier of the scale overlay: name worker, telemetry-writer or pgbouncer.",
+        "ONEUPTIME_TIERS_ON_OTHER_HOSTS in config.env names workers, which is no tier of the scale overlay: name worker, critical-worker, telemetry-writer or pgbouncer.",
     });
     expect(findings[1].level).toBe("stop");
+  });
+
+  /*
+   * The critical-worker profile (#12914): with WORKER_QUEUES leaving the
+   * critical queues out of the app and the workers, only critical-worker
+   * containers take on-call paging and the probes' results, so npm start
+   * stops while none would run, as it does for the other tiers.
+   */
+  describe("the critical-worker tier", () => {
+    // A pure TypeScript module of packages/Common, loaded as the module it is.
+    function loadCommonModule(relativePath) {
+      const file = path.join(REPO_ROOT, "packages", "Common", relativePath);
+      const { outputText } = ts.transpileModule(fs.readFileSync(file, "utf8"), {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2019,
+        },
+        fileName: file,
+      });
+      const loaded = new Module(file);
+
+      loaded.filename = file;
+      loaded.paths = [];
+      loaded._compile(outputText, file);
+
+      return loaded.exports;
+    }
+
+    // The values of the server's QueueName enum, in its order.
+    function serverQueueNames() {
+      const source = fs.readFileSync(
+        path.join(
+          REPO_ROOT,
+          "packages",
+          "Common",
+          "Server",
+          "Infrastructure",
+          "Queue.ts",
+        ),
+        "utf8",
+      );
+      const start = source.indexOf("export enum QueueName {");
+      const body = source.slice(start, source.indexOf("\n}", start));
+
+      return Array.from(body.matchAll(/^\s+\w+ = "(\w+)",$/gm)).map((match) => {
+        return match[1];
+      });
+    }
+
+    const WorkerQueuesModule = loadCommonModule("Types/Queue/WorkerQueues.ts");
+
+    test("knows the server's queues, and the critical workers' among them", () => {
+      expect(QUEUE_NAMES).toEqual(serverQueueNames());
+      expect(CRITICAL_QUEUE_NAMES).toEqual(
+        WorkerQueuesModule.CRITICAL_WORKER_QUEUES,
+      );
+    });
+
+    test.each([
+      "",
+      "-critical",
+      "critical",
+      "all",
+      "-all",
+      "Telemetry",
+      "telemetry,workercritical",
+      "Telemtry",
+      "-Telemetry",
+      "all,-WorkerCritical",
+      " - critical , Telemetry",
+      "-critical,MonitorIngest",
+      "WorkerCritical,MonitorIngest,TelemetryMonitorEvaluation,RecordCreatedFollowUp",
+    ])(
+      "reads WORKER_QUEUES=%j as the app and the worker containers do",
+      (value) => {
+        const setting = WorkerQueuesModule.readWorkerQueues({
+          value: value,
+          role: undefined,
+          allQueues: serverQueueNames(),
+        });
+
+        expect(criticalQueuesLeftOut(value)).toEqual(
+          CRITICAL_QUEUE_NAMES.filter((queue) => {
+            return setting.leftOut.indexOf(queue) !== -1;
+          }),
+        );
+      },
+    );
+
+    test("WORKER_QUEUES=-critical with no critical-worker service stops npm start, naming COMPOSE_PROFILES and WORKER_QUEUES", () => {
+      expect(
+        startFindings(
+          valuesWith(["WORKER_QUEUES=-critical"]),
+          renderedConfig(),
+        ),
+      ).toEqual([
+        {
+          level: "stop",
+          message:
+            "WORKER_QUEUES=-critical leaves on-call paging and the probes' results to critical-worker containers, and none would run: this Compose project has no critical-worker service, so nothing would page the on-call, open incidents from the probes' results or evaluate telemetry monitors. Add COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml and COMPOSE_PROFILES=critical-worker to config.env, or empty WORKER_QUEUES, so the app and the workers work every queue. If the critical workers run on another server and share this one's Valkey, set ONEUPTIME_TIERS_ON_OTHER_HOSTS=critical-worker.",
+        },
+      ]);
+    });
+
+    test("a WORKER_QUEUES that names other queues alone leaves the critical ones to critical workers too", () => {
+      expect(
+        startFindings(
+          valuesWith(["WORKER_QUEUES=Telemetry"]),
+          renderedConfig(),
+        ).map((finding) => {
+          return finding.level;
+        }),
+      ).toEqual(["stop"]);
+    });
+
+    test.each([
+      "WORKER_QUEUES=",
+      "WORKER_QUEUES=all",
+      "WORKER_QUEUES=critical",
+      "WORKER_QUEUES=-Telemetry",
+      // An entry that names no queue counts for nothing, as on the server.
+      "WORKER_QUEUES=-critcal",
+    ])("%s hands the critical workers no work", (setting) => {
+      expect(startFindings(valuesWith([setting]), renderedConfig())).toEqual(
+        [],
+      );
+    });
+
+    test("CRITICAL_WORKER_REPLICAS=0 runs no critical worker", () => {
+      const findings = startFindings(
+        valuesWith(["WORKER_QUEUES=-critical", "CRITICAL_WORKER_REPLICAS=0"]),
+        projectWith({ "critical-worker": { deploy: { replicas: 0 } } }),
+      );
+
+      expect(findings).toEqual([
+        {
+          level: "stop",
+          message:
+            "WORKER_QUEUES=-critical leaves on-call paging and the probes' results to critical-worker containers, and none would run: CRITICAL_WORKER_REPLICAS is 0, so nothing would page the on-call, open incidents from the probes' results or evaluate telemetry monitors. Set CRITICAL_WORKER_REPLICAS to 1 or more in config.env, or empty WORKER_QUEUES, so the app and the workers work every queue.",
+        },
+      ]);
+    });
+
+    test("critical workers on another server are named in ONEUPTIME_TIERS_ON_OTHER_HOSTS", () => {
+      expect(
+        startFindings(
+          valuesWith([
+            "WORKER_QUEUES=-critical",
+            `${ELSEWHERE_SETTING}=critical-worker`,
+          ]),
+          renderedConfig(),
+        ),
+      ).toEqual([
+        {
+          level: "ok",
+          message:
+            "critical-worker runs on another server, as ONEUPTIME_TIERS_ON_OTHER_HOSTS says, so npm start does not look for it here.",
+        },
+      ]);
+    });
   });
 
   describe("what to add to config.env", () => {
@@ -4157,7 +4341,7 @@ describe("the scale overlay's tiers", () => {
 
       expect(result.code).toBe(0);
       expect(result.lines).toContain(
-        "  ✓ The worker, telemetry-writer and pgbouncer services that config.env hands work to start with OneUptime.",
+        "  ✓ The worker, critical-worker, telemetry-writer and pgbouncer services that config.env hands work to start with OneUptime.",
       );
     });
 
@@ -4189,15 +4373,21 @@ describe("the scale overlay's tiers", () => {
       );
     }
 
-    test("the guide's config.env lines give Compose the three tiers, and give the app their settings", () => {
+    test("the guide's config.env lines give Compose the four tiers, and give the app their settings", () => {
       const project = rendered(guideLines());
 
       expect(Object.keys(project.services)).toEqual(
-        expect.arrayContaining(["worker", "telemetry-writer", "pgbouncer"]),
+        expect.arrayContaining([
+          "worker",
+          "critical-worker",
+          "telemetry-writer",
+          "pgbouncer",
+        ]),
       );
       expect(project.services.app.environment).toEqual(
         expect.objectContaining({
           DISABLE_QUEUE_WORKERS: "true",
+          WORKER_QUEUES: "-critical",
           TELEMETRY_WRITER_URL: "http://telemetry-writer:3002",
           DATABASE_HOST: "pgbouncer",
         }),
@@ -4226,7 +4416,7 @@ describe("the scale overlay's tiers", () => {
           stops.map((finding) => {
             return finding.level;
           }),
-        ).toEqual(["stop", "stop", "stop"]);
+        ).toEqual(["stop", "stop", "stop", "stop"]);
 
         const add =
           /Add (COMPOSE_FILE=\S+) and (COMPOSE_PROFILES=\S+) to config\.env/.exec(

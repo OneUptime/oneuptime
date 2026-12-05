@@ -10,6 +10,7 @@ import ProgressBar, {
   ProgressBarSize,
 } from "Common/UI/Components/ProgressBar/ProgressBar";
 import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
@@ -17,7 +18,7 @@ import {
   formatCompactDuration,
   formatCompactDurationAgo,
 } from "Common/Utils/Milliseconds";
-import React, { FunctionComponent, ReactElement } from "react";
+import React, { FunctionComponent, ReactElement, ReactNode } from "react";
 import { formatHealthDateTime as formatDateTime } from "./HealthTime";
 
 /*
@@ -105,11 +106,11 @@ const RUNNER_WORDS: Record<MigrationRunRunner, string> = {
 
 const Row: FunctionComponent<{
   label: string;
-  children: ReactElement | string;
+  children: ReactNode;
   testId: string;
 }> = (props: {
   label: string;
-  children: ReactElement | string;
+  children: ReactNode;
   testId: string;
 }): ReactElement => {
   return (
@@ -230,7 +231,7 @@ const MigrationRunBlock: FunctionComponent<{ run: unknown }> = (props: {
           <></>
         )}
         <Row label={text("Started")} testId="migration-run-started">
-          {formatDateTime(run.startedAt)}
+          {getValueOrQuietDash(formatDateTime(run.startedAt))}
         </Row>
         <Row
           label={text(isRunning ? "Running for" : "Ran for")}
@@ -257,7 +258,7 @@ const MigrationRunBlock: FunctionComponent<{ run: unknown }> = (props: {
         )}
         {run.finishedAt ? (
           <Row label={text("Finished")} testId="migration-run-finished">
-            {formatDateTime(run.finishedAt)}
+            {getValueOrQuietDash(formatDateTime(run.finishedAt))}
           </Row>
         ) : (
           <></>

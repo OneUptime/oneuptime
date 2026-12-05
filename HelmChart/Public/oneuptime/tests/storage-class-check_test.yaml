@@ -1,0 +1,291 @@
+# helm install says when the databases' volumes would wait for a default
+# StorageClass the cluster does not have (#12866, templates/_storage-class.tpl):
+# helm install succeeds, and the claims, the databases and every pod that waits
+# for them stay Pending. It reads the cluster's classes only on install, and
+# only when a volume names no class: they are the cluster's, so a role limited
+# to one namespace may not list them, and Kubernetes refusing it fails the
+# install. The tests that say it does not read them render against a stand-in
+# cluster with no StorageClass in its scheme, where a read fails the render.
+# What it says when the cluster has no StorageClass at all is tested with real
+# helm in Tests/Ops/HelmStorageClassWarning.test.js: helm-unittest's stand-in
+# cluster cannot list a kind it holds none of.
+#
+# It reads them only where .Capabilities holds the StorageClass kind, as a
+# cluster's do and helm template's do not, so the tests that read them add it;
+# the other suites' stand-in clusters are never asked.
+suite: helm install says when the cluster has no default StorageClass for the databases' volumes
+release:
+  name: ou
+  namespace: oneuptime
+templates:
+  - templates/NOTES.txt
+tests:
+  - it: on a cluster whose one class, standard, is not the default, names it and the commands that make it the default or name it
+    capabilities: &cluster
+      apiVersions:
+        - storage.k8s.io/v1/StorageClass
+    kubernetesProvider: &standard-not-default
+      scheme: &storage-class-scheme
+        "storage.k8s.io/v1/StorageClass":
+          gvr:
+            group: "storage.k8s.io"
+            version: "v1"
+            resource: "storageclasses"
+          namespaced: false
+      objects:
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata:
+            name: standard
+          provisioner: rancher.io/local-path
+    asserts:
+      - matchRegexRaw:
+          pattern: '\n\nWARNING: none of this cluster''s StorageClasses \(standard\) is its default, and no class is named for the volumes of postgresql and clickhouse, so their claims wait for a default one: they stay Pending, and so do the databases and every pod that waits for them\.\n\nMake standard the default, and Kubernetes gives it to the claims that wait:\n\n  kubectl patch storageclass standard -p ''\{"metadata":\{"annotations":\{"storageclass\.kubernetes\.io/is-default-class":"true"\}\}\}''\n\n'
+      - matchRegexRaw:
+          pattern: '\n\nOr name the class in this release''s values, and leave the cluster without a default\. A claim keeps the class it was made with, so uninstall, delete the claims that are Pending, and install again with it:\n\n  helm uninstall ou --namespace oneuptime\n  kubectl get pvc --namespace oneuptime\n  kubectl delete pvc --namespace oneuptime <each claim that is Pending>\n  helm install ou oneuptime/oneuptime --namespace oneuptime -f values\.yaml --set global\.storageClass=standard\n'
+
+  - it: a class whose default annotation says "false", as kubectl patch writes to unset it, is not the default
+    capabilities: *cluster
+    kubernetesProvider:
+      scheme: *storage-class-scheme
+      objects:
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata:
+            name: standard
+            annotations:
+              storageclass.kubernetes.io/is-default-class: "false"
+          provisioner: rancher.io/local-path
+    asserts:
+      - matchRegexRaw:
+          pattern: 'WARNING: none of this cluster''s StorageClasses \(standard\) is its default'
+
+  - it: with several classes, none the default, lists them and leaves the one to pick to the reader
+    capabilities: *cluster
+    kubernetesProvider:
+      scheme: *storage-class-scheme
+      objects:
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata:
+            name: fast
+          provisioner: ebs.csi.aws.com
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata:
+            name: slow
+          provisioner: ebs.csi.aws.com
+    asserts:
+      - matchRegexRaw:
+          pattern: 'WARNING: none of this cluster''s StorageClasses \((fast, slow|slow, fast)\) is its default'
+      - matchRegexRaw:
+          pattern: '\n\nMake one of them the default, and Kubernetes gives it to the claims that wait:\n\n  kubectl patch storageclass <name> -p '
+      - matchRegexRaw:
+          pattern: '--set global\.storageClass=<name>\n'
+
+  - it: says nothing on a cluster with a default class, by the annotation Kubernetes writes now
+    capabilities: *cluster
+    kubernetesProvider:
+      scheme: *storage-class-scheme
+      objects:
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata:
+            name: slow
+          provisioner: rancher.io/local-path
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata:
+            name: standard
+            annotations:
+              storageclass.kubernetes.io/is-default-class: "true"
+          provisioner: rancher.io/local-path
+    asserts:
+      - notMatchRegexRaw:
+          pattern: StorageClass
+      - matchRegexRaw:
+          pattern: 'OneUptime is installed\.'
+
+  - it: ...or by the beta one before it, which Kubernetes still reads
+    capabilities: *cluster
+    kubernetesProvider:
+      scheme: *storage-class-scheme
+      objects:
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata:
+            name: standard
+            annotations:
+              storageclass.beta.kubernetes.io/is-default-class: "true"
+          provisioner: rancher.io/local-path
+    asserts:
+      - notMatchRegexRaw:
+          pattern: StorageClass
+
+  - it: lists only the volumes that name no class, and not one whose first claim is there already, left by an earlier install of the same name
+    set:
+      postgresql.primary.persistence.storageClass: fast
+      valkey.master.persistence.enabled: true
+      valkey.queue.enabled: true
+    capabilities: *cluster
+    kubernetesProvider:
+      scheme:
+        <<: *storage-class-scheme
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+      objects:
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata:
+            name: standard
+          provisioner: rancher.io/local-path
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-valkey-0
+            namespace: oneuptime
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            resources:
+              requests:
+                storage: 8Gi
+    asserts:
+      - matchRegexRaw:
+          pattern: 'and no class is named for the volumes of clickhouse and valkey-queue, so their claims'
+
+  - it: says nothing when every volume's first claim is there already
+    capabilities: *cluster
+    kubernetesProvider:
+      scheme:
+        <<: *storage-class-scheme
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+      objects:
+        - kind: StorageClass
+          apiVersion: storage.k8s.io/v1
+          metadata:
+            name: standard
+          provisioner: rancher.io/local-path
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-postgresql-0
+            namespace: oneuptime
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-clickhouse-shard0-0
+            namespace: oneuptime
+    asserts:
+      - notMatchRegexRaw:
+          pattern: StorageClass
+
+  - it: names the operators' volumes, and the Keeper's, under the database operators
+    set:
+      postgresOperator.cnpg.enabled: true
+      clickhouseOperator.altinity.enabled: true
+    capabilities: *cluster
+    kubernetesProvider: *standard-not-default
+    asserts:
+      - matchRegexRaw:
+          pattern: 'and no class is named for the volumes of postgresql-cnpg, clickhouse-altinity and clickhouse-keeper, so their claims'
+
+  - it: names Valkey's volumes when they keep their data, the queue Valkey's too
+    set:
+      valkey.master.persistence.enabled: true
+      valkey.queue.enabled: true
+    capabilities: *cluster
+    kubernetesProvider: *standard-not-default
+    asserts:
+      - matchRegexRaw:
+          pattern: 'and no class is named for the volumes of postgresql, clickhouse, valkey and valkey-queue, so their claims'
+
+  - it: names vLLM's model cache when it keeps one
+    set:
+      vllm.enabled: true
+      vllm.persistence.enabled: true
+      vllm.persistence.storageClass: ""
+    capabilities: *cluster
+    kubernetesProvider: *standard-not-default
+    asserts:
+      - matchRegexRaw:
+          pattern: 'and no class is named for the volumes of postgresql, clickhouse and vllm, so their claims'
+
+  # Never reads the classes: the stand-in cluster below has none in its scheme,
+  # so a read would fail the render.
+
+  - it: does not read the classes when global.storageClass names one
+    set:
+      global.storageClass: standard
+    capabilities: *cluster
+    kubernetesProvider: &no-storage-classes
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: oneuptime
+    asserts:
+      - notMatchRegexRaw:
+          pattern: StorageClass
+      - matchRegexRaw:
+          pattern: 'OneUptime is installed\.'
+
+  - it: ...nor when each volume names its own, or the empty class ("-")
+    set:
+      postgresql.primary.persistence.storageClass: fast
+      clickhouse.persistence.storageClass: "-"
+    capabilities: *cluster
+    kubernetesProvider: *no-storage-classes
+    asserts:
+      - notMatchRegexRaw:
+          pattern: StorageClass
+      - matchRegexRaw:
+          pattern: 'OneUptime is installed\.'
+
+  - it: ...nor with global.storageClassCheck false, for a role that may not list them
+    set:
+      global.storageClassCheck: false
+    capabilities: *cluster
+    kubernetesProvider: *no-storage-classes
+    asserts:
+      - notMatchRegexRaw:
+          pattern: StorageClass
+      - matchRegexRaw:
+          pattern: 'OneUptime is installed\.'
+
+  - it: ...nor on upgrade, whose volumes are made already
+    release:
+      upgrade: true
+    capabilities: *cluster
+    kubernetesProvider: *no-storage-classes
+    asserts:
+      - notMatchRegexRaw:
+          pattern: StorageClass
+
+  - it: ...nor where .Capabilities lacks the StorageClass kind, as helm template's does
+    kubernetesProvider: *no-storage-classes
+    asserts:
+      - notMatchRegexRaw:
+          pattern: StorageClass
+      - matchRegexRaw:
+          pattern: 'OneUptime is installed\.'
+
+  - it: says nothing when lookup answers nothing, as with no cluster to read
+    capabilities: *cluster
+    asserts:
+      - notMatchRegexRaw:
+          pattern: StorageClass
+      - matchRegexRaw:
+          pattern: 'OneUptime is installed\.'

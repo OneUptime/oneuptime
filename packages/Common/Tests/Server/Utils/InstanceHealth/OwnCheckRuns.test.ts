@@ -17,6 +17,7 @@ import OwnCheckRuns, {
   OwnCheck,
 } from "../../../../Server/Utils/InstanceHealth/OwnCheckRuns";
 import {
+  getCriticalWorkerDeploymentName,
   getWorkerDeploymentName,
   readQueueWorkersContext,
 } from "../../../../Server/Utils/InstanceHealth/QueueWorkersContext";
@@ -141,6 +142,24 @@ describe("who works the queues here", () => {
     expect(getWorkerDeploymentName({})).toBeNull();
   });
 
+  // Its name also ends in "-worker" (#12914).
+  test("from a critical worker pod, the worker deployment and its own", () => {
+    expect(
+      getWorkerDeploymentName({
+        K8S_DEPLOYMENT_NAME: "oneuptime-critical-worker",
+      }),
+    ).toBe("oneuptime-worker");
+    expect(
+      getCriticalWorkerDeploymentName({
+        K8S_DEPLOYMENT_NAME: "oneuptime-critical-worker",
+      }),
+    ).toBe("oneuptime-critical-worker");
+    expect(
+      getCriticalWorkerDeploymentName({ K8S_DEPLOYMENT_NAME: "prod-app" }),
+    ).toBe("prod-critical-worker");
+    expect(getCriticalWorkerDeploymentName({})).toBeNull();
+  });
+
   test("reads the install, the queues this server built a worker for, and the telemetry writers", () => {
     jest
       .spyOn(QueueWorker, "getQueuesWorkedHere")
@@ -155,6 +174,8 @@ describe("who works the queues here", () => {
       installKind: ServerInstallKind.DockerCompose,
       queuesWorkedHere: [QueueName.Worker, QueueName.WorkerCritical],
       workerDeployment: null,
+      criticalWorkerQueues: [],
+      criticalWorkerDeployment: null,
       hasTelemetryWriters: true,
     });
 
@@ -171,5 +192,46 @@ describe("who works the queues here", () => {
       workerDeployment: "oneuptime-worker",
       hasTelemetryWriters: false,
     });
+  });
+
+  test("reads the critical queues this server leaves to critical workers, and their deployment (#12914)", () => {
+    jest
+      .spyOn(QueueWorker, "getQueuesWorkedHere")
+      .mockReturnValue([QueueName.Worker, QueueName.Telemetry]);
+
+    // The chart's app and worker pods while criticalWorker runs.
+    expect(
+      readQueueWorkersContext({
+        KUBERNETES_SERVICE_HOST: "10.0.0.1",
+        K8S_DEPLOYMENT_NAME: "oneuptime-app",
+        WORKER_QUEUES: "-critical",
+      }),
+    ).toMatchObject({
+      installKind: ServerInstallKind.Kubernetes,
+      workerDeployment: "oneuptime-worker",
+      criticalWorkerQueues: [
+        QueueName.WorkerCritical,
+        QueueName.MonitorIngest,
+        QueueName.TelemetryMonitorEvaluation,
+        QueueName.RecordCreatedFollowUp,
+      ],
+      criticalWorkerDeployment: "oneuptime-critical-worker",
+    });
+
+    // Leaving one out: that one alone.
+    expect(
+      readQueueWorkersContext({
+        INSTALLED_WITH: "docker-compose",
+        WORKER_QUEUES: "-WorkerCritical",
+      }).criticalWorkerQueues,
+    ).toEqual([QueueName.WorkerCritical]);
+
+    // Naming the queues it takes leaves none to critical workers it can tell of.
+    expect(
+      readQueueWorkersContext({
+        INSTALLED_WITH: "docker-compose",
+        WORKER_QUEUES: "Worker,Telemetry",
+      }).criticalWorkerQueues,
+    ).toEqual([]);
   });
 });

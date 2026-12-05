@@ -782,8 +782,13 @@ instead just point `externalPostgres.host` at that endpoint and leave
 
 **TLS.** When fronting an `externalPostgres` with `ssl.enabled: true`, the
 app→pooler hop is in-cluster plaintext and PgBouncer originates TLS to the
-backend (`server_tls_sslmode` defaults to `require`, verifying against
-`externalPostgres.ssl.ca` when provided). Override with `pgbouncer.serverTls.sslmode`.
+backend. `server_tls_sslmode` defaults to `verify-full` when
+`externalPostgres.ssl.verify` is on, checking the certificate against
+`externalPostgres.ssl.ca` (or its `existingSecret`) when provided, and to
+`require`, which encrypts without checking it, when it is off. Override with
+`pgbouncer.serverTls.sslmode`. The migrate Job connects to the backend
+directly, with the app's TLS settings. See
+[TLS to a database of yours](../Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours).
 
 **Sizing.** In the default **transaction** mode, idle client connections hold no
 backend connection, so the pooler reduces the connection count on its own — just

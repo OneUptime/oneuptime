@@ -788,12 +788,54 @@ describe("config.env", () => {
     );
 
     expect(findings).toEqual([
-      finding(
-        "warn",
-        "DATABASE_PASSWORD in config.env is still the placeholder config.example.env ships, which everybody knows.",
-        "Change it in PostgreSQL and in config.env together: https://oneuptime.com/docs/installation/docker-compose#change-the-database-password",
+      Object.assign(
+        finding(
+          "warn",
+          "DATABASE_PASSWORD in config.env is still the placeholder config.example.env ships, which everybody knows.",
+          "Change it in PostgreSQL and in config.env together: https://oneuptime.com/docs/installation/docker-compose#change-the-database-password",
+        ),
+        // OneUptime Health's finding on the same password (#12774).
+        { covers: ["shipped-datastore-password"] },
       ),
     ]);
+  });
+
+  /*
+   * #12774: the server names the same secrets on OneUptime Health while it
+   * runs with them. Each line here says them in place of the server's
+   * finding (withoutFindingsSaid), so one thing is said once.
+   */
+  test("the placeholders say OneUptime Health's findings on the same secrets in their place", () => {
+    const secrets = configFindings(readSettings(TEMPLATE), {}).find(
+      (entry) => {
+        return entry.message.indexOf("GLOBAL_PROBE_1_KEY") !== -1;
+      },
+    );
+
+    expect(secrets.covers).toEqual([
+      "shipped-probe-key",
+      "shipped-cluster-key",
+      "shipped-datastore-password",
+    ]);
+  });
+
+  test("a datastore OneUptime does not run, which the doctor leaves to the operator, leaves the server's finding on the passwords to say", () => {
+    const findings = configFindings(
+      settingsOf(
+        healthyConfig([
+          "DATABASE_PASSWORD=please-change-this-to-random-value",
+          "CLICKHOUSE_HOST=clickhouse.internal.example.com",
+          "CLICKHOUSE_PASSWORD=please-change-this-to-random-value",
+        ]).split("\n"),
+      ),
+      {},
+    );
+
+    expect(
+      findings.map((entry) => {
+        return entry.covers;
+      }),
+    ).toEqual([[]]);
   });
 
   test("a placeholder ENCRYPTION_SECRET is worth a look, and its fix rotates it on an install that holds data (#12875)", () => {
@@ -951,6 +993,60 @@ describe("who can read config.env (#12881)", () => {
       expect(result.docker.calls).toEqual([]);
     },
   );
+});
+
+/*
+ * #12774: OneUptime Health names a REGISTER_PROBE_KEY it refuses, which
+ * config.env's placeholder line says too: npm run doctor says it once.
+ */
+describe("a secret config.env and the server both name", () => {
+  const PROBE_KEY_WORDS =
+    "REGISTER_PROBE_KEY is unset or still a value shipped in the OneUptime repository, so OneUptime refuses it and no probe can register as a global probe.";
+  const PROBE_KEY_FIX =
+    "Set REGISTER_PROBE_KEY to a long random value (openssl rand -hex 32 makes one): in config.env and run npm start (Docker Compose), or as registerProbeKey in your Helm values and run helm upgrade (Kubernetes). Give every global probe you run elsewhere the same value.";
+  const PROBE_KEY_REFUSED = {
+    id: "shipped-probe-key",
+    level: "fix",
+    title: "Global probe registration",
+    words: PROBE_KEY_WORDS,
+    fix: PROBE_KEY_FIX,
+    values: {},
+    adminPath: null,
+    guidePath: "/docs/self-hosted/secrets#register_probe_key",
+    sentence: PROBE_KEY_WORDS,
+    fixSentence: PROBE_KEY_FIX,
+  };
+  const answering = (answer) => {
+    return {
+      doctor: { status: 200, body: JSON.stringify(answer), json: answer },
+    };
+  };
+
+  test("is said once, by config.env's line", async () => {
+    const result = await runDoctor({
+      config: healthyConfig([
+        "REGISTER_PROBE_KEY=please-change-this-to-random-value",
+      ]),
+      network: answering(serverAnswer([PROBE_KEY_REFUSED])),
+    });
+
+    expect(result.output).toContain(
+      "  ✗ REGISTER_PROBE_KEY in config.env is still the placeholder config.example.env ships, which everybody knows.",
+    );
+    expect(result.output).not.toContain("Global probe registration");
+    expect(result.output).toContain("1 thing to fix.");
+  });
+
+  test("is said by the server while config.env holds a value of its own, as after npm start with a server that runs with an empty one", async () => {
+    const result = await runDoctor({
+      argv: ["--after-start"],
+      network: answering(serverAnswer([PROBE_KEY_REFUSED])),
+    });
+
+    expect(result.output).toContain(
+      `  ✗ Global probe registration: ${PROBE_KEY_WORDS}`,
+    );
+  });
 });
 
 describe("the services", () => {
@@ -1190,6 +1286,18 @@ describe("the scale overlay's tiers", () => {
       "  ✗ TELEMETRY_WRITER_URL=http://telemetry-writer:3002 sends telemetry's ClickHouse inserts to telemetry-writer containers, and none runs: this Compose project has no telemetry-writer service, so logs, traces and metrics are not stored.",
       "  ✗ DATABASE_HOST=pgbouncer connects OneUptime to PostgreSQL through a pgbouncer container, and none runs: this Compose project has no pgbouncer service, so OneUptime cannot reach its database.",
     ]);
+  });
+
+  test("WORKER_QUEUES=-critical and no critical worker anywhere is something to fix, with the settings that keep one (#12914)", async () => {
+    const result = await runDoctor({
+      argv: ["--all"],
+      config: healthyConfig(["WORKER_QUEUES=-critical"]),
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "  ✗ WORKER_QUEUES=-critical leaves on-call paging and the probes' results to critical-worker containers, and none runs: this Compose project has no critical-worker service, so nothing pages the on-call, opens incidents from the probes' results or evaluates telemetry monitors.\n      Fix: Add COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml and COMPOSE_PROFILES=critical-worker to config.env, or empty WORKER_QUEUES, so the app and the workers work every queue. If the critical workers run on another server and share this one's Valkey, set ONEUPTIME_TIERS_ON_OTHER_HOSTS=critical-worker. Then run npm start.",
+    );
   });
 
   test("a tier named in ONEUPTIME_TIERS_ON_OTHER_HOSTS is not looked for here", async () => {
@@ -2168,7 +2276,7 @@ describe("when OneUptime is not ready at the ingress, asked inside the container
     }
   });
 
-  test("an app that runs with a key it refuses from everyone: said as a key it did not accept, and the datastores are checked", async () => {
+  test("an app that runs with a key it refuses from everyone: said, with how to give it one, and the datastores are checked", async () => {
     const result = await runDoctor({
       network: { ready: POSTGRES_NOT_CONNECTED },
       docker: {
@@ -2183,7 +2291,10 @@ describe("when OneUptime is not ready at the ingress, asked inside the container
     });
 
     expect(result.output).toContain(
-      "! OneUptime did not accept ONEUPTIME_SECRET from config.env, so it runs with another one and the doctor cannot ask it how it is.",
+      [
+        "! OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.",
+        "      Fix: Set ONEUPTIME_SECRET in config.env to a long random value (openssl rand -hex 32) and run npm start, so OneUptime runs with it.",
+      ].join("\n"),
     );
     expect(result.output).toContain(
       "• PostgreSQL accepts the DATABASE_PASSWORD in config.env",
@@ -2275,16 +2386,37 @@ describe("when OneUptime is not ready at the ingress, asked inside the container
     );
   });
 
-  test("a placeholder ONEUPTIME_SECRET: the app is not asked, and the datastores are", async () => {
+  /*
+   * config.env's key is for the request at the ingress alone
+   * (ClusterKeyGuard): the script inside the app's container holds back the
+   * key the container runs with when the app refuses it from every caller.
+   */
+  test("a placeholder ONEUPTIME_SECRET: the doctor never sends it, the app's script holds it back, and the datastores are asked", async () => {
+    const PLACEHOLDER = "please-change-this-to-random-value";
     const result = await runDoctor({
-      config: healthyConfig([
-        "ONEUPTIME_SECRET=please-change-this-to-random-value",
-      ]),
+      config: healthyConfig([`ONEUPTIME_SECRET=${PLACEHOLDER}`]),
       network: { ready: POSTGRES_NOT_CONNECTED },
-      docker: { exec: DATASTORES_ANSWER },
+      docker: {
+        exec: Object.assign({}, DATASTORES_ANSWER, {
+          app: {
+            status: 0,
+            stdout: `${APP_ANSWER_MARK}${JSON.stringify({ skipped: true })}\n`,
+            stderr: "",
+          },
+        }),
+      },
     });
 
-    expect(execsIn(result, "app")).toEqual([]);
+    expect(execsIn(result, "app")).toHaveLength(1);
+    for (const call of result.docker.calls) {
+      expect(call).not.toContain(PLACEHOLDER);
+    }
+    for (const entry of result.network.requests) {
+      expect(entry.headers.clusterkey).toBeUndefined();
+    }
+    expect(result.output).toContain(
+      "! OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships",
+    );
     expect(execsIn(result, "postgres")).toHaveLength(1);
   });
 
@@ -6546,6 +6678,7 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
   test.each([
     ["app", "APP_NODE_MAX_HEAP_MB"],
     ["worker", "WORKER_NODE_MAX_HEAP_MB"],
+    ["critical-worker", "CRITICAL_WORKER_NODE_MAX_HEAP_MB"],
     ["telemetry-writer", "TELEMETRY_WRITER_NODE_MAX_HEAP_MB"],
     ["probe-1", "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB"],
     ["probe-2", "GLOBAL_PROBE_2_NODE_MAX_HEAP_MB"],

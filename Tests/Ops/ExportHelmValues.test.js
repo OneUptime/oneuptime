@@ -393,6 +393,43 @@ describe("what the export carries", () => {
     );
   });
 
+  /*
+   * TLS with no CA, and whether PostgreSQL's certificate is checked, are the
+   * chart's own values (#12856): not extraEnv, which would give the pods
+   * DATABASE_SSL_REJECT_UNAUTHORIZED beside the chart's.
+   */
+  test("TLS to a PostgreSQL and a Valkey of your own goes to the chart's TLS values, the certificate check too", () => {
+    const result = exportHelmValues(
+      installedConfig({
+        DATABASE_HOST: "db.example.com",
+        DATABASE_SSL_ENABLED: "true",
+        DATABASE_SSL_REJECT_UNAUTHORIZED: "true",
+        VALKEY_HOST: "cache.example.com",
+        VALKEY_TLS_ENABLED: "true",
+      }),
+      TEMPLATE,
+    );
+
+    expect(result.values.externalPostgres.ssl).toEqual({
+      verify: true,
+      enabled: true,
+    });
+    expect(result.values.externalValkey.tls).toEqual({ enabled: true });
+    expect(result.values.extraEnv).toBeUndefined();
+
+    // Valkey's older name, where the new one is empty.
+    const older = exportHelmValues(
+      installedConfig({
+        VALKEY_HOST: "cache.example.com",
+        REDIS_TLS_ENABLED: "true",
+      }),
+      TEMPLATE,
+    );
+
+    expect(older.values.externalValkey.tls).toEqual({ enabled: true });
+    expect(reasonFor(older, "REDIS_TLS_ENABLED")).toBeUndefined();
+  });
+
   test("the scale overlay's PgBouncer turns on the chart's, in front of the database behind it", () => {
     const own = exportHelmValues(
       installedConfig({ DATABASE_HOST: "pgbouncer", DATABASE_PORT: "6432" }),
@@ -655,6 +692,7 @@ const OWN_VALUES = {
   GLOBAL_PROBE_1_LOG_LEVEL: "ERROR",
   GLOBAL_RUNNER_LOG_LEVEL: "DEBUG",
   WORKER_LOG_LEVEL: "ERROR",
+  CRITICAL_WORKER_LOG_LEVEL: "ERROR",
   TELEMETRY_WRITER_LOG_LEVEL: "ERROR",
   LOG_FORMAT: "json",
   GLOBAL_EMAIL_SERVER_TYPE: "mailgun",
@@ -802,6 +840,10 @@ const WHERE = {
     workload: "global-runner",
   },
   WORKER_NODE_MAX_HEAP_MB: { env: "NODE_MAX_HEAP_MB", workload: "worker" },
+  CRITICAL_WORKER_NODE_MAX_HEAP_MB: {
+    env: "NODE_MAX_HEAP_MB",
+    workload: "critical-worker",
+  },
   TELEMETRY_WRITER_NODE_MAX_HEAP_MB: {
     env: "NODE_MAX_HEAP_MB",
     workload: "telemetry-writer",
@@ -885,6 +927,7 @@ const WHERE = {
   GLOBAL_PROBE_1_LOG_LEVEL: { env: "LOG_LEVEL", workload: "probe-one" },
   GLOBAL_RUNNER_LOG_LEVEL: { env: "LOG_LEVEL", workload: "global-runner" },
   WORKER_LOG_LEVEL: { env: "LOG_LEVEL", workload: "worker" },
+  CRITICAL_WORKER_LOG_LEVEL: { env: "LOG_LEVEL", workload: "critical-worker" },
   TELEMETRY_WRITER_LOG_LEVEL: {
     env: "LOG_LEVEL",
     workload: "telemetry-writer",
@@ -916,6 +959,7 @@ const RENDER_EVERY_SERVICE = {
   pgbouncer: { enabled: true },
   testServer: { enabled: true },
   worker: { enabled: true },
+  criticalWorker: { enabled: true },
   telemetryWriter: { enabled: true },
 };
 

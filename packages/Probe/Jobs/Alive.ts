@@ -1,6 +1,11 @@
-import { PROBE_HOST_IP_ADDRESSES, PROBE_INGEST_URL } from "../Config";
+import {
+  ONEUPTIME_BASE_URL,
+  PROBE_HOST_IP_ADDRESSES,
+  PROBE_INGEST_URL,
+} from "../Config";
 import Register from "../Services/Register";
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
+import ProbeSelfMonitoring from "../Utils/ProbeSelfMonitoring";
 import ProbeCronJitter, {
   PROBE_CRON_JITTER_1M_MAX_MS,
 } from "../Utils/ProbeCronJitter";
@@ -136,6 +141,14 @@ export async function checkAliveAndReport(): Promise<void> {
        * admin raised for the global probes, or LOG_LEVEL.
        */
       applyRaisedLogLevel(readRaisedLogLevelFromAnswer(result.data));
+      /*
+       * Whether to send this probe's own telemetry to the project that
+       * watches OneUptime, as the server says now (#12833).
+       */
+      ProbeSelfMonitoring.applyAliveAnswer({
+        answer: result.data,
+        baseUrl: ONEUPTIME_BASE_URL.toString(),
+      });
       ProbeReadiness.markAliveSuccess();
       logger.debug("Probe update sent to server successfully.");
     } else {

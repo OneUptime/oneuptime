@@ -15,6 +15,9 @@ import { JSONObject } from "Common/Types/JSON";
 import API from "Common/Utils/API";
 import LocalCache from "Common/Server/Infrastructure/LocalCache";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry from "Common/Server/Utils/Telemetry";
+import { toSelfMonitoringProbeAnswer } from "Common/Types/SelfMonitoring/SelfMonitoring";
+import type { SpyInstance } from "jest-mock";
 import Register from "../../Services/Register";
 import * as NetworkInterfaces from "../../Utils/PacketCapture/NetworkInterfaces";
 import ProbeCapabilityCheck from "../../Utils/ProbeCapabilityCheck";
@@ -422,5 +425,68 @@ describe("checkAliveAndReport — per-replica self-diagnostics (#12026)", () => 
     const calls: Array<PostCall> = postCalls();
     expect(calls).toHaveLength(1);
     expect(calls[0]!.body).not.toHaveProperty(PROBE_REPLICA_DIAGNOSTICS_FIELD);
+  });
+});
+
+/*
+ * While a master admin has Monitor This OneUptime on (#12833), a global
+ * probe's /alive answer holds the key to send its own telemetry with, and
+ * the probe sends it to OneUptime's OTLP endpoint at the address it reaches
+ * OneUptime at; an answer without it stops it. A heartbeat that fails
+ * changes nothing.
+ */
+describe("checkAliveAndReport — the probe's own telemetry (#12833)", () => {
+  beforeEach(() => {
+    LocalCache.setString(
+      "PROBE",
+      "PROBE_ID",
+      "11111111-2222-3333-4444-555555555555",
+    );
+  });
+
+  test("an answer with the key sends to /otlp at ONEUPTIME_URL; one without it stops", async () => {
+    const applySpy: SpyInstance<typeof Telemetry.applySelfMonitoring> = jest
+      .spyOn(Telemetry, "applySelfMonitoring")
+      .mockResolvedValue(undefined);
+
+    postSpy.mockResolvedValueOnce({
+      isSuccess: (): boolean => {
+        return true;
+      },
+      data: toSelfMonitoringProbeAnswer("the-key"),
+    } as never);
+
+    await checkAliveAndReport();
+    await checkAliveAndReport();
+
+    expect(applySpy.mock.calls).toEqual([
+      [
+        {
+          endpoint: "https://oneuptime.example.com/otlp",
+          ingestionKey: "the-key",
+        },
+      ],
+      [null],
+    ]);
+  });
+
+  test("a heartbeat that fails changes nothing", async () => {
+    const applySpy: SpyInstance<typeof Telemetry.applySelfMonitoring> = jest
+      .spyOn(Telemetry, "applySelfMonitoring")
+      .mockResolvedValue(undefined);
+    jest.spyOn(logger, "error").mockImplementation(() => {});
+
+    postSpy.mockResolvedValueOnce({
+      isSuccess: (): boolean => {
+        return false;
+      },
+      statusCode: 502,
+    } as never);
+    await checkAliveAndReport();
+
+    postSpy.mockRejectedValueOnce(new Error("ingest unreachable") as never);
+    await expect(checkAliveAndReport()).rejects.toThrow("ingest unreachable");
+
+    expect(applySpy).not.toHaveBeenCalled();
   });
 });

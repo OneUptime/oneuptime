@@ -263,6 +263,13 @@ import "./Jobs/PushNotification/CheckExpoPushReceipts";
  * can link a Telegram account.
  */
 import "./Jobs/Telegram/PollUpdates";
+
+/*
+ * The server's own credentials - its Twilio account, mail provider,
+ * WhatsApp and Telegram - checked once a day without sending (#12949).
+ * Without it, a revoked token reads "Working" until a page fails.
+ */
+import "./Jobs/ServerSending/CheckServerCredentials";
 import "./Jobs/Workflow/TimeoutJobs";
 
 /*
@@ -278,6 +285,14 @@ import "./Jobs/Runbook/TimeoutStuckExecutions";
  * many Workers run it.
  */
 import "./Jobs/Runbook/StartScheduledRuns";
+
+/*
+ * Queues again, every five minutes, a run left Scheduled whose job in the
+ * Runbook queue was lost - Valkey restarted and kept nothing - and fails one
+ * lost too often or for a day, so no run holds its runbook's schedule up for
+ * good. A run whose job still waits is left alone.
+ */
+import "./Jobs/Runbook/RequeueLostScheduledRuns";
 
 /*
  * Status page subscriber notifications are sent inside a single queue job

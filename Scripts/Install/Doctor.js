@@ -688,8 +688,9 @@ const configFindings = (settings, interfaces) => {
 
   // What npm start gives a value of its own on any start.
   const placeholders = GENERATED_SECRETS.filter(isPlaceholder);
+  const decisions = datastorePasswordDecisions(settings);
 
-  for (const decision of datastorePasswordDecisions(settings)) {
+  for (const decision of decisions) {
     if (decision.decision === "generate") {
       for (const name of decision.entry.passwordSettings) {
         if (isPlaceholder(name) && placeholders.indexOf(name) === -1) {
@@ -699,12 +700,50 @@ const configFindings = (settings, interfaces) => {
     }
   }
 
+  /*
+   * The OneUptime Health findings the server says of the same settings
+   * (#12774), said here in place of them (withoutFindingsSaid): the
+   * datastore passwords' only while every one the server names is said
+   * here, which a password for a datastore OneUptime does not run is not.
+   */
+  const covers = [];
+  /*
+   * The server's finding of each of these secrets. A name here is a key
+   * alone: the doctor reads ONEUPTIME_SECRET's value once, where it presents
+   * it (ClusterKeyGuard).
+   */
+  const findingOfSecret = {
+    REGISTER_PROBE_KEY: "shipped-probe-key",
+    ONEUPTIME_SECRET: "shipped-cluster-key",
+  };
+
+  for (const name of Object.keys(findingOfSecret)) {
+    if (placeholders.indexOf(name) !== -1) {
+      covers.push(findingOfSecret[name]);
+    }
+  }
+
+  if (
+    (isPlaceholder("DATABASE_PASSWORD") ||
+      decisions.some((decision) => {
+        return decision.decision === "generate";
+      })) &&
+    !decisions.some((decision) => {
+      return decision.decision === "external";
+    })
+  ) {
+    covers.push("shipped-datastore-password");
+  }
+
   if (placeholders.length > 0) {
     findings.push(
-      finding(
-        "fix",
-        `${placeholders.join(", ")} in ${CONFIG_FILE} ${placeholders.length === 1 ? "is" : "are"} still the placeholder config.example.env ships, which everybody knows.`,
-        "Run npm start: it gives each its own random value and restarts OneUptime with it.",
+      Object.assign(
+        finding(
+          "fix",
+          `${placeholders.join(", ")} in ${CONFIG_FILE} ${placeholders.length === 1 ? "is" : "are"} still the placeholder config.example.env ships, which everybody knows.`,
+          "Run npm start: it gives each its own random value and restarts OneUptime with it.",
+        ),
+        { covers: covers },
       ),
     );
   }
@@ -716,10 +755,13 @@ const configFindings = (settings, interfaces) => {
    */
   if (isPlaceholder("DATABASE_PASSWORD")) {
     findings.push(
-      finding(
-        "warn",
-        `DATABASE_PASSWORD in ${CONFIG_FILE} is still the placeholder config.example.env ships, which everybody knows.`,
-        `Change it in PostgreSQL and in ${CONFIG_FILE} together: ${DOCS_URL}#change-the-database-password`,
+      Object.assign(
+        finding(
+          "warn",
+          `DATABASE_PASSWORD in ${CONFIG_FILE} is still the placeholder config.example.env ships, which everybody knows.`,
+          `Change it in PostgreSQL and in ${CONFIG_FILE} together: ${DOCS_URL}#change-the-database-password`,
+        ),
+        { covers: covers },
       ),
     );
   }
@@ -1732,6 +1774,20 @@ const serverFindings = (response, publicUrl) => {
         "warn",
         `OneUptime did not accept ONEUPTIME_SECRET from ${CONFIG_FILE}, so it runs with another one and the doctor cannot ask it how it is.`,
         `Run npm start, so OneUptime runs with the settings in ${CONFIG_FILE}.`,
+      ),
+    ];
+  }
+
+  /*
+   * Asked inside the app's container: it runs with a key it refuses from
+   * every caller, which the script there held back (DoctorInAppContainer.js).
+   */
+  if (response.skipped) {
+    return [
+      finding(
+        "warn",
+        "OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.",
+        `Set ONEUPTIME_SECRET in ${CONFIG_FILE} to a long random value (openssl rand -hex 32) and run npm start, so OneUptime runs with it.`,
       ),
     ];
   }
@@ -2869,14 +2925,13 @@ const run = async (options) => {
      * Not ready at the ingress, or no ingress to answer: the app's own
      * diagnosis, asked inside its container with the key it runs with,
      * which never leaves it; and each datastore's, asked inside theirs,
-     * when the app cannot give it (DoctorInContainers.js, #12808).
+     * when the app cannot give it (DoctorInContainers.js, #12808). The
+     * script in the container holds back a key the app refuses from every
+     * caller itself: config.env's key is for the request above alone
+     * (ClusterKeyGuard).
      */
     const inside =
-      runningServices.indexOf(APP_SERVICE) !== -1 &&
-      secret &&
-      !isPlaceholderValue(secret)
-        ? askTheApp(runInCwd, DOCTOR_PATH)
-        : null;
+      runningServices.indexOf(APP_SERVICE) !== -1 ? askTheApp(runInCwd) : null;
 
     if (inside && inside.status === 200 && inside.json) {
       add(serverFindings(inside, publicUrl));
@@ -2884,9 +2939,7 @@ const run = async (options) => {
     } else {
       if (inside && (inside.skipped || inside.status === 404)) {
         // It runs with a key it refuses from everyone, or has no doctor's endpoint.
-        add(
-          serverFindings(inside.skipped ? { status: 401 } : inside, publicUrl),
-        );
+        add(serverFindings(inside, publicUrl));
       }
 
       add(

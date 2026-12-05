@@ -134,6 +134,10 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.SETTINGS_INGESTION_BUDGETS]: new Route(
     `/admin/settings/ingestion-budgets`,
   ),
+  // Monitor This OneUptime (#12833).
+  [PageMap.SETTINGS_SELF_MONITORING]: new Route(
+    `/admin/settings/monitor-this-oneuptime`,
+  ),
 
   [PageMap.SEND_EMAIL]: new Route(`/admin/send-email`),
 

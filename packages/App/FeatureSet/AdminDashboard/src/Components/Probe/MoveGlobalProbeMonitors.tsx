@@ -67,7 +67,7 @@ export const MOVE_GLOBAL_PROBE_MONITORS_COPY: {
 } = {
   title: "Move Monitors",
   description:
-    "Every monitor that {{probe}} checks, in every project, is checked by the global probe you pick instead. Use it when a probe came back under a new key: move its monitors to the new probe, then delete the old one.",
+    "Every monitor that {{probe}} checks, in every project, is checked by the global probe you pick instead. Use it when a probe came back under a new key.",
   field: "Move To",
   fieldDescription:
     "The global probe that checks these monitors from now on. Probes that are reporting are listed first.",

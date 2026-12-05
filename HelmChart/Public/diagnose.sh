@@ -2147,18 +2147,47 @@ queue_jobs_run_by() {
   fi
 }
 
+# Whether the critical worker pods take this queue's jobs (#12914): it is
+# one of the critical queues, and the pod's WORKER_QUEUES leaves it to them
+# ("-critical", or a "-" before the queue's name), as the chart sets it on
+# the app and worker pods while criticalWorker runs (QueueWait's
+# getQueueJobsRunByOf).
+critical_workers_take() {
+  local pod="$1" queue="$2" setting="" name=""
+  if [ -z "$pod" ]; then
+    return 1
+  fi
+  case "$queue" in
+    WorkerCritical|MonitorIngest|TelemetryMonitorEvaluation|RecordCreatedFollowUp) ;;
+    *) return 1 ;;
+  esac
+  name=$(printf '%s' "$queue" | tr '[:upper:]' '[:lower:]')
+  setting=$(kc_exec "$pod" printenv WORKER_QUEUES 2>/dev/null | tr -d ' \r' | tr '[:upper:]' '[:lower:]')
+  case ",$setting," in
+    *,-critical,*|*,-"$name",*) return 0 ;;
+  esac
+  return 1
+}
+
 # A queue with 1000 jobs or more waiting. OneUptime's own checks, above,
 # judge every queue by how long its oldest job has waited, with the fix for
 # this install (QueueBacklog, #12931): when they answered, the depth is
 # only listed, so both name the same queues in the same words. When they
 # could not be asked, the count is all there is, with their fix: never
-# worker.replicaCount while the app pods run the jobs.
+# worker.replicaCount while the app pods run the jobs, and the critical
+# workers' values for a queue left to them (#12914).
 report_queue_depth() {
   local key="$1" depth="$2" pod="${3:-}" fix=""
   if [ "$SERVER_FINDINGS_ANSWERED" = "true" ]; then
     return
   fi
   if [ -n "$depth" ] && [ "$depth" -ge 1000 ] 2>/dev/null; then
+    local queue="${key#bull:}"
+    queue="${queue%:wait}"
+    if critical_workers_take "$pod" "$queue"; then
+      add_finding "WARN" "worker" "Queue $key has $depth jobs waiting" "Let more critical workers run: raise criticalWorker.keda.maxReplicas with KEDA, or criticalWorker.replicaCount."
+      return
+    fi
     case "$(queue_jobs_run_by "$pod")" in
       workers)
         fix="Let more workers run: raise worker.keda.maxReplicas with KEDA, or worker.replicaCount."
@@ -2231,6 +2260,59 @@ volume_from_kubelet() {
   KUBELET_VOLUME="$volumes (from the kubelet of $node: df could not run in $pod)"
 }
 
+# A claim that names no StorageClass takes the cluster's default one, and
+# with no class the default it never binds (#12866). claim_waits_for_default
+# says whether the claim $1 is one of those, and the cluster's classes, read
+# once, give CLASS_WAIT_WHY and CLASS_WAIT_FIX for its finding. A claim of
+# the empty class ("", which a storageClass of "-" asks for) binds only to a
+# volume made for it, so it is not one. StorageClasses are the cluster's, so
+# a kubeconfig of one namespace usually may not list them: that is said, not
+# counted as a check that could not run, and the claim gets the finding of
+# any claim that is Pending.
+CLASS_WAIT_READ=""
+CLASS_WAIT_WHY=""
+CLASS_WAIT_FIX=""
+
+read_default_class() {
+  [ -z "$CLASS_WAIT_READ" ] || return 0
+  CLASS_WAIT_READ=yes
+  local classes
+  if ! classes=$(kube get storageclass \
+      -o jsonpath='{range .items[*]}{.metadata.name}|{.metadata.annotations.storageclass\.kubernetes\.io/is-default-class}|{.metadata.annotations.storageclass\.beta\.kubernetes\.io/is-default-class}{"\n"}{end}' \
+      2>"$KUBE_ERR_FILE"); then
+    info "The cluster's StorageClasses were not read: $(kube_error)"
+    return 0
+  fi
+  local name ga beta names="" count=0
+  while IFS='|' read -r name ga beta; do
+    [ -n "$name" ] || continue
+    if [ "$ga" = "true" ] || [ "$beta" = "true" ]; then
+      return 0
+    fi
+    names="${names:+$names, }$name"
+    count=$((count + 1))
+  done <<< "$classes"
+  if [ "$count" -eq 0 ]; then
+    CLASS_WAIT_WHY="and the cluster has none, so nothing makes a volume for it"
+    CLASS_WAIT_FIX="Install a storage provisioner that makes a default StorageClass (your platform's CSI driver; on a single node, local-path-provisioner): Kubernetes gives that class to the claims that wait, and they bind. Or make a PersistentVolume with no class for each claim yourself."
+    return 0
+  fi
+  local pick="<name>"
+  if [ "$count" -eq 1 ]; then
+    pick="$names"
+  fi
+  CLASS_WAIT_WHY="so it waits for the cluster's default one, and none of the cluster's classes ($names) is the default"
+  CLASS_WAIT_FIX="Make one the default, and Kubernetes gives it to the claims that wait: $(kubectl_words) patch storageclass $pick -p '{\"metadata\":{\"annotations\":{\"storageclass.kubernetes.io/is-default-class\":\"true\"}}}'. Or set global.storageClass: $pick in values.yaml and install again: a claim keeps the class it was made with, so after helm uninstall delete the claims that are Pending."
+}
+
+claim_waits_for_default() {
+  case "$(kc get pvc "$1" -o jsonpath='{.spec}' 2>/dev/null)" in
+    *'"storageClassName":'*) return 1 ;;
+  esac
+  read_default_class
+  [ -n "$CLASS_WAIT_WHY" ]
+}
+
 check_storage() {
   section "Storage / PVCs"
   local pvcs
@@ -2253,11 +2335,18 @@ check_storage() {
   echo "$pvcs" | sed 's/^/    /'
 
   # A claim that never bound: the pod that mounts it cannot start.
-  local claims claim claim_phase claim_event
-  claims=$(kc get pvc -o jsonpath='{range .items[*]}{.metadata.name}|{.status.phase}{"\n"}{end}' 2>/dev/null)
-  while IFS='|' read -r claim claim_phase; do
+  local claims claim claim_phase claim_class claim_event
+  claims=$(kc get pvc -o jsonpath='{range .items[*]}{.metadata.name}|{.status.phase}|{.spec.storageClassName}{"\n"}{end}' 2>/dev/null)
+  while IFS='|' read -r claim claim_phase claim_class; do
     [ "$claim_phase" = "Pending" ] || continue
     claim_event=$(latest_event PersistentVolumeClaim "$claim")
+    if [ -z "$claim_class" ] && claim_waits_for_default "$claim"; then
+      crit "PVC $claim is Pending: it names no StorageClass, $CLASS_WAIT_WHY"
+      add_finding "CRIT" "storage" \
+        "PersistentVolumeClaim $claim is Pending, and so is the pod that mounts it: it names no StorageClass, $CLASS_WAIT_WHY" \
+        "$CLASS_WAIT_FIX"
+      continue
+    fi
     crit "PVC $claim is Pending${claim_event:+: $claim_event}"
     add_finding "CRIT" "storage" \
       "PersistentVolumeClaim $claim is Pending${claim_event:+: $claim_event}" \
@@ -2359,7 +2448,7 @@ check_logs() {
     not_allowed "read pod logs"
     return
   fi
-  local components="app worker telemetry-writer ingest probe global-runner home"
+  local components="app worker critical-worker telemetry-writer ingest probe global-runner home"
   for comp in $components; do
     local pod
     pod=$(first_ready_pod "app=${RELEASE}-${comp}")
@@ -2899,6 +2988,12 @@ SERVER_FINDINGS_SCRIPT='
 const port = process.env.PORT || "3002";
 const clean = (text) => String(text || "").replace(/[|\s]+/g, " ").trim();
 /*
+ * "1" when this script has said what the chart found in your values itself,
+ * from the ConfigMap they are rendered into (check_chart_findings, #12860):
+ * the copy the app reads from the same ConfigMap is then left out.
+ */
+const chartFindingsSaid = process.argv[1] === "1";
+/*
  * The rule of EnvironmentConfig.isShippedSecretValue, which this pod cannot
  * import: unset or blank, "secret", or a "please-change-this" placeholder.
  * The app refuses such a key from every caller. Common runs both over the
@@ -2933,6 +3028,9 @@ if (!isShippedSecretValue(secret)) {
       const answer = await response.json();
       for (const finding of answer.findings || []) {
         if (finding.level !== "fix" && finding.level !== "warn") {
+          continue;
+        }
+        if (chartFindingsSaid && String(finding.id || "").indexOf("chart-configuration-") === 0) {
           continue;
         }
         console.log([finding.level, clean(finding.title), clean(finding.sentence), clean(finding.fixSentence)].join("|"));
@@ -3152,7 +3250,7 @@ check_server_findings() {
   fi
 
   local output status=0
-  output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT") || status=$?
+  output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT" "$CHART_FINDINGS_SAID") || status=$?
   if [ "$status" -eq 124 ]; then
     # Stopped: said as the app not answering, never as no node to run.
     output="${output:+$output
@@ -3181,6 +3279,64 @@ check_server_findings() {
 # Why check_server_findings could not run node in the app pod, so the
 # address check, which runs node there too, does not say so twice.
 APP_EXEC_ERROR=""
+
+# ---------------------------------------------------------------------------
+# 10b. What the chart found wrong with your values (#12860)
+#
+# The warnings helm install and helm upgrade print once, at the end of their
+# output (NOTES.txt): they scroll away in a CI log, and Argo CD, which renders
+# the chart with helm template, never shows them. The chart also renders them
+# into the ConfigMap <release>-chart-findings, findings.txt one line a
+# finding: SEVERITY|ID|WHAT IS WRONG|FIX. Read with kubectl alone, before
+# OneUptime's own checks, so they are said when no app pod runs too; the app
+# reads the same ConfigMap, and its copy is then left out.
+# ---------------------------------------------------------------------------
+
+# 1 once the chart's findings were read here, for check_server_findings.
+CHART_FINDINGS_SAID=0
+
+# Turns findings.txt's lines into findings: fix is CRIT, warn is WARN.
+report_chart_findings() {
+  local output="$1"
+  local line level sentence fix found=0
+
+  while IFS= read -r line; do
+    case "$line" in
+      fix\|*|warn\|*)
+        level="${line%%|*}"; line="${line#*|}"
+        line="${line#*|}"
+        sentence="${line%%|*}"
+        fix="${line#*|}"
+        found=$((found+1))
+        if [ "$level" = "fix" ]; then
+          crit "$sentence"
+          add_finding "CRIT" "Helm chart" "$sentence" "${fix:-Change it in your Helm values and run helm upgrade.}"
+        else
+          warn "$sentence"
+          add_finding "WARN" "Helm chart" "$sentence" "${fix:-Change it in your Helm values and run helm upgrade.}"
+        fi
+        ;;
+    esac
+  done <<EOF
+$output
+EOF
+
+  if [ "$found" -eq 0 ]; then
+    ok "The chart found nothing wrong with your values when it last rendered them"
+  fi
+}
+
+check_chart_findings() {
+  section "What the chart found in your values"
+  local output
+  if ! output=$(kc get configmap "${RELEASE}-chart-findings" -o 'jsonpath={.data.findings\.txt}' 2>/dev/null); then
+    info "No ${RELEASE}-chart-findings ConfigMap could be read: the chart is from before it (the next helm upgrade adds it), or you may not read ConfigMaps in ${NAMESPACE}."
+    return
+  fi
+  CHART_FINDINGS_SAID=1
+
+  report_chart_findings "$output"
+}
 
 # ---------------------------------------------------------------------------
 # 11. The address people open, and its certificate (#7051)
@@ -3681,6 +3837,7 @@ discover
 check_pod_health
 check_encryption_secret_logs
 check_rollout
+check_chart_findings
 check_server_findings
 check_external_address
 check_images

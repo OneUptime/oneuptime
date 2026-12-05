@@ -107,6 +107,16 @@ settings it changed and who saved them, never their values. A problem that
 began within 2 hours after an upgrade, a settings change or a migration run
 is shown with it, on the History and at the top of **OneUptime Health**.
 
+Before those, it prints what the chart found wrong with your values when it
+last rendered them: the warnings `helm install` and `helm upgrade` print at the
+end of their output (ACTION REQUIRED, WARNING, IGNORED VALUES, DEPRECATED and
+the notes worth a look), which scroll away in a CI log and which Argo CD never
+shows. The chart renders them into the ConfigMap `<release>-chart-findings`,
+which the script reads with `kubectl` alone, so it prints them when no app pod
+runs too. The app reads the same ConfigMap, and **OneUptime Health** lists each
+of them with its fix. `kubectl get configmap <release>-chart-findings -o yaml`
+shows them too.
+
 When `encryptionSecret` is not the key the database was encrypted with - after
 a reinstall that made a new `<release>-secrets` Secret, for example - the app,
 the workers and the migrate Job stop at start, so nothing is written with the
@@ -136,9 +146,9 @@ The script is **read-only** — it only runs `SELECT` queries and
 
 ## Pods that wait for PostgreSQL, Valkey or ClickHouse
 
-As it starts, each app, worker, telemetry-writer and ingest pod connects to
-PostgreSQL, Valkey and ClickHouse. It waits for each one until it answers, so
-Kubernetes does not restart it: `/status/live` answers, and `/status/ready`
+As it starts, each app, worker, critical-worker, telemetry-writer and ingest
+pod connects to PostgreSQL, Valkey and ClickHouse. It waits for each one until
+it answers, so Kubernetes does not restart it: `/status/live` answers, and `/status/ready`
 answers 503 with the one it waits for and why. Its log says the same each time
 it tries again, after 5, 10 and 20 seconds, then every 30 seconds:
 
@@ -338,6 +348,12 @@ the script read their conditions (`nodes`: get, list), or read how full a
 crashed database's volume is from its node (`nodes/proxy`: get). Without
 them it says so in a line and goes on; they are not counted under COULD NOT
 CHECK.
+
+StorageClasses are the cluster's too. The script lists them
+(`storageclasses`: list) only for a claim that is Pending and names no class,
+to say whether the cluster has the default class the claim waits for.
+Without that it says so in a line, and the claim's finding gives the usual
+causes.
 
 `helm list`, which the chart line asks, reads the release from its Secrets,
 and this Role does not let anyone list Secrets. Without that, the line says

@@ -91,9 +91,14 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       }
     }
 
-    // Initialize telemetry
+    /*
+     * Initialize telemetry. A global probe may send its own to the project
+     * that watches OneUptime, while a master admin has that on: its /alive
+     * answer says so (Utils/ProbeSelfMonitoring, #12833).
+     */
     Telemetry.init({
       serviceName: APP_NAME,
+      selfMonitoring: true,
     });
 
     // Initialize profiling (opt-in via ENABLE_PROFILING env var)

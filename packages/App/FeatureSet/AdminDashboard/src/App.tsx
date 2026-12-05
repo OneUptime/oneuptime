@@ -34,6 +34,7 @@ import SettingsGlobalSSOView from "./Pages/Settings/GlobalSSO/View";
 import SettingsGlobalOIDCView from "./Pages/Settings/GlobalOIDC/View";
 import SettingsDataRetention from "./Pages/Settings/DataRetention/Index";
 import SettingsIngestionBudgets from "./Pages/Settings/IngestionBudgets/Index";
+import SettingsSelfMonitoring from "./Pages/Settings/SelfMonitoring/Index";
 import SettingsCallSMS from "./Pages/Settings/CallSMS/Index";
 import SettingsWhatsApp from "./Pages/Settings/WhatsApp/Index";
 import SettingsTelegram from "./Pages/Settings/Telegram/Index";
@@ -457,6 +458,11 @@ const App: () => JSX.Element = () => {
         <PageRoute
           path={RouteMap[PageMap.SETTINGS_INGESTION_BUDGETS]?.toString() || ""}
           element={<SettingsIngestionBudgets />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.SETTINGS_SELF_MONITORING]?.toString() || ""}
+          element={<SettingsSelfMonitoring />}
         />
 
         {/*

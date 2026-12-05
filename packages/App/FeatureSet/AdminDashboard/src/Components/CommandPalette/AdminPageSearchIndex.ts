@@ -538,6 +538,22 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     iconColor: "slate",
     keywords: ["master api key", "admin api", "token", "api key"],
   },
+  {
+    id: "admin-settings-self-monitoring",
+    page: PageMap.SETTINGS_SELF_MONITORING,
+    title: "Monitor This OneUptime",
+    category: "Settings",
+    breadcrumb: ["Settings", "Server"],
+    icon: IconProp.Heartbeat,
+    iconColor: "slate",
+    keywords: [
+      "self monitoring",
+      "own telemetry",
+      "opentelemetry",
+      "otlp",
+      "watch oneuptime",
+    ],
+  },
 ];
 
 function formatFallbackEnterpriseTitle(pagePath: string): string {

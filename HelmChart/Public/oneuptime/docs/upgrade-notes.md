@@ -88,6 +88,22 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   ([Configuration](configuration.md#clickhouse-disk)); on an existing one they
   change nothing: use the page.
 
+- **Unreleased (after 18.3.0)** — **From `scale: medium` up, and with
+  `profiles/production.yaml`, paging runs on pods of its own.** The upgrade
+  adds the Deployment `<release>-critical-worker`, two pods at least, which
+  take on-call paging and escalations, the probes' results, the telemetry
+  monitors' evaluations and new incidents' and alerts' follow-ups, with a
+  PodDisruptionBudget, an HPA or, with `keda.enabled`, a KEDA `ScaledObject`
+  on those queues' own backlog. The `app` and `worker`
+  pods get `WORKER_QUEUES=-critical` and leave those queues to them, so a
+  flood of telemetry no longer delays a page. Make room for the new pods (the
+  install notes' sizing report counts them), or set
+  `criticalWorker.enabled: false` to keep everything on the workers. `small`,
+  and installs with no profile, are unchanged. The workers' KEDA trigger now
+  counts every queue they take jobs from, where it counted eight of the
+  thirteen, so KEDA may run more workers while the others' queues wait. See
+  [Critical worker tier](configuration.md#critical-worker-tier).
+
 - **Unreleased (after 18.3.0)** — **Session replay is off unless you turn it
   on.** The chart had no session replay values, so a Helm install ran with
   replay on, while Docker Compose ships it off. Both are off now: recordings
@@ -165,6 +181,23 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   `redis`, and PgBouncer in front of your PostgreSQL without its `password`
   or `existingSecret`, whose pods waited for ever for a password no Secret
   held. See [Databases](databases.md).
+
+- **Unreleased (after 18.3.0)** — **TLS to a database of yours is on whenever
+  `enabled` says so.** With `externalPostgres.ssl.enabled`,
+  `externalClickhouse.tls.enabled` or `externalValkey.tls.enabled` and no CA,
+  OneUptime used to connect in plaintext; it now connects over TLS and checks
+  the certificate against the public CAs Node.js trusts. **If your provider's
+  CA is a private one, as Amazon RDS's and Cloud SQL's are, give it** (`ca`, or
+  the new `existingSecret`) before you upgrade, or OneUptime will not connect
+  (to PostgreSQL, `ssl.verify: false` connects without checking).
+  ClickHouse with `tls.enabled` now uses HTTPS even with `isHostHttps: false`,
+  so `externalClickhouse.port` must be its HTTPS port. With a CA, PostgreSQL's
+  certificate is still not checked unless you set the new
+  `externalPostgres.ssl.verify: true`, which PgBouncer follows with
+  `verify-full`; `helm install` and OneUptime Health warn until you do. A
+  PostgreSQL `host` that is an IP address now has its certificate checked for
+  that address, where it was checked for the name `localhost`. See
+  [TLS to a database of yours](databases.md#tls-to-a-database-of-yours).
 
 - **Unreleased (after 18.3.0)** — **With Argo CD, set `gitops: argocd`.**
   Argo CD renders the chart with `helm template`, which cannot read the keys

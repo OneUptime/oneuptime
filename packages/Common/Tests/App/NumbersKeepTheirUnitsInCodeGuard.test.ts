@@ -110,6 +110,10 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
   "packages/Common/Server/Infrastructure/DatastoreWait.ts": SERVER_LOG,
   // That a pod which started without ClickHouse waits for it, and when it connected (#12925).
   "packages/Common/Server/Infrastructure/ClickhouseReconnect.ts": SERVER_LOG,
+  // That a datastore did not tell its time in time, so OneUptime Health does not compare its clock (#12781).
+  "packages/Common/Server/Utils/InstanceHealth/ClockReadings.ts": SERVER_LOG,
+  // Why a process could not read or write the other processes' views in Valkey, at debug level (#12763).
+  "packages/Common/Server/Utils/InstanceHealth/ProcessRegistry.ts": SERVER_LOG,
   // The queue jobs a shutdown waits for, or leaves to run again (#12921).
   "packages/Common/Server/Infrastructure/QueueJobsRunning.ts": SERVER_LOG,
   // How long each step of a shutdown took, and what it cut short (#12921).
@@ -127,6 +131,8 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
   "packages/Common/Server/Utils/Workspace/WorkspaceRuleOwnersOnCreate.ts":
     SERVER_LOG,
   "packages/Common/Server/Utils/Telemetry/SpanExportQueue.ts": SERVER_LOG,
+  // Why OneUptime could not send its own metrics to the project that watches it, said at most once every 10 minutes (#12833).
+  "packages/Common/Server/Utils/Telemetry/SelfMonitoringExport.ts": SERVER_LOG,
   // The alarm an App replica logs while it refuses most probe work, grepped as written.
   "packages/Common/Server/Utils/Probe/ProbeSchedulingRefusalAlarm.ts":
     SERVER_LOG,

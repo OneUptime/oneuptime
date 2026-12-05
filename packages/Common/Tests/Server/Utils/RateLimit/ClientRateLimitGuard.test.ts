@@ -61,6 +61,12 @@ const COUNTERS_NOT_KEYED_ON_A_CLIENT: Record<string, string> = {
     "telemetry writes shed per minute, for the instance's health",
   "packages/Common/Server/Utils/SessionReplay/SessionReplayHealthCounters.ts":
     "session replay refusals per project and reason, for its health page",
+  "packages/Common/Server/Utils/Realtime/RealtimeConnectionErrors.ts":
+    "the live updates connections every App server refused, per five-minute window and why, for the doctor (#12776): what was refused, never who connected",
+  "packages/Common/Server/Utils/InstanceHealth/QueueJobFailures.ts":
+    "the background jobs that failed for good, per queue, job name and minute, for OneUptime Health (#12932): which job failed, never who added it",
+  "packages/Common/Server/Utils/InstanceHealth/ScheduledJobRuns.ts":
+    "each scheduled job's runs skipped or failed in a row, for OneUptime Health (#12929): a job's own runs, never a client",
   "packages/App/FeatureSet/Telemetry/Utils/SessionReplayRateLimiter.ts":
     "session replay chunks and bytes per project and application",
   "packages/App/FeatureSet/Telemetry/Utils/IncomingRequestPendingStore.ts":
@@ -115,6 +121,8 @@ const COUNTERS_NOT_KEYED_ON_A_CLIENT: Record<string, string> = {
     "network devices a probe claims to poll per minute, every copy of it together, for what a behind probe's page says to set (#11880): what a probe polls, never who sent it",
   "packages/Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker.ts":
     "ingested telemetry rows and bytes per signal, project, UTC day and entity (#11741)",
+  "packages/Common/Server/Utils/TwilioCallbackHealth.ts":
+    "the Twilio callbacks OneUptime refused, per kind of callback and hour, for OneUptime Health (#12940): what Twilio sent and why it was refused, never who sent it",
 };
 
 /*

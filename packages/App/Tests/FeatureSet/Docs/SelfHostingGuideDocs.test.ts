@@ -595,8 +595,9 @@ describe("what the Self-Hosting Guide names is what OneUptime has", () => {
       return block.includes("Required") ? "required" : "recommended";
     };
 
+    // Two-factor authentication for master admins is recommended too (#12782).
     expect(ENGLISH).toContain(
-      "Email, HTTPS and who can sign up are required. SMS and calls, a global probe, backups and update checks are recommended.",
+      "Email, HTTPS and who can sign up are required. Two-factor authentication for every master admin, SMS and calls, a global probe, backups and update checks are recommended",
     );
     for (const title of ["Email", "HTTPS", "Sign-ups"]) {
       expect({ title, tier: tierOf(title) }).toEqual({
@@ -605,6 +606,7 @@ describe("what the Self-Hosting Guide names is what OneUptime has", () => {
       });
     }
     for (const title of [
+      "Two-factor authentication for master admins",
       "SMS and calls",
       "Probes",
       "Backups",

@@ -133,15 +133,11 @@ const isShippedSecretValue = (value) => {
  * OneUptime reads it (#12881, Common/Server/Utils/SecretFiles.ts); and
  * ONEUPTIME_SECRET otherwise. A file this cannot read leaves the key unset, so
  * the database sidecar starts, and its own read of the file stops it, saying
- * why.
+ * why. Read in `secret`'s declaration, the one place ClusterKeyGuard lets
+ * this script read the key.
  */
-const secretOf = (environment) => {
-  const file = String(environment.ONEUPTIME_SECRET_FILE || "").trim();
-
-  if (!file) {
-    return environment.ONEUPTIME_SECRET || "";
-  }
-
+const keyFile = String(process.env.ONEUPTIME_SECRET_FILE || "").trim();
+const readKey = (file) => {
   try {
     return fs.readFileSync(file, "utf8").trim();
   } catch (error) {
@@ -151,7 +147,7 @@ const secretOf = (environment) => {
     return "";
   }
 };
-const secret = secretOf(process.env);
+const secret = keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || "";
 // The app, where nginx proxies to it.
 const appHost = process.env.SERVER_APP_HOSTNAME || "app";
 const appPort = process.env.APP_PORT || "3002";
@@ -1000,7 +996,7 @@ module.exports = {
   copySet,
   createState,
   isShippedSecretValue,
-  secretOf,
+  readKey,
   keepCopying,
   readinessProblem,
   startStatusServer,

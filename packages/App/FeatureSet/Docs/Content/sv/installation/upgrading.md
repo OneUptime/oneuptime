@@ -73,6 +73,8 @@ kubectl get pods -n <namespace>
 ```
 
 Kontrollera sedan din version igen, som i första steget. Om du ännu inte har nått din målversion går du tillbaka till [Säkerhetskopiera dina data](#säkerhetskopiera-dina-data) och vidare till nästa huvudversion.
+
+Om en äldre version körs igen senare (en återställning, eller en gammal `APP_TAG` som blev kvar i `config.env`) säger **Administratörspanel → OneUptime-hälsa** att en nyare version har migrerat databasen: hur många migreringar den äldre versionen inte känner till och, där den nyare versionen registrerade det, vilken version som körde och sedan när. Om versionsanteckningarna säger att den återställningen är säker behöver inget göras. Annars kör du den nyare versionen igen, eller återställer säkerhetskopian du tog före uppgraderingen.
 :::
 
 ### Run the migrations again
