@@ -2,13 +2,15 @@
 # Apache-2.0), as the OneUptime Storage Array Agent runs it for a Dell
 # PowerStore. Dell publishes the exporter as a release binary, not as an image,
 # and its README builds the image from the binary on busybox, which is what this
-# does: the base Dell's own Dockerfile names, and the binary of the release
-# pinned below, checked against its SHA-256 before it is used. The binary is
-# statically linked (x86-64), so the image needs nothing else.
+# does. The base is Docker Hub's official busybox, pinned by version and manifest
+# digest because quay.io/prometheus/busybox-linux-amd64 does not retain the old
+# digest after its `latest` tag moves. The binary of the release pinned below is
+# checked against its SHA-256 before it is used. The binary is statically linked
+# (x86-64), so the image needs nothing else.
 #
 # docker-compose.yml builds this image the first time the `powerstore` profile
 # starts, and again only when its image tag changes: the tag is the pinned
-# release and this file's revision (1.0.3-3), so change it with any change
+# release and this file's revision (1.0.3-4), so change it with any change
 # here. The exporter's config, which holds the PowerStore user's password, is
 # never part of the image: the compose service writes it from .env to a tmpfs
 # when the container starts.
@@ -16,7 +18,7 @@
 # Move this pin only together with a new recording of the exporter's output
 # (packages/Common/Tests/Fixtures/DellPowerStoreExporter, see its README): the
 # release, its SHA-256 and the image tag in docker-compose.yml move together.
-FROM quay.io/prometheus/busybox-linux-amd64:latest@sha256:90846aa48dcde0ec101606526c5347d9d81d5bbb1c993c49428ead0156f0bd27
+FROM busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
 
 # powerstore-metrics-exporter_v1.0.3: commit 564df4d, 5 February 2026. Dell
 # publishes the binary's SHA-1 beside it

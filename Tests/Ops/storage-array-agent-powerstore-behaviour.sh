@@ -39,8 +39,9 @@
 # what the syslog collector makes of the samples: the recordings in
 # packages/Common/Tests/Fixtures/DellPowerStoreExporter.
 #
-# Needs docker (with Compose v2), openssl, and network access to quay.io and
-# github.com for the exporter's image the first time it is built.
+# Needs docker (with Compose v2), openssl, and network access to Docker Hub
+# (registry-1.docker.io) and github.com for the exporter's image the first time
+# it is built.
 # Usage: bash Tests/Ops/storage-array-agent-powerstore-behaviour.sh [--record <dir>]
 
 set -euo pipefail
