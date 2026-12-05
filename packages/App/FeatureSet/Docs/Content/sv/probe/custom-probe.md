@@ -199,13 +199,14 @@ När en sond hamnar en huvudversion eller mer efter OneUptime meddelas dess äga
 
 ## Vad en sond skickar när den hör av sig
 
-Varje förfrågan från sonden innehåller dess ID och nyckel, versionen den kör och vad den kan, och en gång i minuten hör den av sig med adresserna den känner sig själv vid. Inget annat om ditt nätverk skickas, utöver resultaten av dess kontroller.
+Every request the probe sends carries its ID and key, the release it runs and what it can do, and once a minute it checks in with the addresses it knows itself by and what went wrong on it since its last check-in. Nothing else about your network is sent, beyond the results of its checks and what its warnings and errors say.
 
 | Fält | Skickas | Vad OneUptime gör med det |
 | --- | --- | --- |
 | `probeVersion` | Med varje förfrågan | Sparar versionen sonden kör. Dess sida och **Anpassade sonder** visar när den är äldre än OneUptime, och dess ägare meddelas en gång när den hamnar en huvudversion efter. |
 | `probeCapabilities` | Med varje förfrågan | Ger sonden bara det arbete den kan utföra. En kontroll som behöver en nyare sond misslyckas, med en mening om att uppdatera den. |
 | `probeInterfaceAddresses` | En gång i minuten | Sparar adresserna på sondens nätverksgränssnitt, och dem som `PROBE_HOST_IP_ADDRESSES` ger den. [Säkerhetshändelser](/docs/telemetry/security-events) känner igen sondens egna avfrågningar, upptäckter och monitorkontroller i dina nätverksflöden på dem, och blocklistan blockerar dem aldrig. Loopback-, link-local- och multicastadresser utelämnas. |
+| `recentProblems` | With a check-in, when there is something new | Keeps for 24 hours, in Valkey only, the warnings and errors the probe logged (the last 50 at most), each time it could not reach OneUptime, and the settings it printed at startup, sent once and then every hour. Keys and passwords are hidden, as in its log. Its page shows them under **Recent Problems** and **Startup Settings** to Project Owners and Project Admins. Not sent when the probe was started with `PROBE_SEND_RECENT_LOGS=false`. |
 
 OneUptime sparar också adressen som sonden hör av sig från, så som OneUptime ser den: ditt nätverks NAT, om det har en. Sondens sida visar båda under **Sondstatus**, som **Rapportadress** och **Gränssnittsadresser**, för alla som kan läsa sonden, och ingen av dem för en sond som inte har hört av sig än.
 
@@ -421,6 +422,7 @@ Gränserna som en syntetisk monitor körs inom (hur många samtidigt, deras minn
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Högsta antal pollresultat för nätverksenheter som sonden samlar i en batchbegäran till OneUptime, från 1 till 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Längsta väntetid i millisekunder innan sonden skickar en partiell batch med pollresultat för nätverksenheter, från 0 till 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Högsta antal oskickade pollresultat för nätverksenheter i sondens minne när OneUptime är upptaget, från 1 till 20000. |
+| `PROBE_SEND_RECENT_LOGS` | `true` | Set to `false` to send none of the warnings and errors the probe logs, the times it could not reach OneUptime, or its startup settings with its check-ins: they stay in its own log. See [What a probe sends when it checks in](#vad-en-sond-skickar-när-den-hör-av-sig). |
 
 ### Nätverks-discovery
 
@@ -473,10 +475,12 @@ Syslog-mottagaren vidarebefordrar högst `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` me
 
 En sond markeras `Disconnected` när dess förfrågningar till OneUptime slutar lyckas. Sondens logg säger var varje misslyckad förfrågan fastnade, så du behöver sällan gissa.
 
+Once the probe reaches OneUptime again, you can read the same on its page, without a shell on its host. **Recent Problems** says from when to when it could not reach OneUptime, how many requests failed, where they stalled and how its connectivity self-test went, and lists the warnings and errors it logged. **Startup Settings** shows the environment block it printed at startup. Both are shown to Project Owners and Project Admins, for 24 hours; a global probe's are under **OneUptime Health > Global Probes** in the Admin Dashboard. While the probe cannot reach OneUptime it can send nothing, so read its log.
+
 :::steps
 #### Läs miljöblocket som skrivs ut vid start
 
-Varje sond skriver vid start ut ett JSON-block med OneUptime-URL:en den använder, dess tidsfrist för förfrågningar, dess proxyinställningar, DNS-resolvrarna den har ärvt, Node- och OS-versionen, och om TLS-verifieringen har stängts av. Bifoga det blocket varje gång du rapporterar ett problem.
+Every probe prints one JSON block at boot with the OneUptime URL it is using, its request deadline, its proxy settings, the DNS resolvers it inherited, the Node/OS version, and whether TLS verification has been disabled. Its page shows it under **Startup Settings**. Include this block whenever you report a problem.
 
 #### Hitta felrapporten
 

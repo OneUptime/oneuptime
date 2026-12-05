@@ -199,13 +199,14 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<ve
 
 ## Что зонд отправляет при выходе на связь
 
-Каждый запрос зонда несёт его ID и ключ, версию, на которой он работает, и то, что он умеет, а раз в минуту он выходит на связь с адресами, под которыми знает себя. Больше ничего о вашей сети не отправляется, кроме результатов его проверок.
+Every request the probe sends carries its ID and key, the release it runs and what it can do, and once a minute it checks in with the addresses it knows itself by and what went wrong on it since its last check-in. Nothing else about your network is sent, beyond the results of its checks and what its warnings and errors say.
 
 | Поле | Когда отправляется | Что OneUptime с ним делает |
 | --- | --- | --- |
 | `probeVersion` | С каждым запросом | Хранит версию, на которой работает зонд. Его страница и **Пользовательские зонды** показывают, когда он старше OneUptime, а его владельцы получают оповещение один раз, когда он отстаёт на основной выпуск. |
 | `probeCapabilities` | С каждым запросом | Даёт зонду только ту работу, которую он умеет выполнять. Проверка, которой нужен более новый зонд, завершается ошибкой с предложением обновить его. |
 | `probeInterfaceAddresses` | Раз в минуту | Хранит адреса сетевых интерфейсов зонда и те, что ему передаёт `PROBE_HOST_IP_ADDRESSES`. [События безопасности](/docs/telemetry/security-events) узнают по ним собственные опросы, обнаружение и проверки мониторов зонда в ваших сетевых потоках, а список блокировки никогда их не блокирует. Адреса loopback, link-local и multicast не учитываются. |
+| `recentProblems` | With a check-in, when there is something new | Keeps for 24 hours, in Valkey only, the warnings and errors the probe logged (the last 50 at most), each time it could not reach OneUptime, and the settings it printed at startup, sent once and then every hour. Keys and passwords are hidden, as in its log. Its page shows them under **Recent Problems** and **Startup Settings** to Project Owners and Project Admins. Not sent when the probe was started with `PROBE_SEND_RECENT_LOGS=false`. |
 
 OneUptime также хранит адрес, с которого зонд выходит на связь, — таким, каким его видит OneUptime: адрес NAT вашей сети, если он есть. Страница зонда показывает оба в разделе **Статус зонда** как **Адрес выхода на связь** и **Адреса интерфейсов** тем, кто может читать зонд, и ни один из них для зонда, который ещё не выходил на связь.
 
@@ -421,6 +422,7 @@ Docker Engine 27 и новее выбирает для сети подсеть I
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Максимальное число результатов опроса сетевых устройств, объединяемых зондом в один пакетный запрос к OneUptime, от 1 до 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Максимальное ожидание в миллисекундах перед отправкой неполного пакета результатов опроса сетевых устройств, от 0 до 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Максимальное число неотправленных результатов опроса сетевых устройств в памяти зонда при занятости OneUptime, от 1 до 20000. |
+| `PROBE_SEND_RECENT_LOGS` | `true` | Set to `false` to send none of the warnings and errors the probe logs, the times it could not reach OneUptime, or its startup settings with its check-ins: they stay in its own log. See [What a probe sends when it checks in](#что-зонд-отправляет-при-выходе-на-связь). |
 
 ### Обнаружение сети
 
@@ -473,10 +475,12 @@ Docker Engine 27 и новее выбирает для сети подсеть I
 
 Зонд помечается как `Disconnected`, когда его запросы к OneUptime перестают выполняться успешно. Журнал зонда сообщает, где застрял каждый неудавшийся запрос, так что гадать приходится редко.
 
+Once the probe reaches OneUptime again, you can read the same on its page, without a shell on its host. **Recent Problems** says from when to when it could not reach OneUptime, how many requests failed, where they stalled and how its connectivity self-test went, and lists the warnings and errors it logged. **Startup Settings** shows the environment block it printed at startup. Both are shown to Project Owners and Project Admins, for 24 hours; a global probe's are under **OneUptime Health > Global Probes** in the Admin Dashboard. While the probe cannot reach OneUptime it can send nothing, so read its log.
+
 :::steps
 #### Прочитайте блок окружения, который выводится при запуске
 
-Каждый зонд при запуске выводит один блок JSON с используемым URL OneUptime, сроком запросов, настройками прокси, унаследованными DNS-резолверами, версиями Node и ОС и тем, отключена ли проверка TLS. Прикладывайте этот блок к каждому сообщению о проблеме.
+Every probe prints one JSON block at boot with the OneUptime URL it is using, its request deadline, its proxy settings, the DNS resolvers it inherited, the Node/OS version, and whether TLS verification has been disabled. Its page shows it under **Startup Settings**. Include this block whenever you report a problem.
 
 #### Найдите отчёт о сбое
 

@@ -199,13 +199,14 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<ve
 
 ## चेक-इन करते समय प्रोब क्या भेजता है
 
-प्रोब का हर अनुरोध उसका ID और कुंजी, वह कौन-सा रिलीज़ चला रहा है और वह क्या कर सकता है, साथ ले जाता है, और हर मिनट एक बार वह उन पतों के साथ चेक-इन करता है जिनसे वह खुद को पहचानता है। उसकी जाँचों के नतीजों के अलावा आपके नेटवर्क के बारे में और कुछ नहीं भेजा जाता।
+Every request the probe sends carries its ID and key, the release it runs and what it can do, and once a minute it checks in with the addresses it knows itself by and what went wrong on it since its last check-in. Nothing else about your network is sent, beyond the results of its checks and what its warnings and errors say.
 
 | फ़ील्ड | कब भेजा जाता है | OneUptime इससे क्या करता है |
 | --- | --- | --- |
 | `probeVersion` | हर अनुरोध के साथ | प्रोब जो रिलीज़ चला रहा है उसे सहेजता है। उसका पेज और **कस्टम प्रोब** बताते हैं कि वह OneUptime से पुराना कब है, और एक मेजर रिलीज़ पीछे रह जाने पर उसके स्वामियों को एक बार बताया जाता है। |
 | `probeCapabilities` | हर अनुरोध के साथ | प्रोब को सिर्फ़ वही काम देता है जो वह कर सकता है। जिस जाँच को नए प्रोब की ज़रूरत है, वह प्रोब को अपडेट करने को कहने वाले वाक्य के साथ विफल होती है। |
 | `probeInterfaceAddresses` | हर मिनट एक बार | प्रोब के नेटवर्क इंटरफ़ेस के पते, और `PROBE_HOST_IP_ADDRESSES` उसे जो पते देता है, उन्हें सहेजता है। [सुरक्षा इवेंट](/docs/telemetry/security-events) इनसे आपके नेटवर्क फ़्लो में प्रोब की अपनी पोलिंग, डिस्कवरी और मॉनिटर जाँचों को पहचानते हैं, और ब्लॉकलिस्ट इन्हें कभी ब्लॉक नहीं करती। लूपबैक, लिंक-लोकल और मल्टीकास्ट पते छोड़ दिए जाते हैं। |
+| `recentProblems` | With a check-in, when there is something new | Keeps for 24 hours, in Valkey only, the warnings and errors the probe logged (the last 50 at most), each time it could not reach OneUptime, and the settings it printed at startup, sent once and then every hour. Keys and passwords are hidden, as in its log. Its page shows them under **Recent Problems** and **Startup Settings** to Project Owners and Project Admins. Not sent when the probe was started with `PROBE_SEND_RECENT_LOGS=false`. |
 
 OneUptime वह पता भी सहेजता है जहाँ से प्रोब चेक-इन करता है, जैसा OneUptime उसे देखता है: अगर आपके नेटवर्क में NAT है, तो उसका पता। प्रोब का पेज, प्रोब पढ़ सकने वाले हर व्यक्ति को, **प्रोब स्थिति** के नीचे दोनों को **चेक-इन पता** और **इंटरफ़ेस पते** के रूप में दिखाता है, और जिस प्रोब ने अभी तक चेक-इन नहीं किया उसके लिए कोई भी नहीं।
 
@@ -421,6 +422,7 @@ Synthetic मॉनिटर जिन सीमाओं में चलता
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | OneUptime को एक बैच अनुरोध में प्रोब द्वारा भेजे जाने वाले नेटवर्क डिवाइस पोल परिणामों की अधिकतम संख्या, 1 से 100 तक। |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | नेटवर्क डिवाइस पोल परिणामों का आंशिक बैच भेजने से पहले मिलीसेकंड में अधिकतम प्रतीक्षा समय, 0 से 10000 तक। |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime के व्यस्त होने पर प्रोब की मेमोरी में रखे जाने वाले न भेजे गए नेटवर्क डिवाइस पोल परिणामों की अधिकतम संख्या, 1 से 20000 तक। |
+| `PROBE_SEND_RECENT_LOGS` | `true` | Set to `false` to send none of the warnings and errors the probe logs, the times it could not reach OneUptime, or its startup settings with its check-ins: they stay in its own log. See [What a probe sends when it checks in](#चेक-इन-करते-समय-प्रोब-क्या-भेजता-है). |
 
 ### नेटवर्क डिस्कवरी
 
@@ -473,10 +475,12 @@ Syslog रिसीवर एक मिनट में अधिकतम `PROB
 
 जब प्रोब के OneUptime को भेजे अनुरोध सफल होना बंद हो जाते हैं, तो प्रोब को `Disconnected` चिह्नित किया जाता है। प्रोब का लॉग बताता है कि हर विफल अनुरोध कहाँ अटका, इसलिए आपको शायद ही कभी अंदाज़ा लगाना पड़ता है।
 
+Once the probe reaches OneUptime again, you can read the same on its page, without a shell on its host. **Recent Problems** says from when to when it could not reach OneUptime, how many requests failed, where they stalled and how its connectivity self-test went, and lists the warnings and errors it logged. **Startup Settings** shows the environment block it printed at startup. Both are shown to Project Owners and Project Admins, for 24 hours; a global probe's are under **OneUptime Health > Global Probes** in the Admin Dashboard. While the probe cannot reach OneUptime it can send nothing, so read its log.
+
 :::steps
 #### शुरू होने पर प्रिंट हुआ एनवायरनमेंट ब्लॉक पढ़ें
 
-हर प्रोब शुरू होते समय एक JSON ब्लॉक प्रिंट करता है, जिसमें वह जो OneUptime URL इस्तेमाल कर रहा है, उसकी अनुरोध समय-सीमा, उसकी प्रॉक्सी सेटिंग, उसे मिले DNS रिज़ॉल्वर, Node और OS संस्करण, और TLS सत्यापन बंद किया गया है या नहीं, यह होता है। कोई समस्या बताते समय यह ब्लॉक हमेशा शामिल करें।
+Every probe prints one JSON block at boot with the OneUptime URL it is using, its request deadline, its proxy settings, the DNS resolvers it inherited, the Node/OS version, and whether TLS verification has been disabled. Its page shows it under **Startup Settings**. Include this block whenever you report a problem.
 
 #### विफलता रिपोर्ट ढूँढें
 

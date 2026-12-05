@@ -199,13 +199,14 @@ Når en sonde kommer én hovedversjon eller mer bak OneUptime, varsles eierne é
 
 ## Hva en sonde sender når den sender livstegn
 
-Hver forespørsel fra sonden inneholder ID-en og nøkkelen dens, versjonen den kjører og hva den kan, og én gang i minuttet sender den livstegn med adressene den kjenner seg selv ved. Ingenting annet om nettverket ditt sendes, utover resultatene av sjekkene den gjør.
+Every request the probe sends carries its ID and key, the release it runs and what it can do, and once a minute it checks in with the addresses it knows itself by and what went wrong on it since its last check-in. Nothing else about your network is sent, beyond the results of its checks and what its warnings and errors say.
 
 | Felt | Sendes | Hva OneUptime gjør med det |
 | --- | --- | --- |
 | `probeVersion` | Med hver forespørsel | Lagrer versjonen sonden kjører. Siden dens og **Egendefinerte sonder** viser når den er eldre enn OneUptime, og eierne varsles én gang når den kommer én hovedversjon bak. |
 | `probeCapabilities` | Med hver forespørsel | Gir sonden bare arbeidet den kan gjøre. En sjekk som trenger en nyere sonde, mislykkes, med en setning som sier at den må oppdateres. |
 | `probeInterfaceAddresses` | Én gang i minuttet | Lagrer adressene på sondens nettverksgrensesnitt, og dem `PROBE_HOST_IP_ADDRESSES` gir den. [Sikkerhetshendelser](/docs/telemetry/security-events) kjenner igjen sondens egne avspørringer, oppdagelser og monitorsjekker i nettverksflytene dine på dem, og blokkeringslisten blokkerer dem aldri. Loopback-, link-local- og multicastadresser utelates. |
+| `recentProblems` | With a check-in, when there is something new | Keeps for 24 hours, in Valkey only, the warnings and errors the probe logged (the last 50 at most), each time it could not reach OneUptime, and the settings it printed at startup, sent once and then every hour. Keys and passwords are hidden, as in its log. Its page shows them under **Recent Problems** and **Startup Settings** to Project Owners and Project Admins. Not sent when the probe was started with `PROBE_SEND_RECENT_LOGS=false`. |
 
 OneUptime lagrer også adressen sonden sender livstegn fra, slik OneUptime ser den: NAT-en til nettverket ditt, hvis det har en. Sondens side viser begge under **Sondestatus**, som **Meldeadresse** og **Grensesnittadresser**, for alle som kan lese sonden, og ingen av dem for en sonde som ikke har sendt livstegn ennå.
 
@@ -421,6 +422,7 @@ Grensene en syntetisk overvåker kjører innenfor (hvor mange samtidig, minnet o
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Maksimalt antall polleresultater for nettverksenheter sonden samler i én batchforespørsel til OneUptime, fra 1 til 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Maksimal ventetid i millisekunder før sonden sender en delvis batch med polleresultater for nettverksenheter, fra 0 til 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Maksimalt antall usendte polleresultater for nettverksenheter lagret i minnet på sonden mens OneUptime er opptatt, fra 1 til 20000. |
+| `PROBE_SEND_RECENT_LOGS` | `true` | Set to `false` to send none of the warnings and errors the probe logs, the times it could not reach OneUptime, or its startup settings with its check-ins: they stay in its own log. See [What a probe sends when it checks in](#hva-en-sonde-sender-når-den-sender-livstegn). |
 
 ### Nettverks-discovery
 
@@ -473,10 +475,12 @@ Syslog-mottakeren videresender høyst `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` meldi
 
 En sonde markeres `Disconnected` når forespørslene den sender til OneUptime, slutter å lykkes. Sondens logg sier hvor hver mislykket forespørsel stoppet opp, så du sjelden må gjette.
 
+Once the probe reaches OneUptime again, you can read the same on its page, without a shell on its host. **Recent Problems** says from when to when it could not reach OneUptime, how many requests failed, where they stalled and how its connectivity self-test went, and lists the warnings and errors it logged. **Startup Settings** shows the environment block it printed at startup. Both are shown to Project Owners and Project Admins, for 24 hours; a global probe's are under **OneUptime Health > Global Probes** in the Admin Dashboard. While the probe cannot reach OneUptime it can send nothing, so read its log.
+
 :::steps
 #### Les miljøblokken som skrives ut ved oppstart
 
-Hver sonde skriver ved oppstart ut én JSON-blokk med OneUptime-URL-en den bruker, forespørselsfristen, proxyinnstillingene, DNS-resolverne den har arvet, Node- og OS-versjonen, og om TLS-verifiseringen er slått av. Ta med denne blokken når du rapporterer et problem.
+Every probe prints one JSON block at boot with the OneUptime URL it is using, its request deadline, its proxy settings, the DNS resolvers it inherited, the Node/OS version, and whether TLS verification has been disabled. Its page shows it under **Startup Settings**. Include this block whenever you report a problem.
 
 #### Finn feilrapporten
 

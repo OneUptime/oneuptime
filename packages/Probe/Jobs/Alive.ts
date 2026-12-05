@@ -1,4 +1,4 @@
-import { PROBE_HOST_IP_ADDRESSES, PROBE_INGEST_URL } from "../Config";
+import { HOSTNAME, PROBE_HOST_IP_ADDRESSES, PROBE_INGEST_URL } from "../Config";
 import Register from "../Services/Register";
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
 import ProbeClockCheck from "../Utils/ProbeClockCheck";
@@ -7,7 +7,11 @@ import ProbeCronJitter, {
 } from "../Utils/ProbeCronJitter";
 import ProbePendingWorkGate from "../Utils/ProbePendingWorkGate";
 import ProbeReadiness from "../Utils/ProbeReadiness";
-import { collectProbeReplicaDiagnostics } from "../Utils/ProbeReplicaDiagnosticsCollector";
+import ProbeRecentProblems from "../Utils/ProbeRecentProblems";
+import {
+  collectProbeReplicaDiagnostics,
+  getProbeInstanceId,
+} from "../Utils/ProbeReplicaDiagnosticsCollector";
 import { listInterfaceAddresses } from "../Utils/PacketCapture/NetworkInterfaces";
 import URL from "Common/Types/API/URL";
 import API from "Common/Utils/API";
@@ -87,6 +91,20 @@ export function readDiagnosticsForCheckIn(): JSONObject {
   }
 }
 
+/*
+ * What went wrong on this probe since the last check-in OneUptime answered
+ * (#12964): the warnings and errors it logged, the times it could not reach
+ * OneUptime and where its requests stalled, and the settings it started
+ * with (Utils/ProbeRecentProblems), for its page. Nothing when there is
+ * nothing new, or PROBE_SEND_RECENT_LOGS is false.
+ */
+export function readRecentProblemsForCheckIn(): JSONObject {
+  return ProbeRecentProblems.readForCheckIn({
+    instanceId: getProbeInstanceId(),
+    hostname: HOSTNAME,
+  });
+}
+
 // Exported for tests: one heartbeat tick, exactly as the cron runs it.
 export async function checkAliveAndReport(): Promise<void> {
   if (isAliveCheckInProgress) {
@@ -128,6 +146,7 @@ export async function checkAliveAndReport(): Promise<void> {
         ...ProbeAPIRequest.getDefaultRequestBody(),
         ...readInterfaceAddressesForCheckIn(),
         ...readDiagnosticsForCheckIn(),
+        ...readRecentProblemsForCheckIn(),
       },
       options: ProbeAPIRequest.getDefaultRequestOptions(aliveUrl),
     });
@@ -140,6 +159,8 @@ export async function checkAliveAndReport(): Promise<void> {
     });
 
     if (result.isSuccess()) {
+      // What it carried is sent: the next check-in carries what is newer.
+      ProbeRecentProblems.markCheckInAnswered();
       ProbePendingWorkGate.updateFromAliveResponse(result.data);
       /*
        * The level to log at, as the server says now (#12835): one a master

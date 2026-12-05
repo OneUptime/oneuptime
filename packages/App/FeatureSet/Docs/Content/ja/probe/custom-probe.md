@@ -199,13 +199,14 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<ve
 
 ## チェックイン時にプローブが送るもの
 
-プローブのすべてのリクエストには、ID とキー、動作しているリリース、できることが含まれ、1 分に 1 回、自身を識別するアドレスを添えてチェックインします。チェックの結果以外に、ネットワークについて送られるものはありません。
+Every request the probe sends carries its ID and key, the release it runs and what it can do, and once a minute it checks in with the addresses it knows itself by and what went wrong on it since its last check-in. Nothing else about your network is sent, beyond the results of its checks and what its warnings and errors say.
 
 | フィールド | 送信 | OneUptime の使い方 |
 | --- | --- | --- |
 | `probeVersion` | すべてのリクエスト | プローブが動作しているリリースを保持します。プローブのページと **カスタムプローブ** は、OneUptime より古いときにそう表示し、メジャーリリース 1 つ分遅れたときに所有者へ 1 回通知します。 |
 | `probeCapabilities` | すべてのリクエスト | プローブにできる作業だけを渡します。より新しいプローブが必要なチェックは、プローブを更新するよう伝える文とともに失敗します。 |
 | `probeInterfaceAddresses` | 1 分に 1 回 | プローブのネットワークインターフェースのアドレスと、 `PROBE_HOST_IP_ADDRESSES` で渡されたアドレスを保持します。 [セキュリティイベント](/docs/telemetry/security-events) はこれらで、ネットワークフロー内のプローブ自身のポーリング、検出、モニターチェックを見分け、ブロックリストはこれらを決してブロックしません。ループバック、リンクローカル、マルチキャストのアドレスは除かれます。 |
+| `recentProblems` | With a check-in, when there is something new | Keeps for 24 hours, in Valkey only, the warnings and errors the probe logged (the last 50 at most), each time it could not reach OneUptime, and the settings it printed at startup, sent once and then every hour. Keys and passwords are hidden, as in its log. Its page shows them under **Recent Problems** and **Startup Settings** to Project Owners and Project Admins. Not sent when the probe was started with `PROBE_SEND_RECENT_LOGS=false`. |
 
 OneUptime は、プローブのチェックイン元のアドレスも OneUptime から見えるとおりに保持します。ネットワークに NAT がある場合はその NAT のアドレスです。プローブのページは、プローブを読める人に、 **プローブステータス** の下に両方を **チェックイン元アドレス** と **インターフェースのアドレス** として表示し、まだチェックインしていないプローブにはどちらも表示しません。
 
@@ -421,6 +422,7 @@ Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | プローブが1回のバッチリクエストでOneUptimeにまとめて送信するネットワーク機器ポーリング結果の最大件数（1〜100）。 |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | プローブがネットワーク機器ポーリング結果の途中バッチを送信するまでの最大待機時間（ミリ秒、0〜10000）。 |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptimeが混雑している間にプローブのメモリに保持する未送信ネットワーク機器ポーリング結果の最大件数（1〜20000）。 |
+| `PROBE_SEND_RECENT_LOGS` | `true` | Set to `false` to send none of the warnings and errors the probe logs, the times it could not reach OneUptime, or its startup settings with its check-ins: they stay in its own log. See [What a probe sends when it checks in](#チェックイン時にプローブが送るもの). |
 
 ### ネットワーク検出
 
@@ -473,10 +475,12 @@ Syslog レシーバーが転送するメッセージは 1 分あたり最大 `PR
 
 プローブから OneUptime へのリクエストが成功しなくなると、プローブは `Disconnected` とされます。失敗した各リクエストがどこで止まったかはプローブのログに書かれているので、推測する必要はほとんどありません。
 
+Once the probe reaches OneUptime again, you can read the same on its page, without a shell on its host. **Recent Problems** says from when to when it could not reach OneUptime, how many requests failed, where they stalled and how its connectivity self-test went, and lists the warnings and errors it logged. **Startup Settings** shows the environment block it printed at startup. Both are shown to Project Owners and Project Admins, for 24 hours; a global probe's are under **OneUptime Health > Global Probes** in the Admin Dashboard. While the probe cannot reach OneUptime it can send nothing, so read its log.
+
 :::steps
 #### 起動時に出力される環境ブロックを読む
 
-すべてのプローブは起動時に 1 つの JSON ブロックを出力します。使っている OneUptime の URL、リクエストの期限、プロキシ設定、引き継いだ DNS リゾルバー、Node と OS のバージョン、TLS 検証が無効化されているかどうかが含まれます。問題を報告するときは必ずこのブロックを添えてください。
+Every probe prints one JSON block at boot with the OneUptime URL it is using, its request deadline, its proxy settings, the DNS resolvers it inherited, the Node/OS version, and whether TLS verification has been disabled. Its page shows it under **Startup Settings**. Include this block whenever you report a problem.
 
 #### 失敗レポートを見つける
 

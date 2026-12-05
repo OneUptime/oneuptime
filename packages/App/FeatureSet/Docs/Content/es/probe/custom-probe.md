@@ -199,13 +199,14 @@ Cuando una sonda se queda una versión principal o más por detrás de OneUptime
 
 ## Qué envía una sonda cuando se comunica
 
-Cada solicitud de la sonda lleva su ID y su clave, la versión que ejecuta y lo que sabe hacer, y una vez por minuto se comunica con las direcciones por las que se conoce. No se envía nada más sobre su red, aparte de los resultados de sus comprobaciones.
+Every request the probe sends carries its ID and key, the release it runs and what it can do, and once a minute it checks in with the addresses it knows itself by and what went wrong on it since its last check-in. Nothing else about your network is sent, beyond the results of its checks and what its warnings and errors say.
 
 | Campo | Se envía | Qué hace OneUptime con él |
 | --- | --- | --- |
 | `probeVersion` | Con cada solicitud | Guarda la versión que ejecuta la sonda. Su página y **Sondas personalizadas** indican cuándo es más antigua que OneUptime, y sus propietarios reciben un aviso una vez cuando se queda una versión principal atrás. |
 | `probeCapabilities` | Con cada solicitud | Da a la sonda solo el trabajo que sabe hacer. Una comprobación que necesita una sonda más reciente falla, con una frase que dice que hay que actualizarla. |
 | `probeInterfaceAddresses` | Una vez por minuto | Guarda las direcciones de las interfaces de red de la sonda, y las que le da `PROBE_HOST_IP_ADDRESSES`. [Eventos de seguridad](/docs/telemetry/security-events) reconoce por ellas los sondeos, las detecciones y las comprobaciones de monitores propios de la sonda en sus flujos de red, y la lista de bloqueo nunca las bloquea. Se dejan fuera las direcciones de loopback, link-local y multicast. |
+| `recentProblems` | With a check-in, when there is something new | Keeps for 24 hours, in Valkey only, the warnings and errors the probe logged (the last 50 at most), each time it could not reach OneUptime, and the settings it printed at startup, sent once and then every hour. Keys and passwords are hidden, as in its log. Its page shows them under **Recent Problems** and **Startup Settings** to Project Owners and Project Admins. Not sent when the probe was started with `PROBE_SEND_RECENT_LOGS=false`. |
 
 OneUptime guarda también la dirección desde la que se comunica la sonda, tal como la ve: el NAT de su red, si lo tiene. La página de la sonda muestra ambas en **Estado de la sonda**, como **Dirección de comunicación** y **Direcciones de las interfaces**, a quien pueda leer la sonda, y ninguna de las dos para una sonda que aún no se ha comunicado.
 
@@ -421,6 +422,7 @@ Los límites dentro de los que se ejecuta un monitor sintético (cuántos a la v
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Número máximo de resultados de sondeo de dispositivos de red que la sonda agrupa en una solicitud por lotes a OneUptime, de 1 a 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Espera máxima en milisegundos antes de que la sonda envíe un lote parcial de resultados de dispositivos de red, de 0 a 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Número máximo de resultados de dispositivos de red sin enviar almacenados en memoria mientras OneUptime está ocupado, de 1 a 20000. |
+| `PROBE_SEND_RECENT_LOGS` | `true` | Set to `false` to send none of the warnings and errors the probe logs, the times it could not reach OneUptime, or its startup settings with its check-ins: they stay in its own log. See [What a probe sends when it checks in](#qué-envía-una-sonda-cuando-se-comunica). |
 
 ### Descubrimiento de red
 
@@ -473,10 +475,12 @@ El receptor de syslog reenvía como máximo `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`
 
 Una sonda se marca como `Disconnected` cuando sus solicitudes a OneUptime dejan de tener éxito. El registro de la sonda dice dónde se atascó cada solicitud fallida, así que rara vez tendrá que adivinar.
 
+Once the probe reaches OneUptime again, you can read the same on its page, without a shell on its host. **Recent Problems** says from when to when it could not reach OneUptime, how many requests failed, where they stalled and how its connectivity self-test went, and lists the warnings and errors it logged. **Startup Settings** shows the environment block it printed at startup. Both are shown to Project Owners and Project Admins, for 24 hours; a global probe's are under **OneUptime Health > Global Probes** in the Admin Dashboard. While the probe cannot reach OneUptime it can send nothing, so read its log.
+
 :::steps
 #### Leer el bloque de entorno que se imprime al arrancar
 
-Cada sonda imprime al arrancar un bloque JSON con la URL de OneUptime que usa, su plazo de solicitud, sus ajustes de proxy, los resolvedores DNS que heredó, la versión de Node y del sistema operativo, y si se ha desactivado la verificación TLS. Incluya este bloque siempre que informe de un problema.
+Every probe prints one JSON block at boot with the OneUptime URL it is using, its request deadline, its proxy settings, the DNS resolvers it inherited, the Node/OS version, and whether TLS verification has been disabled. Its page shows it under **Startup Settings**. Include this block whenever you report a problem.
 
 #### Encontrar el informe de fallo
 

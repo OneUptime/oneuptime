@@ -471,6 +471,16 @@ export const PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS: number =
   });
 
 /*
+ * Whether the probe sends, with its check-ins, the warnings and errors it
+ * logged, when it could not reach OneUptime and where its requests stalled,
+ * and the settings it started with (#12964, Utils/ProbeRecentProblems), for
+ * its page to show its project's owners and admins. Set to "false" to keep
+ * them in the probe's own log: nothing of them is sent.
+ */
+export const PROBE_SEND_RECENT_LOGS: boolean =
+  process.env["PROBE_SEND_RECENT_LOGS"] !== "false";
+
+/*
  * The host's addresses, for a probe without host networking (#10633): a
  * Kubernetes pod, or a container on a Docker bridge network, whose polls
  * leave the host source-NATed to the host's address. Listed beside the

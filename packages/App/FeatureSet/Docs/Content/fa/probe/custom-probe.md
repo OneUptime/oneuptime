@@ -199,13 +199,14 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<ve
 
 ## پراب هنگام اعلام حضور چه می‌فرستد
 
-هر درخواست پراب شناسه و کلیدش، نسخه‌ای که اجرا می‌کند و کارهایی که از آن برمی‌آید را با خود دارد، و دقیقه‌ای یک بار با نشانی‌هایی که خودش را با آن‌ها می‌شناسد اعلام حضور می‌کند. جز نتیجهٔ بررسی‌هایش چیز دیگری دربارهٔ شبکهٔ شما فرستاده نمی‌شود.
+Every request the probe sends carries its ID and key, the release it runs and what it can do, and once a minute it checks in with the addresses it knows itself by and what went wrong on it since its last check-in. Nothing else about your network is sent, beyond the results of its checks and what its warnings and errors say.
 
 | فیلد | زمان ارسال | OneUptime با آن چه می‌کند |
 | --- | --- | --- |
 | `probeVersion` | با هر درخواست | نسخه‌ای را که پراب اجرا می‌کند نگه می‌دارد. صفحهٔ آن و **پراب‌های سفارشی** نشان می‌دهند کی از OneUptime قدیمی‌تر است، و وقتی یک نسخهٔ اصلی عقب بیفتد به مالکانش یک بار خبر داده می‌شود. |
 | `probeCapabilities` | با هر درخواست | فقط کاری را به پراب می‌سپارد که از آن برمی‌آید. بررسی‌ای که به پراب تازه‌تری نیاز دارد، با جمله‌ای که می‌گوید پراب را به‌روزرسانی کنید، شکست می‌خورد. |
 | `probeInterfaceAddresses` | دقیقه‌ای یک بار | نشانی‌های رابط‌های شبکهٔ پراب و نشانی‌هایی را که `PROBE_HOST_IP_ADDRESSES` به آن می‌دهد نگه می‌دارد. [رویدادهای امنیتی](/docs/telemetry/security-events) با این‌ها نظرسنجی‌ها، کشف‌ها و بررسی‌های مانیتور خود پراب را در جریان‌های شبکهٔ شما می‌شناسد و فهرست مسدودسازی هرگز آن‌ها را مسدود نمی‌کند. نشانی‌های loopback، link-local و multicast کنار گذاشته می‌شوند. |
+| `recentProblems` | With a check-in, when there is something new | Keeps for 24 hours, in Valkey only, the warnings and errors the probe logged (the last 50 at most), each time it could not reach OneUptime, and the settings it printed at startup, sent once and then every hour. Keys and passwords are hidden, as in its log. Its page shows them under **Recent Problems** and **Startup Settings** to Project Owners and Project Admins. Not sent when the probe was started with `PROBE_SEND_RECENT_LOGS=false`. |
 
 OneUptime همچنین نشانی‌ای را که پراب از آن اعلام حضور می‌کند، همان‌طور که می‌بیند، نگه می‌دارد: اگر شبکهٔ شما NAT داشته باشد، نشانی NAT. صفحهٔ پراب هر دو را زیر **وضعیت پراب**، با عنوان **نشانی اعلام حضور** و **نشانی‌های رابط‌ها**، به هر کسی که بتواند پراب را بخواند نشان می‌دهد، و برای پرابی که هنوز اعلام حضور نکرده هیچ‌کدام را.
 
@@ -421,6 +422,7 @@ Docker Engine ۲۷ و نسخه‌های بعدی یک زیرشبکهٔ IPv6 بر
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | حداکثر تعداد نتایج پیمایش دستگاه‌های شبکه که پراب در یک درخواست دسته‌ای به OneUptime می‌فرستد، از 1 تا 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | حداکثر زمان انتظار به میلی‌ثانیه پیش از ارسال یک دسته ناقص از نتایج دستگاه‌های شبکه، از 0 تا 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | حداکثر نتایج ارسال‌نشده دستگاه‌های شبکه در حافظه پراب هنگام شلوغی OneUptime، از 1 تا 20000. |
+| `PROBE_SEND_RECENT_LOGS` | `true` | Set to `false` to send none of the warnings and errors the probe logs, the times it could not reach OneUptime, or its startup settings with its check-ins: they stay in its own log. See [What a probe sends when it checks in](#پراب-هنگام-اعلام-حضور-چه-میفرستد). |
 
 ### کشف شبکه
 
@@ -473,10 +475,12 @@ Docker Engine ۲۷ و نسخه‌های بعدی یک زیرشبکهٔ IPv6 بر
 
 وقتی درخواست‌های پراب به OneUptime دیگر موفق نمی‌شوند، پراب `Disconnected` علامت‌گذاری می‌شود. لاگ پراب می‌گوید هر درخواست ناموفق کجا گیر کرده، پس به‌ندرت لازم است حدس بزنید.
 
+Once the probe reaches OneUptime again, you can read the same on its page, without a shell on its host. **Recent Problems** says from when to when it could not reach OneUptime, how many requests failed, where they stalled and how its connectivity self-test went, and lists the warnings and errors it logged. **Startup Settings** shows the environment block it printed at startup. Both are shown to Project Owners and Project Admins, for 24 hours; a global probe's are under **OneUptime Health > Global Probes** in the Admin Dashboard. While the probe cannot reach OneUptime it can send nothing, so read its log.
+
 :::steps
 #### بلوک محیطی چاپ‌شده هنگام راه‌اندازی را بخوانید
 
-هر پراب هنگام راه‌اندازی یک بلوک JSON چاپ می‌کند که نشانی OneUptime مورد استفاده، مهلت درخواست‌ها، تنظیمات پراکسی، حل‌کننده‌های DNS به‌ارث‌رسیده، نسخهٔ Node و سیستم‌عامل، و خاموش بودن یا نبودن اعتبارسنجی TLS را در بر دارد. هر بار که مشکلی را گزارش می‌کنید این بلوک را هم بفرستید.
+Every probe prints one JSON block at boot with the OneUptime URL it is using, its request deadline, its proxy settings, the DNS resolvers it inherited, the Node/OS version, and whether TLS verification has been disabled. Its page shows it under **Startup Settings**. Include this block whenever you report a problem.
 
 #### گزارش شکست را پیدا کنید
 

@@ -181,6 +181,8 @@ import {
   ProbePendingWorkFeature,
 } from "Common/Types/Probe/ProbePendingWork";
 import { PROBE_REPLICA_DIAGNOSTICS_FIELD } from "Common/Types/Probe/ProbeReplicaDiagnostics";
+import ProbeRecentProblemsStore from "Common/Server/Utils/Probe/ProbeRecentProblemsStore";
+import { PROBE_RECENT_PROBLEMS_FIELD } from "Common/Types/Probe/ProbeRecentProblems";
 import ProbeRaisedLogLevel from "../../FeatureSet/Telemetry/Utils/ProbeRaisedLogLevel";
 import { RAISED_LOG_LEVEL_ANSWER_FIELD } from "Common/Types/AdminDashboard/RaisedLogLevel";
 import { JSONObject } from "Common/Types/JSON";
@@ -580,6 +582,100 @@ describe("POST /alive records per-replica probe diagnostics (#12026)", () => {
 
       expect(storeSpy).toHaveBeenCalledTimes(1);
       expect(responseUtil.sendEmptySuccessResponse).toHaveBeenCalledTimes(2);
+      expect(next).not.toHaveBeenCalled();
+    } finally {
+      storeSpy.mockRestore();
+    }
+  });
+});
+
+describe("POST /alive keeps what went wrong on the probe (#12964)", () => {
+  const probeId: ObjectID = ObjectID.generate();
+
+  const report: JSONObject = {
+    instanceId: "office-probe-0",
+    hostname: "office-probe-0",
+    startupSettings: null,
+    lines: [],
+    disconnections: [
+      {
+        from: "2026-12-04T10:02:00.000Z",
+        to: "2026-12-04T10:12:00.000Z",
+        failedRequestCount: 20,
+        stalledAt: "TcpConnect",
+        error: "timeout of 45000ms exceeded",
+        selfTest: null,
+      },
+    ],
+  };
+
+  function makeRequest(body: Record<string, unknown>): ExpressRequest {
+    return {
+      body: {
+        probeId: probeId.toString(),
+        probeKey: "test-probe-key",
+        ...body,
+      },
+      probe: { id: probeId },
+    } as unknown as ExpressRequest;
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test("hands what the check-in carried to the store for the probe that sent it, without waiting for Valkey", async () => {
+    const storeSpy: SpyInstance<typeof ProbeRecentProblemsStore.record> = jest
+      .spyOn(ProbeRecentProblemsStore, "record")
+      .mockImplementation(() => {
+        // Never settles: /alive must not wait for Valkey.
+        return new Promise<boolean>(() => {});
+      });
+
+    try {
+      const { next } = await callAliveEndpoint(
+        makeRequest({ [PROBE_RECENT_PROBLEMS_FIELD]: report }),
+      );
+
+      expect(responseUtil.sendEmptySuccessResponse).toHaveBeenCalledTimes(1);
+      expect(next).not.toHaveBeenCalled();
+      expect(storeSpy).toHaveBeenCalledTimes(1);
+      expect(storeSpy).toHaveBeenCalledWith({ probeId, report });
+    } finally {
+      storeSpy.mockRestore();
+    }
+  });
+
+  test("a check-in that carries none, an older probe's or one started with PROBE_SEND_RECENT_LOGS=false, keeps nothing", async () => {
+    const storeSpy: SpyInstance<typeof ProbeRecentProblemsStore.record> = jest
+      .spyOn(ProbeRecentProblemsStore, "record")
+      .mockResolvedValue(true);
+
+    try {
+      await callAliveEndpoint(makeRequest({}));
+
+      expect(storeSpy).not.toHaveBeenCalled();
+      expect(responseUtil.sendEmptySuccessResponse).toHaveBeenCalledTimes(1);
+    } finally {
+      storeSpy.mockRestore();
+    }
+  });
+
+  test("a store that fails is logged, and the check-in still succeeds", async () => {
+    const storeSpy: SpyInstance<typeof ProbeRecentProblemsStore.record> = jest
+      .spyOn(ProbeRecentProblemsStore, "record")
+      .mockRejectedValue(new Error("Valkey unavailable"));
+
+    try {
+      const { next } = await callAliveEndpoint(
+        makeRequest({ [PROBE_RECENT_PROBLEMS_FIELD]: report }),
+      );
+      await new Promise<void>((resolve: () => void) => {
+        setImmediate(resolve);
+      });
+
+      expect(storeSpy).toHaveBeenCalledTimes(1);
+      expect(responseUtil.sendEmptySuccessResponse).toHaveBeenCalledTimes(1);
       expect(next).not.toHaveBeenCalled();
     } finally {
       storeSpy.mockRestore();

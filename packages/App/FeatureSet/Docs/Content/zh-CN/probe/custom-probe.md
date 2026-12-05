@@ -199,13 +199,14 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<ve
 
 ## 探测器上报时发送的内容
 
-探测器的每个请求都带有它的 ID 和密钥、它运行的版本以及它能做什么，并且每分钟上报一次它用来识别自己的地址。除了检查结果，不会发送关于您网络的任何其他内容。
+Every request the probe sends carries its ID and key, the release it runs and what it can do, and once a minute it checks in with the addresses it knows itself by and what went wrong on it since its last check-in. Nothing else about your network is sent, beyond the results of its checks and what its warnings and errors say.
 
 | 字段 | 发送时机 | OneUptime 如何使用 |
 | --- | --- | --- |
 | `probeVersion` | 每个请求 | 保存探测器运行的版本。它的页面和 **自定义探测器** 会在它比 OneUptime 旧时显示出来，并在它落后一个主版本时通知其所有者一次。 |
 | `probeCapabilities` | 每个请求 | 只把探测器能做的工作交给它。需要更新的探测器才能运行的检查会失败，并附一句提示更新探测器。 |
 | `probeInterfaceAddresses` | 每分钟一次 | 保存探测器网络接口上的地址，以及 `PROBE_HOST_IP_ADDRESSES` 提供给它的地址。[安全事件](/docs/telemetry/security-events) 据此在您的网络流中识别探测器自身的轮询、发现和监控检查，封禁列表也从不封禁这些地址。环回、链路本地和组播地址不会保留。 |
+| `recentProblems` | With a check-in, when there is something new | Keeps for 24 hours, in Valkey only, the warnings and errors the probe logged (the last 50 at most), each time it could not reach OneUptime, and the settings it printed at startup, sent once and then every hour. Keys and passwords are hidden, as in its log. Its page shows them under **Recent Problems** and **Startup Settings** to Project Owners and Project Admins. Not sent when the probe was started with `PROBE_SEND_RECENT_LOGS=false`. |
 
 OneUptime 还会保存探测器上报时所用的地址，即 OneUptime 看到的地址：如果您的网络有 NAT，就是 NAT 的地址。探测器的页面会在 **探测器状态** 下，以 **上报地址** 和 **接口地址** 向能读取该探测器的人显示这两项，尚未上报过的探测器则两项都不显示。
 
@@ -421,6 +422,7 @@ Docker Engine 27 及更高版本会为该网络选择一个 IPv6 子网，并把
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | 探测器在单次批量请求中发送给 OneUptime 的最大网络设备轮询结果数，范围 1 到 100。 |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | 探测器发送未满批次网络设备轮询结果前的最长等待时间（毫秒），范围 0 到 10000。 |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime 繁忙时探测器在内存中缓存的最大未发送网络设备轮询结果数，范围 1 到 20000。 |
+| `PROBE_SEND_RECENT_LOGS` | `true` | Set to `false` to send none of the warnings and errors the probe logs, the times it could not reach OneUptime, or its startup settings with its check-ins: they stay in its own log. See [What a probe sends when it checks in](#探测器上报时发送的内容). |
 
 ### 网络发现
 
@@ -473,10 +475,12 @@ Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条�
 
 当探测器发往 OneUptime 的请求不再成功时，探测器会被标记为 `Disconnected`。探测器的日志会说明每个失败请求卡在哪里，因此很少需要猜测。
 
+Once the probe reaches OneUptime again, you can read the same on its page, without a shell on its host. **Recent Problems** says from when to when it could not reach OneUptime, how many requests failed, where they stalled and how its connectivity self-test went, and lists the warnings and errors it logged. **Startup Settings** shows the environment block it printed at startup. Both are shown to Project Owners and Project Admins, for 24 hours; a global probe's are under **OneUptime Health > Global Probes** in the Admin Dashboard. While the probe cannot reach OneUptime it can send nothing, so read its log.
+
 :::steps
 #### 阅读启动时打印的环境信息块
 
-每个探测器启动时都会打印一个 JSON 块，包含它使用的 OneUptime 地址、请求期限、代理设置、继承的 DNS 解析器、Node 和操作系统版本，以及是否关闭了 TLS 验证。报告问题时请附上这个块。
+Every probe prints one JSON block at boot with the OneUptime URL it is using, its request deadline, its proxy settings, the DNS resolvers it inherited, the Node/OS version, and whether TLS verification has been disabled. Its page shows it under **Startup Settings**. Include this block whenever you report a problem.
 
 #### 找到失败报告
 

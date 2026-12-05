@@ -42,6 +42,12 @@ import { tables } from "./DocsPageShape";
 import { PROBE_ON_NEW_MONITORS_COPY } from "../../../FeatureSet/Dashboard/src/Components/Probe/ProbeOnNewMonitorsCopy";
 import { PROBE_ADDRESSES_COPY } from "../../../FeatureSet/Dashboard/src/Components/Probe/ProbeAddressesCopy";
 import { PROBE_INTERFACE_ADDRESSES_FIELD } from "Common/Types/Probe/ProbeInterfaceAddresses";
+import {
+  MAX_PROBE_RECENT_LOG_LINES,
+  PROBE_RECENT_PROBLEMS_FIELD,
+  PROBE_RECENT_PROBLEMS_TTL_SECONDS,
+  PROBE_STARTUP_SETTINGS_RESEND_MS,
+} from "Common/Types/Probe/ProbeRecentProblems";
 import { UPDATE_A_PROBE_DOCS_PATH } from "Common/Types/Probe/ProbeReportedVersion";
 import {
   getProbeDockerRunCommand,
@@ -2002,6 +2008,7 @@ describe("the Custom Probes page: what a probe sends when it checks in", () => {
       "`probeVersion`",
       "`probeCapabilities`",
       `\`${PROBE_INTERFACE_ADDRESSES_FIELD}\``,
+      `\`${PROBE_RECENT_PROBLEMS_FIELD}\``,
     ]);
     expect(PROBE_INTERFACE_ADDRESSES_FIELD).toBe("probeInterfaceAddresses");
     expect(alive).toContain("[PROBE_INTERFACE_ADDRESSES_FIELD]:");
@@ -2009,6 +2016,39 @@ describe("the Custom Probes page: what a probe sends when it checks in", () => {
     expect(rowFor(rows, "`probeInterfaceAddresses`")[1]).toBe("Once a minute");
     expect(rowFor(rows, "`probeVersion`")[1]).toBe("With every request");
     expect(rowFor(rows, "`probeCapabilities`")[1]).toBe("With every request");
+  });
+
+  /*
+   * #12964: what went wrong on the probe, with its check-ins, for its page:
+   * kept for 24 hours, the last 50 lines, the startup settings every hour,
+   * under the cards the page draws, and not at all with
+   * PROBE_SEND_RECENT_LOGS=false.
+   */
+  it("says what of the probe's problems a check-in carries, how long it is kept and where it is shown", () => {
+    const rows: Array<Array<string>> = tableRows(sends);
+    const alive: string = readSource(PROBE_ALIVE_JOB);
+    const cards: string = readSource(
+      "Common/UI/Components/Probe/ProbeRecentProblemsCards.tsx",
+    );
+    const row: Array<string> = rowFor(rows, "`recentProblems`");
+
+    expect(PROBE_RECENT_PROBLEMS_FIELD).toBe("recentProblems");
+    expect(alive).toContain("...readRecentProblemsForCheckIn()");
+    expect(row[1]).toBe("With a check-in, when there is something new");
+    expect(PROBE_RECENT_PROBLEMS_TTL_SECONDS).toBe(24 * 60 * 60);
+    expect(MAX_PROBE_RECENT_LOG_LINES).toBe(50);
+    expect(PROBE_STARTUP_SETTINGS_RESEND_MS).toBe(60 * 60 * 1000);
+    expect(row[2]).toContain("Keeps for 24 hours, in Valkey only,");
+    expect(row[2]).toContain("(the last 50 at most)");
+    expect(row[2]).toContain("sent once and then every hour");
+    expect(row[2]).toContain(
+      "Its page shows them under **Recent Problems** and **Startup Settings** to Project Owners and Project Admins.",
+    );
+    expect(row[2]).toContain("`PROBE_SEND_RECENT_LOGS=false`");
+    expect(cards).toContain('problemsTitle: translationKey("Recent Problems")');
+    expect(cards).toContain(
+      'settingsTitle: translationKey("Startup Settings")',
+    );
   });
 
   it("says why each is sent, and that the addresses are what the probe says of itself", () => {
