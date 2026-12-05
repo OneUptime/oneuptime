@@ -4,11 +4,9 @@ import path from "path";
 import yaml from "js-yaml";
 import {
   DOCKER_COMPOSE_INSTALL_MARK,
-  QUICKSTART_INSTALL_MARK,
+  DOCKER_COMPOSE_QUICKSTART_INSTALL_MARK,
   getServerInstallKind,
-  getServerInstallSource,
 } from "../../../../Server/Utils/ServerSetup/ServerInstallKind";
-import { ServerInstallSource } from "../../../../Types/InstallationHealth/InstallKindWords";
 import { ServerInstallKind } from "../../../../Types/ServerSetup/ServerSetupChecklist";
 
 /*
@@ -40,6 +38,22 @@ describe("how the server was installed", () => {
     expect(getServerInstallKind({ INSTALLED_WITH: " Docker-Compose " })).toBe(
       ServerInstallKind.DockerCompose,
     );
+  });
+
+  test("with the standalone quickstart's mark: the quickstart, which has no npm run backup (#12839)", () => {
+    expect(
+      getServerInstallKind({ INSTALLED_WITH: "docker-compose-quickstart" }),
+    ).toBe(ServerInstallKind.DockerComposeQuickstart);
+    expect(
+      getServerInstallKind({ INSTALLED_WITH: " Docker-Compose-Quickstart " }),
+    ).toBe(ServerInstallKind.DockerComposeQuickstart);
+    // In a Kubernetes pod as well: both, so unknown.
+    expect(
+      getServerInstallKind({
+        INSTALLED_WITH: "docker-compose-quickstart",
+        POD_NAME: "oneuptime-app-6d4f8b9c7d-x2k9p",
+      }),
+    ).toBe(ServerInstallKind.Unknown);
   });
 
   test("neither, both, or a mark it does not know: unknown - never a guess", () => {
@@ -92,6 +106,35 @@ describe("how the server was installed", () => {
     );
   });
 
+  test("the standalone quickstart sets its own mark on its app, and on nothing else", () => {
+    // js-yaml merges the anchors the services' settings are written in.
+    const quickstart: {
+      services: Record<string, { environment?: Record<string, unknown> }>;
+    } = yaml.load(
+      fs.readFileSync(path.join(REPOSITORY, "compose.quickstart.yml"), "utf8"),
+    ) as {
+      services: Record<string, { environment?: Record<string, unknown> }>;
+    };
+
+    expect(DOCKER_COMPOSE_QUICKSTART_INSTALL_MARK.name).toBe(
+      DOCKER_COMPOSE_INSTALL_MARK.name,
+    );
+    expect(
+      quickstart.services["app"]!.environment![
+        DOCKER_COMPOSE_QUICKSTART_INSTALL_MARK.name
+      ],
+    ).toBe(DOCKER_COMPOSE_QUICKSTART_INSTALL_MARK.value);
+    expect(
+      Object.keys(quickstart.services).filter((name: string): boolean => {
+        return Boolean(
+          quickstart.services[name]!.environment?.[
+            DOCKER_COMPOSE_INSTALL_MARK.name
+          ],
+        );
+      }),
+    ).toEqual(["app"]);
+  });
+
   test("the Helm chart's app pod is handed POD_NAME, the sign the server reads", () => {
     const helpers: string = fs.readFileSync(
       path.join(
@@ -115,89 +158,5 @@ describe("how the server was installed", () => {
     // Nothing in the chart says Docker Compose.
     expect(app).not.toContain(DOCKER_COMPOSE_INSTALL_MARK.name);
     expect(helpers).not.toContain(DOCKER_COMPOSE_INSTALL_MARK.name);
-  });
-});
-
-/*
- * THE STANDALONE QUICKSTART (#12818): Docker Compose with neither the
- * repository nor Node.js on the host, so no npm run doctor. It marks its app
- * beside Docker Compose's mark, and where to look names its own doctor.
- */
-describe("where a Docker Compose install came from", () => {
-  test("the quickstart, by its mark beside Docker Compose's", () => {
-    expect(
-      getServerInstallSource({
-        INSTALLED_WITH: "docker-compose",
-        INSTALL_SOURCE: "quickstart",
-      }),
-    ).toBe(ServerInstallSource.Quickstart);
-    expect(
-      getServerInstallSource({
-        INSTALLED_WITH: "docker-compose",
-        INSTALL_SOURCE: " Quickstart ",
-      }),
-    ).toBe(ServerInstallSource.Quickstart);
-  });
-
-  test("nothing without it, beside no Docker Compose, or with a mark it does not know", () => {
-    expect(getServerInstallSource({ INSTALLED_WITH: "docker-compose" })).toBe(
-      undefined,
-    );
-    expect(getServerInstallSource({ INSTALL_SOURCE: "quickstart" })).toBe(
-      undefined,
-    );
-    expect(
-      getServerInstallSource({
-        INSTALLED_WITH: "docker-compose",
-        INSTALL_SOURCE: "quickstart",
-        KUBERNETES_SERVICE_HOST: "10.96.0.1",
-      }),
-    ).toBe(undefined);
-    expect(
-      getServerInstallSource({
-        INSTALLED_WITH: "docker-compose",
-        INSTALL_SOURCE: "installer",
-      }),
-    ).toBe(undefined);
-  });
-
-  test("compose.quickstart.yml sets both marks on its app, and on nothing else; the repository's compose files set none", () => {
-    const quickstart: {
-      services: Record<string, { environment?: Record<string, unknown> }>;
-    } = yaml.load(
-      fs.readFileSync(path.join(REPOSITORY, "compose.quickstart.yml"), "utf8"),
-    ) as {
-      services: Record<string, { environment?: Record<string, unknown> }>;
-    };
-    const app: Record<string, unknown> =
-      quickstart.services["app"]!.environment!;
-
-    expect(app[DOCKER_COMPOSE_INSTALL_MARK.name]).toBe(
-      DOCKER_COMPOSE_INSTALL_MARK.value,
-    );
-    expect(app[QUICKSTART_INSTALL_MARK.name]).toBe(
-      QUICKSTART_INSTALL_MARK.value,
-    );
-    expect(getServerInstallSource(app as Record<string, string>)).toBe(
-      ServerInstallSource.Quickstart,
-    );
-    expect(
-      Object.keys(quickstart.services).filter((name: string): boolean => {
-        return Boolean(
-          quickstart.services[name]!.environment?.[
-            QUICKSTART_INSTALL_MARK.name
-          ],
-        );
-      }),
-    ).toEqual(["app"]);
-
-    for (const file of ["docker-compose.base.yml", "docker-compose.yml"]) {
-      expect({
-        file,
-        marked: fs
-          .readFileSync(path.join(REPOSITORY, file), "utf8")
-          .includes(QUICKSTART_INSTALL_MARK.name),
-      }).toEqual({ file, marked: false });
-    }
   });
 });

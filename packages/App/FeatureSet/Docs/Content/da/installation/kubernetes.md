@@ -73,7 +73,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Med denne tidsplan tages der backup af PostgreSQL hver dag kl. 03:00. CloudNativePG sletter ikke gamle volume-snapshots, så slet selv dem, du ikke længere har brug for.
 
-OneUptime kan ikke se sikkerhedskopier, der laves uden for OneUptime. Når dine kører, så klik på **Denne server bliver taget backup af** ved punktet Sikkerhedskopier på siden **Serveropsætning** i Admin Dashboard.
+OneUptime kan ikke se sikkerhedskopier, der laves uden for OneUptime. Når dine kører, så klik på **Denne server bliver taget backup af** ved punktet Sikkerhedskopier på siden **Serveropsætning** i Admin Dashboard. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
 ## Gem dine nøgler
 
@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [Selv-hosting-guide](/docs/installation/self-hosting-guide): Fra en tom klynge til en server, der tilkalder dig.
 - [Opgradering](/docs/installation/upgrading): Tag backup før hver opgradering.
 - [Sikkerhedskopier](/docs/installation/backups): Enterprise Editions planlagte sikkerhedskopier.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

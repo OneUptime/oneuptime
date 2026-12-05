@@ -1,6 +1,7 @@
 import ServerAlertsUtil, {
   SERVER_ALERT_MIN_INTERVAL_MS,
   ServerAlertChannel,
+  ServerAlertClickhouseDiskSignal,
   ServerAlertClusterSignals,
   ServerAlertCondition,
   ServerAlertMessage,
@@ -18,6 +19,10 @@ import {
   ServerSendingStatusAnswer,
 } from "../../../Types/ServerSending/ServerSendingStatus";
 import { InstallationHealthProbeBehind } from "../../../Types/InstallationHealth/InstallationHealth";
+import {
+  InstanceCapacityClickhouseDiskReading,
+  InstanceCapacityClickhouseDiskSettings,
+} from "../../../Types/InstanceCapacity/InstanceCapacity";
 import { ProbeBehindWork } from "../../../Types/Probe/ProbeBehind";
 import { describe, expect, test } from "@jest/globals";
 
@@ -1165,6 +1170,217 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
 
     expect(plan.messages).toEqual([]);
     expect(plan.hasStateChanged).toBe(false);
+    expect(ServerAlertsUtil.readState(ServerAlertsUtil.toJSON(state))).toEqual(
+      state,
+    );
+  });
+});
+
+describe("ClickHouse's disk almost full (#12783)", () => {
+  const GB: number = 1000 * 1000 * 1000;
+
+  // ClickHouse's disks, each at its share used of 100 GB.
+  const disksAt: (
+    ...percents: Array<number>
+  ) => Array<InstanceCapacityClickhouseDiskReading> = (
+    ...percents: Array<number>
+  ): Array<InstanceCapacityClickhouseDiskReading> => {
+    return percents.map(
+      (
+        percent: number,
+        index: number,
+      ): InstanceCapacityClickhouseDiskReading => {
+        return {
+          host: `chi-oneuptime-0-${index}`,
+          diskName: "default",
+          usedBytes: percent * GB,
+          totalBytes: 100 * GB,
+        };
+      },
+    );
+  };
+
+  const signalAt: (
+    percent: number,
+    settings?: InstanceCapacityClickhouseDiskSettings,
+  ) => ServerAlertClickhouseDiskSignal | null = (
+    percent: number,
+    settings?: InstanceCapacityClickhouseDiskSettings,
+  ): ServerAlertClickhouseDiskSignal | null => {
+    return ServerAlertsUtil.evaluateClickhouseDisk({
+      disks: disksAt(percent),
+      settings,
+    });
+  };
+
+  const DISK_WORKING_STATE: ServerAlertState = {
+    ...WORKING_STATE,
+    [ServerAlertSubject.ClickhouseDisk]: told(ServerAlertCondition.Working),
+  };
+
+  test("fails from 90%, works again below 85%, and says nothing in between", () => {
+    expect(signalAt(90)).toEqual({
+      isFailing: true,
+      host: "chi-oneuptime-0-0",
+      diskName: "default",
+      percent: 90,
+      criticalPercent: 90,
+    });
+    expect(signalAt(97)?.isFailing).toBe(true);
+    expect(signalAt(89.9)).toBe(null);
+    expect(signalAt(85)).toBe(null);
+    expect(signalAt(84.9)?.isFailing).toBe(false);
+    expect(signalAt(20)?.isFailing).toBe(false);
+  });
+
+  test("the fullest disk of all is the one told of", () => {
+    expect(
+      ServerAlertsUtil.evaluateClickhouseDisk({ disks: disksAt(40, 93, 60) }),
+    ).toMatchObject({
+      isFailing: true,
+      host: "chi-oneuptime-0-1",
+      percent: 93,
+    });
+  });
+
+  test("a threshold above 90% on the ClickHouse page moves the line with it", () => {
+    const settings: InstanceCapacityClickhouseDiskSettings = {
+      isNotificationOn: true,
+      nearLimitPercent: 95,
+    };
+
+    expect(signalAt(92, settings)).toBe(null);
+    expect(signalAt(95, settings)).toMatchObject({
+      isFailing: true,
+      criticalPercent: 95,
+    });
+    expect(signalAt(89, settings)?.isFailing).toBe(false);
+  });
+
+  test("nothing is said while the notification is off, or the disks could not be read", () => {
+    expect(
+      signalAt(99, { isNotificationOn: false, nearLimitPercent: 80 }),
+    ).toBe(null);
+    expect(ServerAlertsUtil.evaluateClickhouseDisk({ disks: null })).toBe(null);
+    expect(ServerAlertsUtil.evaluateClickhouseDisk({ disks: [] })).toBe(null);
+    expect(
+      ServerAlertsUtil.evaluateClickhouseDisk({
+        disks: [{ host: "a", diskName: "d", usedBytes: 5, totalBytes: 0 }],
+      }),
+    ).toBe(null);
+  });
+
+  test("almost full is told by push, SMS and the Admin Notification Email; room again once more", () => {
+    const failing: ServerAlertClusterSignals = {
+      clickhouseDisk: signalAt(93.7)!,
+    };
+    const plan: ServerAlertPlan = ServerAlertsUtil.plan({
+      answer: answer(),
+      state: DISK_WORKING_STATE,
+      settings: EVERYWHERE,
+      now: NOW,
+      clusterSignals: failing,
+    });
+
+    expect(plan.messages).toEqual([
+      {
+        subject: ServerAlertSubject.ClickhouseDisk,
+        condition: ServerAlertCondition.Failing,
+        channels: [
+          ServerAlertChannel.Push,
+          ServerAlertChannel.SMS,
+          ServerAlertChannel.Email,
+        ],
+      },
+    ]);
+
+    const text: { title: string; body: string } = ServerAlertsUtil.getText({
+      message: plan.messages[0]!,
+      serverName: "oneuptime.acme.io",
+      probes: null,
+      clusterSignals: failing,
+    });
+
+    expect(text).toEqual({
+      title: "ClickHouse's disk on oneuptime.acme.io is almost full",
+      body: "ClickHouse's disk default on chi-oneuptime-0-0 is 93% full. Once it is full, ClickHouse stops saving telemetry. See OneUptime Health in the Admin Dashboard.",
+    });
+    expect(text.body.length).toBeLessThanOrEqual(200);
+
+    // An hour on, it has room again.
+    const working: ServerAlertClusterSignals = {
+      clickhouseDisk: signalAt(70)!,
+    };
+    const later: ServerAlertPlan = ServerAlertsUtil.plan({
+      answer: answer(),
+      state: {
+        ...WORKING_STATE,
+        [ServerAlertSubject.ClickhouseDisk]: told(
+          ServerAlertCondition.Failing,
+          61,
+        ),
+      },
+      settings: EVERYWHERE,
+      now: NOW,
+      clusterSignals: working,
+    });
+
+    expect(later.messages).toHaveLength(1);
+    expect(
+      ServerAlertsUtil.getText({
+        message: later.messages[0]!,
+        serverName: "oneuptime.acme.io",
+        probes: null,
+        clusterSignals: working,
+      }),
+    ).toEqual({
+      title: "ClickHouse's disk on oneuptime.acme.io has room again",
+      body: "ClickHouse's disk default on chi-oneuptime-0-0 is 70% full, no longer almost full.",
+    });
+  });
+
+  test("the first look only notes it, and a disk between the lines changes nothing", () => {
+    const first: ServerAlertPlan = ServerAlertsUtil.plan({
+      answer: answer(),
+      state: WORKING_STATE,
+      settings: EVERYWHERE,
+      now: NOW,
+      clusterSignals: { clickhouseDisk: signalAt(95) },
+    });
+
+    expect(first.messages).toEqual([]);
+    expect(first.state[ServerAlertSubject.ClickhouseDisk]?.told).toBe(
+      ServerAlertCondition.Failing,
+    );
+
+    const between: ServerAlertPlan = ServerAlertsUtil.plan({
+      answer: answer(),
+      state: {
+        ...WORKING_STATE,
+        [ServerAlertSubject.ClickhouseDisk]: told(
+          ServerAlertCondition.Failing,
+          120,
+        ),
+      },
+      settings: EVERYWHERE,
+      now: NOW,
+      clusterSignals: { clickhouseDisk: signalAt(87) },
+    });
+
+    expect(between.messages).toEqual([]);
+    expect(between.hasStateChanged).toBe(false);
+  });
+
+  test("the state reads back with it", () => {
+    const state: ServerAlertState = {
+      ...DISK_WORKING_STATE,
+      [ServerAlertSubject.ClickhouseDisk]: told(
+        ServerAlertCondition.Failing,
+        10,
+        10,
+      ),
+    };
+
     expect(ServerAlertsUtil.readState(ServerAlertsUtil.toJSON(state))).toEqual(
       state,
     );

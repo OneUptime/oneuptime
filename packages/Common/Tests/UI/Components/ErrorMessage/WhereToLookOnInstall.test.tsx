@@ -1,9 +1,6 @@
 import WhereToLookWords from "../../../../UI/Components/ErrorMessage/WhereToLookWords";
 import { getErrorReader } from "../../../../UI/Utils/ErrorReader";
-import {
-  getPageServerInstallKind,
-  getPageServerInstallSource,
-} from "../../../../UI/Utils/ServerInstallKind";
+import { getPageServerInstallKind } from "../../../../UI/Utils/ServerInstallKind";
 import {
   getExplanationWords,
   readUnexplainedError,
@@ -16,11 +13,7 @@ import {
   WHERE_TO_LOOK_ON_QUICKSTART,
   getUnexplainedServerErrorMessage,
 } from "../../../../Types/Exception/UnexplainedError";
-import {
-  SERVER_INSTALL_KIND_ENVIRONMENT_KEY,
-  SERVER_INSTALL_SOURCE_ENVIRONMENT_KEY,
-  ServerInstallSource,
-} from "../../../../Types/InstallationHealth/InstallKindWords";
+import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../../../Types/InstallationHealth/InstallKindWords";
 import { ServerInstallKind } from "../../../../Types/ServerSetup/ServerSetupChecklist";
 import fs from "fs";
 import path from "path";
@@ -107,7 +100,6 @@ const commandsOf: (sentence: string) => Array<string> = (
 afterEach(() => {
   cleanup();
   delete process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY];
-  delete process.env[SERVER_INSTALL_SOURCE_ENVIRONMENT_KEY];
 });
 
 describe("where to look, by install", () => {
@@ -186,8 +178,10 @@ describe("where to look, by install", () => {
 /*
  * THE STANDALONE QUICKSTART (#12818): Docker Compose with neither the
  * repository nor Node.js on the host, so with no npm run doctor and no
- * oneuptime folder. Where to look names its own commands, run beside
- * compose.quickstart.yml: its logs, and its doctor service.
+ * oneuptime folder; its app says so with INSTALLED_WITH=docker-compose-
+ * quickstart (ServerInstallKind.DockerComposeQuickstart, #12839). Where to
+ * look names its own commands, run beside compose.quickstart.yml: its
+ * logs, and its doctor service.
  */
 describe("where to look, on the standalone quickstart", () => {
   const QUICKSTART_LOGS: string =
@@ -197,29 +191,16 @@ describe("where to look, on the standalone quickstart", () => {
   const DOCTOR: string =
     "docker compose -f compose.quickstart.yml run --rm doctor";
 
-  const onQuickstart: (
+  const onQuickstart: (error: UnexplainedError) => string = (
     error: UnexplainedError,
-    installKind: ServerInstallKind | undefined,
-  ) => string | null = (
-    error: UnexplainedError,
-    installKind: ServerInstallKind | undefined,
-  ): string | null => {
-    return getExplanationWords({
-      error: error,
-      isCloud: false,
-      isMasterAdmin: true,
-      installKind: installKind,
-      installSource: ServerInstallSource.Quickstart,
-    }).whereToLook;
+  ): string => {
+    return whereToLook(error, ServerInstallKind.DockerComposeQuickstart);
   };
 
   test.each(ERRORS)(
     "$name: names the quickstart's own commands, never npm run or the oneuptime folder",
     ({ error }: { error: UnexplainedError }) => {
-      const sentence: string = onQuickstart(
-        error,
-        ServerInstallKind.DockerCompose,
-      )!;
+      const sentence: string = onQuickstart(error);
 
       expect(Object.values(WHERE_TO_LOOK_ON_QUICKSTART)).toContain(sentence);
       expect(sentence).not.toMatch(/npm run|oneuptime folder/);
@@ -233,21 +214,14 @@ describe("where to look, on the standalone quickstart", () => {
   );
 
   test("a reference is looked for in its logs; a failure with none, and the server down, name its doctor", () => {
-    expect(
-      commandsOf(
-        onQuickstart(ERRORS[0]!.error, ServerInstallKind.DockerCompose)!,
-      ),
-    ).toEqual([QUICKSTART_LOGS]);
-    expect(
-      commandsOf(
-        onQuickstart(ERRORS[1]!.error, ServerInstallKind.DockerCompose)!,
-      ),
-    ).toEqual([DOCTOR, APP_LOG]);
-    expect(
-      commandsOf(
-        onQuickstart(ERRORS[2]!.error, ServerInstallKind.DockerCompose)!,
-      ),
-    ).toEqual([DOCTOR]);
+    expect(commandsOf(onQuickstart(ERRORS[0]!.error))).toEqual([
+      QUICKSTART_LOGS,
+    ]);
+    expect(commandsOf(onQuickstart(ERRORS[1]!.error))).toEqual([
+      DOCTOR,
+      APP_LOG,
+    ]);
+    expect(commandsOf(onQuickstart(ERRORS[2]!.error))).toEqual([DOCTOR]);
   });
 
   test("the failure's reference is put in its logs command, and only a reference", () => {
@@ -274,14 +248,15 @@ describe("where to look, on the standalone quickstart", () => {
   });
 
   test.each(ERRORS)(
-    "$name: only on Docker Compose; a server that is not, or cannot tell, reads its own words",
+    "$name: only on the quickstart; the full Docker Compose install, Kubernetes, and a server that cannot tell read their own words",
     ({ error }: { error: UnexplainedError }) => {
       for (const installKind of [
+        ServerInstallKind.DockerCompose,
         ServerInstallKind.Kubernetes,
         ServerInstallKind.Unknown,
         undefined,
       ]) {
-        expect(onQuickstart(error, installKind)).toBe(
+        expect(Object.values(WHERE_TO_LOOK_ON_QUICKSTART)).not.toContain(
           whereToLook(error, installKind),
         );
       }
@@ -295,8 +270,7 @@ describe("where to look, on the standalone quickstart", () => {
           error,
           isCloud: true,
           isMasterAdmin: true,
-          installKind: ServerInstallKind.DockerCompose,
-          installSource: ServerInstallSource.Quickstart,
+          installKind: ServerInstallKind.DockerComposeQuickstart,
         }).whereToLook,
       ).toBe(null);
       expect(
@@ -305,23 +279,21 @@ describe("where to look, on the standalone quickstart", () => {
           isCloud: false,
           isMasterAdmin: false,
           isVisitor: true,
-          installKind: ServerInstallKind.DockerCompose,
-          installSource: ServerInstallSource.Quickstart,
+          installKind: ServerInstallKind.DockerComposeQuickstart,
         }).whereToLook,
       ).toBe(null);
     }
   });
 
-  test("the page's install source is what env.js says, and nothing when it says nothing or something else", () => {
-    expect(getPageServerInstallSource()).toBe(undefined);
-    expect(getErrorReader().installSource).toBe(undefined);
-
-    process.env[SERVER_INSTALL_SOURCE_ENVIRONMENT_KEY] = "quickstart";
-    expect(getPageServerInstallSource()).toBe(ServerInstallSource.Quickstart);
-    expect(getErrorReader().installSource).toBe(ServerInstallSource.Quickstart);
-
-    process.env[SERVER_INSTALL_SOURCE_ENVIRONMENT_KEY] = "repository";
-    expect(getPageServerInstallSource()).toBe(undefined);
+  test("the page reads the quickstart from what env.js says, as the server writes it", () => {
+    process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] =
+      "docker-compose-quickstart";
+    expect(getPageServerInstallKind()).toBe(
+      ServerInstallKind.DockerComposeQuickstart,
+    );
+    expect(getErrorReader().installKind).toBe(
+      ServerInstallKind.DockerComposeQuickstart,
+    );
   });
 
   test.each(APPS)(

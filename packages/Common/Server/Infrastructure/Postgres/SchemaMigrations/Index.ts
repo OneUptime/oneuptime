@@ -1332,12 +1332,21 @@ import { AddHolidayCalendarKeys1809189490000 } from "./1809189490000-AddHolidayC
 import { ReplacePurgeBrinIndexesWithBTrees1809189500000 } from "./1809189500000-ReplacePurgeBrinIndexesWithBTrees";
 import { IndexDataAssetLateTables1809189510000 } from "./1809189510000-IndexDataAssetLateTables";
 import { AddScheduleOnCallHours1809189520000 } from "./1809189520000-AddScheduleOnCallHours";
+import { TurnOnClickhouseDiskNotifications1809203000000 } from "./1809203000000-TurnOnClickhouseDiskNotifications";
+import { AddInstanceCapacitySamples1809203010000 } from "./1809203010000-AddInstanceCapacitySamples";
 import { AddInstanceIngestLossCounts1809205000000 } from "./1809205000000-AddInstanceIngestLossCounts";
 import { AddInstanceHealthFindingHistory1809210000000 } from "./1809210000000-AddInstanceHealthFindingHistory";
 import { AddInstanceChangeEvent1809210010000 } from "./1809210010000-AddInstanceChangeEvent";
 import { AddLastMigratedVersionToGlobalConfig1809254000000 } from "./1809254000000-AddLastMigratedVersionToGlobalConfig";
 import { AddInstanceEncryptionKeyCheck1809260000000 } from "./1809260000000-AddInstanceEncryptionKeyCheck";
 import { AddEncryptionSecretRotation1809260010000 } from "./1809260010000-AddEncryptionSecretRotation";
+import { AddMigrationRun1809270000000 } from "./1809270000000-AddMigrationRun";
+import { AddClickhouseSchemaSync1809270010000 } from "./1809270010000-AddClickhouseSchemaSync";
+import { AddProjectSenderSendingHealth1809311000000 } from "./1809311000000-AddProjectSenderSendingHealth";
+import { AddWorkspaceBrokenState1809311010000 } from "./1809311010000-AddWorkspaceBrokenState";
+import { AddCustomChannelDeliveryHealth1809311020000 } from "./1809311020000-AddCustomChannelDeliveryHealth";
+import { AddWorkspaceAppHealth1809311030000 } from "./1809311030000-AddWorkspaceAppHealth";
+import { AddRunnerMarkedOfflineAt1809323000000 } from "./1809323000000-AddRunnerMarkedOfflineAt";
 import { AddCustomCertificateExpiresAt1809330000000 } from "./1809330000000-AddCustomCertificateExpiresAt";
 import { AddCustomDomainCertificateNotice1809330010000 } from "./1809330010000-AddCustomDomainCertificateNotice";
 
@@ -2676,12 +2685,21 @@ export default [
   ReplacePurgeBrinIndexesWithBTrees1809189500000,
   IndexDataAssetLateTables1809189510000,
   AddScheduleOnCallHours1809189520000,
+  TurnOnClickhouseDiskNotifications1809203000000,
+  AddInstanceCapacitySamples1809203010000,
   AddInstanceIngestLossCounts1809205000000,
   AddInstanceHealthFindingHistory1809210000000,
   AddInstanceChangeEvent1809210010000,
   AddLastMigratedVersionToGlobalConfig1809254000000,
   AddInstanceEncryptionKeyCheck1809260000000,
   AddEncryptionSecretRotation1809260010000,
+  AddMigrationRun1809270000000,
+  AddClickhouseSchemaSync1809270010000,
+  AddProjectSenderSendingHealth1809311000000,
+  AddWorkspaceBrokenState1809311010000,
+  AddCustomChannelDeliveryHealth1809311020000,
+  AddWorkspaceAppHealth1809311030000,
+  AddRunnerMarkedOfflineAt1809323000000,
   AddCustomCertificateExpiresAt1809330000000,
   AddCustomDomainCertificateNotice1809330010000,
 ];

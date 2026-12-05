@@ -1,4 +1,12 @@
 import URL from "Common/Types/API/URL";
+import CapacityTrend from "./CapacityTrend";
+import InstanceCapacityUtil from "Common/Types/InstanceCapacity/InstanceCapacity";
+import {
+  InstanceCapacityForecast,
+  InstanceCapacityTrendPoint,
+  parseInstanceCapacityForecast,
+  parseInstanceCapacityTrend,
+} from "Common/Types/InstanceCapacity/InstanceCapacityForecast";
 import StatTilesSkeleton from "Common/UI/Components/Skeleton/StatTilesSkeleton";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -206,16 +214,65 @@ const ClickhouseCapacity: FunctionComponent = (): ReactElement => {
         labels.push(diskName);
       }
 
+      // When it fills, and its last 30 days (#12799); left out where unread.
+      const forecast: InstanceCapacityForecast | null =
+        parseInstanceCapacityForecast(node["forecast"]);
+      const trend: Array<InstanceCapacityTrendPoint> =
+        parseInstanceCapacityTrend(node["trend"]) || [];
+      const forecastSentence: string | null =
+        InstanceCapacityUtil.getForecastSentence({
+          forecast: forecast,
+          isDisk: true,
+          totalBytes: total,
+          translator: translator,
+        });
+
       bars.push(
-        <ResourceUsageBar
-          key={`clickhouse-disk-${index}`}
-          label={formatInline([diskTitle, ...labels], translator)}
-          value={percent}
-          valueLabel={`${percent.toFixed(0)}%`}
-          secondaryLabel={`${bytesToReadable(used)} / ${bytesToReadable(
-            total,
-          )}`}
-        />,
+        <div key={`clickhouse-disk-${index}`} className="space-y-2">
+          <ResourceUsageBar
+            label={formatInline([diskTitle, ...labels], translator)}
+            value={percent}
+            valueLabel={`${percent.toFixed(0)}%`}
+            secondaryLabel={`${bytesToReadable(used)} / ${bytesToReadable(
+              total,
+            )}`}
+          />
+          {trend.length > 0 || forecastSentence ? (
+            <div
+              className="flex flex-wrap items-start gap-x-4 gap-y-1"
+              data-testid="clickhouse-disk-outlook"
+            >
+              {trend.length > 0 ? (
+                <CapacityTrend
+                  points={trend}
+                  formatValue={(value: number): string => {
+                    return InstanceCapacityUtil.formatBytes(value, translator);
+                  }}
+                  formatPercent={(share: number): string => {
+                    return InstanceCapacityUtil.formatPercent(
+                      share,
+                      translator,
+                    );
+                  }}
+                />
+              ) : (
+                <></>
+              )}
+              {forecastSentence ? (
+                <p
+                  className="min-w-0 flex-1 text-sm text-gray-700"
+                  data-testid="clickhouse-disk-forecast"
+                >
+                  {forecastSentence}
+                </p>
+              ) : (
+                <></>
+              )}
+            </div>
+          ) : (
+            <></>
+          )}
+        </div>,
       );
     });
 
@@ -339,6 +396,15 @@ const ClickhouseCapacity: FunctionComponent = (): ReactElement => {
                   {renderStat(
                     translator.translateText("Disk total") as string,
                     bytesToReadable(diskTotal),
+                  )}
+                  {/*
+                   * Telemetry ClickHouse should have deleted at least two
+                   * days ago, on every disk (#12779): what makes a disk
+                   * fill faster than the retention settings allow.
+                   */}
+                  {renderStat(
+                    translator.translateText("Past retention") as string,
+                    bytesToReadable(data?.["pastRetentionInBytes"]),
                   )}
                 </div>
               </>

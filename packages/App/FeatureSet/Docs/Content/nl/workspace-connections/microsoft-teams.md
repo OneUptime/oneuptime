@@ -314,6 +314,12 @@ Als de openbare notities van uw project goedgekeurd moeten worden en u Microsoft
 Microsoft weigerde het bericht omdat de bot niet in dat team zit. Voeg de app toe aan het team (zie [Microsoft Teams koppelen](#microsoft-teams-koppelen)) of, voor een privékanaal, aan het kanaal zelf. De app aan één team toevoegen doet niets voor de andere.
 :::
 
+:::details The Microsoft Teams card or a rule says Not working
+The project's Microsoft Teams card says **Werkt niet**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The Projecteigenaar and Projectbeheerder are emailed once each time it happens, and **Inrichtingsstatus** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+
+A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **Werkt niet** on its card and in **Meldingsregels**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+:::
+
 :::details Microsoft Teams is niet gekoppeld
 Als Microsoft je zonder koppeling terugstuurt, zegt de pagina waarop je begon **Microsoft Teams is niet verbonden**, en één zin zegt waarom: je hebt het recht niet, de link was al gebruikt of verlopen, je bent bij een andere Microsoft 365-organisatie aangemeld, of je organisatie heeft nog geen teams. Zie [Het verbinden is niet afgerond](/docs/self-hosted/microsoft-teams-integration#het-verbinden-is-niet-afgerond) voor elke zin en wat je moet doen.
 :::

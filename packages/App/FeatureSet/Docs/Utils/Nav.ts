@@ -1851,6 +1851,16 @@ const DocsNav: NavGroup[] = [
         title: "Kubernetes and Helm",
         url: "/docs/installation/kubernetes",
       },
+      // An installation to a new server, from Docker Compose to the chart, to a new cluster, or onto a managed PostgreSQL (#12898).
+      {
+        title: "Move OneUptime",
+        url: "/docs/installation/move",
+      },
+      // What losing each volume costs, how much each backup can lose, and how to rehearse a restore (#12906).
+      {
+        title: "Disaster Recovery",
+        url: "/docs/installation/disaster-recovery",
+      },
       // A cluster with no route to the internet: a release's images and signed chart, carried across.
       {
         title: "Air-Gapped Installation",
@@ -1907,6 +1917,11 @@ const DocsNav: NavGroup[] = [
         title: "Notification Delivery Metrics",
         url: "/docs/self-hosted/notification-delivery-metrics",
       },
+      // OneUptime's own telemetry: turning it on, where to send it, what to alert on, and every metric (#12832).
+      {
+        title: "Monitor OneUptime",
+        url: "/docs/self-hosted/monitor-oneuptime",
+      },
       {
         title: "SendGrid Inbound Email",
         url: "/docs/self-hosted/sendgrid-inbound-email",
@@ -1928,6 +1943,11 @@ const DocsNav: NavGroup[] = [
       {
         title: "Help and Support",
         url: "/docs/self-hosted/help-and-support",
+      },
+      // ClickHouse's disk: what master admins are told as it fills, and pruning (#12783).
+      {
+        title: "ClickHouse Disk",
+        url: "/docs/self-hosted/clickhouse-disk",
       },
       // What the daily update and security advisory check sends, and how to turn it off.
       {

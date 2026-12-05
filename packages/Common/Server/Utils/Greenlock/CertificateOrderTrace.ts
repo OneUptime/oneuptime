@@ -8,6 +8,7 @@ import {
   CertificateOrderNetworkFailure,
   CertificateOrderProblem,
 } from "./CertificateOrderError";
+import RetryAfter from "../../../Utils/RetryAfter";
 
 /*
  * WHAT ONE CERTIFICATE ORDER'S REQUESTS MET, FOR ITS ERROR (#12969).
@@ -42,9 +43,6 @@ const ACME_PROBLEM_PREFIX: string = "urn:ietf:params:acme:error:";
 interface RetriedRequestConfig extends InternalAxiosRequestConfig {
   retryAttempt?: number | undefined;
 }
-
-// A Retry-After given in seconds, not as a date.
-const SECONDS_PATTERN: RegExp = /^\d+$/;
 
 export default class CertificateOrderTrace {
   public static readonly LONGEST_RETRY_AFTER_IN_SECONDS: number = 60;
@@ -121,24 +119,22 @@ export default class CertificateOrderTrace {
     return wrapped;
   }
 
-  // Seconds to wait, from a Retry-After header: seconds, or an HTTP date.
+  /*
+   * Seconds to wait, from a Retry-After header: seconds, or an HTTP date,
+   * read by Common's RetryAfter (#8928) and not cut at its hour; 0 for none,
+   * or for a value that is no Retry-After.
+   */
   public static readRetryAfterInSeconds(
     header: unknown,
     now: Date = new Date(),
   ): number {
-    const value: string = String(header ?? "").trim();
-
-    if (!value) {
-      return 0;
-    }
-
-    if (SECONDS_PATTERN.test(value)) {
-      return Number(value);
-    }
-
-    const at: number = Date.parse(value);
-
-    return isNaN(at) ? 0 : Math.max(0, Math.ceil((at - now.getTime()) / 1000));
+    return (
+      RetryAfter.parseSeconds(header, {
+        nowMs: now.getTime(),
+        minMs: 0,
+        maxMs: Number.MAX_SAFE_INTEGER,
+      }) ?? 0
+    );
   }
 
   private static readResponse(
@@ -148,7 +144,7 @@ export default class CertificateOrderTrace {
     if (
       response.status === 429 &&
       CertificateOrderTrace.readRetryAfterInSeconds(
-        response.headers?.["retry-after"],
+        RetryAfter.readHeader(response.headers),
       ) > CertificateOrderTrace.LONGEST_RETRY_AFTER_IN_SECONDS
     ) {
       /*

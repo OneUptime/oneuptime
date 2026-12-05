@@ -318,14 +318,30 @@ describe("diagnose.sh --json (#12821)", () => {
             return id.startsWith("$");
           })
           .sort(),
-      ).toEqual(["$1", "$1", "$id", "$id", "$id", "$id", "$id"]);
-      // No add_finding without its id: each line that calls it gives two quoted words.
+      ).toEqual([
+        "$1",
+        "$1",
+        "$id",
+        "$id",
+        "$id",
+        "$id",
+        "$id",
+        // The chart's findings: chart-configuration-<the chart's id>.
+        "$id",
+        "$id",
+      ]);
+      /*
+       * No add_finding without its id: each line that calls it gives three
+       * quoted words, its level, id and component. A call of the form
+       * before ids (level, component, then its words on the next line)
+       * gives two, and stops the script where it runs.
+       */
       expect(
         SOURCE.split("\n").filter((line) => {
           return (
             /\badd_finding\s/.test(line) &&
             !/^\s*#/.test(line) &&
-            !/\badd_finding "[^"]*" "[^"]*"/.test(line)
+            !/\badd_finding "[^"]*" "[^"]*" "[^"]*"/.test(line)
           );
         }),
       ).toEqual([]);
@@ -342,6 +358,18 @@ describe("diagnose.sh --json (#12821)", () => {
           const match = /\bcould_not(?:_read)? "([^"]*)"/.exec(line);
 
           return !match || !ID.test(match[1]);
+        }),
+      ).toEqual([]);
+      /*
+       * could_not gives its id, component and what it could not do, and
+       * could_not_read kubectl's error too. A call of the form before ids
+       * gives one word fewer, and stops the script where it runs.
+       */
+      expect(
+        lines.filter((line) => {
+          return /\bcould_not_read /.test(line)
+            ? !/\bcould_not_read "[^"]*" "[^"]*" "[^"]*" "/.test(line)
+            : !/\bcould_not "[^"]*" "[^"]*" "[^"]*"/.test(line);
         }),
       ).toEqual([]);
     });

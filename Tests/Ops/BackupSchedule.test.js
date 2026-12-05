@@ -25,6 +25,7 @@
  */
 
 const path = require("path");
+const { spawnSync } = require("child_process");
 const {
   CRON_FILE,
   crontabWith,
@@ -332,6 +333,39 @@ describe("what npm start writes", () => {
     expect(files.systemd.service).toContain(
       'ExecStart=/usr/bin/bash "/srv/one uptime/backup.sh" --scheduled',
     );
+  });
+
+  test("cron: a % in a folder reaches the shell as it is, a backslash before it too", () => {
+    const folder = "/srv/50%\\%";
+    const line = scheduleFilesOf(
+      Object.assign({}, run, { folder: folder, dockerSettings: [] }),
+    ).crontabBlock[1];
+
+    // What cron hands the shell: each \% a %, and the command ends at any other %.
+    let command = "";
+    let escaped = false;
+
+    for (const character of line.split(" ").slice(5).join(" ")) {
+      if (escaped) {
+        command =
+          character === "%"
+            ? `${command.slice(0, -1)}%`
+            : `${command}${character}`;
+        escaped = false;
+      } else if (character === "%") {
+        break;
+      } else {
+        escaped = character === "\\";
+        command = `${command}${character}`;
+      }
+    }
+
+    const words = spawnSync("sh", ["-c", `printf '%s\\n' ${command}`], {
+      encoding: "utf8",
+    }).stdout.split("\n");
+
+    expect(words).toContain(`${folder}/backup.sh`);
+    expect(words).toContain("--scheduled");
   });
 
   test("a crontab keeps every other line, and the block of each folder is its own", () => {

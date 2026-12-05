@@ -17,12 +17,10 @@ async function variablesWith(env: Record<string, string>): Promise<JSONObject> {
 
   for (const key of [
     "INSTALLED_WITH",
-    "INSTALL_SOURCE",
     "KUBERNETES_SERVICE_HOST",
     "POD_NAME",
     "BILLING_ENABLED",
     "SERVER_INSTALL_KIND",
-    "SERVER_INSTALL_SOURCE",
   ]) {
     delete process.env[key];
   }
@@ -47,6 +45,15 @@ describe("the install env.js says the server is", () => {
         "SERVER_INSTALL_KIND"
       ],
     ).toBe("docker-compose");
+  });
+
+  // Where to look then names the quickstart's own doctor (#12818).
+  test("the standalone quickstart, by the mark compose.quickstart.yml sets on its app", async () => {
+    expect(
+      (await variablesWith({ INSTALLED_WITH: "docker-compose-quickstart" }))[
+        "SERVER_INSTALL_KIND"
+      ],
+    ).toBe("docker-compose-quickstart");
   });
 
   test("Kubernetes, by what Kubernetes and the Helm chart hand every pod", async () => {
@@ -76,46 +83,5 @@ describe("the install env.js says the server is", () => {
     });
 
     expect("SERVER_INSTALL_KIND" in variables).toBe(false);
-  });
-});
-
-/*
- * The standalone quickstart (compose.quickstart.yml) marks its app as
- * Docker Compose and as the quickstart (#12818), and env.js says so, so
- * where to look names its doctor service rather than npm run doctor.
- */
-describe("the install's source env.js says the server is", () => {
-  test("the quickstart, by the mark compose.quickstart.yml sets beside Docker Compose's", async () => {
-    const variables: JSONObject = await variablesWith({
-      INSTALLED_WITH: "docker-compose",
-      INSTALL_SOURCE: "quickstart",
-    });
-
-    expect(variables["SERVER_INSTALL_KIND"]).toBe("docker-compose");
-    expect(variables["SERVER_INSTALL_SOURCE"]).toBe("quickstart");
-  });
-
-  test("nothing on the repository's install, on Kubernetes, from a variable of that name, or on OneUptime Cloud", async () => {
-    for (const env of [
-      { INSTALLED_WITH: "docker-compose" },
-      { INSTALLED_WITH: "docker-compose", INSTALL_SOURCE: "repository" },
-      {
-        INSTALL_SOURCE: "quickstart",
-        KUBERNETES_SERVICE_HOST: "10.0.0.1",
-        POD_NAME: "oneuptime-app-0",
-      },
-      { INSTALL_SOURCE: "quickstart" },
-      { INSTALLED_WITH: "docker-compose", SERVER_INSTALL_SOURCE: "quickstart" },
-      {
-        BILLING_ENABLED: "true",
-        INSTALLED_WITH: "docker-compose",
-        INSTALL_SOURCE: "quickstart",
-      },
-    ]) {
-      expect({
-        env,
-        given: "SERVER_INSTALL_SOURCE" in (await variablesWith(env)),
-      }).toEqual({ env, given: false });
-    }
   });
 });

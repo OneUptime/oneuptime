@@ -1,0 +1,1084 @@
+"use strict";
+
+/**
+ * `npm run export-helm-values` (Scripts/Install/ExportHelmValues.js) writes
+ * the Helm chart's values for what a Docker Compose install's config.env
+ * sets, to move it to Kubernetes (#12898,
+ * https://oneuptime.com/docs/installation/move).
+ *
+ * 1. Every setting config.example.env assigns is handled: carried to a chart
+ *    value, carried in extraEnv, or left behind with the reason. A setting
+ *    added to config.example.env fails here until the export knows it.
+ * 2. Every chart value it writes is one the chart's values.yaml has.
+ * 3. What it carries: a setting at config.example.env's value leaves the
+ *    chart's default, except the address, the keys and the probe's name; a
+ *    placeholder, an emptied setting and one config.example.env does not have
+ *    are named; a PostgreSQL, ClickHouse or Valkey of your own goes to the
+ *    chart's external values; so do the scale overlay's PgBouncer, ClamAV,
+ *    the probe's proxy and Valkey's older names. The file is the chart's
+ *    values exactly, readable by its owner only, and not replaced without
+ *    --force.
+ * 4. The render (helm on PATH; CI has it): a config.env that sets everything
+ *    the export carries, each to a value of its own, is exported and rendered
+ *    with `helm template`, with the chart's own datastores and with ones of
+ *    your own. Every value reaches the pods (env, read through the chart's
+ *    Secrets) or the configuration the chart writes.
+ */
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawnSync } = require("child_process");
+const yaml = require("js-yaml");
+
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
+const CHART = path.join(REPO_ROOT, "HelmChart", "Public", "oneuptime");
+const RELEASE = "ou";
+
+const {
+  SETTINGS,
+  OTHER_SETTINGS,
+  SECRETS_READ_FROM_FILES,
+  exportHelmValues,
+  toYaml,
+  main,
+} = require("../../Scripts/Install/ExportHelmValues");
+const {
+  readSettings,
+  generateLetsEncryptAccountKey,
+} = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+
+const TEMPLATE = readSettings(
+  fs.readFileSync(path.join(REPO_ROOT, "config.example.env"), "utf8"),
+);
+const CHART_VALUES = yaml.load(
+  fs.readFileSync(path.join(CHART, "values.yaml"), "utf8"),
+);
+
+const HELM_PROBE = spawnSync("helm", ["version", "--short"], {
+  encoding: "utf8",
+});
+const HELM_MISSING = Boolean(HELM_PROBE.error) || HELM_PROBE.status !== 0;
+
+if (HELM_MISSING && !process.env.CI) {
+  // eslint-disable-next-line no-console
+  console.warn(
+    "The values npm run export-helm-values writes are not rendered: helm is not on PATH (CI has it, see .github/workflows/test.ops.yaml).",
+  );
+}
+
+const describeWithHelm =
+  HELM_MISSING && !process.env.CI ? describe.skip : describe;
+
+// config.example.env, with the values npm start generates for its placeholders.
+function installedConfig(changes) {
+  const settings = new Map(TEMPLATE);
+
+  for (const [key, value] of settings) {
+    if (value.includes("please-change-this")) {
+      settings.set(key, `generated-${key.toLowerCase()}-0123456789`);
+    }
+  }
+
+  for (const key of Object.keys(changes || {})) {
+    settings.set(key, changes[key]);
+  }
+
+  return settings;
+}
+
+function valueAt(values, dotted) {
+  return dotted.split(".").reduce((node, part) => {
+    return node && typeof node === "object" && part in node
+      ? node[part]
+      : undefined;
+  }, values);
+}
+
+function hasPath(values, dotted) {
+  let node = values;
+
+  for (const part of dotted.split(".")) {
+    if (!node || typeof node !== "object" || !(part in node)) {
+      return false;
+    }
+
+    node = node[part];
+  }
+
+  return true;
+}
+
+function carriedKeys(result) {
+  return result.carried.map((entry) => {
+    return entry.key;
+  });
+}
+
+function reasonFor(result, key) {
+  const entry = result.notCarried.find((item) => {
+    return item.key === key;
+  });
+
+  return entry ? entry.reason : undefined;
+}
+
+// Each side of a setting: itself, or the bundled and external sides of one.
+function sidesOf(spec) {
+  return spec.store ? [spec.bundled, spec.external] : [spec];
+}
+
+describe("every setting of config.example.env", () => {
+  test("is carried to the chart, carried in extraEnv, or left behind with the reason", () => {
+    const unhandled = [];
+
+    for (const key of TEMPLATE.keys()) {
+      const spec = SETTINGS[key];
+
+      if (!spec) {
+        unhandled.push(`${key}: not in SETTINGS`);
+        continue;
+      }
+
+      for (const side of sidesOf(spec)) {
+        const handled =
+          (typeof side.path === "string" && side.path) ||
+          (Array.isArray(side.path) && side.path.length > 0) ||
+          side.extraEnv === true ||
+          side.clamav === true ||
+          (typeof side.reason === "string" && side.reason.length > 20);
+
+        if (!handled) {
+          unhandled.push(`${key}: neither a chart value nor a reason`);
+        }
+      }
+    }
+
+    expect(unhandled).toEqual([]);
+  });
+
+  test("and no other setting is in SETTINGS: one config.example.env no longer has goes to OTHER_SETTINGS", () => {
+    const stale = Object.keys(SETTINGS).filter((key) => {
+      return !TEMPLATE.has(key);
+    });
+
+    expect(stale).toEqual([]);
+
+    for (const key of Object.keys(OTHER_SETTINGS)) {
+      expect({ key, inTemplate: TEMPLATE.has(key) }).toEqual({
+        key,
+        inTemplate: false,
+      });
+    }
+  });
+});
+
+describe("the keys OneUptime reads from a file (#12881)", () => {
+  test("are those Common/Server/Utils/SecretFiles.ts lists, and the database's password", () => {
+    const source = fs.readFileSync(
+      path.join(REPO_ROOT, "packages/Common/Server/Utils/SecretFiles.ts"),
+      "utf8",
+    );
+    const list = source
+      .split("export const SECRETS_READ_FROM_FILES")[1]
+      .split("];")[0];
+    const names = Array.from(list.matchAll(/"([A-Z0-9_]+)"/g), (match) => {
+      return match[1];
+    });
+
+    expect(names.length).toBeGreaterThan(10);
+    expect(SECRETS_READ_FROM_FILES.slice().sort()).toEqual(
+      names.concat("DATABASE_PASSWORD").sort(),
+    );
+  });
+
+  test("a key read only from its file: neither config.env's value nor its placeholder goes across, and both settings say what to do", () => {
+    for (const held of ["", "please-change-this-to-random-value"]) {
+      const result = exportHelmValues(
+        installedConfig({
+          ENCRYPTION_SECRET: held,
+          ENCRYPTION_SECRET_FILE: "/run/secrets/encryption_secret",
+        }),
+        TEMPLATE,
+      );
+
+      expect(valueAt(result.values, "encryptionSecret")).toBeUndefined();
+      expect(carriedKeys(result)).not.toContain("ENCRYPTION_SECRET");
+      expect(reasonFor(result, "ENCRYPTION_SECRET")).toContain(
+        "/run/secrets/encryption_secret, the file ENCRYPTION_SECRET_FILE names",
+      );
+      expect(reasonFor(result, "ENCRYPTION_SECRET")).toContain(
+        "encryptionSecret",
+      );
+      expect(reasonFor(result, "ENCRYPTION_SECRET_FILE")).toContain(
+        "OneUptime reads ENCRYPTION_SECRET from this file",
+      );
+    }
+  });
+
+  test("a key other containers read from config.env too goes across, and its file is named", () => {
+    const result = exportHelmValues(
+      installedConfig({
+        ONEUPTIME_SECRET: "the-secret-the-ingress-reads",
+        ONEUPTIME_SECRET_FILE: "/run/secrets/oneuptime_secret",
+        DATABASE_PASSWORD_FILE: "/run/secrets/database_password",
+      }),
+      TEMPLATE,
+    );
+
+    expect(valueAt(result.values, "oneuptimeSecret")).toBe(
+      "the-secret-the-ingress-reads",
+    );
+    expect(reasonFor(result, "ONEUPTIME_SECRET_FILE")).toContain(
+      "OneUptime reads ONEUPTIME_SECRET from this file",
+    );
+    expect(reasonFor(result, "DATABASE_PASSWORD_FILE")).toContain(
+      "OneUptime reads DATABASE_PASSWORD from this file",
+    );
+    // A setting that is no key's file is still one config.example.env does not have.
+    expect(
+      reasonFor(
+        exportHelmValues(
+          installedConfig({ APP_TAG_FILE: "/run/secrets/tag" }),
+          TEMPLATE,
+        ),
+        "APP_TAG_FILE",
+      ),
+    ).toBe("config.example.env has no such setting");
+  });
+});
+
+describe("the chart values the export writes", () => {
+  test("are each one the chart's values.yaml has", () => {
+    const paths = new Set([
+      "postgresql.enabled",
+      "clickhouse.enabled",
+      "valkey.enabled",
+      "pgbouncer.enabled",
+      "clamav.enabled",
+      "clamav.host",
+      "extraEnv",
+    ]);
+
+    for (const spec of Object.values(SETTINGS)) {
+      for (const side of sidesOf(spec)) {
+        for (const dotted of [].concat(side.path || [])) {
+          paths.add(dotted);
+        }
+
+        for (const dotted of Object.keys(side.also || {})) {
+          paths.add(dotted);
+        }
+      }
+    }
+
+    const missing = Array.from(paths).filter((dotted) => {
+      return !hasPath(CHART_VALUES, dotted);
+    });
+
+    expect(missing).toEqual([]);
+  });
+});
+
+describe("what the export carries", () => {
+  test("from an install that changed nothing: the address, the keys and the probe's name, and why the other keys stay", () => {
+    const result = exportHelmValues(installedConfig(), TEMPLATE);
+
+    expect(carriedKeys(result).sort()).toEqual(
+      [
+        "CLICKHOUSE_PASSWORD",
+        "DATABASE_PASSWORD",
+        "ENCRYPTION_SECRET",
+        "GLOBAL_PROBE_1_DESCRIPTION",
+        "GLOBAL_PROBE_1_KEY",
+        "GLOBAL_PROBE_1_NAME",
+        "GLOBAL_RUNNER_KEY",
+        "HOST",
+        "HTTP_PROTOCOL",
+        "ONEUPTIME_SECRET",
+        "REGISTER_PROBE_KEY",
+        "VALKEY_PASSWORD",
+      ].sort(),
+    );
+    expect(
+      result.notCarried.map((entry) => {
+        return entry.key;
+      }),
+    ).toEqual(["GLOBAL_PROBE_2_KEY", "ONEUPTIME_SETUP_TOKEN"]);
+    expect(result.values).toEqual({
+      host: "localhost",
+      httpProtocol: "http",
+      oneuptimeSecret: "generated-oneuptime_secret-0123456789",
+      registerProbeKey: "generated-register_probe_key-0123456789",
+      postgresql: {
+        auth: { postgresPassword: "generated-database_password-0123456789" },
+      },
+      clickhouse: {
+        auth: { password: "generated-clickhouse_password-0123456789" },
+      },
+      valkey: { auth: { password: "generated-valkey_password-0123456789" } },
+      encryptionSecret: "generated-encryption_secret-0123456789",
+      probes: {
+        one: {
+          key: "generated-global_probe_1_key-0123456789",
+          name: "Probe-1",
+          description: "Global probe to monitor oneuptime resources",
+        },
+      },
+      globalRunner: { key: "generated-global_runner_key-0123456789" },
+    });
+    expect(result.unchanged).toBe(TEMPLATE.size - 14);
+  });
+
+  test("names a key still at its placeholder, a setting emptied and one config.example.env does not have", () => {
+    const settings = installedConfig({
+      ENCRYPTION_SECRET: TEMPLATE.get("ENCRYPTION_SECRET"),
+      VAPID_SUBJECT: "",
+      SOMETHING_OF_MY_OWN: "1",
+      ENCRYPTION_SECRET_PREVIOUS: "the-old-key",
+    });
+    const result = exportHelmValues(settings, TEMPLATE);
+
+    expect(reasonFor(result, "ENCRYPTION_SECRET")).toMatch(/placeholder/);
+    expect(result.values.encryptionSecret).toBeUndefined();
+    expect(reasonFor(result, "VAPID_SUBJECT")).toMatch(/^empty in config.env/);
+    expect(reasonFor(result, "SOMETHING_OF_MY_OWN")).toBe(
+      "config.example.env has no such setting",
+    );
+    expect(reasonFor(result, "ENCRYPTION_SECRET_PREVIOUS")).toMatch(
+      /npm run rotate-encryption-secret -- --apply/,
+    );
+  });
+
+  test("a PostgreSQL, ClickHouse and Valkey of your own go to the chart's external values, every setting of them, with the chart's own off", () => {
+    const result = exportHelmValues(
+      installedConfig({
+        DATABASE_HOST: "db.example.com",
+        DATABASE_PASSWORD: "db-password",
+        DATABASE_SSL_CA: "LS0tCA==",
+        CLICKHOUSE_HOST: "ch.example.com",
+        VALKEY_HOST: "cache.example.com",
+        VALKEY_APPEND_ONLY: "yes",
+      }),
+      TEMPLATE,
+    );
+
+    expect(result.values.postgresql).toEqual({ enabled: false });
+    expect(result.values.externalPostgres).toEqual({
+      password: "db-password",
+      port: 5432,
+      username: "postgres",
+      database: "oneuptimedb",
+      host: "db.example.com",
+      ssl: { ca: "LS0tCA==", enabled: true },
+    });
+    expect(result.values.clickhouse).toEqual({ enabled: false });
+    expect(result.values.externalClickhouse).toEqual({
+      password: "generated-clickhouse_password-0123456789",
+      username: "default",
+      database: "oneuptime",
+      host: "ch.example.com",
+      port: 8123,
+    });
+    expect(result.values.valkey).toEqual({ enabled: false });
+    expect(result.values.externalValkey).toEqual({
+      password: "generated-valkey_password-0123456789",
+      host: "cache.example.com",
+      port: 6379,
+      database: 0,
+      username: "default",
+    });
+    expect(reasonFor(result, "VALKEY_APPEND_ONLY")).toMatch(
+      /Valkey Docker Compose runs/,
+    );
+  });
+
+  test("the scale overlay's PgBouncer turns on the chart's, in front of the database behind it", () => {
+    const own = exportHelmValues(
+      installedConfig({ DATABASE_HOST: "pgbouncer", DATABASE_PORT: "6432" }),
+      TEMPLATE,
+    );
+
+    expect(own.values.pgbouncer).toEqual({ enabled: true });
+    expect(own.values.postgresql).toEqual({
+      auth: { postgresPassword: "generated-database_password-0123456789" },
+    });
+    expect(own.values.externalPostgres).toBeUndefined();
+
+    const yours = exportHelmValues(
+      installedConfig({
+        DATABASE_HOST: "pgbouncer",
+        DATABASE_PORT: "6432",
+        PGBOUNCER_BACKEND_HOST: "db.example.com",
+        PGBOUNCER_POOL_MODE: "session",
+      }),
+      TEMPLATE,
+    );
+
+    expect(yours.values.pgbouncer).toEqual({
+      enabled: true,
+      poolMode: "session",
+    });
+    expect(yours.values.postgresql).toEqual({ enabled: false });
+    expect(valueAt(yours.values, "externalPostgres.host")).toBe(
+      "db.example.com",
+    );
+    expect(valueAt(yours.values, "externalPostgres.port")).toBe(5432);
+  });
+
+  test("ClamAV: Docker Compose's own becomes the chart's own, a clamd of yours stays yours", () => {
+    expect(
+      exportHelmValues(installedConfig({ CLAMAV_HOST: "clamav" }), TEMPLATE)
+        .values.clamav,
+    ).toEqual({ enabled: true });
+    expect(
+      exportHelmValues(
+        installedConfig({ CLAMAV_HOST: "clamd.internal", CLAMAV_PORT: "3311" }),
+        TEMPLATE,
+      ).values.clamav,
+    ).toEqual({ host: "clamd.internal", port: 3311 });
+  });
+
+  test("the probe's proxy: GLOBAL_PROBE_1_PROXY_URL fills what the HTTP and HTTPS settings leave empty, as Docker Compose reads them", () => {
+    const both = exportHelmValues(
+      installedConfig({ GLOBAL_PROBE_1_PROXY_URL: "http://proxy:3128" }),
+      TEMPLATE,
+    );
+
+    expect(valueAt(both.values, "probes.one.proxy")).toEqual({
+      httpProxyUrl: "http://proxy:3128",
+      httpsProxyUrl: "http://proxy:3128",
+    });
+
+    const one = exportHelmValues(
+      installedConfig({
+        GLOBAL_PROBE_1_HTTP_PROXY_URL: "http://web-proxy:3128",
+        GLOBAL_PROBE_1_PROXY_URL: "http://proxy:3128",
+      }),
+      TEMPLATE,
+    );
+
+    expect(valueAt(one.values, "probes.one.proxy")).toEqual({
+      httpProxyUrl: "http://web-proxy:3128",
+      httpsProxyUrl: "http://proxy:3128",
+    });
+  });
+
+  test("Valkey's older names are read where the new ones are empty, and never named as unknown", () => {
+    const settings = installedConfig({
+      VALKEY_HOST: "",
+      VALKEY_PASSWORD: "",
+      REDIS_HOST: "cache.example.com",
+      REDIS_PASSWORD: "cache-password",
+    });
+    const result = exportHelmValues(settings, TEMPLATE);
+
+    expect(valueAt(result.values, "externalValkey.host")).toBe(
+      "cache.example.com",
+    );
+    expect(valueAt(result.values, "externalValkey.password")).toBe(
+      "cache-password",
+    );
+    expect(
+      result.notCarried.filter((entry) => {
+        return entry.key.startsWith("REDIS_");
+      }),
+    ).toEqual([]);
+  });
+
+  test("the edition goes across, the release does not: the chart's version picks the images", () => {
+    expect(
+      exportHelmValues(
+        installedConfig({ APP_TAG: "enterprise-release" }),
+        TEMPLATE,
+      ).values.image,
+    ).toEqual({ type: "enterprise-edition" });
+
+    const pinned = exportHelmValues(
+      installedConfig({ APP_TAG: "18.4.0" }),
+      TEMPLATE,
+    );
+
+    expect(pinned.values.image).toBeUndefined();
+    expect(reasonFor(pinned, "APP_TAG")).toMatch(/chart's version/);
+  });
+
+  test("each value becomes what the chart reads, and one it cannot read is named", () => {
+    const result = exportHelmValues(
+      installedConfig({
+        NGINX_HTTP2: "off",
+        VALKEY_APPEND_ONLY: "yes",
+        GLOBAL_PROBE_1_SHM_SIZE: "1g",
+        POSTGRES_SHM_SIZE: "256m",
+        WORKER_CONCURRENCY: "lots",
+        DISABLE_SIGNUP: "yes please",
+        WATCHED_TABLE_PRICE_IN_USD: "1.5",
+      }),
+      TEMPLATE,
+    );
+
+    expect(valueAt(result.values, "nginx.http2")).toBe(false);
+    expect(valueAt(result.values, "valkey.master.persistence.enabled")).toBe(
+      true,
+    );
+    expect(
+      valueAt(
+        result.values,
+        "probes.one.syntheticMonitorSharedMemorySizeLimit",
+      ),
+    ).toBe("1Gi");
+    expect(
+      valueAt(result.values, "postgresql.primary.shmVolume.sizeLimit"),
+    ).toBe("256Mi");
+    expect(
+      valueAt(result.values, "billing.watchedTables.pricePerTableInUSD"),
+    ).toBe(1.5);
+    expect(reasonFor(result, "WORKER_CONCURRENCY")).toBe(
+      '"lots" is not a whole number',
+    );
+    expect(reasonFor(result, "DISABLE_SIGNUP")).toBe(
+      '"yes please" is neither true nor false',
+    );
+  });
+});
+
+describe("the file the export writes", () => {
+  let workDir;
+  let written;
+
+  beforeEach(() => {
+    workDir = fs.mkdtempSync(path.join(os.tmpdir(), "export-helm-values-"));
+    written = "";
+    jest.spyOn(process.stdout, "write").mockImplementation((text) => {
+      written += text;
+      return true;
+    });
+    jest.spyOn(process.stderr, "write").mockImplementation((text) => {
+      written += text;
+      return true;
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    delete process.env.ONEUPTIME_CONFIG_FILE;
+    fs.rmSync(workDir, { recursive: true, force: true });
+  });
+
+  function writeConfig(settings) {
+    const file = path.join(workDir, "config.env");
+    const lines = [];
+
+    for (const [key, value] of settings) {
+      lines.push(`${key}=${value}`);
+    }
+
+    fs.writeFileSync(file, lines.join("\n") + "\n");
+    process.env.ONEUPTIME_CONFIG_FILE = file;
+  }
+
+  test("is the chart's values exactly, YAML's own syntax in them too, readable by its owner only", () => {
+    const tricky = 'a: b #c "d" \\e\u00e9';
+    writeConfig(installedConfig({ HELP_AND_SUPPORT_INVITE_MESSAGE: tricky }));
+    const output = path.join(workDir, "values.yaml");
+
+    expect(main(["--output", output])).toBe(0);
+
+    const values = yaml.load(fs.readFileSync(output, "utf8"));
+
+    expect(values.helpAndSupport).toEqual({ inviteMessage: tricky });
+    expect(values.encryptionSecret).toBe(
+      "generated-encryption_secret-0123456789",
+    );
+    expect(fs.statSync(output).mode & 0o777).toBe(0o600);
+    expect(written).toMatch(/Carried over, to the chart value named:/);
+    expect(written).toMatch(/ENCRYPTION_SECRET +encryptionSecret/);
+    expect(written).toMatch(/Not carried over:\n {2}GLOBAL_PROBE_2_KEY +/);
+  });
+
+  test("is not replaced without --force", () => {
+    writeConfig(installedConfig());
+    const output = path.join(workDir, "values.yaml");
+    fs.writeFileSync(output, "mine: true\n");
+
+    expect(main(["--output", output])).toBe(1);
+    expect(fs.readFileSync(output, "utf8")).toBe("mine: true\n");
+    expect(written).toMatch(/is already there, and is not replaced/);
+
+    expect(main(["--output", output, "--force"])).toBe(0);
+    expect(yaml.load(fs.readFileSync(output, "utf8")).host).toBe("localhost");
+    expect(fs.statSync(output).mode & 0o777).toBe(0o600);
+  });
+
+  test("toYaml writes a list of env entries as Helm reads it", () => {
+    expect(
+      yaml.load(
+        toYaml(
+          {
+            extraEnv: [
+              { name: "A", value: "1" },
+              { name: "B", value: "x: y" },
+            ],
+          },
+          0,
+        ),
+      ),
+    ).toEqual({
+      extraEnv: [
+        { name: "A", value: "1" },
+        { name: "B", value: "x: y" },
+      ],
+    });
+  });
+});
+
+/*
+ * A value of its own for each setting the export carries, different from
+ * config.example.env's and one the chart's schema takes.
+ */
+const OWN_VALUES = {
+  HOST: "status.example.com",
+  HTTP_PROTOCOL: "https",
+  LETS_ENCRYPT_NOTIFICATION_EMAIL: "ops@example.com",
+  APP_TAG: "enterprise-release",
+  STATUS_PAGE_CNAME_RECORD: "status-cname.example.com",
+  DASHBOARD_CNAME_RECORD: "dashboard-cname.example.com",
+  // The chart writes letsencrypt for letsEncrypt.enabled, and "true" unless false.
+  CUSTOM_DOMAIN_CERTIFICATES: "letsencrypt",
+  CUSTOM_DOMAIN_CERTIFICATE_EMAILS: "false",
+  LATEST_RELEASE_CHECK_URL: "https://updates.example.com/latest",
+  SECURITY_ADVISORIES_CHECK_URL: "https://updates.example.com/advisories",
+  SELF_HEARTBEAT_URL: "https://heartbeat.example.com/ping",
+  SERVER_PRODUCTS: "monitoring",
+  LOG_LEVEL: "WARN",
+  APP_LOG_LEVEL: "DEBUG",
+  GLOBAL_PROBE_1_LOG_LEVEL: "ERROR",
+  GLOBAL_RUNNER_LOG_LEVEL: "DEBUG",
+  WORKER_LOG_LEVEL: "ERROR",
+  CRITICAL_WORKER_LOG_LEVEL: "ERROR",
+  TELEMETRY_WRITER_LOG_LEVEL: "ERROR",
+  LOG_FORMAT: "json",
+  GLOBAL_EMAIL_SERVER_TYPE: "mailgun",
+  GLOBAL_EMAIL_SMTP_TRANSPORT: "microsoft-graph",
+  GLOBAL_EMAIL_SMTP_AUTH_TYPE: "oauth",
+  GLOBAL_EMAIL_SMTP_OAUTH_PROVIDER_TYPE: "jwt-bearer",
+  GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE: "server-iam-role",
+  GLOBAL_EMAIL_MAILGUN_REGION: "eu",
+  GLOBAL_EMAIL_FROM_EMAIL: "from@example.com",
+  GLOBAL_TWILIO_CALL_VOICE: "Polly.Amy-Neural",
+  GLOBAL_TWILIO_USED_FOR: "sms-only",
+  MICROSOFT_TEAMS_CLOUD: "gcc-high",
+  INBOUND_EMAIL_PROVIDER: "Mailgun",
+  PGBOUNCER_POOL_MODE: "session",
+  SOURCE_MAP_MAX_FILES_PER_REQUEST: "41",
+  INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR: "33",
+  INCOMING_REQUEST_MAX_REQUESTS_PER_JOB: "77",
+  TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT: "70",
+  GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: "134217728",
+  GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES: "536870912",
+  GLOBAL_PROBE_1_SHM_SIZE: "768m",
+  POSTGRES_SHM_SIZE: "2g",
+  VALKEY_MAX_MEMORY: "700mb",
+  CLAMAV_HOST: "clamd.example.com",
+  OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: "https://otlp.example.com",
+  OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY: "delta",
+  PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT:
+    "https://otlp-browser.example.com",
+  VAPID_SUBJECT: "mailto:push@example.com",
+  PUSH_NOTIFICATION_RELAY_URL: "https://relay.example.com/send",
+  SUBSCRIPTION_PLAN_BASIC: "Basic,pm1,py1,0,0,1,0",
+  SUBSCRIPTION_PLAN_GROWTH: "Growth,pm2,py2,0,0,2,14",
+  SUBSCRIPTION_PLAN_SCALE: "Scale,pm3,py3,0,0,3,0",
+  SUBSCRIPTION_PLAN_ENTERPRISE: "Enterprise,pm4,py4,-1,-1,4,14",
+  ANALYTICS_HOST: "https://analytics.example.com",
+  E2E_TEST_STATUS_PAGE_URL: "https://status-e2e.example.com",
+  E2E_TESTS_FAILED_WEBHOOK_URL: "https://hooks.example.com/e2e",
+  OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL: "https://hooks.example.com/deploy",
+  MARKETING_WEBHOOK_URL: "https://hooks.example.com/marketing",
+};
+
+// A PostgreSQL, a ClickHouse and a Valkey of your own.
+const EXTERNAL_DATASTORES = {
+  DATABASE_HOST: "db.example.com",
+  DATABASE_PORT: "6543",
+  DATABASE_USERNAME: "dbuser",
+  DATABASE_NAME: "dbname",
+  CLICKHOUSE_HOST: "ch.example.com",
+  CLICKHOUSE_PORT: "8443",
+  CLICKHOUSE_USER: "chuser",
+  CLICKHOUSE_DATABASE: "chdb",
+  VALKEY_HOST: "cache.example.com",
+  VALKEY_PORT: "6380",
+  VALKEY_DB: "3",
+  VALKEY_USERNAME: "cacheuser",
+  VALKEY_IP_FAMILY: "6",
+};
+
+function sampleConfig(external) {
+  const settings = installedConfig({
+    LETS_ENCRYPT_ACCOUNT_KEY: generateLetsEncryptAccountKey(),
+  });
+  let count = 0;
+
+  for (const [key, shipped] of TEMPLATE) {
+    const spec = SETTINGS[key];
+    count++;
+
+    if (key in OWN_VALUES) {
+      settings.set(key, OWN_VALUES[key]);
+      continue;
+    }
+
+    if (external && key in EXTERNAL_DATASTORES) {
+      settings.set(key, EXTERNAL_DATASTORES[key]);
+      continue;
+    }
+
+    const side = spec.store ? spec[external ? "external" : "bundled"] : spec;
+
+    if (side.reason || key === "LETS_ENCRYPT_ACCOUNT_KEY") {
+      continue;
+    }
+
+    if (settings.get(key) !== shipped) {
+      continue;
+    }
+
+    const as = side.as ? side.as.name : "asString";
+    const own = {
+      asBoolean: shipped === "true" ? "false" : "true",
+      asInteger: String(1000 + count),
+      /*
+       * Never ending in 0: the chart writes 0.40 as 0.4, and a setting added
+       * to config.example.env moves every count after it.
+       */
+      asNumber: `0.${10 + (count % 89)}1`,
+      asOnOff: "off",
+      asYesNo: "yes",
+      asSize: "768m",
+      asEdition: "true",
+    }[as];
+
+    settings.set(key, own || `own-${key.toLowerCase().replace(/_/g, "-")}`);
+  }
+
+  return settings;
+}
+
+/*
+ * Where a value shows when it does not reach the pods as an env entry of its
+ * own name: another name (in the named workload), or text the chart writes.
+ */
+const WHERE = {
+  GLOBAL_PROBE_1_KEY: { env: "PROBE_KEY", workload: "probe-one" },
+  APP_TAG: { env: "IS_ENTERPRISE_EDITION", value: "true" },
+  DISABLE_TELEMETRY_FOR_APP: { env: "DISABLE_TELEMETRY", workload: "app" },
+  DISABLE_TELEMETRY_FOR_TEST_SERVER: {
+    env: "DISABLE_TELEMETRY",
+    workload: "test-server",
+  },
+  // The probe and the Runner are given DISABLE_TELEMETRY only when it is true.
+  DISABLE_TELEMETRY_FOR_PROBE: {
+    env: "DISABLE_TELEMETRY",
+    workload: "probe-one",
+    absentIs: "false",
+  },
+  DISABLE_TELEMETRY_FOR_INGRESS: {
+    env: "DISABLE_TELEMETRY",
+    workload: "nginx",
+  },
+  DISABLE_TELEMETRY_FOR_RUNNER: {
+    env: "DISABLE_TELEMETRY",
+    workload: "global-runner",
+    absentIs: "false",
+  },
+  APP_NODE_MAX_HEAP_MB: { env: "NODE_MAX_HEAP_MB", workload: "app" },
+  INGRESS_NODE_MAX_HEAP_MB: { env: "NODE_MAX_HEAP_MB", workload: "nginx" },
+  GLOBAL_PROBE_1_NODE_MAX_HEAP_MB: {
+    env: "NODE_MAX_HEAP_MB",
+    workload: "probe-one",
+  },
+  GLOBAL_RUNNER_NODE_MAX_HEAP_MB: {
+    env: "NODE_MAX_HEAP_MB",
+    workload: "global-runner",
+  },
+  WORKER_NODE_MAX_HEAP_MB: { env: "NODE_MAX_HEAP_MB", workload: "worker" },
+  CRITICAL_WORKER_NODE_MAX_HEAP_MB: {
+    env: "NODE_MAX_HEAP_MB",
+    workload: "critical-worker",
+  },
+  TELEMETRY_WRITER_NODE_MAX_HEAP_MB: {
+    env: "NODE_MAX_HEAP_MB",
+    workload: "telemetry-writer",
+  },
+  VALKEY_MAX_MEMORY: { text: () => "\n    maxmemory 700mb\n" },
+  VALKEY_APPEND_ONLY: { text: () => "\n    appendonly yes\n" },
+  POSTGRES_SHM_SIZE: { text: () => "sizeLimit: 2Gi\n" },
+  PGBOUNCER_POOL_MODE: { text: (value) => `pool_mode = ${value}\n` },
+  PGBOUNCER_MAX_CLIENT_CONN: {
+    text: (value) => `max_client_conn = ${value}\n`,
+  },
+  PGBOUNCER_DEFAULT_POOL_SIZE: {
+    text: (value) => `default_pool_size = ${value}\n`,
+  },
+  PGBOUNCER_MAX_DB_CONNECTIONS: {
+    text: (value) => `max_db_connections = ${value}\n`,
+  },
+  PGBOUNCER_SERVER_IDLE_TIMEOUT: {
+    text: (value) => `server_idle_timeout = ${value}\n`,
+  },
+  PGBOUNCER_QUERY_WAIT_TIMEOUT: {
+    text: (value) => `query_wait_timeout = ${value}\n`,
+  },
+  GLOBAL_PROBE_1_NAME: { env: "PROBE_NAME", workload: "probe-one" },
+  GLOBAL_PROBE_1_DESCRIPTION: {
+    env: "PROBE_DESCRIPTION",
+    workload: "probe-one",
+  },
+  GLOBAL_PROBE_1_MONITORING_WORKERS: {
+    env: "PROBE_MONITORING_WORKERS",
+    workload: "probe-one",
+  },
+  GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT: {
+    env: "PROBE_MONITOR_FETCH_LIMIT",
+    workload: "probe-one",
+  },
+  GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY: {
+    env: "PROBE_NETWORK_DEVICE_POLL_CONCURRENCY",
+    workload: "probe-one",
+  },
+  GLOBAL_PROBE_1_SNMP_GET_CHUNK_SIZE: {
+    env: "PROBE_SNMP_GET_CHUNK_SIZE",
+    workload: "probe-one",
+  },
+  GLOBAL_PROBE_1_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: {
+    env: "PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS",
+    workload: "probe-one",
+  },
+  GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY: {
+    env: "PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
+    workload: "probe-one",
+  },
+  GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: {
+    env: "PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
+    workload: "probe-one",
+  },
+  GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES: {
+    env: "PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES",
+    workload: "probe-one",
+  },
+  GLOBAL_PROBE_1_SHM_SIZE: { text: () => 'sizeLimit: "768Mi"\n' },
+  GLOBAL_PROBE_1_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS: {
+    env: "PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS",
+    workload: "probe-one",
+  },
+  GLOBAL_PROBE_1_HTTP_PROXY_URL: {
+    env: "HTTP_PROXY_URL",
+    workload: "probe-one",
+  },
+  GLOBAL_PROBE_1_HTTPS_PROXY_URL: {
+    env: "HTTPS_PROXY_URL",
+    workload: "probe-one",
+  },
+  GLOBAL_PROBE_1_NO_PROXY: { env: "NO_PROXY", workload: "probe-one" },
+  GLOBAL_RUNNER_CONCURRENCY: {
+    env: "ONEUPTIME_RUNNER_CONCURRENCY",
+    workload: "global-runner",
+  },
+  LOG_LEVEL: { env: "LOG_LEVEL", workload: "nginx" },
+  APP_LOG_LEVEL: { env: "LOG_LEVEL", workload: "app" },
+  GLOBAL_PROBE_1_LOG_LEVEL: { env: "LOG_LEVEL", workload: "probe-one" },
+  GLOBAL_RUNNER_LOG_LEVEL: { env: "LOG_LEVEL", workload: "global-runner" },
+  WORKER_LOG_LEVEL: { env: "LOG_LEVEL", workload: "worker" },
+  CRITICAL_WORKER_LOG_LEVEL: { env: "LOG_LEVEL", workload: "critical-worker" },
+  TELEMETRY_WRITER_LOG_LEVEL: {
+    env: "LOG_LEVEL",
+    workload: "telemetry-writer",
+  },
+  OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY: {
+    env: "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
+  },
+  ENABLE_PROFILING_FOR_APP: { env: "ENABLE_PROFILING", workload: "app" },
+  ENABLE_PROFILING_FOR_TEST_SERVER: {
+    env: "ENABLE_PROFILING",
+    workload: "test-server",
+  },
+  ENABLE_PROFILING_FOR_PROBE: {
+    env: "ENABLE_PROFILING",
+    workload: "probe-one",
+  },
+  ENABLE_PROFILING_FOR_RUNNER: {
+    env: "ENABLE_PROFILING",
+    workload: "global-runner",
+  },
+  // The chart writes it only for a Valkey reached through Sentinel, which
+  // config.env has no settings for: it is checked in the values.
+  VALKEY_TLS_SENTINEL_MODE: { values: "externalValkey.tls.sentinelMode" },
+};
+
+// The services whose values the sample sets, on, so that they render.
+const RENDER_EVERY_SERVICE = {
+  cronJobs: { e2e: { enabled: true } },
+  pgbouncer: { enabled: true },
+  testServer: { enabled: true },
+  worker: { enabled: true },
+  criticalWorker: { enabled: true },
+  telemetryWriter: { enabled: true },
+};
+
+describeWithHelm("the chart rendered with what the export writes", () => {
+  let workDir;
+
+  beforeAll(() => {
+    workDir = fs.mkdtempSync(path.join(os.tmpdir(), "export-helm-render-"));
+  });
+
+  afterAll(() => {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  });
+
+  function render(values, name) {
+    const exported = path.join(workDir, `${name}.yaml`);
+    const services = path.join(workDir, "services.json");
+    fs.writeFileSync(exported, toYaml(values, 0) + "\n");
+    fs.writeFileSync(services, JSON.stringify(RENDER_EVERY_SERVICE));
+
+    const result = spawnSync(
+      "helm",
+      [
+        "template",
+        RELEASE,
+        CHART,
+        "--namespace",
+        "oneuptime",
+        "--values",
+        exported,
+        "--values",
+        services,
+      ],
+      { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
+    );
+
+    expect({
+      status: result.status,
+      error: result.status === 0 ? "" : result.stderr,
+    }).toEqual({ status: 0, error: "" });
+
+    return result.stdout;
+  }
+
+  // Each env entry of every container, by name: [{ workload, value }], read
+  // through the chart's Secrets.
+  function envOf(text) {
+    const docs = yaml.loadAll(text).filter(Boolean);
+    const secrets = {};
+    const env = {};
+
+    for (const doc of docs) {
+      if (doc.kind === "Secret") {
+        const data = {};
+
+        for (const key of Object.keys(doc.data || {})) {
+          data[key] = Buffer.from(doc.data[key], "base64").toString("utf8");
+        }
+
+        for (const key of Object.keys(doc.stringData || {})) {
+          data[key] = String(doc.stringData[key]);
+        }
+
+        secrets[doc.metadata.name] = data;
+      }
+    }
+
+    for (const doc of docs) {
+      const spec =
+        valueAt(doc, "spec.template.spec") ||
+        valueAt(doc, "spec.jobTemplate.spec.template.spec");
+
+      if (!spec) {
+        continue;
+      }
+
+      for (const container of (spec.containers || []).concat(
+        spec.initContainers || [],
+      )) {
+        for (const entry of container.env || []) {
+          const ref = valueAt(entry, "valueFrom.secretKeyRef");
+          const value = ref ? (secrets[ref.name] || {})[ref.key] : entry.value;
+          env[entry.name] = (env[entry.name] || []).concat({
+            workload: doc.metadata.name,
+            value: value,
+          });
+        }
+      }
+    }
+
+    return env;
+  }
+
+  function unreached(settings, result, text) {
+    const env = envOf(text);
+    const missed = [];
+
+    for (const entry of result.carried) {
+      const value = settings.get(entry.key);
+      const where = WHERE[entry.key] || { env: entry.key };
+      let reached;
+
+      if (where.text) {
+        reached = text.includes(where.text(value));
+      } else if (where.values) {
+        reached = String(valueAt(result.values, where.values)) === value;
+      } else {
+        const want = where.value || value;
+        const entries = (env[where.env] || []).filter((item) => {
+          return (
+            !where.workload || item.workload === `${RELEASE}-${where.workload}`
+          );
+        });
+        reached =
+          entries.some((item) => {
+            return item.value === want;
+          }) ||
+          (entries.length === 0 && where.absentIs === want);
+      }
+
+      if (!reached) {
+        missed.push(`${entry.key} (${entry.to})`);
+      }
+    }
+
+    return missed;
+  }
+
+  test("with the chart's own PostgreSQL, ClickHouse and Valkey: every value reaches the pods", () => {
+    const settings = sampleConfig(false);
+    const result = exportHelmValues(settings, TEMPLATE);
+    const text = render(result.values, "bundled");
+
+    expect(result.carried.length).toBeGreaterThan(280);
+    expect(unreached(settings, result, text)).toEqual([]);
+  });
+
+  test("with a PostgreSQL, ClickHouse and Valkey of your own: every value reaches the pods", () => {
+    const settings = sampleConfig(true);
+    const result = exportHelmValues(settings, TEMPLATE);
+    const text = render(result.values, "external");
+
+    expect(carriedKeys(result)).toEqual(
+      expect.arrayContaining([
+        "DATABASE_HOST",
+        "DATABASE_PORT",
+        "DATABASE_USERNAME",
+        "DATABASE_NAME",
+        "DATABASE_SSL_CA",
+        "CLICKHOUSE_HOST",
+        "CLICKHOUSE_USER",
+        "VALKEY_HOST",
+        "VALKEY_DB",
+        "VALKEY_TLS_CA",
+      ]),
+    );
+    expect(unreached(settings, result, text)).toEqual([]);
+  });
+});

@@ -915,8 +915,9 @@ describe("the Network Device Monitor page: the template variables", () => {
 
 describe("the Network Device Monitor page: receivers on the probe", () => {
   it("lists the trap receiver's settings with the probe's defaults", () => {
+    // On unless set to false, in any case (#12876).
     expect(PROBE_CONFIG).toContain(
-      'process.env["PROBE_SNMP_TRAP_RECEIVER_ENABLED"] !== "false"',
+      'parseBooleanEnvVar(\n  "PROBE_SNMP_TRAP_RECEIVER_ENABLED",\n  true,\n);',
     );
     expect(tableAfter(DEVICE, "| Environment variable |")).toEqual([
       [
@@ -945,9 +946,9 @@ describe("the Network Device Monitor page: receivers on the probe", () => {
   });
 
   it("names the ports the probe takes traps, syslog and flows on, syslog over UDP and TCP on one port", () => {
-    // On unless turned off, on the default every reader of it shares.
+    // On unless turned off (false, in any case: #12876), on the default every reader of it shares.
     expect(PROBE_CONFIG).toContain(
-      'process.env["PROBE_SYSLOG_RECEIVER_ENABLED"] !== "false"',
+      'parseBooleanEnvVar(\n  "PROBE_SYSLOG_RECEIVER_ENABLED",\n  true,\n);',
     );
     expect(PROBE_CONFIG).toContain(
       "defaultValue: DEFAULT_SYSLOG_RECEIVER_PORT,",

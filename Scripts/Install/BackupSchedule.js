@@ -233,8 +233,13 @@ const scheduleFilesOf = (run) => {
     })
     .concat([shellWord(run.bash), shellWord(script), "--scheduled"])
     .join(" ")
-    // cron reads % as a new line: \% is a %.
-    .replace(/%/g, "\\%");
+    /*
+     * cron reads % as a new line: \% is a %. A % here is always inside a
+     * word shellWord quoted, so its quote is closed around the \%: a
+     * backslash of the word then never stands before it, where cron would
+     * read the two as \ and end the command at the %.
+     */
+    .replace(/%/g, "'\\%'");
   const when = `${run.time.minute} ${run.time.hour} * * *`;
 
   return {

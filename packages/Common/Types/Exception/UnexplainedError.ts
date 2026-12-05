@@ -1,9 +1,6 @@
 import { fillTemplate, translationKey } from "../Translator";
 import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
-import {
-  ServerInstallSource,
-  getInstallKindWords,
-} from "../InstallationHealth/InstallKindWords";
+import { getInstallKindWords } from "../InstallationHealth/InstallKindWords";
 
 /*
  * An error nobody explained (#6836): the server failed in a way no message
@@ -335,10 +332,10 @@ export const WHERE_TO_LOOK_ON_INSTALL: Readonly<
 
 /*
  * Where to look on the standalone quickstart (compose.quickstart.yml,
- * #12818): Docker Compose, but with neither the repository nor Node.js on
- * the host, so with no npm run doctor and no oneuptime folder. Its logs are
- * read with docker compose, and its check is the doctor service the file
- * has, each run beside it.
+ * ServerInstallKind.DockerComposeQuickstart, #12818): Docker Compose, but
+ * with neither the repository nor Node.js on the host, so with no npm run
+ * doctor and no oneuptime folder. Its logs are read with docker compose,
+ * and its check is the doctor service the file has, each run beside it.
  */
 export const WHERE_TO_LOOK_ON_QUICKSTART: Readonly<
   Record<keyof typeof WHERE_TO_LOOK_ON_INSTALL, string>
@@ -640,27 +637,18 @@ export interface UnexplainedErrorReader {
    * as they did before.
    */
   installKind?: ServerInstallKind | undefined;
-  /*
-   * Where that install came from, as its env.js says (#12818): on the
-   * standalone quickstart, where to look names its doctor and its logs.
-   */
-  installSource?: ServerInstallSource | undefined;
 }
 
 // A where-to-look sentence for the server's install (WHERE_TO_LOOK_ON_INSTALL).
 const whereToLookOnInstall: (
   words: keyof typeof WHERE_TO_LOOK_ON_INSTALL,
   installKind: ServerInstallKind | undefined,
-  installSource?: ServerInstallSource | undefined,
 ) => string = (
   words: keyof typeof WHERE_TO_LOOK_ON_INSTALL,
   installKind: ServerInstallKind | undefined,
-  installSource?: ServerInstallSource | undefined,
 ): string => {
-  if (
-    installKind === ServerInstallKind.DockerCompose &&
-    installSource === ServerInstallSource.Quickstart
-  ) {
+  // The standalone quickstart's own doctor and logs (#12818).
+  if (installKind === ServerInstallKind.DockerComposeQuickstart) {
     return WHERE_TO_LOOK_ON_QUICKSTART[words];
   }
 
@@ -723,7 +711,6 @@ export const getExplanationWords: (
           ? whereToLookOnInstall(
               "adminWhereToLookWithReference",
               data.installKind,
-              data.installSource,
             )
           : null,
       };
@@ -732,11 +719,7 @@ export const getExplanationWords: (
         why: UnexplainedErrorWords.serverWhy,
         next: UnexplainedErrorWords.serverNext,
         whereToLook: isSelfHostedAdmin
-          ? whereToLookOnInstall(
-              "adminWhereToLook",
-              data.installKind,
-              data.installSource,
-            )
+          ? whereToLookOnInstall("adminWhereToLook", data.installKind)
           : null,
       };
     case UnexplainedErrorKind.ServerDown:
@@ -746,11 +729,7 @@ export const getExplanationWords: (
         whereToLook:
           data.isCloud || data.isVisitor
             ? null
-            : whereToLookOnInstall(
-                "serverDownWhereToLook",
-                data.installKind,
-                data.installSource,
-              ),
+            : whereToLookOnInstall("serverDownWhereToLook", data.installKind),
       };
     case UnexplainedErrorKind.Unreachable:
       return {

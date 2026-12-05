@@ -18,6 +18,8 @@ import {
 import Telemetry, { Span, SpanKind, SpanStatusCode } from "../Utils/Telemetry";
 import Redis from "./Redis";
 import { getQueueWorkerName } from "./QueueLiveness";
+import WorkerQueues from "./WorkerQueues";
+import QueueJobFailures from "../Utils/InstanceHealth/QueueJobFailures";
 import { AppVersion } from "../EnvironmentConfig";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 import logger from "../Utils/Logger";
@@ -281,7 +283,19 @@ export default class QueueWorker {
        */
       drainDelay?: number;
     },
-  ): Worker {
+  ): Worker | null {
+    /*
+     * A queue this process leaves to others (WORKER_QUEUES, #12914): no
+     * worker, so BullMQ counts none of this process's among the queue's
+     * workers, and none of its jobs runs here.
+     */
+    if (!WorkerQueues.isWorkedHere(queueName)) {
+      logger.debug(
+        `WORKER_QUEUES leaves out the ${queueName} queue: this process takes none of its jobs.`,
+      );
+      return null;
+    }
+
     const instrumentedJobHandler: (
       job: QueueJob,
       token?: string,
@@ -541,6 +555,25 @@ export default class QueueWorker {
         })`,
       );
       logger.error(error);
+
+      /*
+       * Counted by its name once BullMQ gives up on it - a job that removes
+       * itself when done too, which leaves no failed job - so OneUptime
+       * Health can say which jobs keep failing (#12932). Not waited for.
+       */
+      if (job && QueueJobFailures.isFinalFailure(job)) {
+        QueueJobFailures.record({
+          queueName: queueName,
+          jobName: job.name,
+          error: error,
+          at:
+            typeof job.finishedOn === "number"
+              ? new Date(job.finishedOn)
+              : new Date(),
+        }).catch(() => {
+          // record() never throws: a count that cannot be written is dropped.
+        });
+      }
     });
 
     worker.on("stalled", (jobId: string, prev: string) => {

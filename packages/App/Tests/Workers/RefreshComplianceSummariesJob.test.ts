@@ -129,10 +129,12 @@ describe("Kubernetes:RefreshComplianceSummaries", () => {
     expect(args.deadline).toBeInstanceOf(JobDeadline);
   });
 
-  test("a run that fails is logged, and the job goes on to its next run", async () => {
+  test("a run that fails is logged, and fails the job: its next run tries again", async () => {
     mockRefreshDue.mockRejectedValue(new Error("database is down") as never);
 
-    await expect(JobDictionary.getJobFunction(JOB)()).resolves.toBeUndefined();
+    await expect(JobDictionary.getJobFunction(JOB)()).rejects.toThrow(
+      "database is down",
+    );
     expect(mockLoggerError).toHaveBeenCalledWith(
       "RefreshComplianceSummaries cron failed: database is down",
     );

@@ -73,7 +73,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 По этому расписанию резервная копия PostgreSQL делается каждый день в 03:00. CloudNativePG не удаляет старые снимки томов, поэтому удаляйте ненужные сами.
 
-OneUptime не видит резервные копии, сделанные вне OneUptime. Когда ваши заработают, нажмите **Для этого сервера есть резервные копии** в пункте «Резервные копии» на странице **Настройка сервера** в Admin Dashboard.
+OneUptime не видит резервные копии, сделанные вне OneUptime. Когда ваши заработают, нажмите **Для этого сервера есть резервные копии** в пункте «Резервные копии» на странице **Настройка сервера** в Admin Dashboard. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
 ## Сохраните ключи
 
@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [Руководство по самостоятельному хостингу](/docs/installation/self-hosting-guide): От пустого кластера до сервера, который вызывает вас.
 - [Обновление](/docs/installation/upgrading): Делайте резервную копию перед каждым обновлением.
 - [Резервные копии](/docs/installation/backups): Плановые резервные копии Enterprise Edition.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

@@ -187,6 +187,14 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 每次嘗試的結果都會記錄在此人的待命日誌中，包括管道名稱和你的服務回應的狀態，但絕不包括 URL。未傳遞的呼叫不會停止待命策略：如果沒有人確認，它會照常升級。如果你的服務是聯絡人們的唯一途徑，請在規則較後的位置保留一條電子郵件或簡訊規則。
 
+### When a Channel Stops Delivering
+
+On the **自訂管道** page, each channel's **狀態** says how its pages go. **失敗** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+
+While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#在電子郵件或探測器停止時收到通知), and once more when the channels deliver again.
+
+The next page or **傳送測試** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+
 ## 測試要求
 
 Admin Dashboard 頁面上或個人通知方式中的 **傳送測試** 會傳送一個要求，其中 `event` 為 `test`，按下按鈕的人作為 `user`，`notificationId`、`record` 和 `actions` 為 `null`。可以用它在真正的呼叫到來之前試用你的服務。

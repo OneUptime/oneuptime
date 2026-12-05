@@ -49,6 +49,33 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
         />
         <SideMenuItem
           link={{
+            title: "Processes",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.HEALTH_PROCESSES] as Route,
+            ),
+          }}
+          icon={IconProp.CPUChip}
+        />
+        <SideMenuItem
+          link={{
+            title: "Versions",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.HEALTH_VERSIONS] as Route,
+            ),
+          }}
+          icon={IconProp.Layers}
+        />
+        <SideMenuItem
+          link={{
+            title: "Scheduled Jobs",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.HEALTH_SCHEDULED_JOBS] as Route,
+            ),
+          }}
+          icon={IconProp.Clock}
+        />
+        <SideMenuItem
+          link={{
             title: "Health log",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.HEALTH_INSTANCE_LOGS] as Route,
