@@ -125,8 +125,17 @@ import {
 } from "./QueueBacklog";
 import { QueueJobsRunBy } from "../InstanceCapacity/QueueWait";
 import { InstallationHealthAddressMismatch } from "./OpenedAddress";
+import DatastoreErrorsUtil, {
+  INSTALLATION_HEALTH_POSTGRES_POOL_FIX,
+  InstallationHealthDatastoreErrorKind,
+  InstallationHealthDatastoreErrorVerdict,
+  InstallationHealthPingedDatastore,
+  InstallationHealthPostgresPool,
+  isPostgresPoolExhausted,
+} from "./DatastoreErrors";
 import PostgresFindingsUtil, {
   INSTALLATION_HEALTH_POSTGRES_MULTIXACT_WRAPAROUND_WORDS,
+  INSTALLATION_HEALTH_POSTGRES_QUERIES,
   InstallationHealthPostgresBloatedTable,
   InstallationHealthPostgresLockWaits,
   InstallationHealthPostgresVacuumHolders,
@@ -231,6 +240,8 @@ export enum InstallationHealthFindingId {
   // A transaction held open, and a table vacuum has not cleaned (#12771).
   PostgresLongTransaction = "postgres-long-transaction",
   PostgresTableBloat = "postgres-table-bloat",
+  // OneUptime's pool full as the check began and as it ended (#12767).
+  PostgresPoolExhausted = "postgres-pool-exhausted",
   PostgresWraparound = "postgres-wraparound",
   PostgresReadReplica = "postgres-read-replica",
   PostgresStartupParamsStripped = "postgres-startup-params-stripped",
@@ -550,6 +561,18 @@ export interface InstallationHealthSlowPing {
 }
 
 /*
+ * Why a datastore's ping failed (#12767): the kind of error, its code, and
+ * its first line without a connection string or a secret. Its finding says
+ * what happened, and the fix for that reason.
+ */
+export interface InstallationHealthDatastoreError {
+  check: InstallationHealthCheck;
+  kind: InstallationHealthDatastoreErrorKind;
+  code?: string | null | undefined;
+  error: string;
+}
+
+/*
  * A check that could not run, in the answer: its name and why, in English
  * with {{placeholders}} for the Admin Dashboard to translate, and filled
  * for a terminal.
@@ -839,6 +862,18 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Run VACUUM (VERBOSE, ANALYZE) {{table}} to remove them, and check that autovacuum is on and keeping up.",
     ),
+  },
+  /*
+   * Queries waited for a connection of OneUptime's pool as the check began
+   * and as it ended, while PostgreSQL answers (#12767): DatastoreErrors.
+   */
+  [InstallationHealthFindingId.PostgresPoolExhausted]: {
+    title: translationKey("PostgreSQL connection pool"),
+    words: translationKey(
+      "OneUptime's PostgreSQL pool was full as this check began and as it ended: all {{max}} connections this process may open were in use, and {{waiting}} waited for one.",
+    ),
+    fix: INSTALLATION_HEALTH_POSTGRES_POOL_FIX.both,
+    fixOn: INSTALLATION_HEALTH_POSTGRES_POOL_FIX.byInstallKind,
   },
   [InstallationHealthFindingId.PostgresWraparound]: {
     title: translationKey("PostgreSQL transaction ID age"),
@@ -2360,6 +2395,17 @@ export interface InstallationHealthFacts {
    */
   slowPings?: Array<InstallationHealthSlowPing> | undefined;
   /*
+   * Why each datastore that did not answer did not, where the doctor knows
+   * (#12767). Left out while none failed so.
+   */
+  datastoreErrors?: Array<InstallationHealthDatastoreError> | undefined;
+  /*
+   * OneUptime's pool of PostgreSQL connections in the process that
+   * answered, as the check began and as it ended (#12767). Left out by a
+   * reader that does not read it.
+   */
+  postgresPool?: InstallationHealthPostgresPool | null | undefined;
+  /*
    * How the server was installed (getServerInstallKind): a fix whose steps
    * differ by install names this one's only (InstallKindWords, #12793).
    * Left out, or Unknown, each such fix names both.
@@ -2673,6 +2719,15 @@ export default class InstallationHealthUtil {
 
     for (const datastore of datastores) {
       if (!datastore.isConnected) {
+        // Why it did not answer, where the doctor knows (#12767).
+        const errorFinding: InstallationHealthFinding | null =
+          InstallationHealthUtil.datastoreErrorFinding(facts, datastore);
+
+        if (errorFinding) {
+          findings.push(errorFinding);
+          continue;
+        }
+
         // One that took too long to answer its ping is said so (#12760).
         const slowPing: InstallationHealthSlowPing | undefined = (
           facts.slowPings || []
@@ -2708,7 +2763,113 @@ export default class InstallationHealthUtil {
       }
     }
 
+    // OneUptime's pool, full while PostgreSQL answers (#12767).
+    const poolFinding: InstallationHealthFinding | null =
+      InstallationHealthUtil.postgresPoolFinding(facts);
+
+    if (poolFinding) {
+      findings.push(poolFinding);
+    }
+
     return findings;
+  }
+
+  /*
+   * A datastore's finding when the doctor knows why its ping failed
+   * (#12767): what happened, with its error's first line, and the fix for
+   * that reason on this install. Still something to fix, whatever the
+   * reason. Null when the doctor does not know.
+   */
+  private static datastoreErrorFinding(
+    facts: InstallationHealthFacts,
+    datastore: {
+      id: InstallationHealthFindingId;
+      check: InstallationHealthCheck;
+      adminPath: string;
+    },
+  ): InstallationHealthFinding | null {
+    const pinged: Partial<
+      Record<InstallationHealthCheck, InstallationHealthPingedDatastore>
+    > = {
+      [InstallationHealthCheck.Postgres]:
+        InstallationHealthPingedDatastore.Postgres,
+      [InstallationHealthCheck.Clickhouse]:
+        InstallationHealthPingedDatastore.Clickhouse,
+      [InstallationHealthCheck.Valkey]:
+        InstallationHealthPingedDatastore.Valkey,
+      [InstallationHealthCheck.QueueValkey]:
+        InstallationHealthPingedDatastore.QueueValkey,
+    };
+    const error: InstallationHealthDatastoreError | undefined = (
+      facts.datastoreErrors || []
+    ).find((entry: InstallationHealthDatastoreError): boolean => {
+      return entry.check === datastore.check;
+    });
+    const name: string = INSTALLATION_HEALTH_WORDS[datastore.id].title;
+    const verdict: InstallationHealthDatastoreErrorVerdict | null =
+      error && pinged[datastore.check]
+        ? DatastoreErrorsUtil.getVerdict({
+            datastore: pinged[datastore.check]!,
+            name: name,
+            kind: DatastoreErrorsUtil.readKind(error.kind),
+            error: typeof error.error === "string" ? error.error : "",
+            installKind: facts.installKind,
+            unknownFix: InstallationHealthUtil.getFix(
+              datastore.id,
+              facts.installKind,
+            ),
+            pool: facts.postgresPool,
+          })
+        : null;
+
+    if (!verdict) {
+      return null;
+    }
+
+    return InstallationHealthUtil.finding({
+      id: datastore.id,
+      level: InstallationHealthLevel.Fix,
+      title: name,
+      words: verdict.words,
+      fix: verdict.fix,
+      values: verdict.values,
+      adminPath: datastore.adminPath,
+    });
+  }
+
+  /*
+   * Queries waited for a connection of OneUptime's pool as the check began
+   * and as it ended, while PostgreSQL answers (#12767): worth a look, at
+   * what holds them. A pool full while the ping waits is PostgreSQL's own
+   * finding (datastoreErrorFinding).
+   */
+  private static postgresPoolFinding(
+    facts: InstallationHealthFacts,
+  ): InstallationHealthFinding | null {
+    const pool: InstallationHealthPostgresPool | null | undefined =
+      facts.postgresPool;
+
+    if (!facts.isPostgresConnected || !pool || !isPostgresPoolExhausted(pool)) {
+      return null;
+    }
+
+    return InstallationHealthUtil.ofCatalogue({
+      id: InstallationHealthFindingId.PostgresPoolExhausted,
+      level: InstallationHealthLevel.Warn,
+      values: {
+        max: String(
+          typeof pool.max === "number" && pool.max > 0 ? pool.max : pool.total,
+        ),
+      },
+      plurals: {
+        waiting: {
+          count: pool.waiting,
+          ...INSTALLATION_HEALTH_POSTGRES_QUERIES,
+        },
+      },
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+      installKind: facts.installKind,
+    });
   }
 
   /*

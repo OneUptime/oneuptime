@@ -184,6 +184,56 @@ describe("the doctor's reads", () => {
     expect(reads.getUnchecked()).toEqual([]);
   });
 
+  test("each ping that failed is kept with its error, a slow one with the deadline's, for its finding to say why (#12767)", async () => {
+    const reads: InstallationHealthReads = new InstallationHealthReads();
+    const refused: Error = new Error("connect ECONNREFUSED 10.0.0.3:6379");
+    const seen: { signal?: AbortSignal } = {};
+
+    const clickhouse: Promise<boolean> = reads.ping({
+      check: InstallationHealthCheck.Clickhouse,
+      what: "ClickHouse",
+      read: (signal: AbortSignal): Promise<boolean> => {
+        seen.signal = signal;
+        return never<boolean>();
+      },
+    });
+    const valkey: Promise<boolean> = reads.ping({
+      check: InstallationHealthCheck.Valkey,
+      what: "Valkey",
+      read: async (): Promise<boolean> => {
+        throw refused;
+      },
+    });
+    const postgres: Promise<boolean> = reads.ping({
+      check: InstallationHealthCheck.Postgres,
+      what: "PostgreSQL",
+      read: async (): Promise<boolean> => {
+        return true;
+      },
+    });
+
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_PING_DEADLINE_IN_MS);
+    await Promise.all([clickhouse, valkey, postgres]);
+
+    const failed: ReturnType<typeof reads.getFailedPings> =
+      reads.getFailedPings();
+
+    expect(
+      failed.map(
+        (ping: { check: InstallationHealthCheck }): InstallationHealthCheck => {
+          return ping.check;
+        },
+      ),
+    ).toEqual([
+      InstallationHealthCheck.Valkey,
+      InstallationHealthCheck.Clickhouse,
+    ]);
+    expect(failed[0]?.error).toBe(refused);
+    expect(failed[1]?.error).toBeInstanceOf(InstallationHealthDeadlineError);
+    // The ping's query is aborted at its deadline, as ClickHouse's is.
+    expect(seen.signal?.aborted).toBe(true);
+  });
+
   test("a fact past the read deadline answers its fallback, and is no check that could not run", async () => {
     const reads: InstallationHealthReads = new InstallationHealthReads();
     const read: { products?: string | null } = {};

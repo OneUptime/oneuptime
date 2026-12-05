@@ -110,6 +110,11 @@ import {
 import InstallationHealthReads, {
   InstallationHealthDatastore,
 } from "./AdminHealthReads";
+import InstallationHealthDatastoreErrors, {
+  DEFAULT_DATASTORE_ERROR_READERS,
+  InstallationHealthDatastoreErrorReaders,
+} from "./AdminHealthDatastoreErrors";
+import { PostgresQuery } from "Common/Server/Utils/InstanceHealth/PostgresReadings";
 import { shouldWaitForAsyncInsert } from "Common/Server/Services/AnalyticsDatabaseService";
 import CustomDomainServerReadiness from "Common/Server/Utils/CustomDomain/CustomDomainServerReadiness";
 import { getInstallationHealthAnswerForReader } from "Common/Server/Utils/InstanceHealth/StoredInstallationHealthAnswer";
@@ -1250,16 +1255,24 @@ export interface InstallationHealthClickhouseDisks {
   unansweredReplicas: Array<string>;
 }
 
-// Each fact's reader, so the tests can answer them without a datastore.
-export interface InstallationHealthReaders {
+/*
+ * Each fact's reader, so the tests can answer them without a datastore.
+ * With what tells why a datastore did not answer (#12767).
+ */
+export interface InstallationHealthReaders
+  extends InstallationHealthDatastoreErrorReaders {
   isPostgresConnected: () => Promise<boolean>;
-  isClickhouseConnected: () => Promise<boolean>;
+  // Handed a signal that aborts at the ping deadline, for its query (#12767).
+  isClickhouseConnected: (signal?: AbortSignal) => Promise<boolean>;
   isValkeyConnected: () => Promise<boolean>;
   isQueueValkeySeparate?: () => boolean;
   isQueueValkeyConnected?: () => Promise<boolean>;
   valkeyHealth?: () => Promise<InstallationHealthValkeySnapshot | null>;
   queueValkeyHealth?: () => Promise<InstallationHealthValkeySnapshot | null>;
-  postgresHealth?: () => Promise<InstallationHealthPostgresSnapshot | null>;
+  // Handed the doctor's own connection while OneUptime's pool is full (#12767).
+  postgresHealth?: (
+    outsidePool?: PostgresQuery,
+  ) => Promise<InstallationHealthPostgresSnapshot | null>;
   /*
    * Its ClickHouse half is read only while ClickHouse answers, and whether
    * inserts are held back only while Valkey does (#12759).
@@ -1612,7 +1625,7 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
     await dataSource.query("SELECT 1");
     return true;
   },
-  isClickhouseConnected: async (): Promise<boolean> => {
+  isClickhouseConnected: async (signal?: AbortSignal): Promise<boolean> => {
     const client: ReturnType<typeof ClickhouseAppInstance.getDataSource> =
       ClickhouseAppInstance.getDataSource();
 
@@ -1620,7 +1633,20 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
       return false;
     }
 
-    return (await client.ping()).success;
+    /*
+     * A query, not ClickHouse's ping, which asks for neither the password
+     * nor the database: its error says why ClickHouse does not answer
+     * OneUptime (#12767).
+     */
+    await (
+      await client.query({
+        query: "SELECT 1",
+        format: "JSON",
+        ...(signal ? { abort_signal: signal } : {}),
+      })
+    ).json();
+
+    return true;
   },
   isValkeyConnected: async (): Promise<boolean> => {
     const client: ReturnType<typeof Redis.getClient> = Redis.getClient();
@@ -1637,6 +1663,8 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   isQueueValkeyConnected: async (): Promise<boolean> => {
     return await Redis.checkQueueConnectionStatus();
   },
+  // OneUptime's pool, the doctor's own connection, Valkey's last error (#12767).
+  ...DEFAULT_DATASTORE_ERROR_READERS,
   valkeyHealth: async (): Promise<InstallationHealthValkeySnapshot | null> => {
     return toValkeyDoctorSnapshot(await getRedisInfoSnapshot());
   },
@@ -1644,52 +1672,53 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
     async (): Promise<InstallationHealthValkeySnapshot | null> => {
       return toValkeyDoctorSnapshot(await getQueueRedisInfoSnapshot());
     },
-  postgresHealth:
-    async (): Promise<InstallationHealthPostgresSnapshot | null> => {
-      const doctorStats: PostgresDoctorHealthSnapshot | null =
-        await getPostgresDoctorHealth();
-      const sessionDiagnostics: PostgresSessionDiagnostics | null =
-        PostgresAppInstance.getSessionDiagnostics();
-      const fallbackStats: PostgresReadReplicaFallbackStats =
-        PostgresAppInstance.getReadReplicaFallbackStats();
-      const replicaStatus: PostgresReadReplicaStatus =
-        await PostgresAppInstance.checkReadReplicaStatus();
+  postgresHealth: async (
+    outsidePool?: PostgresQuery,
+  ): Promise<InstallationHealthPostgresSnapshot | null> => {
+    const doctorStats: PostgresDoctorHealthSnapshot | null =
+      await getPostgresDoctorHealth(outsidePool);
+    const sessionDiagnostics: PostgresSessionDiagnostics | null =
+      PostgresAppInstance.getSessionDiagnostics();
+    const fallbackStats: PostgresReadReplicaFallbackStats =
+      PostgresAppInstance.getReadReplicaFallbackStats();
+    const replicaStatus: PostgresReadReplicaStatus =
+      await PostgresAppInstance.checkReadReplicaStatus();
 
-      return {
-        // The queries that failed (#12759): the checks they feed did not run.
-        ...(doctorStats && doctorStats.failures.length > 0
-          ? { unread: doctorStats.failures }
-          : {}),
-        totalConnections: doctorStats?.totalConnections ?? null,
-        maxConnections: doctorStats?.maxConnections ?? null,
-        usableConnections: doctorStats?.usableConnections ?? null,
-        lockWaits: doctorStats?.lockWaits ?? null,
-        vacuumHolders: doctorStats?.vacuumHolders ?? null,
-        bloatedTable: doctorStats?.bloatedTable ?? null,
-        maxXidAge: doctorStats?.maxXidAge ?? null,
-        maxMultiXactIdAge: doctorStats?.maxMultiXactIdAge ?? null,
-        readReplica: replicaStatus.configured
-          ? {
-              configured: true,
-              connected: replicaStatus.connected,
-              fallbackCount: fallbackStats.fallbackCount,
-              error: replicaStatus.error
-                ? scrubSecretsFromText(replicaStatus.error)
-                : null,
-            }
-          : null,
-        sessionDiagnostics: sessionDiagnostics
-          ? {
-              startupParametersStripped:
-                sessionDiagnostics.startupParametersStripped,
-              lockTimeoutStripped: sessionDiagnostics.lockTimeoutStripped,
-              jitStripped: sessionDiagnostics.jitStripped,
-              statementTimeoutStripped:
-                sessionDiagnostics.statementTimeoutStripped,
-            }
-          : null,
-      };
-    },
+    return {
+      // The queries that failed (#12759): the checks they feed did not run.
+      ...(doctorStats && doctorStats.failures.length > 0
+        ? { unread: doctorStats.failures }
+        : {}),
+      totalConnections: doctorStats?.totalConnections ?? null,
+      maxConnections: doctorStats?.maxConnections ?? null,
+      usableConnections: doctorStats?.usableConnections ?? null,
+      lockWaits: doctorStats?.lockWaits ?? null,
+      vacuumHolders: doctorStats?.vacuumHolders ?? null,
+      bloatedTable: doctorStats?.bloatedTable ?? null,
+      maxXidAge: doctorStats?.maxXidAge ?? null,
+      maxMultiXactIdAge: doctorStats?.maxMultiXactIdAge ?? null,
+      readReplica: replicaStatus.configured
+        ? {
+            configured: true,
+            connected: replicaStatus.connected,
+            fallbackCount: fallbackStats.fallbackCount,
+            error: replicaStatus.error
+              ? scrubSecretsFromText(replicaStatus.error)
+              : null,
+          }
+        : null,
+      sessionDiagnostics: sessionDiagnostics
+        ? {
+            startupParametersStripped:
+              sessionDiagnostics.startupParametersStripped,
+            lockTimeoutStripped: sessionDiagnostics.lockTimeoutStripped,
+            jitStripped: sessionDiagnostics.jitStripped,
+            statementTimeoutStripped:
+              sessionDiagnostics.statementTimeoutStripped,
+          }
+        : null,
+    };
+  },
   clickhouseHealth: async (
     answering?: InstallationHealthClickhouseHealthAnswering,
     signal?: AbortSignal,
@@ -2104,6 +2133,14 @@ export async function getInstallationHealthFacts(
     }
   }
 
+  /*
+   * OneUptime's pool of PostgreSQL connections, and PostgreSQL asked
+   * outside it while it is full, beside the pings: why each datastore that
+   * does not answer does not (#12767).
+   */
+  const datastoreErrors: InstallationHealthDatastoreErrors =
+    new InstallationHealthDatastoreErrors(readers);
+
   // Each within the ping deadline: one past it does not answer, said as too slow (#12760).
   const [
     isPostgresConnected,
@@ -2134,6 +2171,11 @@ export async function getInstallationHealthFacts(
         })
       : Promise.resolve(null),
   ]);
+
+  await datastoreErrors.afterPings({
+    failedPings: reads.getFailedPings(),
+    isPostgresConnected: isPostgresConnected,
+  });
 
   const canReadQueues: boolean = isQueueValkeySeparate
     ? isQueueValkeyConnected === true
@@ -2350,9 +2392,10 @@ export async function getInstallationHealthFacts(
     reads.ask<InstallationHealthPostgresSnapshot | null>({
       check: InstallationHealthCheck.PostgresHealth,
       what: "PostgreSQL health",
-      read: readers.postgresHealth,
+      // Through the doctor's own connection while OneUptime's pool is full (#12767).
+      read: datastoreErrors.postgresHealthRead(readers.postgresHealth),
       fallback: null,
-      needs: [postgres],
+      needs: [datastoreErrors.postgresForHealth(postgres)],
     }),
     // Each half while its datastore answers: what was not asked is said after.
     reads.ask<InstallationHealthClickhouseSnapshot | null>({
@@ -2652,6 +2695,8 @@ export async function getInstallationHealthFacts(
     ...(reads.getSlowPings().length > 0
       ? { slowPings: reads.getSlowPings() }
       : {}),
+    // Why each that did not answer did not, and OneUptime's pool (#12767).
+    ...datastoreErrors.getFacts(),
   };
 }
 

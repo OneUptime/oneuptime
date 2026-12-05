@@ -1894,11 +1894,21 @@ export interface PostgresDoctorHealthSnapshot {
  * master admins' alerts and the Enterprise check read them
  * (PostgresReadings, #12770).
  */
-export async function getPostgresDoctorHealth(): Promise<PostgresDoctorHealthSnapshot | null> {
+export async function getPostgresDoctorHealth(
+  // The doctor's own connection, while OneUptime's pool is full (#12767).
+  outsidePool?: PostgresQuery,
+): Promise<PostgresDoctorHealthSnapshot | null> {
   const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
     PostgresAppInstance.getDataSource();
+  const query: PostgresQuery | null =
+    outsidePool ||
+    (dataSource
+      ? (sql: string): Promise<unknown> => {
+          return dataSource.query(sql);
+        }
+      : null);
 
-  if (!dataSource) {
+  if (!query) {
     return null;
   }
 
@@ -1912,10 +1922,6 @@ export async function getPostgresDoctorHealth(): Promise<PostgresDoctorHealthSna
     maxXidAge: null,
     maxMultiXactIdAge: null,
     failures: [],
-  };
-
-  const query: PostgresQuery = (sql: string): Promise<unknown> => {
-    return dataSource.query(sql);
   };
 
   // A query that failed: the checks it feeds did not run, and the doctor says why (#12759).

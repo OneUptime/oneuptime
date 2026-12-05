@@ -168,6 +168,7 @@ import {
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
 } from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
 import { INSTALLATION_HEALTH_POSTGRES_WORDS } from "../../../Types/InstallationHealth/PostgresFindings";
+import { INSTALLATION_HEALTH_DATASTORE_ERROR_SENTENCES } from "../../../Types/InstallationHealth/DatastoreErrors";
 import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../../Types/InstallationHealth/InstallKindWords";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import { withPlainSpaces } from "../../../Types/NoBreakSpaces";
@@ -1774,6 +1775,8 @@ const CARD_WORDS: Array<string> = [
   // A read or a ping that ran out of time, and its seconds (#12760).
   INSTALLATION_HEALTH_SECONDS.other,
   ...Object.values(INSTALLATION_HEALTH_SLOW_PING_WORDS),
+  // Why a datastore does not answer, and its fix for the install (#12767).
+  ...INSTALLATION_HEALTH_DATASTORE_ERROR_SENTENCES,
   INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   // A failing channel's words with why (#12942).
   ...Object.values(INSTALLATION_HEALTH_SETUP_REASON_WORDS),

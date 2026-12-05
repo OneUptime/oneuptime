@@ -249,6 +249,35 @@ kubectl -n <namespace> exec <release>-postgresql-0 -- psql -U postgres -d oneupt
 If it happens again, check that autovacuum is on, for PostgreSQL and for that
 table.
 
+## A datastore that does not answer, or OneUptime's PostgreSQL pool full
+
+When PostgreSQL, ClickHouse or Valkey does not answer, **OneUptime Health**
+says why, with the first line of the error: the connection was refused, the
+host name does not resolve, TLS failed, authentication failed, the database
+does not exist, the datastore has all the clients it allows, it is still
+starting, or it cannot write to its disk. The fix names the values to set,
+such as `externalPostgres.password` for a wrong PostgreSQL password, then
+`helm upgrade`. A password or a connection string in the error is never shown.
+
+PostgreSQL can answer while OneUptime's queries fail: every connection of the
+pod's own pool is held, by slow or blocked queries, so each query waits for one
+and fails. OneUptime Health then opens one connection of its own, outside the
+pool, and says the pool is full while PostgreSQL answers. Its PostgreSQL lock
+waits and long transactions name the sessions in the way: end those first. A
+pool that was full as the check began and as it ended, with queries waiting, is
+worth a look even while its queries still get through.
+
+Each pod's pool holds `deployment.databaseMaxOpenConnections` connections, or
+its component's own `databaseMaxOpenConnections`: 50 by default, fewer with a
+scale profile. If OneUptime needs more, raise it within PostgreSQL's
+`max_connections` (500 by default, in `postgresql.primary.configuration`), with
+room for every pod's pool, then run `helm upgrade`:
+
+```yaml
+deployment:
+  databaseMaxOpenConnections: 80
+```
+
 ## Run it
 
 ```console

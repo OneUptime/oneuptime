@@ -259,6 +259,8 @@ const TROUBLESHOOTING_COVERAGE = {
     "Detected: OneUptime's own check of PostgreSQL's lock waits (#12780), which names the session holding the lock and whether it runs a migration.",
   "OneUptime Health says a PostgreSQL transaction has been open for hours":
     "Detected: OneUptime's own check of what holds PostgreSQL's vacuum back (#12771), which names the session, prepared transaction or replication slot, and a table vacuum has not cleaned.",
+  "OneUptime Health says PostgreSQL, ClickHouse or Valkey does not answer":
+    "Detected: OneUptime's own pings of each datastore (#12767), which say why one does not answer, with the settings to change, and whether OneUptime's PostgreSQL pool is full while PostgreSQL answers.",
   "You need one service's DEBUG lines":
     "Not: there is nothing to detect. The Admin Dashboard raises one service's log level for a while, in OneUptime Health > Diagnostic Logs.",
 };
