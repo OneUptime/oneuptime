@@ -9,9 +9,9 @@ const { scheduleBackups } = require("./BackupSchedule");
 const { defaultRequest: sendJson } = require("./BackupScriptRun");
 const { unreadableFindingOf } = require("./ConfigFileAccess");
 const {
-  DOCTOR_PATH,
   READY_PATH,
   answerOf,
+  askTheServer,
   certificateFindings,
   coreSslLogLinesOf,
   defaultCertificate,
@@ -809,17 +809,14 @@ const run = async (options) => {
     return 1;
   }
 
-  const secret = settingOf(settings, "ONEUPTIME_SECRET");
+  /*
+   * What the server says of itself, asked with config.env's key as npm run
+   * doctor asks it, by Doctor.js's own request (askTheServer), so the key is
+   * presented in that one place (ClusterKeyGuard): null while config.env
+   * holds no key of its own to ask with.
+   */
   const askServer = () => {
-    if (!secret || isPlaceholderValue(secret)) {
-      return Promise.resolve(null);
-    }
-
-    // A POST, the key URI-encoded, as npm run doctor asks (Doctor.js).
-    return ask(DOCTOR_PATH, {
-      method: "POST",
-      headers: { clusterkey: encodeURIComponent(secret) },
-    });
+    return askTheServer({ request: request }, settings, ready);
   };
   const askFirstAccount = () => {
     return ask(FIRST_ACCOUNT_PATH, { method: "POST", body: {} });
