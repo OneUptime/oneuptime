@@ -138,6 +138,8 @@ import ReceivingHistoryUtil, {
 } from "Common/Types/InstallationHealth/ReceivingHistory";
 import { readTelemetryIngestRefusals } from "Common/Server/Utils/InstanceHealth/TelemetryIngestRefusalsReader";
 import { TelemetryIngestRefusals } from "Common/Types/Telemetry/TelemetryIngestRefusals";
+import PostgresDiskFullWrites from "Common/Server/Utils/InstanceHealth/PostgresDiskFullWrites";
+import { InstallationHealthPostgresDiskFullWrite } from "Common/Types/InstallationHealth/PostgresDisk";
 import { readClockReadings } from "Common/Server/Utils/InstanceHealth/ClockReadings";
 import {
   ClockReading,
@@ -1645,6 +1647,11 @@ export interface InstallationHealthReaders
    */
   telemetryIngestRefusals?: () => Promise<TelemetryIngestRefusals | null>;
   /*
+   * The last write PostgreSQL refused for its full disk, as the processes
+   * it refused wrote it to Valkey (#12766); null when there is none.
+   */
+  postgresDiskFullWrite?: () => Promise<InstallationHealthPostgresDiskFullWrite | null>;
+  /*
    * The clocks of the datastores asked for - those that answer - against
    * this app's (#12781). Null when they could not be read.
    */
@@ -2395,6 +2402,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
       bloatedTable: doctorStats?.bloatedTable ?? null,
       maxXidAge: doctorStats?.maxXidAge ?? null,
       maxMultiXactIdAge: doctorStats?.maxMultiXactIdAge ?? null,
+      // PostgreSQL's volume, and a slot keeping WAL on it (#12766).
+      disk: doctorStats?.disk ?? null,
+      idleSlot: doctorStats?.idleSlot ?? null,
       readReplica: replicaStatus.configured
         ? {
             configured: true,
@@ -2564,6 +2574,10 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   telemetryIngestRefusals: (): Promise<TelemetryIngestRefusals | null> => {
     return readTelemetryIngestRefusals();
   },
+  postgresDiskFullWrite:
+    (): Promise<InstallationHealthPostgresDiskFullWrite | null> => {
+      return PostgresDiskFullWrites.read();
+    },
   clockReadings: (
     sources: Array<ClockSource>,
   ): Promise<Array<ClockReading> | null> => {
@@ -2982,6 +2996,22 @@ export async function getInstallationHealthFacts(
       ? reads.fact<TelemetryIngestRefusals | null>({
           what: "the telemetry OneUptime refuses",
           read: readers.telemetryIngestRefusals,
+          fallback: null,
+        })
+      : Promise.resolve(undefined);
+
+  /*
+   * The last write PostgreSQL refused for its full disk (#12766), in
+   * Valkey: read whether PostgreSQL answers or not, as it says why it
+   * stopped.
+   */
+  const postgresDiskFullWriteRead: Promise<
+    InstallationHealthPostgresDiskFullWrite | null | undefined
+  > =
+    isValkeyConnected && readers.postgresDiskFullWrite
+      ? reads.fact<InstallationHealthPostgresDiskFullWrite | null>({
+          what: "the writes PostgreSQL refused for its disk",
+          read: readers.postgresDiskFullWrite,
           fallback: null,
         })
       : Promise.resolve(undefined);
@@ -3530,6 +3560,7 @@ export async function getInstallationHealthFacts(
       }),
     receivingHistory: await receivingHistoryRead,
     telemetryIngestRefusals: await telemetryIngestRefusalsRead,
+    postgresDiskFullWrite: await postgresDiskFullWriteRead,
     clockReadings: await clockReadingsRead,
     queueWorkers: queueWorkers,
     ...(isEnterpriseEdition !== undefined

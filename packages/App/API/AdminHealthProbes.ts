@@ -33,8 +33,11 @@ import {
   PostgresWraparoundAges,
   readPostgresBloatedTable,
   readPostgresConnectionCounts,
+  readPostgresDatabasesSize,
+  readPostgresIdleSlot,
   readPostgresLockWaits,
   readPostgresVacuumHolders,
+  readPostgresWalSize,
   readPostgresWraparoundAges,
 } from "Common/Server/Utils/InstanceHealth/PostgresReadings";
 import {
@@ -42,6 +45,12 @@ import {
   InstallationHealthPostgresLockWaits,
   InstallationHealthPostgresVacuumHolders,
 } from "Common/Types/InstallationHealth/PostgresFindings";
+import {
+  InstallationHealthPostgresDisk,
+  InstallationHealthPostgresIdleSlot,
+  InstallationHealthPostgresVolume,
+  readPostgresVolume,
+} from "Common/Types/InstallationHealth/PostgresDisk";
 import {
   ClickhouseReplicationReading,
   readClickhouseReplicationHealth,
@@ -1931,6 +1940,13 @@ export interface PostgresDoctorHealthSnapshot {
   // The largest multixact ID age (#12770).
   maxMultiXactIdAge: number | null;
   /*
+   * PostgreSQL's volume and what fills it (#12766): null where the install
+   * does not tell the size of the volume.
+   */
+  disk: InstallationHealthPostgresDisk | null;
+  // The replication slot nothing uses that keeps the most WAL (#12766).
+  idleSlot: InstallationHealthPostgresIdleSlot | null;
+  /*
    * The queries that failed, each with why: the checks they feed did not
    * run, and the doctor says so (#12759).
    */
@@ -1944,7 +1960,9 @@ export interface PostgresDoctorHealthSnapshot {
  * transaction-ID wraparound age in fast queries (no query text or
  * table-size scans). Connections and wraparound are read as Capacity, the
  * master admins' alerts and the Enterprise check read them
- * (PostgresReadings, #12770).
+ * (PostgresReadings, #12770). And what fills PostgreSQL's volume, where the
+ * install tells its size - its databases and its WAL - and the replication
+ * slot nothing uses that keeps the most WAL (#12766).
  */
 export async function getPostgresDoctorHealth(
   // The doctor's own connection, while OneUptime's pool is full (#12767).
@@ -1973,6 +1991,8 @@ export async function getPostgresDoctorHealth(
     bloatedTable: null,
     maxXidAge: null,
     maxMultiXactIdAge: null,
+    disk: null,
+    idleSlot: null,
     failures: [],
   };
 
@@ -2025,6 +2045,44 @@ export async function getPostgresDoctorHealth(
     snapshot.maxMultiXactIdAge = ages.multiXactIdAge;
   } catch (err) {
     failed("the transaction ID age", err);
+  }
+
+  /*
+   * What fills PostgreSQL's volume, where the install tells its size
+   * (#12766): its databases, and its WAL, which a role without pg_monitor
+   * may not read - said as not checked (#12759), and counted as none.
+   */
+  const volume: InstallationHealthPostgresVolume | null = readPostgresVolume(
+    process.env,
+  );
+
+  if (volume) {
+    const disk: InstallationHealthPostgresDisk = {
+      ...volume,
+      databasesBytes: null,
+      walBytes: null,
+    };
+
+    try {
+      disk.databasesBytes = await readPostgresDatabasesSize(query);
+    } catch (err) {
+      failed("the databases' size", err);
+    }
+
+    try {
+      disk.walBytes = await readPostgresWalSize(query);
+    } catch (err) {
+      failed("the WAL", err);
+    }
+
+    snapshot.disk = disk;
+  }
+
+  // On any install: a slot nothing uses keeps WAL until the disk fills.
+  try {
+    snapshot.idleSlot = await readPostgresIdleSlot(query);
+  } catch (err) {
+    failed("the replication slots", err);
   }
 
   return snapshot;

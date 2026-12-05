@@ -241,6 +241,16 @@ import PostgresFindingsUtil, {
   PostgresFindingVerdict,
   PostgresWraparoundVerdict,
 } from "./PostgresFindings";
+import PostgresDiskUtil, {
+  INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX,
+  INSTALLATION_HEALTH_POSTGRES_DISK_WORDS,
+  INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
+  INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_WORDS,
+  InstallationHealthPostgresDisk,
+  InstallationHealthPostgresDiskFullWrite,
+  InstallationHealthPostgresIdleSlot,
+  PostgresDiskVerdict,
+} from "./PostgresDisk";
 import RealtimeConnectionErrorsUtil, {
   REALTIME_PATH,
   RealtimeConnectionErrorCounts,
@@ -355,6 +365,9 @@ export enum InstallationHealthFindingId {
   // OneUptime's pool full as the check began and as it ended (#12767).
   PostgresPoolExhausted = "postgres-pool-exhausted",
   PostgresWraparound = "postgres-wraparound",
+  // PostgreSQL's disk, and a slot nothing uses keeping WAL on it (#12766).
+  PostgresDisk = "postgres-disk",
+  PostgresSlotRetainingWal = "postgres-slot-retaining-wal",
   PostgresReadReplica = "postgres-read-replica",
   PostgresStartupParamsStripped = "postgres-startup-params-stripped",
   ClickhouseInsertBackpressure = "clickhouse-insert-backpressure",
@@ -1268,6 +1281,21 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Verify autovacuum is enabled and keeping up, and run VACUUM FREEZE on the oldest tables.",
     ),
+  },
+  /*
+   * PostgreSQL's disk, and a slot nothing uses keeping WAL on it (#12766):
+   * PostgresDisk, which words each by what was found.
+   */
+  [InstallationHealthFindingId.PostgresDisk]: {
+    title: translationKey("PostgreSQL disk"),
+    words: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usage,
+    fix: INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX.both,
+    fixOn: INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX.byInstallKind,
+  },
+  [InstallationHealthFindingId.PostgresSlotRetainingWal]: {
+    title: translationKey("PostgreSQL replication slot"),
+    words: INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_WORDS,
+    fix: INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
   },
   [InstallationHealthFindingId.PostgresReadReplica]: {
     title: translationKey("PostgreSQL read replica"),
@@ -2863,6 +2891,13 @@ export interface InstallationHealthPostgresSnapshot {
   maxXidAge?: number | null | undefined;
   // The largest multixact ID age, judged as transaction ID age is (#12770).
   maxMultiXactIdAge?: number | null | undefined;
+  /*
+   * PostgreSQL's volume and what fills it, where the install tells its
+   * size, and the replication slot nothing uses that keeps the most WAL
+   * (#12766). Left out by an older reader.
+   */
+  disk?: InstallationHealthPostgresDisk | null | undefined;
+  idleSlot?: InstallationHealthPostgresIdleSlot | null | undefined;
   readReplica?:
     | {
         configured: boolean;
@@ -3311,6 +3346,15 @@ export interface InstallationHealthFacts {
    */
   postgresPool?: InstallationHealthPostgresPool | null | undefined;
   /*
+   * The last write PostgreSQL refused for its full disk, while it is
+   * remembered (PostgresDiskFullWrites, #12766). Left out by a reader that
+   * does not read it, or while Valkey does not answer.
+   */
+  postgresDiskFullWrite?:
+    | InstallationHealthPostgresDiskFullWrite
+    | null
+    | undefined;
+  /*
    * How the server was installed (getServerInstallKind): a fix whose steps
    * differ by install names this one's only (InstallKindWords, #12793).
    * Left out, or Unknown, each such fix names both.
@@ -3624,6 +3668,17 @@ export default class InstallationHealthUtil {
 
     for (const datastore of datastores) {
       if (!datastore.isConnected) {
+        // PostgreSQL stopped by its full disk, as a refused write says (#12766).
+        const stoppedByDisk: InstallationHealthFinding | null =
+          datastore.id === InstallationHealthFindingId.Postgres
+            ? InstallationHealthUtil.postgresStoppedByDiskFinding(facts)
+            : null;
+
+        if (stoppedByDisk) {
+          findings.push(stoppedByDisk);
+          continue;
+        }
+
         // Why it did not answer, where the doctor knows (#12767).
         const errorFinding: InstallationHealthFinding | null =
           InstallationHealthUtil.datastoreErrorFinding(facts, datastore);
@@ -4252,6 +4307,112 @@ export default class InstallationHealthUtil {
       fix: verdict.fix || catalogue.fix,
       values: verdict.values,
       plurals: plurals,
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+    });
+  }
+
+  /*
+   * PostgreSQL's disk while it answers (#12766): how full its volume is,
+   * where the install tells its size, or a write it refused for its disk;
+   * and a replication slot nothing uses that keeps WAL on it, named in the
+   * disk's finding when it is what to fix there, else on its own.
+   */
+  public static postgresDiskFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    if (!facts.isPostgresConnected) {
+      return [];
+    }
+
+    const pg: InstallationHealthPostgresSnapshot | null | undefined =
+      facts.postgresHealth;
+    const findings: Array<InstallationHealthFinding> = [];
+    const disk: PostgresDiskVerdict | null = PostgresDiskUtil.getDisk({
+      disk: pg?.disk,
+      idleSlot: pg?.idleSlot,
+      diskFullWrite: facts.postgresDiskFullWrite,
+      installKind: facts.installKind,
+    });
+
+    if (disk) {
+      findings.push(
+        InstallationHealthUtil.ofPostgresDiskVerdict(
+          InstallationHealthFindingId.PostgresDisk,
+          disk,
+        ),
+      );
+    }
+
+    const slot: PostgresDiskVerdict | null = disk?.isSlotNamed
+      ? null
+      : PostgresDiskUtil.getIdleSlot({
+          idleSlot: pg?.idleSlot,
+          disk: pg?.disk,
+        });
+
+    if (slot) {
+      findings.push(
+        InstallationHealthUtil.ofPostgresDiskVerdict(
+          InstallationHealthFindingId.PostgresSlotRetainingWal,
+          slot,
+        ),
+      );
+    }
+
+    return findings;
+  }
+
+  /*
+   * PostgreSQL that does not answer after it refused a write of
+   * OneUptime's for its full disk (#12766): its own finding says so,
+   * instead of only that it does not answer. Null when none is remembered,
+   * or when its ping's error says what a full disk does not explain.
+   */
+  private static postgresStoppedByDiskFinding(
+    facts: InstallationHealthFacts,
+  ): InstallationHealthFinding | null {
+    const error: InstallationHealthDatastoreError | undefined = (
+      facts.datastoreErrors || []
+    ).find((entry: InstallationHealthDatastoreError): boolean => {
+      return entry.check === InstallationHealthCheck.Postgres;
+    });
+    const verdict: PostgresDiskVerdict | null = PostgresDiskUtil.getStopped({
+      errorKind: error ? DatastoreErrorsUtil.readKind(error.kind) : null,
+      diskFullWrite: facts.postgresDiskFullWrite,
+      installKind: facts.installKind,
+    });
+
+    return verdict
+      ? InstallationHealthUtil.ofPostgresDiskVerdict(
+          InstallationHealthFindingId.Postgres,
+          verdict,
+        )
+      : null;
+  }
+
+  // A finding of PostgreSQL's disk (#12766), its sizes written as a disk's.
+  private static ofPostgresDiskVerdict(
+    id: InstallationHealthFindingId,
+    verdict: PostgresDiskVerdict,
+  ): InstallationHealthFinding {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[id];
+    const values: Record<string, string> = { ...verdict.values };
+
+    for (const [key, bytes] of Object.entries(verdict.sizes)) {
+      values[key] = InstallationHealthUtil.formatBytes(bytes);
+    }
+
+    return InstallationHealthUtil.finding({
+      id: id,
+      level: verdict.isFix
+        ? InstallationHealthLevel.Fix
+        : InstallationHealthLevel.Warn,
+      title: catalogue.title,
+      words: verdict.words || catalogue.words,
+      fix: verdict.fix || catalogue.fix,
+      values: values,
+      times: verdict.times,
       adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
     });
   }
@@ -7928,6 +8089,8 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.uncheckedFindings(facts),
       ...InstallationHealthUtil.valkeyHealthFindings(facts),
       ...InstallationHealthUtil.postgresHealthFindings(facts),
+      // PostgreSQL's disk, and a slot keeping WAL on it (#12766).
+      ...InstallationHealthUtil.postgresDiskFindings(facts),
       ...InstallationHealthUtil.clickhouseHealthFindings(facts),
       ...InstallationHealthUtil.migrationFindings(facts),
       ...InstallationHealthUtil.upgradeFindings(facts),

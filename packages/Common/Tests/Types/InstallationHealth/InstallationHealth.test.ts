@@ -104,6 +104,11 @@ import ServerSetupChecklistUtil, {
   ServerSetupStatus,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
+import { InstallationHealthDatastoreErrorKind } from "../../../Types/InstallationHealth/DatastoreErrors";
+import {
+  INSTALLATION_HEALTH_POSTGRES_DISK_WORDS,
+  PostgresVolumeSource,
+} from "../../../Types/InstallationHealth/PostgresDisk";
 import fs from "fs";
 import {
   BackupScriptOffsiteOutcome,
@@ -1151,6 +1156,190 @@ describe("ClickHouse's disk", () => {
     expect(InstallationHealthUtil.formatBytes(8.44 * GB)).toBe("8.4\u00A0GB");
     expect(InstallationHealthUtil.formatBytes(120.4 * GB)).toBe("120\u00A0GB");
     expect(InstallationHealthUtil.formatBytes(-1)).toBe("0\u00A0MB");
+  });
+});
+
+/*
+ * PostgreSQL's disk (#12766): how full its volume is where the install
+ * tells its size, a replication slot nothing uses keeping WAL on it, and a
+ * write PostgreSQL refused for its disk.
+ */
+describe("PostgreSQL's disk", () => {
+  const GI: number = 1024 * 1024 * 1024;
+  const REFUSED: { at: string; error: string } = {
+    at: "2026-11-10T09:28:00.000Z",
+    error: 'could not extend file "base/16384/2619": No space left on device',
+  };
+
+  const findingOf: (
+    facts: InstallationHealthFacts,
+    id: string,
+  ) => InstallationHealthFinding | undefined = (
+    facts: InstallationHealthFacts,
+    id: string,
+  ): InstallationHealthFinding | undefined => {
+    return InstallationHealthUtil.evaluate(facts).find(
+      (finding: InstallationHealthFinding): boolean => {
+        return finding.id === id;
+      },
+    );
+  };
+
+  const helmFacts: (
+    usedBytes: number,
+    overrides?: Partial<InstallationHealthFacts>,
+  ) => InstallationHealthFacts = (
+    usedBytes: number,
+    overrides: Partial<InstallationHealthFacts> = {},
+  ): InstallationHealthFacts => {
+    return healthyFacts({
+      postgresHealth: {
+        disk: {
+          sizeBytes: 25 * GI,
+          source: PostgresVolumeSource.Chart,
+          databasesBytes: usedBytes - GI,
+          walBytes: GI,
+        },
+        idleSlot: null,
+      },
+      ...overrides,
+    });
+  };
+
+  test("on Helm, 21Gi of a 25Gi volume is worth a look, naming the volume and the value to raise", () => {
+    const finding: InstallationHealthFinding | undefined = findingOf(
+      helmFacts(21 * GI),
+      InstallationHealthFindingId.PostgresDisk,
+    );
+
+    expect(finding).toMatchObject({
+      level: InstallationHealthLevel.Warn,
+      title: "PostgreSQL disk",
+      sentence:
+        "PostgreSQL's volume is 84% full: 23\u00A0GB of 27\u00A0GB. When it fills, PostgreSQL refuses every write, and OneUptime stops working.",
+      fixSentence:
+        "Raise postgresql.primary.persistence.size in your Helm values and run helm upgrade: PostgreSQL's volume grows in place when its StorageClass allows volume expansion.",
+    });
+    expect(findingOf(helmFacts(23 * GI), "postgres-disk")?.level).toBe(
+      InstallationHealthLevel.Fix,
+    );
+    expect(findingOf(helmFacts(19 * GI), "postgres-disk")).toBeUndefined();
+  });
+
+  test("a stock Docker Compose install, which tells no size, gets no second disk finding", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      installKind: ServerInstallKind.DockerCompose,
+      postgresHealth: { disk: null, idleSlot: null },
+    });
+
+    expect(
+      findingOf(facts, InstallationHealthFindingId.PostgresDisk),
+    ).toBeUndefined();
+  });
+
+  test("a slot nothing uses keeping 2 GB of WAL is worth a look, naming it and the command that drops it", () => {
+    const finding: InstallationHealthFinding | undefined = findingOf(
+      healthyFacts({
+        postgresHealth: {
+          disk: null,
+          idleSlot: {
+            name: "old_standby",
+            type: "physical",
+            retainedBytes: 2 * GB,
+          },
+        },
+      }),
+      InstallationHealthFindingId.PostgresSlotRetainingWal,
+    );
+
+    expect(finding).toMatchObject({
+      level: InstallationHealthLevel.Warn,
+      title: "PostgreSQL replication slot",
+      sentence:
+        "Replication slot old_standby, which nothing uses, keeps 2\u00A0GB of WAL on PostgreSQL's disk, and keeps more until it is used again or dropped.",
+    });
+    expect(finding?.fixSentence).toContain(
+      "SELECT pg_drop_replication_slot('old_standby')",
+    );
+  });
+
+  test("a slot keeping more WAL than the threshold is named in the disk's own finding, not twice", () => {
+    const facts: InstallationHealthFacts = helmFacts(22 * GI);
+
+    facts.postgresHealth!.idleSlot = {
+      name: "old_standby",
+      type: "physical",
+      retainedBytes: 12 * GB,
+    };
+
+    const findings: Array<string> = ids(InstallationHealthUtil.evaluate(facts));
+    const disk: InstallationHealthFinding | undefined = findingOf(
+      facts,
+      InstallationHealthFindingId.PostgresDisk,
+    );
+
+    expect(findings).not.toContain(
+      InstallationHealthFindingId.PostgresSlotRetainingWal,
+    );
+    expect(disk?.level).toBe(InstallationHealthLevel.Fix);
+    expect(disk?.sentence).toContain(
+      "Replication slot old_standby, which nothing uses, keeps 12\u00A0GB of WAL on it.",
+    );
+    expect(disk?.fixSentence).toContain(
+      "SELECT pg_drop_replication_slot('old_standby')",
+    );
+  });
+
+  test("a write PostgreSQL refused for its disk is said while it answers, on any install", () => {
+    const finding: InstallationHealthFinding | undefined = findingOf(
+      healthyFacts({
+        installKind: ServerInstallKind.DockerCompose,
+        postgresDiskFullWrite: REFUSED,
+      }),
+      InstallationHealthFindingId.PostgresDisk,
+    );
+
+    expect(finding).toMatchObject({
+      level: InstallationHealthLevel.Fix,
+      sentence:
+        'PostgreSQL refused a write of OneUptime\'s at 2026-11-10 09:28 UTC because its disk is full (could not extend file "base/16384/2619": No space left on device). While it is full, it refuses every write, and OneUptime stops working.',
+    });
+  });
+
+  test("once it does not answer, its own finding says the disk stopped it, instead of the generic words", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      isPostgresConnected: false,
+      postgresDiskFullWrite: REFUSED,
+      datastoreErrors: [
+        {
+          check: InstallationHealthCheck.Postgres,
+          kind: InstallationHealthDatastoreErrorKind.Refused,
+          error: "connect ECONNREFUSED 10.0.0.5:5432",
+        },
+      ],
+    });
+    const finding: InstallationHealthFinding | undefined = findingOf(
+      facts,
+      InstallationHealthFindingId.Postgres,
+    );
+
+    expect(finding).toMatchObject({
+      level: InstallationHealthLevel.Fix,
+      title: "PostgreSQL",
+      words: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.stopped,
+    });
+    expect(finding?.sentence).toContain("2026-11-10 09:28 UTC");
+    // Not said twice: the disk's own finding is for a PostgreSQL that answers.
+    expect(
+      findingOf(facts, InstallationHealthFindingId.PostgresDisk),
+    ).toBeUndefined();
+
+    // A wrong password is not what a full disk explains: its own words.
+    facts.datastoreErrors![0]!.kind =
+      InstallationHealthDatastoreErrorKind.Authentication;
+    expect(
+      findingOf(facts, InstallationHealthFindingId.Postgres)?.words,
+    ).not.toBe(INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.stopped);
   });
 });
 

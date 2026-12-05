@@ -16,6 +16,7 @@ import {
   InstanceCapacityForecast,
   InstanceCapacityTrendPoint,
   POSTGRES_CONNECTIONS_SCOPE,
+  POSTGRES_DISK_SCOPE,
   getClickhouseDiskScope,
   getInstanceCapacityForecastDays,
   parseInstanceCapacityForecast,
@@ -34,13 +35,19 @@ import {
   isQueueWaitNearLimit,
   readQueueJobsRunByValue,
 } from "./QueueWait";
+import {
+  POSTGRES_DISK_FIX_PERCENT,
+  POSTGRES_DISK_WARN_PERCENT,
+  POSTGRES_VOLUME_SETTINGS,
+  PostgresVolumeSource,
+} from "../InstallationHealth/PostgresDisk";
 
 /*
  * WHAT THIS SERVER IS ABOUT TO RUN OUT OF, AND THE ONE SETTING THAT GIVES
  * IT MORE ROOM.
  *
  * OneUptime is a monitoring product, so it should be the first to know it
- * is running out of room. Five limits are checked, on every edition:
+ * is running out of room. Six limits are checked, on every edition:
  *
  *   - Valkey memory: used_memory against maxmemory. Ingest refuses bulk
  *     telemetry at TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT (85%) of it
@@ -56,6 +63,11 @@ import {
  *     OneUptime's role can open - max_connections less the slots reserved
  *     for superusers (#12770) - past which PostgreSQL refuses every new
  *     connection.
+ *   - PostgreSQL's disk (#12766): what its databases and WAL take of its
+ *     volume, where the install tells its size (POSTGRES_VOLUME_SIZE_BYTES).
+ *     When it fills, PostgreSQL refuses every write. Where the size is not
+ *     told - a stock Docker Compose install, whose disk ClickHouse's check
+ *     watches - there is nothing to measure.
  *   - ClickHouse's disk (#12783): the fullest writable local disk of any
  *     shard or replica. When one fills, ClickHouse stops saving telemetry.
  *     Its line is the ClickHouse page's notification threshold, and its
@@ -90,6 +102,8 @@ export enum InstanceCapacityCheck {
   ValkeyMemory = "valkey-memory",
   QueueBacklog = "queue-backlog",
   PostgresConnections = "postgres-connections",
+  // PostgreSQL's volume (#12766).
+  PostgresDisk = "postgres-disk",
   ClickhouseDisk = "clickhouse-disk",
   ProbeBacklog = "probe-backlog",
 }
@@ -99,6 +113,7 @@ export const INSTANCE_CAPACITY_CHECKS: ReadonlyArray<InstanceCapacityCheck> = [
   InstanceCapacityCheck.ValkeyMemory,
   InstanceCapacityCheck.QueueBacklog,
   InstanceCapacityCheck.PostgresConnections,
+  InstanceCapacityCheck.PostgresDisk,
   InstanceCapacityCheck.ClickhouseDisk,
   InstanceCapacityCheck.ProbeBacklog,
 ];
@@ -116,6 +131,13 @@ export enum InstanceCapacitySetting {
   Workers = "workers",
   TelemetryWriters = "telemetry-writers",
   PgBouncer = "pgbouncer",
+  /*
+   * PostgreSQL's disk (#12766), by where its volume is: the chart's own
+   * PostgreSQL, CloudNativePG's, or a disk an operator sized.
+   */
+  PostgresDiskChart = "postgres-disk-chart",
+  PostgresDiskCnpg = "postgres-disk-cnpg",
+  PostgresDiskExternal = "postgres-disk-external",
   /*
    * ClickHouse's disk, by how the server was installed (ServerInstallKind):
    * the Helm chart's volume, the Docker Compose server's disk, or both,
@@ -189,6 +211,17 @@ export const POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT: number = 80;
 export const POSTGRES_CONNECTIONS_HEALTHY_BELOW_PERCENT: number = 70;
 
 /*
+ * PostgreSQL's disk (#12766): near the limit at 80% of its volume, where
+ * OneUptime Health calls it worth a look, healthy again below 75%; critical
+ * from 90%, where Health calls it something to fix: the master admins are
+ * emailed again.
+ */
+export const POSTGRES_DISK_NEAR_LIMIT_PERCENT: number =
+  POSTGRES_DISK_WARN_PERCENT;
+export const POSTGRES_DISK_HEALTHY_BELOW_PERCENT: number = 75;
+export const POSTGRES_DISK_CRITICAL_PERCENT: number = POSTGRES_DISK_FIX_PERCENT;
+
+/*
  * ClickHouse's disk (#12783): near the limit from the notification
  * threshold set on the ClickHouse page of OneUptime Health - 80% used
  * unless a master admin changed it - and healthy again five points below
@@ -244,6 +277,19 @@ export interface InstanceCapacityPostgresReading {
   max: number;
 }
 
+/*
+ * PostgreSQL's volume, and what its databases and WAL take of it (#12766).
+ * A null totalBytes: the install does not tell the size of the volume, so
+ * there is nothing to measure.
+ */
+export interface InstanceCapacityPostgresDiskReading {
+  totalBytes: number | null;
+  // Null: its databases could not be read.
+  usedBytes: number | null;
+  // Where the volume is, which names the setting that grows it.
+  source?: PostgresVolumeSource | undefined;
+}
+
 // One writable local ClickHouse disk, on one shard's replica.
 export interface InstanceCapacityClickhouseDiskReading {
   host: string;
@@ -281,6 +327,11 @@ export interface InstanceCapacityFacts {
   // One a queue; empty when the queues could not be read.
   queues: Array<InstanceCapacityQueueReading>;
   postgres: InstanceCapacityPostgresReading | null;
+  /*
+   * PostgreSQL's disk (#12766). Null: it could not be read. Left out by a
+   * reader that does not ask: the check is Unknown.
+   */
+  postgresDisk?: InstanceCapacityPostgresDiskReading | null | undefined;
   /*
    * ClickHouse's writable local disks, every shard's and replica's. Null:
    * they could not be read. Left out by a reader that does not ask: the
@@ -349,6 +400,13 @@ export interface InstanceCapacityPostgresDetail {
   percent: number;
 }
 
+// What PostgreSQL's databases and WAL take of its volume (#12766).
+export interface InstanceCapacityPostgresDiskDetail {
+  usedBytes: number;
+  totalBytes: number;
+  percent: number;
+}
+
 /*
  * The ClickHouse disk a result describes: the one nearest its limit - the
  * fullest, unless another fills sooner - with when it fills, where known.
@@ -384,6 +442,7 @@ export interface InstanceCapacityResult {
   valkey?: InstanceCapacityValkeyDetail | undefined;
   queue?: InstanceCapacityQueueDetail | undefined;
   postgres?: InstanceCapacityPostgresDetail | undefined;
+  postgresDisk?: InstanceCapacityPostgresDiskDetail | undefined;
   clickhouseDisk?: InstanceCapacityClickhouseDiskDetail | undefined;
   probe?: InstanceCapacityProbeDetail | undefined;
   // Global probes only: how many connected global probes were read.
@@ -462,6 +521,7 @@ export const INSTANCE_CAPACITY_TITLES: Readonly<
   [InstanceCapacityCheck.PostgresConnections]: translationKey(
     "PostgreSQL connections",
   ),
+  [InstanceCapacityCheck.PostgresDisk]: translationKey("PostgreSQL disk"),
   [InstanceCapacityCheck.ClickhouseDisk]: translationKey("ClickHouse disk"),
   [InstanceCapacityCheck.ProbeBacklog]: translationKey("Global probes"),
 };
@@ -489,6 +549,8 @@ export const INSTANCE_CAPACITY_MEASURES: {
   queueWaited: string;
   queueNoneWaiting: string;
   postgresUsage: string;
+  postgresDiskUsage: string;
+  postgresDiskSizeNotTold: string;
   clickhouseDiskUsage: string;
   probeLate: string;
   probeNoneConnected: string;
@@ -510,6 +572,12 @@ export const INSTANCE_CAPACITY_MEASURES: {
   postgresUsage: translationKey(
     "PostgreSQL has {{percent}} of its connections in use: {{inUse}} of {{max}}.",
   ),
+  postgresDiskUsage: translationKey(
+    "PostgreSQL's volume is {{percent}} full: {{used}} of {{total}} used, by its databases and WAL.",
+  ),
+  postgresDiskSizeNotTold: translationKey(
+    "This install does not tell the size of PostgreSQL's volume.",
+  ),
   clickhouseDiskUsage: translationKey(
     "ClickHouse's disk {{disk}} on {{host}} is {{percent}} full: {{used}} of {{total}} used.",
   ),
@@ -528,6 +596,7 @@ export const INSTANCE_CAPACITY_LIMITS: {
   nearLimit: string;
   probeNearLimit: string;
   valkeyRefuses: string;
+  postgresDiskCritical: string;
   clickhouseDiskCritical: string;
   clickhouseDiskForecast: string;
 } = {
@@ -539,6 +608,9 @@ export const INSTANCE_CAPACITY_LIMITS: {
   ),
   valkeyRefuses: translationKey(
     "Bulk telemetry is refused from {{refusePercent}}.",
+  ),
+  postgresDiskCritical: translationKey(
+    "Critical from {{critical}}: master admins are emailed again.",
   ),
   clickhouseDiskCritical: translationKey(
     "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.",
@@ -617,6 +689,57 @@ export const INSTANCE_CAPACITY_CLICKHOUSE_DISK_SETTINGS: Readonly<
     slots: {
       size: "clickhouse.persistence.size",
       altinitySize: "clickhouseOperator.altinity.persistence.size",
+      upgrade: "helm upgrade",
+    },
+  },
+};
+
+/*
+ * PostgreSQL's disk (#12766), by where its volume is: the chart grows its
+ * own PostgreSQL's claim, and CloudNativePG its volumes, in place when their
+ * StorageClass allows it; a disk an operator sized is grown where PostgreSQL
+ * runs, and its size set again, in the Helm values or config.env.
+ */
+const POSTGRES_DISK_CHART_SETTING: InstanceCapacitySettingSentence = {
+  template: translationKey(
+    "Give PostgreSQL more disk: raise {{size}} in the Helm values and run {{upgrade}}. Its volume grows in place when its StorageClass allows volume expansion.",
+  ),
+  slots: {
+    size: POSTGRES_VOLUME_SETTINGS.chart,
+    upgrade: "helm upgrade",
+  },
+};
+
+const POSTGRES_DISK_CNPG_SETTING: InstanceCapacitySettingSentence = {
+  template: translationKey(
+    "Give PostgreSQL more disk: raise {{size}} in the Helm values and run {{upgrade}}. CloudNativePG grows its volumes in place when their StorageClass allows volume expansion.",
+  ),
+  slots: {
+    size: POSTGRES_VOLUME_SETTINGS.cnpg,
+    upgrade: "helm upgrade",
+  },
+};
+
+export const INSTANCE_CAPACITY_POSTGRES_DISK_EXTERNAL_SETTINGS: Readonly<
+  Record<
+    ServerInstallKind.DockerCompose | ServerInstallKind.Kubernetes,
+    InstanceCapacitySettingSentence
+  >
+> = {
+  [ServerInstallKind.DockerCompose]: {
+    template: translationKey(
+      "Give PostgreSQL more disk: grow the disk it keeps its data on, then set {{size}} in config.env to its new size.",
+    ),
+    slots: {
+      size: POSTGRES_VOLUME_SETTINGS.compose,
+    },
+  },
+  [ServerInstallKind.Kubernetes]: {
+    template: translationKey(
+      "Give PostgreSQL more disk: grow the disk it keeps its data on, then set {{size}} in the Helm values to its new size and run {{upgrade}}.",
+    ),
+    slots: {
+      size: POSTGRES_VOLUME_SETTINGS.external,
       upgrade: "helm upgrade",
     },
   },
@@ -789,6 +912,42 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
     },
   },
   /*
+   * PostgreSQL's disk (#12766): the chart's own PostgreSQL and
+   * CloudNativePG are Kubernetes' only, so on Docker Compose each names
+   * config.env's size, as a disk an operator sized does there; a disk an
+   * operator sized names this install's setting.
+   */
+  [InstanceCapacitySetting.PostgresDiskChart]: {
+    ...POSTGRES_DISK_CHART_SETTING,
+    on: {
+      [ServerInstallKind.DockerCompose]:
+        INSTANCE_CAPACITY_POSTGRES_DISK_EXTERNAL_SETTINGS[
+          ServerInstallKind.DockerCompose
+        ],
+      [ServerInstallKind.Kubernetes]: POSTGRES_DISK_CHART_SETTING,
+    },
+  },
+  [InstanceCapacitySetting.PostgresDiskCnpg]: {
+    ...POSTGRES_DISK_CNPG_SETTING,
+    on: {
+      [ServerInstallKind.DockerCompose]:
+        INSTANCE_CAPACITY_POSTGRES_DISK_EXTERNAL_SETTINGS[
+          ServerInstallKind.DockerCompose
+        ],
+      [ServerInstallKind.Kubernetes]: POSTGRES_DISK_CNPG_SETTING,
+    },
+  },
+  [InstanceCapacitySetting.PostgresDiskExternal]: {
+    template: translationKey(
+      "Give PostgreSQL more disk: grow the disk it keeps its data on, then set its new size: {{helmSize}} in the Helm values, or {{composeSize}} in config.env on Docker Compose.",
+    ),
+    slots: {
+      helmSize: POSTGRES_VOLUME_SETTINGS.external,
+      composeSize: POSTGRES_VOLUME_SETTINGS.compose,
+    },
+    on: INSTANCE_CAPACITY_POSTGRES_DISK_EXTERNAL_SETTINGS,
+  },
+  /*
    * ClickHouse's disk (#12783): the result's setting is already this
    * install's, and `on` names each install's sentence as the other
    * settings' do (#12793).
@@ -923,6 +1082,10 @@ export default class InstanceCapacityUtil {
         wasNearLimit: Boolean(
           before[InstanceCapacityCheck.PostgresConnections],
         ),
+      }),
+      InstanceCapacityUtil.evaluatePostgresDisk({
+        reading: data.facts.postgresDisk,
+        wasNearLimit: Boolean(before[InstanceCapacityCheck.PostgresDisk]),
       }),
       InstanceCapacityUtil.evaluateClickhouseDisk({
         readings: data.facts.clickhouseDisks,
@@ -1229,6 +1392,78 @@ export default class InstanceCapacityUtil {
         percent: percent,
       },
     };
+  }
+
+  /*
+   * PostgreSQL's disk (#12766): what its databases and WAL take of its
+   * volume. Nothing to measure where the install does not tell the size of
+   * the volume - a stock Docker Compose install, whose disk ClickHouse's
+   * check watches - so an open notification resolves; Unknown while its
+   * databases could not be read.
+   */
+  public static evaluatePostgresDisk(data: {
+    reading: InstanceCapacityPostgresDiskReading | null | undefined;
+    wasNearLimit: boolean;
+  }): InstanceCapacityResult {
+    const base: InstanceCapacityResult = {
+      check: InstanceCapacityCheck.PostgresDisk,
+      state: InstanceCapacityState.Unknown,
+      setting: InstanceCapacityUtil.getPostgresDiskSetting(
+        data.reading?.source,
+      ),
+    };
+
+    if (data.reading && data.reading.totalBytes === null) {
+      return { ...base, isNotApplicable: true };
+    }
+
+    if (
+      !data.reading ||
+      !isFiniteNumber(data.reading.totalBytes) ||
+      !isFiniteNumber(data.reading.usedBytes) ||
+      data.reading.totalBytes <= 0 ||
+      data.reading.usedBytes < 0
+    ) {
+      return base;
+    }
+
+    const usedBytes: number = Math.min(
+      data.reading.usedBytes,
+      data.reading.totalBytes,
+    );
+    const percent: number = (usedBytes / data.reading.totalBytes) * 100;
+
+    return {
+      ...base,
+      state: InstanceCapacityUtil.isPercentNearLimit({
+        percent: percent,
+        wasNearLimit: data.wasNearLimit,
+        nearLimit: POSTGRES_DISK_NEAR_LIMIT_PERCENT,
+        healthyBelow: POSTGRES_DISK_HEALTHY_BELOW_PERCENT,
+      })
+        ? InstanceCapacityState.NearLimit
+        : InstanceCapacityState.Healthy,
+      postgresDisk: {
+        usedBytes: usedBytes,
+        totalBytes: data.reading.totalBytes,
+        percent: percent,
+      },
+    };
+  }
+
+  // The setting that grows PostgreSQL's volume, by where it is (#12766).
+  public static getPostgresDiskSetting(
+    source: PostgresVolumeSource | undefined,
+  ): InstanceCapacitySetting {
+    if (source === PostgresVolumeSource.Chart) {
+      return InstanceCapacitySetting.PostgresDiskChart;
+    }
+
+    if (source === PostgresVolumeSource.Cnpg) {
+      return InstanceCapacitySetting.PostgresDiskCnpg;
+    }
+
+    return InstanceCapacitySetting.PostgresDiskExternal;
   }
 
   /*
@@ -1547,6 +1782,10 @@ export default class InstanceCapacityUtil {
       return result.postgres.percent;
     }
 
+    if (result.postgresDisk) {
+      return result.postgresDisk.percent;
+    }
+
     if (result.clickhouseDisk) {
       return result.clickhouseDisk.percent;
     }
@@ -1572,6 +1811,8 @@ export default class InstanceCapacityUtil {
         return VALKEY_MEMORY_NEAR_LIMIT_PERCENT;
       case InstanceCapacityCheck.PostgresConnections:
         return POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT;
+      case InstanceCapacityCheck.PostgresDisk:
+        return POSTGRES_DISK_NEAR_LIMIT_PERCENT;
       case InstanceCapacityCheck.ClickhouseDisk:
         return result?.nearLimitPercent ?? CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT;
       case InstanceCapacityCheck.ProbeBacklog:
@@ -1622,6 +1863,10 @@ export default class InstanceCapacityUtil {
       return result.postgres.percent >= POSTGRES_CONNECTIONS_CRITICAL_PERCENT;
     }
 
+    if (result.postgresDisk) {
+      return result.postgresDisk.percent >= POSTGRES_DISK_CRITICAL_PERCENT;
+    }
+
     return false;
   }
 
@@ -1661,8 +1906,14 @@ export default class InstanceCapacityUtil {
   ): string | null {
     return InstanceCapacityUtil.getForecastSentence({
       forecast: result.clickhouseDisk?.forecast || result.forecast,
-      isDisk: result.check === InstanceCapacityCheck.ClickhouseDisk,
-      totalBytes: result.clickhouseDisk?.totalBytes ?? null,
+      // PostgreSQL's disk fills at so many bytes a day too (#12766).
+      isDisk:
+        result.check === InstanceCapacityCheck.ClickhouseDisk ||
+        result.check === InstanceCapacityCheck.PostgresDisk,
+      totalBytes:
+        result.clickhouseDisk?.totalBytes ??
+        result.postgresDisk?.totalBytes ??
+        null,
       translator: translator,
     });
   }
@@ -1808,6 +2059,10 @@ export default class InstanceCapacityUtil {
       return POSTGRES_CONNECTIONS_SCOPE;
     }
 
+    if (result.postgresDisk) {
+      return POSTGRES_DISK_SCOPE;
+    }
+
     if (result.clickhouseDisk) {
       return getClickhouseDiskScope(
         result.clickhouseDisk.host,
@@ -1845,6 +2100,13 @@ export default class InstanceCapacityUtil {
 
     if (result.postgres) {
       return { value: result.postgres.inUse, limit: result.postgres.max };
+    }
+
+    if (result.postgresDisk) {
+      return {
+        value: result.postgresDisk.usedBytes,
+        limit: result.postgresDisk.totalBytes,
+      };
     }
 
     if (result.clickhouseDisk) {
@@ -1998,6 +2260,26 @@ export default class InstanceCapacityUtil {
       );
     }
 
+    if (result.postgresDisk) {
+      return translator.translateTemplate(
+        INSTANCE_CAPACITY_MEASURES.postgresDiskUsage,
+        {
+          percent: InstanceCapacityUtil.formatPercent(
+            result.postgresDisk.percent,
+            translator,
+          ),
+          used: InstanceCapacityUtil.formatBytes(
+            result.postgresDisk.usedBytes,
+            translator,
+          ),
+          total: InstanceCapacityUtil.formatBytes(
+            result.postgresDisk.totalBytes,
+            translator,
+          ),
+        },
+      );
+    }
+
     if (result.clickhouseDisk) {
       return translator.translateTemplate(
         INSTANCE_CAPACITY_MEASURES.clickhouseDiskUsage,
@@ -2052,6 +2334,16 @@ export default class InstanceCapacityUtil {
       // Connected global probes, none of them with a monitor to check.
       return translator.translateTemplate(
         INSTANCE_CAPACITY_MEASURES.probeNoMonitors,
+      );
+    }
+
+    // PostgreSQL's volume of a size the install does not tell (#12766).
+    if (
+      result.check === InstanceCapacityCheck.PostgresDisk &&
+      result.isNotApplicable
+    ) {
+      return translator.translateTemplate(
+        INSTANCE_CAPACITY_MEASURES.postgresDiskSizeNotTold,
       );
     }
 
@@ -2115,6 +2407,17 @@ export default class InstanceCapacityUtil {
             nearLimit: percent(POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT),
             healthyBelow: percent(POSTGRES_CONNECTIONS_HEALTHY_BELOW_PERCENT),
           }),
+        ];
+      case InstanceCapacityCheck.PostgresDisk:
+        return [
+          translator.translateTemplate(INSTANCE_CAPACITY_LIMITS.nearLimit, {
+            nearLimit: percent(POSTGRES_DISK_NEAR_LIMIT_PERCENT),
+            healthyBelow: percent(POSTGRES_DISK_HEALTHY_BELOW_PERCENT),
+          }),
+          translator.translateTemplate(
+            INSTANCE_CAPACITY_LIMITS.postgresDiskCritical,
+            { critical: percent(POSTGRES_DISK_CRITICAL_PERCENT) },
+          ),
         ];
       case InstanceCapacityCheck.ClickhouseDisk: {
         const nearLimit: number =
@@ -2391,6 +2694,23 @@ export default class InstanceCapacityUtil {
           inUse: inUse,
           max: max,
           percent: (inUse / max) * 100,
+        };
+      }
+    }
+
+    const postgresDisk: unknown = value["postgresDisk"];
+
+    if (isObject(postgresDisk)) {
+      const usedBytes: number | null = readCount(postgresDisk["usedBytes"]);
+      const totalBytes: number | null = readCount(postgresDisk["totalBytes"]);
+
+      if (usedBytes !== null && totalBytes !== null && totalBytes > 0) {
+        const used: number = Math.min(usedBytes, totalBytes);
+
+        result.postgresDisk = {
+          usedBytes: used,
+          totalBytes: totalBytes,
+          percent: (used / totalBytes) * 100,
         };
       }
     }

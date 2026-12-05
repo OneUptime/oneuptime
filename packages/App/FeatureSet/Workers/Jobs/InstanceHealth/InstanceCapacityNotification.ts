@@ -75,6 +75,20 @@ export function getCapacitySubject(
     );
   }
 
+  // PostgreSQL's disk (#12766): almost full from POSTGRES_DISK_CRITICAL_PERCENT.
+  if (result.postgresDisk) {
+    const used: string = InstanceCapacityUtil.formatPercent(
+      result.postgresDisk.percent,
+      translator,
+    );
+
+    return withHost(
+      InstanceCapacityUtil.isCritical(result)
+        ? `ACTION REQUIRED: PostgreSQL's disk is almost full (${used} used)`
+        : `ACTION REQUIRED: PostgreSQL's disk is near its limit (${used} used)`,
+    );
+  }
+
   if (result.clickhouseDisk) {
     const used: string = InstanceCapacityUtil.formatPercent(
       result.clickhouseDisk.percent,

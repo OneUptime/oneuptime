@@ -156,7 +156,14 @@ externalPostgres:
     cert:     # optional: a client certificate
     key:      # optional: its key
     verify:   # true: check its certificate (see TLS below)
+  # Optional: the size of its disk (500Gi), for OneUptime Health
+  volumeSize:
 ```
+
+Set `volumeSize` to the size of the disk your PostgreSQL keeps its data on:
+**OneUptime Health** then says how full it is, and **Health > Capacity** emails
+the master admins before it fills. The chart cannot see an external database's
+disk, so without it nothing is said of it. Set it again when you grow the disk.
 
 The chart refuses to install with `postgresql.enabled: false` and no
 `externalPostgres.host`, unless `postgresOperator.cnpg` runs PostgreSQL, rather

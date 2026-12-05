@@ -4459,6 +4459,8 @@ project's owners about its custom domains' certificates (#12983).
   {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.externalPostgres.database }}
   {{- end }}
+{{- /* The size of PostgreSQL's volume, for OneUptime Health (#12766, _postgres-volume.tpl). */}}
+{{- include "oneuptime.postgres.volume.env" $ }}
 {{- if .DatabaseMaxOpenConnections }}
 # Per-pod node-postgres pool ceiling. Resolved per service at the call site
 # (service override | deployment.databaseMaxOpenConnections | unset). Unset

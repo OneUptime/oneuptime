@@ -312,6 +312,40 @@ deployment:
   databaseMaxOpenConnections: 80
 ```
 
+## PostgreSQL's disk filling up
+
+Every incident, alert, monitor status change and on-call event is saved in
+PostgreSQL. When its volume fills, PostgreSQL refuses every write, and stops
+once it cannot write its WAL: OneUptime stops with it.
+
+The chart tells OneUptime the size of PostgreSQL's volume: the bundled
+PostgreSQL's claim (`postgresql.primary.persistence.size`, 25Gi by default),
+or CloudNativePG's (`postgresOperator.cnpg.persistence.size`). For a
+PostgreSQL you run yourself, set `externalPostgres.volumeSize` to the size of
+its disk. **OneUptime Health** then says how full the volume is, counting
+every database and the WAL: worth a look from 80% used, something to fix from
+90%. **Health > Capacity** emails the master admins too. Raise the size and
+run `helm upgrade`: the volume grows in place when its StorageClass allows
+volume expansion.
+
+```console
+kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion
+```
+
+A replication slot that nothing uses - a standby that was removed, a backup
+or change-data-capture tool that stopped - keeps every WAL segment since it
+was last used. OneUptime Health names one that keeps more than 1 GB, with the
+command that drops it, and calls it something to fix past 10 GB or a fifth of
+the volume. Drop it only when nothing needs it any more:
+
+```console
+kubectl -n <namespace> exec <release>-postgresql-0 -- psql -U postgres -c "SELECT pg_drop_replication_slot('old_standby')"
+```
+
+When PostgreSQL refuses a write because its disk is full, OneUptime Health
+says so for 10 minutes after the last one, on any install, and, once
+PostgreSQL no longer answers, says that its disk stopped it.
+
 ## Run it
 
 ```console

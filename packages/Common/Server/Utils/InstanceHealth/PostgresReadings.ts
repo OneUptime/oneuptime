@@ -13,6 +13,7 @@ import {
   POSTGRES_LOCK_WAIT_COUNTED_AFTER_SECONDS,
   POSTGRES_LOCK_WAIT_WARN_AFTER_SECONDS,
 } from "../../../Types/InstallationHealth/PostgresFindings";
+import { InstallationHealthPostgresIdleSlot } from "../../../Types/InstallationHealth/PostgresDisk";
 
 /*
  * WHAT ONEUPTIME READS OF ITS POSTGRESQL, READ ONE WAY EVERYWHERE (#12770).
@@ -24,7 +25,8 @@ import {
  * them its own way, and the edition with the overview counted better than
  * the doctor every edition relies on. They all ask these now, so they cannot
  * drift apart again. The doctor reads its lock waits here too (#12780),
- * and what holds vacuum back, with the table it has not cleaned (#12771).
+ * and what holds vacuum back, with the table it has not cleaned (#12771),
+ * and what fills PostgreSQL's volume (#12766).
  *
  * Each read takes the query to run its statement with: the app's pool, or a
  * connection of its own. It throws what the query throws, for its caller to
@@ -704,5 +706,83 @@ export async function readPostgresBloatedTable(
     deadRows: deadRows,
     liveRows: toPostgresNumber(row["live_rows"]) ?? 0,
     vacuumedSecondsAgo: toPostgresNumber(row["vacuumed_seconds_ago"]),
+  };
+}
+
+/*
+ * What fills PostgreSQL's volume (#12766): its databases, the WAL it keeps,
+ * and the replication slot nothing uses that keeps the most of it. One
+ * statement each, as each needs a privilege of its own: a database's size
+ * CONNECT on it, the WAL directory pg_monitor or a superuser - a role
+ * without it leaves the WAL unread, and the doctor says so (#12759) - and
+ * the slots none.
+ */
+export const POSTGRES_DATABASES_SIZE_SQL: string = `SELECT
+  COALESCE(sum(pg_database_size(oid)), 0)::bigint AS bytes
+FROM pg_database
+WHERE has_database_privilege(oid, 'CONNECT')`;
+
+export const POSTGRES_WAL_SIZE_SQL: string = `SELECT
+  COALESCE(sum(size), 0)::bigint AS bytes
+FROM pg_ls_waldir()`;
+
+/*
+ * A slot nothing uses keeps every WAL segment from its restart_lsn on, for
+ * a standby or a tool that may never come back. A standby has no WAL
+ * position of its own to measure from: on one, no slot is read.
+ */
+export const POSTGRES_IDLE_SLOT_SQL: string = `SELECT slot_name, slot_type, retained_bytes
+FROM (
+  SELECT
+    slot_name,
+    slot_type,
+    CASE WHEN pg_is_in_recovery() THEN NULL
+         ELSE pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) END::bigint AS retained_bytes
+  FROM pg_replication_slots
+  WHERE NOT active
+    AND restart_lsn IS NOT NULL
+) slots
+WHERE retained_bytes > 0
+ORDER BY retained_bytes DESC
+LIMIT 1`;
+
+// Every database's size OneUptime's role may connect to, in bytes.
+export async function readPostgresDatabasesSize(
+  query: PostgresQuery,
+): Promise<number | null> {
+  return toPostgresNumber(
+    postgresRowsOf(await query(POSTGRES_DATABASES_SIZE_SQL))[0]?.["bytes"],
+  );
+}
+
+// The WAL PostgreSQL keeps, in bytes: throws for a role pg_ls_waldir() refuses.
+export async function readPostgresWalSize(
+  query: PostgresQuery,
+): Promise<number | null> {
+  return toPostgresNumber(
+    postgresRowsOf(await query(POSTGRES_WAL_SIZE_SQL))[0]?.["bytes"],
+  );
+}
+
+// The replication slot nothing uses that keeps the most WAL; null when none keeps any.
+export async function readPostgresIdleSlot(
+  query: PostgresQuery,
+): Promise<InstallationHealthPostgresIdleSlot | null> {
+  const row: PostgresReadRow | undefined = postgresRowsOf(
+    await query(POSTGRES_IDLE_SLOT_SQL),
+  )[0];
+  const name: string | null = toText(row?.["slot_name"]);
+  const retainedBytes: number | null = toPostgresNumber(
+    row?.["retained_bytes"],
+  );
+
+  if (!name || retainedBytes === null || retainedBytes <= 0) {
+    return null;
+  }
+
+  return {
+    name: name,
+    type: toText(row?.["slot_type"]) || "physical",
+    retainedBytes: retainedBytes,
   };
 }

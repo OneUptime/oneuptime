@@ -28,6 +28,7 @@ import {
   InstanceCapacityForecastBasis,
 } from "Common/Types/InstanceCapacity/InstanceCapacityForecast";
 import ObjectID from "Common/Types/ObjectID";
+import { PostgresVolumeSource } from "Common/Types/InstallationHealth/PostgresDisk";
 import { ServerInstallKind } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
@@ -109,6 +110,12 @@ const healthyFacts: (
       return { queue, oldestWaitingMs: 0 };
     }),
     postgres: { inUse: 20, max: 100 },
+    // The chart's own PostgreSQL, its volume 30% full (#12766).
+    postgresDisk: {
+      totalBytes: 100 * GB,
+      usedBytes: 30 * GB,
+      source: PostgresVolumeSource.Chart,
+    },
     clickhouseDisks: [
       {
         host: "clickhouse",
@@ -459,6 +466,66 @@ describe("a capacity check as the state machine takes it", () => {
     expect(critical!.isCritical).toBe(true);
   });
 
+  test("PostgreSQL's disk near its limit, critical from 90%, and the setting where its volume is (#12766)", () => {
+    const diskAt: (
+      percent: number,
+      source: PostgresVolumeSource,
+    ) => InstanceHealthCheckResult | null = (
+      percent: number,
+      source: PostgresVolumeSource,
+    ): InstanceHealthCheckResult | null => {
+      return evaluateWith(
+        healthyFacts({
+          postgresDisk: {
+            totalBytes: 100 * GB,
+            usedBytes: percent * GB,
+            source: source,
+          },
+        }),
+        InstanceCapacityCheck.PostgresDisk,
+      );
+    };
+    const near: InstanceHealthCheckResult | null = diskAt(
+      84,
+      PostgresVolumeSource.Chart,
+    );
+    const critical: InstanceHealthCheckResult | null = diskAt(
+      93,
+      PostgresVolumeSource.Cnpg,
+    );
+
+    expect(near!.isBreaching).toBe(true);
+    expect(near!.isCritical).toBe(false);
+    expect(near!.subject).toContain(
+      "ACTION REQUIRED: PostgreSQL's disk is near its limit (84% used)",
+    );
+    expect(near!.breachMessage).toBe(
+      "PostgreSQL disk: near the limit. PostgreSQL's volume is 84% full: 84\u00A0GB of 100\u00A0GB used, by its databases and WAL.",
+    );
+    expect(near!.remediation).toBe(
+      "Give PostgreSQL more disk: raise postgresql.primary.persistence.size in the Helm values and run helm upgrade. Its volume grows in place when its StorageClass allows volume expansion.",
+    );
+    expect(critical!.isCritical).toBe(true);
+    expect(critical!.subject).toContain(
+      "ACTION REQUIRED: PostgreSQL's disk is almost full (93% used)",
+    );
+    expect(critical!.remediation).toContain(
+      "postgresOperator.cnpg.persistence.size",
+    );
+  });
+
+  test("PostgreSQL's disk of a size the install does not tell has nothing left to measure: an open notification resolves (#12766)", () => {
+    const check: InstanceHealthCheckResult | null = evaluateWith(
+      healthyFacts({ postgresDisk: { totalBytes: null, usedBytes: null } }),
+      InstanceCapacityCheck.PostgresDisk,
+    );
+
+    expect(check!.badgeText).toBe("Not Applicable");
+    expect(check!.resolvedMessage).toBe(
+      "The PostgreSQL disk capacity notification was resolved: This install does not tell the size of PostgreSQL's volume.",
+    );
+  });
+
   test("ClickHouse's disk near its limit: its fullest disk, its line, and the setting for the server's install", () => {
     const near: InstanceHealthCheckResult | null = evaluateWith(
       healthyFacts({
@@ -677,6 +744,10 @@ describe("whether a check was near its limit before", () => {
         InstanceHealthLogEventType.PostgresConnectionCapacityNotification,
         InstanceHealthLogStatus.Resolved,
       ),
+      [InstanceCapacityCheck.PostgresDisk]: makeLog(
+        InstanceHealthLogEventType.PostgresDiskCapacityNotification,
+        InstanceHealthLogStatus.NotificationActive,
+      ),
       [InstanceCapacityCheck.ClickhouseDisk]: makeLog(
         InstanceHealthLogEventType.ClickHouseCapacityNotification,
         InstanceHealthLogStatus.NotificationActive,
@@ -688,13 +759,20 @@ describe("whether a check was near its limit before", () => {
       [InstanceCapacityCheck.ValkeyMemory]: true,
       [InstanceCapacityCheck.QueueBacklog]: false,
       [InstanceCapacityCheck.PostgresConnections]: false,
+      [InstanceCapacityCheck.PostgresDisk]: true,
       [InstanceCapacityCheck.ClickhouseDisk]: true,
       [InstanceCapacityCheck.ProbeBacklog]: false,
     });
   });
 
   test("each check has a stream of its own", () => {
-    expect(new Set(Object.values(INSTANCE_CAPACITY_EVENT_TYPES)).size).toBe(5);
+    expect(new Set(Object.values(INSTANCE_CAPACITY_EVENT_TYPES)).size).toBe(6);
+  });
+
+  test("PostgreSQL's disk has a stream apart from the Enterprise storage check's (#12766)", () => {
+    expect(
+      INSTANCE_CAPACITY_EVENT_TYPES[InstanceCapacityCheck.PostgresDisk],
+    ).toBe(InstanceHealthLogEventType.PostgresDiskCapacityNotification);
   });
 
   test("ClickHouse's disk keeps the stream its notification always had, so one open on upgrade is not sent again", () => {
@@ -852,6 +930,7 @@ describe("InstanceHealth:EvaluateInstanceCapacity", () => {
           return { queue, oldestWaitingMs: null };
         }),
         postgres: null,
+        postgresDisk: null,
         clickhouseDisks: null,
         probes: null,
         hasGlobalProbes: null,
@@ -863,6 +942,8 @@ describe("InstanceHealth:EvaluateInstanceCapacity", () => {
       [InstanceHealthLogEventType.QueueBacklogNotification]:
         InstanceHealthLogStatus.NotificationActive,
       [InstanceHealthLogEventType.PostgresConnectionCapacityNotification]:
+        InstanceHealthLogStatus.NotificationActive,
+      [InstanceHealthLogEventType.PostgresDiskCapacityNotification]:
         InstanceHealthLogStatus.NotificationActive,
       [InstanceHealthLogEventType.ClickHouseCapacityNotification]:
         InstanceHealthLogStatus.NotificationActive,
@@ -1177,6 +1258,7 @@ describe("the page's answer", () => {
         InstanceCapacityCheck.PostgresConnections,
         InstanceCapacityState.Healthy,
       ],
+      [InstanceCapacityCheck.PostgresDisk, InstanceCapacityState.Healthy],
       [InstanceCapacityCheck.ClickhouseDisk, InstanceCapacityState.Healthy],
       [InstanceCapacityCheck.ProbeBacklog, InstanceCapacityState.Healthy],
     ]);

@@ -31,6 +31,8 @@ export enum InstanceHealthLogEventType {
   ValkeyCapacityNotification = "ValkeyCapacityNotification",
   QueueBacklogNotification = "QueueBacklogNotification",
   PostgresConnectionCapacityNotification = "PostgresConnectionCapacityNotification",
+  // PostgreSQL's volume (#12766).
+  PostgresDiskCapacityNotification = "PostgresDiskCapacityNotification",
   ProbeBacklogNotification = "ProbeBacklogNotification",
   /*
    * Browsers refuse the certificate people get at HOST, or it expires

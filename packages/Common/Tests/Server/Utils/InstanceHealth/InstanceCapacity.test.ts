@@ -18,13 +18,19 @@ import {
   readInstanceCapacityFacts,
   readOldestWaitingMs,
   readPostgresConnections,
+  readPostgresDisk,
   readQueueWaits,
   readTelemetryWriterShedding,
   readValkeyMemory,
   WaitingJobsQueue,
   withReadTimeout,
 } from "../../../../Server/Utils/InstanceHealth/InstanceCapacity";
-import { POSTGRES_CONNECTION_COUNTS_SQL } from "../../../../Server/Utils/InstanceHealth/PostgresReadings";
+import {
+  POSTGRES_CONNECTION_COUNTS_SQL,
+  POSTGRES_DATABASES_SIZE_SQL,
+  POSTGRES_WAL_SIZE_SQL,
+} from "../../../../Server/Utils/InstanceHealth/PostgresReadings";
+import { PostgresVolumeSource } from "../../../../Types/InstallationHealth/PostgresDisk";
 import {
   INSTANCE_CAPACITY_QUEUES,
   InstanceCapacityFacts,
@@ -516,6 +522,103 @@ describe("PostgreSQL's connections", () => {
   });
 });
 
+describe("PostgreSQL's disk (#12766)", () => {
+  type Query = (sql: string) => Promise<unknown>;
+
+  const GI: number = 1024 * 1024 * 1024;
+  // The chart's own PostgreSQL, its volume 25Gi.
+  const CHART_ENV: Record<string, string> = {
+    POSTGRES_VOLUME_SIZE_BYTES: String(25 * GI),
+    POSTGRES_VOLUME_SIZE_SETTING: "postgresql.primary.persistence.size",
+  };
+
+  // Answers the databases' size, and the WAL's or the error it fails with.
+  const useDataSource: (data: {
+    databasesBytes: string;
+    wal: string | Error;
+  }) => Mock<Query> = (data: {
+    databasesBytes: string;
+    wal: string | Error;
+  }): Mock<Query> => {
+    const query: Mock<Query> = jest.fn<Query>(async (sql: string) => {
+      if (sql === POSTGRES_WAL_SIZE_SQL) {
+        if (data.wal instanceof Error) {
+          throw data.wal;
+        }
+
+        return [{ bytes: data.wal }];
+      }
+
+      return [{ bytes: data.databasesBytes }];
+    });
+
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue({ isInitialized: true, query } as never);
+
+    return query;
+  };
+
+  test("what its databases and WAL take of the volume the chart sized", async () => {
+    const query: Mock<Query> = useDataSource({
+      databasesBytes: String(20 * GI),
+      wal: String(GI),
+    });
+
+    expect(await readPostgresDisk(CHART_ENV)).toEqual({
+      totalBytes: 25 * GI,
+      usedBytes: 21 * GI,
+      source: PostgresVolumeSource.Chart,
+    });
+    expect(
+      query.mock.calls.map((call: Array<unknown>) => {
+        return call[0];
+      }),
+    ).toEqual([POSTGRES_DATABASES_SIZE_SQL, POSTGRES_WAL_SIZE_SQL]);
+  });
+
+  test("WAL a role may not read counts as none", async () => {
+    useDataSource({
+      databasesBytes: String(20 * GI),
+      wal: new Error("permission denied for function pg_ls_waldir"),
+    });
+
+    expect(await readPostgresDisk(CHART_ENV)).toEqual({
+      totalBytes: 25 * GI,
+      usedBytes: 20 * GI,
+      source: PostgresVolumeSource.Chart,
+    });
+  });
+
+  test("a size the install does not tell is nothing to measure, and PostgreSQL is not asked", async () => {
+    const query: Mock<Query> = useDataSource({
+      databasesBytes: "1",
+      wal: "1",
+    });
+
+    expect(await readPostgresDisk({})).toEqual({
+      totalBytes: null,
+      usedBytes: null,
+    });
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  test("no database, or databases that cannot be read, is null", async () => {
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue(null as never);
+    expect(await readPostgresDisk(CHART_ENV)).toBeNull();
+
+    jest.spyOn(PostgresAppInstance, "getDataSource").mockReturnValue({
+      isInitialized: true,
+      query: jest.fn<Query>(async () => {
+        throw new Error("could not write to file: No space left on device");
+      }),
+    } as never);
+    expect(await readPostgresDisk(CHART_ENV)).toBeNull();
+  });
+});
+
 describe("the global probes", () => {
   const probe: (
     id: string,
@@ -734,6 +837,8 @@ describe("everything the checks read", () => {
         return { queue, oldestWaitingMs: null };
       }),
       postgres: { inUse: 10, max: 100 },
+      // A test's environment does not tell the size of PostgreSQL's volume (#12766).
+      postgresDisk: { totalBytes: null, usedBytes: null },
       clickhouseDisks: null,
       clickhouseDiskSettings: { isNotificationOn: true, nearLimitPercent: 85 },
       probes: [],

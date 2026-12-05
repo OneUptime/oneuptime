@@ -7,16 +7,22 @@ import {
   MIGRATION_ADVISORY_LOCK_IDS,
   POSTGRES_BLOATED_TABLE_SQL,
   POSTGRES_CONNECTION_COUNTS_SQL,
+  POSTGRES_DATABASES_SIZE_SQL,
+  POSTGRES_IDLE_SLOT_SQL,
   POSTGRES_LOCK_WAITERS_SQL,
   POSTGRES_VACUUM_HOLDERS_SQL,
+  POSTGRES_WAL_SIZE_SQL,
   POSTGRES_WRAPAROUND_AGES_SQL,
   PostgresQuery,
   getAdvisoryLockParts,
   getPostgresSessionsSql,
   readPostgresBloatedTable,
   readPostgresConnectionCounts,
+  readPostgresDatabasesSize,
+  readPostgresIdleSlot,
   readPostgresLockWaits,
   readPostgresVacuumHolders,
+  readPostgresWalSize,
   readPostgresWraparoundAges,
 } from "../../../../Server/Utils/InstanceHealth/PostgresReadings";
 import {
@@ -587,5 +593,63 @@ describe("A PostgreSQL table vacuum has not cleaned (#12771)", () => {
       "quote_ident(s.schemaname) || '.' || quote_ident(s.relname)",
     );
     expect(sql).toContain("LIMIT 1");
+  });
+});
+
+describe("What fills PostgreSQL's volume (#12766)", () => {
+  test("every database OneUptime's role may connect to, in bytes", async () => {
+    const query: Mock<PostgresQuery> = answering([{ bytes: "22548578304" }]);
+
+    expect(await readPostgresDatabasesSize(query)).toBe(22548578304);
+    expect(String(query.mock.calls[0]![0])).toBe(POSTGRES_DATABASES_SIZE_SQL);
+    expect(POSTGRES_DATABASES_SIZE_SQL).toContain("pg_database_size(oid)");
+    expect(POSTGRES_DATABASES_SIZE_SQL).toContain(
+      "has_database_privilege(oid, 'CONNECT')",
+    );
+  });
+
+  test("the WAL from pg_ls_waldir(), which throws for a role it refuses", async () => {
+    expect(
+      await readPostgresWalSize(answering([{ bytes: "1073741824" }])),
+    ).toBe(1073741824);
+    expect(POSTGRES_WAL_SIZE_SQL).toContain("pg_ls_waldir()");
+
+    await expect(
+      readPostgresWalSize(
+        jest.fn<PostgresQuery>(async (): Promise<unknown> => {
+          throw new Error("permission denied for function pg_ls_waldir");
+        }),
+      ),
+    ).rejects.toThrow("pg_ls_waldir");
+  });
+
+  test("the slot nothing uses that keeps the most WAL, never one on a standby", async () => {
+    expect(
+      await readPostgresIdleSlot(
+        answering([
+          {
+            slot_name: "old_standby",
+            slot_type: "physical",
+            retained_bytes: "2147483648",
+          },
+        ]),
+      ),
+    ).toEqual({
+      name: "old_standby",
+      type: "physical",
+      retainedBytes: 2147483648,
+    });
+    expect(await readPostgresIdleSlot(answering([]))).toBeNull();
+    expect(
+      await readPostgresIdleSlot(
+        answering([{ slot_name: "x", retained_bytes: null }]),
+      ),
+    ).toBeNull();
+
+    expect(POSTGRES_IDLE_SLOT_SQL).toContain("WHERE NOT active");
+    expect(POSTGRES_IDLE_SLOT_SQL).toContain(
+      "CASE WHEN pg_is_in_recovery() THEN NULL",
+    );
+    expect(POSTGRES_IDLE_SLOT_SQL).toContain("ORDER BY retained_bytes DESC");
   });
 });

@@ -29,8 +29,16 @@ import {
 } from "./RedisHealth";
 import {
   PostgresConnectionCounts,
+  PostgresQuery,
   readPostgresConnectionCounts,
+  readPostgresDatabasesSize,
+  readPostgresWalSize,
 } from "./PostgresReadings";
+import {
+  getPostgresDiskUsedBytes,
+  InstallationHealthPostgresVolume,
+  readPostgresVolume,
+} from "../../../Types/InstallationHealth/PostgresDisk";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
 import { getClickhouseDiskScope } from "../../../Types/InstanceCapacity/InstanceCapacityForecast";
 import {
@@ -39,6 +47,7 @@ import {
   InstanceCapacityClickhouseDiskReading,
   InstanceCapacityClickhouseDiskSettings,
   InstanceCapacityFacts,
+  InstanceCapacityPostgresDiskReading,
   InstanceCapacityPostgresReading,
   InstanceCapacityProbeReading,
   InstanceCapacityQueueReading,
@@ -406,6 +415,65 @@ export async function readPostgresConnections(): Promise<InstanceCapacityPostgre
 }
 
 /*
+ * PostgreSQL's disk (#12766): the size of its volume, as the install tells
+ * it (POSTGRES_VOLUME_SIZE_BYTES), and what its databases and WAL take of
+ * it, read as the doctor reads them. WAL a role may not read counts as
+ * none. A size not told is nothing to measure; null: PostgreSQL could not
+ * be read.
+ */
+export async function readPostgresDisk(
+  env: Record<string, string | undefined> = process.env,
+): Promise<InstanceCapacityPostgresDiskReading | null> {
+  const volume: InstallationHealthPostgresVolume | null =
+    readPostgresVolume(env);
+
+  if (!volume) {
+    return { totalBytes: null, usedBytes: null };
+  }
+
+  try {
+    const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
+      PostgresAppInstance.getDataSource();
+
+    if (!dataSource || !dataSource.isInitialized) {
+      return null;
+    }
+
+    const query: PostgresQuery = (sql: string): Promise<unknown> => {
+      return dataSource.query(sql);
+    };
+    const databasesBytes: number | null = await withReadTimeout(
+      "PostgreSQL",
+      (): Promise<number | null> => {
+        return readPostgresDatabasesSize(query);
+      },
+    );
+    const walBytes: number | null = await withReadTimeout(
+      "PostgreSQL",
+      (): Promise<number | null> => {
+        return readPostgresWalSize(query);
+      },
+    ).catch((): null => {
+      return null;
+    });
+
+    return {
+      totalBytes: volume.sizeBytes,
+      usedBytes: getPostgresDiskUsedBytes({
+        ...volume,
+        databasesBytes: databasesBytes,
+        walBytes: walBytes,
+      }),
+      source: volume.source,
+    };
+  } catch (err) {
+    logger.warn("InstanceCapacity: could not read PostgreSQL's disk.");
+    logger.warn(err);
+    return null;
+  }
+}
+
+/*
  * ClickHouse's writable local disks, every shard's and replica's, or null
  * when ClickHouse could not be read: never an empty answer for a
  * ClickHouse that did not answer.
@@ -644,6 +712,7 @@ export async function readInstanceCapacityFacts(
     probes,
     isTelemetryWriterShedding,
     clickhouseDiskForecastReads,
+    postgresDisk,
   ]: [
     Array<InstanceCapacityValkeyReading>,
     Array<InstanceCapacityQueueReading>,
@@ -656,6 +725,7 @@ export async function readInstanceCapacityFacts(
     },
     boolean,
     ClickhouseDiskForecastReads | null,
+    InstanceCapacityPostgresDiskReading | null,
   ] = await Promise.all([
     readValkeyMemory(),
     readQueueWaits(nowMs),
@@ -665,12 +735,15 @@ export async function readInstanceCapacityFacts(
     readGlobalProbeBacklog(nowMs),
     readTelemetryWriterShedding(),
     readClickhouseDiskForecastReadsOrNone(nowMs),
+    readPostgresDisk(),
   ]);
 
   return {
     valkey: valkey,
     queues: queues,
     postgres: postgres,
+    // PostgreSQL's disk, where the install tells its size (#12766).
+    postgresDisk: postgresDisk,
     clickhouseDisks: clickhouseDisks
       ? withClickhouseDiskForecasts({
           disks: clickhouseDisks,

@@ -38,7 +38,8 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  *
  * Every five minutes, on every edition and with nothing to configure: how
  * close Valkey's memory, the background jobs, PostgreSQL's connections,
- * ClickHouse's disk and the global probes are to their limits
+ * PostgreSQL's disk (#12766), ClickHouse's disk and the global probes are
+ * to their limits
  * (Types/InstanceCapacity), and for each one near its limit, one email to
  * every master admin saying what is running out, how close it is and the
  * setting that gives it more room (InstanceHealthNotification's state

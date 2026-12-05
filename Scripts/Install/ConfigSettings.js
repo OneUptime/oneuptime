@@ -111,6 +111,8 @@ const NOT_PASSED = {
     "POD_NAME",
     "POD_NAMESPACE",
     "POD_UID",
+    // The Helm value that sizes PostgreSQL's volume, which config.env does not have (#12766).
+    "POSTGRES_VOLUME_SIZE_SETTING",
     "TZ",
     "UV_THREADPOOL_SIZE",
     "all_proxy",

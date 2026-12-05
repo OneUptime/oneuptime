@@ -23,6 +23,7 @@ import InstanceCapacityUtil, {
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { ProbeBehindWork } from "../../../Types/Probe/ProbeBehind";
 import { TwilioCallbackKey } from "../../../Types/InstallationHealth/TwilioCallbacks";
+import { PostgresVolumeSource } from "../../../Types/InstallationHealth/PostgresDisk";
 import {
   createTranslator,
   fillTemplate,
@@ -94,7 +95,17 @@ function facts(
       isUpdateCheckDisabled: false,
     },
     serverSetup: null,
-    postgresHealth: { totalConnections: 95, maxConnections: 100 },
+    postgresHealth: {
+      totalConnections: 95,
+      maxConnections: 100,
+      // A disk of its own, 92% full (#12766).
+      disk: {
+        sizeBytes: 100 * 1000 ** 3,
+        source: PostgresVolumeSource.External,
+        databasesBytes: 85 * 1000 ** 3,
+        walBytes: 7 * 1000 ** 3,
+      },
+    },
     // Queries waited for OneUptime's own pool as the check began and ended (#12767).
     postgresPool: {
       max: 50,
@@ -290,6 +301,8 @@ describe("OneUptime Health's fixes", () => {
         // #12940: HOST and HTTP_PROTOCOL in config.env, or the Helm values.
         InstallationHealthFindingId.TwilioCallbacksRefused,
         InstallationHealthFindingId.TwilioCallbacksNotReaching,
+        // #12766: the server's disk on Docker Compose, the volume's Helm value.
+        InstallationHealthFindingId.PostgresDisk,
       ].sort(),
     );
   });
@@ -576,8 +589,8 @@ describe("the Capacity page's and its emails' settings", () => {
         facts: capacityFacts(ServerInstallKind.Kubernetes),
       });
 
-    // ClickHouse's disk is a capacity check too (#12783).
-    expect(compose).toHaveLength(5);
+    // ClickHouse's disk is a capacity check too (#12783), and PostgreSQL's (#12766).
+    expect(compose).toHaveLength(6);
 
     for (const result of compose) {
       expect(result.installKind).toBe(ServerInstallKind.DockerCompose);
