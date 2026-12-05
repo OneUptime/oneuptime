@@ -54,6 +54,7 @@ flowchart TB
 | [사용자 지정 알림 채널](/docs/self-hosted/custom-notification-channels): 회사 앱 같은 자체 서비스를 통한 호출 | 아니요 | 예 | 해당 없음 |
 | [세션 길이](/docs/self-hosted/session-length): 로그인 상태가 유지되는 시간과 OneUptime을 사용하지 않고 유지되는 시간 | 아니요 | 예 | 해당 없음 |
 | ClickHouse 용량 보기, 용량 경고, 디스크 자동 정리 | 예 | 예 | 해당 없음 |
+| OneUptime Health: what needs attention, capacity with email alerts, outage notifications and the Health log | 예 | 예 | 해당 없음 |
 | Migration status, support bundle, global probes, what needed attention and when, and what changed on the server, in the Admin Dashboard | 예 | 예 | 해당 없음 |
 | Enterprise 라이선스, 좌석, 인스턴스 관리 | 아니요 | 예 | 해당 없음 |
 

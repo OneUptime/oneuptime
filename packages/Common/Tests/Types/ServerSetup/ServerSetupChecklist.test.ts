@@ -39,6 +39,9 @@ import ServerSetUpProblem, {
   ServerSetUpProblemWords,
 } from "../../../Types/ServerSending/ServerSetUpProblem";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
+import ServerAlertReachUtil, {
+  ServerAlertReach,
+} from "../../../Types/ServerSending/ServerAlertReach";
 import {
   BackupScriptClickhouseOutcome,
   BackupScriptOffsiteOutcome,
@@ -140,6 +143,35 @@ function workspaceApps(
   ];
 }
 
+/*
+ * Whom outage notifications reach (#12787): push to a master admin's
+ * device, an SMS to the number given, or - on a new server - nobody.
+ */
+function outageReach(
+  by: "push" | "sms" | "nobody",
+  overrides: { isFallbackOn?: boolean } = {},
+): ServerAlertReach {
+  return ServerAlertReachUtil.getReach({
+    settings: {
+      smsNumber: by === "sms" ? "+15550100" : null,
+      isPushOn: by !== "sms",
+      adminNotificationEmail: null,
+      isMasterAdminsFallbackOn: overrides.isFallbackOn ?? true,
+    },
+    answer: {
+      channels: [
+        channel(ServerSendingChannel.Email, ServerSendingState.Working),
+        channel(ServerSendingChannel.SMS, ServerSendingState.Working),
+        channel(ServerSendingChannel.Push, ServerSendingState.Working),
+      ],
+      globalProbes: null,
+    },
+    masterAdmins: 1,
+    masterAdminsWithDevices: by === "push" ? 1 : 0,
+    devices: by === "push" ? 2 : 0,
+  });
+}
+
 // A server that has just started: nothing set up, nothing chosen.
 function freshFacts(
   overrides: Partial<ServerSetupFacts> = {},
@@ -157,6 +189,8 @@ function freshFacts(
     updateChecks: { isDisabled: false, lastCheckedAt: null, lastFailure: null },
     lastBackup: null,
     hasScheduledBackups: false,
+    // No master admin has signed in to the app, and no number is texted.
+    outageNotifications: outageReach("nobody"),
     isBrowserPushSetUp: false,
     hasAiProvider: false,
     hasSingleSignOn: false,
@@ -181,6 +215,7 @@ function finishedFacts(): ServerSetupFacts {
       lastFailure: null,
     },
     lastBackup: { succeeded: true, finishedAt: EARLIER, error: null },
+    outageNotifications: outageReach("push"),
     isBrowserPushSetUp: true,
     workspaceApps: workspaceApps(
       WorkspaceAppState.Working,
@@ -266,6 +301,7 @@ describe("the catalogue", () => {
       ServerSetupCheckId.Probes,
       ServerSetupCheckId.Backups,
       ServerSetupCheckId.UpdateChecks,
+      ServerSetupCheckId.OutageNotifications,
       ServerSetupCheckId.GlobalRunners,
       ServerSetupCheckId.BrowserPush,
       ServerSetupCheckId.SlackAndMicrosoftTeams,
@@ -287,6 +323,8 @@ describe("the catalogue", () => {
       ServerSetupCheckTier.Recommended,
       ServerSetupCheckTier.Recommended,
       ServerSetupCheckTier.Recommended,
+      ServerSetupCheckTier.Recommended,
+      // Outage notifications that reach someone (#12787).
       ServerSetupCheckTier.Recommended,
       // Global Runners (#12963), browser push, Slack and Teams (#12944), LLM, SSO.
       ServerSetupCheckTier.Optional,
@@ -334,6 +372,7 @@ describe("the catalogue", () => {
       [ServerSetupCheckId.Probes]: ServerSetupChoiceKind.Skipped,
       [ServerSetupCheckId.Backups]: ServerSetupChoiceKind.Confirmed,
       [ServerSetupCheckId.UpdateChecks]: ServerSetupChoiceKind.Skipped,
+      [ServerSetupCheckId.OutageNotifications]: ServerSetupChoiceKind.Skipped,
       [ServerSetupCheckId.GlobalRunners]: null,
       [ServerSetupCheckId.BrowserPush]: null,
       [ServerSetupCheckId.SlackAndMicrosoftTeams]: null,
@@ -405,6 +444,13 @@ describe("the catalogue", () => {
         ),
         hasAiProvider: random(2) === 1,
         hasSingleSignOn: random(2) === 1,
+        // Whom outage notifications reach (#12787), or not read.
+        outageNotifications: [
+          null,
+          outageReach("push"),
+          outageReach("sms"),
+          outageReach("nobody"),
+        ][random(4)],
         masterAdminsWithoutTwoFactor: [["admin@example.com"], [], null][
           random(3)
         ],
@@ -589,6 +635,7 @@ describe("a server that has just started", () => {
       [ServerSetupCheckId.Probes, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.Backups, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.UpdateChecks, ServerSetupStatus.Done],
+      [ServerSetupCheckId.OutageNotifications, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.BrowserPush, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.SlackAndMicrosoftTeams, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.AiProvider, ServerSetupStatus.NotSetUp],
@@ -609,6 +656,80 @@ describe("a server that has just started", () => {
         return result.isFinished;
       }),
     ).toBe(true);
+  });
+});
+
+/*
+ * Outage notifications (#12787): recommended, and done while a master
+ * admin is told when the server's email stops working - push reaches a
+ * device of theirs, or an SMS goes to the number given. Their own email
+ * stops with the server's, so it never counts. Not checked while who they
+ * reach could not be read: never done, and never "nobody".
+ */
+describe("outage notifications", () => {
+  const status: (facts: ServerSetupFacts) => ServerSetupStatus = (
+    facts: ServerSetupFacts,
+  ): ServerSetupStatus => {
+    return check(facts, ServerSetupCheckId.OutageNotifications).status;
+  };
+
+  test("recommended, and set on the Emails page", () => {
+    expect(
+      SERVER_SETUP_CHECKS.find((definition: ServerSetupCheckDefinition) => {
+        return definition.id === ServerSetupCheckId.OutageNotifications;
+      }),
+    ).toMatchObject({
+      tier: ServerSetupCheckTier.Recommended,
+      adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+      choice: ServerSetupChoiceKind.Skipped,
+      tests: [],
+    });
+  });
+
+  test("done while push reaches a master admin's device, or a number is texted", () => {
+    expect(
+      status(freshFacts({ outageNotifications: outageReach("push") })),
+    ).toBe(ServerSetupStatus.Done);
+    expect(
+      status(freshFacts({ outageNotifications: outageReach("sms") })),
+    ).toBe(ServerSetupStatus.Done);
+  });
+
+  test("a new server reaches nobody: not set up, unless an admin chose to do without", () => {
+    expect(status(freshFacts())).toBe(ServerSetupStatus.NotSetUp);
+    expect(
+      status(
+        freshFacts({
+          choices: chose(
+            ServerSetupCheckId.OutageNotifications,
+            ServerSetupChoiceKind.Skipped,
+          ),
+        }),
+      ),
+    ).toBe(ServerSetupStatus.Skipped);
+  });
+
+  test("the master admins' own email does not count: it stops with the server's", () => {
+    const reach: ServerAlertReach = outageReach("nobody", {
+      isFallbackOn: true,
+    });
+
+    expect(reach.masterAdminsEmail.reaches).toBe(true);
+    expect(status(freshFacts({ outageNotifications: reach }))).toBe(
+      ServerSetupStatus.NotSetUp,
+    );
+  });
+
+  test("not checked while who they reach could not be read, nor by an older server", () => {
+    for (const outageNotifications of [null, undefined]) {
+      const result: ServerSetupCheckResult = check(
+        freshFacts({ outageNotifications: outageNotifications }),
+        ServerSetupCheckId.OutageNotifications,
+      );
+
+      expect(result.status).toBe(ServerSetupStatus.Untested);
+      expect(result.isFinished).toBe(false);
+    }
   });
 });
 
@@ -2880,6 +3001,60 @@ describe("a row whose messages went out and were not delivered", () => {
 
     expect(done!.checks[0]!.status).toBe(ServerSetupStatus.Done);
     expect(done!.checks[0]!.isUndelivered).toBeUndefined();
+  });
+});
+
+/*
+ * #12788: outage notifications read the Backups step alone, from the facts
+ * it reads, so the step and the notification never disagree.
+ */
+describe("the Backups step alone", () => {
+  test("is the step the whole checklist answers, whatever the backups", () => {
+    const cases: Array<ServerSetupFacts> = [
+      freshFacts(),
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: false,
+          sizeInBytes: null,
+          refused: BackupScriptRefusal.NoRoom,
+        },
+      }),
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(SERVER_SETUP_BACKUP_STALE_AFTER_DAYS + 1),
+          succeeded: true,
+          sizeInBytes: 2048,
+        },
+        installKind: ServerInstallKind.DockerCompose,
+      }),
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(2),
+          succeeded: false,
+          sizeInBytes: null,
+        },
+        choices: chose(
+          ServerSetupCheckId.Backups,
+          ServerSetupChoiceKind.Confirmed,
+        ),
+      }),
+      freshFacts({
+        hasScheduledBackups: true,
+        lastBackup: {
+          succeeded: false,
+          finishedAt: EARLIER,
+          error: "pg_dump: connection refused",
+        },
+      }),
+      finishedFacts(),
+    ];
+
+    for (const facts of cases) {
+      expect(ServerSetupChecklistUtil.getBackupsCheck(facts, NOW)).toEqual(
+        check(facts, ServerSetupCheckId.Backups),
+      );
+    }
   });
 });
 

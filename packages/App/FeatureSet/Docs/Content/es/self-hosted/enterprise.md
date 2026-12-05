@@ -54,6 +54,7 @@ Esta página explica qué incluye cada edición, cómo ejecutar la Enterprise Ed
 | [Canales de notificación personalizados](/docs/self-hosted/custom-notification-channels): avisar a las personas a través de su propio servicio, como la aplicación de su empresa | No | Sí | No aplica |
 | [Duración de la sesión](/docs/self-hosted/session-length): cuánto tiempo permanecen las personas con la sesión iniciada, y cuánto tiempo sin usar OneUptime | No | Sí | No aplica |
 | Vista de capacidad de ClickHouse, alertas de capacidad y depuración automática del disco | Sí | Sí | No aplica |
+| OneUptime Health: what needs attention, capacity with email alerts, outage notifications and the Health log | Sí | Sí | No aplica |
 | Migration status, support bundle, global probes, what needed attention and when, and what changed on the server, in the Admin Dashboard | Sí | Sí | No aplica |
 | Gestión de la licencia Enterprise, de los puestos y de las instancias | No | Sí | No aplica |
 

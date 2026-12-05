@@ -590,6 +590,12 @@ export enum InstallationHealthFindingId {
    * finding a problem.
    */
   WorkspaceAppFailing = "workspace-app-failing",
+  /*
+   * Nobody is told when the server's email stops working: no master admin
+   * has a device push reaches, and no number is texted (#12787). Read from
+   * the server setup checklist's Outage notifications step.
+   */
+  OutageNotificationsReachNobody = "outage-notifications-reach-nobody",
   UpdateAvailable = "update-available",
   /*
    * A check whose own read failed, so it could not run (#12759): its
@@ -2123,6 +2129,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   [InstallationHealthFindingId.WorkspaceAppFailing]: {
     title: WORKSPACE_APPS_TITLE,
     ...WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.SettingMissing],
+  },
+  [InstallationHealthFindingId.OutageNotificationsReachNobody]: {
+    title: translationKey("Outage notifications reach nobody"),
+    words: translationKey(
+      "When this server's email stops working, no master admin is told: none has a device push reaches, and no number is texted.",
+    ),
+    fix: translationKey(
+      "Sign in to the OneUptime app as a master admin, or give a number to text under Outage Notifications on the Emails page in the Admin Dashboard, under Settings. Send Test there says what each way did.",
+    ),
   },
   [InstallationHealthFindingId.UpdateAvailable]: {
     title: translationKey("Version"),
@@ -7644,6 +7659,25 @@ export default class InstallationHealthUtil {
         continue;
       }
 
+      /*
+       * Outage notifications that reach nobody, in OneUptime Health's own
+       * words (#12787). Not checked says nothing: the checklist's unread
+       * facts are a finding of their own.
+       */
+      if (check.id === ServerSetupCheckId.OutageNotifications) {
+        if (check.status === ServerSetupStatus.NotSetUp) {
+          findings.push(
+            InstallationHealthUtil.ofCatalogue({
+              id: InstallationHealthFindingId.OutageNotificationsReachNobody,
+              level: InstallationHealthLevel.Warn,
+              adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+            }),
+          );
+        }
+
+        continue;
+      }
+
       let level: InstallationHealthLevel | null = null;
 
       if (check.tier === ServerSetupCheckTier.Required) {
@@ -7656,6 +7690,18 @@ export default class InstallationHealthUtil {
 
       // A channel that pages people, set up and now failing (#12942).
       if (InstallationHealthSetupReason.isPagingChannelFailing(check)) {
+        level = InstallationHealthLevel.Fix;
+      }
+
+      /*
+       * Backups that were set up, and failed or stopped (#12788): a restore
+       * is needed on the day nobody expects. Never set up stays a warning.
+       */
+      if (
+        check.id === ServerSetupCheckId.Backups &&
+        (check.status === ServerSetupStatus.Failing ||
+          check.status === ServerSetupStatus.Stale)
+      ) {
         level = InstallationHealthLevel.Fix;
       }
 

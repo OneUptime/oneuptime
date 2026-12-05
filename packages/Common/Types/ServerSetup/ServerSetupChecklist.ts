@@ -12,6 +12,7 @@ import ServerSendingStatusUtil, {
   ServerSendingChannel,
   ServerSendingState,
 } from "../ServerSending/ServerSendingStatus";
+import { ServerAlertReach } from "../ServerSending/ServerAlertReach";
 import { SERVER_SETUP_UNDELIVERED_WORDS } from "./ServerSetupUndeliveredWords";
 import { SERVER_SETUP_CREDENTIALS_WORDS } from "./ServerSetupCredentialsWords";
 import ServerSetUpProblem, {
@@ -40,7 +41,7 @@ import GlobalRunnerHeartbeatsUtil, {
  *
  *   - required:    email, HTTPS, who can sign up;
  *   - recommended: SMS and calls, a probe that reports, backups, update
- *                  checks;
+ *                  checks, outage notifications that reach someone;
  *   - optional:    a global Runner that heartbeats, while there is one
  *                  (#12963), browser push, the Slack and Microsoft Teams
  *                  apps, an LLM provider, single sign-on.
@@ -75,6 +76,8 @@ export enum ServerSetupCheckId {
   GlobalRunners = "global-runners",
   Backups = "backups",
   UpdateChecks = "update-checks",
+  // Whether a master admin is told when the server's email stops (#12787).
+  OutageNotifications = "outage-notifications",
   BrowserPush = "browser-push",
   SlackAndMicrosoftTeams = "slack-and-microsoft-teams",
   AiProvider = "ai-provider",
@@ -358,6 +361,18 @@ export const SERVER_SETUP_CHECKS: ReadonlyArray<ServerSetupCheckDefinition> = [
     choice: ServerSetupChoiceKind.Skipped,
     tests: [],
   },
+  {
+    /*
+     * Who is told when the server's email stops working (#12787): set on
+     * the Emails page's Outage Notifications card, which sends a test.
+     */
+    id: ServerSetupCheckId.OutageNotifications,
+    tier: ServerSetupCheckTier.Recommended,
+    title: translationKey("Outage notifications"),
+    adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+    choice: ServerSetupChoiceKind.Skipped,
+    tests: [],
+  },
   /*
    * Listed only while there is a global Runner, and Runbooks or Code is on
    * to send it work (#12963): an install that turned its own off has none.
@@ -527,6 +542,19 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
     ),
     [ServerSetupStatus.Done]: translationKey(
       "On: OneUptime checks every day for new releases and security fixes.",
+    ),
+    [ServerSetupStatus.Skipped]: translationKey("Marked as not needed."),
+  },
+  [ServerSetupCheckId.OutageNotifications]: {
+    [ServerSetupStatus.NotSetUp]: translationKey(
+      "Nobody is told when this server's email stops working: no master admin has a device push reaches, and no number is texted.",
+    ),
+    // Who they reach could not be read: that says nothing either way.
+    [ServerSetupStatus.Untested]: translationKey(
+      "Not checked: OneUptime could not read who outage notifications reach.",
+    ),
+    [ServerSetupStatus.Done]: translationKey(
+      "Master admins are told by push or SMS, even when this server's email stops working.",
     ),
     [ServerSetupStatus.Skipped]: translationKey("Marked as not needed."),
   },
@@ -737,6 +765,12 @@ export interface ServerSetupFacts {
   hasScheduledBackups: boolean;
   // How the server was installed, for the guides that differ: unknown when left out.
   installKind?: ServerInstallKind | undefined;
+  /*
+   * Whom outage notifications reach (#12787, ServerAlertReach): null when
+   * it could not be read, which the check says it could not check. Left
+   * out by an older server.
+   */
+  outageNotifications?: ServerAlertReach | null | undefined;
   isBrowserPushSetUp: boolean;
   /*
    * Where push stands (ServerSendingStatus): not set up while a master
@@ -1442,6 +1476,29 @@ export default class ServerSetupChecklistUtil {
     );
   }
 
+  /*
+   * The Backups step alone, from the facts it reads, as the whole
+   * checklist answers it: for outage notifications (BackupAlerts, #12788),
+   * which read only those, so the step and the notification never disagree.
+   */
+  public static getBackupsCheck(
+    facts: Pick<
+      ServerSetupFacts,
+      | "lastBackup"
+      | "lastScriptBackup"
+      | "hasScheduledBackups"
+      | "installKind"
+      | "choices"
+    >,
+    now: Date,
+  ): ServerSetupCheckResult {
+    // evaluateBackups, and the result it builds, read no other fact.
+    return ServerSetupChecklistUtil.evaluateBackups(
+      facts as ServerSetupFacts,
+      now,
+    );
+  }
+
   private static evaluateUpdateChecks(
     facts: ServerSetupFacts,
   ): ServerSetupCheckResult {
@@ -1468,6 +1525,33 @@ export default class ServerSetupChecklistUtil {
       facts: facts,
       time: updates.isDisabled ? null : updates.lastCheckedAt,
       reason: status === ServerSetupStatus.Failing ? updates.lastFailure : null,
+    });
+  }
+
+  /*
+   * Outage notifications (#12787): done while a master admin is told when
+   * the server's email stops working - push reaches a device of theirs,
+   * or an SMS goes to the number given (ServerAlertReach) - and not set up
+   * while nobody would be, unless an admin chose to do without. While who
+   * they reach could not be read it is not checked (untested), which says
+   * nothing either way: never done, and never "nobody".
+   */
+  private static evaluateOutageNotifications(
+    facts: ServerSetupFacts,
+  ): ServerSetupCheckResult {
+    if (!facts.outageNotifications) {
+      return ServerSetupChecklistUtil.result({
+        id: ServerSetupCheckId.OutageNotifications,
+        status: ServerSetupStatus.Untested,
+        facts: facts,
+        isChoiceApplicable: false,
+      });
+    }
+
+    return ServerSetupChecklistUtil.evaluateYesNo({
+      id: ServerSetupCheckId.OutageNotifications,
+      isDone: facts.outageNotifications.reachesWhenEmailFails,
+      facts: facts,
     });
   }
 
@@ -1696,6 +1780,7 @@ export default class ServerSetupChecklistUtil {
       }),
       ServerSetupChecklistUtil.evaluateBackups(facts, now),
       ServerSetupChecklistUtil.evaluateUpdateChecks(facts),
+      ServerSetupChecklistUtil.evaluateOutageNotifications(facts),
       ...ServerSetupChecklistUtil.evaluateGlobalRunners(facts),
       ServerSetupChecklistUtil.evaluatePush(facts),
       ServerSetupChecklistUtil.evaluateWorkspaceApps(facts),

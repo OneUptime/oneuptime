@@ -54,6 +54,7 @@ flowchart TB
 | [کانال‌های اعلان سفارشی](/docs/self-hosted/custom-notification-channels): فراخواندن افراد از راه سرویس خودتان، مانند برنامهٔ شرکتتان | خیر | بله | کاربرد ندارد |
 | [مدت نشست](/docs/self-hosted/session-length): افراد چه مدت وارد شده باقی می‌مانند، و بدون استفاده از OneUptime چه مدت | خیر | بله | کاربرد ندارد |
 | نمای ظرفیت ClickHouse، هشدارهای ظرفیت و پاک‌سازی خودکار دیسک | بله | بله | کاربرد ندارد |
+| OneUptime Health: what needs attention, capacity with email alerts, outage notifications and the Health log | بله | بله | کاربرد ندارد |
 | Migration status, support bundle, global probes, what needed attention and when, and what changed on the server, in the Admin Dashboard | بله | بله | کاربرد ندارد |
 | مدیریت پروانهٔ Enterprise، صندلی‌ها و نمونه‌ها | خیر | بله | کاربرد ندارد |
 
