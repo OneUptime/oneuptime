@@ -24,8 +24,9 @@ Each condition is the one its NOTES.txt block prints under, and reads the
 same helpers. The NOTES.txt blocks left out say what a choice of the
 operator's does, not that anything is wrong: the first-run text, the Secrets
 an install reused, the global Runner switched off, private network monitoring
-switched on, the KEDA bootstrap pass, a volume that grows, the sizing report,
-vLLM's endpoint and the way people come in. tests/chart-findings_test.yaml
+switched on, the KEDA bootstrap pass, a volume that grows, the size an install
+runs (what scale: auto chose, or what no profile leaves out), the sizing
+report, vLLM's endpoint and the way people come in. tests/chart-findings_test.yaml
 renders each finding beside its NOTES.txt text, and Tests/Ops/HelmChartFindings.test.js
 renders the chart twice and gets the same ConfigMap.
 

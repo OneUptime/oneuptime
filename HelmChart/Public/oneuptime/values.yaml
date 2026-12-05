@@ -63,7 +63,9 @@ httpProtocol: http
 gitops: ""
 
 # One-flag sizing profile: "" (stock single-node defaults), "small", "medium",
-# "large", or "petabyte".
+# "large", or "petabyte"; or "auto", which chooses small or medium from the
+# cluster's nodes as the chart installs, and keeps that choice on every upgrade
+# (helm template, which cannot see the nodes, renders small).
 #
 #   helm install oneuptime oneuptime/oneuptime \
 #     --set host=oneuptime.example.com \
@@ -79,7 +81,8 @@ gitops: ""
 # installation. With keda.enabled, the queue-driven tiers scale with KEDA. Any
 # explicit setting in your values file or --set flags always overrides the
 # profile. What each profile runs, and a report of what yours does:
-# docs/sizing.md (sizing.report below).
+# docs/sizing.md (sizing.report below). Every number each profile sets:
+# templates/_scale-profiles.tpl.
 scale: ""
 
 # The chart refuses to move an existing install between the built-in database
