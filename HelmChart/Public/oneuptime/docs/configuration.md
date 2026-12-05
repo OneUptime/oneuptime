@@ -14,6 +14,8 @@ up-to-date list see [`values.yaml`](../values.yaml).
 | `host`             | Primary hostname served by OneUptime (used for routing and certificates): a domain name or an IP address, with `:port` when people open it on one. An IPv6 address goes in brackets, and in a values file in quotes too: `host: "[2001:db8::1]"`, or `"[2001:db8::1]:8080"`. The chart refuses a host OneUptime cannot be opened at, with the value to set: an IPv6 address without brackets, a web address instead of the address alone, a port that is not a number from 1 to 65535, or a name with a character no domain name has, such as `oneuptime,example.com`. See [Serve OneUptime on another port](installation.md#serve-oneuptime-on-another-port). | `localhost`     | 🚨 |
 | `httpProtocol`     | Set to `https` when people reach OneUptime over HTTPS (TLS at the chart's nginx or at a proxy in front of it), otherwise `http`. See [HTTPS](#https). | `http`          | 🚨 |
 | `ssl.provision`    | Auto-provision a Let's Encrypt certificate for the primary host (needs public ports 80 & 443).  | `false`         |    |
+| `ssl.trustedCaBundle.pem`, `.existingConfigMap`, `.existingSecret`, `.key` | Your own certificate authorities, which OneUptime then trusts besides the public ones: for an SMTP relay, an SSO provider, a webhook, a monitored site or a proxy that inspects TLS. Set one of the first three. See [Trust your own certificate authority](#trust-your-own-certificate-authority). | `""`, key `ca.crt` |    |
+| `ssl.skipVerification` | `true` turns off the check of every server certificate OneUptime connects to, so anyone on the network can read and change what it sends. Give your certificate authority in `ssl.trustedCaBundle` instead. | `false`         |    |
 | `oneuptimeSecret`  | Value used for `ONEUPTIME_SECRET`, the cluster key OneUptime's own services present to each other. Leave it empty for a generated one, or set a long random string. A value the repository ships (`secret`, a `please-change-this` placeholder) is refused. The bundled global Runner never holds it. | `nil`           |    |
 | `encryptionSecret` | Value used for `ENCRYPTION_SECRET`. Set to a long random string in production.                   | `nil`           |    |
 | `gitops`           | `argocd` when Argo CD installs the chart: a hook Job makes the keys and database passwords in the cluster, and the migrate Job is an Argo CD `Sync` hook. See [Argo CD and `helm template`](#argo-cd-and-helm-template). | `""`            | 🚨 with Argo CD |
@@ -1168,10 +1170,18 @@ in-cluster API server, which is trusted through the ServiceAccount CA.
 
 ### Example: trust an internal CA
 
-The case these exist for. OneUptime's services are Node.js, so pointing
-`NODE_EXTRA_CA_CERTS` at a mounted bundle is enough for every outbound TLS call
-— webhooks, SMTP, custom monitors, an internal container registry, an
-OIDC provider with a private issuer.
+`ssl.trustedCaBundle` does this with one value, the global Runner and the
+browsers of synthetic monitors included: see
+[Trust your own certificate authority](#trust-your-own-certificate-authority).
+Before that value, these lists were the way, and an install that uses them
+keeps working: an entry of the same name, or a mount at the same path, wins
+over the one `ssl.trustedCaBundle` adds. They also reach the pods that
+`ssl.trustedCaBundle` leaves out: pgbouncer, test-server and the e2e cron.
+
+OneUptime's services are Node.js, so pointing `NODE_EXTRA_CA_CERTS` at a
+mounted bundle is enough for every outbound TLS call — webhooks, SMTP, custom
+monitors, an internal container registry, an OIDC provider with a private
+issuer.
 
 Put the bundle in a ConfigMap first:
 
@@ -1205,11 +1215,8 @@ steps or AI code fixes need the CA too, set the same three under
 `globalRunner.extraEnv`.
 
 `NODE_EXTRA_CA_CERTS` covers Node.js, which is every outbound call OneUptime's
-own code makes. It does **not** reach the Chromium that probes drive for
-synthetic browser monitors, or the one the e2e cron uses: Chromium reads the OS
-trust store instead. Synthetic monitors against an internally-signed site need
-the certificate baked into the image's `/usr/local/share/ca-certificates` and
-`update-ca-certificates` run at build time.
+own code makes. As they start, the probes also give the file it names to the
+browsers of synthetic monitors. The browser of the e2e cron does not read it.
 
 Confirm what an upgrade would actually change before you run it:
 
@@ -1613,6 +1620,91 @@ Its `outboundProxy` names the proxy by host and port, never its user name or
 password, and lists the hosts reached directly whatever `NO_PROXY` says. See
 [Private Network Access](https://oneuptime.com/docs/self-hosted/private-network-access#behind-an-outbound-proxy)
 for which connections use the proxy.
+
+## Trust your own certificate authority
+
+OneUptime trusts the public certificate authorities. A server whose
+certificate your own certificate authority signed is refused until OneUptime
+trusts that authority too: an SMTP relay, an SSO provider, a webhook, a site
+you monitor, or a proxy that inspects TLS. Give the authority's certificate,
+in PEM form, in one of three places:
+
+| Parameter                               | Description | Default |
+|-----------------------------------------|-------------|---------|
+| `ssl.trustedCaBundle.pem`               | The certificates themselves, one after another, each starting with `-----BEGIN CERTIFICATE-----`. The chart keeps them in a ConfigMap of its own, named after what they hold, so a change rolls the pods. | `""` |
+| `ssl.trustedCaBundle.existingConfigMap` | A ConfigMap of yours, in the release's namespace, that holds them under `key`. | `""` |
+| `ssl.trustedCaBundle.existingSecret`    | A Secret of yours, in the release's namespace, that holds them under `key`. | `""` |
+| `ssl.trustedCaBundle.key`               | The key of `existingConfigMap` or `existingSecret` that holds them. | `ca.crt` |
+
+With a ConfigMap of your own:
+
+```bash
+kubectl create configmap corp-ca -n oneuptime --from-file=ca.crt=/path/to/corp-root-ca.pem
+```
+
+```yaml
+ssl:
+  trustedCaBundle:
+    existingConfigMap: corp-ca
+```
+
+Or with the certificates in your values file:
+
+```yaml
+ssl:
+  trustedCaBundle:
+    pem: |
+      -----BEGIN CERTIFICATE-----
+      MIIBwTCCAWegAwIBAgIUFbL3Y06ZSMRxTw9OQYiR/eZwKSowCgYIKoZIzj0EAwIw
+      ...
+      -----END CERTIFICATE-----
+```
+
+Then run `helm upgrade`. The chart mounts the certificates, read-only, in
+every pod that runs OneUptime's code: the app, worker, telemetry writer,
+ingest, nginx, home, the migrate Job, the global Runner and the probes. It
+points `NODE_EXTRA_CA_CERTS` at them, so each pod trusts your certificate
+authorities besides the public ones: for email, single sign-on, webhooks, AI
+providers, Let's Encrypt and every monitor. As they start, the probes also
+give them to the browsers of synthetic monitors.
+
+- `helm install` and `helm upgrade` refuse more than one of the three places,
+  a `pem` with no certificate in it, and a `pem` that holds a private key,
+  which every pod would get.
+- Pods read a ConfigMap or Secret of yours as they start. After you change
+  what it holds, restart them (this restarts every Deployment in the
+  namespace):
+
+  ```bash
+  kubectl rollout restart deployment -n oneuptime
+  ```
+
+- A ConfigMap or Secret that is not there leaves OneUptime up, trusting the
+  public certificate authorities only. **OneUptime Health** in the Admin
+  Dashboard then says it could not read the file of certificate authorities
+  it was given.
+- `NODE_EXTRA_CA_CERTS` in `extraEnv`, a service's own `extraEnv` or
+  `globalRunner.extraEnv` wins over the one the chart sets, and so does a
+  volume of the same name or a mount at the same path. An install that
+  trusted its certificate authority through those lists keeps working: see
+  [Example: trust an internal CA](#example-trust-an-internal-ca).
+- `TWILIO_CA_BUNDLE`, when you set it in `extraEnv`, names the only
+  certificate authorities that OneUptime's requests to Twilio trust: not the
+  public ones, and not yours. Leave it unset, and those requests trust both.
+- A probe whose container runs as a user other than root, or with a read-only
+  root file system, cannot give the certificates to its browsers. Its log
+  says so, and its other monitors still trust them.
+
+`ssl.skipVerification: true` turns every certificate check off instead.
+Anyone on the network between OneUptime and a server can then read and change
+what OneUptime sends, passwords and keys included, and `helm install` and
+`helm upgrade` warn about it. Once `ssl.trustedCaBundle` holds your
+certificate authority, set `ssl.skipVerification` to `false`.
+
+**OneUptime Health** warns 30 days before one of your certificate authorities
+expires, and says when one has expired. The Support Bundle lists them in
+`trustedCaCertificates`: the name, issuer, expiry date and fingerprint of each
+one, never the certificates themselves.
 
 ## Update check
 

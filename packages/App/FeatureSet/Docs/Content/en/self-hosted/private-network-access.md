@@ -170,6 +170,28 @@ OneUptime's own services are always reached directly, whatever `NO_PROXY` says, 
 
 To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says.
 
+## Trust your own certificate authority
+
+OneUptime refuses a server whose certificate your own certificate authority signed until it trusts that authority: an internal webhook, an SMTP relay, an SSO provider, a site a probe monitors, or a proxy that inspects TLS. Give it the authority's certificate, in PEM form, with one setting:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+ssl:
+  trustedCaBundle:
+    existingConfigMap: corp-ca
+    key: ca.crt
+```
+:::
+
+On Docker Compose, the file is on the server, and Docker Compose mounts it in every container that runs OneUptime's code: see [Trust your own certificate authority](/docs/installation/docker-compose#trust-your-own-certificate-authority). Run `npm start` after you set it. On Kubernetes, the chart mounts the ConfigMap, or the Secret that `existingSecret` names, in every pod that runs OneUptime's code, the global Runner and the probes included. `pem` takes the certificates themselves instead: see [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) in the chart's reference. Either way, OneUptime trusts your certificate authorities besides the public ones, and so do the browsers of synthetic monitors.
+
+`NODE_EXTRA_CA_CERTS` in `config.env` reaches no container. Turning certificate checks off, with `NODE_TLS_REJECT_UNAUTHORIZED=0` or the chart's `ssl.skipVerification`, lets anyone on the network read and change what OneUptime sends. **OneUptime Health** in the Admin Dashboard flags it, and names the setting above for your installation.
+
 ## Probes and monitors
 
 Five monitor types are affected: **API**, **Website**, **External Status Page**, **Custom JavaScript Code** and **Synthetic**. On a stock probe they can reach public HTTP(S) targets, but refuse private address space. API, Website and External Status Page monitors validate and pin DNS results for every connection and revalidate each redirect; Custom JavaScript Code applies the same address policy in its sandbox bridge; a Synthetic monitor's browser and its script's HTTP requests all go out through a proxy on the probe that applies it to every page, request, WebSocket and redirect, connecting only to the address it checked; a navigation it refuses fails with the reason as the script's error, and is named in the run's log.

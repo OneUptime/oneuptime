@@ -167,6 +167,7 @@ import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeCon
 import NetworkCheckStore from "Common/Server/Utils/Network/NetworkCheckStore";
 import { NetworkCheckResult } from "Common/Types/InstallationHealth/NetworkCheck";
 import OutboundProxySummary from "Common/Server/Utils/OutboundProxySummary";
+import TrustedCaCertificates from "Common/Server/Utils/TrustedCaCertificates";
 import { answerNetworkCheck } from "./AdminHealthNetwork";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import {
@@ -1841,6 +1842,8 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
 
     return {
       isTlsVerifyDisabled: process.env["NODE_TLS_REJECT_UNAUTHORIZED"] === "0",
+      // The certificate authorities of your own it trusts, read as Node.js reads them (#12974).
+      trustedCaCertificates: TrustedCaCertificates.readForHealth(),
       isEncryptionSecretShipped: IsEncryptionSecretInsecure,
       // As the inserts read it: on Docker Compose and on Helm alike.
       isTelemetryFireAndForget: !shouldWaitForAsyncInsert(),
@@ -3089,6 +3092,14 @@ router.get(
          */
         outboundProxy: JSON.parse(
           JSON.stringify(OutboundProxySummary.read()),
+        ) as JSONObject,
+        /*
+         * The certificate authorities of your own the server trusts, from
+         * the file NODE_EXTRA_CA_CERTS names: each one's subject, issuer,
+         * expiry and fingerprint, never the file's contents (#12974).
+         */
+        trustedCaCertificates: JSON.parse(
+          JSON.stringify(TrustedCaCertificates.read()),
         ) as JSONObject,
         visitorAddresses,
         globalProbesBehind: JSON.parse(

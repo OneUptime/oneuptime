@@ -58,7 +58,42 @@
                 },
                 "skipVerification": {
                     "type": "boolean",
-                    "description": "Skip TLS certificate verification for outbound HTTPS requests. Not safe for production."
+                    "description": "Skip TLS certificate verification for outbound HTTPS requests. Not safe for production: to reach servers your own certificate authority signed, use trustedCaBundle."
+                },
+                "trustedCaBundle": {
+                    "type": "object",
+                    "description": "Your own certificate authorities, mounted in every pod that runs OneUptime's code with NODE_EXTRA_CA_CERTS pointing at them (#12974). Set one of pem, existingConfigMap and existingSecret.",
+                    "properties": {
+                        "pem": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The certificates themselves, in PEM form. The chart keeps them in a ConfigMap of its own."
+                        },
+                        "existingConfigMap": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "A ConfigMap in the release's namespace that holds the certificates under key."
+                        },
+                        "existingSecret": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "A Secret in the release's namespace that holds the certificates under key."
+                        },
+                        "key": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key of existingConfigMap or existingSecret that holds the certificates. Defaults to ca.crt."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false

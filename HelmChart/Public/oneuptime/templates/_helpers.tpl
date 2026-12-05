@@ -1666,6 +1666,10 @@ Merge chart-wide and per-service extraEnv / extraVolumes / extraVolumeMounts.
 Distinct entries from both lists are preserved; when both lists define an entry
 with the same key (`name` for env/volumes, `mountPath` for volumeMounts), the
 per-service entry wins and no duplicate is emitted.
+
+Given Root (the chart's root context), they start from the volume, mount and
+NODE_EXTRA_CA_CERTS of ssl.trustedCaBundle (templates/_trusted-ca.tpl,
+#12974), which either list overrides by the same key.
 */}}
 {{- define "oneuptime.mergeExtraEnv" -}}
 {{- $global := .Global | default list -}}
@@ -1674,7 +1678,7 @@ per-service entry wins and no duplicate is emitted.
 {{- range $service -}}
 {{- if .name -}}{{- $_ := set $serviceKeys (toString .name) true -}}{{- end -}}
 {{- end -}}
-{{- $merged := list -}}
+{{- $merged := include "oneuptime.trustedCa.entries" (dict "Root" .Root "Kind" "env" "Global" $global "Service" $service) | fromYamlArray -}}
 {{- range $global -}}
 {{- if or (not .name) (not (hasKey $serviceKeys (toString .name))) -}}
 {{- $merged = append $merged . -}}
@@ -1695,7 +1699,7 @@ per-service entry wins and no duplicate is emitted.
 {{- range $service -}}
 {{- if .name -}}{{- $_ := set $serviceKeys (toString .name) true -}}{{- end -}}
 {{- end -}}
-{{- $merged := list -}}
+{{- $merged := include "oneuptime.trustedCa.entries" (dict "Root" .Root "Kind" "volume" "Global" $global "Service" $service) | fromYamlArray -}}
 {{- range $global -}}
 {{- if or (not .name) (not (hasKey $serviceKeys (toString .name))) -}}
 {{- $merged = append $merged . -}}
@@ -1716,7 +1720,7 @@ per-service entry wins and no duplicate is emitted.
 {{- range $service -}}
 {{- if .mountPath -}}{{- $_ := set $serviceKeys (toString .mountPath) true -}}{{- end -}}
 {{- end -}}
-{{- $merged := list -}}
+{{- $merged := include "oneuptime.trustedCa.entries" (dict "Root" .Root "Kind" "volumeMount" "Global" $global "Service" $service) | fromYamlArray -}}
 {{- range $global -}}
 {{- if or (not .mountPath) (not (hasKey $serviceKeys (toString .mountPath))) -}}
 {{- $merged = append $merged . -}}

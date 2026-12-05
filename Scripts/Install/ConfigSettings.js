@@ -56,6 +56,12 @@ const READ_OUTSIDE_CONTAINERS = [
   "ONEUPTIME_UPDATE_TO",
   // npm run doctor checks its value (Doctor.js).
   "NODE_TLS_REJECT_UNAUTHORIZED",
+  /*
+   * npm start and npm run doctor say it has no effect in config.env, and
+   * that TRUSTED_CA_CERTIFICATES_FILE does what it was meant to (#12974,
+   * TrustedCaCertificates.js).
+   */
+  "NODE_EXTRA_CA_CERTS",
 ];
 
 const READ_OUTSIDE_CONTAINERS_PATTERNS = [/^COMPOSE_/, /^DOCKER_/];
@@ -69,7 +75,8 @@ const READ_OUTSIDE_CONTAINERS_PATTERNS = [/^COMPOSE_/, /^DOCKER_/];
  *     in must not leak into the containers: a host's PATH, TZ or proxy, or
  *     an operator's own AWS credentials. The outbound proxy reaches the app
  *     and the global Runner from config.env's HTTPS_PROXY, HTTP_PROXY and
- *     NO_PROXY alone (#12973); the other spellings stay out.
+ *     NO_PROXY alone (#12973); the other spellings stay out. Docker Compose
+ *     sets NODE_EXTRA_CA_CERTS from TRUSTED_CA_CERTIFICATES_FILE (#12974).
  *   - internal: OneUptime's compose files set it for each container.
  *   - probe and runner: the probes and the runner Compose starts take their
  *     own GLOBAL_PROBE_1_..., GLOBAL_PROBE_2_... and GLOBAL_RUNNER_...
@@ -95,7 +102,6 @@ const NOT_PASSED = {
     "KUBERNETES_SERVICE_HOST",
     "KUBERNETES_SERVICE_PORT",
     "LD_LIBRARY_PATH",
-    "NODE_EXTRA_CA_CERTS",
     "NODE_NAME",
     "NODE_OPTIONS",
     "NODE_TLS_REJECT_UNAUTHORIZED",

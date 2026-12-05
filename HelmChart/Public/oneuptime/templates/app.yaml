@@ -1,11 +1,11 @@
 {{- if and $.Values.app.enabled (not $.Values.deployment.disableDeployments) }}
 {{- $workerEnabled := eq (include "oneuptime.worker.enabled" (dict "Values" $.Values)) "true" }}
 {{- $appEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "app" "Configured" $.Values.app.resources) | fromYaml }}
-{{- $appExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.app.extraVolumes) }}
-{{- $appExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.app.extraVolumeMounts) }}
+{{- $appExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.app.extraVolumes "Root" $) }}
+{{- $appExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.app.extraVolumeMounts "Root" $) }}
 {{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
 {{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
-{{- $appExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.app.extraEnv) }}
+{{- $appExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.app.extraEnv "Root" $) }}
 {{- $appHpaActive := and (not $.Values.app.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.app.autoscaling)) "true") }}
 {{- $appKedaActive := and (not $.Values.app.disableAutoscaler) $.Values.keda.enabled $.Values.app.keda.enabled }}
 # OneUptime app Deployment

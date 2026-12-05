@@ -118,8 +118,29 @@ ssl:
   # If you enable this, please make sure that the host is publicly accessible via port 80 and 443.
   provision: false
   # Skip TLS certificate verification for outbound HTTPS requests (self-signed certs / internal endpoints).
-  # Not safe for production — risk of MITM attacks.
+  # Not safe for production — risk of MITM attacks. To reach servers your own
+  # certificate authority signed, give it in trustedCaBundle below instead.
   skipVerification: false
+  # Your own certificate authorities (#12974), for the servers they signed that
+  # OneUptime connects to: an SMTP relay, an SSO provider, a webhook, a
+  # monitored site, a proxy that inspects TLS. Set one of pem,
+  # existingConfigMap and existingSecret. The chart mounts the bundle in every
+  # pod that runs OneUptime's code, the global Runner and the probes included,
+  # and points NODE_EXTRA_CA_CERTS at it; OneUptime then trusts it besides the
+  # public certificate authorities, and so do the browsers of synthetic
+  # monitors. NODE_EXTRA_CA_CERTS in extraEnv, or a service's own, wins over
+  # the chart's. See "Trust your own certificate authority" in
+  # docs/configuration.md.
+  trustedCaBundle:
+    # The certificates themselves, in PEM form, one after another. The chart
+    # keeps them in a ConfigMap of its own, and a change rolls the pods.
+    pem: ""
+    # Or a ConfigMap or Secret of yours, in the release's namespace, that holds
+    # them under `key`. Pods read it as they start: restart them after you
+    # change it.
+    existingConfigMap: ""
+    existingSecret: ""
+    key: ca.crt
 
 # The version of the chart this values.yaml comes with. Do not set it, and
 # leave it out of a values file you keep: the release pipeline stamps it with

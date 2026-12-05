@@ -991,6 +991,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "receivingHistory",
           "runtime",
           "tlsCertificates",
+          // Your own certificate authorities, never their contents (#12974).
+          "trustedCaCertificates",
           "visitorAddresses",
         ].sort(),
       );

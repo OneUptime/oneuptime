@@ -1125,6 +1125,13 @@ services:
       HTTPS_PROXY: ${HTTPS_PROXY:-}
       HTTP_PROXY: ${HTTP_PROXY:-}
       NO_PROXY: "${NO_PROXY:-}${NO_PROXY:+,}localhost,127.0.0.1,::1,app,home,ingress,worker,telemetry-writer,postgres,pgbouncer,clickhouse,valkey,redis,clamav"
+      # Your own certificate authorities (#12974): the PEM file
+      # TRUSTED_CA_CERTIFICATES_FILE in config.env names, mounted below, which
+      # Node.js then trusts besides the public ones - for an SMTP relay, an SSO
+      # provider or a webhook they signed. Empty when it names none. The
+      # ingress, the probes and the global Runner take the same, and the
+      # worker and telemetry writer of docker-compose.scale.yml extend this.
+      NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
       # Set to true when running dedicated `worker` containers via
       # docker-compose.scale.yml (--profile worker) so the API container does
       # not compete with background queue processing.
@@ -1196,6 +1203,16 @@ services:
       # the port with a compose override.
       MQTT_INGEST_ENABLED: ${MQTT_INGEST_ENABLED}
       MQTT_INGEST_PORT: ${MQTT_INGEST_PORT}
+    # The file TRUSTED_CA_CERTIFICATES_FILE names, read-only, where
+    # NODE_EXTRA_CA_CERTS above points (#12974). With none named,
+    # certs/README.md stands in, as Docker mounts only a file that is there,
+    # and nothing reads it. npm start checks the file before Docker mounts it
+    # (Scripts/Install/TrustedCaCertificates.js).
+    volumes:
+      - type: bind
+        source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
+        target: /etc/oneuptime/trusted-ca-certificates.pem
+        read_only: true
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
       interval: 15s
@@ -1317,6 +1334,9 @@ services:
       HTTP_PROXY_URL: ${GLOBAL_PROBE_1_HTTP_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}
       HTTPS_PROXY_URL: ${GLOBAL_PROBE_1_HTTPS_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}
       NO_PROXY: ${GLOBAL_PROBE_1_NO_PROXY:-}
+      # Your own certificate authorities, as the app takes them; at start the
+      # probe hands them to its synthetic monitors' browsers too (#12974).
+      NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
       PORT: ${GLOBAL_PROBE_1_PORT}
       # The probe's Node.js heap, in MB, as NODE_MAX_HEAP_MB is for the app.
       # Its synthetic monitors' browsers run beside it, outside this heap.
@@ -1331,6 +1351,12 @@ services:
       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
       OPENTELEMETRY_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}
       OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO:-}
+    # TRUSTED_CA_CERTIFICATES_FILE, as the app mounts it (#12974).
+    volumes:
+      - type: bind
+        source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
+        target: /etc/oneuptime/trusted-ca-certificates.pem
+        read_only: true
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3874}/status/ready\" >/dev/null"]
       interval: 15s
@@ -1407,6 +1433,8 @@ services:
       HTTP_PROXY_URL: ${GLOBAL_PROBE_2_HTTP_PROXY_URL:-${GLOBAL_PROBE_2_PROXY_URL:-}}
       HTTPS_PROXY_URL: ${GLOBAL_PROBE_2_HTTPS_PROXY_URL:-${GLOBAL_PROBE_2_PROXY_URL:-}}
       NO_PROXY: ${GLOBAL_PROBE_2_NO_PROXY:-}
+      # Your own certificate authorities, as probe-1 takes them (#12974).
+      NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
       PORT: ${GLOBAL_PROBE_2_PORT}
       NODE_MAX_HEAP_MB: ${GLOBAL_PROBE_2_NODE_MAX_HEAP_MB:-}
       NODE_ENV: ${ENVIRONMENT}
@@ -1419,6 +1447,12 @@ services:
       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
       OPENTELEMETRY_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}
       OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO:-}
+    # TRUSTED_CA_CERTIFICATES_FILE, as the app mounts it (#12974).
+    volumes:
+      - type: bind
+        source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
+        target: /etc/oneuptime/trusted-ca-certificates.pem
+        read_only: true
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3875}/status/ready\" >/dev/null"]
       interval: 15s
@@ -1457,6 +1491,8 @@ services:
       HTTPS_PROXY: ${HTTPS_PROXY:-}
       HTTP_PROXY: ${HTTP_PROXY:-}
       NO_PROXY: "${NO_PROXY:-}${NO_PROXY:+,}localhost,127.0.0.1,::1,app,home,ingress,worker,telemetry-writer,postgres,pgbouncer,clickhouse,valkey,redis,clamav"
+      # Your own certificate authorities, as the app takes them (#12974).
+      NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
       ONEUPTIME_RUNNER_ID: "00000000-0000-0000-0000-000000000002"
       ONEUPTIME_RUNNER_KEY: ${GLOBAL_RUNNER_KEY}
       ONEUPTIME_RUNNER_CONCURRENCY: ${GLOBAL_RUNNER_CONCURRENCY:-4}
@@ -1477,6 +1513,12 @@ services:
       # The Runner's Node.js heap, in MB, as NODE_MAX_HEAP_MB is for the app.
       # Its sandboxes run beside it, outside this heap.
       NODE_MAX_HEAP_MB: ${GLOBAL_RUNNER_NODE_MAX_HEAP_MB:-}
+    # TRUSTED_CA_CERTIFICATES_FILE, as the app mounts it (#12974).
+    volumes:
+      - type: bind
+        source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
+        target: /etc/oneuptime/trusted-ca-certificates.pem
+        read_only: true
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3877}/status/live\" >/dev/null"]
       interval: 15s
@@ -1576,6 +1618,9 @@ services:
       # The Node.js sidecar's heap, in MB, as NODE_MAX_HEAP_MB is for the app.
       # nginx itself runs beside it, outside this heap.
       NODE_MAX_HEAP_MB: ${INGRESS_NODE_MAX_HEAP_MB:-}
+      # Your own certificate authorities, as the app takes them, for the
+      # sidecar's calls: an ACME server of your own, say (#12974).
+      NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
       # nginx's worker processes, a number or auto. Empty: one for each CPU
       # core the ingress may use, about 7 MiB each (run.sh).
       # docker-compose.low-ram.yml holds it to 2.
@@ -1618,6 +1663,12 @@ services:
       # its Postgres pool well below the app's default of 50 connections.
       DATABASE_MAX_OPEN_CONNECTIONS: ${INGRESS_DATABASE_MAX_OPEN_CONNECTIONS:-5}
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
+    # TRUSTED_CA_CERTIFICATES_FILE, as the app mounts it (#12974).
+    volumes:
+      - type: bind
+        source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
+        target: /etc/oneuptime/trusted-ca-certificates.pem
+        read_only: true
     # An empty or unset ONEUPTIME_HTTP_PORT or STATUS_PAGE_HTTPS_PORT is port
     # 80 or 443, config.example.env's own, which everything on the server
     # assumes: npm start's status check, the doctor, backup.sh's report and

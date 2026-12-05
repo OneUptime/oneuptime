@@ -2127,6 +2127,9 @@ describe("over HTTP", () => {
     // The outbound proxy and what goes directly (#12973).
     expect(body).toHaveProperty("outboundProxy.isSet");
     expect(body).toHaveProperty("outboundProxy.directWhateverNoProxySays");
+    // The certificate authorities of your own it trusts (#12974).
+    expect(body).toHaveProperty("trustedCaCertificates.isSet");
+    expect(body).toHaveProperty("trustedCaCertificates.certificates");
     expect(body).toHaveProperty("globalProbesBehind");
     expect(body).toHaveProperty("probeWorkRefusals");
     expect(body).toHaveProperty("probeFleetDiagnostics");

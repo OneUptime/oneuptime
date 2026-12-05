@@ -471,6 +471,54 @@ The containers are created again with the proxy. `docker compose restart` does n
 
 To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says. See [Private Network Access](/docs/self-hosted/private-network-access#behind-an-outbound-proxy) for which connections use the proxy.
 
+## Trust your own certificate authority
+
+OneUptime trusts the public certificate authorities. A server whose certificate your own certificate authority signed is refused until OneUptime trusts that authority too: an SMTP relay, an SSO provider, a webhook, a site you monitor, or a proxy that inspects TLS. One setting makes every part of OneUptime trust it.
+
+:::steps
+### Put the certificates on the server
+
+Copy the certificate of your certificate authority into the `certs` folder of the OneUptime folder, and let every user of the server read it:
+
+```bash
+cp /path/to/corp-root-ca.pem certs/ca-certificates.pem
+chmod 644 certs/ca-certificates.pem
+```
+
+The file is in PEM form: it starts with `-----BEGIN CERTIFICATE-----`. To trust several authorities, put their certificates one after another in the file. A certificate in DER form converts with `openssl x509 -inform der -in ca.crt -out ca.pem`. Git leaves your files in the `certs` folder alone.
+
+### Name the file in config.env
+
+```bash title="config.env"
+TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
+```
+
+A path that does not start with `/` is read from the OneUptime folder. A `config.env` from before this setting does not have the line: `npm run update` adds it.
+
+### Start OneUptime
+
+```bash
+npm start
+```
+
+`npm start` checks the file first. It stops when the file is missing or holds no certificate, and says how many certificate authorities OneUptime trusts.
+:::
+
+Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker and telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, AI providers, Let's Encrypt and every monitor. As they start, the probes also give it to the browsers of synthetic monitors.
+
+Each container reads the file as it starts. After you change what the file holds, restart OneUptime:
+
+```bash
+npm stop
+npm start
+```
+
+`NODE_EXTRA_CA_CERTS` and `NODE_TLS_REJECT_UNAUTHORIZED` in `config.env` reach no container, so they change nothing: `npm run doctor` says so when it finds them. Do not turn certificate checks off to reach such a server. Anyone on the network could then read and change what OneUptime sends.
+
+`TWILIO_CA_BUNDLE`, when set, names the only certificate authorities that OneUptime's requests to Twilio trust: not the public ones, and not yours. Leave it empty, and those requests trust both.
+
+**OneUptime Health** in the Admin Dashboard warns 30 days before one of your certificate authorities expires, and says when one has expired or the file cannot be read. The Support Bundle lists them in `trustedCaCertificates`: the name, issuer, expiry date and fingerprint of each one, never the file itself.
+
 ## Production checklist
 
 Docker Compose runs one copy of every service on one server, which suits small teams and homelabs. Before you rely on it, work through this list.

@@ -2782,6 +2782,7 @@ describe("run as a script", () => {
       "MergeEnvTemplate.js",
       "ConfigFileAccess.js",
       "OutboundProxyPreflight.js",
+      "TrustedCaCertificates.js",
     ]) {
       fs.copyFileSync(
         path.join(REPO_ROOT, "Scripts", "Install", file),

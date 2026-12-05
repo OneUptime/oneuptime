@@ -78,6 +78,10 @@ const {
 } = require("./ChangedDefaults");
 const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
 const {
+  tlsSettingInConfigFindings,
+  trustedCaFileFindings,
+} = require("./TrustedCaCertificates");
+const {
   makePrivate,
   sharedFindingOf,
   unreadableFindingOf,
@@ -831,7 +835,9 @@ const isLoopbackHostname = (hostname) => {
  * Pure: Day 2 operational footguns in config.env:
  *   - inverted Probe classic-monitor batching (#11924: high workers + tiny
  *     fetch limit thrashes poll round-trips);
- *   - NODE_TLS_REJECT_UNAUTHORIZED=0 disabling TLS verification globally;
+ *   - NODE_TLS_REJECT_UNAUTHORIZED=0 and NODE_EXTRA_CA_CERTS, which reach
+ *     no container from config.env (#12974): TRUSTED_CA_CERTIFICATES_FILE
+ *     trusts a certificate authority of your own (TrustedCaCertificates.js);
  *   - HTTP_PROTOCOL=https paired with localhost / loopback HOST (Secure cookie
  *     and HSTS sign-in loop trap);
  *   - non-integer numeric timeouts / pool limits (e.g. "30s" instead of 30000).
@@ -872,17 +878,9 @@ const day2ConfigFindings = (settings) => {
     }
   }
 
-  // 2. Global TLS verification bypass.
-  if (
-    String(settings.get("NODE_TLS_REJECT_UNAUTHORIZED") || "").trim() === "0"
-  ) {
-    findings.push(
-      finding(
-        "warn",
-        `NODE_TLS_REJECT_UNAUTHORIZED=0 in ${CONFIG_FILE} disables TLS certificate verification globally for every outbound HTTPS request (webhooks, OIDC/SSO, email, cloud APIs, and monitors).`,
-        `Remove NODE_TLS_REJECT_UNAUTHORIZED=0 from ${CONFIG_FILE}. To trust a private or corporate CA, set NODE_EXTRA_CA_CERTS=/path/to/ca.pem instead, then run npm start.`,
-      ),
-    );
+  // 2. TLS settings config.env passes to no container (#12974).
+  for (const entry of tlsSettingInConfigFindings(settings)) {
+    findings.push(finding(entry.level, entry.message, entry.fix));
   }
 
   // 3. HTTP_PROTOCOL=https paired with localhost / loopback HOST.
@@ -2557,6 +2555,17 @@ const run = async (options) => {
   };
 
   add(configFindings(settings, interfaces));
+
+  // The file of your own certificate authorities, as npm start checks it (#12974).
+  add(
+    trustedCaFileFindings({ settings: settings, cwd: cwd }).map((entry) => {
+      return finding(
+        FROM_PREFLIGHT_LEVEL[entry.level] || "warn",
+        entry.message,
+        entry.fix,
+      );
+    }),
+  );
 
   // A config.env other users of this server can read (ConfigFileAccess.js).
   const shared = sharedFindingOf(configPath);

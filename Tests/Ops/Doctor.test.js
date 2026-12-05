@@ -6616,19 +6616,46 @@ describe("day2ConfigFindings", () => {
     ).toEqual([]);
   });
 
-  test("warns when NODE_TLS_REJECT_UNAUTHORIZED=0 disables global TLS verification", () => {
+  /*
+   * Docker Compose passes neither to a container, and the doctor's old fix
+   * sent people to NODE_EXTRA_CA_CERTS in config.env, which did nothing
+   * either (#12974).
+   */
+  test("NODE_TLS_REJECT_UNAUTHORIZED=0 in config.env: says it has no effect there, and names TRUSTED_CA_CERTIFICATES_FILE", () => {
     const findings = day2ConfigFindings(
       settingsOf(["NODE_TLS_REJECT_UNAUTHORIZED=0"]),
     );
 
     expect(findings.length).toBe(1);
     expect(findings[0].level).toBe("warn");
-    expect(findings[0].message).toContain("NODE_TLS_REJECT_UNAUTHORIZED=0");
-    expect(findings[0].fix).toContain("NODE_EXTRA_CA_CERTS");
+    expect(findings[0].message).toContain(
+      "NODE_TLS_REJECT_UNAUTHORIZED=0 in config.env has no effect",
+    );
+    expect(findings[0].fix).toContain("TRUSTED_CA_CERTIFICATES_FILE");
+    expect(findings[0].fix).not.toContain("NODE_EXTRA_CA_CERTS");
 
     expect(
       day2ConfigFindings(settingsOf(["NODE_TLS_REJECT_UNAUTHORIZED=1"])),
     ).toEqual([]);
+  });
+
+  test("NODE_EXTRA_CA_CERTS in config.env: says it has no effect there, and to rename it TRUSTED_CA_CERTIFICATES_FILE", () => {
+    const findings = day2ConfigFindings(
+      settingsOf(["NODE_EXTRA_CA_CERTS=/etc/ssl/corp-ca.pem"]),
+    );
+
+    expect(findings.length).toBe(1);
+    expect(findings[0].level).toBe("warn");
+    expect(findings[0].message).toContain(
+      "NODE_EXTRA_CA_CERTS=/etc/ssl/corp-ca.pem in config.env has no effect",
+    );
+    expect(findings[0].fix).toContain(
+      "Rename NODE_EXTRA_CA_CERTS to TRUSTED_CA_CERTIFICATES_FILE in config.env",
+    );
+
+    expect(day2ConfigFindings(settingsOf(["NODE_EXTRA_CA_CERTS="]))).toEqual(
+      [],
+    );
   });
 
   test.each([

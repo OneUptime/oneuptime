@@ -24,6 +24,10 @@ const { startFindings, hasOverrideFileIn } = require("./ScaleTiers");
 const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
 const { outboundProxyFindings } = require("./OutboundProxyPreflight");
 const {
+  tlsSettingInConfigFindings,
+  trustedCaFileFindings,
+} = require("./TrustedCaCertificates");
+const {
   makePrivate,
   sharedFindingOf,
   unreadableFindingOf,
@@ -1735,6 +1739,23 @@ const run = async (options) => {
     report(pickedPortFindings(settings));
     report(hostFindings(settings, interfaces));
     report(sslFindings(settings));
+    /*
+     * Your own certificate authorities: the file TRUSTED_CA_CERTIFICATES_FILE
+     * names, before Docker Compose mounts it, and the TLS settings in
+     * config.env that reach no container (TrustedCaCertificates.js, #12974).
+     */
+    report(
+      trustedCaFileFindings({ settings: settings, cwd: cwd })
+        .concat(tlsSettingInConfigFindings(settings))
+        .map((finding) => {
+          return {
+            level: finding.level,
+            message: finding.fix
+              ? `${finding.message} ${finding.fix}`
+              : finding.message,
+          };
+        }),
+    );
     // A name in config.env that reaches no part of OneUptime (ConfigSettings.js).
     report(
       settingNameFindings(settings, knownSettingNames(cwd, settings)).map(
