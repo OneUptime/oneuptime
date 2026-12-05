@@ -13,6 +13,7 @@ import ServerSendingStatusUtil, {
   ServerSendingState,
 } from "../ServerSending/ServerSendingStatus";
 import { SERVER_SETUP_UNDELIVERED_WORDS } from "./ServerSetupUndeliveredWords";
+import { SERVER_SETUP_CREDENTIALS_WORDS } from "./ServerSetupCredentialsWords";
 import ServerSetUpProblem, {
   ServerSetUpProblemWords,
 } from "../ServerSending/ServerSetUpProblem";
@@ -792,6 +793,12 @@ export interface ServerSetupCheckResult {
    * otherwise, and by an older server.
    */
   isUndelivered?: boolean | undefined;
+  /*
+   * Failing because the provider refused the credentials when they were
+   * last checked (#12949), at `time`: the status line says so
+   * (getStatusWords). Left out otherwise, and by an older server.
+   */
+  isCredentialsRefused?: boolean | undefined;
   // Per channel, for SMS and calls: what went out when.
   channels: Array<ServerChannelStatus & { sentThrough: string | null }>;
   choice: ServerSetupChoice | null;
@@ -1039,6 +1046,17 @@ export default class ServerSetupChecklistUtil {
     });
   }
 
+  /*
+   * The time a failing channel's check says: since when it fails - or,
+   * while it fails because its credentials were refused, when they were
+   * checked (#12949).
+   */
+  private static getFailingTime(status: ServerChannelStatus): string | null {
+    return status.isCredentialsRefused && status.credentialsCheckedAt
+      ? status.credentialsCheckedAt
+      : status.failingSince;
+  }
+
   // A channel that sends: its status, from the channel's own state.
   private static channelStatus(status: ServerChannelStatus): ServerSetupStatus {
     switch (status.state) {
@@ -1063,6 +1081,8 @@ export default class ServerSetupChecklistUtil {
     reasonWords?: ServerSetUpProblemWords | null | undefined;
     // Failing because what was sent was not delivered (#12936).
     isUndelivered?: boolean | undefined;
+    // Failing because the credentials were refused when checked (#12949).
+    isCredentialsRefused?: boolean | undefined;
     channels?: ServerSetupCheckResult["channels"] | undefined;
     tests?: Array<ServerSendingChannel> | undefined;
     // What else the check says (ServerSetupCheckResult.notes).
@@ -1106,6 +1126,9 @@ export default class ServerSetupChecklistUtil {
       ...(data.isUndelivered && data.status === ServerSetupStatus.Failing
         ? { isUndelivered: true }
         : {}),
+      ...(data.isCredentialsRefused && data.status === ServerSetupStatus.Failing
+        ? { isCredentialsRefused: true }
+        : {}),
       channels: data.channels || [],
       choice: choice,
       /*
@@ -1134,8 +1157,9 @@ export default class ServerSetupChecklistUtil {
       facts: facts,
       time:
         status === ServerSetupStatus.Failing
-          ? facts.email.failingSince
+          ? ServerSetupChecklistUtil.getFailingTime(facts.email)
           : facts.email.lastWorkedAt,
+      isCredentialsRefused: facts.email.isCredentialsRefused,
       sentThrough: facts.emailSentThrough,
       reason:
         status === ServerSetupStatus.Failing
@@ -1224,10 +1248,11 @@ export default class ServerSetupChecklistUtil {
         id: ServerSetupCheckId.SmsAndCalls,
         status: ServerSetupStatus.Failing,
         facts: facts,
-        time: first.failingSince,
+        time: ServerSetupChecklistUtil.getFailingTime(first),
         sentThrough: first.sentThrough,
         reason: first.lastFailure,
         isUndelivered: first.isUndelivered,
+        isCredentialsRefused: first.isCredentialsRefused,
         channels: channels,
         tests: tests,
         notes: notes,
@@ -1737,7 +1762,21 @@ export default class ServerSetupChecklistUtil {
     backupRefused?: BackupScriptRefusal | undefined;
     backupOffsite?: BackupScriptOffsiteOutcome | undefined;
     isUndelivered?: boolean | undefined;
+    isCredentialsRefused?: boolean | undefined;
   }): string {
+    /*
+     * The credentials refused when they were checked (#12949): said so,
+     * not that nothing went out - nothing may have been sent.
+     */
+    if (
+      check.status === ServerSetupStatus.Failing &&
+      check.isCredentialsRefused &&
+      (check.id === ServerSetupCheckId.Email ||
+        check.id === ServerSetupCheckId.SmsAndCalls)
+    ) {
+      return SERVER_SETUP_CREDENTIALS_WORDS.refused;
+    }
+
     // Sent, and not delivered (#12936): said so, not that nothing went out.
     if (check.status === ServerSetupStatus.Failing && check.isUndelivered) {
       if (check.id === ServerSetupCheckId.SmsAndCalls) {
@@ -1855,6 +1894,10 @@ export default class ServerSetupChecklistUtil {
         ...(status === ServerSetupStatus.Failing &&
         row["isUndelivered"] === true
           ? { isUndelivered: true }
+          : {}),
+        ...(status === ServerSetupStatus.Failing &&
+        row["isCredentialsRefused"] === true
+          ? { isCredentialsRefused: true }
           : {}),
         channels: channels,
         choice:

@@ -643,6 +643,21 @@ describe("the card", () => {
           runners: [],
           silentBefore: "2026-01-01T00:00:00.000Z",
         },
+        /*
+         * Twilio's callbacks (#12940), listed only when both what was
+         * refused and what waited were read: read, so their check ran.
+         */
+        twilioCallbacks: {
+          kinds: [],
+          unanswered: {
+            sms: 0,
+            calls: 0,
+            newestUnansweredAt: null,
+            newestAnsweredAt: null,
+          },
+          isOnCallCallsInUse: false,
+          readAt: EARLIER,
+        },
         ownChecks: { alertsLateSince: null, capacityLateSince: null },
       }),
     );
