@@ -633,3 +633,30 @@ resources:
     limits:
       memory: 32Gi
 {{- end -}}
+
+{{- define "oneuptime.scale.autoThresholds" -}}
+# What scale: auto needs of the cluster to choose each profile above small:
+# the CPU and memory that the nodes OneUptime can run on have to allocate,
+# added up (templates/_scale.tpl). Below every one, small. Nodes of 16 vCPUs
+# and 32 GiB between them have about this to allocate, after what Kubernetes
+# keeps for itself. medium's pods request about 10 CPUs and 21 GiB at their
+# fewest, which leaves its autoscalers room to add pods.
+medium:
+  cpu: "15"
+  memory: 28Gi
+{{- end -}}
+
+{{- define "oneuptime.scale.telemetryStorage" -}}
+# How much ClickHouse disk a day of telemetry takes. The install notes and
+# both sizing pages (docs/sizing.md, and installation/sizing in the product's
+# docs) work a volume out as
+#   GB a day before compression / compression x (days kept + 1) x headroom
+# Logs compress about 5:1 and metrics about 2:1; 3 is a mix of the two.
+compression: 3
+# The days a project keeps telemetry unless told otherwise
+# (HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS). A day more than that is on
+# disk before each midnight's deletion: the + 1 above.
+retentionDays: 15
+# Room for merges, ClickHouse's own tables, and growth.
+headroom: 1.3
+{{- end -}}

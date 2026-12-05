@@ -15,11 +15,19 @@ on a status page. This Helm chart runs all of OneUptime on Kubernetes.
 ## Quick Start
 
 1. **Create a `values.yaml`** and set your host, the domain name or IP
-   address people will use to open OneUptime, without `http://`:
+   address people will use to open OneUptime, without `http://`, and the
+   size to run:
 
    ```yaml
    host: oneuptime.example.com
+   # One team: small.
+   # Production: medium.
+   scale: small
    ```
+
+   `medium` runs two of each service, with autoscaling; `auto` has the chart
+   choose between the two from your nodes (see
+   [Sizing with One Flag](#sizing-with-one-flag-scale)).
 
    An IPv6 address goes in brackets, and in quotes so YAML reads it as text:
    `host: "[2001:db8::1]"`. The chart refuses a host OneUptime cannot be
@@ -80,6 +88,13 @@ profile. Leave `scale` empty (`""`, the default) for the stock single-replica
 defaults: each service requests a little CPU and memory, and each Node.js
 service gets a memory limit (see
 [Resources](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#resources)).
+The install notes then say what that leaves out, and the command that
+chooses a profile.
+
+`scale: auto` has the chart choose `small` or `medium` from your cluster's
+nodes when it installs, and keep that choice on every upgrade. `helm template`
+(Argo CD) cannot see the nodes, so there it runs `small` (see
+[Sizing](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/sizing.md#let-the-chart-choose-scale-auto)).
 
 No profile makes the databases highly available: PostgreSQL, ClickHouse and
 Valkey run one pod each. On a new install, `--set highAvailability=true` runs

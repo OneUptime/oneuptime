@@ -105,6 +105,31 @@ Cold storage for ClickHouse (S3, GCS or Azure) needs a bucket of yours, so no
 profile turns it on: see
 [S3 / GCS / Azure Cold Tiering](databases.md#s3--gcs--azure-cold-tiering).
 
+Without a profile, each service runs one pod with little CPU and memory, and
+nothing autoscales. `helm install` and `helm upgrade` then end with a note
+that says so, with how much telemetry a day ClickHouse's volume has room for
+and the command that chooses a profile.
+
+## Let the chart choose: `scale: auto`
+
+With `scale: auto`, the chart chooses `small` or `medium` from your cluster's
+nodes as it installs. It adds up the CPU and memory that the nodes OneUptime
+can run on have to allocate: nodes that are Ready, not cordoned, and carry no
+`NoSchedule` or `NoExecute` taint. From 15 CPUs and 28 GiB, about what nodes
+of 16 vCPUs and 32 GiB between them have, it chooses `medium`; below that,
+`small`. The install notes say what it chose, and from what.
+
+It chooses once. The ConfigMap `<release>-scale-auto` keeps the choice, and
+every `helm upgrade` runs that profile however the cluster changes, so nodes
+coming and going never resize a running install. To have the next upgrade
+choose again, delete the ConfigMap; to choose yourself, set `scale` to a
+profile.
+
+`helm template` (Argo CD) cannot see the nodes, so there `auto` runs `small`:
+name the profile instead. Listing the nodes also takes a read of the whole
+cluster: where you may act in one namespace alone, Kubernetes refuses it and
+`helm install` fails with `nodes is forbidden`. Name the profile there too.
+
 ## What your configuration runs
 
 The chart prints a sizing report from the same numbers its templates use.

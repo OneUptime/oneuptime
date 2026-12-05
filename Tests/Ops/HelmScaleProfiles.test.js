@@ -11,10 +11,15 @@
  * profiles/production.yaml, sized the chart another way, with numbers of
  * their own that drifted from the profiles'.
  *
+ * Beside the profiles, the file defines what `scale: auto` needs of a
+ * cluster to choose one, and the numbers the install notes and the sizing
+ * pages turn a day of telemetry into ClickHouse disk with (#12916).
+ *
  * This holds each define to YAML a script reads without the chart: no
  * template action, and what the script reads of it is what js-yaml reads.
  * It then renders the chart with each profile, and holds what the templates
- * are given (oneuptime.scale.config) to what the script reads.
+ * are given (oneuptime.scale.config, and the defines beside it) to what the
+ * script reads.
  */
 
 const fs = require("fs");
@@ -27,10 +32,15 @@ const {
   CHART_DIR,
   PROFILES_FILE,
   PROFILE_NAMES,
+  AUTO_THRESHOLDS_DEFINE,
+  TELEMETRY_STORAGE_DEFINE,
   profileDefine,
   readDefines,
   readYaml,
   readScaleProfiles,
+  quantityBytes,
+  quantityMillicores,
+  clickhouseBytesFor,
 } = require("../../Scripts/Install/HelmScaleProfiles");
 
 const CHART = path.join(REPO_ROOT, "HelmChart", "Public", "oneuptime");
@@ -96,6 +106,33 @@ describe("Scripts/Install/HelmScaleProfiles.js", () => {
     }).toThrow(/^test, line \d+: /);
   });
 
+  test("reads the quantities Kubernetes writes", () => {
+    expect(quantityBytes("512Mi")).toBe(512 * 1024 * 1024);
+    expect(quantityBytes("1Ti")).toBe(Math.pow(1024, 4));
+    expect(quantityBytes("30350324Ki")).toBe(30350324 * 1024);
+    expect(quantityBytes("2G")).toBe(2e9);
+    expect(quantityBytes("1000")).toBe(1000);
+    expect(quantityMillicores("250m")).toBe(250);
+    expect(quantityMillicores("2")).toBe(2000);
+    expect(quantityMillicores("0.5")).toBe(500);
+    expect(() => {
+      return quantityBytes("12 Gi");
+    }).toThrow('"12 Gi" is not a quantity of bytes.');
+    expect(() => {
+      return quantityMillicores("1.5m");
+    }).toThrow('"1.5m" is not a quantity of CPU.');
+  });
+
+  test("works ClickHouse's disk out as the sizing pages do: GB a day / compression x (days kept + 1) x headroom", () => {
+    expect(
+      clickhouseBytesFor(6, 15, {
+        compression: 3,
+        retentionDays: 15,
+        headroom: 1.5,
+      }),
+    ).toBe(2e9 * 16 * 1.5);
+  });
+
   test("names the profile a file does not define", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "scale-profiles-"));
     const file = path.join(dir, "_scale-profiles.tpl");
@@ -119,10 +156,51 @@ describe("templates/_scale-profiles.tpl", () => {
   const text = fs.readFileSync(PROFILES_FILE, "utf8");
   const defines = readDefines(text);
 
-  test("defines each profile the chart takes, and nothing else", () => {
+  test("defines each profile the chart takes, what scale: auto needs to choose one, and the numbers telemetry is sized with, and nothing else", () => {
     expect(Object.keys(defines).sort()).toEqual(
-      PROFILE_NAMES.map(profileDefine).sort(),
+      [
+        ...PROFILE_NAMES.map(profileDefine),
+        AUTO_THRESHOLDS_DEFINE,
+        TELEMETRY_STORAGE_DEFINE,
+      ].sort(),
     );
+  });
+
+  test("scale: auto chooses only profiles there are, each from CPU and memory", () => {
+    const { autoThresholds } = readScaleProfiles();
+
+    for (const [name, threshold] of Object.entries(autoThresholds)) {
+      expect({
+        name: name,
+        known: PROFILE_NAMES.slice(1).includes(name),
+      }).toEqual({ name: name, known: true });
+      expect(Object.keys(threshold).sort()).toEqual(["cpu", "memory"]);
+      expect(quantityMillicores(threshold.cpu)).toBeGreaterThan(0);
+      expect(quantityBytes(threshold.memory)).toBeGreaterThan(0);
+    }
+  });
+
+  test("the telemetry numbers keep it for as long as a project does unless told otherwise", () => {
+    const { telemetryStorage } = readScaleProfiles();
+    const retention =
+      /export const HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS: number = (\d+);/.exec(
+        fs.readFileSync(
+          path.join(
+            REPO_ROOT,
+            "packages",
+            "Common",
+            "Types",
+            "Telemetry",
+            "TelemetryRetentionConfig.ts",
+          ),
+          "utf8",
+        ),
+      );
+
+    expect(retention).not.toBeNull();
+    expect(telemetryStorage.retentionDays).toBe(Number(retention[1]));
+    expect(telemetryStorage.compression).toBeGreaterThan(1);
+    expect(telemetryStorage.headroom).toBeGreaterThanOrEqual(1);
   });
 
   test.each(Object.keys(defines))(
@@ -182,6 +260,8 @@ const chartWithProfileConfig = () => {
       `  name: ${PROFILE_CONFIGMAP}`,
       "data:",
       '  config: {{ include "oneuptime.scale.config" . | fromYaml | toJson | quote }}',
+      `  autoThresholds: {{ include "${AUTO_THRESHOLDS_DEFINE}" . | fromYaml | toJson | quote }}`,
+      `  telemetryStorage: {{ include "${TELEMETRY_STORAGE_DEFINE}" . | fromYaml | toJson | quote }}`,
       "",
     ].join("\n"),
   );
@@ -197,8 +277,8 @@ afterAll(() => {
   }
 });
 
-// What oneuptime.scale.config gives the templates with this scale value.
-const renderedConfig = (scale) => {
+// What the profiles' file gives the templates with this scale value.
+const renderedData = (scale) => {
   const { chart } = chartWithProfileConfig();
   const result = spawnSync(
     "helm",
@@ -220,7 +300,18 @@ const renderedConfig = (scale) => {
     throw new Error(`helm template failed: ${result.stderr}`);
   }
 
-  return JSON.parse(yaml.load(result.stdout).data.config);
+  const data = yaml.load(result.stdout).data;
+
+  return {
+    config: JSON.parse(data.config),
+    autoThresholds: JSON.parse(data.autoThresholds),
+    telemetryStorage: JSON.parse(data.telemetryStorage),
+  };
+};
+
+// What oneuptime.scale.config gives the templates with this scale value.
+const renderedConfig = (scale) => {
+  return renderedData(scale).config;
 };
 
 describeWithHelm("the chart's render", () => {
@@ -233,5 +324,18 @@ describeWithHelm("the chart's render", () => {
 
   test("gives the templates no profile when scale is empty", () => {
     expect(renderedConfig("")).toEqual({});
+  });
+
+  test("gives the templates small under scale: auto with no cluster to look at, as helm template renders it", () => {
+    expect(renderedConfig("auto")).toEqual(readScaleProfiles().profiles.small);
+  });
+
+  test("gives the templates the thresholds and the telemetry numbers the script reads", () => {
+    const { autoThresholds, telemetryStorage } = readScaleProfiles();
+
+    expect(renderedData("medium")).toMatchObject({
+      autoThresholds: autoThresholds,
+      telemetryStorage: telemetryStorage,
+    });
   });
 });

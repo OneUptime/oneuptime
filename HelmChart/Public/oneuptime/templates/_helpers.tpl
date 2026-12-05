@@ -512,7 +512,8 @@ the active scale profile's recommendation (empty / 0 = single-threaded default).
 =============================================================================
 One-flag sizing profiles (`scale: "" | small | medium | large | petabyte`),
 each defined in templates/_scale-profiles.tpl, which oneuptime.scale.config
-reads.
+reads. `scale: auto` runs the one the chart chose from the cluster's nodes
+(templates/_scale.tpl).
 
 Empty ("") preserves every stock chart default unchanged. Setting `scale:`
 derives coherent replicas, tier splitting (worker, telemetryWriter, ingest),
@@ -523,8 +524,12 @@ the operator in values.yaml or --set always wins.
 */}}
 {{- define "oneuptime.scale" -}}
 {{- $scale := trim (toString (default "" (.Values).scale)) | lower -}}
+{{- /* auto: the profile the chart chose from the nodes (templates/_scale.tpl, #12916). */ -}}
+{{- if eq $scale "auto" -}}
+{{- $scale = (include "oneuptime.scale.auto" . | fromYaml).profile -}}
+{{- end -}}
 {{- if and $scale (not (has $scale (list "small" "medium" "large" "petabyte"))) -}}
-{{- fail (printf "scale is %q, which is not a supported sizing profile. Use \"\" (default), \"small\", \"medium\", \"large\", or \"petabyte\"." $scale) -}}
+{{- fail (printf "scale is %q, which is not a supported sizing profile. Use \"\" (default), \"small\", \"medium\", \"large\", \"petabyte\", or \"auto\"." $scale) -}}
 {{- end -}}
 {{- $scale -}}
 {{- end -}}

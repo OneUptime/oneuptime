@@ -63,7 +63,9 @@ httpProtocol: http
 gitops: ""
 
 # One-flag sizing profile: "" (stock single-node defaults), "small", "medium",
-# "large", or "petabyte".
+# "large", or "petabyte"; or "auto", which chooses small or medium from the
+# cluster's nodes as the chart installs, and keeps that choice on every upgrade
+# (helm template, which cannot see the nodes, renders small).
 #
 #   helm install oneuptime oneuptime/oneuptime \
 #     --set host=oneuptime.example.com \

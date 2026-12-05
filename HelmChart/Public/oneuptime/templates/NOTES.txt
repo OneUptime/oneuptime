@@ -439,6 +439,8 @@ Note: {{ $volume.sizeKey }} is {{ $state.shrink }}, below the {{ $state.live }} 
 {{- include "oneuptime.storageClassCheck" . }}
 {{- /* A namespace whose Pod Security refuses the pods, or OpenShift, without platform.preset (#12859). */}}
 {{- include "oneuptime.platformPreset.notes" . }}
+{{- /* What size the install runs: what scale: auto chose, or what no profile leaves out (#12916). */}}
+{{- include "oneuptime.scale.notes" . }}
 {{- if (.Values.sizing).report }}
 
 Sizing - what this configuration runs, from the chart's own numbers (sizing.report: true).

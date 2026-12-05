@@ -11,11 +11,16 @@ Run OneUptime on your own Kubernetes cluster with the Helm chart. Your OneUptime
 
 ## Install the chart
 
-Create a `values.yaml` with the domain name or IP address people will use, without `http://`:
+Create a `values.yaml` with the domain name or IP address people will use, without `http://`, and the size to run:
 
 ```yaml title="values.yaml"
 host: oneuptime.example.com
+# One team: small.
+# Production: medium.
+scale: small
 ```
+
+`scale` sizes every pod and volume. `small` runs one pod of each service, for one team or a trial. `medium` runs two of each, with autoscaling, for production. With `scale: auto`, the chart chooses between the two from your cluster's nodes. [Sizing](/docs/installation/sizing) says how much telemetry each keeps. Without `scale`, each service runs one pod with little CPU and memory, and the install notes say what that leaves out.
 
 Then install the chart:
 
