@@ -69145,6 +69145,10 @@
   "Push notifications this server sent have not been delivered since {{time}}.": "Push notifications this server sent have not been delivered since {{time}}.",
   "SMS is failing": "SMS is failing",
   "SMS this server sent have not been delivered since {{time}}.": "SMS this server sent have not been delivered since {{time}}.",
-  "The push service said: {{reason}}": "The push service said: {{reason}}",
-  "Twilio said: {{reason}}": "Twilio said: {{reason}}"
+  "No SMS has gone out through this server's Twilio account since {{time}}. Twilio said: {{reason}}": "No SMS has gone out through this server's Twilio account since {{time}}. Twilio said: {{reason}}",
+  "No phone call has gone out through this server's Twilio account since {{time}}. Twilio said: {{reason}}": "No phone call has gone out through this server's Twilio account since {{time}}. Twilio said: {{reason}}",
+  "No push notification has gone out from this server since {{time}}. The push service said: {{reason}}": "No push notification has gone out from this server since {{time}}. The push service said: {{reason}}",
+  "Phone calls this server made have not reached anyone since {{time}}. Twilio said: {{reason}}": "Phone calls this server made have not reached anyone since {{time}}. Twilio said: {{reason}}",
+  "Push notifications this server sent have not been delivered since {{time}}. The push service said: {{reason}}": "Push notifications this server sent have not been delivered since {{time}}. The push service said: {{reason}}",
+  "SMS this server sent have not been delivered since {{time}}. Twilio said: {{reason}}": "SMS this server sent have not been delivered since {{time}}. Twilio said: {{reason}}"
 }

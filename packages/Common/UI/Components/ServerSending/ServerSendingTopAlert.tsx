@@ -82,15 +82,19 @@ export const SERVER_SENDING_ALERT_COPY: {
   seeGlobalProbes: string;
   smsFailingTitle: string;
   smsFailingDescription: string;
+  smsFailingWithReasonDescription: string;
   smsUndeliveredDescription: string;
+  smsUndeliveredWithReasonDescription: string;
   callFailingTitle: string;
   callFailingDescription: string;
+  callFailingWithReasonDescription: string;
   callUndeliveredDescription: string;
+  callUndeliveredWithReasonDescription: string;
   pushFailingTitle: string;
   pushFailingDescription: string;
+  pushFailingWithReasonDescription: string;
   pushUndeliveredDescription: string;
-  twilioSaid: string;
-  pushServiceSaid: string;
+  pushUndeliveredWithReasonDescription: string;
   checkCallAndSmsSettings: string;
   checkPushSettings: string;
 } = {
@@ -117,25 +121,42 @@ export const SERVER_SENDING_ALERT_COPY: {
   smsFailingDescription: translationKey(
     "No SMS has gone out through this server's Twilio account since {{time}}.",
   ),
+  // With what the provider said, one sentence each, as email's (Docs/ux/README.md#errors).
+  smsFailingWithReasonDescription: translationKey(
+    "No SMS has gone out through this server's Twilio account since {{time}}. Twilio said: {{reason}}",
+  ),
   smsUndeliveredDescription: translationKey(
     "SMS this server sent have not been delivered since {{time}}.",
+  ),
+  smsUndeliveredWithReasonDescription: translationKey(
+    "SMS this server sent have not been delivered since {{time}}. Twilio said: {{reason}}",
   ),
   callFailingTitle: translationKey("Phone calls are failing"),
   callFailingDescription: translationKey(
     "No phone call has gone out through this server's Twilio account since {{time}}.",
   ),
+  callFailingWithReasonDescription: translationKey(
+    "No phone call has gone out through this server's Twilio account since {{time}}. Twilio said: {{reason}}",
+  ),
   callUndeliveredDescription: translationKey(
     "Phone calls this server made have not reached anyone since {{time}}.",
+  ),
+  callUndeliveredWithReasonDescription: translationKey(
+    "Phone calls this server made have not reached anyone since {{time}}. Twilio said: {{reason}}",
   ),
   pushFailingTitle: translationKey("Push notifications are failing"),
   pushFailingDescription: translationKey(
     "No push notification has gone out from this server since {{time}}.",
   ),
+  pushFailingWithReasonDescription: translationKey(
+    "No push notification has gone out from this server since {{time}}. The push service said: {{reason}}",
+  ),
   pushUndeliveredDescription: translationKey(
     "Push notifications this server sent have not been delivered since {{time}}.",
   ),
-  twilioSaid: translationKey("Twilio said: {{reason}}"),
-  pushServiceSaid: translationKey("The push service said: {{reason}}"),
+  pushUndeliveredWithReasonDescription: translationKey(
+    "Push notifications this server sent have not been delivered since {{time}}. The push service said: {{reason}}",
+  ),
   checkCallAndSmsSettings: translationKey("Check call and SMS settings"),
   checkPushSettings: translationKey("Check push notification settings"),
 };
@@ -360,17 +381,25 @@ const ServerSendingTopAlert: FunctionComponent<ComponentProps> = (
             ? SERVER_SENDING_ALERT_COPY.callUndeliveredDescription
             : SERVER_SENDING_ALERT_COPY.callFailingDescription;
 
-      description = translator.translateTemplate(what, { time: since });
+      // With what the provider said, after OneUptime's words (Docs/ux/README.md#errors).
+      const whatWithReason: string = isPush
+        ? alert.isUndelivered
+          ? SERVER_SENDING_ALERT_COPY.pushUndeliveredWithReasonDescription
+          : SERVER_SENDING_ALERT_COPY.pushFailingWithReasonDescription
+        : isSms
+          ? alert.isUndelivered
+            ? SERVER_SENDING_ALERT_COPY.smsUndeliveredWithReasonDescription
+            : SERVER_SENDING_ALERT_COPY.smsFailingWithReasonDescription
+          : alert.isUndelivered
+            ? SERVER_SENDING_ALERT_COPY.callUndeliveredWithReasonDescription
+            : SERVER_SENDING_ALERT_COPY.callFailingWithReasonDescription;
 
-      // What the provider said, after OneUptime's words (Docs/ux/README.md#errors).
-      if (alert.lastFailure) {
-        description = `${description} ${translator.translateTemplate(
-          isPush
-            ? SERVER_SENDING_ALERT_COPY.pushServiceSaid
-            : SERVER_SENDING_ALERT_COPY.twilioSaid,
-          { reason: alert.lastFailure },
-        )}`;
-      }
+      description = alert.lastFailure
+        ? translator.translateTemplate(whatWithReason, {
+            time: since,
+            reason: alert.lastFailure,
+          })
+        : translator.translateTemplate(what, { time: since });
 
       const settingsLink: Route | URL | undefined = isPush
         ? props.pushSettingsLink
