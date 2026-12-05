@@ -1001,6 +1001,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "queueDiagnostics",
           "receivingHistory",
           "runtime",
+          // Every setting, its value and where it comes from (#12879).
+          "settings",
           "tlsCertificates",
           // Every part of OneUptime and the release it runs (#12772).
           "versions",
