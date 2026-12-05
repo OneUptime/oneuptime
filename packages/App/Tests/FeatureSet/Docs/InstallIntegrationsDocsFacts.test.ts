@@ -164,6 +164,7 @@ const SOURCES: Record<string, string> = {
   postgresMigrationList: `${COMMON_SERVER}/Infrastructure/Postgres/SchemaMigrationList.ts`,
   chartValues: `${CHART}/values.yaml`,
   chartHelpers: `${CHART}/templates/_helpers.tpl`,
+  chartScaleProfiles: `${CHART}/templates/_scale-profiles.tpl`,
   chartValkeyConfig: `${CHART}/templates/valkey-configmap.yaml`,
   chartKedaScaledObjects: `${CHART}/templates/keda-scaledobjects.yaml`,
   kedaGuide: "HelmChart/Docs/Keda.md",
@@ -710,28 +711,29 @@ function chartDefine(name: string): string {
 }
 
 /*
- * What each scale profile sets, as oneuptime.scale.config writes it: a block
- * of YAML for each profile, after the line that picks it.
+ * What each scale profile sets, as templates/_scale-profiles.tpl defines it
+ * (#12870): a define of YAML for each profile, oneuptime.scale.profile.<name>,
+ * which oneuptime.scale.config includes.
  */
 function chartScaleProfiles(): Record<string, Record<string, unknown>> {
   const config: string = chartDefine("oneuptime.scale.config");
-  const picks: Array<RegExpMatchArray> = Array.from(
-    config.matchAll(/^\{\{- (?:else )?if eq \$scale "([a-z]+)" \}\}$/gm),
+  const defines: Array<RegExpMatchArray> = Array.from(
+    readSource("chartScaleProfiles").matchAll(
+      /^\{\{- define "oneuptime\.scale\.profile\.([a-z]+)" -\}\}\n([\s\S]*?)^\{\{- end -\}\}$/gm,
+    ),
   );
-  const last: number = config.indexOf("{{- else }}\n{}");
   const profiles: Record<string, Record<string, unknown>> = {};
 
-  expect(last).toBeGreaterThan(-1);
+  expect(config).toContain(
+    '{{- include (printf "oneuptime.scale.profile.%s" $scale) . -}}',
+  );
 
-  picks.forEach((pick: RegExpMatchArray, index: number): void => {
-    const from: number = (pick.index as number) + pick[0].length;
-    const to: number = picks[index + 1]?.index ?? last;
-
-    profiles[pick[1] as string] = jsYaml.load(config.slice(from, to)) as Record<
+  for (const define of defines) {
+    profiles[define[1] as string] = jsYaml.load(define[2] as string) as Record<
       string,
       unknown
     >;
-  });
+  }
 
   return profiles;
 }
