@@ -63,7 +63,7 @@ Wenn Sie einem Projekt beitreten, sind diese Ereignisse per E-Mail eingeschaltet
 
 **Als Eigentümer der Monitor-Gruppe hinzugefügt**, auf der Karte **Monitore**, und **Als Eigentümer des Runners hinzugefügt**, auf der Karte **Dashboards & Automatisierung**, sagen Ihnen, wenn jemand Sie als Eigentümer einer Monitor-Gruppe oder eines Runners hinzufügt.
 
-**Runner status changed**, on the **Dashboards & Automation** card, tells you once when a Runner you own goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner that keeps dropping out and coming back tells you once, not every time. A Runner with no owners tells the Project Owners. After OneUptime itself was down, Runners get 5 minutes to reconnect before any is reported offline.
+**Runner-Status geändert**, auf der Karte **Dashboards & Automatisierung**, sagt Ihnen einmal, wenn ein Runner, der Ihnen gehört, nach 5 Minuten ohne Heartbeat offline geht, und einmal, wenn er wieder da ist. Ein Runner, der immer wieder ausfällt und zurückkommt, sagt es Ihnen einmal, nicht jedes Mal. Ein Runner ohne Eigentümer sagt es den Projektinhabern. Nachdem OneUptime selbst ausgefallen war, haben Runner 5 Minuten Zeit, sich wieder zu verbinden, bevor einer als offline gemeldet wird.
 
 **Sonde eine Hauptversion zurück**, auf der Karte **Sonden**, sagt Ihnen einmal, wenn eine benutzerdefinierte Sonde, deren Eigentümer Sie sind, eine Hauptversion oder mehr hinter OneUptime zurückfällt, mit dem, was ihr bis zur Aktualisierung fehlt. Eine Sonde ohne Eigentümer benachrichtigt die Projektinhaber.
 
