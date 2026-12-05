@@ -16,9 +16,16 @@
  * otlpGrpcTargetOf and otlpGrpcFindings are pure. askOtlpGrpc never throws:
  * it resolves { httpStatus, grpcStatus } for an answer, or { error } with a
  * code.
+ *
+ * While the ingress takes the PROXY protocol from a load balancer in front
+ * (INGRESS_PROXY_PROTOCOL, #12980), the port drops a connection that does
+ * not open with it: with { proxyProtocol: true } the connection opens with a
+ * header that names no address ("PROXY UNKNOWN"), as a load balancer's
+ * health check does, and the ingress keeps the connection's own.
  */
 
 const http2 = require("http2");
+const net = require("net");
 
 const SETTING = "ONEUPTIME_OTLP_GRPC_PORT";
 const CONFIG_FILE = "config.env";
@@ -28,6 +35,7 @@ const ASK_TIMEOUT_MS = 5000;
 const PORT_NUMBER = /^\d{1,5}$/;
 // One gRPC message of no bytes: not compressed, length 0.
 const EMPTY_MESSAGE = Buffer.from([0, 0, 0, 0, 0]);
+const PROXY_PROTOCOL_HEADER = "PROXY UNKNOWN\r\n";
 // What gRPC calls the codes an empty, unauthenticated request can get.
 const GRPC_STATUS_NAMES = {
   0: "OK",
@@ -90,13 +98,32 @@ const describeTarget = (target) => {
   return `${urlHostOf(target.address)}:${target.port}`;
 };
 
+// A connection to `target` that opens with PROXY_PROTOCOL_HEADER.
+const proxyProtocolConnection = (target) => {
+  return () => {
+    const socket = net.connect({ host: target.address, port: target.port });
+
+    socket.write(PROXY_PROTOCOL_HEADER);
+
+    return socket;
+  };
+};
+
 /*
  * One unary call, as an OpenTelemetry exporter with insecure: true makes it.
- * `connect` stands in for http2.connect in the tests.
+ * `connect` stands in for http2.connect in the tests; `proxyProtocol` opens
+ * the connection with the PROXY protocol.
  */
 const askOtlpGrpc = (target, options) => {
   const timeoutMs = (options && options.timeoutMs) || ASK_TIMEOUT_MS;
   const connect = (options && options.connect) || http2.connect;
+  const connectOptions = Object.assign(
+    {},
+    (options && options.connectOptions) || {},
+    options && options.proxyProtocol
+      ? { createConnection: proxyProtocolConnection(target) }
+      : {},
+  );
 
   return new Promise((resolve) => {
     let settled = false;
@@ -124,7 +151,7 @@ const askOtlpGrpc = (target, options) => {
     try {
       session = connect(
         `http://${urlHostOf(target.address)}:${target.port}`,
-        (options && options.connectOptions) || {},
+        connectOptions,
       );
     } catch (error) {
       finish({ error: (error && error.code) || "ERR_HTTP2_CONNECT" });

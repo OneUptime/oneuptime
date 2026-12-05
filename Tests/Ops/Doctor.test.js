@@ -6099,6 +6099,27 @@ describe("npm run doctor -- --fix: a copy of config.env, whole writes, and fixes
       expect(result.files["config.env"]).toBe(MOVED);
     });
 
+    // While the ingress takes the PROXY protocol, at 7848 (#12980).
+    test("a probe calling where the ingress takes only the PROXY protocol is pointed at 7848", async () => {
+      const config = healthyConfig([
+        "INGRESS_PROXY_PROTOCOL=true",
+        "INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=10.0.0.0/8",
+        "GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost",
+      ]);
+      const result = await runDoctor({
+        argv: ["--fix", "--yes"],
+        config: config,
+        docker: { containers: ingressOn(80) },
+      });
+
+      expect(result.output).toContain(
+        "  ✗ The bundled probe calls OneUptime where the ingress is not (GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost in config.env): with INGRESS_PROXY_PROTOCOL=true, the ingress takes this server's own requests at http://localhost:7848 alone. It reaches nothing there, so it shows Disconnected and runs no monitor.",
+      );
+      expect(
+        lineOf(result.files["config.env"], "GLOBAL_PROBE_1_ONEUPTIME_URL"),
+      ).toBe("GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost:7848");
+    });
+
     test("a probe npm start pointed at the ingress says nothing", async () => {
       const result = await runDoctor({
         config: healthyConfig([
@@ -7020,5 +7041,91 @@ describe("OTLP over gRPC", () => {
     });
 
     expect(grpc.asked).toEqual([]);
+  });
+});
+
+/*
+ * The PROXY protocol from a load balancer in front (#12980): the ingress
+ * drops a connection that does not open with it where config.env publishes
+ * it, so the doctor asks it at 127.0.0.1:7848, where it takes this server's
+ * own requests without it, and opens its OTLP over gRPC call with it.
+ */
+describe("the PROXY protocol", () => {
+  const PROXY_PROTOCOL_ON = [
+    "INGRESS_PROXY_PROTOCOL=true",
+    "INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=10.0.0.0/8",
+  ];
+  const ingressRequestsOf = (result) => {
+    return result.network.requests.filter((entry) => {
+      return entry.url.endsWith(READY_PATH) || entry.url.endsWith(DOCTOR_PATH);
+    });
+  };
+  const askingWith = () => {
+    const asked = [];
+
+    return {
+      asked: asked,
+      askOtlpGrpc: (target, options) => {
+        asked.push(options);
+        return Promise.resolve({ httpStatus: 200, grpcStatus: "16" });
+      },
+    };
+  };
+
+  test("while it is on, the ingress is asked at 127.0.0.1:7848, under localhost:7848", async () => {
+    const result = await runDoctor({
+      config: healthyConfig(PROXY_PROTOCOL_ON),
+      argv: ["--all"],
+    });
+    const asked = ingressRequestsOf(result);
+
+    expect(asked.length).toBeGreaterThan(0);
+    for (const entry of asked) {
+      expect(entry.url.startsWith("http://127.0.0.1:7848/")).toBe(true);
+      expect(entry.headers.Host).toBe("localhost:7848");
+    }
+    expect(result.output).toContain(
+      "OneUptime answers at http://127.0.0.1:7848.",
+    );
+    expect(result.code).toBe(0);
+  });
+
+  test("while it is on, the OTLP over gRPC call opens with it; off, it does not", async () => {
+    const on = askingWith();
+
+    await runDoctor({
+      config: healthyConfig(
+        PROXY_PROTOCOL_ON.concat(["ONEUPTIME_OTLP_GRPC_PORT=4317"]),
+      ),
+      askOtlpGrpc: on.askOtlpGrpc,
+    });
+    expect(on.asked).toEqual([{ proxyProtocol: true }]);
+
+    for (const value of ["", "false", "TRUE"]) {
+      const off = askingWith();
+      const result = await runDoctor({
+        config: healthyConfig([
+          `INGRESS_PROXY_PROTOCOL=${value}`,
+          "ONEUPTIME_OTLP_GRPC_PORT=4317",
+        ]),
+        askOtlpGrpc: off.askOtlpGrpc,
+      });
+
+      expect(off.asked).toEqual([{ proxyProtocol: false }]);
+      for (const entry of ingressRequestsOf(result)) {
+        expect(entry.url.startsWith("http://localhost/")).toBe(true);
+      }
+    }
+  });
+
+  test("on without an address to trust is something to fix, as npm start stops on it", async () => {
+    const result = await runDoctor({
+      config: healthyConfig(["INGRESS_PROXY_PROTOCOL=true"]),
+    });
+
+    expect(result.output).toContain(
+      "INGRESS_PROXY_PROTOCOL=true in config.env, but INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES names no address to take visitors' addresses from",
+    );
+    expect(result.code).toBe(1);
   });
 });

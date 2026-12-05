@@ -593,9 +593,12 @@ Helm before 3.14:
   load balancer's health check stops sending them there. So it says so, until
   nginx.service.externalTrafficPolicy names a choice. Not while an ingress
   controller of yours fronts the gateway: the note above says what matters
-  then.
+  then. Nor while the gateway takes the PROXY protocol
+  (nginx.proxyProtocol.enabled, #12980), which names each visitor whatever
+  the policy.
 */}}
-{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) $gatewayService.external (not $gatewayFronted) (not .Values.nginx.service.externalTrafficPolicy) }}
+{{- $proxyProtocolOn := eq (toString (dig "enabled" false (.Values.nginx.proxyProtocol | default (dict)))) "true" }}
+{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) $gatewayService.external (not $gatewayFronted) (not .Values.nginx.service.externalTrafficPolicy) (not $proxyProtocolOn) }}
 
 ACTION RECOMMENDED -- OneUptime sees visitors at a node's address.
 
@@ -612,8 +615,9 @@ then keeps their own address, and is sent only to nodes that run a gateway pod;
 until the load balancer's health check catches up, from seconds to about a
 minute depending on its interval, a node without one refuses visitors, so
 switch at a quiet time. A load balancer that ends the connection itself hides
-the address from the cluster either way: docs/configuration.md in the chart,
-"Visitor addresses", says what to do then.
+the address from the cluster either way: have it send the PROXY protocol, and
+set nginx.proxyProtocol.enabled (docs/configuration.md in the chart, "Visitor
+addresses").
 
 To keep things as they are, set nginx.service.externalTrafficPolicy=Cluster.
 {{- end }}

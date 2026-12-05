@@ -368,6 +368,8 @@ Secret. The pods start without it.
 | `nginx.edgeRateLimit.enabled` | Rate limits the public status page and dashboard APIs at the gateway, per visitor address, and answers `429` past the limit. Turn it on only where the gateway sees each visitor's own address: see [Visitor addresses](#visitor-addresses). | `false` |
 | `nginx.edgeRateLimit.requestsPerSecond` | Requests a second each visitor address may send, from 1 to 999999. | `60` |
 | `nginx.edgeRateLimit.burst` | Requests each visitor address may send at once above that, from 0 to 999999. | `120` |
+| `nginx.proxyProtocol.enabled` | The gateway takes only connections that open with the PROXY protocol on its Service's ports, and the visitor's address from it, for a load balancer that ends the connection itself. See [Behind a load balancer that sends the PROXY protocol](#behind-a-load-balancer-that-sends-the-proxy-protocol). | `false` |
+| `nginx.proxyProtocol.trustedAddresses` | The addresses and CIDR ranges connections reach the gateway from, whose PROXY protocol the gateway takes the visitor's address from. Required with `nginx.proxyProtocol.enabled`. | `[]` |
 | `ingress.enabled`            | An Ingress to the gateway, for an ingress controller you already run. It also makes a new install's gateway Service internal and sets `trustedProxyHops` for `ingress.className`. See [Use your own ingress controller](#use-your-own-ingress-controller). | `false` |
 | `ingress.className`          | Your controller's IngressClass. With `nginx`, `traefik`, `alb`, `gce` or `gce-internal` the chart sets `trustedProxyHops` and the annotations the controller needs; any other class needs `trustedProxyHops`. Empty: the cluster's default class. | `""` |
 | `ingress.annotations`        | Annotations of the Ingress. They win over the ones the chart adds for its class. | `{}` |
@@ -1920,12 +1922,13 @@ Spreading the gateway's replicas across nodes
 
 **Load balancers that end the connection themselves** - an AWS Classic Load
 Balancer, and the load balancers of DigitalOcean, Hetzner and Linode, among
-others - show the gateway their own address whatever the policy. There, put an
-ingress controller of your own in front that takes the visitor's address from
-the load balancer (most read the PROXY protocol, which these load balancers
-can send), and bring people in through it with the chart's Ingress, which
-makes the gateway's Service internal and sets `trustedProxyHops`: see
-[Use your own ingress controller](#use-your-own-ingress-controller).
+others - show the gateway their own address whatever the policy. Most of them
+can send the PROXY protocol, which names the visitor at the start of each
+connection, and the gateway reads it with `nginx.proxyProtocol.enabled`: see
+[Behind a load balancer that sends the PROXY protocol](#behind-a-load-balancer-that-sends-the-proxy-protocol).
+An ingress controller of your own in front works too, through the chart's
+Ingress, which makes the gateway's Service internal and sets
+`trustedProxyHops`: see [Use your own ingress controller](#use-your-own-ingress-controller).
 
 Do not raise `trustedProxyHops` to make up for a shared address: past the
 proxies a visitor really passes through, it reads an entry the visitor writes.
@@ -1933,6 +1936,52 @@ proxies a visitor really passes through, it reads an entry the visitor writes.
 The Admin Dashboard's **OneUptime Health** page says when several people sign
 in from one private network address, which is what a hidden visitor address
 looks like.
+
+### Behind a load balancer that sends the PROXY protocol
+
+`nginx.proxyProtocol.enabled: true` has the gateway take only connections that
+open with the PROXY protocol on its Service's ports (`nginx.ports.http`,
+`nginx.ports.https` and `nginx.ports.otlpGrpc`), and drop any other. Its
+readiness and liveness probes are not affected. For a connection from one of
+`nginx.proxyProtocol.trustedAddresses`, the visitor the load balancer names is
+the visitor OneUptime counts. Turn the PROXY protocol on at the load balancer,
+with your cloud's annotation on the gateway's Service, in the same
+`helm upgrade`:
+
+| Load balancer | `nginx.service.annotations` |
+|---------------|-----------------------------|
+| DigitalOcean | `service.beta.kubernetes.io/do-loadbalancer-enable-proxy-protocol: "true"` |
+| Hetzner Cloud | `load-balancer.hetzner.cloud/uses-proxyprotocol: "true"` |
+| Linode | `service.beta.kubernetes.io/linode-loadbalancer-default-proxy-protocol: v2` |
+| AWS Classic Load Balancer | `service.beta.kubernetes.io/aws-load-balancer-proxy-protocol: "*"` |
+
+```yaml
+nginx:
+  service:
+    annotations:
+      service.beta.kubernetes.io/do-loadbalancer-enable-proxy-protocol: "true"
+  proxyProtocol:
+    enabled: true
+    trustedAddresses:
+      - 10.0.0.0/8
+```
+
+`trustedAddresses` are the addresses connections reach the gateway's pods from:
+under `externalTrafficPolicy: Cluster` your nodes' addresses, so name your
+cluster's private network; under `Local`, the load balancer's own. Let nothing
+but the load balancer reach the gateway's node ports, with your cloud's
+firewall: whoever reaches them can name any address as theirs.
+
+Pods that call OneUptime at the load balancer's address can be sent straight to
+the gateway by Kubernetes, without the load balancer and so without the PROXY
+protocol, and are refused. Give the load balancer a host name and Kubernetes
+sends them through it: DigitalOcean's
+`service.beta.kubernetes.io/do-loadbalancer-hostname`, Hetzner's
+`load-balancer.hetzner.cloud/hostname`.
+
+Keep `trustedProxyHops` as it is: a load balancer that sends the PROXY protocol
+adds no `X-Forwarded-For`. `helm test` asks the gateway over the PROXY protocol
+too.
 
 ## HTTPS
 

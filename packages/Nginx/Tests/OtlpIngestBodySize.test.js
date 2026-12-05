@@ -56,6 +56,7 @@ const {
   resolveLocation,
   stripComments,
   withoutOtlpGrpcPort,
+  withoutProxyProtocol,
 } = require("./NginxConfigParser");
 const { defaultConfInPrefix } = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
@@ -598,6 +599,10 @@ function render(environment) {
 
   if (env.NGINX_OTLP_GRPC !== "true") {
     source = withoutOtlpGrpcPort(source);
+  }
+
+  if (env.NGINX_PROXY_PROTOCOL !== "true") {
+    source = withoutProxyProtocol(source);
   }
 
   const shellFormat = Object.keys(env)

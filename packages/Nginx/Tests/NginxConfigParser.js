@@ -231,6 +231,19 @@ function withoutOtlpGrpcPort(source) {
 }
 
 /**
+ * The template, or a render of it, without what the PROXY protocol adds to
+ * it (#12980): the visitor's address taken from it, at the http{} level,
+ * and the primary server's port for this server's own requests, 7848. The
+ * script strips both while NGINX_PROXY_PROTOCOL is not "true".
+ */
+function withoutProxyProtocol(source) {
+  return source.replace(
+    /^[ \t]*# BEGIN proxy-protocol-([a-z]+)\n[\s\S]*?# END proxy-protocol-\1\n/gm,
+    "",
+  );
+}
+
+/**
  * The listen directives envsubst-on-templates.sh exports for a container, so
  * a test's render listens where the container's would.
  *
@@ -339,6 +352,7 @@ module.exports = {
   NGINX_CONF_PATH,
   readTemplate,
   withoutOtlpGrpcPort,
+  withoutProxyProtocol,
   readNginxConf,
   ingressListenEnvironment,
   PRIMARY_SERVER_FIXED_NAMES,

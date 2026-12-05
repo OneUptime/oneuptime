@@ -942,6 +942,27 @@
                     },
                     "additionalProperties": false
                 },
+                "proxyProtocol": {
+                    "type": "object",
+                    "description": "The PROXY protocol from a load balancer that ends each connection itself: the gateway takes only connections that open with it, and the visitor's address from those that come from trustedAddresses.",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "trustedAddresses": {
+                            "type": [
+                                "array",
+                                "null"
+                            ],
+                            "description": "IP addresses and CIDR ranges connections reach the gateway's pods from, such as 10.0.0.0/8. Required with enabled.",
+                            "items": {
+                                "type": "string",
+                                "pattern": "^([0-9]{1,3}([.][0-9]{1,3}){3}(/[0-9]{1,2})?|[0-9A-Fa-f]*:[0-9A-Fa-f:]*(/[0-9]{1,3})?)$"
+                            }
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "serverNamesHash": {
                     "type": "object",
                     "properties": {

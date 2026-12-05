@@ -17,7 +17,12 @@ const {
   readSettings,
   replacePlaceholderSecrets,
 } = require("./ReplacePlaceholderSecrets");
-const { ingressRequestOf } = require("./FollowIngressPort");
+const {
+  PROXY_PROTOCOL_SETTING,
+  ingressRequestOf,
+  readsProxyProtocol,
+} = require("./FollowIngressPort");
+const { proxyProtocolFindings } = require("./ProxyProtocolCheck");
 const {
   askOtlpGrpc: defaultAskOtlpGrpc,
   otlpGrpcFindings,
@@ -677,14 +682,17 @@ const sslConfigFindings = (settings) => {
 
 /*
  * Pure: config.env's settings in, what to say about them out. Preflight's
- * checks of HOST, HTTP_PROTOCOL and PROVISION_SSL and of the ingress's
- * ports, every generated secret that still holds config.example.env's
- * placeholder, Let's Encrypt account/contact configuration, and HTTP/2
- * turned off for HOST.
+ * checks of HOST, HTTP_PROTOCOL and PROVISION_SSL, of the ingress's ports
+ * and of the PROXY protocol (ProxyProtocolCheck.js), every generated secret
+ * that still holds config.example.env's placeholder, Let's Encrypt
+ * account/contact configuration, and HTTP/2 turned off for HOST.
  */
 const configFindings = (settings, interfaces) => {
   const findings = fromPreflight(
-    pickedPortFindings(settings).concat(hostFindings(settings, interfaces)),
+    pickedPortFindings(settings).concat(
+      hostFindings(settings, interfaces),
+      proxyProtocolFindings(settings),
+    ),
   ).concat(sslConfigFindings(settings));
 
   // One OneUptime reads from a file instead (NAME_FILE) is the file's, whatever config.env holds.
@@ -2362,11 +2370,11 @@ const succeeded = (result) => {
  * input), streamCommand(command, args, options, onLine) for the logs
  * (runCommand's output, a line at a time, when not given),
  * request(url, { method, headers }), certificate(hostname, port),
- * askOtlpGrpc(target) (OtlpGrpcCheck.js's), interfaces, now, backupSchedule
- * (BackupSchedule.js's scheduleBackups' signature), offsiteCheck
- * (BackupOffsiteCheck.js's checkOffsite's), and for --fix: ask(question)
- * (resolves the answer, or null when no one can answer), fileSystem
- * (config.env's writes).
+ * askOtlpGrpc(target, { proxyProtocol }) (OtlpGrpcCheck.js's), interfaces,
+ * now, backupSchedule (BackupSchedule.js's scheduleBackups' signature),
+ * offsiteCheck (BackupOffsiteCheck.js's checkOffsite's), and for --fix:
+ * ask(question) (resolves the answer, or null when no one can answer),
+ * fileSystem (config.env's writes).
  */
 const run = async (options) => {
   const given = options || {};
@@ -2800,8 +2808,16 @@ const run = async (options) => {
    * OneUptime at the ingress, then what the server says of itself: asked
    * where ONEUPTIME_HTTP_PORT publishes the ingress, under localhost, the
    * name it serves OneUptime under whatever address it listens on (#10024).
+   * While the ingress takes the PROXY protocol (#12980), at 127.0.0.1:7848,
+   * where it takes this server's own requests without it.
    */
-  const ingress = ingressRequestOf(settings.get("ONEUPTIME_HTTP_PORT"));
+  const proxyProtocol = readsProxyProtocol(
+    settings.get(PROXY_PROTOCOL_SETTING),
+  );
+  const ingress = ingressRequestOf(
+    settings.get("ONEUPTIME_HTTP_PORT"),
+    proxyProtocol,
+  );
   const ingressUrl = ingress ? ingress.url : "http://localhost";
   const ingressHost = ingress ? ingress.host : "localhost";
   const ready = await request(`${ingressUrl}${READY_PATH}`, {
@@ -2812,12 +2828,19 @@ const run = async (options) => {
   /*
    * OTLP over gRPC without TLS, where ONEUPTIME_OTLP_GRPC_PORT publishes it
    * (#12977), asked as an exporter with TLS off asks it, once the ingress
-   * answers: until then, the line above says what is wrong.
+   * answers: until then, the line above says what is wrong. While the
+   * ingress takes the PROXY protocol, the connection opens with it, as a
+   * load balancer's does (#12980).
    */
   const otlpGrpcTarget = otlpGrpcTargetOf(settings);
 
   if (otlpGrpcTarget && ready && ready.status === 200) {
-    add(otlpGrpcFindings(settings, await askOtlpGrpc(otlpGrpcTarget)));
+    add(
+      otlpGrpcFindings(
+        settings,
+        await askOtlpGrpc(otlpGrpcTarget, { proxyProtocol: proxyProtocol }),
+      ),
+    );
   }
 
   /*

@@ -254,15 +254,18 @@ describeWithCompose(
       const ports = rendered.services.ingress.ports.map((port) => {
         return [
           port.host_ip || "",
-          String(port.published),
+          port.published === undefined ? "" : String(port.published),
           String(port.target),
         ];
       });
 
+      // 7848 takes this server's own requests while INGRESS_PROXY_PROTOCOL
+      // is set (#12980); empty, Docker picks a loopback port for it.
       expect(ports).toEqual([
         ["127.0.0.1", "8080", "7849"],
         ["127.0.0.1", "8443", "7850"],
         ["127.0.0.1", "4317", "4317"],
+        ["127.0.0.1", "", "7848"],
       ]);
     });
 
@@ -272,16 +275,19 @@ describeWithCompose(
       const ports = rendered.services.ingress.ports.map((port) => {
         return [
           port.host_ip || "",
-          String(port.published),
+          port.published === undefined ? "" : String(port.published),
           String(port.target),
         ];
       });
 
-      // OTLP over gRPC without TLS too, on 4317 (#12977).
+      // OTLP over gRPC without TLS too, on 4317 (#12977), and 7848, on a
+      // loopback port Docker picks, where nothing answers while
+      // INGRESS_PROXY_PROTOCOL is empty (#12980).
       expect(ports).toEqual([
         ["", "80", "7849"],
         ["", "443", "7850"],
         ["", "4317", "4317"],
+        ["127.0.0.1", "", "7848"],
       ]);
     });
   },

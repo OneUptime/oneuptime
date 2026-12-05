@@ -7,7 +7,11 @@ const http = require("http");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const { readSettings } = require("./ReplacePlaceholderSecrets");
-const { ingressRequestOf } = require("./FollowIngressPort");
+const {
+  PROXY_PROTOCOL_SETTING,
+  ingressRequestOf,
+  readsProxyProtocol,
+} = require("./FollowIngressPort");
 
 /*
  * WHY
@@ -324,9 +328,16 @@ const defaultRequest = (url, options) => {
   });
 };
 
-// The release OneUptime says it runs at GET /version on this server, or null.
+/*
+ * The release OneUptime says it runs at GET /version on this server, or
+ * null: asked where ONEUPTIME_HTTP_PORT publishes the ingress, or on its port
+ * for this server's own requests while it takes the PROXY protocol (#12980).
+ */
 const serverVersion = (options) => {
-  const ingress = ingressRequestOf(options.settings.get("ONEUPTIME_HTTP_PORT"));
+  const ingress = ingressRequestOf(
+    options.settings.get("ONEUPTIME_HTTP_PORT"),
+    readsProxyProtocol(options.settings.get(PROXY_PROTOCOL_SETTING)),
+  );
 
   if (!ingress) {
     return Promise.resolve(null);

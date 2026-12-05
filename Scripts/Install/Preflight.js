@@ -23,6 +23,7 @@ const {
 const { startFindings, hasOverrideFileIn } = require("./ScaleTiers");
 const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
 const { outboundProxyFindings } = require("./OutboundProxyPreflight");
+const { proxyProtocolFindings } = require("./ProxyProtocolCheck");
 const {
   tlsSettingInConfigFindings,
   trustedCaFileFindings,
@@ -158,6 +159,21 @@ const PUBLISHED_PORTS = [
     purpose: "OneUptime's ingress takes OTLP over gRPC on it",
     orElse:
       "Or leave ONEUPTIME_OTLP_GRPC_PORT empty to close OneUptime's, if your exporters send OTLP over HTTP.",
+  },
+  /*
+   * This server's own requests while the ingress takes the PROXY protocol
+   * from a load balancer in front (#12980): on 127.0.0.1, while
+   * INGRESS_PROXY_PROTOCOL is set (docker-compose.base.yml), whatever it says.
+   */
+  {
+    service: "ingress",
+    target: 7848,
+    setting: null,
+    example: null,
+    purpose:
+      "OneUptime's ingress takes this server's own requests on it while INGRESS_PROXY_PROTOCOL is set",
+    orElse:
+      "Or, with no load balancer in front that sends the PROXY protocol, leave INGRESS_PROXY_PROTOCOL empty in config.env.",
   },
   {
     service: "postgres",
@@ -1318,9 +1334,10 @@ const portInUseMessage = (published, holders) => {
         ? "that container"
         : "those containers";
   const entry = published.entry;
+  const orElse = entry.orElse ? ` ${entry.orElse}` : "";
   const fix = entry.setting
-    ? `Stop ${that}, or set ${entry.setting} in config.env to a free port, such as ${entry.setting}=${entry.example}.${entry.orElse ? ` ${entry.orElse}` : ""}`
-    : `Stop ${that}, then run npm start again.`;
+    ? `Stop ${that}, or set ${entry.setting} in config.env to a free port, such as ${entry.setting}=${entry.example}.${orElse}`
+    : `Stop ${that}, then run npm start again.${orElse}`;
 
   return `${where} is already in use by ${holder}, and ${entry.purpose}. ${fix}`;
 };
@@ -1761,6 +1778,8 @@ const run = async (options) => {
     report(pickedPortFindings(settings));
     report(hostFindings(settings, interfaces));
     report(sslFindings(settings));
+    // The PROXY protocol from a load balancer in front (ProxyProtocolCheck.js, #12980).
+    report(proxyProtocolFindings(settings));
     /*
      * Your own certificate authorities: the file TRUSTED_CA_CERTIFICATES_FILE
      * names, before Docker Compose mounts it, and the TLS settings in

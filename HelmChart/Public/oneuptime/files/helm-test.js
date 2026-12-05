@@ -24,7 +24,9 @@
  *      HTTPS, sign-ups) are listed, and do not: a new server has them all.
  *   3. The chart's ingress gateway (<release>-nginx) serves OneUptime for
  *      host: /status/ready, asked with Host: <host>, so it is the release
- *      that is checked, not DNS.
+ *      that is checked, not DNS. With nginx.proxyProtocol.enabled the
+ *      gateway takes only connections that open with the PROXY protocol,
+ *      and the request opens with one that names no address (#12980).
  *   4. With testHook.external, the address people open, from inside the
  *      cluster, labelled as such.
  *
@@ -40,6 +42,7 @@
 
 const http = require("http");
 const https = require("https");
+const net = require("net");
 
 const MARKS = { ok: "✓", warn: "!", stop: "✗" };
 
@@ -69,6 +72,12 @@ const settings = {
   namespace: env.ONEUPTIME_TEST_NAMESPACE || "default",
   appUrl: trimSlash(env.ONEUPTIME_TEST_APP_URL || ""),
   gatewayUrl: trimSlash(env.ONEUPTIME_TEST_GATEWAY_URL || ""),
+  /*
+   * The gateway takes only connections that open with the PROXY protocol
+   * (nginx.proxyProtocol.enabled, #12980): asked with a header that names
+   * no address, as nginx takes it.
+   */
+  gatewayProxyProtocol: env.ONEUPTIME_TEST_GATEWAY_PROXY_PROTOCOL === "true",
   host: env.ONEUPTIME_TEST_HOST || "",
   openUrl: trimSlash(env.ONEUPTIME_TEST_OPEN_URL || ""),
   external: env.ONEUPTIME_TEST_EXTERNAL === "true",
@@ -129,7 +138,9 @@ function isShippedSecretValue(value) {
 
 /*
  * One request: { status, body } or { error }. A redirect is not followed,
- * so the cluster key goes to no other address.
+ * so the cluster key goes to no other address. With `proxyProtocol` the
+ * connection opens with a PROXY protocol header that names no address
+ * ("PROXY UNKNOWN"), as a load balancer's health check does.
  */
 function request(url, options) {
   const given = options || {};
@@ -160,6 +171,18 @@ function request(url, options) {
         method: given.method || "GET",
         headers: given.headers || {},
         timeout: timeoutMs,
+        ...(given.proxyProtocol
+          ? {
+              createConnection: (connectOptions) => {
+                const socket = net.connect({
+                  host: connectOptions.hostname || connectOptions.host,
+                  port: connectOptions.port,
+                });
+                socket.write("PROXY UNKNOWN\r\n");
+                return socket;
+              },
+            }
+          : {}),
       },
       (response) => {
         const chunks = [];
@@ -482,7 +505,10 @@ async function checkGateway(isAppHealthy) {
 
   const url = `${settings.gatewayUrl}/status/ready`;
   const ask = () => {
-    return request(url, { headers: { Host: settings.host } });
+    return request(url, {
+      headers: { Host: settings.host },
+      proxyProtocol: settings.gatewayProxyProtocol,
+    });
   };
   /*
    * A gateway that fails while OneUptime itself is broken fails because of

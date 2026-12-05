@@ -74,6 +74,7 @@ export const VISITOR_ADDRESSES_COPY: {
   composeIpv6: string;
   composeProxy: string;
   kubernetes: string;
+  loadBalancer: string;
   nothingToChange: string;
   people: { one: string; other: string };
   more: { one: string; other: string };
@@ -90,6 +91,9 @@ export const VISITOR_ADDRESSES_COPY: {
   composeProxy:
     "Docker Compose behind a proxy of your own: make the proxy the only way in, then set {{hops}}. With the proxy on the same server, publish OneUptime's ports on {{loopback}} only.",
   kubernetes: "Kubernetes: set {{setting}} in the Helm chart's values.",
+  // Where the shared address is a load balancer's that ends the connection (#12980).
+  loadBalancer:
+    "Behind a load balancer that ends the connection itself (DigitalOcean, Hetzner, Linode, an AWS Classic Load Balancer): have it send the PROXY protocol, and set {{compose}} on Docker Compose or {{helm}} in the Helm chart's values.",
   nothingToChange:
     "Nothing needs to change if these people share one computer or one VPN.",
   people: { one: "{{count}} person", other: "{{count}} people" },
@@ -266,6 +270,15 @@ export const VisitorAddressesAdvice: FunctionComponent<{
                 setting: (
                   <Setting text="nginx.service.externalTrafficPolicy: Local" />
                 ),
+              }}
+            />
+          </li>
+          <li>
+            <TranslatedSentence
+              template={VISITOR_ADDRESSES_COPY.loadBalancer}
+              slots={{
+                compose: <Setting text="INGRESS_PROXY_PROTOCOL=true" />,
+                helm: <Setting text="nginx.proxyProtocol.enabled: true" />,
               }}
             />
           </li>

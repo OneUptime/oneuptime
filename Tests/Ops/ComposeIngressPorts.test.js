@@ -104,9 +104,15 @@ describe("the compose files publish an empty or unset setting on its default por
       "${STATUS_PAGE_HTTPS_PORT:-443}:7850",
       // OTLP over gRPC (#12977): empty or unset closes it, so no default port.
       "${ONEUPTIME_OTLP_GRPC_PORT:-127.0.0.1:}:4317",
+      // This server's own requests while the ingress takes the PROXY
+      // protocol (#12980), on 127.0.0.1 alone; unset, a port Docker picks.
+      "127.0.0.1:${INGRESS_PROXY_PROTOCOL:+7848}:7848",
     ]);
     expect(base.services.ingress.environment.NGINX_OTLP_GRPC).toBe(
       "${ONEUPTIME_OTLP_GRPC_PORT:+true}",
+    );
+    expect(base.services.ingress.environment.NGINX_PROXY_PROTOCOL).toBe(
+      "${INGRESS_PROXY_PROTOCOL:-false}",
     );
     // The setting it hands the ingress takes the same default.
     expect(base.services.ingress.environment.ONEUPTIME_HTTP_PORT).toBe(

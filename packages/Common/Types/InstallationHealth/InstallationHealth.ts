@@ -1164,11 +1164,16 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Set TRUSTED_PROXY_HOPS to match your proxy chain and preserve client IPs on ingress (externalTrafficPolicy: Local on Kubernetes).",
     ),
     fixOn: {
+      /*
+       * A load balancer that ends the connection itself (DigitalOcean's,
+       * Hetzner's, an AWS Classic Load Balancer) is every visitor whatever
+       * the hops say; the PROXY protocol hands the ingress each one (#12980).
+       */
       [ServerInstallKind.DockerCompose]: translationKey(
-        "Set TRUSTED_PROXY_HOPS in config.env to match your proxy chain, and have each proxy pass on the client's IP, then run npm start.",
+        "Set TRUSTED_PROXY_HOPS in config.env to match your proxy chain, and have each proxy pass on the client's IP, then run npm start. Behind a load balancer that ends the connection itself, have it send the PROXY protocol, and set INGRESS_PROXY_PROTOCOL=true and INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES in config.env instead.",
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
-        "Set trustedProxyHops in your Helm values to match your proxy chain, and preserve client IPs on the ingress (externalTrafficPolicy: Local).",
+        "Set trustedProxyHops in your Helm values to match your proxy chain, and preserve client IPs on the ingress (externalTrafficPolicy: Local). Behind a load balancer that ends the connection itself, have it send the PROXY protocol, and set nginx.proxyProtocol.enabled and nginx.proxyProtocol.trustedAddresses instead.",
       ),
     },
   },

@@ -250,6 +250,83 @@ describe("the call, made to real servers", () => {
     }
   });
 
+  /*
+   * While the ingress takes the PROXY protocol (#12980), the doctor's
+   * connection opens with a header that names no address, and the call goes
+   * on after it: here a server that reads the header off, then hands the
+   * connection to a gRPC server, as nginx does.
+   */
+  test("with the PROXY protocol, the connection opens with PROXY UNKNOWN, and the call goes on after it", async () => {
+    const headers = [];
+    const grpc = http2.createServer();
+
+    grpc.on("stream", (stream) => {
+      stream.on("data", () => {});
+      stream.on("end", () => {
+        stream.respond(
+          { ":status": 200, "content-type": "application/grpc" },
+          { waitForTrailers: true },
+        );
+        stream.on("wantTrailers", () => {
+          stream.sendTrailers({ "grpc-status": "16" });
+        });
+        stream.end();
+      });
+    });
+
+    const server = net.createServer((socket) => {
+      let buffered = Buffer.alloc(0);
+      const onData = (chunk) => {
+        buffered = Buffer.concat([buffered, chunk]);
+
+        const end = buffered.indexOf("\r\n");
+
+        if (end === -1) {
+          return;
+        }
+
+        socket.removeListener("data", onData);
+        socket.pause();
+        headers.push(buffered.subarray(0, end + 2).toString());
+        socket.unshift(buffered.subarray(end + 2));
+        grpc.emit("connection", socket);
+      };
+
+      socket.on("data", onData);
+    });
+    const target = await listen(server);
+
+    try {
+      expect(await askOtlpGrpc(target, { proxyProtocol: true })).toEqual({
+        httpStatus: 200,
+        grpcStatus: "16",
+      });
+      expect(headers).toEqual(["PROXY UNKNOWN\r\n"]);
+    } finally {
+      grpc.close();
+      await close(server);
+    }
+  });
+
+  test("without it, the connection opens with HTTP/2's own preface", async () => {
+    const received = [];
+    const server = net.createServer((socket) => {
+      socket.once("data", (chunk) => {
+        received.push(chunk.toString("latin1"));
+        socket.destroy();
+      });
+    });
+    const target = await listen(server);
+
+    try {
+      await askOtlpGrpc(target, { timeoutMs: 1000 });
+      expect(received).toHaveLength(1);
+      expect(received[0].startsWith("PRI * HTTP/2.0\r\n")).toBe(true);
+    } finally {
+      await close(server);
+    }
+  });
+
   test("a closed port is ECONNREFUSED", async () => {
     const server = net.createServer();
     const target = await listen(server);
@@ -257,6 +334,10 @@ describe("the call, made to real servers", () => {
     await close(server);
 
     expect(await askOtlpGrpc(target)).toEqual({ error: "ECONNREFUSED" });
+    // With the PROXY protocol too.
+    expect(await askOtlpGrpc(target, { proxyProtocol: true })).toEqual({
+      error: "ECONNREFUSED",
+    });
   });
 
   test("a server that never answers is ETIMEDOUT, after the time given", async () => {

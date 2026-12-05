@@ -501,6 +501,21 @@ nginx:
     enabled: false
     requestsPerSecond: 60
     burst: 120
+  # The PROXY protocol, from a load balancer that ends each connection itself
+  # (DigitalOcean's, Hetzner's, Linode's, an AWS Classic Load Balancer), which
+  # otherwise hands the gateway every visitor from its own address whatever
+  # service.externalTrafficPolicy says (#12980). enabled has the gateway take
+  # only connections that open with it on its Service's ports, and drop any
+  # other; turn it on at the load balancer too, with your cloud's annotation in
+  # service.annotations. trustedAddresses, required then, are the addresses
+  # and CIDR ranges connections reach the gateway's pods from (your nodes'
+  # network under externalTrafficPolicy Cluster): the visitor's address is
+  # taken from those connections alone. Keep trustedProxyHops as it is. See
+  # "Behind a load balancer that sends the PROXY protocol" in
+  # docs/configuration.md.
+  proxyProtocol:
+    enabled: false
+    trustedAddresses: []
   serverNamesHash:
     bucketSize: ""
     maxSize: ""

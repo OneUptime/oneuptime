@@ -53,6 +53,7 @@ const {
   readTemplate,
   stripComments,
   withoutOtlpGrpcPort,
+  withoutProxyProtocol,
 } = require("./NginxConfigParser");
 const { defaultConfInPrefix } = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
@@ -368,7 +369,7 @@ function renderModelled(setting, { certificate, key, overrides = {} }) {
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: `    ssl_certificate_key ${key};`,
   };
   // The script's own removals, for the settings left unset here.
-  const source = withoutOtlpGrpcPort(template)
+  const source = withoutProxyProtocol(withoutOtlpGrpcPort(template))
     .replace(/^[ \t]*server_names_hash_(bucket|max)_size[ \t].*\n/gm, "")
     .replace(
       /^[ \t]*# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/gm,

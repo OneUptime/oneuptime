@@ -126,6 +126,18 @@ proxy_cache_path /var/cache/nginx/status-page levels=1:2 keys_zone=status_page_c
 # BEGIN edge-rate-limit
 limit_req_zone $binary_remote_addr zone=edge_public_limit:20m rate=${NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND}r/s;
 # END edge-rate-limit
+# BEGIN proxy-protocol-realip
+## The PROXY protocol (#12980), with NGINX_PROXY_PROTOCOL "true": for a
+## connection from one of NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES, which
+## envsubst-on-templates.sh writes here, the visitor a load balancer in front
+## names in it is the connection's address ($remote_addr), and so the last
+## address of X-Forwarded-For and the edge rate limit's key. A connection
+## that sends none, on 7848, keeps its own. The script keeps this only while
+## the protocol is on with an address to trust, and says which listens take
+## the protocol.
+${NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES}
+real_ip_header proxy_protocol;
+# END proxy-protocol-realip
 
 ## The frontends' content-hashed chunks and versioned assets (the Tailwind
 ## runtime, WOFF2 fonts), kept at the ingress after their first visitor
@@ -1440,6 +1452,15 @@ server {
 
     listen ${NGINX_LISTEN_ADDRESS}7849;
 ${NGINX_IPV6_LISTEN_DIRECTIVE}
+    # BEGIN proxy-protocol-local
+    # While 7849 takes only connections that open with the PROXY protocol
+    # (NGINX_PROXY_PROTOCOL, #12980), this server's own requests come in on
+    # 7848, which Docker Compose publishes on 127.0.0.1 alone: the bundled
+    # probes, npm start's check, npm run doctor. This server is the only one
+    # there, so it takes them whatever their Host. Kept by the script only
+    # while the protocol is on.
+    listen ${NGINX_LISTEN_ADDRESS}7848;
+    # END proxy-protocol-local
 ${PROVISION_SSL_LISTEN_DIRECTIVE}
 ${PROVISION_SSL_IPV6_LISTEN_DIRECTIVE}
 ${PROVISION_SSL_CERTIFICATE_DIRECTIVE}

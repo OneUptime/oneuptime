@@ -334,12 +334,24 @@ test("every listen on the ingress ports in the template is followed by its IPv6 
     );
   }
 
+  /*
+   * The primary's port for this server's own requests while the PROXY
+   * protocol is on, 7848 (#12980), has no twin: Docker Compose publishes it
+   * on 127.0.0.1 alone, and hands it in over IPv4.
+   */
+  const localListen = lines.findIndex((line) => {
+    return /^\s*listen \$\{NGINX_LISTEN_ADDRESS\}7848;/.test(line);
+  });
+
+  assert.notEqual(localListen, -1, "the primary's 7848 listen");
+  assert.equal(lines[localListen + 1].trim(), "# END proxy-protocol-local");
+
   // And nothing else listens on an ingress port behind the script's back.
   const listenLines = lines.filter((line) => {
     return /^\s*listen\s/.test(line) || /^\$\{\w*LISTEN\w*\}$/.test(line);
   });
 
-  assert.equal(listenLines.length, 10, listenLines.join("\n"));
+  assert.equal(listenLines.length, 11, listenLines.join("\n"));
 });
 
 test("NGINX_LISTEN_OPTIONS is written on the default_server listen of each port, and nowhere else", () => {
