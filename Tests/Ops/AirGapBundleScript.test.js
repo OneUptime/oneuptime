@@ -5,15 +5,15 @@
  * /install/air-gapped: it carries a release into a network with no route to
  * the internet.
  *
- *   save   on a connected machine: every image the release's chart runs, and
- *          the signed chart, into one folder with SHA256SUMS;
+ *   save   on a connected machine: every image the release's chart runs, the
+ *          signed chart and diagnose.sh, into one folder with SHA256SUMS;
  *   push   inside the gap: checks those checksums, then loads every image
  *          into the reader's registry under the same name and tag, and
  *          prints the values that point the chart at it.
  *
  * The docs (installation/air-gapped) and oneuptime.com/enterprise/air-gapped
  * tell people to run it, so these run it end to end, with stand-ins for
- * helm, crane, skopeo and docker on PATH that log what they were asked and
+ * helm, crane, skopeo, docker and curl on PATH that log what they were asked and
  * write what the real ones would. Nothing here reaches a registry. The
  * names it pushes are the names global.imageRegistry builds (the chart's
  * global-image-registry_test.yaml), so a mirror this script fills is one the
@@ -109,9 +109,12 @@ function writeExecutable(file, body) {
 
 /*
  * A folder with stand-ins for the tools asked for, each appending one line
- * per call to calls.log: its name and its arguments.
+ * per call to calls.log: its name and its arguments. curl is always one, as
+ * save downloads diagnose.sh from OneUptime Cloud (#12817): it writes a
+ * script, or with options.diagnose "fail" cannot reach the address, or with
+ * "page" answers a proxy's sign-in page. No test reaches the internet.
  */
-function setUp(tools) {
+function setUp(tools, options = {}) {
   const dir = scratch();
   const bin = path.join(dir, "bin");
   const log = path.join(dir, "calls.log");
@@ -150,6 +153,25 @@ ${RENDERED}
 RENDER
     ;;
 esac`,
+  );
+
+  const diagnoseAnswer =
+    {
+      fail: 'echo "curl: (6) Could not resolve host: oneuptime.com" >&2; exit 6',
+      page: `printf '<html>Sign in to continue</html>' > "$output"`,
+    }[options.diagnose] ||
+    `printf '#!/usr/bin/env bash\\necho diagnose\\n' > "$output"`;
+  writeExecutable(
+    path.join(bin, "curl"),
+    `${record}
+output=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) output="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+${diagnoseAnswer}`,
   );
 
   if (tools.includes("crane")) {
@@ -329,12 +351,58 @@ describe("save", () => {
         "chart/oneuptime-14.0.102.tgz",
         "chart/oneuptime-14.0.102.tgz.prov",
         "images/postgres_15.tar",
+        "diagnose.sh",
       ]),
     );
-    // Five images, the chart and its signature, images.txt and bundle.env.
-    expect(sums).toHaveLength(9);
+    // Five images, the chart and its signature, images.txt, bundle.env and diagnose.sh.
+    expect(sums).toHaveLength(10);
     expect(sums).not.toContain("SHA256SUMS");
   });
+
+  test("downloads diagnose.sh, which checks the install inside the gap, from OneUptime Cloud", () => {
+    const env = setUp(["crane"]);
+    const result = run(env, ["save", "--version", "14.0.102"]);
+    const diagnose = path.join(
+      env.dir,
+      "oneuptime-air-gap-14.0.102",
+      "diagnose.sh",
+    );
+
+    expect(result.status).toBe(0);
+    expect(callsOf(result, "curl")).toEqual([
+      "curl -fsSL https://oneuptime.com/install/diagnose -o oneuptime-air-gap-14.0.102/diagnose.sh",
+    ]);
+    expect(fs.readFileSync(diagnose, "utf8")).toBe(
+      "#!/usr/bin/env bash\necho diagnose\n",
+    );
+    // Run as it is, inside the gap.
+    expect(fs.statSync(diagnose).mode & 0o111).not.toBe(0);
+    expect(result.stderr).toContain(
+      "Once the chart runs, check the install with:\n  bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace <namespace>\n",
+    );
+  });
+
+  test.each([
+    ["cannot reach OneUptime Cloud", "fail"],
+    ["gets a proxy's page in its place", "page"],
+  ])(
+    "saves the bundle without diagnose.sh when it %s, and says so",
+    (_case, diagnose) => {
+      const env = setUp(["crane"], { diagnose });
+      const result = run(env, ["save", "--version", "14.0.102"]);
+      const bundle = path.join(env.dir, "oneuptime-air-gap-14.0.102");
+      const sums = fs.readFileSync(path.join(bundle, "SHA256SUMS"), "utf8");
+
+      expect(result.status).toBe(0);
+      expect(fs.existsSync(path.join(bundle, "diagnose.sh"))).toBe(false);
+      expect(result.stderr).toContain(
+        "Could not download diagnose.sh from https://oneuptime.com/install/diagnose, so the bundle has none.",
+      );
+      expect(result.stderr).not.toContain("check the install with");
+      expect(sums).not.toContain("diagnose.sh");
+      expect(sums.trim().split("\n")).toHaveLength(9);
+    },
+  );
 
   test("pulls each image for the platform asked for (crane)", () => {
     const env = setUp(["crane"]);

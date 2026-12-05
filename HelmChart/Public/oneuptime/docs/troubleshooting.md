@@ -231,7 +231,8 @@ Every OneUptime serves the `diagnose.sh` of its own release at
 `https://oneuptime.example.com`. `helm install` and `helm upgrade` print the
 commands for your release. While OneUptime does not answer, download it from
 `https://oneuptime.com/install/diagnose` instead, the latest release's, which
-checks earlier releases too.
+checks earlier releases too. Inside an air gap, the folder `air-gap.sh save`
+writes holds it.
 
 It needs `kubectl`, with access to the cluster, and bash 3.2 or later: the
 `/bin/bash` that comes with macOS runs it, and so does the bash of CentOS 7

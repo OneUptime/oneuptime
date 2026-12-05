@@ -3,8 +3,9 @@
 # Carries a OneUptime release into a network with no route to the internet.
 #
 # On a machine that reaches the internet, `save` writes every image the
-# release's Helm chart runs, and the signed chart itself, into one folder with
-# a checksum for every file. Carry the folder across the gap; then, on a
+# release's Helm chart runs, the signed chart itself, and diagnose.sh, which
+# checks the install, into one folder with a checksum for every file. Carry
+# the folder across the gap; then, on a
 # machine that reaches your registry, `push` checks the checksums, loads every
 # image into your registry under the same names and tags, and prints the
 # values that point the chart at it.
@@ -21,12 +22,18 @@
 #
 # It needs helm (images and save), and one of crane, skopeo or docker to copy
 # images: it uses the first it finds, in that order, unless --tool names one.
+# save downloads diagnose.sh with curl or wget.
 # Docs: https://oneuptime.com/docs/installation/air-gapped
 
 set -euo pipefail
 
 CHART_REPOSITORY="https://helm-chart.oneuptime.com"
 CHART_NAME="oneuptime"
+# Where save downloads diagnose.sh, which checks a Helm install (#12817):
+# OneUptime Cloud's, the latest release's, which checks earlier ones too.
+# Inside the gap nothing can download it; once OneUptime runs there, it serves
+# its own at /install/diagnose.
+DIAGNOSE_URL="https://oneuptime.com/install/diagnose"
 
 COMMAND=""
 VERSION=""
@@ -50,8 +57,9 @@ Usage:
 
 Commands:
   images   Print every image the release's chart runs, one per line.
-  save     Write those images and the signed chart into one folder, with
-           SHA256SUMS. Run it where the internet is reachable.
+  save     Write those images, the signed chart and diagnose.sh, which
+           checks the install, into one folder, with SHA256SUMS. Run it
+           where the internet is reachable.
   push     Check a saved folder's checksums and load every image into
            REGISTRY, keeping names and tags. Run it inside the gap.
 
@@ -218,6 +226,34 @@ fetch_chart() {
     chart_file="$(find "$folder" -maxdepth 1 -name '*.tgz' | head -n 1)"
     [ -n "$chart_file" ] || die "no chart was written to $folder"
     printf '%s\n' "$chart_file"
+}
+
+# diagnose.sh, downloaded to <file> from DIAGNOSE_URL. A bundle without it
+# still installs, so failing is said, and save goes on; an answer that is no
+# script, such as a proxy's sign-in page, is not kept.
+save_diagnose() {
+    local file="$1" first=""
+
+    log "Downloading diagnose.sh, which checks the install, from ${DIAGNOSE_URL}."
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL "$DIAGNOSE_URL" -o "$file" || true
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O "$file" "$DIAGNOSE_URL" || true
+    fi
+
+    if [ -f "$file" ]; then
+        IFS= read -r first <"$file" || true
+    fi
+    case "$first" in
+        '#!'*)
+            chmod +x "$file"
+            return 0
+            ;;
+    esac
+    rm -f "$file"
+    log "Could not download diagnose.sh from ${DIAGNOSE_URL}, so the bundle has none."
+    log "Once OneUptime runs inside the gap, it serves its own at /install/diagnose."
+    return 1
 }
 
 # Every image the chart runs at this release and edition, with the user's
@@ -403,6 +439,11 @@ cmd_save() {
         printf '%s %s\n' "$file" "$reference" >>"$output/images.txt"
     done <<<"$images"
 
+    local diagnose="no"
+    if save_diagnose "$output/diagnose.sh"; then
+        diagnose="yes"
+    fi
+
     {
         printf 'VERSION=%s\n' "$VERSION"
         printf 'EDITION=%s\n' "$EDITION"
@@ -421,6 +462,10 @@ cmd_save() {
     log "Saved ${total} images and the chart in ${output}/ ($(du -sh "$output" | cut -f1))."
     log "Carry the whole folder across, then run:"
     log "  bash air-gap.sh push --bundle ${output} --registry registry.example.com"
+    if [ "$diagnose" = "yes" ]; then
+        log "Once the chart runs, check the install with:"
+        log "  bash ${output}/diagnose.sh --namespace <namespace>"
+    fi
     if [ ! -f "$output/chart/$(basename "$chart_file").prov" ]; then
         log "This chart has no signature file, so helm verify cannot check it."
     fi
