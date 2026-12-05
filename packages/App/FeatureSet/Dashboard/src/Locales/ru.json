@@ -69138,5 +69138,10 @@
   "Reasons": "Reasons",
   "Slack App Health": "Slack App Health",
   "Warn Count": "Warn Count",
-  "Worst Finding": "Worst Finding"
+  "Worst Finding": "Worst Finding",
+  "Last Requeued At": "Last Requeued At",
+  "Queued again": "Queued again",
+  "Requeue Count": "Requeue Count",
+  "This run's job in OneUptime's queue was lost {{count}} times before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again each time, the last at {{time}}.": "This run's job in OneUptime's queue was lost {{count}} times before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again each time, the last at {{time}}.",
+  "This run's job in OneUptime's queue was lost {{count}} times before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again each time, the last at {{time}}._one": "This run's job in OneUptime's queue was lost before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again at {{time}}."
 }

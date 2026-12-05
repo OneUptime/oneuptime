@@ -1338,6 +1338,8 @@ import { AddInstanceChangeEvent1809210010000 } from "./1809210010000-AddInstance
 import { AddLastMigratedVersionToGlobalConfig1809254000000 } from "./1809254000000-AddLastMigratedVersionToGlobalConfig";
 import { AddInstanceEncryptionKeyCheck1809260000000 } from "./1809260000000-AddInstanceEncryptionKeyCheck";
 import { AddEncryptionSecretRotation1809260010000 } from "./1809260010000-AddEncryptionSecretRotation";
+import { AddRunbookExecutionRequeues1809301000000 } from "./1809301000000-AddRunbookExecutionRequeues";
+import { AddRunbookExecutionScheduledIndex1809301010000 } from "./1809301010000-AddRunbookExecutionScheduledIndex";
 import { AddProjectSenderSendingHealth1809311000000 } from "./1809311000000-AddProjectSenderSendingHealth";
 import { AddWorkspaceBrokenState1809311010000 } from "./1809311010000-AddWorkspaceBrokenState";
 import { AddCustomChannelDeliveryHealth1809311020000 } from "./1809311020000-AddCustomChannelDeliveryHealth";
@@ -2687,6 +2689,8 @@ export default [
   AddLastMigratedVersionToGlobalConfig1809254000000,
   AddInstanceEncryptionKeyCheck1809260000000,
   AddEncryptionSecretRotation1809260010000,
+  AddRunbookExecutionRequeues1809301000000,
+  AddRunbookExecutionScheduledIndex1809301010000,
   AddProjectSenderSendingHealth1809311000000,
   AddWorkspaceBrokenState1809311010000,
   AddCustomChannelDeliveryHealth1809311020000,
