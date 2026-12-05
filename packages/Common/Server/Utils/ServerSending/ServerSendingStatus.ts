@@ -17,6 +17,9 @@ import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import { ProbeConnectionStatus } from "../../../Models/DatabaseModels/Probe";
 import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
+import ServerCredentialsCheck, {
+  ServerCredentialsCheckOutcome,
+} from "../../../Types/ServerSending/ServerCredentialsCheck";
 import ServerSendingStatusUtil, {
   SERVER_EXTENDED_SENDING_CHANNELS,
   SERVER_SENDING_CHANNELS,
@@ -59,6 +62,8 @@ import ServerSendingStatusUtil, {
  *
  *   - the senders, through ServerSendingOutcomes, which the Notification
  *     service points at recordOutcome when it starts;
+ *   - the daily check of the server's credentials, which sends nothing
+ *     (recordCredentialsCheck, #12949);
  *   - GlobalConfigService, which starts a channel again at untested when its
  *     settings are saved (forgetChannels).
  *
@@ -89,6 +94,24 @@ export interface ServerExtendedChannelHealthStatus {
   failingSince: string | null;
   lastFailure: string | null;
   setUpProblem: string | null;
+  /*
+   * When the credentials were last checked, without sending (#12949); why
+   * that check could not tell, when it could not; and failing because
+   * they were refused then.
+   */
+  credentialsCheckedAt?: string | null | undefined;
+  credentialsUnchecked?: string | null | undefined;
+  isCredentialsRefused?: boolean | undefined;
+}
+
+// One channel a check of the credentials speaks for, and the settings it checked.
+export interface ServerCredentialsCheckedChannel {
+  channel: ServerSendingHealthChannel;
+  /*
+   * The fingerprint of the settings that were checked, for email, SMS and
+   * calls (ServerSendingSettings): null for a channel without one.
+   */
+  fingerprint: string | null;
 }
 
 interface CachedHealth {
@@ -202,18 +225,30 @@ export default class ServerSendingStatus {
     // Its sends refused, or the messages they sent not delivered (#12936).
     const failure: ServerChannelFailure =
       ServerSendingStatusUtil.getFailure(entry);
+    const state: ServerSendingState = ServerSendingStatusUtil.getState({
+      isSetUp: !setUpProblem,
+      entry,
+    });
 
     return {
       channel,
-      state: ServerSendingStatusUtil.getState({
-        isSetUp: !setUpProblem,
-        entry,
-      }),
+      state: state,
       hasWorked: Boolean(entry.lastSucceededAt),
       lastWorkedAt: entry.lastSucceededAt,
       failingSince: failure.failingSince,
       lastFailure: failure.lastFailure,
       setUpProblem,
+      // What the last check of the credentials found (#12949).
+      credentialsCheckedAt: setUpProblem
+        ? null
+        : entry.credentialsCheckedAt || null,
+      credentialsUnchecked:
+        setUpProblem || ServerCredentialsCheck.isRefused(entry)
+          ? null
+          : entry.credentialsUnchecked || null,
+      isCredentialsRefused:
+        state === ServerSendingState.Failing &&
+        Boolean(failure.isCredentialsRefused),
     };
   }
 
@@ -567,6 +602,54 @@ export default class ServerSendingStatus {
     );
 
     await ServerSendingStatus.writeHealth(health, fresh.fingerprints);
+  }
+
+  /*
+   * Writes down what a check of the credentials found (#12949,
+   * ServerCredentialsCheck), on each channel it speaks for - SMS and calls
+   * share their Twilio account - read fresh, as recordOutcome writes a
+   * send's. Not on a channel whose settings changed while the check ran
+   * (its fingerprint): it says nothing of the new ones, which the next
+   * check asks about.
+   */
+  @CaptureSpan()
+  public static async recordCredentialsCheck(data: {
+    channels: Array<ServerCredentialsCheckedChannel>;
+    outcome: ServerCredentialsCheckOutcome;
+    now?: Date | undefined;
+  }): Promise<void> {
+    const now: Date = data.now || new Date();
+    const fresh: CachedHealth =
+      await ServerSendingStatus.readHealthFromDatabase();
+    const health: ServerSendingHealth = { ...fresh.health };
+    let isWritten: boolean = false;
+
+    for (const checked of data.channels) {
+      const fingerprints: ServerSendingSettingsFingerprints | null =
+        fresh.fingerprints[checked.channel] || null;
+
+      if ((fingerprints?.current || null) !== checked.fingerprint) {
+        continue;
+      }
+
+      health[checked.channel] = ServerSendingStatusUtil.withSettingsFingerprint(
+        ServerCredentialsCheck.withChecked(
+          ServerSendingStatusUtil.getCurrentEntry(
+            fresh.health,
+            checked.channel,
+            fingerprints,
+          ),
+          data.outcome,
+          now,
+        ),
+        fingerprints,
+      );
+      isWritten = true;
+    }
+
+    if (isWritten) {
+      await ServerSendingStatus.writeHealth(health, fresh.fingerprints);
+    }
   }
 
   /*

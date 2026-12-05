@@ -16,6 +16,7 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
+  INSTALLATION_HEALTH_MESSAGING_CHANNEL_CREDENTIALS_REFUSED_WORDS,
   INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_PROCESS_CONFIG_WORDS,
@@ -230,6 +231,18 @@ function healthyFacts(
       },
     ],
     ownChecks: { alertsLateSince: null, capacityLateSince: null },
+    // Twilio's callbacks: none refused, and none waited for (#12940).
+    twilioCallbacks: {
+      kinds: [],
+      unanswered: {
+        sms: 0,
+        calls: 0,
+        newestUnansweredAt: null,
+        newestAnsweredAt: null,
+      },
+      isOnCallCallsInUse: false,
+      readAt: EARLIER,
+    },
     // Every process read, and none restarting (#12763).
     processes: {
       checkedAt: EARLIER,
@@ -1665,6 +1678,31 @@ describe("a failing channel says why, and one that pages people is to fix", () =
     );
     expect(finding.sentence).toBe(
       "Failing: SMS or calls sent since 2026-11-10 09:30 UTC were not delivered. Twilio said: Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require.",
+    );
+  });
+
+  test("SMS whose Twilio account was refused when the credentials were checked: to fix, and says when they were checked (#12949)", () => {
+    const CHECKED: string = "2026-11-11T07:00:00.000Z";
+    const REFUSED: string =
+      "Twilio error 20003: Twilio did not accept the account's credentials.";
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          sms: failing(ServerSendingChannel.SMS, REFUSED, {
+            credentialsCheckedAt: CHECKED,
+            isCredentialsRefused: true,
+          }),
+        }),
+      }),
+    );
+
+    expect(finding.id).toBe("setup-sms-and-calls");
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
+    expect(finding.words).toBe(
+      INSTALLATION_HEALTH_SETUP_REASON_WORDS.credentialsRefused,
+    );
+    expect(finding.sentence).toBe(
+      `Failing: Twilio refused this server's credentials when they were checked on 2026-11-11 07:00 UTC. Twilio said: ${REFUSED}`,
     );
   });
 
@@ -3985,6 +4023,62 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
           addressProof: null,
           checkedAt: EARLIER,
         },
+      );
+
+      expect(
+        InstallationHealthUtil.parseAnswer(JSON.parse(JSON.stringify(answer))),
+      ).toEqual(answer);
+    });
+
+    test("a messaging channel whose credentials were refused when they were checked says when, in the reader's zone (#12949)", () => {
+      const CHECKED: string = "2026-11-11T07:00:00.000Z";
+      const facts: InstallationHealthFacts = healthyFacts({
+        extendedSendingChannels: [
+          {
+            channel: "telegram",
+            state: ServerSendingState.Failing,
+            lastFailure:
+              "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
+            failingSince: EARLIER,
+            isCredentialsRefused: true,
+            credentialsCheckedAt: CHECKED,
+          },
+        ],
+      });
+      const finding: InstallationHealthFinding = only(facts);
+
+      expect(finding.words).toBe(
+        INSTALLATION_HEALTH_MESSAGING_CHANNEL_CREDENTIALS_REFUSED_WORDS,
+      );
+      expect(finding.times).toEqual({ checkedAt: CHECKED });
+      expect(finding.sentence).toBe(
+        "Telegram refused this server's credentials when they were checked on 2026-11-11 07:00 UTC: Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
+      );
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+
+      // A time that is none: since when it fails, as before.
+      const older: InstallationHealthFinding = only(
+        healthyFacts({
+          extendedSendingChannels: [
+            {
+              channel: "telegram",
+              state: ServerSendingState.Failing,
+              lastFailure: "Unauthorized",
+              failingSince: EARLIER,
+              isCredentialsRefused: true,
+              credentialsCheckedAt: "not a time",
+            },
+          ],
+        }),
+      );
+
+      expect(older.words).toBe(
+        INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
+      );
+
+      // And it survives the trip to the doctor and back.
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        { facts: facts, addressProof: null, checkedAt: EARLIER },
       );
 
       expect(

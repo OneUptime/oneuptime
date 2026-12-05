@@ -11,6 +11,7 @@ up-to-date list see [`values.yaml`](../values.yaml).
 | Parameter          | Description                                                                                     | Default         | Change |
 |--------------------|-------------------------------------------------------------------------------------------------|-----------------|:------:|
 | `global.storageClass` | Storage class used for all persistent volumes.                                               | `nil`           | 🚨 |
+| `global.storageClassCheck` | When no storage class is named for the databases' volumes, `helm install` lists the cluster's StorageClasses and warns when none is the default, as the volumes would wait for one. Set `false` when you may act in one namespace alone: Kubernetes refuses that list, and the install fails. See [Pick a storage class](installation.md#2-pick-a-storage-class-if-your-cluster-has-no-default). | `true` |    |
 | `host`             | Primary hostname served by OneUptime (used for routing and certificates): a domain name or an IP address, with `:port` when people open it on one. An IPv6 address goes in brackets, and in a values file in quotes too: `host: "[2001:db8::1]"`, or `"[2001:db8::1]:8080"`. The chart refuses a host OneUptime cannot be opened at, with the value to set: an IPv6 address without brackets, a web address instead of the address alone, a port that is not a number from 1 to 65535, or a name with a character no domain name has, such as `oneuptime,example.com`. See [Serve OneUptime on another port](installation.md#serve-oneuptime-on-another-port). | `localhost`     | 🚨 |
 | `httpProtocol`     | Set to `https` when people reach OneUptime over HTTPS (TLS at the chart's nginx or at a proxy in front of it), otherwise `http`. See [HTTPS](#https). | `http`          | 🚨 |
 | `ssl.provision`    | Auto-provision a Let's Encrypt certificate for the primary host (needs public ports 80 & 443).  | `false`         |    |
@@ -294,9 +295,10 @@ gitops: argocd
     made from then on. It deletes no pod and no claim, and no StatefulSet
     whose template stays the same.
 
-The Jobs run the chart's `kubectl` image (`image.overrides.kubectl` replaces
-it). The keys Job runs as a ServiceAccount whose Role reads and patches only
-these Secrets, by name. Kubernetes cannot limit creating to names, so it may
+The Jobs run the chart's `kubectl` image, the release's Runner image, which
+carries a pinned kubectl (`image.overrides.kubectl` replaces it). The keys Job
+runs as a ServiceAccount whose Role reads and patches only these Secrets, by
+name. Kubernetes cannot limit creating to names, so it may
 also create Secrets in their namespace. The storage Job's Role reads only the
 release's database StatefulSets, their claims and the operators' databases,
 by name, and deletes and patches only those StatefulSets and claims. Argo CD
@@ -813,7 +815,7 @@ visits load them from the gateway, also while the app restarts. They have a
 
 | Parameter             | Description                                                                              | Default              |
 |-----------------------|------------------------------------------------------------------------------------------|----------------------|
-| `global.imageRegistry` | One registry for every image the chart runs, such as the registry an air-gapped install mirrors into (`registry.example.com`, or with a path). OneUptime's images come from `<imageRegistry>/<image.repository>/<name>` in place of `image.registry`, and the bundled PostgreSQL, ClickHouse, Valkey, PgBouncer, vLLM and kubectl images from `<imageRegistry>/<their repository>`, so mirror them under the same names and tags. A repository that already names a registry, `image.overrides` and `global.azure.images` are used as written; the KEDA, CloudNativePG and Altinity operator subcharts take their registry from their own values. | `""` |
+| `global.imageRegistry` | One registry for every image the chart runs, such as the registry an air-gapped install mirrors into (`registry.example.com`, or with a path). OneUptime's images (the Runner's among them, which the chart's kubectl Jobs also run) come from `<imageRegistry>/<image.repository>/<name>` in place of `image.registry`, and the bundled PostgreSQL, ClickHouse, Valkey, PgBouncer and vLLM images from `<imageRegistry>/<their repository>`, so mirror them under the same names and tags. A repository that already names a registry, `image.overrides` and `global.azure.images` are used as written; the KEDA, CloudNativePG and Altinity operator subcharts take their registry from their own values. | `""` |
 | `image.registry`      | Docker image registry for OneUptime's own images, when `global.imageRegistry` is empty.   | `docker.io`          |
 | `image.repository`    | Docker image repository.                                                                 | `oneuptime`          |
 | `image.tag`           | Docker image tag. Pin this in production (see [Production checklist](production-checklist.md)). | `release`     |
@@ -950,7 +952,8 @@ Configured per probe under `probes.<key>`.
 Synthetic executions always run in short-lived processes and browser workers.
 The image's default root Probe supervisor additionally assigns each execution a
 unique, low-privilege UID. An explicit non-root Probe override remains supported,
-but workers then share the Probe UID and lose that extra UID boundary. The stock
+but workers then share the Probe UID and lose that extra UID boundary;
+`platform.preset` runs the Probe that way (see [Pod Security](#pod-security)). The stock
 `RuntimeDefault` seccomp profile keeps the chart portable but blocks the
 user-namespace calls both browsers' additional OS sandbox layer requires:
 Chromium's sandbox must then stay disabled, and Firefox falls back to its
@@ -1039,14 +1042,18 @@ every boot.
 
 ## Security & scheduling
 
-Refer to the Kubernetes documentation for these. This chart depends on other
-Bitnami charts — you will need to set the security context for those as well.
+On a cluster that enforces Pod Security, set `platform.preset` (see
+[Pod Security](#pod-security) below). The contexts below are the Kubernetes
+`securityContext` of every pod and container the chart runs, and a service's own
+`podSecurityContext` or `containerSecurityContext` replaces the chart-wide one.
 
 | Parameter                  | Description                | Default |
 |----------------------------|----------------------------|---------|
+| `platform.preset`          | `restricted`, `openshift` or `gke-autopilot`: runs every pod under Pod Security `restricted`, OpenShift's `restricted-v2` SCC or GKE Autopilot. Empty runs the pods as before. | `""` |
 | `podSecurityContext`       | Pod security context.      | `{}`    |
 | `containerSecurityContext` | Container security context.| `{}`    |
-| `probeContainerSecurityContext` | Probe-only container security defaults, merged beneath chart-wide and per-probe overrides. Keeps the root supervisor able to drop worker UIDs while applying `allowPrivilegeEscalation: false`, reduced capabilities, and `RuntimeDefault` seccomp. | see `values.yaml` |
+| `probeContainerSecurityContext` | Probe-only container security defaults, merged beneath chart-wide and per-probe overrides. Keeps the root supervisor able to drop worker UIDs while applying `allowPrivilegeEscalation: false`, reduced capabilities, and `RuntimeDefault` seccomp. Not used under `platform.preset`. | see `values.yaml` |
+| `probes.<key>.serviceAccountName` | The service account a probe's pods run as. Empty: the namespace's default. | `""` |
 | `nodeSelector`             | Node selector.             | `{}`    |
 | `tolerations`              | Tolerations.               | `[]`    |
 | `affinity`                 | Affinity.                  | `{}`    |
@@ -1059,6 +1066,164 @@ Bitnami charts — you will need to set the security context for those as well.
 `pgbouncer.topologySpreadConstraints` too, but like its `affinity`, `tolerations`
 and `nodeSelector` it never inherits the chart-wide value. A service's value
 replaces the chart-wide one; the two are not merged.
+
+### Pod Security
+
+A namespace that enforces Pod Security `restricted` refuses every pod the chart
+runs by default: none runs as a user other than root with a seccomp profile.
+`baseline`, the level many platforms apply by default, refuses the probe, which
+adds the `NET_RAW` capability for ping. Kubernetes then creates no pod, and the
+only trace is a `FailedCreate` event on the ReplicaSet. When the install's notes
+find such a namespace, they say so.
+
+`platform.preset` gives every pod the chart renders the fields those levels ask
+for: the services, the datastores, the init containers, the hook Jobs, the
+CronJobs and the `helm test` pod.
+
+| Preset          | What it does |
+|-----------------|--------------|
+| `restricted`    | Pod Security `restricted`. Each pod runs as the user its image's own processes run as, never root, with the `RuntimeDefault` seccomp profile, no privilege escalation and every capability dropped. |
+| `openshift`     | The same, but each pod's user, group and `fsGroup` are left to OpenShift's `restricted-v2` SCC, which assigns them from the namespace's range. |
+| `gke-autopilot` | The same as `restricted`. GKE Autopilot accepts it. |
+
+```bash
+kubectl label namespace oneuptime pod-security.kubernetes.io/enforce=restricted
+helm upgrade --install oneuptime oneuptime/oneuptime --namespace oneuptime \
+  --values values.yaml --set platform.preset=restricted
+```
+
+Under `restricted` and `gke-autopilot` the pods run as these users, the ones the
+images run their own processes as, so the data volumes keep working with the
+files they already have:
+
+| Pods | User and group |
+|------|----------------|
+| OneUptime's services, the probe, the migrate Job, the `helm test` pod | `1000` (`node`) |
+| The chart's kubectl Jobs (the Runner image, or `image.overrides.kubectl`) | `1000` (`node`) |
+| nginx | `101` |
+| PostgreSQL | `999` (`70` for an `alpine` image) |
+| ClickHouse and ClickHouse Keeper | `101` |
+| Valkey | `999`, group `1000` (`999` for a Debian image) |
+| PgBouncer | `70` |
+| ClamAV | `100`, group `101` |
+
+The datastores also get `fsGroupChangePolicy: OnRootMismatch`: the first start
+after you turn a preset on gives their volume to that group, and later starts do
+not walk it again. A context you set is laid over the preset's, key by key, and
+wins: for example `postgresql.primary.podSecurityContext.runAsUser` for an image
+of your own.
+
+What changes under a preset:
+
+- **The probe** runs as user `1000`, without the capabilities its root
+  supervisor adds (`probeContainerSecurityContext` is not used). Its synthetic
+  workers then share its user, and ping uses unprivileged ICMP sockets, which
+  the pod's `net.ipv4.ping_group_range` sysctl opens to it (a safe sysctl, which
+  every level allows). Where ICMP still fails, the Admin Dashboard's
+  OneUptime Health shows that the probe cannot ping.
+- **The global Runner** runs each step as the Runner's own user: switching users
+  needs the `SETUID` and `SETGID` capabilities. The Runner's log says so.
+- **ClamAV** starts with its image's entrypoint for a user other than root,
+  `/init-unprivileged`.
+- **What it cannot run is refused** when the chart renders, with what to set
+  instead: `nginx.sysctlTuning` (a privileged init container), vLLM without a
+  `vllm.podSecurityContext` (its image runs as root) and `cronJobs.e2e`.
+
+**With `highAvailability`.** The operators it installs bring their own security
+contexts. KEDA's and CloudNativePG's meet `restricted`. Altinity's ClickHouse
+operator runs as its image's user, `nobody`, which Kubernetes cannot check by
+name, so under `restricted` the chart asks for these values:
+
+```yaml
+altinity-clickhouse-operator:
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    seccompProfile:
+      type: RuntimeDefault
+  operator:
+    containerSecurityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
+  metrics:
+    containerSecurityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
+  crdHook:
+    containerSecurityContext:
+      runAsNonRoot: true
+      runAsUser: 65534
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
+      seccompProfile:
+        type: RuntimeDefault
+```
+
+Under `openshift`, CloudNativePG's operator asks for user `10001`, which
+`restricted-v2` refuses; the chart asks you to leave the user to OpenShift:
+
+```yaml
+cloudnative-pg:
+  containerSecurityContext:
+    runAsUser: null
+    runAsGroup: null
+```
+
+**Keeping the probe's root supervisor on OpenShift.** The root supervisor gives
+each synthetic execution a user of its own. To keep it under
+`platform.preset: openshift`, give the probe a service account with an SCC that
+allows root and those capabilities, and nothing else:
+
+```yaml
+apiVersion: security.openshift.io/v1
+kind: SecurityContextConstraints
+metadata:
+  name: oneuptime-probe
+allowPrivilegedContainer: false
+allowPrivilegeEscalation: false
+allowHostDirVolumePlugin: false
+allowHostIPC: false
+allowHostNetwork: false
+allowHostPID: false
+allowHostPorts: false
+readOnlyRootFilesystem: false
+requiredDropCapabilities: ["ALL"]
+allowedCapabilities: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_RAW", "SETGID", "SETUID"]
+runAsUser:
+  type: RunAsAny
+seLinuxContext:
+  type: MustRunAs
+fsGroup:
+  type: RunAsAny
+supplementalGroups:
+  type: RunAsAny
+seccompProfiles: ["runtime/default"]
+volumes: ["configMap", "csi", "downwardAPI", "emptyDir", "ephemeral", "persistentVolumeClaim", "projected", "secret"]
+```
+
+```bash
+oc apply -f oneuptime-probe-scc.yaml
+oc create serviceaccount oneuptime-probe --namespace oneuptime
+oc adm policy add-scc-to-user oneuptime-probe --serviceaccount oneuptime-probe --namespace oneuptime
+```
+
+```yaml
+platform:
+  preset: openshift
+probes:
+  one:
+    serviceAccountName: oneuptime-probe
+    podSecurityContext:
+      runAsNonRoot: false
+      runAsUser: 0
+    containerSecurityContext:
+      capabilities:
+        add: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_RAW", "SETGID", "SETUID"]
+```
 
 ### Spreading replicas across nodes
 
@@ -1180,7 +1345,7 @@ Keeper) and the `cronJobs.cleanup` jobs deliberately do not take these. The
 databases are servers rather than clients, already expose their TLS and tuning
 settings as first-class values, and have operator-managed twins whose pods come
 from a CR rather than from these templates — so the setting would apply to only
-half of an install. The cleanup jobs run `bitnami/kubectl` against the
+half of an install. The cleanup jobs run kubectl against the
 in-cluster API server, which is trusted through the ServiceAccount CA.
 
 ### Example: trust an internal CA

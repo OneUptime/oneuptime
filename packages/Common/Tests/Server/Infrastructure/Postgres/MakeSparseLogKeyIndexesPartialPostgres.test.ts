@@ -711,14 +711,19 @@ describePostgres(
         }
       });
 
-      test("a row written adds an entry to the index of every key, set or not: 27 for a page sent, 26 more as its status moves, 18 for an email", async () => {
+      test("a row written adds an entry to the index of every key, set or not: 27 for a page sent, 26 more as its status moves, 19 for an email", async () => {
         onMain = await measure(WRITTEN_ON_MAIN, PAGE_ON_MAIN);
 
         // The page sent also joins the index of the pages still Sending.
         expect(onMain.page).toEqual({ sent: 27, statusMoved: 26 });
-        expect(onMain.written.get("EmailLog")).toBe(18);
+        /*
+         * An email's 19 include its "createdAt" B-tree, which the daily
+         * purge by age reads since #12736 in place of a BRIN index, which
+         * held no entry a row.
+         */
+        expect(onMain.written.get("EmailLog")).toBe(19);
         expect(onMain.held.get("UserOnCallLogTimeline")).toBe(26);
-        expect(onMain.held.get("EmailLog")).toBe(18);
+        expect(onMain.held.get("EmailLog")).toBe(19);
       });
 
       test("the database's own statement for each key reads its full index", async () => {
@@ -815,7 +820,7 @@ describePostgres(
     });
 
     describe("with the migration", () => {
-      test("a row written adds an entry only to the indexes of the keys it sets: 12 for a page sent, 11 more as its status moves, 5 for an email", async () => {
+      test("a row written adds an entry only to the indexes of the keys it sets: 12 for a page sent, 11 more as its status moves, 6 for an email", async () => {
         const withMigration: Measured = await measure(
           WRITTEN_WITH_MIGRATION,
           PAGE_WITH_MIGRATION,
@@ -837,9 +842,10 @@ describePostgres(
         }
 
         expect(withMigration.page).toEqual({ sent: 12, statusMoved: 11 });
-        expect(withMigration.written.get("EmailLog")).toBe(5);
+        // Its "createdAt" B-tree among them (#12736).
+        expect(withMigration.written.get("EmailLog")).toBe(6);
         expect(withMigration.held.get("UserOnCallLogTimeline")).toBe(11);
-        expect(withMigration.held.get("EmailLog")).toBe(5);
+        expect(withMigration.held.get("EmailLog")).toBe(6);
       });
 
       test("the database's own statement for each key reads its partial index, never the whole table", async () => {

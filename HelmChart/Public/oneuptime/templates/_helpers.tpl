@@ -3991,6 +3991,9 @@ project's owners about its custom domains' certificates (#12983).
 - name: CLICKHOUSE_IS_HOST_HTTPS
   {{- if or $chAltinity.enabled $.Values.clickhouse.enabled }}
   value: {{ false | squote }}
+  {{- else if (($.Values.externalClickhouse.tls).enabled) }}
+  {{- /* TLS to ClickHouse is HTTPS: with isHostHttps false, a CA went over plain HTTP, unused (#12856). */}}
+  value: {{ true | squote }}
   {{- else }}
   value: {{ $.Values.externalClickhouse.isHostHttps | squote }}
   {{- end }}
@@ -4117,6 +4120,8 @@ project's owners about its custom domains' certificates (#12983).
 # do nothing here.
 {{- else }}
 {{- if $.Values.externalClickhouse.tls.enabled }}
+{{- /* TLS with no CA too, and the CA, certificate and key from a Secret of yours (#12856, _datastore-tls.tpl). */}}
+{{ include "oneuptime.datastoreTls.env" (dict "Prefix" "CLICKHOUSE_TLS" "Material" (include "oneuptime.externalClickhouse.tlsMaterial" $ | fromYaml)) }}
 
 {{- if $.Values.externalClickhouse.tls.ca }}
 - name: CLICKHOUSE_TLS_CA
@@ -4200,6 +4205,8 @@ project's owners about its custom domains' certificates (#12983).
 ## CACHE TLS BLOCK -- only an external cache can carry certificates.
 {{- if not $valkey.enabled }}
 {{- if $externalValkey.tls.enabled }}
+{{- /* TLS with no CA too, and the CA, certificate and key from a Secret of yours (#12856, _datastore-tls.tpl). */}}
+{{ include "oneuptime.datastoreTls.env" (dict "Prefix" (printf "%s_TLS" $name) "Material" (include "oneuptime.externalValkey.tlsMaterial" $ | fromYaml)) }}
 
 {{- if $externalValkey.tls.ca }}
 - name: {{ $name }}_TLS_CA
@@ -4493,6 +4500,10 @@ project's owners about its custom domains' certificates (#12983).
 # SSL env below so it can talk TLS straight to a managed backend.)
 {{- else }}
 {{- if $.Values.externalPostgres.ssl.enabled }}
+{{- /* TLS with no CA too, the CA, certificate and key from a Secret of yours, and whether the certificate is checked (#12856, _datastore-tls.tpl). */}}
+{{ include "oneuptime.datastoreTls.env" (dict "Prefix" "DATABASE_SSL" "Material" (include "oneuptime.externalPostgres.tlsMaterial" $ | fromYaml)) }}
+- name: DATABASE_SSL_REJECT_UNAUTHORIZED
+  value: {{ include "oneuptime.externalPostgres.sslVerify" $ | quote }}
 
 {{- if $.Values.externalPostgres.ssl.ca }}
 - name: DATABASE_SSL_CA
@@ -5091,13 +5102,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- if $.PodSecurityContext }}
-      securityContext:
-        {{- toYaml $.PodSecurityContext | nindent 8 }}
-      {{- else if $.Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
-      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.PodSecurityContext "User" "node" "Indent" 6) }}
       {{- if $.hostAliases }}
       hostAliases:
         {{- toYaml $.hostAliases | nindent 8 }}
@@ -5129,13 +5134,7 @@ spec:
         - image: {{ include "oneuptime.image" (dict "Values" .Values "ServiceName" $.ServiceName) }}
         {{- end}}
           name: {{ printf "%s-%s" $.Release.Name $.ServiceName  }}
-          {{- if $.ContainerSecurityContext }}
-          securityContext:
-            {{- toYaml $.ContainerSecurityContext | nindent 12 }}
-          {{- else if $.Values.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
-          {{- end }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.ContainerSecurityContext "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             {{- include "oneuptime.env.common" . | nindent 12 }}
@@ -6148,6 +6147,7 @@ spec:
     spec:
       serviceAccountName: {{ $name }}
       restartPolicy: Never
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $root.Values "User" "kubectl" "Indent" 6) }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" (dict) | nindent 8 }}
       {{- if $root.Values.imagePullSecrets }}
@@ -6156,8 +6156,11 @@ spec:
       {{- end }}
       containers:
         - name: apply
-          image: {{ include "oneuptime.imageReference" (dict "Values" $root.Values "Key" "kubectl" "Default" "bitnami/kubectl:latest") | quote }}
+          image: {{ include "oneuptime.kubectlImage" $root | quote }}
           imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $root.Values "Indent" 10) }}
+          resources:
+            {{- include "oneuptime.kubectlResources" $root | nindent 12 }}
           command:
             - /bin/bash
             - -c

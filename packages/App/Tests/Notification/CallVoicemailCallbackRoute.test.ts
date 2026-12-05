@@ -23,7 +23,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import type { Mock } from "jest-mock";
+import type { Mock, SpyInstance } from "jest-mock";
 
 /*
  * POST /notification/call/amd-callback/:callLogId/:token - WHO ANSWERED AN
@@ -217,7 +217,10 @@ import CallLogService from "Common/Server/Services/CallLogService";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import ProjectCallSMSConfigService from "Common/Server/Services/ProjectCallSMSConfigService";
 import UserOnCallLogTimelineService from "Common/Server/Services/UserOnCallLogTimelineService";
-import TwilioCallbackRefusalLog from "Common/Server/Utils/TwilioCallbackRefusalLog";
+import TwilioCallbackRefusalLog, {
+  TwilioCallbackKind,
+} from "Common/Server/Utils/TwilioCallbackRefusalLog";
+import TwilioCallbackHealth from "Common/Server/Utils/TwilioCallbackHealth";
 import { serverTwilioRow } from "Common/Tests/Server/TestingUtils/TwilioSignedRequests";
 import Twilio, { getExpectedTwilioSignature } from "twilio";
 import "../../FeatureSet/Notification/API/Call";
@@ -872,6 +875,61 @@ describe("the call's token and Twilio's signature lock it", () => {
 
     expectRefused(answer);
     expectNothingWritten();
+  });
+});
+
+// What Admin Health says of Twilio's callbacks (#12940).
+describe("the callback, for OneUptime Health", () => {
+  let accepted: SpyInstance<typeof TwilioCallbackHealth.recordAccepted>;
+  let refused: SpyInstance<typeof TwilioCallbackHealth.recordRefused>;
+
+  beforeEach(() => {
+    TwilioCallbackHealth.clear();
+    accepted = jest.spyOn(TwilioCallbackHealth, "recordAccepted");
+    refused = jest.spyOn(TwilioCallbackHealth, "recordRefused");
+  });
+
+  afterEach(() => {
+    accepted.mockRestore();
+    refused.mockRestore();
+    TwilioCallbackHealth.clear();
+  });
+
+  test("accepted: noted as an answering machine callback that reached this server", async () => {
+    await answeredBy("machine_end_beep");
+
+    expect(accepted).toHaveBeenCalledWith(
+      TwilioCallbackKind.CallAnsweringMachine,
+    );
+    expect(refused).not.toHaveBeenCalled();
+  });
+
+  test("refused: counted with why - never the token, an auth token or the whole account SID - and not noted as accepted", async () => {
+    await call(
+      VOICEMAIL_ROUTE,
+      twilioRequest({
+        route: "amd-callback",
+        signedWith: "an-auth-token-nobody-here-holds",
+        body: {
+          AccountSid: SERVER_ACCOUNT.accountSid,
+          CallSid: CALL_SID,
+          AnsweredBy: "machine_end_beep",
+        },
+      }),
+    );
+
+    expect(accepted).not.toHaveBeenCalled();
+    expect(refused).toHaveBeenCalledTimes(1);
+    expect(refused.mock.calls[0]![0]).toMatchObject({
+      kind: TwilioCallbackKind.CallAnsweringMachine,
+    });
+
+    const counted: string = JSON.stringify(refused.mock.calls);
+
+    expect(counted).toContain("Its X-Twilio-Signature does not match");
+    expect(counted).not.toContain(TOKEN);
+    expect(counted).not.toContain(SERVER_ACCOUNT.authToken);
+    expect(counted).not.toContain(SERVER_ACCOUNT.accountSid);
   });
 });
 
