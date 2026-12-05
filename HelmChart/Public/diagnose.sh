@@ -2284,7 +2284,7 @@ check_storage() {
 }
 
 # ---------------------------------------------------------------------------
-# 7. Logs scan (app, worker, probe)
+# 7. Logs scan (a ready pod of each component)
 # ---------------------------------------------------------------------------
 
 # As it starts, a pod waits for PostgreSQL, Valkey and ClickHouse, and its log
