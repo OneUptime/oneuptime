@@ -258,7 +258,13 @@ describe("a job added while the queue Valkey is away, against a real Valkey", ()
   afterAll(async () => {
     // Open connections would keep the Jest worker from exiting.
     await proxy.up();
-    await worker?.close();
+    /*
+     * At once, as every job has run by now. The worker's blocking connection
+     * may still be reconnecting after the second outage, and close() waits
+     * for its blocking read, which nothing answers then: beside the other
+     * Valkey suites, as CI runs them, it waited past the hook's timeout.
+     */
+    await worker?.close(true);
     await queue().obliterate({ force: true });
     await queue().close();
     await Redis.disconnect();
