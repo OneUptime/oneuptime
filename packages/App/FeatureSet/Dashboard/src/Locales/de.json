@@ -69148,17 +69148,17 @@
   "Hourly samples of how close this server is to each of its limits, for the capacity trends and forecasts.": "Stündliche Stichproben, wie nah dieser Server an jedem seiner Grenzwerte ist, für die Kapazitätstrends und -prognosen.",
   "Instance Capacity Sample": "Instanz-Kapazitätsstichprobe",
   "Instance Capacity Samples": "Instanz-Kapazitätsstichproben",
-  "Last Requeued At": "Last Requeued At",
+  "Last Requeued At": "Zuletzt erneut eingereiht am",
   "Migration Index": "Migrationsindex",
   "Migration Run": "Migrationslauf",
   "Migration Runs": "Migrationsläufe",
   "Migration Started At": "Migration gestartet am",
   "Migration Total": "Migrationen insgesamt",
-  "Queued again": "Queued again",
-  "Requeue Count": "Requeue Count",
+  "Queued again": "Erneut eingereiht",
+  "Requeue Count": "Anzahl erneuter Einreihungen",
   "Runs of the database migrations: the release, the step and the migration each is on, its heartbeat, and how it ended.": "Läufe der Datenbankmigrationen: das Release, der Schritt und die Migration, bei denen jeder Lauf steht, sein Heartbeat und wie er endete.",
   "Sampled At": "Erfasst am",
   "Syncs of ClickHouse's schema with the models: what each could not do, and whether it got through.": "Synchronisierungen des ClickHouse-Schemas mit den Modellen: was jede nicht tun konnte und ob sie durchgelaufen ist.",
-  "This run's job in OneUptime's queue was lost {{count}} times before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again each time, the last at {{time}}.": "This run's job in OneUptime's queue was lost {{count}} times before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again each time, the last at {{time}}.",
-  "This run's job in OneUptime's queue was lost {{count}} times before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again each time, the last at {{time}}._one": "This run's job in OneUptime's queue was lost before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again at {{time}}."
+  "This run's job in OneUptime's queue was lost {{count}} times before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again each time, the last at {{time}}.": "Der Job dieser Ausführung in der Warteschlange von OneUptime ging {{count}}-mal verloren, bevor ein Worker ihn übernahm, zum Beispiel weil der Server der Warteschlange neu gestartet wurde. Daher hat OneUptime die Ausführung jedes Mal erneut eingereiht, zuletzt am {{time}}.",
+  "This run's job in OneUptime's queue was lost {{count}} times before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again each time, the last at {{time}}._one": "Der Job dieser Ausführung in der Warteschlange von OneUptime ging verloren, bevor ein Worker ihn übernahm, zum Beispiel weil der Server der Warteschlange neu gestartet wurde. Daher hat OneUptime die Ausführung am {{time}} erneut eingereiht."
 }
