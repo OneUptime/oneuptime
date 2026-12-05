@@ -264,13 +264,24 @@ describe("a probe too old to make one-time codes", () => {
       CUSTOM_PROBE_PAGE.indexOf("\n## Connecting through a proxy\n"),
     );
 
-    // From the image every install command runs.
+    /*
+     * From the image every install command runs: the release of the
+     * OneUptime that serves the docs (#12960). The newest release can be
+     * newer than a self-hosted OneUptime, and the section says so.
+     */
+    expect(update).toContain("`oneuptime/probe:{{PROBE_IMAGE_TAG}}`");
     expect(update).toContain("`oneuptime/probe:release`");
-    expect(CUSTOM_PROBE_PAGE).toContain("-d oneuptime/probe:release");
-    expect(update).toContain("docker pull oneuptime/probe:release");
+    expect(CUSTOM_PROBE_PAGE).toContain(
+      "-d oneuptime/probe:{{PROBE_IMAGE_TAG}}",
+    );
+    expect(update).toContain("docker pull oneuptime/probe:{{PROBE_IMAGE_TAG}}");
     expect(update).toContain("docker compose pull oneuptime-probe");
     expect(update).toContain(
-      "kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<version>",
+      "kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{PROBE_IMAGE_TAG}}",
+    );
+    // A probe install.sh installed is updated by the update.sh it wrote.
+    expect(update).toContain(
+      "@tab install.sh\n```bash\n./oneuptime-probe/update.sh\n```",
     );
     // The names the install commands give the container and the Deployment.
     expect(CUSTOM_PROBE_PAGE).toContain("docker run --name oneuptime-probe");

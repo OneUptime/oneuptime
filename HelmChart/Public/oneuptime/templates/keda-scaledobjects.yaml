@@ -31,7 +31,7 @@ KEDA ScaledObjects for various services
      that tier.
 
      The exclusion must keep mirroring the render conditions below. It does
-     today for all five tiers: telemetryWriter and globalRunner are the ones
+     today for all six tiers: telemetryWriter and globalRunner are the ones
      whose ScaledObjects ignore disableAutoscaler, and they have no such key to
      ignore — values.schema.json pins both to `additionalProperties: false`
      without one, so setting it is a schema error, not a silent excuse. If that
@@ -44,7 +44,7 @@ KEDA ScaledObjects for various services
 {{- $orphaned = append $orphaned (printf "probes.%s.keda.enabled" $key) }}
 {{- end }}
 {{- end }}
-{{- range $service := list "app" "worker" "telemetryWriter" "ingest" "globalRunner" }}
+{{- range $service := list "app" "worker" "criticalWorker" "telemetryWriter" "ingest" "globalRunner" }}
 {{- $serviceValues := get $.Values $service }}
 {{- if and $serviceValues $serviceValues.keda $serviceValues.keda.enabled (not $serviceValues.disableAutoscaler) }}
 {{- $orphaned = append $orphaned (printf "%s.keda.enabled" $service) }}
@@ -112,8 +112,9 @@ KEDA ScaledObjects for various services
 {{- include "oneuptime.kedaScaledObject" $appKedaArgs }}
 {{- end }}
 
-{{/* Worker KEDA ScaledObject - scales the dedicated worker on combined queue backlog (waiting + delayed)
-     (worker + workflow + telemetry + runbook + AI investigation) plus optional CPU/memory utilization. KEDA scales
+{{/* Worker KEDA ScaledObject - scales the dedicated worker on the backlog (waiting + delayed) of the
+     queues its pods take jobs from - every queue, or every queue but the critical workers' while
+     those run (WORKER_QUEUES=-critical, #12914) - plus optional CPU/memory utilization. KEDA scales
      to the max desired replicas across all triggers. */}}
 {{- if and .Values.keda.enabled $workerEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" .Values "Tier" "worker")) (not .Values.worker.disableAutoscaler) (not .Values.deployment.disableDeployments) }}
 {{- $workerResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "worker" "Configured" .Values.worker.resources) | fromYaml }}
@@ -127,6 +128,26 @@ KEDA ScaledObjects for various services
 {{- $metricsConfig := dict "enabled" true "minReplicas" .Values.worker.keda.minReplicas "maxReplicas" .Values.worker.keda.maxReplicas "pollingInterval" .Values.worker.keda.pollingInterval "cooldownPeriod" .Values.worker.keda.cooldownPeriod "fallback" .Values.worker.keda.fallback "behavior" .Values.worker.keda.behavior "targetCPUUtilizationPercentage" .Values.worker.keda.targetCPUUtilizationPercentage "targetMemoryUtilizationPercentage" .Values.worker.keda.targetMemoryUtilizationPercentage "triggers" (list (dict "query" "oneuptime_worker_queue_size" "threshold" .Values.worker.keda.queueSizeThreshold "port" .Values.worker.ports.http)) }}
 {{- $workerKedaArgs := dict "ServiceName" "worker" "Release" .Release "Values" .Values "MetricsConfig" $metricsConfig "DisableAutoscaler" .Values.worker.disableAutoscaler }}
 {{- include "oneuptime.kedaScaledObject" $workerKedaArgs }}
+{{- end }}
+
+{{/* Critical worker KEDA ScaledObject (#12914) - scales the critical workers on their own backlog
+     (waiting + delayed): on-call paging, the probes' results, the telemetry monitors' evaluations
+     and new incidents' and alerts' follow-ups, read from their own /metrics/queue-size. Never the
+     telemetry the workers take, so a telemetry flood adds no critical worker; plus optional
+     CPU/memory utilization. */}}
+{{- $criticalWorkerEnabled := eq (include "oneuptime.criticalWorker.enabled" (dict "Values" .Values)) "true" }}
+{{- if and .Values.keda.enabled $criticalWorkerEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" .Values "Tier" "criticalWorker")) (not .Values.criticalWorker.disableAutoscaler) (not .Values.deployment.disableDeployments) }}
+{{- $criticalWorkerResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "criticalWorker" "Configured" .Values.criticalWorker.resources) | fromYaml }}
+{{- $criticalWorkerRequests := get $criticalWorkerResources "requests" | default dict }}
+{{- if and (gt (int (.Values.criticalWorker.keda.targetCPUUtilizationPercentage | default 0)) 0) (not (get $criticalWorkerRequests "cpu")) }}
+{{- fail "criticalWorker.keda.targetCPUUtilizationPercentage requires criticalWorker.resources.requests.cpu to be set" }}
+{{- end }}
+{{- if and (gt (int (.Values.criticalWorker.keda.targetMemoryUtilizationPercentage | default 0)) 0) (not (get $criticalWorkerRequests "memory")) }}
+{{- fail "criticalWorker.keda.targetMemoryUtilizationPercentage requires criticalWorker.resources.requests.memory to be set" }}
+{{- end }}
+{{- $metricsConfig := dict "enabled" true "minReplicas" .Values.criticalWorker.keda.minReplicas "maxReplicas" .Values.criticalWorker.keda.maxReplicas "pollingInterval" .Values.criticalWorker.keda.pollingInterval "cooldownPeriod" .Values.criticalWorker.keda.cooldownPeriod "fallback" .Values.criticalWorker.keda.fallback "behavior" .Values.criticalWorker.keda.behavior "targetCPUUtilizationPercentage" .Values.criticalWorker.keda.targetCPUUtilizationPercentage "targetMemoryUtilizationPercentage" .Values.criticalWorker.keda.targetMemoryUtilizationPercentage "triggers" (list (dict "query" "oneuptime_critical_worker_queue_size" "threshold" .Values.criticalWorker.keda.queueSizeThreshold "port" .Values.criticalWorker.ports.http)) }}
+{{- $criticalWorkerKedaArgs := dict "ServiceName" "critical-worker" "Release" .Release "Values" .Values "MetricsConfig" $metricsConfig "DisableAutoscaler" .Values.criticalWorker.disableAutoscaler }}
+{{- include "oneuptime.kedaScaledObject" $criticalWorkerKedaArgs }}
 {{- end }}
 
 {{/* Telemetry-writer KEDA ScaledObject — scales the writer tier on its

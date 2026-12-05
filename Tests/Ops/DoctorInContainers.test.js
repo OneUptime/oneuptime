@@ -135,7 +135,7 @@ describe("the app's own diagnosis, asked inside its container", () => {
       body: JSON.stringify({ findings: [{ level: "fix", sentence: "x" }] }),
     };
 
-    const result = await runNode(appDoctorScript(DOCTOR_PATH), {
+    const result = await runNode(appDoctorScript(), {
       PORT: String(port),
       ONEUPTIME_SECRET: KEY,
     });
@@ -162,7 +162,7 @@ describe("the app's own diagnosis, asked inside its container", () => {
   test("the answer it prints is whatever the app answered: a refusal, or a version without the endpoint", async () => {
     answer = { status: 404, body: "Not Found" };
 
-    const result = await runNode(appDoctorScript(DOCTOR_PATH), {
+    const result = await runNode(appDoctorScript(), {
       PORT: String(port),
       ONEUPTIME_SECRET: KEY,
     });
@@ -177,7 +177,7 @@ describe("the app's own diagnosis, asked inside its container", () => {
   test.each(["", "   ", "secret", "please-change-this-to-random-value"])(
     "a key the app refuses from every caller (%p) is never sent: it says so",
     async (key) => {
-      const result = await runNode(appDoctorScript(DOCTOR_PATH), {
+      const result = await runNode(appDoctorScript(), {
         PORT: String(port),
         ONEUPTIME_SECRET: key,
       });
@@ -197,12 +197,45 @@ describe("the app's own diagnosis, asked inside its container", () => {
       closed.close(resolve);
     });
 
-    const result = await runNode(appDoctorScript(DOCTOR_PATH), {
+    const result = await runNode(appDoctorScript(), {
       PORT: String(closedPort),
       ONEUPTIME_SECRET: KEY,
     });
 
     expect(appAnswerOf(ok(result.stdout))).toEqual({ error: "ECONNREFUSED" });
+  });
+
+  /*
+   * An app that takes the request and never answers - a datastore hanging,
+   * say - is given up on by a timer, not a signal on the request, which
+   * ClusterKeyGuard holds to its method, headers and redirect: the error,
+   * and the script ends. Here with its 20 seconds cut to a fifth of one.
+   */
+  test("an app that never answers: ETIMEDOUT once the wait is over, and the script ends", async () => {
+    const script = appDoctorScript();
+    const wait = "const ANSWER_TIMEOUT_MS = 20 * 1000;";
+
+    expect(script.split(wait)).toHaveLength(2);
+
+    const hanging = http.createServer(() => {});
+    await new Promise((resolve) => {
+      hanging.listen(0, "127.0.0.1", resolve);
+    });
+
+    try {
+      const result = await runNode(
+        script.replace(wait, "const ANSWER_TIMEOUT_MS = 200;"),
+        { PORT: String(hanging.address().port), ONEUPTIME_SECRET: KEY },
+      );
+
+      expect(result.code).toBe(0);
+      expect(appAnswerOf(ok(result.stdout))).toEqual({ error: "ETIMEDOUT" });
+    } finally {
+      hanging.closeAllConnections();
+      await new Promise((resolve) => {
+        hanging.close(resolve);
+      });
+    }
   });
 
   test("askTheApp runs the script with the app container's own Node.js; the command line holds no key", () => {
@@ -211,7 +244,7 @@ describe("the app's own diagnosis, asked inside its container", () => {
     const result = askTheApp((command, args, options) => {
       calls.push({ command: command, args: args, options: options });
       return ok(`some warning first\n${answerLine}`);
-    }, DOCTOR_PATH);
+    });
 
     expect(result).toEqual({ status: 200, body: "{}", json: {} });
     expect(calls).toHaveLength(1);
@@ -224,7 +257,7 @@ describe("the app's own diagnosis, asked inside its container", () => {
       "node",
       "-e",
     ]);
-    expect(calls[0].args[6]).toBe(appDoctorScript(DOCTOR_PATH));
+    expect(calls[0].args[6]).toBe(appDoctorScript());
     expect(calls[0].args[6]).toContain("process.env.ONEUPTIME_SECRET");
     expect(calls[0].options).toBeUndefined();
   });

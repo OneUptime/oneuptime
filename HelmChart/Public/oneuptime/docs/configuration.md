@@ -20,7 +20,7 @@ up-to-date list see [`values.yaml`](../values.yaml).
 | `global.clusterDomain` | Kubernetes cluster domain.                                                                   | `cluster.local` |    |
 | `nodeEnvironment`  | Node environment. Leave as `production` unless doing local development.                          | `production`    |    |
 | `logLevel`         | One of `INFO`, `WARN`, `ERROR`, `DEBUG`.                                                         | `INFO`          |    |
-| `app.logLevel`, `worker.logLevel`, `telemetryWriter.logLevel`, `ingest.logLevel`, `globalRunner.logLevel`, `probes.<name>.logLevel` | One service's own `LOG_LEVEL`, so DEBUG for the worker rolls the worker alone. Empty follows `logLevel`. To log more for a while without a rollout, raise one service's level in the Admin Dashboard instead: **OneUptime Health > Diagnostic Logs**. | `nil`           |    |
+| `app.logLevel`, `worker.logLevel`, `criticalWorker.logLevel`, `telemetryWriter.logLevel`, `ingest.logLevel`, `globalRunner.logLevel`, `probes.<name>.logLevel` | One service's own `LOG_LEVEL`, so DEBUG for the worker rolls the worker alone. Empty follows `logLevel`. To log more for a while without a rollout, raise one service's level in the Admin Dashboard instead: **OneUptime Health > Diagnostic Logs**. | `nil`           |    |
 | `logFormat`        | `text`: each line starts with its time, level and request reference. `json`: one JSON object a line. | `text`          |    |
 
 ## Application secrets
@@ -312,6 +312,18 @@ when the application is deleted, and does not count them as out of sync.
 `secrets.generateInCluster: true` makes the keys in the cluster without the
 rest of `gitops: argocd`, for `helm install`, `helm upgrade` and other tools
 that run Helm's `pre-install` and `pre-upgrade` hooks.
+
+**What the chart warns about.** `helm install` and `helm upgrade` end with the
+chart's warnings about your values (`NOTES.txt`): incoming email that is
+refused, settings that no longer reach the cache, a second way in around your
+ingress controller, autoscaling that cannot work, and more. Argo CD shows none
+of them. The chart also renders them into the ConfigMap
+`<release>-chart-findings`, the same on every render of the same values, so
+Argo CD applies it like any other resource and never sees it drift. The app
+mounts it: **Admin > OneUptime Health** lists each warning with its fix, and so
+do `POST /api/admin/health/doctor` and
+[`diagnose.sh`](troubleshooting.md). A sync that changes the warnings reaches
+the running app pods without a restart.
 
 ## The admin account
 
@@ -827,8 +839,8 @@ visits load them from the gateway, also while the app restarts. They have a
 | `podDisruptionBudget.maxUnavailable`            | Maximum pods that may be unavailable during a voluntary disruption. Integer or percentage.    | `1`     |
 | `<service>.podDisruptionBudget`                 | Per-service override of the global block. Omitted keys inherit the global value. `<service>` = app/worker/nginx/home/probes.&lt;key&gt;/pgbouncer. | `{}` (inherit) |
 | `deployment.spreadReplicasAcrossNodes`          | Give each stateless service a soft rule that puts its replicas on different nodes, so one node drain or node failure cannot take every replica down. Never blocks scheduling. Any `topologySpreadConstraints` you set replace it. See [Spreading replicas across nodes](#spreading-replicas-across-nodes). | `true` |
-| `deployment.terminationGracePeriodSeconds`      | Seconds Kubernetes gives a stateless pod to stop. Each pod that runs OneUptime's code is told this time, less its preStop sleep and 5 seconds, in `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`: its queue workers use it to finish their jobs, and it stops before Kubernetes kills it. If it gives up on a job, its last log line, `GracefulShutdown: shutdown in ...`, names the job. Set it per service with `<service>.terminationGracePeriodSeconds`; the worker, telemetry writer, probes and global runner use `90`. An `extraEnv` entry named `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS` wins. | `60` |
-| `deployment.preStopSleepSeconds`                | Seconds a pod waits before it stops, so load balancers stop sending it requests first. Set it per service with `<service>.preStopSleepSeconds`; `0` turns the wait off. The worker and the probes do not wait. | `10` |
+| `deployment.terminationGracePeriodSeconds`      | Seconds Kubernetes gives a stateless pod to stop. Each pod that runs OneUptime's code is told this time, less its preStop sleep and 5 seconds, in `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`: its queue workers use it to finish their jobs, and it stops before Kubernetes kills it. If it gives up on a job, its last log line, `GracefulShutdown: shutdown in ...`, names the job. Set it per service with `<service>.terminationGracePeriodSeconds`; the worker, critical worker, telemetry writer, probes and global runner use `90`. An `extraEnv` entry named `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS` wins. | `60` |
+| `deployment.preStopSleepSeconds`                | Seconds a pod waits before it stops, so load balancers stop sending it requests first. Set it per service with `<service>.preStopSleepSeconds`; `0` turns the wait off. The worker, the critical worker and the probes do not wait. | `10` |
 
 ## Resources
 
@@ -849,6 +861,7 @@ server's, which no profile sizes: they keep these.
 | Global Runner | `globalRunner.resources` | 100m, 256Mi | 1Gi |
 | Migration Job | `migrate.resources` | 250m, 512Mi | 2Gi |
 | Worker, when turned on | `worker.resources` | 250m, 512Mi | 3Gi |
+| Critical worker, when it runs | `criticalWorker.resources` | 250m, 512Mi | 3Gi |
 | Telemetry writer, when turned on | `telemetryWriter.resources` | 250m, 512Mi | 3Gi |
 | Ingest, when turned on | `ingest.resources` | 250m, 512Mi | 3Gi |
 | PgBouncer, when turned on | `pgbouncer.resources` | 100m, 128Mi | 512Mi |
@@ -1041,8 +1054,8 @@ Bitnami charts — you will need to set the security context for those as well.
 | `<service>.affinity`       | Affinity for one service. Replaces the chart-wide `affinity`. | `{}` |
 | `<service>.topologySpreadConstraints` | Topology spread constraints for one service. Replaces the chart-wide list. | `[]` |
 
-`<service>` is any of `app`, `home`, `nginx`, `worker`, `globalRunner`,
-`telemetryWriter`, `probes.<name>` or `testServer`. `pgbouncer` takes
+`<service>` is any of `app`, `home`, `nginx`, `worker`, `criticalWorker`,
+`globalRunner`, `telemetryWriter`, `probes.<name>` or `testServer`. `pgbouncer` takes
 `pgbouncer.topologySpreadConstraints` too, but like its `affinity`, `tolerations`
 and `nodeSelector` it never inherits the chart-wide value. A service's value
 replaces the chart-wide one; the two are not merged.
@@ -1127,9 +1140,9 @@ to apply to just that one:
 | `<service>.extraVolumes`         | Extra pod volumes for one service. Replaces the chart-wide list.                  | `[]`    |
 | `<service>.extraVolumeMounts`    | Extra container volume mounts for one service. Replaces the chart-wide list.      | `[]`    |
 
-`<service>` is any of `app`, `worker`, `probes.<name>`, `home`,
-`telemetryWriter`, `nginx`, `pgbouncer`, `testServer`, `migrate`, `vllm` or
-`cronJobs.e2e`. The bundled global Runner (`globalRunner`) takes only its own
+`<service>` is any of `app`, `worker`, `criticalWorker`, `probes.<name>`,
+`home`, `telemetryWriter`, `nginx`, `pgbouncer`, `testServer`, `migrate`,
+`vllm` or `cronJobs.e2e`. The bundled global Runner (`globalRunner`) takes only its own
 lists, never the chart-wide ones: see [Global Runner](#global-runner).
 
 A service's list **replaces** the chart-wide one — the two are not merged. That
@@ -1145,7 +1158,11 @@ per-service instead of chart-wide when only some services should get it.
 Kubernetes — which applies the last entry for a repeated name — uses yours. Two
 names are worth not repeating: `DISABLE_QUEUE_WORKERS` is what makes a pod a
 `worker` rather than an API pod (and the reverse on `telemetryWriter`), so
-setting it chart-wide silently changes what those tiers do.
+setting it chart-wide silently changes what those tiers do. `WORKER_QUEUES`
+is another: the chart sets it on the `app`, `worker` and `criticalWorker`
+pods while the [critical worker tier](#critical-worker-tier) runs, and set
+chart-wide it replaces what each of those tiers takes, putting paging back
+on pods a telemetry flood slows.
 
 The cache variables are a trap of their own: since 13.0.0 the app reads
 `VALKEY_*` and only falls back to `REDIS_*`, so an `extraEnv` entry named
@@ -1392,6 +1409,68 @@ and no OTLP gRPC or MQTT listener, none of which anything reaches on them.
 | `worker.enabled`          | Deploy the tier. The `app` pods then stop consuming the queues (`DISABLE_QUEUE_WORKERS=true`).                                | `false`, or the scale profile's |
 | `worker.role`             | The App role of its pods (`APP_ROLE`). `worker` starts the queues' consumers alone; `all` starts every feature set, as worker pods did up to 18.3.0. | `worker` |
 | `worker.enabledFeatures`  | Comma-separated feature sets to start instead of the role's, such as `workers,workflow,runbook`.                               | `""`     |
+
+## Critical worker tier
+
+Worker pods of their own for the queues that page the on-call and open
+incidents: on-call paging and escalations (`WorkerCritical`), the probes'
+results (`MonitorIngest`), the telemetry monitors' evaluations
+(`TelemetryMonitorEvaluation`) and new incidents' and alerts' follow-ups
+(`RecordCreatedFollowUp`). While they run, the `app` and `worker` pods are
+given `WORKER_QUEUES=-critical` and leave those queues to them, so a flood of
+telemetry, which the workers take, cannot slow paging: the oldest job on those
+queues waits on the critical workers alone. Subscriber notifications stay with
+the workers.
+
+The `medium`, `large` and `petabyte` scale profiles turn the tier on. `small`,
+and an install with no profile, leave it off and run as before: every pod that
+consumes queues consumes them all. The pods run the App image in the
+`critical-worker` role (`APP_ROLE`): the critical queues' consumers alone, and
+an HTTP port for their health probes and KEDA's `/metrics/queue-size`.
+
+While `keda.enabled` is on, KEDA scales them on the backlog of the critical
+queues alone, read from their own `/metrics/queue-size`, never below two pods;
+the workers' trigger counts every queue but those. Otherwise they get an HPA
+as the workers do, with the global `autoscaling` block, or `replicaCount`
+pods. A PodDisruptionBudget keeps a node drain from taking them all at once.
+
+| Parameter                                  | Description | Default |
+|--------------------------------------------|-------------|---------|
+| `criticalWorker.enabled`                   | Run the tier. Unset follows the scale profile: on from `medium` up. `true` runs it with any profile or none, `false` keeps it off. | unset |
+| `criticalWorker.replicaCount`              | Pods while neither KEDA nor an HPA scales them. | `2` |
+| `criticalWorker.priorityClassName`         | A PriorityClass of your cluster for these pods, so that the scheduler places them, and keeps them, ahead of others when the nodes run short. | `""` |
+| `criticalWorker.logLevel`                  | `LOG_LEVEL` of these pods alone. Empty follows `logLevel`. | `nil` |
+| `criticalWorker.keda.enabled`              | Scale the tier with KEDA. Unset follows `keda.enabled` under a scale profile. | unset |
+| `criticalWorker.keda.minReplicas`, `criticalWorker.keda.maxReplicas` | The fewest and the most pods KEDA runs. | `2`, `20` |
+| `criticalWorker.keda.queueSizeThreshold`   | Jobs waiting on the critical queues per pod before KEDA adds one. | `10` |
+| `criticalWorker.podDisruptionBudget.enabled` | Keep a PodDisruptionBudget for the tier. | `true` |
+
+The chart names no PriorityClass by default: one is cluster-wide, and
+creating it takes rights over the whole cluster that an install limited to its
+namespace lacks. To schedule the critical workers ahead of OneUptime's other
+pods, which have none, create one and name it:
+
+```yaml
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: oneuptime-critical
+value: 1000
+description: OneUptime's critical workers, which page the on-call.
+```
+
+```yaml
+criticalWorker:
+  priorityClassName: oneuptime-critical
+```
+
+The tier takes the worker's telemetry and ClickHouse settings
+(`worker.telemetryConcurrency`, `worker.telemetryFanIn*`,
+`worker.clickhouse*`) and its own `resources`, `nodeSelector`, `affinity`,
+`topologySpreadConstraints`, `extraEnv` and the rest, as the worker does: see
+`values.yaml`. The same split works on any install without the chart: set
+`WORKER_QUEUES=critical` on the processes that should take those queues and
+`WORKER_QUEUES=-critical` on the others.
 
 ## Telemetry writer tier
 
@@ -1882,24 +1961,95 @@ helpAndSupport:
   gitHub: hidden
 ```
 
+## ClickHouse disk
+
+Whether the master admins are told that a ClickHouse disk is filling, and
+whether OneUptime deletes the oldest telemetry to make room, is set in Admin
+Dashboard > OneUptime Health > ClickHouse. These values set it once, when the
+server is new, so a GitOps install needs no clicks after it starts. From then
+on the page holds the settings: a value changed here later is not applied,
+and the page is where it changes. Each value is checked as the page checks
+it; one that would be refused is left out, and the server's log says why.
+See [ClickHouse Disk](https://oneuptime.com/docs/self-hosted/clickhouse-disk).
+
+| Parameter                                         | Description                                                                                      | Default |
+|---------------------------------------------------|--------------------------------------------------------------------------------------------------|---------|
+| `clickhouseCapacity.notifications.enabled`        | Email the master admins when a ClickHouse disk reaches `thresholdPercent`, again at 90%, and send an outage notification by push and SMS at 90%: `true` or `false`. | `""` (on) |
+| `clickhouseCapacity.notifications.thresholdPercent` | The share of a disk used that the first email goes out at: a whole percent from 1 to 100.    | `""` (80) |
+| `clickhouseCapacity.pruning.enabled`              | Permanently delete the oldest telemetry partitions once a disk reaches the pruning trigger: `true` or `false`. | `""` (off) |
+| `clickhouseCapacity.pruning.thresholdPercent`     | The pruning trigger: a whole percent from 1 to 100.                                              | `""` (90) |
+| `clickhouseCapacity.pruning.targetPercent`        | What pruning deletes down to: a whole percent from 1 to 100, lower than the trigger.             | `""` (80) |
+
+```yaml
+clickhouseCapacity:
+  pruning:
+    enabled: true
+    thresholdPercent: 90
+    targetPercent: 80
+```
+
+To give ClickHouse more room instead, raise `clickhouse.persistence.size` (or
+`clickhouseOperator.altinity.persistence.size`) and run `helm upgrade`: see
+[Growing a data volume](databases.md#growing-a-data-volume).
+
 ## OneUptime's own telemetry
 
 OneUptime can send its own traces, metrics and logs to a OneUptime project, or
 to any backend that takes OTLP over HTTP. Every workload that sends them (the
 app, the worker, the probes, the global Runner and the rest) gets these
-settings. See
+settings.
+[Monitor OneUptime](https://oneuptime.com/docs/self-hosted/monitor-oneuptime)
+says where to send them, lists every metric, and gives the alerts to start
+from; the notification metrics are described in
 [Notification Delivery Metrics](https://oneuptime.com/docs/self-hosted/notification-delivery-metrics).
 
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `openTelemetryExporter.endpoint` | The OTLP endpoint, such as `https://oneuptime.example.com/otlp`. OneUptime adds `/v1/traces`, `/v1/metrics` and `/v1/logs` itself. | `nil` |
-| `openTelemetryExporter.headers` | The headers it is sent with, each `name=value`, separated by `;`, or by `,` as in `OTEL_EXPORTER_OTLP_HEADERS`, such as `x-oneuptime-token=<a Server ingestion key>`. A signal is sent only with a header: one set here, or one set in `OTEL_EXPORTER_OTLP_HEADERS` or that signal's `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (with `extraEnv`), which the exporters send as well. | `nil` |
+| `openTelemetryExporter.headers` | The headers it is sent with, each `name=value`, separated by `;`, or by `,` as in `OTEL_EXPORTER_OTLP_HEADERS`, such as `x-oneuptime-token=<a Server ingestion key>`. A signal is sent only with a header: one set here, or one set in `OTEL_EXPORTER_OTLP_HEADERS` or that signal's `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (with `extraEnv`), which the exporters send as well. For a collector that asks for no header, such as an OpenTelemetry Collector, the Datadog Agent's or Prometheus's OTLP receiver, set it to `none` to send without one. | `nil` |
 | `openTelemetryExporter.existingSecret.name` | A Secret of yours that holds the headers, under `existingSecret.headersKey` (empty: `headers`), so the token they carry is not in the values Helm stores either. Takes the place of `headers`, which are otherwise kept in the Secret `<release>-integrations`, in no pod spec. | `nil` |
 | `openTelemetryExporter.metricsTemporality` | How its counters and histograms are sent: empty, the OpenTelemetry default, for running totals; `delta` for what happened since the last point, which a OneUptime project reads exactly. Sets `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`. Keep it empty for a backend that reads running totals itself, such as Prometheus. | `nil` |
 | `openTelemetryExporter.tracesSampleRatio` | The share of its own requests, jobs and cron runs whose traces are sent, from `0` to `1` (`OPENTELEMETRY_TRACES_SAMPLE_RATIO`). Empty sends them all. A trace is sent whole or not at all, decided alike in every pod; a job is traced when the request that queued it was, and OneUptime AI's own calls are always sent. Lower it on a busy installation to spend less CPU and memory on tracing; errors are still logged and counted. `OTEL_TRACES_SAMPLER`, set with `extraEnv`, replaces both ratios. | `nil` (`1`) |
 | `openTelemetryExporter.ingestTracesSampleRatio` | The share of telemetry ingest requests (OTLP, logs, the compatible endpoints, uploads, probe collections) whose traces are sent, from `0` to `1` (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`). Empty sends one in ten: they are most of the requests, and all alike. | `nil` (`0.1`) |
 | `openTelemetryExporter.kubernetesClusterName` | Reported as `k8s.cluster.name`, so its pods group under this cluster in Topology. | `nil` |
 | `openTelemetryExporter.captureAiMessageContent` | Record what OneUptime AI's own calls said, prompts and answers included (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`). | `false` |
+
+### Prometheus and Grafana
+
+A Prometheus can scrape the same metrics, beside the export above or without
+it. Each part is off by default.
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `metrics.prometheus.enabled` | Serve the metrics in Prometheus's text format at `/metrics` on `metrics.prometheus.port` (`OPENTELEMETRY_PROMETHEUS_PORT`), in the app, worker, critical-worker, telemetry-writer, ingest and probe pods, each through a ClusterIP Service of its own, `<release>-<workload>-metrics`. No ingress, Gateway route or LoadBalancer serves them. A workload whose `disableTelemetryCollection` is `true` records no metric and serves none. Counters and histograms are running totals, whatever `openTelemetryExporter.metricsTemporality` says. | `false` |
+| `metrics.prometheus.port` | The port they are served on. | `9464` |
+| `metrics.serviceMonitor.enabled` | A Prometheus Operator ServiceMonitor, `<release>-metrics`, that scrapes those Services; it turns `metrics.prometheus` on too. Rendered only where the cluster has the `monitoring.coreos.com/v1` ServiceMonitor CRD, which kube-prometheus-stack installs; elsewhere the install succeeds, and its notes say it was left out. | `false` |
+| `metrics.serviceMonitor.interval`, `metrics.serviceMonitor.scrapeTimeout` | How often it scrapes, and how long it waits for an answer. Empty: your Prometheus's own. | `30s`, `nil` |
+| `metrics.serviceMonitor.labels` | Labels your Prometheus selects ServiceMonitors by, such as `release: kube-prometheus-stack`. | `{}` |
+| `metrics.prometheusRule.enabled` | A PrometheusRule, `<release>-metrics`, of alerts on these metrics: a job of the queue on-call paging runs on keeps failing, a scheduled job keeps failing, a queue's backlog keeps growing, event-loop lag over 500 ms, queries waiting for a database connection, over 5% of requests answered with a 5xx error, and a pod Prometheus cannot scrape. They read what the ServiceMonitor scrapes. Rendered only where the cluster has the PrometheusRule CRD. | `false` |
+| `metrics.prometheusRule.labels` | Labels your Prometheus selects rules by. | `{}` |
+| `metrics.grafanaDashboard.enabled` | A ConfigMap, `<release>-grafana-dashboard`, holding a Grafana dashboard of these metrics, labelled `grafana_dashboard: "1"` for the Grafana sidecar to load, as kube-prometheus-stack's does. | `false` |
+| `metrics.grafanaDashboard.namespace` | The ConfigMap's namespace. Empty: the release's. | `nil` |
+| `metrics.grafanaDashboard.annotations`, `metrics.grafanaDashboard.labels` | Its annotations, such as `grafana_folder: OneUptime`, and labels, which win over the chart's. | `{}` |
+
+With kube-prometheus-stack, whose Prometheus selects by its release's name:
+
+```yaml
+metrics:
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+  prometheusRule:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+  grafanaDashboard:
+    enabled: true
+```
+
+What each metric and alert means is in
+[Monitor OneUptime](https://oneuptime.com/docs/self-hosted/monitor-oneuptime).
 
 ## Integration credentials
 

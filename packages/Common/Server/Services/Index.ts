@@ -14,7 +14,10 @@ import CallLogService from "./CallLogService";
 import CallService from "./CallService";
 import DataMigrationService from "./DataMigrationService";
 import MigrationFailureService from "./MigrationFailureService";
+import MigrationRunService from "./MigrationRunService";
+import ClickhouseSchemaSyncService from "./ClickhouseSchemaSyncService";
 import InstanceHealthLogService from "./InstanceHealthLogService";
+import InstanceCapacitySampleService from "./InstanceCapacitySampleService";
 import InstanceHealthFindingPeriodService from "./InstanceHealthFindingPeriodService";
 import InstanceHealthCheckRunService from "./InstanceHealthCheckRunService";
 import InstanceChangeEventService from "./InstanceChangeEventService";
@@ -739,7 +742,10 @@ const services: Array<BaseService> = [
 
   DataMigrationService,
   MigrationFailureService,
+  MigrationRunService,
+  ClickhouseSchemaSyncService,
   InstanceHealthLogService,
+  InstanceCapacitySampleService,
   InstanceHealthFindingPeriodService,
   InstanceHealthCheckRunService,
   InstanceChangeEventService,

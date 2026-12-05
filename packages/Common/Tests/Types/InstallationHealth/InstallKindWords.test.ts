@@ -119,7 +119,7 @@ function facts(
  * The findings whose fix differs by install, each by its id: a migration
  * that failed, and then one still running, on a server whose chart runs
  * them in its migrate Job (#12889), and ClickHouse's disk nearly full
- * (#12845).
+ * (#12783, #12845).
  */
 function fixesOn(
   installKind: ServerInstallKind | undefined,
@@ -256,8 +256,6 @@ describe("OneUptime Health's fixes", () => {
         // #12889: the migrate Job on Kubernetes, a restart on Docker Compose.
         InstallationHealthFindingId.MigrationFailed,
         InstallationHealthFindingId.MigrationsPending,
-        // #12845: on Docker Compose, the images of earlier releases first.
-        InstallationHealthFindingId.ClickhouseDisk,
       ].sort(),
     );
   });
@@ -439,6 +437,12 @@ describe("the Capacity page's and its emails' settings", () => {
   const SETTINGS: Array<InstanceCapacitySetting> = Object.values(
     InstanceCapacitySetting,
   );
+  // ClickHouse's disk, by how the server was installed (#12783).
+  const CLICKHOUSE_DISK_SETTINGS: Array<InstanceCapacitySetting> = [
+    InstanceCapacitySetting.ClickhouseDiskKubernetes,
+    InstanceCapacitySetting.ClickhouseDiskDockerCompose,
+    InstanceCapacitySetting.ClickhouseDisk,
+  ];
 
   function capacityFacts(
     installKind: ServerInstallKind | undefined,
@@ -482,14 +486,23 @@ describe("the Capacity page's and its emails' settings", () => {
       const kubernetes: InstanceCapacitySettingSentence =
         INSTANCE_CAPACITY_SETTINGS[setting].on[ServerInstallKind.Kubernetes];
 
-      // A Docker Compose slot is a setting of config.env (or the external datastore's own).
+      /*
+       * A Docker Compose slot is a setting of config.env (or the external
+       * datastore's own). ClickHouse's disk has no such setting (#12783):
+       * its slot names the Docker volume that holds ClickHouse's data on
+       * the server's own disk, never a Helm value.
+       */
       expect(Object.keys(compose.slots).length).toBeGreaterThan(0);
 
       for (const name of Object.values(compose.slots)) {
         expect({
           setting,
           name,
-          compose: ENVIRONMENT_SETTING.test(name) || name === "maxmemory",
+          compose:
+            ENVIRONMENT_SETTING.test(name) ||
+            name === "maxmemory" ||
+            (CLICKHOUSE_DISK_SETTINGS.includes(setting) &&
+              name === "clickhouse"),
         }).toEqual({ setting, name, compose: true });
       }
 
@@ -529,7 +542,8 @@ describe("the Capacity page's and its emails' settings", () => {
         facts: capacityFacts(ServerInstallKind.Kubernetes),
       });
 
-    expect(compose).toHaveLength(4);
+    // ClickHouse's disk is a capacity check too (#12783).
+    expect(compose).toHaveLength(5);
 
     for (const result of compose) {
       expect(result.installKind).toBe(ServerInstallKind.DockerCompose);

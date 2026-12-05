@@ -44,6 +44,8 @@ npm start
 ```
 
 **Det virkede, når** `npm start` slutter med **OneUptime is up!** og adressen, der skal åbnes. Den første start tager flere minutter, mens Docker henter images. Hvis `npm start` stopper før, siger den, hvad der skal ændres. [Docker Compose](/docs/installation/docker-compose) har alle detaljer.
+
+Kun for at prøve OneUptime starter den [selvstændige hurtigstart](/docs/installation/docker-compose#selvstændig-hurtigstart-ingen-kloning-ingen-nodejs) det fra én fil, uden kloning og uden Node.js, men uden de scripts, der opdaterer det, tager backup af det og tjekker det.
 @tab Kubernetes
 Opret en `values.yaml` med dit domænenavn eller din IP-adresse, uden `http://`:
 
@@ -104,7 +106,7 @@ Open the sign-up link that holds your server's setup token, and sign up. Den fø
 
 ## Gør opsætningen af serveren færdig
 
-Siden **Serveropsætning** i Admin Dashboard, på `/admin/setup`, viser, hvad en ny server har brug for, det vigtigste først. E-mail, HTTPS og hvem der kan tilmelde sig, er påkrævet. Sms og opkald, en global sonde, backup og opdateringstjek anbefales. Hvert punkt har en knap, der åbner stedet, hvor det indstilles, og `npm start` slutter med at udskrive sidens adresse.
+Siden **Serveropsætning** i Admin Dashboard, på `/admin/setup`, viser, hvad en ny server har brug for, det vigtigste først. E-mail, HTTPS og hvem der kan tilmelde sig, er påkrævet. Tofaktorgodkendelse for hver hovedadministrator, sms og opkald, en global sonde, backup og opdateringstjek anbefales: hver hovedadministrator slår tofaktorgodkendelse til i sin egen profil i Dashboard, og indtil da nævner tjeklisten og siden OneUptime-tilstand dem, der ikke har gjort det endnu. Hvert punkt har en knap, der åbner stedet, hvor det indstilles, og `npm start` slutter med at udskrive sidens adresse.
 
 :::steps
 ### Opsæt e-mail

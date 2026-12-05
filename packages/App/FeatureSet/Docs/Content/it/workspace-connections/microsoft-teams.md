@@ -314,6 +314,12 @@ Quando le note pubbliche del progetto richiedono approvazione e attivi Microsoft
 Microsoft ha rifiutato la pubblicazione perché il bot non è in quel team. Aggiungi l'app al team (vedi [Collegare Microsoft Teams](#collegare-microsoft-teams)) oppure, per un canale privato, al canale stesso. Aggiungerla a un team non vale per gli altri.
 :::
 
+:::details The Microsoft Teams card or a rule says Not working
+The project's Microsoft Teams card says **Non funziona**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The Proprietario del progetto and Amministratore del progetto are emailed once each time it happens, and **Stato della configurazione** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+
+A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **Non funziona** on its card and in **Regole di notifica**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+:::
+
 :::details Microsoft Teams non è stato collegato
 Quando Microsoft ti riporta indietro senza un collegamento, la pagina da cui sei partito dice **Microsoft Teams non è stato connesso**, e una frase dice perché: ti manca il permesso, il link è stato già usato o è scaduto, hai effettuato l'accesso a un'altra organizzazione Microsoft 365, oppure la tua organizzazione non ha ancora team. Vedi [La connessione non è stata completata](/docs/self-hosted/microsoft-teams-integration#la-connessione-non-è-stata-completata) per ogni frase e cosa fare.
 :::

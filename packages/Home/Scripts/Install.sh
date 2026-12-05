@@ -5,6 +5,7 @@
 #   curl -fsSL https://oneuptime.com/install.sh | bash
 #
 # It installs what is missing (Git, Node.js, Docker with its Compose plugin),
+# has Docker start at every boot, so OneUptime comes back after a reboot,
 # fetches the latest release into ./oneuptime, asks which address people will
 # open OneUptime at (HOST in config.env) and, if you like, the admin account's
 # email and password and your mail server, and starts it with npm start -
@@ -32,6 +33,11 @@
 #   ONEUPTIME_LETS_ENCRYPT_EMAIL=ops@example.com  contact email for Let's Encrypt
 #   ONEUPTIME_PROFILE=full|monitoring-and-status-pages|incident-response
 #                                                 product preset (default: full)
+#   ONEUPTIME_COMPOSE_OVERLAY=low-ram|none        the low-RAM profile, for a
+#                                                 server with 4 to 8 GB, or
+#                                                 not; asked on a terminal
+#                                                 where Docker has less than
+#                                                 8 GB (default: none)
 #   ONEUPTIME_FIRST_ADMIN_EMAIL=you@example.com   the admin account, which
 #   ONEUPTIME_FIRST_ADMIN_PASSWORD=...            OneUptime creates as it starts
 #                                                 (a password of 15 characters
@@ -57,6 +63,8 @@
 #   ONEUPTIME_INSTALL_INPUT   where answers are read from (/dev/tty)
 #   ONEUPTIME_REPOSITORY      what to clone
 #   ONEUPTIME_OS_RELEASE      the system's os-release file (/etc/os-release)
+#   ONEUPTIME_SYSTEMD_DIR     there only where systemd runs the system
+#                             (/run/systemd/system)
 
 set -euo pipefail
 
@@ -65,10 +73,15 @@ BRANCH="${ONEUPTIME_BRANCH:-release}"
 INSTALL_DIR="${ONEUPTIME_DIR:-oneuptime}"
 INPUT="${ONEUPTIME_INSTALL_INPUT:-/dev/tty}"
 OS_RELEASE="${ONEUPTIME_OS_RELEASE:-/etc/os-release}"
+SYSTEMD_DIR="${ONEUPTIME_SYSTEMD_DIR:-/run/systemd/system}"
 DOCS_URL="https://oneuptime.com/docs/installation/docker-compose"
 
 # The oldest Node.js npm start's scripts run on.
 MINIMUM_NODE_MAJOR=14
+
+# The memory OneUptime needs to run everything, as npm start draws the line
+# (Scripts/Install/Preflight.js): an 8 GB server reports a little less.
+MINIMUM_MEMORY_BYTES=7000000000
 
 # Colors, only on a terminal.
 if [ -t 1 ]; then
@@ -264,16 +277,76 @@ ensure_docker() {
         esac
     fi
 
-    # A daemon that is installed but not running: start it.
+    # A daemon that is installed but not running: start it, now and at every boot.
     if ! docker info >/dev/null 2>&1 && ! as_root docker info >/dev/null 2>&1; then
         if command_exists systemctl; then
-            step "Starting Docker"
+            step "Starting Docker, and having it start at every boot (systemctl enable --now docker)"
             as_root systemctl enable --now docker ||
-                fail "Docker is installed but could not be started. Start it (sudo systemctl start docker, or by opening Docker Desktop), then run this again."
+                fail "Docker is installed but could not be started. Start it, and have it start at every boot, with sudo systemctl enable --now docker, or open Docker Desktop, then run this again."
         fi
     fi
 
     done_line "Docker $(docker --version 2>/dev/null | sed 's/^Docker version //; s/,.*//')"
+}
+
+# OneUptime's containers come back after a reboot only when Docker does
+# (#12846). Docker's packages for RHEL, Rocky, Alma and Fedora install it
+# without starting it at boot, and a Docker someone started with systemctl
+# start stays off at the next one. Asking systemd needs no root; having
+# Docker start at boot does, and is said before it is done. A Docker that
+# systemd's docker.service does not run, such as rootless Docker beside a
+# docker.service turned off on purpose, is left as it is.
+ensure_docker_at_boot() {
+    local state
+
+    if [ "$(uname -s)" = "Darwin" ]; then
+        return 0
+    fi
+
+    if [ ! -d "$SYSTEMD_DIR" ] || ! command_exists systemctl; then
+        warn "This server does not run systemd, so the installer cannot have Docker start at boot. Have your init system start it at every boot (on Alpine, sudo rc-update add docker default), or OneUptime will not come back after a reboot."
+        return 0
+    fi
+
+    state=$(systemctl is-enabled docker.service 2>/dev/null || true)
+
+    case "$state" in
+        enabled)
+            done_line "Docker starts at every boot"
+            return 0
+            ;;
+        "" | not-found)
+            warn "Could not tell whether Docker starts at boot: systemd has no docker.service here, as with Docker from a snap or rootless Docker. Make sure it starts at every boot, or OneUptime will not come back after a reboot."
+            return 0
+            ;;
+    esac
+
+    if [ "$(systemctl is-active docker.service 2>/dev/null || true)" != "active" ]; then
+        warn "Could not tell whether Docker starts at boot: docker.service is $state, and Docker runs some other way here, as rootless Docker does. Make sure it starts at every boot, or OneUptime will not come back after a reboot."
+        return 0
+    fi
+
+    case "$state" in
+        disabled | enabled-runtime | linked | linked-runtime)
+            if [ "$(id -u)" -ne 0 ] && ! command_exists sudo; then
+                warn "Docker does not start at boot (docker.service is $state), so OneUptime will not come back after a reboot: as root, run systemctl enable docker."
+                return 0
+            fi
+
+            step "Having Docker start at every boot, so OneUptime comes back after a reboot (systemctl enable docker)"
+            if as_root systemctl enable docker; then
+                done_line "Docker starts at every boot"
+            else
+                warn "Could not have Docker start at boot, so OneUptime will not come back after a reboot: run sudo systemctl enable docker."
+            fi
+            ;;
+        masked | masked-runtime)
+            warn "Docker does not start at boot (docker.service is $state), so OneUptime will not come back after a reboot: run sudo systemctl unmask docker, then sudo systemctl enable docker."
+            ;;
+        *)
+            warn "Could not tell whether Docker starts at boot: docker.service is $state. Make sure it starts at every boot, or OneUptime will not come back after a reboot."
+            ;;
+    esac
 }
 
 # How this user runs Docker: "" when it can, "sg" when it was just added to
@@ -296,6 +369,33 @@ ensure_docker_access() {
         warn "Sign out and back in once OneUptime is up: until then, only this installer's own commands can use Docker without sudo."
     else
         fail "Added $(id -un) to the docker group. Sign out and back in, then run this again."
+    fi
+}
+
+# The memory Docker has, in bytes, or "" when it does not say.
+docker_memory_bytes() {
+    local bytes
+
+    if [ "$DOCKER_ACCESS" = "sg" ]; then
+        bytes=$(sg docker -c "docker info --format '{{.MemTotal}}'" 2>/dev/null || true)
+    else
+        bytes=$(docker info --format '{{.MemTotal}}' 2>/dev/null || true)
+    fi
+
+    case "$bytes" in
+        "" | *[!0-9]*) ;;
+        *) printf '%s' "$bytes" ;;
+    esac
+}
+
+# An amount of memory below 10 GB as npm start says it: 3.8 GB, 4 GB.
+gigabytes_of() {
+    local tenths=$((($1 + 50000000) / 100000000))
+
+    if [ $((tenths % 10)) -eq 0 ]; then
+        printf '%s GB' $((tenths / 10))
+    else
+        printf '%s.%s GB' $((tenths / 10)) $((tenths % 10))
     fi
 }
 
@@ -365,6 +465,55 @@ set_config_value() {
 
 set_host() {
     set_config_value "HOST" "$1"
+    point_cname_records_at "$1"
+}
+
+# What config.example.env ships as the address a custom domain points its
+# CNAME record at: a name no installation answers at.
+SHIPPED_CNAME_PLACEHOLDER="oneuptime.yourcompany.com"
+
+# KEY ($1) in config.env, as the last assignment of it says.
+current_value() {
+    { grep -E "^[[:space:]]*$1[[:space:]]*=" config.env || true; } | tail -n 1 | cut -d= -f2- | tr -d "\"'[:space:]"
+}
+
+# HOST's name ($1) without its port, when it is a domain name a CNAME record
+# can point at; nothing for an IP address or localhost.
+cname_target_of() {
+    local name="$1"
+
+    case "$name" in
+        \[*) return ;;
+    esac
+    name="${name%%:*}"
+    if [ -z "$name" ] || [ "$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')" = "localhost" ]; then
+        return
+    fi
+    if printf '%s' "$name" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; then
+        return
+    fi
+    printf '%s' "$name"
+}
+
+# STATUS_PAGE_CNAME_RECORD and DASHBOARD_CNAME_RECORD, the address a project
+# is told to point its custom domain's CNAME record at, become HOST's name
+# ($1) while they hold the placeholder, as npm start makes them
+# (Scripts/Install/PointCnameRecordsAtHost.js, #12849). A value of one's own
+# is never changed.
+point_cname_records_at() {
+    local target
+    local key
+
+    target=$(cname_target_of "$1")
+    if [ -z "$target" ]; then
+        return
+    fi
+    for key in STATUS_PAGE_CNAME_RECORD DASHBOARD_CNAME_RECORD; do
+        if [ "$(current_value "$key" | tr '[:upper:]' '[:lower:]')" = "$SHIPPED_CNAME_PLACEHOLDER" ]; then
+            set_config_value "$key" "$target"
+            done_line "$key=$target in config.env, for custom domains to point their CNAME records at"
+        fi
+    done
 }
 
 # Sets KEY ($1) to VALUE ($2) in config.env exactly as given, which
@@ -754,6 +903,49 @@ configure_host() {
     # Q3: Product profile (default full keeps SERVER_PRODUCTS=everything).
     local profile="${ONEUPTIME_PROFILE:-}"
 
+    # The low-RAM profile (#12848), asked first where Docker has less memory
+    # than OneUptime needs to run everything: it runs monitoring, status
+    # pages, incidents and on-call, the products of the profile it then sets.
+    # The answer goes in config.env, where npm start, npm run update and the
+    # other npm scripts read it (Scripts/Install/WithConfig.sh), and none
+    # keeps npm start from asking again.
+    local overlay="${ONEUPTIME_COMPOSE_OVERLAY:-}"
+
+    if [ -z "$overlay" ] && [ "$wizard_interactive" = "true" ]; then
+        local memory
+        memory=$(docker_memory_bytes)
+
+        if [ -n "$memory" ] && [ "$memory" -lt "$MINIMUM_MEMORY_BYTES" ]; then
+            say ""
+            say "This server has $(gigabytes_of "$memory") of memory for Docker, and OneUptime needs 8 GB to run everything."
+            say "  The low-RAM profile runs monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry."
+            printf 'Run the low-RAM profile? [Y/n]: '
+
+            local overlay_answer
+            overlay_answer=$(read_wizard_line | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+            case "$overlay_answer" in
+                n | no) overlay="none" ;;
+                *) overlay="low-ram" ;;
+            esac
+        fi
+    fi
+
+    case "$(printf '%s' "$overlay" | tr '[:upper:]' '[:lower:]')" in
+        low-ram)
+            set_config_value "ONEUPTIME_COMPOSE_OVERLAY" "low-ram"
+            profile="${profile:-monitoring-and-status-pages}"
+            done_line "ONEUPTIME_COMPOSE_OVERLAY=low-ram in config.env: OneUptime runs the low-RAM profile"
+            ;;
+        none)
+            set_config_value "ONEUPTIME_COMPOSE_OVERLAY" "none"
+            done_line "ONEUPTIME_COMPOSE_OVERLAY=none in config.env: npm start runs the full stack, and does not ask again"
+            ;;
+        "") ;;
+        *)
+            warn "Unknown ONEUPTIME_COMPOSE_OVERLAY=\"$overlay\" — running without an overlay."
+            ;;
+    esac
+
     if [ -z "$profile" ] && [ "$wizard_interactive" = "true" ]; then
         say ""
         say "Which OneUptime products do you want to run?"
@@ -870,6 +1062,7 @@ BANNER
     ensure_git_and_curl
     ensure_node
     ensure_docker
+    ensure_docker_at_boot
     ensure_docker_access
     fetch_oneuptime
 

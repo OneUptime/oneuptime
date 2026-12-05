@@ -6,6 +6,7 @@ import {
   OneUptimeRequest,
 } from "../Utils/Express";
 import logger from "../Utils/Logger";
+import { parseIntEnvVar } from "../EnvironmentConfig";
 import resolveTrustedClientIp, { ClientIpRequestLike } from "../Utils/ClientIp";
 import ClientRateLimitCounter, {
   ClientRateLimitRefusal,
@@ -113,23 +114,16 @@ export interface VerificationCodeRateLimitDecision {
   isFirstRejectionInWindow?: boolean | undefined;
 }
 
+/*
+ * A whole number of at least 1, or the default: said in the log and on the
+ * Health page when it is not one, rather than read as parseInt reads 15m,
+ * as 15 (#12876).
+ */
 const parsePositiveIntFromEnv: (envKey: string, fallback: number) => number = (
   envKey: string,
   fallback: number,
 ): number => {
-  const rawValue: string | undefined = process.env[envKey];
-
-  if (!rawValue) {
-    return fallback;
-  }
-
-  const parsedValue: number = parseInt(rawValue, 10);
-
-  if (!Number.isFinite(parsedValue) || parsedValue <= 0) {
-    return fallback;
-  }
-
-  return parsedValue;
+  return parseIntEnvVar(envKey, fallback);
 };
 
 interface BucketConfig {

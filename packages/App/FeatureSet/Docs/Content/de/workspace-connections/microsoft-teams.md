@@ -314,6 +314,12 @@ Wenn die öffentlichen Notizen Ihres Projekts genehmigt werden müssen und Sie M
 Microsoft hat den Beitrag abgelehnt, weil der Bot nicht in diesem Team ist. Fügen Sie die App dem Team hinzu (siehe [Microsoft Teams verbinden](#microsoft-teams-verbinden)), bei einem privaten Kanal dem Kanal selbst. Sie einem Team hinzuzufügen bewirkt nichts für die anderen.
 :::
 
+:::details The Microsoft Teams card or a rule says Not working
+The project's Microsoft Teams card says **Funktioniert nicht**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The Projektinhaber and Projektadministrator are emailed once each time it happens, and **Einrichtungsstatus** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+
+A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **Funktioniert nicht** on its card and in **Benachrichtigungsregeln**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+:::
+
 :::details Microsoft Teams wurde nicht verbunden
 Schickt Microsoft Sie ohne Verbindung zurück, sagt die Seite, auf der Sie begonnen haben, **Microsoft Teams wurde nicht verbunden**, und ein Satz sagt, warum: Ihnen fehlt die Berechtigung, der Link wurde schon benutzt oder ist abgelaufen, Sie haben sich in einer anderen Microsoft-365-Organisation angemeldet, oder Ihre Organisation hat noch keine Teams. Unter [Das Verbinden wurde nicht abgeschlossen](/docs/self-hosted/microsoft-teams-integration#das-verbinden-wurde-nicht-abgeschlossen) stehen alle Sätze und was zu tun ist.
 :::

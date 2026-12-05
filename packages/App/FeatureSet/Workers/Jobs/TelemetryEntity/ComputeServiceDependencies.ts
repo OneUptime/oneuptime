@@ -1273,6 +1273,7 @@ RunCron(
       logger.error(
         `ComputeServiceDependencies cron failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

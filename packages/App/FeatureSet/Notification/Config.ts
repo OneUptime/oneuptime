@@ -14,6 +14,7 @@ import SMTPAuthenticationType from "Common/Types/Email/SMTPAuthenticationType";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
 import { AdminDashboardClientURL } from "Common/Server/EnvironmentConfig";
+import { parseNumberEnvVar } from "Common/Server/Utils/EnvParse";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import ProductBrandingText from "Common/Server/Utils/ProductBrandingText";
 import GlobalConfig, {
@@ -693,17 +694,23 @@ export const getCallAndSmsGateway: GetCallAndSmsGatewayFunction =
     return await CallAndSmsGatewayConfig.getGateway();
   };
 
-export const SMSDefaultCostInCents: number = process.env[
-  "SMS_DEFAULT_COST_IN_CENTS"
-]
-  ? parseInt(process.env["SMS_DEFAULT_COST_IN_CENTS"])
-  : 0;
+export const SMSDefaultCostInCents: number = parseNumberEnvVar(
+  "SMS_DEFAULT_COST_IN_CENTS",
+  0,
+  {
+    min: 0,
+    isInteger: true,
+  },
+);
 
-export const SMSHighRiskCostInCents: number = process.env[
-  "SMS_HIGH_RISK_COST_IN_CENTS"
-]
-  ? parseInt(process.env["SMS_HIGH_RISK_COST_IN_CENTS"])
-  : 0;
+export const SMSHighRiskCostInCents: number = parseNumberEnvVar(
+  "SMS_HIGH_RISK_COST_IN_CENTS",
+  0,
+  {
+    min: 0,
+    isInteger: true,
+  },
+);
 
 export interface MetaWhatsAppConfig {
   accessToken: string;
@@ -767,11 +774,14 @@ export const getMetaWhatsAppConfig: GetMetaWhatsAppConfigFunction =
     };
   };
 
-export const WhatsAppTextDefaultCostInCents: number = process.env[
-  "WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS"
-]
-  ? parseInt(process.env["WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS"])
-  : 0;
+export const WhatsAppTextDefaultCostInCents: number = parseNumberEnvVar(
+  "WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS",
+  0,
+  {
+    min: 0,
+    isInteger: true,
+  },
+);
 
 export interface TelegramConfig {
   botToken: string;
@@ -810,23 +820,32 @@ export const getTelegramConfig: GetTelegramConfigFunction =
     };
   };
 
-export const TelegramTextDefaultCostInCents: number = process.env[
-  "TELEGRAM_TEXT_DEFAULT_COST_IN_CENTS"
-]
-  ? parseInt(process.env["TELEGRAM_TEXT_DEFAULT_COST_IN_CENTS"])
-  : 0;
+export const TelegramTextDefaultCostInCents: number = parseNumberEnvVar(
+  "TELEGRAM_TEXT_DEFAULT_COST_IN_CENTS",
+  0,
+  {
+    min: 0,
+    isInteger: true,
+  },
+);
 
-export const CallHighRiskCostInCentsPerMinute: number = process.env[
-  "CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE"
-]
-  ? parseInt(process.env["CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE"])
-  : 0;
+export const CallHighRiskCostInCentsPerMinute: number = parseNumberEnvVar(
+  "CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE",
+  0,
+  {
+    min: 0,
+    isInteger: true,
+  },
+);
 
-export const CallDefaultCostInCentsPerMinute: number = process.env[
-  "CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE"
-]
-  ? parseInt(process.env["CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE"])
-  : 0;
+export const CallDefaultCostInCentsPerMinute: number = parseNumberEnvVar(
+  "CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE",
+  0,
+  {
+    min: 0,
+    isInteger: true,
+  },
+);
 
 // Call provider type
 export const CallProvider: string = process.env["CALL_PROVIDER"] || "twilio";

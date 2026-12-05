@@ -183,8 +183,10 @@ each step to run yourself, for when you need something they do not do.
 ### Before you begin (pre-flight)
 
 1. **Take a backup of the standalone database now**, independent of this
-   migration (`pg_dump`, a PV snapshot, or your existing `backup.sh`). Every
-   option below is non-destructive to the source, but back up anyway.
+   migration (the `pg_dump` in
+   [Back up the built-in PostgreSQL](./Postgres.md#back-up-the-built-in-postgresql),
+   or a PV snapshot; `backup.sh` is for Docker Compose). Every option below is
+   non-destructive to the source, but back up anyway.
 
 2. **The operator's CRDs.** The CRDs ship as templates in the bundled subchart,
    and the chart applies the cluster once the operator serves them — see

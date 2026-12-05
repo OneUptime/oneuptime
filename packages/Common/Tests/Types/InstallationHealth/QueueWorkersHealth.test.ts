@@ -96,6 +96,14 @@ function queueWorkers(
   };
 }
 
+// The critical queues, as the chart's app and worker pods leave them to the critical workers (WORKER_QUEUES=-critical, #12914).
+const CRITICAL_QUEUES: Array<string> = [
+  "WorkerCritical",
+  "MonitorIngest",
+  "TelemetryMonitorEvaluation",
+  "RecordCreatedFollowUp",
+];
+
 function only(
   findingsFacts: InstallationHealthFacts,
 ): InstallationHealthFinding {
@@ -305,10 +313,106 @@ describe("its fix, for the install", () => {
     );
   });
 
+  describe("when the queues are the ones the install leaves to critical workers (#12914)", () => {
+    const criticalFixOf: (
+      workers: Partial<InstallationHealthQueueWorkers>,
+      without?: Array<string>,
+    ) => InstallationHealthFinding = (
+      workers: Partial<InstallationHealthQueueWorkers>,
+      without: Array<string> = ["WorkerCritical", "MonitorIngest"],
+    ): InstallationHealthFinding => {
+      const changed: Record<string, Partial<InstallationHealthQueue>> = {};
+
+      for (const name of without) {
+        changed[name] = { workers: 0 };
+      }
+
+      return only(
+        facts({
+          queues: queuesWith(changed),
+          queueWorkers: queueWorkers({
+            criticalWorkerQueues: CRITICAL_QUEUES,
+            ...workers,
+          }),
+        }),
+      );
+    };
+
+    test("on Kubernetes names the critical worker deployment, not the workers'", () => {
+      const finding: InstallationHealthFinding = criticalFixOf({
+        installKind: ServerInstallKind.Kubernetes,
+        workerDeployment: "oneuptime-worker",
+        criticalWorkerDeployment: "oneuptime-critical-worker",
+      });
+
+      expect(finding.id).toBe(InstallationHealthFindingId.NoQueueWorkers);
+      expect(finding.level).toBe(InstallationHealthLevel.Fix);
+      expect(finding.fixSentence).toBe(
+        "The critical worker pods work these queues here (criticalWorker.enabled), and none of them takes jobs. See why with kubectl get pods -l app=oneuptime-critical-worker and kubectl logs deploy/oneuptime-critical-worker.",
+      );
+      expect(
+        criticalFixOf({ installKind: ServerInstallKind.Kubernetes })
+          .fixSentence,
+      ).toContain("kubectl get pods -l app=<release>-critical-worker");
+    });
+
+    test("on Docker Compose names the critical-worker profile and its log", () => {
+      const finding: InstallationHealthFinding = criticalFixOf({
+        installKind: ServerInstallKind.DockerCompose,
+      });
+
+      expect(finding.fix).toBe(
+        INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.criticalWorkersOnDockerCompose,
+      );
+      expect(finding.fixSentence).toContain("COMPOSE_PROFILES");
+      expect(finding.fixSentence).toContain(
+        "npm run logs --services=critical-worker",
+      );
+      expect(finding.fixSentence).not.toMatch(/kubectl|Helm|criticalWorker\./);
+    });
+
+    test("names each way while the server cannot tell how it was installed", () => {
+      expect(criticalFixOf({}).fix).toBe(
+        INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.criticalWorkers,
+      );
+    });
+
+    test("a queue the critical workers do not take among them is the workers' to fix, and so is every queue on an install without critical workers", () => {
+      expect(
+        criticalFixOf(
+          {
+            installKind: ServerInstallKind.Kubernetes,
+            workerDeployment: "oneuptime-worker",
+          },
+          ["WorkerCritical", "Worker"],
+        ).fix,
+      ).toBe(INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.kubernetes);
+      expect(
+        criticalFixOf({
+          installKind: ServerInstallKind.Kubernetes,
+          criticalWorkerQueues: [],
+        }).fix,
+      ).toBe(INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.kubernetes);
+    });
+
+    test("a critical worker that answers, and built a worker for the queue, is the one not connected", () => {
+      expect(
+        criticalFixOf({
+          installKind: ServerInstallKind.Kubernetes,
+          queuesWorkedHere: CRITICAL_QUEUES,
+        }).fix,
+      ).toBe(INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.worksHere);
+    });
+  });
+
   test("every fix uses only the values the finding carries", () => {
     for (const fix of Object.values(INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX)) {
       for (const placeholder of getTemplatePlaceholders(fix)) {
-        expect(["queues", "workerDeployment"]).toContain(placeholder);
+        expect([
+          "queues",
+          "workerDeployment",
+          "criticalWorkerDeployment",
+        ]).toContain(placeholder);
       }
 
       expect(fix.endsWith(".")).toBe(true);
@@ -390,6 +494,31 @@ describe("a backlog's fix", () => {
     ).toBe(INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.telemetryWriters);
     expect(backlogOf("MonitorIngest", undefined).fix).toBe(
       INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.QueueBacklog].fix,
+    );
+  });
+
+  test("of a critical queue the install leaves to critical workers names theirs, and of the rest the workers' (#12914)", () => {
+    const withCriticalWorkers: InstallationHealthQueueWorkers = queueWorkers({
+      criticalWorkerQueues: CRITICAL_QUEUES,
+    });
+
+    expect(backlogOf("MonitorIngest", withCriticalWorkers).fix).toBe(
+      INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.criticalWorkers,
+    );
+    expect(backlogOf("WorkerCritical", withCriticalWorkers).fix).toBe(
+      INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.criticalWorkers,
+    );
+    expect(backlogOf("Worker", withCriticalWorkers).fix).toBe(
+      INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.workerTier,
+    );
+    expect(backlogOf("WorkerNotifications", withCriticalWorkers).fix).toBe(
+      INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.workerTier,
+    );
+    expect(INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.criticalWorkers).toContain(
+      "CRITICAL_WORKER_REPLICAS",
+    );
+    expect(INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.criticalWorkers).toContain(
+      "criticalWorker.replicaCount",
     );
   });
 });

@@ -15,7 +15,7 @@
 
 - **メジャーバージョンは 1 つずつアップグレードします**（例: 6 → 7 → 8）。メジャーバージョンを飛ばさないでください。
 - **マイナーリリースとパッチリリースは自由に飛ばせます**（例: 8.1 → 8.4）。ただし、そのリリースノートに従ってください。
-- **アップグレードの前には毎回バックアップを取り**、それを復元できることを確認してください。
+- **アップグレードの前には毎回バックアップを取り**、[それを復元できることを確認してください](/docs/installation/disaster-recovery#rehearse-a-restore)。
 
 ```mermaid title="メジャーバージョンを 1 つずつ"
 flowchart TB
@@ -73,6 +73,8 @@ kubectl get pods -n <namespace>
 ```
 
 その後、最初の手順と同じようにバージョンをもう一度確認します。まだ目標のバージョンに達していない場合は、[データをバックアップする](#データをバックアップする) に戻って次のメジャーバージョンに進みます。
+
+後で古いバージョンが再び動いた場合 (ロールバックや、`config.env` に残った古い `APP_TAG` など)、**管理者ダッシュボード → OneUptime のヘルス** に、新しいバージョンがデータベースを移行したことが表示されます。古いバージョンが知らない移行の数と、新しいバージョンが記録していれば、どのバージョンがいつから動いていたかが分かります。リリースノートでそのロールバックが安全とされていれば、何もする必要はありません。そうでなければ、新しいバージョンをもう一度動かすか、アップグレード前に取ったバックアップを復元してください。
 :::
 
 ### Run the migrations again
@@ -293,6 +295,7 @@ OneUptime 18 は XCP-ng を監視します。Xen Orchestra の隣で動くエー
 これらの変更はアップグレード後の OneUptime の動作を変えます。セルフホストのサーバーで通知ログや実行ログを 30 日や 90 日より長く、またはインシデントやアラートの元になったチェックの全体を 90 日より長く保持する必要がある場合、合成モニターがプライベートアドレスをチェックしている場合、OpenID Connect でサインインする人やレコードに画像を貼り付ける人がいる場合、または API キー、Terraform、ワークフローが Runbook、コードリポジトリ、Runner、プロジェクトのシークレットに書き込んでいる場合は読んでください。
 
 :::details 18 のその他の変更を読む
+- **From the release after 18.3.0, ClickHouse's disk tells the master admins when it is filling, on every self-hosted server, existing ones too.** Its notification, **容量が多いときに通知** on the ClickHouse page of OneUptime Health, was off unless a master admin turned it on. It is on now by default, and **the upgrade turns it on where it was off**: OneUptime cannot tell a server whose admin turned it off from one whose admin never opened the page. Master admins get an email when a ClickHouse disk reaches the page's threshold (80% unless changed), another at 90%, and an outage notification by push and SMS at 90%, through the channels chosen under **管理者ダッシュボード → 設定 → 通知 → メール**. ClickHouse's disk is listed with the other limits under **管理者ダッシュボード → OneUptime のヘルス → 容量**, with its last 30 days and when it fills. They also get the email when a disk is forecast to fill within 14 days, however full it is, and the second one within 3 days. To stay unnotified, turn **容量が多いときに通知** off again after the upgrade: it turns off the emails and the outage notification, and the disk still shows on the Capacity page. Automatic pruning stays off unless you turn it on. A new server can start with these set: see [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
 - **セルフホストのサーバーは、管理者がより長く保持しない限り、通知ログを 30 日後に、実行ログを 90 日後に削除します。** 18 より前は、セルフホストのサーバーはプロジェクトが送信したものと実行したもののログをすべて無期限に保持しており、そのたびに PostgreSQL が大きくなっていました。通知ログとは、メール、SMS、通話、プッシュ通知、Webhook、WhatsApp・Telegram・ワークスペースのメッセージで、実行ログとは、ワークフローの実行、オンコールポリシーの実行とそれが送信した呼び出し、データパイプラインの実行、AI ログです。今後は毎日の削除処理が 30 日より古い通知ログと 90 日より古い実行ログを削除し、大量にたまった分はその後の数日にわたって削除します。まだ進行中のワークフローの実行やオンコールポリシーの実行は、どれだけ古くても保持されます。より長く、または無期限に保持するには、アップグレード直後に **管理者ダッシュボード > 設定 > データ保持** でより長い期間または「無期限」を選んでください。OneUptime Cloud はこれまでどおり独自の期間を保持します。[データ保持](/docs/telemetry/data-retention) を参照してください。
 - **インシデント、アラート、モニターのステータス変更は、セルフホストのサーバーの管理者がより長く保持しない限り、元になったチェックの全体を 90 日間、その後はその概要を保持します。** 18 より前は、それぞれがチェックの全体をレスポンス本文も含めてレコードが保持される限り保持しており、ウェブサイトモニターのチェックごとに PostgreSQL の数十キロバイトを使っていました。今後は毎時のジョブが、90 日より古いチェックを概要 (ステータスコード、応答時間、一致した条件) に縮小します。ほとんどの API チェックのように最初から小さいチェックはそのまま残り、大量にたまった分は最初の数日にわたって処理されます。その後 **ログを表示** には概要と、その理由を説明するメモが表示されます。**原因を表示** はこれまでどおりです。チェックの全体をより長く、または無期限に保持するには、アップグレード直後に **管理者ダッシュボード > 設定 > データ保持** でより長い期間または「無期限」を選んでください。PostgreSQL は縮小されたチェックが空けた領域を再利用しますが、ディスクには返しません。返すには、pg_repack、または実行中に各テーブルをロックする `VACUUM FULL` を `MonitorStatusTimeline`、`IncidentStateTimeline`、`AlertStateTimeline`、`Incident`、`Alert` に対して実行してください。OneUptime Cloud はチェックの全体を 90 日間保持します。[データ保持](/docs/telemetry/data-retention) を参照してください。
 - **合成モニターのブラウザーがプライベートアドレスに到達するのは、それを許可するプローブ上だけになり、ループバック、リンクローカル、クラウドメタデータのアドレスには決して到達しません。** 18 より前は、合成モニターのブラウザーはプローブが到達できるアドレスならどれでも読み込んでおり、クラウドの VM の認証情報を渡すクラウドメタデータのエンドポイントもその中に含まれていました。現在は、ブラウザーが読み込むすべてのものとスクリプトのすべての HTTP リクエストがプローブを経由し、プローブはそれらに API と Website のモニターと同じプライベートネットワークポリシーを適用します。プライベートアドレスは `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` が `true` のプローブでだけ許可され、ループバック、リンクローカル、クラウドメタデータのアドレスはどこでも許可されません。プローブが拒否したナビゲーションは、その理由をスクリプトのエラーとして失敗し、実行のログにはその拒否が記録されます。[プライベートネットワークへのアクセス](/docs/self-hosted/private-network-access) を参照してください。

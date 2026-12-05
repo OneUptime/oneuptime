@@ -2137,7 +2137,10 @@ describe("SendGrid Inbound Email, against the server, the chart and the ingress"
 
     expect([...providers.matchAll(STRING_LITERAL)].length).toBe(1);
     expect(providers).toContain('SendGrid = "SendGrid",');
-    expect(environment).toContain("InboundEmailProviderType.SendGrid;");
+    // One of the enum's values, else SendGrid, by the shared parser (#12876).
+    expect(environment).toContain(
+      'parseEnumEnvVar(\n  "INBOUND_EMAIL_PROVIDER",\n  Object.values(InboundEmailProviderType),\n  InboundEmailProviderType.SendGrid,\n);',
+    );
     expect(page).toContain(
       "The inbound email provider. SendGrid is the only one.",
     );
@@ -2460,8 +2463,9 @@ describe("Architecture, against the compose file and the chart", () => {
       "schedule: IsDevelopment ? EVERY_THREE_HOURS : EVERY_DAY,",
     );
     expect(readSource("updateCheckJob")).toContain("if (DisableUpdateCheck) {");
+    // Read by the shared parser since #12876: true, in any case, stops it.
     expect(readSource("environmentConfig")).toContain(
-      'process.env["DISABLE_UPDATE_CHECK"] === "true"',
+      'parseBooleanEnvVar(\n  "DISABLE_UPDATE_CHECK",\n  false,\n);',
     );
     expect(items[0]).toContain(
       "Once a day, the app asks GitHub's API (`api.github.com`) whether a newer release is out.",
@@ -2523,7 +2527,7 @@ describe("Architecture, against the compose file and the chart", () => {
         .filter(Boolean),
     ).toEqual(["instanceUrl: instanceUrl,", "oneuptimeVersion: AppVersion,"]);
     expect(readSource("environmentConfig")).toContain(
-      'process.env["DISABLE_INSTANCE_CHECK_IN"] === "true"',
+      'parseBooleanEnvVar(\n  "DISABLE_INSTANCE_CHECK_IN",\n  false,\n);',
     );
     expect(items[1]).toContain(
       "Once a day, the app tells `oneuptime.com` your install's address and the version it runs",

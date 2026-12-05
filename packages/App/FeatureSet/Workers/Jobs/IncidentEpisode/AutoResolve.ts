@@ -183,6 +183,7 @@ RunCron(
       );
     } catch (error) {
       logger.error(`IncidentEpisode:AutoResolve - Error: ${error}`);
+      throw error;
     }
   },
 );

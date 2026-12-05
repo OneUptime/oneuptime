@@ -65,6 +65,15 @@ const RESTORE_INTO = /\/usr\/bin\/pg_restore --no-owner\b/;
 const DATED_DUMP_NAME =
   /^db-(\d{4})-(\d{2})-(\d{2})T(\d{2})(\d{2})Z-v([0-9A-Za-z][0-9A-Za-z._+-]*)\.backup$/;
 
+/*
+ * Text as a RegExp literal: every character a pattern reads as syntax,
+ * backslashes included, as Common's escapeRegExp does: these plain
+ * JavaScript tests cannot import it.
+ */
+function escapeRegExp(text) {
+  return text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+}
+
 /** The name backup.sh gives a dump made at `date` by OneUptime `version`. */
 function dumpName(date, version) {
   const stamp = date.toISOString();
@@ -2762,7 +2771,7 @@ describe("restore.sh restores the newest backup unless told which, and says how 
       expect.stringMatching(/\/pg_restore --data-only /),
     ]);
     expect(summaryLine(run.stdout, "Dump file")).toMatch(
-      new RegExp(`/Backups/${newest.replace(/\./g, "\\.")}$`),
+      new RegExp(`/Backups/${escapeRegExp(newest)}$`),
     );
     expect(summaryLine(run.stdout, "Made")).toMatch(
       new RegExp(
@@ -2836,7 +2845,7 @@ describe("restore.sh restores the newest backup unless told which, and says how 
       );
       expect(summaryLine(run.stdout, "Chosen")).toBe(chosen);
       expect(summaryLine(run.stdout, "Not the newest")).toMatch(
-        new RegExp(`^${newest.replace(/\./g, "\\.")} is newer: `),
+        new RegExp(`^${escapeRegExp(newest)} is newer: `),
       );
     },
   );

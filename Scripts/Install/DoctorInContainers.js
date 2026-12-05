@@ -2,6 +2,8 @@
 // is not ready at the ingress: the app's own diagnosis, then each datastore;
 // and, always, the disk each datastore's volume is on.
 
+const fs = require("fs");
+const path = require("path");
 const { CONFIG_FILE } = require("./Preflight");
 const { gigabytes, listed } = require("./StartOutput");
 
@@ -58,8 +60,6 @@ const POSTGRES_MARK = "oneuptime-postgres:";
 const VALKEY_MARK = "oneuptime-valkey:";
 const CLICKHOUSE_MARK = "oneuptime-clickhouse:";
 
-// How long the app has to answer: within the 30 seconds a command gets.
-const APP_ANSWER_TIMEOUT_MS = 20 * 1000;
 // How long psql waits for PostgreSQL to take the connection.
 const POSTGRES_CONNECT_TIMEOUT_SECONDS = 5;
 // From this share of its memory on, Valkey is full: it refuses writes.
@@ -70,66 +70,21 @@ const CHANGE_PASSWORD_DOCS_URL =
   "https://oneuptime.com/docs/installation/docker-compose#change-the-database-password";
 
 /*
- * The script the app container's own Node.js runs (`node -e`): it asks the
- * app at 127.0.0.1, on the port the container serves on (PORT), with the
- * key the container runs with (ONEUPTIME_SECRET), URI-encoded as every
- * caller sends it, and prints one line - the mark, then JSON: { status, body }
- * of the answer, { error } when none came, or { skipped: true } for a key the
- * app refuses from every caller (unset, "secret" or a please-change-this
- * placeholder, as EnvironmentConfig.isShippedSecretValue reads it). It never
- * prints the key. A string, not a function's source, so what runs in the
- * container is exactly what is written here.
+ * The script the app container's own Node.js runs (`node -e`):
+ * DoctorInAppContainer.js, as it is written. It asks the app at 127.0.0.1,
+ * on the port the container serves on (PORT), with the key the container
+ * runs with (ONEUPTIME_SECRET), URI-encoded as every caller sends it, and
+ * prints one line - the mark, then JSON: { status, body } of the answer,
+ * { error } when none came, or { skipped: true } for a key the app refuses
+ * from every caller (unset, "secret" or a please-change-this placeholder, as
+ * EnvironmentConfig.isShippedSecretValue reads it). It never prints the key.
+ * A file of its own, so Common's ClusterKeyGuard holds it as it holds every
+ * tool that presents the key; read when the app is asked.
  */
-const appDoctorScript = (doctorPath) => {
-  return [
-    'const http = require("http");',
-    "const say = (answer) => {",
-    `  process.stdout.write(${JSON.stringify(APP_ANSWER_MARK)} + JSON.stringify(answer) + "\\n");`,
-    "};",
-    'const secret = process.env.ONEUPTIME_SECRET || "";',
-    "const trimmed = secret.trim();",
-    'if (trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1) {',
-    "  say({ skipped: true });",
-    "} else {",
-    "  let settled = false;",
-    "  const finish = (answer) => {",
-    "    if (!settled) {",
-    "      settled = true;",
-    "      say(answer);",
-    "    }",
-    "  };",
-    "  const request = http.request(",
-    "    {",
-    '      host: "127.0.0.1",',
-    "      port: Number(process.env.PORT) || 3002,",
-    `      path: ${JSON.stringify(doctorPath)},`,
-    '      method: "POST",',
-    '      headers: { clusterkey: encodeURIComponent(secret), "Content-Length": "0" },',
-    `      timeout: ${APP_ANSWER_TIMEOUT_MS},`,
-    "    },",
-    "    (response) => {",
-    '      let body = "";',
-    '      response.setEncoding("utf8");',
-    '      response.on("data", (chunk) => {',
-    "        if (body.length < 4 * 1024 * 1024) {",
-    "          body += chunk;",
-    "        }",
-    "      });",
-    '      response.on("end", () => {',
-    "        finish({ status: response.statusCode, body: body });",
-    "      });",
-    "    },",
-    "  );",
-    '  request.on("timeout", () => {',
-    "    request.destroy();",
-    '    finish({ error: "ETIMEDOUT" });',
-    "  });",
-    '  request.on("error", (error) => {',
-    '    finish({ error: (error && error.code) || "ERROR" });',
-    "  });",
-    "  request.end();",
-    "}",
-  ].join("\n");
+const APP_DOCTOR_SCRIPT_FILE = path.join(__dirname, "DoctorInAppContainer.js");
+
+const appDoctorScript = () => {
+  return fs.readFileSync(APP_DOCTOR_SCRIPT_FILE, "utf8");
 };
 
 /*
@@ -286,13 +241,13 @@ const appAnswerOf = (result) => {
 
 /*
  * The app's own diagnosis, asked inside its container: as appAnswerOf. The
- * command line holds the script and the path, never the key.
+ * command line holds the script, never the key.
  */
-const askTheApp = (runCommand, doctorPath) => {
+const askTheApp = (runCommand) => {
   return appAnswerOf(
     runCommand(
       "docker",
-      execIn(APP_SERVICE, ["node", "-e", appDoctorScript(doctorPath)]),
+      execIn(APP_SERVICE, ["node", "-e", appDoctorScript()]),
     ),
   );
 };

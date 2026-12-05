@@ -119,11 +119,16 @@ import ServerSetupChecklistUtil, {
   ServerInstallKind,
   ServerSetupCheckDefinition,
   ServerSetupCheckId,
+  ServerSetupCheckTier,
   ServerSetupChecklistAnswer,
   ServerSetupChoiceKind,
   ServerSetupChoices,
   ServerSetupFacts,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import {
+  MASTER_ADMIN_TWO_FACTOR_PROFILE_PATH,
+  SERVER_SETUP_MASTER_ADMINS_WITHOUT_TWO_FACTOR_WORDS,
+} from "../../../Types/ServerSetup/MasterAdminTwoFactor";
 import {
   SERVER_TEST_PUSH_REASONS,
   SERVER_TEST_SEND_WORDS,
@@ -139,6 +144,14 @@ import {
   TemplateValues,
 } from "../../../Types/Translator";
 import ServerSetupChecklistLoader from "../../../UI/Utils/ServerSetupChecklist";
+import {
+  WORKSPACE_APP_PROBLEM_WORDS,
+  WORKSPACE_APP_SETUP_WORDS,
+  WorkspaceApp,
+  WorkspaceAppProblem,
+  WorkspaceAppState,
+  WorkspaceAppStatus,
+} from "../../../Types/Workspace/WorkspaceAppHealth";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 const LOCALES_DIR: string = path.join(
@@ -207,6 +220,8 @@ function facts(overrides: Partial<ServerSetupFacts> = {}): ServerSetupFacts {
   return {
     isHttpsSetUp: false,
     areSignupsClosed: false,
+    // The first account, its master admin, signs in with a password alone (#12782).
+    masterAdminsWithoutTwoFactor: ["ada@example.com"],
     email: channel(ServerSendingChannel.Email, ServerSendingState.NotSetUp),
     sms: channel(ServerSendingChannel.SMS, ServerSendingState.NotSetUp),
     call: channel(ServerSendingChannel.Call, ServerSendingState.NotSetUp),
@@ -410,7 +425,10 @@ describe("the rows of a server that has just started", () => {
         return [target.id, target.tier, target.isFinished];
       }),
     ).toEqual(
-      SERVER_SETUP_CHECKS.map((definition: ServerSetupCheckDefinition) => {
+      SERVER_SETUP_CHECKS.filter((definition: ServerSetupCheckDefinition) => {
+        // Listed only while there is a global Runner (#12963); none here.
+        return definition.id !== ServerSetupCheckId.GlobalRunners;
+      }).map((definition: ServerSetupCheckDefinition) => {
         return [
           definition.id,
           definition.tier,
@@ -457,6 +475,26 @@ describe("the rows of a server that has just started", () => {
     ]);
   });
 
+  // #12782: who signs in with a password alone, and where each turns it on.
+  test("two-factor authentication for master admins: who has it off, and their own profile's page", () => {
+    const twoFactor: ServerSetupRow = row(
+      rows,
+      ServerSetupCheckId.MasterAdminTwoFactor,
+    );
+
+    expect(twoFactor.tier).toBe(ServerSetupCheckTier.Recommended);
+    expect(twoFactor.isFinished).toBe(false);
+    expect(words(twoFactor.status)).toBe(
+      "Not every master admin has it on: a password alone signs them in, and a master admin can change every setting of this server.",
+    );
+    expect(twoFactor.checked.map(words)).toEqual([
+      "Without it: ada@example.com.",
+    ]);
+    expect(actionsOf(twoFactor)).toEqual([
+      `guide | Turn it on in your profile | ${MASTER_ADMIN_TWO_FACTOR_PROFILE_PATH}`,
+    ]);
+  });
+
   test("SMS and calls: set them up, or use email and push only", () => {
     const sms: ServerSetupRow = row(rows, ServerSetupCheckId.SmsAndCalls);
 
@@ -474,6 +512,61 @@ describe("the rows of a server that has just started", () => {
       "route | See global probes | /admin/settings/probes",
       "choose | Not needed | secondary",
     ]);
+  });
+
+  /*
+   * #12963: listed, among the optional ones, while there is a global
+   * Runner; while none heartbeats, it opens the Global Runners page.
+   */
+  test("global Runners: listed while there is one, and see them while none heartbeats", () => {
+    const silent: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          globalRunners: {
+            runners: [
+              {
+                id: "runner-1",
+                name: "Global Runner",
+                lastAlive: "2026-11-10T09:00:00.000Z",
+                markedOfflineAt: "2026-11-10T09:05:00.000Z",
+              },
+            ],
+            silentBefore: EARLIER,
+          },
+        }),
+      ),
+      ServerSetupCheckId.GlobalRunners,
+    );
+
+    expect(words(silent.status)).toBe(
+      "No global Runner is heartbeating, so runbook steps that use global Runners wait and then fail.",
+    );
+    expect(actionsOf(silent)).toEqual([
+      "route | See global Runners | /admin/settings/global-runners",
+    ]);
+
+    const heartbeating: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          globalRunners: {
+            runners: [
+              {
+                id: "runner-1",
+                name: "Global Runner",
+                lastAlive: EARLIER,
+                markedOfflineAt: null,
+              },
+            ],
+            silentBefore: "2026-11-10T09:25:00.000Z",
+          },
+        }),
+      ),
+      ServerSetupCheckId.GlobalRunners,
+    );
+
+    expect(heartbeating.isFinished).toBe(true);
+    expect(actionsOf(heartbeating)).toEqual([]);
+    expect(row(rows, ServerSetupCheckId.GlobalRunners)).toBeUndefined();
   });
 
   test("backups on the Community Edition, on an install the server cannot tell: both guides, each named, or confirm", () => {
@@ -509,6 +602,25 @@ describe("the rows of a server that has just started", () => {
       ),
     ).toEqual([
       "guide | How to back up | /docs/installation/kubernetes#back-up-your-data",
+      "choose | This server is backed up | secondary",
+    ]);
+  });
+
+  // #12839: the standalone quickstart has no npm run backup; its own steps back up its keys too.
+  test("backups on the standalone quickstart: the quickstart's own steps", () => {
+    expect(
+      actionsOf(
+        row(
+          rowsFor(
+            answerFor({
+              installKind: ServerInstallKind.DockerComposeQuickstart,
+            }),
+          ),
+          ServerSetupCheckId.Backups,
+        ),
+      ),
+    ).toEqual([
+      "guide | How to back up | /docs/installation/docker-compose#back-up-the-quickstart",
       "choose | This server is backed up | secondary",
     ]);
   });
@@ -612,6 +724,34 @@ describe("what done was checked against", () => {
       `smtp.example.com accepted an email on [${EARLIER}].`,
     ]);
     expect(email.actions).toEqual([]);
+  });
+
+  test("two-factor authentication on for every master admin: done, nothing to do", () => {
+    const twoFactor: ServerSetupRow = row(
+      rowsFor(answerFor({ masterAdminsWithoutTwoFactor: [] })),
+      ServerSetupCheckId.MasterAdminTwoFactor,
+    );
+
+    expect(twoFactor.isFinished).toBe(true);
+    expect(words(twoFactor.status)).toBe(
+      "Every master admin signs in with a second factor.",
+    );
+    expect(twoFactor.checked).toEqual([]);
+    expect(twoFactor.actions).toEqual([]);
+  });
+
+  test("master admins the server could not read: failing, and it says so, never done", () => {
+    const twoFactor: ServerSetupRow = row(
+      rowsFor(answerFor({ masterAdminsWithoutTwoFactor: null })),
+      ServerSetupCheckId.MasterAdminTwoFactor,
+    );
+
+    expect(twoFactor.isFinished).toBe(false);
+    expect(twoFactor.isFailing).toBe(true);
+    expect(words(twoFactor.status)).toBe(
+      "Could not read which master admins have two-factor authentication on.",
+    );
+    expect(twoFactor.checked).toEqual([]);
   });
 
   test("email set up but untested: Send test email, and the settings", () => {
@@ -1105,9 +1245,10 @@ describe("the page", () => {
     expect(
       within(checklist).getByTestId("server-setup-required-progress"),
     ).toHaveTextContent("0 of 3 done");
+    // Two-factor authentication for master admins is recommended too (#12782).
     expect(
       within(checklist).getByTestId("server-setup-recommended-progress"),
-    ).toHaveTextContent("1 of 4 done");
+    ).toHaveTextContent("1 of 5 done");
     expect(
       within(checklist).queryByTestId("server-setup-browser-push"),
     ).toBeNull();
@@ -1402,6 +1543,7 @@ describe("the page", () => {
       answerFor({
         isHttpsSetUp: true,
         areSignupsClosed: true,
+        masterAdminsWithoutTwoFactor: [],
         email: channel(ServerSendingChannel.Email, ServerSendingState.Working),
         globalProbes: { total: 1, reporting: 1 },
         lastBackup: { succeeded: true, finishedAt: EARLIER, error: null },
@@ -1551,6 +1693,158 @@ describe("the push row, while the server's pushes fail", () => {
       ).split("{{time}}")[0]!,
     );
     expect(status).toContain(RELAY_DOWN);
+  });
+});
+
+/*
+ * #12944: the Slack and Microsoft Teams row says, under it, what is wrong
+ * with each app the server runs with - in OneUptime Health's words - when
+ * each last worked, or why it is not checked yet, and offers each app's own
+ * guide: to set it up while neither is, to fix the one that needs it.
+ */
+describe("the Slack and Microsoft Teams row", () => {
+  const SLACK_FIX: string =
+    "/docs/self-hosted/slack-integration#when-oneuptime-health-says-the-slack-app-does-not-work";
+  const TEAMS_FIX: string =
+    "/docs/self-hosted/microsoft-teams-integration#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work";
+
+  function app(
+    name: WorkspaceApp,
+    state: WorkspaceAppState,
+    overrides: Partial<WorkspaceAppStatus> = {},
+  ): WorkspaceAppStatus {
+    return {
+      app: name,
+      state: state,
+      failures: [],
+      lastWorkedAt: state === WorkspaceAppState.Working ? EARLIER : null,
+      lastCheckedAt: null,
+      checkProblem: null,
+      ...overrides,
+    };
+  }
+
+  function appsRow(workspaceApps: Array<WorkspaceAppStatus>): ServerSetupRow {
+    return row(
+      rowsFor(answerFor({ workspaceApps: workspaceApps })),
+      ServerSetupCheckId.SlackAndMicrosoftTeams,
+    );
+  }
+
+  test("neither set up: a guide to setting up each", () => {
+    const apps: ServerSetupRow = appsRow([
+      app(WorkspaceApp.Slack, WorkspaceAppState.NotSetUp),
+      app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.NotSetUp),
+    ]);
+
+    expect(apps.isFailing).toBe(false);
+    expect(words(apps.status)).toBe(
+      "Not set up: let projects post incidents and alerts to Slack or Microsoft Teams, and act on them there.",
+    );
+    expect(apps.checked).toEqual([]);
+    expect(actionsOf(apps)).toEqual([
+      "guide | How to set up Slack | /docs/self-hosted/slack-integration",
+      "guide | How to set up Microsoft Teams | /docs/self-hosted/microsoft-teams-integration",
+    ]);
+  });
+
+  test("an expired Teams secret: failing, Entra's code under it, and the guide to fixing Teams alone", () => {
+    const apps: ServerSetupRow = appsRow([
+      app(WorkspaceApp.Slack, WorkspaceAppState.Working),
+      app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.Failing, {
+        failures: [
+          {
+            problem: WorkspaceAppProblem.SecretExpired,
+            since: EARLIER,
+            code: "AADSTS7000222",
+            error:
+              "AADSTS7000222: The provided client secret keys are expired.",
+            setting: null,
+          },
+        ],
+      }),
+    ]);
+
+    expect(apps.isFailing).toBe(true);
+    expect(words(apps.status)).toBe(
+      "Failing: an app this server runs with does not work in any project.",
+    );
+    expect(apps.checked.map(words)).toEqual([
+      `Slack last worked on [${EARLIER}].`,
+      `The Microsoft Teams app's client secret has expired: Microsoft Entra ID has refused it since [${EARLIER}] (AADSTS7000222), so OneUptime cannot post to Microsoft Teams in any project.`,
+    ]);
+    expect(actionsOf(apps)).toEqual([
+      `guide | How to fix Microsoft Teams | ${TEAMS_FIX}`,
+    ]);
+  });
+
+  test("a wrong Slack signing secret: the guide to fixing Slack", () => {
+    const apps: ServerSetupRow = appsRow([
+      app(WorkspaceApp.Slack, WorkspaceAppState.Failing, {
+        failures: [
+          {
+            problem: WorkspaceAppProblem.SigningSecretRefused,
+            since: EARLIER,
+            code: null,
+            error: null,
+            setting: null,
+          },
+        ],
+      }),
+      app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.NotSetUp),
+    ]);
+
+    expect(apps.checked.map(words)).toEqual([
+      `OneUptime has refused Slack's requests since [${EARLIER}]: their signature does not match SLACK_APP_SIGNING_SECRET, so buttons, slash commands and events from Slack do nothing in any project.`,
+    ]);
+    expect(actionsOf(apps)).toEqual([
+      `guide | How to fix Slack | ${SLACK_FIX}`,
+    ]);
+  });
+
+  test("not checked yet: why, and the guide once a check of Teams could not ask", () => {
+    expect(
+      appsRow([
+        app(WorkspaceApp.Slack, WorkspaceAppState.Untested),
+        app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.Untested),
+      ]).checked.map(words),
+    ).toEqual([
+      "Slack is checked once it sends this server a request, such as a button press.",
+      "OneUptime checks the Microsoft Teams app within the hour.",
+    ]);
+
+    const couldNotAsk: ServerSetupRow = appsRow([
+      app(WorkspaceApp.Slack, WorkspaceAppState.NotSetUp),
+      app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.Untested, {
+        lastCheckedAt: EARLIER,
+        checkProblem: "connect ECONNREFUSED 10.0.0.1:3128",
+      }),
+    ]);
+
+    expect(couldNotAsk.isFailing).toBe(false);
+    expect(words(couldNotAsk.status)).toBe(
+      "Set up, but not checked yet: OneUptime checks each app as it is used.",
+    );
+    expect(couldNotAsk.checked.map(words)).toEqual([
+      `OneUptime could not check the Microsoft Teams app on [${EARLIER}]: connect ECONNREFUSED 10.0.0.1:3128`,
+    ]);
+    expect(actionsOf(couldNotAsk)).toEqual([
+      `guide | How to fix Microsoft Teams | ${TEAMS_FIX}`,
+    ]);
+  });
+
+  test("each set up working: done, when each last worked, and no guide", () => {
+    const apps: ServerSetupRow = appsRow([
+      app(WorkspaceApp.Slack, WorkspaceAppState.Working),
+      app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.Working),
+    ]);
+
+    expect(apps.isFinished).toBe(true);
+    expect(apps.checked.map(words)).toEqual([
+      `Slack last worked on [${EARLIER}].`,
+      `Microsoft Teams last worked on [${EARLIER}].`,
+    ]);
+    expect(actionsOf(apps)).toEqual([]);
   });
 });
 
@@ -1721,6 +2015,8 @@ const ALL_WORDS: Array<string> = Array.from(
       },
     ),
     ...Object.values(SERVER_SETUP_CHECKED_WORDS),
+    // Who has two-factor authentication off (#12782).
+    SERVER_SETUP_MASTER_ADMINS_WITHOUT_TWO_FACTOR_WORDS,
     SERVER_SETUP_COPY.title,
     SERVER_SETUP_COPY.description,
     SERVER_SETUP_COPY.allDone,
@@ -1745,6 +2041,13 @@ const ALL_WORDS: Array<string> = Array.from(
     ...Object.values(SERVER_SET_UP_PROBLEMS),
     SERVER_EMAIL_SETTING_NAMES.awsRegion,
     SERVER_EMAIL_SETTING_NAMES.mailgunDomain,
+    // What the Slack and Microsoft Teams row says of each app (#12944).
+    ...Object.values(WORKSPACE_APP_SETUP_WORDS),
+    ...Object.values(WORKSPACE_APP_PROBLEM_WORDS).flatMap(
+      (words: { words: string; fix: string }): Array<string> => {
+        return [words.words, words.fix];
+      },
+    ),
   ]),
 );
 
@@ -1809,6 +2112,12 @@ describe("its words, in every language the Admin Dashboard speaks", () => {
           "Twilio",
           "us-east-1",
           "mg.example.com",
+          "Slack",
+          "Microsoft Teams",
+          "Microsoft Entra ID",
+          "SLACK_APP_SIGNING_SECRET",
+          "MICROSOFT_TEAMS_APP_CLIENT_SECRET",
+          "api.slack.com",
         ]) {
           if (word.includes(literal)) {
             expect({

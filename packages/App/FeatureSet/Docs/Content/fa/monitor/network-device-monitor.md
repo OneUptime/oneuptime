@@ -978,7 +978,7 @@ flowchart TB
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | چند تله در دقیقه می‌فرستد پیش از آنکه بقیه را دور بیندازد. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | شناسهٔ موتور SNMPv3 پراب، به هگز (5 تا 32 هشتایی). فقط وقتی آن را تنظیم کنید که بخواهید شناسهٔ موتور گیرنده‌ای را نگه دارید که این پراب جایگزینش می‌شود. | برگرفته از شناسهٔ پراب |
 
-اگر پراب در Docker اجرا می‌شود، پورت UDP را منتشر کنید تا تله‌ها به آن برسند:
+With host networking, which every setup on the [Custom Probes](/docs/probe/custom-probe) page uses, the probe takes traps at the host's own address. Without it, publish the UDP port so traps can reach it:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe

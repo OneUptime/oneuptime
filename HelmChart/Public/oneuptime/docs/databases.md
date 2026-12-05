@@ -241,11 +241,15 @@ postgresOperator:
 ```
 
 This configures CSI snapshot backups and creates a `ScheduledBackup` (requires a
-CSI driver with `VolumeSnapshot` support). Restore is a new cluster that
-bootstraps from a snapshot (optionally to a point in time) — see
-[Docs/Postgres.md](../../../Docs/Postgres.md). Note: CloudNativePG does **not**
-auto-prune volume snapshots, so prune old snapshots yourself, or use object-store
-backups (Barman Cloud Plugin) for automatic retention + continuous PITR.
+CSI driver with `VolumeSnapshot` support). Each snapshot is the data as it was
+when it was taken: a restore brings that moment back, and loses what was written
+since. There is no point-in-time recovery between snapshots, which would need
+continuous WAL archiving to an object store (the Barman Cloud plugin) that this
+chart does not set up. To restore one, the cluster is created again from it with
+`postgresOperator.cnpg.recovery` — see
+[Restore the CloudNativePG cluster from a volume snapshot](../../../Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot).
+Note: CloudNativePG does **not** auto-prune volume snapshots, so delete old
+backups and their snapshots yourself.
 
 **Sharding is not supported.** Neither CloudNativePG nor this chart shards
 PostgreSQL horizontally, and OneUptime does not need it at typical scale. Scale

@@ -1,0 +1,481 @@
+import crypto from "crypto";
+import GlobalConfigService from "../../Services/GlobalConfigService";
+import {
+  EncryptionSecret,
+  MicrosoftTeamsAppClientId,
+  MicrosoftTeamsAppClientSecret,
+  MicrosoftTeamsAppTenantId,
+  SlackAppClientId,
+  SlackAppClientSecret,
+  SlackAppSigningSecret,
+} from "../../EnvironmentConfig";
+import PartialEntity from "../../../Types/Database/PartialEntity";
+import logger from "../Logger";
+import CaptureSpan from "../Telemetry/CaptureSpan";
+import WorkspaceAppOutcomes, {
+  WorkspaceAppOutcome,
+} from "./WorkspaceAppOutcomes";
+import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
+import ObjectID from "../../../Types/ObjectID";
+import WorkspaceAppHealthUtil, {
+  MicrosoftTeamsAppHealthEntry,
+  MicrosoftTeamsSignInOutcome,
+  SlackAppHealthEntry,
+  WORKSPACE_APP_SETTING_NAMES,
+  WorkspaceApp,
+  WorkspaceAppSetting,
+  WorkspaceAppStatus,
+} from "../../../Types/Workspace/WorkspaceAppHealth";
+
+/*
+ * THE SLACK AND MICROSOFT TEAMS APPS THIS SERVER RUNS WITH, ON THE SERVER
+ * (#12944).
+ *
+ * Writes down how they fare (Types/Workspace/WorkspaceAppHealth has the
+ * rules) on the one settings row, GlobalConfig.slackAppHealth and
+ * .microsoftTeamsAppHealth, from:
+ *
+ *   - what the code that uses them tells WorkspaceAppOutcomes: Slack's
+ *     requests accepted or refused for their signature, its token exchanges,
+ *     the Teams bot's token requests - recordOutcome, registered as the
+ *     process starts (startRecordingOutcomes, Notification/ProcessHooks);
+ *   - the server's own check of its Teams app (checkMicrosoftTeamsApp), a
+ *     token request the Workers make once a day, and once an hour while it
+ *     fails (MicrosoftTeams:CheckApp).
+ *
+ * News is decided on what this process read in the last minute, and decided
+ * again on a fresh read before it is written, so two servers that learn the
+ * same thing at once lose nothing but the order of their news. Every write
+ * is one statement with no hooks, and leaves updatedAt alone.
+ *
+ * Read by the server setup checklist (ServerSetupChecklist.readFacts),
+ * which OneUptime Health and `npm run doctor` read in turn.
+ */
+
+// How long this process keeps what it read before it reads it again.
+export const WORKSPACE_APP_HEALTH_CACHE_TTL_MS: number = 60 * 1000;
+
+// What a fingerprint is a hash of, so no other hash of the same settings reads alike.
+const FINGERPRINT_SCHEME: string = "workspace-app-health:1";
+
+interface CachedEntries {
+  slack: unknown;
+  microsoftTeams: unknown;
+  readAt: number;
+}
+
+export default class WorkspaceAppHealthStatus {
+  private static cached: CachedEntries | null = null;
+
+  // For tests: forget what this process read.
+  public static clearCache(): void {
+    WorkspaceAppHealthStatus.cached = null;
+  }
+
+  // The settings of each app the server runs with, by name, and whether each is set.
+  public static getSettings(): Record<
+    WorkspaceApp,
+    Array<WorkspaceAppSetting>
+  > {
+    const values: Record<string, string | null> = {
+      SLACK_APP_CLIENT_ID: SlackAppClientId,
+      SLACK_APP_CLIENT_SECRET: SlackAppClientSecret,
+      SLACK_APP_SIGNING_SECRET: SlackAppSigningSecret,
+      MICROSOFT_TEAMS_APP_CLIENT_ID: MicrosoftTeamsAppClientId,
+      MICROSOFT_TEAMS_APP_CLIENT_SECRET: MicrosoftTeamsAppClientSecret,
+      MICROSOFT_TEAMS_APP_TENANT_ID: MicrosoftTeamsAppTenantId,
+    };
+
+    const of: (app: WorkspaceApp) => Array<WorkspaceAppSetting> = (
+      app: WorkspaceApp,
+    ): Array<WorkspaceAppSetting> => {
+      return WORKSPACE_APP_SETTING_NAMES[app].map(
+        (name: string): WorkspaceAppSetting => {
+          return {
+            name: name,
+            isSet: Boolean((values[name] || "").trim()),
+          };
+        },
+      );
+    };
+
+    return {
+      [WorkspaceApp.Slack]: of(WorkspaceApp.Slack),
+      [WorkspaceApp.MicrosoftTeams]: of(WorkspaceApp.MicrosoftTeams),
+    };
+  }
+
+  // A keyed hash of settings, each part length-prefixed: never a setting itself.
+  public static fingerprint(parts: Array<string | null>): string {
+    const message: string = [FINGERPRINT_SCHEME, ...parts]
+      .map((part: string | null): string => {
+        const text: string = (part || "").trim();
+        return `${text.length}:${text}`;
+      })
+      .join("");
+
+    return crypto
+      .createHmac("sha256", EncryptionSecret.toString())
+      .update(message)
+      .digest("hex");
+  }
+
+  public static getSlackFingerprints(): {
+    signingSecret: string;
+    client: string;
+  } {
+    return {
+      signingSecret: WorkspaceAppHealthStatus.fingerprint([
+        "slack-signing-secret",
+        SlackAppSigningSecret,
+      ]),
+      client: WorkspaceAppHealthStatus.fingerprint([
+        "slack-client",
+        SlackAppClientId,
+        SlackAppClientSecret,
+      ]),
+    };
+  }
+
+  public static getMicrosoftTeamsFingerprint(): string {
+    return WorkspaceAppHealthStatus.fingerprint([
+      "microsoft-teams",
+      MicrosoftTeamsAppClientId,
+      MicrosoftTeamsAppClientSecret,
+      MicrosoftTeamsAppTenantId,
+    ]);
+  }
+
+  // Whether every setting of the app is set: only then is anything learned of it.
+  public static isSetUp(app: WorkspaceApp): boolean {
+    return WorkspaceAppHealthStatus.getSettings()[app].every(
+      (setting: WorkspaceAppSetting): boolean => {
+        return setting.isSet;
+      },
+    );
+  }
+
+  @CaptureSpan()
+  public static async readConfig(): Promise<GlobalConfig | null> {
+    return await GlobalConfigService.findOneById({
+      id: ObjectID.getZeroObjectID(),
+      select: {
+        slackAppHealth: true,
+        microsoftTeamsAppHealth: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+  }
+
+  // Both apps, where they stand, from a settings row read with both columns.
+  public static getStatusesFrom(
+    config: Partial<GlobalConfig> | null,
+  ): Array<WorkspaceAppStatus> {
+    const settings: Record<
+      WorkspaceApp,
+      Array<WorkspaceAppSetting>
+    > = WorkspaceAppHealthStatus.getSettings();
+
+    return [
+      WorkspaceAppHealthUtil.getSlackStatus({
+        settings: settings[WorkspaceApp.Slack],
+        entry: WorkspaceAppHealthStatus.currentSlackEntry(
+          config?.slackAppHealth,
+        ),
+      }),
+      WorkspaceAppHealthUtil.getMicrosoftTeamsStatus({
+        settings: settings[WorkspaceApp.MicrosoftTeams],
+        entry: WorkspaceAppHealthStatus.currentMicrosoftTeamsEntry(
+          config?.microsoftTeamsAppHealth,
+        ),
+      }),
+    ];
+  }
+
+  // Both apps, where they stand now.
+  @CaptureSpan()
+  public static async readStatuses(): Promise<Array<WorkspaceAppStatus>> {
+    return WorkspaceAppHealthStatus.getStatusesFrom(
+      await WorkspaceAppHealthStatus.readConfig(),
+    );
+  }
+
+  private static currentSlackEntry(value: unknown): SlackAppHealthEntry {
+    return WorkspaceAppHealthUtil.getCurrentSlackEntry(
+      WorkspaceAppHealthUtil.readSlackEntry(value),
+      WorkspaceAppHealthStatus.getSlackFingerprints(),
+    );
+  }
+
+  private static currentMicrosoftTeamsEntry(
+    value: unknown,
+  ): MicrosoftTeamsAppHealthEntry {
+    return WorkspaceAppHealthUtil.getCurrentMicrosoftTeamsEntry(
+      WorkspaceAppHealthUtil.readMicrosoftTeamsEntry(value),
+      WorkspaceAppHealthStatus.getMicrosoftTeamsFingerprint(),
+    );
+  }
+
+  private static async readFromDatabase(): Promise<CachedEntries> {
+    const config: GlobalConfig | null =
+      await WorkspaceAppHealthStatus.readConfig();
+
+    const read: CachedEntries = {
+      slack: config?.slackAppHealth || null,
+      microsoftTeams: config?.microsoftTeamsAppHealth || null,
+      readAt: Date.now(),
+    };
+
+    WorkspaceAppHealthStatus.cached = read;
+
+    return read;
+  }
+
+  private static async readCached(): Promise<CachedEntries> {
+    const cached: CachedEntries | null = WorkspaceAppHealthStatus.cached;
+
+    if (
+      cached &&
+      Date.now() - cached.readAt < WORKSPACE_APP_HEALTH_CACHE_TTL_MS
+    ) {
+      return cached;
+    }
+
+    return await WorkspaceAppHealthStatus.readFromDatabase();
+  }
+
+  // One app's column, written alone: no hooks, no updatedAt.
+  private static async write(
+    app: WorkspaceApp,
+    entry: SlackAppHealthEntry | MicrosoftTeamsAppHealthEntry,
+  ): Promise<void> {
+    const column: keyof GlobalConfig =
+      app === WorkspaceApp.Slack ? "slackAppHealth" : "microsoftTeamsAppHealth";
+    const data: PartialEntity<GlobalConfig> = {};
+
+    (data as Record<string, unknown>)[column] =
+      WorkspaceAppHealthUtil.toJSON(entry);
+
+    await GlobalConfigService.updateColumnsByIdWithoutHooks({
+      id: ObjectID.getZeroObjectID(),
+      data: data,
+      skipUpdateDateColumn: true,
+    });
+
+    const cached: CachedEntries | null = WorkspaceAppHealthStatus.cached;
+
+    if (cached) {
+      WorkspaceAppHealthStatus.cached = {
+        ...cached,
+        [app === WorkspaceApp.Slack ? "slack" : "microsoftTeams"]:
+          WorkspaceAppHealthUtil.toJSON(entry),
+      };
+    }
+  }
+
+  /*
+   * Writes one app's entry when what was learned is news: decided on what
+   * this process read lately, then again on a fresh read, which the entry
+   * written is made from.
+   */
+  private static async writeIfNews<T>(data: {
+    app: WorkspaceApp;
+    current: (value: unknown) => T;
+    isNews: (entry: T) => boolean;
+    next: (entry: T) => SlackAppHealthEntry | MicrosoftTeamsAppHealthEntry;
+  }): Promise<void> {
+    const pick: (entries: CachedEntries) => unknown = (
+      entries: CachedEntries,
+    ): unknown => {
+      return data.app === WorkspaceApp.Slack
+        ? entries.slack
+        : entries.microsoftTeams;
+    };
+
+    const known: T = data.current(
+      pick(await WorkspaceAppHealthStatus.readCached()),
+    );
+
+    if (!data.isNews(known)) {
+      return;
+    }
+
+    const fresh: T = data.current(
+      pick(await WorkspaceAppHealthStatus.readFromDatabase()),
+    );
+
+    if (!data.isNews(fresh)) {
+      return;
+    }
+
+    await WorkspaceAppHealthStatus.write(data.app, data.next(fresh));
+  }
+
+  /*
+   * Writes down what the code that uses an app told, when it is news. Only
+   * an app whose every setting is set learns anything: a half-set app says
+   * so from its settings alone.
+   */
+  @CaptureSpan()
+  public static async recordOutcome(
+    outcome: WorkspaceAppOutcome,
+    now: Date = new Date(),
+  ): Promise<void> {
+    switch (outcome.kind) {
+      case "slack-request": {
+        if (!WorkspaceAppHealthStatus.isSetUp(WorkspaceApp.Slack)) {
+          return;
+        }
+
+        await WorkspaceAppHealthStatus.writeIfNews<SlackAppHealthEntry>({
+          app: WorkspaceApp.Slack,
+          current: WorkspaceAppHealthStatus.currentSlackEntry,
+          isNews: (entry: SlackAppHealthEntry): boolean => {
+            return WorkspaceAppHealthUtil.isSlackRequestNews(
+              entry,
+              outcome.isAccepted,
+              now,
+            );
+          },
+          next: (entry: SlackAppHealthEntry): SlackAppHealthEntry => {
+            return WorkspaceAppHealthUtil.withSlackRequest(
+              entry,
+              outcome.isAccepted,
+              now,
+            );
+          },
+        });
+        return;
+      }
+      case "slack-exchange": {
+        if (!WorkspaceAppHealthStatus.isSetUp(WorkspaceApp.Slack)) {
+          return;
+        }
+
+        await WorkspaceAppHealthStatus.writeIfNews<SlackAppHealthEntry>({
+          app: WorkspaceApp.Slack,
+          current: WorkspaceAppHealthStatus.currentSlackEntry,
+          isNews: (entry: SlackAppHealthEntry): boolean => {
+            return WorkspaceAppHealthUtil.isSlackExchangeNews(
+              entry,
+              outcome.outcome,
+              now,
+            );
+          },
+          next: (entry: SlackAppHealthEntry): SlackAppHealthEntry => {
+            return WorkspaceAppHealthUtil.withSlackExchange(
+              entry,
+              outcome.outcome,
+              now,
+            );
+          },
+        });
+        return;
+      }
+      default: {
+        if (!WorkspaceAppHealthStatus.isSetUp(WorkspaceApp.MicrosoftTeams)) {
+          return;
+        }
+
+        const signIn: MicrosoftTeamsSignInOutcome = outcome.isSignedIn
+          ? { isSignedIn: true }
+          : {
+              isSignedIn: false,
+              error: WorkspaceAppHealthUtil.readEntraError(outcome.error),
+            };
+
+        await WorkspaceAppHealthStatus.writeIfNews<MicrosoftTeamsAppHealthEntry>(
+          {
+            app: WorkspaceApp.MicrosoftTeams,
+            current: WorkspaceAppHealthStatus.currentMicrosoftTeamsEntry,
+            isNews: (entry: MicrosoftTeamsAppHealthEntry): boolean => {
+              return WorkspaceAppHealthUtil.isMicrosoftTeamsSignInNews(
+                entry,
+                signIn,
+                now,
+              );
+            },
+            next: (
+              entry: MicrosoftTeamsAppHealthEntry,
+            ): MicrosoftTeamsAppHealthEntry => {
+              return WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+                entry,
+                signIn,
+                now,
+              );
+            },
+          },
+        );
+        return;
+      }
+    }
+  }
+
+  /*
+   * The server's own check of its Teams app: a token request with the
+   * settings it runs with, as the bot makes one (requestToken, on the
+   * outbound proxy's route), when one is due - never checked with these
+   * settings, once a day, once an hour while Entra refuses it or while the
+   * check could not ask. Its outcome is written with when it was made: a
+   * check that could not ask says so, and never says the app works.
+   */
+  @CaptureSpan()
+  public static async checkMicrosoftTeamsApp(data: {
+    requestToken: () => Promise<MicrosoftTeamsSignInOutcome>;
+    now?: (() => Date) | undefined;
+  }): Promise<void> {
+    if (!WorkspaceAppHealthStatus.isSetUp(WorkspaceApp.MicrosoftTeams)) {
+      return;
+    }
+
+    const now: () => Date =
+      data.now ||
+      ((): Date => {
+        return new Date();
+      });
+
+    const entry: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthStatus.currentMicrosoftTeamsEntry(
+        (await WorkspaceAppHealthStatus.readFromDatabase()).microsoftTeams,
+      );
+
+    if (!WorkspaceAppHealthUtil.isMicrosoftTeamsCheckDue(entry, now())) {
+      return;
+    }
+
+    const outcome: MicrosoftTeamsSignInOutcome = await data.requestToken();
+
+    // What the bot's posts wrote while the request was out is kept.
+    const after: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthStatus.currentMicrosoftTeamsEntry(
+        (await WorkspaceAppHealthStatus.readFromDatabase()).microsoftTeams,
+      );
+
+    await WorkspaceAppHealthStatus.write(
+      WorkspaceApp.MicrosoftTeams,
+      WorkspaceAppHealthUtil.withMicrosoftTeamsCheck(after, outcome, now()),
+    );
+  }
+
+  /*
+   * Points WorkspaceAppOutcomes at recordOutcome. Called once by each
+   * process that serves Slack's requests or posts to Slack and Teams, as it
+   * starts (Notification/ProcessHooks).
+   */
+  public static startRecordingOutcomes(): void {
+    WorkspaceAppOutcomes.register(
+      async (outcome: WorkspaceAppOutcome): Promise<void> => {
+        try {
+          await WorkspaceAppHealthStatus.recordOutcome(outcome);
+        } catch (err) {
+          logger.warn(
+            "Could not write down how the Slack or Microsoft Teams app this server runs with fared.",
+          );
+          logger.warn(err);
+        }
+      },
+    );
+  }
+}

@@ -20,6 +20,7 @@ import {
   parseRaisedLogLevel,
   raisedLogLevelAnswer,
 } from "../../Types/AdminDashboard/RaisedLogLevel";
+import { isCriticalWorkerRole } from "../../Types/Queue/WorkerQueues";
 
 /*
  * WHERE A RAISED LOG LEVEL IS KEPT, AND HOW THE APP'S PROCESSES TAKE IT UP
@@ -42,9 +43,10 @@ export const RAISED_LOG_LEVEL_REFRESH_MS: number = 10 * 1000;
 
 /*
  * Which kinds of service an app process is, by its APP_ROLE: a worker pod
- * the worker, a telemetry writer pod the telemetry writer, and any other
- * the app - and the worker too when it runs the queues' consumers, as
- * Docker Compose's app and the chart's app pods do without worker pods.
+ * the worker, and so a critical worker's (#12914), a telemetry writer pod
+ * the telemetry writer, and any other the app - and the worker too when it
+ * runs the queues' consumers, as Docker Compose's app and the chart's app
+ * pods do without worker pods.
  */
 export const raisedLogLevelServicesOf: (data: {
   appRole: string;
@@ -53,7 +55,7 @@ export const raisedLogLevelServicesOf: (data: {
   appRole: string;
   runsQueueWorkers: boolean;
 }): Array<RaisedLogLevelService> => {
-  if (data.appRole === "worker") {
+  if (data.appRole === "worker" || isCriticalWorkerRole(data.appRole)) {
     return [RaisedLogLevelService.Worker];
   }
 

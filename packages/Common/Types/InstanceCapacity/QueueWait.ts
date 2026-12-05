@@ -28,7 +28,9 @@ import { translationKey } from "../Translator";
  * runs the jobs on this install - the app, or workers apart from it - and
  * how it was installed decide it, so Docker Compose is never told a Helm
  * value, and the Helm chart's app pods are never told worker.replicaCount
- * while worker.enabled is false.
+ * while worker.enabled is false. A critical queue the install leaves to
+ * critical workers of their own (WORKER_QUEUES=-critical, #12914) is
+ * theirs: its setting is the critical workers'.
  *
  * Each queue is a QueueName value; a queue not named here has the default.
  */
@@ -115,10 +117,14 @@ export function getQueueWaitShareOfLimit(data: {
  * traffic (RECEIVES_INGRESS_TRAFFIC=false) as both installs set it for
  * workers; and an app that leaves the jobs to workers has
  * DISABLE_QUEUE_WORKERS set, as both installs set it with their workers on.
+ * The jobs of a critical queue the install leaves to critical workers -
+ * Docker Compose's critical-worker profile, the Helm chart's
+ * criticalWorker tier - run on those (getQueueJobsRunByOf, #12914).
  */
 export enum QueueJobsRunBy {
   App = "app",
   Workers = "workers",
+  CriticalWorkers = "critical-workers",
 }
 
 export function readQueueJobsRunBy(
@@ -136,9 +142,27 @@ export function readQueueJobsRunBy(
 export function readQueueJobsRunByValue(
   value: unknown,
 ): QueueJobsRunBy | undefined {
-  return value === QueueJobsRunBy.App || value === QueueJobsRunBy.Workers
+  return value === QueueJobsRunBy.App ||
+    value === QueueJobsRunBy.Workers ||
+    value === QueueJobsRunBy.CriticalWorkers
     ? value
     : undefined;
+}
+
+/*
+ * Who runs one queue's jobs: the critical workers, for a critical queue
+ * the install leaves to them (`criticalWorkerQueues`, read of
+ * WORKER_QUEUES by Types/Queue/WorkerQueues' readCriticalWorkerQueues,
+ * #12914); whoever runs the background jobs otherwise (`runBy`).
+ */
+export function getQueueJobsRunByOf(data: {
+  queue: string | undefined;
+  runBy?: QueueJobsRunBy | undefined;
+  criticalWorkerQueues?: ReadonlyArray<string> | undefined;
+}): QueueJobsRunBy | undefined {
+  return data.queue && (data.criticalWorkerQueues || []).includes(data.queue)
+    ? QueueJobsRunBy.CriticalWorkers
+    : data.runBy;
 }
 
 // A setting's sentence, and the names it puts in its slots.
@@ -180,6 +204,15 @@ export const QUEUE_JOBS_SETTINGS: Readonly<
         workerConcurrency: "WORKER_CONCURRENCY",
       },
     },
+    // The critical-worker profile of docker-compose.scale.yml (#12914).
+    [QueueJobsRunBy.CriticalWorkers]: {
+      template: translationKey(
+        "Let more critical workers run: raise {{criticalWorkerReplicas}} in config.env, and give them the memory and CPU to match.",
+      ),
+      slots: {
+        criticalWorkerReplicas: "CRITICAL_WORKER_REPLICAS",
+      },
+    },
   },
   [ServerInstallKind.Kubernetes]: {
     [QueueJobsRunBy.App]: {
@@ -199,6 +232,16 @@ export const QUEUE_JOBS_SETTINGS: Readonly<
       slots: {
         kedaMaxReplicas: "worker.keda.maxReplicas",
         replicaCount: "worker.replicaCount",
+      },
+    },
+    // The Helm chart's criticalWorker tier (#12914).
+    [QueueJobsRunBy.CriticalWorkers]: {
+      template: translationKey(
+        "Let more critical workers run: raise {{kedaMaxReplicas}} with KEDA, or {{replicaCount}}.",
+      ),
+      slots: {
+        kedaMaxReplicas: "criticalWorker.keda.maxReplicas",
+        replicaCount: "criticalWorker.replicaCount",
       },
     },
   },

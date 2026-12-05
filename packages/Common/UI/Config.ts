@@ -24,6 +24,7 @@ import Protocol from "../Types/API/Protocol";
 import URL from "../Types/API/URL";
 import Route from "../Types/API/Route";
 import SubscriptionPlan from "../Types/Billing/SubscriptionPlan";
+import { cnameRecordTargetOf } from "../Types/CustomDomain/CnameRecordTarget";
 import { JSONObject } from "../Types/JSON";
 import VersionUtil from "../Utils/VersionUtil";
 import getBrowserTelemetryConfig, {
@@ -275,10 +276,19 @@ export const HOME_URL: URL = new URL(
 export const SubscriptionPlans: Array<SubscriptionPlan> =
   SubscriptionPlan.getSubscriptionPlans(getAllEnvVars());
 
-export const StatusPageCNameRecord: string =
-  env("STATUS_PAGE_CNAME_RECORD") || "";
+/*
+ * HOST's name in place of the placeholder config.example.env ships, as the
+ * server reads it (Server/EnvironmentConfig StatusPageCNameRecord, #12849).
+ */
+export const StatusPageCNameRecord: string = cnameRecordTargetOf(
+  env("STATUS_PAGE_CNAME_RECORD"),
+  HOST,
+);
 
-export const DashboardCNameRecord: string = env("DASHBOARD_CNAME_RECORD") || "";
+export const DashboardCNameRecord: string = cnameRecordTargetOf(
+  env("DASHBOARD_CNAME_RECORD"),
+  HOST,
+);
 
 /*
  * What a form's own domain points its CNAME record to: FORM_CNAME_RECORD,

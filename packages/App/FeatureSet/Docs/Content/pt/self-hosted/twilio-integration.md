@@ -285,6 +285,17 @@ Para desenvolvimento, o [guia de testes de webhooks](https://www.twilio.com/docs
 
 Uma chamada de teste bem-sucedida, sozinha, não prova que os callbacks são acessíveis.
 
+### When a project's configuration stops sending
+
+SMS and calls to a project's members go through its default configuration and never fall back to the installation-wide account, so a configuration whose Twilio account refuses them, for example after its **Auth Token** was rotated or the account was suspended, stops them. OneUptime keeps how the messages sent through each project configuration went, and says when it stops working:
+
+- The **Status** column of the **Configuração do Twilio** table says **Com falha**, since when, and what stopped: SMS, calls or both. For a Twilio error OneUptime knows, it says what the error means and what to do, and Twilio's own words and error code are under **Detalhes**. Only a **Proprietário do projeto**, a **Administrador do projeto**, or someone with **Read Call and SMS** in a custom role sees the column.
+- **Saúde da configuração** lists the configuration under **Os acionamentos não chegarão**, and **Open Twilio Config** opens its table.
+- The Proprietário do projeto get one email each time it starts failing.
+- The panels that say whether pages can reach the project's members by SMS or call, such as the on-call guided setup, say they cannot, on OneUptime Cloud too.
+
+A refusal of one recipient, such as a number that does not exist (Twilio error 21211), says nothing about the configuration and leaves it as it is. Twilio asking to slow down, an error on Twilio's side, or no answer from Twilio at all marks it failing only once that has lasted 15 minutes. The next SMS or call that goes out through it, a test included, clears all of this, and so does saving its account, Auth Token, numbers or what it is used for.
+
 ## 5. Verifique os números de telefone dos membros da equipe
 
 Adicionar um número de telefone para SMS ou chamadas envia o código de verificação dele na hora, e o diálogo de verificação se abre. Ele mostra quando o código foi enviado e até quando vale, e envia um código novo quando pedido, no máximo uma vez por minuto. Nada precisa ser reenviado antes de verificar.

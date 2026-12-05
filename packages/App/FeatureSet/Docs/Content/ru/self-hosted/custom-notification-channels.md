@@ -187,6 +187,14 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 Результат каждой попытки есть в журнале дежурств человека — с названием канала и статусом, которым ответил ваш сервис, но никогда с URL. Недоставленный вызов не останавливает политику дежурства: если никто не подтвердит, она эскалирует как обычно. Оставьте правило с электронной почтой или SMS дальше в своих правилах, если ваш сервис — единственный способ связаться с людьми.
 
+### When a Channel Stops Delivering
+
+On the **Пользовательские каналы** page, each channel's **Статус** says how its pages go. **Сбой** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+
+While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#узнавать-когда-почта-или-зонды-перестают-работать), and once more when the channels deliver again.
+
+The next page or **Отправить тест** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+
 ## Тестовые запросы
 
 **Отправить тест** на странице Admin Dashboard или в методах уведомлений человека отправляет запрос с `event`, равным `test`, с нажавшим кнопку человеком в `user` и с `notificationId`, `record` и `actions`, равными `null`. Используйте его, чтобы проверить свой сервис до того, как придёт настоящий вызов.

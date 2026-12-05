@@ -10,6 +10,7 @@
 # Recommended for production clusters (~16+ vCPU / 32+ GiB RAM):
 # - Deterministic GitOps rendering (includeTimestampLabel: false)
 # - Multi-replica stateless services with PodDisruptionBudgets enabled
+# - Paging and the probes' results on critical worker pods of their own
 # - PgBouncer transaction pooling enabled with bounded per-pod DB pools
 # - Resource requests and limits on every core workload and datastore
 # - Preserved client IPs on LoadBalancer ingress (externalTrafficPolicy: Local)
@@ -65,6 +66,20 @@ home:
       memory: 512Mi
 
 worker:
+  enabled: true
+  replicaCount: 2
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 3Gi
+
+# On-call paging, the probes' results and new incidents' follow-ups on pods
+# of their own, so a flood of telemetry on the workers cannot slow them, as
+# scale: medium runs them (#12914).
+criticalWorker:
   enabled: true
   replicaCount: 2
   resources:

@@ -85,6 +85,8 @@ const NOT_PASSED = {
     "ALL_PROXY",
     "APP_VERSION",
     "BACKUP_POSTGRES_BIN_DIR",
+    // Where the Helm chart mounts what it found in its values, for OneUptime Health (#12860).
+    "CHART_FINDINGS_FILE",
     "GIT_SHA",
     // The Helm chart's release, for the app to find its migrate Job (#12889).
     "HELM_RELEASE_NAME",

@@ -73,7 +73,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 このスケジュールでは、PostgreSQL が毎日 03:00 にバックアップされます。CloudNativePG は古いボリュームスナップショットを削除しないため、不要になったものは自分で削除してください。
 
-OneUptime は、OneUptime の外で作られたバックアップを確認できません。バックアップが動き始めたら、Admin Dashboard の **サーバーの設定** ページで、バックアップの項目にある **このサーバーはバックアップされています** をクリックしてください。
+OneUptime は、OneUptime の外で作られたバックアップを確認できません。バックアップが動き始めたら、Admin Dashboard の **サーバーの設定** ページで、バックアップの項目にある **このサーバーはバックアップされています** をクリックしてください。 [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
 ## キーを保管する
 
@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [セルフホスティングガイド](/docs/installation/self-hosting-guide): 空のクラスターから、呼び出しを送れるサーバーまで。
 - [アップグレード](/docs/installation/upgrading): アップグレードの前には必ずバックアップを取ります。
 - [バックアップ](/docs/installation/backups): エンタープライズ版のスケジュールバックアップ。
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::
