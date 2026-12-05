@@ -807,11 +807,9 @@ describe("config.env", () => {
    * finding (withoutFindingsSaid), so one thing is said once.
    */
   test("the placeholders say OneUptime Health's findings on the same secrets in their place", () => {
-    const secrets = configFindings(readSettings(TEMPLATE), {}).find(
-      (entry) => {
-        return entry.message.indexOf("GLOBAL_PROBE_1_KEY") !== -1;
-      },
-    );
+    const secrets = configFindings(readSettings(TEMPLATE), {}).find((entry) => {
+      return entry.message.indexOf("GLOBAL_PROBE_1_KEY") !== -1;
+    });
 
     expect(secrets.covers).toEqual([
       "shipped-probe-key",
