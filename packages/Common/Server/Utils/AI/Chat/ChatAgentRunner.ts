@@ -68,10 +68,13 @@ import {
   ObservabilityAssistantExtraTool,
 } from "./ObservabilityAssistant";
 import {
+  AgentContextBudget,
   AnswerPart,
+  callWithContextOverflowRecovery,
   compactAgentContext,
   CompactionResult,
   CONTINUE_ANSWER_INSTRUCTION,
+  DEFAULT_MAX_CONTEXT_CHARS,
   escapeToolResultContent,
   frameToolResult,
   getElidedToolResultCitations,
@@ -1259,6 +1262,10 @@ export default class ChatAgentRunner {
     let stopReason: AIRunStopReason | null = null;
     // Follow-up calls that finish an answer the output limit cut off.
     let continuationCount: number = 0;
+    // Lowered for the rest of the turn if the model rejects the transcript.
+    const contextBudget: AgentContextBudget = {
+      maxChars: DEFAULT_MAX_CONTEXT_CHARS,
+    };
 
     while (true) {
       /*
@@ -1328,7 +1335,9 @@ export default class ChatAgentRunner {
        * tool results once the transcript outgrows the context window,
        * instead of failing on an oversized request.
        */
-      const compaction: CompactionResult = compactAgentContext(messages);
+      const compaction: CompactionResult = compactAgentContext(messages, {
+        maxChars: contextBudget.maxChars,
+      });
 
       /*
        * A result left out is one the model no longer has: a call made again
@@ -1343,25 +1352,35 @@ export default class ChatAgentRunner {
         eventType: AIRunEventType.LlmCallStarted,
       });
 
-      const response: AILogResponse = await AIService.executeWithLogging({
-        projectId: request.projectId,
-        userId: request.userId,
-        aiRunId: request.aiRunId,
-        // Every turn of the chat is one conversation in OneUptime's telemetry.
-        conversationId: request.conversationId,
-        llmProviderId: request.llmProviderId,
-        feature: request.feature || OBSERVABILITY_CHAT_FEATURE,
+      const response: AILogResponse = await callWithContextOverflowRecovery({
         messages: messages,
-        tools: mustAnswer
-          ? undefined
-          : this.getToolDefinitions(request, { messages }),
-        maxTokens: MAX_OUTPUT_TOKENS,
-        temperature: TEMPERATURE,
-        /*
-         * Chat conversations are personal; do not persist prompt/response
-         * previews into LlmLog, which is readable by all project members.
-         */
-        storeContentPreviews: false,
+        budget: contextBudget,
+        // What a retry leaves out is forgotten too (issue #6533).
+        onCompaction: (compacted: CompactionResult): void => {
+          loopDetector.forgetResults(compacted.forgottenResultKeys);
+        },
+        call: (): Promise<AILogResponse> => {
+          return AIService.executeWithLogging({
+            projectId: request.projectId,
+            userId: request.userId,
+            aiRunId: request.aiRunId,
+            // Every turn of the chat is one conversation in OneUptime's telemetry.
+            conversationId: request.conversationId,
+            llmProviderId: request.llmProviderId,
+            feature: request.feature || OBSERVABILITY_CHAT_FEATURE,
+            messages: messages,
+            tools: mustAnswer
+              ? undefined
+              : this.getToolDefinitions(request, { messages }),
+            maxTokens: MAX_OUTPUT_TOKENS,
+            temperature: TEMPERATURE,
+            /*
+             * Chat conversations are personal; do not persist prompt/response
+             * previews into LlmLog, which is readable by all project members.
+             */
+            storeContentPreviews: false,
+          });
+        },
       }).catch(async (error: unknown): Promise<never> => {
         /*
          * The call failed for good (LLMService already retried it): its
