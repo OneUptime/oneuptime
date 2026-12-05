@@ -377,6 +377,36 @@ release branch into `main` add nothing of their own, so they are not listed.
   so `main` and pull requests get their CI again, and check again later; cut the
   next release when something has merged.
 
+## The stable channel
+
+Installs that want fewer updates follow the stable channel instead of `release`
+(`APP_TAG=stable` on Docker Compose; the upgrade guide's "Release channels" says
+how). Once a day, `.github/workflows/stable-channel.yml` ("Promote a Release to
+the Stable Channel") moves it to the newest release that has been out for 7 days
+with no fix release of its major and minor version. `Scripts/Release/StableChannel.js`
+picks the release and says why in the run's log. The run then moves the `stable`
+branch to the release's tag, moves the `stable` and `enterprise-stable` tags of
+the app, probe, runner and nginx images, and puts "Stable channel" at the top of
+the release's notes on GitHub, which the update check of an install on the
+stable channel looks for. It never touches `release`, and the release loop does
+not wait for it. `PrioritizeReleaseRuns.sh` never cancels it.
+
+- It never skips a major version, and it moves into one only once the release's
+  own upgrade guide has that major's "### What you need to do for 18" under
+  "## Upgrading from OneUptime 17 → 18". Until then the run says the release
+  waits, and stable stays where it is.
+- To see which release it would promote, run it with the dry run:
+  `gh workflow run stable-channel.yml -f dry_run=true`.
+- A run that failed can be run again: each step moves what it moves to the same
+  release.
+- `stable` moves by fast-forward only, as `npm run update` follows it with
+  `git merge --ff-only`. When the push is refused as not a fast-forward,
+  `stable` has a commit that `release` does not have. Find out why before you
+  move it by hand.
+- The first run creates the `stable` branch. A ruleset or branch protection
+  that stops GitHub Actions from creating or pushing `stable` stops the
+  channel, so allow fast-forward pushes to `stable` from GitHub Actions.
+
 ## Vulnerabilities found after a release
 
 Most vulnerabilities are published after the release that ships them. Every
