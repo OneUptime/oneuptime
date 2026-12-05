@@ -24,12 +24,14 @@ import React, {
  * EVERY RUNNING ONEUPTIME PROCESS (#12796), on OneUptime Health > Support
  * Bundle: each process of the App image, the global probes and the global
  * Runner, with its role, its host and the release it runs, and Valkey's
- * release - what the support bundle's `processes` holds. When they do not
- * all run one release - a pod an upgrade left behind, a probe never
- * upgraded - it says so first.
+ * release - what the support bundle's `runningProcesses` holds. When they
+ * do not all run one release - a pod an upgrade left behind, a probe never
+ * upgraded - it says so first. Its own path: /admin/health/processes is
+ * OneUptime Health > Processes' read (#12763).
  */
 
-export const FLEET_PROCESSES_API_ROUTE: string = "/admin/health/processes";
+export const FLEET_PROCESSES_API_ROUTE: string =
+  "/admin/health/running-processes";
 
 const STOPPED_REPORTING: PluralTemplate = {
   one: translationKey(

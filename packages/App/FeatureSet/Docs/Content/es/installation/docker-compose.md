@@ -57,7 +57,7 @@ flowchart TB
 > [!NOTE]
 > El servicio `valkey` ejecuta [Valkey](https://valkey.io), el fork con licencia BSD de Redis 7.2, configurado mediante los ajustes `VALKEY_*` de `config.env`. Sirve cualquier servidor que hable el protocolo de Redis: apunta `VALKEY_HOST` a un Redis gestionado si lo prefieres. Estos ajustes se llamaban `REDIS_*` hasta la 13.0.0; los nombres antiguos se siguen leyendo, el contenedor sigue respondiendo al nombre de host `redis` y `npm run update` no los reescribe, así que un `config.env` antiguo no necesita cambios.
 
-Para producción a gran escala, o cuando necesites alta disponibilidad, usa en su lugar el [chart de Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime) en Kubernetes: Docker Compose ejecuta una sola copia de cada servicio en un solo servidor.
+Para producción a gran escala, o cuando necesites alta disponibilidad, usa en su lugar el [chart de Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime) en Kubernetes: Docker Compose ejecuta una sola copia de cada servicio en un solo servidor. See [Move OneUptime](/docs/installation/move) to carry an installation over, with its data and its keys.
 
 ## Requisitos
 
@@ -72,6 +72,8 @@ Elige el tamaño del servidor según lo que vayas a ejecutar en él. La telemetr
 | **Arquitectura** | x86-64 (`amd64`) o ARM (`arm64`) | Lo mismo |
 
 El mínimo para un homelab sirve para uso personal y experimental: hay quien ejecuta OneUptime en una Raspberry Pi.
+
+Docker keeps OneUptime's databases under its data root, `/var/lib/docker`, on the system disk unless you move it. When the server's large disk is another one, see [Put OneUptime's data on its own disk](#put-oneuptimes-data-on-its-own-disk) before the first start.
 
 También necesitas:
 
@@ -97,16 +99,30 @@ En un servidor nuevo con Ubuntu, Debian o una distribución basada en RHEL, un s
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+On a server with systemd, the installer also has Docker start at every boot (`systemctl enable docker`), so OneUptime comes back after a reboot.
+
+Así se ejecuta OneUptime en producción: el instalador prepara la [instalación completa desde el repositorio](#instalación-completa-desde-el-repositorio) de más abajo, que `npm run update`, `npm run backup`, `npm run restore` y `npm run doctor` mantienen en marcha. El [inicio rápido independiente](#inicio-rápido-independiente-sin-clonar-sin-nodejs) sirve para probar OneUptime.
+
 ### Inicio rápido independiente (sin clonar, sin Node.js)
 
-Si ya tienes Docker con el complemento Compose v2 y quieres iniciar OneUptime sin clonar el repositorio ni instalar Node.js en el host, descarga el archivo independiente `compose.quickstart.yml` e inícialo directamente:
+El inicio rápido ejecuta OneUptime desde un solo archivo, para probarlo: para un servidor del que dependes, usa el instalador de arriba. El inicio rápido no tiene ninguna de las herramientas de la instalación completa:
+
+- `npm run update`, que añade los ajustes nuevos, aplica los valores predeterminados que cambiaron y se detiene antes de que una actualización salte una versión mayor: [Actualizar el inicio rápido](#actualizar-el-inicio-rápido) vuelve a descargar el archivo en su lugar.
+- `npm run backup` y `npm run restore`, y lo que Configuración del servidor en el Admin Dashboard muestra de sus copias de seguridad: [Hacer copia de seguridad del inicio rápido](#hacer-copia-de-seguridad-del-inicio-rápido) lo hace a mano.
+- `npm run doctor`, y las comprobaciones que hace `npm start` antes y después de iniciar OneUptime.
+- Límites de memoria ajustados al servidor: con menos de 16 GB de memoria, defínelos tú mismo en `.env`, como muestra el encabezado del archivo.
+- Los overlays low-RAM y scale, el ClamAV incluido y el archivo append-only de Valkey (`VALKEY_APPEND_ONLY`).
+
+Si ya tienes Docker con el complemento Compose v2 y quieres iniciar OneUptime sin clonar el repositorio ni instalar Node.js en el host, descarga el archivo independiente `compose.quickstart.yml`, con el perfil seccomp de la sonda a su lado, e inícialo en esa carpeta:
 
 ```bash
-curl -fsSLO https://oneuptime.com/compose.quickstart.yml
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.com/compose.quickstart.seccomp.json
 docker compose -f compose.quickstart.yml up -d
 ```
 
-En el primer arranque, `init-secrets` genera secretos aleatorios de 256 bits en volúmenes persistentes de Docker para que los reinicios los reutilicen automáticamente, y la configuración de ClickHouse viene integrada directamente en el archivo Compose. Para configurar un `HOST` personalizado, HTTPS, puertos o tus propios secretos, coloca un archivo `.env` estándar junto a `compose.quickstart.yml` y vuelve a ejecutar `docker compose -f compose.quickstart.yml up -d`.
+En el primer arranque, `init-secrets` genera secretos aleatorios de 256 bits en volúmenes persistentes de Docker para que los reinicios los reutilicen automáticamente, y la configuración de ClickHouse viene integrada directamente en el archivo Compose. La sonda ejecuta los navegadores de tus monitores sintéticos aislados como en la instalación completa, con el perfil seccomp de `compose.quickstart.seccomp.json`: mantenlo en la misma carpeta, o el arranque se detiene antes de cambiar nada.
+
+Para configurar un `HOST` personalizado, HTTPS, puertos, el correo electrónico o tus propios secretos, coloca un archivo `.env` estándar junto a `compose.quickstart.yml` y vuelve a ejecutar `docker compose -f compose.quickstart.yml up -d`. Cada ajuste que [`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) tiene para la aplicación, el ingress, la sonda y el runner funciona ahí, con el mismo valor predeterminado que en la instalación completa. Pon entre comillas simples un valor que contenga un `$` o un `#`, como `GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'`: sin ellas, Compose lee el `$` como el inicio de una variable y el `#` como el inicio de un comentario.
 
 Then create the admin account with the sign-up link the app writes to its log once it is up: only that link, which holds the server's setup token, can create the first account. This finds it:
 
@@ -401,12 +417,13 @@ Docker Compose ejecuta una sola copia de cada servicio en un solo servidor, lo q
 | **Registros** | Cuando tu equipo ya tenga cuentas, desactiva **Permitir el registro** en **Ajustes > Autenticación** del Admin Dashboard. |
 | **Enlaces de inicio de sesión** | La página de inicio de sesión ofrece enviar por correo un enlace que inicia la sesión, y eso necesita un servidor de correo. Si no lo quieres, desactiva **Permitir iniciar sesión con un enlace enviado por correo** en **Ajustes > Autenticación** del Admin Dashboard. Consulta [Iniciar sesión con un enlace enviado por correo](/docs/introduction/your-account#iniciar-sesión-con-un-enlace-enviado-por-correo). |
 | **Firewall** | Solo los puertos 80 y 443 (y SSH) están abiertos a Internet. OneUptime publica el puerto 5400 de PostgreSQL solo en `127.0.0.1`. Cierra cualquier otro puerto que publiques con el firewall de tu proveedor de nube: las reglas de `ufw` no se aplican a los puertos que publica Docker. |
+| **Start at boot** | Docker starts at every boot, so OneUptime comes back after a reboot. On a server with systemd, `systemctl is-enabled docker` prints `enabled`; if it does not, run `sudo systemctl enable docker`. The installer turns this on, and `npm start` and `npm run doctor` say when it is off. |
 | **Direcciones de los visitantes** | La página **Estado de OneUptime** del Admin Dashboard no indica que varias personas inicien sesión desde una misma dirección. Consulta [Direcciones de los visitantes](#direcciones-de-los-visitantes). |
-| **Copias de seguridad** | PostgreSQL se respalda cada día y las copias salen del servidor. Consulta [Copia de seguridad y restauración](#copia-de-seguridad-y-restauración). |
+| **Copias de seguridad** | PostgreSQL se respalda cada día y las copias salen del servidor. Consulta [Copia de seguridad y restauración](#copia-de-seguridad-y-restauración). A restore has been rehearsed: see [Disaster Recovery](/docs/installation/disaster-recovery#rehearse-a-restore). |
 | **Correo** | Hay un servidor de correo configurado en **Ajustes > Notificaciones > Correos** del Admin Dashboard, para que OneUptime pueda enviar invitaciones y notificaciones. Consulta [SMTP](/docs/emails/smtp). |
-| **Disco** | Se vigila el espacio libre. ClickHouse crece con la telemetría que conservas (consulta [Dimensionamiento y planificación de capacidad](/docs/installation/sizing)); el log de cada contenedor está limitado a 50 MB (3 archivos rotados). |
+| **Disco** | Se vigila el espacio libre. ClickHouse crece con la telemetría que conservas (consulta [Dimensionamiento y planificación de capacidad](/docs/installation/sizing)); el log de cada contenedor está limitado a 50 MB (3 archivos rotados). Docker's data root is on a disk with room to grow: see [Put OneUptime's data on its own disk](#put-oneuptimes-data-on-its-own-disk). |
 | **Actualizaciones** | OneUptime se actualiza al menos una vez por semana. Las versiones salen a menudo. Consulta [Actualizar OneUptime](#actualizar-oneuptime). |
-| **Alta disponibilidad** | Si la necesitas, pasa al [chart de Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime) en Kubernetes. |
+| **Alta disponibilidad** | Si la necesitas, pasa al [chart de Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime) en Kubernetes. See [Move OneUptime](/docs/installation/move). |
 
 ### Cambia la contraseña de la base de datos
 
@@ -423,7 +440,7 @@ Si definiste `DATABASE_BACKUP_PASSWORD` y `DATABASE_RESTORE_PASSWORD`, dales tam
 
 ## Copia de seguridad y restauración
 
-PostgreSQL holds everything you configure: monitors, incidents, status pages, users. `npm run backup` dumps it to a file in the `Backups` folder, and `npm start` schedules it every night. The Enterprise Edition can also back up PostgreSQL and ClickHouse on a schedule, to storage you own, from the Admin Dashboard: see [Backups](/docs/installation/backups).
+PostgreSQL holds everything you configure: monitors, incidents, status pages, users. `npm run backup` dumps it to a file in the `Backups` folder, and `npm start` schedules it every night. The Enterprise Edition can also back up PostgreSQL and ClickHouse on a schedule, to storage you own, from the Admin Dashboard: see [Backups](/docs/installation/backups). [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way of backing up can lose, and how to rehearse a restore.
 
 :::steps
 ### Dale al script de copia de seguridad la contraseña de la base de datos
@@ -584,9 +601,27 @@ En un servidor donde Docker tiene menos de 16 GB de memoria, `npm start` da a ca
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` es de 2048 MB en cada servidor donde se fija: espacio para la sonda y una ejecución sintética de hasta 1,5 GiB, así que `probe-1` hace sus ejecuciones sintéticas de una en una, y su registro lo indica al arrancar. No forma parte de las cuatro quintas partes, porque el navegador de una ejecución, normalmente de 600 a 900 MiB, ocupa su memoria solo mientras dura la ejecución. Mientras `config.env` fije `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` o `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`, `npm start` no da ningún límite a `probe-1`, y lo indica en cada arranque: un `config.env` de la versión 18.3.0 o anterior los fija en `4` y `1610612736`, cuatro ejecuciones a la vez de hasta 1,5 GiB cada una, que no caben en 2048 MB. Vacía ambos para que se fije el límite.
 
-`npm start` solo rellena un ajuste que está vacío o que falta: un valor que fijes se queda, y un ajuste que vacíes se vuelve a calcular en el siguiente arranque. Con 16 GB o más no fija ninguno, y cada servicio conserva su propio valor predeterminado. Tampoco fija ninguno con la superposición de poca RAM, que ya limita cada contenedor por sí misma. Una instalación anterior a estos ajustes tiene `VALKEY_MAX_MEMORY=2gb` en `config.env`, que `npm start` conserva: cuando indique que los límites suman una parte excesiva de la memoria, vacía ese ajuste.
+`npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. Con 16 GB o más no fija ninguno, y cada servicio conserva su propio valor predeterminado. Tampoco fija ninguno con la superposición de poca RAM, que ya limita cada contenedor por sí misma. Una instalación anterior a estos ajustes tiene `VALKEY_MAX_MEMORY=2gb` en `config.env`, que `npm start` conserva: cuando indique que los límites suman una parte excesiva de la memoria, vacía ese ajuste.
 
-Un servicio de Node.js que necesita más que su límite se detiene con `JavaScript heap out of memory` en sus registros y se reinicia. Si se reinicia una y otra vez, `npm run doctor` indica el ajuste que debes aumentar. ClickHouse rechaza una consulta que lo llevaría por encima de su límite, y un Valkey lleno rechaza escrituras, que los emisores de telemetría reintentan. Los servicios `worker` y `telemetry-writer` de la superposición de escala, y `probe-2`, leen `WORKER_NODE_MAX_HEAP_MB`, `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` y `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, que `npm start` deja en tus manos.
+`npm start` also writes the memory it sized the limits for into `config.env`, as `ONEUPTIME_MEMORY_SIZED_FOR`. When Docker's memory moves by more than 5%, as when you resize the server, it sizes again each limit that still has the value it wrote. With 16 GB or more, and without the scale overlay, it empties them, so each service takes its own default again. It prints each limit it changed. A limit you changed stays as you set it; when it is less than half of what `npm start` would give it, `npm start` says so at every start.
+
+Un servicio de Node.js que necesita más que su límite se detiene con `JavaScript heap out of memory` en sus registros y se reinicia. Si se reinicia una y otra vez, `npm run doctor` indica el ajuste que debes aumentar. ClickHouse rechaza una consulta que lo llevaría por encima de su límite, y un Valkey lleno rechaza escrituras, que los emisores de telemetría reintentan. `probe-2` takes `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, which `npm start` leaves to you.
+
+With the scale overlay, `npm start` sizes the limits on every server, 16 GB or more too, and the heaps of the overlay's `worker` and `telemetry-writer` services with them. Its Valkey takes `SCALE_VALKEY_MAX_MEMORY`, 4 GB when empty, instead of `VALKEY_MAX_MEMORY`, and PostgreSQL 1 GB of shared buffers. So the others take smaller shares, a heap once for each replica, and ClickHouse takes what is left of 85% of the memory. No heap gets more than 8096 MB, the images' own default.
+
+| Setting | What it limits | Share of the memory | At least |
+| --- | --- | --- | --- |
+| `APP_NODE_MAX_HEAP_MB` | The Node.js heap of `app`, in MB | 1/8 | 1536 MB |
+| `WORKER_NODE_MAX_HEAP_MB` | The Node.js heap of each `worker`, in MB | 1/28 | 512 MB |
+| `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | The Node.js heap of each `critical-worker`, in MB | 1/28 | 512 MB |
+| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | The Node.js heap of each `telemetry-writer`, in MB | 1/40 | 384 MB |
+| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, in bytes | The rest of 85% | 1024 MB |
+| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | The Node.js heap of `probe-1`, in MB | 1/32 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | All of `probe-1`: its Node.js process and its synthetic checks' browsers | 1/8 | 2048 MB |
+| `INGRESS_NODE_MAX_HEAP_MB` | The Node.js heap of `ingress`, in MB | 1/40 | 384 MB |
+| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | The Node.js heap of each `global-runner`, in MB | 1/40 | 384 MB |
+
+On a 16 GB server with both tiers at their two replicas, the limits come to 85% of the memory. `probe-1` runs one synthetic check at a time on a 16 GB server, two at once on 32 GB, and four on 64 GB. When `WORKER_REPLICAS` or `TELEMETRY_WRITER_REPLICAS` runs more replicas and takes the limits past nine tenths of the memory, `npm start` names the setting to lower. Take the overlay out on a server of 16 GB or more, and `npm start` empties the limits it wrote.
 
 ## Perfiles de poca RAM y escalado
 
@@ -596,13 +631,20 @@ Dos archivos superpuestos de Compose acompañan a `docker-compose.yml` para ajus
 
 Superpón `docker-compose.low-ram.yml` para limitar la memoria de los contenedores, ajustar PostgreSQL (`shared_buffers=128MB`, `effective_cache_size=384MB`, `max_connections=100`), limitar Valkey (`VALKEY_MAX_MEMORY=256mb`) y las cachés de marcas de ClickHouse (`64 MiB` / `32 MiB`), desactivar la ingesta de telemetría y omitir `global-runner`:
 
+```ini title="config.env"
+ONEUPTIME_COMPOSE_OVERLAY=low-ram
+SERVER_PRODUCTS=monitoring-and-status-pages
+```
+
 ```bash
-COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+npm start
 ```
 
 La superposición limita `ingress` a 512 MiB y su nginx a dos workers en lugar de uno por núcleo, así que no necesita más memoria en un servidor con más núcleos. Para otro número, define `NGINX_WORKER_PROCESSES` en `config.env` y vuelve a ejecutar el comando de arriba: cada worker usa unos 7 MiB, y con cuatro, `ingress` usó 359 MiB en la versión 18.3.0.
 
-That command runs the overlay once: `npm run update` and the next `npm start` leave it out. To keep it, put `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml` in `config.env`, then run `npm start`.
+`npm start`, `npm run update` and the other npm scripts add the overlay while `config.env` names it, with a `docker-compose.override.yml` after it when you keep one. `SERVER_PRODUCTS=monitoring-and-status-pages` gives every project the products the overlay is sized for: monitoring, status pages, incidents and on-call. Telemetry ingestion stays off with the overlay, whatever `SERVER_PRODUCTS` says.
+
+Where Docker has less than 8 GB, the installer asks whether to run this profile, and so does `npm start` in a terminal: the answer goes in `config.env`, and `ONEUPTIME_COMPOSE_OVERLAY=none` keeps a no, so neither asks again. To run the full stack, set `ONEUPTIME_COMPOSE_OVERLAY=none`, and `SERVER_PRODUCTS` to the products you want, then run `npm start`. A `config.env` that names the overlay in `COMPOSE_FILE`, as this guide used to say, keeps working.
 
 ### Superposición de escala y perfiles opcionales (servidores de 16+ GB)
 
@@ -617,7 +659,7 @@ DATABASE_HOST=pgbouncer
 DATABASE_PORT=6432
 ```
 
-Put these in `config.env`, keeping only the profiles you use and their settings from the table below, then run `npm start`. `npm start` and `npm run update` run Compose with `config.env`, so both keep the overlay and its profiles. `COMPOSE_PROFILES` lists every profile you use: with the bundled ClamAV, `COMPOSE_PROFILES=clamav,worker`. If you keep a `docker-compose.override.yml`, name it last, as in `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml:docker-compose.override.yml`: Compose reads it by itself only while `COMPOSE_FILE` is unset.
+Put these in `config.env`, keeping only the profiles you use and their settings from the table below, then run `npm start`. `npm start` and `npm run update` run Compose with `config.env`, so both keep the overlay and its profiles. `COMPOSE_PROFILES` lists every profile you use: with the bundled ClamAV, `COMPOSE_PROFILES=clamav,worker`. They keep a `docker-compose.override.yml` too: Compose reads it by itself only while `COMPOSE_FILE` is unset, so they add it after the files `COMPOSE_FILE` names.
 
 | Perfil | Qué añade | Ajustes correspondientes en `config.env` |
 | --- | --- | --- |
@@ -629,9 +671,90 @@ Put these in `config.env`, keeping only the profiles you use and their settings 
 
 Los contenedores `worker` solo inician los workers de cola (`APP_ROLE=worker`), y los contenedores `telemetry-writer` solo los endpoints de telemetría (`APP_ROLE=telemetry-writer`): ninguno sirve la API, la interfaz ni la documentación, ni escucha OTLP por gRPC ni MQTT. Para que uno inicie también la API, la interfaz y la documentación, define `WORKER_APP_ROLE=all` o `TELEMETRY_WRITER_APP_ROLE=all` en `config.env`.
 
+With the overlay, `npm start` sizes each service's memory limit to the server, the heaps of `worker` and `telemetry-writer` included, as the memory limits section above says.
+
 You can also fine-tune datastore limits directly in `config.env` via `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE`, and Valkey's memory: under this overlay that is `SCALE_VALKEY_MAX_MEMORY` (`4gb` when empty), not `VALKEY_MAX_MEMORY`.
 
 To keep the overlay and its profiles on through `npm start` and `npm run update`, set them in `config.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`, and `COMPOSE_PROFILES` with the profiles you run, such as `worker,pgbouncer`. `config.example.env` lists every setting the overlay reads.
+
+## Put OneUptime's data on its own disk
+
+PostgreSQL, ClickHouse, Valkey and ClamAV keep their data in Docker volumes, under Docker's data root: `/var/lib/docker` unless you moved it. On most cloud servers that is on the small system disk, even when a larger disk is attached for data, so OneUptime fills the system disk and leaves the larger one empty. `npm start` warns when Docker's data root is on a disk under 100 GB while a larger one is mounted, and `npm start` and `npm run doctor` warn when less than a fifth of its disk is free. To see where Docker keeps its data, and how much room that disk has:
+
+```bash
+df -h "$(docker info --format '{{.DockerRootDir}}')"
+```
+
+These steps move Docker's data root, and OneUptime's data with it, to a disk mounted at `/data`: put your disk's mount point in its place. OneUptime is down from the first step until it starts again, and the copy takes longer the more data there is. If Docker uses the containerd image store, images stay in `/var/lib/containerd`, on the system disk: OneUptime's data moves all the same. On a new server there is nothing to copy: before the first `npm start`, set `data-root` as the third step says, then run `sudo systemctl restart docker`.
+
+:::steps
+### Stop OneUptime and Docker
+
+In the `oneuptime` folder:
+
+```bash
+npm stop
+sudo systemctl stop docker docker.socket
+```
+
+### Copy Docker's data to the disk
+
+```bash
+sudo mkdir -p /data/docker
+sudo rsync -aHAX --numeric-ids /var/lib/docker/ /data/docker/
+sudo mv /var/lib/docker /var/lib/docker.old
+```
+
+`rsync` keeps each file's owner and permissions: install it first if the server lacks it. The old data root stays, renamed, until OneUptime runs from the new one.
+
+### Point Docker at it
+
+Set `data-root` in `/etc/docker/daemon.json`. If the file is not there, create it with this:
+
+```json title="/etc/docker/daemon.json"
+{
+  "data-root": "/data/docker"
+}
+```
+
+If it is, add the `data-root` line inside its braces, with a comma between it and the line before it.
+
+### Start Docker and OneUptime
+
+```bash
+sudo systemctl start docker
+docker info --format '{{.DockerRootDir}}'
+npm start
+```
+
+The second command prints `/data/docker`. If Docker or OneUptime does not start, put things back as they were: run `sudo systemctl stop docker docker.socket`, take the `data-root` line out of `/etc/docker/daemon.json`, run `sudo mv /var/lib/docker.old /var/lib/docker` and `sudo systemctl start docker`, then `npm start`.
+
+### Delete the old copy
+
+Once OneUptime shows your monitors, incidents and telemetry as before:
+
+```bash
+sudo rm -rf /var/lib/docker.old
+```
+:::
+
+### Grow the disk
+
+When the disk Docker keeps its data on fills, a cloud server can grow it in place while OneUptime runs. Enlarge the disk in your provider's console, then grow its partition and its file system on the server. To see which they are:
+
+```bash
+df -hT "$(docker info --format '{{.DockerRootDir}}')"
+lsblk
+```
+
+For an ext4 file system on partition 1 of `/dev/nvme0n1`:
+
+```bash
+sudo growpart /dev/nvme0n1 1
+sudo resize2fs /dev/nvme0n1p1
+```
+
+For XFS, grow the file system with `sudo xfs_growfs` and its mount point instead, such as `sudo xfs_growfs /`. A disk with no partitions needs only its file system grown. With LVM, grow the partition, then the physical volume and the logical volume with its file system, such as `sudo pvresize /dev/sda2` and `sudo lvextend -r -l +100%FREE /dev/mapper/rl-root`. `growpart` comes with the `cloud-guest-utils` package (`cloud-utils-growpart` on RHEL-based systems).
 
 ## Actualizar OneUptime
 
@@ -643,6 +766,8 @@ npm run update
 ```
 
 `npm run update` añade a tu `config.env` los ajustes nuevos de `config.example.env` (tus propios valores se mantienen), descarga las imágenes nuevas y reinicia OneUptime. Igual que `npm start`, termina con **OneUptime is up!**
+
+Al reiniciarse, Docker da a la aplicación un minuto para detenerse. La aplicación lo usa para terminar los trabajos en segundo plano que está ejecutando y para guardar los datos que tiene en memoria. Un trabajo que sigue en ejecución cerca del final de ese minuto se detiene, y la cola lo vuelve a iniciar al cabo de unos minutos.
 
 Pasar a una versión mayor nueva (de la 13 a la 14, por ejemplo) puede requerir más: lee [Actualizar a una nueva versión de OneUptime](/docs/installation/upgrading) antes de empezar.
 
@@ -671,6 +796,46 @@ Después borra la carpeta `oneuptime`.
 > [!CAUTION]
 > `--volumes` borra para siempre cada monitor, incidente, usuario y toda la telemetría. Haz primero una copia de seguridad si podrías necesitar algo.
 
+## Operar el inicio rápido independiente
+
+Estos pasos son para el [inicio rápido independiente](#inicio-rápido-independiente-sin-clonar-sin-nodejs). Ejecútalos en la carpeta que contiene `compose.quickstart.yml`. Para detenerlo, ejecuta `docker compose -f compose.quickstart.yml down`: sus datos se quedan en sus volúmenes, salvo que añadas `--volumes`, que los borra para siempre.
+
+### Actualizar el inicio rápido
+
+Haz primero una copia de seguridad. Después vuelve a descargar los dos archivos en la misma carpeta, donde se queda tu `.env`, descarga las imágenes nuevas e inícialas:
+
+```bash
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.com/compose.quickstart.seccomp.json
+docker compose -f compose.quickstart.yml pull
+docker compose -f compose.quickstart.yml up -d
+```
+
+Descarga el archivo cada vez: lleva los ajustes de cada versión y sus valores predeterminados, que las imágenes nuevas necesitan. Antes de pasar a una nueva versión mayor, lee [Actualización](/docs/installation/upgrading).
+
+### Hacer copia de seguridad del inicio rápido
+
+PostgreSQL guarda todo lo que configuras. El inicio rápido guarda las claves para leerlo en sus volúmenes `server-secrets` y `agent-secrets`: `ENCRYPTION_SECRET`, que cifra las contraseñas que guarda OneUptime, como la de tu servidor SMTP, la contraseña de la base de datos y la clave de la sonda. Haz copia de la base de datos y de las claves juntas, con tu `.env`:
+
+```bash
+docker compose -f compose.quickstart.yml exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > oneuptime.dump
+docker compose -f compose.quickstart.yml run --rm -T init-secrets tar -C /run -cf - oneuptime-secrets oneuptime-agent-secrets > oneuptime-secrets.tar
+```
+
+Quien tenga `oneuptime-secrets.tar` puede leer lo que contiene el volcado: guarda ambos fuera del servidor, donde solo tú puedas leerlos. La telemetría de ClickHouse no está en ellos. Haz la copia cada día, con cron por ejemplo, y luego confirma **Este servidor tiene copias de seguridad** en Configuración del servidor del Admin Dashboard.
+
+### Restaurar el inicio rápido
+
+Restaura en un inicio rápido que nunca se haya iniciado: en una carpeta de otro servidor, o en una carpeta con otro nombre en este, ya que Docker Compose nombra los volúmenes según la carpeta. Pon allí los dos archivos como en [Inicio rápido independiente](#inicio-rápido-independiente-sin-clonar-sin-nodejs), con tu `.env`, `oneuptime.dump` y `oneuptime-secrets.tar`, y ejecuta:
+
+```bash
+docker compose -f compose.quickstart.yml run --rm -T init-secrets tar -C /run -xf - < oneuptime-secrets.tar
+docker compose -f compose.quickstart.yml up -d postgres
+docker compose -f compose.quickstart.yml exec -T postgres sh -c 'until pg_isready -q -h 127.0.0.1; do sleep 1; done; pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-acl --exit-on-error' < oneuptime.dump
+docker compose -f compose.quickstart.yml up -d
+```
+
+Las claves vuelven antes de que se cree PostgreSQL, así que se crea con la contraseña antigua de la base de datos, y OneUptime lee lo que cifró el servidor antiguo, tu contraseña SMTP incluida. Una copia de seguridad se restaura en la versión de OneUptime que la hizo, o en una más reciente. Para restaurar en un inicio rápido que ya se ha iniciado, borra primero sus datos con `docker compose -f compose.quickstart.yml down --volumes`.
+
 ## Comprobar tu instalación
 
 Cuando algo no funcione, ejecuta el doctor en la carpeta `oneuptime`:
@@ -679,7 +844,7 @@ Cuando algo no funcione, ejecuta el doctor en la carpeta `oneuptime`:
 npm run doctor
 ```
 
-Muestra lo que está mal, lo más grave primero, cada línea con la solución exacta, y termina con **Everything looks right.** o con el número de cosas que arreglar. Comprueba cada contenedor y muestra las últimas líneas del registro de los que no están en marcha, `config.env`, que `HOST` llega a este servidor y que un proxy delante de él transmite el nombre de host y `X-Forwarded-Proto`, el certificado cuando `PROVISION_SSL` está activado y el espacio libre en disco. También pregunta a OneUptime qué ve de sí mismo: PostgreSQL, ClickHouse y Valkey, las migraciones, las colas, la versión y los pasos de configuración del servidor, como el correo y las sondas. Las líneas marcadas con • son útiles de saber, pero no son un fallo, y no se cuentan: qué productos están desactivados en este servidor y dónde se eligió. Un nombre de `SERVER_PRODUCTS` que OneUptime no conoce se marca con ! para que lo revises. `npm start` termina con las mismas comprobaciones y solo dice lo que necesita atención.
+Muestra lo que está mal, lo más grave primero, cada línea con la solución exacta, y termina con **Everything looks right.** o con el número de cosas que arreglar. Comprueba cada contenedor y muestra las últimas líneas del registro de los que no están en marcha, `config.env`, que `HOST` llega a este servidor y que un proxy delante de él transmite el nombre de host y `X-Forwarded-Proto`, el certificado cuando `PROVISION_SSL` está activado y el espacio libre en disco. También pregunta a OneUptime qué ve de sí mismo: PostgreSQL, ClickHouse y Valkey, las migraciones, las colas, la versión y los pasos de configuración del servidor, como el correo y las sondas. Las líneas marcadas con • son útiles de saber, pero no son un fallo, y no se cuentan: qué productos están desactivados en este servidor y dónde se eligió. Un nombre de `SERVER_PRODUCTS` que OneUptime no conoce se marca con ! para que lo revises. `npm start` termina con las mismas comprobaciones y solo dice lo que necesita atención. The doctor also warns when Docker does not start at boot, so OneUptime would not come back after a reboot, and marks with • a server where it cannot tell.
 
 When a start fails, because Docker Compose could not start a container or OneUptime did not answer in time, `npm start` runs the doctor before it stops: the last thing on screen is what is wrong, with the fix. It still ends with an error, so a script that runs `npm start` stops too. `npm run update` ends with `npm start`, so the same goes for an update.
 
@@ -715,6 +880,18 @@ It first fixes `config.env` as `npm start` would: a key or datastore password st
 In a script, `npm run doctor -- --fix --yes` makes them all without asking. `--fix` never changes `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` or `SERVER_PRODUCTS`, never removes a volume or any data, never runs, skips or undoes a migration, never moves OneUptime to an older version, and never switches to or from the low-RAM override. For those it says what to do.
 
 Termina con el código `1` cuando hay que arreglar algo marcado con ✗, para que un script pueda ejecutarlo. El Admin Dashboard muestra lo que OneUptime ve de sí mismo en la parte superior de **Estado de OneUptime**, y en Kubernetes lo muestra `HelmChart/Public/diagnose.sh`, que además comprueba la dirección que abre la gente y su certificado.
+
+OneUptime's background jobs check what it sees of itself every 5 minutes, and keep what they find for 90 days. **Estado de OneUptime** shows the last check, with since when each problem has been there and what cleared in the last 24 hours, and its History page shows the last 30 days: when each problem began, when it cleared, and each day's share of checks that found nothing to fix. The History also shows what changed on the server: each `app` or `worker` process that started, with the version it runs, each version change, each migration run, and each save of the server settings, with the names of the settings and who saved them, never their values. A problem that began within 2 hours after a version change, a settings change or a migration run is shown with it. If the last check is more than 15 minutes old, both pages say so: check that the `app` service, or the `worker` service of the scale overlay, is running. Re-check on the page, `npm run doctor` and `diagnose.sh` always check right away.
+
+Al arrancar, la aplicación espera a PostgreSQL, Valkey y ClickHouse hasta que cada uno responde, en lugar de reiniciarse. Cada vez que lo vuelve a intentar, su registro dice a cuál espera, por qué y qué revisar. El doctor muestra la misma causa:
+
+```text
+Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
+```
+
+Corrige lo que indica la línea y luego ejecuta `npm start`. Para que la aplicación se detenga pasado un tiempo, define `DATASTORE_BOOT_WAIT_TIMEOUT_MS` en `config.env` con ese tiempo en milisegundos.
+
+Un error que el código de la aplicación no captura detiene la aplicación, y Docker la vuelve a iniciar: la aplicación no puede saber qué dejó a medias el error. Antes de detenerse, se toma hasta 10 segundos para terminar lo que pueda. Su registro tiene entonces una línea que empieza por `Uncaught exception` y dice en qué parte del código ocurrió el error. `npm run doctor -- --logs` la muestra. Para que la aplicación siga en marcha tras un error así, define `EXIT_ON_UNCAUGHT_EXCEPTION=false` en `config.env`.
 
 ## Solución de problemas
 
@@ -796,6 +973,18 @@ El Admin Dashboard muestra la sonda en **Ajustes > Compartido con todos los proy
 In the Admin Dashboard, open **Estado de OneUptime > Registros de diagnóstico** and raise the log level of one service: the app, the worker, the telemetry writer, the global probes or the global Runner. Choose a level and for how long: 15 minutes, 1 hour or 4 hours. Nothing restarts, so what you are debugging stays as it is. The app, the worker and the telemetry writer log at that level within 10 seconds; the bundled probes and the global Runner do from their next check-in, within a minute. Each goes back to `LOG_LEVEL` by itself when the time is up, or when you choose **Back to LOG_LEVEL now**. **Registros de la instancia** records who raised which level, and when it went back. DEBUG lines can hold sensitive data, so raise the level only as long as you need it.
 
 To keep one service at a level of its own, set its variable in `config.env` and run `npm start`: `APP_LOG_LEVEL`, `GLOBAL_PROBE_1_LOG_LEVEL`, `GLOBAL_PROBE_2_LOG_LEVEL` or `GLOBAL_RUNNER_LOG_LEVEL`, and with `docker-compose.scale.yml`, `WORKER_LOG_LEVEL` and `TELEMETRY_WRITER_LOG_LEVEL`. Empty, each follows `LOG_LEVEL`.
+:::
+
+:::details An error message gives a reference
+The reference, such as `1a2b3c4d`, is the start of the id of the request that failed, and OneUptime's answer to that request names the whole id in its `X-Request-Id` header. The ingress and the app both write the id on their lines of the request: the ingress at the end of its access line, as `req=` and the id, and the app after the time and level of each line it writes while answering, as `[ref 1a2b3c4d]`. The app writes an error with its stack, on a line of its own that names the reference, so a search of both logs for the reference shows what failed and where:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i -A 20 1a2b3c4d
+```
+
+With `LOG_FORMAT=json`, each of the app's lines holds the reference in its `reference` field, and the whole id in `requestId`.
+
+A proxy in front of OneUptime can send an id of its own in `X-Request-Id`, so that its logs name the same request. OneUptime keeps an id that starts with eight hexadecimal digits and goes on with up to 120 letters, digits, dots, dashes, underscores or colons, such as a UUID, and replaces any other id with one of its own.
 :::
 
 ## Próximos pasos

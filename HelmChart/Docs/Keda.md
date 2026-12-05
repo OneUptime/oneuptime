@@ -145,11 +145,13 @@ kubectl run -n default curl-test --rm -it --image=curlimages/curl --restart=Neve
   curl -s http://oneuptime-worker:3002/metrics/queue-size
 ```
 
+Each pod's `/metrics/queue-size` counts the queues that pod takes jobs from. While the critical worker tier runs (from `scale: medium` up), `http://oneuptime-critical-worker:3002/metrics/queue-size` counts on-call paging, the probes' results, the telemetry monitors' evaluations and new incidents' follow-ups, and the worker's counts every other queue, so a telemetry flood scales the workers and never the critical workers.
+
 Set `<service>.keda.fallback.replicas` so a tier holds a sane replica count when that endpoint is unreadable, rather than collapsing to `minReplicaCount`.
 
 ### CPU targets and requests
 
-Each pod of `app`, `worker`, `ingest` and `telemetryWriter` runs one Node.js process, which uses at most one CPU. KEDA measures CPU utilization against `<service>.resources.requests.cpu`, so a pod can show at most `100 / requests.cpu` percent (in cores): 50% at 2 CPUs, about 66% at 1500m. A `<service>.keda.targetCPUUtilizationPercentage` above that is never reached, KEDA does not scale, and the saturated pods are restarted by the liveness probe. Keep the target at or under `100 / requests.cpu`, or request fewer CPUs per pod and run more pods. `helm install` and `helm upgrade` print a warning for such a target, and keep going.
+Each pod of `app`, `worker`, `criticalWorker`, `ingest` and `telemetryWriter` runs one Node.js process, which uses at most one CPU. KEDA measures CPU utilization against `<service>.resources.requests.cpu`, so a pod can show at most `100 / requests.cpu` percent (in cores): 50% at 2 CPUs, about 66% at 1500m. A `<service>.keda.targetCPUUtilizationPercentage` above that is never reached, KEDA does not scale, and the saturated pods are restarted by the liveness probe. Keep the target at or under `100 / requests.cpu`, or request fewer CPUs per pod and run more pods. `helm install` and `helm upgrade` print a warning for such a target, and keep going.
 
 ### Turning KEDA back off
 
@@ -159,4 +161,4 @@ Set `keda.enabled: false` and every per-service `<service>.keda.enabled: false` 
 >
 > Set `autoscaling.enabled: true` (with `resources.requests.cpu` on the tiers, and `minReplicas` at least where KEDA had them) in the **same** upgrade if you want the tiers to keep autoscaling on CPU/memory. Even then the Deployment carries `replicas: 1` for the moment it takes the new HPA to observe the tier and scale it back up.
 
-To scale one tier manually while you work on it, use `<service>.disableAutoscaler: true` rather than `kubectl scale` — KEDA's `minReplicaCount` would revert a manual scale. It applies to `app`, `worker` and each probe; `telemetryWriter` and `globalRunner` are opt-in only and the schema has no such key for them, so turn `telemetryWriter.keda.enabled` or `globalRunner.keda.enabled` off instead.
+To scale one tier manually while you work on it, use `<service>.disableAutoscaler: true` rather than `kubectl scale` — KEDA's `minReplicaCount` would revert a manual scale. It applies to `app`, `worker`, `criticalWorker` and each probe; `telemetryWriter` and `globalRunner` are opt-in only and the schema has no such key for them, so turn `telemetryWriter.keda.enabled` or `globalRunner.keda.enabled` off instead.

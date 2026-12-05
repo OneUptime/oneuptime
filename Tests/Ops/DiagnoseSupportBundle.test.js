@@ -592,9 +592,21 @@ describe("./diagnose.sh --bundle", () => {
       ),
       "utf8",
     );
-    const fence = (guide.match(/```yaml\n[\s\S]*?```/g) || [])[0];
+    /*
+     * The one YAML block of it that holds a Role: its other YAML blocks are
+     * the chart's values, such as the extraEnv that keeps pods running after
+     * an uncaught exception (#12922).
+     */
+    const fences = (guide.match(/```yaml\n[\s\S]*?```/g) || []).filter(
+      (fence) => {
+        return /^kind: Role$/m.test(fence);
+      },
+    );
+
+    expect(fences).toHaveLength(1);
+
     const role = yaml
-      .loadAll(fence.replace(/^```yaml\n|```$/g, ""))
+      .loadAll(fences[0].replace(/^```yaml\n|```$/g, ""))
       .find((document) => {
         return document.kind === "Role";
       });
@@ -637,6 +649,64 @@ describe("./diagnose.sh --bundle", () => {
     );
     expect(Object.keys(files)).toContain(
       `containers/${WORKER}.oneuptime-worker.previous.log`,
+    );
+  });
+
+  test("an exec into the app pod that does not end in time is stopped, and the archive says the app pod did not answer, as for diagnose.sh's own checks (#12760)", () => {
+    const folder = fs.mkdtempSync(
+      path.join(os.tmpdir(), "diagnose-bundle-slow-"),
+    );
+
+    try {
+      const startedAt = Date.now();
+      // Its functions alone (DIAGNOSE_SOURCE_ONLY), with an app pod whose exec hangs after its first line.
+      const result = spawnSync(
+        "bash",
+        [
+          "--norc",
+          "-c",
+          [
+            // Its report to /dev/null, so the folder holds only what bundle_from_app leaves.
+            'script="$1"; set --; . "$script" --no-color --output /dev/null',
+            "RELEASE=oneuptime",
+            "SUPPORT_BUNDLE_TIMEOUT=2",
+            `first_ready_pod() { printf '%s' "oneuptime-app-abc"; }`,
+            "kc_exec() { echo BUNDLE; sleep 20; echo '{}'; }",
+            'bundle_from_app "$PWD"',
+            'printf "%s" "$BUNDLE_NOTES"',
+            // What it printed before it was stopped is not kept.
+            'echo "left in its folder: [$(ls -A "$PWD")]"',
+          ].join("\n"),
+          "slow",
+          F.DIAGNOSE,
+        ],
+        {
+          cwd: folder,
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            HOME: folder,
+            DIAGNOSE_SOURCE_ONLY: "1",
+          },
+        },
+      );
+
+      expect(Date.now() - startedAt).toBeLessThan(10000);
+      expect(result.stdout).toContain(
+        "  Not in it: doctor.json and bundle.json, as the app pod did not answer within 2 seconds.\nleft in its folder: []\n",
+      );
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test("the app pod's bundle script is run under SUPPORT_BUNDLE_TIMEOUT, 130 seconds, longer than the 120 it gives the app", () => {
+    expect(DIAGNOSE_TEXT).toContain("\nSUPPORT_BUNDLE_TIMEOUT=130\n");
+    expect(DIAGNOSE_TEXT).toContain(
+      'run_within "$SUPPORT_BUNDLE_TIMEOUT" kc_exec "$pod" node -e "$SUPPORT_BUNDLE_SCRIPT" > "$dir/.answer"',
+    );
+    expect(DIAGNOSE_TEXT).toContain(
+      'console.log("ERROR|the app did not answer within 2 minutes");\n  process.exit(0);\n}, 120000).unref();',
     );
   });
 

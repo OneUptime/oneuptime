@@ -5,6 +5,7 @@ import DashboardSideMenu from "../SideMenu";
 import Route from "Common/Types/API/Route";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
 import GlobalProbeStatusElement from "../../../Components/Probe/GlobalProbeStatus";
+import MoveGlobalProbeMonitors from "../../../Components/Probe/MoveGlobalProbeMonitors";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import { ActionButtonPlacement } from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import Banner from "Common/UI/Components/Banner/Banner";
@@ -26,6 +27,9 @@ const Settings: FunctionComponent = (): ReactElement => {
   const [showKeyModal, setShowKeyModal] = useState<boolean>(false);
 
   const [currentProbe, setCurrentProbe] = useState<Probe | null>(null);
+
+  // The probe whose monitors Move Monitors moves (#12952), while its dialog is open.
+  const [probeToMoveFrom, setProbeToMoveFrom] = useState<Probe | null>(null);
 
   return (
     <Page
@@ -157,6 +161,31 @@ const Settings: FunctionComponent = (): ReactElement => {
               }
             },
           },
+          {
+            /*
+             * Every monitor of this probe, in every project, to another
+             * global probe: a probe that came back under a new key left its
+             * monitors on its old row (#12952).
+             */
+            title: t("pages.settings.probes.moveMonitors"),
+            icon: IconProp.ArrowCircleRight,
+            buttonStyleType: ButtonStyleType.NORMAL,
+            placement: ActionButtonPlacement.MoreMenu,
+            onClick: async (
+              item: Probe,
+              onCompleteAction: VoidFunction,
+              onError: ErrorFunction,
+            ) => {
+              try {
+                setProbeToMoveFrom(item);
+
+                onCompleteAction();
+              } catch (err) {
+                onCompleteAction();
+                onError(err as Error);
+              }
+            },
+          },
         ]}
         filters={[
           {
@@ -236,6 +265,17 @@ const Settings: FunctionComponent = (): ReactElement => {
           submitButtonType={ButtonStyleType.NORMAL}
           onSubmit={async () => {
             setShowKeyModal(false);
+          }}
+        />
+      ) : (
+        <></>
+      )}
+
+      {probeToMoveFrom ? (
+        <MoveGlobalProbeMonitors
+          probe={probeToMoveFrom}
+          onClose={() => {
+            setProbeToMoveFrom(null);
           }}
         />
       ) : (

@@ -44,6 +44,8 @@ npm start
 ```
 
 **已生效的標誌：** `npm start` 以 **OneUptime is up!** 和要開啟的位址結束。第一次啟動需要幾分鐘，因為 Docker 要下載映像檔。如果 `npm start` 在此之前停下，它會說明需要修改什麼。[Docker Compose](/docs/installation/docker-compose) 中有全部細節。
+
+如果只是想試用 OneUptime，[獨立快速開始](/docs/installation/docker-compose#獨立快速開始無需複製無需-nodejs)可以用一個檔案啟動它，無需複製儲存庫，也無需 Node.js，但沒有用於更新、備份和檢查它的指令碼。
 @tab Kubernetes
 建立一個 `values.yaml`，寫上你的網域名稱或 IP 位址，不要加上 `http://`：
 
@@ -104,7 +106,7 @@ Open the sign-up link that holds your server's setup token, and sign up. 新伺�
 
 ## 完成伺服器設定
 
-Admin Dashboard 的 **伺服器設定** 頁面位於 `/admin/setup`，依重要程度列出新伺服器需要的東西。電子郵件、HTTPS 和誰可以註冊是必要的。簡訊和電話、一個全域探測器、備份和更新檢查是建議的。每一項都有一個按鈕，開啟設定它的地方，而 `npm start` 最後會輸出這個頁面的位址。
+Admin Dashboard 的 **伺服器設定** 頁面位於 `/admin/setup`，依重要程度列出新伺服器需要的東西。電子郵件、HTTPS 和誰可以註冊是必要的。每位主要管理員的雙重驗證、簡訊和電話、一個全域探測器、備份和更新檢查是建議的：每位主要管理員在 Dashboard 中自己的個人資料裡開啟雙重驗證，在此之前，清單和 OneUptime 健康狀態頁面會列出尚未開啟的人。每一項都有一個按鈕，開啟設定它的地方，而 `npm start` 最後會輸出這個頁面的位址。
 
 :::steps
 ### 設定電子郵件

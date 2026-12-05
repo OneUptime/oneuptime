@@ -1089,7 +1089,7 @@ RunCron(
       );
     } catch (err) {
       logger.error(`Error in ${JOB_NAME}`);
-      logger.error(err);
+      throw err;
     }
   },
 );

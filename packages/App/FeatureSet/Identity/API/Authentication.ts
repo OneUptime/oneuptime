@@ -87,6 +87,7 @@ import {
   HttpProtocol,
   IsBillingEnabled,
 } from "Common/Server/EnvironmentConfig";
+import { parseBooleanEnvVar } from "Common/Server/Utils/EnvParse";
 import API from "Common/Utils/API";
 import AccessTokenService from "Common/Server/Services/AccessTokenService";
 import EmailVerificationTokenService from "Common/Server/Services/EmailVerificationTokenService";
@@ -1143,9 +1144,11 @@ router.post(
        * token is stored before the test follows it: timing is not what the
        * end-to-end stack tests. The flag is unset in every shipped config.
        */
-      const isTestSeamOn: boolean =
-        process.env["EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E"] ===
-        "true";
+      const isTestSeamOn: boolean = parseBooleanEnvVar(
+        "EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E",
+        false,
+        { isExact: true },
+      );
 
       const actOnAddress: () => Promise<void> = async (): Promise<void> => {
         await EmailProvedSignUp.actOnAddress({

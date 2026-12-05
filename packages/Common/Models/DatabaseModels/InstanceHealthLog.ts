@@ -33,6 +33,11 @@ export enum InstanceHealthLogEventType {
   PostgresConnectionCapacityNotification = "PostgresConnectionCapacityNotification",
   ProbeBacklogNotification = "ProbeBacklogNotification",
   /*
+   * Browsers refuse the certificate people get at HOST, or it expires
+   * within two weeks (#12970, Workers' EvaluateServedCertificate).
+   */
+  ServedCertificateNotification = "ServedCertificateNotification",
+  /*
    * A service's log level a master admin raised for a while in OneUptime
    * Health > Diagnostic Logs, ended early, or that ran out (#12835,
    * Server/Utils/RaisedLogLevelAudit).

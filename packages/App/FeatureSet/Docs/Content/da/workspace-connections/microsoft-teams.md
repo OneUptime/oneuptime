@@ -314,6 +314,12 @@ Når projektets offentlige noter kræver godkendelse, og du slår Microsoft Team
 Microsoft afviste opslaget, fordi botten ikke er i det team. Føj appen til teamet (se [Forbind Microsoft Teams](#forbind-microsoft-teams)) eller, for en privat kanal, til selve kanalen. At føje den til ét team gør intet for de andre.
 :::
 
+:::details The Microsoft Teams card or a rule says Not working
+The project's Microsoft Teams card says **Virker ikke**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The Projektejer and Projektadministrator are emailed once each time it happens, and **Opsætningens tilstand** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+
+A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **Virker ikke** on its card and in **Meddelelse Regler**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+:::
+
 :::details Microsoft Teams blev ikke forbundet
 Når Microsoft sender dig tilbage uden en forbindelse, siger den side, du startede fra, **Microsoft Teams blev ikke forbundet**, og én sætning siger hvorfor: du mangler rettigheden, linket var brugt eller udløbet, du loggede ind i en anden Microsoft 365-organisation, eller din organisation har endnu ingen teams. Se [Forbindelsen blev ikke fuldført](/docs/self-hosted/microsoft-teams-integration#forbindelsen-blev-ikke-fuldført) for hver sætning, og hvad du skal gøre.
 :::

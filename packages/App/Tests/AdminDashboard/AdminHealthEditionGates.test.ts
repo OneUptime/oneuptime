@@ -162,6 +162,9 @@ import Queue from "Common/Server/Infrastructure/Queue";
 import Redis from "Common/Server/Infrastructure/Redis";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import InstanceHealthLogService from "Common/Server/Services/InstanceHealthLogService";
+import InstanceHealthCheckRunService from "Common/Server/Services/InstanceHealthCheckRunService";
+import InstanceHealthFindingPeriodService from "Common/Server/Services/InstanceHealthFindingPeriodService";
+import InstanceChangeEventService from "Common/Server/Services/InstanceChangeEventService";
 import Express, {
   createExpressApp,
   ExpressApplication,
@@ -208,23 +211,36 @@ const ENTERPRISE_ROUTES: Array<string> = [
 /*
  * Available on every edition. /visitor-addresses (where people sign in
  * from) takes a master admin's session only, never the master API key, so
- * the API reference does not list it (VisitorAddressesRoute.test.ts).
+ * the API reference does not list it (VisitorAddressesRoute.test.ts); so
+ * does /scheduled-jobs (each scheduled job's last run, #12929,
+ * ScheduledJobsHealthRoute.test.ts), and /job-failures (the background
+ * jobs that failed in the last hour, #12932, JobFailuresHealthRoute.test.ts).
  * /doctor (what is wrong with the installation, #6826) answers a POST too,
  * which takes the cluster key instead, for `npm run doctor` and diagnose.sh
- * (InstallationHealthRoute.test.ts). /network (what the last Network check
+ * (InstallationHealthRoute.test.ts). /findings-history is its record: what
+ * needed attention, and when (#12786). /receiving (when OneUptime was not
+ * receiving, and the telemetry it lost, #12761) takes a master admin's
+ * session only, as /capacity does. /network (what the last Network check
  * found, #12778) takes a master admin's session only too, and answers a
- * POST that runs one (AdminHealthNetwork.test.ts). So does /processes
+ * POST that runs one (AdminHealthNetwork.test.ts). So do /processes (the
+ * server's processes and their boots, #12763) and /running-processes
  * (every running OneUptime process, #12796: AdminHealthProcesses.test.ts).
  */
 const COMMUNITY_ROUTES: Array<string> = [
   "/capacity",
   "/clickhouse-capacity",
   "/doctor",
+  "/findings-history",
   "/instance-health-logs",
+  "/job-failures",
   "/migrations",
   "/network",
   "/processes",
+  "/receiving",
+  "/running-processes",
+  "/scheduled-jobs",
   "/support-bundle",
+  "/versions",
   "/visitor-addresses",
 ];
 
@@ -557,6 +573,15 @@ beforeEach(() => {
   });
   jest.spyOn(Queue, "getFailedJobsWithDetails").mockResolvedValue([]);
   jest.spyOn(InstanceHealthLogService, "findBy").mockResolvedValue([] as never);
+  jest
+    .spyOn(InstanceHealthFindingPeriodService, "readPeriods")
+    .mockResolvedValue([]);
+  jest.spyOn(InstanceHealthCheckRunService, "readRuns").mockResolvedValue({
+    samples: [],
+    firstCheckAt: null,
+    lastCheckAt: null,
+  });
+  jest.spyOn(InstanceChangeEventService, "readEvents").mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -835,6 +860,8 @@ describe("the Community routes answer on every edition", () => {
       ["valkey-memory", "unknown"],
       ["queue-backlog", "unknown"],
       ["postgres-connections", "unknown"],
+      // ClickHouse's disk is a capacity check on every server (#12783).
+      ["clickhouse-disk", "unknown"],
       ["probe-backlog", "unknown"],
     ]);
     expect(typeof result.body["checkedAt"]).toBe("string");
@@ -952,6 +979,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
       expect(result.status).toBe(200);
       expect(Object.keys(result.body).sort()).toEqual(
         [
+          // Each limit, its last 30 days and when it runs out (#12799).
+          "capacity",
           "clickhouse",
           "clickhouseDiagnostics",
           "clickhouseTelemetryIngestion",
@@ -959,6 +988,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "config",
           "configWarnings",
           "doctor",
+          // What needed attention in the last 30 days (#12786, #12796).
+          "doctorHistory",
           "generatedAt",
           "globalProbesBehind",
           "history",
@@ -973,11 +1004,17 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "postgresSessionDiagnostics",
           "probeFleetDiagnostics",
           "probeWorkRefusals",
+          // Every server process, and the boots that ended in the last day (#12763).
           "processes",
           "queueDiagnostics",
+          "receivingHistory",
+          // Every running OneUptime process, and Valkey's release (#12796).
+          "runningProcesses",
           "runtime",
           "settings",
           "tlsCertificates",
+          // Every part of OneUptime and the release it runs (#12772).
+          "versions",
           "visitorAddresses",
         ].sort(),
       );
@@ -1192,6 +1229,8 @@ describe("the master admin API reference matches the routes", () => {
       "/overview": true,
       // What needs attention (#6826): every edition.
       "/doctor": false,
+      // And its record, what needed attention and when (#12786).
+      "/findings-history": false,
       "/queues": true,
       "/queues/{queueName}/failed-jobs": true,
       "/clickhouse-capacity": false,

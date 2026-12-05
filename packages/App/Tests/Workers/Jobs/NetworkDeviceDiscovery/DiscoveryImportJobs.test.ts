@@ -199,12 +199,12 @@ describe("what the sweep runs", () => {
     expect(mockedLogger.error).not.toHaveBeenCalled();
   });
 
-  test("a sweep that fails is logged, and the job does not throw: the next minute tries again", async () => {
+  test("a sweep that fails is logged, and fails the job: the next minute tries again", async () => {
     mockSweep.mockRejectedValue(new Error("db down") as never);
 
-    await expect(
-      JobDictionary.getJobFunction(SWEEP_JOB)(),
-    ).resolves.toBeUndefined();
+    await expect(JobDictionary.getJobFunction(SWEEP_JOB)()).rejects.toThrow(
+      "db down",
+    );
 
     expect(mockedLogger.error).toHaveBeenCalledWith(
       "Discovery import: the sweep of stalled imports failed.",

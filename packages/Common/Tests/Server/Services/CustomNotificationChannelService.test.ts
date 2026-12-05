@@ -2,6 +2,7 @@ import Queue from "../../../Server/Infrastructure/Queue";
 import CustomNotificationChannelService, {
   ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB_NAME,
   Service as CustomNotificationChannelServiceClass,
+  isChangingDeliveryTarget,
   isPagingEveryone,
 } from "../../../Server/Services/CustomNotificationChannelService";
 import UserNotificationRuleService from "../../../Server/Services/UserNotificationRuleService";
@@ -431,6 +432,95 @@ describe("changing a channel", () => {
     },
   );
 
+  /*
+   * #12943: how its pages went was learned with the URL and the secret it
+   * had, so a new one starts it again, untested.
+   */
+  describe("how its pages went", () => {
+    const URL_TEXT: string = "https://push.example.com/hook";
+    const SECRET: string = "a".repeat(64);
+
+    function saved(): CustomNotificationChannel {
+      const row: CustomNotificationChannel = channel({
+        id: CHANNEL_ID,
+        name: "CorpoApp",
+      });
+      row.webhookUrl = URL_TEXT;
+      row.secret = SECRET;
+      return row;
+    }
+
+    async function written(
+      data: Record<string, unknown>,
+    ): Promise<Record<string, unknown>> {
+      holdRows([saved()]);
+
+      const result: OnUpdate<CustomNotificationChannel> =
+        await hooks().onBeforeUpdate(updateBy(data));
+
+      return result.updateBy.data as Record<string, unknown>;
+    }
+
+    test.each([
+      ["a new URL", { webhookUrl: "https://pager.example.com/hook" }],
+      ["a new signing secret", { secret: "b".repeat(64) }],
+      [
+        "both",
+        {
+          webhookUrl: "https://pager.example.com/hook",
+          secret: "b".repeat(64),
+        },
+      ],
+    ])(
+      "%s starts it again",
+      async (_case: string, data: Record<string, unknown>) => {
+        const result: Record<string, unknown> = await written({ ...data });
+
+        expect(Object.keys(result)).toContain("deliveryHealth");
+        expect(result["deliveryHealth"]).toBeNull();
+      },
+    );
+
+    test.each([
+      ["the form saved as it was", { webhookUrl: URL_TEXT, secret: SECRET }],
+      ["the same URL with spaces around it", { webhookUrl: ` ${URL_TEXT} ` }],
+      ["a new name", { name: "CorpoApp Pager" }],
+      ["turned off", { isEnabled: false }],
+      ["no longer paging everyone", { pageEveryoneByDefault: false }],
+    ])("%s keeps it", async (_case: string, data: Record<string, unknown>) => {
+      const result: Record<string, unknown> = await written({ ...data });
+
+      expect(Object.keys(result)).not.toContain("deliveryHealth");
+    });
+
+    test("isChangingDeliveryTarget: any row the update gives another URL or secret", () => {
+      const other: CustomNotificationChannel = saved();
+      other.webhookUrl = "https://pager.example.com/hook";
+
+      expect(
+        isChangingDeliveryTarget({
+          rows: [saved(), other],
+          webhookUrl: URL_TEXT,
+          secret: undefined,
+        }),
+      ).toBe(true);
+      expect(
+        isChangingDeliveryTarget({
+          rows: [saved()],
+          webhookUrl: undefined,
+          secret: undefined,
+        }),
+      ).toBe(false);
+      expect(
+        isChangingDeliveryTarget({
+          rows: [],
+          webhookUrl: URL_TEXT,
+          secret: SECRET,
+        }),
+      ).toBe(false);
+    });
+  });
+
   test("remembers which rows did not page everyone before", async () => {
     const off: CustomNotificationChannel = channel({ isEnabled: false });
     const on: CustomNotificationChannel = channel({});
@@ -573,6 +663,25 @@ describe("the channels people are offered", () => {
       name: true,
       pageEveryoneByDefault: true,
     });
+  });
+
+  test("how a channel's pages went is the master admins' alone (#12943): no role reads it, nor a relation", async () => {
+    await CustomNotificationChannelService.getChannelsThatAreOn();
+
+    const call: Record<string, unknown> = findBy.mock.calls[0]![0] as never;
+    expect(
+      Object.keys(call["select"] as Record<string, unknown>),
+    ).not.toContain("deliveryHealth");
+
+    const model: CustomNotificationChannel = new CustomNotificationChannel();
+    expect(model.getColumnAccessControlFor("deliveryHealth")).toEqual({
+      create: [],
+      read: [],
+      update: [],
+    });
+    expect(
+      model.getTableColumnMetadata("deliveryHealth").canReadOnRelationQuery,
+    ).toBe(false);
   });
 
   test("the ones a person joining gets: on and paging everyone", async () => {

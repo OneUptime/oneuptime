@@ -22,11 +22,11 @@ import type { SpyInstance } from "jest-mock";
 
 /*
  * EVERY RUNNING ONEUPTIME PROCESS, AND VALKEY'S RELEASE (#12796): what
- * GET /admin/health/processes and the support bundle's `processes` say -
- * each process with its role, its host and its release, whether they run
- * one release, and the release of Valkey (and of the queue Valkey, where
- * it is a server of its own). What cannot be read is said as such, with
- * credentials scrubbed out of Valkey's own error.
+ * GET /admin/health/running-processes and the support bundle's
+ * `runningProcesses` say - each process with its role, its host and its
+ * release, whether they run one release, and the release of Valkey (and of
+ * the queue Valkey, where it is a server of its own). What cannot be read
+ * is said as such, with credentials scrubbed out of Valkey's own error.
  */
 
 const SECRET: string = "hunter2";

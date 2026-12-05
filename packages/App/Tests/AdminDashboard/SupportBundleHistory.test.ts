@@ -7,6 +7,7 @@ import {
   test,
 } from "@jest/globals";
 import {
+  HISTORY_ELSEWHERE_NOTE,
   SUPPORT_BUNDLE_HISTORY_DAYS,
   SUPPORT_BUNDLE_HISTORY_MAX_ENTRIES,
   getSupportBundleHistory,
@@ -21,16 +22,22 @@ import InstanceHealthLog, {
   InstanceHealthLogStatus,
 } from "Common/Models/DatabaseModels/InstanceHealthLog";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import { INSTALLATION_HEALTH_HISTORY_DEFAULT_DAYS } from "Common/Types/InstallationHealth/InstallationHealthHistory";
+import { RECEIVING_HISTORY_BUNDLE_DAYS } from "Common/Types/InstallationHealth/ReceivingHistory";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
-import { ReceivingGapReason } from "Common/Utils/Telemetry/ReceivingGaps";
 import type { SpyInstance } from "jest-mock";
 
 /*
  * THE LAST 30 DAYS OF HEALTH HISTORY IN THE SUPPORT BUNDLE (#12796): the
- * instance health log, when OneUptime was not receiving, and when it lost
- * telemetry it had taken in - each the newest first, bounded, scrubbed,
- * and each read on its own, so one that cannot be read never hides the
- * others.
+ * instance health log, the newest first, bounded and scrubbed, under
+ * `history`.
+ *
+ * When OneUptime was not receiving and the telemetry it lost were read here
+ * too, until the bundle gained `receivingHistory` (#12761), which reads the
+ * same two records with the batches lost and why; and when each finding was
+ * open was left for #12786, whose record the bundle now holds as
+ * `doctorHistory`. Merged, each record is read once: `history` names where
+ * the other two are, and covers the same month.
  */
 
 const NOW: Date = new Date("2026-12-04T12:00:00.000Z");
@@ -78,25 +85,17 @@ beforeEach(() => {
       metadata: { partitions: ["202611"], password: SECRET },
     }),
   ]);
+  // The bundle's receivingHistory reads these records: `history` never does.
   readLedger = jest
     .spyOn(InstanceReceivingPeriodService, "readLedger")
     .mockResolvedValue({
-      periods: [
-        { startedAt: ago(10 * DAY_MS), lastReceivingAt: ago(5 * DAY_MS) },
-        {
-          startedAt: new Date(ago(5 * DAY_MS).getTime() + 60 * 60 * 1000),
-          lastReceivingAt: ago(60 * 1000),
-        },
-      ],
-      latestReceivingAt: ago(60 * 1000),
+      periods: [],
+      latestReceivingAt: null,
       now: NOW,
     });
   readLossPeriods = jest
     .spyOn(InstanceIngestLossPeriodService, "readLossPeriods")
-    .mockResolvedValue([
-      { startedAt: ago(3 * DAY_MS), lastLostAt: ago(3 * DAY_MS - 60_000) },
-      { startedAt: ago(2 * DAY_MS), lastLostAt: ago(2 * DAY_MS - 60_000) },
-    ]);
+    .mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -104,7 +103,7 @@ afterEach(() => {
 });
 
 describe("getSupportBundleHistory", () => {
-  test("holds the last 30 days: the instance health log, when OneUptime was not receiving, and the telemetry it lost - the newest first", async () => {
+  test("holds the last 30 days of the instance health log, the newest first and scrubbed, and names where the bundle keeps the rest of the month", async () => {
     const history: JSONObject = await getSupportBundleHistory(NOW);
 
     expect(history["windowDays"]).toBe(SUPPORT_BUNDLE_HISTORY_DAYS);
@@ -131,107 +130,65 @@ describe("getSupportBundleHistory", () => {
         "Pruned after connect postgres://oneuptime:***REDACTED***@db:5432/oneuptime failed",
       metadata: { partitions: ["202611"], password: "***REDACTED***" },
     });
-
-    // The ledger, over the window.
-    expect(readLedger).toHaveBeenCalledWith({
-      startsAt: ago(30 * DAY_MS),
-      endsAt: NOW,
-    });
-    expect(history["notReceiving"]).toEqual({
-      gaps: [
-        {
-          startsAt: new Date(
-            ago(5 * DAY_MS).getTime() + 60 * 60 * 1000,
-          ).toISOString(),
-          endsAt: new Date(
-            ago(5 * DAY_MS).getTime() + 62 * 60 * 1000,
-          ).toISOString(),
-          reason: ReceivingGapReason.Reconnecting,
-        },
-        {
-          startsAt: ago(5 * DAY_MS).toISOString(),
-          endsAt: new Date(
-            ago(5 * DAY_MS).getTime() + 60 * 60 * 1000,
-          ).toISOString(),
-          reason: ReceivingGapReason.NotReceiving,
-        },
-      ],
-      latestReceivingAt: ago(60 * 1000).toISOString(),
-      isTruncated: false,
-      error: null,
-    });
-
-    expect(history["ingestLoss"]).toEqual({
-      periods: [
-        {
-          startedAt: ago(2 * DAY_MS).toISOString(),
-          lastLostAt: ago(2 * DAY_MS - 60_000).toISOString(),
-        },
-        {
-          startedAt: ago(3 * DAY_MS).toISOString(),
-          lastLostAt: ago(3 * DAY_MS - 60_000).toISOString(),
-        },
-      ],
-      isTruncated: false,
-      error: null,
-    });
-
-    // Not recorded by this release: said so.
-    expect(history["findingPeriods"]).toBeNull();
-    expect(history["findingPeriodsNote"]).toEqual(expect.any(String));
     expect(JSON.stringify(history)).not.toContain(SECRET);
+
+    // The rest of the month is in the bundle's receivingHistory and doctorHistory, each read once.
+    expect(history["note"]).toBe(HISTORY_ELSEWHERE_NOTE);
+    expect(HISTORY_ELSEWHERE_NOTE).toContain("`receivingHistory`");
+    expect(HISTORY_ELSEWHERE_NOTE).toContain("`doctorHistory`");
+    expect(Object.keys(history).sort()).toEqual([
+      "instanceHealthLog",
+      "maxEntries",
+      "note",
+      "since",
+      "windowDays",
+    ]);
+    expect(readLedger).not.toHaveBeenCalled();
+    expect(readLossPeriods).not.toHaveBeenCalled();
   });
 
-  test("lists at most SUPPORT_BUNDLE_HISTORY_MAX_ENTRIES of each, and says when it was cut short", async () => {
+  test("covers the same month as the bundle's receivingHistory (#12761) and doctorHistory (#12786)", () => {
+    expect(SUPPORT_BUNDLE_HISTORY_DAYS).toBe(30);
+    expect(RECEIVING_HISTORY_BUNDLE_DAYS).toBe(SUPPORT_BUNDLE_HISTORY_DAYS);
+    expect(INSTALLATION_HEALTH_HISTORY_DEFAULT_DAYS).toBe(
+      SUPPORT_BUNDLE_HISTORY_DAYS,
+    );
+  });
+
+  test("lists at most SUPPORT_BUNDLE_HISTORY_MAX_ENTRIES, and says when it was cut short", async () => {
     const logs: Array<InstanceHealthLog> = [];
-    const losses: Array<{ startedAt: Date; lastLostAt: Date }> = [];
 
     for (let i: number = 0; i <= SUPPORT_BUNDLE_HISTORY_MAX_ENTRIES; i++) {
       logs.push(
         healthLog({ createdAt: ago(i * 60_000), message: `entry ${i}` }),
       );
-      losses.push({
-        startedAt: ago((SUPPORT_BUNDLE_HISTORY_MAX_ENTRIES + 1 - i) * 60_000),
-        lastLostAt: ago((SUPPORT_BUNDLE_HISTORY_MAX_ENTRIES + 1 - i) * 60_000),
-      });
     }
 
     findBy.mockResolvedValue(logs);
-    readLossPeriods.mockResolvedValue(losses);
 
     const history: JSONObject = await getSupportBundleHistory(NOW);
     const log: JSONObject = history["instanceHealthLog"] as JSONObject;
-    const loss: JSONObject = history["ingestLoss"] as JSONObject;
 
     expect(log["isTruncated"]).toBe(true);
     expect(log["entries"]).toHaveLength(SUPPORT_BUNDLE_HISTORY_MAX_ENTRIES);
+    // The newest first: the oldest is the one left out.
     expect((log["entries"] as JSONArray)[0]).toMatchObject({
       message: "entry 0",
     });
-    expect(loss["isTruncated"]).toBe(true);
-    expect(loss["periods"]).toHaveLength(SUPPORT_BUNDLE_HISTORY_MAX_ENTRIES);
-    // The newest first: the oldest is the one left out.
-    expect((loss["periods"] as JSONArray)[0]).toEqual({
-      startedAt: ago(60_000).toISOString(),
-      lastLostAt: ago(60_000).toISOString(),
-    });
   });
 
-  test("a part that cannot be read says why, scrubbed, and the others are still read", async () => {
-    readLedger.mockRejectedValue(
+  test("a log that cannot be read says why, scrubbed", async () => {
+    findBy.mockRejectedValue(
       new Error(`connect postgres://oneuptime:${SECRET}@db:5432 refused`),
     );
 
     const history: JSONObject = await getSupportBundleHistory(NOW);
-    const notReceiving: JSONObject = history["notReceiving"] as JSONObject;
+    const log: JSONObject = history["instanceHealthLog"] as JSONObject;
 
-    expect(notReceiving["gaps"]).toEqual([]);
-    expect(notReceiving["error"]).toContain("could not be read");
+    expect(log["entries"]).toEqual([]);
+    expect(log["error"]).toContain("could not be read");
     expect(JSON.stringify(history)).not.toContain(SECRET);
-    expect(
-      (history["instanceHealthLog"] as JSONObject)["entries"],
-    ).toHaveLength(1);
-    expect((history["ingestLoss"] as JSONObject)["periods"]).toHaveLength(2);
+    expect(history["note"]).toBe(HISTORY_ELSEWHERE_NOTE);
   });
 
   test("with Postgres not connected, reads nothing and says so", async () => {
@@ -239,12 +196,9 @@ describe("getSupportBundleHistory", () => {
 
     const history: JSONObject = await getSupportBundleHistory(NOW);
 
-    for (const part of ["instanceHealthLog", "notReceiving", "ingestLoss"]) {
-      expect((history[part] as JSONObject)["error"]).toBe(
-        "Postgres is not connected.",
-      );
-    }
-
+    expect((history["instanceHealthLog"] as JSONObject)["error"]).toBe(
+      "Postgres is not connected.",
+    );
     expect(findBy).not.toHaveBeenCalled();
     expect(readLedger).not.toHaveBeenCalled();
     expect(readLossPeriods).not.toHaveBeenCalled();

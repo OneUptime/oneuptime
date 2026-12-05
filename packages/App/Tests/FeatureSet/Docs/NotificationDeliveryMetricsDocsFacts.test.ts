@@ -1575,7 +1575,7 @@ describe("turning them on", () => {
 
     for (const signal of ["Traces", "Metrics", "Logs"]) {
       expect(telemetry).toContain(
-        `if (this.getOltp${signal}Endpoint() && hasHeadersFor(OtlpSignal.${signal})) {`,
+        `if (this.getOltp${signal}Endpoint() && exportsSignal(OtlpSignal.${signal})) {`,
       );
     }
 
@@ -1622,7 +1622,12 @@ describe("turning them on", () => {
       METRICS: false,
       LOGS: false,
     });
-    expect(telemetry).toContain("return hasOtlpHeadersFor({");
+    expect(telemetry).toContain("return exportsOtlpSignal({");
+    expect(
+      readCommonSource("Server/Utils/Telemetry/OtlpExporterHeaders.ts"),
+    ).toContain(
+      "data.read.withoutHeaders === true ||\n    hasOtlpHeadersFor({",
+    );
   });
 
   it("writes each header as name=value, several separated by ';' or ',', a value holding '=' as the exporter reads them", () => {
@@ -1826,7 +1831,12 @@ describe("turning them on", () => {
 
     const app: string = nestedYamlBlock(yamlBlock(base, "services"), "app");
 
-    expect(app).toContain("<<: *common-runtime-variables");
+    /*
+     * Since #12878 the app also takes every setting by its own name
+     * (*settings-by-name), after the common runtime variables, which still
+     * hand it the exporter's endpoint and headers.
+     */
+    expect(app).toContain("<<: [*common-runtime-variables, *settings-by-name]");
     expect(app).toContain("DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_APP}");
   });
 
@@ -1934,9 +1944,12 @@ describe("turning them on", () => {
 
     const services: string = yamlBlock(base, "services");
 
-    // The app service runs the workers too, and has the common variables.
+    /*
+     * The app service runs the workers too, and has the common variables
+     * (and, since #12878, every setting by its own name after them).
+     */
     expect(nestedYamlBlock(services, "app")).toContain(
-      "<<: *common-runtime-variables",
+      "<<: [*common-runtime-variables, *settings-by-name]",
     );
 
     for (const service of ["probe-1", "probe-2", "global-runner"]) {
@@ -2426,7 +2439,7 @@ describe("the page's words", () => {
     // ...and says so when an endpoint is set but nothing is sent.
     expect(init).toContain("if (this.getOtlpEndpoint()) {");
     expect(init).toContain("describeSignalsExportedWithoutAHeader(");
-    expect(init).toContain("return !hasHeadersFor(signal);");
+    expect(init).toContain("return !exportsSignal(signal);");
     expect(init).toContain("logger.error(notExported, EXTERNAL_FAULT);");
     expect(describeSignalsExportedWithoutAHeader(OTLP_SIGNALS)).toBe(
       NOTHING_EXPORTED_WITHOUT_A_HEADER,

@@ -142,6 +142,8 @@ OneUptime проверяет каждый неподтверждённый до�
 | Сертификат выпущен, обновляется автоматически. | Готово. Домен отдаёт свой сертификат по HTTPS, а OneUptime его продлевает. |
 | Сертификат выпущен, но обновить его не удалось. Мы продолжаем попытки. | Домен по-прежнему отдаёт действующий сертификат, но последнее продление не удалось по причине, указанной строкой ниже. OneUptime повторит попытку задолго до истечения срока сертификата. |
 | Используется ваш загруженный сертификат. | Запись подтверждена, и домен обслуживается с загруженным вами сертификатом. |
+| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. |
+| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
 | Подтверждено. Используется HTTPS вашего прокси. | В самостоятельно размещённой установке без ключа учётной записи Let's Encrypt запись подтверждена, и домен работает. Его HTTPS обеспечивает ваш собственный прокси, если только вы не загрузите сертификат. |
 
 Если заказ не удаётся, обычные причины — CAA-запись вашего домена, которая не разрешает `letsencrypt.org`, а в самостоятельно размещённой установке — сервер, до которого Let's Encrypt не может достучаться по порту 80.

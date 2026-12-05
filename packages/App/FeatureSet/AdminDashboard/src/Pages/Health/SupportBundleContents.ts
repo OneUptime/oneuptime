@@ -23,10 +23,20 @@ export const SUPPORT_BUNDLE_CONTENTS: ReadonlyArray<SupportBundleContent> = [
     title: translationKey("Instance version & build"),
   },
   {
-    keys: ["processes"],
+    keys: ["runningProcesses"],
     title: translationKey(
       "Every running OneUptime process with its host & version, and Valkey's version",
     ),
+  },
+  {
+    keys: ["processes"],
+    title: translationKey(
+      "Every server process's release, memory & restarts, and the boots that ended in the last day",
+    ),
+  },
+  {
+    keys: ["versions"],
+    title: translationKey("Every part of OneUptime and the release it runs"),
   },
   {
     keys: ["runtime"],
@@ -49,6 +59,12 @@ export const SUPPORT_BUNDLE_CONTENTS: ReadonlyArray<SupportBundleContent> = [
     ),
   },
   {
+    keys: ["doctorHistory"],
+    title: translationKey(
+      "What needed attention in the last 30 days, and what changed on the server",
+    ),
+  },
+  {
     keys: ["visitorAddresses"],
     title: translationKey(
       "Visitor IP addresses that several people signed in from",
@@ -61,6 +77,12 @@ export const SUPPORT_BUNDLE_CONTENTS: ReadonlyArray<SupportBundleContent> = [
   {
     keys: ["components"],
     title: translationKey("Component health & datastore capacity"),
+  },
+  {
+    keys: ["capacity"],
+    title: translationKey(
+      "This server's limits, their last 30 days & when each runs out",
+    ),
   },
   {
     keys: ["migrations"],
@@ -77,7 +99,7 @@ export const SUPPORT_BUNDLE_CONTENTS: ReadonlyArray<SupportBundleContent> = [
     title: translationKey("Application, Postgres, ClickHouse & Valkey logs"),
   },
   {
-    keys: ["history"],
+    keys: ["history", "receivingHistory"],
     title: translationKey(
       "The last 30 days of health history: instance logs, outages & lost telemetry",
     ),

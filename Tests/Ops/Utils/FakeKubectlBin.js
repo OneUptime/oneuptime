@@ -147,15 +147,19 @@ const RESOURCES = {
   deployment: "deployments",
   deployments: "deployments",
   deploy: "deployments",
-  // What diagnose.sh --bundle lists of the release (#12797).
+  // What diagnose.sh --bundle lists of the release, beside its Jobs (#12797).
   statefulset: "statefulsets",
   statefulsets: "statefulsets",
   sts: "statefulsets",
-  job: "jobs",
-  jobs: "jobs",
   ingress: "ingresses",
   ingresses: "ingresses",
   ing: "ingresses",
+  // The migrate Job, and the ReplicaSets a rollout is between (#12807).
+  job: "jobs",
+  jobs: "jobs",
+  replicaset: "replicasets",
+  replicasets: "replicasets",
+  rs: "replicasets",
 };
 
 const KIND = {
@@ -168,8 +172,9 @@ const KIND = {
   services: "Service",
   deployments: "Deployment",
   statefulsets: "StatefulSet",
-  jobs: "Job",
   ingresses: "Ingress",
+  jobs: "Job",
+  replicasets: "ReplicaSet",
 };
 
 const CLUSTER_SCOPED = ["nodes"];
@@ -185,8 +190,9 @@ const RBAC_NAME = {
   services: { resource: "services", group: "" },
   deployments: { resource: "deployments", group: "apps" },
   statefulsets: { resource: "statefulsets", group: "apps" },
-  jobs: { resource: "jobs", group: "batch" },
   ingresses: { resource: "ingresses", group: "networking.k8s.io" },
+  jobs: { resource: "jobs", group: "batch" },
+  replicasets: { resource: "replicasets", group: "apps" },
 };
 
 // "<verb> <resource>.<group>", as `refused` lists it.

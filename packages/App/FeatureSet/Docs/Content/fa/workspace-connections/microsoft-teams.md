@@ -314,6 +314,12 @@ Payments به سیاست در OneUptime پیوند دارد. هر فرد با ن
 Microsoft انتشار را رد کرد، چون ربات در آن تیم نیست. اپ را به تیم بیفزایید ([اتصال Microsoft Teams](#اتصال-microsoft-teams) را ببینید)، یا برای یک کانال خصوصی، به خود کانال. افزودن آن به یک تیم برای تیم‌های دیگر کاری نمی‌کند.
 :::
 
+:::details The Microsoft Teams card or a rule says Not working
+The project's Microsoft Teams card says **کار نمی‌کند**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The مالک پروژه and مدیر پروژه are emailed once each time it happens, and **سلامت پیکربندی** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+
+A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **کار نمی‌کند** on its card and in **قواعد اعلان**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+:::
+
 :::details Microsoft Teams وصل نشد
 وقتی Microsoft شما را بدون اتصال برمی‌گرداند، صفحه‌ای که از آن شروع کردید **Microsoft Teams وصل نشد** را نشان می‌دهد، و یک جمله دلیل را می‌گوید: مجوز ندارید، پیوند استفاده شده یا منقضی شده است، به سازمان Microsoft 365 دیگری وارد شده‌اید، یا سازمان شما هنوز هیچ تیمی ندارد. برای همهٔ جمله‌ها و اینکه برای هر کدام چه کنید، [اتصال کامل نشد](/docs/self-hosted/microsoft-teams-integration#اتصال-کامل-نشد) را ببینید.
 :::

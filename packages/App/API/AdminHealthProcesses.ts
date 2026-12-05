@@ -12,9 +12,9 @@ import { scrubSecretsFromText } from "./AdminHealthProbes";
 
 /*
  * EVERY RUNNING ONEUPTIME PROCESS, AND VALKEY'S RELEASE (#12796): what
- * GET /admin/health/processes answers - the Running Processes card of
- * OneUptime Health > Support Bundle - and the support bundle's
- * `processes`.
+ * GET /admin/health/running-processes answers - the Running Processes card
+ * of OneUptime Health > Support Bundle - and the support bundle's
+ * `runningProcesses`.
  *
  * The processes say themselves which they are (Fleet/FleetProcessRegistry):
  * every process of the App image, the global probes and the global

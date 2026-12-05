@@ -6,8 +6,15 @@ enum PageMap {
   // What people told this server about how things went (#6832).
   FEEDBACK = "FEEDBACK",
   HEALTH = "HEALTH",
+  HEALTH_HISTORY = "HEALTH_HISTORY",
   HEALTH_CAPACITY = "HEALTH_CAPACITY",
   HEALTH_QUEUES = "HEALTH_QUEUES",
+  // Every server process, its restarts and its failed boots (#12763).
+  HEALTH_PROCESSES = "HEALTH_PROCESSES",
+  // Every part of OneUptime and the release it runs (#12772).
+  HEALTH_VERSIONS = "HEALTH_VERSIONS",
+  // Every scheduled job and how its runs went, on every edition (#12929).
+  HEALTH_SCHEDULED_JOBS = "HEALTH_SCHEDULED_JOBS",
   HEALTH_INSTANCE_LOGS = "HEALTH_INSTANCE_LOGS",
   HEALTH_POSTGRES = "HEALTH_POSTGRES",
   HEALTH_CLICKHOUSE = "HEALTH_CLICKHOUSE",

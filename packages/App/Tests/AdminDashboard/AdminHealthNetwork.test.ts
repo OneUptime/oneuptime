@@ -17,7 +17,7 @@ import path from "path";
 import AdminHealthRouter, {
   DEFAULT_INSTALLATION_HEALTH_READERS,
 } from "../../API/AdminHealth";
-import { NETWORK_CHECK_OPTIONS } from "../../API/AdminHealthNetwork";
+import { getNetworkCheckOptions } from "../../API/AdminHealthNetwork";
 import TwilioHttpClient from "../../FeatureSet/Notification/Utils/TwilioHttpClient";
 import { ClickhouseAppInstance } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
@@ -36,7 +36,9 @@ import {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
-import NetworkCheck from "Common/Server/Utils/Network/NetworkCheck";
+import NetworkCheck, {
+  NetworkCheckOptions,
+} from "Common/Server/Utils/Network/NetworkCheck";
 import NetworkCheckStore from "Common/Server/Utils/Network/NetworkCheckStore";
 import NetworkCheckTargets, {
   NetworkCheckSettings,
@@ -387,7 +389,8 @@ describe("what a master admin reads and runs", () => {
     expect(result.body).toEqual({ result: asJson(found) });
     expect(run).toHaveBeenCalledTimes(1);
     expect(run.mock.calls[0]?.[0]).toEqual([TWILIO]);
-    expect(run.mock.calls[0]?.[1]).toBe(NETWORK_CHECK_OPTIONS);
+    // Every check gets the same options, loaded once.
+    expect(run.mock.calls[0]?.[1]).toBe(await getNetworkCheckOptions());
   });
 
   test("what it found is kept: the page reads it back, What needs attention warns of it, the support bundle carries it", async () => {
@@ -508,8 +511,10 @@ describe("how the check reaches each host: as OneUptime's own requests do", () =
 
   const savedCaBundle: string | undefined = process.env["TWILIO_CA_BUNDLE"];
   let directory: string = "";
+  let options: NetworkCheckOptions = {};
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    options = await getNetworkCheckOptions();
     TwilioHttpClient.resetFallbackLog();
     delete process.env["TWILIO_CA_BUNDLE"];
     directory = fs.mkdtempSync(path.join(os.tmpdir(), "network-check-"));
@@ -526,32 +531,26 @@ describe("how the check reaches each host: as OneUptime's own requests do", () =
   });
 
   test("with no proxy set, every host directly", () => {
-    expect(
-      NETWORK_CHECK_OPTIONS.getProxyFor!(urlOf(TWILIO), TWILIO),
-    ).toBeNull();
-    expect(
-      NETWORK_CHECK_OPTIONS.getProxyFor!(urlOf(SENDGRID), SENDGRID),
-    ).toBeNull();
+    expect(options.getProxyFor!(urlOf(TWILIO), TWILIO)).toBeNull();
+    expect(options.getProxyFor!(urlOf(SENDGRID), SENDGRID)).toBeNull();
   });
 
   test("with HTTP_PROXY the only proxy set: Twilio's API through it, as Twilio's client sends; the other HTTPS hosts directly", () => {
     process.env["HTTP_PROXY"] = "http://proxy.corp.example:3128";
 
-    expect(
-      NETWORK_CHECK_OPTIONS.getProxyFor!(urlOf(TWILIO), TWILIO)?.toString(),
-    ).toBe("http://proxy.corp.example:3128/");
-    expect(
-      NETWORK_CHECK_OPTIONS.getProxyFor!(urlOf(SENDGRID), SENDGRID),
-    ).toBeNull();
+    expect(options.getProxyFor!(urlOf(TWILIO), TWILIO)?.toString()).toBe(
+      "http://proxy.corp.example:3128/",
+    );
+    expect(options.getProxyFor!(urlOf(SENDGRID), SENDGRID)).toBeNull();
   });
 
   test("with HTTPS_PROXY set: every host through it", () => {
     process.env["HTTPS_PROXY"] = "http://proxy.corp.example:3128";
 
     for (const target of [TWILIO, SENDGRID]) {
-      expect(
-        NETWORK_CHECK_OPTIONS.getProxyFor!(urlOf(target), target)?.toString(),
-      ).toBe("http://proxy.corp.example:3128/");
+      expect(options.getProxyFor!(urlOf(target), target)?.toString()).toBe(
+        "http://proxy.corp.example:3128/",
+      );
     }
   });
 
@@ -559,16 +558,14 @@ describe("how the check reaches each host: as OneUptime's own requests do", () =
     const bundlePath: string = path.join(directory, "twilio-ca.pem");
     fs.writeFileSync(bundlePath, "twilio's CA bundle");
 
-    expect(NETWORK_CHECK_OPTIONS.getCa!(TWILIO)).toBeUndefined();
+    expect(options.getCa!(TWILIO)).toBeUndefined();
 
     process.env["TWILIO_CA_BUNDLE"] = bundlePath;
 
-    expect(NETWORK_CHECK_OPTIONS.getCa!(TWILIO)?.toString()).toBe(
-      "twilio's CA bundle",
-    );
-    expect(NETWORK_CHECK_OPTIONS.getCa!(SENDGRID)).toBeUndefined();
+    expect(options.getCa!(TWILIO)?.toString()).toBe("twilio's CA bundle");
+    expect(options.getCa!(SENDGRID)).toBeUndefined();
     expect(
-      NETWORK_CHECK_OPTIONS.getCa!({
+      options.getCa!({
         ...TWILIO,
         service: NetworkCheckService.Ai,
       }),
@@ -576,6 +573,6 @@ describe("how the check reaches each host: as OneUptime's own requests do", () =
 
     process.env["TWILIO_CA_BUNDLE"] = path.join(directory, "missing.pem");
 
-    expect(NETWORK_CHECK_OPTIONS.getCa!(TWILIO)).toBeUndefined();
+    expect(options.getCa!(TWILIO)).toBeUndefined();
   });
 });

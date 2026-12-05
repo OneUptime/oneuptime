@@ -949,6 +949,8 @@ describe("the table's Used For column", () => {
       "Used For",
       "Phone Numbers",
       "Project Default",
+      // Whether messages through it go out (#12937).
+      "Status",
       VOICE,
       "Twilio Account SID",
     ]);

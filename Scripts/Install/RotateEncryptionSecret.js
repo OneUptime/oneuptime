@@ -40,6 +40,12 @@ const { readSettings, assignedKeyOf } = require("./ReplacePlaceholderSecrets");
  * keys, so it carries on from step 4, and step 5 leaves what it already
  * re-encrypted as it is.
  *
+ * With ENCRYPTION_SECRET_FILE in config.env (#12881), the app reads the key
+ * from that file, which this command does not write: --apply then changes
+ * nothing, and says how to rotate it - the key it replaces in config.env as
+ * ENCRYPTION_SECRET_PREVIOUS, the new one in the file. Run again, it
+ * carries on from step 4.
+ *
  * ENCRYPTION_SECRET_PREVIOUS stays set afterwards: passwords, API keys and
  * SCIM tokens are kept only as a hash of the key, and each is hashed again
  * with the new key the first time it is used. The dry run lists those not
@@ -54,6 +60,8 @@ const { readSettings, assignedKeyOf } = require("./ReplacePlaceholderSecrets");
 
 const SETTING = "ENCRYPTION_SECRET";
 const PREVIOUS_SETTING = "ENCRYPTION_SECRET_PREVIOUS";
+// The file the app reads ENCRYPTION_SECRET from instead, when config.env names one (#12881).
+const FILE_SETTING = "ENCRYPTION_SECRET_FILE";
 
 // What the app falls back to when ENCRYPTION_SECRET is unset or empty.
 const UNSET_SECRET = "secret";
@@ -123,6 +131,16 @@ const withSetting = (contents, name, value, after) => {
 };
 
 /*
+ * Pure: the file config.env has the app read ENCRYPTION_SECRET from
+ * (ENCRYPTION_SECRET_FILE, #12881), or "". The file wins over an
+ * ENCRYPTION_SECRET line, so a key this command wrote there would not be
+ * used.
+ */
+const keyFileOf = (settings) => {
+  return String(settings.get(FILE_SETTING) || "").trim();
+};
+
+/*
  * Pure: where a rotation stands, from config.env's settings - "start" (a
  * new rotation), "continue" (one begun: both keys set), or a problem.
  */
@@ -134,7 +152,12 @@ const stateOf = (settings) => {
     return { state: "start", current };
   }
 
-  if (previous === current) {
+  /*
+   * With the key in a file, an ENCRYPTION_SECRET line config.env still has
+   * is not used, so it is not compared: the app compares the two keys it
+   * reads, and refuses when they are the same.
+   */
+  if (previous === current && !keyFileOf(settings)) {
     return {
       state: "problem",
       problem: `${PREVIOUS_SETTING} in config.env is the same as ${SETTING}. Set ${SETTING} to the new key, or take ${PREVIOUS_SETTING} out.`,
@@ -192,6 +215,7 @@ const run = async (args, effects) => {
 
   const settings = readSettings(effects.readFile(configPath));
   const where = stateOf(settings);
+  const keyFile = keyFileOf(settings);
 
   if (where.state === "problem") {
     effects.warn(where.problem);
@@ -203,6 +227,26 @@ const run = async (args, effects) => {
   }
 
   if (where.state === "start") {
+    /*
+     * A key the app reads from a file (#12881) is not in config.env, the
+     * one file this command writes: a new key there would not be used, and
+     * the rotation would only seem done. The person puts the new key in the
+     * file and the one it replaces in config.env; run again, this then
+     * carries on, as below.
+     */
+    if (keyFile) {
+      effects.warn(
+        `${SETTING} is read from ${keyFile}, the file ${FILE_SETTING} in ${configPath} names, and this command writes only ${configPath}: nothing was changed.`,
+      );
+      effects.warn("");
+      effects.warn(WHAT_IT_BREAKS);
+      effects.warn("");
+      effects.warn(
+        `To rotate it: set ${PREVIOUS_SETTING} in ${configPath} to the key that file holds now, put a new key in the file (openssl rand -hex 32 makes one), then run npm run rotate-encryption-secret -- --apply again. It restarts OneUptime with both keys, and encrypts every stored value again with the new one.`,
+      );
+      return EXIT_FAILED;
+    }
+
     effects.log(
       `Checking that ${SETTING} in ${configPath} is the key the database was encrypted with (a dry run, which changes nothing):`,
     );
@@ -258,7 +302,9 @@ const run = async (args, effects) => {
     );
   } else {
     effects.log(
-      `${configPath} already holds ${SETTING} and ${PREVIOUS_SETTING}: carrying on with the rotation they began.`,
+      keyFile
+        ? `${configPath} holds ${PREVIOUS_SETTING}, and ${SETTING} is read from ${keyFile}: carrying on with the rotation they began.`
+        : `${configPath} already holds ${SETTING} and ${PREVIOUS_SETTING}: carrying on with the rotation they began.`,
     );
   }
 
@@ -363,6 +409,7 @@ if (require.main === module) {
 module.exports = {
   SETTING,
   PREVIOUS_SETTING,
+  FILE_SETTING,
   UNSET_SECRET,
   CONFIRMATION_WORD,
   WHAT_IT_BREAKS,

@@ -71,6 +71,69 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — ClickHouse's disk tells the master admins
+  when it is filling, on every install, **existing ones too**: the upgrade
+  turns **Notify on high capacity** (Admin Dashboard > OneUptime Health >
+  ClickHouse) on where it was off, since OneUptime cannot tell an install
+  whose admin turned it off from one whose admin never saved the page. Master
+  admins get an email when a ClickHouse disk reaches the page's threshold
+  (80% unless changed), another at 90%, and an outage notification by push
+  and SMS at 90%. They also get the email when a disk is forecast to fill
+  within 14 days, however full it is, and the second one within 3 days;
+  OneUptime Health > Capacity shows each limit's last 30 days and when it
+  runs out. To stay unnotified, turn the switch off again after the
+  upgrade; the disk still shows on OneUptime Health > Capacity. Automatic
+  pruning stays off. The new `clickhouseCapacity` values set both for a
+  **new** install
+  ([Configuration](configuration.md#clickhouse-disk)); on an existing one they
+  change nothing: use the page.
+
+- **Unreleased (after 18.3.0)** — **From `scale: medium` up, and with
+  `profiles/production.yaml`, paging runs on pods of its own.** The upgrade
+  adds the Deployment `<release>-critical-worker`, two pods at least, which
+  take on-call paging and escalations, the probes' results, the telemetry
+  monitors' evaluations and new incidents' and alerts' follow-ups, with a
+  PodDisruptionBudget, an HPA or, with `keda.enabled`, a KEDA `ScaledObject`
+  on those queues' own backlog. The `app` and `worker`
+  pods get `WORKER_QUEUES=-critical` and leave those queues to them, so a
+  flood of telemetry no longer delays a page. Make room for the new pods (the
+  install notes' sizing report counts them), or set
+  `criticalWorker.enabled: false` to keep everything on the workers. `small`,
+  and installs with no profile, are unchanged. The workers' KEDA trigger now
+  counts every queue they take jobs from, where it counted eight of the
+  thirteen, so KEDA may run more workers while the others' queues wait. See
+  [Critical worker tier](configuration.md#critical-worker-tier).
+
+- **Unreleased (after 18.3.0)** — **Session replay is off unless you turn it
+  on.** The chart had no session replay values, so a Helm install ran with
+  replay on, while Docker Compose ships it off. Both are off now: recordings
+  are the largest table OneUptime writes, and could fill ClickHouse's disk
+  before anyone sized it. After this upgrade the recorders on your pages and
+  apps are told to stop. **If your projects record sessions**, set
+  `sessionReplay.enabledByDefault: true` in your values before you upgrade.
+  An `extraEnv` entry that sets `SESSION_REPLAY_ENABLED_BY_DEFAULT` to `true`
+  keeps working too.
+  The other session replay settings are values now as well, such as
+  `sessionReplay.maxBytesPerProjectPerDay`. See
+  [Session replay](configuration.md#session-replay).
+
+- **Unreleased (after 18.3.0)** — **An error that OneUptime's code does not
+  catch restarts the pod.** The pod used to log it and run on in a state no
+  one knew. Now it logs the error with its stack, takes up to 10 seconds to
+  finish its jobs and save its data, and exits with code 1. A pod whose queue
+  worker stopped taking jobs fails `/status/live`, so Kubernetes restarts it
+  too. Set `EXIT_ON_UNCAUGHT_EXCEPTION` to `"false"` in `extraEnv` to keep
+  pods running as before. See
+  [Pods that restart after an error in OneUptime's code](troubleshooting.md#pods-that-restart-after-an-error-in-oneuptimes-code).
+
+- **Unreleased (after 18.3.0)** — Each pod that runs OneUptime's code gets
+  `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`, its `terminationGracePeriodSeconds`
+  less its preStop sleep and 5 seconds, so these pods restart once on this
+  upgrade. A worker pod now finishes a queue job of up to about 75 seconds as
+  it stops, where it gave up after 15 and the job ran again minutes later.
+  See `deployment.terminationGracePeriodSeconds` in
+  [Autoscaling & availability](configuration.md#autoscaling--availability).
+
 - **Unreleased (after 18.3.0)** — **The credentials set in your values move
   out of the pods' spec** into the Secret `<release>-integrations`, which the
   pods read: the integrations' (the GitHub App, Slack, Microsoft Teams, Zoom,
@@ -200,6 +263,19 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   with `--cascade=orphan`, so the sync creates it again: its pod keeps
   running and its claim keeps its data. See
   [Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
+
+- **Unreleased (after 18.3.0)** — **A CloudNativePG volume snapshot can be
+  restored through the chart.** `postgresOperator.cnpg.recovery.backupName`
+  (or `volumeSnapshotName`) creates the cluster from one of its snapshots
+  instead of empty. CloudNativePG reads it only when it creates the cluster,
+  so the chart refuses it while the cluster exists:
+  [Restore the CloudNativePG cluster from a volume snapshot](../../../Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)
+  checks the snapshot in a cluster of its own, then deletes the cluster first.
+  The `Backup`s the `ScheduledBackup` takes now belong to nothing
+  (`backupOwnerReference: none`, where it was `self`), so they stay when it is
+  deleted (`backup.enabled: false`, `helm uninstall`): delete the ones you no
+  longer need, with their snapshots. Backups taken before keep the
+  `ScheduledBackup` as their owner.
 
 - **Unreleased (after 18.3.0)** — **`migrate.enabled: false` behind PgBouncer
   in transaction mode is refused.** With `migrate.enabled: false` every pod

@@ -314,6 +314,12 @@ OneUptime AI가 승인을 위해 제안한 수정은 그 변경과 세 개의 �
 봇이 그 팀에 없어서 Microsoft 가 게시를 거부했습니다. 팀에 앱을 추가하거나 ( [Microsoft Teams 연결하기](#microsoft-teams-연결하기) 참조), 비공개 채널이라면 채널 자체에 추가하세요. 한 팀에 추가해도 다른 팀에는 아무 효과가 없습니다.
 :::
 
+:::details The Microsoft Teams card or a rule says Not working
+The project's Microsoft Teams card says **작동 안 함**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The 프로젝트 소유자 and 프로젝트 관리자 are emailed once each time it happens, and **설정 상태** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+
+A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **작동 안 함** on its card and in **알림 규칙**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+:::
+
 :::details Microsoft Teams 가 연결되지 않음
 Microsoft 가 연결 없이 돌려보내면, 시작한 페이지에 **Microsoft Teams가 연결되지 않았습니다** 가 표시되고 한 문장으로 이유를 알려 줍니다. 권한이 없거나, 링크가 이미 사용되었거나 만료되었거나, 다른 Microsoft 365 조직에 로그인했거나, 조직에 아직 팀이 없는 경우입니다. 각 문장과 대처 방법은 [연결이 완료되지 않음](/docs/self-hosted/microsoft-teams-integration#연결이-완료되지-않음) 을 참조하세요.
 :::

@@ -24,7 +24,10 @@
 export enum RaisedLogLevelService {
   // The app: the API, the dashboards and, on Docker Compose, everything else.
   App = "app",
-  // The queues' consumers: the Helm chart's worker pods, or the app that runs them.
+  /*
+   * The queues' consumers: the worker and critical worker containers or
+   * pods (#12914), or the app that runs them.
+   */
   Worker = "worker",
   // The Helm chart's telemetry writer pods.
   TelemetryWriter = "telemetry-writer",

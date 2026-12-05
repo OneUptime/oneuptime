@@ -72,6 +72,8 @@ Uma frota de **10 clusters**, cada um com cerca de 10 nós e 100 pods registrand
 
 O armazenamento cresce **de forma linear com a retenção**: uma janela de 90 dias custa cerca de três vezes uma de 30.
 
+Once the server runs, **Admin Dashboard → Integridade do OneUptime → Capacidade** shows how full ClickHouse's disk is, its last 30 days and when it fills, and the master admins get an email at 80%, or once it is forecast to fill within 14 days, and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+
 ### Memória e tipo de disco
 
 - **Use NVMe ou SSD.** A telemetria é pesada em escrita, com rajadas de leituras de agregação; o ClickHouse sofre em discos giratórios.

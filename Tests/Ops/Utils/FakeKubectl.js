@@ -14,6 +14,7 @@
  * alone replays the answers the node one recorded for the same calls.
  */
 
+const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -40,6 +41,7 @@ const TOOLS = [
   "mktemp",
   "rm",
   "sed",
+  // run_within's deadline on the app pod's exec (#12760).
   "sleep",
   "sort",
   "tail",
@@ -87,15 +89,42 @@ const terminated = (reason, exitCode, finishedAt) => {
   };
 };
 
-// A container's status: running and ready unless told otherwise.
+/*
+ * The image a node pulled, by digest, as kubelet reports it in imageID: one
+ * digest for each image.
+ */
+const imageIdOf = (image) => {
+  const repository = image.split("@")[0].replace(/:[^/:]*$/, "");
+  const digest = crypto.createHash("sha256").update(image).digest("hex");
+
+  return `docker.io/${repository}@sha256:${digest}`;
+};
+
+/*
+ * A container's status: running and ready unless told otherwise. Its
+ * imageID is the digest of its image once it has run, unless given one:
+ * kubelet leaves it empty for a container it has not started, one still
+ * pulling its image or that cannot.
+ */
 const status = (name, data) => {
   const given = data || {};
   const state = given.state || running();
+  const image = given.image || "oneuptime/app:18.4.0";
+  const ran = Boolean(
+    state.running ||
+      state.terminated ||
+      (given.lastState && given.lastState.terminated),
+  );
 
   return {
     name: name,
-    image: given.image || "oneuptime/app:18.4.0",
-    imageID: "",
+    image: image,
+    imageID:
+      given.imageID === undefined
+        ? ran
+          ? imageIdOf(image)
+          : ""
+        : given.imageID,
     ready: given.ready === undefined ? Boolean(state.running) : given.ready,
     started: Boolean(state.running),
     restartCount: given.restartCount || 0,
@@ -163,6 +192,19 @@ const pod = (data) => {
 
   if (data.deletionTimestamp) {
     metadata.deletionTimestamp = data.deletionTimestamp;
+  }
+
+  // What made it: { kind, name }, a ReplicaSet's or a Job's.
+  if (data.owner) {
+    metadata.ownerReferences = [
+      {
+        apiVersion: data.owner.kind === "Job" ? "batch/v1" : "apps/v1",
+        kind: data.owner.kind,
+        name: data.owner.name,
+        controller: true,
+        blockOwnerDeletion: true,
+      },
+    ];
   }
 
   const result = {
@@ -331,6 +373,214 @@ const component = (release, name, data) => {
       given,
     ),
   );
+};
+
+// The API server leaves out a count that is 0.
+const counted = (fields) => {
+  return Object.fromEntries(
+    Object.entries(fields).filter(([, value]) => {
+      return value;
+    }),
+  );
+};
+
+/*
+ * A Deployment as the chart makes one and its controller reports it, rolled
+ * out unless told otherwise. data: { name, namespace, replicas, revision,
+ * updated, ready, available, total (the pods of all its ReplicaSets),
+ * progressing (its Progressing condition's reason) }.
+ */
+const deployment = (data) => {
+  const replicas = data.replicas === undefined ? 1 : data.replicas;
+  const updated = data.updated === undefined ? replicas : data.updated;
+  const ready = data.ready === undefined ? replicas : data.ready;
+  const available = data.available === undefined ? ready : data.available;
+  const progressing = data.progressing || "NewReplicaSetAvailable";
+
+  return {
+    apiVersion: "apps/v1",
+    kind: "Deployment",
+    metadata: {
+      name: data.name,
+      namespace: data.namespace || "oneuptime",
+      labels: { app: data.name, appname: "oneuptime" },
+      annotations: {
+        "deployment.kubernetes.io/revision": String(data.revision || 1),
+      },
+      generation: data.revision || 1,
+      creationTimestamp: ago(30 * DAY),
+    },
+    spec: {
+      replicas: replicas,
+      selector: { matchLabels: { app: data.name } },
+    },
+    status: Object.assign(
+      { observedGeneration: data.revision || 1 },
+      counted({
+        replicas: data.total === undefined ? replicas : data.total,
+        updatedReplicas: updated,
+        readyReplicas: ready,
+        availableReplicas: available,
+        unavailableReplicas: Math.max(0, replicas - available),
+      }),
+      {
+        conditions: [
+          {
+            type: "Available",
+            status: available >= replicas ? "True" : "False",
+            reason:
+              available >= replicas
+                ? "MinimumReplicasAvailable"
+                : "MinimumReplicasUnavailable",
+          },
+          {
+            type: "Progressing",
+            status:
+              progressing === "ProgressDeadlineExceeded" ? "False" : "True",
+            reason: progressing,
+          },
+        ],
+      },
+    ),
+  };
+};
+
+/*
+ * A ReplicaSet of the Deployment named `owner`, its pods labelled as the
+ * Deployment's pod template labels them, with pod-template-hash `hash`.
+ * data: { hash, revision, replicas, ready, image, namespace, created }.
+ */
+const replicaSet = (owner, data) => {
+  const labels = {
+    app: owner,
+    appname: "oneuptime",
+    "pod-template-hash": data.hash,
+  };
+
+  return {
+    apiVersion: "apps/v1",
+    kind: "ReplicaSet",
+    metadata: {
+      name: `${owner}-${data.hash}`,
+      namespace: data.namespace || "oneuptime",
+      labels: labels,
+      annotations: {
+        "deployment.kubernetes.io/revision": String(data.revision),
+      },
+      ownerReferences: [
+        {
+          apiVersion: "apps/v1",
+          kind: "Deployment",
+          name: owner,
+          controller: true,
+          blockOwnerDeletion: true,
+        },
+      ],
+      creationTimestamp: data.created || ago(DAY),
+    },
+    spec: {
+      replicas: data.replicas,
+      template: {
+        metadata: { labels: labels },
+        spec: { containers: [{ name: owner, image: data.image }] },
+      },
+    },
+    status: counted({
+      replicas: data.replicas,
+      readyReplicas: data.ready,
+      availableReplicas: data.ready,
+    }),
+  };
+};
+
+/*
+ * The migrate Job of release `release`, as the chart makes it and the Job
+ * controller reports it. data: { name, namespace, state (Running, Complete
+ * or Failed), reason (a Failed Job's: BackoffLimitExceeded,
+ * DeadlineExceeded), started (seconds ago), failed (its pods that failed),
+ * created, hook (its helm.sh/hook, with migrate.hook: true), image (its
+ * release's app image: the fake cluster's, oneuptime/app:18.4.0, when not
+ * given) }.
+ */
+const migrateJob = (release, data) => {
+  const started = ago(data.started === undefined ? 10 * MINUTE : data.started);
+  const jobStatus = Object.assign(
+    { startTime: started },
+    counted({
+      active: data.state === "Running" ? 1 : 0,
+      succeeded: data.state === "Complete" ? 1 : 0,
+      failed: data.failed || 0,
+    }),
+  );
+
+  if (data.state === "Complete") {
+    jobStatus.completionTime = ago(MINUTE);
+    jobStatus.conditions = [
+      {
+        type: "SuccessCriteriaMet",
+        status: "True",
+        reason: "CompletionsReached",
+      },
+      { type: "Complete", status: "True", reason: "CompletionsReached" },
+    ];
+  } else if (data.state === "Failed") {
+    const reason = data.reason || "BackoffLimitExceeded";
+    const message =
+      reason === "DeadlineExceeded"
+        ? "Job was active longer than specified deadline"
+        : "Job has reached the specified backoff limit";
+
+    jobStatus.conditions = [
+      {
+        type: "FailureTarget",
+        status: "True",
+        reason: reason,
+        message: message,
+      },
+      { type: "Failed", status: "True", reason: reason, message: message },
+    ];
+  }
+
+  return {
+    apiVersion: "batch/v1",
+    kind: "Job",
+    metadata: {
+      name: data.name,
+      namespace: data.namespace || "oneuptime",
+      labels: {
+        app: `${release}-migrate`,
+        "app.kubernetes.io/component": "migrate",
+        appname: "oneuptime",
+      },
+      annotations: data.hook
+        ? {
+            "helm.sh/hook": data.hook,
+            "helm.sh/hook-weight": "-5",
+            "helm.sh/hook-delete-policy": "before-hook-creation",
+          }
+        : {},
+      creationTimestamp: data.created || started,
+    },
+    spec: Object.assign(
+      data.hook
+        ? { backoffLimit: 6 }
+        : { backoffLimit: 6, ttlSecondsAfterFinished: 86400 },
+      {
+        template: {
+          spec: {
+            restartPolicy: "Never",
+            containers: [
+              {
+                name: `${release}-migrate`,
+                image: data.image || "oneuptime/app:18.4.0",
+              },
+            ],
+          },
+        },
+      },
+    ),
+    status: jobStatus,
+  };
 };
 
 /*
@@ -557,10 +807,23 @@ const fakeCurl = (folder) => {
 /*
  * A helm that answers what diagnose.sh --bundle asks it (#12797): the
  * release's values, from <folder>/helm-values.yaml, or the error in
- * <folder>/helm-error.txt; its version; the release in its list. It logs
- * what it was asked.
+ * <folder>/helm-error.txt; its version; the release in its list, as JSON
+ * for the chart line every run prints (-o json, #12822) and as a table for
+ * the bundle's versions.txt. It logs what it was asked.
  */
 const fakeHelm = (folder) => {
+  const listed = JSON.stringify([
+    {
+      name: "oneuptime",
+      namespace: "oneuptime",
+      revision: "3",
+      updated: "2026-12-01 10:00:00 +0000 UTC",
+      status: "deployed",
+      chart: "oneuptime-18.4.0",
+      app_version: "18.4.0",
+    },
+  ]);
+
   return [
     "#!/usr/bin/env bash",
     `d='${folder}'`,
@@ -570,6 +833,7 @@ const fakeHelm = (folder) => {
     '    if [ -f "$d/helm-error.txt" ]; then cat "$d/helm-error.txt" >&2; exit 1; fi',
     '    cat "$d/helm-values.yaml"; exit 0 ;;',
     "  *' version '*) echo 'v3.16.2+g13654a5'; exit 0 ;;",
+    `  *' list '*' -o json '*) printf '%s\\n' '${listed}'; exit 0 ;;`,
     "  *' list '*)",
     "    printf 'NAME\\tNAMESPACE\\tREVISION\\tUPDATED\\tSTATUS\\tCHART\\tAPP VERSION\\n'",
     "    printf 'oneuptime\\toneuptime\\t3\\t2026-12-01 10:00:00 +0000 UTC\\tdeployed\\toneuptime-18.4.0\\t18.4.0\\n'",
@@ -679,11 +943,14 @@ const summaryOf = (report) => {
  * "host" (this machine's tools, the default) or "busybox". options.image:
  * run it in that Docker image instead, replaying the answers of a run here
  * with the same arguments, made first. options.kubectl: false runs it with
- * no kubectl on its PATH. options.helm: { values } gives it a helm that
- * answers helm get values with that YAML, or { error } one that fails it
- * so; left out, it has no helm. Returns { status, stdout, stderr, report,
- * calls, findings, curl, unanswered, helm, archives }, and for an image
- * `here`, the run here (the image has no helm), and the image's archives.
+ * no kubectl on its PATH. options.helm: a helm on its PATH that answers
+ * every call with { stdout, stderr, status }; or, given { values }, one
+ * that answers helm get values with that YAML, or given { error }, one that
+ * fails it so, as diagnose.sh --bundle asks (fakeHelm); left out, it has no
+ * helm. Returns { status, stdout, stderr, report, calls, findings, curl,
+ * helm (what helm was asked, a call a line), unanswered, archives }, and
+ * for an image `here`, the run here (the image has no helm), and the
+ * image's archives.
  */
 const runDiagnose = (cluster, args, options) => {
   const given = options || {};
@@ -721,7 +988,7 @@ const runDiagnose = (cluster, args, options) => {
     }
     writeExecutable(path.join(bin, "curl"), fakeCurl(folder));
 
-    if (given.helm) {
+    if (given.helm && ("values" in given.helm || "error" in given.helm)) {
       fs.writeFileSync(
         path.join(folder, "helm-values.yaml"),
         given.helm.values || "",
@@ -733,6 +1000,16 @@ const runDiagnose = (cluster, args, options) => {
         );
       }
       writeExecutable(path.join(bin, "helm"), fakeHelm(folder));
+    } else if (given.helm) {
+      fs.writeFileSync(path.join(folder, "helm.out"), given.helm.stdout || "");
+      fs.writeFileSync(path.join(folder, "helm.err"), given.helm.stderr || "");
+      writeExecutable(path.join(bin, "helm"), [
+        "#!/bin/sh",
+        `printf '%s\\n' "$*" >> '${folder}/helm.log'`,
+        `cat '${folder}/helm.out'`,
+        `cat '${folder}/helm.err' >&2`,
+        `exit ${Number(given.helm.status) || 0}`,
+      ]);
     }
 
     const scriptArgs = [
@@ -757,8 +1034,8 @@ const runDiagnose = (cluster, args, options) => {
       report: readIf(path.join(folder, "report.txt")),
       calls: readIf(path.join(folder, "calls.log")),
       curl: readIf(path.join(folder, "curl.log")),
-      unanswered: readIf(path.join(folder, "unanswered.log")),
       helm: readIf(path.join(folder, "helm.log")),
+      unanswered: readIf(path.join(folder, "unanswered.log")),
       archives: archivesIn(folder),
     };
 
@@ -839,12 +1116,15 @@ module.exports = {
   MINUTE,
   ago,
   component,
+  deployment,
   event,
   healthyCluster,
+  migrateJob,
   node,
   pod,
   podOf,
   pvc,
+  replicaSet,
   runDiagnose,
   running,
   status,

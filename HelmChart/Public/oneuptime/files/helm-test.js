@@ -43,8 +43,8 @@ const https = require("https");
 
 const MARKS = { ok: "✓", warn: "!", stop: "✗" };
 
-// The cluster key's environment variable, as every OneUptime pod has it.
-const CLUSTER_KEY_VARIABLE = "ONEUPTIME_SECRET";
+// The doctor's route on the app, where App/Index.ts mounts AdminHealth's router.
+const DOCTOR_PATH = "/api/admin/health/doctor";
 
 // Where a finding's guide is, as `npm run doctor` links it.
 const GUIDES_ORIGIN = "https://oneuptime.com";
@@ -53,8 +53,9 @@ const GUIDES_ORIGIN = "https://oneuptime.com";
 const REQUEST_TIMEOUT_MS = 15 * 1000;
 
 /*
- * How long the doctor may take, in seconds: it asks every datastore, and one
- * that does not answer holds it for as long as its connection timeout.
+ * How long the doctor may take, in seconds: it asks every datastore, each
+ * read within its deadline (#12760), so it answers within about 10 seconds;
+ * the rest is room for a busy pod.
  */
 const DOCTOR_TIMEOUT_SECONDS = 45;
 
@@ -77,7 +78,6 @@ const settings = {
     DOCTOR_TIMEOUT_SECONDS,
   ),
   retrySeconds: positiveNumber(env.ONEUPTIME_TEST_RETRY_SECONDS, 5),
-  clusterKey: env[CLUSTER_KEY_VARIABLE] || "",
 };
 
 let problems = 0;
@@ -115,20 +115,22 @@ function sleep(seconds) {
 /*
  * The rule of EnvironmentConfig.isShippedSecretValue, which this pod cannot
  * import: unset or blank, "secret", or a "please-change-this" placeholder.
- * OneUptime refuses such a key from every caller (diagnose.sh holds the same).
+ * OneUptime refuses such a key from every caller (diagnose.sh holds the
+ * same). Common's ClusterKeyGuard runs both over the same values, so they
+ * never drift apart.
  */
-function isShippedSecretValue(value) {
+const isShippedSecretValue = (value) => {
   const trimmed = String(value || "").trim();
   return (
     trimmed === "" ||
     trimmed === "secret" ||
     trimmed.indexOf("please-change-this") !== -1
   );
-}
+};
 
 /*
- * One request: { status, body } or { error }. A redirect is not followed,
- * so the cluster key goes to no other address.
+ * One request that presents no key: { status, body } or { error }. A
+ * redirect is not followed.
  */
 function request(url, options) {
   const given = options || {};
@@ -193,6 +195,42 @@ function request(url, options) {
       finish({ error: errorText(error) });
     });
     outgoing.end();
+  });
+}
+
+/*
+ * A fetch's answer as `request` gives one: { status, body }, { error }, or
+ * { error, isTimeout } once timeoutMs have gone by. A timer, not a signal on
+ * the request: ClusterKeyGuard holds the request that presents the cluster
+ * key to its method, headers and redirect. A request given up on is left to
+ * end with the script (process.exit, below).
+ */
+function answerWithin(asking, timeoutMs) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      resolve({
+        error: `no answer within ${timeoutMs / 1000} s`,
+        isTimeout: true,
+      });
+    }, timeoutMs);
+
+    asking
+      .then((response) => {
+        return response.text().then((body) => {
+          return { status: response.status, body: body };
+        });
+      })
+      .then(
+        (answer) => {
+          clearTimeout(timer);
+          resolve(answer);
+        },
+        (error) => {
+          clearTimeout(timer);
+          // fetch says why in its error's cause: ECONNREFUSED, for one.
+          resolve({ error: errorText((error && error.cause) || error) });
+        },
+      );
   });
 }
 
@@ -293,7 +331,40 @@ function oneLine(text) {
 
 // 2. What OneUptime says is wrong with itself. Returns how many it said to fix.
 async function checkDoctor() {
-  if (isShippedSecretValue(settings.clusterKey)) {
+  // The cluster key, as every OneUptime pod is given it.
+  const secret = process.env.ONEUPTIME_SECRET || "";
+  const doctorUrl = `${settings.appUrl}${DOCTOR_PATH}`;
+  let response = null;
+
+  if (!isShippedSecretValue(secret)) {
+    /*
+     * Asked again only when the request did not reach a pod (one restarting,
+     * say): a doctor that took too long is not asked to take that long again.
+     */
+    response = await askUntil(
+      () => {
+        /*
+         * URI-encoded, as every request that presents the cluster key, and
+         * following no redirect, so the key goes to no other address.
+         */
+        return answerWithin(
+          fetch(doctorUrl, {
+            method: "POST",
+            redirect: "manual",
+            headers: { clusterkey: encodeURIComponent(secret) },
+          }),
+          settings.doctorTimeoutSeconds * 1000,
+        );
+      },
+      (answer) => {
+        return !answer.error || answer.isTimeout === true;
+      },
+      Math.min(settings.waitSeconds, 30),
+      "OneUptime to say what is wrong",
+    );
+  }
+
+  if (!response) {
     report(
       "stop",
       "Could not ask OneUptime what is wrong: the cluster key (oneuptimeSecret) is empty or a value OneUptime ships, and OneUptime refuses that from every caller.",
@@ -301,27 +372,6 @@ async function checkDoctor() {
     );
     return 1;
   }
-
-  const url = `${settings.appUrl}/api/admin/health/doctor`;
-  /*
-   * Asked again only when the request did not reach a pod (one restarting,
-   * say): a doctor that took too long is not asked to take that long again.
-   */
-  const response = await askUntil(
-    () => {
-      return request(url, {
-        method: "POST",
-        // URI-encoded, as every request that presents the cluster key.
-        headers: { clusterkey: encodeURIComponent(settings.clusterKey) },
-        timeoutMs: settings.doctorTimeoutSeconds * 1000,
-      });
-    },
-    (answer) => {
-      return !answer.error || answer.isTimeout === true;
-    },
-    Math.min(settings.waitSeconds, 30),
-    "OneUptime to say what is wrong",
-  );
 
   if (response.status === 404) {
     report(
@@ -335,7 +385,7 @@ async function checkDoctor() {
   if (response.status === 400 || response.status === 401) {
     report(
       "stop",
-      `OneUptime did not accept the cluster key this test presents (${CLUSTER_KEY_VARIABLE}, as the app pods are given it), so it would not say what is wrong.`,
+      "OneUptime did not accept the cluster key this test presents (ONEUPTIME_SECRET, as the app pods are given it), so it would not say what is wrong.",
       `The app pods run with another key, as after a change to oneuptimeSecret or its Secret they were not restarted for: ${kubectl(`rollout restart deployment/${settings.release}-app`)}, then run helm test again.`,
     );
     return 1;
@@ -392,11 +442,63 @@ async function checkDoctor() {
     );
   }
 
+  /*
+   * The checks OneUptime could not run that are no finding of their own
+   * (#12759) - left out for a datastore that does not answer, whose own
+   * finding says so, or for Valkey not listing its connections - grouped
+   * by why. While one could not run, OneUptime's checks are not said to
+   * pass: they were not all made. Worth a look; they do not fail the test.
+   */
+  const findingIds = findings.map((finding) => {
+    return finding && finding.id;
+  });
+  const unchecked = [];
+
+  for (const entry of Array.isArray(answer.unchecked) ? answer.unchecked : []) {
+    if (
+      !entry ||
+      !entry.sentence ||
+      findingIds.indexOf(`unchecked-${entry.check}`) !== -1
+    ) {
+      continue;
+    }
+
+    const title = oneLine(entry.title || entry.check);
+    const group = unchecked.find((other) => {
+      return other.sentence === entry.sentence;
+    });
+
+    if (group) {
+      group.titles.push(title);
+    } else {
+      unchecked.push({ sentence: entry.sentence, titles: [title] });
+    }
+  }
+
   if (toFix.length === 0 && worthALook.length === 0) {
-    report(
-      "ok",
-      "OneUptime's own checks pass: PostgreSQL, ClickHouse and Valkey answer, the migrations are applied and the queues are moving.",
-    );
+    if (unchecked.length > 0) {
+      const couldNotRun = unchecked.reduce((count, group) => {
+        return count + group.titles.length;
+      }, 0);
+      const ran = Array.isArray(answer.checked) ? answer.checked.length : 0;
+
+      report(
+        "warn",
+        `Nothing wrong found in ${ran} of OneUptime's ${ran + couldNotRun} checks; ${couldNotRun} could not run.`,
+      );
+
+      for (const group of unchecked) {
+        report(
+          "warn",
+          `${group.titles.join(", ")}: ${oneLine(group.sentence)}`,
+        );
+      }
+    } else {
+      report(
+        "ok",
+        "OneUptime's own checks pass: PostgreSQL, ClickHouse and Valkey answer, the migrations are applied and the queues are moving.",
+      );
+    }
   }
 
   const version = answer.version || {};
@@ -520,12 +622,16 @@ function finish() {
   return 1;
 }
 
+/*
+ * process.exit rather than exitCode: a doctor's request given up on
+ * (answerWithin) would otherwise hold the pod until the app answered it.
+ */
 main().then(
   (code) => {
-    process.exitCode = code;
+    process.exit(code);
   },
   (error) => {
     print(`helm test could not finish: ${errorText(error)}`);
-    process.exitCode = 1;
+    process.exit(1);
   },
 );

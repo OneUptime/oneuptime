@@ -8,7 +8,7 @@ const path = require("path");
 const zlib = require("zlib");
 const { ingressRequestOf } = require("./FollowIngressPort");
 const { isPlaceholderValue } = require("./ReplacePlaceholderSecrets");
-const { APP_SERVICE, askTheApp } = require("./DoctorInContainers");
+const { APP_SERVICE, appAnswerOf } = require("./DoctorInContainers");
 
 /*
  * WHY
@@ -41,7 +41,8 @@ const { APP_SERVICE, askTheApp } = require("./DoctorInContainers");
  * the cluster key from config.env (ONEUPTIME_SECRET) in the clusterkey
  * header, URI-encoded, through Node's http, which never follows a redirect.
  * When the ingress does not answer, it is asked inside the app's container
- * (DoctorInContainers.js), with the key the container runs with.
+ * (SupportBundleInAppContainer.js, as DoctorInContainers.js asks the
+ * doctor's checks there), with the key the container runs with.
  *
  * NO SECRET, AND NOTHING SENT
  *
@@ -97,6 +98,20 @@ const BUNDLE_TIMEOUT_MS = 120 * 1000;
 
 // The largest bundle read.
 const BUNDLE_MAX_BYTES = 64 * 1024 * 1024;
+
+/*
+ * The script the app container's own Node.js runs (`node -e`) to ask for
+ * the bundle there: SupportBundleInAppContainer.js, as it is written, a
+ * file of its own so Common's ClusterKeyGuard holds it as it holds every
+ * tool that presents the key. It prints DoctorInContainers.js's answer
+ * line, never the key; it waits two minutes for the app, and the command a
+ * little longer.
+ */
+const APP_BUNDLE_SCRIPT_FILE = path.join(
+  __dirname,
+  "SupportBundleInAppContainer.js",
+);
+const APP_BUNDLE_COMMAND_TIMEOUT_MS = BUNDLE_TIMEOUT_MS + 30 * 1000;
 
 /*
  * What each rule of SecretPatterns.json's secretsInText puts in place of
@@ -784,8 +799,8 @@ const askForTheBundle = async (given) => {
     return { why: `${atTheIngress}, and the app's container is not running` };
   }
 
-  // In the app's container, with the key it runs with (DoctorInContainers.js).
-  const inside = askTheApp(given.run, SUPPORT_BUNDLE_PATH);
+  // In the app's container, with the key it runs with (SupportBundleInAppContainer.js).
+  const inside = askTheAppInItsContainer(given.run);
 
   if (isJsonAnswerOf(inside)) {
     return { bundle: inside.json };
@@ -794,10 +809,33 @@ const askForTheBundle = async (given) => {
   return {
     why: `${atTheIngress}; ${
       inside && inside.status === 200
-        ? "inside the app's container: its answer is larger than the 4 MB read there"
+        ? "inside the app's container: its answer is larger than the 24 MB read there"
         : whyNoBundleOf(inside, "inside the app's container")
     }`,
   };
+};
+
+/*
+ * The app's support bundle, asked inside its container: as
+ * DoctorInContainers.js's appAnswerOf reads the line the script prints. The
+ * command line holds the script, never the key.
+ */
+const askTheAppInItsContainer = (run) => {
+  return appAnswerOf(
+    run(
+      "docker",
+      [
+        "compose",
+        "exec",
+        "-T",
+        APP_SERVICE,
+        "node",
+        "-e",
+        fs.readFileSync(APP_BUNDLE_SCRIPT_FILE, "utf8"),
+      ],
+      { timeout: APP_BUNDLE_COMMAND_TIMEOUT_MS },
+    ),
+  );
 };
 
 // What each file of the archive is, as the doctor says it.

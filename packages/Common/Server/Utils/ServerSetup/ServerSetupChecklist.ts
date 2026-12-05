@@ -17,8 +17,11 @@ import {
   getServerTwilioProjectCallVoices,
 } from "../ServerTwilioConfig";
 import { getServerInstallKind } from "./ServerInstallKind";
+import ServedCertificate from "../InstanceHealth/ServedCertificate";
 import { toServerEmailSettings } from "../ServerEmailSettings";
 import ServerSendingStatus from "../ServerSending/ServerSendingStatus";
+import WorkspaceAppHealthStatus from "../Workspace/WorkspaceAppHealthStatus";
+import GlobalRunnerHeartbeatsReader from "../Runner/GlobalRunnerHeartbeatsReader";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import logger from "../Logger";
 import QueryHelper from "../../Types/Database/QueryHelper";
@@ -36,6 +39,8 @@ import {
   BackupRunStatus,
 } from "../../../Types/Backup/BackupRunTypes";
 import { readBackupScriptRun } from "../../../Types/Backup/BackupScriptRun";
+import { GlobalRunnerHeartbeats } from "../../../Types/Runner/GlobalRunnerHeartbeats";
+import { MASTER_ADMINS_NAMED_LIMIT } from "../../../Types/ServerSetup/MasterAdminTwoFactor";
 import CallAndSmsProviders from "../../../Types/CallAndSMS/CallAndSmsProvider";
 import MailTransportType from "../../../Types/Email/MailTransportType";
 import { JSONObject } from "../../../Types/JSON";
@@ -46,6 +51,10 @@ import {
   ServerGlobalProbesStatus,
   ServerSendingChannel,
 } from "../../../Types/ServerSending/ServerSendingStatus";
+import {
+  SERVED_CERTIFICATE_FAILING_STATES,
+  ServedCertificateFact,
+} from "../../../Types/InstallationHealth/ServedCertificate";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckId,
   ServerSetupCheckResult,
@@ -65,8 +74,10 @@ import ServerSetupChecklistUtil, {
  * switch, the global probes, the update check, the last backup - the
  * Enterprise Edition's, and the last run `npm run backup` told the server of
  * (GlobalConfig.backupScriptLastRun, #7026) - how the server was installed
- * (ServerInstallKind, #9378), VAPID keys, the global LLM providers and single
- * sign-on, and what admins chose (GlobalConfig.serverSetupChoices).
+ * (ServerInstallKind, #9378), VAPID keys, the Slack and Microsoft Teams apps
+ * the server runs with (WorkspaceAppHealthStatus, #12944), the global LLM
+ * providers and single sign-on, and what admins chose
+ * (GlobalConfig.serverSetupChoices).
  *
  * Every read is as OneUptime itself, and the answer is for master admins
  * only (GET /global-config/setup-checklist). `npm run doctor` (#6826) calls
@@ -83,6 +94,8 @@ export const SERVER_SETUP_CONFIG_SELECT: Select<GlobalConfig> = {
   updateCheckLastFailure: true,
   serverSetupChoices: true,
   backupScriptLastRun: true,
+  slackAppHealth: true,
+  microsoftTeamsAppHealth: true,
 };
 
 /*
@@ -170,17 +183,23 @@ export default class ServerSetupChecklist {
     });
   }
 
-  // A read that fails answers as nothing there: one check, not the page.
+  /*
+   * A read that fails answers as nothing there: one check, not the page.
+   * What it could not read is added to `unreadable`, when given, so
+   * OneUptime Health says the checklist was not all read (#12759).
+   */
   private static async orDefault<T>(
     read: () => Promise<T>,
     fallback: T,
     what: string,
+    unreadable?: Array<string> | undefined,
   ): Promise<T> {
     try {
       return await read();
     } catch (err) {
       logger.warn(`Server setup checklist could not read ${what}.`);
       logger.warn(err);
+      unreadable?.push(what);
       return fallback;
     }
   }
@@ -261,10 +280,53 @@ export default class ServerSetupChecklist {
     return sso.toNumber() + oidc.toNumber() > 0;
   }
 
-  // Every fact, from a settings row read with readConfig.
+  /*
+   * The master admins who sign in with a password alone (#12782), by
+   * email: two-factor authentication off, a password of their own - not
+   * one OneUptime generated for an account single sign-on made - and not
+   * blocked. Never anyone who is not a master admin.
+   */
+  @CaptureSpan()
+  public static async readMasterAdminsWithoutTwoFactor(): Promise<
+    Array<string>
+  > {
+    const users: Array<User> = await UserService.findBy({
+      query: {
+        isMasterAdmin: true,
+        enableTwoFactorAuth: false,
+        isPasswordGenerated: false,
+        isBlocked: false,
+      },
+      select: {
+        email: true,
+      },
+      sort: {
+        email: SortOrder.Ascending,
+      },
+      limit: MASTER_ADMINS_NAMED_LIMIT,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return users
+      .map((user: User): string => {
+        return user.email ? user.email.toString() : "";
+      })
+      .filter((email: string): boolean => {
+        return email.length > 0;
+      });
+  }
+
+  /*
+   * Every fact, from a settings row read with readConfig. The facts that
+   * could not be read are added to `unreadable`, when given (#12759).
+   */
   @CaptureSpan()
   public static async readFacts(
     config: GlobalConfig | null,
+    unreadable?: Array<string> | undefined,
   ): Promise<ServerSetupFacts> {
     const statuses: Array<ServerChannelStatus> =
       ServerSendingStatus.getStatusesFrom(config);
@@ -277,43 +339,94 @@ export default class ServerSetupChecklist {
       })!;
     };
 
-    const [globalProbes, lastBackup, hasAiProvider, hasSingleSignOn] =
-      await Promise.all([
-        ServerSetupChecklist.orDefault<ServerGlobalProbesStatus | null>(
-          () => {
-            return ServerSendingStatus.getGlobalProbesStatus();
-          },
-          null,
-          "the global probes",
-        ),
-        ServerSetupChecklist.orDefault<ServerSetupFacts["lastBackup"]>(
-          () => {
-            return ServerSetupChecklist.readLastBackup();
-          },
-          null,
-          "the last backup",
-        ),
-        ServerSetupChecklist.orDefault<boolean>(
-          () => {
-            return ServerSetupChecklist.hasAiProvider();
-          },
-          false,
-          "the global LLM providers",
-        ),
-        ServerSetupChecklist.orDefault<boolean>(
-          () => {
-            return ServerSetupChecklist.hasSingleSignOn();
-          },
-          false,
-          "single sign-on",
-        ),
-      ]);
+    /*
+     * Whether a global Runner heartbeats (#12963), read alongside the rest:
+     * orDefault never rejects, so it is awaited once the others are read.
+     */
+    const globalRunnersRead: Promise<GlobalRunnerHeartbeats | null> =
+      ServerSetupChecklist.orDefault<GlobalRunnerHeartbeats | null>(
+        () => {
+          return GlobalRunnerHeartbeatsReader.read();
+        },
+        null,
+        "the global Runners",
+        unreadable,
+      );
+
+    const [
+      globalProbes,
+      lastBackup,
+      hasAiProvider,
+      hasSingleSignOn,
+      servedCertificate,
+    ] = await Promise.all([
+      ServerSetupChecklist.orDefault<ServerGlobalProbesStatus | null>(
+        () => {
+          return ServerSendingStatus.getGlobalProbesStatus();
+        },
+        null,
+        "the global probes",
+        unreadable,
+      ),
+      ServerSetupChecklist.orDefault<ServerSetupFacts["lastBackup"]>(
+        () => {
+          return ServerSetupChecklist.readLastBackup();
+        },
+        null,
+        "the last backup",
+        unreadable,
+      ),
+      ServerSetupChecklist.orDefault<boolean>(
+        () => {
+          return ServerSetupChecklist.hasAiProvider();
+        },
+        false,
+        "the global LLM providers",
+        unreadable,
+      ),
+      ServerSetupChecklist.orDefault<boolean>(
+        () => {
+          return ServerSetupChecklist.hasSingleSignOn();
+        },
+        false,
+        "single sign-on",
+        unreadable,
+      ),
+      // The certificate people get at HOST (#12970): null over HTTP.
+      ServerSetupChecklist.orDefault<ServedCertificateFact | null>(
+        () => {
+          return ServedCertificate.check();
+        },
+        null,
+        "the certificate people get at HOST",
+        unreadable,
+      ),
+    ]);
+
+    /*
+     * The master admins a password alone signs in (#12782). Null when they
+     * could not be read: the check then says so, never that all is well.
+     */
+    const masterAdminsWithoutTwoFactor: Array<string> | null =
+      await ServerSetupChecklist.orDefault<Array<string> | null>(
+        () => {
+          return ServerSetupChecklist.readMasterAdminsWithoutTwoFactor();
+        },
+        null,
+        "which master admins have two-factor authentication",
+        unreadable,
+      );
 
     const callAndSmsSentThrough: string = getCallAndSmsSentThrough(config);
 
     return {
       isHttpsSetUp: HttpProtocol === Protocol.HTTPS,
+      isServedCertificateRefused: Boolean(
+        servedCertificate &&
+          SERVED_CERTIFICATE_FAILING_STATES.includes(servedCertificate.state),
+      ),
       areSignupsClosed: config?.disableSignup === true,
+      masterAdminsWithoutTwoFactor: masterAdminsWithoutTwoFactor,
       email: statusOf(ServerSendingChannel.Email),
       sms: statusOf(ServerSendingChannel.SMS),
       call: statusOf(ServerSendingChannel.Call),
@@ -321,6 +434,7 @@ export default class ServerSetupChecklist {
       smsSentThrough: callAndSmsSentThrough,
       callSentThrough: callAndSmsSentThrough,
       globalProbes: globalProbes,
+      globalRunners: await globalRunnersRead,
       updateChecks: {
         isDisabled: DisableUpdateCheck,
         lastCheckedAt: config?.latestReleaseCheckedAt
@@ -334,6 +448,8 @@ export default class ServerSetupChecklist {
       installKind: getServerInstallKind(process.env),
       isBrowserPushSetUp: Boolean(VapidPublicKey && VapidPrivateKey),
       push: statusOf(ServerSendingChannel.Push),
+      // The Slack and Microsoft Teams apps the server runs with (#12944).
+      workspaceApps: WorkspaceAppHealthStatus.getStatusesFrom(config),
       hasAiProvider: hasAiProvider,
       hasSingleSignOn: hasSingleSignOn,
       choices: ServerSetupChecklistUtil.readChoices(config?.serverSetupChoices),
@@ -399,14 +515,21 @@ export default class ServerSetupChecklist {
     readerUserId?: ObjectID | null | undefined;
   }): Promise<ServerSetupChecklistAnswer> {
     const config: GlobalConfig | null = await ServerSetupChecklist.readConfig();
-    const facts: ServerSetupFacts =
-      await ServerSetupChecklist.readFacts(config);
+    const unreadable: Array<string> = [];
+    const facts: ServerSetupFacts = await ServerSetupChecklist.readFacts(
+      config,
+      unreadable,
+    );
 
     const answer: ServerSetupChecklistAnswer =
       ServerSetupChecklistUtil.getAnswer({
         facts: facts,
         readerUserId: data?.readerUserId ? data.readerUserId.toString() : null,
       });
+
+    if (unreadable.length > 0) {
+      answer.unreadable = unreadable;
+    }
 
     await ServerSetupChecklist.orDefault<void>(
       () => {

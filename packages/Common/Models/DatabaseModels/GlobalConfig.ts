@@ -2538,19 +2538,24 @@ export default class GlobalConfig extends GlobalConfigModel {
     read: [],
     update: [],
   })
+  /*
+   * On by default, as every other capacity check is (#12783): a server says
+   * it is running out of room unasked. Turned off, ClickHouse's disk sends
+   * no email and no Master Admin Alert.
+   */
   @TableColumn({
     type: TableColumnType.Boolean,
     title: "ClickHouse Capacity Notifications",
     description:
       "Notify master administrators when ClickHouse capacity rises above the configured threshold.",
-    defaultValue: false,
+    defaultValue: true,
     isDefaultValueColumn: true,
     required: true,
   })
   @Column({
     type: ColumnType.Boolean,
     nullable: false,
-    default: false,
+    default: true,
   })
   public clickhouseCapacityNotificationEnabled?: boolean = undefined;
 
@@ -3283,6 +3288,55 @@ export default class GlobalConfig extends GlobalConfigModel {
     nullable: true,
   })
   public serverSendingHealth?: JSONObject = undefined;
+
+  /*
+   * What the server remembers of the Slack app it runs with (#12944, Types/
+   * Workspace/WorkspaceAppHealth): when Slack's last request was accepted,
+   * since when its requests are refused for their signature, and how the
+   * last token exchanges with the app's client ID and secret went. Written
+   * by OneUptime only (isRoot), as Slack is used: GlobalConfigService
+   * refuses a write through the CRUD API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Slack App Health",
+    description:
+      "What this server remembers of the Slack app it runs with: when Slack's last request was accepted, since when its requests are refused for their signature, and how its last token exchanges went.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public slackAppHealth?: JSONObject = undefined;
+
+  /*
+   * What the server remembers of the Microsoft Teams app it runs with
+   * (#12944): when Microsoft Entra ID last gave the bot a token, since when
+   * it refuses the app's sign-in and its error (an expired client secret:
+   * AADSTS7000222), and the server's own last check. Written by OneUptime
+   * only (isRoot), as the bot signs in.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Microsoft Teams App Health",
+    description:
+      "What this server remembers of the Microsoft Teams app it runs with: when Microsoft Entra ID last signed it in, since when it refuses the app's sign-in and why, and when the server last checked it.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public microsoftTeamsAppHealth?: JSONObject = undefined;
 
   /*
    * What the server's admins chose on its setup checklist (Types/ServerSetup/

@@ -587,6 +587,45 @@ export default class AppMetrics {
     return this.createChainsUnfinishedAtShutdownCounter;
   }
 
+  // -- Uncaught exceptions and unhandled rejections (#12922) --------------
+
+  /*
+   * ProcessFaults counts each one. After an uncaught exception the process
+   * exits, so that count is mostly sent by the graceful shutdown's last
+   * telemetry flush; the outcome says whether it exited ("exit"), kept
+   * running ("kept_running": a lost connection's error, or
+   * EXIT_ON_UNCAUGHT_EXCEPTION=false) or was already shutting down.
+   */
+
+  private static uncaughtExceptionCounter: TelemetryCounter | null = null;
+  private static unhandledRejectionCounter: TelemetryCounter | null = null;
+
+  public static getUncaughtExceptionCounter(): TelemetryCounter {
+    if (!this.uncaughtExceptionCounter) {
+      this.uncaughtExceptionCounter = Telemetry.getCounter({
+        name: "oneuptime.process.uncaught_exception.count",
+        description:
+          "Number of uncaught exceptions in a OneUptime server process, partitioned by outcome (exit, kept_running, shutting_down).",
+        unit: "1",
+      });
+    }
+
+    return this.uncaughtExceptionCounter;
+  }
+
+  public static getUnhandledRejectionCounter(): TelemetryCounter {
+    if (!this.unhandledRejectionCounter) {
+      this.unhandledRejectionCounter = Telemetry.getCounter({
+        name: "oneuptime.process.unhandled_rejection.count",
+        description:
+          "Number of promise rejections nothing handled in a OneUptime server process. The process keeps running unless EXIT_ON_UNHANDLED_REJECTION=true.",
+        unit: "1",
+      });
+    }
+
+    return this.unhandledRejectionCounter;
+  }
+
   // -- Scheduled maintenance events the worker could not move -------------
 
   /*
