@@ -24,9 +24,11 @@ tests:
       - matchRegexRaw:
           pattern: "  worker           2-20        500m         1Gi             3Gi\\n"
       - matchRegexRaw:
-          pattern: "  These services request, at their least: 8 pods, 4\\.5 CPU, 8\\.5 GiB of memory\\.\\n"
+          pattern: "  criticalWorker   2-20        500m         1Gi             3Gi\\n"
       - matchRegexRaw:
-          pattern: "  At full scale-out:                       62 pods, 36\\.0 CPU, 67\\.0 GiB of memory\\.\\n"
+          pattern: "  These services request, at their least: 10 pods, 5\\.5 CPU, 10\\.5 GiB of memory\\.\\n"
+      - matchRegexRaw:
+          pattern: "  At full scale-out:                       82 pods, 46\\.0 CPU, 87\\.0 GiB of memory\\.\\n"
       - matchRegexRaw:
           pattern: "  Valkey \\(queues\\): built in, 1 pod, persisted to a volume \\(valkey\\.queue\\)\\."
 
@@ -39,6 +41,8 @@ tests:
     asserts:
       - matchRegexRaw:
           pattern: "  worker           1-100       2            6Gi             8Gi\\n"
+      - matchRegexRaw:
+          pattern: "  criticalWorker   2-20        1            2Gi             4Gi\\n"
 
   - it: describes the operator-managed databases as the profile sizes them
     set:

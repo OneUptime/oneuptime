@@ -2,6 +2,7 @@ import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
 import { OnCreate, OnDelete } from "../Types/Database/Hooks";
 import logger from "../Utils/Logger";
+import { parseBooleanEnvVar } from "../Utils/EnvParse";
 import DatabaseService from "./DatabaseService";
 import MailService from "./MailService";
 import UserNotificationRuleService, {
@@ -134,10 +135,14 @@ export class Service extends DatabaseService<Model> {
        * through; both SaaS e2e jobs set it — test-release.yaml for master and
        * release.yml for the release branch). In production the flag is absent,
        * this branch never runs, and the code never leaves the mail path.
+       * Only exactly "true" turns it on.
        */
       if (
-        process.env["EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E"] ===
-        "true"
+        parseBooleanEnvVar(
+          "EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E",
+          false,
+          { isExact: true },
+        )
       ) {
         createdItem.verificationCode = plainCode;
       }

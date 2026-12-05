@@ -1,4 +1,5 @@
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
+import { parseBooleanEnvVar } from "Common/Server/Utils/EnvParse";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import SpanUtil from "Common/Server/Utils/Telemetry/SpanUtil";
 import {
@@ -658,7 +659,10 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
     | Record<string, string | number | boolean>
     | undefined {
     if (
-      process.env["TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT"] === "true"
+      parseBooleanEnvVar(
+        "TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT",
+        false,
+      )
     ) {
       return {
         distributed_foreground_insert: 1,

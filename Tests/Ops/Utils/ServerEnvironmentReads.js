@@ -26,6 +26,15 @@
 const fs = require("fs");
 const path = require("path");
 
+/*
+ * Text as a RegExp literal: every character a pattern reads as syntax,
+ * backslashes included, as Common's escapeRegExp does: these plain
+ * JavaScript helpers cannot import it.
+ */
+function escapeRegExp(text) {
+  return text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+}
+
 const CONSTANT =
   /\bconst\s+([A-Za-z_$][\w$]*)\s*(?::\s*string\s*)?=\s*(["'`])([A-Za-z_][A-Za-z0-9_]*)\2/g;
 
@@ -448,7 +457,7 @@ function serverEnvironmentReads(ts, files) {
     ];
     if (readerNames.length === 0) break;
     const callRe = new RegExp(
-      `\\b(${readerNames.map((n) => n.replace(/[$]/g, "\\$")).join("|")})\\s*\\(`,
+      `\\b(${readerNames.map(escapeRegExp).join("|")})\\s*\\(`,
     );
     for (const [file, text] of texts) {
       if (!callRe.test(text)) continue;

@@ -19,6 +19,14 @@
  *     sets: the API's routes, MCP's tools for every model, the frontends,
  *     the docs, and the telemetry routes with their gRPC and MQTT
  *     listeners, none of which anything reaches on a worker.
+ *   - critical-worker: the critical queues alone (#12914): on-call paging,
+ *     the probes' results, the telemetry monitors' evaluations, and new
+ *     incidents' and alerts' follow-ups (WORKER_QUEUES,
+ *     Common/Types/Queue/WorkerQueues). Workers, whose consumers it runs,
+ *     and the telemetry queues' consumers App/Index.ts starts; the other
+ *     queues are the workers', so a telemetry flood cannot slow paging.
+ *     Like a worker, it serves only /status and the metrics KEDA scales it
+ *     on.
  *
  * A role this does not know starts every feature set, as "all" does.
  *
@@ -65,6 +73,7 @@ export const APP_ROLE_FEATURE_SETS: Readonly<
   "telemetry-writer": ["telemetry"],
   "status-page": ["frontend", "identity", "base-api"],
   worker: ["workers", "workflow", "runbook"],
+  "critical-worker": ["workers"],
 };
 
 export interface AppRoleSettings {
@@ -133,6 +142,21 @@ export default class AppRole {
     return (
       AppRole.isFeatureSetEnabled(settings, "workers") &&
       !AppRole.isFeatureSetEnabled(settings, "notification")
+    );
+  }
+
+  /*
+   * Whether this process runs the background jobs without the Runbook
+   * feature set, as a critical worker does (#12914): then it installs
+   * Runbook's process hooks itself (Runbook/ProcessHooks). Its jobs create
+   * incidents and alerts - from the probes' results, and in a record's
+   * follow-up - and a create starts the runbooks its rules name, whose
+   * runs are queued only through one of those hooks.
+   */
+  public static needsRunbookHooks(settings: AppRoleSettings): boolean {
+    return (
+      AppRole.isFeatureSetEnabled(settings, "workers") &&
+      !AppRole.isFeatureSetEnabled(settings, "runbook")
     );
   }
 

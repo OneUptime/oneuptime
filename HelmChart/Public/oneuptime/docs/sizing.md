@@ -16,6 +16,7 @@ and how to tell when to move up.
 | --- | --- | --- | --- | --- |
 | For | one team, a few nodes | production: highly available stateless tiers; the databases stay single pods unless `highAvailability` is on | high-volume telemetry | very large fleets |
 | Background jobs in their own pods (`worker`) | yes | yes | yes | yes |
+| Paging and the probes' results in their own pods (`criticalWorker`) | no | yes | yes | yes |
 | ClickHouse writes in their own pods (`telemetryWriter`) | no | yes | yes | yes |
 | Telemetry intake in its own pods (`ingest`) | no | no | yes | yes |
 | Autoscaling (HPA), most pods per service | off | 20 | 50 | 100 |
@@ -35,6 +36,13 @@ telemetry writer would bound nothing and cost a pod. Set
 autoscale the workers
 ([Telemetry writer tier](configuration.md#telemetry-writer-tier)).
 
+From `medium` up, on-call paging, the probes' results, the telemetry
+monitors' evaluations and new incidents' follow-ups run on critical worker
+pods of their own, so a flood of telemetry, which the workers take, cannot
+slow them. On `small` the worker runs them with the rest. Set
+`criticalWorker.enabled: true` to split them out there too
+([Critical worker tier](configuration.md#critical-worker-tier)).
+
 Each profile also sets every pod's CPU and memory, the built-in databases'
 volume sizes, ClickHouse's mark caches and Valkey's I/O threads. Any setting
 you give yourself wins over the profile's.
@@ -48,8 +56,9 @@ Two parts each take one more setting, because they come from bundled
 operators that the chart installs only when told to:
 
 - **KEDA** (`keda.enabled: true`): the queue-driven tiers the profile runs
-  (worker, telemetry writer, ingest) then scale on queue backlog and shed
-  rate rather than CPU. It installs in the same `helm install`
+  (worker, critical worker, telemetry writer, ingest) then scale on queue
+  backlog and shed rate rather than CPU. It installs in the same
+  `helm install`
   ([KEDA](../../../Docs/Keda.md)).
 - **Highly available databases** (`highAvailability: true`): on a new
   install, PostgreSQL on CloudNativePG (a primary and two standbys, with
@@ -112,11 +121,12 @@ helm template oneuptime oneuptime/oneuptime -f values.yaml \
 #  nginx            3-50        500m         512Mi           2Gi
 #  app              3-50        2            6Gi             8Gi
 #  worker           1-100       2            6Gi             8Gi
+#  criticalWorker   2-20        1            2Gi             4Gi
 #  ingest           2-50        2            3Gi             4Gi
 #  telemetryWriter  2-10        2            6Gi             8Gi
 #
-#  These services request, at their least: 11 pods, 17.5 CPU, 43.5 GiB of memory.
-#  At full scale-out:                       260 pods, 445.0 CPU, 1135.0 GiB of memory.
+#  These services request, at their least: 13 pods, 19.5 CPU, 47.5 GiB of memory.
+#  At full scale-out:                       280 pods, 465.0 CPU, 1175.0 GiB of memory.
 #
 #  Postgres: CloudNativePG, 3 instance(s), a 25Gi volume each.
 #  ClickHouse: Altinity operator, 2 shard(s) x 2 replica(s) = 4 pods, a 25Gi volume each.
@@ -155,6 +165,12 @@ side, and OneUptime emails its master admins when one crosses its threshold:
   `max_connections` (Health > Postgres).
 - **Valkey's memory runs high.** It refuses new writes at its cap, by design,
   rather than evict queued work (Health > Redis).
+- **ClickHouse's disk fills.** A disk 80% used or more is near its limit,
+  and so is one forecast to fill within 14 days at the telemetry it takes a
+  day and keeps (Health > Capacity shows each limit's last 30 days and when
+  it runs out). ClickHouse stops saving telemetry once a disk is full. Raise
+  `clickhouse.persistence.size` (a bigger profile does not grow an existing
+  volume) or keep less telemetry (Health > ClickHouse).
 - **Pods sit at their limits.** A service at its most pods with its CPU near
   its target, or pods restarted for running out of memory.
 

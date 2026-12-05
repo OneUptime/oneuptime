@@ -49,6 +49,7 @@ import ServerSetUpProblem, {
 import ServerDeliveryHealth, {
   ServerDeliveryFailure,
 } from "./ServerDeliveryHealth";
+import ServerCredentialsCheck from "./ServerCredentialsCheck";
 
 export enum ServerSendingChannel {
   Email = "email",
@@ -175,6 +176,17 @@ export interface ServerSendingHealthEntry {
   deliveryFailingSince?: string | undefined;
   lastDeliveryFailure?: string | undefined;
   lastDeliveryFailedAt?: string | undefined;
+  /*
+   * What the last check of the credentials found, without sending
+   * (#12949, ServerCredentialsCheck): when it ran; while the provider
+   * refuses them, what it said and since when - failing; and why the last
+   * check could not tell. Left out until a check has run, and by entries
+   * written before.
+   */
+  credentialsCheckedAt?: string | undefined;
+  credentialsProblem?: string | undefined;
+  credentialsFailingSince?: string | undefined;
+  credentialsUnchecked?: string | undefined;
 }
 
 export type ServerSendingHealth = Partial<
@@ -225,6 +237,16 @@ export interface ServerChannelStatus {
    * older server.
    */
   isUndelivered?: boolean | undefined;
+  /*
+   * When the credentials were last checked, without sending (#12949), and
+   * why that check could not tell, when it could not; failing because the
+   * provider refused them then, which the words say rather than that
+   * nothing has gone out. Left out until a check has run, and by an older
+   * server.
+   */
+  credentialsCheckedAt?: string | undefined;
+  credentialsUnchecked?: string | undefined;
+  isCredentialsRefused?: boolean | undefined;
 }
 
 // Since when a channel fails, and why (ServerSendingStatusUtil.getFailure).
@@ -233,6 +255,8 @@ export interface ServerChannelFailure {
   lastFailure: string | null;
   // The messages the provider took were not delivered (#12936).
   isUndelivered: boolean;
+  // The provider refused the credentials when they were checked (#12949).
+  isCredentialsRefused?: boolean | undefined;
 }
 
 /*
@@ -442,6 +466,9 @@ export default class ServerSendingStatusUtil {
     // What was said after the provider took its messages (#12936).
     Object.assign(entry, ServerDeliveryHealth.readFields(value));
 
+    // What the last check of the credentials found (#12949).
+    Object.assign(entry, ServerCredentialsCheck.readFields(value));
+
     return entry;
   }
 
@@ -522,7 +549,8 @@ export default class ServerSendingStatusUtil {
   /*
    * Where a channel stands: not set up whatever it remembers, then failing
    * while its sends fail - or while the messages it sent are not delivered
-   * (#12936) - working once one went out, and untested before.
+   * (#12936), or the provider refused its credentials when they were last
+   * checked (#12949) - working once one went out, and untested before.
    */
   public static getState(data: {
     isSetUp: boolean;
@@ -532,7 +560,11 @@ export default class ServerSendingStatusUtil {
       return ServerSendingState.NotSetUp;
     }
 
-    if (data.entry.failingSince || data.entry.deliveryFailingSince) {
+    if (
+      data.entry.failingSince ||
+      data.entry.deliveryFailingSince ||
+      ServerCredentialsCheck.isRefused(data.entry)
+    ) {
       return ServerSendingState.Failing;
     }
 
@@ -545,14 +577,18 @@ export default class ServerSendingStatusUtil {
 
   /*
    * Since when a channel fails, and why: its sends, refused - or, while
-   * they go out, the messages they sent not delivered (#12936), which the
-   * words tell apart (isUndelivered). A send refused says more, and is
-   * said first.
+   * they go out, its credentials refused when they were last checked
+   * (#12949, isCredentialsRefused), or the messages they sent not
+   * delivered (#12936, isUndelivered), which the words tell apart. A send
+   * refused says more, and is said first.
    */
   public static getFailure(
     entry: ServerSendingHealthEntry,
   ): ServerChannelFailure {
-    if (entry.failingSince || !entry.deliveryFailingSince) {
+    if (
+      entry.failingSince ||
+      (!entry.deliveryFailingSince && !ServerCredentialsCheck.isRefused(entry))
+    ) {
       return {
         failingSince: entry.failingSince,
         lastFailure: entry.lastFailure,
@@ -560,8 +596,18 @@ export default class ServerSendingStatusUtil {
       };
     }
 
+    if (ServerCredentialsCheck.isRefused(entry)) {
+      return {
+        failingSince:
+          entry.credentialsFailingSince || entry.credentialsCheckedAt || null,
+        lastFailure: entry.credentialsProblem || null,
+        isUndelivered: false,
+        isCredentialsRefused: true,
+      };
+    }
+
     return {
-      failingSince: entry.deliveryFailingSince,
+      failingSince: entry.deliveryFailingSince || null,
       lastFailure: entry.lastDeliveryFailure || null,
       isUndelivered: true,
     };
@@ -597,6 +643,25 @@ export default class ServerSendingStatusUtil {
 
     if (status.state === ServerSendingState.Failing && failure.isUndelivered) {
       status.isUndelivered = true;
+    }
+
+    // When the credentials were last checked, and what was found (#12949).
+    if (isSetUp && data.entry.credentialsCheckedAt) {
+      status.credentialsCheckedAt = data.entry.credentialsCheckedAt;
+
+      if (
+        data.entry.credentialsUnchecked &&
+        !ServerCredentialsCheck.isRefused(data.entry)
+      ) {
+        status.credentialsUnchecked = data.entry.credentialsUnchecked;
+      }
+    }
+
+    if (
+      status.state === ServerSendingState.Failing &&
+      failure.isCredentialsRefused
+    ) {
+      status.isCredentialsRefused = true;
     }
 
     if (isSetUp && data.entry.recipientRefusals?.length) {
@@ -666,8 +731,9 @@ export default class ServerSendingStatusUtil {
     now: Date,
     recipient?: string | undefined,
   ): ServerSendingHealthEntry {
+    // The credentials work: a send went out with them (#12949).
     const next: ServerSendingHealthEntry = {
-      ...entry,
+      ...ServerCredentialsCheck.withSent(entry),
       lastSucceededAt: now.toISOString(),
       failingSince: null,
     };
@@ -776,14 +842,20 @@ export default class ServerSendingStatusUtil {
 
   /*
    * Whether a send that went out is news worth a write: the first ever, the
-   * first after failures, or the same news an hour later.
+   * first after failures - credentials refused when checked among them
+   * (#12949) - or the same news an hour later.
    */
   public static shouldWriteSucceeded(
     entry: ServerSendingHealthEntry,
     now: Date,
     recipient?: string | undefined,
   ): boolean {
-    if (!entry.lastSucceededAt || entry.failingSince || entry.throttledSince) {
+    if (
+      !entry.lastSucceededAt ||
+      entry.failingSince ||
+      entry.throttledSince ||
+      ServerCredentialsCheck.isRefused(entry)
+    ) {
       return true;
     }
 
@@ -960,6 +1032,30 @@ export default class ServerSendingStatusUtil {
         row["isUndelivered"] === true
       ) {
         status.isUndelivered = true;
+      }
+
+      // When the credentials were last checked, and what was found (#12949).
+      const credentialsCheckedAt: string | null = readDate(
+        row["credentialsCheckedAt"],
+      );
+
+      if (credentialsCheckedAt) {
+        status.credentialsCheckedAt = credentialsCheckedAt;
+
+        const credentialsUnchecked: string | null = readText(
+          row["credentialsUnchecked"],
+        );
+
+        if (credentialsUnchecked) {
+          status.credentialsUnchecked = credentialsUnchecked;
+        }
+      }
+
+      if (
+        status.state === ServerSendingState.Failing &&
+        row["isCredentialsRefused"] === true
+      ) {
+        status.isCredentialsRefused = true;
       }
 
       channels.push(status);

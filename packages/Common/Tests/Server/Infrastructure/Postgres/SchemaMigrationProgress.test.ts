@@ -6,7 +6,12 @@ import SchemaMigrationRunner, {
   SchemaMigrationLockPolicy,
 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrationRunner";
 import ConfigLogLevel from "../../../../Server/Types/ConfigLogLevel";
+import {
+  MigrationRunRecorder,
+  MigrationRunStep,
+} from "../../../../Server/Utils/Database/MigrationRunRecorder";
 import logger from "../../../../Server/Utils/Logger";
+import { MigrationRunPhase } from "../../../../Types/Database/MigrationRun";
 import Sleep from "../../../../Types/Sleep";
 import {
   afterEach,
@@ -345,6 +350,120 @@ describe("an upgrade's schema migrations, at LOG_LEVEL=ERROR", () => {
     expect(printed[2]).toBe(
       "Still applying schema migration AddIndex1809230000000 (1 of 1), 30s so far.",
     );
+  });
+});
+
+interface FakeRecorder {
+  recorder: MigrationRunRecorder;
+  beginStep: Mock<
+    (data: {
+      phase: MigrationRunPhase;
+      dataSource?: DataSource | null | undefined;
+    }) => MigrationRunStep
+  >;
+  migrationStarted: Mock<
+    (data: { name: string; index: number | null; total: number | null }) => void
+  >;
+  endStep: Mock<(step: MigrationRunStep) => Promise<void>>;
+  fail: Mock<(error: unknown) => Promise<void>>;
+}
+
+// The run's row, as SchemaMigrationRunner tells it (MigrationRunRecorder).
+function fakeRecorder(): FakeRecorder {
+  const step: MigrationRunStep = { ownsRun: true };
+  const fake: FakeRecorder = {
+    beginStep: jest.fn((): MigrationRunStep => {
+      return step;
+    }),
+    migrationStarted: jest.fn((): void => {}),
+    endStep: jest.fn(async (): Promise<void> => {}),
+    fail: jest.fn(async (): Promise<void> => {}),
+  } as unknown as FakeRecorder;
+
+  fake.recorder = fake as unknown as MigrationRunRecorder;
+
+  return fake;
+}
+
+/*
+ * The run's row every build reads (#12883): the old release's pods say from
+ * it, during an upgrade, which migration the new release's Job is on.
+ */
+describe("the schema step in the run's row", () => {
+  test("each migration that starts is told by its place among the pending ones, and the step ends", async () => {
+    const typeOrm: FakeTypeOrm = fakeTypeOrm([
+      new TestMigration("AddFirst1809230000000"),
+      new TestMigration("AddSecond1809230010000"),
+    ]);
+    const run: FakeRecorder = fakeRecorder();
+
+    await SchemaMigrationRunner.applyPendingMigrations(
+      typeOrm.dataSource,
+      POLICY,
+      { observer: typeOrm.observer, recorder: run.recorder },
+    );
+
+    expect(run.beginStep).toHaveBeenCalledWith({
+      phase: MigrationRunPhase.PostgresSchema,
+      dataSource: typeOrm.observer,
+    });
+    expect(run.migrationStarted.mock.calls).toEqual([
+      [{ name: "AddFirst1809230000000", index: 1, total: 2 }],
+      [{ name: "AddSecond1809230010000", index: 2, total: 2 }],
+    ]);
+    expect(run.endStep).toHaveBeenCalledWith({ ownsRun: true });
+    expect(run.fail).not.toHaveBeenCalled();
+  });
+
+  test("a run that fails is told before the error goes on, and its step does not end", async () => {
+    const broken: Error = new Error('column "x" does not exist');
+    const typeOrm: FakeTypeOrm = fakeTypeOrm([
+      new TestMigration("Broken1809230000000", async (): Promise<void> => {
+        throw broken;
+      }),
+    ]);
+    const run: FakeRecorder = fakeRecorder();
+
+    await expect(
+      SchemaMigrationRunner.applyPendingMigrations(typeOrm.dataSource, POLICY, {
+        observer: typeOrm.observer,
+        recorder: run.recorder,
+      }),
+    ).rejects.toThrow('column "x" does not exist');
+
+    expect(run.fail).toHaveBeenCalledWith(broken);
+    expect(run.endStep).not.toHaveBeenCalled();
+  });
+
+  test("a row that cannot be told is not heard: the migrations go on", async () => {
+    const typeOrm: FakeTypeOrm = fakeTypeOrm([
+      new TestMigration("AddFirst1809230000000"),
+    ]);
+    const run: FakeRecorder = fakeRecorder();
+
+    run.migrationStarted.mockImplementation((): void => {
+      throw new Error("not now");
+    });
+
+    await expect(
+      SchemaMigrationRunner.applyPendingMigrations(typeOrm.dataSource, POLICY, {
+        observer: typeOrm.observer,
+        recorder: run.recorder,
+      }),
+    ).resolves.toEqual(["AddFirst1809230000000"]);
+  });
+
+  test("a boot with nothing pending begins no step, so it leaves no run", async () => {
+    const typeOrm: FakeTypeOrm = fakeTypeOrm([]);
+    const run: FakeRecorder = fakeRecorder();
+
+    await SchemaMigrationRunner.applyPendingMigrations(
+      typeOrm.dataSource,
+      POLICY,
+      { observer: typeOrm.observer, recorder: run.recorder },
+    );
+
+    expect(run.beginStep).not.toHaveBeenCalled();
   });
 });
 

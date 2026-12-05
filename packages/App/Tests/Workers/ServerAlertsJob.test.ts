@@ -1012,6 +1012,64 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
     expect(
       stored.serverAlertState?.[ServerAlertSubject.ClickhouseBackpressure],
     ).toBeUndefined();
+    // ClickHouse's disks are not read either: nothing is said of them.
+    expect(
+      stored.serverAlertState?.[ServerAlertSubject.ClickhouseDisk],
+    ).toBeUndefined();
+  });
+
+  test("ClickHouse's disk almost full is told by push, SMS and email, and room again after the hour (#12783)", async () => {
+    getAnswer.mockResolvedValue(standing() as never);
+    readBehind.mockResolvedValue([] as never);
+
+    const diskAt: (percent: number) => ServerAlertClusterSignals = (
+      percent: number,
+    ): ServerAlertClusterSignals => {
+      return {
+        ...HEALTHY_CLUSTER,
+        clickhouseDisk: {
+          isFailing: percent >= 90,
+          host: "chi-oneuptime-0-0",
+          diskName: "default",
+          percent,
+          criticalPercent: 90,
+        },
+      };
+    };
+
+    // The first look notes it has room.
+    await tellMasterAdmins({ now: NOW, senders, clusterSignals: diskAt(70) });
+    expect(sent).toEqual([]);
+
+    await tellMasterAdmins({
+      now: later(5),
+      senders,
+      clusterSignals: diskAt(91.4),
+    });
+
+    expect(
+      sent.map((item: Sent): string => {
+        return item.channel;
+      }),
+    ).toEqual(["push", "sms", "email"]);
+    expect(sent[0]!.title).toBe(
+      "ClickHouse's disk on oneuptime.acme.io is almost full",
+    );
+    expect(sent[0]!.text).toBe(
+      "ClickHouse's disk default on chi-oneuptime-0-0 is 91% full. Once it is full, ClickHouse stops saving telemetry. See OneUptime Health in the Admin Dashboard.",
+    );
+
+    sent = [];
+    await tellMasterAdmins({
+      now: new Date(later(5).getTime() + SERVER_ALERT_MIN_INTERVAL_MS),
+      senders,
+      clusterSignals: diskAt(60),
+    });
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0]!.title).toBe(
+      "ClickHouse's disk on oneuptime.acme.io has room again",
+    );
   });
 });
 

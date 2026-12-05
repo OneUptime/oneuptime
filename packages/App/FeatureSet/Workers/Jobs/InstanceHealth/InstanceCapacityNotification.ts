@@ -6,11 +6,16 @@ import {
 import { Host } from "Common/Server/EnvironmentConfig";
 import { getServerTranslator } from "Common/Server/Utils/ServerTranslation";
 import InstanceCapacityUtil, {
+  CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT,
   INSTANCE_CAPACITY_VALKEY_NAMES,
   InstanceCapacityResult,
   InstanceCapacityState,
   InstanceCapacityWords,
 } from "Common/Types/InstanceCapacity/InstanceCapacity";
+import {
+  CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS,
+  InstanceCapacityForecast,
+} from "Common/Types/InstanceCapacity/InstanceCapacityForecast";
 import { JSONObject } from "Common/Types/JSON";
 import { Translator } from "Common/Types/Translator";
 
@@ -67,6 +72,39 @@ export function getCapacitySubject(
   if (result.postgres) {
     return withHost(
       `ACTION REQUIRED: PostgreSQL is near its connection limit (${InstanceCapacityUtil.formatPercent(result.postgres.percent, translator)} in use)`,
+    );
+  }
+
+  if (result.clickhouseDisk) {
+    const used: string = InstanceCapacityUtil.formatPercent(
+      result.clickhouseDisk.percent,
+      translator,
+    );
+    const forecast: InstanceCapacityForecast | undefined =
+      result.clickhouseDisk.forecast;
+
+    /*
+     * Forecast to fill within two weeks, and not yet critically full
+     * (#12799): when it fills says more than how full it is.
+     */
+    if (
+      forecast?.state === "days" &&
+      forecast.days < CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS &&
+      result.clickhouseDisk.percent <
+        InstanceCapacityUtil.getCriticalPercent(
+          InstanceCapacityUtil.getNearLimitPercent(result.check, result) ??
+            CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT,
+        )
+    ) {
+      return withHost(
+        `ACTION REQUIRED: ClickHouse's disk fills in about ${InstanceCapacityUtil.formatForecastDays(forecast.days, translator)} (${used} used)`,
+      );
+    }
+
+    return withHost(
+      InstanceCapacityUtil.isCritical(result)
+        ? `ACTION REQUIRED: ClickHouse's disk is almost full (${used} used)`
+        : `ACTION REQUIRED: ClickHouse's disk is near its limit (${used} used)`,
     );
   }
 
@@ -144,14 +182,23 @@ export function toInstanceHealthCheckResult(
     details: [
       { title: "What is running out: ", text: email.title },
       { title: "How close it is: ", text: email.measure },
+      // When it runs out, where that was read (#12799).
+      ...(email.forecast
+        ? [{ title: "When it runs out: ", text: email.forecast }]
+        : []),
       { title: "Its limit: ", text: email.limits.join(" ") },
       { title: "The setting to change: ", text: setting },
     ],
     remediation: setting,
-    breachMessage: `${record.title}: near the limit. ${record.measure}`,
+    breachMessage: record.forecast
+      ? `${record.title}: near the limit. ${record.measure} ${record.forecast}`
+      : `${record.title}: near the limit. ${record.measure}`,
     resolvedMessage: `${record.title}: healthy again. ${record.measure}`,
     observedPercent: InstanceCapacityUtil.getObservedPercent(result),
-    thresholdPercent: InstanceCapacityUtil.getNearLimitPercent(result.check),
+    thresholdPercent: InstanceCapacityUtil.getNearLimitPercent(
+      result.check,
+      result,
+    ),
     metadata: metadata,
   };
 }

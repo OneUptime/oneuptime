@@ -107,7 +107,11 @@ interface ListRequest {
 
 interface Recorded {
   listRequests: Array<ListRequest>;
-  aggregateRequests: Array<{ modelName: string; name: string | null }>;
+  aggregateRequests: Array<{
+    modelName: string;
+    names: Array<string | null>;
+    groupedByName: boolean;
+  }>;
   apiRequests: Array<{ method: string; url: string }>;
   unhandled: Array<Record<string, unknown>>;
 }
@@ -367,14 +371,28 @@ test.describe("the Swarm's Metrics tab, every metric's name in full", () => {
     );
     expect(catalogReads.length).toBeGreaterThanOrEqual(1);
 
-    // A sparkline per metric, and nothing else aggregated.
+    /*
+     * A sparkline per metric, and nothing else aggregated: since #12432 the
+     * page's names together, grouped by name - one request per aggregation,
+     * here one, as the swarm's metrics share theirs - where it sent one a row.
+     */
+    expect(reads.aggregateRequests.length).toBeGreaterThanOrEqual(1);
+    expect(reads.aggregateRequests[0]).toEqual({
+      modelName: "MetricItemV3",
+      names: METRIC_NAMES,
+      groupedByName: true,
+    });
     expect(
-      reads.aggregateRequests
-        .map((request: { name: string | null }) => {
-          return request.name;
-        })
-        .sort(),
-    ).toEqual(expect.arrayContaining(METRIC_NAMES));
+      Array.from(
+        new Set(
+          reads.aggregateRequests.flatMap(
+            (request: Recorded["aggregateRequests"][number]) => {
+              return request.names;
+            },
+          ),
+        ),
+      ).sort(),
+    ).toEqual(METRIC_NAMES);
   });
 
   test("dark, on a phone: the stacked rows keep their names and stay inside the page", async ({

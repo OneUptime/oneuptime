@@ -87,6 +87,15 @@ function writeStub(directory, name, body) {
  *                 in place of the template's
  *   osId          the ID /etc/os-release gives ("ubuntu", "rocky", ...)
  *   systemctl     "ok", or "fails" as it does where systemd does not run
+ *                 (and no /run/systemd/system then)
+ *   atBoot        what `systemctl is-enabled docker.service` prints
+ *                 ("enabled")
+ *   active        what `systemctl is-active docker.service` prints
+ *                 ("active")
+ *   enableFails   `systemctl enable` fails (false)
+ *   sudo          sudo is installed (true)
+ *   memory        the bytes `docker info --format {{.MemTotal}}` prints, or
+ *                 null for nothing
  *   npmExit       what npm start exits with (0)
  */
 function sandbox(options) {
@@ -103,6 +112,11 @@ function sandbox(options) {
       existingSettings: {},
       osId: "ubuntu",
       systemctl: "ok",
+      atBoot: "enabled",
+      active: "active",
+      enableFails: false,
+      sudo: true,
+      memory: null,
       npmExit: 0,
     },
     options || {},
@@ -139,14 +153,31 @@ function sandbox(options) {
     'if [ "$1" = "-I" ]; then echo "10.0.0.5 172.17.0.1 fd00::5"; fi',
   );
   // sudo runs the command, marked so docker answers as for root.
-  writeStub(bin, "sudo", `${record}\nSUDO_USER=tester exec "$@"`);
+  if (given.sudo) {
+    writeStub(bin, "sudo", `${record}\nSUDO_USER=tester exec "$@"`);
+  }
+  /*
+   * systemctl says whether Docker starts at boot as systemd does, its exit
+   * status too (#12846); where systemd runs, /run/systemd/system is there.
+   */
   writeStub(
     bin,
     "systemctl",
     given.systemctl === "fails"
       ? `${record}\necho "System has not been booted with systemd as init system (PID 1). Can't operate." >&2\nexit 1`
-      : record,
+      : [
+          record,
+          `if [ "$1" = "is-enabled" ]; then echo "${given.atBoot}"; [ "${given.atBoot}" = "enabled" ]; exit $?; fi`,
+          `if [ "$1" = "is-active" ]; then echo "${given.active}"; [ "${given.active}" = "active" ]; exit $?; fi`,
+          given.enableFails
+            ? 'if [ "$1" = "enable" ]; then echo "Failed to enable unit: Access denied" >&2; exit 1; fi'
+            : "",
+        ].join("\n"),
   );
+
+  if (given.systemctl !== "fails") {
+    fs.mkdirSync(path.join(root, "systemd"));
+  }
   fs.writeFileSync(path.join(root, "os-release"), `ID=${given.osId}\n`);
   writeStub(bin, "usermod", record);
   // sg runs its command with the group the session lacks.
@@ -188,6 +219,10 @@ function sandbox(options) {
     writeStub(bin, given.manager, managerBody);
   }
 
+  // What `docker info` prints when it answers: the memory, when asked for it.
+  const memoryLine = given.memory
+    ? `if [ "$2" = "--format" ] && [ "$3" = "{{.MemTotal}}" ]; then echo ${given.memory}; fi;`
+    : "";
   const dockerBody = [
     record,
     'case "$1" in',
@@ -198,11 +233,10 @@ function sandbox(options) {
       : "    echo 'Docker Compose version v2.29.7'; exit 0 ;;",
     "  info)",
     {
-      permission:
-        '    if [ -n "$SUDO_USER" ] || [ -n "$IN_DOCKER_GROUP" ]; then exit 0; fi; echo "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock" >&2; exit 1 ;;',
+      permission: `    if [ -n "$SUDO_USER" ] || [ -n "$IN_DOCKER_GROUP" ]; then ${memoryLine} exit 0; fi; echo "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock" >&2; exit 1 ;;`,
       "not-running":
         '    echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2; exit 1 ;;',
-    }[given.docker] || "    exit 0 ;;",
+    }[given.docker] || `    ${memoryLine} exit 0 ;;`,
     "esac",
   ].join("\n");
 
@@ -300,6 +334,7 @@ function run(options, env) {
           ONEUPTIME_REPOSITORY: REPOSITORY,
           ONEUPTIME_INSTALL_INPUT: box.input,
           ONEUPTIME_OS_RELEASE: path.join(box.root, "os-release"),
+          ONEUPTIME_SYSTEMD_DIR: path.join(box.root, "systemd"),
         },
         env || {},
       ),
@@ -358,12 +393,16 @@ describe("a server with everything installed", () => {
     expect(hostIn(result.config)).toBe("HOST=203.0.113.5");
     expect(result.output).toContain("✓ HOST=203.0.113.5 in config.env");
     // Nothing installed, nothing run as root.
-    for (const command of ["sudo", "curl", "apt-get", "systemctl", "sg"]) {
+    for (const command of ["sudo", "curl", "apt-get", "sg"]) {
       expect({ command, calls: callsOf(result, command) }).toEqual({
         command,
         calls: [],
       });
     }
+    // systemd is only asked whether Docker starts at boot, which needs no root; it does (#12846).
+    expect(callsOf(result, "systemctl")).toEqual([
+      "systemctl is-enabled docker.service",
+    ]);
   });
 
   test("config.env is config.example.env, with HOST alone changed - npm start makes the secrets", () => {
@@ -714,7 +753,10 @@ describe("installing what is missing", () => {
   test("a Docker that does not run is started; one that cannot be is said so, and nothing starts", () => {
     const started = run({ docker: "ok", answers: null });
 
-    expect(callsOf(started, "systemctl")).toEqual([]);
+    // A running Docker is not started again: systemd is only asked whether it starts at boot (#12846).
+    expect(callsOf(started, "systemctl")).toEqual([
+      "systemctl is-enabled docker.service",
+    ]);
 
     const result = run({
       docker: "not-running",
@@ -724,8 +766,9 @@ describe("installing what is missing", () => {
 
     expect(result.status).toBe(1);
     expect(result.calls).toContain("sudo systemctl enable --now docker");
+    // Started for this boot and every one after it (#12846).
     expect(result.output).toContain(
-      "Docker is installed but could not be started. Start it (sudo systemctl start docker, or by opening Docker Desktop), then run this again.",
+      "Docker is installed but could not be started. Start it, and have it start at every boot, with sudo systemctl enable --now docker, or open Docker Desktop, then run this again.",
     );
     expect(callsOf(result, "npm")).toEqual([]);
   });
@@ -780,6 +823,147 @@ describe("a user Docker refuses", () => {
     expect(result.status).toBe(1);
     expect(result.output).toContain("Docker does not answer");
     expect(callsOf(result, "npm")).toEqual([]);
+  });
+});
+
+describe("Docker at boot (#12846)", () => {
+  const AT_BOOT = "✓ Docker starts at every boot";
+
+  test("a Docker that does not start at boot is enabled, saying so first, and OneUptime starts", () => {
+    for (const atBoot of [
+      "disabled",
+      "enabled-runtime",
+      "linked",
+      "linked-runtime",
+    ]) {
+      const result = run({ atBoot: atBoot, answers: null });
+
+      expect({ atBoot, status: result.status }).toEqual({ atBoot, status: 0 });
+      expect(callsOf(result, "systemctl")).toEqual([
+        "systemctl is-enabled docker.service",
+        "systemctl is-active docker.service",
+        "systemctl enable docker",
+      ]);
+      expect(callsOf(result, "sudo")).toEqual(["sudo systemctl enable docker"]);
+
+      const said = result.output.indexOf(
+        "==> Having Docker start at every boot, so OneUptime comes back after a reboot (systemctl enable docker)",
+      );
+
+      expect(said).toBeGreaterThan(-1);
+      expect(result.output.indexOf(AT_BOOT)).toBeGreaterThan(said);
+      expect(callsOf(result, "npm")).toEqual(["npm start"]);
+    }
+  });
+
+  test("as root, it is enabled without sudo", () => {
+    const result = run({ uid: 0, atBoot: "disabled", answers: null });
+
+    expect(result.status).toBe(0);
+    expect(result.calls).toContain("systemctl enable docker");
+    expect(callsOf(result, "sudo")).toEqual([]);
+  });
+
+  test("a Docker that starts at boot needs nothing, and is said", () => {
+    const result = run({ answers: null });
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain(AT_BOOT);
+    expect(callsOf(result, "sudo")).toEqual([]);
+  });
+
+  test("one that cannot be enabled, or with no sudo, is said with the command, and OneUptime still starts", () => {
+    const failed = run({
+      atBoot: "disabled",
+      enableFails: true,
+      answers: null,
+    });
+
+    expect(failed.status).toBe(0);
+    expect(failed.output).toContain(
+      "Could not have Docker start at boot, so OneUptime will not come back after a reboot: run sudo systemctl enable docker.",
+    );
+    expect(failed.output).not.toContain(AT_BOOT);
+    expect(callsOf(failed, "npm")).toEqual(["npm start"]);
+
+    const noSudo = run({ atBoot: "disabled", sudo: false, answers: null });
+
+    expect(noSudo.status).toBe(0);
+    expect(noSudo.output).toContain(
+      "Docker does not start at boot (docker.service is disabled), so OneUptime will not come back after a reboot: as root, run systemctl enable docker.",
+    );
+    expect(callsOf(noSudo, "systemctl")).toEqual([
+      "systemctl is-enabled docker.service",
+      "systemctl is-active docker.service",
+    ]);
+    expect(callsOf(noSudo, "npm")).toEqual(["npm start"]);
+  });
+
+  test("a masked docker.service is left as it is, with the commands that unmask and enable it", () => {
+    const result = run({ atBoot: "masked", answers: null });
+
+    expect(result.status).toBe(0);
+    expect(callsOf(result, "systemctl")).toEqual([
+      "systemctl is-enabled docker.service",
+      "systemctl is-active docker.service",
+    ]);
+    expect(result.output).toContain(
+      "Docker does not start at boot (docker.service is masked), so OneUptime will not come back after a reboot: run sudo systemctl unmask docker, then sudo systemctl enable docker.",
+    );
+  });
+
+  test("where it cannot tell, it says so, and changes nothing", () => {
+    const notFound = run({ atBoot: "not-found", answers: null });
+
+    expect(notFound.status).toBe(0);
+    expect(notFound.output).toContain(
+      "Could not tell whether Docker starts at boot: systemd has no docker.service here, as with Docker from a snap or rootless Docker.",
+    );
+    expect(callsOf(notFound, "systemctl")).toEqual([
+      "systemctl is-enabled docker.service",
+    ]);
+
+    const generated = run({ atBoot: "generated", answers: null });
+
+    expect(generated.output).toContain(
+      "Could not tell whether Docker starts at boot: docker.service is generated.",
+    );
+    expect(generated.calls).not.toContain("systemctl enable docker");
+  });
+
+  test("a docker.service turned off while Docker runs some other way, as rootless Docker, is left off", () => {
+    const result = run({
+      atBoot: "disabled",
+      active: "inactive",
+      answers: null,
+    });
+
+    expect(result.status).toBe(0);
+    expect(callsOf(result, "systemctl")).toEqual([
+      "systemctl is-enabled docker.service",
+      "systemctl is-active docker.service",
+    ]);
+    expect(callsOf(result, "sudo")).toEqual([]);
+    expect(result.output).toContain(
+      "Could not tell whether Docker starts at boot: docker.service is disabled, and Docker runs some other way here, as rootless Docker does. Make sure it starts at every boot, or OneUptime will not come back after a reboot.",
+    );
+  });
+
+  test("without systemd, it says what to do instead, and asks systemctl nothing", () => {
+    const result = run({ systemctl: "fails", answers: null });
+
+    expect(result.status).toBe(0);
+    expect(callsOf(result, "systemctl")).toEqual([]);
+    expect(result.output).toContain(
+      "This server does not run systemd, so the installer cannot have Docker start at boot. Have your init system start it at every boot (on Alpine, sudo rc-update add docker default), or OneUptime will not come back after a reboot.",
+    );
+  });
+
+  test("on a Mac, Docker Desktop is left alone", () => {
+    const result = run({ system: "Darwin", manager: null, answers: null });
+
+    expect(callsOf(result, "systemctl")).toEqual([]);
+    expect(result.output).not.toContain("at boot");
   });
 });
 
@@ -910,6 +1094,128 @@ describe("interactive HTTPS and product profile wizard (#11687)", () => {
     expect(result.config).toContain("PROVISION_SSL=false\n");
     expect(result.config).toContain("TRUSTED_PROXY_HOPS=2\n");
     expect(result.config).toContain("SERVER_PRODUCTS=incident-response\n");
+  });
+});
+
+/*
+ * #12848: where Docker has less memory than OneUptime needs to run
+ * everything, the installer asks about the low-RAM profile before the
+ * products, and keeps the answer in config.env, where npm start, npm run
+ * update and the other npm scripts read it.
+ */
+describe("the low-RAM profile (#12848)", () => {
+  const FOUR_GB = 4100000000;
+  const QUESTION =
+    "This server has 4.1 GB of memory for Docker, and OneUptime needs 8 GB to run everything.";
+  const PRODUCTS_QUESTION = "Which OneUptime products do you want to run?";
+
+  function settingOf(config, key) {
+    return config
+      .split("\n")
+      .filter((line) => {
+        return line.startsWith(`${key}=`);
+      })
+      .pop();
+  }
+
+  test("on a 4 GB server, yes (just Enter): the profile and its products in config.env, and the products not asked", () => {
+    // The address, HTTP, the low-RAM profile, no admin account.
+    const result = run({ memory: FOUR_GB, answers: "203.0.113.5\n\n\n\n" });
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain(QUESTION);
+    expect(result.output).toContain("Run the low-RAM profile? [Y/n]: ");
+    expect(result.output).not.toContain(PRODUCTS_QUESTION);
+    expect(settingOf(result.config, "ONEUPTIME_COMPOSE_OVERLAY")).toBe(
+      "ONEUPTIME_COMPOSE_OVERLAY=low-ram",
+    );
+    expect(settingOf(result.config, "SERVER_PRODUCTS")).toBe(
+      "SERVER_PRODUCTS=monitoring-and-status-pages",
+    );
+    // In place: config.example.env's own line.
+    expect(result.config.match(/^ONEUPTIME_COMPOSE_OVERLAY=/gm)).toHaveLength(
+      1,
+    );
+    expect(callsOf(result, "npm")).toContain("npm start");
+  });
+
+  test("no: none in config.env, so npm start does not ask again, and the products asked as before", () => {
+    const result = run({ memory: FOUR_GB, answers: "203.0.113.5\n\nn\n3\n\n" });
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain(PRODUCTS_QUESTION);
+    expect(settingOf(result.config, "ONEUPTIME_COMPOSE_OVERLAY")).toBe(
+      "ONEUPTIME_COMPOSE_OVERLAY=none",
+    );
+    expect(settingOf(result.config, "SERVER_PRODUCTS")).toBe(
+      "SERVER_PRODUCTS=incident-response",
+    );
+  });
+
+  test("asked through sg too, for a user just added to the docker group", () => {
+    const result = run({
+      docker: "permission",
+      memory: FOUR_GB,
+      answers: "203.0.113.5\n\n\n\n",
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain(QUESTION);
+    expect(settingOf(result.config, "ONEUPTIME_COMPOSE_OVERLAY")).toBe(
+      "ONEUPTIME_COMPOSE_OVERLAY=low-ram",
+    );
+  });
+
+  test.each([
+    ["8 GB or more", { memory: 8100000000, answers: "203.0.113.5\n\n1\n\n" }],
+    ["a Docker that does not say", { answers: "203.0.113.5\n\n1\n\n" }],
+    ["nobody to ask", { memory: FOUR_GB, answers: null }],
+  ])("not asked with %s: config.env's line stays empty", (_case, options) => {
+    const result = run(options);
+
+    expect(result.status).toBe(0);
+    expect(result.output).not.toContain("low-RAM");
+    expect(settingOf(result.config, "ONEUPTIME_COMPOSE_OVERLAY")).toBe(
+      "ONEUPTIME_COMPOSE_OVERLAY=",
+    );
+  });
+
+  test("ONEUPTIME_COMPOSE_OVERLAY answers without a question", () => {
+    const on = run(
+      { memory: FOUR_GB, answers: null },
+      { ONEUPTIME_HOST: "203.0.113.5", ONEUPTIME_COMPOSE_OVERLAY: "low-ram" },
+    );
+
+    expect(on.status).toBe(0);
+    expect(on.output).not.toContain(QUESTION);
+    expect(settingOf(on.config, "ONEUPTIME_COMPOSE_OVERLAY")).toBe(
+      "ONEUPTIME_COMPOSE_OVERLAY=low-ram",
+    );
+    expect(settingOf(on.config, "SERVER_PRODUCTS")).toBe(
+      "SERVER_PRODUCTS=monitoring-and-status-pages",
+    );
+
+    const off = run(
+      { memory: FOUR_GB, answers: "should-not-be-read\n" },
+      { ONEUPTIME_HOST: "203.0.113.5", ONEUPTIME_COMPOSE_OVERLAY: "none" },
+    );
+
+    expect(off.status).toBe(0);
+    expect(settingOf(off.config, "ONEUPTIME_COMPOSE_OVERLAY")).toBe(
+      "ONEUPTIME_COMPOSE_OVERLAY=none",
+    );
+    expect(settingOf(off.config, "SERVER_PRODUCTS")).toBe(
+      "SERVER_PRODUCTS=everything",
+    );
+  });
+
+  test("its line is npm start's: the same 8 GB minimum, and a profile WithConfig.sh knows", () => {
+    const { MINIMUM_MEMORY_BYTES } = require("../../Scripts/Install/Preflight");
+    const { OVERLAYS } = require("../../Scripts/Install/ComposeFiles");
+    const script = fs.readFileSync(SCRIPT, "utf8");
+
+    expect(script).toContain(`MINIMUM_MEMORY_BYTES=${MINIMUM_MEMORY_BYTES}\n`);
+    expect(Object.keys(OVERLAYS)).toContain("low-ram");
   });
 });
 

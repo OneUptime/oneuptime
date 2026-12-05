@@ -1017,7 +1017,12 @@ function expectEnvironmentTableHeld(page: string, heading: string): number {
 
     expect({
       variable,
-      readByServer: environmentConfig.includes(`process.env["${variable}"]`),
+      // Read as it is, or by one of the shared parsers (#12876).
+      readByServer:
+        environmentConfig.includes(`process.env["${variable}"]`) ||
+        new RegExp(`\\bparse[A-Za-z]+EnvVar\\(\\s*"${variable}"`).test(
+          environmentConfig,
+        ),
       setByChart: chartEnvBlock(variable).includes(`$.Values.${helmValue}`),
     }).toEqual({ variable, readByServer: true, setByChart: true });
   }
@@ -1502,8 +1507,9 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(readSource("baseCompose")).toContain(
       "DISABLE_SIGNUP: ${DISABLE_SIGNUP:-false}",
     );
+    // Read by the shared parser since #12876: true, in any case, turns sign-up off.
     expect(readSource("globalConfigFromEnv")).toContain(
-      'disableSignup: process.env["DISABLE_SIGNUP"] === "true",',
+      'disableSignup: parseBooleanEnvVar("DISABLE_SIGNUP", false),',
     );
   });
 
@@ -1891,6 +1897,16 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(install).toContain(
       "It installs Docker, Git and Node.js where they are missing, clones the release branch into a `oneuptime` folder, asks for the address people will use and runs `npm start`:",
     );
+
+    // ...and has Docker start at every boot where systemd runs it (#12846).
+    expect(install).toContain(
+      "On a server with systemd, the installer also has Docker start at every boot (`systemctl enable docker`), so OneUptime comes back after a reboot.",
+    );
+    expect(installer).toContain("\nensure_docker_at_boot() {");
+    expect(installer).toContain(
+      "    ensure_docker\n    ensure_docker_at_boot\n",
+    );
+    expect(installer).toContain("as_root systemctl enable docker;");
   });
 
   it("npm start runs the Docker CLI tab's command, then the status check", () => {
@@ -2011,15 +2027,20 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(config.get("PROVISION_SSL")).toBe("false");
     expect(config.get("HTTP_PROTOCOL")).toBe("http");
     expect(config.get("TRUSTED_PROXY_HOPS")).toBe("1");
+    /*
+     * Read by the shared parsers since #12876: PROVISION_SSL and HTTP_PROTOCOL
+     * exactly as written, as the ingress and the frontends read them, and
+     * TRUSTED_PROXY_HOPS a whole number of 0 or more, else 1.
+     */
     expect(environmentConfig).toContain(
-      'process.env["PROVISION_SSL"] === "true"',
+      'parseBooleanEnvVar(\n  "PROVISION_SSL",\n  false,\n  {\n    isExact: true,\n  },\n);',
     );
     expect(environmentConfig).toContain(
-      'process.env["HTTP_PROTOCOL"] === "https"',
+      'parseEnumEnvVar("HTTP_PROTOCOL", ["http", "https"], "http", {\n    isExact: true,\n  }) === "https"',
     );
-    expect(
-      blockFrom(environmentConfig, "export const TrustedProxyHops", "})();"),
-    ).toContain("return 1;");
+    expect(environmentConfig).toContain(
+      'parseNumberEnvVar(\n  "TRUSTED_PROXY_HOPS",\n  1,\n  { min: 0, isInteger: true },\n);',
+    );
 
     expect(page).toContain(
       "| **Settings** | `PROVISION_SSL=true`, `HTTP_PROTOCOL=https` | `PROVISION_SSL=false`, `HTTP_PROTOCOL=https`, `TRUSTED_PROXY_HOPS=2` |",
@@ -3101,7 +3122,12 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     const tierEnabled: string = chartDefine("oneuptime.keda.tierEnabled");
     const scaledObjects: string = readSource("chartKedaScaledObjects");
 
-    for (const service of ["worker", "telemetryWriter", "ingest"]) {
+    for (const service of [
+      "worker",
+      "criticalWorker",
+      "telemetryWriter",
+      "ingest",
+    ]) {
       expect({
         service,
         keda: valueAt(values, `${service}.keda.enabled`),
@@ -3115,7 +3141,7 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
       '{{- if not (or (kindIs "invalid" $flag) (eq (toString $flag) "")) -}}\n{{- if $flag -}}true{{- end -}}\n{{- else if $V.keda.enabled -}}',
     );
     expect(tierEnabled).toContain(
-      '{{- if and $scale (has .Tier (list "worker" "telemetryWriter" "ingest")) -}}true{{- end -}}',
+      '{{- if and $scale (has .Tier (list "worker" "criticalWorker" "telemetryWriter" "ingest")) -}}true{{- end -}}',
     );
 
     /*
@@ -3138,7 +3164,7 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
       "Turn on `keda.enabled` together with each service's own `keda.enabled` (`app.keda.enabled`, for example).",
     );
     expect(page).toContain(
-      "With a `scale` profile, `keda.enabled` alone is enough for the workers, the telemetry writer and the ingest tier the profile runs: their own `keda.enabled` ships unset, and `false` keeps one off KEDA.",
+      "With a `scale` profile, `keda.enabled` alone is enough for the workers, the critical workers, the telemetry writer and the ingest tier the profile runs: their own `keda.enabled` ships unset, and `false` keeps one off KEDA.",
     );
     expect(page).toContain(
       "On a cluster that has no KEDA yet, the same install brings it: see the chart's [KEDA guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md).",

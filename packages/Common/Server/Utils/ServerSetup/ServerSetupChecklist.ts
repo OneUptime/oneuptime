@@ -40,6 +40,7 @@ import {
 } from "../../../Types/Backup/BackupRunTypes";
 import { readBackupScriptRun } from "../../../Types/Backup/BackupScriptRun";
 import { GlobalRunnerHeartbeats } from "../../../Types/Runner/GlobalRunnerHeartbeats";
+import { MASTER_ADMINS_NAMED_LIMIT } from "../../../Types/ServerSetup/MasterAdminTwoFactor";
 import CallAndSmsProviders from "../../../Types/CallAndSMS/CallAndSmsProvider";
 import MailTransportType from "../../../Types/Email/MailTransportType";
 import { JSONObject } from "../../../Types/JSON";
@@ -280,6 +281,45 @@ export default class ServerSetupChecklist {
   }
 
   /*
+   * The master admins who sign in with a password alone (#12782), by
+   * email: two-factor authentication off, a password of their own - not
+   * one OneUptime generated for an account single sign-on made - and not
+   * blocked. Never anyone who is not a master admin.
+   */
+  @CaptureSpan()
+  public static async readMasterAdminsWithoutTwoFactor(): Promise<
+    Array<string>
+  > {
+    const users: Array<User> = await UserService.findBy({
+      query: {
+        isMasterAdmin: true,
+        enableTwoFactorAuth: false,
+        isPasswordGenerated: false,
+        isBlocked: false,
+      },
+      select: {
+        email: true,
+      },
+      sort: {
+        email: SortOrder.Ascending,
+      },
+      limit: MASTER_ADMINS_NAMED_LIMIT,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return users
+      .map((user: User): string => {
+        return user.email ? user.email.toString() : "";
+      })
+      .filter((email: string): boolean => {
+        return email.length > 0;
+      });
+  }
+
+  /*
    * Every fact, from a settings row read with readConfig. The facts that
    * could not be read are added to `unreadable`, when given (#12759).
    */
@@ -363,6 +403,20 @@ export default class ServerSetupChecklist {
       ),
     ]);
 
+    /*
+     * The master admins a password alone signs in (#12782). Null when they
+     * could not be read: the check then says so, never that all is well.
+     */
+    const masterAdminsWithoutTwoFactor: Array<string> | null =
+      await ServerSetupChecklist.orDefault<Array<string> | null>(
+        () => {
+          return ServerSetupChecklist.readMasterAdminsWithoutTwoFactor();
+        },
+        null,
+        "which master admins have two-factor authentication",
+        unreadable,
+      );
+
     const callAndSmsSentThrough: string = getCallAndSmsSentThrough(config);
 
     return {
@@ -372,6 +426,7 @@ export default class ServerSetupChecklist {
           SERVED_CERTIFICATE_FAILING_STATES.includes(servedCertificate.state),
       ),
       areSignupsClosed: config?.disableSignup === true,
+      masterAdminsWithoutTwoFactor: masterAdminsWithoutTwoFactor,
       email: statusOf(ServerSendingChannel.Email),
       sms: statusOf(ServerSendingChannel.SMS),
       call: statusOf(ServerSendingChannel.Call),
