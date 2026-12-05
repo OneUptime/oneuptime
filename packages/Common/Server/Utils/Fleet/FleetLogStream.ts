@@ -200,7 +200,8 @@ const withTimeout: <T>(
   const timeout: Promise<never> = new Promise<never>(
     (_resolve: (value: never) => void, reject: (reason: Error) => void) => {
       timer = setTimeout((): void => {
-        reject(new Error(`${what} took longer than ${ms} ms.`));
+        // A no-break space: the figure keeps its unit on its line (#8303).
+        reject(new Error(`${what} took longer than ${ms} ms.`));
       }, ms);
       timer.unref?.();
     },

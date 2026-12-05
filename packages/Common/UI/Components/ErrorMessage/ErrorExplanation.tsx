@@ -1,3 +1,4 @@
+import InlineSeparator from "../InlineSeparator/InlineSeparator";
 import IsolatedText from "../IsolatedText/IsolatedText";
 import Link from "../Link/Link";
 import ErrorReference from "./ErrorReference";
@@ -189,6 +190,11 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
               </Link>
             </>
           )}
+          {/*
+           * Two links, two actions: set apart, so they never read as one
+           * sentence.
+           */}
+          {logLinesReference && showHealthLink && <InlineSeparator />}
           {showHealthLink && (
             <>
               {" "}

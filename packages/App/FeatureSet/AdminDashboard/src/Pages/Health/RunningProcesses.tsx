@@ -7,7 +7,8 @@ import { JSONArray, JSONObject } from "Common/Types/JSON";
 import { PluralTemplate, translationKey } from "Common/Types/Translator";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import API from "Common/UI/Utils/API/API";
 import { APP_API_URL } from "Common/UI/Config";
 import { writeReaderMoment } from "Common/UI/Utils/ReaderMoments";
@@ -132,10 +133,14 @@ const ProcessRows: FunctionComponent<{
                     {String(fleetProcess["hostname"] || "")}
                   </td>
                   <td className="py-2 pr-4 font-mono text-xs text-gray-700">
-                    {String(fleetProcess["version"] || "—")}
+                    {fleetProcess["version"] ? (
+                      String(fleetProcess["version"])
+                    ) : (
+                      <TableEmptyValue isSmall={true} />
+                    )}
                   </td>
                   <td className="py-2 pr-4 text-gray-500">
-                    {moment(fleetProcess["startedAt"]) || "—"}
+                    {moment(fleetProcess["startedAt"]) || <TableEmptyValue />}
                   </td>
                   <td className="py-2 text-gray-500">
                     {moment(fleetProcess["lastSeenAt"])}
@@ -196,7 +201,7 @@ const RunningProcesses: FunctionComponent = (): ReactElement => {
           dataTestId="fleet-processes-error"
         />
       ) : !data ? (
-        <ComponentLoader />
+        <TableSkeleton columns={5} />
       ) : (
         <div>
           {data["source"] === FleetProcessSource.ThisProcess ? (

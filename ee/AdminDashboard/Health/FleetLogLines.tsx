@@ -348,6 +348,7 @@ const FleetLogLines: FunctionComponent<ComponentProps> = (
             )}
             dataTestId="fleet-log-search"
             disableSpellCheck={true}
+            isSearchOrFilter={true}
             onChange={(value: string) => {
               setSearchText(value);
             }}
@@ -402,7 +403,7 @@ const FleetLogLines: FunctionComponent<ComponentProps> = (
               : translator.translatePlural(LINES_SHOWN, entries.length)}
           </p>
           <div className="mt-2 max-h-[36rem] overflow-auto rounded-md bg-gray-900 p-3 font-mono text-xs leading-relaxed text-gray-100">
-            <div className="hidden border-b border-gray-700 pb-1 text-gray-500 md:grid md:grid-cols-[11rem_3.5rem_8rem_12rem_minmax(0,1fr)] md:gap-x-3">
+            <div className="max-md:hidden border-b border-gray-700 pb-1 text-gray-500 md:grid md:grid-cols-[11rem_3.5rem_8rem_12rem_minmax(0,1fr)] md:gap-x-3">
               <span>{say("Time")}</span>
               <span>{say("Level")}</span>
               <span>{say("Process")}</span>

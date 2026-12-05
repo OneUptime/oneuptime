@@ -385,8 +385,11 @@ describe("the matching log lines of an error's reference", () => {
       "href",
       expect.stringContaining(`/admin/health/logs?reference=${REFERENCE}`),
     );
-    // OneUptime Health stays beside it.
+    // OneUptime Health stays beside it, set apart: two actions, not one sentence.
     expect(screen.getByTestId("error-open-health")).toBeInTheDocument();
+    expect(screen.getByTestId("error-where-to-look")).toHaveTextContent(
+      `${UnexplainedErrorWords.openMatchingLogLines} · ${UnexplainedErrorWords.openHealth}`,
+    );
   });
 
   test("never on the Community Edition, whose Diagnostic Logs is an upgrade notice", () => {

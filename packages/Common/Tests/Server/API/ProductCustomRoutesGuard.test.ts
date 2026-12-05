@@ -1474,8 +1474,13 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/Common/Server/API/ProbeAPI.ts": 2,
         "packages/Common/Server/API/RunnerAPI.ts": 1,
         "packages/Common/Server/API/OpenSourceDeploymentAPI.ts": 2,
-        // #12778: a master admin running the Network check from the Health page.
-        "packages/App/API/AdminHealth.ts": 4,
+        /*
+         * #12778: a master admin running the Network check from the Health
+         * page. #12797: the support bundle asked on the server itself, with
+         * the cluster key alone, by npm run doctor -- --bundle and
+         * ./diagnose.sh --bundle - it only reads, of no one product.
+         */
+        "packages/App/API/AdminHealth.ts": 5,
         /*
          * #12835: a master admin raising one kind of service's log level
          * for a while, and ending the raise early (OneUptime Health >
