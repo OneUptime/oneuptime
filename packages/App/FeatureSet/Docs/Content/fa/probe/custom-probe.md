@@ -144,6 +144,8 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 پراب نسخهٔ ایمیجی را اجرا می‌کند که از آن راه‌اندازی شده است، پس برای به‌روزرسانی آن، با همان شناسه و کلید پراب، آن را از یک ایمیج تازه‌تر دوباره راه‌اندازی کنید. ایمیج `oneuptime/probe:release` همیشه تازه‌ترین نسخه است.
 
+A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+
 :::tabs
 @tab Docker
 ```bash

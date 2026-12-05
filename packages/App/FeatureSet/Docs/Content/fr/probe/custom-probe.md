@@ -144,6 +144,8 @@ Les moniteurs que les sondes ne vérifient pas (Manuel, Requête entrante, E-mai
 
 Une sonde exécute la version de l'image à partir de laquelle elle a été lancée : pour la mettre à jour, relancez-la donc à partir d'une image plus récente, avec le même ID et la même clé de sonde. L'image `oneuptime/probe:release` est toujours la version la plus récente.
 
+A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+
 :::tabs
 @tab Docker
 ```bash

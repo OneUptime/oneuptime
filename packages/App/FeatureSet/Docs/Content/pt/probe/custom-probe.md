@@ -144,6 +144,8 @@ Os monitores que as sondas não verificam (Manual, Requisição recebida, E-mail
 
 Uma sonda executa a versão da imagem a partir da qual foi iniciada, então, para atualizá-la, inicie-a de novo a partir de uma imagem mais recente com o mesmo ID e a mesma chave de sonda. A imagem `oneuptime/probe:release` é sempre a versão mais recente.
 
+A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+
 :::tabs
 @tab Docker
 ```bash

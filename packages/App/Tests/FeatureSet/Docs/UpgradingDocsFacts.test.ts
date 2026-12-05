@@ -6,6 +6,10 @@ import {
   readMarkdownHeadings,
 } from "Common/Server/Types/MarkdownHeadings";
 import { INSTALLATION_HEALTH_GUIDES } from "Common/Types/InstallationHealth/InstallationHealth";
+import ReleaseChannelUtil, {
+  ReleaseChannel,
+  STABLE_RELEASE_LABEL,
+} from "Common/Types/UpdateCheck/ReleaseChannel";
 import StateMoveUtil, { StateMoveRecord } from "Common/Utils/StateMove";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
@@ -85,6 +89,32 @@ const releaseNotesScript: {
 } = require(
   path.join(REPO_DIR, "Scripts", "Release", "GenerateReleaseNotes.js"),
 );
+
+// What promotes a release to the stable channel (#12895).
+interface StableCandidate {
+  version: string;
+  publishedAt: Date;
+}
+
+const stableChannelScript: {
+  STABLE_BRANCH: string;
+  STABLE_IMAGE_TAG: string;
+  STABLE_SOAK_DAYS: number;
+  STABLE_LABEL_MARKER: string;
+  hasMustDoList: (guide: string, major: number) => boolean;
+  pickStableRelease: (options: {
+    releases: Array<StableCandidate>;
+    current: string | null;
+    now: Date;
+    guideAt?: (release: StableCandidate) => string | null;
+  }) => { version: string | null; reason: string };
+  labelNotes: (notes: string, date: string) => string;
+} = require(path.join(REPO_DIR, "Scripts", "Release", "StableChannel.js"));
+
+// The branch npm run update follows for an APP_TAG (#12895).
+const updateScript: {
+  channelBranchOf: (appTag: string) => string | null;
+} = require(path.join(REPO_DIR, "Scripts", "Install", "Update.js"));
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
 
 const PLACEHOLDER_SECRET: string = "please-change-this-to-random-value";
@@ -926,6 +956,210 @@ describe("Upgrading: datastore versions, held to the images each install runs (#
   });
 });
 
+/*
+ * Release channels (#12895): what the page says the stable channel is and how
+ * an install follows it, held to the script that picks the release, the
+ * workflow that promotes it once a day, npm run update, the server and the
+ * chart.
+ */
+describe("Upgrading: release channels, held to what promotes and follows them (#12895)", () => {
+  const page: string = englishPage();
+  const HEADING: string = "### Release channels";
+  const DAY_IN_MS: number = 24 * 60 * 60 * 1000;
+  const NOW: Date = new Date("2026-12-04T06:17:00Z");
+
+  const daysAgo: (days: number) => Date = (days: number): Date => {
+    return new Date(NOW.getTime() - days * DAY_IN_MS);
+  };
+
+  const proven: (version: string) => StableCandidate = (
+    version: string,
+  ): StableCandidate => {
+    return { version: version, publishedAt: daysAgo(30) };
+  };
+
+  it("is a section of How to upgrade, at the address the Docker Compose guide links", () => {
+    const lines: Array<string> = page.split("\n");
+
+    expect(
+      lines.filter((line: string): boolean => {
+        return line === HEADING;
+      }),
+    ).toHaveLength(1);
+    expect(
+      lines
+        .slice(0, lines.indexOf(HEADING))
+        .filter((line: string): boolean => {
+          return line.startsWith("## ");
+        })
+        .pop(),
+    ).toBe("## How to upgrade");
+    expect(readPage("en", "installation/docker-compose")).toContain(
+      `[Release channels](/docs/installation/upgrading#${slugifyMarkdownHeading(HEADING.slice(4))})`,
+    );
+  });
+
+  it("names each channel by the APP_TAG npm run update and the update check read for it, and leaves a pinned version where it is", () => {
+    expect(page).toContain(
+      "| `release` | Every release, as soon as it is out. The default. | `APP_TAG=release`, or `enterprise-release` | The newest chart |",
+    );
+    expect(page).toContain(
+      "| `stable` | The newest release that has been out for a week with no fix release. Fewer updates, each one proven. | `APP_TAG=stable`, or `enterprise-stable` | The chart of the newest stable release, with `updateCheck.channel: stable` |",
+    );
+    expect(page).toContain(
+      "`release` stays the newest release, and a pinned version, such as `APP_TAG=18.3.0`, stays where it is.",
+    );
+
+    for (const [appTag, branch, channel] of [
+      ["release", "release", ReleaseChannel.Release],
+      ["enterprise-release", "release", ReleaseChannel.Release],
+      ["stable", "stable", ReleaseChannel.Stable],
+      ["enterprise-stable", "stable", ReleaseChannel.Stable],
+      ["18.3.0", null, ReleaseChannel.Release],
+    ] as Array<[string, string | null, ReleaseChannel]>) {
+      expect({
+        appTag: appTag,
+        branch: updateScript.channelBranchOf(appTag),
+        channel: ReleaseChannelUtil.fromSetting(appTag),
+      }).toEqual({ appTag: appTag, branch: branch, channel: channel });
+    }
+  });
+
+  it("moves stable once a day to the newest release out 7 days with no fix release of its major and minor version", () => {
+    expect(stableChannelScript.STABLE_SOAK_DAYS).toBe(7);
+    expect(source(".github/workflows/stable-channel.yml")).toContain(
+      '- cron: "17 6 * * *"',
+    );
+    expect(page).toContain(
+      "Once a day, the stable channel moves to the newest release that has been out for 7 days with no fix release of its major and minor version.",
+    );
+
+    // 18.1.0 needed 18.1.1, which is not out 7 days; 18.3.0 is 2 days old.
+    const releases: Array<StableCandidate> = [
+      { version: "18.3.0", publishedAt: daysAgo(2) },
+      { version: "18.2.0", publishedAt: daysAgo(8) },
+      { version: "18.1.1", publishedAt: daysAgo(5) },
+      { version: "18.1.0", publishedAt: daysAgo(10) },
+    ];
+
+    expect(
+      stableChannelScript.pickStableRelease({
+        releases: releases,
+        current: "18.0.0",
+        now: NOW,
+      }).version,
+    ).toBe("18.2.0");
+
+    // Once 18.2.0 needs a fix release too, stable stays where it is.
+    expect(
+      stableChannelScript.pickStableRelease({
+        releases: [{ version: "18.2.1", publishedAt: daysAgo(1) }, ...releases],
+        current: "18.0.0",
+        now: NOW,
+      }).version,
+    ).toBeNull();
+  });
+
+  it("never skips a major version, and moves into one only once its notes on this page say what to do for it", () => {
+    const guide: string = readPage("en", PAGE);
+
+    expect(page).toContain(
+      "It never skips a major version, and it moves to a new major version only once that version's notes on this page say what you need to do for it.",
+    );
+    expect(
+      stableChannelScript.pickStableRelease({
+        releases: [proven("19.0.0")],
+        current: "17.5.0",
+        now: NOW,
+      }).version,
+    ).toBeNull();
+    expect(stableChannelScript.hasMustDoList(guide, 18)).toBe(true);
+    expect(
+      stableChannelScript.pickStableRelease({
+        releases: [proven("18.0.0")],
+        current: "17.5.0",
+        now: NOW,
+        guideAt: (): string => {
+          return guide;
+        },
+      }).version,
+    ).toBe("18.0.0");
+    expect(
+      stableChannelScript.pickStableRelease({
+        releases: [proven("18.0.0")],
+        current: "17.5.0",
+        now: NOW,
+        guideAt: (): null => {
+          return null;
+        },
+      }).version,
+    ).toBeNull();
+  });
+
+  it("labels the release's notes, which the update check reads, and moves the stable branch and image tags to it, never release's", () => {
+    const workflow: string = source(".github/workflows/stable-channel.yml");
+
+    expect(page).toContain(
+      "That release's notes on [GitHub](https://github.com/OneUptime/oneuptime/releases) then begin with \"Stable channel\", and the `stable` branch and the images' `stable` and `enterprise-stable` tags point at it.",
+    );
+    expect(stableChannelScript.STABLE_LABEL_MARKER).toBe(STABLE_RELEASE_LABEL);
+    expect(
+      stableChannelScript.labelNotes("## What's new", "2026-12-04"),
+    ).toContain(
+      `${STABLE_RELEASE_LABEL}\n> **Stable channel** since 2026-12-04:`,
+    );
+    expect(workflow).toContain(
+      'node Scripts/Release/StableChannel.js label --notes "$RUNNER_TEMP/notes.md"',
+    );
+
+    expect(stableChannelScript.STABLE_BRANCH).toBe("stable");
+    expect(stableChannelScript.STABLE_IMAGE_TAG).toBe("stable");
+    expect(workflow).toContain('git push origin "${commit}:refs/heads/stable"');
+    expect(workflow).toContain('--tag "oneuptime/${image}:stable"');
+    expect(workflow).toContain('--tag "oneuptime/${image}:enterprise-stable"');
+    expect(workflow).not.toContain("refs/heads/release");
+    expect(workflow).not.toContain(':release"');
+  });
+
+  it("has npm run update move a Docker Compose folder to the stable branch, and stop where stable is older than what runs", () => {
+    const update: string = source("Scripts/Install/Update.js");
+
+    expect(page).toContain(
+      "- On Docker Compose, set `APP_TAG=stable` in `config.env`, then run `npm run update`. It moves this folder to the `stable` branch and follows it from then on, as it follows `release` with `APP_TAG=release`.",
+    );
+    expect(update).toContain(
+      "Moved this checkout from the ${plan.switchFrom} branch to ${plan.branch}, which npm run update follows from now on.",
+    );
+    expect(page).toContain(
+      "When the release that runs is newer than the newest stable release, it stops before it changes anything: set `APP_TAG` to the release that runs until the stable channel passes it.",
+    );
+    expect(update).toContain(
+      "Going back to it would be a rollback, so nothing was updated or restarted, and the checkout is where it was. To stay on ${from.version} until the ${plan.branch} channel passes it, set APP_TAG to it",
+    );
+  });
+
+  it("has Kubernetes follow it with the chart of the stable release, published under the release's version, and updateCheck.channel", () => {
+    const schema: Record<string, unknown> = JSON.parse(
+      source(`${CHART}/values.schema.json`),
+    ) as Record<string, unknown>;
+
+    expect(page).toContain(
+      "- On Kubernetes, upgrade to the chart of the newest stable release, whose version is the release's, with `helm upgrade my-oneuptime oneuptime/oneuptime --version <stable release> -f values.yaml`, and set `updateCheck.channel: stable` in your values file.",
+    );
+    expect(source(".github/workflows/release.yml")).toContain(
+      "oneuptime --version ${{needs.read-version.outputs.major_minor}} --app-version ${{needs.read-version.outputs.major_minor}}",
+    );
+    expect(
+      objectAt(yamlOf(`${CHART}/values.yaml`), "updateCheck"),
+    ).toHaveProperty("channel");
+    expect(
+      objectAt(schema, "properties", "updateCheck", "properties", "channel")[
+        "enum"
+      ],
+    ).toContain("stable");
+  });
+});
+
 describe("Upgrading: rolling back, held to what does it (#12887)", () => {
   const page: string = englishPage();
   const HEADING: string = "### Rolling back";
@@ -1058,8 +1292,13 @@ describe("Upgrading: rolling back, held to what does it (#12887)", () => {
     expect(update).toContain(
       'const PIN_COMMAND = "node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG";',
     );
+    // APP_TAG back at release on the release branch (stable on stable, #12895).
+    expect(update).toContain('const RELEASE_BRANCH = "release";');
     expect(update).toContain(
-      "command = `git checkout ${step.branch} && ${PIN_COMMAND} ${prefix}release && npm run update`;",
+      "step.branch === STABLE_BRANCH ? STABLE_BRANCH : RELEASE_BRANCH;",
+    );
+    expect(update).toContain(
+      "command = `git checkout ${step.branch} && ${PIN_COMMAND} ${prefix}${channel} && npm run update`;",
     );
     expect(page).toContain(
       "```bash\ngit checkout release\nnode ./Scripts/Install/ReplaceValueInConfig.js APP_TAG release\nnpm run update\n```",

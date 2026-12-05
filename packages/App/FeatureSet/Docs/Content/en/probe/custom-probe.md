@@ -144,6 +144,8 @@ Monitors that probes do not check (Manual, Incoming Request, Incoming Email, Ser
 
 A probe runs the release of the image it was started from, so to update it, start it again from a newer image with the same probe ID and key. The `oneuptime/probe:release` image is always the newest release.
 
+A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+
 :::tabs
 @tab Docker
 ```bash

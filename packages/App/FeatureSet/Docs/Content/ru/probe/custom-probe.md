@@ -144,6 +144,8 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 Зонд работает на версии образа, из которого он запущен, поэтому, чтобы обновить его, запустите его заново из более нового образа с тем же ID и ключом зонда. Образ `oneuptime/probe:release` — всегда самая новая версия.
 
+A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+
 :::tabs
 @tab Docker
 ```bash

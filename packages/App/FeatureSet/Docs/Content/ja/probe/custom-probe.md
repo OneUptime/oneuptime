@@ -144,6 +144,8 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 プローブは、起動元のイメージのバージョンで動きます。更新するには、同じプローブ ID とキーで、より新しいイメージからプローブを起動し直します。 `oneuptime/probe:release` イメージは常に最新のバージョンです。
 
+A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+
 :::tabs
 @tab Docker
 ```bash

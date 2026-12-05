@@ -174,6 +174,79 @@ describe("Update and Security Checks, in English", () => {
     );
   });
 
+  // #12895: the stable channel's latest release is the newest one labelled stable.
+  test("on the stable channel, reads the newest stable release from the list, where the page says", () => {
+    const releaseChannel: string = source(
+      "Common/Types/UpdateCheck/ReleaseChannel.ts",
+    );
+
+    // APP_TAG on Docker Compose; updateCheck.channel, else image.tag, on the chart.
+    expect(repositoryFile("docker-compose.base.yml")).toContain(
+      "UPDATE_CHANNEL: ${APP_TAG:-release}",
+    );
+    expect(
+      repositoryFile("HelmChart/Public/oneuptime/templates/_helpers.tpl"),
+    ).toContain(
+      '- name: UPDATE_CHANNEL\n  value: {{ default (toString (default "release" $.Values.image.tag)) (($.Values.updateCheck).channel) | quote }}',
+    );
+    expect(environmentConfig).toContain('process.env["UPDATE_CHANNEL"],');
+    expect(releaseChannel).toContain(
+      "return tag === ReleaseChannel.Stable\n      ? ReleaseChannel.Stable\n      : ReleaseChannel.Release;",
+    );
+
+    // In place of the latest release, each time the check asks for it.
+    expect(job).toContain("await GitHubUpdateCheck.fetchChannelRelease({");
+    expect(client).toContain(
+      "if (data.channel !== ReleaseChannel.Stable) {\n      return this.fetchLatestRelease(data.latestReleaseUrl);\n    }",
+    );
+    expect(client).toContain(
+      "return this.fetchNewestStableRelease(releasesUrl);",
+    );
+    expect(client).toContain(
+      '!ReleaseChannelUtil.isStableRelease(json["body"])',
+    );
+    expect(english).toContain(
+      "On the stable channel, `APP_TAG=stable` with Docker Compose or `updateCheck.channel: stable` with Kubernetes, the check reads the list of releases for the latest release instead, every time: the newest release whose notes say it is a stable release.",
+    );
+
+    // A mirror with no list fails the check as an answer that is not GitHub's.
+    expect(client).toContain(
+      "if (!releasesUrl) {\n      return failed(\n        UpdateCheckFailure.MalformedResponse,",
+    );
+    expect(
+      source(
+        "App/FeatureSet/AdminDashboard/src/Components/SecurityAdvisories/SecurityAdvisoryNotice.tsx",
+      ),
+    ).toContain(
+      '"The check on {{date}} got an answer that is not GitHub\'s, so this is what an earlier check found."',
+    );
+    expect(english).toContain(
+      "On the stable channel, the check finds the newest stable release in that list: a mirror with no list has no stable release to offer, and the Admin Dashboard says the answer is not GitHub's.",
+    );
+
+    /*
+     * The pill's tooltip names the channel, with a newer release out, and
+     * the edition label's version card with one out or none.
+     */
+    expect(
+      source("Common/UI/Components/UpdateStatus/UpdateStatusPill.tsx"),
+    ).toContain(
+      '"Version {{latest}} is the newest stable release. This installation runs {{current}}, and follows the stable channel."',
+    );
+    const editionLabel: string = source(
+      "Common/UI/Components/EditionLabel/EditionLabel.tsx",
+    );
+    expect(editionLabel).toContain(
+      "updateStatus?.channel === ReleaseChannel.Stable;",
+    );
+    expect(editionLabel).toContain(
+      '"Follows the stable channel: releases that have been out for a week with no fix release."',
+    );
+    expect(english).toContain(
+      "  - On the stable channel, the newer release is the newest stable release. The pill's tooltip says the installation follows the stable channel, and the edition label says so too, with or without a newer release.",
+    );
+  });
+
   test("says when OneUptime Health warns of a newer release, as its finding does", () => {
     const finding: string = source(
       "Common/Types/InstallationHealth/UpdateAvailableHealth.ts",

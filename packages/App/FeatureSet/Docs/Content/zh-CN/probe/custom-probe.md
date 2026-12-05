@@ -144,6 +144,8 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 探测器运行的是启动它的镜像的版本，因此要更新它，请使用同一个探测器 ID 和密钥，从更新的镜像重新启动它。`oneuptime/probe:release` 镜像始终是最新版本。
 
+A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+
 :::tabs
 @tab Docker
 ```bash

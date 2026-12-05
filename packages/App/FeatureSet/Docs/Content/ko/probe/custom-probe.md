@@ -144,6 +144,8 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 프로브는 시작할 때 사용한 이미지의 버전으로 실행됩니다. 업데이트하려면 같은 프로브 ID와 키로 더 새로운 이미지에서 프로브를 다시 시작하세요. `oneuptime/probe:release` 이미지는 항상 최신 버전입니다.
 
+A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+
 :::tabs
 @tab Docker
 ```bash

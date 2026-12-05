@@ -144,6 +144,8 @@ Monitore, die Sonden nicht prüfen (Manuell, Eingehende Anfrage, Eingehende E-Ma
 
 Eine Sonde läuft mit der Version des Images, aus dem sie gestartet wurde. Um sie zu aktualisieren, starten Sie sie deshalb mit derselben Sonden-ID und demselben Schlüssel aus einem neueren Image neu. Das Image `oneuptime/probe:release` ist immer die neueste Version.
 
+A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+
 :::tabs
 @tab Docker
 ```bash

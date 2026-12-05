@@ -144,6 +144,8 @@ Monitorer som sonder ikke sjekker (Manuell, Innkommende forespørsel, Innkommend
 
 En sonde kjører versjonen av imaget den ble startet fra, så for å oppdatere den starter du den på nytt fra et nyere image med samme sonde-ID og nøkkel. Imaget `oneuptime/probe:release` er alltid den nyeste versjonen.
 
+A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+
 :::tabs
 @tab Docker
 ```bash

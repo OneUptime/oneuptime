@@ -144,6 +144,8 @@ Monitors die sondes niet controleren (Handmatig, Inkomend verzoek, Inkomende e-m
 
 Een sonde draait de versie van de image waarmee hij is gestart, dus om hem bij te werken, start u hem opnieuw vanaf een nieuwere image met dezelfde sonde-ID en sleutel. De image `oneuptime/probe:release` is altijd de nieuwste versie.
 
+A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+
 :::tabs
 @tab Docker
 ```bash

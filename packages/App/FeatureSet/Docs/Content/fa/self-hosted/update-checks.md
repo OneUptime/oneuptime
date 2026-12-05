@@ -22,6 +22,8 @@ The worker sends these requests to GitHub's API (`api.github.com`), without a to
 
 GitHub lists the releases newest first, 100 to a page, and the check reads the list until it reaches the version you run, at most 1,000 releases. Which releases lie between yours and the latest, and what their release notes list, is worked out on your server too.
 
+On the stable channel, `APP_TAG=stable` with Docker Compose or `updateCheck.channel: stable` with Kubernetes, the check reads the list of releases for the latest release instead, every time: the newest release whose notes say it is a stable release. See [Upgrading](/docs/installation/upgrading) for the channels.
+
 این بررسی هنگام راه‌اندازی worker اجرا می‌شود و پس از آن روزی یک بار. حداکثر هر ۱۲ ساعت یک بار دوباره از GitHub می‌پرسد، و پس از درخواستی که ناموفق بوده، حداکثر ساعتی یک بار.
 
 ## آنچه می‌بینید
@@ -31,6 +33,7 @@ GitHub lists the releases newest first, 100 to a page, and the check reads the l
 - وقتی نسخهٔ تازه‌تری منتشر شود، **به‌روزرسانی در دسترس است** به پانویس Dashboard و داشبورد مدیریت افزوده می‌شود. این برچسب راهنمای ارتقا را باز می‌کند.
   - When the releases between the version you run and the newer one list breaking changes, the pill's tooltip says how many, and the edition label lists each one, newest release first, as its release notes title it. Minor releases carry breaking changes too, and each title says what to do.
   - OneUptime Health in the Admin Dashboard names the newer release and those breaking changes. It warns while there are any, while an advisory affects your version, while it cannot tell what lies in between, or once a newer release has been out for more than 30 days. Otherwise it notes the release, without a warning.
+  - On the stable channel, the newer release is the newest stable release. The pill's tooltip says the installation follows the stable channel, and the edition label says so too, with or without a newer release.
 - اگر یک اطلاعیهٔ امنیتی منتشرشده بر نسخه‌ای که اجرا می‌کنید اثر بگذارد، به‌جای آن **به‌روزرسانی امنیتی** با رنگ قرمز همان‌جا نشان داده می‌شود.
 - سپس صفحهٔ نخست داشبورد مدیریت همهٔ اطلاعیه‌ها را فهرست می‌کند: شدت هر کدام، نسخه‌هایی که بر آن‌ها اثر می‌گذارد، نسخه‌ای که آن را برطرف می‌کند، و پیوندی به آن در GitHub. همچنین می‌گوید این بررسی آخرین بار کی اطلاعیه‌ها را خوانده است، و اگر آخرین بررسی ناموفق بوده، چرا.
 - مدیران اصلی شما و ایمیل اعلان مدیریت (**تنظیمات** > **ایمیل‌ها** در داشبورد مدیریت) دربارهٔ هر اطلاعیه‌ای که بر نسخهٔ شما اثر می‌گذارد یک ایمیل دریافت می‌کنند، و هرگز ایمیل دومی دریافت نمی‌کنند.
@@ -62,6 +65,8 @@ DISABLE_UPDATE_CHECK=true
 | `updateCheck.securityAdvisoriesUrl` | `SECURITY_ADVISORIES_CHECK_URL` | `https://api.github.com/repos/OneUptime/oneuptime/security-advisories` |
 
 The check reads the list of releases at the latest release's address without its `/latest`. A mirror whose address does not end in `/releases/latest` has no list to read: nothing then names the breaking changes in between, and OneUptime Health warns of each newer release, as it cannot tell which ones are routine.
+
+On the stable channel, the check finds the newest stable release in that list: a mirror with no list has no stable release to offer, and the Admin Dashboard says the answer is not GitHub's.
 
 ## وقتی GitHub در دسترس نیست
 

@@ -144,6 +144,8 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 प्रोब उसी इमेज का संस्करण चलाता है जिससे उसे शुरू किया गया था, इसलिए उसे अपडेट करने के लिए उसी प्रोब ID और कुंजी के साथ उसे किसी नई इमेज से फिर से शुरू करें। `oneuptime/probe:release` इमेज में हमेशा सबसे नया संस्करण होता है।
 
+A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+
 :::tabs
 @tab Docker
 ```bash

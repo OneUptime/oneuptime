@@ -22,6 +22,8 @@ The worker sends these requests to GitHub's API (`api.github.com`), without a to
 
 GitHub lists the releases newest first, 100 to a page, and the check reads the list until it reaches the version you run, at most 1,000 releases. Which releases lie between yours and the latest, and what their release notes list, is worked out on your server too.
 
+On the stable channel, `APP_TAG=stable` with Docker Compose or `updateCheck.channel: stable` with Kubernetes, the check reads the list of releases for the latest release instead, every time: the newest release whose notes say it is a stable release. See [Upgrading](/docs/installation/upgrading) for the channels.
+
 檢查會在 worker 啟動時執行，之後每天執行一次。它最多每 12 小時向 GitHub 詢問一次；請求失敗後，最多每小時詢問一次。
 
 ## 你會看到什麼
@@ -31,6 +33,7 @@ GitHub lists the releases newest first, 100 to a page, and the check reads the l
 - 有較新的版本時，Dashboard 和管理員儀表板的頁尾會出現 **有可用的更新**。它會開啟升級指南。
   - When the releases between the version you run and the newer one list breaking changes, the pill's tooltip says how many, and the edition label lists each one, newest release first, as its release notes title it. Minor releases carry breaking changes too, and each title says what to do.
   - OneUptime Health in the Admin Dashboard names the newer release and those breaking changes. It warns while there are any, while an advisory affects your version, while it cannot tell what lies in between, or once a newer release has been out for more than 30 days. Otherwise it notes the release, without a warning.
+  - On the stable channel, the newer release is the newest stable release. The pill's tooltip says the installation follows the stable channel, and the edition label says so too, with or without a newer release.
 - 如果某則已發布的安全性公告影響你正在執行的版本，那裡會改為出現紅色的 **安全性更新**。
 - 接著，管理員儀表板的首頁會列出每則公告：它的嚴重程度、它影響的版本、修正它的版本，以及它在 GitHub 上的連結。首頁也會說明檢查上次讀取公告的時間，以及最近一次檢查失敗的原因（如果有失敗的話）。
 - 你的主管理員和管理員通知電子郵件（管理員儀表板中的 **設定** > **電子郵件**）會就每則影響你的版本的公告收到一封電子郵件，而且絕不會收到第二封。
@@ -62,6 +65,8 @@ DISABLE_UPDATE_CHECK=true
 | `updateCheck.securityAdvisoriesUrl` | `SECURITY_ADVISORIES_CHECK_URL` | `https://api.github.com/repos/OneUptime/oneuptime/security-advisories` |
 
 The check reads the list of releases at the latest release's address without its `/latest`. A mirror whose address does not end in `/releases/latest` has no list to read: nothing then names the breaking changes in between, and OneUptime Health warns of each newer release, as it cannot tell which ones are routine.
+
+On the stable channel, the check finds the newest stable release in that list: a mirror with no list has no stable release to offer, and the Admin Dashboard says the answer is not GitHub's.
 
 ## 無法連線到 GitHub 時
 

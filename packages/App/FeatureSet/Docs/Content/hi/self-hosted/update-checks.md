@@ -22,6 +22,8 @@ The worker sends these requests to GitHub's API (`api.github.com`), without a to
 
 GitHub lists the releases newest first, 100 to a page, and the check reads the list until it reaches the version you run, at most 1,000 releases. Which releases lie between yours and the latest, and what their release notes list, is worked out on your server too.
 
+On the stable channel, `APP_TAG=stable` with Docker Compose or `updateCheck.channel: stable` with Kubernetes, the check reads the list of releases for the latest release instead, every time: the newest release whose notes say it is a stable release. See [Upgrading](/docs/installation/upgrading) for the channels.
+
 जाँच worker के शुरू होने पर चलती है, और उसके बाद दिन में एक बार। यह GitHub से दोबारा ज़्यादा से ज़्यादा हर 12 घंटे में एक बार पूछती है, और किसी अनुरोध के विफल होने के बाद ज़्यादा से ज़्यादा घंटे में एक बार।
 
 ## आपको क्या दिखता है
@@ -31,6 +33,7 @@ GitHub lists the releases newest first, 100 to a page, and the check reads the l
 - नई रिलीज़ आने पर Dashboard और एडमिन डैशबोर्ड के फ़ुटर में **अपडेट उपलब्ध** जुड़ जाता है। यह अपग्रेड गाइड खोलता है।
   - When the releases between the version you run and the newer one list breaking changes, the pill's tooltip says how many, and the edition label lists each one, newest release first, as its release notes title it. Minor releases carry breaking changes too, and each title says what to do.
   - OneUptime Health in the Admin Dashboard names the newer release and those breaking changes. It warns while there are any, while an advisory affects your version, while it cannot tell what lies in between, or once a newer release has been out for more than 30 days. Otherwise it notes the release, without a warning.
+  - On the stable channel, the newer release is the newest stable release. The pill's tooltip says the installation follows the stable channel, and the edition label says so too, with or without a newer release.
 - अगर कोई प्रकाशित सुरक्षा एडवाइज़री आपके चलाए जा रहे संस्करण को प्रभावित करती है, तो वहाँ इसकी जगह लाल रंग में **सुरक्षा अपडेट** दिखता है।
 - इसके बाद एडमिन डैशबोर्ड का पहला पेज हर एडवाइज़री की सूची दिखाता है: उसकी गंभीरता, वे संस्करण जिन्हें वह प्रभावित करती है, उसे ठीक करने वाली रिलीज़, और GitHub पर उसका लिंक। यह यह भी बताता है कि जाँच ने आख़िरी बार एडवाइज़री कब पढ़ीं, और अगर आख़िरी जाँच विफल रही, तो क्यों।
 - आपके मास्टर एडमिन और एडमिन सूचना ईमेल (एडमिन डैशबोर्ड में **सेटिंग्स** > **ईमेल**) को आपके संस्करण को प्रभावित करने वाली हर एडवाइज़री के बारे में एक ईमेल मिलता है, और दूसरा कभी नहीं।
@@ -62,6 +65,8 @@ DISABLE_UPDATE_CHECK=true
 | `updateCheck.securityAdvisoriesUrl` | `SECURITY_ADVISORIES_CHECK_URL` | `https://api.github.com/repos/OneUptime/oneuptime/security-advisories` |
 
 The check reads the list of releases at the latest release's address without its `/latest`. A mirror whose address does not end in `/releases/latest` has no list to read: nothing then names the breaking changes in between, and OneUptime Health warns of each newer release, as it cannot tell which ones are routine.
+
+On the stable channel, the check finds the newest stable release in that list: a mirror with no list has no stable release to offer, and the Admin Dashboard says the answer is not GitHub's.
 
 ## जब GitHub तक नहीं पहुँचा जा सकता
 

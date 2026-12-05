@@ -22,6 +22,8 @@ Non contengono nulla sulla tua installazione: né la versione che esegui, né il
 
 GitHub lists the releases newest first, 100 to a page, and the check reads the list until it reaches the version you run, at most 1,000 releases. Which releases lie between yours and the latest, and what their release notes list, is worked out on your server too.
 
+On the stable channel, `APP_TAG=stable` with Docker Compose or `updateCheck.channel: stable` with Kubernetes, the check reads the list of releases for the latest release instead, every time: the newest release whose notes say it is a stable release. See [Upgrading](/docs/installation/upgrading) for the channels.
+
 Il controllo viene eseguito all'avvio del worker e poi una volta al giorno. Torna a interrogare GitHub al massimo ogni 12 ore, e al massimo una volta all'ora dopo una richiesta non riuscita.
 
 ## Cosa vedi
@@ -31,6 +33,7 @@ Vengono informati solo gli amministratori principali. Sono loro a poter aggiorna
 - Una versione più recente aggiunge **Aggiornamento disponibile** al piè di pagina della Dashboard e dell'Admin Dashboard. Un clic apre la guida all'aggiornamento.
   - When the releases between the version you run and the newer one list breaking changes, the pill's tooltip says how many, and the edition label lists each one, newest release first, as its release notes title it. Minor releases carry breaking changes too, and each title says what to do.
   - OneUptime Health in the Admin Dashboard names the newer release and those breaking changes. It warns while there are any, while an advisory affects your version, while it cannot tell what lies in between, or once a newer release has been out for more than 30 days. Otherwise it notes the release, without a warning.
+  - On the stable channel, the newer release is the newest stable release. The pill's tooltip says the installation follows the stable channel, and the edition label says so too, with or without a newer release.
 - Un avviso di sicurezza pubblicato che riguarda la versione che esegui aggiunge lì, al suo posto, **Aggiornamento di sicurezza**, in rosso.
 - La prima pagina dell'Admin Dashboard elenca allora ogni avviso: la sua gravità, le versioni che riguarda, la release che lo corregge e un link all'avviso su GitHub. Indica anche quando il controllo ha letto gli avvisi l'ultima volta e, se l'ultimo controllo non è riuscito, perché.
 - I tuoi amministratori principali e l'E-mail di notifica admin (**Impostazioni** > **E-mail** nell'Admin Dashboard) ricevono un'email per ogni avviso che riguarda la tua versione, e mai una seconda.
@@ -62,6 +65,8 @@ Per controllare invece un mirror all'interno della tua rete, punta il controllo 
 | `updateCheck.securityAdvisoriesUrl` | `SECURITY_ADVISORIES_CHECK_URL` | `https://api.github.com/repos/OneUptime/oneuptime/security-advisories` |
 
 The check reads the list of releases at the latest release's address without its `/latest`. A mirror whose address does not end in `/releases/latest` has no list to read: nothing then names the breaking changes in between, and OneUptime Health warns of each newer release, as it cannot tell which ones are routine.
+
+On the stable channel, the check finds the newest stable release in that list: a mirror with no list has no stable release to offer, and the Admin Dashboard says the answer is not GitHub's.
 
 ## Quando GitHub non è raggiungibile
 
