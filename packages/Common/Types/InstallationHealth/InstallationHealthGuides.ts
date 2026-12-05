@@ -35,6 +35,7 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   postgresTransactionIdAge: string;
   postgresReadReplica: string;
   postgresSessionSettings: string;
+  postgresTlsCertificate: string;
   valkeyEvictionPolicy: string;
   valkeyMemory: string;
   valkeyEvictions: string;
@@ -74,6 +75,8 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   postgresTransactionIdAge: sectionOf("postgresql-transaction-id-age"),
   postgresReadReplica: sectionOf("postgresql-read-replica"),
   postgresSessionSettings: sectionOf("postgresql-session-settings"),
+  // PostgreSQL reached over TLS without checking its certificate (#12856).
+  postgresTlsCertificate: sectionOf("postgresql-tls-certificate"),
   valkeyEvictionPolicy: sectionOf("valkey-eviction-policy"),
   valkeyMemory: sectionOf("valkey-memory"),
   valkeyEvictions: sectionOf("valkey-key-evictions"),

@@ -5,7 +5,7 @@ OneUptime checks itself every 5 minutes: its databases, its background jobs, its
 :::cards
 - [Before you start](#before-you-start): Where the findings are listed, and the commands this page uses.
 - [Datastores that do not answer](#datastores-that-do-not-answer): PostgreSQL, ClickHouse and Valkey.
-- [PostgreSQL health](#postgresql-health): Connections, lock waits, transaction ID age, the read replica and a pooler.
+- [PostgreSQL health](#postgresql-health): Connections, lock waits, transaction ID age, the read replica, a pooler and PostgreSQL's TLS certificate.
 - [Valkey health](#valkey-health): Its eviction policy, memory, connections and saving to disk.
 - [ClickHouse health](#clickhouse-health): Refused inserts, mutations, parts, its disk and its schema.
 - [Telemetry and clocks](#telemetry-and-clocks): Refused telemetry, and clocks that disagree.
@@ -13,7 +13,7 @@ OneUptime checks itself every 5 minutes: its databases, its background jobs, its
 - [Address and certificates](#address-and-certificates): Visitor addresses, live updates, TLS and custom domains' certificates.
 - [Settings, license and messaging](#settings-license-and-messaging): Environment variables, startup migrations, master admins' two-factor authentication, the Enterprise license, messaging and custom channels, and Slack and Microsoft Teams.
 - [Checks that could not run](#checks-that-could-not-run): When OneUptime could not read what it checks.
-- [Findings with a guide of their own](#findings-with-a-guide-of-their-own): Migrations and upgrades, background and scheduled jobs, processes and releases, ClickHouse's refused inserts and retention, the secrets, the heartbeat, the network and updates.
+- [Findings with a guide of their own](#findings-with-a-guide-of-their-own): Migrations and upgrades, background and scheduled jobs, processes and releases, ClickHouse's refused inserts and retention, the secrets, the heartbeat, the network, Twilio's callbacks and updates.
 :::
 
 ## Before you start
@@ -256,6 +256,37 @@ echo "ALTER DATABASE \"<database>\" SET lock_timeout = '3s'; ALTER DATABASE \"<d
 ```
 
 For an external PostgreSQL, run the same statements with your own client.
+:::
+
+### PostgreSQL TLS certificate
+
+OneUptime connects to PostgreSQL over TLS without checking PostgreSQL's certificate. The connection is encrypted, but whoever can get between them can pose as the database and read what OneUptime sends it. Once it checks the certificate, OneUptime connects only when the CA you give, or with none a public CA, signed it for the host it connects to.
+
+:::tabs
+@tab Docker Compose
+See what `config.env` asks for:
+
+```bash
+grep -E '^DATABASE_SSL_(ENABLED|REJECT_UNAUTHORIZED|CA)=' config.env
+```
+
+Set `DATABASE_SSL_REJECT_UNAUTHORIZED=true`, put the CA that signed PostgreSQL's certificate in `DATABASE_SSL_CA` unless a public CA did, and run `npm start`. When the certificate does not pass, OneUptime does not connect, and the app's log says why:
+
+```bash
+npm run logs --services=app | grep "TLS verification of PostgreSQL"
+```
+@tab Kubernetes
+See what the app gets from your values:
+
+```bash
+kubectl get deploy my-oneuptime-app -o yaml | grep -A 1 DATABASE_SSL_REJECT_UNAUTHORIZED
+```
+
+Set `externalPostgres.ssl.verify: true`, with the CA that signed PostgreSQL's certificate in `externalPostgres.ssl.ca` unless a public CA did, and run `helm upgrade`. When the certificate does not pass, OneUptime does not connect, and the app and the migrate Job log why:
+
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of PostgreSQL"
+```
 :::
 
 ## Valkey health
@@ -901,6 +932,8 @@ These findings link to the guide that covers them, for Docker Compose and Kubern
 | Cluster key | [ONEUPTIME_SECRET](/docs/self-hosted/secrets#oneuptime_secret) |
 | Datastore passwords | [Datastore passwords](/docs/self-hosted/secrets#datastore-passwords) |
 | Incoming email | [Configure OneUptime](/docs/self-hosted/sendgrid-inbound-email#configurer-oneuptime) |
+| Twilio callbacks refused | [Configure network access](/docs/self-hosted/twilio-integration#3-configurer-laccès-réseau) |
+| Twilio callbacks that do not reach this server | [Publish callbacks from a private deployment](/docs/self-hosted/twilio-integration#publier-les-callbacks-depuis-un-déploiement-privé) |
 | Helm chart, on Kubernetes | [What the chart warns about](/docs/installation/kubernetes) |
 | Telemetry writes | [Settings whose default changed](/docs/installation/upgrading#settings-whose-default-changed) |
 | Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading) |

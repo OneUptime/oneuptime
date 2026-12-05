@@ -393,6 +393,43 @@ describe("what the export carries", () => {
     );
   });
 
+  /*
+   * TLS with no CA, and whether PostgreSQL's certificate is checked, are the
+   * chart's own values (#12856): not extraEnv, which would give the pods
+   * DATABASE_SSL_REJECT_UNAUTHORIZED beside the chart's.
+   */
+  test("TLS to a PostgreSQL and a Valkey of your own goes to the chart's TLS values, the certificate check too", () => {
+    const result = exportHelmValues(
+      installedConfig({
+        DATABASE_HOST: "db.example.com",
+        DATABASE_SSL_ENABLED: "true",
+        DATABASE_SSL_REJECT_UNAUTHORIZED: "true",
+        VALKEY_HOST: "cache.example.com",
+        VALKEY_TLS_ENABLED: "true",
+      }),
+      TEMPLATE,
+    );
+
+    expect(result.values.externalPostgres.ssl).toEqual({
+      verify: true,
+      enabled: true,
+    });
+    expect(result.values.externalValkey.tls).toEqual({ enabled: true });
+    expect(result.values.extraEnv).toBeUndefined();
+
+    // Valkey's older name, where the new one is empty.
+    const older = exportHelmValues(
+      installedConfig({
+        VALKEY_HOST: "cache.example.com",
+        REDIS_TLS_ENABLED: "true",
+      }),
+      TEMPLATE,
+    );
+
+    expect(older.values.externalValkey.tls).toEqual({ enabled: true });
+    expect(reasonFor(older, "REDIS_TLS_ENABLED")).toBeUndefined();
+  });
+
   test("the scale overlay's PgBouncer turns on the chart's, in front of the database behind it", () => {
     const own = exportHelmValues(
       installedConfig({ DATABASE_HOST: "pgbouncer", DATABASE_PORT: "6432" }),

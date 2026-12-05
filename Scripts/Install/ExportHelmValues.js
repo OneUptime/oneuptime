@@ -538,7 +538,15 @@ const SETTINGS = {
     path: "pgbouncer.queryWaitTimeoutSeconds",
     as: asInteger,
   },
-  DATABASE_SSL_REJECT_UNAUTHORIZED: { extraEnv: true },
+  /*
+   * The chart sets it from externalPostgres.ssl.verify (#12856): in extraEnv
+   * the pods would have it twice, and the chart's own could say otherwise.
+   */
+  DATABASE_SSL_REJECT_UNAUTHORIZED: {
+    store: "postgres",
+    bundled: { reason: FOR_EXTERNAL },
+    external: { path: "externalPostgres.ssl.verify", as: asBoolean },
+  },
   DATABASE_SSL_CA: {
     store: "postgres",
     bundled: { reason: FOR_EXTERNAL },
@@ -562,6 +570,12 @@ const SETTINGS = {
       path: "externalPostgres.ssl.cert",
       also: { "externalPostgres.ssl.enabled": true },
     },
+  },
+  // TLS with no CA, certificate or key (#12856).
+  DATABASE_SSL_ENABLED: {
+    store: "postgres",
+    bundled: { reason: FOR_EXTERNAL },
+    external: { path: "externalPostgres.ssl.enabled", as: asBoolean },
   },
   VALKEY_HOST: {
     store: "valkey",
@@ -611,6 +625,13 @@ const SETTINGS = {
     fallback: ["REDIS_TLS_SENTINEL_MODE"],
     bundled: { reason: OWN_VALKEY },
     external: { path: "externalValkey.tls.sentinelMode", as: asBoolean },
+  },
+  // TLS with no CA, certificate or key (#12856).
+  VALKEY_TLS_ENABLED: {
+    store: "valkey",
+    fallback: ["REDIS_TLS_ENABLED"],
+    bundled: { reason: OWN_VALKEY },
+    external: { path: "externalValkey.tls.enabled", as: asBoolean },
   },
   SERVER_APP_HOSTNAME: { reason: COMPOSE_WIRING },
   APP_PORT: { reason: COMPOSE_WIRING },
@@ -1324,6 +1345,7 @@ const ALIASES = [
   "REDIS_TLS_CERT",
   "REDIS_TLS_KEY",
   "REDIS_TLS_SENTINEL_MODE",
+  "REDIS_TLS_ENABLED",
 ];
 
 // The hosts that are the PostgreSQL, ClickHouse and Valkey Docker Compose runs.

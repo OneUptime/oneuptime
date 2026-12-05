@@ -126,6 +126,7 @@ import ServerSetupChecklistUtil, {
   ServerSetupFacts,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { SERVER_SETUP_BROWSER_PUSH_WORDS } from "../../../Types/ServerSetup/ServerSetupBrowserPushWords";
+import { SERVER_SETUP_CREDENTIALS_WORDS } from "../../../Types/ServerSetup/ServerSetupCredentialsWords";
 import {
   MASTER_ADMIN_TWO_FACTOR_PROFILE_PATH,
   SERVER_SETUP_MASTER_ADMINS_WITHOUT_TWO_FACTOR_WORDS,
@@ -1726,6 +1727,158 @@ describe("the push row, while the server's pushes fail", () => {
 });
 
 /*
+ * #12949: when the server last checked a channel's credentials, without
+ * sending, under its row - taken, or why the check could not tell - and a
+ * refusal as the row's status, with when it was checked and what the
+ * provider said.
+ */
+describe("the credentials, checked without sending", () => {
+  const CHECKED: string = "2026-11-11T07:00:00.000Z";
+  const TWILIO_REFUSED: string =
+    "Twilio error 20003: Twilio did not accept the account's credentials.";
+
+  test("SMS and calls refused when checked: failing, when, and what Twilio said - once", () => {
+    const refused: Partial<ServerChannelStatus> = {
+      lastFailure: TWILIO_REFUSED,
+      credentialsCheckedAt: CHECKED,
+      isCredentialsRefused: true,
+    };
+    const sms: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          sms: channel(
+            ServerSendingChannel.SMS,
+            ServerSendingState.Failing,
+            refused,
+          ),
+          call: channel(
+            ServerSendingChannel.Call,
+            ServerSendingState.Failing,
+            refused,
+          ),
+        }),
+      ),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(sms.isFailing).toBe(true);
+    expect(words(sms.status)).toBe(
+      `Failing: Twilio refused this server's credentials when they were checked on [${CHECKED}].`,
+    );
+    expect(sms.checked.map(words)).toEqual([`Twilio said: ${TWILIO_REFUSED}`]);
+  });
+
+  test("email taken when checked, nothing sent yet: still to test, and when the credentials were taken", () => {
+    const email: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          email: channel(
+            ServerSendingChannel.Email,
+            ServerSendingState.Untested,
+            { credentialsCheckedAt: CHECKED },
+          ),
+        }),
+      ),
+      ServerSetupCheckId.Email,
+    );
+
+    expect(email.isFailing).toBe(false);
+    expect(email.isFinished).toBe(false);
+    expect(email.checked.map(words)).toEqual([
+      `smtp.example.com took this server's credentials when they were last checked, on [${CHECKED}].`,
+    ]);
+  });
+
+  test("SMS and calls through one Twilio account, checked together: said once", () => {
+    const sms: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          sms: channel(ServerSendingChannel.SMS, ServerSendingState.Working, {
+            credentialsCheckedAt: CHECKED,
+          }),
+          call: channel(ServerSendingChannel.Call, ServerSendingState.Working, {
+            credentialsCheckedAt: CHECKED,
+          }),
+        }),
+      ),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(
+      sms.checked.map(words).filter((line: string) => {
+        return line.includes("took this server's credentials");
+      }),
+    ).toEqual([
+      `Twilio took this server's credentials when they were last checked, on [${CHECKED}].`,
+    ]);
+  });
+
+  test("a check that could not tell says why, and the row stays as its sends say", () => {
+    const REASON: string =
+      "Twilio did not answer within 20 seconds. Run the Network check on Admin Health to see whether this server can reach it.";
+    const sms: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          sms: channel(ServerSendingChannel.SMS, ServerSendingState.Working, {
+            credentialsCheckedAt: CHECKED,
+            credentialsUnchecked: REASON,
+          }),
+        }),
+      ),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(sms.isFailing).toBe(false);
+    expect(sms.checked.map(words)).toContain(
+      `OneUptime could not check this server's credentials on [${CHECKED}]: ${REASON}`,
+    );
+  });
+
+  test("a channel that is not set up, or never checked, says nothing of a check", () => {
+    const rows: Array<ServerSetupRow> = rowsFor(
+      answerFor({
+        email: channel(
+          ServerSendingChannel.Email,
+          ServerSendingState.Working,
+          {},
+        ),
+      }),
+    );
+
+    for (const target of rows) {
+      expect(
+        target.checked.map(words).filter((line: string) => {
+          return line.includes("credentials");
+        }),
+      ).toEqual([]);
+    }
+  });
+
+  test("on the page, in the reader's words", async () => {
+    const checklist: HTMLElement = await renderIn(
+      "en",
+      answerFor({
+        sms: channel(ServerSendingChannel.SMS, ServerSendingState.Failing, {
+          lastFailure: TWILIO_REFUSED,
+          credentialsCheckedAt: CHECKED,
+          isCredentialsRefused: true,
+        }),
+      }),
+    );
+
+    const text: string = (checklist.textContent || "").replace(
+      /[\u2066-\u2069]/g,
+      "",
+    );
+
+    expect(text).toContain(
+      "Failing: Twilio refused this server's credentials when they were checked on ",
+    );
+    expect(text).toContain(`Twilio said: ${TWILIO_REFUSED}`);
+  });
+});
+
+/*
  * #12944: the Slack and Microsoft Teams row says, under it, what is wrong
  * with each app the server runs with - in OneUptime Health's words - when
  * each last worked, or why it is not checked yet, and offers each app's own
@@ -2046,6 +2199,7 @@ const ALL_WORDS: Array<string> = Array.from(
     ...Object.values(SERVER_SETUP_CHECKED_WORDS),
     // Who has two-factor authentication off (#12782).
     SERVER_SETUP_MASTER_ADMINS_WITHOUT_TWO_FACTOR_WORDS,
+    ...Object.values(SERVER_SETUP_CREDENTIALS_WORDS),
     SERVER_SETUP_COPY.title,
     SERVER_SETUP_COPY.description,
     SERVER_SETUP_COPY.allDone,

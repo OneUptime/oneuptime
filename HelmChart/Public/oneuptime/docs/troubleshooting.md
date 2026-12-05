@@ -359,6 +359,12 @@ crashed database's volume is from its node (`nodes/proxy`: get). Without
 them it says so in a line and goes on; they are not counted under COULD NOT
 CHECK.
 
+StorageClasses are the cluster's too. The script lists them
+(`storageclasses`: list) only for a claim that is Pending and names no class,
+to say whether the cluster has the default class the claim waits for.
+Without that it says so in a line, and the claim's finding gives the usual
+causes.
+
 `helm list`, which the chart line asks, reads the release from its Secrets,
 and this Role does not let anyone list Secrets. Without that, the line says
 why the chart is not known, and nothing is counted under COULD NOT CHECK.

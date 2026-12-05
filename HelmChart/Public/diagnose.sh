@@ -2260,6 +2260,59 @@ volume_from_kubelet() {
   KUBELET_VOLUME="$volumes (from the kubelet of $node: df could not run in $pod)"
 }
 
+# A claim that names no StorageClass takes the cluster's default one, and
+# with no class the default it never binds (#12866). claim_waits_for_default
+# says whether the claim $1 is one of those, and the cluster's classes, read
+# once, give CLASS_WAIT_WHY and CLASS_WAIT_FIX for its finding. A claim of
+# the empty class ("", which a storageClass of "-" asks for) binds only to a
+# volume made for it, so it is not one. StorageClasses are the cluster's, so
+# a kubeconfig of one namespace usually may not list them: that is said, not
+# counted as a check that could not run, and the claim gets the finding of
+# any claim that is Pending.
+CLASS_WAIT_READ=""
+CLASS_WAIT_WHY=""
+CLASS_WAIT_FIX=""
+
+read_default_class() {
+  [ -z "$CLASS_WAIT_READ" ] || return 0
+  CLASS_WAIT_READ=yes
+  local classes
+  if ! classes=$(kube get storageclass \
+      -o jsonpath='{range .items[*]}{.metadata.name}|{.metadata.annotations.storageclass\.kubernetes\.io/is-default-class}|{.metadata.annotations.storageclass\.beta\.kubernetes\.io/is-default-class}{"\n"}{end}' \
+      2>"$KUBE_ERR_FILE"); then
+    info "The cluster's StorageClasses were not read: $(kube_error)"
+    return 0
+  fi
+  local name ga beta names="" count=0
+  while IFS='|' read -r name ga beta; do
+    [ -n "$name" ] || continue
+    if [ "$ga" = "true" ] || [ "$beta" = "true" ]; then
+      return 0
+    fi
+    names="${names:+$names, }$name"
+    count=$((count + 1))
+  done <<< "$classes"
+  if [ "$count" -eq 0 ]; then
+    CLASS_WAIT_WHY="and the cluster has none, so nothing makes a volume for it"
+    CLASS_WAIT_FIX="Install a storage provisioner that makes a default StorageClass (your platform's CSI driver; on a single node, local-path-provisioner): Kubernetes gives that class to the claims that wait, and they bind. Or make a PersistentVolume with no class for each claim yourself."
+    return 0
+  fi
+  local pick="<name>"
+  if [ "$count" -eq 1 ]; then
+    pick="$names"
+  fi
+  CLASS_WAIT_WHY="so it waits for the cluster's default one, and none of the cluster's classes ($names) is the default"
+  CLASS_WAIT_FIX="Make one the default, and Kubernetes gives it to the claims that wait: $(kubectl_words) patch storageclass $pick -p '{\"metadata\":{\"annotations\":{\"storageclass.kubernetes.io/is-default-class\":\"true\"}}}'. Or set global.storageClass: $pick in values.yaml and install again: a claim keeps the class it was made with, so after helm uninstall delete the claims that are Pending."
+}
+
+claim_waits_for_default() {
+  case "$(kc get pvc "$1" -o jsonpath='{.spec}' 2>/dev/null)" in
+    *'"storageClassName":'*) return 1 ;;
+  esac
+  read_default_class
+  [ -n "$CLASS_WAIT_WHY" ]
+}
+
 check_storage() {
   section "Storage / PVCs"
   local pvcs
@@ -2282,11 +2335,18 @@ check_storage() {
   echo "$pvcs" | sed 's/^/    /'
 
   # A claim that never bound: the pod that mounts it cannot start.
-  local claims claim claim_phase claim_event
-  claims=$(kc get pvc -o jsonpath='{range .items[*]}{.metadata.name}|{.status.phase}{"\n"}{end}' 2>/dev/null)
-  while IFS='|' read -r claim claim_phase; do
+  local claims claim claim_phase claim_class claim_event
+  claims=$(kc get pvc -o jsonpath='{range .items[*]}{.metadata.name}|{.status.phase}|{.spec.storageClassName}{"\n"}{end}' 2>/dev/null)
+  while IFS='|' read -r claim claim_phase claim_class; do
     [ "$claim_phase" = "Pending" ] || continue
     claim_event=$(latest_event PersistentVolumeClaim "$claim")
+    if [ -z "$claim_class" ] && claim_waits_for_default "$claim"; then
+      crit "PVC $claim is Pending: it names no StorageClass, $CLASS_WAIT_WHY"
+      add_finding "CRIT" "storage" \
+        "PersistentVolumeClaim $claim is Pending, and so is the pod that mounts it: it names no StorageClass, $CLASS_WAIT_WHY" \
+        "$CLASS_WAIT_FIX"
+      continue
+    fi
     crit "PVC $claim is Pending${claim_event:+: $claim_event}"
     add_finding "CRIT" "storage" \
       "PersistentVolumeClaim $claim is Pending${claim_event:+: $claim_event}" \

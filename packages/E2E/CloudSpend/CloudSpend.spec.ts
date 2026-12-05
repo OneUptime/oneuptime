@@ -112,6 +112,8 @@ interface Recorded {
   }>;
   aggregateRequests: Array<{
     modelName: string;
+    // The column summed: the basis shown, in US dollars for a read in them.
+    column: string;
     interval: string | undefined;
     groupBy: Array<string>;
     // A breakdown by a tag's value: the key asked.
@@ -1396,10 +1398,15 @@ test.describe("Costs", () => {
     await expect(gaps.nth(1)).toContainText("eu-shop");
     await expect(gaps.nth(1)).toContainText("Billed in EUR");
 
-    // Every sum asked for is in dollars, of the dollar accounts only.
+    /*
+     * Every sum asked for is in dollars: every cost's dollars on the basis
+     * shown, with no currency to keep to (#12644). eu-shop's cloud gave
+     * none, so it adds nothing - and is left out above.
+     */
     for (const request of (await recorded(page)).aggregateRequests) {
       expect(request.modelName).toBe("CloudCostV1");
-      expect(request.query["currency"]).toBe("USD");
+      expect(request.column).toBe("amortizedCostInUsd");
+      expect(request.query["currency"]).toBeUndefined();
     }
 
     await screenshot(page, "cloud-costs-1280");
@@ -1781,7 +1788,9 @@ test.describe("Costs", () => {
       })
       .pop();
     expect(tagRequest!.groupByAttributeKeys).toEqual(["team"]);
-    expect(tagRequest!.query["currency"]).toBe("USD");
+    // In dollars: every cost's dollars, with no currency to keep to (#12644).
+    expect(tagRequest!.column).toBe("amortizedCostInUsd");
+    expect(tagRequest!.query["currency"]).toBeUndefined();
 
     // Another tag: its values, read again.
     await picker.getByRole("combobox").focus();

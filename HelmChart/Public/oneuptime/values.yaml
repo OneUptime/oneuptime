@@ -3,14 +3,24 @@
 
 global:
   storageClass:
+  # When no class is named for the databases' volumes (storageClass above, or
+  # their own), helm install reads the cluster's StorageClasses, and when none
+  # is the default it says so after installing, with the command that makes
+  # one the default or names it: those volumes would wait for one, Pending.
+  # StorageClasses are the cluster's: with a role limited to one namespace,
+  # Kubernetes refuses the read and helm install fails with
+  # "storageclasses.storage.k8s.io is forbidden". Then name a class above, or
+  # set this to false.
+  storageClassCheck: true
   clusterDomain: &global-cluster-domain cluster.local
   # One registry for every image the chart runs, in place of Docker Hub: set
   # it to the registry you mirror the images into, as an air-gapped install
   # does (registry.example.com, or with a path, registry.example.com/mirror).
   # OneUptime's images then come from <imageRegistry>/<image.repository>/<name>
-  # (image.registry is not used), and the bundled PostgreSQL, ClickHouse,
-  # Valkey, PgBouncer, vLLM and kubectl images from <imageRegistry>/<their
-  # repository>, so keep the names and tags when you mirror. A repository that
+  # (image.registry is not used; the chart's kubectl Jobs run the Runner's),
+  # and the bundled PostgreSQL, ClickHouse, Valkey, PgBouncer and vLLM images
+  # from <imageRegistry>/<their repository>, so keep the names and tags when
+  # you mirror. A repository that
   # already names a registry (ghcr.io/..., or one you wrote yourself) and every
   # entry of image.overrides and global.azure.images are used as written. The
   # operators this chart can install (KEDA, CloudNativePG and the Altinity
@@ -1382,7 +1392,8 @@ clickhouseOperator:
     tolerations: []
     # Advanced: a Kubernetes Affinity merged into the ClickHouse pod template.
     affinity: {}
-    # Optional: override global security contexts just for the ClickHouse pod/container.
+    # Optional: override global security contexts just for the ClickHouse pod/container,
+    # and the bundled Keeper's (keeper, below), whose image runs as the same user.
     podSecurityContext: {}
     containerSecurityContext: {}
     # Grace period (seconds) for ClickHouse pods to finish in-flight merges and
@@ -1849,10 +1860,12 @@ pgbouncer:
   # HelmChart/Docs/Postgres.md ("Statement timeout behind the pooler").
   ignoreStartupParameters: "extra_float_digits,options,statement_timeout,idle_in_transaction_session_timeout,lock_timeout,idle_session_timeout"
   # TLS from pgbouncer to the Postgres backend. When fronting an externalPostgres
-  # with ssl.enabled, this auto-defaults to "require" and verifies against
-  # externalPostgres.ssl.ca (if provided). Override the mode here: disable |
+  # with ssl.enabled, this auto-defaults to "verify-full" when
+  # externalPostgres.ssl.verify is on, checked against externalPostgres.ssl.ca
+  # (if provided), and to "require", which does not check the certificate,
+  # when it is off. Override the mode here: disable |
   # allow | prefer | require | verify-ca | verify-full. Leave blank to
-  # auto-derive (no TLS for in-cluster backends, require for external+ssl).
+  # auto-derive (no TLS for in-cluster backends).
   serverTls:
     sslmode: ""
   service:
@@ -3043,6 +3056,10 @@ probes:
     nodeMaxHeapMb:
     nodeSelector: {}
     podSecurityContext: {}
+    # The service account the probe's pods run as; empty, the namespace's
+    # default. On OpenShift, one with an SCC of its own keeps the probe's root
+    # supervisor (docs/configuration.md, "Pod Security").
+    serviceAccountName: ""
     hostAliases: []
     # Affinity and topology spread for this service only. Each replaces the
     # chart-wide value (they are not merged).
@@ -3294,6 +3311,26 @@ browserOpenTelemetryExporter:
   endpoint:
   browserIngestionKey:
 
+# Pod Security for every pod the chart renders: the services, the datastores,
+# init containers, hook Jobs, CronJobs and the `helm test` pod (#12859).
+#   restricted     Kubernetes Pod Security "restricted". Each pod runs as the
+#                  user its image's own processes run as, never root, with the
+#                  RuntimeDefault seccomp profile, no privilege escalation and
+#                  every capability dropped. The probe then pings over
+#                  unprivileged ICMP sockets, and its synthetic workers share
+#                  its user.
+#   openshift      The same, leaving each pod's user, group and fsGroup to
+#                  OpenShift's restricted-v2 SCC.
+#   gke-autopilot  The same as restricted, for GKE Autopilot.
+# Empty runs the pods as before: the probe as root, with the capabilities
+# probeContainerSecurityContext adds, which Pod Security baseline refuses.
+# A context you set (podSecurityContext, containerSecurityContext or a
+# service's own) is laid over the preset's, key by key. docs/configuration.md
+# ("Pod Security") says what each preset needs of vLLM and of the operators
+# highAvailability installs.
+platform:
+  preset: ""
+
 containerSecurityContext:
 podSecurityContext:
 affinity:
@@ -3513,12 +3550,29 @@ externalPostgres:
     host: ""
     port: ""
   ssl:
+    # TLS to your PostgreSQL. With no CA, its certificate is checked against
+    # the public CAs Node.js trusts, which sign Azure's and Neon's, for example.
     enabled: false
-    # If this is enabled, please set either "ca"
+    # The CA that signed its certificate, when a public CA did not (RDS and
+    # Cloud SQL have their own: see docs/databases.md).
     ca:
-    # (optional)
+    # A client certificate and its key, for a server that asks for one.
     cert:
     key:
+    # Or a Secret of yours that holds them, under these keys (an empty key:
+    # none from it), instead of ca, cert and key: setting both is refused.
+    existingSecret:
+      name:
+      caKey: ca.crt
+      certKey:
+      keyKey:
+    # Whether OneUptime, and PgBouncer in front of it, check its certificate:
+    # signed by the CA above (or, without one, a public CA) for host. Empty:
+    # checked when no CA, cert or key is given, and not when one is, as
+    # before, with a warning from helm install and OneUptime Health. Set true.
+    verify:
+    # verify's other name, as DATABASE_SSL_REJECT_UNAUTHORIZED: set one.
+    rejectUnauthorized:
 
 ## External cache configuration.
 # Set valkey.enabled to false to use this instead of the in-cluster Valkey.
@@ -3561,15 +3615,26 @@ externalValkey:
       name: ""
       passwordKey: sentinel-password
   tls:
+    # TLS to your cache. Its certificate is always checked: with no CA,
+    # against the public CAs Node.js trusts, which sign ElastiCache's and
+    # Azure Cache for Redis', for example.
     enabled: false
     # Set true when Sentinel nodes themselves also require TLS (emits
     # VALKEY_TLS_SENTINEL_MODE / REDIS_TLS_SENTINEL_MODE).
     sentinelMode: false
-    # If this is enabled, please set "ca" certificate.
+    # The CA that signed its certificate, when a public CA did not
+    # (Memorystore has its own: see docs/databases.md).
     ca:
-    # (optional)
+    # A client certificate and its key, for a server that asks for one.
     cert:
     key:
+    # Or a Secret of yours that holds them, under these keys (an empty key:
+    # none from it), instead of ca, cert and key: setting both is refused.
+    existingSecret:
+      name:
+      caKey: ca.crt
+      certKey:
+      keyKey:
   # A separate Valkey/Redis of your own for OneUptime's queues (BullMQ) and the
   # payloads queued jobs read, so they survive what the cache does not: give it
   # persistence (appendonly yes) and maxmemory-policy noeviction. Emits
@@ -3642,12 +3707,22 @@ externalClickhouse:
       name: ""
       passwordKey: ""
   tls:
+    # TLS (HTTPS) to your ClickHouse, whatever isHostHttps says. Its
+    # certificate is always checked: with no CA, against the public CAs
+    # Node.js trusts, which sign ClickHouse Cloud's, for example.
     enabled: false
-    # If this is enabled, please set either "ca"
+    # The CA that signed its certificate, when a public CA did not.
     ca:
-    # (optional)
+    # A client certificate and its key, sent with the CA above.
     cert:
     key:
+    # Or a Secret of yours that holds them, under these keys (an empty key:
+    # none from it), instead of ca, cert and key: setting both is refused.
+    existingSecret:
+      name:
+      caKey: ca.crt
+      certKey:
+      keyKey:
 
 openSourceDeployment:
   # This webhook is called when a new self-hosted open source deployment registers.
@@ -5080,3 +5155,12 @@ altinity-clickhouse-operator:
     create: false
     username: clickhouse_operator
     password: ""
+  # The Job that installs the operator's CRDs before each install and upgrade
+  # runs kubectl. The operator chart's own default, bitnami/kubectl:latest, is
+  # a tag that changes under an install, and the only one Bitnami still
+  # publishes, so it is pinned here as every other image of this chart is
+  # (#12862). An air-gapped install mirrors it with the operator's images.
+  crdHook:
+    image:
+      repository: alpine/kubectl
+      tag: "1.37.3"

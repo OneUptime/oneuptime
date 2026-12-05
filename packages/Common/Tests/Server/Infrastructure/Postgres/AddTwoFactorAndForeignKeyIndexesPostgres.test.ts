@@ -1063,7 +1063,7 @@ describePostgres(
         expect(readsOf(plan, BACKUP_CODE_TABLE)).not.toContain("Seq Scan");
       });
 
-      test("a person's On-Call Logs read the busy project's pages, then sort them", async () => {
+      test("a person's On-Call Logs read other people's pages too, then sort them", async () => {
         pageWithout = await onCallLogsPage();
 
         expect(pageWithout.page.statements).toHaveLength(1);
@@ -1074,7 +1074,28 @@ describePostgres(
         );
 
         expect(indexesUsedBy(plan)).not.toContain(ON_CALL_LOG_PAGE_INDEX);
-        expect(nodeTypesOf(plan)).toContain("Sort");
+
+        /*
+         * The busy project's pages, read and then sorted - or, since the
+         * logs' B-tree on "createdAt" (#12736), which the copies carry,
+         * every project's pages walked newest first through it, and the
+         * pages of one moment put in order of id. Either way nothing bounds
+         * the read by the person: other people's pages are read, and thrown
+         * away, to find theirs.
+         */
+        expect(
+          nodeTypesOf(plan).filter((type: string): boolean => {
+            return type === "Sort" || type === "Incremental Sort";
+          }),
+        ).toHaveLength(1);
+        for (const node of nodesOf(plan)) {
+          expect(String(node["Index Cond"] || "")).not.toContain('"userId"');
+        }
+        expect(
+          nodesOf(plan).reduce((removed: number, node: JSONObject): number => {
+            return removed + Number(node["Rows Removed by Filter"] || 0);
+          }, 0),
+        ).toBeGreaterThan(0);
 
         // The person's 18 pages in the busy project, newest first.
         expect(pageWithout.page.answer as Array<string>).toHaveLength(10);
