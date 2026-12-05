@@ -124,6 +124,8 @@ export default class WebhookService {
         // The endpoint is the person's or the project's own.
         providerConfig: NotificationProviderConfig.Project,
         isOnCallPage: Boolean(options.userOnCallLogTimelineId),
+        // How many projects a failure affects (NotificationDeliveryLedger).
+        projectId: options.projectId,
       },
       (dispatch: NotificationDispatch): Promise<void> => {
         return this.postWebhook(message, options, dispatch);

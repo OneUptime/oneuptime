@@ -66,6 +66,9 @@ import {
 import TwilioSendError, { TwilioSendKind } from "../Utils/TwilioSendError";
 import type { TwilioAcceptedSms } from "../Utils/ServerTestSmsDelivery";
 import { TwilioSendFailureOutcome } from "Common/Types/CallAndSMS/TwilioSendFailure";
+import NotificationDeliveryReason, {
+  NotificationDeliveryReasonSource,
+} from "Common/Types/NotificationDelivery/NotificationDeliveryReason";
 import { withProviderConfig } from "../Utils/StatusCallbackProviderConfig";
 import { withRetryOnServerError } from "../Utils/StatusCallbackRetry";
 import { recordSendResult } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
@@ -127,6 +130,8 @@ export default class SmsService {
       {
         channel: NotificationDeliveryChannel.SMS,
         isOnCallPage: Boolean(options.userOnCallLogTimelineId),
+        // How many projects a failure affects (NotificationDeliveryLedger).
+        projectId: options.projectId,
       },
       async (dispatch: NotificationDispatch): Promise<void> => {
         const notSentReason: string | null = await this.sendSmsInternal(
@@ -785,6 +790,23 @@ export default class SmsService {
       if (!isGatewayFailure && e && (e.code || e.code === 0)) {
         smsLog.errorCode = e.code.toString();
       }
+
+      /*
+       * Why, as OneUptime Health > Delivery counts it (#12948): the
+       * gateway's HTTP status, or Twilio's code - read here, as the error
+       * thrown on keeps Twilio's words but not its code.
+       */
+      dispatch.setFailureReason(
+        isGatewayFailure
+          ? NotificationDeliveryReason.of(
+              NotificationDeliveryReasonSource.Http,
+              smsLog.errorCode,
+            )
+          : NotificationDeliveryReason.fromError(
+              e,
+              NotificationDeliveryReasonSource.Twilio,
+            ),
+      );
 
       logger.error("SMS message failed to send.");
       logger.error(smsLog.statusMessage);

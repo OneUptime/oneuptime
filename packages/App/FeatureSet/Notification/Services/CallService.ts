@@ -75,6 +75,9 @@ import {
 } from "Common/Utils/Project/TwilioAccount";
 import TwilioSendError, { TwilioSendKind } from "../Utils/TwilioSendError";
 import { TwilioSendFailureOutcome } from "Common/Types/CallAndSMS/TwilioSendFailure";
+import NotificationDeliveryReason, {
+  NotificationDeliveryReasonSource,
+} from "Common/Types/NotificationDelivery/NotificationDeliveryReason";
 import { withProviderConfig } from "../Utils/StatusCallbackProviderConfig";
 import { withRetryOnServerError } from "../Utils/StatusCallbackRetry";
 import {
@@ -438,6 +441,8 @@ export default class CallService {
       {
         channel: NotificationDeliveryChannel.Call,
         isOnCallPage: Boolean(options.userOnCallLogTimelineId),
+        // How many projects a failure affects (NotificationDeliveryLedger).
+        projectId: options.projectId,
       },
       async (dispatch: NotificationDispatch): Promise<void> => {
         const notPlacedReason: string | null = await this.makeCallInternal(
@@ -900,6 +905,14 @@ export default class CallService {
           });
 
         if (!result.ok) {
+          // Why, as OneUptime Health > Delivery counts it: the gateway's HTTP status.
+          dispatch.setFailureReason(
+            NotificationDeliveryReason.of(
+              NotificationDeliveryReasonSource.Http,
+              result.statusCode,
+            ),
+          );
+
           // The installation's own gateway refused it, or was not reached.
           throw new BadDataException(result.message).asUserError();
         }
@@ -1139,6 +1152,16 @@ export default class CallService {
 
       logger.error("Call Request failed.");
       logger.error(callLog.statusMessage);
+
+      /*
+       * Why, as OneUptime Health > Delivery counts it (#12948): Twilio's
+       * code, read here, as the error thrown on keeps Twilio's words but
+       * not its code. A gateway's refusal said its status above.
+       */
+      dispatch.setFailureReasonFromError(
+        e,
+        NotificationDeliveryReasonSource.Twilio,
+      );
 
       /*
        * The server's own gateway or Twilio account refused it, or was not

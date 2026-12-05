@@ -114,6 +114,8 @@ function recordCallEnd(data: {
         data.callLog.createdAt,
       ),
     }),
+    // For the projects OneUptime Health > Delivery counts.
+    projectId: data.callLog.projectId,
   });
 }
 

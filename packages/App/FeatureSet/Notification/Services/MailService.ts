@@ -1980,6 +1980,8 @@ export default class MailService {
       {
         channel: NotificationDeliveryChannel.Email,
         isOnCallPage: Boolean(options?.userOnCallLogTimelineId),
+        // How many projects a failure affects (NotificationDeliveryLedger).
+        projectId: options?.projectId,
       },
       async (dispatch: NotificationDispatch): Promise<void> => {
         /*

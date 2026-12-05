@@ -1,6 +1,16 @@
 import AppMetrics from "./AppMetrics";
+import NotificationDeliveryLedger from "./NotificationDeliveryLedger";
 import logger from "../Logger";
 import MailTransportType from "../../../Types/Email/MailTransportType";
+import {
+  NotificationDeliveryLedgerChannel,
+  NotificationDeliveryLedgerConfig,
+  NotificationDeliveryLedgerOutcome,
+} from "../../../Types/NotificationDelivery/NotificationDeliveryLedger";
+import NotificationDeliveryReason, {
+  NotificationDeliveryReasonSource,
+} from "../../../Types/NotificationDelivery/NotificationDeliveryReason";
+import ObjectID from "../../../Types/ObjectID";
 import { OnCallPageChannel } from "../../../Types/OnCallDutyPolicy/OnCallPageChannel";
 import SmsStatus from "../../../Types/SmsStatus";
 import WhatsAppStatus from "../../../Types/WhatsAppStatus";
@@ -53,6 +63,14 @@ import WhatsAppStatus from "../../../Types/WhatsAppStatus";
  *
  * Recording never fails a send: a metric that cannot be recorded is logged
  * and dropped.
+ *
+ * Each message is also counted in Valkey, with or without an exporter
+ * (NotificationDeliveryLedger, #12948): by channel, whose settings sent it,
+ * whether it was an on-call page, how it went and why it failed, as a code
+ * of a bounded set (NotificationDeliveryReason). OneUptime Health > Delivery
+ * and Admin Health read it. A sender that knows its project hands its id
+ * (projectId), so the page can say how many projects a failure affects:
+ * never an attribute of a metric, and never kept beside the counts.
  */
 
 // The way a message reaches somebody.
@@ -257,6 +275,12 @@ export interface NotificationDispatchStart {
    * webhook message went to a status page subscriber.
    */
   destination?: NotificationDestination | undefined;
+  /*
+   * The project it is sent for, when there is one: how many projects a
+   * failure affects (NotificationDeliveryLedger). Never a metric's
+   * attribute.
+   */
+  projectId?: ObjectID | string | undefined;
 }
 
 /*
@@ -277,6 +301,14 @@ export interface NotificationDeliveryReport {
    * push's receipt says nothing of when Apple or Google took it.
    */
   timeToStatusInMs?: number | undefined;
+  /*
+   * Why it never arrived, as the provider's code (NotificationDeliveryReason)
+   * - Twilio's ErrorCode, Meta's, Expo's - and the project it was sent for:
+   * what OneUptime Health > Delivery counts it by (NotificationDeliveryLedger).
+   * Never a metric's attribute.
+   */
+  reason?: string | null | undefined;
+  projectId?: ObjectID | string | undefined;
 }
 
 export type NotificationMetricAttributes = Record<string, string>;
@@ -345,6 +377,9 @@ export class NotificationDispatch {
   private outcome: NotificationDeliveryOutcome | undefined = undefined;
   private readonly startedAtInNs: bigint;
   private isEnded: boolean = false;
+  private projectId: ObjectID | string | undefined;
+  // Why it failed, as a code (NotificationDeliveryReason); null until said.
+  private failureReason: string | null = null;
 
   public constructor(start: NotificationDispatchStart) {
     this.channel = start.channel;
@@ -354,7 +389,44 @@ export class NotificationDispatch {
     this.isOnCallPage = Boolean(start.isOnCallPage);
     this.customChannel = start.customChannel;
     this.destination = start.destination;
+    this.projectId = start.projectId;
     this.startedAtInNs = process.hrtime.bigint();
+  }
+
+  public setProjectId(projectId: ObjectID | string | undefined): void {
+    if (projectId) {
+      this.projectId = projectId;
+    }
+  }
+
+  /*
+   * Why the send failed, as its provider's code (NotificationDeliveryReason):
+   * the first one said is kept. Anything that is not such a code is not.
+   */
+  public setFailureReason(reason: string | null | undefined): void {
+    if (
+      this.failureReason === null &&
+      reason &&
+      NotificationDeliveryReason.isKept(reason)
+    ) {
+      this.failureReason = reason;
+    }
+  }
+
+  // Why the send failed, read from what it threw (NotificationDeliveryReason.fromError).
+  public setFailureReasonFromError(
+    error: unknown,
+    source?: NotificationDeliveryReasonSource | undefined,
+  ): void {
+    if (this.failureReason === null) {
+      this.setFailureReason(
+        NotificationDeliveryReason.fromError(error, source),
+      );
+    }
+  }
+
+  public getFailureReason(): string | null {
+    return this.failureReason;
   }
 
   public setProvider(
@@ -427,9 +499,10 @@ export class NotificationDispatch {
 
     this.isEnded = true;
 
+    const outcome: NotificationDeliveryOutcome =
+      this.outcome || outcomeIfNotMarked;
+
     try {
-      const outcome: NotificationDeliveryOutcome =
-        this.outcome || outcomeIfNotMarked;
       const durationInMs: number =
         Number(process.hrtime.bigint() - this.startedAtInNs) / 1e6;
       const attributes: NotificationMetricAttributes =
@@ -443,6 +516,16 @@ export class NotificationDispatch {
     } catch (err) {
       reportRecordingFailure(err);
     }
+
+    // Counted for OneUptime Health > Delivery too, exporter or not.
+    NotificationDeliveryMetrics.countSend({
+      channel: this.channel,
+      providerConfig: this.providerConfig,
+      isOnCallPage: this.isOnCallPage,
+      outcome: outcome,
+      reason: this.failureReason,
+      projectId: this.projectId,
+    });
   }
 }
 
@@ -470,6 +553,8 @@ export default class NotificationDeliveryMetrics {
       dispatch.end(NotificationDeliveryOutcome.Success);
       return result;
     } catch (err) {
+      // Why, when the sender did not say: read from what it threw.
+      dispatch.setFailureReasonFromError(err);
       dispatch.end(NotificationDeliveryOutcome.Failure);
       throw err;
     }
@@ -488,16 +573,35 @@ export default class NotificationDeliveryMetrics {
    * A message that failed before anything was handed to its provider - a
    * chat channel that could not be found, a workspace that could not be
    * asked where to post - recorded as a failure, with no time of its own:
-   * notification.send.duration is how long providers take.
+   * notification.send.duration is how long providers take. `reason` is why,
+   * as a code (NotificationDeliveryReason), when the caller knows one.
    */
-  public static recordFailedBeforeSend(start: NotificationDispatchStart): void {
-    this.recordWithoutDuration(start, NotificationDeliveryOutcome.Failure);
+  public static recordFailedBeforeSend(
+    start: NotificationDispatchStart,
+    reason?: string | null | undefined,
+  ): void {
+    this.recordWithoutDuration(
+      start,
+      NotificationDeliveryOutcome.Failure,
+      reason,
+    );
   }
 
   private static recordWithoutDuration(
     start: NotificationDispatchStart,
     outcome: NotificationDeliveryOutcome,
+    reason?: string | null | undefined,
   ): void {
+    // Counted for OneUptime Health > Delivery too, exporter or not.
+    NotificationDeliveryMetrics.countSend({
+      channel: start.channel,
+      providerConfig: start.providerConfig || NotificationProviderConfig.Global,
+      isOnCallPage: Boolean(start.isOnCallPage),
+      outcome: outcome,
+      reason: reason,
+      projectId: start.projectId,
+    });
+
     try {
       const attributes: NotificationMetricAttributes =
         this.getDispatchAttributes({
@@ -527,6 +631,17 @@ export default class NotificationDeliveryMetrics {
    * zero. Never throws.
    */
   public static recordDelivery(report: NotificationDeliveryReport): void {
+    // Counted for OneUptime Health > Delivery too, exporter or not.
+    NotificationDeliveryMetrics.countLedger({
+      channel: report.channel,
+      providerConfig:
+        report.providerConfig || NotificationProviderConfig.Global,
+      isOnCallPage: report.isOnCallPage,
+      outcome: LEDGER_OUTCOME_OF_DELIVERY_STATUS[report.status],
+      reason: report.reason,
+      projectId: report.projectId,
+    });
+
     try {
       const attributes: NotificationMetricAttributes =
         this.getDeliveryAttributes(report);
@@ -844,6 +959,56 @@ export default class NotificationDeliveryMetrics {
       MAIL_PROVIDER_OF_TRANSPORT[transport] || NotificationDeliveryProvider.SMTP
     );
   }
+
+  /*
+   * A message handed to its provider - or not - counted for OneUptime
+   * Health > Delivery (NotificationDeliveryLedger). Never throws.
+   */
+  public static countSend(data: {
+    channel: NotificationDeliveryChannel;
+    providerConfig: NotificationProviderConfig;
+    isOnCallPage: boolean;
+    outcome: NotificationDeliveryOutcome;
+    reason?: string | null | undefined;
+    projectId?: ObjectID | string | undefined;
+  }): void {
+    NotificationDeliveryMetrics.countLedger({
+      ...data,
+      outcome: LEDGER_OUTCOME_OF_SEND_OUTCOME[data.outcome],
+    });
+  }
+
+  private static countLedger(data: {
+    channel: NotificationDeliveryChannel;
+    providerConfig: NotificationProviderConfig;
+    isOnCallPage: boolean;
+    outcome: NotificationDeliveryLedgerOutcome | undefined;
+    reason?: string | null | undefined;
+    projectId?: ObjectID | string | undefined;
+  }): void {
+    try {
+      const channel: NotificationDeliveryLedgerChannel | undefined =
+        LEDGER_CHANNEL_OF_DELIVERY_CHANNEL[data.channel];
+
+      if (!channel || !data.outcome) {
+        return;
+      }
+
+      NotificationDeliveryLedger.record({
+        channel: channel,
+        config:
+          data.providerConfig === NotificationProviderConfig.Project
+            ? NotificationDeliveryLedgerConfig.Project
+            : NotificationDeliveryLedgerConfig.Server,
+        isOnCallPage: data.isOnCallPage,
+        outcome: data.outcome,
+        reason: data.reason || "",
+        projectId: data.projectId ? data.projectId.toString() : undefined,
+      });
+    } catch (err) {
+      reportRecordingFailure(err);
+    }
+  }
 }
 
 /*
@@ -881,4 +1046,59 @@ const MAIL_PROVIDER_OF_TRANSPORT: Record<
   [MailTransportType.Mailgun]: NotificationDeliveryProvider.Mailgun,
   [MailTransportType.Postmark]: NotificationDeliveryProvider.Postmark,
   [MailTransportType.Resend]: NotificationDeliveryProvider.Resend,
+};
+
+/*
+ * How NotificationDeliveryLedger names each channel, outcome and final
+ * status (#12948): every one is named here, so none goes uncounted.
+ */
+const LEDGER_CHANNEL_OF_DELIVERY_CHANNEL: Record<
+  NotificationDeliveryChannel,
+  NotificationDeliveryLedgerChannel
+> = {
+  [NotificationDeliveryChannel.Email]: NotificationDeliveryLedgerChannel.Email,
+  [NotificationDeliveryChannel.SMS]: NotificationDeliveryLedgerChannel.SMS,
+  [NotificationDeliveryChannel.Call]: NotificationDeliveryLedgerChannel.Call,
+  [NotificationDeliveryChannel.WhatsApp]:
+    NotificationDeliveryLedgerChannel.WhatsApp,
+  [NotificationDeliveryChannel.Telegram]:
+    NotificationDeliveryLedgerChannel.Telegram,
+  [NotificationDeliveryChannel.Push]: NotificationDeliveryLedgerChannel.Push,
+  [NotificationDeliveryChannel.Webhook]:
+    NotificationDeliveryLedgerChannel.Webhook,
+  [NotificationDeliveryChannel.Slack]: NotificationDeliveryLedgerChannel.Slack,
+  [NotificationDeliveryChannel.MicrosoftTeams]:
+    NotificationDeliveryLedgerChannel.MicrosoftTeams,
+  [NotificationDeliveryChannel.Mattermost]:
+    NotificationDeliveryLedgerChannel.Mattermost,
+  [NotificationDeliveryChannel.CustomChannel]:
+    NotificationDeliveryLedgerChannel.CustomChannel,
+};
+
+const LEDGER_OUTCOME_OF_SEND_OUTCOME: Record<
+  NotificationDeliveryOutcome,
+  NotificationDeliveryLedgerOutcome
+> = {
+  [NotificationDeliveryOutcome.Success]: NotificationDeliveryLedgerOutcome.Sent,
+  [NotificationDeliveryOutcome.Failure]:
+    NotificationDeliveryLedgerOutcome.Failed,
+  [NotificationDeliveryOutcome.NotSent]:
+    NotificationDeliveryLedgerOutcome.NotSent,
+};
+
+// A message the provider could not send at all never arrived either.
+const LEDGER_OUTCOME_OF_DELIVERY_STATUS: Record<
+  NotificationDeliveryStatus,
+  NotificationDeliveryLedgerOutcome
+> = {
+  [NotificationDeliveryStatus.Delivered]:
+    NotificationDeliveryLedgerOutcome.Delivered,
+  [NotificationDeliveryStatus.Undelivered]:
+    NotificationDeliveryLedgerOutcome.Undelivered,
+  [NotificationDeliveryStatus.Failed]:
+    NotificationDeliveryLedgerOutcome.Undelivered,
+  [NotificationDeliveryStatus.Answered]:
+    NotificationDeliveryLedgerOutcome.Answered,
+  [NotificationDeliveryStatus.NotAnswered]:
+    NotificationDeliveryLedgerOutcome.NotAnswered,
 };
