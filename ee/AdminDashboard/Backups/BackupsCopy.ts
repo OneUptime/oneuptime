@@ -399,7 +399,7 @@ export const BackupsCopy: {
   ),
   drillField: translationKey("Weekly restore drill"),
   drillFieldDescription: translationKey(
-    "Once a week, after that day's backup, the newest backup is restored into a scratch database, checked and dropped. It needs disk space for a second copy of the data.",
+    "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.",
   ),
   unchangedPlaceholder: translationKey("Unchanged"),
   setupGuide: translationKey("Setup guide"),

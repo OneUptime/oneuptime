@@ -1538,7 +1538,7 @@
   "Back up ClickHouse too": "同時備份 ClickHouse",
   "Your logs, traces and metrics. It can be large. PostgreSQL is always backed up.": "你的日誌、追蹤和指標。資料量可能很大。PostgreSQL 一律會備份。",
   "Weekly restore drill": "Weekly restore drill",
-  "Once a week, after that day's backup, the newest backup is restored into a scratch database, checked and dropped. It needs disk space for a second copy of the data.": "Once a week, after that day's backup, the newest backup is restored into a scratch database, checked and dropped. It needs disk space for a second copy of the data.",
+  "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.": "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.",
   "Test the destination": "測試目標",
   "Writes, reads and deletes a small test file, and asks ClickHouse to do the same. Nothing is saved.": "寫入、讀取並刪除一個小型測試檔案，並請 ClickHouse 執行相同的操作。不會儲存任何內容。",
   "Testing…": "正在測試…",

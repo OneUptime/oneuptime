@@ -1538,7 +1538,7 @@
   "Back up ClickHouse too": "Sikkerhetskopier ClickHouse også",
   "Your logs, traces and metrics. It can be large. PostgreSQL is always backed up.": "Logger, sporinger og måledata. Det kan bli stort. PostgreSQL sikkerhetskopieres alltid.",
   "Weekly restore drill": "Weekly restore drill",
-  "Once a week, after that day's backup, the newest backup is restored into a scratch database, checked and dropped. It needs disk space for a second copy of the data.": "Once a week, after that day's backup, the newest backup is restored into a scratch database, checked and dropped. It needs disk space for a second copy of the data.",
+  "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.": "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.",
   "Test the destination": "Test målet",
   "Writes, reads and deletes a small test file, and asks ClickHouse to do the same. Nothing is saved.": "Skriver, leser og sletter en liten testfil, og ber ClickHouse gjøre det samme. Ingenting lagres.",
   "Testing…": "Tester…",

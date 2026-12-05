@@ -1538,7 +1538,7 @@
   "Back up ClickHouse too": "Hacer copia también de ClickHouse",
   "Your logs, traces and metrics. It can be large. PostgreSQL is always backed up.": "Tus logs, trazas y métricas. Puede ocupar mucho. Siempre se hace copia de PostgreSQL.",
   "Weekly restore drill": "Weekly restore drill",
-  "Once a week, after that day's backup, the newest backup is restored into a scratch database, checked and dropped. It needs disk space for a second copy of the data.": "Once a week, after that day's backup, the newest backup is restored into a scratch database, checked and dropped. It needs disk space for a second copy of the data.",
+  "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.": "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.",
   "Test the destination": "Probar el destino",
   "Writes, reads and deletes a small test file, and asks ClickHouse to do the same. Nothing is saved.": "Escribe, lee y elimina un pequeño archivo de prueba, y pide a ClickHouse que haga lo mismo. No se guarda nada.",
   "Testing…": "Probando…",

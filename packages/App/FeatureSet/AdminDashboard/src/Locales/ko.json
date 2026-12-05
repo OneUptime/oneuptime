@@ -1538,7 +1538,7 @@
   "Back up ClickHouse too": "ClickHouse도 백업",
   "Your logs, traces and metrics. It can be large. PostgreSQL is always backed up.": "로그, 트레이스, 메트릭입니다. 용량이 클 수 있습니다. PostgreSQL은 항상 백업됩니다.",
   "Weekly restore drill": "Weekly restore drill",
-  "Once a week, after that day's backup, the newest backup is restored into a scratch database, checked and dropped. It needs disk space for a second copy of the data.": "Once a week, after that day's backup, the newest backup is restored into a scratch database, checked and dropped. It needs disk space for a second copy of the data.",
+  "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.": "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.",
   "Test the destination": "대상 테스트",
   "Writes, reads and deletes a small test file, and asks ClickHouse to do the same. Nothing is saved.": "작은 테스트 파일을 쓰고, 읽고, 삭제하며 ClickHouse에도 같은 작업을 요청합니다. 아무것도 저장되지 않습니다.",
   "Testing…": "테스트 중…",

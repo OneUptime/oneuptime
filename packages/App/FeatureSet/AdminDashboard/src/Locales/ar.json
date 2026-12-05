@@ -1538,7 +1538,7 @@
   "Back up ClickHouse too": "النسخ الاحتياطي لـ ClickHouse أيضًا",
   "Your logs, traces and metrics. It can be large. PostgreSQL is always backed up.": "سجلاتك وتتبعاتك ومقاييسك. قد يكون حجمها كبيرًا. يُنسخ PostgreSQL احتياطيًا دائمًا.",
   "Weekly restore drill": "Weekly restore drill",
-  "Once a week, after that day's backup, the newest backup is restored into a scratch database, checked and dropped. It needs disk space for a second copy of the data.": "Once a week, after that day's backup, the newest backup is restored into a scratch database, checked and dropped. It needs disk space for a second copy of the data.",
+  "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.": "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.",
   "Test the destination": "اختبار الوجهة",
   "Writes, reads and deletes a small test file, and asks ClickHouse to do the same. Nothing is saved.": "يكتب ملفًا اختباريًا صغيرًا ويقرؤه ويحذفه، ويطلب من ClickHouse فعل الشيء نفسه. لا يُحفظ أي شيء.",
   "Testing…": "جارٍ الاختبار…",

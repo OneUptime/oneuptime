@@ -2768,10 +2768,13 @@ describe("backup.sh checks that a backup restores (#12907)", () => {
     expect(run.status).toBe(0);
     expect(name).not.toBe("");
     expect(run.stdout).toContain(`Checking that ${dump} restores`);
-    expect(run.stdout).toMatch(
-      new RegExp(
-        `Restore check passed: ${dump.replace(/\./g, "\\.")} restored in \\d+ s, with 3 projects\\. The scratch PostgreSQL is removed\\.`,
-      ),
+
+    // The dump's name as it is written, then how long the restore took.
+    const passed = `Restore check passed: ${dump} restored in `;
+
+    expect(run.stdout).toContain(passed);
+    expect(run.stdout.split(passed)[1]).toMatch(
+      /^\d+ s, with 3 projects\. The scratch PostgreSQL is removed\./,
     );
 
     const calls = scratchCalls(run);

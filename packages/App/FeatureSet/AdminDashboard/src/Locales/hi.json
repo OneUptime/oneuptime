@@ -1538,7 +1538,7 @@
   "Back up ClickHouse too": "ClickHouse का भी बैकअप लें",
   "Your logs, traces and metrics. It can be large. PostgreSQL is always backed up.": "आपके लॉग, ट्रेस और मेट्रिक्स। यह बड़ा हो सकता है। PostgreSQL का बैकअप हमेशा लिया जाता है।",
   "Weekly restore drill": "Weekly restore drill",
-  "Once a week, after that day's backup, the newest backup is restored into a scratch database, checked and dropped. It needs disk space for a second copy of the data.": "Once a week, after that day's backup, the newest backup is restored into a scratch database, checked and dropped. It needs disk space for a second copy of the data.",
+  "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.": "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.",
   "Test the destination": "गंतव्य टेस्ट करें",
   "Writes, reads and deletes a small test file, and asks ClickHouse to do the same. Nothing is saved.": "एक छोटी टेस्ट फ़ाइल लिखता, पढ़ता और हटाता है, और ClickHouse से भी यही करने को कहता है। कुछ भी सहेजा नहीं जाता।",
   "Testing…": "टेस्ट हो रहा है…",

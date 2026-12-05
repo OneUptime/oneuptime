@@ -1538,7 +1538,7 @@
   "Back up ClickHouse too": "از ClickHouse هم پشتیبان بگیر",
   "Your logs, traces and metrics. It can be large. PostgreSQL is always backed up.": "لاگ‌ها، ردگیری‌ها و متریک‌های شما. ممکن است حجیم باشد. از PostgreSQL همیشه پشتیبان گرفته می‌شود.",
   "Weekly restore drill": "Weekly restore drill",
-  "Once a week, after that day's backup, the newest backup is restored into a scratch database, checked and dropped. It needs disk space for a second copy of the data.": "Once a week, after that day's backup, the newest backup is restored into a scratch database, checked and dropped. It needs disk space for a second copy of the data.",
+  "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.": "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.",
   "Test the destination": "آزمایش مقصد",
   "Writes, reads and deletes a small test file, and asks ClickHouse to do the same. Nothing is saved.": "یک فایل آزمایشی کوچک را می‌نویسد، می‌خواند و حذف می‌کند و از ClickHouse می‌خواهد همین کار را بکند. چیزی ذخیره نمی‌شود.",
   "Testing…": "در حال آزمایش…",

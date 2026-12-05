@@ -1538,7 +1538,7 @@
   "Back up ClickHouse too": "ClickHouse もバックアップ",
   "Your logs, traces and metrics. It can be large. PostgreSQL is always backed up.": "ログ、トレース、メトリクス。サイズが大きくなることがあります。PostgreSQL は常にバックアップされます。",
   "Weekly restore drill": "Weekly restore drill",
-  "Once a week, after that day's backup, the newest backup is restored into a scratch database, checked and dropped. It needs disk space for a second copy of the data.": "Once a week, after that day's backup, the newest backup is restored into a scratch database, checked and dropped. It needs disk space for a second copy of the data.",
+  "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.": "Once a week, after that day's backup, the newest one is restored into a scratch database, checked and dropped. It needs disk space for a second copy.",
   "Test the destination": "送信先をテスト",
   "Writes, reads and deletes a small test file, and asks ClickHouse to do the same. Nothing is saved.": "小さなテストファイルの書き込み・読み取り・削除を行い、ClickHouse にも同じ操作を依頼します。何も保存されません。",
   "Testing…": "テスト中…",
