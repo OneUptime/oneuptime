@@ -13,6 +13,7 @@ import {
   TABLE_SELECT_CELL_CLASS_NAME,
   TABLE_STICKY_END_BODY_CELL_CLASS_NAME,
   TABLE_STUCK_END_CELL_CLASS_NAME,
+  TABLE_UNSTUCK_END_CELL_CLASS_NAME,
   getTableCellPaddingClassName,
 } from "./TableLayout";
 import Columns from "./Types/Columns";
@@ -44,10 +45,12 @@ export interface ComponentProps<T extends GenericObject> {
    */
   isPhone?: boolean | undefined;
   /*
-   * The table is wider than its card: the Actions column's placeholder
-   * sticks at the card's edge, ruled off, as the real one will and as the
-   * header's Actions cell above it already does.
+   * Cells pass under the row's Actions cell stuck at the card's edge: the
+   * placeholder is ruled off, as the real one will be and as the header's
+   * Actions cell above it already is.
    */
+  isStickyEndStuck?: boolean | undefined;
+  // The rows scroll sideways: the edge is drawn, transparent at their end.
   isOverflowing?: boolean | undefined;
   // A cell after the columns, as the header draws one (TableLayout).
   hasEndFiller?: boolean | undefined;
@@ -197,7 +200,11 @@ const TableSkeletonRows: TableSkeletonRowsFunction = <T extends GenericObject>(
                 column.type === FieldType.Actions
                   ? ` ${TABLE_STICKY_END_BODY_CELL_CLASS_NAME}${
                       props.isOverflowing
-                        ? ` ${TABLE_STUCK_END_CELL_CLASS_NAME}`
+                        ? ` ${
+                            props.isStickyEndStuck
+                              ? TABLE_STUCK_END_CELL_CLASS_NAME
+                              : TABLE_UNSTUCK_END_CELL_CLASS_NAME
+                          }`
                         : ""
                     }`
                   : "";

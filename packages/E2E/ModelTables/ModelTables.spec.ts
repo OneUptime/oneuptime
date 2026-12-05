@@ -3522,21 +3522,35 @@ test.describe("a table wider than its card", () => {
       }
     }
 
-    // Ruled off from the cells that pass under it.
+    // Ruled off only while cells pass under it.
     const actionsCell: Locator = bodyRows(page, "incidents-table")
       .first()
       .locator("td")
       .last();
 
+    await scroller.evaluate((element: Element): void => {
+      element.scrollLeft = 200;
+    });
+
     expect(
       await actionsCell.evaluate((element: Element) => {
-        const style: CSSStyleDeclaration = getComputedStyle(element);
-        return {
-          position: style.position,
-          borderLeftWidth: style.borderLeftWidth,
-        };
+        return getComputedStyle(element).position;
       }),
-    ).toEqual({ position: "sticky", borderLeftWidth: "1px" });
+    ).toBe("sticky");
+    await expect(actionsCell).toHaveCSS("border-left-width", "1px");
+
+    /*
+     * At the scroll's end the column stands beside the last cell, not over it:
+     * its rule turns transparent rather than disappearing and moving the end.
+     */
+    await scroller.evaluate((element: Element): void => {
+      element.scrollLeft = 100000;
+    });
+    await expect(actionsCell).toHaveCSS(
+      "border-left-color",
+      "rgba(0, 0, 0, 0)",
+    );
+    await expect(actionsCell).toHaveCSS("border-left-width", "1px");
 
     // The page itself never scrolls sideways.
     await expectNoSidewaysScroll(page);
@@ -3544,6 +3558,10 @@ test.describe("a table wider than its card", () => {
     await scroller.evaluate((element: Element): void => {
       element.scrollLeft = 200;
     });
+    await expect(actionsCell).toHaveCSS(
+      "border-left-color",
+      "rgb(229, 231, 235)",
+    );
     await screenshot(page, "incidents-rich-scrolled-840");
   });
 
