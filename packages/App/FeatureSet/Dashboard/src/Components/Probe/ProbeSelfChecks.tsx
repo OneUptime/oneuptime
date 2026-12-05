@@ -87,7 +87,7 @@ export const PROBE_SELF_CHECKS_COPY: {
 } = {
   title: translationKey("Self-Checks"),
   description: translationKey(
-    "What this probe found when it tested itself: whether it can send ICMP pings and run the browser synthetic monitors use, and whether its clock agrees with OneUptime's.",
+    "What this probe found when it last tested itself, and what to do about any check that fails.",
   ),
   notReported: translationKey(
     "Not reported in the last five minutes. A probe reports its self-checks each time it checks in; one that is out of date does not.",

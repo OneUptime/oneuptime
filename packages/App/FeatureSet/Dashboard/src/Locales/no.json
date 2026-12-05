@@ -69145,6 +69145,6 @@
   "Behind by {{count}} seconds_one": "Behind by {{count}} second",
   "In Sync": "In Sync",
   "One-time codes this probe makes for monitors that sign in with them can fail, and the times it stamps on its checks are off by as much.": "One-time codes this probe makes for monitors that sign in with them can fail, and the times it stamps on its checks are off by as much.",
-  "What this probe found when it tested itself: whether it can send ICMP pings and run the browser synthetic monitors use, and whether its clock agrees with OneUptime's.": "What this probe found when it tested itself: whether it can send ICMP pings and run the browser synthetic monitors use, and whether its clock agrees with OneUptime's.",
-  "Turn on NTP (chrony, systemd-timesyncd) on the probe's host.": "Turn on NTP (chrony, systemd-timesyncd) on the probe's host."
+  "Turn on NTP (chrony, systemd-timesyncd) on the probe's host.": "Turn on NTP (chrony, systemd-timesyncd) on the probe's host.",
+  "What this probe found when it last tested itself, and what to do about any check that fails.": "What this probe found when it last tested itself, and what to do about any check that fails."
 }
