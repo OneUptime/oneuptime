@@ -51,6 +51,12 @@ export enum InstanceHealthLogEventType {
    */
   SelfMonitoringTurnedOn = "SelfMonitoringTurnedOn",
   SelfMonitoringTurnedOff = "SelfMonitoringTurnedOff",
+  /*
+   * The failed jobs of a queue a master admin retried or discarded on
+   * OneUptime Health (#12933, Server/Utils/QueueFailedJobsAudit).
+   */
+  FailedJobsRetried = "FailedJobsRetried",
+  FailedJobsDiscarded = "FailedJobsDiscarded",
 }
 
 export enum InstanceHealthLogStatus {

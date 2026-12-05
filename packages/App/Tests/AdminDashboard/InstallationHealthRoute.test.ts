@@ -281,8 +281,13 @@ describe("the facts", () => {
     expect(facts.isPostgresConnected).toBe(true);
     expect(facts.migrations).toEqual({ pending: 0, failure: null });
     // Whether a server works them, not read here, is unknown: never none (#12927).
+    /*
+     * The failed jobs a queue keeps are read as they are (#12933): the
+     * Worker queue's 100 say nothing below, as only the audit log's hold
+     * entries ClickHouse never stored.
+     */
     expect(facts.queues).toEqual([
-      { name: "Worker", waiting: 2, workers: null, overdue: null },
+      { name: "Worker", waiting: 2, workers: null, overdue: null, failed: 100 },
       { name: "Telemetry", waiting: 0, workers: null, overdue: null },
     ]);
     expect(facts.serverSetup).toEqual(EMPTY_CHECKLIST);

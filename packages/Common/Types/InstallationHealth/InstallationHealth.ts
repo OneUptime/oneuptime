@@ -92,6 +92,9 @@ import QueueJobFailuresHealthUtil, {
   INSTALLATION_HEALTH_BACKGROUND_JOBS_FAILING_WORDS,
   QueueJobFailureFindingWords,
 } from "./QueueJobFailuresHealth";
+import QueueFailedJobsHealthUtil, {
+  INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES,
+} from "./QueueFailedJobsHealth";
 import ScheduledJobsHealthUtil, {
   INSTALLATION_HEALTH_SCHEDULED_JOB_FAILING_WORDS,
   INSTALLATION_HEALTH_SCHEDULED_JOB_NOT_RUNNING_WORDS,
@@ -380,6 +383,11 @@ export enum InstallationHealthFindingId {
   QueueBacklog = "queue-backlog",
   // A queue whose jobs keep failing: ten failures or more in the last 15 minutes (#12932).
   BackgroundJobsFailing = "background-jobs-failing",
+  /*
+   * Audit log entries ClickHouse did not store (#12933): the failed jobs
+   * the audit log's queue keeps until a master admin retries them.
+   */
+  AuditLogEntriesNotStored = "audit-log-entries-not-stored",
   /*
    * Queues no server takes jobs from (#12927): one finding naming them,
    * something to fix when paging or notifications stop.
@@ -901,6 +909,7 @@ export const INSTALLATION_HEALTH_GUIDES: {
   versions: string;
   scheduledJobs: string;
   backgroundJobsFailing: string;
+  auditLogEntriesNotStored: string;
   selfHeartbeat: string;
   selfHeartbeatOnKubernetes: string;
   encryptionSecretMismatch: string;
@@ -943,6 +952,9 @@ export const INSTALLATION_HEALTH_GUIDES: {
   // A queue whose jobs keep failing (#12932).
   backgroundJobsFailing:
     "/docs/self-hosted/architecture#when-background-jobs-keep-failing",
+  // Audit log entries ClickHouse did not store, kept to be retried (#12933).
+  auditLogEntriesNotStored:
+    "/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored",
   // Watching OneUptime from outside, and its heartbeat (#12784), on Docker Compose and on Kubernetes.
   selfHeartbeat:
     "/docs/installation/docker-compose#watch-oneuptime-from-outside",
@@ -1403,6 +1415,20 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     words: INSTALLATION_HEALTH_BACKGROUND_JOBS_FAILING_WORDS.one,
     fix: translationKey(
       'Read why the jobs fail on OneUptime Health, or in the log of the servers that work the queues, where each failure is logged as "Queue job failed". Fix what the error names, such as a mail server or a webhook that refuses OneUptime.',
+    ),
+  },
+  /*
+   * Audit log entries ClickHouse did not store (#12933): the failed jobs
+   * the audit log's queue keeps, each with one entry or more, so "at
+   * least" (INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES).
+   */
+  [InstallationHealthFindingId.AuditLogEntriesNotStored]: {
+    title: translationKey("Audit log"),
+    words: translationKey(
+      "At least {{entries}} could not be stored in ClickHouse. Each is kept until it is retried or discarded.",
+    ),
+    fix: translationKey(
+      "Once ClickHouse accepts inserts, retry them on the first page of OneUptime Health.",
     ),
   },
   /*
@@ -6289,6 +6315,49 @@ export default class InstallationHealthUtil {
   }
 
   /*
+   * Audit log entries ClickHouse did not store (#12933): while the audit
+   * log's queue keeps failed jobs, each holding one entry or more that is
+   * stored nowhere else. Worth a look: OneUptime works, but the audit log
+   * misses them until a master admin retries them - on the first page of
+   * OneUptime Health, where this finding offers it, or on Background
+   * Queues. Nothing is said where the queue's count was not read.
+   */
+  public static auditLogEntryFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const kept: number = QueueFailedJobsHealthUtil.getAuditLogWritesKept(
+      facts.queues,
+    );
+
+    if (kept === 0) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.AuditLogEntriesNotStored
+      ];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.AuditLogEntriesNotStored,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: catalogue.words,
+        fix: catalogue.fix,
+        plurals: {
+          entries: { count: kept, ...INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES },
+        },
+        adminPath: InstallationHealthUtil.getQueuesAdminPath(
+          facts,
+          INSTALLATION_HEALTH_ADMIN_PATHS.overview,
+        ),
+        guidePath: INSTALLATION_HEALTH_GUIDES.auditLogEntriesNotStored,
+      }),
+    ];
+  }
+
+  /*
    * The queues no server takes jobs from, in one finding (#12927): read on
    * workers === 0 alone, never on what waits - with no worker, BullMQ never
    * moves a scheduled job's run to the wait list, so WorkerCritical and
@@ -7667,6 +7736,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.workspaceAppFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
       ...InstallationHealthUtil.queueJobFailureFindings(facts),
+      ...InstallationHealthUtil.auditLogEntryFindings(facts),
       ...InstallationHealthUtil.receivingFindings(facts),
       ...InstallationHealthUtil.telemetryRefusedFindings(facts),
       ...InstallationHealthUtil.clockFindings(facts),

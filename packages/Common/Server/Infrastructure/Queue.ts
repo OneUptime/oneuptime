@@ -888,8 +888,10 @@ export default class Queue {
    *     its entries are in ClickHouse, and a copy of who changed what has no
    *     business staying in Valkey. It keeps 10,000 failed jobs: one that
    *     failed every try (AuditLogWriteQueue.JOB_ATTEMPTS, about a day)
-   *     holds entries ClickHouse never stored, and can be retried from the
-   *     queue dashboard.
+   *     holds entries ClickHouse never stored. The startup sweep leaves them
+   *     (keepsFailedJobsOnStartup), so each is kept until a master admin
+   *     retries or discards it on OneUptime Health (QueueFailedJobs, #12933),
+   *     which says how many there are.
    *   - Every other queue keeps 500 completed and 100 failed.
    *
    * Read when the queue is made, so a test that renames a queue gets that
@@ -929,6 +931,21 @@ export default class Queue {
       removeOnComplete: { count: 500 },
       removeOnFail: { count: 100 },
     };
+  }
+
+  /*
+   * Whether the startup sweep leaves every failed job of `queueName`, however
+   * old: each holds what is stored nowhere else, so it is kept - up to the
+   * queue's count (getFinishedJobRetention) - until a master admin retries
+   * or discards it on OneUptime Health (QueueFailedJobs, #12933). The audit
+   * log's: a failed job holds entries ClickHouse never stored, and every
+   * deploy, restart or scale-up a day after it failed deleted them for good.
+   *
+   * Read when the sweep runs, as getFinishedJobRetention, so a test that
+   * renames the queue gets the same.
+   */
+  public static keepsFailedJobsOnStartup(queueName: QueueName): boolean {
+    return queueName === QueueName.AuditLogWrite;
   }
 
   public static getQueue(queueName: QueueName): BullQueue {
@@ -1021,9 +1038,10 @@ export default class Queue {
    * once per process (gated by cleanedQueueNames). Drains in batches because
    * BullMQ's clean() caps each call at `limit` removals. Leaves live states
    * (waiting/active/delayed) and failed jobs newer than
-   * FAILED_JOB_STARTUP_CLEANUP_GRACE_MS untouched. Best-effort: any error is
-   * logged and swallowed so a transient Redis hiccup at boot never breaks
-   * queue setup.
+   * FAILED_JOB_STARTUP_CLEANUP_GRACE_MS untouched, and every failed job of
+   * a queue that keeps them (keepsFailedJobsOnStartup). Best-effort: any
+   * error is logged and swallowed so a transient Redis hiccup at boot never
+   * breaks queue setup.
    */
   private static async cleanQueueOnStartup(
     queueName: QueueName,
@@ -1054,6 +1072,11 @@ export default class Queue {
     ];
 
     for (const { state, graceMs } of cleanupTargets) {
+      // Kept until a master admin retries or discards them (#12933).
+      if (state === "failed" && this.keepsFailedJobsOnStartup(queueName)) {
+        continue;
+      }
+
       try {
         let removedTotal: number = 0;
 
