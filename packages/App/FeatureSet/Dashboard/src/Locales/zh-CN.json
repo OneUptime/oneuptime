@@ -69148,6 +69148,7 @@
   "ClickHouse Schema Syncs": "ClickHouse Schema Syncs",
   "Heartbeat At": "Heartbeat At",
   "Hourly samples of how close this server is to each of its limits, for the capacity trends and forecasts.": "Hourly samples of how close this server is to each of its limits, for the capacity trends and forecasts.",
+  "If you run this server, run docker compose -f compose.quickstart.yml run --rm doctor beside compose.quickstart.yml: it checks the databases and the app, and gives the fix for what is wrong.": "If you run this server, run docker compose -f compose.quickstart.yml run --rm doctor beside compose.quickstart.yml: it checks the databases and the app, and gives the fix for what is wrong.",
   "Instance Capacity Sample": "Instance Capacity Sample",
   "Instance Capacity Samples": "Instance Capacity Samples",
   "Last Requeued At": "Last Requeued At",
@@ -69178,5 +69179,7 @@
   "Syncs of ClickHouse's schema with the models: what each could not do, and whether it got through.": "Syncs of ClickHouse's schema with the models: what each could not do, and whether it got through.",
   "This run's job in OneUptime's queue was lost {{count}} times before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again each time, the last at {{time}}.": "This run's job in OneUptime's queue was lost {{count}} times before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again each time, the last at {{time}}.",
   "This run's job in OneUptime's queue was lost {{count}} times before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again each time, the last at {{time}}._one": "This run's job in OneUptime's queue was lost before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again at {{time}}.",
-  "Self Monitoring": "Self Monitoring"
+  "Self Monitoring": "Self Monitoring",
+  "To see what failed, look for this reference in the server's logs: run docker compose -f compose.quickstart.yml logs --since 24h | grep <reference> beside compose.quickstart.yml.": "To see what failed, look for this reference in the server's logs: run docker compose -f compose.quickstart.yml logs --since 24h | grep <reference> beside compose.quickstart.yml.",
+  "To see what failed, run docker compose -f compose.quickstart.yml run --rm doctor beside compose.quickstart.yml, and read the app's log with docker compose -f compose.quickstart.yml logs app --since 1h.": "To see what failed, run docker compose -f compose.quickstart.yml run --rm doctor beside compose.quickstart.yml, and read the app's log with docker compose -f compose.quickstart.yml logs app --since 1h."
 }

@@ -401,6 +401,7 @@ const postgresFindings = (answer, settings, finding) => {
   if (answer.outcome === "accepted") {
     return [
       finding(
+        "postgres-password-accepted",
         "note",
         `${its} accepts the DATABASE_PASSWORD in ${CONFIG_FILE}, so the app can sign in to its database.`,
       ),
@@ -410,6 +411,7 @@ const postgresFindings = (answer, settings, finding) => {
   if (answer.outcome === "unchecked") {
     return [
       finding(
+        "postgres-password-unchecked",
         "note",
         `The doctor could not check whether PostgreSQL accepts the DATABASE_PASSWORD in ${CONFIG_FILE}: ${answer.why}.`,
       ),
@@ -418,16 +420,19 @@ const postgresFindings = (answer, settings, finding) => {
 
   const refusals = {
     password: [
+      "postgres-password-refused",
       "fix",
       `${its} refuses the DATABASE_PASSWORD in ${CONFIG_FILE}, so OneUptime cannot use its database.`,
       fixOf.password,
     ],
     "no-password": [
+      "postgres-password-empty",
       "fix",
       `DATABASE_PASSWORD in ${CONFIG_FILE} is empty, and ${bundled ? "PostgreSQL" : `the PostgreSQL at ${where}`} asks for a password, so OneUptime cannot use its database.`,
       fixOf.password,
     ],
     "too-many-clients": [
+      "postgres-too-many-connections",
       "fix",
       `${its} refuses new connections: it already has as many as it allows, so OneUptime cannot connect.`,
       bundled
@@ -436,21 +441,25 @@ const postgresFindings = (answer, settings, finding) => {
         : `Close the connections something else holds on ${database.host}, or raise its max_connections.`,
     ],
     "no-database": [
+      "postgres-database-missing",
       "fix",
       `${its} has no database ${database.name}, the DATABASE_NAME in ${CONFIG_FILE}, so OneUptime cannot use it.`,
       fixOf.database,
     ],
     "no-user": [
+      "postgres-user-missing",
       "fix",
       `${its} has no user ${database.user}, the DATABASE_USERNAME in ${CONFIG_FILE}, so OneUptime cannot sign in to it.`,
       fixOf.user,
     ],
     starting: [
+      "postgres-starting",
       "warn",
       `${its} is still starting, or recovering after it stopped, so it does not take connections yet.`,
       `Wait a minute, then run npm run doctor again.${bundled ? " npm run logs --services=postgres shows how far it is." : ""}`,
     ],
     "shutting-down": [
+      "postgres-shutting-down",
       "warn",
       `${its} is shutting down, so it does not take connections.`,
       bundled
@@ -458,29 +467,34 @@ const postgresFindings = (answer, settings, finding) => {
         : `Start the PostgreSQL at ${where} again.`,
     ],
     unresolved: [
+      "postgres-host-unresolved",
       "fix",
       `DATABASE_HOST in ${CONFIG_FILE}, ${database.host}, is a name OneUptime's containers cannot resolve, so OneUptime cannot reach its database.`,
       `Set DATABASE_HOST in ${CONFIG_FILE} to postgres for the bundled PostgreSQL, or to an address of your PostgreSQL that this server can reach, then run npm start.`,
     ],
     timeout: [
+      "postgres-not-answering",
       "fix",
       `${bundled ? "PostgreSQL" : "The PostgreSQL"} at ${where}, the DATABASE_HOST and DATABASE_PORT in ${CONFIG_FILE}, does not answer within ${POSTGRES_CONNECT_TIMEOUT_SECONDS} seconds, so OneUptime cannot use its database.`,
       fixOf.listening,
     ],
     "not-listening": [
+      "postgres-not-listening",
       "fix",
       `Nothing takes connections at ${where}, the DATABASE_HOST and DATABASE_PORT in ${CONFIG_FILE}, so OneUptime cannot reach its database.`,
       fixOf.listening,
     ],
     other: [
+      "postgres-refused",
       "warn",
       `The doctor could not tell whether PostgreSQL accepts the DATABASE_PASSWORD in ${CONFIG_FILE}: it refused the connection for another reason.`,
       readLog,
     ],
   };
+  // [id (#12821), level, message, fix]
   const said = refusals[answer.reason] || refusals.other;
 
-  return [finding(said[0], said[1], said[2], details)];
+  return [finding(said[0], said[1], said[2], said[3], details)];
 };
 
 // Pure: a field of Valkey's INFO, or null.
@@ -539,6 +553,7 @@ const valkeyFindings = (answer, finding) => {
   if (answer.outcome === "unchecked") {
     return [
       finding(
+        "valkey-unchecked",
         "note",
         `The doctor could not check Valkey from inside its container: ${answer.why}.`,
       ),
@@ -548,6 +563,7 @@ const valkeyFindings = (answer, finding) => {
   if (answer.outcome === "failed") {
     return [
       finding(
+        "valkey",
         "fix",
         "Valkey does not answer inside its container, so OneUptime cannot queue its work.",
         "Read its log with npm run logs --services=valkey.",
@@ -559,6 +575,7 @@ const valkeyFindings = (answer, finding) => {
   if (answer.max > 0 && answer.used >= answer.max * VALKEY_FULL_SHARE) {
     return [
       finding(
+        "valkey-memory",
         "fix",
         `Valkey is full: it holds ${answer.usedText} of the ${answer.maxText} it may use (VALKEY_MAX_MEMORY), so it refuses new jobs and telemetry.`,
         `If the server has memory to spare, raise VALKEY_MAX_MEMORY in ${CONFIG_FILE}, then run npm start.`,
@@ -568,6 +585,7 @@ const valkeyFindings = (answer, finding) => {
 
   return [
     finding(
+      "valkey-ok",
       "ok",
       answer.max > 0
         ? `Valkey answers, and holds ${answer.usedText} of the ${answer.maxText} it may use.`
@@ -615,6 +633,7 @@ const clickhouseFindings = (answer, finding) => {
   if (answer.outcome === "unchecked") {
     return [
       finding(
+        "clickhouse-unchecked",
         "note",
         `The doctor could not check ClickHouse from inside its container: ${answer.why}.`,
       ),
@@ -624,6 +643,7 @@ const clickhouseFindings = (answer, finding) => {
   if (answer.outcome === "failed") {
     return [
       finding(
+        "clickhouse",
         "fix",
         "ClickHouse does not answer inside its container, so OneUptime cannot store or show telemetry.",
         "Read its log with npm run logs --services=clickhouse.",
@@ -632,7 +652,7 @@ const clickhouseFindings = (answer, finding) => {
     ];
   }
 
-  return [finding("ok", "ClickHouse answers.")];
+  return [finding("clickhouse-ok", "ok", "ClickHouse answers.")];
 };
 
 /*
@@ -763,6 +783,7 @@ const volumeDiskFindings = (
   if (!rootDisk && disks.length === 0) {
     return [
       finding(
+        "disk-unchecked",
         "note",
         `Free disk could not be checked: Docker keeps its images and data at ${rootDirectory || "a path"} this computer cannot read, as Docker Desktop does inside its virtual machine, and no OneUptime database runs to read it from. On Docker Desktop, Settings > Resources shows how much disk Docker may use.`,
       ),
@@ -774,6 +795,7 @@ const volumeDiskFindings = (
 
     if (entry.disk.freeBytes < minimumFreeBytes) {
       return finding(
+        { id: "disk-low", component: entry.volumes.join(", ") },
         "fix",
         `The disk ${volumes} is nearly full: ${Math.round(entry.disk.freeBytes / (1000 * 1000))} MB free. The databases stop when it fills.`,
         rootDisk
@@ -783,6 +805,7 @@ const volumeDiskFindings = (
     }
 
     return finding(
+      { id: "disk-ok", component: entry.volumes.join(", ") },
       "ok",
       `${gigabytes(entry.disk.freeBytes)} free on the disk ${volumes}.`,
     );
@@ -808,6 +831,7 @@ const datastoreFindings = (
   } else if (services.indexOf(POSTGRES_SERVICE) === -1) {
     findings.push(
       finding(
+        "postgres-password-unchecked",
         "note",
         `The doctor could not check whether PostgreSQL accepts the DATABASE_PASSWORD in ${CONFIG_FILE}: this install runs no postgres container to check it from.`,
       ),

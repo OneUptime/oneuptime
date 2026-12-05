@@ -11,6 +11,16 @@
 #   docker compose -f compose.quickstart.yml pull
 #   docker compose -f compose.quickstart.yml up -d
 #
+# When something does not work, run its doctor beside this file. It runs on
+# OneUptime's own image, so it needs neither the repository nor Node.js:
+#   docker compose -f compose.quickstart.yml run --rm doctor
+# It checks PostgreSQL, Valkey, ClickHouse and the app, asks OneUptime what
+# it sees of itself, and gives the fix for each thing it finds (--json and
+# --quiet for a script). To have it read the containers' states too, hand
+# it the Docker socket, read-only, for that run:
+#   docker compose -f compose.quickstart.yml run --rm -u root \
+#     -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
+#
 # This file is for trying OneUptime. For a server you rely on, install it
 # with https://oneuptime.com/install.sh, which brings npm run update, backup,
 # restore and doctor. To back this one up and restore it, with the keys in
@@ -1249,6 +1259,27 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+    logging: *default-logging
+
+  # The doctor (#12818), on the app's image, which has Node.js; its own
+  # profile keeps `up` from starting it. It reaches each service by name on
+  # this network, reads the key init-secrets wrote (read-only), and gets the
+  # Docker socket only when the command hands it over. See the header, and
+  # Scripts/Install/QuickstartDoctor.js in the repository.
+  doctor:
+    image: oneuptime/app:${APP_TAG:-release}
+    profiles:
+      - doctor
+    restart: "no"
+    # Ctrl+C stops it: node as PID 1 would ignore the interrupt.
+    init: true
+    networks:
+      - oneuptime
+    environment:
+      <<: *common-env
+    volumes:
+      - server-secrets:/run/oneuptime-secrets:ro
+    entrypoint: ["node", "/usr/src/Scripts/Install/QuickstartDoctor.js"]
     logging: *default-logging
 
 configs:
