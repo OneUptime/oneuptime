@@ -126,7 +126,7 @@ services:
   # otel-collector-config.powerstore.yaml. Dell publishes the exporter as a
   # release binary, not an image, so Compose builds Dell's documented image
   # from powerstore-exporter.Dockerfile the first time it starts it (that once
-  # needs quay.io and github.com), and again only when the tag below moves.
+  # needs registry-1.docker.io and github.com), and again only when the tag below moves.
   # Dell releases it for x86-64 only. Unlike Pure's exporters it logs in to
   # the cluster itself, with the user and password below, the only values of
   # .env it is given. It reads them from a config file, which this service
@@ -137,9 +137,9 @@ services:
     build:
       context: .
       dockerfile: powerstore-exporter.Dockerfile
-    # Dell's release, and this image's own revision (-3): Compose builds the
+    # Dell's release, and this image's own revision (-4): Compose builds the
     # image only when no image has this tag, so the tag moves with either.
-    image: oneuptime-storage-array-agent/powerstore-exporter:1.0.3-3
+    image: oneuptime-storage-array-agent/powerstore-exporter:1.0.3-4
     # Built here, never pulled, so `docker compose pull` passes it over.
     pull_policy: never
     profiles: ["powerstore"]

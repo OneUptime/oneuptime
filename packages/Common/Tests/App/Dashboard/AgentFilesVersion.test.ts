@@ -200,6 +200,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
    * 0.165.3: the memory limiter looking once a second, the exporter's
    * retries and queue bounded, and the collectors' container memory limits
    * and GOMEMLIMIT (#12456).
+   * 0.165.4: PowerStore's exporter base moved to an addressable Docker Hub
+   * busybox manifest, with its Compose image revision bumped.
    */
   {
     kind: AgentKind.StorageArrayAgent,
@@ -222,8 +224,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       // Dell PowerScale's, over SNMP (#11233).
       "agents/StorageArrayAgent/otel-collector-config.powerscale.yaml",
     ],
-    version: "0.165.3",
-    digest: "b675a5cce0a9fd8d91868e40ee2478c2ac616f6f40cd626dfe258d16a0cc5694",
+    version: "0.165.4",
+    digest: "4ff1baf8d7c51206d689ff00a74581532fbff695057683f509bd20dcad54049e",
   },
   /*
    * Its files first ship in 18.0.0 (17.3.0 has no XCP-ng agent), so a change
