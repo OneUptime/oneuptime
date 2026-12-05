@@ -150,3 +150,14 @@ declare module "jspdf-autotable" {
   const autoTable: (doc: any, options: UserOptions) => void;
   export default autoTable;
 }
+
+/*
+ * rrweb is a Dashboard-only dependency (session replay). The replay player
+ * loads it through a dynamic import when a replay starts, and reads it as
+ * the little of its API it uses (RrwebModule in
+ * Components/SessionReplay/SessionReplayPlayer.tsx), so none of rrweb's own
+ * types is named. Common's tests import the player since #12692, and the
+ * type checker has to resolve that import from within Common, where rrweb
+ * is not installed. Dashboard's own compile reads rrweb's declarations.
+ */
+declare module "rrweb";

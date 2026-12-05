@@ -152,9 +152,10 @@ externalPostgres:
   database:
   ssl:
     enabled: false
-    ca:       # required when ssl.enabled is true
-    cert:     # optional
-    key:      # optional
+    ca:       # the CA that signed its certificate, unless a public CA did
+    cert:     # optional: a client certificate
+    key:      # optional: its key
+    verify:   # true: check its certificate (see TLS below)
 ```
 
 The chart refuses to install with `postgresql.enabled: false` and no
@@ -164,6 +165,9 @@ than leave OneUptime looking for a host named `postgres`. Set `password` or
 empty. With PgBouncer in front (`pgbouncer.enabled`, or a `scale` profile that
 turns it on), one of them is required: PgBouncer signs the app in with that
 password, and the chart refuses to install without it.
+
+For TLS, the CA your provider needs, and checking PostgreSQL's certificate,
+see [TLS to a database of yours](#tls-to-a-database-of-yours).
 
 ### Operator-managed (high availability)
 
@@ -402,16 +406,17 @@ externalValkey:
   tls:
     enabled: false
     sentinelMode: false
-    ca:       # required when tls.enabled is true
-    cert:     # optional
-    key:      # optional
+    ca:       # the CA that signed its certificate, unless a public CA did
+    cert:     # optional: a client certificate
+    key:      # optional: its key
 ```
 
 The chart refuses to install with `valkey.enabled: false` and neither
 `externalValkey.host` nor `externalValkey.sentinel`, rather than leave OneUptime
 looking for a host named `redis`. Set `password` or `existingSecret`, not
 both, here and in `externalValkey.queue`; `existingSecret.passwordKey` is
-`password` when empty.
+`password` when empty. For TLS, see
+[TLS to a database of yours](#tls-to-a-database-of-yours).
 
 
 ### A separate queue Valkey
@@ -588,16 +593,92 @@ externalClickhouse:
     port: ""
   tls:
     enabled: false
-    ca:       # required when tls.enabled is true
-    cert:     # optional
-    key:      # optional
+    ca:       # the CA that signed its certificate, unless a public CA did
+    cert:     # optional: a client certificate, sent with a CA
+    key:      # optional: its key
 ```
 
 The chart refuses to install with `clickhouse.enabled: false` and no
 `externalClickhouse.host`, unless `clickhouseOperator.altinity` runs ClickHouse,
 rather than leave OneUptime looking for a host named `clickhouse`. Set
 `password` or `existingSecret`, not both; `existingSecret.passwordKey` is
-`password` when empty.
+`password` when empty. For TLS, see
+[TLS to a database of yours](#tls-to-a-database-of-yours).
+
+## TLS to a database of yours
+
+With `externalPostgres.ssl.enabled`, `externalClickhouse.tls.enabled` or
+`externalValkey.tls.enabled` set to `true`, OneUptime connects to that
+database over TLS, and never in plaintext. Given a CA (`ca`), it checks the
+server's certificate against it; given none, against the public CAs Node.js
+trusts, which sign the certificates of many managed databases. TLS to
+ClickHouse is HTTPS, whatever `externalClickhouse.isHostHttps` says, so set
+`externalClickhouse.port` to its HTTPS port (8443 by default).
+
+The CA each managed database needs:
+
+| Provider | Database | `ca` |
+|---|---|---|
+| Amazon RDS and Aurora | PostgreSQL | Amazon RDS's bundle, [`global-bundle.pem`](https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem) |
+| Google Cloud SQL | PostgreSQL | The instance's server CA certificate (`server-ca.pem`), from its Connections page |
+| Azure Database for PostgreSQL | PostgreSQL | None: a public CA signs its certificate |
+| Amazon ElastiCache, with encryption in transit | Valkey | None: a public CA signs its certificate |
+| Azure Cache for Redis | Valkey | None: a public CA signs its certificate (port 6380) |
+| Google Memorystore for Redis, with in-transit encryption | Valkey | The instance's server CA certificate (`serverCaCerts` in `gcloud redis instances describe`) |
+| ClickHouse Cloud | ClickHouse | None: a public CA signs its certificate (port 8443) |
+
+OneUptime also checks that the certificate names the host it connects to
+(`host`): connect by a name the certificate holds, not by an address it does
+not.
+
+### Check PostgreSQL's certificate
+
+ClickHouse's and Valkey's certificates are always checked. PostgreSQL's is
+checked when `externalPostgres.ssl.verify` is `true`, and PgBouncer in front of
+it then connects with `server_tls_sslmode` `verify-full`:
+
+```yaml
+externalPostgres:
+  ssl:
+    enabled: true
+    ca: |
+      -----BEGIN CERTIFICATE-----
+      ...
+      -----END CERTIFICATE-----
+    verify: true
+```
+
+Left empty, `verify` is `true` when you give no CA, client certificate or key,
+and `false` when you give one, as before: the connection is encrypted, but
+whoever can get between OneUptime and PostgreSQL can pose as the database.
+`helm install` and **OneUptime Health** say so until you set it.
+`externalPostgres.ssl.rejectUnauthorized` is its other name, after
+`DATABASE_SSL_REJECT_UNAUTHORIZED`, which it sets: set one of them.
+
+When the certificate does not pass, OneUptime does not connect, and the app,
+the workers and the migrate Job log `TLS verification of PostgreSQL's
+certificate failed`, with what Node.js found, such as `self-signed certificate
+in certificate chain` or `Hostname/IP does not match certificate's altnames`.
+
+### The CA and client certificate from a Secret
+
+To keep the CA, and a client certificate and its key, out of your values, put
+them in a Secret of yours, such as one cert-manager makes, and name its keys:
+
+```yaml
+externalPostgres:
+  ssl:
+    enabled: true
+    existingSecret:
+      name: postgres-tls
+      caKey: ca.crt      # the default; empty: no CA from the Secret
+      certKey: tls.crt   # a client certificate, with keyKey
+      keyKey: tls.key
+```
+
+`externalClickhouse.tls.existingSecret` and `externalValkey.tls.existingSecret`
+read the same keys. Set the Secret, or `ca`, `cert` and `key`, not both: the
+chart refuses both.
 
 ---
 

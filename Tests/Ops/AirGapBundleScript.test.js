@@ -50,6 +50,24 @@ const RENDERED = [
   '  imageName: "ghcr.io/cloudnative-pg/postgresql:17"',
 ].join("\n");
 
+/*
+ * What it renders for `--show-only templates/cleanup-cron-job.yaml`: the
+ * cleanup CronJobs, which run the image of every kubectl Job the chart has.
+ * The others (the hook that grows a data volume, the KEDA and CloudNativePG
+ * one-pass Job, the database moves) render only against a cluster, so the
+ * render above never shows it.
+ */
+const RENDERED_KUBECTL_JOBS = [
+  "---",
+  "# Source: oneuptime/templates/cleanup-cron-job.yaml",
+  "kind: CronJob",
+  '            image: "docker.io/oneuptime/runner:TAG"',
+  "---",
+  "# Source: oneuptime/templates/cleanup-cron-job.yaml",
+  "kind: CronJob",
+  '            image: "docker.io/oneuptime/runner:TAG"',
+].join("\n");
+
 const scratchDirs = [];
 
 afterAll(() => {
@@ -141,16 +159,23 @@ case "$1" in
     if [ -n "$prov" ]; then printf 'signature' > "$destination/oneuptime-$version.tgz.prov"; fi
     ;;
   template)
-    tag=""
+    tag=""; only=""
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --set) case "$2" in image.tag=*) tag="\${2#image.tag=}" ;; esac; shift 2 ;;
+        --show-only) only="$2"; shift 2 ;;
         *) shift ;;
       esac
     done
-    cat <<'RENDER' | sed "s/TAG/$tag/g"
+    if [ "$only" = "templates/cleanup-cron-job.yaml" ]; then
+      cat <<'RENDER' | sed "s/TAG/$tag/g"
+${RENDERED_KUBECTL_JOBS}
+RENDER
+    else
+      cat <<'RENDER' | sed "s/TAG/$tag/g"
 ${RENDERED}
 RENDER
+    fi
     ;;
 esac`,
   );
@@ -243,10 +268,51 @@ describe("images", () => {
     expect(result.stdout.trim().split("\n")).toEqual([
       "docker.io/oneuptime/app:14.0.102",
       "docker.io/oneuptime/probe:14.0.102",
+      "docker.io/oneuptime/runner:14.0.102",
       "ghcr.io/cloudnative-pg/postgresql:17",
       "postgres:15",
       "valkey/valkey:9.1-alpine",
     ]);
+  });
+
+  test("lists the image of the chart's kubectl Jobs, which a render of the chart never shows, with the reader's values", () => {
+    const env = setUp([]);
+    const values = path.join(env.dir, "values.yaml");
+    fs.writeFileSync(values, "cronJobs:\n  cleanup:\n    enabled: false\n");
+
+    const result = run(env, [
+      "images",
+      "--version",
+      "14.0.102",
+      "--edition",
+      "enterprise",
+      "--values",
+      values,
+    ]);
+    const templates = callsOf(result, "helm").filter((line) => {
+      return line.startsWith("helm template ");
+    });
+    const kubectlJobs = templates.find((line) => {
+      return line.includes("--show-only templates/cleanup-cron-job.yaml");
+    });
+
+    expect(result.status).toBe(0);
+    expect(templates).toHaveLength(2);
+    expect(kubectlJobs).toBeDefined();
+    // The release, the edition and the reader's values, as the full render has them.
+    expect(kubectlJobs).toContain("--set image.tag=14.0.102");
+    expect(kubectlJobs).toContain("--set image.type=enterprise-edition");
+    expect(kubectlJobs).toContain(`--values ${values}`);
+    // Then the CronJobs on, whatever the values say: after them, so they win.
+    expect(
+      kubectlJobs.indexOf("--set cronJobs.cleanup.enabled=true"),
+    ).toBeGreaterThan(kubectlJobs.indexOf(`--values ${values}`));
+    expect(
+      kubectlJobs.indexOf("--set deployment.disableDeployments=false"),
+    ).toBeGreaterThan(kubectlJobs.indexOf(`--values ${values}`));
+    expect(result.stdout.trim().split("\n")).toContain(
+      "docker.io/oneuptime/runner:14.0.102",
+    );
   });
 
   test("downloads the release's chart, with its signature, from the Helm repository", () => {
@@ -318,6 +384,7 @@ describe("save", () => {
     ).toEqual([
       "images/docker.io_oneuptime_app_14.0.102.tar docker.io/oneuptime/app:14.0.102",
       "images/docker.io_oneuptime_probe_14.0.102.tar docker.io/oneuptime/probe:14.0.102",
+      "images/docker.io_oneuptime_runner_14.0.102.tar docker.io/oneuptime/runner:14.0.102",
       "images/ghcr.io_cloudnative-pg_postgresql_17.tar ghcr.io/cloudnative-pg/postgresql:17",
       "images/postgres_15.tar postgres:15",
       "images/valkey_valkey_9.1-alpine.tar valkey/valkey:9.1-alpine",
@@ -354,8 +421,8 @@ describe("save", () => {
         "diagnose.sh",
       ]),
     );
-    // Five images, the chart and its signature, images.txt, bundle.env and diagnose.sh.
-    expect(sums).toHaveLength(10);
+    // Six images, the chart and its signature, images.txt, bundle.env and diagnose.sh.
+    expect(sums).toHaveLength(11);
     expect(sums).not.toContain("SHA256SUMS");
   });
 
@@ -400,7 +467,8 @@ describe("save", () => {
       );
       expect(result.stderr).not.toContain("check the install with");
       expect(sums).not.toContain("diagnose.sh");
-      expect(sums.trim().split("\n")).toHaveLength(9);
+      // The bundle as it is without it: six images, the chart and its signature, images.txt and bundle.env.
+      expect(sums.trim().split("\n")).toHaveLength(10);
     },
   );
 
@@ -418,7 +486,7 @@ describe("save", () => {
     expect(callsOf(result, "crane")).toContain(
       "crane pull --platform linux/arm64 postgres:15 oneuptime-air-gap-14.0.102/images/postgres_15.tar",
     );
-    expect(callsOf(result, "crane")).toHaveLength(5);
+    expect(callsOf(result, "crane")).toHaveLength(6);
   });
 
   test("pulls and saves each image with docker, for the platform asked for", () => {
@@ -525,6 +593,8 @@ describe("push", () => {
     expect(callsOf(result, "crane")).toEqual([
       "crane push bundle/images/docker.io_oneuptime_app_14.0.102.tar registry.example.com/oneuptime/app:14.0.102",
       "crane push bundle/images/docker.io_oneuptime_probe_14.0.102.tar registry.example.com/oneuptime/probe:14.0.102",
+      // The chart's kubectl Jobs' image, where global.imageRegistry moves it.
+      "crane push bundle/images/docker.io_oneuptime_runner_14.0.102.tar registry.example.com/oneuptime/runner:14.0.102",
       "crane push bundle/images/ghcr.io_cloudnative-pg_postgresql_17.tar registry.example.com/cloudnative-pg/postgresql:17",
       "crane push bundle/images/postgres_15.tar registry.example.com/postgres:15",
       "crane push bundle/images/valkey_valkey_9.1-alpine.tar registry.example.com/valkey/valkey:9.1-alpine",

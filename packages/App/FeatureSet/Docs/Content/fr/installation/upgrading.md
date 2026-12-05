@@ -73,6 +73,8 @@ kubectl get pods -n <namespace>
 ```
 
 Vérifiez ensuite de nouveau votre version, comme à la première étape. Si vous n'avez pas encore atteint votre version cible, revenez à [Sauvegardez vos données](#sauvegardez-vos-données) et passez à la version majeure suivante.
+
+Si une version plus ancienne tourne de nouveau plus tard (un retour arrière, ou un ancien `APP_TAG` resté dans `config.env`), **Tableau de bord admin → Santé OneUptime** indique qu'une version plus récente a migré la base de données : combien de migrations la version plus ancienne ne connaît pas et, quand la version plus récente l'a enregistré, quelle version a tourné et depuis quand. Si les notes de version disent que ce retour arrière est sûr, il n'y a rien à faire. Sinon, relancez la version plus récente, ou restaurez la sauvegarde faite avant la mise à jour.
 :::
 
 ### Run the migrations again

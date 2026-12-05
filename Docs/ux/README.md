@@ -78,13 +78,17 @@ learned one can find their way around the next.
   step (#7759). Enforced by
   [HomePage](../../packages/Common/Tests/App/Dashboard/HomePage.test.tsx) for Home; elsewhere, not
   enforced: use judgement.
-- **A project teams share can show one team its own Home.** The Owner chip over the health card
-  narrows the headline, the numbers, Needs attention and Upcoming maintenance, and every link among
-  them opens its list filtered the same way. The project's totals and Setup stay the project's.
-  Work that has no owners, such as exceptions, is left out while Home is filtered, and Needs
-  attention says that what the filter leaves out is not listed. The filter lives in Home's address
-  so a link keeps it, Clear all brings the whole project back, and the chip is offered only to a
-  role that may filter everything Home counts (#12701). Enforced by
+- **A project teams share can show one team its own Home.** Teams that share a project each saw
+  every team's open work on Home (#12701). Home has the Owner chip every list has, right over its
+  health card. Set, it narrows the headline, the strip, Needs attention and Upcoming maintenance to
+  what the chip matches, and every number and View all opens its list with the same chip set, so the
+  list shows what Home counted. The totals that tell an empty project from a healthy one stay the
+  project's. Setup, and the work that has no owners - the products' own, such as exceptions - are
+  left out while Home is filtered, and Needs attention says that what the filter leaves out is not
+  listed. The page says it is filtered, says in its own words when nothing open matches - never "All
+  systems operational" - and Clear all brings the whole project back. The filter lives in Home's
+  address, so a link keeps it. A role that may not filter every kind Home counts gets no chip: one
+  unfiltered number would count other teams' work (#12729). Enforced by
   [HomeOwnerFilter](../../packages/Common/Tests/App/Dashboard/HomeOwnerFilter.test.tsx).
 - **A job that crosses products is a guided setup, on one page.** "Know when my website is down" needs a
   monitor, who is told and a test page; three products would leave the person to find the chain. A

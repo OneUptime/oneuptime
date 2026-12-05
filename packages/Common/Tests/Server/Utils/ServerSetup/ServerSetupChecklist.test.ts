@@ -159,6 +159,7 @@ import User from "../../../../Models/DatabaseModels/User";
 import { BackupRunStatus } from "../../../../Types/Backup/BackupRunTypes";
 import { CallAndSmsProvider } from "../../../../Types/CallAndSMS/CallAndSmsProvider";
 import MailTransportType from "../../../../Types/Email/MailTransportType";
+import Email from "../../../../Types/Email";
 import Name from "../../../../Types/Name";
 import ObjectID from "../../../../Types/ObjectID";
 import PositiveNumber from "../../../../Types/PositiveNumber";
@@ -351,6 +352,7 @@ describe("what it reads", () => {
       [ServerSetupCheckId.Email, ServerSetupStatus.Done],
       [ServerSetupCheckId.Https, ServerSetupStatus.Done],
       [ServerSetupCheckId.Signups, ServerSetupStatus.Done],
+      [ServerSetupCheckId.MasterAdminTwoFactor, ServerSetupStatus.Done],
       [ServerSetupCheckId.SmsAndCalls, ServerSetupStatus.Done],
       [ServerSetupCheckId.Probes, ServerSetupStatus.Done],
       [ServerSetupCheckId.Backups, ServerSetupStatus.Done],
@@ -479,8 +481,8 @@ describe("what it reads", () => {
       await ServerSetupChecklist.getAnswer();
 
     expect(find(answer, ServerSetupCheckId.GlobalRunners)).toBeNull();
-    // Every other check, Slack and Microsoft Teams (#12944) included.
-    expect(answer.checks).toHaveLength(11);
+    // Every other check, Slack and Microsoft Teams (#12944) and the master admins' two-factor (#12782) included.
+    expect(answer.checks).toHaveLength(12);
   });
 
   test("backups: the latest finished backup run, newest first, as OneUptime", async () => {
@@ -598,7 +600,11 @@ describe("what it reads", () => {
     const answer: ServerSetupChecklistAnswer =
       await ServerSetupChecklist.getAnswer();
 
-    expect(answer.checks).toHaveLength(11);
+    /*
+     * Two-factor authentication for master admins (#12782) and the Slack
+     * and Microsoft Teams apps (#12944) made it twelve.
+     */
+    expect(answer.checks).toHaveLength(12);
     expect(find(answer, ServerSetupCheckId.Email).status).toBe(
       ServerSetupStatus.Untested,
     );
@@ -720,7 +726,14 @@ describe("who chose", () => {
 
     await ServerSetupChecklist.getAnswer();
 
-    expect(userFindBy).not.toHaveBeenCalled();
+    // Nobody looked up by id: the master admins are read apart (#12782).
+    expect(
+      userFindBy.mock.calls.filter((call: Array<unknown>): boolean => {
+        return (
+          "_id" in ((call[0] as { query: Record<string, unknown> }).query || {})
+        );
+      }),
+    ).toEqual([]);
 
     storedConfig = {
       serverSetupChoices: {
@@ -1013,5 +1026,68 @@ describe("npm run backup, how the server was installed, and push", () => {
         ServerSetupCheckId.BrowserPush,
       ).tests,
     ).toEqual([]);
+  });
+});
+
+describe("the master admins without two-factor authentication (#12782)", () => {
+  // The read of them: master admins only.
+  const masterAdminsCall: () =>
+    | { query: unknown; props: unknown }
+    | undefined = (): { query: unknown; props: unknown } | undefined => {
+    return userFindBy.mock.calls
+      .map((call: Array<unknown>): { query: unknown; props: unknown } => {
+        return call[0] as { query: unknown; props: unknown };
+      })
+      .find((options: { query: unknown }): boolean => {
+        return (
+          "isMasterAdmin" in ((options.query as Record<string, unknown>) || {})
+        );
+      });
+  };
+
+  test("are read by email: master admins only, with it off, a password of their own, not blocked", async () => {
+    userFindBy.mockImplementation(async () => {
+      return [
+        Object.assign(new User(), { email: new Email("admin@example.com") }),
+        Object.assign(new User(), { email: new Email("ops@example.com") }),
+      ];
+    });
+
+    const facts: ServerSetupFacts = await ServerSetupChecklist.readFacts(null);
+
+    expect(facts.masterAdminsWithoutTwoFactor).toEqual([
+      "admin@example.com",
+      "ops@example.com",
+    ]);
+    expect(masterAdminsCall()).toMatchObject({
+      query: {
+        isMasterAdmin: true,
+        enableTwoFactorAuth: false,
+        isPasswordGenerated: false,
+        isBlocked: false,
+      },
+      props: { isRoot: true },
+    });
+  });
+
+  test("none once every master admin has it on; null, never none, when they could not be read", async () => {
+    expect(
+      (await ServerSetupChecklist.readFacts(null)).masterAdminsWithoutTwoFactor,
+    ).toEqual([]);
+
+    userFindBy.mockImplementation(async () => {
+      throw new Error("down");
+    });
+
+    const unreadable: Array<string> = [];
+
+    expect(
+      (await ServerSetupChecklist.readFacts(null, unreadable))
+        .masterAdminsWithoutTwoFactor,
+    ).toBe(null);
+    // Named with the other facts not read, for OneUptime Health (#12759).
+    expect(unreadable).toEqual([
+      "which master admins have two-factor authentication",
+    ]);
   });
 });

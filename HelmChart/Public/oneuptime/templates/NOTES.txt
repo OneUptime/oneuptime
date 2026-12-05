@@ -252,6 +252,8 @@ A new installation gets a random password of its own. Details: HelmChart/Docs/Cl
   data onto them (oneuptime.databaseOperators.notes, _database-operators.tpl).
 */}}
 {{- include "oneuptime.databaseOperators.notes" . }}
+{{- /* An externalPostgres reached over TLS whose certificate is not checked (#12856, _datastore-tls.tpl). */}}
+{{- include "oneuptime.datastoreTls.notes" . }}
 {{- /*
   Incoming email is on (inboundEmail.domain) with no webhook secret of the
   installation's own: the app refuses every email SendGrid delivers until
@@ -446,6 +448,10 @@ Note: the {{ include "oneuptime.scale" $ }} profile gives {{ $volume.service }} 
 Note: {{ $volume.sizeKey }} is {{ $state.shrink }}, below the {{ $state.live }} {{ $volume.service }}'s volume already has. A volume cannot shrink, so it stays {{ $state.live }}.
 {{- end }}
 {{- end }}
+{{- /* Volumes that wait for a default StorageClass the cluster does not have (#12866). */}}
+{{- include "oneuptime.storageClassCheck" . }}
+{{- /* A namespace whose Pod Security refuses the pods, or OpenShift, without platform.preset (#12859). */}}
+{{- include "oneuptime.platformPreset.notes" . }}
 {{- if (.Values.sizing).report }}
 
 Sizing - what this configuration runs, from the chart's own numbers (sizing.report: true).

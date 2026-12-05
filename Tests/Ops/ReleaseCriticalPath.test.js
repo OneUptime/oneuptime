@@ -605,15 +605,22 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
       path.join(workDir, "bin", "docker"),
       [
         "#!/usr/bin/env bash",
-        'lock_dir="$FAKE_DOCKER_LOG.lock"',
-        'while ! mkdir "$lock_dir" 2>/dev/null; do sleep 0.01; done',
-        "trap 'rmdir \"$lock_dir\" 2>/dev/null || true' EXIT",
+        // One call at a time reads and writes the count: noclobber makes
+        // the redirection create the lock file exclusively (O_EXCL), so a
+        // second call waits for the first to remove it. Not mkdir: uutils'
+        // mkdir, Ubuntu 26.04's and so the runners', says it made a
+        // directory another call made first, and a call that then read the
+        // count as the other rewrote it read nothing, and failed as the
+        // first call does.
+        'lock="$FAKE_DOCKER_LOG.lock"',
+        'until (set -o noclobber; : >"$lock") 2>/dev/null; do sleep 0.01; done',
+        "trap 'rm -f \"$lock\"' EXIT",
         'printf "%s\\n" "$*" >>"$FAKE_DOCKER_LOG"',
         'count_file="$FAKE_DOCKER_LOG.count"',
         "count=0",
         '[ -f "$count_file" ] && count="$(cat "$count_file")"',
         'count=$((count + 1)); echo "$count" >"$count_file"',
-        'rmdir "$lock_dir" 2>/dev/null || true',
+        'rm -f "$lock"',
         "trap - EXIT",
         'if [ "$count" -le "${FAKE_DOCKER_FAIL_FIRST:-0}" ]; then',
         '  echo "denied: You have exceeded a secondary rate limit" >&2; exit 1',
@@ -1171,10 +1178,12 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
           path.join(binDir, "docker"),
           [
             "#!/usr/bin/env bash",
+            // One call at a time, with a lock noclobber takes, as the
+            // push-release-tags fake's above does (not mkdir's).
             'lock="$FAKE_DOCKER_LOG.lock"',
-            'while ! mkdir "$lock" 2>/dev/null; do sleep 0.01; done',
+            'until (set -o noclobber; : >"$lock") 2>/dev/null; do sleep 0.01; done',
             'printf "%s\\n" "$*" >>"$FAKE_DOCKER_LOG"',
-            'rmdir "$lock" 2>/dev/null || true',
+            'rm -f "$lock"',
             'if [ -n "${FAKE_FAIL_IMAGE:-}" ] && [[ "$*" == *"oneuptime/${FAKE_FAIL_IMAGE}:"* ]]; then',
             '  echo "simulated merge failure for ${FAKE_FAIL_IMAGE}" >&2; exit 1',
             "fi",

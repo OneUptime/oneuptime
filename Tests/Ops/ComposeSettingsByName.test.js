@@ -63,6 +63,9 @@ const BUILT_AT_RUN_TIME = {
   // The ClickHouse page's settings, which a new server starts with (#12783).
   "ClickhouseCapacitySeed.ts":
     "the CLICKHOUSE_CAPACITY_NOTIFICATION_... and CLICKHOUSE_DATA_PRUNING_... settings, each in the app's environment",
+  // What each process compares with the others (#12763).
+  "ProcessRegistry.ts":
+    "the settings every process must share (PROCESS_COMPARED_SETTINGS: the two secrets, the databases' names, HOST, HTTP_PROTOCOL and the session replay limit), each read by name elsewhere and in the app's environment",
 };
 
 /*

@@ -35,6 +35,8 @@ const describeWithHelm =
 // What a values file can turn on, each with pods of its own.
 const OPT_INS = {
   worker: { enabled: true },
+  // The critical workers (#12914): on from scale: medium up, off by default.
+  criticalWorker: { enabled: true },
   telemetryWriter: { enabled: true },
   ingest: { enabled: true },
   pgbouncer: { enabled: true },
@@ -162,6 +164,13 @@ describeWithHelm(
 
       expect(unlabelled(templates)).toEqual([]);
       expect(templates.length).toBeGreaterThan(14);
+      expect(
+        templates.map((template) => {
+          return template.name;
+        }),
+      ).toContain(
+        "Deployment/ou-critical-worker (oneuptime/templates/critical-worker.yaml)",
+      );
     });
 
     test("on the database operators: Keeper's pods, and those CloudNativePG and the Altinity operator make", () => {

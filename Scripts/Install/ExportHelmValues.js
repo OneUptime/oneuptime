@@ -68,7 +68,7 @@ const PROBE_TWO =
 const PROBE_METRICS =
   "the port a probe serves its metrics on, on this server's network: on the chart each probe pod serves them on metrics.prometheus.port, as the other pods do, while metrics.prometheus.enabled is on, which OPENTELEMETRY_PROMETHEUS_PORT carries";
 const SCALE_OVERLAY =
-  "a setting of Docker Compose's scale overlay: on the chart, worker.enabled and telemetryWriter.enabled run those services apart (https://oneuptime.com/docs/installation/kubernetes)";
+  "a setting of Docker Compose's scale overlay: on the chart, worker.enabled, criticalWorker.enabled and telemetryWriter.enabled run those services apart (https://oneuptime.com/docs/installation/kubernetes)";
 const POSTGRES_SERVER =
   "a setting of the PostgreSQL Docker Compose runs: the chart's own is configured in postgresql.primary.configuration";
 const CLICKHOUSE_SERVER =
@@ -382,6 +382,14 @@ const SETTINGS = {
   COMPOSE_PROJECT_NAME: {
     reason: "Docker Compose's name for this install's containers and volumes",
   },
+  ONEUPTIME_COMPOSE_OVERLAY: {
+    reason:
+      "the overlay npm start adds to docker-compose.yml on this server (docker-compose.low-ram.yml): on Kubernetes, the chart's scale sizes the pods, and SERVER_PRODUCTS, which is carried, chooses the products",
+  },
+  ONEUPTIME_MEMORY_SIZED_FOR: {
+    reason:
+      "the memory npm start sized Docker's limits for on this server: on Kubernetes, the chart's scale and each service's resources size the pods",
+  },
   APP_NODE_MAX_HEAP_MB: { path: "app.nodeMaxHeapMb", as: asInteger },
   INGRESS_NODE_MAX_HEAP_MB: { path: "nginx.nodeMaxHeapMb", as: asInteger },
   GLOBAL_PROBE_1_NODE_MAX_HEAP_MB: {
@@ -394,6 +402,10 @@ const SETTINGS = {
     as: asInteger,
   },
   WORKER_NODE_MAX_HEAP_MB: { path: "worker.nodeMaxHeapMb", as: asInteger },
+  CRITICAL_WORKER_NODE_MAX_HEAP_MB: {
+    path: "criticalWorker.nodeMaxHeapMb",
+    as: asInteger,
+  },
   TELEMETRY_WRITER_NODE_MAX_HEAP_MB: {
     path: "telemetryWriter.nodeMaxHeapMb",
     as: asInteger,
@@ -526,7 +538,15 @@ const SETTINGS = {
     path: "pgbouncer.queryWaitTimeoutSeconds",
     as: asInteger,
   },
-  DATABASE_SSL_REJECT_UNAUTHORIZED: { extraEnv: true },
+  /*
+   * The chart sets it from externalPostgres.ssl.verify (#12856): in extraEnv
+   * the pods would have it twice, and the chart's own could say otherwise.
+   */
+  DATABASE_SSL_REJECT_UNAUTHORIZED: {
+    store: "postgres",
+    bundled: { reason: FOR_EXTERNAL },
+    external: { path: "externalPostgres.ssl.verify", as: asBoolean },
+  },
   DATABASE_SSL_CA: {
     store: "postgres",
     bundled: { reason: FOR_EXTERNAL },
@@ -550,6 +570,12 @@ const SETTINGS = {
       path: "externalPostgres.ssl.cert",
       also: { "externalPostgres.ssl.enabled": true },
     },
+  },
+  // TLS with no CA, certificate or key (#12856).
+  DATABASE_SSL_ENABLED: {
+    store: "postgres",
+    bundled: { reason: FOR_EXTERNAL },
+    external: { path: "externalPostgres.ssl.enabled", as: asBoolean },
   },
   VALKEY_HOST: {
     store: "valkey",
@@ -599,6 +625,13 @@ const SETTINGS = {
     fallback: ["REDIS_TLS_SENTINEL_MODE"],
     bundled: { reason: OWN_VALKEY },
     external: { path: "externalValkey.tls.sentinelMode", as: asBoolean },
+  },
+  // TLS with no CA, certificate or key (#12856).
+  VALKEY_TLS_ENABLED: {
+    store: "valkey",
+    fallback: ["REDIS_TLS_ENABLED"],
+    bundled: { reason: OWN_VALKEY },
+    external: { path: "externalValkey.tls.enabled", as: asBoolean },
   },
   SERVER_APP_HOSTNAME: { reason: COMPOSE_WIRING },
   APP_PORT: { reason: COMPOSE_WIRING },
@@ -1017,9 +1050,15 @@ const SETTINGS = {
     reason:
       "the chart sets it itself, on the app, while worker.enabled runs the queues in pods of their own",
   },
+  WORKER_QUEUES: {
+    reason:
+      "the chart sets it itself, on the app and the workers, while criticalWorker.enabled runs the queues paging needs in pods of their own (on from scale: medium up)",
+  },
   WORKER_REPLICAS: { reason: SCALE_OVERLAY },
   WORKER_PORT: { reason: SCALE_OVERLAY },
   WORKER_APP_ROLE: { reason: SCALE_OVERLAY },
+  CRITICAL_WORKER_REPLICAS: { reason: SCALE_OVERLAY },
+  CRITICAL_WORKER_PORT: { reason: SCALE_OVERLAY },
   TELEMETRY_WRITER_REPLICAS: { reason: SCALE_OVERLAY },
   TELEMETRY_WRITER_PORT: { reason: SCALE_OVERLAY },
   TELEMETRY_WRITER_APP_ROLE: { reason: SCALE_OVERLAY },
@@ -1029,6 +1068,7 @@ const SETTINGS = {
   GLOBAL_PROBE_2_LOG_LEVEL: { reason: PROBE_TWO },
   GLOBAL_RUNNER_LOG_LEVEL: { path: "globalRunner.logLevel" },
   WORKER_LOG_LEVEL: { path: "worker.logLevel" },
+  CRITICAL_WORKER_LOG_LEVEL: { path: "criticalWorker.logLevel" },
   TELEMETRY_WRITER_LOG_LEVEL: { path: "telemetryWriter.logLevel" },
   LOG_FORMAT: { path: "logFormat" },
   OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: {
@@ -1305,6 +1345,7 @@ const ALIASES = [
   "REDIS_TLS_CERT",
   "REDIS_TLS_KEY",
   "REDIS_TLS_SENTINEL_MODE",
+  "REDIS_TLS_ENABLED",
 ];
 
 // The hosts that are the PostgreSQL, ClickHouse and Valkey Docker Compose runs.

@@ -151,6 +151,9 @@ const RESOURCES = {
   ingress: "ingresses",
   ingresses: "ingresses",
   ing: "ingresses",
+  storageclass: "storageclasses",
+  storageclasses: "storageclasses",
+  sc: "storageclasses",
   // The migrate Job, and the ReplicaSets a rollout is between (#12807).
   job: "jobs",
   jobs: "jobs",
@@ -169,11 +172,12 @@ const KIND = {
   services: "Service",
   deployments: "Deployment",
   ingresses: "Ingress",
+  storageclasses: "StorageClass",
   jobs: "Job",
   replicasets: "ReplicaSet",
 };
 
-const CLUSTER_SCOPED = ["nodes"];
+const CLUSTER_SCOPED = ["nodes", "storageclasses"];
 
 // How RBAC names each: its resource and API group.
 const RBAC_NAME = {
@@ -186,6 +190,7 @@ const RBAC_NAME = {
   services: { resource: "services", group: "" },
   deployments: { resource: "deployments", group: "apps" },
   ingresses: { resource: "ingresses", group: "networking.k8s.io" },
+  storageclasses: { resource: "storageclasses", group: "storage.k8s.io" },
   jobs: { resource: "jobs", group: "batch" },
   replicasets: { resource: "replicasets", group: "apps" },
 };

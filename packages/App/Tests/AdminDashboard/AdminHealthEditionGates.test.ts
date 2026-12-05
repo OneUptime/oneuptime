@@ -229,9 +229,11 @@ const COMMUNITY_ROUTES: Array<string> = [
   "/job-failures",
   "/migrations",
   "/network",
+  "/processes",
   "/receiving",
   "/scheduled-jobs",
   "/support-bundle",
+  "/versions",
   "/visitor-addresses",
 ];
 
@@ -994,10 +996,16 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "postgresSessionDiagnostics",
           "probeFleetDiagnostics",
           "probeWorkRefusals",
+          // Every server process, and the boots that ended in the last day (#12763).
+          "processes",
           "queueDiagnostics",
           "receivingHistory",
           "runtime",
           "tlsCertificates",
+          // Twilio's callbacks refused, and those never arriving (#12940).
+          "twilioCallbacks",
+          // Every part of OneUptime and the release it runs (#12772).
+          "versions",
           "visitorAddresses",
         ].sort(),
       );

@@ -5,6 +5,10 @@
 # Read-only script that inspects an OneUptime deployment on Kubernetes,
 # flags performance issues, and prints a ranked summary of action steps.
 #
+# It lists the image each of OneUptime's pods runs, and warns when the pods
+# of one of OneUptime's images do not all run one build of it. With helm
+# installed, it prints the chart the release runs.
+#
 # It also prints what OneUptime says is wrong with itself - the same checks
 # as `npm run doctor` on Docker Compose and the "What needs attention" card
 # of Admin > OneUptime Health - asked from inside the app pod, and checks
@@ -41,7 +45,7 @@
 # still exits 2.
 #
 # Requirements: kubectl with access to the cluster, and bash 3.2 or later:
-# the /bin/bash macOS ships runs it. jq and curl are optional.
+# the /bin/bash macOS ships runs it. jq, curl and helm are optional.
 # In OneUptime's namespace Kubernetes has to let you get and list pods,
 # pods/log, events, persistentvolumeclaims, horizontalpodautoscalers, pod
 # metrics, Jobs, Deployments and ReplicaSets, create pods/exec, and get the
@@ -492,6 +496,44 @@ check_access() {
   return 0
 }
 
+# A field of the JSON helm prints, as "name":"value": the value, or empty.
+# $1 = the field, $2 = the JSON.
+json_field() {
+  printf '%s\n' "$2" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" | head -n 1
+}
+
+# The chart the release runs, as helm lists it (#12822): "oneuptime-18.4.0
+# (OneUptime 18.4.0), revision 3, deployed", or why it is not known. helm
+# reads a release from its Secrets, which the Role in the chart's
+# docs/troubleshooting.md does not give: nothing else here depends on it.
+chart_of_release() {
+  if ! command -v helm >/dev/null 2>&1; then
+    printf 'not known (helm is not on PATH)'
+    return 0
+  fi
+  local listed="" failed="" why chart app_version revision status
+  if [ -n "$KUBE_CONTEXT" ]; then
+    listed=$(helm list --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" --filter "^${RELEASE}\$" -o json </dev/null 2>"$KUBE_ERR_FILE") || failed=yes
+  else
+    listed=$(helm list -n "$NAMESPACE" --filter "^${RELEASE}\$" -o json </dev/null 2>"$KUBE_ERR_FILE") || failed=yes
+  fi
+  if [ -n "$failed" ]; then
+    why=$(kube_error)
+    printf 'not known (helm list: %s)' "${why:-helm gave no reason}"
+    return 0
+  fi
+  chart=$(json_field chart "$listed")
+  if [ -z "$chart" ]; then
+    printf 'not known (helm lists no release %s in namespace %s)' "$RELEASE" "$NAMESPACE"
+    return 0
+  fi
+  app_version=$(json_field app_version "$listed")
+  revision=$(json_field revision "$listed")
+  status=$(json_field status "$listed")
+  printf '%s%s%s%s' "$chart" "${app_version:+ (OneUptime $app_version)}" \
+    "${revision:+, revision $revision}" "${status:+, $status}"
+}
+
 discover() {
   section "Discovery"
   require_kubectl
@@ -527,6 +569,7 @@ discover() {
     fi
   fi
   step "release      : $RELEASE"
+  step "chart        : $(chart_of_release)"
   step "report file  : $REPORT_FILE"
   check_access
 }
@@ -1192,6 +1235,11 @@ MIGRATE_LOG_LINES=30
 MIGRATE_SLOW_AFTER=900
 # New pods not Ready for longer than this many seconds stall their rollout.
 ROLLOUT_STALLED_AFTER=300
+# OneUptime's Deployments rolling out, as check_deployment_rollouts found
+# them, one name a line: their old and new pods run different images until
+# the rollout ends, which this section says, so the images check leaves
+# their pods to it. Empty when none is, or they could not be read.
+ROLLING_OUT_DEPLOYMENTS=""
 
 # The newest migrate Job, as check_migrate_job found it: its name, and
 # Failed, Running or Complete. Empty when there is none, or it could not be
@@ -1440,6 +1488,8 @@ check_deployment_rollouts() {
     if [ "$updated" -lt "$want" ] || [ "$have" -gt "$updated" ]; then
       rolling="${rolling}${name}|${want}|${updated}|${available:-0}|${revision}|${progressing}
 "
+      ROLLING_OUT_DEPLOYMENTS="${ROLLING_OUT_DEPLOYMENTS}${name}
+"
     fi
   done <<< "$deployments"
   if [ -z "$rolling" ]; then
@@ -1568,6 +1618,155 @@ check_deployment_rollouts() {
       "$what$old${wait_line:+. A new pod says: $wait_line}" \
       "$action"
   done <<< "$rolling"
+}
+
+# ---------------------------------------------------------------------------
+# 1c. Images
+# ---------------------------------------------------------------------------
+
+# Each pod, then each of its containers with the image it was given and the
+# one it runs, by digest: "P|<pod>|<phase>|<deletionTimestamp>|<the
+# ReplicaSet it belongs to>|<the Job it belongs to>", then
+# "C|<container>|<image>|<imageID>".
+POD_IMAGES_JSONPATH='{range .items[*]}P|{.metadata.name}|{.status.phase}|{.metadata.deletionTimestamp}|{range .metadata.ownerReferences[?(@.kind=="ReplicaSet")]}{.name}{end}|{range .metadata.ownerReferences[?(@.kind=="Job")]}{.name}{end}{"\n"}{range .status.containerStatuses[*]}C|{.name}|{.image}|{.imageID}{"\n"}{end}{end}'
+
+# How many pods a finding names for one image, before "and N more".
+IMAGE_PODS_NAMED=5
+
+# The image each of OneUptime's running pods runs, by digest, and a warning
+# when the pods of one of OneUptime's images (app, probe, runner, nginx) do
+# not all run one build of it (#12822). A rollout that did not finish leaves
+# old pods beside new ones, and a moving tag (image.tag: release, with
+# pullPolicy: Always) is pulled again whenever a pod restarts: either way
+# pods run different releases side by side, and old code meets a database
+# the new one migrated. The datastores' images are others'.
+check_images() {
+  section "Images"
+  local listed
+  if ! listed=$(kc get pods -l appname=oneuptime -o jsonpath="$POD_IMAGES_JSONPATH" 2>"$KUBE_ERR_FILE"); then
+    could_not "images" "read the images OneUptime's pods run"
+    return
+  fi
+
+  local line tag pod="" phase deleting owner job deployment name image image_id repo digest rows=""
+  local rolling_out=""
+  while IFS= read -r line; do
+    tag="${line%%|*}"
+    case "$tag" in
+      P)
+        IFS='|' read -r tag pod phase deleting owner job <<< "$line"
+        # A pod going away, or not started yet, has nothing to compare; nor
+        # has a Job's, the migrate Job's say, which runs the release being
+        # upgraded to before the Deployments move to it.
+        if [ "$phase" != "Running" ] || [ -n "$deleting" ] || [ -n "$job" ]; then
+          pod=""
+        fi
+        # A pod of a Deployment rolling out: the rollout above names its old
+        # and new images, and says whether it has stalled.
+        if [ -n "$pod" ] && [ -n "$owner" ] && [ -n "$ROLLING_OUT_DEPLOYMENTS" ]; then
+          deployment="${owner%-*}"
+          if printf '%s' "$ROLLING_OUT_DEPLOYMENTS" | grep -Fxq -- "$deployment"; then
+            case ", $rolling_out, " in
+              *", $deployment, "*) ;;
+              *) rolling_out="${rolling_out:+$rolling_out, }$deployment" ;;
+            esac
+            pod=""
+          fi
+        fi
+        ;;
+      C)
+        [ -n "$pod" ] || continue
+        IFS='|' read -r tag name image image_id <<< "$line"
+        [ -n "$image_id" ] || continue
+        # Its repository: the image without its digest, then its tag.
+        repo="${image%%@*}"
+        case "${repo##*/}" in
+          *:*) repo="${repo%:*}" ;;
+        esac
+        case "$repo" in
+          oneuptime/*|*/oneuptime/*) ;;
+          *) continue ;;
+        esac
+        digest="${image_id##*@}"
+        digest="${digest#docker://}"
+        rows="${rows}${repo}|${digest}|${pod}|${image}
+"
+        ;;
+    esac
+  done <<EOF
+$listed
+EOF
+
+  if [ -n "$rolling_out" ]; then
+    info "The pods of $rolling_out, which roll out, are left to Upgrade rollout above: its old and new pods run different images until it ends."
+  fi
+  if [ -z "$rows" ]; then
+    [ -n "$rolling_out" ] || info "No running pod of OneUptime's said which image it runs."
+    return
+  fi
+
+  # For each repository, an "I|" line for each image it runs with how many
+  # pods run it, then a "W|" line when they are more than one, naming the
+  # pods of each.
+  local grouped
+  grouped=$(printf '%s' "$rows" | awk -F'|' -v named="$IMAGE_PODS_NAMED" '
+    BEGIN {
+      named = named + 0
+    }
+    NF >= 4 {
+      key = $1 SUBSEP $2
+      if (!(key in count)) {
+        keys[++n] = key
+        if (!($1 in builds)) {
+          repos[++r] = $1
+        }
+        builds[$1]++
+        image[key] = $4
+        pods[key] = ""
+      }
+      count[key]++
+      if (count[key] <= named) {
+        pods[key] = pods[key] (pods[key] == "" ? "" : ", ") $3
+      }
+    }
+    END {
+      for (i = 1; i <= r; i++) {
+        said = ""
+        for (j = 1; j <= n; j++) {
+          split(keys[j], part, SUBSEP)
+          if (part[1] != repos[i]) {
+            continue
+          }
+          short = part[2]
+          sub(/^sha256:/, "", short)
+          short = "sha256:" substr(short, 1, 12)
+          print "I|" image[keys[j]] " " short ": " count[keys[j]] (count[keys[j]] == 1 ? " pod" : " pods")
+          more = count[keys[j]] > named ? " and " (count[keys[j]] - named) " more" : ""
+          said = said (said == "" ? "" : "; ") short " on " pods[keys[j]] more
+        }
+        if (builds[repos[i]] > 1) {
+          print "W|" repos[i] "|" said
+        }
+      }
+    }')
+
+  local kind repo_name said
+  while IFS= read -r line; do
+    case "$line" in
+      I\|*)
+        info "${line#I|}"
+        ;;
+      W\|*)
+        IFS='|' read -r kind repo_name said <<< "$line"
+        warn "The pods of $repo_name do not all run one image of it: $said"
+        add_finding "WARN" "images" \
+          "The pods of $repo_name do not all run one image of it, so they may run different releases of OneUptime: $said" \
+          "Find why not every pod was replaced: $(kubectl_words) -n $NAMESPACE rollout status deployment/<name> for the Deployments of the pods named, and $(kubectl_words) -n $NAMESPACE describe pod <name> for one that does not start. A moving tag (image.tag: release, with pullPolicy: Always) is pulled again whenever a pod restarts: pin image.tag to a release in your Helm values, as the packaged chart does, and run helm upgrade."
+        ;;
+    esac
+  done <<EOF
+$grouped
+EOF
 }
 
 # ---------------------------------------------------------------------------
@@ -2114,18 +2313,47 @@ queue_jobs_run_by() {
   fi
 }
 
+# Whether the critical worker pods take this queue's jobs (#12914): it is
+# one of the critical queues, and the pod's WORKER_QUEUES leaves it to them
+# ("-critical", or a "-" before the queue's name), as the chart sets it on
+# the app and worker pods while criticalWorker runs (QueueWait's
+# getQueueJobsRunByOf).
+critical_workers_take() {
+  local pod="$1" queue="$2" setting="" name=""
+  if [ -z "$pod" ]; then
+    return 1
+  fi
+  case "$queue" in
+    WorkerCritical|MonitorIngest|TelemetryMonitorEvaluation|RecordCreatedFollowUp) ;;
+    *) return 1 ;;
+  esac
+  name=$(printf '%s' "$queue" | tr '[:upper:]' '[:lower:]')
+  setting=$(kc_exec "$pod" printenv WORKER_QUEUES 2>/dev/null | tr -d ' \r' | tr '[:upper:]' '[:lower:]')
+  case ",$setting," in
+    *,-critical,*|*,-"$name",*) return 0 ;;
+  esac
+  return 1
+}
+
 # A queue with 1000 jobs or more waiting. OneUptime's own checks, above,
 # judge every queue by how long its oldest job has waited, with the fix for
 # this install (QueueBacklog, #12931): when they answered, the depth is
 # only listed, so both name the same queues in the same words. When they
 # could not be asked, the count is all there is, with their fix: never
-# worker.replicaCount while the app pods run the jobs.
+# worker.replicaCount while the app pods run the jobs, and the critical
+# workers' values for a queue left to them (#12914).
 report_queue_depth() {
   local key="$1" depth="$2" pod="${3:-}" fix=""
   if [ "$SERVER_FINDINGS_ANSWERED" = "true" ]; then
     return
   fi
   if [ -n "$depth" ] && [ "$depth" -ge 1000 ] 2>/dev/null; then
+    local queue="${key#bull:}"
+    queue="${queue%:wait}"
+    if critical_workers_take "$pod" "$queue"; then
+      add_finding "WARN" "worker" "Queue $key has $depth jobs waiting" "Let more critical workers run: raise criticalWorker.keda.maxReplicas with KEDA, or criticalWorker.replicaCount."
+      return
+    fi
     case "$(queue_jobs_run_by "$pod")" in
       workers)
         fix="Let more workers run: raise worker.keda.maxReplicas with KEDA, or worker.replicaCount."
@@ -2198,6 +2426,59 @@ volume_from_kubelet() {
   KUBELET_VOLUME="$volumes (from the kubelet of $node: df could not run in $pod)"
 }
 
+# A claim that names no StorageClass takes the cluster's default one, and
+# with no class the default it never binds (#12866). claim_waits_for_default
+# says whether the claim $1 is one of those, and the cluster's classes, read
+# once, give CLASS_WAIT_WHY and CLASS_WAIT_FIX for its finding. A claim of
+# the empty class ("", which a storageClass of "-" asks for) binds only to a
+# volume made for it, so it is not one. StorageClasses are the cluster's, so
+# a kubeconfig of one namespace usually may not list them: that is said, not
+# counted as a check that could not run, and the claim gets the finding of
+# any claim that is Pending.
+CLASS_WAIT_READ=""
+CLASS_WAIT_WHY=""
+CLASS_WAIT_FIX=""
+
+read_default_class() {
+  [ -z "$CLASS_WAIT_READ" ] || return 0
+  CLASS_WAIT_READ=yes
+  local classes
+  if ! classes=$(kube get storageclass \
+      -o jsonpath='{range .items[*]}{.metadata.name}|{.metadata.annotations.storageclass\.kubernetes\.io/is-default-class}|{.metadata.annotations.storageclass\.beta\.kubernetes\.io/is-default-class}{"\n"}{end}' \
+      2>"$KUBE_ERR_FILE"); then
+    info "The cluster's StorageClasses were not read: $(kube_error)"
+    return 0
+  fi
+  local name ga beta names="" count=0
+  while IFS='|' read -r name ga beta; do
+    [ -n "$name" ] || continue
+    if [ "$ga" = "true" ] || [ "$beta" = "true" ]; then
+      return 0
+    fi
+    names="${names:+$names, }$name"
+    count=$((count + 1))
+  done <<< "$classes"
+  if [ "$count" -eq 0 ]; then
+    CLASS_WAIT_WHY="and the cluster has none, so nothing makes a volume for it"
+    CLASS_WAIT_FIX="Install a storage provisioner that makes a default StorageClass (your platform's CSI driver; on a single node, local-path-provisioner): Kubernetes gives that class to the claims that wait, and they bind. Or make a PersistentVolume with no class for each claim yourself."
+    return 0
+  fi
+  local pick="<name>"
+  if [ "$count" -eq 1 ]; then
+    pick="$names"
+  fi
+  CLASS_WAIT_WHY="so it waits for the cluster's default one, and none of the cluster's classes ($names) is the default"
+  CLASS_WAIT_FIX="Make one the default, and Kubernetes gives it to the claims that wait: $(kubectl_words) patch storageclass $pick -p '{\"metadata\":{\"annotations\":{\"storageclass.kubernetes.io/is-default-class\":\"true\"}}}'. Or set global.storageClass: $pick in values.yaml and install again: a claim keeps the class it was made with, so after helm uninstall delete the claims that are Pending."
+}
+
+claim_waits_for_default() {
+  case "$(kc get pvc "$1" -o jsonpath='{.spec}' 2>/dev/null)" in
+    *'"storageClassName":'*) return 1 ;;
+  esac
+  read_default_class
+  [ -n "$CLASS_WAIT_WHY" ]
+}
+
 check_storage() {
   section "Storage / PVCs"
   local pvcs
@@ -2220,11 +2501,18 @@ check_storage() {
   echo "$pvcs" | sed 's/^/    /'
 
   # A claim that never bound: the pod that mounts it cannot start.
-  local claims claim claim_phase claim_event
-  claims=$(kc get pvc -o jsonpath='{range .items[*]}{.metadata.name}|{.status.phase}{"\n"}{end}' 2>/dev/null)
-  while IFS='|' read -r claim claim_phase; do
+  local claims claim claim_phase claim_class claim_event
+  claims=$(kc get pvc -o jsonpath='{range .items[*]}{.metadata.name}|{.status.phase}|{.spec.storageClassName}{"\n"}{end}' 2>/dev/null)
+  while IFS='|' read -r claim claim_phase claim_class; do
     [ "$claim_phase" = "Pending" ] || continue
     claim_event=$(latest_event PersistentVolumeClaim "$claim")
+    if [ -z "$claim_class" ] && claim_waits_for_default "$claim"; then
+      crit "PVC $claim is Pending: it names no StorageClass, $CLASS_WAIT_WHY"
+      add_finding "CRIT" "storage" \
+        "PersistentVolumeClaim $claim is Pending, and so is the pod that mounts it: it names no StorageClass, $CLASS_WAIT_WHY" \
+        "$CLASS_WAIT_FIX"
+      continue
+    fi
     crit "PVC $claim is Pending${claim_event:+: $claim_event}"
     add_finding "CRIT" "storage" \
       "PersistentVolumeClaim $claim is Pending${claim_event:+: $claim_event}" \
@@ -2327,8 +2615,9 @@ check_logs() {
     return
   fi
   # Each component of OneUptime's pods, from their app labels (#12811):
-  # nginx, ingest, the telemetry writer, each probe and the datastores too,
-  # where a list written here missed some and named one long gone.
+  # nginx, ingest, the telemetry writer, the critical workers (#12914), each
+  # probe and the datastores too, where a list written here missed some and
+  # named one long gone.
   if ! oneuptime_pods_listed; then
     skipped "Not checked: OneUptime's pods could not be listed."
     return
@@ -3023,6 +3312,12 @@ SERVER_FINDINGS_SCRIPT='
 const port = process.env.PORT || "3002";
 const clean = (text) => String(text || "").replace(/[|\s]+/g, " ").trim();
 /*
+ * "1" when this script has said what the chart found in your values itself,
+ * from the ConfigMap they are rendered into (check_chart_findings, #12860):
+ * the copy the app reads from the same ConfigMap is then left out.
+ */
+const chartFindingsSaid = process.argv[1] === "1";
+/*
  * The rule of EnvironmentConfig.isShippedSecretValue, which this pod cannot
  * import: unset or blank, "secret", or a "please-change-this" placeholder.
  * The app refuses such a key from every caller. Common runs both over the
@@ -3057,6 +3352,9 @@ if (!isShippedSecretValue(secret)) {
       const answer = await response.json();
       for (const finding of answer.findings || []) {
         if (finding.level !== "fix" && finding.level !== "warn") {
+          continue;
+        }
+        if (chartFindingsSaid && String(finding.id || "").indexOf("chart-configuration-") === 0) {
           continue;
         }
         console.log([finding.level, clean(finding.title), clean(finding.sentence), clean(finding.fixSentence)].join("|"));
@@ -3276,7 +3574,7 @@ check_server_findings() {
   fi
 
   local output status=0
-  output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT") || status=$?
+  output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT" "$CHART_FINDINGS_SAID") || status=$?
   if [ "$status" -eq 124 ]; then
     # Stopped: said as the app not answering, never as no node to run.
     output="${output:+$output
@@ -3305,6 +3603,64 @@ check_server_findings() {
 # Why check_server_findings could not run node in the app pod, so the
 # address check, which runs node there too, does not say so twice.
 APP_EXEC_ERROR=""
+
+# ---------------------------------------------------------------------------
+# 10b. What the chart found wrong with your values (#12860)
+#
+# The warnings helm install and helm upgrade print once, at the end of their
+# output (NOTES.txt): they scroll away in a CI log, and Argo CD, which renders
+# the chart with helm template, never shows them. The chart also renders them
+# into the ConfigMap <release>-chart-findings, findings.txt one line a
+# finding: SEVERITY|ID|WHAT IS WRONG|FIX. Read with kubectl alone, before
+# OneUptime's own checks, so they are said when no app pod runs too; the app
+# reads the same ConfigMap, and its copy is then left out.
+# ---------------------------------------------------------------------------
+
+# 1 once the chart's findings were read here, for check_server_findings.
+CHART_FINDINGS_SAID=0
+
+# Turns findings.txt's lines into findings: fix is CRIT, warn is WARN.
+report_chart_findings() {
+  local output="$1"
+  local line level sentence fix found=0
+
+  while IFS= read -r line; do
+    case "$line" in
+      fix\|*|warn\|*)
+        level="${line%%|*}"; line="${line#*|}"
+        line="${line#*|}"
+        sentence="${line%%|*}"
+        fix="${line#*|}"
+        found=$((found+1))
+        if [ "$level" = "fix" ]; then
+          crit "$sentence"
+          add_finding "CRIT" "Helm chart" "$sentence" "${fix:-Change it in your Helm values and run helm upgrade.}"
+        else
+          warn "$sentence"
+          add_finding "WARN" "Helm chart" "$sentence" "${fix:-Change it in your Helm values and run helm upgrade.}"
+        fi
+        ;;
+    esac
+  done <<EOF
+$output
+EOF
+
+  if [ "$found" -eq 0 ]; then
+    ok "The chart found nothing wrong with your values when it last rendered them"
+  fi
+}
+
+check_chart_findings() {
+  section "What the chart found in your values"
+  local output
+  if ! output=$(kc get configmap "${RELEASE}-chart-findings" -o 'jsonpath={.data.findings\.txt}' 2>/dev/null); then
+    info "No ${RELEASE}-chart-findings ConfigMap could be read: the chart is from before it (the next helm upgrade adds it), or you may not read ConfigMaps in ${NAMESPACE}."
+    return
+  fi
+  CHART_FINDINGS_SAID=1
+
+  report_chart_findings "$output"
+}
 
 # ---------------------------------------------------------------------------
 # 10c. Settings whose default changed (#12836)
@@ -3870,8 +4226,10 @@ discover
 check_pod_health
 check_encryption_secret_logs
 check_rollout
+check_chart_findings
 check_server_findings
 check_external_address
+check_images
 check_changed_defaults
 check_resources
 check_postgres

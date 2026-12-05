@@ -518,6 +518,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Outside watch",
     // Monitor OneUptime (#12832): the production checklist's row.
     "Own metrics",
+    // Docker starts at every boot (#12846): the production checklist's row.
+    "Start at boot",
   ],
   [SIZING]: [
     "little CPU and memory",

@@ -1,9 +1,11 @@
+import { parseIntEnvVar } from "Common/Server/EnvironmentConfig";
+
+// A whole number of at least 1, or the default, said when it is not (#12876).
 const parseConcurrency: (envName: string, fallback: number) => number = (
   envName: string,
   fallback: number,
 ): number => {
-  const parsed: number = parseInt(process.env[envName] || "", 10);
-  return !isNaN(parsed) && parsed > 0 ? parsed : fallback;
+  return parseIntEnvVar(envName, fallback);
 };
 
 export const WORKER_CONCURRENCY: number = parseConcurrency(
