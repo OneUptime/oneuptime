@@ -43,6 +43,15 @@ import {
 } from "./AdminHealthScheduledJobs";
 import { InstallationHealthScheduledJobs } from "Common/Types/InstallationHealth/ScheduledJobsHealth";
 import { getJobFailuresAnswer } from "./AdminHealthJobFailures";
+import {
+  getDeliveryAnswer,
+  getDeliveryBundle,
+  readDeliveryFacts,
+} from "./AdminHealthDelivery";
+import {
+  NotificationDeliveryBundle,
+  NotificationDeliveryFacts,
+} from "Common/Types/NotificationDelivery/NotificationDeliveryLedger";
 import QueueJobFailuresHealthUtil from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { readQueueWorkersContext } from "Common/Server/Utils/InstanceHealth/QueueWorkersContext";
 import SelfHeartbeat from "Common/Server/Utils/InstanceHealth/SelfHeartbeat";
@@ -1331,6 +1340,34 @@ router.get(
 );
 
 /*
+ * How every project's notifications went in the last hour and the last 24
+ * hours, by channel, and why they failed (#12948, AdminHealthDelivery):
+ * counted in Valkey as each is sent, so it needs no OpenTelemetry
+ * exporter. Every edition: "are pages going out?" is every operator's
+ * question. Never a phone number, an address or a name. A master admin's
+ * session only, as /scheduled-jobs: the Delivery page is its reader.
+ */
+router.get(
+  "/delivery",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(JSON.stringify(await getDeliveryAnswer())) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
  * Whether OneUptime tells the people who sign in apart: the private network
  * addresses several different people signed in from in the last 30 days
  * (Common/Server/Utils/InstanceHealth/SharedVisitorAddresses). The Health
@@ -1527,6 +1564,8 @@ export interface InstallationHealthReaders {
   extendedSendingChannels?: () => Promise<Array<InstallationHealthExtendedSendingChannel> | null>;
   // The custom notification channels that are on, and how their pages go (#12943).
   customChannels?: () => Promise<Array<CustomChannelHealthFact> | null>;
+  // How every project's on-call pages went in the last hour (#12948).
+  notificationDelivery?: () => Promise<NotificationDeliveryFacts | null>;
 }
 
 const MAX_FLEET_PROBES_FOR_DIAGNOSTICS: number = 200;
@@ -2240,6 +2279,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   customChannels: async (): Promise<Array<CustomChannelHealthFact> | null> => {
     return await CustomChannelHealthReader.readChannelsThatAreOn();
   },
+  notificationDelivery: (): Promise<NotificationDeliveryFacts | null> => {
+    return readDeliveryFacts();
+  },
 };
 
 // A reader that fails answers its fallback: one datastore down must not hide the rest.
@@ -2454,6 +2496,20 @@ export async function getInstallationHealthFacts(
       what: "the last Network check",
       read: readers.networkCheck,
       fallback: null,
+    });
+
+  /*
+   * How every project's on-call pages went in the last hour, counted in
+   * Valkey as each was sent (#12948): named as not checked when they could
+   * not be read.
+   */
+  const notificationDeliveryRead: Promise<NotificationDeliveryFacts | null> =
+    reads.ask<NotificationDeliveryFacts | null>({
+      check: InstallationHealthCheck.NotificationDelivery,
+      what: "how notifications were delivered",
+      read: readers.notificationDelivery,
+      fallback: null,
+      needs: [valkey],
     });
 
   const [
@@ -2920,6 +2976,7 @@ export async function getInstallationHealthFacts(
     enterpriseLicense: enterpriseLicense,
     extendedSendingChannels: extendedSendingChannels,
     customChannels: customChannels,
+    notificationDelivery: await notificationDeliveryRead,
     version: {
       current: AppVersion,
       latest: latestVersion,
@@ -3206,6 +3263,15 @@ router.get(
           null,
           "the last Network check for support bundle",
         );
+      // How every project's notifications went, the last 24 hours by the hour (#12948).
+      const notificationDeliveryRead: Promise<NotificationDeliveryBundle | null> =
+        readOr<NotificationDeliveryBundle | null>(
+          (): Promise<NotificationDeliveryBundle> => {
+            return getDeliveryBundle();
+          },
+          null,
+          "notification delivery for support bundle",
+        );
       const [
         migrations,
         postgresSchema,
@@ -3387,6 +3453,13 @@ router.get(
           : null,
         network: JSON.parse(
           JSON.stringify(await networkCheckRead),
+        ) as JSONObject | null,
+        /*
+         * Counts by channel, settings, outcome and reason code (#12948):
+         * never a phone number, an address or a name.
+         */
+        notificationDelivery: JSON.parse(
+          JSON.stringify(await notificationDeliveryRead),
         ) as JSONObject | null,
         visitorAddresses,
         globalProbesBehind: JSON.parse(

@@ -223,6 +223,7 @@ const ENTERPRISE_ROUTES: Array<string> = [
 const COMMUNITY_ROUTES: Array<string> = [
   "/capacity",
   "/clickhouse-capacity",
+  "/delivery",
   "/doctor",
   "/findings-history",
   "/instance-health-logs",
@@ -987,6 +988,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "logs",
           "migrations",
           "network",
+          // How every project's notifications went, by the hour (#12948).
+          "notificationDelivery",
           "postgres",
           "postgresClusterHealth",
           "postgresDiagnostics",

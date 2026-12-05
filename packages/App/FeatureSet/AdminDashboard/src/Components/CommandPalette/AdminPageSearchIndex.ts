@@ -176,6 +176,24 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     ],
   },
   {
+    id: "admin-health-delivery",
+    page: PageMap.HEALTH_DELIVERY,
+    title: "Delivery",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.Notification,
+    iconColor: "emerald",
+    keywords: [
+      "notification delivery",
+      "failed pages",
+      "on-call pages",
+      "sms",
+      "email",
+      "twilio errors",
+      "success rate",
+    ],
+  },
+  {
     id: "admin-health-instance-logs",
     page: PageMap.HEALTH_INSTANCE_LOGS,
     // Found by its old name too (#12795).

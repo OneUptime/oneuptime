@@ -71,6 +71,9 @@ import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
 import CustomChannelHealthUtil, {
   CustomChannelHealthFact,
 } from "../CustomNotificationChannel/CustomChannelHealth";
+import NotificationDeliveryLedgerUtil, {
+  NotificationDeliveryFacts,
+} from "../NotificationDelivery/NotificationDeliveryLedger";
 import QueueWorkersHealthUtil, {
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS,
@@ -472,6 +475,14 @@ export enum InstallationHealthFindingId {
    */
   CustomChannelFailing = "custom-channel-failing",
   /*
+   * On-call pages failing across every project in the last hour (#12948):
+   * at least ON_CALL_PAGES_FAILING_MIN_COUNT, and at least
+   * ON_CALL_PAGES_FAILING_MIN_SHARE of those sent, with their top reasons.
+   */
+  OnCallPagesFailing = "on-call-pages-failing",
+  // On-call policy runs that never started in the last hour, so they paged nobody (#12948).
+  OnCallPolicyRunsNotStarted = "on-call-policy-runs-not-started",
+  /*
    * The Slack or Microsoft Teams app the server runs with, refused or set
    * up in part (#12944): "workspace-app-failing-<app>-<problem>", one
    * finding a problem.
@@ -534,6 +545,8 @@ export enum InstallationHealthCheck {
   EnterpriseLicense = "enterprise-license",
   ExtendedSendingChannels = "extended-sending-channels",
   CustomChannels = "custom-channels",
+  // How every project's on-call pages went in the last hour (#12948): listed only when read.
+  NotificationDelivery = "notification-delivery",
   Version = "version",
   ServerSetup = "server-setup",
 }
@@ -589,6 +602,9 @@ export const INSTALLATION_HEALTH_CHECK_TITLES: Readonly<
   [InstallationHealthCheck.ExtendedSendingChannels]:
     translationKey("Messaging channel"),
   [InstallationHealthCheck.CustomChannels]: translationKey("Custom channel"),
+  [InstallationHealthCheck.NotificationDelivery]: translationKey(
+    "Notification delivery",
+  ),
   [InstallationHealthCheck.Version]: translationKey("Version"),
   [InstallationHealthCheck.ServerSetup]: translationKey("Server setup"),
 };
@@ -708,6 +724,7 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   overview: string;
   capacity: string;
   scheduledJobs: string;
+  delivery: string;
   migrations: string;
   probes: string;
   globalRunners: string;
@@ -732,6 +749,8 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   capacity: "/admin/health/capacity",
   // Every scheduled job and how its runs went, on every edition (#12929).
   scheduledJobs: "/admin/health/scheduled-jobs",
+  // How every project's notifications went, and why they failed (#12948).
+  delivery: "/admin/health/delivery",
   migrations: "/admin/health/migrations",
   probes: "/admin/health/probes",
   globalRunners: "/admin/settings/global-runners",
@@ -765,6 +784,9 @@ const INSTALLATION_HEALTH_CHECK_ADMIN_PATHS: Readonly<
   [InstallationHealthCheck.GlobalProbes]:
     INSTALLATION_HEALTH_ADMIN_PATHS.probes,
   [InstallationHealthCheck.ProbeFleet]: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
+  // The Delivery page says the same when the counts could not be read (#12948).
+  [InstallationHealthCheck.NotificationDelivery]:
+    INSTALLATION_HEALTH_ADMIN_PATHS.delivery,
 };
 
 export const INSTALLATION_HEALTH_GUIDES: {
@@ -1777,6 +1799,24 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Check the service at the channel's URL, then select Send test on the Custom Channels page in the Admin Dashboard, under Settings.",
     ),
   },
+  [InstallationHealthFindingId.OnCallPagesFailing]: {
+    title: translationKey("On-call pages"),
+    words: translationKey(
+      "{{pages}} failed to deliver in the last hour: {{reasons}}.",
+    ),
+    fix: translationKey(
+      "Open Delivery under OneUptime Health to see what each code means and how many projects it affects, then fix the settings or the provider account it names: the server's under Settings, a project's own in that project.",
+    ),
+  },
+  [InstallationHealthFindingId.OnCallPolicyRunsNotStarted]: {
+    title: translationKey("On-call policies"),
+    words: translationKey(
+      "{{runs}} did not start in the last hour, and paged nobody.",
+    ),
+    fix: translationKey(
+      'The app and worker logs name each policy, the incident, alert or episode it was for, and why: look for "could not be started". That record\'s on-call tab shows the runs that did start.',
+    ),
+  },
   /*
    * Each problem has words and a fix of its own (WORKSPACE_APP_PROBLEM_WORDS),
    * which its finding says: these are the words of one set up in part.
@@ -1895,6 +1935,20 @@ export const INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS: InstallationHealthPlu
   {
     one: translationKey("{{count}} live updates connection"),
     other: translationKey("{{count}} live updates connections"),
+  };
+
+// How many on-call pages failed to deliver in the last hour (#12948).
+export const INSTALLATION_HEALTH_ON_CALL_PAGES: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} on-call page"),
+    other: translationKey("{{count}} on-call pages"),
+  };
+
+// How many on-call policy runs never started in the last hour (#12948).
+export const INSTALLATION_HEALTH_ON_CALL_POLICY_RUNS: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} on-call policy run"),
+    other: translationKey("{{count}} on-call policy runs"),
   };
 
 /*
@@ -2767,6 +2821,12 @@ export interface InstallationHealthFacts {
    * does not ask.
    */
   customChannels?: Array<CustomChannelHealthFact> | null | undefined;
+  /*
+   * How every project's on-call pages went in the last hour, as Valkey
+   * counted them (#12948, NotificationDeliveryLedger): null when they
+   * could not be read; left out by a reader that does not ask.
+   */
+  notificationDelivery?: NotificationDeliveryFacts | null | undefined;
   version: {
     current: string;
     latest: string | null;
@@ -4906,6 +4966,84 @@ export default class InstallationHealthUtil {
   }
 
   /*
+   * On-call pages failing across every project in the last hour (#12948):
+   * something to fix once at least ON_CALL_PAGES_FAILING_MIN_COUNT failed
+   * or never arrived, and at least ON_CALL_PAGES_FAILING_MIN_SHARE of those
+   * sent - a few pages to numbers that do not exist are not the server
+   * failing - with their top reasons. And on-call policy runs that never
+   * started, which paged nobody. Each clears an hour after the failures
+   * stop: the counts are read by the minute. Looked into on the Delivery
+   * page.
+   */
+  public static notificationDeliveryFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const delivery: NotificationDeliveryFacts | null | undefined =
+      facts.notificationDelivery;
+
+    if (!delivery) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+
+    if (NotificationDeliveryLedgerUtil.isOnCallPagesFailing(delivery)) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.OnCallPagesFailing
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.OnCallPagesFailing,
+          level: InstallationHealthLevel.Fix,
+          title: catalogue.title,
+          words: catalogue.words,
+          fix: catalogue.fix,
+          values: {
+            reasons: NotificationDeliveryLedgerUtil.describeFailures(delivery),
+          },
+          plurals: {
+            pages: {
+              ...INSTALLATION_HEALTH_ON_CALL_PAGES,
+              count: NotificationDeliveryLedgerUtil.getFailures(
+                delivery.onCallPagesLastHour,
+              ),
+            },
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.delivery,
+        }),
+      );
+    }
+
+    if (delivery.policyRunsNotStartedLastHour > 0) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.OnCallPolicyRunsNotStarted
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.OnCallPolicyRunsNotStarted,
+          level: InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: catalogue.words,
+          fix: catalogue.fix,
+          plurals: {
+            runs: {
+              ...INSTALLATION_HEALTH_ON_CALL_POLICY_RUNS,
+              count: delivery.policyRunsNotStartedLastHour,
+            },
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.delivery,
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  /*
    * The Slack or Microsoft Teams app the server runs with, when it does not
    * work (#12944): each problem in its own words, with since when, its fix
    * and the app's guide - an expired Teams client secret, with Entra's
@@ -6619,6 +6757,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
       ...InstallationHealthUtil.customChannelFindings(facts),
+      ...InstallationHealthUtil.notificationDeliveryFindings(facts),
       ...InstallationHealthUtil.workspaceAppFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
       ...InstallationHealthUtil.queueJobFailureFindings(facts),
@@ -6685,6 +6824,12 @@ export default class InstallationHealthUtil {
           // Left out when the global Runners could not be read (#12963).
           case InstallationHealthCheck.GlobalRunners:
             return Boolean(facts.globalRunners);
+          /*
+           * Left out when the counts were not read (#12948): null. One
+           * that could not be read is said above as not run.
+           */
+          case InstallationHealthCheck.NotificationDelivery:
+            return facts.notificationDelivery !== null;
           default:
             return true;
         }
