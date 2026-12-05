@@ -3,7 +3,7 @@
 OneUptime zeichnet im laufenden Betrieb auf, wie es ihm geht: die Anfragen, die es beantwortet, die Jobs, die es in Warteschlangen stellt und ausführt, seine Datenbanken, seine Event-Loop, die Telemetrie, die es annimmt, und die Benachrichtigungen, die es sendet, dazu Traces und Logs derselben Arbeit. Senden Sie sie an ein OneUptime-Projekt, einen OpenTelemetry Collector, Datadog oder Prometheus und Grafana, und Sie sehen eine langsame Warteschlange oder einen fehlschlagenden Job, bevor die Personen es merken, die sich auf OneUptime verlassen.
 
 :::cards
-- [Send it to this OneUptime](#send-it-to-this-oneuptime): One switch in the Admin Dashboard, with a project, a dashboard and alerts.
+- [An dieses OneUptime senden](#an-dieses-oneuptime-senden): Ein Schalter im Admin Dashboard, mit einem Projekt, einem Dashboard und Warnungen.
 - [Einschalten](#einschalten): Die Einstellungen des Exporters und der Schalter jedes Docker-Compose-Dienstes.
 - [Wohin senden](#wohin-senden): Ein OneUptime-Projekt, ein Collector, Datadog, Prometheus.
 - [Warnungen für den Einstieg](#warnungen-für-den-einstieg): Sieben Warnungen, jede mit ihrer Abfrage.
@@ -29,30 +29,30 @@ OneUptime sendet seine Traces, Metriken und Logs über OTLP an den Endpunkt, den
 
 ## Bevor Sie beginnen
 
-- **Send it to another OneUptime where you can.** OneUptime Cloud, or a second installation, keeps telling you while this one is slow or down. An installation that watches itself, as [Send it to this OneUptime](#send-it-to-this-oneuptime) sets up, stops telling anyone when it stops, and while it is overloaded, its own telemetry adds to the load.
-- **Keep the log level at INFO when it sends to itself.** At DEBUG, OneUptime logs as it takes telemetry in, so the logs it sends itself make more logs, and those more again. The Admin Dashboard's switch keeps the logs it sends at INFO and above. With an endpoint of your own that is this OneUptime, leave `LOG_LEVEL` in `config.env`, or `logLevel` in the Helm chart, at `INFO` or above.
+- **Senden Sie sie, wo möglich, an ein anderes OneUptime.** OneUptime Cloud oder eine zweite Installation informiert Sie weiter, während diese hier langsam oder ausgefallen ist. Eine Installation, die sich selbst überwacht, wie es [An dieses OneUptime senden](#an-dieses-oneuptime-senden) einrichtet, informiert niemanden mehr, sobald sie stoppt, und solange sie überlastet ist, erhöht ihre eigene Telemetrie die Last.
+- **Lassen Sie die Protokollstufe auf INFO, wenn es an sich selbst sendet.** Bei DEBUG protokolliert OneUptime, während es Telemetrie annimmt, sodass die Logs, die es an sich selbst sendet, weitere Logs erzeugen und diese wiederum weitere. Der Schalter im Admin Dashboard hält die Logs, die es sendet, bei INFO und darüber. Ist Ihr eigener Endpunkt dieses OneUptime, lassen Sie `LOG_LEVEL` in `config.env` bzw. `logLevel` im Helm-Chart auf `INFO` oder höher.
 - **Überwachen Sie es zusätzlich von außen.** Seine eigene Telemetrie stoppt, wenn es selbst stoppt. Lassen Sie es einen Heartbeat an OneUptime Cloud senden, mit `SELF_HEARTBEAT_URL` in Docker Compose oder `selfMonitoring.heartbeatUrl` im Helm-Chart, dann erfahren Sie, wenn es stoppt. Die Anleitungen [Docker Compose](/docs/installation/docker-compose) und [Kubernetes und Helm](/docs/installation/kubernetes) beschreiben das unter „OneUptime von außen überwachen“.
 
-## Send it to this OneUptime
+## An dieses OneUptime senden
 
-On a self-hosted OneUptime, one switch sends its telemetry to a project of its own, with no change to `config.env` or the Helm values, and no restart. A master admin opens **Admin Dashboard → Settings → Server → Monitor This OneUptime**, which the **Monitor OneUptime** card of **OneUptime Health** opens too, and turns on **Send OneUptime's Own Telemetry**. It makes these, or finds again the ones it made before:
+Auf einem selbst gehosteten OneUptime sendet ein einziger Schalter seine Telemetrie an ein eigenes Projekt, ohne Änderung an `config.env` oder den Helm-Werten und ohne Neustart. Ein Master-Admin öffnet **Admin Dashboard → Einstellungen → Server → Dieses OneUptime überwachen**, das auch die Karte **OneUptime überwachen** von **OneUptime-Zustand** öffnet, und schaltet **Eigene Telemetrie von OneUptime senden** ein. Der Schalter legt Folgendes an oder findet wieder, was er zuvor angelegt hat:
 
-- A project, **OneUptime (this instance)**, owned by the master admin who turned it on.
-- A Server [ingestion key](/docs/telemetry/ingestion-keys) in it, which OneUptime's services send with.
-- A dashboard, **OneUptime**: requests and 5xx answers by route, the jobs waiting in each queue, the database's connections, what ingestion took and refused, each service's event loop and memory, and the notifications sent and failed.
-- A [Metrics Monitor](/docs/monitor/metrics-monitor) for each of the [alerts below](#alerts-to-start-from) but `OneUptimeMetricsDown`, which reads a series only Prometheus records. Each opens an alert.
+- Ein Projekt, **OneUptime (this instance)**, dessen Eigentümer der Master-Admin ist, der den Schalter eingeschaltet hat.
+- Darin ein [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys) vom Typ Server, mit dem die Dienste von OneUptime senden.
+- Ein Dashboard, **OneUptime**: Anfragen und 5xx-Antworten nach Route, die in jeder Warteschlange wartenden Jobs, die Verbindungen der Datenbank, welche Telemetrie angenommen und welche abgewiesen wurde, die Event-Loop und der Arbeitsspeicher jedes Dienstes sowie die gesendeten und fehlgeschlagenen Benachrichtigungen.
+- Eine [Metriken-Überwachung](/docs/monitor/metrics-monitor) für jede der [Warnungen unten](#warnungen-für-den-einstieg) außer `OneUptimeMetricsDown`, die eine Reihe liest, die nur Prometheus aufzeichnet. Jede öffnet eine Warnung.
 
-Within a minute, every OneUptime server process starts sending its metrics, traces and logs there, as the service `api`, and each global probe does too at its next check-in, as `probe`. The page lists each service as it arrives, with when it was last heard from. The probes of a project, the runner and the ingress send nothing there.
+Innerhalb einer Minute beginnt jeder Serverprozess von OneUptime, seine Metriken, Traces und Logs dorthin zu senden, als Dienst `api`, und jede globale Sonde tut es ebenfalls bei ihrer nächsten Rückmeldung, als `probe`. Die Seite führt jeden Dienst auf, sobald er eintrifft, mit dem Zeitpunkt, zu dem er sich zuletzt gemeldet hat. Die Sonden eines Projekts, der Runner und der Ingress senden nichts dorthin.
 
-While it is on:
+Solange er eingeschaltet ist:
 
-- **The services' own switches give way.** A `DISABLE_TELEMETRY_FOR_APP` or `DISABLE_TELEMETRY_FOR_PROBE` of `true`, or a `disableTelemetryCollection` of `true` in the Helm chart, no longer keeps the telemetry of the server and the global probes off.
-- **An endpoint of your own comes first.** A service whose environment names one, with `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` or `openTelemetryExporter.endpoint`, sends there as before, and not to this project. The page says so.
-- **It does not feed on itself.** The logs it sends stop at INFO, whatever `LOG_LEVEL` says. The requests that bring its own telemetry in are neither traced nor logged at DEBUG, and all it sends carries the resource attribute `oneuptime.self`, set to `true`.
+- **Die eigenen Schalter der Dienste treten zurück.** Ein `DISABLE_TELEMETRY_FOR_APP` oder `DISABLE_TELEMETRY_FOR_PROBE` mit `true` oder ein `disableTelemetryCollection` mit `true` im Helm-Chart hält die Telemetrie des Servers und der globalen Sonden nicht mehr ausgeschaltet.
+- **Ein eigener Endpunkt hat Vorrang.** Ein Dienst, dessen Umgebung einen nennt, mit `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` oder `openTelemetryExporter.endpoint`, sendet wie bisher dorthin und nicht an dieses Projekt. Die Seite sagt das.
+- **Es schaukelt sich nicht selbst auf.** Es sendet nur Logs ab INFO, was auch immer `LOG_LEVEL` sagt. Die Anfragen, die seine eigene Telemetrie hereinbringen, werden weder als Traces erfasst noch bei DEBUG protokolliert, und alles, was es sendet, trägt das Ressourcenattribut `oneuptime.self` mit dem Wert `true`.
 
-Turn the switch off, and every service stops sending within a minute. The project, its dashboard, its monitors and their data stay, and turning it on again sends to the same project. A dashboard or monitor you deleted is not made again. A project that was deleted is made again, with all of it, and a key that was deleted, turned off or has expired is replaced.
+Schalten Sie den Schalter aus, und jeder Dienst hört innerhalb einer Minute auf zu senden. Das Projekt, sein Dashboard, seine Monitore und deren Daten bleiben erhalten, und wenn Sie ihn wieder einschalten, wird an dasselbe Projekt gesendet. Ein Dashboard oder Monitor, den Sie gelöscht haben, wird nicht erneut angelegt. Ein gelöschtes Projekt wird mit allem darin neu angelegt, und ein Schlüssel, der gelöscht oder ausgeschaltet wurde oder abgelaufen ist, wird ersetzt.
 
-The project is on the OneUptime it watches, so it goes quiet when OneUptime stops. Keep a heartbeat going to another OneUptime as well, as [Before you start](#before-you-start) says: the page shows whether that heartbeat is answered. OneUptime Cloud has no such switch, as its own team watches it.
+Das Projekt liegt auf dem OneUptime, das es überwacht, daher verstummt es, wenn OneUptime stoppt. Lassen Sie zusätzlich einen Heartbeat an ein anderes OneUptime laufen, wie [Bevor Sie beginnen](#bevor-sie-beginnen) sagt: Die Seite zeigt, ob dieser Heartbeat beantwortet wird. OneUptime Cloud hat keinen solchen Schalter, da sein eigenes Team es überwacht.
 
 ## Einschalten
 
@@ -104,7 +104,7 @@ OneUptime hängt `/v1/traces`, `/v1/metrics` und `/v1/logs` selbst an den Endpun
 
 ### Ein OneUptime-Projekt
 
-Send it to a project on OneUptime Cloud, with `https://oneuptime.com/otlp` as the endpoint, or on a second installation of your own. Create a Server [ingestion key](/docs/telemetry/ingestion-keys) in that project, and send it as `x-oneuptime-token=YOUR_INGESTION_KEY`. For a project on this OneUptime, the Admin Dashboard's switch makes the project and its key for you: see [Send it to this OneUptime](#send-it-to-this-oneuptime).
+Senden Sie sie an ein Projekt in OneUptime Cloud, mit `https://oneuptime.com/otlp` als Endpunkt, oder an eines auf einer zweiten eigenen Installation. Erstellen Sie in diesem Projekt einen [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys) vom Typ Server und senden Sie ihn als `x-oneuptime-token=YOUR_INGESTION_KEY`. Für ein Projekt auf diesem OneUptime legt der Schalter im Admin Dashboard das Projekt und seinen Schlüssel für Sie an: siehe [An dieses OneUptime senden](#an-dieses-oneuptime-senden).
 
 Setzen Sie die Temporalität der Metriken auf `delta`: Die Diagramme des Projekts addieren die Punkte jedes Schritts, daher lesen sie die Anzahlen und Perzentile eines Zeitraums nur aus Deltas genau. Die Dienste erscheinen unter **Telemetrie**, jeder unter seinem eigenen Namen. Stellen Sie jede Metrik im [Metrik-Explorer](/docs/telemetry/metrics-explorer) dar, oder fragen Sie sie mit [PromQL](/docs/telemetry/promql) ab, wo die Namen der [Warnungen unten](#warnungen-für-den-einstieg) unverändert funktionieren. Um benachrichtigt zu werden, erstellen Sie eine [Metriken-Überwachung](/docs/monitor/metrics-monitor), die einen PromQL-Ausdruck beobachtet.
 
@@ -614,8 +614,8 @@ Die Seiten, die Personen geöffnet haben, verfolgen die Datensätze, die sie zei
 Prüfen Sie, ob sowohl der Endpunkt als auch die Header (oder `none`) gesetzt sind und mit Docker Compose der Schalter `DISABLE_TELEMETRY_FOR_*` jedes Dienstes auf `false` steht. Starten Sie OneUptime dann neu. Beim Start protokolliert es eine Warnung, wenn es einen Header nicht lesen kann oder wenn es nichts sendet, und nennt den Grund.
 :::
 
-:::details Monitor This OneUptime is on, and nothing arrives
-Its page in the Admin Dashboard says why when it can tell: the environment names an endpoint of its own, which the services send to instead; `DISABLE_TELEMETRY_INGESTION` is `true`, so this server takes no telemetry in; or the project's ingestion key was deleted, turned off or has expired, and turning the switch off and on again makes a new one. A global probe starts sending at its next check-in with OneUptime, within a minute.
+:::details „Dieses OneUptime überwachen“ ist eingeschaltet, und nichts kommt an
+Seine Seite im Admin Dashboard nennt den Grund, wenn sie ihn erkennen kann: Die Umgebung nennt einen eigenen Endpunkt, an den die Dienste stattdessen senden; `DISABLE_TELEMETRY_INGESTION` ist `true`, sodass dieser Server keine Telemetrie annimmt; oder der Ingestion-Schlüssel des Projekts wurde gelöscht oder ausgeschaltet oder ist abgelaufen, und wenn Sie den Schalter aus- und wieder einschalten, wird ein neuer angelegt. Eine globale Sonde beginnt bei ihrer nächsten Rückmeldung bei OneUptime zu senden, innerhalb einer Minute.
 :::
 
 :::details Der Metrik-Port antwortet nicht
