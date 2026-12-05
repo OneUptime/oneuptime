@@ -97,6 +97,20 @@ Services, hosts, Kubernetes clusters, Docker and Podman hosts, Docker Swarm, Pro
 | Monitor metrics, and the metrics SLOs record | 30 days unless changed | On a self-hosted installation, **Monitor Metric Retention (Days)** in the Admin Dashboard |
 | [Telemetry usage](/docs/telemetry/usage), one count per resource, signal and day | 120 days unless changed | On a self-hosted installation, **Telemetry Usage Retention (Days)** in the Admin Dashboard |
 | Resolved incidents and alerts, with their timelines, notes and files | Until the project picks a length | **Incidents → Settings → Data Retention** and **Alerts → Settings → Data Retention**: see [Data retention](/docs/incidents/settings#data-retention). On a self-hosted installation, **Keep for at most** in the Admin Dashboard holds every project to a limit |
+| Notification logs: emails, SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and workspace messages | 30 days unless changed; 3 days on OneUptime Cloud | On a self-hosted installation, **Notification Logs** in the Admin Dashboard |
+| Run logs: workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs | 90 days unless changed; on OneUptime Cloud, 30 days, and 90 for data pipeline runs | On a self-hosted installation, **Run Logs** in the Admin Dashboard |
+| The check behind each incident, alert and monitor status change, as **View Logs** shows it | In full for 90 days unless changed, 90 days on OneUptime Cloud; then only its summary: status code, response time and the criteria it matched | On a self-hosted installation, **Full Checks** in the Admin Dashboard |
+| OneUptime AI's Code tasks, incident and alert investigations and chats, with every step AI took | 90 days unless changed, 90 days on OneUptime Cloud, counted from the last message of a task or chat; what is still going is kept, and so is a task whose pull request is open or whose merged fix is still being checked in production | On a self-hosted installation, **Tasks, Investigations and Chats** in the Admin Dashboard |
+| Each monitor's status changes, with the check behind each, and its feed | Every one unless changed; on OneUptime Cloud, feed items for 3 years | On a self-hosted installation, **Status Changes** in the Admin Dashboard |
+
+### Monitor status history
+
+Uptime, status pages and SLOs are worked out from each monitor's status changes, so every one is kept until an admin picks a length under **Monitor Status History** in the Admin Dashboard: 400 days, or 2, 3 or 5 years. Then, every day:
+
+- Each status change that ended longer ago than that is deleted, with the check behind it, and so is each item of a monitor's feed older than that.
+- A monitor's current status, and every change that covers part of the last 90 days, always stay, so status pages, monitor overviews and monitor groups never lose a day they show.
+- Every length is longer than the 366 days an SLO can look back, so an SLO measures the same.
+- Uptime over a range that starts before the oldest change kept counts only the time the kept changes cover, and a monitor's status timeline starts at that change.
 
 ## What retention costs
 
@@ -116,7 +130,7 @@ Retention overrides need the Enterprise Edition on a self-hosted installation, a
 :::
 
 :::details Disk space comes back a day after data expires
-Expired records stop showing in searches, charts and lists as soon as they expire. On disk, logs and metrics are deleted at the first midnight after that, so their space comes back up to a day later.
+Expired records stop showing in searches, charts and lists as soon as they expire. On disk, logs, metrics, traces, exceptions and profiles are deleted at the first midnight after that, so their space comes back up to a day later.
 :::
 
 ## Next steps

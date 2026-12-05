@@ -2,11 +2,15 @@ import AnalyticsBaseModel from "./AnalyticsBaseModel/AnalyticsBaseModel";
 import Route from "../../Types/API/Route";
 import AnalyticsTableEngine from "../../Types/AnalyticsDatabase/AnalyticsTableEngine";
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { retentionTtlRoundedUpToEventDay } from "../../Types/AnalyticsDatabase/RetentionTtl";
 import { attributeValuesSkipIndex } from "../../Types/AnalyticsDatabase/AttributeValueIndex";
+import { attributeMapKeysSkipIndex } from "../../Types/AnalyticsDatabase/AttributeMapKeysIndex";
+import { arrivalSecondsSkipIndex } from "../../Types/AnalyticsDatabase/ArrivalIndex";
 import AnalyticsTableColumn, {
   SkipIndexType,
 } from "../../Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
+import { mapKeysDefaultExpression } from "../../Types/AnalyticsDatabase/MapKeysColumn";
 import OperationalResource from "../../Types/Database/AccessControl/OperationalResource";
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import { JSONObject } from "../../Types/JSON";
@@ -540,6 +544,11 @@ export default class Span extends AnalyticsBaseModel {
        * range. See AttributeValueIndex.
        */
       skipIndex: attributeValuesSkipIndex(),
+      /*
+       * A bloom filter over the map's own keys, beside idx_attribute_keys
+       * until attributeKeys is dropped (AttributeMapKeysIndex, #12623).
+       */
+      additionalSkipIndexes: [attributeMapKeysSkipIndex()],
       accessControl: {
         read: [
           Permission.ProjectOwner,
@@ -570,6 +579,7 @@ export default class Span extends AnalyticsBaseModel {
       description: "Attribute keys extracted from attributes",
       required: true,
       defaultValue: [],
+      defaultExpression: mapKeysDefaultExpression("attributes"),
       type: TableColumnType.ArrayText,
       skipIndex: {
         name: "idx_attribute_keys",
@@ -1460,11 +1470,12 @@ export default class Span extends AnalyticsBaseModel {
           query:
             "SELECT projectId, primaryEntityId, toStartOfMinute(startTime) AS minute, count() AS cnt, avg(durationUnixNano) AS avg_duration, quantile(0.99)(durationUnixNano) AS p99_duration GROUP BY projectId, primaryEntityId, minute",
         },
-        {
-          name: "proj_trace_by_id",
-          query:
-            "SELECT projectId, traceId, startTime, primaryEntityId, spanId, parentSpanId, name, durationUnixNano, statusCode, hasException ORDER BY (projectId, traceId, startTime)",
-        },
+        /*
+         * No proj_trace_by_id (#12231): no read of a trace could use it, as
+         * each reads more than its 10 columns and is held to retentionDate.
+         * A trace's spans are found through idx_trace_id.
+         * DropTraceByIdAndExceptionGroupProjections drops it where it was built.
+         */
         {
           /*
            * v2 adds `isEntrySpan` and `hasException` to the minute histogram
@@ -1489,10 +1500,30 @@ export default class Span extends AnalyticsBaseModel {
        * it keeps every span of a trace on one shard for a fast single-trace view.
        */
       shardingKey: "cityHash64(traceId)",
-      tableSettings:
-        "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
-      ttlExpression: "retentionDate DELETE",
+      /*
+       * No ttl_only_drop_parts, as on Log and Metric: a day of spans mixes
+       * retentions. Each span's retentionDate is stamped at ingest from its
+       * service's retention and, on top of that, its status's
+       * (`traces.byStatus`), and one day holds every project's spans. With
+       * the setting a part goes only once EVERY row in it has expired, so
+       * one service kept 90 days, or errors kept longer than the rest, held
+       * every span of the day on disk for as long (#12219).
+       */
+      tableSettings: "non_replicated_deduplication_window = 10000",
+      /*
+       * Rows expire one at a time, rounded up to the midnight after their
+       * retentionDate and lined up with their partition's day
+       * (`startTime`): a day's spans of one retention go together, the last
+       * ones as a free part drop. See RetentionTtl.
+       */
+      ttlExpression: retentionTtlRoundedUpToEventDay("startTime"),
       defaultSortColumn: "startTime",
+      /*
+       * The seconds each granule's spans arrived in (ArrivalIndex): the
+       * trace scan of "Your OneUptime data" reads, every minute, the spans
+       * that arrived since its last turn, whenever they started (#12358).
+       */
+      createdAtSkipIndex: arrivalSecondsSkipIndex(),
     });
   }
 

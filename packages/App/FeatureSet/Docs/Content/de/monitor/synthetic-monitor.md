@@ -11,7 +11,7 @@ Ein synthetischer Monitor steuert Ihre Web-App nach Zeitplan in einem echten Bro
 
 ## So funktioniert es
 
-Bei jeder Prüfung führt eine Sonde Ihr Skript einmal für jeden gewählten Browser und jede gewählte Bildschirmgröße aus, nacheinander. Jeder Lauf startet einen frischen Browser ohne Cookies oder Speicher aus früheren Läufen; das Skript steuert seine Seite, macht Screenshots und gibt ein Ergebnis zurück oder wirft einen Fehler. Die Sonde meldet jeden Lauf, und OneUptime prüft Ihre Kriterien daran.
+Bei jeder Prüfung führt eine Sonde Ihr Skript einmal für jeden gewählten Browser und jede gewählte Bildschirmgröße aus, nacheinander. Jeder Lauf öffnet einen frischen Browserkontext ohne Cookies oder Speicher aus früheren Läufen; das Skript steuert seine Seite, macht Screenshots und gibt ein Ergebnis zurück oder wirft einen Fehler. Die Sonde meldet jeden Lauf, und OneUptime prüft Ihre Kriterien daran.
 
 ```mermaid title="Eine Prüfung eines synthetischen Monitors"
 sequenceDiagram
@@ -158,6 +158,8 @@ Ein Lauf behält bis zu 20 Screenshots, jeden bis 10 MB und insgesamt 50 MB. Ein
 
 Wenn ein Lauf sein Zeitlimit überschreitet, macht die Sonde außerdem einen Screenshot jeder Seite, die das Skript noch geöffnet hat, damit Sie sehen, wo es stehen geblieben ist. Der Screenshot der ersten Seite heißt `timed-out-page`, die der anderen `timed-out-page-2`, `timed-out-page-3` und so weiter, in der Reihenfolge, in der die Seiten geöffnet wurden. Die Zusammenfassung des Monitors zeigt sie als „Seite, als das Skript das Zeitlimit überschritt“ und „Seite 2, als das Skript das Zeitlimit überschritt“, und die Beschreibung eines Vorfalls oder einer Warnung kann sie wie jeden anderen Screenshot zeigen. Sie zählen zu den Grenzen oben, nach den eigenen Screenshots des Skripts.
 
+Eine Prüfung behält über alle ihre Läufe hinweg höchstens 8 MiB an Screenshots, damit ihr Ergebnis OneUptime erreicht: Jeder Lauf erhält einen gleichen Anteil dessen, was die Läufe vor ihm übrig gelassen haben, und behält die neuesten seiner Screenshots, die hineinpassen. Ein Lauf, der Screenshots weglässt, nennt sie in seinem Protokoll.
+
 Die Screenshots einer Prüfung bleiben in den eigenen Protokollen des Monitors, nicht in den Protokollen eines Vorfalls oder einer Warnung und nicht in den Statusänderungen eines Monitors: Diese behalten den Rest der Prüfung, und jeder Lauf, dessen Screenshots weggelassen wurden, sagt das (`areScreenshotsOmitted`). Screenshots, die dort bereits gespeichert sind, löscht nach dem Upgrade ein Job, der stündlich läuft, nach und nach, bis keine mehr übrig sind.
 
 > [!NOTE]
@@ -276,10 +278,13 @@ Das Skript läuft in einem Browser-Worker, nicht in Node.js, und kann keine eige
 | Skript-Zeitlimit | 60 Sekunden. Worker im Zeitlimit und alle Nachkommen des Browsers werden beendet. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
 | Speicher für den ganzen Prozessbaum eines Laufs | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Beschreibbarer Browserspeicher | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
+| Screenshots, die eine Prüfung über ihre Browser und Bildschirmgrößen hinweg behält | 8 MiB, höchstens 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
 | Gleichzeitige Läufe auf einer Sonde | 4 | `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY` |
 | Seiten pro Ausführung | 8 | — |
 
 Wird die Speicher- oder Datenträgergrenze überschritten, wird diese Ausführung beendet und ihr temporäres Profil entfernt. Die Sondeneinstellungen gelten für selbst gehostete Sonden; das Helm-Chart setzt dieselben Werte pro Sonde (zum Beispiel `syntheticMonitorScriptTimeoutInMs`).
+
+Bei einer Sonde mit Speichergrenze, etwa der eines Containers, passt die Sonde den Speicher für einen Lauf und die gleichzeitigen Läufe an diese Grenze an, jeweils wenn die Einstellung dafür leer ist: Sie behält 384 MiB für sich, ein Lauf darf den Rest bis zu 1,5 GiB nutzen, und es laufen so viele gleichzeitig, wie hineinpassen, höchstens 4. Eine Sonde mit einer Grenze von 2 GiB führt einen Lauf nach dem anderen aus, eine mit 7 GiB vier gleichzeitig. Beim Start protokolliert die Sonde, was sie gewählt hat, und warnt, wenn ein Lauf weniger als 1 GiB bekommt, da ein Browser meist 600 bis 900 MiB braucht, oder wenn die von Ihnen gesetzten Werte mehr Speicher brauchen, als die Grenze übrig lässt.
 
 Die Browser sind im Docker-Image der Sonde enthalten, eine selbst gehostete Sonde bekommt neuere Browser also, wenn Sie ihr Image aktualisieren.
 

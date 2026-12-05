@@ -2,11 +2,15 @@ import { describe, expect, test } from "@jest/globals";
 import {
   APPLE_SYMBOLS_HEADER,
   AppleSymbol,
+  AppleSymbolFile,
   AppleSymbolTable,
   MAX_APPLE_SYMBOL_NAME_LENGTH,
+  StoredAppleSymbolFile,
   countStoredAppleSymbols,
   decodeAppleSymbols,
   encodeAppleSymbols,
+  isStoredAppleSymbolFile,
+  isStoredAppleSymbols,
   lookupAppleSymbol,
   normalizeAppleDebugId,
 } from "../../../Utils/Telemetry/AppleSymbols";
@@ -217,5 +221,148 @@ describe("the function an offset is in", () => {
         symbolOffset: 5,
       });
     }
+  });
+});
+
+/*
+ * #12289: a table is stored on the thread that serves requests, so it is
+ * checked and counted there without being read into arrays - with the same
+ * answers decodeAppleSymbols and a character-by-character count gave.
+ */
+describe("a table checked and counted where it is stored", () => {
+  // Texts that are tables, are not, or nearly are.
+  function texts(): Array<string> {
+    const found: Array<string> = [];
+
+    for (const start of [
+      APPLE_SYMBOLS_HEADER,
+      `${APPLE_SYMBOLS_HEADER}x`,
+      ` ${APPLE_SYMBOLS_HEADER}`,
+      "",
+      "1 main",
+    ]) {
+      for (const lineBreak of ["\n", "\r\n", "", " ", "\n\n"]) {
+        for (const end of [
+          "",
+          "0",
+          "40000",
+          "-1",
+          "-0",
+          "zz",
+          "1g",
+          " 7",
+          "0x1f",
+          "Infinity",
+          "1e3",
+          "f".repeat(20),
+          "f".repeat(400),
+          "40000\r",
+        ]) {
+          for (const rest of [
+            "",
+            "\n",
+            "\n4e20 main",
+            "\n4e20 main\n0 again\ngarbage",
+            "\n\n10 a\n",
+          ]) {
+            found.push(`${start}${lineBreak}${end}${rest}`);
+          }
+        }
+      }
+    }
+
+    found.push(
+      encodeAppleSymbols({ symbols: SYMBOLS, textEndOffset: 0x40000 }),
+    );
+    found.push(encodeAppleSymbols({ symbols: [], textEndOffset: 0 }));
+
+    return found;
+  }
+
+  // The count as it was taken before: every character looked at.
+  function countedCharacterByCharacter(text: string): number {
+    if (!text.startsWith(APPLE_SYMBOLS_HEADER)) {
+      return 0;
+    }
+
+    let lines: number = 0;
+
+    for (let index: number = 0; index < text.length; index++) {
+      if (text.charCodeAt(index) === 10) {
+        lines++;
+      }
+    }
+
+    return Math.max(0, lines - 1);
+  }
+
+  test("whether a text is a table is answered as decodeAppleSymbols answers it, from its first two lines", () => {
+    const all: Array<string> = texts();
+
+    expect(all.length).toBeGreaterThan(1500);
+
+    for (const text of all) {
+      expect([text, isStoredAppleSymbols(text)]).toEqual([
+        text,
+        decodeAppleSymbols(text) !== null,
+      ]);
+    }
+
+    expect(
+      isStoredAppleSymbols(
+        encodeAppleSymbols({ symbols: SYMBOLS, textEndOffset: 0x40000 }),
+      ),
+    ).toBe(true);
+    expect(isStoredAppleSymbols(`${APPLE_SYMBOLS_HEADER}\nzz`)).toBe(false);
+
+    for (const notText of [42, null, undefined, {}, [APPLE_SYMBOLS_HEADER]]) {
+      expect(isStoredAppleSymbols(notText)).toBe(false);
+    }
+  });
+
+  test("a table's symbols are counted as they were, one a line after the end of the code", () => {
+    for (const text of texts()) {
+      expect([text, countStoredAppleSymbols(text)]).toEqual([
+        text,
+        countedCharacterByCharacter(text),
+      ]);
+    }
+
+    const many: Array<AppleSymbol> = [];
+
+    for (let index: number = 0; index < 100_000; index++) {
+      many.push({ offset: index * 16, name: `function_${index}` });
+    }
+
+    const large: string = encodeAppleSymbols({
+      symbols: many,
+      textEndOffset: 100_000 * 16,
+    });
+
+    expect(countStoredAppleSymbols(large)).toBe(100_000);
+    expect(countStoredAppleSymbols(large)).toBe(
+      countedCharacterByCharacter(large),
+    );
+  });
+
+  test("a binary's symbols as stored are told from its symbols as read", () => {
+    const read: AppleSymbolFile = {
+      debugId: "70B89F27-1634-3580-A695-57CDB41D7743",
+      architecture: "arm64",
+      binaryName: "MyApp",
+      symbols: SYMBOLS,
+      textEndOffset: 0x40000,
+    };
+    const stored: StoredAppleSymbolFile = {
+      debugId: read.debugId,
+      architecture: read.architecture,
+      binaryName: read.binaryName,
+      symbols: encodeAppleSymbols({ symbols: SYMBOLS, textEndOffset: 0x40000 }),
+      symbolCount: SYMBOLS.length,
+    };
+
+    expect(isStoredAppleSymbolFile(stored)).toBe(true);
+    expect(isStoredAppleSymbolFile(read)).toBe(false);
+    expect(isStoredAppleSymbolFile({ ...read, symbols: [] })).toBe(false);
   });
 });

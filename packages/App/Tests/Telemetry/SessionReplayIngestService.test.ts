@@ -121,7 +121,94 @@ const saddMock: ReturnType<typeof jest.fn> = jest.fn();
 const decrbyMock: ReturnType<typeof jest.fn> = jest.fn();
 const pipelineExecMock: ReturnType<typeof jest.fn> = jest.fn();
 const redisStrings: Map<string, string> = new Map<string, string>();
+const redisHashes: Map<string, Record<string, string>> = new Map<
+  string,
+  Record<string, string>
+>();
+// The erasure tombstone: each project's set, by its key.
+const redisSets: Map<string, Set<string>> = new Map<string, Set<string>>();
+/*
+ * Every round trip the code under test made to Valkey, in order: a
+ * command's name, or "pipeline" and the commands it carried (#12294).
+ */
+const redisRoundTrips: Array<string> = [];
+// Keys whose read in a pipeline fails, as a read Valkey refuses does.
+const redisFailingReads: Set<string> = new Set<string>();
 let redisConnected: boolean = true;
+// A pipeline whose exec rejects, as one sent over a dropped connection does.
+let redisPipelineFails: boolean = false;
+
+type PipelinedReply = [Error | null, unknown];
+
+/*
+ * SessionReplayActiveIndex's script, as the commands it runs: each through
+ * its mock - so the mocks say what the index was sent, and a mock that
+ * fails fails that command - in the script's order, going on or stopping
+ * where it does. The script itself runs on a real Valkey in
+ * SessionReplayActiveIndexValkey.test.ts, through the same cases.
+ */
+async function runActiveIndexScript(
+  keys: Array<string | number>,
+  args: Array<string | number>,
+): Promise<[number, string, string]> {
+  const activeKey: string = String(keys[0]);
+  const projectsKey: string = String(keys[1]);
+  const endedKey: string = String(keys[2]);
+  const score: string | number = args[0]!;
+  const ttl: string | number = args[1]!;
+  const activeCount: number = Number(args[3]);
+  const active: Array<string | number> = args.slice(4, 4 + activeCount);
+  const ended: Array<string | number> = args.slice(4 + activeCount);
+
+  const pairs: (members: Array<string | number>) => Array<string | number> = (
+    members: Array<string | number>,
+  ): Array<string | number> => {
+    return members.flatMap(
+      (member: string | number): Array<string | number> => {
+        return [score, member];
+      },
+    );
+  };
+
+  const messageOf: (err: unknown) => string = (err: unknown): string => {
+    return err instanceof Error ? err.message : String(err);
+  };
+
+  try {
+    await zaddMock(activeKey, ...pairs(active));
+  } catch (err) {
+    return [0, messageOf(err), ""];
+  }
+
+  let activeFailure: string = "";
+
+  try {
+    await expireMock(activeKey, ttl);
+  } catch (err) {
+    activeFailure = messageOf(err);
+  }
+
+  if (!activeFailure) {
+    try {
+      await saddMock(projectsKey, args[2]);
+    } catch (err) {
+      activeFailure = messageOf(err);
+    }
+  }
+
+  if (ended.length === 0) {
+    return [1, activeFailure, ""];
+  }
+
+  try {
+    await zaddMock(endedKey, ...pairs(ended));
+    await expireMock(endedKey, ttl);
+  } catch (err) {
+    return [1, activeFailure, messageOf(err)];
+  }
+
+  return [1, activeFailure, ""];
+}
 
 jest.mock("Common/Server/Infrastructure/Redis", () => {
   return {
@@ -133,12 +220,34 @@ jest.mock("Common/Server/Infrastructure/Redis", () => {
         }
 
         return {
-          zadd: zaddMock,
-          expire: expireMock,
-          sadd: saddMock,
-          decrby: decrbyMock,
+          zadd: (...args: Array<unknown>): unknown => {
+            redisRoundTrips.push("zadd");
+            return zaddMock(...args);
+          },
+          expire: (...args: Array<unknown>): unknown => {
+            redisRoundTrips.push("expire");
+            return expireMock(...args);
+          },
+          sadd: (...args: Array<unknown>): unknown => {
+            redisRoundTrips.push("sadd");
+            return saddMock(...args);
+          },
+          decrby: (...args: Array<unknown>): unknown => {
+            redisRoundTrips.push("decrby");
+            return decrbyMock(...args);
+          },
           get: (key: string): Promise<string | null> => {
+            redisRoundTrips.push("get");
             return Promise.resolve(redisStrings.get(key) ?? null);
+          },
+          hgetall: (key: string): Promise<Record<string, string>> => {
+            redisRoundTrips.push("hgetall");
+
+            if (redisFailingReads.has(key)) {
+              return Promise.reject(new Error("LOADING Valkey is loading"));
+            }
+
+            return Promise.resolve({ ...(redisHashes.get(key) || {}) });
           },
           set: (
             key: string,
@@ -147,6 +256,8 @@ jest.mock("Common/Server/Infrastructure/Redis", () => {
             _seconds?: number,
             nxToken?: string,
           ): Promise<"OK" | null> => {
+            redisRoundTrips.push("set");
+
             if (nxToken === "NX" && redisStrings.has(key)) {
               return Promise.resolve(null);
             }
@@ -154,20 +265,73 @@ jest.mock("Common/Server/Infrastructure/Redis", () => {
             redisStrings.set(key, value);
             return Promise.resolve("OK");
           },
+          evalsha: (
+            _sha: string,
+            keyCount: number,
+            ...keysAndArgs: Array<string | number>
+          ): Promise<unknown> => {
+            redisRoundTrips.push("evalsha");
+
+            return runActiveIndexScript(
+              keysAndArgs.slice(0, keyCount),
+              keysAndArgs.slice(keyCount),
+            );
+          },
           pipeline: (): unknown => {
-            const ops: Array<() => [Error | null, unknown]> = [];
+            const names: Array<string> = [];
+            const ops: Array<() => PipelinedReply> = [];
             const pipe: Record<string, unknown> = {
               set: (key: string, value: string): unknown => {
-                ops.push((): [Error | null, unknown] => {
+                names.push("set");
+                ops.push((): PipelinedReply => {
                   redisStrings.set(key, value);
                   return [null, "OK"];
                 });
                 return pipe;
               },
-              exec: (): Promise<Array<[Error | null, unknown]>> => {
+              get: (key: string): unknown => {
+                names.push("get");
+                ops.push((): PipelinedReply => {
+                  if (redisFailingReads.has(key)) {
+                    return [new Error("LOADING Valkey is loading"), null];
+                  }
+
+                  return [null, redisStrings.get(key) ?? null];
+                });
+                return pipe;
+              },
+              sismember: (key: string, member: string): unknown => {
+                names.push("sismember");
+                ops.push((): PipelinedReply => {
+                  if (redisFailingReads.has(key)) {
+                    return [new Error("LOADING Valkey is loading"), null];
+                  }
+
+                  return [null, redisSets.get(key)?.has(member) ? 1 : 0];
+                });
+                return pipe;
+              },
+              hgetall: (key: string): unknown => {
+                names.push("hgetall");
+                ops.push((): PipelinedReply => {
+                  if (redisFailingReads.has(key)) {
+                    return [new Error("LOADING Valkey is loading"), null];
+                  }
+
+                  return [null, { ...(redisHashes.get(key) || {}) }];
+                });
+                return pipe;
+              },
+              exec: (): Promise<Array<PipelinedReply>> => {
                 pipelineExecMock();
+                redisRoundTrips.push(`pipeline(${names.join(",")})`);
+
+                if (redisPipelineFails) {
+                  return Promise.reject(new Error("Connection is closed."));
+                }
+
                 return Promise.resolve(
-                  ops.map((op: () => [Error | null, unknown]) => {
+                  ops.map((op: () => PipelinedReply): PipelinedReply => {
                     return op();
                   }),
                 );
@@ -338,14 +502,17 @@ jest.mock("../../FeatureSet/Telemetry/Utils/SessionReplayChunkStore", () => {
   };
 });
 
+/*
+ * The gate charges a chunk to its counters in one call (#12294); what the
+ * limiter makes of them, on a real Valkey, is
+ * SessionReplayRateLimiterValkey.test.ts. Here it is what the gate asks
+ * of it and makes of its answer.
+ */
 jest.mock("../../FeatureSet/Telemetry/Utils/SessionReplayRateLimiter", () => {
   return {
     __esModule: true,
     default: {
-      consumeChunkAllowance: jest.fn(),
-      consumeByteBudget: jest.fn(),
-      consumeApplicationMonthlyBudget: jest.fn(),
-      refundByteBudget: jest.fn(),
+      consumeChunk: jest.fn(),
       getBytesUsedToday: jest.fn(),
     },
     SessionReplayLimitOutcome: {
@@ -353,6 +520,11 @@ jest.mock("../../FeatureSet/Telemetry/Utils/SessionReplayRateLimiter", () => {
       RateLimited: "rate-limited",
       BudgetExhausted: "budget-exhausted",
       CounterUnavailable: "counter-unavailable",
+    },
+    SessionReplayLimit: {
+      ChunkRate: "chunk-rate",
+      DailyBytes: "daily-bytes",
+      MonthlyBytes: "monthly-bytes",
     },
   };
 });
@@ -370,6 +542,9 @@ jest.mock(
     return {
       __esModule: true,
       isSessionErased: jest.fn(),
+      getErasedSessionsKey: (projectId: string): string => {
+        return `replay:erased:${projectId}`;
+      },
       ErasureTombstoneUnavailableError: FakeErasureTombstoneUnavailableError,
     };
   },
@@ -389,6 +564,7 @@ import TelemetryFanInWriter from "Common/Server/Utils/Telemetry/TelemetryFanInWr
 import SessionReplayChunkStore from "../../FeatureSet/Telemetry/Utils/SessionReplayChunkStore";
 import SessionReplaySignalMetrics from "../../FeatureSet/Telemetry/Utils/SessionReplaySignalMetrics";
 import SessionReplayRateLimiter, {
+  SessionReplayLimit,
   SessionReplayLimitOutcome,
 } from "../../FeatureSet/Telemetry/Utils/SessionReplayRateLimiter";
 import SessionReplayIngestService, {
@@ -418,14 +594,8 @@ const scrubEventsMock: MockedFn =
   SessionReplayScrubService.scrubEvents as unknown as MockedFn;
 const readBodyMock: MockedFn =
   SessionReplayChunkStore.readBody as unknown as MockedFn;
-const consumeChunkAllowanceMock: MockedFn =
-  SessionReplayRateLimiter.consumeChunkAllowance as unknown as MockedFn;
-const consumeByteBudgetMock: MockedFn =
-  SessionReplayRateLimiter.consumeByteBudget as unknown as MockedFn;
-const consumeApplicationMonthlyBudgetMock: MockedFn =
-  SessionReplayRateLimiter.consumeApplicationMonthlyBudget as unknown as MockedFn;
-const refundByteBudgetMock: MockedFn =
-  SessionReplayRateLimiter.refundByteBudget as unknown as MockedFn;
+const consumeChunkMock: MockedFn =
+  SessionReplayRateLimiter.consumeChunk as unknown as MockedFn;
 
 const PROJECT_ID: ObjectID = ObjectID.generate();
 const RUM_APPLICATION_ID: ObjectID = ObjectID.generate();
@@ -584,16 +754,9 @@ describe("SessionReplayIngestService.gateChunkRequest", () => {
     recordDropMock.mockResolvedValue(undefined as never);
     getPolicyMock.mockResolvedValue(buildPolicy() as never);
     isOriginAllowedMock.mockReturnValue(true);
-    consumeChunkAllowanceMock.mockResolvedValue({
+    consumeChunkMock.mockResolvedValue({
       outcome: SessionReplayLimitOutcome.Allowed,
     } as never);
-    consumeByteBudgetMock.mockResolvedValue({
-      outcome: SessionReplayLimitOutcome.Allowed,
-    } as never);
-    consumeApplicationMonthlyBudgetMock.mockResolvedValue({
-      outcome: SessionReplayLimitOutcome.Allowed,
-    } as never);
-    refundByteBudgetMock.mockResolvedValue(undefined as never);
   });
 
   const baseGateInput: {
@@ -633,7 +796,7 @@ describe("SessionReplayIngestService.gateChunkRequest", () => {
     expect(decision.directive).toBe("stop");
     expect(decision.reason).toBe("not-enabled");
     /* Nothing may be counted or staged once the gate says no. */
-    expect(consumeChunkAllowanceMock).not.toHaveBeenCalled();
+    expect(consumeChunkMock).not.toHaveBeenCalled();
   });
 
   test("a failed policy lookup is retryable, never a silent accept", async () => {
@@ -761,10 +924,46 @@ describe("SessionReplayIngestService.gateChunkRequest", () => {
     expect(decision.outcome).toBe(SessionReplayGateOutcome.Accepted);
   });
 
+  /*
+   * The chunk rate, the project's day and the application's month are
+   * charged in one call (#12294): the limiter stops at the counter that
+   * refuses the request, and gives back what an earlier one took for it.
+   */
+  test("charges a request to its counters in one call: its chunks, and its bytes to the day", async () => {
+    const decision: SessionReplayGateDecision =
+      await SessionReplayIngestService.gateChunkRequest({
+        ...baseGateInput,
+        chunkCount: 3,
+      });
+
+    expect(decision.outcome).toBe(SessionReplayGateOutcome.Accepted);
+    expect(consumeChunkMock).toHaveBeenCalledTimes(1);
+    expect(consumeChunkMock).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      chunkCount: 3,
+      bytes: baseGateInput.payloadBytes,
+      monthly: null,
+    });
+    /* Nothing is given back by the gate itself. */
+    expect(decrbyMock).not.toHaveBeenCalled();
+  });
+
+  test("a request that names no chunk is still charged one", async () => {
+    await SessionReplayIngestService.gateChunkRequest({
+      ...baseGateInput,
+      chunkCount: 0,
+    });
+
+    expect(consumeChunkMock).toHaveBeenCalledWith(
+      expect.objectContaining({ chunkCount: 1 }),
+    );
+  });
+
   test("rate limiting is retryable and carries Retry-After", async () => {
-    consumeChunkAllowanceMock.mockResolvedValue({
+    consumeChunkMock.mockResolvedValue({
       outcome: SessionReplayLimitOutcome.RateLimited,
       retryAfterSeconds: 17,
+      limit: SessionReplayLimit.ChunkRate,
     } as never);
 
     const decision: SessionReplayGateDecision =
@@ -773,13 +972,18 @@ describe("SessionReplayIngestService.gateChunkRequest", () => {
     expect(decision.outcome).toBe(SessionReplayGateOutcome.RateLimited);
     expect(decision.retryAfterSeconds).toBe(17);
     expect(decision.directive).toBe("throttle");
-    /* The byte budget is not consumed for a request we are refusing. */
-    expect(consumeByteBudgetMock).not.toHaveBeenCalled();
+    expect(decision.reason).toBe("rate-limited");
+    /*
+     * The byte budget is not consumed for a request we are refusing: the
+     * limiter stops at the chunk rate (SessionReplayRateLimiterValkey).
+     */
+    expect(consumeChunkMock).toHaveBeenCalledTimes(1);
   });
 
   test("an exhausted byte budget stops the recorder rather than throttling it", async () => {
-    consumeByteBudgetMock.mockResolvedValue({
+    consumeChunkMock.mockResolvedValue({
       outcome: SessionReplayLimitOutcome.BudgetExhausted,
+      limit: SessionReplayLimit.DailyBytes,
     } as never);
 
     const decision: SessionReplayGateDecision =
@@ -791,14 +995,32 @@ describe("SessionReplayIngestService.gateChunkRequest", () => {
   });
 
   test("unavailable counters fail closed as retryable, not open", async () => {
-    consumeChunkAllowanceMock.mockResolvedValue({
+    consumeChunkMock.mockResolvedValue({
       outcome: SessionReplayLimitOutcome.CounterUnavailable,
+      limit: SessionReplayLimit.ChunkRate,
     } as never);
 
     const decision: SessionReplayGateDecision =
       await SessionReplayIngestService.gateChunkRequest(baseGateInput);
 
     expect(decision.outcome).toBe(SessionReplayGateOutcome.StorageUnavailable);
+    expect(decision.directive).toBe("throttle");
+    expect(decision.retryAfterSeconds).toBe(30);
+    expect(decision.reason).toBe("rate-counter-unavailable");
+  });
+
+  test("an unreachable daily budget counter is told apart from the rate counter", async () => {
+    consumeChunkMock.mockResolvedValue({
+      outcome: SessionReplayLimitOutcome.CounterUnavailable,
+      limit: SessionReplayLimit.DailyBytes,
+    } as never);
+
+    const decision: SessionReplayGateDecision =
+      await SessionReplayIngestService.gateChunkRequest(baseGateInput);
+
+    expect(decision.outcome).toBe(SessionReplayGateOutcome.StorageUnavailable);
+    expect(decision.retryAfterSeconds).toBe(30);
+    expect(decision.reason).toBe("budget-counter-unavailable");
   });
 
   /*
@@ -808,11 +1030,20 @@ describe("SessionReplayIngestService.gateChunkRequest", () => {
    * exist, so these pin that it is actually enforced.
    */
   test("does not consult the monthly budget when none is configured", async () => {
-    const decision: SessionReplayGateDecision =
-      await SessionReplayIngestService.gateChunkRequest(baseGateInput);
+    for (const monthlyBudgetInGB of [null, 0]) {
+      consumeChunkMock.mockClear();
+      getPolicyMock.mockResolvedValue(
+        buildPolicy({ monthlyBudgetInGB: monthlyBudgetInGB }) as never,
+      );
 
-    expect(decision.outcome).toBe(SessionReplayGateOutcome.Accepted);
-    expect(consumeApplicationMonthlyBudgetMock).not.toHaveBeenCalled();
+      const decision: SessionReplayGateDecision =
+        await SessionReplayIngestService.gateChunkRequest(baseGateInput);
+
+      expect(decision.outcome).toBe(SessionReplayGateOutcome.Accepted);
+      expect(consumeChunkMock).toHaveBeenCalledWith(
+        expect.objectContaining({ monthly: null }),
+      );
+    }
   });
 
   test("charges the monthly budget with the configured ceiling in bytes", async () => {
@@ -824,20 +1055,42 @@ describe("SessionReplayIngestService.gateChunkRequest", () => {
       await SessionReplayIngestService.gateChunkRequest(baseGateInput);
 
     expect(decision.outcome).toBe(SessionReplayGateOutcome.Accepted);
-    expect(consumeApplicationMonthlyBudgetMock).toHaveBeenCalledWith({
+    expect(consumeChunkMock).toHaveBeenCalledTimes(1);
+    expect(consumeChunkMock).toHaveBeenCalledWith({
       projectId: PROJECT_ID,
-      rumApplicationId: RUM_APPLICATION_ID,
+      chunkCount: 1,
       bytes: baseGateInput.payloadBytes,
-      budgetBytes: 2 * 1024 * 1024 * 1024,
+      monthly: {
+        rumApplicationId: RUM_APPLICATION_ID,
+        budgetBytes: 2 * 1024 * 1024 * 1024,
+      },
     });
+  });
+
+  test("a fractional monthly budget is charged in whole bytes", async () => {
+    getPolicyMock.mockResolvedValue(
+      buildPolicy({ monthlyBudgetInGB: 0.3 }) as never,
+    );
+
+    await SessionReplayIngestService.gateChunkRequest(baseGateInput);
+
+    expect(consumeChunkMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        monthly: {
+          rumApplicationId: RUM_APPLICATION_ID,
+          budgetBytes: Math.floor(0.3 * 1024 * 1024 * 1024),
+        },
+      }),
+    );
   });
 
   test("an exhausted monthly budget stops the recorder with its own reason", async () => {
     getPolicyMock.mockResolvedValue(
       buildPolicy({ monthlyBudgetInGB: 1 }) as never,
     );
-    consumeApplicationMonthlyBudgetMock.mockResolvedValue({
+    consumeChunkMock.mockResolvedValue({
       outcome: SessionReplayLimitOutcome.BudgetExhausted,
+      limit: SessionReplayLimit.MonthlyBytes,
     } as never);
 
     const decision: SessionReplayGateDecision =
@@ -858,8 +1111,9 @@ describe("SessionReplayIngestService.gateChunkRequest", () => {
     getPolicyMock.mockResolvedValue(
       buildPolicy({ monthlyBudgetInGB: 1 }) as never,
     );
-    consumeApplicationMonthlyBudgetMock.mockResolvedValue({
+    consumeChunkMock.mockResolvedValue({
       outcome: SessionReplayLimitOutcome.CounterUnavailable,
+      limit: SessionReplayLimit.MonthlyBytes,
     } as never);
 
     const decision: SessionReplayGateDecision =
@@ -977,9 +1231,10 @@ describe("SessionReplayIngestService.gateChunkRequest", () => {
 
       recordRefusalMock.mockClear();
       getPolicyMock.mockResolvedValue(buildPolicy() as never);
-      consumeChunkAllowanceMock.mockResolvedValue({
+      consumeChunkMock.mockResolvedValue({
         outcome: SessionReplayLimitOutcome.RateLimited,
         retryAfterSeconds: 7,
+        limit: SessionReplayLimit.ChunkRate,
       } as never);
 
       await SessionReplayIngestService.gateChunkRequest(baseGateInput);
@@ -1022,7 +1277,7 @@ describe("SessionReplayIngestService.gateChunkRequest", () => {
         expect(decision.directive).toBe("continue");
         expect(decision.reason).toBe("consent-required");
         /* Refused before any counter is charged. */
-        expect(consumeChunkAllowanceMock).not.toHaveBeenCalled();
+        expect(consumeChunkMock).not.toHaveBeenCalled();
         expect(recordRefusalMock).toHaveBeenCalledWith(
           expect.objectContaining({ reason: "consent-required" }),
         );
@@ -1080,75 +1335,70 @@ describe("SessionReplayIngestService.gateChunkRequest", () => {
   /*
    * Audit finding ingest-7: the daily counter was charged before the
    * monthly ceiling said no, and kept growing after its own exhaustion.
+   *
+   * The limiter gives back what it took, in the same call that took it
+   * (#12294): the day's bytes of a request the month refused or could not
+   * charge, and every refusal after a budget's crossing request - on a real
+   * Valkey in SessionReplayRateLimiterValkey.test.ts. The daily counter is
+   * the ONLY evidence that the daily budget is spent: /config's budget
+   * pause and the health card's daily-budget-spent state both test
+   * `usedToday >= dailyLimit`. So the gate must not refund on top of the
+   * limiter's decision - a second DECRBY here would push the counter back
+   * under the limit and make every budget state unreachable while the gate
+   * refused every chunk.
    */
   describe("daily byte counter refunds", () => {
-    test("a monthly refusal gives the daily bytes back", async () => {
-      getPolicyMock.mockResolvedValue(
-        buildPolicy({ monthlyBudgetInGB: 1 }) as never,
-      );
-      consumeApplicationMonthlyBudgetMock.mockResolvedValue({
-        outcome: SessionReplayLimitOutcome.BudgetExhausted,
-      } as never);
+    test.each([
+      ["accepted", { outcome: SessionReplayLimitOutcome.Allowed }, "accepted"],
+      [
+        "rate-limited",
+        {
+          outcome: SessionReplayLimitOutcome.RateLimited,
+          retryAfterSeconds: 30,
+          limit: SessionReplayLimit.ChunkRate,
+        },
+        "rate-limited",
+      ],
+      [
+        "refused by the day",
+        {
+          outcome: SessionReplayLimitOutcome.BudgetExhausted,
+          limit: SessionReplayLimit.DailyBytes,
+        },
+        "budget-exhausted",
+      ],
+      [
+        "refused by the month",
+        {
+          outcome: SessionReplayLimitOutcome.BudgetExhausted,
+          limit: SessionReplayLimit.MonthlyBytes,
+        },
+        "app-monthly-budget-exhausted",
+      ],
+      [
+        "whose month could not be charged",
+        {
+          outcome: SessionReplayLimitOutcome.CounterUnavailable,
+          limit: SessionReplayLimit.MonthlyBytes,
+        },
+        "budget-counter-unavailable",
+      ],
+    ])(
+      "a request %s is charged once, and the gate gives nothing back of its own",
+      async (_description: string, answer: JSONObject, reason: string) => {
+        getPolicyMock.mockResolvedValue(
+          buildPolicy({ monthlyBudgetInGB: 1 }) as never,
+        );
+        consumeChunkMock.mockResolvedValue(answer as never);
 
-      const decision: SessionReplayGateDecision =
-        await SessionReplayIngestService.gateChunkRequest(baseGateInput);
+        const decision: SessionReplayGateDecision =
+          await SessionReplayIngestService.gateChunkRequest(baseGateInput);
 
-      expect(decision.reason).toBe("app-monthly-budget-exhausted");
-      /*
-       * Through the limiter, which owns the daily key and the rule about
-       * which refusals may be refunded at all.
-       */
-      expect(refundByteBudgetMock).toHaveBeenCalledWith({
-        projectId: PROJECT_ID,
-        bytes: baseGateInput.payloadBytes,
-      });
-    });
-
-    /*
-     * The daily counter is the ONLY evidence that the daily budget is
-     * spent: /config's budget pause and the health card's
-     * daily-budget-spent state both test `usedToday >= dailyLimit`. The
-     * limiter therefore keeps the crossing request charged and refunds
-     * only what comes after it (see SessionReplayRateLimiterMonthly.test),
-     * and the gate must not refund on top of that decision - a second
-     * DECRBY here would push the counter back under the limit and make
-     * every budget state unreachable while the gate refused every chunk.
-     */
-    test("a daily exhaustion is NOT refunded again by the gate", async () => {
-      consumeByteBudgetMock.mockResolvedValue({
-        outcome: SessionReplayLimitOutcome.BudgetExhausted,
-      } as never);
-
-      const decision: SessionReplayGateDecision =
-        await SessionReplayIngestService.gateChunkRequest(baseGateInput);
-
-      expect(decision.reason).toBe("budget-exhausted");
-      expect(decrbyMock).not.toHaveBeenCalled();
-      expect(refundByteBudgetMock).not.toHaveBeenCalled();
-    });
-
-    test("an unreachable monthly counter also gives the daily bytes back", async () => {
-      getPolicyMock.mockResolvedValue(
-        buildPolicy({ monthlyBudgetInGB: 1 }) as never,
-      );
-      consumeApplicationMonthlyBudgetMock.mockResolvedValue({
-        outcome: SessionReplayLimitOutcome.CounterUnavailable,
-      } as never);
-
-      await SessionReplayIngestService.gateChunkRequest(baseGateInput);
-
-      expect(refundByteBudgetMock).toHaveBeenCalledWith({
-        projectId: PROJECT_ID,
-        bytes: baseGateInput.payloadBytes,
-      });
-    });
-
-    test("an accepted request is never refunded", async () => {
-      await SessionReplayIngestService.gateChunkRequest(baseGateInput);
-
-      expect(decrbyMock).not.toHaveBeenCalled();
-      expect(refundByteBudgetMock).not.toHaveBeenCalled();
-    });
+        expect(decision.reason).toBe(reason);
+        expect(consumeChunkMock).toHaveBeenCalledTimes(1);
+        expect(decrbyMock).not.toHaveBeenCalled();
+      },
+    );
   });
 
   /*
@@ -1157,8 +1407,9 @@ describe("SessionReplayIngestService.gateChunkRequest", () => {
    */
   test("a budget refusal leaves a seal hint the finalizer can read in a single pipelined round trip", async () => {
     pipelineExecMock.mockClear();
-    consumeByteBudgetMock.mockResolvedValue({
+    consumeChunkMock.mockResolvedValue({
       outcome: SessionReplayLimitOutcome.BudgetExhausted,
+      limit: SessionReplayLimit.DailyBytes,
     } as never);
 
     await SessionReplayIngestService.gateChunkRequest({
@@ -1272,6 +1523,213 @@ describe("SessionReplayIngestService.processFromQueue", () => {
           return row["chunkIndex"];
         }),
       ).toEqual([0, 3]);
+    });
+  });
+
+  /*
+   * #12594: a recorder's numbers make rows ClickHouse can store. The parser
+   * leaves out a frame placed past where any session reaches and holds
+   * counts at what an Int32 holds; the header holds the device's own clock
+   * readings at what their columns hold. Before, each of these was a row
+   * ClickHouse refused (or wrapped), and a refused row failed the job's
+   * insert with every other frame of its request.
+   */
+  describe("numbers no row can hold", () => {
+    const OUT_OF_BOUNDS: string = "chunk-offset-out-of-bounds";
+
+    function chunkIndexesOf(rows: Array<JSONObject>): Array<unknown> {
+      return rows.map((row: JSONObject): unknown => {
+        return row["chunkIndex"];
+      });
+    }
+
+    test("a frame past the offset bound in a staged body is left out and counted; the frames beside it are stored", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            { chunkIndex: 0 },
+            {
+              chunkIndex: 1,
+              chunkStartOffsetMs: 15_000,
+              chunkEndOffsetMs: 7_430_000_000_000,
+            },
+            {
+              chunkIndex: 2,
+              chunkStartOffsetMs: 30_000,
+              chunkEndOffsetMs: 45_000,
+            },
+          ]),
+        ),
+      );
+
+      const rows: Array<JSONObject> = getSubmittedRows("RumSessionChunkV1");
+
+      expect(chunkIndexesOf(rows)).toEqual([0, 2]);
+
+      // Every chunk time is one DateTime64(9) holds.
+      for (const row of rows) {
+        expect(String(row["chunkEndTime"])).toMatch(/^2027-01-15 /);
+      }
+
+      expect(recordDropMock).toHaveBeenCalledTimes(1);
+      expect(recordDropMock).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        appIdentifier: APP_IDENTIFIER,
+        reason: OUT_OF_BOUNDS,
+      });
+    });
+
+    test("a start offset past the bound no longer drags the session's start, or its retention, back", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            {
+              chunkIndex: 0,
+              chunkStartOffsetMs: 30 * 24 * 60 * 60 * 1000,
+              chunkEndOffsetMs: 30 * 24 * 60 * 60 * 1000 + 15_000,
+            },
+          ]),
+        ),
+      );
+
+      expect(getSubmittedRows("RumSessionChunkV1")).toEqual([]);
+
+      // The next chunk of the session is not held to a start 30 days back.
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            {
+              chunkIndex: 1,
+              chunkStartOffsetMs: 15_000,
+              chunkEndOffsetMs: 30_000,
+            },
+          ]),
+        ),
+      );
+
+      const row: JSONObject = getSubmittedRows("RumSessionChunkV1")[0]!;
+
+      expect(row["sessionStartTime"]).toBe("2027-01-15 08:00:00.000000000");
+      expect(String(row["retentionDate"])).toMatch(/^2027-01-22 /);
+    });
+
+    test("a body whose every frame is past the bound writes nothing, and says why", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            { chunkIndex: 0, chunkEndOffsetMs: Number.MAX_SAFE_INTEGER },
+            { chunkIndex: 1, chunkStartOffsetMs: 1e21 },
+          ]),
+        ),
+      );
+
+      expect(submitMock).not.toHaveBeenCalled();
+      expect(recordDropMock).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        appIdentifier: APP_IDENTIFIER,
+        reason: `worker-parse-${OUT_OF_BOUNDS}`,
+      });
+    });
+
+    test("a count past Int32 is written held at its largest, never as 1e+21", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            {
+              chunkIndex: 0,
+              eventCount: 1e21,
+              signals: {
+                errorCount: 2 ** 31,
+                rageClickCount: 0,
+                deadClickCount: 0,
+                errorClickCount: 0,
+                refreshRageCount: 0,
+                routeCount: 1e300,
+                clickCount: Number.MAX_SAFE_INTEGER,
+              },
+              meta: {
+                entryUrl: "https://shop.example.com/",
+                browserName: "Chrome",
+                browserVersion: "141",
+                osName: "macOS",
+                deviceType: "desktop",
+                viewportWidth: 1e300,
+                viewportHeight: 900,
+              },
+            },
+          ]),
+        ),
+      );
+
+      const chunk: JSONObject = getSubmittedRows("RumSessionChunkV1")[0]!;
+      const header: JSONObject = getSubmittedRows("RumSessionV1")[0]!;
+
+      expect(chunk["eventCount"]).toBe(2_147_483_647);
+      expect(chunk["errorCount"]).toBe(2_147_483_647);
+      expect(chunk["routeCount"]).toBe(2_147_483_647);
+      expect(chunk["clickCount"]).toBe(2_147_483_647);
+      expect(header["viewportWidth"]).toBe(2_147_483_647);
+      expect(header["viewportHeight"]).toBe(900);
+      expect(header["errorCount"]).toBe(2_147_483_647);
+      expect(JSON.stringify([chunk, header])).not.toContain("e+");
+    });
+
+    test.each([
+      ["the year 2286", 1e13, "2262-04-11 23:47:16.000000000"],
+      ["the year 1653", -1e13, "1900-01-01 00:00:00.000000000"],
+      [
+        "8.64e15, the last instant a Date holds",
+        8.64e15,
+        "2262-04-11 23:47:16.000000000",
+      ],
+      ["an ordinary start", 1_800_000_000_000, "2027-01-15 08:00:00.000000000"],
+    ])(
+      "a device clock reading %s is kept as the client-reported start as far as DateTime64(9) holds it",
+      async (_label: string, sessionStartUnixMs: number, expected: string) => {
+        await SessionReplayIngestService.processFromQueue(
+          buildJobData(buildBody([{ chunkIndex: 0, sessionStartUnixMs }])),
+        );
+
+        const header: JSONObject = getSubmittedRows("RumSessionV1")[0]!;
+
+        expect(header["clientReportedStartTime"]).toBe(expected);
+      },
+    );
+
+    test("a send stamp of 1e300 is written as a clock skew in digits", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(buildBody([{ chunkIndex: 0, clientSendUnixMs: 1e300 }])),
+      );
+
+      const header: JSONObject = getSubmittedRows("RumSessionV1")[0]!;
+
+      expect(header["clockSkewMs"]).toBe(String(Number.MAX_SAFE_INTEGER));
+    });
+
+    test("a carry memo written before the bounds holds no count or chunk end past them", async () => {
+      // What a frame accepted before #12594 could leave in the memo.
+      redisStrings.set(
+        `replay:session-carry:${PROJECT_ID.toString()}:${"a".repeat(32)}`,
+        JSON.stringify({
+          errorCount: 1e21,
+          rageClickCount: 2 ** 31,
+          pageCount: 3,
+          chunkEndOffsetMs: 7_430_000_000_000,
+        }),
+      );
+
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(buildBody([{ chunkIndex: 0 }])),
+      );
+
+      const header: JSONObject = getSubmittedRows("RumSessionV1")[0]!;
+
+      // The frame's own end (15 s), not the memo's 235 years.
+      expect(header["endTime"]).toBe("2027-01-15 08:00:15.000000000");
+      expect(header["errorCount"]).toBe(2);
+      expect(header["rageClickCount"]).toBe(1);
+      // A count inside the bound is carried as it was.
+      expect(header["pageCount"]).toBeGreaterThanOrEqual(3);
     });
   });
 
@@ -5887,5 +6345,391 @@ describe("SessionReplayIngestService.processFromQueue: a session's form fields a
       SessionReplayFormFieldNames,
     );
     expect(getSubmittedRows("RumSessionChunkV1")).toHaveLength(1);
+  });
+
+  test("the fields Valkey holds of a session reach its first chunk, read with the job's other reads", async () => {
+    loadRulesMock.mockResolvedValue([phoneRule()] as never);
+    redisRoundTrips.length = 0;
+    redisHashes.set(
+      `replay:form-fields:${PROJECT_ID.toString()}:${"a".repeat(32)}`,
+      {
+        "7": JSON.stringify(["phone"]),
+      },
+    );
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(buildBody([{ chunkIndex: 3 }])),
+    );
+
+    const fields: SessionReplayFormFieldNames = scrubEventsMock.mock
+      .calls[0]![2] as SessionReplayFormFieldNames;
+
+    expect(fields.get(7)).toEqual(["phone"]);
+    // No HGETALL of its own: it came with the tombstone and the memo.
+    expect(redisRoundTrips[0]).toBe("pipeline(sismember,get,hgetall)");
+    expect(redisRoundTrips).not.toContain("hgetall");
+    redisHashes.clear();
+  });
+});
+
+/*
+ * THE WORKER'S ROUND TRIPS TO VALKEY, PER CHUNK (#12294).
+ *
+ * What the frame loop reads of a session - its erasure tombstone, its start
+ * memo, its form fields where a rule reads them, its header carry where a
+ * frame writes a header - is read for every session of the job in one
+ * pipeline before the loop, and the finalizer's index is written in one
+ * script after it. A mid-session chunk costs two round trips where it cost
+ * five (SISMEMBER, GET, ZADD, EXPIRE, SADD); a session's first chunk, which
+ * writes its memo and its header carry, four where it cost eight.
+ *
+ * Each read is handed to the frame that would have made it, which makes of
+ * the reply what it made of the read's - so the cases below also pin that
+ * a read that failed, or a pipeline that could not be sent, is what the
+ * read failing was.
+ */
+describe("SessionReplayIngestService.processFromQueue: round trips to Valkey (#12294)", () => {
+  const SESSION: string = "a".repeat(32);
+  const OTHER_SESSION: string = "c".repeat(32);
+
+  const loggerWarnMock: MockedFn = logger.warn as unknown as MockedFn;
+
+  function startKey(sessionId: string): string {
+    return `replay:session-start:${PROJECT_ID.toString()}:${sessionId}`;
+  }
+
+  function warnings(): Array<string> {
+    return loggerWarnMock.mock.calls
+      .map((call: Array<unknown>): unknown => {
+        return call[0];
+      })
+      .filter((message: unknown): message is string => {
+        return typeof message === "string";
+      });
+  }
+
+  function reset(): void {
+    redisStrings.clear();
+    redisHashes.clear();
+    redisSets.clear();
+    redisFailingReads.clear();
+    redisRoundTrips.length = 0;
+    redisConnected = true;
+    redisPipelineFails = false;
+    zaddMock.mockReset();
+    expireMock.mockReset();
+    saddMock.mockReset();
+    SessionReplayFormFields.forgetInProcess();
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    reset();
+    recordRefusalMock.mockResolvedValue(undefined as never);
+    recordDropMock.mockResolvedValue(undefined as never);
+    markChunkReceivedMock.mockResolvedValue(undefined as never);
+    getPolicyMock.mockResolvedValue(buildPolicy() as never);
+    loadRulesMock.mockResolvedValue([] as never);
+    scrubEventsMock.mockResolvedValue({
+      isComplete: true,
+      nodesVisited: 3,
+      stringsScrubbed: 0,
+      skippedOversizedStrings: 0,
+      skippedStructuralStrings: 0,
+      truncatedAtDepth: false,
+    } as never);
+    submitMock.mockResolvedValue({ flushed: Promise.resolve() } as never);
+
+    /*
+     * The tombstone's own suite holds what it makes of a reply. Here: a
+     * check the job did not read ahead is a SISMEMBER of its own.
+     */
+    (isSessionErased as jest.Mock).mockImplementation((async (data: {
+      answered?: PipelinedReply | undefined;
+    }): Promise<boolean> => {
+      if (!data.answered) {
+        redisRoundTrips.push("sismember");
+      }
+
+      return false;
+    }) as never);
+  });
+
+  afterEach(() => {
+    reset();
+  });
+
+  // A session's first chunk, written before the job under test.
+  async function sessionAlreadyStarted(sessionId: string): Promise<void> {
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(buildBody([{ sessionId: sessionId, chunkIndex: 0 }])),
+    );
+
+    redisRoundTrips.length = 0;
+    jest.clearAllMocks();
+  }
+
+  test("a mid-session chunk costs two: the session's reads in one pipeline, and the finalizer's index in one script", async () => {
+    await sessionAlreadyStarted(SESSION);
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(buildBody([{ chunkIndex: 5 }])),
+    );
+
+    expect(getSubmittedRows("RumSessionChunkV1")).toHaveLength(1);
+    expect(redisRoundTrips).toEqual(["pipeline(sismember,get)", "evalsha"]);
+    expect(redisRoundTrips.length).toBeLessThanOrEqual(3);
+  });
+
+  test("with a rule that reads form fields, still two: the fields come in the same pipeline", async () => {
+    loadRulesMock.mockResolvedValue([
+      compileScrubRule(
+        Object.assign(new LogScrubRule(), {
+          projectId: PROJECT_ID,
+          patternType: LogScrubPatternType.PhoneNumber,
+          scrubAction: LogScrubAction.Redact,
+          fieldsToScrub: LogScrubField.Both,
+        }),
+      ),
+    ] as never);
+    await sessionAlreadyStarted(SESSION);
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(buildBody([{ chunkIndex: 5 }])),
+    );
+
+    expect(redisRoundTrips).toEqual([
+      "pipeline(sismember,get,hgetall)",
+      "evalsha",
+    ]);
+  });
+
+  test("a session's first chunk costs four: the reads, its start memo, its header carry and the index", async () => {
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(buildBody([{ chunkIndex: 0 }])),
+    );
+
+    expect(getSubmittedRows("RumSessionV1")).toHaveLength(1);
+    expect(redisRoundTrips).toEqual([
+      "pipeline(sismember,get,get)",
+      // The memo, SET NX; then the merged carry.
+      "set",
+      "set",
+      "evalsha",
+    ]);
+  });
+
+  test("a later header reads the carry ahead with the memo, and merges with what chunk 0 left", async () => {
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(
+        buildBody([
+          {
+            chunkIndex: 0,
+            url: "https://shop.example.com/cart",
+            signals: {
+              errorCount: 4,
+              rageClickCount: 0,
+              deadClickCount: 0,
+              errorClickCount: 0,
+              refreshRageCount: 0,
+              routeCount: 1,
+            },
+          },
+        ]),
+      ),
+    );
+    redisRoundTrips.length = 0;
+    submitMock.mockClear();
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(
+        buildBody([
+          {
+            chunkIndex: 6,
+            isFinal: true,
+            url: "https://shop.example.com/thanks",
+            signals: {
+              errorCount: 1,
+              rageClickCount: 0,
+              deadClickCount: 0,
+              errorClickCount: 0,
+              refreshRageCount: 0,
+              routeCount: 1,
+            },
+          },
+        ]),
+      ),
+    );
+
+    expect(redisRoundTrips).toEqual([
+      "pipeline(sismember,get,get)",
+      "set",
+      "evalsha",
+    ]);
+
+    // Chunk 0's four errors, kept: the carry was read, not started afresh.
+    const header: JSONObject = getSubmittedRows("RumSessionV1")[0]!;
+
+    expect(header["errorCount"]).toBe(4);
+  });
+
+  test("a job of several frames of one session reads it once", async () => {
+    await sessionAlreadyStarted(SESSION);
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(
+        buildBody([{ chunkIndex: 3 }, { chunkIndex: 4 }, { chunkIndex: 5 }]),
+      ),
+    );
+
+    expect(getSubmittedRows("RumSessionChunkV1")).toHaveLength(3);
+    expect(redisRoundTrips).toEqual(["pipeline(sismember,get)", "evalsha"]);
+    expect(isSessionErased).toHaveBeenCalledTimes(1);
+  });
+
+  test("a job of two sessions reads both in the one pipeline", async () => {
+    await sessionAlreadyStarted(SESSION);
+    await sessionAlreadyStarted(OTHER_SESSION);
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(
+        buildBody([
+          { sessionId: SESSION, chunkIndex: 3 },
+          { sessionId: OTHER_SESSION, chunkIndex: 8 },
+        ]),
+      ),
+    );
+
+    expect(getSubmittedRows("RumSessionChunkV1")).toHaveLength(2);
+    expect(redisRoundTrips).toEqual([
+      "pipeline(sismember,get,sismember,get)",
+      "evalsha",
+    ]);
+  });
+
+  test("the tombstone's reply is what decides whether the session was erased", async () => {
+    redisSets.set(`replay:erased:${PROJECT_ID.toString()}`, new Set([SESSION]));
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(
+        buildBody([
+          { sessionId: SESSION, chunkIndex: 3 },
+          { sessionId: OTHER_SESSION, chunkIndex: 3 },
+        ]),
+      ),
+    );
+
+    expect(isSessionErased).toHaveBeenCalledWith({
+      projectId: PROJECT_ID.toString(),
+      sessionId: SESSION,
+      answered: [null, 1],
+    });
+    expect(isSessionErased).toHaveBeenCalledWith({
+      projectId: PROJECT_ID.toString(),
+      sessionId: OTHER_SESSION,
+      answered: [null, 0],
+    });
+  });
+
+  test("a tombstone that could not be read is handed on as the failure it is", async () => {
+    redisFailingReads.add(`replay:erased:${PROJECT_ID.toString()}`);
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(buildBody([{ chunkIndex: 3 }])),
+    );
+
+    const answered: PipelinedReply = (
+      (isSessionErased as jest.Mock).mock.calls[0]![0] as {
+        answered: PipelinedReply;
+      }
+    ).answered;
+
+    expect(answered[0]).toBeInstanceOf(Error);
+    expect(answered[0]!.message).toContain("LOADING");
+  });
+
+  test("a memo that could not be read is logged and done without, as a GET that threw was", async () => {
+    redisFailingReads.add(startKey(SESSION));
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(buildBody([{ chunkIndex: 3 }])),
+    );
+
+    expect(getSubmittedRows("RumSessionChunkV1")).toHaveLength(1);
+    expect(warnings()).toContain(
+      `SessionReplayIngestService: could not read the session start memo for ${SESSION}`,
+    );
+    // The job's own answer is written for the chunks after it.
+    expect(redisStrings.get(startKey(SESSION))).toBeDefined();
+  });
+
+  test("a pipeline that cannot be sent costs nothing else: each read is made on its own, as before", async () => {
+    await sessionAlreadyStarted(SESSION);
+    redisPipelineFails = true;
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(buildBody([{ chunkIndex: 5 }])),
+    );
+
+    expect(getSubmittedRows("RumSessionChunkV1")).toHaveLength(1);
+    expect(redisRoundTrips).toEqual([
+      "pipeline(sismember,get)",
+      "sismember",
+      "get",
+      "evalsha",
+    ]);
+    expect(isSessionErased).toHaveBeenCalledWith({
+      projectId: PROJECT_ID.toString(),
+      sessionId: SESSION,
+      answered: undefined,
+    });
+  });
+
+  test("with a rule, a pipeline that cannot be sent leaves the form fields to their own HGETALL, and they still reach the chunk", async () => {
+    loadRulesMock.mockResolvedValue([
+      compileScrubRule(
+        Object.assign(new LogScrubRule(), {
+          projectId: PROJECT_ID,
+          patternType: LogScrubPatternType.PhoneNumber,
+          scrubAction: LogScrubAction.Redact,
+          fieldsToScrub: LogScrubField.Both,
+        }),
+      ),
+    ] as never);
+    await sessionAlreadyStarted(SESSION);
+    SessionReplayFormFields.forgetInProcess();
+    redisHashes.set(`replay:form-fields:${PROJECT_ID.toString()}:${SESSION}`, {
+      "7": JSON.stringify(["phone"]),
+    });
+    redisPipelineFails = true;
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(buildBody([{ chunkIndex: 5 }])),
+    );
+
+    // Each read on its own, in the frame loop's order, as before #12294.
+    expect(redisRoundTrips).toEqual([
+      "pipeline(sismember,get,hgetall)",
+      "sismember",
+      "hgetall",
+      "get",
+      "evalsha",
+    ]);
+
+    const fields: SessionReplayFormFieldNames = scrubEventsMock.mock
+      .calls[0]![2] as SessionReplayFormFieldNames;
+
+    expect(fields.get(7)).toEqual(["phone"]);
+  });
+
+  test("with Valkey not connected nothing is read ahead, and each read answers as before", async () => {
+    redisConnected = false;
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(buildBody([{ chunkIndex: 5 }])),
+    );
+
+    expect(getSubmittedRows("RumSessionChunkV1")).toHaveLength(1);
+    expect(redisRoundTrips).toEqual(["sismember"]);
   });
 });

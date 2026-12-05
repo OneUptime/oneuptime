@@ -1582,7 +1582,7 @@ export default class SentryEnvelope {
   /*
    * A profile item (v1, a transaction's) or a profile chunk (v2,
    * continuous): an OTLP profile in the shape OneUptime's profiles worker
-   * reads (OtelProfilesIngestService, as PyroscopeIngestService writes it).
+   * reads (OtelProfilesIngestService, as PyroscopeProfiles writes it).
    * Each sample is a thread's stack at a moment - its stack, in
    * profile.stacks, a list of profile.frames from the leaf, as OTLP orders
    * a stack's locations - and samples of one thread and stack are one OTLP

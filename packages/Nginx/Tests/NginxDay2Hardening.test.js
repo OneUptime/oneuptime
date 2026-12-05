@@ -21,6 +21,7 @@ const {
   resolveLocation,
   stripComments,
 } = require("./NginxConfigParser");
+const { defaultConfInPrefix } = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
 
 const template = readTemplate();
@@ -231,7 +232,10 @@ test("OTLP gRPC location uses exact prefix ^~ /opentelemetry.proto.collector., b
   const grpcLocation = locations.find((candidate) => {
     return candidate.spec === "^~ /opentelemetry.proto.collector.";
   });
-  assert.ok(grpcLocation, "missing ^~ /opentelemetry.proto.collector. location");
+  assert.ok(
+    grpcLocation,
+    "missing ^~ /opentelemetry.proto.collector. location",
+  );
 
   assert.deepEqual(getDirectives(grpcLocation.body, "grpc_read_timeout"), [
     "grpc_read_timeout 120s;",
@@ -369,9 +373,7 @@ test("localhost-only /nginx_status exposes stub_status strictly to 127.0.0.1 and
       "allow 127.0.0.1;",
       "allow ::1;",
     ]);
-    assert.deepEqual(getDirectives(statusLocation.body, "deny"), [
-      "deny all;",
-    ]);
+    assert.deepEqual(getDirectives(statusLocation.body, "deny"), ["deny all;"]);
   }
 
   // Non-exact subpaths must not match /nginx_status.
@@ -568,10 +570,13 @@ test(
           ].join("\n");
         });
 
-      const rendered = renderWithRealScript({
-        NGINX_RESOLVER: "[fd00::10]",
-        NGINX_LISTEN_ADDRESS: "127.0.0.1:",
-      }).replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`);
+      const rendered = defaultConfInPrefix(
+        renderWithRealScript({
+          NGINX_RESOLVER: "[fd00::10]",
+          NGINX_LISTEN_ADDRESS: "127.0.0.1:",
+        }),
+        prefix,
+      );
 
       fs.writeFileSync(path.join(prefix, "nginx.conf"), mainConf);
       fs.writeFileSync(path.join(prefix, "conf.d", "default.conf"), rendered);
@@ -629,24 +634,26 @@ test(
               ].join("\n");
             });
 
-          const rendered = renderWithRealScript({
-            BILLING_ENABLED: billingEnabled,
-            SERVER_APP_HOSTNAME: "127.0.0.1",
-            SERVER_HOME_HOSTNAME: "127.0.0.1",
-            APP_PORT: String(appStub.port),
-            HOME_PORT: String(homeStub.port),
-            NGINX_LISTEN_ADDRESS: "127.0.0.1:",
-            NGINX_RESOLVER: "127.0.0.1",
-            ...ingressListenEnvironment({
-              listenAddress: "127.0.0.1:",
-              ipv6: false,
-            }),
-            ...primaryServerNameEnvironment("oneuptime.example.com"),
-            ...primaryHttp2Environment("on"),
-          })
-            .replace(/127\.0\.0\.1:7849/g, `127.0.0.1:${httpPort}`)
-            .replace(/127\.0\.0\.1:7850/g, `127.0.0.1:${httpsPort}`)
-            .replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`);
+          const rendered = defaultConfInPrefix(
+            renderWithRealScript({
+              BILLING_ENABLED: billingEnabled,
+              SERVER_APP_HOSTNAME: "127.0.0.1",
+              SERVER_HOME_HOSTNAME: "127.0.0.1",
+              APP_PORT: String(appStub.port),
+              HOME_PORT: String(homeStub.port),
+              NGINX_LISTEN_ADDRESS: "127.0.0.1:",
+              NGINX_RESOLVER: "127.0.0.1",
+              ...ingressListenEnvironment({
+                listenAddress: "127.0.0.1:",
+                ipv6: false,
+              }),
+              ...primaryServerNameEnvironment("oneuptime.example.com"),
+              ...primaryHttp2Environment("on"),
+            })
+              .replace(/127\.0\.0\.1:7849/g, `127.0.0.1:${httpPort}`)
+              .replace(/127\.0\.0\.1:7850/g, `127.0.0.1:${httpsPort}`),
+            prefix,
+          );
 
           fs.writeFileSync(path.join(prefix, "nginx.conf"), mainConf);
           fs.writeFileSync(

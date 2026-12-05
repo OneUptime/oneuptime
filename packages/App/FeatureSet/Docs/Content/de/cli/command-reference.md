@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident, monitor<br/>und jede Ressource"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -104,7 +104,7 @@ oneuptime context delete <name>
 
 ## Ressourcenbefehle
 
-`<resource>` ist der Befehl einer Art von Datensatz aus der Tabelle unter [Ressourcen](#ressourcen), etwa `incident` oder `monitor`. Eine Ressource hat die Operationen, die die API für sie annimmt, die meisten alle sechs, und `oneuptime <resource> --help` listet ihre eigenen auf. Beispiele finden Sie unter [Ressourcenoperationen](/docs/cli/resource-operations).
+`<resource>` ist der Befehl einer Art von Datensatz aus der Tabelle unter [Ressourcen](#ressourcen), etwa `incident` oder `monitor`. Eine Ressource hat die Operationen, die die API für sie annimmt, die meisten alle sieben, und `oneuptime <resource> --help` listet ihre eigenen auf. Beispiele finden Sie unter [Ressourcenoperationen](/docs/cli/resource-operations).
 
 ### `oneuptime <resource> list`
 
@@ -193,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | Option | Erforderlich | Was es ist |
 | --- | --- | --- |
+| `--query <json>` | Nein | Ein Filter, als JSON. Ohne ihn jeder Datensatz, den der Schlüssel lesen darf |
+
+### `oneuptime <resource> count-by-group`
+
+Zählt Datensätze nach den Werten von einem bis drei Feldern und gibt für jeden Wert eine Zeile mit seiner Anzahl aus, die größten zuerst, bis zu 1.000 Zeilen.
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| Option | Erforderlich | Was es ist |
+| --- | --- | --- |
+| `--group-by <fields>` | Ja | Ein bis drei Felder, durch Kommas getrennt, etwa `currentIncidentStateId`. `oneuptime <resource> count-by-group --help` listet die Felder auf, nach denen eine Ressource gruppiert |
 | `--query <json>` | Nein | Ein Filter, als JSON. Ohne ihn jeder Datensatz, den der Schlüssel lesen darf |
 
 ### `oneuptime <resource> fields`
@@ -323,6 +336,7 @@ Jede Operation ist eine Anfrage an die API, mit dem Schlüssel im Header `APIKey
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | Keiner, oder `miscDataProps` mit `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query` und `groupBy` |
 
 Eine Aktion liest die Status Ihres Projekts und den Datensatz und erstellt dann eine Zeile im Statusverlauf des Datensatzes, wie die Schaltfläche im Dashboard: `acknowledge` bei einem Vorfall erstellt eine `incident-state-timeline`. `add-note` erstellt eine `incident-internal-note`, oder mit `--public` eine `incident-public-note`. Ein E-Mail-Flag listet zuerst die Teammitglieder des Projekts mit dieser Adresse auf. Lehnt OneUptime ein Feld ab, das der Schlüssel nicht lesen darf, fragt eine Liste oder ein Lesen ohne es erneut.
 
@@ -371,7 +385,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-Sendet die dSYMs einer iOS-App nach einem Build, aus einer CI oder einer Build-Phase von Xcode, damit die Frames ihrer Abstürze und Hänger in **Ausnahmen** nach ihren Funktionen benannt und von einem Release zum nächsten nach ihnen gruppiert werden. Der Befehl liest jedes dSYM auf Ihrem Rechner: ein `.dSYM`-Bundle, einen Ordner davon wie den Ordner `dSYMs` eines Archivs, ein Zip davon, wie App Store Connect sie ausgibt, oder die DWARF-Datei eines dSYM. Er sendet nur die UUID, die Architektur und die Funktionsnamen jeder Binärdatei und schreibt mit einem Telemetrie-Ingestion-Schlüssel, nicht mit einem API-Schlüssel. Eine Binärdatei, aus der ihre Funktionen entfernt wurden, wird mit einer Warnung ausgelassen. Siehe [Ihre dSYMs hochladen](/docs/rum/mobile-setup#ihre-dsyms-hochladen).
+Sendet die dSYMs einer iOS-App nach einem Build, aus einer CI oder einer Build-Phase von Xcode, damit die Frames ihrer Abstürze und Hänger in **Ausnahmen** nach ihren Funktionen benannt und von einem Release zum nächsten nach ihnen gruppiert werden. Der Befehl liest jedes dSYM auf Ihrem Rechner: ein `.dSYM`-Bundle, einen Ordner davon wie den Ordner `dSYMs` eines Archivs, ein Zip davon, wie App Store Connect sie ausgibt, oder die DWARF-Datei eines dSYM. Er sendet nur die UUID, die Architektur und die Funktionsnamen jeder Binärdatei und schreibt mit einem Telemetrie-Ingestion-Schlüssel, nicht mit einem API-Schlüssel. Eine Binärdatei, aus der ihre Funktionen entfernt wurden, wird mit einer Warnung ausgelassen. Wenn OneUptime ausgelastet ist und um Geduld bittet, wartet er so lange wie verlangt, höchstens eine Minute, und sendet sie erneut; nach dem fünften Versuch schlägt er fehl. Siehe [Ihre dSYMs hochladen](/docs/rum/mobile-setup#ihre-dsyms-hochladen).
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
@@ -444,7 +458,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | Nein | Protokolleinträge filtern, deren Text diesen Ausdruck enthält | |
 | `--limit <n>` | Nein | Maximale Anzahl von Protokolleinträgen pro Abfrage | `50` |
 | `-f, --follow` | Nein | Weiterhin nach neuen Protokollen abfragen bis zum Abbruch | |
-| `--interval <seconds>` | Nein | Abfrageintervall in Sekunden, wenn `--follow` aktiviert ist | `2` |
+| `--interval <seconds>` | Nein | Abfrageintervall in Sekunden, wenn `--follow` aktiviert ist. Nach jeder Abfrage ohne neue Protokolle verdoppelt sich die Wartezeit, bis zu 30 Sekunden, und kehrt zu diesem Intervall zurück, sobald neue Protokolle eintreffen | `2` |
 
 ### `oneuptime completion`
 

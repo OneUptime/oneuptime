@@ -1,4 +1,5 @@
 import DatabaseRequestType from "../../BaseDatabase/DatabaseRequestType";
+import OwnedByFilter from "../OwnedByFilter";
 import Query from "../Query";
 import QueryHelper from "../QueryHelper";
 import QueryUtil from "../QueryUtil";
@@ -30,12 +31,13 @@ import { TableColumnMetadata } from "../../../../Types/Database/TableColumn";
 import TableColumnType from "../../../../Types/Database/TableColumnType";
 import ObjectID from "../../../../Types/ObjectID";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
-import Permission, { PermissionHelper } from "../../../../Types/Permission";
+import Permission from "../../../../Types/Permission";
+import { PermissionHelper } from "../../../../Types/PermissionHelper";
 import HeldPermissionsUtil, {
   HeldPermissions,
 } from "../../../../Types/HeldPermissions";
+import PermissionRefusalUtil from "../../../../Types/PermissionRefusal";
 import ArrayUtil from "../../../../Utils/Array";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 import { combineWithPrivacyClause } from "../../../Utils/PrivacyFilterUtil";
 
 export interface CheckPermissionBaseInterface<TBaseModel extends BaseModel> {
@@ -79,7 +81,6 @@ export default class BasePermission {
    * `options` says how a read's record rule treats its select
    * (RecordScopeOptions).
    */
-  @CaptureSpan()
   public static async checkPermissions<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,
@@ -96,6 +97,14 @@ export default class BasePermission {
      * for list and count, so work on a fresh top-level object.
      */
     query = { ...query };
+
+    /*
+     * A filter by owners that says me or myTeams, read for this caller
+     * before anything else reads the query (OwnedByFilter.readForCaller,
+     * #12702): the owner tables it reads are held to the caller's read
+     * below (QueryPermission), whoever it names.
+     */
+    query = OwnedByFilter.readForCaller(query, props);
 
     if (props.isRoot || props.isMasterAdmin) {
       query = await PermissionUtil.addTenantScopeToQueryAsRoot(
@@ -270,7 +279,6 @@ export default class BasePermission {
    *
    * Root and master admin callers are left alone, as is a create.
    */
-  @CaptureSpan()
   public static async addRecordScopeToQuery<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,
@@ -994,7 +1002,7 @@ export default class BasePermission {
     );
 
     if (blocked) {
-      const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+      const clause: string = PermissionRefusalUtil.formatBlockRefusalClause({
         permission: blocked,
         teamNames: held.blockedTeamNames?.[blocked],
       });

@@ -23,8 +23,8 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Email from "../../Types/Email";
 import IconProp from "../../Types/Icon/IconProp";
 import MailStatus from "../../Types/Mail/MailStatus";
@@ -47,6 +47,7 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [],
 })
 @CrudApiEndpoint(new Route("/email-log"))
+@TimeOrderedIds()
 @Entity({
   name: "EmailLog",
 })
@@ -65,8 +66,61 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @Index(["projectId", "createdAt"]) // Notification logs table: time-range filter per project
 @Index(["projectId", "status"]) // Notification logs table: status filter per project
-// BRIN("createdAt") for cross-project retention purges (1809188131748-AddShortRetentionLogBrinIndexes).
-@Index("IDX_EMAILLOG_CREATED_AT_BRIN", ["createdAt"], UNSYNCHRONIZED_INDEX)
+/*
+ * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
+ * every project's rows written before its cutoff. A B-tree, not BRIN: once
+ * purged pages are written again, a BRIN range keeps its oldest minimum and
+ * the read visits it anyway (#12736).
+ */
+@Index(["createdAt"])
+/*
+ * A row names the records it was sent about, and holds NULL in each other
+ * key. Every read by one of these keys asks for a value - the database's
+ * own when the record a key names is deleted, the logs of one record -
+ * never NULL. So each index holds only the rows that set its key (WHERE ...
+ * IS NOT NULL), and a row costs an entry in the indexes of the keys it sets
+ * alone, where it cost one in each (#12207).
+ *
+ * No index of their own, either, for:
+ *   - "projectId": ("projectId", "createdAt") leads with it;
+ *   - "fromEmail": nothing reads the log by its sender.
+ */
+@Index(["incidentId"], {
+  where: '"incidentId" IS NOT NULL',
+})
+@Index(["alertId"], {
+  where: '"alertId" IS NOT NULL',
+})
+@Index(["monitorId"], {
+  where: '"monitorId" IS NOT NULL',
+})
+@Index(["scheduledMaintenanceId"], {
+  where: '"scheduledMaintenanceId" IS NOT NULL',
+})
+@Index(["statusPageId"], {
+  where: '"statusPageId" IS NOT NULL',
+})
+@Index(["statusPageAnnouncementId"], {
+  where: '"statusPageAnnouncementId" IS NOT NULL',
+})
+@Index(["userId"], {
+  where: '"userId" IS NOT NULL',
+})
+@Index(["teamId"], {
+  where: '"teamId" IS NOT NULL',
+})
+@Index(["onCallDutyPolicyId"], {
+  where: '"onCallDutyPolicyId" IS NOT NULL',
+})
+@Index(["onCallDutyPolicyEscalationRuleId"], {
+  where: '"onCallDutyPolicyEscalationRuleId" IS NOT NULL',
+})
+@Index(["onCallDutyPolicyScheduleId"], {
+  where: '"onCallDutyPolicyScheduleId" IS NOT NULL',
+})
+@Index(["projectSmtpConfigId"], {
+  where: '"projectSmtpConfigId" IS NOT NULL',
+})
 export default class EmailLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -112,7 +166,6 @@ export default class EmailLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -167,7 +220,6 @@ export default class EmailLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Email,
@@ -341,7 +393,6 @@ export default class EmailLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -403,7 +454,6 @@ export default class EmailLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -463,7 +513,6 @@ export default class EmailLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -523,7 +572,6 @@ export default class EmailLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -583,7 +631,6 @@ export default class EmailLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -643,7 +690,6 @@ export default class EmailLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -704,7 +750,6 @@ export default class EmailLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -764,7 +809,6 @@ export default class EmailLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -825,7 +869,6 @@ export default class EmailLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -891,7 +934,6 @@ export default class EmailLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -956,7 +998,6 @@ export default class EmailLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1020,7 +1061,6 @@ export default class EmailLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,

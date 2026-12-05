@@ -79,6 +79,15 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
   ],
 })
 @CrudApiEndpoint(new Route("/alert-episode"))
+/*
+ * The rows not yet told of, oldest first, as the job that tells of them
+ * reads them: only those - the index stays a few pages however many rows
+ * were told of before - in the job's order, so its page needs no sort
+ * (#12215).
+ */
+@Index(["createdAt", "_id"], {
+  where: '"isOwnerNotifiedOfEpisodeCreation" = false AND "deletedAt" IS NULL',
+})
 @Entity({
   name: "AlertEpisode",
 })
@@ -167,7 +176,6 @@ export default class AlertEpisode extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -589,6 +597,7 @@ export default class AlertEpisode extends BaseModel {
   })
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Last Alert Added At",
     description: "When the last alert was added to this episode",
@@ -1066,6 +1075,30 @@ export default class AlertEpisode extends BaseModel {
   })
   public isOnCallPolicyExecuted?: boolean = undefined;
 
+  /*
+   * When the episode's create started its on-call policies (#12531): set
+   * once, by the step that pages them, in the write that claims them, before
+   * any of them runs. A later run of its create's steps - the follow-up job
+   * taking over from a server that stopped part-way (RecordCreatedFollowUp)
+   * - finds it set, and pages only the policies no execution log for the
+   * episode names yet: none runs twice for it. Null until then, for episodes
+   * with no on-call policy to run, and for every episode from before it.
+   * Written by that step and nobody else - computed: no caller's create is
+   * refused for it.
+   */
+  @ColumnAccessControl({ create: [], read: [], update: [] })
+  @TableColumn({
+    required: false,
+    computed: true,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Date,
+    title: "On-Call Policies Started At",
+    description:
+      "Internal: when the episode's create started its on-call policies, so that no later run of its create's steps runs one of them again.",
+  })
+  @Column({ type: ColumnType.Date, nullable: true })
+  public onCallPoliciesStartedAt?: Date = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [
@@ -1082,6 +1115,7 @@ export default class AlertEpisode extends BaseModel {
   })
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: true,
     isDefaultValueColumn: true,
@@ -1118,9 +1152,20 @@ export default class AlertEpisode extends BaseModel {
     ],
     update: [],
   })
+  /*
+   * The grouping rule's templates as the episode keeps them, with its first
+   * alert's values filled in (the grouping engines' preprocessTemplate) - a
+   * whole description, where a template holds {{alertDescription}}.
+   * Held to no length: both columns were made without one, and Postgres
+   * keeps a varchar of any length. Held to 500 characters, as LongText
+   * holds a column, the episode a rule opened for an alert with a longer
+   * description was refused after its number was taken, and the rule opened
+   * none (#12125). The title written from the template is held to its own
+   * column's length (fitEpisodeTitle).
+   */
   @TableColumn({
     required: false,
-    type: TableColumnType.LongText,
+    type: TableColumnType.VeryLongText,
     title: "Title Template",
     description:
       "Template used to generate the episode title. Stored for dynamic variable updates.",
@@ -1153,9 +1198,10 @@ export default class AlertEpisode extends BaseModel {
     ],
     update: [],
   })
+  // Held to no length, as titleTemplate is.
   @TableColumn({
     required: false,
-    type: TableColumnType.LongText,
+    type: TableColumnType.VeryLongText,
     title: "Description Template",
     description:
       "Template used to generate the episode description. Stored for dynamic variable updates.",
@@ -1296,8 +1342,7 @@ export default class AlertEpisode extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -1351,7 +1396,6 @@ export default class AlertEpisode extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     required: true,

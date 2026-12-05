@@ -28,6 +28,7 @@ import Telemetry, { Span } from "../Utils/Telemetry";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { FormCNameRecord } from "../EnvironmentConfig";
 import Domain from "../Types/Domain";
+import CnameCheckSchedule from "../Utils/CustomDomain/CnameCheckSchedule";
 import CustomDomainDnsCheck from "../Utils/CustomDomain/CustomDomainDnsCheck";
 import {
   DnsRecordCheck,
@@ -941,9 +942,20 @@ export class Service extends ProjectReferencesService<FormDomain> {
     });
   }
 
+  /*
+   * Record, for each domain with a Let's Encrypt certificate ordered,
+   * whether the certificate is served on it yet
+   * (updateSslProvisioningStatus), at most DOMAIN_CHECK_CONCURRENCY at a
+   * time.
+   *
+   * Every ordered domain is read, a page at a time by _id, with the token
+   * and the state its check needs. One read of at most LIMIT_MAX used to
+   * leave every domain past the first 10,000 unchecked, and each checked
+   * domain's row was then read a second time.
+   */
   @CaptureSpan()
   public async updateSslProvisioningStatusForAllDomains(): Promise<void> {
-    const domains: Array<FormDomain> = await this.findBy({
+    await this.forEachBatchByKeyset({
       query: {
         isSslOrdered: true,
         isCustomCertificate: false,
@@ -951,28 +963,29 @@ export class Service extends ProjectReferencesService<FormDomain> {
       select: {
         _id: true,
         fullDomain: true,
+        cnameVerificationToken: true,
+        isSslProvisioned: true,
       },
-      limit: LIMIT_MAX,
-      skip: 0,
       props: {
         isRoot: true,
       },
-    });
-
-    await ArrayUtil.forEachWithConcurrency(
-      domains,
-      Service.DOMAIN_CHECK_CONCURRENCY,
-      async (domain: FormDomain): Promise<void> => {
-        try {
-          await this.updateSslProvisioningStatus(domain);
-        } catch (err) {
-          // one unreachable domain must not end the sweep for the rest.
-          logger.error(err, {
-            fullDomain: domain.fullDomain,
-          } as LogAttributes);
-        }
+      onBatch: async (domains: Array<FormDomain>): Promise<void> => {
+        await ArrayUtil.forEachWithConcurrency(
+          domains,
+          Service.DOMAIN_CHECK_CONCURRENCY,
+          async (domain: FormDomain): Promise<void> => {
+            try {
+              await this.updateSslProvisioningStatus(domain);
+            } catch (err) {
+              // one unreachable domain must not end the sweep for the rest.
+              logger.error(err, {
+                fullDomain: domain.fullDomain,
+              } as LogAttributes);
+            }
+          },
+        );
       },
-    );
+    });
   }
 
   private async isSSLProvisioned(
@@ -1056,6 +1069,12 @@ export class Service extends ProjectReferencesService<FormDomain> {
       recordResult?: boolean | undefined;
       // Look the record up even when the domain answers: Check now.
       lookUpDnsEvenWhenReached?: boolean | undefined;
+      /*
+       * The domain's verification token, when the caller read it with
+       * the domain (the sweep): the check reads the row for it
+       * otherwise.
+       */
+      cnameVerificationToken?: string | undefined;
     },
   ): Promise<DnsRecordCheck> {
     const recordResult: (cnameStatus: boolean) => Promise<void> = async (
@@ -1076,28 +1095,32 @@ export class Service extends ProjectReferencesService<FormDomain> {
         fullDomain,
       } as LogAttributes);
 
-      const customDomain: FormDomain | null = await this.findOneBy({
-        query: {
-          fullDomain: fullDomain,
-        },
-        select: {
-          _id: true,
-          cnameVerificationToken: true,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
+      let token: string | undefined = options?.cnameVerificationToken;
 
-      if (!customDomain) {
-        return CustomDomainDnsCheck.unchecked({
-          fullDomain: fullDomain,
-          expectedTarget: FormCNameRecord,
-          outcome: DnsRecordCheckOutcome.NotFound,
+      if (!token) {
+        const customDomain: FormDomain | null = await this.findOneBy({
+          query: {
+            fullDomain: fullDomain,
+          },
+          select: {
+            _id: true,
+            cnameVerificationToken: true,
+          },
+          props: {
+            isRoot: true,
+          },
         });
-      }
 
-      const token: string = customDomain.cnameVerificationToken!;
+        if (!customDomain) {
+          return CustomDomainDnsCheck.unchecked({
+            fullDomain: fullDomain,
+            expectedTarget: FormCNameRecord,
+            outcome: DnsRecordCheckOutcome.NotFound,
+          });
+        }
+
+        token = customDomain.cnameVerificationToken!;
+      }
 
       const check: DnsRecordCheck = await CustomDomainDnsCheck.checkCname({
         fullDomain: fullDomain,
@@ -1142,6 +1165,8 @@ export class Service extends ProjectReferencesService<FormDomain> {
     options?: {
       // Whether the answer is written to the domain row (see checkCname).
       recordResult?: boolean | undefined;
+      // The token the caller read with the domain (see checkCname).
+      cnameVerificationToken?: string | undefined;
     },
   ): Promise<boolean> {
     return isDnsRecordFound(await this.checkCname(fullDomain, options));
@@ -1160,6 +1185,9 @@ export class Service extends ProjectReferencesService<FormDomain> {
    * When the probe fails the CNAME is checked again, so a domain whose record
    * was removed goes back to asking for it. The result is written only when
    * it changes: this sweep visits every ordered domain every 15 minutes.
+   *
+   * The domain comes as the sweep read it, with its token and whether it
+   * is recorded as provisioned: the check reads no row of its own.
    */
   @CaptureSpan()
   public async updateSslProvisioningStatus(domain: FormDomain): Promise<void> {
@@ -1167,43 +1195,26 @@ export class Service extends ProjectReferencesService<FormDomain> {
       throw new BadDataException("DomainModel ID is required");
     }
 
-    const formDomain: FormDomain | null = await this.findOneBy({
-      query: {
-        _id: domain.id?.toString(),
-      },
-      select: {
-        _id: true,
-        fullDomain: true,
-        cnameVerificationToken: true,
-        isSslProvisioned: true,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    if (!formDomain) {
-      throw new BadDataException("DomainModel not found");
-    }
-
     logger.debug(
-      `FormCerts:CheckSslProvisioningStatus - Checking ${formDomain.fullDomain}`,
-      { fullDomain: formDomain.fullDomain } as LogAttributes,
+      `FormCerts:CheckSslProvisioningStatus - Checking ${domain.fullDomain}`,
+      { fullDomain: domain.fullDomain } as LogAttributes,
     );
 
     const isProvisioned: boolean = await this.isSSLProvisioned(
-      formDomain.fullDomain!,
-      formDomain.cnameVerificationToken!,
+      domain.fullDomain!,
+      domain.cnameVerificationToken!,
     );
 
     if (!isProvisioned) {
       // isCnameValid also records the result on the domain.
-      await this.isCnameValid(formDomain.fullDomain!);
+      await this.isCnameValid(domain.fullDomain!, {
+        cnameVerificationToken: domain.cnameVerificationToken,
+      });
     }
 
-    if (Boolean(formDomain.isSslProvisioned) !== isProvisioned) {
+    if (Boolean(domain.isSslProvisioned) !== isProvisioned) {
       await this.updateOneById({
-        id: formDomain.id!,
+        id: domain.id,
         data: {
           isSslProvisioned: isProvisioned,
         },
@@ -1308,53 +1319,61 @@ export class Service extends ProjectReferencesService<FormDomain> {
   }
 
   /*
-   * Check every domain whose CNAME is not verified yet, at most
-   * DOMAIN_CHECK_CONCURRENCY at a time, and order the certificate of each
-   * one that is verified now straight away rather than at the next run of
-   * the order sweep - as the status page sweep does. So a domain is served
-   * on its own certificate within about 15 minutes of its record going live
-   * - nginx writes new certificates every 15 minutes - whether or not
-   * anyone clicked Check now.
+   * Check each domain whose CNAME is not verified yet and is due a check
+   * (CnameCheckSchedule: on every run in the first hour after its row
+   * last changed, then hourly, then daily, then weekly), at most
+   * DOMAIN_CHECK_CONCURRENCY at a time, and order the certificate of
+   * each one that is verified now straight away rather than at the next
+   * run of the order sweep. So a domain is served on its own certificate
+   * soon after the check that finds its record - nginx writes new
+   * certificates every 15 minutes - whether or not anyone clicked Check
+   * now, which checks at once.
+   *
+   * Every due domain is read, a page at a time: one read of at most
+   * LIMIT_MAX left every domain past the first 10,000 unchecked. A check
+   * writes to its domain only when the answer is not what the row holds.
    */
   @CaptureSpan()
   public async verifyCnameWhoseCnameisNotVerified(): Promise<void> {
-    const domains: Array<FormDomain> = await this.findBy({
+    const verifiedNow: Array<FormDomain> = [];
+
+    await this.forEachBatchByKeyset({
       query: {
         isCnameVerified: false,
+        updatedAt: CnameCheckSchedule.dueOn(OneUptimeDate.getCurrentDate()),
       },
       select: {
         _id: true,
         fullDomain: true,
+        cnameVerificationToken: true,
         isCustomCertificate: true,
         isSslOrdered: true,
+        isSslProvisioned: true,
       },
-      limit: LIMIT_MAX,
-      skip: 0,
       props: {
         isRoot: true,
       },
-    });
+      onBatch: async (domains: Array<FormDomain>): Promise<void> => {
+        await ArrayUtil.forEachWithConcurrency(
+          domains,
+          Service.DOMAIN_CHECK_CONCURRENCY,
+          async (domain: FormDomain): Promise<void> => {
+            try {
+              const isVerified: boolean =
+                await this.checkCnameOfUnverifiedDomain(domain);
 
-    const verifiedNow: Array<FormDomain> = [];
-
-    await ArrayUtil.forEachWithConcurrency(
-      domains,
-      Service.DOMAIN_CHECK_CONCURRENCY,
-      async (domain: FormDomain): Promise<void> => {
-        try {
-          // isCnameValid also records the result on the domain.
-          const isVerified: boolean = await this.isCnameValid(
-            domain.fullDomain as string,
-          );
-
-          if (isVerified && !domain.isCustomCertificate) {
-            verifiedNow.push(domain);
-          }
-        } catch (e) {
-          logger.error(e, { fullDomain: domain.fullDomain } as LogAttributes);
-        }
+              if (isVerified && !domain.isCustomCertificate) {
+                verifiedNow.push(domain);
+              }
+            } catch (e) {
+              logger.error(e, {
+                fullDomain: domain.fullDomain as string,
+              } as LogAttributes);
+            }
+          },
+        );
       },
-    );
+    });
 
     try {
       /*
@@ -1368,6 +1387,35 @@ export class Service extends ProjectReferencesService<FormDomain> {
       // The order sweep orders them on its next run.
       logger.error(e);
     }
+  }
+
+  /*
+   * The sweep's check of one unverified domain: whether its CNAME record
+   * is found now. The answer is written to the domain only when it
+   * changes what the row holds: found, the domain is verified; not
+   * found, a certificate it is still recorded as ordering or serving is
+   * unrecorded, as for a domain that loses its record. Most checks find
+   * the record missing again, and write nothing.
+   */
+  private async checkCnameOfUnverifiedDomain(
+    domain: FormDomain,
+  ): Promise<boolean> {
+    const isVerified: boolean = await this.isCnameValid(
+      domain.fullDomain as string,
+      {
+        recordResult: false,
+        cnameVerificationToken: domain.cnameVerificationToken,
+      },
+    );
+
+    if (isVerified || domain.isSslOrdered || domain.isSslProvisioned) {
+      await this.updateCnameStatusForFormDomain({
+        domain: domain.fullDomain as string,
+        cnameStatus: isVerified,
+      });
+    }
+
+    return isVerified;
   }
 
   /*

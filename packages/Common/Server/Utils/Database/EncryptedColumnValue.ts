@@ -269,9 +269,10 @@ export default class EncryptedColumnValue {
   /*
    * A write before #3807 was fixed stored a ciphertext inside a
    * HashedString's envelope: '{"_type":"HashedString","value":"<ciphertext>"}'.
-   * Decrypting the envelope itself is not just wrong but random - it carries
-   * no OpenSSL salt, so crypto-js derives the key from a fresh random one on
-   * every call and returns "" or throws "Malformed UTF-8 data". A ciphertext
+   * Decrypting the envelope itself was not just wrong but random - it
+   * carries no OpenSSL salt, so crypto-js derived the key from a fresh
+   * random one on every call and returned "" or threw "Malformed UTF-8
+   * data" (since #12170 it always throws, see SaltedAES). A ciphertext
    * is base64 and never starts with "{", so the envelope is unambiguous:
    * unwrap it and those rows decrypt without anyone re-entering the secret.
    */

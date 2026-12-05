@@ -16,6 +16,7 @@ import {
 import useDatabaseConnectionChoices, {
   DatabaseConnectionChoices,
 } from "../../../Components/DataObservability/UseDatabaseConnectionChoices";
+import DataverseTablesCard from "../../../Components/DataObservability/DataverseTablesCard";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import { StoreViewOutletContext, useStoreView } from "./StoreViewContext";
@@ -60,6 +61,8 @@ import React, {
  *   - its name, which both products show;
  *   - how Data Observability reaches it, and Change Connection: a new
  *     login, another probe, or the Database Agent beside it (#11148);
+ *   - of a Dataverse environment, the tables watched beyond its core and
+ *     own custom ones, such as a Dynamics 365 table (#12552);
  *   - Remove from Data Observability: it stops being read here and its
  *     tables leave, while Data Security keeps it;
  *   - Delete Database, last: from OneUptime, with what both products keep
@@ -215,6 +218,17 @@ const StoreSettingsPage: FunctionComponent<
       >
         <ConnectionSummary connection={connection} translator={translator} />
       </Card>
+
+      {settings.dataverseTables ? (
+        <DataverseTablesCard
+          dataStoreId={dataStoreId}
+          tables={settings.dataverseTables}
+          canEdit={settings.canEdit}
+          onSaved={afterChange}
+        />
+      ) : (
+        <></>
+      )}
 
       {settings.canRemove ? (
         <Card

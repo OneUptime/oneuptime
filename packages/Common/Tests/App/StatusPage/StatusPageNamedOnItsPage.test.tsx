@@ -10,12 +10,10 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import File from "../../../Models/DatabaseModels/File";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
 import URL from "../../../Types/API/URL";
-import MimeType from "../../../Types/File/MimeType";
 import { JSONObject } from "../../../Types/JSON";
 import Navigation from "../../../UI/Utils/Navigation";
 import { getJestSpyOn } from "../../Spy";
@@ -150,6 +148,7 @@ const masterPageAnswer: (statusPage: JSONObject) => JSONObject = (
   };
 };
 
+// The page's domain is asked with POST, its settings read with GET (#12390).
 const answerWith: (statusPage: JSONObject) => void = (
   statusPage: JSONObject,
 ): void => {
@@ -157,13 +156,19 @@ const answerWith: (statusPage: JSONObject) => void = (
     async (options: {
       url: { toString: () => string };
     }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> => {
-      const url: string = options.url.toString();
-
-      if (url.endsWith("/domain")) {
+      if (options.url.toString().endsWith("/domain")) {
         return new HTTPResponse<JSONObject>(200, { statusPageId: PAGE_ID }, {});
       }
 
-      if (url.endsWith(`/master-page/${PAGE_ID}`)) {
+      return new HTTPErrorResponse(404, { message: "Not found" }, {});
+    },
+  );
+
+  getJestSpyOn(API, "get").mockImplementation(
+    async (options: {
+      url: { toString: () => string };
+    }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> => {
+      if (options.url.toString().endsWith(`/master-page/${PAGE_ID}`)) {
         return new HTTPResponse<JSONObject>(
           200,
           masterPageAnswer(statusPage),
@@ -299,38 +304,11 @@ describe("a new status page, with a name and no Page Title or logo", () => {
 });
 
 describe("the header", () => {
-  const imageFile: () => File = (): File => {
-    const file: File = new File();
-    file.file = new Uint8Array([
-      60, 115, 118, 103, 47, 62,
-    ]) as unknown as Buffer;
-    file.fileType = MimeType.svg;
-    return file;
-  };
-
-  beforeEach(() => {
-    // jsdom has no object URLs; the header draws the logo from one.
-    Object.defineProperty(URL, "createObjectURL", {
-      configurable: true,
-      writable: true,
-      value: (): string => {
-        return "blob:logo";
-      },
-    });
-    Object.defineProperty(globalThis.URL, "createObjectURL", {
-      configurable: true,
-      writable: true,
-      value: (): string => {
-        return "blob:logo";
-      },
-    });
-  });
-
   test("of a page with a logo is named by the logo, and its alt text: its name is not drawn beside it", () => {
     render(
       <StatusPageHeader
         links={[]}
-        logo={imageFile()}
+        logoUrl={`/status-page-api/logo/${PAGE_ID}`}
         logoAltText="Walk Co Status"
         name="Walk Co Status"
         overviewRoute={new Route("/")}

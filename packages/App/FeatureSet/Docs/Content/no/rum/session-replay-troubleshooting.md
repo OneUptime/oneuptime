@@ -192,7 +192,7 @@ Hver linje bærer en stabil `code`. Slå opp din her.
 | code | hva det betyr |
 | --- | --- |
 | `artifact-requested` | Den nyeste opptakerpakken blir satt inn. `url` er den nøyaktige. |
-| `artifact-load-failed` | Den ble ikke lastet inn. I rekkefølge etter sannsynlighet: en `script-src` i CSP-en som ikke tillater OneUptime-opprinnelsen din, et SRI-avvik (en proxy som skriver om pakken) eller en 404 fordi denne deploymenten ikke bygde opptakeren. |
+| `artifact-load-failed` | Den ble ikke lastet inn. I rekkefølge etter sannsynlighet: en `script-src` i CSP-en som ikke tillater OneUptime-opprinnelsen din, et SRI-avvik (en proxy som skriver om pakken) eller en 404 fordi denne deploymenten ikke bygde opptakeren. Rett etter en oppgradering av OneUptime kan det også være den forrige versjonen, angitt av en policy nettleseren har tatt vare på: loaderen henter da policyen én gang til og laster inn versjonen den angir, så det følger enda en `artifact-requested`. |
 | `artifact-url-invalid` | Policyen nevnte ikke nøyaktig `latest` med små bokstaver, så ingen URL ble bygget. Et manipulert eller proxy-endret konfigurasjonssvar. |
 | `artifact-api-missing` | Pakken ble lastet inn, men publiserte ikke `window.OneUptimeReplay` — et annet skript på siden overskrev den. |
 | `bootstrap` | Opptakerens artefakt starter opp. |
@@ -272,7 +272,7 @@ Det inntaksendepunktet svarer på en chunks `POST`, slik du ville sett det på f
 | `401` | Inntaksnøkkelen er feil, tilbakekalt, utløpt eller fra et annet prosjekt. |
 | `403` | Sidens opprinnelse står ikke på inntaksnøkkelens eller applikasjonens liste over tillatte opprinnelser. Endelig — opptakeren prøver ikke på nytt. En 403 der bodyen er en HTML-side eller tom, kom ikke fra OneUptime: en brannmur for webapplikasjoner avviste forespørselen — se [En brannmur foran OneUptime avviser chunkene](#en-brannmur-foran-oneuptime-avviser-chunkene). |
 | `413` | Bodyen var over grensen per forespørsel. Opptakeren deler chunker godt under den, så det er en proxy som har pakket ut en komprimert body igjen. Den chunken kastes; økten fortsetter. |
-| `422` | `snapshot-too-large`: en ramme oppga en nyttelast over grensen — et udelelig øyeblikksbilde av en hel side som ikke får plass. Per chunk, ikke endelig: økten overlever med en troverdighetsmelding om at det øyeblikksbildet mangler, og avspillingen fortsetter ved det neste. Gjør DOM-et lettere, eller forvent et hull ved den sideinnlastingen. |
+| `422` | `snapshot-too-large`: en ramme oppga en nyttelast over grensen — et udelelig øyeblikksbilde av en hel side som ikke får plass. Per chunk, ikke endelig: økten overlever med en troverdighetsmelding om at det øyeblikksbildet mangler, og avspillingen fortsetter ved det neste. Gjør DOM-et lettere, eller forvent et hull ved den sideinnlastingen. `chunk-offset-out-of-bounds`, også per chunk: chunken sier at den starter eller slutter mer enn 3 dager og 4 timer etter at økten begynte, lenger enn noen økt varer — som regel en enhetsklokke som hoppet mens siden var åpen. Hadde den samme forespørselen andre chunker med, besvares den i stedet med `202`: de lagres, og denne vises på siden **Helse** som en kastet chunk med årsaken `chunk-offset-out-of-bounds`. |
 | `429` | Hastighetsbegrenset. `Retry-After` sier hvor lenge; opplastinger tar pause og fortsetter av seg selv. |
 | `503` | Chunk-lageret kunne ikke nås. Opptakeren prøver på nytt. |
 

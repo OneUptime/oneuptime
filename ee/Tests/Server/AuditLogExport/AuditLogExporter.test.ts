@@ -887,8 +887,8 @@ describe("the audit log exporter", () => {
 
     /*
      * #7185: the first entry waiting can be past its stamp already - the
-     * audit log drops a whole part only once every entry in it has passed
-     * its own - and the email must then say entries are being lost rather
+     * audit log deletes an entry at the first midnight after its stamp
+     * (#12222) - and the email must then say entries are being lost rather
      * than "fix the destination before" a date in the past. It can tell
      * only from the time of the try, which the exporter hands on with the
      * moment: the clock the try ran on, never the one the email is sent on.

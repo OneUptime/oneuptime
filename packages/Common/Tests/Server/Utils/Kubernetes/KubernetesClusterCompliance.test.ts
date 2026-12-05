@@ -642,13 +642,17 @@ describe("reading a cluster's compliance", () => {
         ): Promise<Array<unknown>> => {
           queries.push({ sql, parameters });
 
-          // kube-bench's runs (#9873): the pods that hold what it found.
-          if (sql.includes(`'nodeBenchmark'`)) {
+          /*
+           * kube-bench's runs (#9873), the pods that hold what it found:
+           * read on their own only past the pod cap.
+           */
+          if (sql.includes(`"spec"->'nodeBenchmark' IS NOT NULL`)) {
             return rows.nodeBenchmarks;
           }
 
+          // Every pod, kube-bench's among them, read once (#12345).
           if (sql.includes(`"kind" = 'Pod'`)) {
-            return rows.pods;
+            return [...rows.pods, ...rows.nodeBenchmarks.map(kubeBenchPod)];
           }
 
           // The workloads with their pod templates (#9880), the Jobs among them.
@@ -708,8 +712,8 @@ describe("reading a cluster's compliance", () => {
   test("reads only that cluster of that project, each read bounded", async () => {
     await read();
 
-    // Pods, workloads, namespaces, nodes, kube-bench's runs and policy objects.
-    expect(queries).toHaveLength(6);
+    // Pods (kube-bench's runs with them), workloads, namespaces, nodes, policy objects.
+    expect(queries).toHaveLength(5);
     for (const query of queries) {
       expect(query.parameters.slice(0, 2)).toEqual([
         PROJECT_ID.toString(),
@@ -722,9 +726,10 @@ describe("reading a cluster's compliance", () => {
     expect(queries[0]!.sql).toContain(`"spec"->'security'`);
     expect(
       queries[0]!.sql
+        .slice(0, queries[0]!.sql.indexOf("FROM (SELECT"))
         .replace(/"spec"->>?'[A-Za-z]+'/g, "")
         .replace(
-          /COALESCE\("spec", '\{\}'::jsonb\), '\$\.containers\[\*\]\.image'/g,
+          /jsonb_path_query_array\("spec", '\$\.containers\[\*\]\.image'\)/g,
           "",
         ),
     ).not.toContain(`"spec"`);
@@ -1064,6 +1069,83 @@ describe("reading a cluster's compliance", () => {
     expect(baseline.acceptedCount).toBe(0);
   });
 
+  /*
+   * #12345: one read of each pod's spec gives the scoring what it reads of
+   * it and kube-bench's block too, where a second query read every pod's
+   * spec again for the block.
+   */
+  test("reads each pod's spec once: its security, its images and kube-bench's block from one copy", async () => {
+    await read();
+
+    const podQueries: Array<{ sql: string }> = queries.filter(
+      (query: { sql: string }): boolean => {
+        return query.sql.includes(`"kind" = 'Pod'`);
+      },
+    );
+
+    expect(podQueries).toHaveLength(1);
+
+    const sql: string = podQueries[0]!.sql.replace(/\s+/g, " ");
+
+    // The spec, read once in the subquery, and kept there by OFFSET 0.
+    expect(sql).toContain(
+      `FROM (SELECT "namespaceKey", "name", "labels", "ownerReferences", COALESCE("spec", '{}'::jsonb) || '{}'::jsonb AS "spec" FROM "KubernetesResource"`,
+    );
+    expect(sql).toContain(
+      `OFFSET 0) AS "pod" ORDER BY "namespaceKey", "name" LIMIT $3`,
+    );
+    expect(sql.match(/"KubernetesResource"/g)).toHaveLength(1);
+    for (const read of [
+      `"spec"->'security' AS "security"`,
+      `"spec"->>'serviceAccountName' AS "serviceAccountName"`,
+      `jsonb_path_query_array("spec", '$.containers[*].image') AS "images"`,
+      `"spec"->>'nodeName' AS "nodeName"`,
+      `"spec"->'nodeBenchmark' AS "nodeBenchmark"`,
+    ]) {
+      expect(sql).toContain(read);
+    }
+  });
+
+  test("past the pod cap, reads kube-bench's runs on their own, so none past the cap is missed", async () => {
+    rows.pods = Array.from(
+      { length: MAX_COMPLIANCE_PODS + 1 },
+      (_: unknown, index: number): KubernetesCompliancePodRow => {
+        return { ...podRow("web", `p-${index}`), security: null };
+      },
+    );
+    rows.jobs = [
+      agentWorkload("Deployment", "kubernetes-agent", "metrics-collector"),
+      agentWorkload(
+        "CronJob",
+        "kubernetes-agent-kube-bench-workers",
+        "node-benchmark",
+      ),
+    ];
+    rows.nodes = [{ name: "kind-worker", kubeletVersion: "v1.33.2" }];
+    rows.nodeBenchmarks = [
+      kubeBenchRun(
+        "oneuptime-agent",
+        "kubernetes-agent-kube-bench-workers-x1",
+        "kind-worker",
+        WORKER_CIS_1_12,
+      ),
+    ];
+    // The pod query's LIMIT reads the cap and one more: kube-bench's pod is past it.
+    const response: KubernetesComplianceResponse = await read(null);
+
+    expect(response.isTruncated).toBe(true);
+    expect(
+      queries.filter((query: { sql: string }): boolean => {
+        return query.sql.includes(`"spec"->'nodeBenchmark' IS NOT NULL`);
+      }),
+    ).toHaveLength(1);
+    expect(
+      response.nodeBenchmark?.nodes.map((node: { node: string }) => {
+        return node.node;
+      }),
+    ).toEqual(["kind-worker"]);
+  });
+
   test("says so when a cluster has more pods than one answer scores", async () => {
     rows.pods = Array.from(
       { length: MAX_COMPLIANCE_PODS + 1 },
@@ -1116,6 +1198,20 @@ describe("reading a cluster's compliance", () => {
       name,
       nodeName,
       nodeBenchmark: JSON.parse(JSON.stringify(block)),
+    };
+  }
+
+  // A kube-bench run as the one read of every pod returns it (#12345).
+  function kubeBenchPod(
+    run: KubernetesNodeBenchmarkPodRow,
+  ): KubernetesCompliancePodRow & KubernetesNodeBenchmarkPodRow {
+    return {
+      ...run,
+      labels: null,
+      ownerReferences: null,
+      security: null,
+      serviceAccountName: null,
+      images: [],
     };
   }
 
@@ -1173,11 +1269,15 @@ describe("reading a cluster's compliance", () => {
         return row.requirement === "4.1.1";
       });
 
+    // Read with the pods, in the one read of their specs (#12345).
     expect(
-      queries.find((query: { sql: string }) => {
+      queries.filter((query: { sql: string }): boolean => {
         return query.sql.includes(`'nodeBenchmark'`);
-      })?.sql,
-    ).toContain(`"spec"->'nodeBenchmark' IS NOT NULL`);
+      }),
+    ).toHaveLength(1);
+    expect(queries[0]!.sql).toContain(
+      `"spec"->'nodeBenchmark' AS "nodeBenchmark"`,
+    );
     expect(response.nodeBenchmark?.benchmark).toBe("cis-1.12");
     expect(
       response.nodeBenchmark?.nodes.map(

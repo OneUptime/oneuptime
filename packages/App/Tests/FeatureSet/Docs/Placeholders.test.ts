@@ -159,7 +159,7 @@ describe("DocsPlaceholders", () => {
       ) as CliResource;
 
       expect(rows).toContain(
-        "| `incident` | Incidents | `list`, `get`, `create`, `update`, `delete`, `count`, `fields`, `acknowledge`, `resolve`, `add-note` |",
+        "| `incident` | Incidents | `list`, `get`, `create`, `update`, `delete`, `count`, `count-by-group`, `fields`, `acknowledge`, `resolve`, `add-note` |",
       );
       expect(getCliResourceSubcommands(incident)).toEqual([
         "list",
@@ -168,6 +168,8 @@ describe("DocsPlaceholders", () => {
         "update",
         "delete",
         "count",
+        // Incidents count by group (#12709).
+        "count-by-group",
         "fields",
         "acknowledge",
         "resolve",

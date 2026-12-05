@@ -40,6 +40,19 @@ import FieldsLeftOut, {
   FIELDS_LEFT_OUT_HEADER,
 } from "Common/Types/API/FieldsLeftOut";
 import { ModelSchema } from "Common/Utils/Schema/ModelSchema";
+import {
+  COUNT_BY_GROUP_COLUMN_TYPES,
+  COUNT_BY_GROUP_MAX_COLUMNS,
+  COUNT_BY_GROUP_MAX_GROUPS,
+  COUNT_BY_GROUP_ROUTE,
+  countByGroupResultToJSON,
+  parseCountByGroupColumns,
+} from "Common/Types/Database/CountByGroup";
+import TableColumnType from "Common/Types/Database/TableColumnType";
+import {
+  COUNT_BY_GROUP_REFUSED_TABLES,
+  getCountByGroupColumns,
+} from "Common/Utils/DeveloperDocs/CountByGroupFacts";
 import { TRY_COLLECTOR_CONFIG_AGAIN_ROUTE } from "Common/Types/HostCollector/HostCollectorRoutes";
 import UUIDColumnFilter, {
   EXAMPLE_UUID,
@@ -100,12 +113,13 @@ import {
 } from "Common/Types/Database/RequiredUniqueNames";
 import Project from "Common/Models/DatabaseModels/Project";
 import ExceptionCode from "Common/Types/Exception/ExceptionCode";
-import HeldPermissionsUtil from "Common/Types/HeldPermissions";
+import PermissionRefusalUtil from "Common/Types/PermissionRefusal";
 import { JSONObject, ObjectType } from "Common/Types/JSON";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import ListData from "Common/Types/ListData";
 import ObjectID from "Common/Types/ObjectID";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import PositiveNumber from "Common/Types/PositiveNumber";
 import SerializableObjectDictionary from "Common/Types/SerializableObjectDictionary";
 import EntitySource from "Common/Types/Telemetry/EntitySource";
@@ -278,6 +292,97 @@ describe("OneUptime API Reference: a request and its answer", () => {
       ['{ "data": { ... } }'],
       [],
     ]);
+  });
+
+  /*
+   * #12670: a count by group (#12436), the request most resources answer
+   * beside the six, is described in a section of its own: what BaseAPI
+   * routes and reads, the limits Types/Database/CountByGroup holds it to,
+   * the kinds of field DatabaseService groups on, and the resources whose
+   * services refuse it (DeveloperDocs/CountByGroupFacts).
+   */
+  it("counts by group as BaseAPI routes it and DatabaseService groups, and names the resources that refuse it", () => {
+    const section: string = englishSection(API_REFERENCE, "### Count by group");
+    const example: string = codeBlocks(section, "bash")[0] as string;
+    const body: JSONObject = JSON.parse(
+      (example.match(CURL_BODY) as RegExpMatchArray)[1] as string,
+    ) as JSONObject;
+
+    // The route BaseAPI registers, and what its handler reads.
+    expect(COUNT_BY_GROUP_ROUTE).toBe("/count-by-group");
+    expect(registeredRoutes()).toContain("POST ${COUNT_BY_GROUP_ROUTE}");
+    expect(section).toContain("`POST /api/<resource>/count-by-group`");
+    expect(example).toContain(
+      `'https://oneuptime.com/api${new Monitor().crudApiPath?.toString()}${COUNT_BY_GROUP_ROUTE}'`,
+    );
+    expect(baseApiMethod("countByGroup")).toContain('req.body["query"]');
+    expect(baseApiMethod("countByGroup")).toContain('req.body["groupBy"]');
+
+    // The example groups by fields monitors are grouped by, as sent.
+    expect(parseCountByGroupColumns(body["groupBy"])).toEqual(body["groupBy"]);
+    for (const field of body["groupBy"] as Array<string>) {
+      expect(getCountByGroupColumns(new Monitor())).toContain(field);
+    }
+
+    // The limits: one to three fields, at most 1,000 groups.
+    expect(COUNT_BY_GROUP_MAX_COLUMNS).toBe(3);
+    expect(COUNT_BY_GROUP_MAX_GROUPS).toBe(1000);
+    expect(section).toContain("each value of one to three fields");
+    expect(section).toContain("more than three");
+    expect(section).toContain("at most 1,000 of them");
+
+    // The answer, as the API writes it.
+    const written: JSONObject = countByGroupResultToJSON({
+      groups: [{ values: {}, count: 12 }],
+      hasMore: false,
+    });
+    expect(Object.keys(written)).toEqual(["groups", "hasMore"]);
+    expect(
+      Object.keys((written["groups"] as Array<JSONObject>)[0] as JSONObject),
+    ).toEqual(["values", "count"]);
+    expect(section).toContain(
+      'The answer is `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`',
+    );
+
+    // The kinds of field it groups on: ids, switches, short text, numbers.
+    for (const type of [
+      TableColumnType.ObjectID,
+      TableColumnType.Boolean,
+      TableColumnType.ShortText,
+      TableColumnType.Number,
+    ]) {
+      expect(COUNT_BY_GROUP_COLUMN_TYPES).toContain(type);
+    }
+    expect(COUNT_BY_GROUP_COLUMN_TYPES).not.toContain(TableColumnType.Date);
+    expect(section).toContain(
+      "A field with few values can be grouped: the ID of another record, a switch, short text such as a status or a kind, or a number.",
+    );
+
+    /*
+     * It counts what the reader's count counts: an incident's service
+     * narrows a grouped count as its count, leaving out the private
+     * incidents a reader may not see (narrowGroupedCountQuery, #12442).
+     */
+    expect(COUNT_BY_GROUP_REFUSED_TABLES).not.toContain(
+      new Incident().tableName,
+    );
+    expect(getCountByGroupColumns(new Incident()).length).toBeGreaterThan(0);
+    expect(readRepoFile("Common/Server/Services/IncidentService.ts")).toContain(
+      "protected override async narrowGroupedCountQuery(",
+    );
+    expect(section).toContain(
+      "Like `/count`, it counts only the records you may read: a private incident only for those who may see it.",
+    );
+
+    // Alerts are kept from some readers by reads a grouped count cannot follow.
+    expect(COUNT_BY_GROUP_REFUSED_TABLES).toContain(new Alert().tableName);
+    expect(getCountByGroupColumns(new Alert())).toEqual([]);
+    expect(section).toContain(
+      "Some resources refuse a count by group with a `400`, alerts among them",
+    );
+    expect(readRepoFile(DATABASE_SERVICE)).toContain(
+      "can't be counted by group. Count them with /count, one value at a time.",
+    );
   });
 
   it("serves every resource under /api and its own path", () => {
@@ -521,6 +626,111 @@ describe("OneUptime API Reference: a request and its answer", () => {
     );
   });
 
+  /*
+   * me and myTeams (#12702): the owners filter names whoever sends it, and
+   * their teams, as words the server reads for each request - so the Owner
+   * chip's Me and My teams, kept in a link or a saved view, list the
+   * records of whoever opens it.
+   */
+  it("names the person who sends a filter and their teams with me and myTeams, read for each request", () => {
+    const sentence: string = lineStartingWith(
+      englishSection(API_REFERENCE, "### Filter, sort and page"),
+      "A filter can also name the person who sends it, and their teams, instead of IDs",
+    );
+    const [me, myTeams, example, followed, userIds, teamIds, noneOf, status] =
+      codeIn(sentence) as Array<string>;
+
+    // The two words, as the API reads them.
+    expect(JSON.parse(`{${me}}`)).toEqual({ me: true });
+    expect(JSON.parse(`{${myTeams}}`)).toEqual({ myTeams: true });
+
+    // The example names nobody by ID: it is read for whoever sends it.
+    const ownedBy: OwnedBy = JSONFunctions.deserialize(
+      JSON.parse(`{${example}}`) as JSONObject,
+    )[OWNED_BY_QUERY_KEY] as OwnedBy;
+
+    expect(ownedBy).toBeInstanceOf(OwnedBy);
+    expect([
+      ownedBy.me,
+      ownedBy.myTeams,
+      ownedBy.userIds,
+      ownedBy.teamIds,
+    ]).toEqual([true, true, [], []]);
+
+    const ada: string = ObjectID.generate().toString();
+    const payments: string = ObjectID.generate().toString();
+    const grace: string = ObjectID.generate().toString();
+    const sre: string = ObjectID.generate().toString();
+    const readForAda: OwnedBy = ownedBy.withReader({
+      userId: ada,
+      teamIds: [payments],
+    });
+
+    expect(readForAda.getOwnerUserIds()).toEqual([ada]);
+    expect(readForAda.getOwnerTeamIds()).toEqual([payments]);
+    expect(sentence).toContain(
+      "finds the records you or one of your teams own.",
+    );
+
+    /*
+     * Kept and sent again by someone else, it finds theirs: it never
+     * carries whom it was read for.
+     */
+    const kept: JSONObject = JSON.parse(
+      JSON.stringify(
+        JSONFunctions.serialize({ [OWNED_BY_QUERY_KEY]: readForAda }),
+      ),
+    ) as JSONObject;
+    const readForGrace: OwnedBy = (
+      JSONFunctions.deserialize(kept)[OWNED_BY_QUERY_KEY] as OwnedBy
+    ).withReader({ userId: grace, teamIds: [sre] });
+
+    expect(JSON.stringify(kept)).not.toContain(ada);
+    expect(JSON.stringify(kept)).not.toContain(payments);
+    expect(readForGrace.getOwnerUserIds()).toEqual([grace]);
+    expect(readForGrace.getOwnerTeamIds()).toEqual([sre]);
+    expect(followed).toBe("myTeams");
+    expect(sentence).toContain(
+      "They are read each time the request is made, so a query kept and sent again by someone else finds their records",
+    );
+
+    // Read before any permission check, on every read, change and delete.
+    expect(
+      readRepoFile(
+        "Common/Server/Types/Database/Permissions/BasePermission.ts",
+      ),
+    ).toContain("query = OwnedByFilter.readForCaller(query, props);");
+    expect(
+      readRepoFile(
+        "Common/Server/Types/Database/Permissions/DeletePermission.ts",
+      ),
+    ).toContain("query = OwnedByFilter.readForCaller(query, props);");
+
+    // They go with IDs, and with NoneOf, as IDs do.
+    expect([userIds, teamIds, noneOf]).toEqual([
+      "userIds",
+      "teamIds",
+      OwnedByMatch.NoneOf,
+    ]);
+    expect(
+      new OwnedBy({ match: OwnedByMatch.NoneOf, userIds: [grace], me: true })
+        .withReader({ userId: ada, teamIds: [] })
+        .getOwnerUserIds(),
+    ).toEqual([grace, ada]);
+
+    // An API key is no person and has no teams: a 400.
+    expect(() => {
+      return ownedBy.withReader({});
+    }).toThrow(BadDataException);
+    expect(() => {
+      return new OwnedBy({ myTeams: true }).withReader({ userId: ada });
+    }).toThrow(BadDataException);
+    expect(status).toBe(String(ExceptionCode.BadDataException));
+    expect(sentence).toContain(
+      "An API key is no person and has no teams: a filter with either, sent with one, is refused with a `400`.",
+    );
+  });
+
   it("runs the worked example: a search and a date comparison, newest first", () => {
     const section: string = englishSection(
       API_REFERENCE,
@@ -650,6 +860,68 @@ describe("OneUptime API Reference: a request and its answer", () => {
     expect(capped["isCountCapped"]).toBe(true);
     expect(capped["count"]).toBe(10000);
     expect(exact["isCountCapped"]).toBeUndefined();
+  });
+
+  /*
+   * #12183: a select naming a field the caller may not read is refused for
+   * the first such field, naming it (SelectPermission, ColumnRefusalMessage),
+   * unless the request says readableColumnsOnly: then those fields are left
+   * out of its select (SelectPermission.withoutUnreadableColumns), on a list
+   * and a get-item alike. The MCP server's tools ask it.
+   */
+  it("leaves the fields a select may not read out of a list or a get-item that asks, as BaseAPI.readsOnlyReadableColumns says", () => {
+    const section: string = englishSection(
+      API_REFERENCE,
+      "### Filter, sort and page",
+    );
+    const request: (data: {
+      query?: JSONObject;
+      body?: JSONObject;
+    }) => ExpressRequest = (data: {
+      query?: JSONObject;
+      body?: JSONObject;
+    }): ExpressRequest => {
+      return {
+        query: data.query || {},
+        body: data.body || {},
+      } as unknown as ExpressRequest;
+    };
+
+    expect(section).toContain(
+      'A `select` naming a field your permissions do not let you read is refused with a `422` that names the field; add `"readableColumnsOnly": true` to a list or a `get-item` request, and those fields are left out of the answer instead.',
+    );
+
+    // Refused as a 422 that names the field.
+    expect(
+      ColumnRefusalMessage.getSelectRefusal({
+        column: "seatLimit",
+        permissions: [],
+      }),
+    ).toContain("You do not have permissions to select on - seatLimit.");
+    expect(ExceptionCode.NotAuthorizedException).toBe(422);
+
+    // Asked for in the body or the query string.
+    expect(
+      BaseAPI.readsOnlyReadableColumns(
+        request({ body: { readableColumnsOnly: true } }),
+      ),
+    ).toBe(true);
+    expect(
+      BaseAPI.readsOnlyReadableColumns(
+        request({ query: { readableColumnsOnly: "true" } }),
+      ),
+    ).toBe(true);
+    expect(BaseAPI.readsOnlyReadableColumns(request({}))).toBe(false);
+
+    // On a list and a get-item alike.
+    for (const method of ["getList", "getItem"]) {
+      expect(baseApiMethod(method)).toContain(
+        "if (select && BaseAPI.readsOnlyReadableColumns(req)) {",
+      );
+      expect(baseApiMethod(method)).toContain(
+        "select = SelectPermission.withoutUnreadableColumns(",
+      );
+    }
   });
 
   it("answers a list as data and count, as CSV on request, with dates and IDs wrapped", () => {
@@ -815,7 +1087,7 @@ describe("OneUptime API Reference: a request and its answer", () => {
 
     expect(tablePermission).toContain("throw new NotAuthorizedException(");
     expect(tablePermission).toContain(
-      "HeldPermissionsUtil.getMissingPermissionRefusal({",
+      "PermissionRefusalUtil.getMissingPermissionRefusal({",
     );
     expect(rowStartingWith(rows, "`422`")[1]).toContain(
       "the API key has no permission for this kind of record",
@@ -1519,14 +1791,14 @@ describe("OneUptime API Reference: an API key", () => {
       ":::details Every request answers 422 You do not have permission",
     );
     expect(readRepoFile(TABLE_PERMISSION)).toContain(
-      "HeldPermissionsUtil.getMissingPermissionRefusal({",
+      "PermissionRefusalUtil.getMissingPermissionRefusal({",
     );
 
     /*
      * #11058: the refusal the heading quotes names the permissions that
      * would let the request in, and who can give one.
      */
-    const refusal: string = HeldPermissionsUtil.getMissingPermissionRefusal({
+    const refusal: string = PermissionRefusalUtil.getMissingPermissionRefusal({
       operation: "create",
       records: "monitors",
       permissions: [Permission.ProjectOwner, Permission.ProjectAdmin],

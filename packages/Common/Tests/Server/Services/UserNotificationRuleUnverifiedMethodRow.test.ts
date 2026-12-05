@@ -1,5 +1,7 @@
+import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
 import UserNotificationRuleService from "../../../Server/Services/UserNotificationRuleService";
 import UserOnCallLogService from "../../../Server/Services/UserOnCallLogService";
+import OnCallTestPageDelivery from "../../../Server/Utils/OnCall/OnCallTestPageDelivery";
 import UserOnCallLogTimelineService from "../../../Server/Services/UserOnCallLogTimelineService";
 import ProjectCallSMSConfigService from "../../../Server/Services/ProjectCallSMSConfigService";
 import IncidentService from "../../../Server/Services/IncidentService";
@@ -478,5 +480,128 @@ describe("the lines a real page writes for a method that is not verified", () =>
     expect(errors[0]!.statusMessage).toBe(
       "SMS not sent because phone +15550100 is not verified.",
     );
+  });
+});
+
+/*
+ * A number an administrator added that nobody verified yet (#11265,
+ * #12627). A self-hosted server may page it; How to Reach Me lets a step
+ * name it exactly then, so a page - and a test of the ladder - must call
+ * it exactly then too, and never otherwise.
+ */
+describe("a page through a number an administrator added, not verified yet", () => {
+  const ADMIN_SMS: JSONObject = {
+    id: METHOD_ID,
+    phone: new Phone("+15550100"),
+    isVerified: false,
+    isAddedByAdmin: true,
+  } as unknown as JSONObject;
+
+  const ADMIN_CALL: JSONObject = {
+    id: METHOD_ID,
+    phone: new Phone("+15550101"),
+    isVerified: false,
+    isAddedByAdmin: true,
+  } as unknown as JSONObject;
+
+  let policySpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    policySpy = jest
+      .spyOn(GlobalConfigService, "getAllowUnverifiedAdminPhoneNotifications")
+      .mockResolvedValue(false as never);
+    jest
+      .spyOn(
+        UserNotificationRuleService,
+        "generateSmsTemplateForIncidentCreated",
+      )
+      .mockResolvedValue({
+        to: new Phone("+15550100"),
+        message: "Incident INC-42",
+      } as never);
+    jest
+      .spyOn(
+        UserNotificationRuleService,
+        "generateCallTemplateForIncidentCreated",
+      )
+      .mockResolvedValue({ to: new Phone("+15550101"), data: [] } as never);
+  });
+
+  test("with the server's policy on, a real page texts it and calls it", async () => {
+    policySpy.mockResolvedValue(true as never);
+    useRule({ userSms: ADMIN_SMS, userCall: ADMIN_CALL } as JSONObject);
+
+    await page(RECORD_KINDS[0]!);
+
+    expect(SmsService.sendSms).toHaveBeenCalledTimes(1);
+    expect(CallService.makeCall).toHaveBeenCalledTimes(1);
+    expect(
+      rows.filter((row: WrittenRow): boolean => {
+        return row.status === UserNotificationStatus.Error;
+      }),
+    ).toEqual([]);
+  });
+
+  test("with the policy off, neither: each writes its Error row", async () => {
+    useRule({ userSms: ADMIN_SMS, userCall: ADMIN_CALL } as JSONObject);
+
+    await page(RECORD_KINDS[0]!);
+
+    expect(SmsService.sendSms).not.toHaveBeenCalled();
+    expect(CallService.makeCall).not.toHaveBeenCalled();
+    expect(
+      rows.map((row: WrittenRow): string | undefined => {
+        return row.statusMessage;
+      }),
+    ).toEqual([
+      "SMS not sent because phone +15550100 is not verified.",
+      "Call not sent because phone +15550101 is not verified.",
+    ]);
+  });
+
+  test("a test page hands the delivery the same policy, so it calls what a real page calls", async () => {
+    policySpy.mockResolvedValue(true as never);
+    useRule({ userCall: ADMIN_CALL } as JSONObject);
+
+    const testDelivery: jest.SpyInstance = jest
+      .spyOn(OnCallTestPageDelivery, "deliver")
+      .mockResolvedValue(true as never);
+
+    await UserNotificationRuleService.executeNotificationRuleItem(RULE_ID, {
+      projectId: PROJECT_ID,
+      userNotificationEventType: UserNotificationEventType.TestPage,
+      userNotificationLogId: LOG_ID,
+    } as unknown as ExecuteOptions);
+
+    expect(testDelivery).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        testDelivery.mock.calls[0]![0] as {
+          allowUnverifiedAdminPhoneNotifications?: boolean;
+        }
+      ).allowUnverifiedAdminPhoneNotifications,
+    ).toBe(true);
+  });
+
+  test("a test page with the policy off hands it a no", async () => {
+    useRule({ userCall: ADMIN_CALL } as JSONObject);
+
+    const testDelivery: jest.SpyInstance = jest
+      .spyOn(OnCallTestPageDelivery, "deliver")
+      .mockResolvedValue(true as never);
+
+    await UserNotificationRuleService.executeNotificationRuleItem(RULE_ID, {
+      projectId: PROJECT_ID,
+      userNotificationEventType: UserNotificationEventType.TestPage,
+      userNotificationLogId: LOG_ID,
+    } as unknown as ExecuteOptions);
+
+    expect(
+      (
+        testDelivery.mock.calls[0]![0] as {
+          allowUnverifiedAdminPhoneNotifications?: boolean;
+        }
+      ).allowUnverifiedAdminPhoneNotifications,
+    ).toBe(false);
   });
 });

@@ -236,7 +236,7 @@ oneuptime dsym upload "$ARCHIVE_PATH/dSYMs" --app storefront-ios --url https://o
 CLI:t läser `.dSYM`-paket, mappar och zip-filer med dem, och DWARF-filer där de ligger, och skickar bara varje binärfils UUID, arkitektur och funktionsnamn: en stor apps dSYM-filer är hundratals megabyte, deras namn några få. Utan CLI:t skickar du DWARF-filen från en dSYM-fil, eller en zip-fil med `.dSYM`-paket, som den är, upp till 50 MB per fil:
 
 ```bash
-curl --fail -X POST "https://oneuptime.com/dsyms/v1/upload" \
+curl --fail --retry 5 -X POST "https://oneuptime.com/dsyms/v1/upload" \
   -H "x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN" \
   -F "appName=storefront-ios" \
   -F "dsym=@MyApp.app.dSYM/Contents/Resources/DWARF/MyApp"

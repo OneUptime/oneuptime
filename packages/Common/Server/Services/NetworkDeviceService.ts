@@ -1,4 +1,7 @@
 import ProjectReferencesService from "./ProjectReferencesService";
+import ProbePendingWorkHints from "../Utils/Probe/ProbePendingWorkHints";
+import SnmpTrapReceiverUsersGeneration from "../Utils/Monitor/SnmpTrapReceiverUsersGeneration";
+import { ProbePendingWorkFeature } from "../../Types/Probe/ProbePendingWork";
 import MonitorService from "./MonitorService";
 import NetworkAlertPolicyEngineService, {
   MAX_INLINE_RECONCILE_DEVICES,
@@ -6,7 +9,7 @@ import NetworkAlertPolicyEngineService, {
 import NetworkDeviceLabelRuleEngineService from "./NetworkDeviceLabelRuleEngineService";
 import NetworkDeviceOwnerRuleEngineService from "./NetworkDeviceOwnerRuleEngineService";
 import NetworkSiteAssignmentRuleService from "./NetworkSiteAssignmentRuleService";
-import NetworkSiteService from "./NetworkSiteService";
+import NetworkSiteService, { SiteOfProject } from "./NetworkSiteService";
 import ProbeService from "./ProbeService";
 import Model from "../../Models/DatabaseModels/NetworkDevice";
 import Monitor from "../../Models/DatabaseModels/Monitor";
@@ -75,6 +78,7 @@ import {
   DEVICE_HEALTH_GROUP_ORDER,
   DEVICE_HEALTH_GROUP_COLUMNS_BY_SITE,
   DEVICE_HEALTH_NOW_PARAMETER,
+  DEVICE_ROLLUP_AGGREGATES,
   DEVICE_VENDOR_GROUP_COLUMN,
   DeviceFleetScan,
   DeviceFleetSummary,
@@ -89,6 +93,11 @@ import {
   SET_ASIDE_ROUNDS_PER_CLAIM,
   SET_ASIDE_SPREAD_IN_MINUTES,
 } from "../Utils/Probe/ClaimSetAside";
+import {
+  getClaimNextDueParameters,
+  getClaimNextDueStatement,
+  readClaimNextDue,
+} from "../Utils/Probe/ClaimNextDue";
 import {
   isDiscoveredDetailsKey,
   readNetworkDeviceDiscoveredDetails,
@@ -178,7 +187,11 @@ const SITE_RULE_IDENTITY_COLUMNS: Array<string> = [
  */
 const SITE_KEYS: Array<string> = ["siteId", "site"];
 
-const MINUTE_IN_MS: number = 60 * 1000;
+/*
+ * How long before a claim a device's next poll is counted from
+ * (getPollScheduleStart, OneUptime issues #9499 and #12300).
+ */
+export const POLL_SCHEDULE_LEAD_MS: number = 30 * 1000;
 
 /*
  * How many probes one statement of getOldestWaitingPollDueAt reads: each is
@@ -569,6 +582,107 @@ function isSiteWrite(dataKeys: Array<string>): boolean {
 }
 
 /*
+ * The columns of a device, its site aside, whose write changes what its
+ * site rolls up with no status change to say so (#12374):
+ *
+ *   - isArchived: a site rolls up only the devices not archived
+ *     (getHealthGroupsForSites);
+ *   - monitoringMethod: between Probe and Monitor, the device's poll facts
+ *     stop or start counting (DeviceReachabilityUtil);
+ *   - pollingIntervalInMinutes: it moves the moment a device on the
+ *     freshness fallback goes stale, which its site's next rollup is set by
+ *     (NetworkSiteRollupDue).
+ *
+ * The stale-rollup sweep used to catch each of them within ten minutes, by
+ * rolling every site up again.
+ */
+const ROLLUP_INPUT_KEYS: ReadonlyArray<string> = [
+  "isArchived",
+  "monitoringMethod",
+  "pollingIntervalInMinutes",
+];
+
+function isRollupInputWrite(dataKeys: Array<string>): boolean {
+  return ROLLUP_INPUT_KEYS.some((key: string): boolean => {
+    return dataKeys.includes(key);
+  });
+}
+
+/*
+ * The devices of an update whose site's rollup it may have changed
+ * (ROLLUP_INPUT_KEYS), from the snapshot onBeforeUpdate took: every one on
+ * a write of isArchived or pollingIntervalInMinutes; on a write of
+ * monitoringMethod without them, only those it moved between Probe and
+ * Monitor, since the Settings form sends the method on every save. A device
+ * whose method before the write was not recorded is counted in.
+ */
+function devicesWithRollupInputsWritten(data: {
+  dataKeys: Array<string>;
+  data: Record<string, unknown>;
+  carryForward: DeviceUpdateCarryForward | null;
+}): Array<Model> {
+  const previousDevices: Array<Model> =
+    data.carryForward?.previousDevices || [];
+
+  if (
+    data.dataKeys.includes("isArchived") ||
+    data.dataKeys.includes("pollingIntervalInMinutes")
+  ) {
+    return previousDevices;
+  }
+
+  if (!data.dataKeys.includes("monitoringMethod")) {
+    return [];
+  }
+
+  // Read as onUpdateSuccess's re-stamp reads it: only a plain string is a method.
+  const writtenMethod: unknown = data.data["monitoringMethod"];
+  const becomesMonitorBacked: boolean =
+    typeof writtenMethod === "string" &&
+    NetworkDeviceMonitoringMethodUtil.isMonitorBacked(writtenMethod);
+  const wasMonitorBackedByDeviceId: Record<string, boolean> =
+    data.carryForward?.wasMonitorBackedByDeviceId || {};
+
+  return previousDevices.filter((device: Model): boolean => {
+    return (
+      !device.id ||
+      wasMonitorBackedByDeviceId[device.id.toString()] !== becomesMonitorBacked
+    );
+  });
+}
+
+/*
+ * The sites these devices are at, each with its project, to be rolled up
+ * again (NetworkSiteService.requestRollupsForSitesAndAncestors): only the
+ * devices in `onlyIds` - the ones a write or a delete actually touched -
+ * and only those at a site.
+ */
+function sitesOfDevices(data: {
+  devices: Array<Model>;
+  onlyIds: Array<ObjectID>;
+}): Array<SiteOfProject> {
+  const touched: Set<string> = new Set(
+    data.onlyIds.map((id: ObjectID): string => {
+      return id.toString();
+    }),
+  );
+  const sites: Array<SiteOfProject> = [];
+
+  for (const device of data.devices) {
+    if (
+      device.id &&
+      device.projectId &&
+      device.siteId &&
+      touched.has(device.id.toString())
+    ) {
+      sites.push({ projectId: device.projectId, siteId: device.siteId });
+    }
+  }
+
+  return sites;
+}
+
+/*
  * The site a payload moves the device to, or null when it clears the site (or
  * carries no resolvable id). readConsistent for the reason the references
  * below use it: a payload writing `siteId` and `site` at different sites
@@ -727,6 +841,13 @@ function pollResidueReset(): PartialEntity<Model> {
 interface DeviceUpdateCarryForward {
   previousDevices: Array<Model>;
   wasMonitorBackedByDeviceId?: Record<string, boolean>;
+}
+
+// What onBeforeDelete hands onDeleteSuccess: each device's probe, by device.
+interface DeviceDeleteCarryForward {
+  probeIdByDeviceId: Record<string, string | null>;
+  // The devices the delete removes, with their sites (#12374).
+  devices: Array<Model>;
 }
 
 /*
@@ -1615,6 +1736,12 @@ export class Service extends ProjectReferencesService<Model> {
      * (fewer buckets); the hierarchy drill-down needs a breakdown per site.
      */
     groupBySite?: boolean | undefined;
+    /*
+     * Whether each bucket says when its first device on the freshness
+     * fallback goes stale (DeviceHealthGroup.freshUntil): the site rollup
+     * engine schedules its next rollup by it (#12374).
+     */
+    withFreshUntil?: boolean | undefined;
     now: Date;
     props: DatabaseCommonInteractionProps;
   }): Promise<Array<DeviceHealthGroup>> {
@@ -1631,7 +1758,9 @@ export class Service extends ProjectReferencesService<Model> {
       groupBy: data.groupBySite
         ? DEVICE_HEALTH_GROUP_COLUMNS_BY_SITE
         : DEVICE_HEALTH_GROUP_COLUMNS,
-      select: DEVICE_HEALTH_AGGREGATES,
+      select: data.withFreshUntil
+        ? DEVICE_ROLLUP_AGGREGATES
+        : DEVICE_HEALTH_AGGREGATES,
       orderBy: DEVICE_HEALTH_GROUP_ORDER,
       parameters: {
         [DEVICE_HEALTH_NOW_PARAMETER]: data.now,
@@ -1672,6 +1801,10 @@ export class Service extends ProjectReferencesService<Model> {
       {
         _id: true,
         projectId: true,
+        // Whose trap receivers take their SNMPv3 users (onDeleteSuccess).
+        probeId: true,
+        // Their sites are rolled up again once they are gone (onDeleteSuccess).
+        siteId: true,
       },
     );
 
@@ -1819,8 +1952,62 @@ export class Service extends ProjectReferencesService<Model> {
     // Held to the devices read above (findRowsAndHoldDeleteToThem).
     return {
       deleteBy: deleteBy,
-      carryForward: null,
+      carryForward: {
+        probeIdByDeviceId: Object.fromEntries(
+          devices.map((device: Model): [string, string | null] => {
+            return [
+              device.id?.toString() || "",
+              device.probeId?.toString() || null,
+            ];
+          }),
+        ),
+        devices: devices,
+      } as DeviceDeleteCarryForward,
     };
+  }
+
+  /*
+   * A device gone takes its SNMPv3 credentials with it - and its addresses
+   * from a credential other devices share - from its probe's trap receiver
+   * at the probe's next ask (SnmpTrapReceiverUsersGeneration, #12308). Only
+   * the devices the delete removed. Never fatal: they are gone.
+   *
+   * And it no longer votes in its site's rollup, and no status change says
+   * so: the stale-rollup sweep used to catch it within ten minutes, by
+   * rolling every site up again (#12374). The sites of the devices the
+   * delete removed, and the sites above them, are marked due for their
+   * project's rollup job. Never fails the delete either.
+   */
+  @CaptureSpan()
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<Model>,
+    itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<Model>> {
+    const carryForward: DeviceDeleteCarryForward | null =
+      (onDelete.carryForward as DeviceDeleteCarryForward | null) || null;
+    const probeIdByDeviceId: Record<string, string | null> =
+      carryForward?.probeIdByDeviceId || {};
+
+    await SnmpTrapReceiverUsersGeneration.bumpProbes(
+      itemIdsBeforeDelete.map((deviceId: ObjectID): string | null => {
+        return probeIdByDeviceId[deviceId.toString()] || null;
+      }),
+    );
+
+    try {
+      await NetworkSiteService.requestRollupsForSitesAndAncestors(
+        sitesOfDevices({
+          devices: carryForward?.devices || [],
+          onlyIds: itemIdsBeforeDelete,
+        }),
+      );
+    } catch (error) {
+      logger.error(
+        `Error in NetworkDeviceService.onDeleteSuccess marking the sites of removed devices due: ${error}`,
+      );
+    }
+
+    return onDelete;
   }
 
   /*
@@ -2125,9 +2312,9 @@ export class Service extends ProjectReferencesService<Model> {
             createdItem.siteId || createdItem.site?.id || null;
 
           if (createdSiteId) {
-            await NetworkSiteService.recomputeRollupForSiteAndAncestors(
-              createdSiteId,
-            );
+            await NetworkSiteService.requestRollupsForSitesAndAncestors([
+              { projectId: createdItem.projectId!, siteId: createdSiteId },
+            ]);
           } else {
             await this.applySiteAssignmentRulesToDevice(createdItem.id!);
           }
@@ -2175,6 +2362,22 @@ export class Service extends ProjectReferencesService<Model> {
           );
         });
     }
+    /*
+     * Once its columns are written: its probe polls for it within seconds,
+     * not at its next fallback poll (#12300).
+     */
+    ProbePendingWorkHints.markPendingWithoutWaiting(
+      createdItem.probeId,
+      ProbePendingWorkFeature.NetworkDevices,
+    );
+
+    /*
+     * Its SNMPv3 credentials - its own, its profile's or its site's, with
+     * its addresses - are its probe's trap receiver's from the probe's next
+     * ask (SnmpTrapReceiverUsersGeneration, #12308). Never throws.
+     */
+    await SnmpTrapReceiverUsersGeneration.bumpProbes([createdItem.probeId]);
+
     return createdItem;
   }
 
@@ -2364,6 +2567,14 @@ export class Service extends ProjectReferencesService<Model> {
     const isAlertPolicyChange: boolean = isAlertPolicyRelevantWrite(dataKeys);
 
     /*
+     * A write of the polling interval moves the moment a device on the
+     * freshness fallback goes stale, which its site's next rollup is set by
+     * (#12374): onUpdateSuccess marks the devices' sites due, and needs the
+     * snapshot to know them.
+     */
+    const isRollupInputChange: boolean = isRollupInputWrite(dataKeys);
+
+    /*
      * Validated ABOVE the early return below, which a tables-only write
      * would otherwise take straight past this check - the dead-guard trap
      * the OID writes above describe. Unlike the OID cap, the table cap needs
@@ -2391,7 +2602,8 @@ export class Service extends ProjectReferencesService<Model> {
       !isDeviceOidsChange &&
       !isProbeChange &&
       !isSnmpCredentialProfileChange &&
-      !isAlertPolicyChange
+      !isAlertPolicyChange &&
+      !isRollupInputChange
     ) {
       return { updateBy, carryForward: null };
     }
@@ -2786,9 +2998,9 @@ export class Service extends ProjectReferencesService<Model> {
       });
 
       if (device.siteId) {
-        await NetworkSiteService.recomputeRollupForSiteAndAncestors(
-          device.siteId,
-        );
+        await NetworkSiteService.requestRollupsForSitesAndAncestors([
+          { projectId: device.projectId, siteId: device.siteId },
+        ]);
       }
 
       return;
@@ -2857,9 +3069,9 @@ export class Service extends ProjectReferencesService<Model> {
     });
 
     if (device.siteId) {
-      await NetworkSiteService.recomputeRollupForSiteAndAncestors(
-        device.siteId,
-      );
+      await NetworkSiteService.requestRollupsForSitesAndAncestors([
+        { projectId: device.projectId, siteId: device.siteId },
+      ]);
     }
   }
 
@@ -2950,6 +3162,39 @@ export class Service extends ProjectReferencesService<Model> {
     onUpdate: OnUpdate<Model>,
     updatedItemIds: Array<ObjectID>,
   ): Promise<OnUpdate<Model>> {
+    /*
+     * A write of what a probe's trap receiver users are read from - a
+     * device's credentials, addresses, site, credential profile or probe -
+     * starts a new generation of them for the probes the devices were on
+     * (the snapshot onBeforeUpdate read, which a probe change always has)
+     * and are on now, so each is handed the change at its next ask
+     * (SnmpTrapReceiverUsersGeneration, #12308). A poll's own column writes
+     * touch none of them. Its own try: the devices are saved already.
+     */
+    if (
+      updatedItemIds.length > 0 &&
+      SnmpTrapReceiverUsersGeneration.isDeviceWrite(
+        Object.keys(onUpdate.updateBy.data || {}),
+      )
+    ) {
+      try {
+        const previousDevices: Array<Model> =
+          (onUpdate.carryForward as DeviceUpdateCarryForward | null)
+            ?.previousDevices || [];
+
+        await SnmpTrapReceiverUsersGeneration.bumpProbes([
+          ...previousDevices.map((device: Model): ObjectID | undefined => {
+            return device.probeId;
+          }),
+          ...(await this.findProbeIdsOfDevices(updatedItemIds)),
+        ]);
+      } catch (error) {
+        logger.error(
+          `Error in NetworkDeviceService.onUpdateSuccess handing a device change to its probes' trap receivers: ${error}`,
+        );
+      }
+    }
+
     /*
      * A write that can make a device pollable again - polling turned on, an
      * address or a probe given - makes it due now: while it could not be
@@ -3072,6 +3317,14 @@ export class Service extends ProjectReferencesService<Model> {
                   nextPollAt: OneUptimeDate.getCurrentDate(),
                 },
               });
+
+              // Its probe is told within seconds, not at its fallback poll (#12511).
+              await ProbePendingWorkHints.markProbesPending({
+                features: [ProbePendingWorkFeature.NetworkDevices],
+                readProbeIds: async (): Promise<Array<ObjectID>> => {
+                  return await this.findProbeIdsOfDevices([deviceId]);
+                },
+              });
             } catch (error) {
               /*
                * Bookkeeping, and separable from the re-stamp below: the
@@ -3108,8 +3361,14 @@ export class Service extends ProjectReferencesService<Model> {
       const dataKeys: Array<string> = Object.keys(onUpdate.updateBy.data || {});
 
       if (isSiteWrite(dataKeys)) {
-        // Manual or rule-driven site change: refresh old + new site chains.
-        const affectedSiteIds: Map<string, ObjectID> = new Map();
+        /*
+         * Manual or rule-driven site change: the old and the new site
+         * chains are rolled up again, by the device's project's rollup job.
+         * A device can only join a site of its own project
+         * (ProjectReferencesService refuses another project's), so the new
+         * site is in the device's.
+         */
+        const sitesToRollUp: Array<SiteOfProject> = [];
 
         const previousDevices: Array<Model> =
           (onUpdate.carryForward?.previousDevices as Array<Model>) || [];
@@ -3125,31 +3384,38 @@ export class Service extends ProjectReferencesService<Model> {
           }),
         );
 
+        const newSiteId: ObjectID | null = readSiteIdFromData(
+          onUpdate.updateBy.data as unknown as Record<string, unknown>,
+        );
+
         for (const previousDevice of previousDevices) {
           if (
             !previousDevice.id ||
+            !previousDevice.projectId ||
             !updatedIds.has(previousDevice.id.toString())
           ) {
             continue;
           }
 
           if (previousDevice.siteId) {
-            affectedSiteIds.set(
-              previousDevice.siteId.toString(),
-              previousDevice.siteId,
-            );
+            sitesToRollUp.push({
+              projectId: previousDevice.projectId,
+              siteId: previousDevice.siteId,
+            });
+          }
+
+          if (newSiteId) {
+            sitesToRollUp.push({
+              projectId: previousDevice.projectId,
+              siteId: newSiteId,
+            });
           }
         }
 
-        const newSiteId: ObjectID | null = readSiteIdFromData(
-          onUpdate.updateBy.data as unknown as Record<string, unknown>,
-        );
-        if (newSiteId && updatedItemIds.length > 0) {
-          affectedSiteIds.set(newSiteId.toString(), newSiteId);
-        }
-
-        for (const siteId of affectedSiteIds.values()) {
-          await NetworkSiteService.recomputeRollupForSiteAndAncestors(siteId);
+        if (sitesToRollUp.length > 0) {
+          await NetworkSiteService.requestRollupsForSitesAndAncestors(
+            sitesToRollUp,
+          );
         }
       } else if (
         SITE_RULE_IDENTITY_COLUMNS.some((column: string) => {
@@ -3216,6 +3482,40 @@ export class Service extends ProjectReferencesService<Model> {
     } catch (error) {
       logger.error(
         `Error in NetworkDeviceService.onUpdateSuccess site maintenance: ${error}`,
+      );
+    }
+
+    /*
+     * A write that changes what a device's site rolls up with no status
+     * change to say so (ROLLUP_INPUT_KEYS): the device archived or restored,
+     * moved between Probe and Monitor, or given another polling interval.
+     * The stale-rollup sweep used to catch it within ten minutes, by rolling
+     * every site up again (#12374). So the devices' sites are marked due, as
+     * a site write's are above - which already marks them when the same
+     * write moves the devices.
+     */
+    try {
+      const dataKeys: Array<string> = Object.keys(onUpdate.updateBy.data || {});
+
+      if (isRollupInputWrite(dataKeys) && !isSiteWrite(dataKeys)) {
+        await NetworkSiteService.requestRollupsForSitesAndAncestors(
+          sitesOfDevices({
+            devices: devicesWithRollupInputsWritten({
+              dataKeys: dataKeys,
+              data: onUpdate.updateBy.data as unknown as Record<
+                string,
+                unknown
+              >,
+              carryForward:
+                onUpdate.carryForward as DeviceUpdateCarryForward | null,
+            }),
+            onlyIds: updatedItemIds,
+          }),
+        );
+      }
+    } catch (error) {
+      logger.error(
+        `Error in NetworkDeviceService.onUpdateSuccess marking due the sites of devices archived, restored, moved between Probe and Monitor or given another polling interval: ${error}`,
       );
     }
 
@@ -3807,14 +4107,13 @@ export class Service extends ProjectReferencesService<Model> {
    * them now - are set aside (setAsideUnpollable), so the next claim does
    * not step over them again (Utils/Probe/ClaimSetAside).
    *
-   * A device's next poll is counted from the whole minute nearest the claim
-   * (getPollScheduleStart, OneUptime issue #9499), never from the claim's
-   * own millisecond. A probe asks at the top of each minute, give or take
-   * the few hundred milliseconds its request takes, so a next poll counted
-   * from the claim itself came due a moment after the probe's next ask at
-   * least as often as before it - and that poll then waited a whole minute
-   * more: about every other poll of a 5-minute device came after 6, and a
-   * 1-minute device was polled every 2 minutes half the time.
+   * A device's next poll is counted from half a minute before the claim
+   * (getPollScheduleStart, OneUptime issues #9499 and #12300), never from
+   * the claim's own millisecond. A probe asks once a minute at its own
+   * moment of the minute, give or take the few hundred milliseconds its
+   * request takes, so a next poll counted from the claim itself came due a
+   * moment after the probe's next ask about as often as before it - and
+   * that poll then waited a whole minute more.
    */
   @CaptureSpan()
   public async claimDevicesForPolling(data: {
@@ -3850,7 +4149,7 @@ export class Service extends ProjectReferencesService<Model> {
         -- Each device's own interval: NULL (and 0) is the 5-minute default,
         -- and anything below 1 minute is clamped - a walk can take tens of
         -- seconds, so sub-minute schedules would only stack up. Counted from
-        -- the whole minute nearest the claim ($5, getPollScheduleStart),
+        -- half a minute before the claim ($5, getPollScheduleStart),
         -- cast as ::timestamptz and never ::timestamp: node-postgres sends a
         -- Date as local wall-clock digits plus an offset, and a ::timestamp
         -- cast would throw the offset away and skew every schedule by the
@@ -4034,6 +4333,97 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * How many devices this probe polls, by claimDevicesForPolling's own rule
+   * (getPollableSql), and how many polls they ask for a minute, each polled
+   * on time: a device polled every 5 minutes asks for a fifth of one, by the
+   * claim's own reading of its interval (NULL and 0 are 5 minutes, anything
+   * under a minute is a minute). What a behind probe's page sizes it by
+   * (ProbeDevicePollCapacity, #11880). Reads; locks nothing.
+   */
+  @CaptureSpan()
+  public async getDevicePollDemand(data: {
+    probeId: ObjectID;
+  }): Promise<{ deviceCount: number; pollsDuePerMinute: number }> {
+    const demandQuery: string = `
+      SELECT
+        COUNT(*)::int AS "deviceCount",
+        COALESCE(
+          SUM(1.0 / GREATEST(COALESCE(NULLIF(nd."pollingIntervalInMinutes", 0), 5), 1)),
+          0
+        )::float8 AS "pollsDuePerMinute"
+      FROM "NetworkDevice" nd
+      INNER JOIN "Project" p ON nd."projectId" = p."_id"
+      INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+      WHERE nd."probeId" = $1
+        AND ${Service.getPollableSql("$2")}
+    `;
+
+    const rows: unknown = await this.getRepository().manager.query(
+      demandQuery,
+      [
+        data.probeId.toString(),
+        SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+      ],
+    );
+
+    const row: { deviceCount?: unknown; pollsDuePerMinute?: unknown } =
+      (Array.isArray(rows)
+        ? (rows[0] as
+            | { deviceCount?: unknown; pollsDuePerMinute?: unknown }
+            | undefined)
+        : undefined) || {};
+
+    const deviceCount: number = Number(row.deviceCount);
+    const pollsDuePerMinute: number = Number(row.pollsDuePerMinute);
+
+    return {
+      deviceCount:
+        Number.isFinite(deviceCount) && deviceCount > 0 ? deviceCount : 0,
+      pollsDuePerMinute:
+        Number.isFinite(pollsDuePerMinute) && pollsDuePerMinute > 0
+          ? pollsDuePerMinute
+          : 0,
+    };
+  }
+
+  /*
+   * When the first device this probe may poll comes due after `after`, by
+   * claimDevicesForPolling's own rule (getPollableSql); null when none of
+   * the next ones read may be (Utils/Probe/ClaimNextDue). Read after a
+   * claim that handed out nothing, so the probe's pending-work hints can
+   * say when to ask again (#12300).
+   */
+  @CaptureSpan()
+  public async getNextPollDueAt(data: {
+    probeId: ObjectID;
+    after: Date;
+  }): Promise<Date | null> {
+    const rows: unknown = await this.getRepository().manager.query(
+      getClaimNextDueStatement({
+        due: `nd."nextPollAt"`,
+        sources: [
+          {
+            from: `"NetworkDevice" nd
+            INNER JOIN "Project" p ON nd."projectId" = p."_id"
+            INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"`,
+            where: `nd."probeId" = $1`,
+          },
+        ],
+        claimable: Service.getPollableSql("$4"),
+      }),
+      getClaimNextDueParameters({
+        probeId: data.probeId,
+        after: data.after,
+        ruleParameters: [
+          SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+        ],
+      }),
+    );
+
+    return readClaimNextDue(rows);
+  }
+
+  /*
    * Sets aside the probe's due devices that nothing may poll now
    * (Utils/Probe/ClaimSetAside): polling turned off, no address,
    * monitor-backed, on a probe of another project, or anything of a
@@ -4147,17 +4537,25 @@ export class Service extends ProjectReferencesService<Model> {
    */
   /*
    * The moment a claim at `claimedAt` counts its devices' next polls from:
-   * the whole minute nearest it (see claimDevicesForPolling, #9499). A
-   * probe that asks a few hundred milliseconds into a minute, or a few
-   * before it, finds the device due at its ask that many minutes on either
-   * way; one that asks again mid-minute while it catches up counts from
-   * the minute it is nearest, so a device's polls stay its interval apart
-   * on average and never come closer than half a minute short of it.
+   * POLL_SCHEDULE_LEAD_MS before it (see claimDevicesForPolling).
+   *
+   * A probe asks for its devices once a minute, at its own moment of the
+   * minute - anywhere in the first 45 seconds (ProbeCronJitter, #11745) -
+   * give or take the time its request takes. A device it is handed comes
+   * due half a minute before its ask that many minutes on, so that ask
+   * finds it due, at whatever moment of the minute the probe asks. A
+   * device's polls never come closer than half a minute short of its
+   * interval, and one handed out while the probe catches up, mid-minute,
+   * waits for the ask after.
+   *
+   * It was the whole minute nearest the claim (#9499), for probes that all
+   * asked at the top of the minute. A probe that asks 30 seconds or more
+   * into the minute - about a third of them - counted from the next
+   * minute: the device came due just after its next ask, so a 1-minute
+   * device was polled every 2 minutes and a 5-minute one every 6 (#12300).
    */
   public static getPollScheduleStart(claimedAt: Date): Date {
-    return new Date(
-      Math.round(claimedAt.getTime() / MINUTE_IN_MS) * MINUTE_IN_MS,
-    );
+    return new Date(claimedAt.getTime() - POLL_SCHEDULE_LEAD_MS);
   }
 
   /*
@@ -4654,6 +5052,30 @@ export class Service extends ProjectReferencesService<Model> {
     return devices;
   }
 
+  /*
+   * The probes these devices are on, deleted or not, in one statement:
+   * whose trap receivers take their SNMPv3 users.
+   */
+  private async findProbeIdsOfDevices(
+    deviceIds: Array<ObjectID>,
+  ): Promise<Array<ObjectID>> {
+    const rows: unknown = await this.getRepository().manager.query(
+      `
+        SELECT DISTINCT "probeId"::text AS "id"
+        FROM "NetworkDevice"
+        WHERE "_id" = ANY($1::uuid[])
+          AND "probeId" IS NOT NULL
+      `,
+      [
+        deviceIds.map((deviceId: ObjectID): string => {
+          return deviceId.toString();
+        }),
+      ],
+    );
+
+    return Service.readIds(rows);
+  }
+
   private static readIds(rows: unknown): Array<ObjectID> {
     return (Array.isArray(rows) ? rows : [])
       .map((row: unknown): string => {
@@ -4695,8 +5117,8 @@ export class Service extends ProjectReferencesService<Model> {
    * Whether an update can turn a device the claim set aside into one it
    * hands out: polling switched on, an address written, or a probe
    * assigned. A Monitor -> Probe switch makes the device due itself
-   * (onUpdateSuccess); a project served again is picked up when its
-   * devices next come due (Utils/Probe/ClaimSetAside).
+   * (onUpdateSuccess); a project served again has its devices made due by
+   * ProjectsServedAgain (#12697).
    */
   public static mayMakePollable(data: unknown): boolean {
     if (!data || typeof data !== "object") {
@@ -4737,15 +5159,33 @@ export class Service extends ProjectReferencesService<Model> {
       return;
     }
 
-    await this.getRepository().manager.query(
+    const rows: unknown = await this.getRepository().manager.query(
       `
-        UPDATE "NetworkDevice"
-        SET "nextPollAt" = LEAST("nextPollAt", $2::timestamptz)
-        WHERE "_id" = ANY($1::uuid[])
-          AND "deletedAt" IS NULL
+        WITH "madeDue" AS (
+          UPDATE "NetworkDevice"
+          SET "nextPollAt" = LEAST("nextPollAt", $2::timestamptz)
+          WHERE "_id" = ANY($1::uuid[])
+            AND "deletedAt" IS NULL
+          RETURNING "probeId"
+        )
+        SELECT DISTINCT "probeId"::text AS "id"
+        FROM "madeDue"
+        WHERE "probeId" IS NOT NULL
       `,
       [ids, OneUptimeDate.getCurrentDate()],
     );
+
+    /*
+     * Each probe they are on is told within seconds, not at its fallback
+     * poll: one a device was moved to may hold no hint of it at all, or the
+     * due time of its own devices (#12511).
+     */
+    await ProbePendingWorkHints.markProbesPending({
+      features: [ProbePendingWorkFeature.NetworkDevices],
+      readProbeIds: async (): Promise<Array<ObjectID>> => {
+        return Service.readIds(rows);
+      },
+    });
   }
 
   /*
@@ -4931,6 +5371,14 @@ export class Service extends ProjectReferencesService<Model> {
      * In a CTE so the statement is a SELECT of the rows it wrote: TypeORM
      * answers a top-level UPDATE ... RETURNING with [rows, rowCount], which
      * reads the same whether or not it wrote.
+     *
+     * With the device's reachability as it was ("before"): a verdict that
+     * changes it changes what the device's site rolls up (#12374), and the
+     * site is marked due below. Every part of one statement reads the same
+     * snapshot, so "before" reads the row as it was when the statement
+     * began, never as the UPDATE left it. A poll of the same device written
+     * by another statement meanwhile compares against that one's own
+     * "before", and marks the site itself.
      */
     const sql: string = `
       WITH "written" AS (
@@ -4940,17 +5388,65 @@ export class Service extends ProjectReferencesService<Model> {
           AND "projectId" = $2
           AND "deletedAt" IS NULL
           AND ("lastPollReceivedAt" IS NULL OR "lastPollReceivedAt" < $3::timestamptz)
-        RETURNING "_id"
+        RETURNING "_id", "siteId", "isReachable"
+      ),
+      "before" AS (
+        SELECT "_id", "isReachable"
+        FROM "NetworkDevice"
+        WHERE "_id" = $1
       )
-      SELECT "_id" FROM "written"
+      SELECT "written"."_id", "written"."siteId",
+        "before"."isReachable" AS "wasReachable", "written"."isReachable"
+      FROM "written"
+      LEFT JOIN "before" ON "before"."_id" = "written"."_id"
     `;
 
     const result: unknown = await this.getRepository().manager.query(
       sql,
       params,
     );
+    const written: Array<{
+      siteId?: unknown;
+      wasReachable?: unknown;
+      isReachable?: unknown;
+    }> = Array.isArray(result) ? result : [];
 
-    return Array.isArray(result) && result.length > 0;
+    if (written.length === 0) {
+      return false;
+    }
+
+    /*
+     * A verdict that changes the device's reachability - up to down, down to
+     * up, or its first - changes its site's rollup, and for a probe-polled
+     * device no monitor status says so: the stale-rollup sweep used to
+     * catch it within ten minutes, by rolling every site up again (#12374).
+     * The device's site, and the sites above it, are marked due for the
+     * project's rollup job. Never fails the write: the verdict is in.
+     */
+    const row: {
+      siteId?: unknown;
+      wasReachable?: unknown;
+      isReachable?: unknown;
+    } = written[0]!;
+    const siteId: string = String(row.siteId || "");
+
+    if (
+      data.verdict &&
+      ObjectID.isValidUUID(siteId) &&
+      (row.wasReachable ?? null) !== (row.isReachable ?? null)
+    ) {
+      try {
+        await NetworkSiteService.requestRollupsForSitesAndAncestors([
+          { projectId: data.projectId, siteId: new ObjectID(siteId) },
+        ]);
+      } catch (error) {
+        logger.error(
+          `NetworkDeviceService.writePollVerdict: could not mark the site of network device ${data.deviceId.toString()} due for its rollup after its reachability changed: ${error}`,
+        );
+      }
+    }
+
+    return true;
   }
 
   /*

@@ -155,6 +155,36 @@ describe("CloudAuditSecurityEvents - each cloud's records, read as Your logs rea
     });
   });
 
+  /*
+   * Stamped when stored, so the duplicate check must look for a copy from
+   * the record's own time (the logs stored it) to now (an earlier read of
+   * the account stored it): never across everything the project keeps,
+   * and never only around this read's time (#12238).
+   */
+  test("says a copy stored before has a time from the record's own to now", () => {
+    const [event] = CloudAuditSecurityEvents.parseRecords({
+      provider: CloudProvider.AWS,
+      records: [CREATE_ACCESS_KEY],
+      now: STORED_AT,
+    });
+
+    expect(event!.storedTimeRange).toEqual({
+      startTime: new Date("2026-10-19T09:58:00.000Z"),
+      endTime: STORED_AT,
+    });
+  });
+
+  test("a record with no time of its own has a copy that can have any time", () => {
+    const [event] = CloudAuditSecurityEvents.parseRecords({
+      provider: CloudProvider.AWS,
+      records: [trail({ eventTime: null })],
+      now: STORED_AT,
+    });
+
+    expect(event!.time).toEqual(STORED_AT);
+    expect(event!.storedTimeRange).toBeNull();
+  });
+
   test("the same record read from the logs is the same event: same id, vendor and product, so it is stored once", () => {
     for (const [provider, record] of [
       [CloudProvider.AWS, cloudTrailRecord({})],

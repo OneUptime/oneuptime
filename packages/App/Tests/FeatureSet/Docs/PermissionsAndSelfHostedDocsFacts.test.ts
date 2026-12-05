@@ -10,7 +10,8 @@ import TeamPermission from "Common/Models/DatabaseModels/TeamPermission";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import PermissionScope from "Common/Types/Database/AccessControl/PermissionScope";
 import PermissionScopeNarrowing from "Common/Types/Database/AccessControl/PermissionScopeNarrowing";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { BUILT_IN_TEAM_OWNERS_MESSAGE } from "Common/Types/Team/BuiltInTeam";
 import AndroidNotificationChannel from "Common/Types/PushNotification/AndroidNotificationChannel";
 import PushNotificationLevel, {
@@ -148,7 +149,8 @@ const SOURCES: Record<string, string> = {
   emailLogoImage: `${COMMON_SERVER}/Utils/Mail/EmailLogoImage.ts`,
   notificationMailService:
     "packages/App/FeatureSet/Notification/Services/MailService.ts",
-  notificationIndex: "packages/App/FeatureSet/Notification/Index.ts",
+  notificationProcessHooks:
+    "packages/App/FeatureSet/Notification/ProcessHooks.ts",
   composeBase: "docker-compose.base.yml",
   updateCheckJob:
     "packages/App/FeatureSet/Workers/Jobs/InstanceUpdate/CheckForNewVersion.ts",
@@ -2685,7 +2687,7 @@ describe("Architecture, against the compose file and the chart", () => {
     expect(readSource("notificationMailService")).toContain(
       "getCarriedProductLogo(address)",
     );
-    expect(readSource("notificationIndex")).toContain(
+    expect(readSource("notificationProcessHooks")).toContain(
       "return StatusPageCarriedLogo.readAddress(address);",
     );
 

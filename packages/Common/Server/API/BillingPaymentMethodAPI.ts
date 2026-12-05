@@ -195,7 +195,7 @@ export default class UserAPI extends BaseAPI<
            * project's payment setup, which just changed. Drop it so the next
            * check reads the setup fresh, as the payment method sync does.
            */
-          PayAsYouGoBillingService.invalidate(project.id);
+          await PayAsYouGoBillingService.invalidate(project.id);
 
           return Response.sendEmptySuccessResponse(req, res);
         } catch (err) {

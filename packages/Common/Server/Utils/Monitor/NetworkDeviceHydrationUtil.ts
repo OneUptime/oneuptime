@@ -75,7 +75,7 @@ export const HOSTNAME_RESOLVE_BUDGET_MS: number = 3000;
  * answer is kept thirty seconds, as the blocklist keeps one, rather than
  * leaving a DNS-named device unmatched for five minutes. At most
  * MAX_SYSTEM_DNS_LOOKUPS_AT_ONCE lookups run at once: half libuv's
- * threadpool, which the rest of the server needs.
+ * threadpool, which the rest of the server needs, and at most two.
  */
 export const SOURCE_MATCH_DNS_TTL_MS: number = 5 * 60 * 1000;
 export const SOURCE_MATCH_DNS_STALE_TTL_MS: number = 5 * 60 * 1000;

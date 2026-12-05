@@ -111,6 +111,15 @@ import { DEFAULT_STATUS_PAGE_LANGUAGE } from "../../Types/StatusPage/StatusPageL
  * the pair is indexed together, like every other archivable resource.
  */
 @Index(["projectId", "isArchived"])
+/*
+ * The rows not yet told of, oldest first, as the job that tells of them
+ * reads them: only those - the index stays a few pages however many rows
+ * were told of before - in the job's order, so its page needs no sort
+ * (#12215).
+ */
+@Index(["createdAt", "_id"], {
+  where: '"isOwnerNotifiedOfResourceCreation" = false AND "deletedAt" IS NULL',
+})
 @Entity({
   name: "StatusPage",
 })
@@ -185,7 +194,6 @@ export default class StatusPage extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -432,7 +440,6 @@ export default class StatusPage extends BaseModel {
   })
   public description?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [
@@ -499,8 +506,7 @@ export default class StatusPage extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -710,8 +716,7 @@ export default class StatusPage extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "archivedByUserId" })
@@ -2619,7 +2624,6 @@ export default class StatusPage extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,
@@ -2800,7 +2804,6 @@ export default class StatusPage extends BaseModel {
       Permission.EditProjectStatusPage,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Markdown,
     required: false,
@@ -3282,6 +3285,7 @@ export default class StatusPage extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Send Next Report By",
     description:
@@ -4224,7 +4228,6 @@ export default class StatusPage extends BaseModel {
       Permission.EditProjectStatusPage,
     ],
   })
-  @Index()
   @TableColumn({
     secret: true,
     encrypted: true,

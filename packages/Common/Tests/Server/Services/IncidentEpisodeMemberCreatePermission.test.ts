@@ -14,7 +14,6 @@ import ObjectID from "../../../Types/ObjectID";
 import Permission, {
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
-import PositiveNumber from "../../../Types/PositiveNumber";
 import UserType from "../../../Types/UserType";
 import {
   afterEach,
@@ -101,9 +100,12 @@ describe("IncidentEpisodeMember first-member create permissions", () => {
     jest
       .spyOn(IncidentEpisodeMemberService, "findOneBy")
       .mockResolvedValue(null as never);
+    // The episode's members: none yet, so not a count of them (#12325).
     jest
       .spyOn(IncidentEpisodeMemberService, "countBy")
-      .mockResolvedValue(new PositiveNumber(0) as never);
+      .mockRejectedValue(
+        new Error("a member's create counted the episode's members") as never,
+      );
     /*
      * The caller can see the episode and the incident it adds
      * (EpisodeMemberPrivateEnds covers one they cannot).
@@ -153,10 +155,17 @@ describe("IncidentEpisodeMember first-member create permissions", () => {
     },
   );
 
-  test("a later member keeps the database default notification state", async () => {
+  test("a later member keeps the database default notification state - read as whether the episode has any member, not as a count of them", async () => {
+    // Not the incident itself, which is in no episode: another member.
     jest
-      .mocked(IncidentEpisodeMemberService.countBy)
-      .mockResolvedValue(new PositiveNumber(1) as never);
+      .mocked(IncidentEpisodeMemberService.findOneBy)
+      .mockImplementation((async (findOneBy: {
+        query: Record<string, unknown>;
+      }) => {
+        return findOneBy.query["incidentId"]
+          ? null
+          : new IncidentEpisodeMember();
+      }) as never);
 
     const result: OnCreate<IncidentEpisodeMember> =
       await callOnBeforeCreate(createBy());

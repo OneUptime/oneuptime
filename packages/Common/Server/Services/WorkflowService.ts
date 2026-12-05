@@ -1519,7 +1519,13 @@ export class Service extends ProjectReferencesService<Model> {
     });
   }
 
-  private async notifyWorkflowService(workflowId: ObjectID): Promise<void> {
+  /*
+   * Asks the workflow service to put the workflow's trigger right: its
+   * schedule on the Workflow queue again, with the cron as it now resolves,
+   * or taken off. A save does this, and so does a change to a variable a
+   * schedule names (WorkflowScheduleVariables, #12481).
+   */
+  public async notifyWorkflowService(workflowId: ObjectID): Promise<void> {
     await API.post<EmptyResponseData>({
       url: new URL(
         Protocol.HTTP,

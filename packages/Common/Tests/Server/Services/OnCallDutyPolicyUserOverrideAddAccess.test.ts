@@ -663,7 +663,12 @@ beforeEach(() => {
       },
     );
 
-  // Who owns which policy: Team A owns one, User A another.
+  /*
+   * Who owns which policy: Team A owns one, User A another. A check of
+   * whether the caller owns a policy asks of that policy's owners alone
+   * (onCallDutyPolicyId in the query, #12191), so each owner row answers
+   * by its policy too.
+   */
   jest
     .spyOn(OnCallDutyPolicyOwnerTeamService, "findBy")
     .mockImplementation((async (args: {
@@ -681,6 +686,7 @@ beforeEach(() => {
 
           if (
             matchesQuery(args.query, {
+              onCallDutyPolicyId: owner.onCallDutyPolicyId.toString(),
               teamId: owner.teamId.toString(),
               projectId: owner.projectId.toString(),
             })
@@ -710,6 +716,7 @@ beforeEach(() => {
 
           if (
             matchesQuery(args.query, {
+              onCallDutyPolicyId: owner.onCallDutyPolicyId.toString(),
               userId: owner.userId.toString(),
               projectId: owner.projectId.toString(),
             })

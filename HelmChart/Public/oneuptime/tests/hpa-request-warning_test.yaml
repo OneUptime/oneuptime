@@ -1,9 +1,13 @@
 # A HorizontalPodAutoscaler measures CPU and memory utilization against the
-# pods' requests. nginx requests nothing by default (nginx.resources: {}), so
+# pods' requests. nginx requested nothing by default (nginx.resources: {}), so
 # with autoscaling.enabled and no scale profile its HPA reported
 # FailedGetResourceMetric and never scaled, and nothing said why. The chart
 # cannot see requests a cluster adds by itself (a LimitRange, GKE Autopilot),
 # so it keeps the HPA and warns in NOTES.txt instead.
+#
+# Since #12133 every service requests CPU and memory with no scale profile
+# too (oneuptime.stockResources), so the warning is for resources set
+# without requests: `requests: {}` below, the one way to have none.
 #
 # Each case checks the warning, and where it matters that the service's own
 # template renders (or leaves out) the HPA the warning is about, so
@@ -23,10 +27,41 @@ release:
   name: ou
   namespace: oneuptime
 tests:
+  - it: says nothing at the stock defaults, which request what each HPA measures (#12133)
+    set:
+      autoscaling.enabled: true
+      home.enabled: true
+      worker.enabled: true
+      ingest.enabled: true
+      telemetryWriter.enabled: true
+      telemetryWriter.autoscaling.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "autoscale on a resource their pods do not request"
+      - template: templates/nginx.yaml
+        containsDocument:
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          name: ou-nginx
+          any: true
+      - template: templates/worker.yaml
+        containsDocument:
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          name: ou-worker
+          any: true
+
   - it: warns about nginx, app and the probe when autoscaling is on and they request nothing
     set:
       autoscaling.enabled: true
       home.enabled: true
+      nginx.resources:
+        requests: {}
+      app.resources:
+        requests: {}
+      probes.one.resources:
+        requests: {}
     asserts:
       - template: templates/NOTES.txt
         matchRegexRaw:
@@ -43,7 +78,7 @@ tests:
       # home ships with requests, so its HPA can measure.
       - template: templates/NOTES.txt
         notMatchRegexRaw:
-          pattern: "  - home:"
+          pattern: "  - home: set home\\.resources\\.requests"
       - template: templates/home.yaml
         containsDocument:
           apiVersion: autoscaling/v2
@@ -75,13 +110,15 @@ tests:
       autoscaling.enabled: true
       nginx.resources.requests.cpu: 100m
       nginx.resources.requests.memory: 128Mi
+      app.resources:
+        requests: {}
     asserts:
       - template: templates/NOTES.txt
         notMatchRegexRaw:
-          pattern: "  - nginx:"
+          pattern: "  - nginx: set nginx\\.resources\\.requests"
       - template: templates/NOTES.txt
         matchRegexRaw:
-          pattern: "\\n  - app: set "
+          pattern: "\\n  - app: set app\\.resources\\.requests"
 
   - it: counts a limit as a request, as Kubernetes copies it to the request
     set:
@@ -110,13 +147,15 @@ tests:
     asserts:
       - template: templates/NOTES.txt
         notMatchRegexRaw:
-          pattern: "  - nginx:"
+          pattern: "  - nginx: set nginx\\.resources\\.requests"
 
   - it: reads an HPA with no targets as the API server's default of 80% CPU
     set:
       autoscaling.enabled: true
       autoscaling.targetCPUUtilizationPercentage: 0
       autoscaling.targetMemoryUtilizationPercentage: 0
+      nginx.resources:
+        requests: {}
     asserts:
       - template: templates/NOTES.txt
         matchRegexRaw:
@@ -190,6 +229,8 @@ tests:
     set:
       autoscaling.enabled: true
       worker.enabled: true
+      worker.resources:
+        requests: {}
     asserts:
       - template: templates/NOTES.txt
         matchRegexRaw:
@@ -205,6 +246,8 @@ tests:
     set:
       autoscaling.enabled: true
       ingest.enabled: true
+      ingest.resources:
+        requests: {}
     asserts:
       - template: templates/NOTES.txt
         matchRegexRaw:
@@ -223,6 +266,8 @@ tests:
       autoscaling.enabled: true
       telemetryWriter.enabled: true
       telemetryWriter.autoscaling.enabled: true
+      telemetryWriter.resources:
+        requests: {}
     asserts:
       - template: templates/NOTES.txt
         matchRegexRaw:
@@ -238,10 +283,12 @@ tests:
     set:
       autoscaling.enabled: true
       telemetryWriter.enabled: true
+      telemetryWriter.resources:
+        requests: {}
     asserts:
       - template: templates/NOTES.txt
         notMatchRegexRaw:
-          pattern: "  - telemetryWriter:"
+          pattern: "  - telemetryWriter: set telemetryWriter\\.resources\\.requests"
       - template: templates/telemetry-writer.yaml
         not: true
         containsDocument:

@@ -95,6 +95,7 @@ import {
   testStatusId,
 } from "../../../Helpers/SecurityCaseValues";
 import { stubSecurityCaseValues } from "../../../Helpers/SecurityCaseValuesStub";
+import { FindOperator } from "typeorm";
 import {
   afterEach,
   beforeEach,
@@ -173,6 +174,28 @@ const PEOPLE: Array<Person> = [
 function person(userId: unknown): Person | undefined {
   return PEOPLE.find((candidate: Person): boolean => {
     return candidate.id.toString() === String(userId);
+  });
+}
+
+/*
+ * The people a read names: one person, or everybody a notice tells, read
+ * at once inside the pass that names them (QueryHelper.any; SharedReads,
+ * #12603).
+ */
+function peopleNamedBy(userId: unknown): Array<Person> {
+  const ids: Array<string> =
+    userId instanceof FindOperator
+      ? Object.values(
+          (userId.objectLiteralParameters as
+            | Record<string, unknown>
+            | undefined) || {},
+        ).flatMap((value: unknown): Array<string> => {
+          return Array.isArray(value) ? value.map(String) : [];
+        })
+      : [String(userId)];
+
+  return PEOPLE.filter((candidate: Person): boolean => {
+    return ids.includes(candidate.id.toString());
   });
 }
 
@@ -437,17 +460,17 @@ beforeEach(() => {
     new PositiveNumber(1) as never,
   );
 
+  // Each person's address, saying whose it is.
   getJestSpyOn(UserEmailService, "findBy").mockImplementation(
     async (args: unknown) => {
-      const member: Person | undefined = person(
-        (args as { query: JSONObject }).query["userId"],
+      return peopleNamedBy((args as { query: JSONObject }).query["userId"]).map(
+        (member: Person): UserEmail => {
+          const address: UserEmail = new UserEmail();
+          address.userId = member.id;
+          address.email = new Email(member.email);
+          return address;
+        },
       );
-      if (!member) {
-        return [];
-      }
-      const address: UserEmail = new UserEmail();
-      address.email = new Email(member.email);
-      return [address];
     },
   );
 

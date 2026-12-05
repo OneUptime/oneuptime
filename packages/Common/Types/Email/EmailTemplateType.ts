@@ -217,6 +217,13 @@ enum EmailTemplateType {
   ClickhouseCapacityWarning = "ClickhouseCapacityWarning.hbs",
   RedisHealthWarning = "RedisHealthWarning.hbs",
   PostgresHealthWarning = "PostgresHealthWarning.hbs",
+  /*
+   * The server is near one of its limits - Valkey memory, background jobs,
+   * PostgreSQL connections, a global probe's monitors - with the setting
+   * that gives it more room (Workers' EvaluateInstanceCapacity), to its
+   * master admins, on every edition.
+   */
+  InstanceCapacityWarning = "InstanceCapacityWarning.hbs",
   // A backup or a restore of the instance failed (Enterprise, ee/Server/Backup).
   BackupFailed = "BackupFailed.hbs",
   AuditLogExportFailed = "AuditLogExportFailed.hbs",

@@ -34,15 +34,16 @@ import logger from "Common/Server/Utils/Logger";
 import ResponseUtil from "Common/Server/Utils/Response";
 import { LEGACY_SLACK_COMMANDS } from "Common/Server/Utils/Workspace/Slack/SlackCommandParser";
 import WorkspaceCommands from "Common/Server/Utils/Workspace/WorkspaceCommands";
-import { RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY } from "Common/Types/AnalyticsDatabase/RetentionTtl";
+import {
+  RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,
+  retentionTtlRoundedUpToEventDay,
+} from "Common/Types/AnalyticsDatabase/RetentionTtl";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import { getTableColumns } from "Common/Types/Database/TableColumn";
 import Domain from "Common/Types/Domain";
 import NotFoundException from "Common/Types/Exception/NotFoundException";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS } from "Common/Types/Telemetry/TelemetryRetentionConfig";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import MicrosoftTeamsCloudUtil, {
@@ -151,16 +152,25 @@ const SOURCES: Record<string, string> = {
   serviceRoute: "packages/Common/ServiceRoute.ts",
   accountsApiPaths: "packages/App/FeatureSet/Accounts/src/Utils/ApiPaths.ts",
   postgresMigrations: `${COMMON_SERVER}/Infrastructure/Postgres/SchemaMigrations/Index.ts`,
-  postgresDataSource: `${COMMON_SERVER}/Infrastructure/Postgres/DataSourceOptions.ts`,
+  postgresMigrationList: `${COMMON_SERVER}/Infrastructure/Postgres/SchemaMigrationList.ts`,
   chartValues: `${CHART}/values.yaml`,
   chartHelpers: `${CHART}/templates/_helpers.tpl`,
   chartValkeyConfig: `${CHART}/templates/valkey-configmap.yaml`,
+  chartKedaScaledObjects: `${CHART}/templates/keda-scaledobjects.yaml`,
+  kedaGuide: "HelmChart/Docs/Keda.md",
   chartApp: `${CHART}/templates/app.yaml`,
+  chartAppHeadlessService: `${CHART}/templates/app-headless-service.yaml`,
+  chartNginx: `${CHART}/templates/nginx.yaml`,
+  chartIngress: `${CHART}/templates/ingress.yaml`,
   chartProbe: `${CHART}/templates/probe.yaml`,
   chartManifest: `${CHART}/Chart.yaml`,
   cnpgScheduledBackup: `${CHART}/templates/postgresql-cnpg-scheduledbackup.yaml`,
   logModel: "packages/Common/Models/AnalyticsModels/Log.ts",
   metricModel: "packages/Common/Models/AnalyticsModels/Metric.ts",
+  spanModel: "packages/Common/Models/AnalyticsModels/Span.ts",
+  exceptionModel: "packages/Common/Models/AnalyticsModels/ExceptionInstance.ts",
+  profileModel: "packages/Common/Models/AnalyticsModels/Profile.ts",
+  profileSampleModel: "packages/Common/Models/AnalyticsModels/ProfileSample.ts",
   settingsSideMenu: `${DASHBOARD}/Pages/Settings/SideMenu.tsx`,
   settingsRoutes: `${DASHBOARD}/Routes/SettingsRoutes.tsx`,
   telemetrySettings: `${DASHBOARD}/Pages/Settings/TelemetrySettings.tsx`,
@@ -641,6 +651,101 @@ function scriptsOf(key: "rootPackage" | "appPackage"): Record<string, string> {
 
 function yamlOf(key: string): Record<string, unknown> {
   return jsYaml.load(readSource(key)) as Record<string, unknown>;
+}
+
+interface StockResources {
+  requests?: Record<string, unknown>;
+  limits?: Record<string, unknown>;
+}
+
+/*
+ * The requests and limits the chart gives a service whose resources are
+ * empty, with no scale profile: the YAML of oneuptime.stockResources.
+ */
+function chartStockResources(): Record<string, StockResources> {
+  const helpers: string = readSource("chartHelpers");
+  const define: string = '{{- define "oneuptime.stockResources" -}}\n';
+  const start: number = helpers.indexOf(define);
+
+  expect(start).toBeGreaterThan(-1);
+
+  const body: string = helpers.slice(
+    start + define.length,
+    helpers.indexOf("{{- end -}}", start),
+  );
+
+  return jsYaml.load(body) as Record<string, StockResources>;
+}
+
+/*
+ * A named template of the chart's helpers, from its define to the comment or
+ * the define after it: its own {{- end -}} lines cannot tell where it stops.
+ */
+function chartDefine(name: string): string {
+  const helpers: string = readSource("chartHelpers");
+  const start: number = helpers.indexOf(`{{- define "${name}" -}}`);
+
+  expect({ name, defined: start > -1 }).toEqual({ name, defined: true });
+
+  const ends: Array<number> = ["\n{{/*", "\n{{- define "]
+    .map((next: string): number => {
+      return helpers.indexOf(next, start);
+    })
+    .filter((end: number): boolean => {
+      return end > -1;
+    });
+
+  return helpers.slice(start, Math.min(...ends));
+}
+
+/*
+ * What each scale profile sets, as oneuptime.scale.config writes it: a block
+ * of YAML for each profile, after the line that picks it.
+ */
+function chartScaleProfiles(): Record<string, Record<string, unknown>> {
+  const config: string = chartDefine("oneuptime.scale.config");
+  const picks: Array<RegExpMatchArray> = Array.from(
+    config.matchAll(/^\{\{- (?:else )?if eq \$scale "([a-z]+)" \}\}$/gm),
+  );
+  const last: number = config.indexOf("{{- else }}\n{}");
+  const profiles: Record<string, Record<string, unknown>> = {};
+
+  expect(last).toBeGreaterThan(-1);
+
+  picks.forEach((pick: RegExpMatchArray, index: number): void => {
+    const from: number = (pick.index as number) + pick[0].length;
+    const to: number = picks[index + 1]?.index ?? last;
+
+    profiles[pick[1] as string] = jsYaml.load(config.slice(from, to)) as Record<
+      string,
+      unknown
+    >;
+  });
+
+  return profiles;
+}
+
+// A Kubernetes CPU quantity, in cores: "500m" or 2.
+function cpuCores(quantity: unknown): number {
+  const text: string = String(quantity);
+
+  return text.endsWith("m") ? Number(text.slice(0, -1)) / 1000 : Number(text);
+}
+
+const BINARY_MEMORY_QUANTITY: RegExp = /^(\d+)(Mi|Gi)$/;
+
+// A Kubernetes memory quantity in binary units, in MiB: "512Mi" or "4Gi".
+function mebibytes(quantity: unknown): number {
+  const match: RegExpMatchArray | null = BINARY_MEMORY_QUANTITY.exec(
+    String(quantity),
+  );
+
+  expect({ quantity, binary: Boolean(match) }).toEqual({
+    quantity,
+    binary: true,
+  });
+
+  return Number(match![1]) * (match![2] === "Gi" ? 1024 : 1);
 }
 
 type ComposeService = Record<string, unknown>;
@@ -1269,8 +1374,9 @@ describe("Local Development, against the scripts it runs", () => {
       "bash ./Scripts/Postgres/CheckSchemaDrift.sh",
     );
     expect(readSource("postgresMigrations")).toContain("export default [");
-    expect(readSource("postgresDataSource")).toContain(
-      'import Migrations from "./SchemaMigrations/Index";',
+    // What the migrate Job applies: Index.ts's list (SchemaMigrationList, #12145).
+    expect(readSource("postgresMigrationList")).toContain(
+      'await import("./SchemaMigrations/Index")',
     );
     expect(page).toContain(
       "Register the new file in `packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts`: it does not run until it is listed there.",
@@ -1462,7 +1568,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(page).toContain("(`probe-1` runs by default)");
   });
 
-  it("PostgreSQL and ClickHouse keep their data in the volumes the page names, and Valkey keeps nothing on disk", () => {
+  it("PostgreSQL and ClickHouse keep their data in the volumes the page names, and Valkey writes to its own only with VALKEY_APPEND_ONLY=yes", () => {
     const base: Record<string, ComposeService> = composeServices("baseCompose");
     const command: string = base["valkey"]?.["command"] as string;
 
@@ -1472,16 +1578,33 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(base["clickhouse"]?.["volumes"]).toContain(
       "clickhouse:/var/lib/clickhouse/",
     );
-    expect(base["valkey"]?.["volumes"]).toBeUndefined();
+
+    /*
+     * The append-only file goes to /data, the valkey volume, and only with
+     * VALKEY_APPEND_ONLY=yes: unset, compose and config.example.env both say
+     * no. RDB snapshots stay off either way. It holds what is queued: the
+     * jobs waiting to run and the telemetry already accepted.
+     */
+    expect(base["valkey"]?.["volumes"]).toEqual(["valkey:/data"]);
     expect(command).toContain('--save ""');
-    expect(command).toContain("--appendonly no");
+    expect(command).toContain('--appendonly "$${VALKEY_APPEND_ONLY:-no}"');
+    expect(command).toContain("--dir /data");
+    expect(valueAt(base, "valkey.environment.VALKEY_APPEND_ONLY")).toBe(
+      "${VALKEY_APPEND_ONLY:-no}",
+    );
+    expect(configExample().get("VALKEY_APPEND_ONLY")).toBe("no");
+    expect(readSource("configExample")).toContain(
+      "# yes keeps what Valkey holds across a restart of it, a reboot or an update:\n# the jobs waiting to run and the telemetry already accepted,",
+    );
     expect(
       Object.keys(yamlOf("compose")["volumes"] as Record<string, unknown>),
-    ).toEqual(expect.arrayContaining(["postgres", "clickhouse"]));
+    ).toEqual(expect.arrayContaining(["postgres", "clickhouse", "valkey"]));
 
     expect(page).toContain("Stored in the `postgres` volume.");
     expect(page).toContain("Stored in the `clickhouse` volume.");
-    expect(page).toContain("Cache and queues. It keeps nothing on disk.");
+    expect(page).toContain(
+      "Cache and queues. It keeps nothing on disk unless you set `VALKEY_APPEND_ONLY=yes`, which keeps queued jobs and accepted telemetry in the `valkey` volume across a restart.",
+    );
     expect(page).toContain(
       "Your data stays in the `oneuptime_postgres` and `oneuptime_clickhouse` volumes",
     );
@@ -2266,23 +2389,67 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
   const page: string = english(SIZING);
   const values: Record<string, unknown> = yamlOf("chartValues");
 
-  it("the services the chart runs by default set no resources but Valkey, and PostgreSQL and ClickHouse get 25 Gi", () => {
-    const runByDefault: Array<[string, string]> = [
-      ["app", "app.resources"],
-      ["nginx", "nginx.resources"],
-      ["globalRunner", "globalRunner.resources"],
-      ["probes.one", "probes.one.resources"],
-      ["postgresql", "postgresql.primary.resources"],
-      ["clickhouse", "clickhouse.resources"],
+  /*
+   * A service whose resources are empty, with no scale profile, gets the
+   * requests and the memory limit of the chart's oneuptime.stockResources
+   * (#12133). values.yaml keeps them empty, so that anything set there
+   * replaces them whole.
+   */
+  it("the services the chart runs by default request little CPU and memory, the Node.js ones get the memory limits the page states, and PostgreSQL and ClickHouse get no limit and 25 Gi", () => {
+    const stock: Record<string, StockResources> = chartStockResources();
+    const runByDefault: Array<[string, string, string]> = [
+      ["app", "app.resources", "app"],
+      ["nginx", "nginx.resources", "nginx"],
+      ["globalRunner", "globalRunner.resources", "globalRunner"],
+      ["probes.one", "probes.one.resources", "probe"],
+      ["postgresql", "postgresql.primary.resources", "postgresql"],
+      ["clickhouse", "clickhouse.resources", "clickhouse"],
     ];
 
-    for (const [service, resources] of runByDefault) {
+    expect(readSource("chartHelpers")).toContain(
+      'include "oneuptime.stockResources" . | fromYaml',
+    );
+
+    for (const [service, resources, stockKey] of runByDefault) {
       expect({
         service,
         enabled: valueAt(values, `${service}.enabled`),
         noResources: isEmptySetting(valueAt(values, resources)),
-      }).toEqual({ service, enabled: true, noResources: true });
+        requested: Object.keys(stock[stockKey]?.requests || {}).sort(),
+      }).toEqual({
+        service,
+        enabled: true,
+        noResources: true,
+        requested: ["cpu", "memory"],
+      });
     }
+
+    // The memory limits the compute paragraph states, and no CPU limit.
+    const limits: Record<string, string> = {
+      app: "4Gi",
+      probe: "4Gi",
+      worker: "3Gi",
+      telemetryWriter: "3Gi",
+      nginx: "2Gi",
+    };
+
+    for (const [key, limit] of Object.entries(limits)) {
+      expect({ key, limit: stock[key]?.limits?.["memory"] }).toEqual({
+        key,
+        limit,
+      });
+    }
+
+    for (const [key, resources] of Object.entries(stock)) {
+      expect({ key, cpuLimit: resources.limits?.["cpu"] }).toEqual({
+        key,
+        cpuLimit: undefined,
+      });
+    }
+
+    // The databases: requests, and no limit to stop them on upgrade.
+    expect(stock["postgresql"]?.limits).toBeUndefined();
+    expect(stock["clickhouse"]?.limits).toBeUndefined();
 
     /*
      * Valkey ships its resources since #11421: a limit its maxmemory is
@@ -2293,10 +2460,45 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
       false,
     );
 
+    /*
+     * About 2 CPUs and 4 GiB in all: what runs by default, Valkey and the
+     * migration Job included.
+     */
+    const requested: Array<Record<string, unknown>> = [
+      ...runByDefault.map(([, , stockKey]: [string, string, string]) => {
+        return stock[stockKey]?.requests || {};
+      }),
+      stock["migrate"]?.requests || {},
+      valueAt(values, "valkey.master.resources.requests") as Record<
+        string,
+        unknown
+      >,
+    ];
+    const cores: number = requested.reduce(
+      (total: number, requests: Record<string, unknown>): number => {
+        return total + cpuCores(requests["cpu"]);
+      },
+      0,
+    );
+    const gibibytes: number = requested.reduce(
+      (total: number, requests: Record<string, unknown>): number => {
+        return total + mebibytes(requests["memory"]) / 1024;
+      },
+      0,
+    );
+
+    expect(cores).toBeGreaterThanOrEqual(1.75);
+    expect(cores).toBeLessThanOrEqual(2.25);
+    expect(gibibytes).toBeGreaterThanOrEqual(3.5);
+    expect(gibibytes).toBeLessThanOrEqual(4.5);
+
     expect(valueAt(values, "postgresql.primary.persistence.size")).toBe("25Gi");
     expect(valueAt(values, "clickhouse.persistence.size")).toBe("25Gi");
     expect(page).toContain(
-      "Except for Valkey, the services it runs by default set **no CPU or memory requests or limits**, and PostgreSQL and ClickHouse get small **25 Gi** volumes",
+      "Without a `scale` profile, the services it runs request **little CPU and memory**, about 2 CPUs and 4 GiB in all, and PostgreSQL and ClickHouse get no memory limit and small **25 Gi** volumes",
+    );
+    expect(page).toContain(
+      "Until you set their `resources`, each runs with **small requests and a memory limit**: 4 Gi for the app and each probe, 3 Gi for the workers and the telemetry writer, and 2 Gi for the ingress gateway, with no CPU limit. Anything you set in a workload's `resources` replaces all of these",
     );
   });
 
@@ -2439,7 +2641,74 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     );
   });
 
-  it("the chart bundles KEDA, and each service that scales on its queue has its own switch", () => {
+  /*
+   * valkey.queue (#12628): the queues and the payloads their jobs read, in a
+   * Valkey of their own that the cache Valkey's templates render with
+   * persistence on, as <release>-valkey-queue.
+   */
+  it("a new install from scale medium up runs a second Valkey for the queues, on a volume, with the cache's resources unless it has its own", () => {
+    const profiles: Record<
+      string,
+      Record<string, unknown>
+    > = chartScaleProfiles();
+
+    expect(Object.keys(profiles)).toEqual([
+      "small",
+      "medium",
+      "large",
+      "petabyte",
+    ]);
+    expect(
+      Object.keys(profiles).map((name: string): [string, unknown] => {
+        return [name, profiles[name]?.["queueValkey"]];
+      }),
+    ).toEqual([
+      ["small", false],
+      ["medium", true],
+      ["large", true],
+      ["petabyte", true],
+    ]);
+
+    // Unset, the profile decides: for a new install, or one that runs it already.
+    const queueValkey: string = chartDefine("oneuptime.valkeyQueue");
+
+    expect(valueAt(values, "valkey.queue.enabled")).toBeNull();
+    expect(queueValkey).toContain("{{- if $cfg.queueValkey -}}");
+    expect(queueValkey).toContain(
+      '{{- if or .Release.IsInstall (lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-valkey-queue" .Release.Name)) -}}',
+    );
+
+    // Persistence on: an append-only file on the volume mounted at /data.
+    const valkeyConf: string = readSource("chartValkeyConfig");
+    const withPersistence: string =
+      valkeyConf
+        .split("{{- if (($valkey.master).persistence).enabled }}")[1]
+        ?.split("{{- else }}")[0] || "";
+
+    expect(valueAt(values, "valkey.queue.master.persistence.enabled")).toBe(
+      true,
+    );
+    expect(withPersistence).toMatch(/^\s*appendonly yes$/m);
+    expect(withPersistence).toMatch(/^\s*dir \/data$/m);
+    expect(valkeyConf).toContain(
+      '"ValkeyBase" (printf "%s-valkey-queue" .Release.Name)',
+    );
+
+    // The cache Valkey's settings, its resources among them, under its own.
+    expect(valueAt(values, "valkey.queue.master.resources")).toBeUndefined();
+    expect(queueValkey).toContain(
+      '{{- $base := omit (deepCopy $valkey) "queue" "enabled" "maxmemory" "maxmemoryPercentOfMemoryLimit" "legacyServiceAlias" "auth" "commonConfiguration" -}}',
+    );
+    expect(queueValkey).toContain(
+      "{{- $merged := mergeOverwrite $base $queue -}}",
+    );
+
+    expect(page).toContain(
+      "With a `scale` profile of `medium` or larger, a new install also runs a second Valkey just for the queues (`valkey.queue`), kept on a volume so that a restart keeps the queued work. It gets the same resources as the cache unless you set its own, and `valkey.queue.enabled` decides whether it runs.",
+    );
+  });
+
+  it("the chart bundles KEDA, each service has its own switch, and under a scale profile keda.enabled alone puts its queue-driven tiers on KEDA", () => {
     const dependencies: Array<{ name: string; condition?: string }> = (
       yamlOf("chartManifest") as {
         dependencies: Array<{ name: string; condition?: string }>;
@@ -2453,20 +2722,109 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     expect(keda?.condition).toContain("keda.enabled");
     expect(valueAt(values, "keda.enabled")).toBe(false);
 
-    for (const service of ["app", "worker", "probes.one", "globalRunner"]) {
+    // These scale on KEDA only once their own switch is on as well.
+    for (const service of ["app", "probes.one", "globalRunner"]) {
       expect({
         service,
         keda: valueAt(values, `${service}.keda.enabled`),
       }).toEqual({ service, keda: false });
     }
 
+    /*
+     * These ship unset (#12628): their own true or false decides, and left
+     * unset, oneuptime.keda.tierEnabled puts them on KEDA under a scale
+     * profile once keda.enabled is on. Their ScaledObjects all ask it.
+     */
+    const tierEnabled: string = chartDefine("oneuptime.keda.tierEnabled");
+    const scaledObjects: string = readSource("chartKedaScaledObjects");
+
+    for (const service of ["worker", "telemetryWriter", "ingest"]) {
+      expect({
+        service,
+        keda: valueAt(values, `${service}.keda.enabled`),
+      }).toEqual({ service, keda: null });
+      expect(scaledObjects).toContain(
+        `(include "oneuptime.keda.tierEnabled" (dict "Values" .Values "Tier" "${service}"))`,
+      );
+    }
+
+    expect(tierEnabled).toContain(
+      '{{- if not (or (kindIs "invalid" $flag) (eq (toString $flag) "")) -}}\n{{- if $flag -}}true{{- end -}}\n{{- else if $V.keda.enabled -}}',
+    );
+    expect(tierEnabled).toContain(
+      '{{- if and $scale (has .Tier (list "worker" "telemetryWriter" "ingest")) -}}true{{- end -}}',
+    );
+
+    /*
+     * One install brings KEDA and the ScaledObjects together: where the API
+     * server does not serve KEDA's kinds yet, a post-install Job applies the
+     * ScaledObjects once the KEDA that install brought serves them.
+     */
+    expect(scaledObjects).toContain(
+      '{{- if eq (include "oneuptime.keda.applyAfterInstall" .) "true" }}\n{{- include "oneuptime.applyWhenServedJob"',
+    );
+    expect(chartDefine("oneuptime.keda.applyAfterInstall")).toContain(
+      '(not (.Capabilities.APIVersions.Has "keda.sh/v1alpha1"))',
+    );
+    expect(readSource("kedaGuide")).toContain(
+      "#### First install with the bundled operator: one pass",
+    );
+
     expect(valueAt(values, "autoscaling.enabled")).toBe(false);
-    expect(sourceExists("HelmChart/Docs/Keda.md")).toBe(true);
     expect(page).toContain(
       "Turn on `keda.enabled` together with each service's own `keda.enabled` (`app.keda.enabled`, for example).",
     );
     expect(page).toContain(
-      "https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md",
+      "With a `scale` profile, `keda.enabled` alone is enough for the workers, the telemetry writer and the ingest tier the profile runs: their own `keda.enabled` ships unset, and `false` keeps one off KEDA.",
+    );
+    expect(page).toContain(
+      "On a cluster that has no KEDA yet, the same install brings it: see the chart's [KEDA guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md).",
+    );
+    expect(page).not.toContain("extra pass");
+  });
+
+  /*
+   * A page's live updates over HTTP long-polling, with more than one app pod
+   * (#12595): engine.io answers them only on the pod that holds the page's
+   * session. The gateway's /realtime pool keeps them on one by the cookie its
+   * answers set, and reaches each pod by the headless Service the chart hands
+   * it. That pool is one of the gateway's pools to the app, on unless
+   * nginx.upstreamKeepalive.enabled is false. With nginx.enabled false, the
+   * chart's Ingress sends requests to the app Service itself.
+   */
+  it("the gateway keeps a long-polling page on one app pod by the cookie the page names, through the pools the chart turns on", () => {
+    const ingressConfig: string = readSource("ingressConfig");
+
+    expect(ingressConfig).toContain("upstream backend_app_realtime {");
+    expect(ingressConfig).toContain(
+      "    sticky cookie oneuptime_realtime_route path=/realtime httponly samesite=lax;\n",
+    );
+    expect(ingressConfig).toContain(
+      "proxy_pass ${BACKEND_APP_REALTIME_TARGET};",
+    );
+    expect(readSource("ingressTemplates")).toContain(
+      'export BACKEND_APP_REALTIME_TARGET="http://\\$realtime_backend"',
+    );
+
+    expect(valueAt(values, "nginx.upstreamKeepalive.enabled")).toBe(true);
+    expect(readSource("chartNginx")).toContain(
+      "- name: SERVER_APP_REALTIME_HOSTNAME\n              value: {{ $.Release.Name }}-app-headless.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}\n",
+    );
+    expect(readSource("chartAppHeadlessService")).toContain(
+      "  clusterIP: None\n",
+    );
+    expect(readSource("chartIngress")).toContain(
+      '{{- $defaultServiceName := ternary (printf "%s-nginx" .Release.Name) (printf "%s-app" .Release.Name) .Values.nginx.enabled }}',
+    );
+
+    expect(page).toContain(
+      "its answer to the first sets the `oneuptime_realtime_route` cookie, which names the app pod that answered, and the page's later requests go to that pod for as long as it runs.",
+    );
+    expect(page).toContain(
+      "It does so through its connection pools to the app: with `nginx.upstreamKeepalive.enabled: false`, it sends each request to any app pod, and long-polling works with one app replica only.",
+    );
+    expect(page).toContain(
+      "If your own ingress controller sends requests to the app in the gateway's place (`nginx.enabled: false`), give `/realtime` cookie affinity there.",
     );
   });
 
@@ -2574,27 +2932,48 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     );
   });
 
-  it("logs and metrics expire at the first midnight after their retention ends", () => {
+  it("logs, metrics, traces, exceptions and profiles expire at the first midnight after their retention ends", () => {
     expect(RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY).toMatch(
       /^toStartOfDay\(retentionDate/,
     );
     expect(RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY).toMatch(
       /\+ INTERVAL 1 DAY DELETE$/,
     );
+    expect(retentionTtlRoundedUpToEventDay("startTime")).toMatch(
+      /^toStartOfDay\(retentionDate.*\+ INTERVAL 1 DAY DELETE$/,
+    );
 
-    for (const model of ["logModel", "metricModel"]) {
+    const roundedTtls: Record<string, string> = {
+      logModel: "ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY",
+      metricModel: "ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY",
+      exceptionModel: "ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY",
+      profileSampleModel:
+        "ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY",
+      spanModel: 'ttlExpression: retentionTtlRoundedUpToEventDay("startTime")',
+      profileModel:
+        'ttlExpression: retentionTtlRoundedUpToEventDay("startTime")',
+    };
+
+    for (const [model, ttl] of Object.entries(roundedTtls)) {
       expect({
         model,
-        roundedUp: readSource(model).includes(
-          "ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY",
+        roundedUp: readSource(model).includes(ttl),
+        // A day's rows of one retention go together, not with the longest.
+        dropsOnlyWholeParts: readSource(model).includes(
+          '"ttl_only_drop_parts = 1',
         ),
-      }).toEqual({ model, roundedUp: true });
+      }).toEqual({ model, roundedUp: true, dropsOnlyWholeParts: false });
     }
 
     expect(page).toContain(
-      "Logs and metrics are deleted a day at a time, at the first midnight (ClickHouse server time) after their retention ends",
+      "Logs, metrics, traces, exceptions and profiles are deleted a day at a time, at the first midnight (ClickHouse server time) after their retention ends",
     );
-    expect(page).toContain("size logs and metrics for **retention days + 1**");
+    expect(page).toContain(
+      "Each retention goes on its own: errors kept for 90 days do not keep the rest of their day's traces on disk.",
+    );
+    expect(page).toContain(
+      "size logs, metrics, traces, exceptions and profiles for **retention days + 1**",
+    );
   });
 
   it("the Docker Compose sizing the page quotes is the Docker Compose page's recommendation", () => {
@@ -5007,6 +5386,7 @@ describe("GitHub Integration, against the server and Code Repositories", () => {
       });
 
     expect(known).toEqual([
+      "check_suite",
       "installation",
       "installation_repositories",
       "issue_comment",
@@ -5016,6 +5396,7 @@ describe("GitHub Integration, against the server and Code Repositories", () => {
       "pull_request_review_comment",
     ]);
     expect(interactive).toEqual([
+      "Check suite",
       "Issue comment",
       "Issues",
       "Pull request",

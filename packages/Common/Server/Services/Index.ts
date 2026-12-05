@@ -216,6 +216,13 @@ import RunbookLabelRuleService from "./RunbookLabelRuleService";
 import RunbookVariableService from "./RunbookVariableService";
 import AIInsightService from "./AIInsightService";
 import AIRunRecordingService from "./AIRunRecordingService";
+/*
+ * OneUptime AI's history, purged by age (#12205): the runs before the chats,
+ * so a chat's runs - with their steps - go a batch at a time first, and the
+ * chat, with only its messages, after them.
+ */
+import AIRunService from "./AIRunService";
+import AIConversationService from "./AIConversationService";
 
 // Monitors
 import MonitorService from "./MonitorService";
@@ -264,6 +271,8 @@ import ProjectOnCallCalendarFeedService from "./ProjectOnCallCalendarFeedService
 // The team's calendar link for scheduled maintenance
 import ScheduledMaintenanceCalendarFeedService from "./ScheduledMaintenanceCalendarFeedService";
 import ScheduledMaintenanceExternalCalendarService from "./ScheduledMaintenanceExternalCalendarService";
+import HolidayCalendarService from "./HolidayCalendarService";
+import HolidayService from "./HolidayService";
 import ScheduledMaintenanceExternalCalendarEventService from "./ScheduledMaintenanceExternalCalendarEventService";
 import UserOnCallShiftReminderService from "./UserOnCallShiftReminderService";
 import UserOnCallShiftReminderLogService from "./UserOnCallShiftReminderLogService";
@@ -282,6 +291,7 @@ import ProjectService from "./ProjectService";
 import ProjectUserProfileService from "./ProjectUserProfileService";
 import ProfileService from "./ProfileService";
 import ProfileSampleService from "./ProfileSampleService";
+import ProfileStackService from "./ProfileStackService";
 import RumSessionService from "./RumSessionService";
 import RumApplicationLabelRuleService from "./RumApplicationLabelRuleService";
 import RumApplicationOwnerRuleService from "./RumApplicationOwnerRuleService";
@@ -413,6 +423,7 @@ import WorkflowVersionService from "./WorkflowVersionService";
 import AnalyticsBaseModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import TelemetryExceptionService from "./TelemetryExceptionService";
 import TelemetrySourceMapService from "./TelemetrySourceMapService";
+import TelemetrySourceMapContentService from "./TelemetrySourceMapContentService";
 import TelemetryDsymService from "./TelemetryDsymService";
 import InventoryItemService from "./InventoryItemService";
 import InventoryItemCustomFieldService from "./InventoryItemCustomFieldService";
@@ -922,6 +933,8 @@ const services: Array<BaseService> = [
   RunbookVariableService,
   AIInsightService,
   AIRunRecordingService,
+  AIRunService,
+  AIConversationService,
   MonitorFeedService,
   KubernetesClusterFeedService,
   DockerHostFeedService,
@@ -1079,6 +1092,8 @@ const services: Array<BaseService> = [
   ScheduledMaintenanceCalendarFeedService,
   ScheduledMaintenanceExternalCalendarService,
   ScheduledMaintenanceExternalCalendarEventService,
+  HolidayCalendarService,
+  HolidayService,
   UserOnCallShiftReminderService,
   UserOnCallShiftReminderLogService,
   OnCallDutyPolicyScheduleLayerService,
@@ -1096,6 +1111,7 @@ const services: Array<BaseService> = [
 
   TelemetryExceptionService,
   TelemetrySourceMapService,
+  TelemetrySourceMapContentService,
   TelemetryDsymService,
   InventoryItemService,
   InventoryItemCustomFieldService,
@@ -1410,6 +1426,13 @@ export const AnalyticsServices: Array<
   NetworkTrafficUsageService,
   ProfileService,
   ProfileSampleService,
+  /*
+   * Each profile stack's frames, stored once a project (#12234). Here so
+   * boot creates its table, and the telemetry-writer tier can write it: the
+   * model is kept out of the AnalyticsModels registry, and only the profile
+   * reads read it.
+   */
+  ProfileStackService,
   /*
    * Session replay. THIS is the array boot-time createTables() iterates —
    * omitting it here means the tables are silently never created, however

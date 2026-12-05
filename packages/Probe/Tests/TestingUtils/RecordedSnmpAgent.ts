@@ -379,21 +379,35 @@ export default class RecordedSnmpAgent {
   }
 
   /*
-   * Every record under one provider at 1.3.6.1, read-only: GET answers an
-   * instance with its value, GETNEXT and GETBULK walk the instances in OID
-   * order, as an agent does.
+   * Every record under a read-only provider at its root - 1.3.6.1, and
+   * iso.std's 1.0.8802 for LLDP-MIB, which a switch's recording has too:
+   * GET answers an instance with its value, GETNEXT and GETBULK walk the
+   * instances in OID order, as an agent does.
    */
   private load(mib: AgentMib, text: string): void {
-    mib.registerProvider({
-      name: "recording",
-      type: snmp.MibProviderType.Scalar,
-      oid: "1.3.6.1",
-      scalarType: snmp.ObjectType.Integer,
-      maxAccess: snmp.MaxAccess["read-only"],
-    });
-    mib.addProviderToNode(mib.getProvider("recording"));
+    const values: Array<RecordedValue> = parseRecording(text);
+    const roots: Set<string> = new Set<string>(["1.3.6.1"]);
 
-    for (const value of parseRecording(text)) {
+    for (const value of values) {
+      if (!value.oid.startsWith("1.3.6.1.")) {
+        roots.add(value.oid.split(".").slice(0, 3).join("."));
+      }
+    }
+
+    for (const root of roots) {
+      const name: string = `recording ${root}`;
+
+      mib.registerProvider({
+        name: name,
+        type: snmp.MibProviderType.Scalar,
+        oid: root,
+        scalarType: snmp.ObjectType.Integer,
+        maxAccess: snmp.MaxAccess["read-only"],
+      });
+      mib.addProviderToNode(mib.getProvider(name));
+    }
+
+    for (const value of values) {
       const node: MibNode = mib.addNodesForOid(value.oid);
       node.valueType = value.type;
 

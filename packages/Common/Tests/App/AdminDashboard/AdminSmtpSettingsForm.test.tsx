@@ -393,12 +393,17 @@ async function waitForField(
 
 /*
  * Save Changes is on the last step only. Every step of the edit dialog is
- * filled in already, so its step list opens the last one directly.
+ * filled in already, so its step list opens the last one directly - once
+ * the form has read what it edits and draws its steps: until then the
+ * dialog shows that it is loading.
  */
 async function openLastStep(dialog: HTMLElement): Promise<void> {
-  const steps: Array<HTMLElement> = within(
-    within(dialog).getByRole("navigation", { name: "Progress" }),
-  ).getAllByRole("listitem");
+  const progress: HTMLElement = await within(dialog).findByRole(
+    "navigation",
+    { name: "Progress" },
+    { timeout: WAIT_FOR_TIMEOUT },
+  );
+  const steps: Array<HTMLElement> = within(progress).getAllByRole("listitem");
   const last: HTMLElement = steps[steps.length - 1] as HTMLElement;
 
   if (!last.querySelector('[aria-current="step"]')) {

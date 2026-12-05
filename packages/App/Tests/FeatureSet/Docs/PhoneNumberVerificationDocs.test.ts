@@ -103,9 +103,13 @@ describe("the self-hosted Twilio guide explains how phone numbers are verified",
     },
   );
 
-  // The fourth: the SMS with the code is in the person's language (#11548).
+  /*
+   * The fourth: the SMS with the code is in the person's language (#11548).
+   * The fifth: a master admin can let a page reach a number an admin added
+   * before it is verified (#11265, #12627).
+   */
   it.each(LANGUAGES)(
-    "%s: is four paragraphs, and names Twilio and SMS in each language",
+    "%s: is five paragraphs, and names Twilio and SMS in each language",
     (language: string) => {
       const paragraphs: Array<string> = sectionOf(language)
         .split("\n")
@@ -114,7 +118,7 @@ describe("the self-hosted Twilio guide explains how phone numbers are verified",
         .trim()
         .split(/\n\s*\n/);
 
-      expect(paragraphs).toHaveLength(4);
+      expect(paragraphs).toHaveLength(5);
       expect(sectionOf(language)).toContain("Twilio");
     },
   );
@@ -157,6 +161,91 @@ describe("what the English section claims, held to the code", () => {
     );
     expect(section).toContain(
       "Verifying by call does not verify SMS, because a number that takes calls, such as a landline, cannot always receive texts.",
+    );
+  });
+
+  /*
+   * The self-hosted switch that lets a page reach an SMS or call number a
+   * Project Owner or Project Admin added before its owner verifies it
+   * (#11265), as How to Reach Me offers such a number (#12627): where it
+   * is, that no code is sent then, that it starts off, and that Cloud has
+   * none.
+   */
+  it("a master admin can let a page reach a number an admin added before it is verified, on a self-hosted server only", () => {
+    const flat: (relative: string) => string = (relative: string): string => {
+      return fs
+        .readFileSync(path.join(REPO_ROOT, relative), "utf8")
+        .replace(/\s+/g, " ");
+    };
+    const callSms: string =
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/CallSMS/";
+    const card: string = flat(`${callSms}UnverifiedAdminPhonePolicyCard.tsx`);
+    const settingsPage: string = flat(`${callSms}Index.tsx`);
+    const globalConfig: string = flat(
+      "Common/Models/DatabaseModels/GlobalConfig.ts",
+    );
+    const column: string = globalConfig.slice(
+      globalConfig.indexOf("Self-hosted opt-in (issue #11265)"),
+      globalConfig.indexOf("public allowUnverifiedAdminPhoneNotifications"),
+    );
+
+    expect(section).toContain(
+      "A master admin can let a page reach an SMS or call number that a **Project Owner** or **Project Admin** added for a teammate, before its owner verifies it: turn on **Allow paging admin-added phone numbers before verification** in the **Admin-Added Phone Verification** card under **More settings** in **Admin Dashboard > Settings > Call and SMS**.",
+    );
+    expect(section).toContain(
+      "No code is then sent when such a number is added, and it can go on a step of the person's How to Reach Me without waiting, marked unverified until they verify it: see [Rules for a teammate](/docs/notifications/on-call-rules#rules-for-a-teammate).",
+    );
+    expect(section).toContain(
+      "The switch starts off, and while it is off a page reaches a number only once its owner has verified it. OneUptime Cloud does not offer it.",
+    );
+
+    // The card and its switch, folded under More settings on Call and SMS.
+    expect(card).toContain(
+      'cardTitle: translationKey("Admin-Added Phone Verification"),',
+    );
+    expect(card).toContain(
+      'switchTitle: translationKey( "Allow paging admin-added phone numbers before verification", ),',
+    );
+    expect(card).toContain('column="allowUnverifiedAdminPhoneNotifications"');
+    expect(settingsPage).toContain(
+      '{!BILLING_ENABLED ? ( <AdvancedPageSection dataTestId="call-sms-more-settings"',
+    );
+    expect(
+      settingsPage.indexOf("<UnverifiedAdminPhonePolicyCard"),
+    ).toBeGreaterThan(settingsPage.indexOf("<AdvancedPageSection"));
+
+    // Off until a master admin turns it on.
+    expect(column).toContain("defaultValue: false,");
+    expect(column).toContain("default: false,");
+
+    // Not on OneUptime Cloud: no card, and the switch reads off.
+    expect(card).toContain("if (isBillingEnabled) { return <></>; }");
+    expect(flat("Common/Server/Services/GlobalConfigService.ts")).toContain(
+      "public async getAllowUnverifiedAdminPhoneNotifications( isBillingEnabled: boolean = IsBillingEnabled, ): Promise<boolean> { if (isBillingEnabled) { return false; }",
+    );
+
+    // No code when such a number is added, with the switch on.
+    for (const service of ["UserSmsService", "UserCallService"]) {
+      expect(flat(`Common/Server/Services/${service}.ts`)).toContain(
+        "const skipMandatoryVerificationCode: boolean = Boolean(createdItem.isAddedByAdmin) && (await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications()); if (!skipMandatoryVerificationCode) {",
+      );
+    }
+
+    // Who adds one: a Project Owner or Project Admin, for someone else.
+    const adminApi: string = flat(
+      "Common/Server/API/UserNotificationMethodAdminAPI.ts",
+    );
+    const manage: string = adminApi.slice(
+      adminApi.indexOf("const MANAGE_PERMISSIONS"),
+      adminApi.indexOf("];", adminApi.indexOf("const MANAGE_PERMISSIONS")),
+    );
+
+    expect(manage).toContain("Permission.ProjectOwner");
+    expect(manage).toContain("Permission.ProjectAdmin");
+    expect(
+      flat("Common/Server/Services/UserNotificationMethodAdminService.ts"),
+    ).toContain(
+      "model.isAddedByAdmin = !data.actorUserId || data.actorUserId.toString() !== data.userId.toString();",
     );
   });
 

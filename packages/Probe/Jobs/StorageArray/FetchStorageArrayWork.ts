@@ -4,6 +4,10 @@ import {
   PROBE_INGEST_URL,
 } from "../../Config";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeUploadBody, {
+  ProbeUpload,
+  ProbeUploadCompression,
+} from "../../Utils/ProbeUploadBody";
 import ProbeCronJitter, {
   PROBE_CRON_JITTER_10S_MAX_MS,
 } from "../../Utils/ProbeCronJitter";
@@ -30,9 +34,8 @@ import {
 import API from "Common/Utils/API";
 import { EVERY_TEN_SECONDS } from "Common/Utils/CronTime";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
-import BasicCron from "Common/Server/Utils/BasicCron";
+import BasicCron, { runBasicCronJobNow } from "Common/Server/Utils/BasicCron";
 import logger from "Common/Server/Utils/Logger";
-import zlib from "zlib";
 
 /*
  * The probe's half of collecting storage arrays from their management
@@ -181,25 +184,20 @@ export async function postStorageArrayCollectionReport(
   );
 
   try {
-    const body: Buffer = zlib.gzipSync(
-      Buffer.from(
-        JSON.stringify({
-          ...ProbeAPIRequest.getDefaultRequestBody(),
-          ...(report as unknown as JSONObject),
-        }),
-      ),
+    const upload: ProbeUpload = await ProbeUploadBody.encode(
+      {
+        ...ProbeAPIRequest.getDefaultRequestBody(),
+        ...(report as unknown as JSONObject),
+      },
+      ProbeUploadCompression.Always,
     );
 
     const result: HTTPResponse<JSONObject> | HTTPErrorResponse =
       await API.fetch<JSONObject>({
         method: HTTPMethod.POST,
         url: url,
-        data: body as unknown as JSONObject,
-        headers: {
-          "Content-Type": "application/json",
-          "Content-Encoding": "gzip",
-          ...ProbeAPIRequest.getProbeKeyHeaders(),
-        },
+        data: upload.data,
+        headers: upload.headers,
         options: {
           ...ProbeAPIRequest.getDefaultRequestOptions(url, {
             timeout: Math.max(
@@ -458,6 +456,17 @@ const InitJob: VoidFunction = (): void => {
       }
     },
   });
+
+  /*
+   * Run at once, not at the next tick, when the pending-work hints turn to
+   * "work" - a connection test, or a storage array added (#12300).
+   */
+  ProbePendingWorkGate.setWaker(
+    ProbePendingWorkFeature.StorageArray,
+    (): void => {
+      runBasicCronJobNow("Probe:StorageArrayWork").catch(() => {});
+    },
+  );
 };
 
 export default InitJob;

@@ -15,11 +15,12 @@ import path from "path";
  * A MIGRATION THAT CHANGES PERMISSION ROWS MAKES EVERY SERVER READ MEMBERS'
  * PERMISSION SETS AGAIN (#8373).
  *
- * A member's set in a project is cached in Redis for up to 30 days, and a
- * schema migration deletes rows straight from Postgres: nothing used to
- * rebuild the sets of the teams it changed, so a member whose team held a
- * row it took away kept it in their cached set - until a change to one of
- * their teams, their memberships or a sign-in, or for 30 days.
+ * A member's set in a project was cached in Redis for up to 30 days (a day
+ * since #12180), and a schema migration deletes rows straight from
+ * Postgres: nothing used to rebuild the sets of the teams it changed, so a
+ * member whose team held a row it took away kept it in their cached set -
+ * until a change to one of their teams, their memberships or a sign-in, or
+ * for 30 days.
  *
  * Every set is now cached with the version of the permission rows it was
  * built from (PERMISSION_ROWS_VERSION, the number of the newest migration in

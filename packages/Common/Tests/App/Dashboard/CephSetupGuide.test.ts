@@ -23,6 +23,10 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Ceph/Utils/DocumentationMarkdown";
 import { INSTALL_SCRIPT_READ_FIRST_NOTE } from "../../../../App/FeatureSet/Dashboard/src/Components/SetupGuide/AgentInstallCommands";
 import {
+  CEPH_AGENT_COLLECTOR_VERSION,
+  CEPH_AGENT_VERSION,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
+import {
   InstallScriptEntry,
   InstallScriptName,
   getInstallScriptEntry,
@@ -1157,21 +1161,22 @@ describe("drift guards against agents/CephAgent", () => {
   });
 
   /*
-   * The agent reports the collector it pins (oneuptime.agent.version): the
-   * compose file must run exactly that collector, never :latest, which
-   * would make the reported version a guess.
+   * The agent reports the version of its files (oneuptime.agent.version):
+   * the collector it pins, its last number raised each time the files
+   * change on that collector (AgentFilesVersion.test.ts) - 0.165.1 on
+   * collector 0.165.0, with the memory limits of #12456. The compose file
+   * must run exactly the kind's collector, never :latest, which would make
+   * the reported version a guess.
    */
-  test("runs the pinned collector, and its config reports the pin", () => {
+  test("runs the pinned collector, and its config reports the agent's version", () => {
     const compose: Record<string, any> = yaml.load(
       readAgentFile("docker-compose.yml"),
     ) as Record<string, any>;
-    const image: string = compose["services"]["oneuptime-ceph-agent"]["image"];
-    expect(image).toMatch(
-      /^otel\/opentelemetry-collector-contrib:\d+\.\d+\.\d+$/,
+    expect(compose["services"]["oneuptime-ceph-agent"]["image"]).toBe(
+      `otel/opentelemetry-collector-contrib:${CEPH_AGENT_COLLECTOR_VERSION}`,
     );
-    const pin: string = image.split(":")[1] as string;
     expect(CEPH_AGENT_COLLECTOR_CONFIG).toContain(
-      `      - key: oneuptime.agent.version\n        value: "${pin}"\n        action: upsert\n`,
+      `      - key: oneuptime.agent.version\n        value: "${CEPH_AGENT_VERSION}"\n        action: upsert\n`,
     );
   });
 

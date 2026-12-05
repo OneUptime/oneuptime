@@ -34,8 +34,9 @@ import {
  * HOW FAR BACK SECURITY EVENTS GO, ON A REAL CLICKHOUSE (#10432).
  *
  * A security event is kept until its retentionDate, but ClickHouse deletes
- * it only when it merges: the table drops a part once every row in it has
- * expired, so a row past its retention can still be read for a while. A
+ * it only when it merges, at the first midnight after that at the earliest
+ * (RetentionTtl), so a row past its retention can still be read for a
+ * while. A
  * First seen rule whose timespan was longer than the project kept its
  * events read such rows as history, and what it called new depended on
  * what the server had merged away - and once they were gone, a value last

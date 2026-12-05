@@ -62,6 +62,12 @@ import PermissionUtil from "../../../UI/Utils/Permission";
 import ProjectUtil from "../../../UI/Utils/Project";
 import SuggestionOffer from "../../../Utils/Suggestions/SuggestionOffer";
 import { goTo, PROJECT_ID } from "./SideMenuHarness";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * WHAT THE REMEDIATION STEP DOES BEYOND SAYING WHAT HAPPENED (block 43).
@@ -269,7 +275,25 @@ afterEach(() => {
   cleanup();
   jest.restoreAllMocks();
   jest.useRealTimers();
+  resetTabVisibility();
 });
+
+// The step's reads every 15 seconds: of the fixes, and of the fix in the code.
+const STEP_POLL_MS: number = 15_000;
+const MINUTE: number = 60_000;
+
+function suggestionReads(): number {
+  return getListSpy.mock.calls.filter((call: Array<unknown>): boolean => {
+    return (
+      (call[0] as { modelType: unknown }).modelType ===
+      AutoRemediationSuggestion
+    );
+  }).length;
+}
+
+function codeFixReads(): number {
+  return posts("/ai-investigation/code-fix-suggestion").length;
+}
 
 describe("Try again", () => {
   test("is offered on an open record nothing was fixed for, with what it does", async () => {
@@ -788,6 +812,8 @@ describe("the fix in the code the investigation recommends", () => {
 
   test("being written: says so in the pill too, reads it again until it is done, then stops", async () => {
     jest.useFakeTimers();
+    // The read every 15 seconds comes exactly on its interval: no spread.
+    tickOnTheInterval();
     serve({ suggestions: [], decisions: [LINKED_TO_NOTHING] });
     answerCodeFix([
       {
@@ -843,6 +869,99 @@ describe("the fix in the code the investigation recommends", () => {
     await settle();
 
     expect(posts("/ai-investigation/code-fix-suggestion")).toHaveLength(3);
+  });
+
+  /*
+   * #12692: the read every 15 seconds ran on a setInterval of its own, on
+   * and on in a tab left hidden for as long as the pull request was being
+   * written. It runs on useVisibilityAwareInterval now.
+   */
+  test("being written, hidden for an hour it reads nothing; shown again, once at once, and again 15 seconds later", async () => {
+    jest.useFakeTimers();
+    tickOnTheInterval();
+    serve({ suggestions: [], decisions: [LINKED_TO_NOTHING] });
+    answerCodeFix([
+      {
+        offer: SuggestionOffer.InProgress,
+        aiRunId: AI_RUN_ID,
+        isAutomatic: true,
+      },
+    ]);
+
+    renderStep({
+      codeFix: { isRecommended: true, investigationRunId: RUN_ID },
+    });
+    await settle();
+    expect(codeFixReads()).toBe(1);
+
+    await setTabVisibility("hidden");
+    await advance(60 * MINUTE);
+    expect(codeFixReads()).toBe(1);
+
+    await setTabVisibility("visible");
+    expect(codeFixReads()).toBe(2);
+
+    await advance(STEP_POLL_MS - 1_000);
+    expect(codeFixReads()).toBe(2);
+    await advance(1_000);
+    expect(codeFixReads()).toBe(3);
+    expect(screen.getByTestId("remediation-code-fix")).toHaveAttribute(
+      "data-offer",
+      SuggestionOffer.InProgress,
+    );
+  });
+
+  test("being written, a read that outlasts the 15 seconds is left to land: no read starts on top of it", async () => {
+    jest.useFakeTimers();
+    tickOnTheInterval();
+    serve({ suggestions: [], decisions: [LINKED_TO_NOTHING] });
+    answerCodeFix([
+      {
+        offer: SuggestionOffer.InProgress,
+        aiRunId: AI_RUN_ID,
+        isAutomatic: true,
+      },
+    ]);
+
+    renderStep({
+      codeFix: { isRecommended: true, investigationRunId: RUN_ID },
+    });
+    await settle();
+    expect(codeFixReads()).toBe(1);
+
+    // From now on a read answers only when the test says: still being written.
+    const answers: Array<() => void> = [];
+    const answerAsBefore: (request: PostRequest) => Promise<unknown> =
+      postSpy.getMockImplementation() as (
+        request: PostRequest,
+      ) => Promise<unknown>;
+    postSpy.mockImplementation(((request: PostRequest): Promise<unknown> => {
+      return new Promise((resolve: (value: unknown) => void) => {
+        answers.push((): void => {
+          resolve(answerAsBefore(request));
+        });
+      });
+    }) as never);
+
+    await advance(STEP_POLL_MS);
+    expect(codeFixReads()).toBe(2);
+
+    // A minute goes by while it runs: not a read among them.
+    await advance(4 * STEP_POLL_MS);
+    expect(codeFixReads()).toBe(2);
+
+    await act(async (): Promise<void> => {
+      answers.shift()!();
+    });
+    await settle();
+    expect(screen.getByTestId("remediation-code-fix")).toHaveAttribute(
+      "data-offer",
+      SuggestionOffer.InProgress,
+    );
+
+    // The next 15 seconds read once more, not the four it skipped.
+    await advance(STEP_POLL_MS);
+    expect(codeFixReads()).toBe(3);
   });
 
   /*
@@ -978,6 +1097,91 @@ describe("while the investigation runs", () => {
     expect(screen.getByTestId("remediation-step-checking")).toHaveTextContent(
       "Checking what OneUptime AI did to fix this…",
     );
+  });
+});
+
+/*
+ * #12692: WHILE A PLAN IS ON ITS WAY THE STEP READS AGAIN, EVERY 15 SECONDS,
+ * ONLY WHILE ITS TAB IS SHOWN. The read ran on a setInterval of its own, on
+ * and on in a tab left hidden for as long as the decision waited for the
+ * investigation, or a fix was planned, verified or run. It runs on
+ * useVisibilityAwareInterval now: nothing while the tab is hidden, once
+ * when it is shown again, and nothing more while a read outlasts the 15
+ * seconds.
+ */
+describe("while a plan is on its way", () => {
+  const WAITING_FOR_INVESTIGATION: JSONObject = {
+    stage: "WaitingForInvestigation",
+    createdAt: new Date("2026-10-05T10:00:00Z"),
+    entries: [],
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    // Each read comes exactly on its interval: no spread either way.
+    tickOnTheInterval();
+    serve({ suggestions: [], decisions: [WAITING_FOR_INVESTIGATION] });
+  });
+
+  test("hidden for an hour it reads nothing; shown again, once at once, and again 15 seconds later", async () => {
+    renderStep();
+    await settle();
+    expect(suggestionReads()).toBe(1);
+
+    await setTabVisibility("hidden");
+    await advance(60 * MINUTE);
+    expect(suggestionReads()).toBe(1);
+
+    await setTabVisibility("visible");
+    expect(suggestionReads()).toBe(2);
+
+    await advance(STEP_POLL_MS - 1_000);
+    expect(suggestionReads()).toBe(2);
+    await advance(1_000);
+    expect(suggestionReads()).toBe(3);
+  });
+
+  test("a read that outlasts the 15 seconds is left to land: no read starts on top of it", async () => {
+    renderStep();
+    await settle();
+    expect(suggestionReads()).toBe(1);
+
+    // From now on a read answers only when the test says: still waiting.
+    const answers: Array<() => void> = [];
+    const answerAsBefore: (request: unknown) => Promise<unknown> =
+      getListSpy.getMockImplementation() as (
+        request: unknown,
+      ) => Promise<unknown>;
+    getListSpy.mockImplementation(((request: unknown): Promise<unknown> => {
+      return new Promise((resolve: (value: unknown) => void) => {
+        answers.push((): void => {
+          resolve(answerAsBefore(request));
+        });
+      });
+    }) as never);
+
+    await advance(STEP_POLL_MS);
+    expect(suggestionReads()).toBe(2);
+
+    // A minute goes by while it runs: not a read among them.
+    await advance(4 * STEP_POLL_MS);
+    expect(suggestionReads()).toBe(2);
+
+    // The fixes and the decision answer together.
+    await act(async (): Promise<void> => {
+      for (const answer of answers.splice(0)) {
+        answer();
+      }
+    });
+    await settle();
+    expect(screen.getByTestId("remediation-decision-line")).toHaveAttribute(
+      "data-tone",
+      "waiting",
+    );
+
+    // The next 15 seconds read once more, not the four it skipped.
+    await advance(STEP_POLL_MS);
+    expect(suggestionReads()).toBe(3);
   });
 });
 

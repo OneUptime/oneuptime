@@ -64,6 +64,10 @@ jest.mock("Common/Server/Utils/CodeRepository/CodeRepository", () => {
   return {
     __esModule: true,
     default: {
+      // As git answers: the hash, and a newline.
+      getCurrentCommitHash: async (): Promise<string> => {
+        return "0123456789abcdef0123456789abcdef01234567\n";
+      },
       getCommitAuthorsWithFiles: async (): Promise<Array<unknown>> => {
         return [];
       },

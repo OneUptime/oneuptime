@@ -1,4 +1,6 @@
 import { IsBillingEnabled } from "../EnvironmentConfig";
+import { LogRetentionKind } from "../../Types/Retention/LogRetention";
+import { ServerLogRetentionOfTable } from "./DatabaseService";
 import ProjectReferencesService from "./ProjectReferencesService";
 import Model from "../../Models/DatabaseModels/EmailLog";
 import FindBy from "../Types/Database/FindBy";
@@ -16,6 +18,14 @@ export class Service extends ProjectReferencesService<Model> {
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 3);
     }
+  }
+
+  // A self-hosted server keeps them as long as its admin sets for notification logs (#12202).
+  public override get serverLogRetention(): ServerLogRetentionOfTable {
+    return {
+      kind: LogRetentionKind.NotificationLogs,
+      columnName: "createdAt",
+    };
   }
 
   /*

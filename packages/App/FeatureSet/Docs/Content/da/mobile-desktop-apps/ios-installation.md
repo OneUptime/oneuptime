@@ -4,7 +4,7 @@ Installer **OneUptime On-Call** fra App Store på en iPhone eller iPad, forbind 
 
 :::cards
 - [Installer appen](#installer-appen): Fra App Store.
-- [Log ind](#log-ind): Dit OneUptimes adresse, derefter din konto.
+- [Log ind](#log-ind): OneUptime Cloud eller dit eget OneUptime, derefter din konto.
 - [Tjek, at alarmer når enheden](#tjek-at-alarmer-når-enheden): Find den i dashboardet, og test den.
 - [Ring igennem lydløs](#ring-igennem-lydløs): Kritiske advarsler, alarmlyden og dens lydstyrke.
 - [Fejlfinding](#fejlfinding): Problemer med login, notifikationer og kritiske advarsler.
@@ -28,24 +28,25 @@ App Store holder appen opdateret, så længe **Appopdateringer** er slået til u
 
 ```mermaid title="Hvad appen gør, når du logger ind"
 flowchart TB
-    Address["Du indtaster dit<br/>OneUptimes adresse"]
-    Check["Appen tjekker, at dit<br/>OneUptime svarer"]
-    SignIn["Du logger ind:<br/>adgangskode,<br/>adgangsnøgle eller SSO"]
+    Cloud["Appen åbner på<br/>OneUptime Clouds<br/>loginskærm"]
+    Server["Selv-hostet: du<br/>skifter server, og<br/>appen tjekker, at dit<br/>OneUptime svarer"]
+    SignIn["Du logger ind:<br/>adgangskode, Google,<br/>Microsoft, adgangsnøgle<br/>eller SSO"]
     Allow["Du tillader notifikationer"]
     Register["Appen registrerer<br/>enheden i hvert<br/>af dine projekter"]
     Rules["Hvert projekt viser<br/>enheden, med<br/>standardvagtreglerne"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### Indtast dit OneUptimes adresse
-Åbn appen. Behold `https://oneuptime.com` på **Connect your workspace** til OneUptime Cloud, eller indtast adressen på dit eget OneUptime, og tryk på **Connect**. Appen går videre, så snart `https://<your-oneuptime>/api/status` svarer.
+### Forbind med dit OneUptime
+Åbn appen. Den åbner på **Welcome back**, loginskærmen for OneUptime Cloud, `https://oneuptime.com`: på OneUptime Cloud er der intet at ændre. På et selv-hostet OneUptime skal du trykke på **Using self-hosted? Change server** nederst, indtaste adressen på dit OneUptime på **Connect your workspace** og trykke på **Connect**. Appen går videre, så snart `https://<your-oneuptime>/api/status` svarer. Loginskærmen viser derefter dit OneUptime under **Connected server**.
 
 ### Log ind på din konto
 Brug den måde, din konto logger ind på:
 
 - Din e-mail og adgangskode, derefter **Sign In**. **Forgot password?** e-mailer dig et link til at vælge en ny.
 - **Sign in with SSO**, hvis din organisation bruger single sign-on. Vælg din udbyder, eller indtast din arbejds-e-mail og tryk på **Continue**. En sikker browser åbner, og du er tilbage i appen, så snart du er logget ind.
+- **Continue with Google** eller **Sign in with Microsoft**, når dit OneUptime tilbyder dem, som OneUptime Cloud gør. En sikker browser åbner, og du er tilbage i appen, så snart du er logget ind.
 - **Sign in with a passkey**, når du har tilføjet en i dashboardet: se [Tilføj en adgangsnøgle](/docs/introduction/your-account#tilføj-en-adgangsnøgle). Et browserark åbner for at bekræfte den og sender dig derefter tilbage.
 
 Med tofaktorgodkendelse slået til indtaster du den sekscifrede kode fra din godkendelsesapp, eller en af dine backupkoder. En sikkerhedsnøgle kan ikke bruges i appen. Kræver din administrator tofaktorgodkendelse, og har du ikke sat den op endnu, sætter appen først en godkendelsesapp op sammen med dig.

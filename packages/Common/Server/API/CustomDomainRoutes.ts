@@ -40,6 +40,7 @@ import CustomDomainServerReadinessJSON, {
   CustomDomainServerReadinessResult,
 } from "../../Types/CustomDomain/CustomDomainServerReadiness";
 import CustomDomainServerReadiness from "../Utils/CustomDomain/CustomDomainServerReadiness";
+import { CNAME_CHECK_RUN_INTERVAL_IN_MINUTES } from "../Utils/CustomDomain/CnameCheckSchedule";
 import { IsBillingEnabled } from "../EnvironmentConfig";
 
 /*
@@ -107,8 +108,8 @@ export default class CustomDomainRoutes {
    * on them, and the domain inside the caller's update scope (the labels and
    * the Owned scope of its status page or dashboard). Reading the domain is
    * not enough. Whoever may only read it - a Viewer, a read-only API key -
-   * sees its status and the record to add, and the 15-minute checks verify
-   * it and order its certificate on their own.
+   * sees its status and the record to add, and the sweeps' scheduled checks
+   * verify it and order its certificate on their own.
    *
    * Answers the domain, read with `select`, or the refusal to send: what the
    * update itself would refuse with when the caller may not update this kind
@@ -152,10 +153,12 @@ export default class CustomDomainRoutes {
   /*
    * verify-cname's refusal of a record that is not found: what was looked
    * up, what came back and what to change, in English, then when it is
-   * checked again.
+   * checked again. The check that refuses writes the domain's row, so the
+   * sweeps start their schedule over: every run for the next hour, then
+   * less and less often (CnameCheckSchedule, #12687).
    */
   public static getNotVerifiedMessage(check: DnsRecordCheck): string {
-    return `${describeDnsRecordCheckInEnglish(check)} We keep checking every 15 minutes.`;
+    return `${describeDnsRecordCheckInEnglish(check)} We keep checking every ${CNAME_CHECK_RUN_INTERVAL_IN_MINUTES} minutes for the next hour, and less often after that.`;
   }
 
   public static add(data: {
@@ -235,8 +238,9 @@ export default class CustomDomainRoutes {
     /*
      * CNAME verification: the domain's Check now button.
      *
-     * The sweeps verify every domain every 15 minutes anyway; this is for the
-     * person who has just added the record and wants to know now. Once the
+     * The sweeps verify every domain anyway, less often the longer its record
+     * is missing (CnameCheckSchedule); this is for the person who has just
+     * added the record and wants to know now. Once the
      * record is found the domain's free certificate is ordered straight away
      * (the service's orderCertOnceCnameIsVerified), and the answer says what
      * happens to the certificate next.

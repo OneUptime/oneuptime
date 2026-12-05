@@ -5,6 +5,9 @@ import Semaphore, {
   SemaphoreMutex,
 } from "../../../Server/Infrastructure/Semaphore";
 import DatabaseService from "../../../Server/Services/DatabaseService";
+import OnCallDutyPolicyEscalationRuleService, {
+  AwayOverride,
+} from "../../../Server/Services/OnCallDutyPolicyEscalationRuleService";
 import OnCallDutyPolicyUserOverrideService from "../../../Server/Services/OnCallDutyPolicyUserOverrideService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import CreateLimit from "../../../Server/Types/Database/CreateLimit";
@@ -25,6 +28,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import { DataSource } from "typeorm";
 import { dropSchemaOneTableAtATime } from "../../Helpers/DropSchemaOneTableAtATime";
 
@@ -1121,6 +1125,289 @@ describePostgres(
         expect(
           (await overridesOf({ away: jane, policy: policyId })).map(described),
         ).toEqual(["09:00-12:00 Bob Lee", "10:00-17:00 Carol Ng"]);
+      }, 120000);
+    });
+
+    /*
+     * WHO IS AWAY, FOR EVERYBODY A LEVEL NAMES (#12333): the overrides in
+     * force are read once for all of them (getAwayOverrides), where each
+     * person's were read on their own (getAwayOverride) - and each gets
+     * the override their own read picks, from what Postgres hands back: the
+     * policy's own over a global one, a cover over a skip, of two saved
+     * before the rule the one that starts first; never another policy's
+     * own, another project's, or one not in force.
+     */
+    describe("who is away, for everybody a level names", () => {
+      // Lee and Max are named on the level, and are no user: the table keeps no foreign keys.
+      const lee: Person = {
+        id: ObjectID.generate().toString(),
+        name: "Lee Ray",
+      };
+      const max: Person = {
+        id: ObjectID.generate().toString(),
+        name: "Max Roe",
+      };
+      const everybody: Array<Person> = [jane, bob, carol, kim, lee, max];
+
+      // An override as the table holds it: saved before the rule, if need be.
+      async function insertOverride(data: {
+        away: Person;
+        cover: Person | null;
+        policy: string | null;
+        from: string;
+        until: string;
+        project?: string | undefined;
+      }): Promise<void> {
+        await database.query(
+          `INSERT INTO "${schema}"."OnCallDutyPolicyUserOverride" ("_id", "version", "projectId", "onCallDutyPolicyId", "overrideUserId", "routeAlertsToUserId", "startsAt", "endsAt") VALUES ($1, 1, $2, $3, $4, $5, $6, $7)`,
+          [
+            ObjectID.generate().toString(),
+            data.project || projectId,
+            data.policy,
+            data.away.id,
+            data.cover ? data.cover.id : null,
+            at(data.from),
+            at(data.until),
+          ],
+        );
+      }
+
+      // An answer as a test reads it: "Carol Ng until 16:00", "skipped until 14:00", "here".
+      function whatHappens(away: AwayOverride | null | undefined): string {
+        if (!away) {
+          return "here";
+        }
+
+        const minutes: number = Math.round(
+          (away.endsAt.getTime() - day.getTime()) / MINUTE,
+        );
+        const until: string = `${String(Math.floor(minutes / 60)).padStart(
+          2,
+          "0",
+        )}:${String(minutes % 60).padStart(2, "0")}`;
+
+        const cover: Person | undefined = everybody.find(
+          (person: Person): boolean => {
+            return (
+              person.id.toLowerCase() ===
+              (away.coverUserId?.toString() || "").toLowerCase()
+            );
+          },
+        );
+
+        return away.coverUserId
+          ? `${cover ? cover.name : "somebody"} until ${until}`
+          : `skipped until ${until}`;
+      }
+
+      // Each person's own read, and the one read of all of them, side by side.
+      async function bothWays(data: {
+        policy: string | null;
+        time: string;
+      }): Promise<{
+        eachOnTheirOwn: Record<string, string>;
+        allAtOnce: Record<string, string>;
+        reads: number;
+      }> {
+        const eachOnTheirOwn: Record<string, string> = {};
+
+        for (const person of everybody) {
+          eachOnTheirOwn[person.name] = whatHappens(
+            await OnCallDutyPolicyEscalationRuleService.getAwayOverride({
+              userId: new ObjectID(person.id),
+              onCallDutyPolicyId: data.policy
+                ? new ObjectID(data.policy)
+                : undefined,
+              projectId: new ObjectID(projectId),
+              at: at(data.time),
+            }),
+          );
+        }
+
+        const reads: SpyInstance<
+          typeof OnCallDutyPolicyUserOverrideService.findBy
+        > = jest.spyOn(OnCallDutyPolicyUserOverrideService, "findBy");
+
+        const away: Map<string, AwayOverride> =
+          await OnCallDutyPolicyEscalationRuleService.getAwayOverrides({
+            userIds: everybody.map((person: Person): ObjectID => {
+              return new ObjectID(person.id);
+            }),
+            onCallDutyPolicyId: data.policy
+              ? new ObjectID(data.policy)
+              : undefined,
+            projectId: new ObjectID(projectId),
+            at: at(data.time),
+          });
+
+        const readsMade: number = reads.mock.calls.length;
+        reads.mockRestore();
+
+        const allAtOnce: Record<string, string> = {};
+
+        for (const person of everybody) {
+          allAtOnce[person.name] = whatHappens(
+            away.get(person.id.toLowerCase()),
+          );
+        }
+
+        return {
+          eachOnTheirOwn: eachOnTheirOwn,
+          allAtOnce: allAtOnce,
+          reads: readsMade,
+        };
+      }
+
+      beforeEach(async () => {
+        // Jane: the policy's own skip, over a global cover.
+        await insertOverride({
+          away: jane,
+          cover: null,
+          policy: policyId,
+          from: "13:00",
+          until: "14:00",
+        });
+        await insertOverride({
+          away: jane,
+          cover: bob,
+          policy: null,
+          from: "12:00",
+          until: "15:00",
+        });
+
+        // Bob: a global skip and a global cover, saved before the rule - the cover.
+        await insertOverride({
+          away: bob,
+          cover: null,
+          policy: null,
+          from: "13:00",
+          until: "14:00",
+        });
+        await insertOverride({
+          away: bob,
+          cover: carol,
+          policy: null,
+          from: "13:00",
+          until: "16:00",
+        });
+
+        // Carol: only the other policy's own override.
+        await insertOverride({
+          away: carol,
+          cover: kim,
+          policy: otherPolicyId,
+          from: "13:00",
+          until: "14:00",
+        });
+
+        // Kim: two global covers saved before the rule - the one that starts first.
+        await insertOverride({
+          away: kim,
+          cover: jane,
+          policy: null,
+          from: "12:00",
+          until: "17:00",
+        });
+        await insertOverride({
+          away: kim,
+          cover: bob,
+          policy: null,
+          from: "11:00",
+          until: "14:00",
+        });
+
+        // Lee: only another project's override.
+        await insertOverride({
+          away: lee,
+          cover: jane,
+          policy: null,
+          from: "13:00",
+          until: "14:00",
+          project: await insertProject(),
+        });
+
+        // Max: one that has ended by 13:15, and one to come.
+        await insertOverride({
+          away: max,
+          cover: jane,
+          policy: null,
+          from: "12:00",
+          until: "13:00",
+        });
+        await insertOverride({
+          away: max,
+          cover: carol,
+          policy: null,
+          from: "14:00",
+          until: "15:00",
+        });
+      });
+
+      test("on a policy: one read for everybody, and each gets what their own read gives them", async () => {
+        const at1315: {
+          eachOnTheirOwn: Record<string, string>;
+          allAtOnce: Record<string, string>;
+          reads: number;
+        } = await bothWays({ policy: policyId, time: "13:15" });
+
+        expect(at1315.reads).toBe(1);
+        expect(at1315.allAtOnce).toEqual(at1315.eachOnTheirOwn);
+        expect(at1315.allAtOnce).toEqual({
+          "Jane Doe": "skipped until 14:00",
+          "Bob Lee": "Carol Ng until 16:00",
+          "Carol Ng": "here",
+          "Kim Ito": "Bob Lee until 14:00",
+          "Lee Ray": "here",
+          "Max Roe": "here",
+        });
+
+        const at1430: {
+          eachOnTheirOwn: Record<string, string>;
+          allAtOnce: Record<string, string>;
+          reads: number;
+        } = await bothWays({ policy: policyId, time: "14:30" });
+
+        expect(at1430.reads).toBe(1);
+        expect(at1430.allAtOnce).toEqual(at1430.eachOnTheirOwn);
+        expect(at1430.allAtOnce).toEqual({
+          "Jane Doe": "Bob Lee until 15:00",
+          "Bob Lee": "Carol Ng until 16:00",
+          "Carol Ng": "here",
+          "Kim Ito": "Jane Doe until 17:00",
+          "Lee Ray": "here",
+          "Max Roe": "Carol Ng until 15:00",
+        });
+      }, 120000);
+
+      test("a direct page, which no policy is behind: only the global overrides decide - the same both ways", async () => {
+        const at1315: {
+          eachOnTheirOwn: Record<string, string>;
+          allAtOnce: Record<string, string>;
+          reads: number;
+        } = await bothWays({ policy: null, time: "13:15" });
+
+        expect(at1315.reads).toBe(1);
+        expect(at1315.allAtOnce).toEqual(at1315.eachOnTheirOwn);
+        expect(at1315.allAtOnce).toEqual({
+          "Jane Doe": "Bob Lee until 15:00",
+          "Bob Lee": "Carol Ng until 16:00",
+          "Carol Ng": "here",
+          "Kim Ito": "Bob Lee until 14:00",
+          "Lee Ray": "here",
+          "Max Roe": "here",
+        });
+      }, 120000);
+
+      test("on the other policy, the first policy's own overrides do not apply", async () => {
+        const at1315: {
+          eachOnTheirOwn: Record<string, string>;
+          allAtOnce: Record<string, string>;
+          reads: number;
+        } = await bothWays({ policy: otherPolicyId, time: "13:15" });
+
+        expect(at1315.allAtOnce).toEqual(at1315.eachOnTheirOwn);
+        expect(at1315.allAtOnce["Jane Doe"]).toBe("Bob Lee until 15:00");
+        expect(at1315.allAtOnce["Carol Ng"]).toBe("Kim Ito until 14:00");
       }, 120000);
     });
   },

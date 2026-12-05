@@ -35,7 +35,7 @@ jest.mock("../../../Server/Utils/PasswordHash", () => {
 });
 
 import BaseAPI from "../../../Server/API/BaseAPI";
-import HeldPermissionsUtil from "../../../Types/HeldPermissions";
+import PermissionRefusalUtil from "../../../Types/PermissionRefusal";
 import EnterpriseFeature from "../../../Server/Enterprise/EnterpriseFeature";
 import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
 import Redis from "../../../Server/Infrastructure/Redis";
@@ -98,7 +98,8 @@ import BadDataException from "../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../Types/JSON";
 import Name from "../../../Types/Name";
 import ObjectID from "../../../Types/ObjectID";
-import Permission, { PermissionHelper } from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import {
   getTenantPermissionProblem,
   PermissionHolder,
@@ -425,11 +426,11 @@ function refusalOf(
     : "a Project Owner";
 
   return titles.length === 0
-    ? HeldPermissionsUtil.getNobodyMayRefusal({
+    ? PermissionRefusalUtil.getNobodyMayRefusal({
         recordName: model.singularName,
         operation: type,
       })
-    : `You do not have permission to ${type} ${HeldPermissionsUtil.getRecordsInSentence(model)}. Ask ${who} to give you ${
+    : `You do not have permission to ${type} ${PermissionRefusalUtil.getRecordsInSentence(model)}. Ask ${who} to give you ${
         titles.length === 1
           ? `this permission: ${titles[0]}`
           : `one of these permissions: ${titles.join(", ")}`

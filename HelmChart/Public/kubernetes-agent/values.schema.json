@@ -414,6 +414,11 @@
           "enum": ["", "daemonset", "api", "disabled"],
           "description": "Advanced override. Leave empty to let 'preset' decide. daemonset: hostPath filelog DaemonSet. api: Kubernetes API log tailer Deployment (GKE Autopilot compatible). disabled: no log collection."
         },
+        "pollInterval": {
+          "type": ["string", "null"],
+          "pattern": "^$|^([1-9][0-9]*|[1-9][0-9]*\\.[0-9]+|0\\.[0-9]*[1-9][0-9]*)(ns|us|ms|s|m|h)$",
+          "description": "How often the node collector looks for new lines in the pod log files and the audit log (the filelog receiver's poll_interval), in daemonset log mode: a positive duration such as '1s' or '500ms'. Each look opens and fingerprints every file it reads. '' or null keeps 1s."
+        },
         "windowsPods": {
           "type": "object",
           "description": "Hybrid log collection for clusters with Windows node pools. Only meaningful in daemonset log mode.",
@@ -530,6 +535,15 @@
         "compliance": {
           "type": "boolean",
           "description": "Read RBAC (Roles, ClusterRoles and their bindings), ServiceAccounts and NetworkPolicies, read-only, to score the cluster against the CIS Kubernetes Benchmark on its Compliance page"
+        },
+        "watch": {
+          "type": "boolean",
+          "description": "Watch RBAC, ServiceAccounts, NetworkPolicies and PersistentVolumes instead of pulling them every interval, and pull them again every watchResyncInterval. Every other kind stays on the interval"
+        },
+        "watchResyncInterval": {
+          "type": "string",
+          "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+          "description": "How often the watched specs are pulled again, in hours, minutes and seconds (e.g., 1h, 90m, 3600s), 24h at most"
         }
       },
       "additionalProperties": false
@@ -568,7 +582,7 @@
     },
     "cadvisor": {
       "type": "object",
-      "description": "Scrape the kubelet's /metrics/cadvisor endpoint for CFS throttling and OOM kill counters that the kubeletstats receiver doesn't translate. Allowlist keeps only the listed metric names so collector memory stays bounded.",
+      "description": "Scrape the kubelet's /metrics/cadvisor endpoint for CFS throttling and OOM kill counters that the kubeletstats receiver doesn't translate. Allowlist keeps only the listed metric names so collector memory stays bounded. Off by default: no OneUptime page or monitor template reads them.",
       "properties": {
         "enabled": { "type": "boolean" },
         "scrapeInterval": { "type": "string" },
@@ -635,12 +649,12 @@
     },
     "cost": {
       "type": "object",
-      "description": "Kubernetes cost monitoring, on by default: the chart bundles OpenCost plus a minimal dedicated Prometheus, and the cost agent ships what they work out. Set cost.engine.url to use an existing OpenCost/Kubecost instead (nothing is bundled then).",
+      "description": "Kubernetes cost monitoring, off by default (cost.enabled): the chart bundles OpenCost plus a minimal dedicated Prometheus, and the cost agent ships what they work out. Set cost.engine.url to use an existing OpenCost/Kubecost instead (nothing is bundled then).",
       "properties": {
         "enabled": {
           "type": ["boolean", "string"],
           "enum": [true, false, "auto", "true", "false"],
-          "description": "auto (the default): on, except on the gke-autopilot and eks-fargate presets. true: on, whatever the preset. false: off."
+          "description": "false (the default): off, unless profile is full, which turns it on as auto does. auto: on, except on the gke-autopilot and eks-fargate presets. true: on, whatever the preset."
         },
         "engine": {
           "type": "object",
@@ -837,7 +851,7 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Enable the OpenTelemetry eBPF Instrumentation DaemonSet. Default: true. The gke-autopilot and eks-fargate presets leave it out whatever this says: they refuse privileged pods."
+          "description": "Enable the OpenTelemetry eBPF Instrumentation DaemonSet. Default: false (profile full turns it on too). The gke-autopilot and eks-fargate presets leave it out whatever this says: they refuse privileged pods."
         },
         "image": {
           "type": "object",
@@ -1110,7 +1124,7 @@
     },
     "hostMetrics": {
       "type": "object",
-      "description": "Per-node OS metrics (disk I/O, inodes, NIC errors, load average, paging) via the OTel hostmetrics receiver.",
+      "description": "Per-node OS metrics (disk I/O, inodes, NIC errors, load average, paging) via the OTel hostmetrics receiver. Off by default: no OneUptime page or monitor template reads them, and they mount the node's root filesystem, /proc and /sys.",
       "properties": {
         "enabled": { "type": "boolean" },
         "collectionInterval": { "type": "string" }
@@ -1134,7 +1148,12 @@
       "description": "Scrape Prometheus metrics from CSI (storage) driver pods. Off by default.",
       "properties": {
         "enabled": { "type": "boolean" },
-        "scrapeInterval": { "type": "string" }
+        "scrapeInterval": { "type": "string" },
+        "metricsAllowlist": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "The metrics the csi-drivers scrape keeps, each a regular expression for a whole metric name. Default: the ones whose names say csi_. [] keeps every metric."
+        }
       },
       "additionalProperties": false
     },
@@ -1166,6 +1185,11 @@
           "properties": {
             "scrapeInterval": {
               "type": "string"
+            },
+            "metricsAllowlist": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "The metrics the envoy-stats scrape keeps from each istio-proxy sidecar, each a regular expression for a whole metric name. Default: what the Service Mesh page charts, and the request latency's buckets. [] keeps every metric."
             }
           },
           "additionalProperties": false
@@ -1175,6 +1199,11 @@
           "properties": {
             "scrapeInterval": {
               "type": "string"
+            },
+            "metricsAllowlist": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "The metrics the linkerd-proxy scrape keeps from each proxy, each a regular expression for a whole metric name. Default: what the Service Mesh page charts, and the response latency's buckets. [] keeps every metric."
             }
           },
           "additionalProperties": false
@@ -1201,11 +1230,11 @@
     },
     "aiAgent": {
       "type": "object",
-      "description": "Kubernetes AI agent: one small pod that lets OneUptime AI run read-only kubectl on this cluster while it investigates incidents and alerts and, with fixes, policy-checked kubectl fixes. On by default.",
+      "description": "Kubernetes AI agent: one small pod that lets OneUptime AI run read-only kubectl on this cluster while it investigates incidents and alerts and, with fixes, policy-checked kubectl fixes. Off by default: aiAgent.enabled=true or profile full turns it on.",
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Deploy the Kubernetes AI agent (default true) with read-only RBAC (get/list/watch, pod logs and the access reviews kubectl auth can-i needs), bound cluster-wide. It connects with oneuptime.apiKey (a key with a Pinned Service Name cannot register it) and clusterName, and needs a OneUptime server of this chart's version or newer. Set false to turn it off; the deprecated aiAccess.enabled is not read."
+          "description": "Deploy the Kubernetes AI agent (default false; profile full turns it on too) with read-only RBAC (get/list/watch, pod logs and the access reviews kubectl auth can-i needs), bound cluster-wide. It connects with oneuptime.apiKey (a key with a Pinned Service Name cannot register it) and clusterName, and needs a OneUptime server of this chart's version or newer. Set false to turn it off; the deprecated aiAccess.enabled is not read."
         },
         "investigation": {
           "type": "boolean",
@@ -1330,7 +1359,7 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Deprecated and ignored: the Kubernetes AI agent is on by default; turn it off with aiAgent.enabled=false. Carries aiAccess.remediation.enabled over only when both are true."
+          "description": "Deprecated and ignored: aiAgent.enabled turns the Kubernetes AI agent on or off. Carries aiAccess.remediation.enabled over only when both are true."
         },
         "remediation": {
           "type": "object",

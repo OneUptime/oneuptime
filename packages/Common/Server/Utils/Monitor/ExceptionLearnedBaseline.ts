@@ -28,11 +28,14 @@ import {
 } from "../../../Types/Telemetry/TelemetryRetentionLimits";
 import TelemetryRetentionLimits from "../Telemetry/TelemetryRetentionLimits";
 import GlobalCache from "../../Infrastructure/GlobalCache";
-import ExceptionInstanceService from "../../Services/ExceptionInstanceService";
 import ProjectService from "../../Services/ProjectService";
 import ServiceService from "../../Services/ServiceService";
 import AnalyticsQuery from "../../Types/AnalyticsDatabase/Query";
 import logger from "../Logger";
+import ExceptionMonitorExclusion, {
+  ExcludedExceptions,
+  NO_EXCLUDED_EXCEPTIONS,
+} from "./ExceptionMonitorExclusion";
 import CountAnomaly, {
   CountAnomalyEvaluation,
   CountBaselineStats,
@@ -57,10 +60,11 @@ import crypto from "crypto";
  *     are resolved or archived right now. Its window's count is read with
  *     all of them; a baseline read with fewer would be a wider count than
  *     the one it judges, and a narrow monitor would never leave its range.
- *     Occurrences are sorted by time, so the few hours read here cost far
- *     less than the 24 hours Exception Increase counts on every check. What
- *     it trades away is depth: history is what OneUptime still keeps (15
- *     days unless a service or project says otherwise).
+ *     Occurrences are sorted by time, so what is read of each earlier week
+ *     is only its few hours, as Exception Increase reads only its day
+ *     (ExceptionIncreaseBaseline). What it trades away is depth: history is
+ *     what OneUptime still keeps (15 days unless a service or project says
+ *     otherwise).
  *   - It is built for sparse counts. Logs and spans baseline the minutes
  *     that held something, per minute. An exception-free minute is the
  *     normal case, not a missing sample: read that way, a service throwing
@@ -422,12 +426,15 @@ export default class ExceptionLearnedBaselineUtil {
   /*
    * The baseline of one baseline window: from the cache, or read from the
    * earlier weeks the monitor's history reaches. `countQuery` is the query
-   * of the window's own count, filters and left-out exceptions included.
+   * of the window's own count, its filters; `excluded`, the resolved and
+   * archived exceptions it leaves out, which each week is read per
+   * fingerprint to leave out (ExceptionMonitorExclusion, #12264).
    */
   public static async read(data: {
     projectId: ObjectID;
     telemetryServiceIds: Array<ObjectID> | undefined;
     countQuery: AnalyticsQuery<ExceptionInstance>;
+    excluded?: ExcludedExceptions | undefined;
     windowStart: Date;
     windowEnd: Date;
     windowSeconds: number;
@@ -476,14 +483,13 @@ export default class ExceptionLearnedBaselineUtil {
               return ExceptionLearnedBaselineUtil.toWindowCounts({
                 week,
                 windowSeconds: data.windowSeconds,
-                counts: await ExceptionInstanceService.countPerWindow({
-                  query: {
+                counts: await ExceptionMonitorExclusion.countKeptPerWindow({
+                  countQuery: {
                     ...data.countQuery,
                     time: new InBetween(week.start, week.end),
                   },
-                  timeColumnName: "time",
+                  excluded: data.excluded || NO_EXCLUDED_EXCEPTIONS,
                   windowInSeconds: data.windowSeconds,
-                  props: { isRoot: true },
                 }),
               });
             },
@@ -600,10 +606,12 @@ export default class ExceptionLearnedBaselineUtil {
   private static getCacheKey(data: {
     projectId: ObjectID;
     countQuery: AnalyticsQuery<ExceptionInstance>;
+    excluded?: ExcludedExceptions | undefined;
     windowSeconds: number;
     windowDays: number;
     week: ExceptionBaselineWeek;
   }): string {
+    const digest: string = data.excluded ? data.excluded.getDigest() : "";
     const scope: string = JSON.stringify(
       JSONFunctions.anyObjectToJSONObject({
         query: { ...data.countQuery, time: undefined },
@@ -611,6 +619,8 @@ export default class ExceptionLearnedBaselineUtil {
         windowDays: data.windowDays,
         start: data.week.start,
         end: data.week.end,
+        // The exceptions left out as the counts are added up (#12264).
+        ...(digest ? { excludedFingerprints: digest } : {}),
       }),
     );
 

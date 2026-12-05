@@ -11,6 +11,7 @@ import TelemetryExceptionActivityService from "../../../../Server/Services/Telem
 import TelemetryExceptionService from "../../../../Server/Services/TelemetryExceptionService";
 import UserEmailService from "../../../../Server/Services/UserEmailService";
 import UserNotificationSettingService from "../../../../Server/Services/UserNotificationSettingService";
+import PassesSeen, { idsAsSeen } from "../../TestingUtils/PassesSeen";
 import UserService from "../../../../Server/Services/UserService";
 import UserSmsService from "../../../../Server/Services/UserSmsService";
 import { FastestRun, fastestRun } from "../../../Helpers/FastestRun";
@@ -280,6 +281,34 @@ describe("who is told", () => {
         return entry.teamId === PLATFORM.toString();
       }),
     ).toBe(true);
+  });
+
+  test("a team's members are seeded and told in one pass that names them all, what their notifications read of them read once for all (#12603)", async () => {
+    exception = exceptionAssignedTo({ teamId: PLATFORM });
+    const seen: PassesSeen = new PassesSeen();
+    jest
+      .spyOn(UserNotificationSettingService, "ensureSettingExistsForUser")
+      .mockImplementation((async (data: {
+        userId: ObjectID;
+      }): Promise<void> => {
+        await seen.see("seed", data.userId);
+      }) as never);
+    jest
+      .spyOn(UserNotificationSettingService, "sendUserNotification")
+      .mockImplementation((async (data: {
+        userId: ObjectID;
+      }): Promise<void> => {
+        await seen.see("send", data.userId);
+      }) as never);
+
+    await ExceptionAssignmentNotifications.notifyAssignment(
+      assigned({ assigneeTeamId: PLATFORM, userId: PRIYA }),
+    );
+
+    expect(seen.people("seed")).toEqual(idsAsSeen([ALEX, SAM]));
+    expect(seen.people("send")).toEqual(idsAsSeen([ALEX, SAM]));
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([ALEX, SAM]));
   });
 
   test("Assign to me tells nobody: nobody is told about what they did themselves", async () => {

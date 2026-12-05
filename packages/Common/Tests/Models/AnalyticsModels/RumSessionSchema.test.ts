@@ -7,6 +7,7 @@ import AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseMod
 import AnalyticsTableColumn from "../../../Types/AnalyticsDatabase/TableColumn";
 import AnalyticsTableEngine from "../../../Types/AnalyticsDatabase/AnalyticsTableEngine";
 import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { RETENTION_TTL_ROUNDED_UP_TO_DAY } from "../../../Types/AnalyticsDatabase/RetentionTtl";
 import TableColumnType from "../../../Types/AnalyticsDatabase/TableColumnType";
 import Permission from "../../../Types/Permission";
 import RumSession from "../../../Models/AnalyticsModels/RumSession";
@@ -95,9 +96,23 @@ describe("Session replay ClickHouse schema", () => {
       expect(model.partitionKey).toBe("toYYYYMMDD(startTime)");
     });
 
-    it("declares the TTL and ttl_only_drop_parts", () => {
-      expect(model.ttlExpression).toBe("retentionDate DELETE");
-      expect(model.tableSettings).toContain("ttl_only_drop_parts = 1");
+    it("expires rows by retentionDate, rounded up to the day, one at a time rather than a whole part at a time", () => {
+      /*
+       * A day's partition holds every application's sessions, kept 1 to 90
+       * days, and pinned copies kept two years. With ttl_only_drop_parts a
+       * part goes only once EVERY row in it has expired, so the
+       * longest-lived header kept the whole day on disk (#12219).
+       * retentionDate counts from the session's start, the partition's
+       * time, so the rounded TTL needs no shift to line up with the day.
+       */
+      expect(model.ttlExpression).toBe(RETENTION_TTL_ROUNDED_UP_TO_DAY);
+      expect(model.ttlExpression).toBe(
+        "toStartOfDay(retentionDate) + INTERVAL 1 DAY DELETE",
+      );
+      expect(model.tableSettings).not.toContain("ttl_only_drop_parts");
+      expect(model.tableSettings).toContain(
+        "non_replicated_deduplication_window = 10000",
+      );
     });
 
     it("has no crudApiPath, because generic CRUD would expose un-collapsed duplicates", () => {
@@ -200,8 +215,8 @@ describe("Session replay ClickHouse schema", () => {
 
       expect(sql).toContain("version");
       expect(sql).toContain("toYYYYMMDD(startTime)");
-      expect(sql).toContain("retentionDate");
-      expect(sql).toContain("ttl_only_drop_parts = 1");
+      expect(sql).toContain(`TTL ${RETENTION_TTL_ROUNDED_UP_TO_DAY}`);
+      expect(sql).not.toContain("ttl_only_drop_parts");
     });
   });
 

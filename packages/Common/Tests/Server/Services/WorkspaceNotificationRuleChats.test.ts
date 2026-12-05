@@ -6,6 +6,7 @@ import WorkspaceProjectAuthTokenService from "../../../Server/Services/Workspace
 import WorkspaceUserAuthTokenService from "../../../Server/Services/WorkspaceUserAuthTokenService";
 import WorkspaceNotificationLogService from "../../../Server/Services/WorkspaceNotificationLogService";
 import WorkspaceUtil from "../../../Server/Utils/Workspace/Workspace";
+import WorkspacePostReads from "../../../Server/Utils/Workspace/WorkspacePostReads";
 import {
   WorkspaceChannel,
   WorkspaceSendMessageResponse,
@@ -869,17 +870,20 @@ describe("WorkspaceNotificationRuleService.sendWorkspaceMarkdownNotification (ch
     });
 
     expect(mocks.chatIdsSpy).toHaveBeenCalledTimes(2);
+    // Each with the message's reads, so its rules are read once (#12322).
     expect(mocks.chatIdsSpy).toHaveBeenCalledWith({
       projectId: projectId,
       notificationRuleEventType: NotificationRuleEventType.Incident,
       workspaceType: WorkspaceType.Slack,
       notificationFor: notificationFor,
+      post: expect.any(WorkspacePostReads),
     });
     expect(mocks.chatIdsSpy).toHaveBeenCalledWith({
       projectId: projectId,
       notificationRuleEventType: NotificationRuleEventType.Incident,
       workspaceType: WorkspaceType.MicrosoftTeams,
       notificationFor: notificationFor,
+      post: expect.any(WorkspacePostReads),
     });
   });
 

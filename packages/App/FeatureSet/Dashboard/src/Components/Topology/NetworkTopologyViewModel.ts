@@ -4,11 +4,14 @@ import {
   NetworkTopologyMonitorNotChecked,
   NetworkTopologyNode,
 } from "Common/Types/Monitor/SnmpMonitor/NetworkTopology";
+import { NetworkDeviceRoleIcon } from "Common/Types/NetworkDevice/NetworkDeviceRoleIcon";
 import {
+  iconForNode,
   isUnclassifiedNode,
   roleLabelForNode,
   roleOfNode,
 } from "../NetworkDevice/TopologyNodeShape";
+import { TOPOLOGY_DRAWING_STYLE } from "./NetworkTopologyDrawing";
 import {
   endpointTooltipForNode,
   isEndpointNode,
@@ -16,6 +19,7 @@ import {
 } from "../NetworkDevice/EndpointNodeUtil";
 import {
   ENDPOINT_NODE_FILL,
+  ENDPOINT_NODE_ICON_COLOR,
   ENDPOINT_NODE_STROKE,
   LINK_STATE_COLORS,
   NODE_STATUS_COLORS,
@@ -88,8 +92,21 @@ export interface TopologyNodeView {
    * unnamed device's maker - drawn a shade lighter (issue #5775).
    */
   hasSecondaryLabelLine: boolean;
-  /** Interface counts badge, when the payload carries them. */
+  /*
+   * Interface counts badge, when the payload carries them and the node has
+   * no icon. An icon takes the middle of the node (#12555): what a device is
+   * reads at a glance, where "24/20" mostly counts ports nothing is plugged
+   * into. The counts stay in the tooltip, the drawer, the screen reader's
+   * label and the PDF's table.
+   */
   badge: string | undefined;
+  /*
+   * The role's icon, drawn inside the silhouette (#12555), and the colour it
+   * is drawn in: white on a filled node, the outline's colour on a hollow
+   * one. Undefined for a node whose role has none.
+   */
+  icon: NetworkDeviceRoleIcon | undefined;
+  iconColor: string;
   isDimmed: boolean;
   isSelected: boolean;
   isPinned: boolean;
@@ -526,6 +543,7 @@ export const buildTopologyViewModel: (
       NODE_STATUS_COLORS[node.status] || NODE_STATUS_COLORS.unknown;
     const hasInterfaceCounts: boolean =
       node.interfacesUp !== undefined || node.interfacesDown !== undefined;
+    const icon: NetworkDeviceRoleIcon | undefined = iconForNode(node);
 
     nodeViews.push({
       id: node.id,
@@ -548,9 +566,20 @@ export const buildTopologyViewModel: (
       labelLines: labelLinesForNode(node),
       hasSecondaryLabelLine: hasSecondaryLabelLine(node),
       badge:
-        kind !== "endpoint" && hasInterfaceCounts
+        !icon && kind !== "endpoint" && hasInterfaceCounts
           ? `${node.interfacesUp ?? 0}/${node.interfacesDown ?? 0}`
           : undefined,
+      icon: icon,
+      /*
+       * White on a status fill. A peer is drawn hollow, so its icon takes
+       * the outline's colour; an endpoint's light violet takes a dark one.
+       */
+      iconColor:
+        kind === "unmanaged"
+          ? statusColor
+          : kind === "endpoint"
+            ? ENDPOINT_NODE_ICON_COLOR
+            : TOPOLOGY_DRAWING_STYLE.iconOnFillColor,
       isDimmed: isDimmed,
       isSelected: input.selectedNodeId === node.id,
       isPinned: input.pinnedNodeIds.has(node.id),

@@ -9,6 +9,7 @@ import UserOnCallLog from "Common/Models/DatabaseModels/UserOnCallLog";
 import AlertEpisodeService from "Common/Server/Services/AlertEpisodeService";
 import AlertService from "Common/Server/Services/AlertService";
 import AlertStateService from "Common/Server/Services/AlertStateService";
+import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import IncidentEpisodeService from "Common/Server/Services/IncidentEpisodeService";
 import IncidentService from "Common/Server/Services/IncidentService";
 import IncidentStateService from "Common/Server/Services/IncidentStateService";
@@ -521,6 +522,20 @@ beforeEach(() => {
     "getProjectDefaultTwilioConfig",
     async () => {
       return undefined;
+    },
+  );
+
+  /*
+   * The server's setting for phone numbers an admin added and nobody
+   * verified (#11911): off, as a server that never set it has it. The real
+   * delivery half reads it before it reads the record, from the database
+   * otherwise - and logs the read's failure.
+   */
+  spy(
+    GlobalConfigService,
+    "getAllowUnverifiedAdminPhoneNotifications",
+    async () => {
+      return false;
     },
   );
 

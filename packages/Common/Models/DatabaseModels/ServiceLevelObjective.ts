@@ -249,7 +249,6 @@ export default class ServiceLevelObjective extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -332,7 +331,6 @@ export default class ServiceLevelObjective extends BaseModel {
   })
   public description?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [
@@ -539,8 +537,7 @@ export default class ServiceLevelObjective extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "archivedByUserId" })
@@ -1209,6 +1206,7 @@ export default class ServiceLevelObjective extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     title: "Current SLI Percentage",
@@ -1234,6 +1232,7 @@ export default class ServiceLevelObjective extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     title: "Error Budget Remaining (%)",
@@ -1317,6 +1316,7 @@ export default class ServiceLevelObjective extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     title: "Good Requests",
@@ -1342,6 +1342,7 @@ export default class ServiceLevelObjective extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     title: "Total Requests",
@@ -1443,6 +1444,7 @@ export default class ServiceLevelObjective extends BaseModel {
   })
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     allowedValues: Object.values(SloStatus),
     required: true,
@@ -1652,6 +1654,7 @@ export default class ServiceLevelObjective extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Evaluated At",
@@ -1677,6 +1680,7 @@ export default class ServiceLevelObjective extends BaseModel {
   })
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Next Evaluation At",
@@ -1701,6 +1705,7 @@ export default class ServiceLevelObjective extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Accumulated Bucket End At",
@@ -1803,8 +1808,7 @@ export default class ServiceLevelObjective extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

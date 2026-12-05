@@ -253,7 +253,7 @@ describe("episode feed items", () => {
       .spyOn(IncidentEpisodeService, "updateIncidentCount")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(IncidentEpisodeService, "updateLastIncidentAddedAt")
+      .spyOn(IncidentEpisodeService, "countIncidentsAdded")
       .mockResolvedValue(undefined as never);
     // Removed from its only episode.
     jest
@@ -550,7 +550,7 @@ describe("Slack and Teams summaries", () => {
     incident.incidentSeverity = severity;
 
     jest
-      .spyOn(IncidentService, "findAllBy")
+      .spyOn(IncidentService, "findBy")
       .mockResolvedValue([incident] as never);
 
     const markdown: Array<string> = await summaryOf(
@@ -566,7 +566,7 @@ describe("Slack and Teams summaries", () => {
 
   test("an episode's line keeps its title inside the link", async () => {
     jest
-      .spyOn(IncidentEpisodeService, "findAllBy")
+      .spyOn(IncidentEpisodeService, "findBy")
       .mockResolvedValue([episodeTitled(HOSTILE_TITLE)] as never);
 
     const markdown: Array<string> = await summaryOf(

@@ -20,7 +20,9 @@ import path from "path";
  *
  * What is pinned:
  *
- *   - the model declares the index on createdAt, and no other model does;
+ *   - the model declares the index on createdAt, as only the logs and spans
+ *     tables do besides (#12358, MaterializeSecurityScanArrivalIndexes),
+ *     and this builds the security events' alone;
  *   - the two statements: ADD INDEX IF NOT EXISTS with the model's own
  *     definition, then MATERIALIZE INDEX - on the local storage table, ON
  *     CLUSTER, in that order, the MATERIALIZE queued without waiting for it
@@ -203,7 +205,13 @@ describe("MaterializeSecurityEventCreatedAtIndex", () => {
       );
     });
 
-    test("no other table declares it: only security events are read by when they arrived", () => {
+    /*
+     * The logs and spans tables declare the same index since #12358: the
+     * security scans read them by when their rows arrived too, and
+     * MaterializeSecurityScanArrivalIndexes builds theirs. This migration
+     * builds the security events' alone.
+     */
+    test("the tables that declare it are those read by when their rows arrived, and this builds the security events' alone", async () => {
       const declaring: Array<string> = AnalyticsModels.map(
         (modelType: ModelType): AnalyticsBaseModel => {
           return new modelType();
@@ -218,7 +226,17 @@ describe("MaterializeSecurityEventCreatedAtIndex", () => {
           return model.tableName;
         });
 
-      expect(declaring).toEqual(["SecurityEventItemV1"]);
+      expect(declaring.sort()).toEqual([
+        "LogItemV3",
+        "SecurityEventItemV1",
+        "SpanItemV3",
+      ]);
+
+      await new MaterializeSecurityEventCreatedAtIndex().migrate();
+
+      for (const statement of executedStatements()) {
+        expect(statement).toContain("ALTER TABLE SecurityEventItemV1Local ");
+      }
     });
   });
 

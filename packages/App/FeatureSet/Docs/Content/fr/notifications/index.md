@@ -51,7 +51,7 @@ Ouvrez les **Paramètres utilisateur**, à droite de la barre située sous la ba
 
 **Premiers pas** et **Alertes & notifications** sont ouvertes ; les autres sections démarrent repliées, et une section s'ouvre d'elle-même quand vous êtes sur l'une de ses pages. **Espace de travail** n'apparaît que si le projet a connecté Slack, Microsoft Teams ou Mattermost.
 
-Les Propriétaires du projet et les Administrateurs du projet peuvent aussi consulter votre configuration : dans **Utilisateurs**, ils ouvrent votre ligne et sa section **Astreinte**, avec **Disponibilité**, **Méthodes de notification** et **Comment me joindre**. Ils peuvent y ajouter une méthode pour vous, mais le code est envoyé à la méthode elle-même, donc vous seul pouvez la vérifier.
+Les Propriétaires du projet et les Administrateurs du projet peuvent aussi consulter votre configuration : dans **Utilisateurs**, ils ouvrent votre ligne et sa section **Astreinte**, avec **Disponibilité**, **Méthodes de notification** et **Comment me joindre**. Ils peuvent y ajouter une méthode pour vous, mais le code est envoyé à la méthode elle-même, donc vous seul pouvez la vérifier. Sur un serveur auto-hébergé dont l'admin le permet, aucun code n'est envoyé à un numéro de SMS ou d'appel téléphonique qu'ils ajoutent, et ce numéro peut vous joindre avant que vous ne le vérifiiez, marqué **Non vérifié** dans Comment me joindre : voir [Les règles d'un coéquipier](/docs/notifications/on-call-rules#les-règles-dun-coéquipier).
 
 ## Ce dont vous disposez au départ
 

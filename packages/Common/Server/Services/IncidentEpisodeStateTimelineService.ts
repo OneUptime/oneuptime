@@ -29,19 +29,30 @@ import IncidentEpisodeFeedService from "./IncidentEpisodeFeedService";
 import WorkspaceStateChangePosting from "../Utils/Workspace/WorkspaceStateChangePosting";
 import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
 import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
-import NotificationRuleUpdates from "../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
+import NotificationRuleUpdates, {
+  NotificationRuleUpdateKind,
+} from "../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
+import IncidentStatesChange, {
+  IncidentMovedTogether,
+} from "../Utils/Incident/IncidentStatesChange";
 import { IncidentEpisodeFeedEventType } from "../../Models/DatabaseModels/IncidentEpisodeFeed";
 import { SemaphoreMutex } from "../Infrastructure/Semaphore";
 import StateChangeLock from "../Utils/StateChangeLock";
 import StateChangeFollowOn from "../Utils/StateChangeFollowOn";
 import Exception from "../../Types/Exception/Exception";
-import IncidentEpisodeService from "./IncidentEpisodeService";
+import IncidentEpisodeService, {
+  MemberIncidentsMoved,
+} from "./IncidentEpisodeService";
+import { LinkedAlertsMoved } from "./IncidentAlertService";
 import IncidentEpisodeInternalNote from "../../Models/DatabaseModels/IncidentEpisodeInternalNote";
 import IncidentEpisodeInternalNoteService from "./IncidentEpisodeInternalNoteService";
 import { JSONObject } from "../../Types/JSON";
 import StateChangeNote from "../Utils/StateChangeNote";
 import StateChangeFeedEmoji from "../Utils/StateChangeFeedEmoji";
-import FeedMarkdown, { mdText } from "../../Utils/Markdown/FeedMarkdown";
+import FeedMarkdown, {
+  MarkdownText,
+  mdText,
+} from "../../Utils/Markdown/FeedMarkdown";
 import StateMoveCheck from "../Utils/StateMoveCheck";
 import WorkspaceNotificationRuleService from "./WorkspaceNotificationRuleService";
 import { StateMoveRecord, StateMoveState } from "../../Utils/StateMove";
@@ -51,6 +62,9 @@ import CountBy from "../Types/Database/CountBy";
 import { applyIncidentEpisodeRelatedRecordPrivacyFilter } from "../Utils/IncidentEpisode/IncidentEpisodePrivacyFilter";
 
 export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeline> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   /*
    * The creates that reopen a recently resolved episode for its grouping
    * rule's reopen window (createReopen): OneUptime's own move, and the one
@@ -433,6 +447,17 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
         incidentStateId: createdItem.incidentStateId,
       });
 
+    /*
+     * Its incidents that moved with it: its own change says how many, once,
+     * wherever it is posted (#12683), and the channels their rules name that
+     * do not hear of it are told of them after it (#12717).
+     */
+    let incidentsMoved: MemberIncidentsMoved = {
+      count: 0,
+      together: [],
+      linkedAlertsMoved: Promise.resolve([]),
+    };
+
     // Update episode's current state if this is the latest timeline entry
     if (!createdItem.endsAt) {
       const updateData: {
@@ -481,17 +506,20 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
         props: StateChangeFollowOn.getEventWriteProps(onCreate.createBy.props),
       });
 
-      // Cascade state change to all member incidents
+      /*
+       * Its incidents move with it, together, as OneUptime
+       * (IncidentStatesChange, #12683): a few statements a few hundred of
+       * them, so the episode's lock is held for that, and what else each
+       * move does runs once the change is answered.
+       */
       if (createdItem.projectId) {
         try {
-          await IncidentEpisodeService.cascadeStateToMemberIncidents({
-            projectId: createdItem.projectId,
-            episodeId: createdItem.incidentEpisodeId,
-            incidentStateId: createdItem.incidentStateId,
-            props: {
-              isRoot: true,
-            },
-          });
+          incidentsMoved =
+            await IncidentEpisodeService.cascadeStateToMemberIncidents({
+              projectId: createdItem.projectId,
+              episodeId: createdItem.incidentEpisodeId,
+              incidentStateId: createdItem.incidentStateId,
+            });
         } catch (error) {
           logger.error(
             `Failed to cascade state change to member incidents: ${error}`,
@@ -577,8 +605,12 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
       incidentEpisodeFeedEventType:
         IncidentEpisodeFeedEventType.EpisodeStateChanged,
       displayColor: incidentState?.color,
-      feedInfoInMarkdown:
-        mdText`${stateEmoji} Changed **Episode ${episodeDisplayNumber} State** to **${stateName}**`.toString(),
+      feedInfoInMarkdown: this.getStateChangeFeedInfo({
+        stateEmoji: stateEmoji,
+        episodeDisplayNumber: episodeDisplayNumber,
+        stateName: stateName,
+        incidentsMoved: incidentsMoved.count,
+      }),
       moreInformationInMarkdown: createdItem.rootCause
         ? mdText`**Cause:** \n${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
         : undefined,
@@ -609,6 +641,33 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
         ],
       },
     });
+
+    /*
+     * The channels its incidents' rules name that do not hear of the
+     * episode - #incidents, with no episode rule - told once of the
+     * incidents it moved (#12717). In the background: it never delays or
+     * fails the change.
+     */
+    if (incidentsMoved.together.length > 0 && createdItem.projectId) {
+      this.tellIncidentsSharedChannelsInBackground({
+        projectId: createdItem.projectId,
+        episodeId: createdItem.incidentEpisodeId,
+        incidentStateId: createdItem.incidentStateId,
+        incidents: incidentsMoved.together,
+        linkedAlertsMoved: incidentsMoved.linkedAlertsMoved,
+        episodeDisplayNumber: episodeDisplayNumber,
+        isPosted: WorkspaceStateChangePosting.postsToWorkspace({
+          stateBeforeThis: onCreate.carryForward.statusTimelineBeforeThisStatus,
+          stateAfterThis: onCreate.carryForward.statusTimelineAfterThisStatus,
+        }),
+        updateKinds: [
+          NotificationRuleUpdates.getStateChangeKind({
+            isResolved: isResolvedState,
+            wasResolved: wasResolved,
+          }),
+        ],
+      });
+    }
 
     if (
       !createdItem.endsAt &&
@@ -697,6 +756,103 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
     }
 
     return createdItem;
+  }
+
+  /*
+   * The channels the episode's incidents' rules name that do not hear the
+   * episode's own change - which counts the incidents - told of the
+   * incidents it moved together (IncidentStatesChange.tellSharedChannels,
+   * #12717); then the channels the rules of the alerts linked to them name,
+   * of every incident's alerts at once (tellLinkedAlertsSharedChannels,
+   * #12738). In the background, after the change is saved and posted: it
+   * never delays or fails it, and what fails is logged.
+   */
+  private tellIncidentsSharedChannelsInBackground(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+    incidentStateId: ObjectID;
+    incidents: Array<IncidentMovedTogether>;
+    // The alerts linked to them, once those have moved too (#12738).
+    linkedAlertsMoved: Promise<Array<LinkedAlertsMoved>>;
+    episodeDisplayNumber: string;
+    // Whether the episode's change is posted, and as which updates.
+    isPosted: boolean;
+    updateKinds: Array<NotificationRuleUpdateKind>;
+  }): void {
+    const tell: () => Promise<void> = async (): Promise<void> => {
+      const link: string = (
+        await IncidentEpisodeService.getEpisodeLinkInDashboard(
+          data.projectId,
+          data.episodeId,
+        )
+      ).toString();
+
+      await IncidentStatesChange.tellSharedChannels({
+        projectId: data.projectId,
+        incidentStateId: data.incidentStateId,
+        incidents: data.incidents,
+        movedWith: {
+          notificationFor: { incidentEpisodeId: data.episodeId },
+          displayName: `Episode ${data.episodeDisplayNumber}`,
+          link: link,
+          postedAs: data.isPosted ? { updateKinds: data.updateKinds } : null,
+        },
+      });
+
+      /*
+       * Then the channels that hear of the alerts linked to them, once for
+       * every incident's alerts, once those have moved (#12738). The
+       * episode's own post counts its incidents, not their alerts: no
+       * channel is left out for it.
+       */
+      await IncidentStatesChange.tellLinkedAlertsSharedChannels({
+        projectId: data.projectId,
+        linkedAlertsMoved: await data.linkedAlertsMoved,
+        movedWith: {
+          notificationFor: { incidentEpisodeId: data.episodeId },
+          displayName: `Episode ${data.episodeDisplayNumber}`,
+          link: link,
+          postedAs: null,
+        },
+      });
+    };
+
+    tell().catch((error: Error) => {
+      logger.error(
+        `Could not tell the channels that hear of the incidents episode ${data.episodeId.toString()} moved: ${error}`,
+        {
+          projectId: data.projectId.toString(),
+          incidentEpisodeId: data.episodeId.toString(),
+        } as LogAttributes,
+      );
+    });
+  }
+
+  /*
+   * An episode's state change, as its feed and its channels read it: the
+   * state it moved into and - when it moved any - how many of its incidents
+   * moved with it (#12683). A channel that hears of the episode and of its
+   * incidents hears of them all in this one line: each incident's move is
+   * posted only to its own channels (IncidentStatesChange).
+   *
+   *   ✅ Changed **Episode #12 State** to **Resolved**. **40 incidents** in
+   *   it moved to **Resolved** too.
+   */
+  public getStateChangeFeedInfo(data: {
+    stateEmoji: string;
+    episodeDisplayNumber: string;
+    stateName: string;
+    incidentsMoved: number;
+  }): string {
+    const change: MarkdownText = mdText`${data.stateEmoji} Changed **Episode ${data.episodeDisplayNumber} State** to **${data.stateName}**`;
+
+    if (data.incidentsMoved <= 0) {
+      return change.toString();
+    }
+
+    return mdText`${change}. **${data.incidentsMoved} ${
+      data.incidentsMoved === 1 ? "incident" : "incidents"
+    }** in it moved to **${data.stateName}** too.`.toString();
   }
 
   /*

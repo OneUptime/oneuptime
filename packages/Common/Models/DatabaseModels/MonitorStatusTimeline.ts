@@ -19,6 +19,7 @@ import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
@@ -30,8 +31,13 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @EnableMCP()
 @CanAccessIfCanReadOn("monitor")
 @TenantColumn("projectId")
-@Index(["monitorId", "projectId", "startsAt"]) // Composite index for efficient timeline queries
-@Index(["monitorId", "startsAt"]) // Alternative index for monitor-specific timeline queries
+/*
+ * A monitor's timeline, by its range and newest first: uptime, SLOs, the
+ * monitor's latest row, and the delete of a monitor. A monitor is in one
+ * project, so this serves the reads that also name the project, and
+ * ("monitorId") and ("monitorId", "projectId", "startsAt") went (#12209).
+ */
+@Index(["monitorId", "startsAt"])
 /*
  * Open status timeline rows (endsAt IS NULL): boot/daily reconciler and live
  * monitor status lookups read only the single open row per monitor instead of
@@ -84,6 +90,16 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @CrudApiEndpoint(new Route("/monitor-status-timeline"))
 @OwnedThrough("monitorId", Monitor)
+/*
+ * The rows not yet told of, oldest first, as the job that tells of them
+ * reads them: only those - the index stays a few pages however many rows
+ * were told of before - in the job's order, so its page needs no sort
+ * (#12215).
+ */
+@Index(["createdAt", "_id"], {
+  where: '"isOwnerNotified" = false AND "deletedAt" IS NULL',
+})
+@TimeOrderedIds()
 @Entity({
   name: "MonitorStatusTimeline",
 })
@@ -240,7 +256,6 @@ export default class MonitorStatusTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -292,8 +307,7 @@ export default class MonitorStatusTimeline extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -443,7 +457,6 @@ export default class MonitorStatusTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,

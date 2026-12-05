@@ -97,6 +97,20 @@ Dienste, Hosts, Kubernetes-Cluster, Docker- und Podman-Hosts, Docker Swarm-, Pro
 | Monitor-Metriken und die Metriken, die SLOs aufzeichnen | 30 Tage, sofern nicht geändert | In einer selbst gehosteten Installation **Aufbewahrung der Überwachungsmetriken (Tage)** im Admin Dashboard |
 | [Telemetrie-Nutzung](/docs/telemetry/usage), eine Zählung pro Ressource, Signal und Tag | 120 Tage, sofern nicht geändert | In einer selbst gehosteten Installation **Aufbewahrung der Telemetrie-Nutzung (Tage)** im Admin Dashboard |
 | Behobene Vorfälle und Warnungen, mit ihren Zeitachsen, Notizen und Dateien | Bis das Projekt eine Dauer wählt | **Vorfälle → Einstellungen → Datenaufbewahrung** und **Warnungen → Einstellungen → Datenaufbewahrung**: siehe [Datenaufbewahrung](/docs/incidents/settings#datenaufbewahrung). In einer selbst gehosteten Installation bindet **Höchstens behalten** im Admin Dashboard jedes Projekt an ein Limit |
+| Benachrichtigungsprotokolle: E-Mails, SMS, Anrufe, Push-Benachrichtigungen, Webhooks sowie WhatsApp-, Telegram- und Workspace-Nachrichten | 30 Tage, sofern nicht geändert; 3 Tage in OneUptime Cloud | In einer selbst gehosteten Installation **Benachrichtigungsprotokolle** im Admin Dashboard |
+| Ausführungsprotokolle: Workflow-Ausführungen, Ausführungen von Bereitschaftsrichtlinien und die Alarmierungen, die sie gesendet haben, Datenpipeline-Ausführungen und KI-Protokolle | 90 Tage, sofern nicht geändert; in OneUptime Cloud 30 Tage und 90 für Datenpipeline-Ausführungen | In einer selbst gehosteten Installation **Ausführungsprotokolle** im Admin Dashboard |
+| Die Prüfung hinter jedem Vorfall, jeder Warnung und jeder Statusänderung eines Monitors, wie **Protokolle anzeigen** sie zeigt | Vollständig 90 Tage, sofern nicht geändert, 90 Tage in OneUptime Cloud; danach nur ihre Zusammenfassung: Statuscode, Antwortzeit und die Kriterien, die sie erfüllt hat | In einer selbst gehosteten Installation **Vollständige Prüfungen** im Admin Dashboard |
+| Code-Aufgaben, Untersuchungen von Vorfällen und Warnungen und Chats von OneUptime AI, mit jedem Schritt, den die KI gemacht hat | 90 Tage, sofern nicht geändert, 90 Tage in OneUptime Cloud, gezählt ab der letzten Nachricht einer Aufgabe oder eines Chats; was noch läuft, bleibt erhalten, ebenso eine Aufgabe, deren Pull-Request offen ist oder deren zusammengeführter Fix noch in der Produktion geprüft wird | In einer selbst gehosteten Installation **Aufgaben, Untersuchungen und Chats** im Admin Dashboard |
+| Die Statusänderungen jedes Monitors, mit der Prüfung hinter jeder, und sein Feed | Alle, sofern nicht geändert; in OneUptime Cloud Feed-Einträge 3 Jahre | In einer selbst gehosteten Installation **Statuswechsel** im Admin Dashboard |
+
+### Statusverlauf der Monitore
+
+Laufzeit, Statusseiten und SLOs werden aus den Statusänderungen jedes Monitors berechnet, daher werden alle aufbewahrt, bis ein Administrator unter **Statusverlauf der Monitore** im Admin Dashboard eine Dauer wählt: 400 Tage oder 2, 3 oder 5 Jahre. Danach gilt jeden Tag:
+
+- Jede Statusänderung, die länger zurück endete, wird mit der Prüfung dahinter gelöscht, ebenso jeder ältere Eintrag im Feed eines Monitors.
+- Der aktuelle Status eines Monitors und jede Änderung, die einen Teil der letzten 90 Tage abdeckt, bleiben immer erhalten, sodass Statusseiten, Monitor-Übersichten und Monitor-Gruppen nie einen Tag verlieren, den sie zeigen.
+- Jede Dauer ist länger als die 366 Tage, die ein SLO zurückblicken kann, daher misst ein SLO dasselbe.
+- Die Laufzeit über einen Zeitraum, der vor der ältesten aufbewahrten Änderung beginnt, zählt nur die Zeit, die die aufbewahrten Änderungen abdecken, und die Status-Zeitachse eines Monitors beginnt bei dieser Änderung.
 
 ## Was Aufbewahrung kostet
 
@@ -116,7 +130,7 @@ Aufbewahrungs-Überschreibungen erfordern in einer selbst gehosteten Installatio
 :::
 
 :::details Speicherplatz wird einen Tag nach dem Ablauf der Daten frei
-Abgelaufene Datensätze erscheinen nicht mehr in Suchen, Diagrammen und Listen, sobald sie ablaufen. Auf der Festplatte werden Protokolle und Metriken um die erste Mitternacht danach gelöscht, sodass ihr Platz bis zu einen Tag später frei wird.
+Abgelaufene Datensätze erscheinen nicht mehr in Suchen, Diagrammen und Listen, sobald sie ablaufen. Auf der Festplatte werden Protokolle, Metriken, Traces, Ausnahmen und Profile um die erste Mitternacht danach gelöscht, sodass ihr Platz bis zu einen Tag später frei wird.
 :::
 
 ## Nächste Schritte

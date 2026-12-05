@@ -195,7 +195,6 @@ export default class IncidentPostmortemComment extends BaseModel {
   public incident?: Incident = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -357,8 +356,7 @@ export default class IncidentPostmortemComment extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "resolvedByUserId" })
@@ -437,8 +435,7 @@ export default class IncidentPostmortemComment extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

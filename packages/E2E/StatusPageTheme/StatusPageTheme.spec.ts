@@ -1349,10 +1349,14 @@ test.describe("a logo made for the dark theme", () => {
 
     const image: Locator = page.locator("[data-ou-logo-variant] img");
 
+    /*
+     * Each image from its own route, its file's id with it (#12390): a new
+     * upload is an address no browser has kept.
+     */
     await expect(image).toHaveCount(1);
     await expect(image).toHaveAttribute(
       "src",
-      /\/status-page-api\/dark-theme-logo\/00000000-0000-4000-8000-000000000001$/,
+      /\/status-page-api\/dark-theme-logo\/00000000-0000-4000-8000-000000000001\?v=00000000-0000-4000-8000-000000000901$/,
     );
     await expect(page.locator("[data-ou-logo-variant]")).toHaveAttribute(
       "data-ou-logo-variant",
@@ -1372,7 +1376,7 @@ test.describe("a logo made for the dark theme", () => {
     await expectScheme(page, "light");
     await expect(image).toHaveAttribute(
       "src",
-      /\/status-page-api\/logo\/00000000-0000-4000-8000-000000000001$/,
+      /\/status-page-api\/logo\/00000000-0000-4000-8000-000000000001\?v=00000000-0000-4000-8000-000000000900$/,
     );
   });
 });

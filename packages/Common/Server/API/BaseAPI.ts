@@ -4,6 +4,7 @@ import CreateBy from "../Types/Database/CreateBy";
 import GroupBy from "../Types/Database/GroupBy";
 import Query from "../Types/Database/Query";
 import Select from "../Types/Database/Select";
+import SelectPermission from "../Types/Database/Permissions/SelectPermission";
 import Sort from "../Types/Database/Sort";
 import Express, {
   ExpressRequest,
@@ -30,6 +31,12 @@ import MoveInListUtil, {
   MoveInListResult,
 } from "../../Types/Database/MoveInList";
 import {
+  COUNT_BY_GROUP_ROUTE,
+  CountByGroupResult,
+  countByGroupResultToJSON,
+  parseCountByGroupColumns,
+} from "../../Types/Database/CountByGroup";
+import {
   readCrudCreateItem,
   readCrudUpdateData,
 } from "../Utils/Database/CrudRouteWrites";
@@ -53,6 +60,29 @@ import { JSONObject, JSONValue } from "../../Types/JSON";
 import JSONFunctions from "../../Types/JSONFunctions";
 import ObjectID from "../../Types/ObjectID";
 import PositiveNumber from "../../Types/PositiveNumber";
+import ReadReplicaRouting from "../Infrastructure/Postgres/ReadReplicaRouting";
+
+// What a read is told of the read replica: to read from it, or nothing.
+interface ReadReplicaOption {
+  useReadReplica?: boolean | undefined;
+}
+
+/*
+ * A list or a count read on a route of its own, which narrows what the
+ * caller asked for once the caller is known (IncidentAPI's
+ * /incident/active routes keep the incidents that are not resolved). The
+ * read is the caller's own all the same: it goes through the service, and
+ * every permission is checked on the narrowed query. A narrowing only ever
+ * adds to the query; it never takes a condition of the caller's away.
+ */
+export interface ListReadOptions {
+  narrowQuery?:
+    | ((data: {
+        query: Query<BaseModel>;
+        props: DatabaseCommonInteractionProps;
+      }) => Promise<Query<BaseModel>>)
+    | undefined;
+}
 
 export default class BaseAPI<
   TBaseModel extends BaseModel,
@@ -62,6 +92,9 @@ export default class BaseAPI<
 
   public router: ExpressRouter;
   public service: TBaseService;
+
+  // The table this API reads (getReadTableName), once asked.
+  private readTableName: string | undefined = undefined;
 
   public constructor(type: { new (): TBaseModel }, service: TBaseService) {
     this.entityType = type;
@@ -112,6 +145,19 @@ export default class BaseAPI<
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           await this.count(req, res);
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    // How many of each value of a few columns, in one read (#12436).
+    router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}${COUNT_BY_GROUP_ROUTE}`,
+      UserMiddleware.getUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          await this.countByGroup(req, res);
         } catch (err) {
           next(err);
         }
@@ -298,6 +344,7 @@ export default class BaseAPI<
   public async getList(
     req: ExpressRequest,
     res: ExpressResponse,
+    options?: ListReadOptions | undefined,
   ): Promise<void> {
     await this.onBeforeList(req, res);
 
@@ -385,7 +432,43 @@ export default class BaseAPI<
     const databaseProps: DatabaseCommonInteractionProps =
       await CommonAPI.getDatabaseCommonInteractionProps(req);
 
+    // Narrowed by the route that reads it, before the list and its count.
+    if (options?.narrowQuery) {
+      query = await options.narrowQuery({
+        query: query || {},
+        props: databaseProps,
+      });
+    }
+
+    // Without the columns the caller may not read, when it asks (#12183).
+    if (select && BaseAPI.readsOnlyReadableColumns(req)) {
+      select = SelectPermission.withoutUnreadableColumns(
+        this.entityType,
+        select,
+        databaseProps,
+      );
+    }
+
     const skipCount: boolean = BaseAPI.shouldSkipCount(req);
+
+    /*
+     * From the read replica where that cannot show the reader less than
+     * they just did (ReadReplicaRouting, #12186): the count of any table,
+     * and the page too of a table that only grows. Not asked when neither
+     * read could be the replica's; without a replica, never.
+     */
+    const hasReadReplica: boolean = ReadReplicaRouting.hasReadReplica();
+    const listsFromReplica: boolean =
+      hasReadReplica &&
+      ReadReplicaRouting.readsListsFromReplica(this.getReadTableName());
+    const replicaOption: ReadReplicaOption =
+      hasReadReplica && (!skipCount || listsFromReplica)
+        ? await this.getReadReplicaOption(databaseProps)
+        : {};
+    const countFromReplica: ReadReplicaOption = replicaOption;
+    const listFromReplica: ReadReplicaOption = listsFromReplica
+      ? replicaOption
+      : {};
 
     /*
      * findBy and countBy are independent reads, so run them in parallel to
@@ -417,6 +500,7 @@ export default class BaseAPI<
         groupBy: groupBy,
         sort: sort,
         props: databaseProps,
+        ...listFromReplica,
       });
       count = new PositiveNumber(0);
     } else if (canRunListCountInParallel) {
@@ -433,12 +517,14 @@ export default class BaseAPI<
         groupBy: groupBy,
         sort: sort,
         props: { ...databaseProps },
+        ...listFromReplica,
       });
 
       const countPromise: Promise<PositiveNumber> = this.service.countBy({
         query: { ...query },
         props: { ...databaseProps },
         ...(countCap !== undefined ? { upTo: countCap } : {}),
+        ...countFromReplica,
       });
 
       /*
@@ -471,12 +557,14 @@ export default class BaseAPI<
         groupBy: groupBy,
         sort: sort,
         props: databaseProps,
+        ...listFromReplica,
       });
 
       count = await this.service.countBy({
         query,
         props: databaseProps,
         ...(countCap !== undefined ? { upTo: countCap } : {}),
+        ...countFromReplica,
       });
     }
 
@@ -509,6 +597,30 @@ export default class BaseAPI<
    * dropdowns, polling, or infinite-scroll callers that only need the page of
    * rows and not a total table count).
    */
+  /*
+   * Whether a read asks for only the columns its caller may read
+   * (readableColumnsOnly, in the body or the query string): its select is
+   * then read without the others (SelectPermission.withoutUnreadableColumns)
+   * instead of refused for the first of them. The MCP server's tools ask
+   * it: they select every column of a table, and a role that could not read
+   * three of them made four reads of every call (#12183).
+   */
+  public static readsOnlyReadableColumns(req: ExpressRequest): boolean {
+    let value: unknown = undefined;
+
+    if (req.query && req.query["readableColumnsOnly"] !== undefined) {
+      value = req.query["readableColumnsOnly"];
+    } else if (req.body && req.body["readableColumnsOnly"] !== undefined) {
+      value = req.body["readableColumnsOnly"];
+    }
+
+    if (value === true) {
+      return true;
+    }
+
+    return typeof value === "string" && value.trim().toLowerCase() === "true";
+  }
+
   public static shouldSkipCount(req: ExpressRequest): boolean {
     let value: unknown = undefined;
 
@@ -527,6 +639,34 @@ export default class BaseAPI<
     }
 
     return false;
+  }
+
+  /*
+   * `{ useReadReplica: true }` for a read of this API's table that the read
+   * replica may serve (ReadReplicaRouting.mayReadFromReplica, #12186), and
+   * nothing else. Asked only with a replica: without one, a read is asked
+   * as it always was, and nothing more is awaited.
+   */
+  private async getReadReplicaOption(
+    props: DatabaseCommonInteractionProps,
+  ): Promise<ReadReplicaOption> {
+    const mayReadFromReplica: boolean =
+      await ReadReplicaRouting.mayReadFromReplica({
+        props: props,
+        tableName: this.getReadTableName(),
+      });
+
+    return mayReadFromReplica ? { useReadReplica: true } : {};
+  }
+
+  // The table this API reads.
+  private getReadTableName(): string {
+    if (this.readTableName === undefined) {
+      this.readTableName =
+        new this.entityType().tableName || this.entityType.name;
+    }
+
+    return this.readTableName;
   }
 
   /*
@@ -560,7 +700,11 @@ export default class BaseAPI<
   }
 
   @CaptureSpan()
-  public async count(req: ExpressRequest, res: ExpressResponse): Promise<void> {
+  public async count(
+    req: ExpressRequest,
+    res: ExpressResponse,
+    options?: ListReadOptions | undefined,
+  ): Promise<void> {
     let query: Query<BaseModel> = {};
 
     await this.onBeforeCount(req, res);
@@ -572,14 +716,76 @@ export default class BaseAPI<
     const databaseProps: DatabaseCommonInteractionProps =
       await CommonAPI.getDatabaseCommonInteractionProps(req);
 
+    // Narrowed by the route that counts it, as getList's list is.
+    if (options?.narrowQuery) {
+      query = await options.narrowQuery({
+        query: query || {},
+        props: databaseProps,
+      });
+    }
+
+    // From the read replica where it may be (see getList).
+    const fromReplica: ReadReplicaOption = ReadReplicaRouting.hasReadReplica()
+      ? await this.getReadReplicaOption(databaseProps)
+      : {};
+
     const count: PositiveNumber = await this.service.countBy({
       query,
       props: databaseProps,
+      ...fromReplica,
     });
 
     return Response.sendJsonObjectResponse(req, res, {
       count: count.toNumber(),
     });
+  }
+
+  /*
+   * POST /<path>/count-by-group { "query": ..., "groupBy": [...] }: how many
+   * of the records the query matches there are of each value of the
+   * columns named (Types/Database/CountByGroup, #12436) - a strip of tiles
+   * over a list in one read, where it asked one count a tile. Asked as a
+   * count is, with the reader's own permissions; a column they may not
+   * read is refused, as a list read selecting it would be
+   * (DatabaseService.countByGroup).
+   */
+  @CaptureSpan()
+  public async countByGroup(
+    req: ExpressRequest,
+    res: ExpressResponse,
+  ): Promise<void> {
+    await this.onBeforeCount(req, res);
+
+    let query: Query<BaseModel> = {};
+
+    if (req.body && req.body["query"]) {
+      query = JSONFunctions.deserialize(req.body["query"]) as Query<BaseModel>;
+    }
+
+    const groupBy: Array<string> = parseCountByGroupColumns(
+      req.body ? req.body["groupBy"] : undefined,
+    );
+
+    const databaseProps: DatabaseCommonInteractionProps =
+      await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+    // From the read replica where it may be (see getList).
+    const fromReplica: ReadReplicaOption = ReadReplicaRouting.hasReadReplica()
+      ? await this.getReadReplicaOption(databaseProps)
+      : {};
+
+    const result: CountByGroupResult = await this.service.countByGroup({
+      query: query as Query<TBaseModel>,
+      groupBy: groupBy,
+      props: databaseProps,
+      ...fromReplica,
+    });
+
+    return Response.sendJsonObjectResponse(
+      req,
+      res,
+      countByGroupResultToJSON(result),
+    );
   }
 
   @CaptureSpan()
@@ -605,11 +811,43 @@ export default class BaseAPI<
       select,
     );
 
-    const item: BaseModel | null = await this.service.findOneById({
+    const databaseProps: DatabaseCommonInteractionProps =
+      await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+    // Without the columns the caller may not read, when it asks (#12183).
+    if (select && BaseAPI.readsOnlyReadableColumns(req)) {
+      select = SelectPermission.withoutUnreadableColumns(
+        this.entityType,
+        select,
+        databaseProps,
+      );
+    }
+
+    /*
+     * A record of a table that only grows, from the read replica where it
+     * may be (see getList). One the replica does not have yet is read again
+     * from the primary before it is answered as missing.
+     */
+    const fromReplica: ReadReplicaOption =
+      ReadReplicaRouting.hasReadReplica() &&
+      ReadReplicaRouting.readsListsFromReplica(this.getReadTableName())
+        ? await this.getReadReplicaOption(databaseProps)
+        : {};
+
+    let item: BaseModel | null = await this.service.findOneById({
       id: objectId,
       select,
-      props: await CommonAPI.getDatabaseCommonInteractionProps(req),
+      props: databaseProps,
+      ...fromReplica,
     });
+
+    if (!item && fromReplica.useReadReplica) {
+      item = await this.service.findOneById({
+        id: objectId,
+        select,
+        props: databaseProps,
+      });
+    }
 
     /*
      * A record that does not exist, is in another project or is one the

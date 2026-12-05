@@ -108,6 +108,7 @@ import DataSecurityIssueGroupFix, {
   GROUP_PULL_REQUEST_PERMISSIONS,
 } from "../Utils/DataSecurity/DataSecurityIssueGroupFix";
 import {
+  getStoreReadAccountIds,
   queueDataSecurityConnectionRead,
   queueDataSecurityEvaluation,
   queueDataStoreScan,
@@ -964,10 +965,15 @@ export default class DataSecurityAPI extends BaseAPI<
           req,
         );
 
+        /*
+         * Its connection's read of the store's own account, of an AWS
+         * organization: not every account of it (#12694).
+         */
         if (store.cloudConnectionId) {
           await queueDataSecurityConnectionRead({
             projectId,
             cloudConnectionId: store.cloudConnectionId,
+            accountIds: getStoreReadAccountIds([store]),
           });
         }
 
@@ -1691,7 +1697,13 @@ export default class DataSecurityAPI extends BaseAPI<
   ): Promise<DataStore> {
     const store: DataStore | null = await DataStoreService.findOneBy({
       query: { _id: this.readId(req), projectId },
-      select: { _id: true, cloudConnectionId: true },
+      select: {
+        _id: true,
+        cloudConnectionId: true,
+        // The account its connection's read is of (getStoreReadAccountIds).
+        provider: true,
+        cloudAccountNumber: true,
+      },
       props: { isRoot: true },
     });
 

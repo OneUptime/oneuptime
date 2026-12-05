@@ -9,7 +9,10 @@ import TelemetryQueueService, {
   WORKER_CONSUMED_REQUEST_HEADERS,
   pickWorkerConsumedRequestHeaders,
 } from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
-import { OtelPayloadFormat } from "../../FeatureSet/Telemetry/Utils/OtelPayloadDecoder";
+import OtelPayloadDecoder, {
+  OtelPayloadFormat,
+} from "../../FeatureSet/Telemetry/Utils/OtelPayloadDecoder";
+import TelemetryBodyStore from "../../FeatureSet/Telemetry/Utils/TelemetryBodyStore";
 
 /*
  * The Queue module pulls in BullMQ / bull-board at import time, and the
@@ -247,7 +250,7 @@ describe("addTelemetryIngestJob header projection", () => {
     expect(JSON.stringify(jobData)).not.toContain(secretToken);
   });
 
-  test("syslog / fluent jobs (requestBody path) get the same projection", async () => {
+  test("syslog / fluent jobs (their batch staged out of the job) get the same projection", async () => {
     const secretToken: string = "syslog-secret-token";
     const projectId: ObjectID = ObjectID.generate();
 
@@ -269,8 +272,18 @@ describe("addTelemetryIngestJob header projection", () => {
 
     expect(jobData.requestHeaders).toEqual({});
     expect(JSON.stringify(jobData)).not.toContain(secretToken);
-    // The syslog body itself still travels inline, untouched.
-    expect(jobData.requestBody).toEqual(req.body);
+    /*
+     * The syslog body itself travels out of the job (#12279), untouched,
+     * and nothing of the headers goes with it.
+     */
+    expect(jobData.requestBody).toBeUndefined();
+    const stored: Buffer = (TelemetryBodyStore.storeBody as unknown as MockedFn)
+      .mock.calls[0]![0] as Buffer;
+    const json: string = (
+      await OtelPayloadDecoder.decompress(stored, jobData.bodyEncoding!)
+    ).toString("utf-8");
+    expect(JSON.parse(json)).toEqual(req.body);
+    expect(json).not.toContain(secretToken);
   });
 
   test("requests with no service-name header enqueue an empty header map (worker falls back to its default)", async () => {

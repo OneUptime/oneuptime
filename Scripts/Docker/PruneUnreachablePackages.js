@@ -2,11 +2,13 @@
 
 /*
  * Removes from a package's node_modules every dependency that one program
- * never reaches.
+ * never reaches and, with --source, from a folder of the program's own code
+ * every compiled module it never loads.
  *
  * Used by the images whose programs import part of Common: the ingress's
- * certificate sidecar (packages/Nginx), the Runner (packages/Runner) and the
- * App (packages/App, both editions).
+ * certificate sidecar (packages/Nginx), the Runner (packages/Runner), the
+ * probe (packages/Probe), the marketing site (packages/Home) and the App
+ * (packages/App, both editions).
  *
  * The ingress image (packages/Nginx/Dockerfile.tpl) runs one small Node.js
  * program beside nginx, the certificate sidecar (packages/Nginx/Index.ts). It
@@ -62,7 +64,27 @@
  *      @elastic/elasticsearch's apache-arrow, or jake did). So before npm
  *      runs, package.json names each such package at the version installed,
  *      and npm keeps it with what it needs. Last, it checks that npm removed
- *      nothing the walk reached.
+ *      nothing the walk reached;
+ *   4. with --source, after Common/Server/Utils/TsNode/Precompile.js has
+ *      written Foo.js and Foo.js.map beside each Foo.ts or Foo.tsx: removes
+ *      from that folder every such module the program never loads - its
+ *      TypeScript, its JavaScript and its source map - and the folders that
+ *      leaves empty. Common holds every part of OneUptime's code, the
+ *      Dashboard's included, and the probe loads 784 of its 10,667 modules:
+ *      the other 306 MB went into the image. A module loads what its
+ *      JavaScript requires, which can be more than its TypeScript imports:
+ *      for a decorated property's design:type metadata (TypeORM's entities)
+ *      TypeScript keeps the import of the class or enum the property is
+ *      typed with, which esbuild, reading the TypeScript, drops as a type
+ *      (the probe's models require four modules so). So the walk is made
+ *      again from the entries' JavaScript, resolving names as require() does
+ *      (Foo.js where esbuild would read Foo.ts), and a module either walk
+ *      reads stays, as does every package either walk reaches. The files
+ *      only that walk reads are checked for computed loads as in step 2.
+ *      Nothing but compiled modules goes: hand-written JavaScript (with no
+ *      TypeScript beside it), declaration files, and what code reads rather
+ *      than requires (templates, JSON, images, fonts) stay. A folder the
+ *      walks read nothing in is refused, since all of it would go.
  *
  * Any failure fails the image build: an image that cannot be pruned is not
  * shipped unpruned without anybody noticing.
@@ -70,7 +92,7 @@
  * Usage, in a build stage, with the program's packages installed:
  *
  *   COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js
- *   RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --package /usr/src/Common
+ *   RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --package /usr/src/Common --source /usr/src/Common
  *
  * Options:
  *   --entry <file>         the program's entry point; given again, every
@@ -83,6 +105,9 @@
  *   --package <dir>        the package whose dependencies are pruned; esbuild
  *                          and TypeScript are loaded from beside the entry
  *                          point or from this package's node_modules
+ *   --source <dir>         a folder of the program's own code, compiled,
+ *                          whose modules the program never loads are
+ *                          removed (repeatable)
  *   --dry-run              say what would be removed, and change nothing
  */
 
@@ -116,6 +141,18 @@ const UNMATCHED_PATTERN =
 // A relative template literal a package requires: the pattern esbuild makes.
 const RELATIVE_TEMPLATE_REQUIRE = /\brequire\(\s*`(?=\.{1,2}\/)/g;
 
+/*
+ * What require() tries for a name without an extension, in its order, of
+ * what the walk of the program's JavaScript reads: the JavaScript compiled
+ * beside each TypeScript file, then JSON. esbuild's own order puts .tsx and
+ * .ts first, so the first walk reads the TypeScript.
+ */
+const REQUIRE_EXTENSIONS = [".js", ".json"];
+
+// A module Precompile.js compiles: Foo.ts or Foo.tsx, not a declaration file.
+const TYPESCRIPT_SOURCE = /\.tsx?$/;
+const DECLARATION_FILE = /\.d\.tsx?$/;
+
 /**
  * @param {Array<string>} argv
  * @returns {{
@@ -123,6 +160,7 @@ const RELATIVE_TEMPLATE_REQUIRE = /\brequire\(\s*`(?=\.{1,2}\/)/g;
  *   entries: Array<string>,
  *   entryLoaders: Array<string>,
  *   packageDirectory: string,
+ *   sourceDirectories: Array<string>,
  *   dryRun: boolean
  * }} entry: the first entry
  */
@@ -132,6 +170,7 @@ function parseArguments(argv) {
     entries: [],
     entryLoaders: [],
     packageDirectory: "",
+    sourceDirectories: [],
     dryRun: false,
   };
   for (let index = 0; index < argv.length; index++) {
@@ -139,7 +178,8 @@ function parseArguments(argv) {
     if (
       argument === "--entry" ||
       argument === "--entry-loader" ||
-      argument === "--package"
+      argument === "--package" ||
+      argument === "--source"
     ) {
       const value = argv[index + 1];
       if (!value || value.startsWith("--")) {
@@ -153,6 +193,10 @@ function parseArguments(argv) {
       } else if (argument === "--entry-loader") {
         if (!options.entryLoaders.includes(resolved)) {
           options.entryLoaders.push(resolved);
+        }
+      } else if (argument === "--source") {
+        if (!options.sourceDirectories.includes(resolved)) {
+          options.sourceDirectories.push(resolved);
         }
       } else {
         options.packageDirectory = resolved;
@@ -344,9 +388,15 @@ function unmatchedPatternFiles(failure, workingDirectory) {
  * Follows every import from the entry points, and from every file a
  * require.resolve() finds, until no file found is left unread.
  *
- * @param {{entry?: string, entries?: Array<string>, esbuild: object}} options
- *   entries: every entry point (entry: the one, when there is one);
- *   esbuild: the esbuild module
+ * @param {{
+ *   entry?: string,
+ *   entries?: Array<string>,
+ *   esbuild: object,
+ *   resolveExtensions?: Array<string>
+ * }} options entries: every entry point (entry: the one, when there is
+ *   one); esbuild: the esbuild module; resolveExtensions: what a name
+ *   without an extension is tried with, in order (esbuild's own when not
+ *   given: TypeScript first)
  * @returns {Promise<{
  *   reached: Set<string>,
  *   ownFiles: Array<string>,
@@ -402,6 +452,9 @@ async function walkImports(options) {
           format: "cjs",
           metafile: true,
           logLevel: "silent",
+          ...(options.resolveExtensions
+            ? { resolveExtensions: options.resolveExtensions }
+            : {}),
           plugins: [
             walkPlugin(found, resolvedFiles),
             computedLoadsPlugin(packageComputedLoads),
@@ -1054,6 +1107,177 @@ function megabytes(bytes) {
 }
 
 /**
+ * A module of the program's own, by its path without the extension: Foo.ts,
+ * Foo.tsx and the Foo.js compiled from either are the one module Foo.
+ *
+ * @param {string} file
+ * @returns {string}
+ */
+function moduleOf(file) {
+  return file.replace(/\.(tsx?|js)$/, "");
+}
+
+/**
+ * @param {string} file
+ * @returns {boolean} whether it is a file, not followed if it is a link
+ */
+function isFile(file) {
+  try {
+    return fs.lstatSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What node runs for an entry point: the JavaScript Precompile.js compiled
+ * from it (Foo.js beside Foo.ts or Foo.tsx), or the entry itself when it is
+ * JavaScript already (a worker's .cjs, the stack-trace support).
+ *
+ * @param {string} entry
+ * @returns {string}
+ */
+function compiledEntryOf(entry) {
+  if (!TYPESCRIPT_SOURCE.test(entry) || DECLARATION_FILE.test(entry)) {
+    return entry;
+  }
+  const compiled = entry.replace(TYPESCRIPT_SOURCE, ".js");
+  if (!isFile(compiled)) {
+    throw new Error(
+      `--source removes the modules the program's JavaScript never loads, and ${entry} has none beside it: run Common/Server/Utils/TsNode/Precompile.js first`,
+    );
+  }
+  return compiled;
+}
+
+/**
+ * The TypeScript a compiled module came from (Foo.ts or Foo.tsx beside
+ * Foo.js), or the file itself: hand-written JavaScript, JSON.
+ *
+ * @param {string} file
+ * @returns {string}
+ */
+function typeScriptOf(file) {
+  if (!file.endsWith(".js")) {
+    return file;
+  }
+  for (const extension of [".ts", ".tsx"]) {
+    const source = `${moduleOf(file)}${extension}`;
+    if (isFile(source)) {
+      return source;
+    }
+  }
+  return file;
+}
+
+/**
+ * The compiled modules under a folder of the program's own code that the
+ * program never loads, with each one's files. A compiled module is one
+ * Precompile.js compiles, a TypeScript file other than a declaration, and it
+ * is loaded when a walk read its Foo.ts, Foo.tsx or Foo.js. Its files are its
+ * TypeScript and, where Precompile.js wrote them, Foo.js with Foo.js.map: a
+ * Foo.js without its map is somebody else's (Precompile.js writes over no
+ * file), and stays. Nothing else is a module: hand-written JavaScript,
+ * declaration files, JSON, templates and images stay, and so do installed
+ * packages (node_modules) and what a link points to.
+ *
+ * @param {{directory: string, loadedFiles: Iterable<string>}} options
+ *   directory: a real path; loadedFiles: what the walks read (real paths)
+ * @returns {{
+ *   modules: number,
+ *   unreached: Array<{module: string, files: Array<string>}>
+ * }} modules: how many compiled modules the folder holds; unreached: by
+ *   module
+ */
+function unreachedModules(options) {
+  const loaded = new Set();
+  for (const file of options.loadedFiles) {
+    loaded.add(moduleOf(file));
+  }
+  const typeScriptOfModule = new Map();
+  const pending = [options.directory];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== "node_modules") {
+          pending.push(full);
+        }
+      } else if (
+        entry.isFile() &&
+        TYPESCRIPT_SOURCE.test(entry.name) &&
+        !DECLARATION_FILE.test(entry.name)
+      ) {
+        const module = moduleOf(full);
+        typeScriptOfModule.set(module, [
+          ...(typeScriptOfModule.get(module) || []),
+          full,
+        ]);
+      }
+    }
+  }
+  const unreached = [];
+  for (const [module, typeScript] of typeScriptOfModule) {
+    if (loaded.has(module)) {
+      continue;
+    }
+    const files = [...typeScript];
+    const javaScript = `${module}.js`;
+    if (isFile(javaScript) && isFile(`${javaScript}.map`)) {
+      files.push(javaScript, `${javaScript}.map`);
+    }
+    unreached.push({ module, files: files.sort() });
+  }
+  unreached.sort((a, b) => {
+    return a.module < b.module ? -1 : a.module > b.module ? 1 : 0;
+  });
+  return { modules: typeScriptOfModule.size, unreached };
+}
+
+/**
+ * Removes the files of unreached modules, then the folders that leaves
+ * empty, up to the source folder, which stays.
+ *
+ * @param {{
+ *   directory: string,
+ *   unreached: Array<{module: string, files: Array<string>}>
+ * }} options
+ * @returns {{files: number, bytes: number, folders: number}} what went
+ */
+function removeModules(options) {
+  let files = 0;
+  let bytes = 0;
+  let folders = 0;
+  const touched = new Set();
+  for (const item of options.unreached) {
+    for (const file of item.files) {
+      bytes += fs.lstatSync(file).size;
+      fs.rmSync(file);
+      files++;
+      touched.add(path.dirname(file));
+    }
+  }
+  // Deepest first, so a folder left holding only emptied folders goes too.
+  const deepestFirst = [...touched].sort((a, b) => {
+    return b.split(path.sep).length - a.split(path.sep).length;
+  });
+  for (const folder of deepestFirst) {
+    let current = folder;
+    while (
+      current.startsWith(`${options.directory}${path.sep}`) &&
+      fs.existsSync(current) &&
+      fs.readdirSync(current).length === 0
+    ) {
+      fs.rmdirSync(current);
+      folders++;
+      current = path.dirname(current);
+    }
+  }
+  return { files, bytes, folders };
+}
+
+/**
  * Runs a command, inheriting stdio; throws if it does not exit 0.
  *
  * @param {string} command
@@ -1093,6 +1317,7 @@ function loadFrom(name, directories) {
  *   entries?: Array<string>,
  *   entryLoaders?: Array<string>,
  *   packageDirectory: string,
+ *   sourceDirectories?: Array<string>,
  *   dryRun?: boolean,
  *   esbuild?: object,
  *   typescript?: object,
@@ -1105,9 +1330,19 @@ function loadFrom(name, directories) {
  *   added: Array<{name: string, version: string}>,
  *   kept: number,
  *   before: number,
- *   after: number
+ *   after: number,
+ *   loadedOnlyAsCompiled: Array<string>,
+ *   sources: Array<{
+ *     directory: string,
+ *     modules: number,
+ *     unreached: Array<{module: string, files: Array<string>}>,
+ *     bytes: number
+ *   }>
  * }>} removed: the dependencies taken out of package.json; added: the
- *   packages named in it so npm keeps them
+ *   packages named in it so npm keeps them; loadedOnlyAsCompiled: the
+ *   program's own files only the walk of its JavaScript read; sources: for
+ *   each --source, its compiled modules, those that went (or, with
+ *   dryRun, would go) and their bytes
  */
 async function pruneUnreachablePackages(options) {
   const log = options.log || console.log;
@@ -1125,6 +1360,16 @@ async function pruneUnreachablePackages(options) {
       throw new Error(`The entry point ${entry} does not exist`);
     }
   }
+  const sourceDirectories = (options.sourceDirectories || []).map(
+    (directory) => {
+      if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) {
+        throw new Error(`The source folder ${directory} does not exist`);
+      }
+      return fs.realpathSync(directory);
+    },
+  );
+  const compiledEntries =
+    sourceDirectories.length > 0 ? entries.map(compiledEntryOf) : [];
   const esbuild = options.esbuild || loadFrom("esbuild", lookIn);
   const typescript = options.typescript || loadFrom("typescript", lookIn);
   const manifestPath = path.join(packageDirectory, "package.json");
@@ -1135,6 +1380,42 @@ async function pruneUnreachablePackages(options) {
     // A walk that read nothing would prune everything.
     throw new Error(
       `The walk from ${entries.join(", ")} read ${walk.ownFiles.length} of the program's files and reached ${walk.reached.size} packages`,
+    );
+  }
+
+  /*
+   * With --source, the program's JavaScript is walked too, as require()
+   * loads it (step 4 of the header): what it reads and reaches stays, and
+   * the files only it reads are checked for computed loads with the rest,
+   * in their TypeScript, as the first walk's are.
+   */
+  let reached = walk.reached;
+  let loadedFiles = walk.ownFiles;
+  let checkedFiles = walk.ownFiles;
+  let loadedOnlyAsCompiled = [];
+  const compiledWalkLines = [];
+  if (sourceDirectories.length > 0) {
+    const compiledWalk = await walkImports({
+      entries: compiledEntries,
+      esbuild,
+      resolveExtensions: REQUIRE_EXTENSIONS,
+    });
+    const modulesRead = new Set(walk.ownFiles.map(moduleOf));
+    loadedOnlyAsCompiled = compiledWalk.ownFiles.filter((file) => {
+      return !modulesRead.has(moduleOf(file));
+    });
+    reached = new Set([...walk.reached, ...compiledWalk.reached]);
+    loadedFiles = [...new Set([...walk.ownFiles, ...compiledWalk.ownFiles])];
+    checkedFiles = [
+      ...new Set([...walk.ownFiles, ...loadedOnlyAsCompiled.map(typeScriptOf)]),
+    ];
+    const reachedOnlyAsCompiled = [...compiledWalk.reached].filter(
+      (directory) => {
+        return !walk.reached.has(directory);
+      },
+    );
+    compiledWalkLines.push(
+      `PruneUnreachablePackages: walked again from the JavaScript the program runs, as require() resolves names, it reaches ${compiledWalk.reached.size} installed packages through ${compiledWalk.ownFiles.length} of its own files. Only that walk reads ${loadedOnlyAsCompiled.length} of those files (${loadedOnlyAsCompiled.join(", ") || "none"}) and reaches ${reachedOnlyAsCompiled.length} of the packages (${reachedOnlyAsCompiled.join(", ") || "none"}): they stay too.`,
     );
   }
 
@@ -1151,7 +1432,7 @@ async function pruneUnreachablePackages(options) {
     return fs.realpathSync(file);
   });
   const allComputed = findComputedImports({
-    files: walk.ownFiles,
+    files: checkedFiles,
     typescript,
   });
   for (const loader of realEntryLoaders) {
@@ -1186,16 +1467,48 @@ async function pruneUnreachablePackages(options) {
     );
   }
 
+  /*
+   * The compiled modules of each source folder that neither walk read. A
+   * folder the walks read nothing in would go whole: most likely it is not
+   * the program's (a typing slip in --source), so it is refused.
+   */
+  const sources = sourceDirectories.map((directory) => {
+    const inside = `${directory}${path.sep}`;
+    if (
+      !loadedFiles.some((file) => {
+        return file.startsWith(inside);
+      })
+    ) {
+      throw new Error(
+        `The walks read none of the files in the source folder ${directory}: --source would remove every module in it`,
+      );
+    }
+    const found = unreachedModules({ directory, loadedFiles });
+    return {
+      directory,
+      modules: found.modules,
+      unreached: found.unreached,
+      bytes: found.unreached.reduce((total, item) => {
+        return (
+          total +
+          item.files.reduce((sum, file) => {
+            return sum + fs.lstatSync(file).size;
+          }, 0)
+        );
+      }, 0),
+    };
+  });
+
   const removed = unreachedDependencies({
     packageDirectory,
     dependencies: manifest.dependencies,
-    reached: walk.reached,
+    reached,
   });
   const pruned = withoutDependencies(manifest, removed);
   const added = reachedPackagesNothingKeeps({
     packageDirectory,
     dependencies: Object.keys(pruned.dependencies || {}),
-    reached: walk.reached,
+    reached,
   });
   const nodeModules = path.join(packageDirectory, "node_modules");
   const before = directorySize(nodeModules);
@@ -1203,6 +1516,9 @@ async function pruneUnreachablePackages(options) {
   log(
     `PruneUnreachablePackages: ${entries.join(", ")} reach${entries.length === 1 ? "es" : ""} ${walk.reached.size} installed packages through ${walk.ownFiles.length} of the program's own files.`,
   );
+  for (const line of compiledWalkLines) {
+    log(line);
+  }
   if (realEntryLoaders.length > 0) {
     log(
       `PruneUnreachablePackages: what ${realEntryLoaders.join(", ")} load${realEntryLoaders.length === 1 ? "s" : ""} or start${realEntryLoaders.length === 1 ? "s" : ""} by a computed name is among the entries.`,
@@ -1220,9 +1536,23 @@ async function pruneUnreachablePackages(options) {
         .join(", ") || "none"
     }.`,
   );
+  for (const source of sources) {
+    log(
+      `PruneUnreachablePackages: the program loads ${source.modules - source.unreached.length} of the ${source.modules} compiled modules in ${source.directory}; the TypeScript, JavaScript and source maps of the other ${source.unreached.length} ${options.dryRun ? "would go" : "go"}: ${megabytes(source.bytes)}.`,
+    );
+  }
 
+  const result = {
+    removed,
+    added,
+    kept: reached.size,
+    before,
+    after: before,
+    loadedOnlyAsCompiled,
+    sources,
+  };
   if (options.dryRun) {
-    return { removed, added, kept: walk.reached.size, before, after: before };
+    return result;
   }
 
   /*
@@ -1245,7 +1575,7 @@ async function pruneUnreachablePackages(options) {
 
   // npm keeps what something that stays depends on; nothing the walk reached
   // may be gone.
-  const gone = [...walk.reached].filter((directory) => {
+  const gone = [...reached].filter((directory) => {
     return !fs.existsSync(directory);
   });
   if (gone.length > 0) {
@@ -1258,7 +1588,24 @@ async function pruneUnreachablePackages(options) {
   log(
     `PruneUnreachablePackages: ${nodeModules} went from ${megabytes(before)} to ${megabytes(after)}.`,
   );
-  return { removed, added, kept: walk.reached.size, before, after };
+
+  for (const source of sources) {
+    const went = removeModules(source);
+    // Every file either walk read is still there.
+    const lost = loadedFiles.filter((file) => {
+      return file.startsWith(`${source.directory}${path.sep}`) && !isFile(file);
+    });
+    if (lost.length > 0) {
+      throw new Error(
+        `Removing the unreached modules of ${source.directory} took files the program loads: ${lost.join(", ")}`,
+      );
+    }
+    log(
+      `PruneUnreachablePackages: removed ${went.files} files (${megabytes(went.bytes)}) and the ${went.folders} folders that left empty from ${source.directory}.`,
+    );
+  }
+
+  return { ...result, after };
 }
 
 async function main() {
@@ -1276,17 +1623,23 @@ if (require.main === module) {
 module.exports = {
   NOT_CODE,
   PROCESS_STARTS,
+  REQUIRE_EXTENSIONS,
+  compiledEntryOf,
   computedImportsIn,
   directorySize,
   findComputedImports,
   findInstalled,
   keptAlongWith,
+  moduleOf,
   packageDirectoryOf,
   parseArguments,
   pruneUnreachablePackages,
   reachedPackagesNothingKeeps,
+  removeModules,
   runCommand,
+  typeScriptOf,
   unreachedDependencies,
+  unreachedModules,
   walkImports,
   withDependencies,
   withoutDependencies,

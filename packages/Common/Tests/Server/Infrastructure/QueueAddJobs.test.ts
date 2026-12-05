@@ -1,4 +1,5 @@
 import Queue, {
+  MAX_JOBS_PER_BULK_ADD,
   QueueBulkJobInput,
   QueueName,
 } from "../../../Server/Infrastructure/Queue";
@@ -170,6 +171,41 @@ describe("Queue.addJobs", () => {
     });
   });
 
+  test("puts a job asked to run before those waiting at the head of the queue (lifo)", async () => {
+    await Queue.addJobs(QueueName.Worker, [
+      {
+        jobId: "owner-notification-run-IncidentOwner:SendsNotePostedEmail-1",
+        jobName: "IncidentOwner:SendsNotePostedEmail",
+        data: {},
+        options: {
+          deduplication: {
+            id: "owner-notification-run-IncidentOwner:SendsNotePostedEmail",
+          },
+          lifo: true,
+        },
+      },
+      {
+        jobId: "worker-job-2",
+        jobName: "RunTask",
+        data: {},
+        options: { lifo: false },
+      },
+    ]);
+
+    const bulkEntries: Array<{ opts: Record<string, unknown> }> = workerQueue
+      .addBulk.mock.calls[0]![0] as Array<{ opts: Record<string, unknown> }>;
+
+    expect(bulkEntries[0]!.opts).toEqual({
+      jobId: "owner-notification-run-IncidentOwner-SendsNotePostedEmail-1",
+      deduplication: {
+        id: "owner-notification-run-IncidentOwner-SendsNotePostedEmail",
+        keepLastIfActive: false,
+      },
+      lifo: true,
+    });
+    expect(bulkEntries[1]!.opts).toEqual({ jobId: "worker-job-2" });
+  });
+
   test("uses single attempt default on non-telemetry queues", async () => {
     await Queue.addJobs(QueueName.Worker, [
       {
@@ -238,6 +274,105 @@ describe("Queue.addJobs", () => {
           outcome: "error",
         },
       },
+    ]);
+  });
+});
+
+/*
+ * A fan-out of any size (#12156): a thousand jobs to a pipeline, one
+ * pipeline after another, so no other queue's call on the shared connection
+ * waits behind all of it.
+ */
+describe("Queue.addJobs — a large fan-out", () => {
+  let workerQueue: MockBullQueue;
+
+  function fanOut(count: number): Array<QueueBulkJobInput> {
+    return Array.from({ length: count }, (_: unknown, index: number) => {
+      return {
+        jobId: `fan-out-${index}`,
+        jobName: "FanOut",
+        data: { index },
+        options: { deduplication: { id: `fan-out-${index}` } },
+      };
+    });
+  }
+
+  function pipelineSizes(): Array<number> {
+    return workerQueue.addBulk.mock.calls.map((call: Array<unknown>) => {
+      return (call[0] as Array<unknown>).length;
+    });
+  }
+
+  beforeEach(() => {
+    Queue.getQueue(QueueName.Worker);
+    workerQueue = mockBullQueueInstances.get(QueueName.Worker) as MockBullQueue;
+    workerQueue.addBulk.mockClear();
+    workerQueue.add.mockClear();
+    workerQueue.getJob.mockClear();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("1,000 jobs are one pipeline", async () => {
+    expect(MAX_JOBS_PER_BULK_ADD).toBe(1000);
+
+    await Queue.addJobs(QueueName.Worker, fanOut(1000));
+
+    expect(pipelineSizes()).toEqual([1000]);
+  });
+
+  test("2,500 jobs are three pipelines, one after another, and every job comes back in order", async () => {
+    const jobs: Array<QueueBulkJobInput> = fanOut(2500);
+
+    const added: Array<{ id?: string }> = (await Queue.addJobs(
+      QueueName.Worker,
+      jobs,
+    )) as unknown as Array<{ id?: string }>;
+
+    expect(pipelineSizes()).toEqual([1000, 1000, 500]);
+    expect(
+      added.map((job: { id?: string }) => {
+        return job.id;
+      }),
+    ).toEqual(
+      jobs.map((job: QueueBulkJobInput) => {
+        return job.jobId;
+      }),
+    );
+    // Never a job at a time, nor a look for a stored job first.
+    expect(workerQueue.add).not.toHaveBeenCalled();
+    expect(workerQueue.getJob).not.toHaveBeenCalled();
+  });
+
+  test("a pipeline that fails stops the fan-out there, and its caller sees the error", async () => {
+    const metricCalls: Array<{ count: number; outcome: unknown }> = [];
+
+    jest.spyOn(Telemetry, "isMetricsEnabled").mockReturnValue(true);
+    jest.spyOn(AppMetrics, "getQueueEnqueueCounter").mockReturnValue({
+      add: (count: number, attrs: Record<string, unknown>): void => {
+        metricCalls.push({ count, outcome: attrs["outcome"] });
+      },
+    } as unknown as ReturnType<typeof AppMetrics.getQueueEnqueueCounter>);
+
+    const sendsAll: ((...args: Array<unknown>) => unknown) | undefined =
+      workerQueue.addBulk.getMockImplementation();
+
+    workerQueue.addBulk
+      .mockImplementationOnce(sendsAll!)
+      .mockRejectedValueOnce(new Error("Valkey went away") as never);
+
+    await expect(Queue.addJobs(QueueName.Worker, fanOut(2500))).rejects.toThrow(
+      "Valkey went away",
+    );
+
+    // The third thousand is never sent.
+    expect(pipelineSizes()).toEqual([1000, 1000]);
+    expect(metricCalls).toEqual([
+      { count: 1000, outcome: "enqueued" },
+      // The pipeline that failed, and the one never sent.
+      { count: 1500, outcome: "error" },
     ]);
   });
 });

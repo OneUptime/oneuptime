@@ -3,13 +3,18 @@ import Color from "../../Types/Color";
 import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
+import { LogRetentionKind } from "../../Types/Retention/LogRetention";
 import { IsBillingEnabled } from "../EnvironmentConfig";
 import logger, { LogAttributes } from "../Utils/Logger";
+import { ServerLogRetentionOfTable } from "./DatabaseService";
 import ProjectReferencesService from "./ProjectReferencesService";
 import MonitorFeed, {
   MonitorFeedEventType,
 } from "../../Models/DatabaseModels/MonitorFeed";
-import WorkspaceNotificationRuleService from "./WorkspaceNotificationRuleService";
+import WorkspaceNotificationRuleService, {
+  WorkspaceMarkdownNotification,
+  WorkspaceMarkdownNotificationOfMany,
+} from "./WorkspaceNotificationRuleService";
 import FeedWorkspaceNotificationUtil, {
   FeedWorkspaceAuthor,
   FeedWorkspaceNotification,
@@ -23,6 +28,19 @@ export class Service extends ProjectReferencesService<MonitorFeed> {
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 3 * 365); // 3 years
     }
+  }
+
+  /*
+   * Kept as long as the server's master admin sets for monitor status
+   * history, on every installation, OneUptime Cloud's three years where
+   * that is shorter; all of it until one is set (#12211,
+   * Types/Retention/MonitorStatusHistoryRetention).
+   */
+  public override get serverLogRetention(): ServerLogRetentionOfTable {
+    return {
+      kind: LogRetentionKind.MonitorStatusHistory,
+      columnName: "createdAt",
+    };
   }
 
   /*
@@ -176,19 +194,52 @@ export class Service extends ProjectReferencesService<MonitorFeed> {
     author?: FeedWorkspaceAuthor | undefined;
   }): Promise<void> {
     return await WorkspaceNotificationRuleService.sendWorkspaceMarkdownNotification(
-      {
-        projectId: data.projectId,
-        notificationFor: {
-          monitorId: data.monitorId,
-        },
-        feedInfoInMarkdown: data.feedInfoInMarkdown,
-        notificationText: data.workspaceNotification.notificationText,
-        workspaceNotification:
-          FeedWorkspaceNotificationUtil.toWorkspaceNotification({
-            workspaceNotification: data.workspaceNotification,
-            author: data.author,
-          }),
+      this.getWorkspaceMarkdownNotification(data),
+    );
+  }
+
+  /*
+   * An entry's message, as it is posted to the monitor's Slack and
+   * Microsoft Teams channels on its own (sendWorkspaceNotification).
+   */
+  public getWorkspaceMarkdownNotification(data: {
+    projectId: ObjectID;
+    monitorId: ObjectID;
+    feedInfoInMarkdown: string;
+    workspaceNotification: FeedWorkspaceNotification;
+    author?: FeedWorkspaceAuthor | undefined;
+  }): WorkspaceMarkdownNotification {
+    return {
+      projectId: data.projectId,
+      notificationFor: {
+        monitorId: data.monitorId,
       },
+      feedInfoInMarkdown: data.feedInfoInMarkdown,
+      notificationText: data.workspaceNotification.notificationText,
+      workspaceNotification:
+        FeedWorkspaceNotificationUtil.toWorkspaceNotification({
+          workspaceNotification: data.workspaceNotification,
+          author: data.author,
+        }),
+    };
+  }
+
+  /*
+   * The entries of many monitors that one change made, posted together:
+   * each channel told once of every monitor it would have heard of
+   * (WorkspaceNotificationRuleService.sendWorkspaceMarkdownNotificationsTogether,
+   * #12330). Their feed items are filed on their own, as each is made.
+   */
+  @CaptureSpan()
+  public async sendWorkspaceNotificationsTogether<
+    TNotification extends WorkspaceMarkdownNotificationOfMany,
+  >(data: {
+    projectId: ObjectID;
+    notifications: Array<TNotification>;
+    getMarkdownOfMany: (notifications: Array<TNotification>) => string;
+  }): Promise<void> {
+    return await WorkspaceNotificationRuleService.sendWorkspaceMarkdownNotificationsTogether(
+      data,
     );
   }
 }

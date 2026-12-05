@@ -328,6 +328,43 @@ export default class MetricRecordingRule extends BaseModel {
   })
   public isEnabled?: boolean = undefined;
 
+  /*
+   * Worker-owned state, written only by the metric recording rule cron
+   * (Workers/Jobs/Metrics/ComputeRecordingRules), never by users: the end
+   * of the last minute this rule has written. Each run computes the
+   * minutes from here to the newest one that has fully elapsed, so a minute
+   * is neither skipped after downtime nor written twice
+   * (Utils/Telemetry/LogRecordingRuleWindow, which the three kinds of
+   * recording rule share; #12159).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.TelemetryAdmin,
+      Permission.TelemetryMember,
+      Permission.TelemetryViewer,
+      Permission.ReadProjectMetricRecordingRule,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    title: "Computed Until",
+    required: false,
+    type: TableColumnType.Date,
+    canReadOnRelationQuery: true,
+    description:
+      "The end of the last minute this rule has written into its metric. Null means it has not run yet.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public computedUntil?: Date = undefined;
+
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -394,8 +431,7 @@ export default class MetricRecordingRule extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

@@ -36,7 +36,18 @@
 # corpus and this script stay this checkout's): that is how the misreading of
 # a config from before the fix is shown.
 #
+# --throughput (issue #12463) measures the chain instead of checking it: the
+# corpus, many times over, through the chart's node collector at the
+# DaemonSet's CPU limit (200m), once as the chart renders it and once with
+# every line sent past the readers to the stdout fallback, in turn for
+# THROUGHPUT_ROUNDS rounds (3). It reports the lines a second each read and
+# the CPU each spent a line, which its container's cgroup counts, so it holds
+# on a busy machine. Helm flags after it go to the render, so
+# `--throughput --set image.tag=0.96.0` measures the collector a --reuse-values
+# upgrade keeps, and CONFIG_ROOT another checkout's chain.
+#
 # Needs docker and helm. Usage: bash Tests/Ops/agent-log-severity-behaviour.sh
+# [--throughput [helm flags...]]
 
 set -euo pipefail
 
@@ -191,6 +202,117 @@ agent_case() {
   node "${HELPER}" config agent "${CONFIG_ROOT}/agents/${agent}/otel-collector-config.yaml" "${dir}"
   run_collector "${label}" "${AGENT_IMAGE}" "${mount}" "${layout}"
 }
+
+# The CPU a container has used, in microseconds, as its cgroup counts it
+# (cgroup v2 under systemd or cgroupfs, or v1's cpuacct); nothing where none
+# of them is there to read.
+container_cpu_usec() {
+  local id="$1" file
+  for file in \
+    "/sys/fs/cgroup/system.slice/docker-${id}.scope/cpu.stat" \
+    "/sys/fs/cgroup/docker/${id}/cpu.stat"; do
+    if [ -r "${file}" ]; then
+      awk '$1 == "usage_usec" { print $2 }' "${file}"
+      return 0
+    fi
+  done
+  for file in \
+    "/sys/fs/cgroup/cpuacct/system.slice/docker-${id}.scope/cpuacct.usage" \
+    "/sys/fs/cgroup/cpu,cpuacct/system.slice/docker-${id}.scope/cpuacct.usage" \
+    "/sys/fs/cgroup/cpuacct/docker/${id}/cpuacct.usage" \
+    "/sys/fs/cgroup/cpu,cpuacct/docker/${id}/cpuacct.usage"; do
+    if [ -r "${file}" ]; then
+      echo $(($(cat "${file}") / 1000))
+      return 0
+    fi
+  done
+}
+
+# throughput_run <dir> <chain|no-chain> <records>: one collector over the
+# --throughput fixtures, at the DaemonSet's CPU limit, until its exporter has
+# counted every record; prints the run's rate as a JSON line.
+throughput_run() {
+  local dir="$1" config="$2" records="$3"
+  local name="${RUN_ID}-throughput" log="${dir}/collector.log"
+  local id count=0 previous=-1 stable=0 usage=""
+
+  docker rm -f "${name}" >/dev/null 2>&1 || true
+  docker run -d --name "${name}" --cpus "$(cat "${dir}/cpus")" \
+    -v "${dir}/${config}.yaml":/etc/behaviour/config.yaml:ro \
+    -v "${dir}/logs":/var/log/pods:ro \
+    "$(cat "${dir}/image")" --config /etc/behaviour/config.yaml >/dev/null
+  id="$(docker inspect -f '{{.Id}}' "${name}")"
+
+  for _ in $(seq 1 1200); do
+    sleep 1
+    docker logs "${name}" >"${log}" 2>&1 || true
+    count="$( (grep -o '"log records": [0-9]*' "${log}" || true) | awk '{ s += $3 } END { print s + 0 }')"
+    if [ "${count}" -ge "${records}" ]; then
+      usage="$(container_cpu_usec "${id}")"
+      break
+    fi
+    # A collector that stops sending for 30s has stopped.
+    if [ "${count}" = "${previous}" ]; then
+      stable=$((stable + 1))
+      if [ "${stable}" -ge 30 ]; then
+        break
+      fi
+    else
+      stable=0
+    fi
+    previous="${count}"
+  done
+
+  docker logs "${name}" >"${log}" 2>&1 || true
+  docker rm -f "${name}" >/dev/null 2>&1 || true
+  if [ "${count}" != "${records}" ]; then
+    echo "    FAILED: ${config} sent ${count} of the ${records} records" >&2
+    tail -20 "${log}" >&2
+    return 1
+  fi
+  node "${HELPER}" throughput-rate "${config}" "${log}" "${usage}"
+}
+
+# throughput [helm flags...]
+throughput() {
+  local dir="${WORK_DIR}/throughput" rounds="${THROUGHPUT_ROUNDS:-3}"
+  local records round config run
+  mkdir -p "${dir}"
+  chmod 0755 "${dir}"
+
+  helm template behaviour "${CHART}" \
+    --set clusterName=behaviour-test \
+    --set oneuptime.url=https://oneuptime.example.com \
+    --set oneuptime.apiKey=behaviour-test \
+    --set logs.enabled=true \
+    --set logs.mode=daemonset \
+    "$@" \
+    >"${dir}/rendered.yaml"
+  node "${HELPER}" throughput-config "${dir}/rendered.yaml" "${dir}"
+  records="$(node "${HELPER}" throughput-fixtures "${dir}/logs" "${THROUGHPUT_REPEATS:-200}")"
+  chmod -R a+rX "${dir}"
+  chmod 0644 "${dir}/chain.yaml" "${dir}/no-chain.yaml"
+
+  echo "==> throughput: the kubernetes-agent chart's node collector, $(cat "${dir}/image"), --cpus $(cat "${dir}/cpus"), ${records} records a run"
+  : >"${dir}/runs.jsonl"
+  for round in $(seq 1 "${rounds}"); do
+    for config in chain no-chain; do
+      if ! run="$(throughput_run "${dir}" "${config}" "${records}")"; then
+        exit 1
+      fi
+      echo "    round ${round}: ${run}"
+      echo "${run}" >>"${dir}/runs.jsonl"
+    done
+  done
+  echo "==> the median of ${rounds} rounds:"
+  node "${HELPER}" throughput-summary "${dir}/runs.jsonl"
+}
+
+if [ "${1:-}" = "--throughput" ]; then
+  shift
+  throughput "$@"
+  exit 0
+fi
 
 kubernetes_case kubernetes-pinned
 # `helm upgrade --reuse-values` keeps the image.tag an older install was

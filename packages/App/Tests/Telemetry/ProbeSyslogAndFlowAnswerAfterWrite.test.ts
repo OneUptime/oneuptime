@@ -12,7 +12,14 @@ import {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import { isErrorSentence } from "Common/Types/Exception/ErrorMessageRule";
-import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 import type { Mock } from "jest-mock";
 
 /*
@@ -149,6 +156,8 @@ import ProbeSyslogIngestService from "../../FeatureSet/Telemetry/Services/ProbeS
 import NetworkFlowDeviceMatcher from "Common/Server/Utils/NetworkFlow/NetworkFlowDeviceMatcher";
 import NetworkFlowIngest from "Common/Server/Utils/NetworkFlow/NetworkFlowIngest";
 import NetworkFlowService from "Common/Server/Services/NetworkFlowService";
+import { ScrubRulesUnreadableError } from "../../FeatureSet/Telemetry/Utils/ScrubRulesUnreadable";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 
 type AnyMock = Mock<(...args: Array<any>) => any>;
 
@@ -480,6 +489,106 @@ describe("POST /probe/network-flow: every step before the write counts", () => {
     expect(flowService.insertJsonRows).not.toHaveBeenCalled();
     expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledTimes(1);
     expect(responseUtil.sendErrorResponse).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * A batch from a project whose scrub rules this server never read and
+ * cannot read now is not stored without them (#12550): processing it
+ * throws ScrubRulesUnreadableError before anything of it is counted or
+ * written, and the probe is asked to send it again, as when ClickHouse
+ * refused it.
+ */
+describe("POST /probe/syslog: a batch whose project's scrub rules could not be read", () => {
+  const SYSLOG_ROUTE: WriteRoute = ROUTES[0]!;
+  let rejectedCounterAdd: AnyMock;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    rejectedCounterAdd = jest.fn();
+    jest.spyOn(AppMetrics, "getIngestRejectedCounter").mockReturnValue({
+      add: rejectedCounterAdd,
+    } as never);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("is answered 503 with Retry-After, for the probe to send again; counted, and not logged as a write that failed", async () => {
+    syslogService.processSyslogMessages.mockRejectedValue(
+      new ScrubRulesUnreadableError({
+        what: "log scrub rules",
+        projectId: ObjectID.generate(),
+        cause: new Error("Connection terminated due to connection timeout"),
+      }) as never,
+    );
+
+    const { res, setHeader } = recordingResponse();
+    const { next, done } = call(SYSLOG_ROUTE.path, SYSLOG_ROUTE.request(), res);
+    await done;
+
+    expect(responseUtil.sendJsonObjectResponse).not.toHaveBeenCalled();
+    expect(responseUtil.sendErrorResponse).toHaveBeenCalledTimes(1);
+
+    const error: unknown = responseUtil.sendErrorResponse.mock.calls[0]![2];
+
+    // The same answer as a batch ClickHouse refused: the probe retries it alike.
+    expect(error).toBeInstanceOf(ServiceUnavailableException);
+    expect((error as ServiceUnavailableException).message).toBe(
+      PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE,
+    );
+    // Which project, and the database's words, stay in the server's log.
+    expect((error as ServiceUnavailableException).message).not.toContain(
+      "Connection terminated",
+    );
+    expect(setHeader).toHaveBeenCalledWith(
+      "Retry-After",
+      String(PROBE_SYSLOG_RETRY_AFTER_SECONDS),
+    );
+    expect(answers()).toBe(1);
+    expect(next).not.toHaveBeenCalled();
+
+    expect(rejectedCounterAdd).toHaveBeenCalledTimes(1);
+    expect(rejectedCounterAdd).toHaveBeenCalledWith(1, {
+      "telemetry.signal": "logs",
+      "telemetry.surface": "probe-syslog",
+      reason: "scrub_rules_unreadable",
+    });
+
+    // Logged once a minute where the rules failed to load, not for each batch.
+    expect(loggerError).not.toHaveBeenCalled();
+  });
+
+  test("the batch sent again, once its rules can be read, is answered as written", async () => {
+    syslogService.processSyslogMessages
+      .mockRejectedValueOnce(
+        new ScrubRulesUnreadableError({
+          what: "log scrub rules",
+          projectId: ObjectID.generate(),
+          cause: new Error("Connection terminated due to connection timeout"),
+        }) as never,
+      )
+      .mockResolvedValueOnce(undefined as never);
+
+    await call(
+      SYSLOG_ROUTE.path,
+      SYSLOG_ROUTE.request(),
+      recordingResponse().res,
+    ).done;
+    await call(
+      SYSLOG_ROUTE.path,
+      SYSLOG_ROUTE.request(),
+      recordingResponse().res,
+    ).done;
+
+    expect(syslogService.processSyslogMessages).toHaveBeenCalledTimes(2);
+    expect(responseUtil.sendErrorResponse).toHaveBeenCalledTimes(1);
+    expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledTimes(1);
+    expect(responseUtil.sendJsonObjectResponse.mock.calls[0]![2]).toEqual({
+      result: "processing",
+    });
+    expect(rejectedCounterAdd).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -385,7 +385,7 @@ test.describe("an outline button draws a border, a fill, a hover and a focus rin
         `section=buttons${theme === "dark" ? "&theme=dark" : ""}`,
       );
 
-      const tools: Locator = card(page, "Connectivity tools");
+      const tools: Locator = card(page, "Connectivity");
 
       for (const name of ["Ping", "Traceroute"]) {
         const control: Locator = tools.getByRole("button", {

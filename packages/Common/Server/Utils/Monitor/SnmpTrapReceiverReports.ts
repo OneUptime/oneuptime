@@ -1,3 +1,4 @@
+import Redis, { ClientType } from "../../Infrastructure/Redis";
 import NetworkDevice from "../../../Models/DatabaseModels/NetworkDevice";
 import GlobalProbeSnmpTrapReportService from "../../Services/GlobalProbeSnmpTrapReportService";
 import NetworkDeviceService from "../../Services/NetworkDeviceService";
@@ -13,6 +14,8 @@ import SnmpTrapRefusalShares, {
 } from "../../../Types/Probe/SnmpTrapRefusalShares";
 import NetworkDeviceHydrationUtil from "./NetworkDeviceHydrationUtil";
 import SnmpTrapReceiverUsers from "./SnmpTrapReceiverUsers";
+import logger from "../Logger";
+import crypto from "crypto";
 
 /*
  * WHERE A PROBE'S SNMP TRAP RECEIVER REPORT IS KEPT, AND FOR WHOM
@@ -39,6 +42,16 @@ import SnmpTrapReceiverUsers from "./SnmpTrapReceiverUsers";
  * reads are held to the tenancy the users a probe is handed are. The user
  * names each project is read against are those of the users it was handed
  * in the same report (SnmpTrapReceiverUsers.getUserNamesByProject).
+ *
+ * A probe reports every thirty seconds, and most reports say what the last
+ * one did. So what was written for a probe is remembered in Valkey, by a
+ * fingerprint of the report and of the generation of the users it was read
+ * against (recordUnlessUnchanged, #12308): a report that changes nothing
+ * writes nothing, and costs no statement. It is written again once that
+ * runs out - SNMP_TRAP_RECEIVER_REPORT_RECORDED_FOR_SECONDS, or
+ * SNMP_TRAP_RECEIVER_REFUSALS_RECORDED_FOR_SECONDS for one with refusals,
+ * whose devices are worked out again with what their DNS names resolve to
+ * then - and whenever Valkey cannot say.
  */
 
 /*
@@ -48,7 +61,71 @@ import SnmpTrapReceiverUsers from "./SnmpTrapReceiverUsers";
  */
 export const MAX_DNS_NAMED_DEVICES_PER_REPORT: number = 5000;
 
+// How long a report written is trusted to be what is kept for its probe.
+export const SNMP_TRAP_RECEIVER_REPORT_RECORDED_FOR_SECONDS: number = 60 * 60;
+
+/*
+ * And one with refusals: which devices they came from is worked out again
+ * after it, as what DNS names resolve to is looked up every five minutes.
+ */
+export const SNMP_TRAP_RECEIVER_REFUSALS_RECORDED_FOR_SECONDS: number = 5 * 60;
+
+// Where what was last written for a probe is remembered.
+export function getRecordedReportKey(probeId: ObjectID): string {
+  return `snmp-trap-receiver-recorded-report:${probeId.toString().toLowerCase()}`;
+}
+
 export default class SnmpTrapReceiverReports {
+  /*
+   * The report written as record writes it, unless the probe's last report
+   * was the same, read against the same generation of its users, and
+   * written within its time: then whether the probe keeps reports, as it was
+   * then, and nothing is read or written. Without a generation to trust, or
+   * a Valkey that answers, it is written, as before.
+   */
+  public static async recordUnlessUnchanged(data: {
+    probeId: ObjectID;
+    report: SnmpTrapReceiverReport;
+    users: ReadonlyArray<SnmpTrapReceiverUser>;
+    usersGeneration: string | null;
+  }): Promise<boolean> {
+    const fingerprint: string | null = data.usersGeneration
+      ? crypto
+          .createHash("sha256")
+          .update(JSON.stringify([data.usersGeneration, data.report]))
+          .digest("hex")
+      : null;
+
+    if (fingerprint) {
+      const wasKept: boolean | null =
+        await SnmpTrapReceiverReports.readRecorded(data.probeId, fingerprint);
+
+      if (wasKept !== null) {
+        return wasKept;
+      }
+    }
+
+    const isKept: boolean = await SnmpTrapReceiverReports.record({
+      probeId: data.probeId,
+      report: data.report,
+      users: data.users,
+    });
+
+    if (fingerprint) {
+      await SnmpTrapReceiverReports.rememberRecorded({
+        probeId: data.probeId,
+        fingerprint: fingerprint,
+        isKept: isKept,
+        forSeconds:
+          data.report.refusals.length > 0
+            ? SNMP_TRAP_RECEIVER_REFUSALS_RECORDED_FOR_SECONDS
+            : SNMP_TRAP_RECEIVER_REPORT_RECORDED_FOR_SECONDS,
+      });
+    }
+
+    return isKept;
+  }
+
   // Returns whether the probe keeps reports at all.
   public static async record(data: {
     probeId: ObjectID;
@@ -204,6 +281,68 @@ export default class SnmpTrapReceiverReports {
     }
 
     return Array.from(devicesById.values());
+  }
+
+  /*
+   * Whether the probe keeps reports, as it did when this same report was
+   * last written; null when it was not, or Valkey cannot say. Never throws.
+   */
+  private static async readRecorded(
+    probeId: ObjectID,
+    fingerprint: string,
+  ): Promise<boolean | null> {
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client || !Redis.isConnected()) {
+      return null;
+    }
+
+    try {
+      const recorded: string | null = await client.get(
+        getRecordedReportKey(probeId),
+      );
+
+      if (recorded === `${fingerprint}:kept`) {
+        return true;
+      }
+
+      if (recorded === `${fingerprint}:not-kept`) {
+        return false;
+      }
+    } catch (error) {
+      logger.debug(
+        `Could not read which SNMP trap receiver report was last written for probe ${probeId.toString()}; it is written again: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    return null;
+  }
+
+  // Remembers the report written, for its time. Never throws.
+  private static async rememberRecorded(data: {
+    probeId: ObjectID;
+    fingerprint: string;
+    isKept: boolean;
+    forSeconds: number;
+  }): Promise<void> {
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client || !Redis.isConnected()) {
+      return;
+    }
+
+    try {
+      await client.set(
+        getRecordedReportKey(data.probeId),
+        `${data.fingerprint}:${data.isKept ? "kept" : "not-kept"}`,
+        "EX",
+        data.forSeconds,
+      );
+    } catch (error) {
+      logger.debug(
+        `Could not remember the SNMP trap receiver report written for probe ${data.probeId.toString()}; the next one is written too: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   private static split(data: {

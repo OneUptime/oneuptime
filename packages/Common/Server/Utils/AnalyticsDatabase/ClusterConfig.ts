@@ -87,6 +87,44 @@ export function onClusterClause(): string {
   return ` ON CLUSTER '${getClickhouseClusterName()}'`;
 }
 
+// A string literal for ClickHouse SQL.
+export function toStringLiteral(value: string): string {
+  return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
+}
+
+/*
+ * The first of the two reads that let boot leave out a CREATE ... IF NOT
+ * EXISTS ... ON CLUSTER that would do nothing on any host, yet still go
+ * through Keeper's DDL queue and wait for every host's DDLWorker (#12138):
+ * how many hosts the cluster names, and whether one of them is this server.
+ * A server that two shards name is one host, as clusterAllReplicas reads it
+ * once. Its row: { hosts, isLocal }.
+ */
+export function getClusterHostsQuery(): string {
+  return `SELECT uniqExact(host_name, port) AS hosts, max(is_local) AS isLocal FROM system.clusters WHERE cluster = ${toStringLiteral(getClickhouseClusterName())}`;
+}
+
+/*
+ * The second: the names of one of the system tables (`tables`, `databases`)
+ * that every one of those hosts has, under a condition. On a cluster of one
+ * host that is this server, its own; otherwise every host's, through
+ * clusterAllReplicas, a name counting once for each host that has it. A host
+ * that cannot be reached fails the read, and so does a user without the
+ * REMOTE grant: the caller then sends its CREATE as before.
+ */
+export function getNamesOnEveryHostQuery(data: {
+  hosts: number;
+  isLocal: boolean;
+  systemTable: "tables" | "databases";
+  condition: string;
+}): string {
+  if (data.hosts === 1 && data.isLocal) {
+    return `SELECT name FROM system.${data.systemTable} WHERE ${data.condition}`;
+  }
+
+  return `SELECT name FROM clusterAllReplicas(${toStringLiteral(getClickhouseClusterName())}, system.${data.systemTable}) WHERE ${data.condition} GROUP BY name HAVING count() >= ${Math.floor(data.hosts)}`;
+}
+
 /*
  * The physical table that stores a model's rows: `<tableName>Local` (a
  * Replicated* table). All schema DDL (columns / indexes / projections) and data

@@ -511,18 +511,25 @@ describe("ProfileHotspotDetector.detect", () => {
     return { activity: activitySpy, functionList, readFunction };
   }
 
-  test("not the hour's first look: nothing is read", async () => {
+  /*
+   * When in the hour it looks is the scanner's to decide: once an hour for
+   * each project, on the project's first scan of the hour, which a long
+   * scan reaches late in the hour (InsightScanner). The detector reads the
+   * hour before whenever it is run.
+   */
+  test("run late in the hour, it still reads the hour before", async () => {
     const spies: ReturnType<typeof wire> = wire({});
+    const late: Date = new Date("2026-10-24T09:47:00.000Z");
 
     const candidates: Array<InsightCandidate> =
       await new ProfileHotspotDetector().detect({
         projectId: PROJECT_ID,
-        now: new Date("2026-10-24T09:15:00.000Z"),
+        now: late,
       });
 
-    expect(candidates).toEqual([]);
-    expect(spies.activity).not.toHaveBeenCalled();
-    expect(spies.functionList).not.toHaveBeenCalled();
+    expect(candidates.length).toBeGreaterThan(0);
+    expect(spies.activity).toHaveBeenCalledTimes(1);
+    expect(spies.functionList).toHaveBeenCalled();
   });
 
   test("files a hot function of a busy service, read the way Fix with AI reads it", async () => {

@@ -1,4 +1,12 @@
-import { describe, expect, jest, test } from "@jest/globals";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 
 /*
  * Pyroscope ingest used to hand the request payload to a bare
@@ -12,11 +20,19 @@ import { describe, expect, jest, test } from "@jest/globals";
  * Two ceilings, because on the push route neither one alone is enough:
  *
  *   - the PER-PROFILE ceiling bounds one gzip member;
- *   - the PER-REQUEST budget bounds the sum, because
- *     ingestPyroscopePush walks series[].samples[] and inflates each one,
- *     so a per-profile cap on its own just multiplies by the sample
- *     count.
+ *   - the PER-REQUEST budget bounds the sum, because a push's
+ *     translation walks series[].samples[] and inflates each one, so a
+ *     per-profile cap on its own just multiplies by the sample count.
+ *
+ * Both are held where the profile is translated (PyroscopeProfiles, in a
+ * translation thread since #12286). The requests here are translated on
+ * the request thread, as a pool of no threads does: the same translation,
+ * whose refusals a thread sends back as the same 413s
+ * (PyroscopeTranslationThreads.test.ts).
  */
+
+// The OTLP JSON of each job queued, as the worker reads it.
+const mockQueuedBodies: Array<Record<string, unknown>> = [];
 
 jest.mock(
   "../../FeatureSet/Telemetry/Services/Queue/ProfilesQueueService",
@@ -24,13 +40,31 @@ jest.mock(
     return {
       __esModule: true,
       default: {
-        addProfileIngestJob: jest.fn(async (): Promise<void> => {
-          return undefined;
-        }),
+        addProfileIngestJob: jest.fn(
+          async (req: {
+            body: Uint8Array;
+            headers: Record<string, string | undefined>;
+          }): Promise<void> => {
+            mockQueuedBodies.push(mockReadQueuedBody(req));
+          },
+        ),
       },
     };
   },
 );
+
+function mockReadQueuedBody(req: {
+  body: Uint8Array;
+  headers: Record<string, string | undefined>;
+}): Record<string, unknown> {
+  const stored: Buffer = Buffer.from(req.body);
+  const json: Buffer =
+    req.headers["content-encoding"] === "zstd"
+      ? zlib.zstdDecompressSync(stored as unknown as Uint8Array)
+      : stored;
+
+  return JSON.parse(json.toString("utf8")) as Record<string, unknown>;
+}
 
 jest.mock("Common/Server/Utils/Logger", () => {
   return {
@@ -49,6 +83,10 @@ import PyroscopeIngestService, {
   MAX_DECOMPRESSED_PROFILE_BYTES,
   MAX_DECOMPRESSED_REQUEST_BYTES,
 } from "../../FeatureSet/Telemetry/Services/PyroscopeIngestService";
+import CompatibleTranslator, {
+  CompatibleTranslationPool,
+} from "../../FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationPool";
+import PyroscopeProfiles from "../../FeatureSet/Telemetry/Utils/Compatible/PyroscopeProfiles";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import {
   ExpressRequest,
@@ -69,6 +107,22 @@ import zlib from "zlib";
  * None of that fits in the 30s App default.
  */
 jest.setTimeout(180_000);
+
+let previousPool: CompatibleTranslationPool;
+
+beforeAll(() => {
+  previousPool = CompatibleTranslator.usePool(
+    new CompatibleTranslationPool({ threads: 0 }),
+  );
+});
+
+afterAll(() => {
+  CompatibleTranslator.usePool(previousPool);
+});
+
+beforeEach(() => {
+  mockQueuedBodies.length = 0;
+});
 
 const PushProto: protobuf.Root = protobuf.loadSync(
   path.resolve(
@@ -284,9 +338,8 @@ describe("Pyroscope /ingest - decompression bombs", () => {
 
     expect(outcome.nextCalls).toHaveLength(0);
     expect(outcome.responded).toBe(true);
-    expect(
-      (outcome.req.body as Record<string, unknown>)["resourceProfiles"],
-    ).toBeDefined();
+    expect(mockQueuedBodies).toHaveLength(1);
+    expect(mockQueuedBodies[0]!["resourceProfiles"]).toBeDefined();
   });
 
   test("an uncompressed profile is untouched by the ceiling", async () => {
@@ -411,24 +464,18 @@ describe("Pyroscope /push - the per-request budget", () => {
 });
 
 /*
- * The budget arithmetic itself, exercised directly.
- *
- * `decompressIfNeeded` is private, so this reaches it through a cast. That
- * is deliberate: the arithmetic is what an attacker actually plays
- * against, the boundaries are exact, and driving them through the HTTP
- * entry points would cost tens of seconds of inflation per assertion to
- * prove the same four facts.
+ * The budget arithmetic itself, exercised directly: it is what an attacker
+ * actually plays against, the boundaries are exact, and driving them
+ * through the HTTP entry points would cost tens of seconds of inflation per
+ * assertion to prove the same four facts.
  */
 type DecompressFunction = (
   data: Buffer,
   budgetBytes: number,
 ) => Promise<Buffer>;
 
-const decompressIfNeeded: DecompressFunction = (
-  PyroscopeIngestService as unknown as {
-    decompressIfNeeded: DecompressFunction;
-  }
-).decompressIfNeeded.bind(PyroscopeIngestService) as DecompressFunction;
+const decompressIfNeeded: DecompressFunction =
+  PyroscopeProfiles.decompressIfNeeded.bind(PyroscopeProfiles);
 
 describe("decompressIfNeeded - the ceiling arithmetic", () => {
   test("inflates normally when the budget is ample", async () => {

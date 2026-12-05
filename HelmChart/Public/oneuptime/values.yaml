@@ -42,9 +42,34 @@ httpProtocol: http
 # When set, the chart derives coherent replicas, dedicated worker /
 # telemetryWriter / ingest tier splitting, PgBouncer pool math, PostgreSQL
 # memory parameters (shared_buffers = 25% RAM, effective_cache_size = 60% RAM),
-# ClickHouse mark caches, PodDisruptionBudgets, and HPA defaults. Any explicit
-# setting in your values file or --set flags always overrides the profile.
+# ClickHouse mark caches, PodDisruptionBudgets, and HPA defaults. From medium
+# up a new install also gets a dedicated, persistent queue Valkey
+# (valkey.queue). With an operator on, the profile sizes it too: CloudNativePG
+# instances and ClickHouse replicas, and shards for a new ClickHouse
+# installation. With keda.enabled, the queue-driven tiers scale with KEDA. Any
+# explicit setting in your values file or --set flags always overrides the
+# profile. What each profile runs, and a report of what yours does:
+# docs/sizing.md (sizing.report below).
 scale: ""
+
+# The chart refuses to move an existing install between the built-in database
+# StatefulSets and the operator-managed databases (postgresOperator.cnpg,
+# clickhouseOperator.altinity) while the data is still in the other layout:
+# the new layout starts empty, so OneUptime would come up with no users,
+# monitors or history. Move the data first
+# (HelmChart/Docs/MigratePostgresStandaloneToOperator.md); its last step passes
+# this check by itself. Set true for one upgrade to switch anyway, for
+# instance to start empty on purpose.
+allowDatabaseLayoutChange: false
+
+# Print a sizing report after install or upgrade: pods per service at the
+# least and at full scale-out, what each pod requests and the totals, and the
+# databases' pods and volumes, from the same numbers the templates use. Try a
+# configuration without a cluster:
+#   helm install oneuptime oneuptime/oneuptime --dry-run -f values.yaml \
+#     --set scale=large --set sizing.report=true
+sizing:
+  report: false
 ssl:
   # Automatically provision a Let's Encrypt certificate for the primary host when set to true.
   # If you enable this, please make sure that the host is publicly accessible via port 80 and 443.
@@ -276,6 +301,27 @@ nginx:
   # Quoted deliberately: unquoted `on` and `off` are YAML booleans, and this is
   # passed straight through to nginx as a string.
   ingestAccessLog: "on"
+  # The status page micro-cache. The gateway keeps what the app answers about
+  # a status page that is open to everyone - its overview, summary, settings,
+  # badge and lists - for the seconds the app's Cache-Control allows, answers
+  # the next visitors itself, and keeps serving it while the app restarts or
+  # fails. Nothing of a page that is not open to everyone (private, behind a
+  # password or single sign-on, or with an IP allowlist) is kept but its
+  # embedded status badge, which anyone with the badge's link may see. It has
+  # an emptyDir of its own (512Mi; nginx keeps the cache under 256 MB), apart
+  # from the request bodies the gateway writes. false turns it off.
+  statusPageProxyCache:
+    enabled: true
+  # Rate limiting of the public status page and dashboard APIs at the gateway:
+  # requestsPerSecond per visitor address, and up to burst more at once, then
+  # 429. Off by default: nginx counts by the address the gateway accepted the
+  # connection from, and unless visitors keep theirs on the way in (see
+  # service.externalTrafficPolicy below), everyone who comes through one node
+  # shares one limit.
+  edgeRateLimit:
+    enabled: false
+    requestsPerSecond: 60
+    burst: 120
   serverNamesHash:
     bucketSize: ""
     maxSize: ""
@@ -308,6 +354,10 @@ nginx:
     externalTrafficPolicy: ""
     externalIPs:
       # - 51.158.55.153 # Please make sure this is the same as the one in metalLb.ipAddressPool.addresses
+  # Empty: requests 100m CPU and 128Mi memory, and a 2Gi memory limit and no
+  # CPU limit, or the scale profile's (see app.resources). Without a CPU limit
+  # nginx starts a worker per core of its node: about 510 MiB in all on 32
+  # cores.
   resources: {}
   # Graceful shutdown overrides (empty = inherit deployment defaults).
   terminationGracePeriodSeconds:
@@ -358,13 +408,19 @@ nginx:
   # for the source-port / TIME_WAIT exhaustion above: with a connection pool the
   # ingress stops churning sockets, so it never runs out of ephemeral ports.
   #
-  # Needs NO privilege and is safe to default on in Kubernetes because the app
-  # Service ClusterIP is stable (open-source nginx resolves the upstream once at
-  # load). Trade-off of resolving at load: on a cold install the ingress can
-  # restart until the app Service object exists, and a Service delete+recreate
-  # (new ClusterIP) needs an nginx reload. The docker-compose deployment leaves
-  # this off — its app container IP can change under nginx, which the resolver +
-  # per-request path tolerates.
+  # Needs NO privilege. Each pooled server is marked `resolve` (nginx 1.27.3+),
+  # so nginx starts before the app Service exists and looks its name up again
+  # every 30 seconds: a Service deleted and recreated with a new ClusterIP needs
+  # no nginx reload. Docker Compose turns this on too, with 16 connections
+  # (NGINX_UPSTREAM_KEEPALIVE in config.env), and follows the app container to
+  # a new IP the same way.
+  #
+  # The pools also keep a page's live updates over HTTP long-polling, its
+  # fallback on a network that blocks WebSockets, on one app pod (#12595):
+  # /realtime's pool reaches each app pod by the <release>-app-headless
+  # Service, and the oneuptime_realtime_route cookie names the pod a page's
+  # requests go to. With the pools off, long-polling works with one app
+  # replica only.
   upstreamKeepalive:
     enabled: true
     # Idle connections kept warm per worker process, per upstream pool.
@@ -442,6 +498,10 @@ postgresql:
     affinity: {}
     podSecurityContext: {}
     containerSecurityContext: {}
+    # Empty: requests 250m CPU and 512Mi memory, and no limit, or the scale
+    # profile's (see app.resources). Set limits.memory to bound PostgreSQL:
+    # shared_buffers, effective_cache_size and the /dev/shm volume then follow
+    # it.
     resources: {}
     configuration: |-
       # Network and connection settings
@@ -704,7 +764,21 @@ clickhouse:
   affinity: {}
   podSecurityContext: {}
   containerSecurityContext: {}
+  # Empty: requests 500m CPU and 1Gi memory, and no limit, or the scale
+  # profile's. ClickHouse caps the memory it uses at 80% of what it may use:
+  # its memory limit, or without one its node's memory. Set limits.memory to
+  # bound it to less than its node; anything set here replaces the defaults
+  # whole.
   resources: {}
+  # The clickhouse-config-init container, which writes ClickHouse's
+  # configuration with its credentials in before the server starts.
+  configInit:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        memory: 128Mi
   # Grace period (seconds) for ClickHouse to finish in-flight merges and flush
   # async insert buffers before SIGKILL.
   terminationGracePeriodSeconds: 120
@@ -811,7 +885,8 @@ clickhouse:
         <mark_cache_size>536870912</mark_cache_size>
         <index_mark_cache_size>268435456</index_mark_cache_size>
 
-        <!-- System log retention: 6 hour TTL to prevent unbounded disk growth -->
+        <!-- System log retention for the logs OneUptime reads: 6 hour TTL to
+             prevent unbounded disk growth -->
         <query_log>
             <database>system</database>
             <table>query_log</table>
@@ -819,13 +894,6 @@ clickhouse:
             <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
             <flush_interval_milliseconds>7500</flush_interval_milliseconds>
         </query_log>
-        <trace_log>
-            <database>system</database>
-            <table>trace_log</table>
-            <partition_by>toYYYYMM(event_date)</partition_by>
-            <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
-            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-        </trace_log>
         <text_log>
             <database>system</database>
             <table>text_log</table>
@@ -840,20 +908,6 @@ clickhouse:
             <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
             <flush_interval_milliseconds>7500</flush_interval_milliseconds>
         </part_log>
-        <metric_log>
-            <database>system</database>
-            <table>metric_log</table>
-            <partition_by>toYYYYMM(event_date)</partition_by>
-            <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
-            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-        </metric_log>
-        <asynchronous_metric_log>
-            <database>system</database>
-            <table>asynchronous_metric_log</table>
-            <partition_by>toYYYYMM(event_date)</partition_by>
-            <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
-            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-        </asynchronous_metric_log>
         <asynchronous_insert_log>
             <database>system</database>
             <table>asynchronous_insert_log</table>
@@ -861,13 +915,6 @@ clickhouse:
             <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
             <flush_interval_milliseconds>7500</flush_interval_milliseconds>
         </asynchronous_insert_log>
-        <error_log>
-            <database>system</database>
-            <table>error_log</table>
-            <partition_by>toYYYYMM(event_date)</partition_by>
-            <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
-            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-        </error_log>
         <!-- Disable processors_profile_log and unused per-query/per-thread system
              logs to avoid continuous background writes and merges at scale. -->
         <processors_profile_log remove="1" />
@@ -875,6 +922,19 @@ clickhouse:
         <query_thread_log remove="1" />
         <query_metric_log remove="1" />
         <opentelemetry_span_log remove="1" />
+        <!-- Nothing reads these, and each writes and merges a part every 7.5 s on
+             an idle server (#12227). -->
+        <trace_log remove="1" />
+        <metric_log remove="1" />
+        <asynchronous_metric_log remove="1" />
+        <error_log remove="1" />
+        <!-- The server-wide profilers, whose stacks went only to trace_log: the
+             memory profiler, a stack at every 4 MiB step of memory, and the
+             global profiler, on by default in 26.x, which samples every thread
+             every 10 seconds by real and by CPU time. -->
+        <total_memory_profiler_step>0</total_memory_profiler_step>
+        <global_profiler_real_time_period_ns>0</global_profiler_real_time_period_ns>
+        <global_profiler_cpu_time_period_ns>0</global_profiler_cpu_time_period_ns>
 
         <allow_no_password>0</allow_no_password>
         <allow_implicit_no_password>0</allow_implicit_no_password>
@@ -1115,6 +1175,13 @@ clickhouseOperator:
       uncompressed_cache_size: "0"
       mark_cache_size: "536870912"
       index_mark_cache_size: "268435456"
+      # No server-wide profilers: the memory profiler samples a stack at every
+      # 4 MiB step of memory, and the global profiler (on by default in 26.x)
+      # every thread every 10 seconds, for system.trace_log, which the files
+      # below remove (#12227).
+      total_memory_profiler_step: "0"
+      global_profiler_real_time_period_ns: "0"
+      global_profiler_cpu_time_period_ns: "0"
     # User/profile-level settings rendered into users.d (under <profiles>). Slash-separated
     # keys become nested XML (default/max_threads -> <profiles><default><max_threads>).
     #
@@ -1140,9 +1207,18 @@ clickhouseOperator:
       default/async_insert_busy_timeout_ms: "1000"
       default/max_bytes_before_external_group_by: "2147483648"
       default/max_bytes_before_external_sort: "2147483648"
+      # No query profilers: each samples a stack from every query thread once a
+      # second (real and CPU time) and every 4 MiB of memory a query takes, for
+      # system.trace_log alone, which the files below remove (#12227).
+      default/query_profiler_real_time_period_ns: "0"
+      default/query_profiler_cpu_time_period_ns: "0"
+      default/memory_profiler_step: "0"
     # Advanced: raw config files dropped into the server config (map of filename -> content).
     # By default we disable processors_profile_log and unused per-query/per-thread system logs
-    # to eliminate continuous background writes and merges at scale.
+    # to eliminate continuous background writes and merges at scale, and the system logs
+    # nothing reads: trace_log, metric_log, asynchronous_metric_log and error_log (#12227).
+    # ClickHouse reads config.d in name order, so system-log-ttl.xml, read after
+    # disable-profile-log.xml, must not define a table removed here: that would add it back.
     files:
       config.d/disable-profile-log.xml: |
         <clickhouse>
@@ -1151,8 +1227,12 @@ clickhouseOperator:
           <query_thread_log remove="1"/>
           <query_metric_log remove="1"/>
           <opentelemetry_span_log remove="1"/>
+          <trace_log remove="1"/>
+          <metric_log remove="1"/>
+          <asynchronous_metric_log remove="1"/>
+          <error_log remove="1"/>
         </clickhouse>
-      # Bound active ClickHouse system-log tables to 6 hours on Altinity CHI.
+      # Bound the ClickHouse system-log tables OneUptime reads to 6 hours on Altinity CHI.
       # Uses replace="1" + a single <engine> (never separate <partition_by>/<ttl>)
       # because Altinity defines these tables with <engine> and ClickHouse 25.7+
       # rejects mixing <engine> with <partition_by>/<ttl> (BAD_ARGUMENTS).
@@ -1164,12 +1244,6 @@ clickhouseOperator:
             <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
             <flush_interval_milliseconds>7500</flush_interval_milliseconds>
           </query_log>
-          <trace_log replace="1">
-            <database>system</database>
-            <table>trace_log</table>
-            <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
-            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-          </trace_log>
           <text_log replace="1">
             <database>system</database>
             <table>text_log</table>
@@ -1182,30 +1256,12 @@ clickhouseOperator:
             <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
             <flush_interval_milliseconds>7500</flush_interval_milliseconds>
           </part_log>
-          <metric_log replace="1">
-            <database>system</database>
-            <table>metric_log</table>
-            <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
-            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-          </metric_log>
-          <asynchronous_metric_log replace="1">
-            <database>system</database>
-            <table>asynchronous_metric_log</table>
-            <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
-            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-          </asynchronous_metric_log>
           <asynchronous_insert_log replace="1">
             <database>system</database>
             <table>asynchronous_insert_log</table>
             <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
             <flush_interval_milliseconds>7500</flush_interval_milliseconds>
           </asynchronous_insert_log>
-          <error_log replace="1">
-            <database>system</database>
-            <table>error_log</table>
-            <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
-            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-          </error_log>
         </clickhouse>
     # Bundled ClickHouse Keeper — coordination service required for replication.
     # Adds keeper.replicas extra pods. Set keeper.replicas to 1 for non-HA/testing,
@@ -1318,12 +1374,15 @@ migrate:
   # a finite value; the app scales its client-side socket ceiling to match.
   # 0 = enqueue and return immediately (fully async).
   clickhouseDistributedDdlTaskTimeoutSeconds:
+  # Empty: requests 250m CPU and 512Mi memory, and a 2Gi memory limit, or the
+  # scale profile's (see app.resources).
   resources: {}
   # Optional container securityContext override for both the wait-for-postgres
   # initContainer and the migrate container (falls back to chart-wide
   # containerSecurityContext).
   containerSecurityContext: {}
-  # Resources for the wait-for-postgres initContainer so the Job complies with
+  # Resources for the wait-for-postgres init container, in this Job and in the
+  # app, nginx, worker, telemetry-writer and ingest pods, so they comply with
   # LimitRange / ResourceQuota admission policies.
   waitForPostgres:
     resources:
@@ -1471,6 +1530,8 @@ pgbouncer:
   service:
     type: ClusterIP
     port: 6432
+  # Empty: requests 100m CPU and 128Mi memory, and a 512Mi memory limit, or
+  # the scale profile's (see app.resources).
   resources: {}
   # Graceful shutdown overrides (empty = inherit deployment defaults).
   terminationGracePeriodSeconds: 60
@@ -1654,6 +1715,41 @@ valkey:
   # gap lasting for the whole rollout. Safe to set to false once every workload
   # has rolled.
   legacyServiceAlias: true
+  # A second, dedicated Valkey for OneUptime's queues (BullMQ) and the payloads
+  # queued jobs read, kept on a volume. The cache Valkey above holds sessions,
+  # rate limits and caches that can be rebuilt, and by default runs without
+  # persistence; with the queues in it, a restart of it also dropped every job
+  # waiting to run and every telemetry batch already acknowledged to its
+  # sender. This one writes an append-only file (appendfsync everysec, so at
+  # most a second of writes is lost) and never evicts.
+  #
+  # Turning it on for an install that is running is safe: the worker pods move
+  # the jobs still waiting in the cache Valkey, and their payloads, over to it,
+  # and keep doing so until every pod has the new settings. Turning it off
+  # again strands what is queued in it, so let the queues drain first (Admin
+  # Dashboard > Health > Queues). Rendered by the same templates as the cache
+  # Valkey, as <release>-valkey-queue, with the settings above (image, probes,
+  # security contexts, resources) unless set here.
+  queue:
+    # Unset: on for a new install under scale medium, large or petabyte (and
+    # kept on once it runs); off otherwise. true or false decides it.
+    enabled:
+    master:
+      persistence:
+        enabled: true
+        size: 8Gi
+        storageClass: ""
+      # resources: {} - the cache Valkey's (valkey.master.resources) when unset.
+      # The memory cap is derived from the limit, as for the cache Valkey: 60%
+      # with persistence, which leaves room for the fork that rewrites the file.
+    # maxmemory: ""
+    # maxmemoryPercentOfMemoryLimit: ""
+    auth:
+      # Empty: a random password, kept in the Secret <release>-valkey-queue.
+      password: ""
+      existingSecret:
+        name: ""
+        passwordKey: ""
 
 # Deprecated alias for `valkey:` above, kept so a values.yaml written against an
 # earlier chart still applies. MUST stay empty: the merge in
@@ -2039,7 +2135,9 @@ alerts:
 # Set disableIngestion to true to reject all incoming OpenTelemetry traces /
 # metrics / logs / profiles (HTTP + gRPC), Fluentd logs, Syslog logs, and
 # Pyroscope profiles. Endpoints stay reachable and return success quickly so
-# clients do not retry, but no data is queued or persisted.
+# clients do not retry, but no data is queued or persisted. SNMP traps that
+# probes forward are not kept as logs either, but still raise incidents and
+# alerts through their monitors.
 telemetry:
   disableIngestion: false
   # Telemetry waits in Valkey until a worker stores it. A project with this
@@ -2338,8 +2436,11 @@ probes:
     monitorRetryLimit: 3
     # How many network devices this probe polls at once. Unset uses the
     # probe's own default (25). The probe asks for more as soon as it has
-    # room, so this sets how fast a fleet can be polled: raise it when the
-    # probe's page says it is Behind on its network device polls.
+    # room, so this sets how fast a fleet can be polled. This probe is a
+    # global probe: raise it when OneUptime Health in the Admin Dashboard
+    # says the probe is behind on its network devices - it says what to set
+    # this and replicaCount to - and give the probe the CPU and memory to
+    # match. Its replicas share its devices, and each polls this many at once.
     networkDevicePollConcurrency:
     # How many SNMP OIDs this probe asks for in one GET. Unset uses the probe's
     # own default (20). Every configured OID used to go into a single UDP
@@ -2377,17 +2478,24 @@ probes:
     # instance stay public-only, so deploy a private probe for internal targets.
     allowPrivateNetworkMonitors: false
     syntheticMonitorScriptTimeoutInMs: 60000
-    # Maximum number of isolated browser worker processes started concurrently
-    # by this Probe. Additional executions wait in a bounded FIFO queue.
-    syntheticMonitorMaxConcurrency: 4
-    # Memory ceiling for each short-lived synthetic worker and all of its
-    # browser descendants together. A check is held to the memory its process
-    # tree actually holds, its proportional set size, which counts the pages
-    # the browser's processes share -- its code, and the buffers a renderer
-    # shares with the GPU process -- once rather than once per process. The
-    # probe can run up to syntheticMonitorMaxConcurrency checks at a time, so
-    # size the probe's memory for that many times this, plus the probe itself.
-    syntheticMonitorMaxProcessTreeRssBytes: 1610612736
+    # How many synthetic checks this probe runs at once, each in its own
+    # browser worker; more wait in a bounded FIFO queue. Unset, the probe
+    # fits it to its memory limit (resources.limits.memory, or the scale
+    # profile's): as many checks at once as fit after the 384 MiB it keeps
+    # for itself, each at syntheticMonitorMaxProcessTreeRssBytes, up to 4,
+    # and at least 1. Without a memory limit, 4. Set, it is kept, and the
+    # probe warns at startup when it does not fit the memory limit.
+    syntheticMonitorMaxConcurrency:
+    # Memory ceiling, in bytes, for each synthetic check: its worker and all
+    # of its browser's processes together. A check is held to the memory its
+    # process tree actually holds, its proportional set size, which counts
+    # the pages the browser's processes share -- its code, and the buffers a
+    # renderer shares with the GPU process -- once rather than once per
+    # process. A check usually takes 600 to 900 MiB. Unset, 1610612736 (1.5
+    # GiB), or less where the memory limit leaves less after the probe's 384
+    # MiB: the checks that run at once then share what it leaves. A probe
+    # needs 2Gi of memory to run one check at a time at 1.5 GiB.
+    syntheticMonitorMaxProcessTreeRssBytes:
     # Maximum writable disk space for each short-lived synthetic execution,
     # including browser profiles, caches, downloads, IndexedDB, and OPFS.
     syntheticMonitorMaxDiskBytes: 268435456
@@ -2479,6 +2587,12 @@ probes:
       fallback:
         failureThreshold: 3
         replicas: 1
+    # Empty: requests 100m CPU and 256Mi memory, and a 4Gi memory limit, room
+    # for two synthetic checks at once, or the scale profile's (see
+    # app.resources). The probe sizes libuv's threadpool (its checks' DNS
+    # lookups) to resources.limits.cpu: twice its CPUs, 4 to 64 threads, and
+    # twice the node's CPUs without a limit. A UV_THREADPOOL_SIZE in extraEnv
+    # wins: see docs/configuration.md, "Example: libuv's threadpool".
     resources: {}
     # Graceful shutdown window (seconds) so in-flight synthetic/monitor checks
     # finish before SIGKILL.
@@ -2513,8 +2627,8 @@ probes:
 #   ports:
 #     http: 3874
 #   syntheticMonitorScriptTimeoutInMs: 60000
-#   syntheticMonitorMaxConcurrency: 4
-#   syntheticMonitorMaxProcessTreeRssBytes: 1610612736
+#   syntheticMonitorMaxConcurrency:
+#   syntheticMonitorMaxProcessTreeRssBytes:
 #   syntheticMonitorMaxDiskBytes: 268435456
 #   syntheticMonitorTempStorageSizeLimit: 2Gi
 #   syntheticMonitorSharedMemorySizeLimit: 512Mi
@@ -2584,6 +2698,8 @@ testServer:
   #   targetMemoryUtilizationPercentage: 80
   ports:
     http: 3800
+  # Empty: requests 50m CPU and 128Mi memory, and a 1Gi memory limit, with or
+  # without a scale profile (see app.resources).
   resources: {}
   nodeSelector: {}
   # Affinity and topology spread for this service only. Each replaces the
@@ -2626,6 +2742,21 @@ openTelemetryExporter:
   # OneUptime's own telemetry gets it, as
   # OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE.
   metricsTemporality:
+  # Which of OneUptime's own traces are sent, as a share from 0 to 1 (0.25
+  # sends one in four). Empty keeps the defaults: every request, job and cron
+  # run (tracesSampleRatio, 1), and one telemetry ingest request in ten
+  # (ingestTracesSampleRatio, 0.1) - OTLP, logs, the compatible endpoints,
+  # uploads and probe collections are most of the requests, and all alike.
+  # A trace is sent whole or not at all, decided alike in every pod; a job is
+  # traced when the request that queued it was. OneUptime AI's own calls are
+  # always sent: its AI usage and cost budgets count them. Lower
+  # tracesSampleRatio on a busy installation to spend less CPU and memory on
+  # tracing; errors are still logged and counted. OTEL_TRACES_SAMPLER, set
+  # with extraEnv, replaces both. Every workload that sends OneUptime's own
+  # telemetry gets them, as OPENTELEMETRY_TRACES_SAMPLE_RATIO and
+  # OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO.
+  tracesSampleRatio:
+  ingestTracesSampleRatio:
   # Optional. Reported as k8s.cluster.name on OneUptime's own telemetry so its
   # pods group under this cluster in Topology. Pods always report their pod,
   # namespace, node and deployment names; the cluster name is not visible from
@@ -2836,6 +2967,11 @@ externalPostgres:
     # This is the key in the secret where the password is stored.
     passwordKey:
   database:
+  # Optional: your Postgres' max_connections. Only read by the chart's
+  # capacity check, which then warns after install or upgrade when the pods
+  # could open more connections than this at full scale-out. Empty: not
+  # checked (the chart cannot see an external database's limit).
+  maxConnections:
   # Optional read-replica endpoint (DATABASE_READ_REPLICA_HOST /
   # DATABASE_READ_REPLICA_PORT) for offloading read-only queries.
   readReplica:
@@ -2895,6 +3031,30 @@ externalValkey:
     # (optional)
     cert:
     key:
+  # A separate Valkey/Redis of your own for OneUptime's queues (BullMQ) and the
+  # payloads queued jobs read, so they survive what the cache does not: give it
+  # persistence (appendonly yes) and maxmemory-policy noeviction. Emits
+  # VALKEY_QUEUE_* (and the REDIS_QUEUE_* copies). Unset: the queues share the
+  # cache's connection. The TLS settings above apply to it as well. Turning it
+  # on for a running install is safe (see valkey.queue); turning it off again
+  # strands what is queued in it.
+  queue:
+    host:
+    port:
+    username:
+    password:
+    existingSecret:
+      name:
+      passwordKey:
+    database:
+    sentinel:
+      enabled: false
+      nodes: []
+      masterName: ""
+      password: ""
+      existingSecret:
+        name: ""
+        passwordKey: sentinel-password
 
 # Deprecated alias for `externalValkey:`. Must stay empty, for the same reason
 # `redis: {}` above must.
@@ -2922,6 +3082,11 @@ externalClickhouse:
     # This is the key in the secret where the password is stored.
     passwordKey:
   database:
+  # Optional: your ClickHouse's max_concurrent_queries (ClickHouse's own
+  # default is 100). Only read by the chart's capacity check, which then warns
+  # after install or upgrade when ClickHouse inserts at full scale-out would
+  # take more than 60% of it. Empty: not checked.
+  maxConcurrentQueries:
   # Optional dedicated ClickHouse read-replica endpoint (CLICKHOUSE_READ_HOST /
   # CLICKHOUSE_READ_PORT / optional credentials) for routing dashboard queries
   # separately from high-volume ingest writes.
@@ -3030,7 +3195,7 @@ app:
   enabled: true
   replicaCount: 1
   # Optional App role for feature-set splitting: "all" (default, mounts every
-  # feature set), "ingest", "telemetry-writer", or "status-page".
+  # feature set), "ingest", "telemetry-writer", "status-page", or "worker".
   role: "all"
   # Optional comma-separated list of FeatureSet names to mount (overrides role).
   enabledFeatures: ""
@@ -3063,13 +3228,12 @@ app:
   # worker.enabled is false; otherwise worker.aiInvestigationConcurrency
   # applies.
   aiInvestigationConcurrency: 10
-  # How many NetworkDevice SNMP walks one probe is handed per fetch. A probe
-  # fetches once a minute, so this is the ceiling on how fast that probe's
-  # fleet can be polled, whatever the devices' configured intervals say.
-  # Unset uses the server default (250). Raise it together with the probe's
-  # probes.<name>.networkDevicePollConcurrency for fleets of many hundreds of
-  # devices; handing a probe more than it can walk in a cycle skips devices
-  # rather than polling them sooner.
+  # The most network devices one probe is handed in one ask. Unset uses the
+  # server default (250). A probe asks for only the room it has, and asks
+  # again while its batch comes back full, so how fast a probe gets through
+  # its fleet is set by its own probes.<name>.networkDevicePollConcurrency,
+  # not by this. Only an older probe, which asks once a minute, polls at
+  # most this many devices a minute: update it rather than raise this.
   networkDevicePollFetchLimit:
   # Fan-in telemetry writer (per pod). Batches all telemetry ClickHouse inserts
   # into a handful of large INSERTs so pods can scale horizontally without
@@ -3118,12 +3282,23 @@ app:
     http: 3002
     grpc: 4317
     mqtt: 1883
-  # Pod resources. Every Node.js service (this one, worker, probes, home,
-  # telemetryWriter, nginx's sidecar, globalRunner, migrate) sizes its heap to
+  # Pod resources. Empty: requests 500m CPU and 1Gi memory, and a 4Gi memory
+  # limit and no CPU limit, or the scale profile's. Anything set here
+  # replaces all of that (a request alone leaves the pod with no limit), and
+  # `requests: {}` renders nothing at all. See docs/configuration.md,
+  # "Resources".
+  #
+  # Every Node.js service (this one, worker, probes, home, telemetryWriter,
+  # nginx's sidecar, globalRunner, migrate) sizes its heap to
   # resources.limits.memory: three quarters of it, 256 MB to 8096 MB, and
   # 8096 MB without a limit. A --max-old-space-size in the service's
   # NODE_OPTIONS (extraEnv) wins: see docs/configuration.md, "Example: the
-  # Node.js heap".
+  # Node.js heap". This one, worker, ingest and telemetryWriter also size
+  # libuv's threadpool (gzip request bodies, sign-ins, file reads, DNS
+  # lookups) to resources.limits.cpu: twice its CPUs, 4 to 64 threads, and
+  # twice the node's CPUs without a limit. A UV_THREADPOOL_SIZE in the
+  # service's extraEnv wins: see docs/configuration.md, "Example: libuv's
+  # threadpool".
   resources:
   # Graceful shutdown overrides (empty = inherit deployment defaults).
   terminationGracePeriodSeconds:
@@ -3201,6 +3376,14 @@ app:
 worker:
   enabled: false
   replicaCount: 1
+  # App role of these pods (APP_ROLE, #12135). "worker" (the default) starts
+  # the queues' consumers alone: no API, UI, docs or MCP routes, and no gRPC
+  # or MQTT listener, none of which anything reaches here. "all" starts every
+  # feature set, as worker pods did up to 18.3.0.
+  role: "worker"
+  # Optional comma-separated list of FeatureSet names to start (overrides
+  # role), e.g. "workers,workflow,runbook".
+  enabledFeatures: ""
   # Override the per-pod Postgres pool ceiling (DATABASE_MAX_OPEN_CONNECTIONS)
   # for this service. Empty = inherit deployment.databaseMaxOpenConnections.
   # The worker fans out widely under KEDA, so this is the most impactful one
@@ -3250,6 +3433,8 @@ worker:
   #   targetMemoryUtilizationPercentage: 80
   ports:
     http: 3002
+  # Empty: requests 250m CPU and 512Mi memory, and a 3Gi memory limit, or the
+  # scale profile's (see app.resources).
   resources:
   # Graceful shutdown window (seconds) so in-flight BullMQ jobs complete before
   # SIGKILL. Workers take no external ingress traffic so preStop defaults to 0.
@@ -3273,7 +3458,9 @@ worker:
   extraVolumeMounts: []
   # KEDA autoscaling based on combined queue depth (worker + workflow + telemetry + runbook)
   keda:
-    enabled: false
+    # Unset: on under a scale profile once keda.enabled is on; true or false
+    # decides it.
+    enabled:
     minReplicas: 1
     # Every worker pod runs up to telemetryFanInMaxConcurrentInserts ClickHouse
     # INSERTs, so maxReplicas x that is the most the fleet sends ClickHouse at
@@ -3342,6 +3529,13 @@ telemetryWriter:
   # Fixed size — scale by capacity math, not autoscaling. 2 gives you rolling
   # restarts and one-pod-failure headroom at 8 total concurrent inserts.
   replicaCount: 2
+  # App role of these pods (APP_ROLE, #12135). "telemetry-writer" (the
+  # default) starts the Telemetry feature set alone, which mounts the insert
+  # endpoint. "all" starts every feature set, as these pods did up to 18.3.0.
+  role: "telemetry-writer"
+  # Optional comma-separated list of FeatureSet names to start (overrides
+  # role).
+  enabledFeatures: ""
   # Override the per-pod Postgres pool ceiling (DATABASE_MAX_OPEN_CONNECTIONS)
   # for this service. Empty = inherit deployment.databaseMaxOpenConnections.
   # Telemetry writers spend almost all their work inserting into ClickHouse,
@@ -3396,7 +3590,9 @@ telemetryWriter:
   # CPU/memory triggers compose (they require resources.requests). Takes
   # precedence over the plain HPA above when both are enabled.
   keda:
-    enabled: false
+    # Unset: on under a scale profile once keda.enabled is on; true or false
+    # decides it.
+    enabled:
     minReplicas: 2
     maxReplicas: 10
     # Scale up when tier-wide sheds in the last ~2 minutes exceed this
@@ -3423,6 +3619,8 @@ telemetryWriter:
   #   minAvailable: 1
   ports:
     http: 3002
+  # Empty: requests 250m CPU and 512Mi memory, and a 3Gi memory limit, or the
+  # scale profile's (see app.resources).
   resources:
   # Graceful shutdown window (seconds) so buffered fan-in ClickHouse batches
   # flush before SIGKILL; preStopSleepSeconds inherits deployment default (10s)
@@ -3482,6 +3680,8 @@ ingest:
     mqtt: 1883
   service:
     type: ClusterIP
+  # Empty: requests 250m CPU and 512Mi memory, and a 3Gi memory limit, or the
+  # scale profile's (see app.resources).
   resources:
   # Graceful shutdown overrides (empty = inherit deployment defaults).
   terminationGracePeriodSeconds:
@@ -3499,7 +3699,9 @@ ingest:
   extraVolumeMounts: []
   # Optional KEDA CPU/memory autoscaling for the ingest tier.
   keda:
-    enabled: false
+    # Unset: on under a scale profile once keda.enabled is on; true or false
+    # decides it.
+    enabled:
     minReplicas: 2
     maxReplicas: 50
     # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
@@ -3557,6 +3759,8 @@ globalRunner:
     passwordKey:
   ports:
     http: 3877
+  # Empty: requests 100m CPU and 256Mi memory, and a 1Gi memory limit, or the
+  # scale profile's (see app.resources).
   resources:
   # Graceful shutdown window (seconds) so in-flight runbook/code-fix steps
   # finish cleanly before SIGKILL.
@@ -3646,7 +3850,10 @@ clamav:
     repository: clamav/clamav
     tag: "1.4"
     pullPolicy: IfNotPresent
-  # ClamAV keeps its signatures in memory: about 2 GiB, more while it reloads them.
+  # ClamAV keeps its signatures in memory: 952 MiB measured with 1.4's, and
+  # twice that for the seconds it takes to reload them after each update.
+  # Empty: requests 100m CPU and 1536Mi memory, and a 4Gi memory limit, with
+  # or without a scale profile (see app.resources).
   resources:
   nodeSelector: {}
   affinity: {}
@@ -4111,6 +4318,11 @@ queueDashboard:
 #
 #   enabled: true                  bundled operator + this chart's ScaledObjects.
 #                                  The default relationship — leave install unset.
+#                                  One install is enough even on a cluster with no
+#                                  KEDA yet: that install applies the ScaledObjects
+#                                  from a post-install hook once KEDA serves them,
+#                                  and the next upgrade takes them into the release
+#                                  (HelmChart/Docs/Keda.md).
 #
 #   enabled: true, install: false  your platform team already runs KEDA. The chart
 #                                  renders only the ScaledObjects and leaves the
@@ -4119,17 +4331,10 @@ queueDashboard:
 #                                  release already owns ("ClusterRole
 #                                  keda-operator ... cannot be imported").
 #
-#   enabled: false, install: true  the one-time bootstrap pass on a cluster with
-#                                  no KEDA. The bundled subchart ships its CRDs as
-#                                  templates rather than in a crds/ directory, and
-#                                  only a crds/ directory is applied ahead of the
-#                                  rest of the release — so the first install
-#                                  aborts on "no matches for kind ScaledObject"
-#                                  before anything lands at all. This pass installs
-#                                  the operator and its CRDs and renders no custom
-#                                  resources; the next one renders the
-#                                  ScaledObjects. Walkthrough:
-#                                  HelmChart/Docs/Keda.md.
+#   enabled: false, install: true  the operator and its CRDs alone, with no
+#                                  custom resources: the bootstrap pass the first
+#                                  install used to need. No longer needed, still
+#                                  accepted. HelmChart/Docs/Keda.md.
 #
 # Setting a per-service `keda.enabled` while keda.enabled stays false is a hard
 # error unless install is explicitly true (the bootstrap pass above) — it would

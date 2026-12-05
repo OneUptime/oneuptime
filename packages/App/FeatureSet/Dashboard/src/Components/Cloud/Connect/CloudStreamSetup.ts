@@ -1,6 +1,8 @@
 import {
+  CloudStreamSummary,
   canFirehoseDeliverTo,
   getCloudStreamEndpoints,
+  readCloudStreamSummary,
 } from "Common/Types/CloudConnection/CloudStream";
 import {
   CloudStreamLogGroup,
@@ -23,8 +25,10 @@ import { translationKey } from "Common/UI/Utils/TranslateTemplate";
  *
  * Most people want one thing - every key metric of every resource, once a
  * minute - so the dialog asks one question, what to stream, and starts on
- * metrics. Logs are a choice away: the log groups named (a name is in the
- * Region chosen, an ARN in its own), or every log group of the account.
+ * metrics, or on what the stream brings already, or on logs when it was
+ * opened to set them up (getCloudStreamStartWhat). Logs are a choice away:
+ * the log groups named (a name is in the Region chosen, an ARN in its
+ * own), or every log group of the account.
  * Every metric rather than the key ones, and the Regions, are folded under
  * More fields: the Regions start as the ones the connection found
  * resources in.
@@ -87,15 +91,56 @@ export const NOT_HTTPS_PROBLEM: string = translationKey(
 
 export function getDefaultCloudStreamChoices(
   defaultRegions: Array<string>,
+  // What to stream: metrics unless told otherwise (getCloudStreamStartWhat).
+  what: CloudStreamWhat = CloudStreamWhat.Metrics,
 ): CloudStreamChoices {
   return {
-    what: CloudStreamWhat.Metrics,
+    what,
     logGroupsText: "",
     logGroupsRegion: defaultRegions[0] || CLOUD_STREAM_FALLBACK_REGION,
     everyLogGroup: false,
     everyMetric: false,
     regionsText: defaultRegions.join(", "),
   };
+}
+
+/*
+ * What an AWS or Azure streaming dialog starts on. Running its command
+ * again replaces what the stream carries - the stacks, or the diagnostic
+ * settings, of the same name - so it starts on what the stream brings: a
+ * stream of logs opened to look at it, then run again as it opens, would
+ * otherwise stop its logs. Only what arrived is known; a stream that has
+ * brought nothing starts on metrics, the most asked for.
+ *
+ * Opened to set logs up (Set up logs), it starts on logs - with metrics
+ * too while a stream may carry them, so setting logs up never stops them:
+ * logs alone only with no stream yet, or one that brings logs alone.
+ */
+export function getCloudStreamStartWhat(data: {
+  streamKeyCreatedAt: Date | string | null | undefined;
+  streamSummary: unknown;
+  forLogs?: boolean | undefined;
+}): CloudStreamWhat {
+  const hasKey: boolean = Boolean(data.streamKeyCreatedAt);
+  const summary: CloudStreamSummary = readCloudStreamSummary(
+    data.streamSummary,
+  );
+  const bringsMetrics: boolean = hasKey && summary.metricSources.length > 0;
+  const bringsLogs: boolean = hasKey && summary.logSources.length > 0;
+
+  if (data.forLogs) {
+    return !hasKey || (bringsLogs && !bringsMetrics)
+      ? CloudStreamWhat.Logs
+      : CloudStreamWhat.MetricsAndLogs;
+  }
+
+  if (bringsLogs) {
+    return bringsMetrics
+      ? CloudStreamWhat.MetricsAndLogs
+      : CloudStreamWhat.Logs;
+  }
+
+  return CloudStreamWhat.Metrics;
 }
 
 export function streamsMetrics(what: CloudStreamWhat): boolean {

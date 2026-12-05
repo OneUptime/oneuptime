@@ -25,7 +25,9 @@ import {
  * traces, OpenTelemetry metrics, logs, instances and revision - with its
  * status (Received, Not received, Needs setup), when it last came, and for
  * what is missing what to do: a link to connect the subscription, to see
- * the connections, or to the steps that send traces and logs.
+ * the connections, to stream the site's logs through the connection that
+ * reads it (Set up logs, #12549), or to the steps that send traces and
+ * logs.
  *
  * Laid out as a RUM application's Setup check is (RumSetupCheckCard): a row
  * is a label and its state, side by side once the card is wide enough, one
@@ -60,6 +62,8 @@ export interface ComponentProps {
   onOpenGuide?: (() => void) | undefined;
   // Cloud > Connect, for the Azure Monitor connection's row.
   connectRoute?: Route | undefined;
+  // Cloud > Connect, on the streaming of the connection that reads the app: the Logs row's Set up logs.
+  logsRoute?: Route | undefined;
   // The steps that send the app's traces, metrics and logs, when the page has them.
   onSetUpTelemetry?: (() => void) | undefined;
 }
@@ -68,11 +72,13 @@ const RowAction: FunctionComponent<{
   action: CloudAppSetupAction;
   testId: string;
   connectRoute?: Route | undefined;
+  logsRoute?: Route | undefined;
   onSetUpTelemetry?: (() => void) | undefined;
 }> = (props: {
   action: CloudAppSetupAction;
   testId: string;
   connectRoute?: Route | undefined;
+  logsRoute?: Route | undefined;
   onSetUpTelemetry?: (() => void) | undefined;
 }): ReactElement => {
   const translator: Translator = useTranslator();
@@ -101,13 +107,18 @@ const RowAction: FunctionComponent<{
     );
   }
 
-  if (!props.connectRoute) {
+  const route: Route | undefined =
+    props.action === CloudAppSetupAction.SetUpLogs
+      ? props.logsRoute
+      : props.connectRoute;
+
+  if (!route) {
     return <></>;
   }
 
   return (
     <AppLink
-      to={props.connectRoute}
+      to={route}
       className={ACTION_CLASS_NAME}
       dataTestId={`${props.testId}-action`}
     >
@@ -119,10 +130,12 @@ const RowAction: FunctionComponent<{
 const SetupRow: FunctionComponent<{
   row: CloudAppSetupRow;
   connectRoute?: Route | undefined;
+  logsRoute?: Route | undefined;
   onSetUpTelemetry?: (() => void) | undefined;
 }> = (props: {
   row: CloudAppSetupRow;
   connectRoute?: Route | undefined;
+  logsRoute?: Route | undefined;
   onSetUpTelemetry?: (() => void) | undefined;
 }): ReactElement => {
   const tone: ToneStyle = CLOUD_APP_SETUP_TONES[props.row.tone];
@@ -170,6 +183,7 @@ const SetupRow: FunctionComponent<{
               action={props.row.action}
               testId={testId}
               connectRoute={props.connectRoute}
+              logsRoute={props.logsRoute}
               onSetUpTelemetry={props.onSetUpTelemetry}
             />
           ) : (
@@ -226,6 +240,7 @@ const CloudAppSetupCheckCard: FunctionComponent<ComponentProps> = (
                   key={row.key}
                   row={row}
                   connectRoute={props.connectRoute}
+                  logsRoute={props.logsRoute}
                   onSetUpTelemetry={props.onSetUpTelemetry}
                 />
               );

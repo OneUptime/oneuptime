@@ -7,10 +7,8 @@ import {
 import { WHOLE_PROJECT_ROLES, WholeProjectRole } from "./RoleCatalog";
 import PermissionScope from "Common/Types/Database/AccessControl/PermissionScope";
 import Dictionary from "Common/Types/Dictionary";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import {
   PRODUCT_LEVELS,
   ProductLevel,

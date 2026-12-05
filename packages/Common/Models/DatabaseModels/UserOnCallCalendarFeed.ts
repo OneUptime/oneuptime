@@ -107,7 +107,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

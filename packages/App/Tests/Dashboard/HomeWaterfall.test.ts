@@ -265,137 +265,219 @@ const ACTIVE_INCIDENTS_SOURCE: string = readDashboardCode(
   "Unresolved.tsx",
 );
 
+// The colon: fetchHomeOverviewParts, defined first, starts with the same name.
 const BATCH_BODY: string = arrowFunctionBody(
   OVERVIEW_DATA_SOURCE,
-  "export const fetchHomeOverview",
+  "export const fetchHomeOverview:",
 );
 
+/*
+ * What answers Home's one request (#12710): the server reads each part and
+ * total there, in Common.
+ */
+const SERVER_SOURCE: string = stripComments(
+  fs.readFileSync(
+    path.join(
+      APP_ROOT,
+      "..",
+      "Common",
+      "Server",
+      "API",
+      "DashboardHomeOverviewAPI.ts",
+    ),
+    "utf8",
+  ),
+);
+
+/*
+ * The body of one read in the server's table of reads - `[marker]: (...)
+ * => {` - for a part or a total.
+ */
+function entryBody(source: string, marker: string): string {
+  const markerIndex: number = source.indexOf(marker);
+
+  expect({ marker, found: markerIndex >= 0 }).toEqual({ marker, found: true });
+
+  const arrowIndex: number = source.indexOf("=> {", markerIndex);
+
+  expect(arrowIndex).toBeGreaterThan(markerIndex);
+
+  return balancedBlock(source, source.indexOf("{", arrowIndex), "{", "}");
+}
+
+const PART_READS: Array<string> = [
+  "[HomeOverviewPart.ActiveIncidents]",
+  "[HomeOverviewPart.ActiveAlerts]",
+  "[HomeOverviewPart.NotOperationalMonitors]",
+  "[HomeOverviewPart.OngoingMaintenance]",
+  "[HomeOverviewPart.SlosNeedingAttention]",
+];
+
 describe("Home's one batch", () => {
-  test("fetchHomeOverview awaits exactly one thing: the Promise.all of every read", () => {
+  test("fetchHomeOverview awaits exactly one thing: its one request", () => {
     const awaits: Array<string> = BATCH_BODY.match(/\bawait\b/g) || [];
 
     expect(awaits.length).toBe(1);
-    expect(BATCH_BODY).toMatch(/await\s+Promise\.all/);
-    expect(promiseAllEntries(BATCH_BODY)).toHaveLength(8);
+    expect(BATCH_BODY).toMatch(/await\s+fetchHomeOverviewRead\(\s*projectId,/);
   });
 
-  test("the batch's results are destructured in the order the reads are issued", () => {
-    /*
-     * Promise.all answers positionally. A destructuring list out of step
-     * with the batch would hand the monitor total to the SLO cell (or a
-     * list to a total) - two of the slots are plain numbers.
-     */
-    const destructuring: RegExpMatchArray | null = BATCH_BODY.match(
-      /const\s*\[([^\]]*)\]\s*:/,
+  test("every part, both totals and the signals of the products in use - Data Observability's issues among them - are one request (#12726, #12739)", () => {
+    // The one request: the whole of Home, and the signals of what the project uses.
+    expect(BATCH_BODY).toMatch(
+      /fetchHomeOverviewRead\(\s*projectId,\s*\{\s*\.\.\.WHOLE_HOME_OVERVIEW,\s*signals: getHomeOverviewSignalsOf\(products\),\s*\},\s*ownedBy,\s*\)/,
     );
 
-    expect(destructuring).not.toBeNull();
+    /*
+     * The Owner chip's filter (#12701), if any, rides in that request, and
+     * the products' open work, which has no owners, is not asked for while
+     * it filters: no signal, Data Observability's issues included.
+     */
+    expect(BATCH_BODY).toContain(
+      "const products: ReadonlyArray<ProductKey> = ownedBy ? [] : activeProducts;",
+    );
+    expect(BATCH_BODY).not.toContain(
+      "getHomeOverviewSignalsOf(activeProducts)",
+    );
 
-    const names: Array<string> = destructuring![1]!
-      .split(",")
-      .map((name: string): string => {
-        return name.trim();
-      })
-      .filter((name: string): boolean => {
-        return name.length > 0;
-      });
+    // Data Observability's issues are a signal of it: no request of their own, beside it or after it.
+    expect(OVERVIEW_DATA_SOURCE).not.toContain("DataObservabilityApi");
+    expect(OVERVIEW_DATA_SOURCE).not.toContain("getIssues(");
 
-    expect(names).toEqual([
-      "activeIncidents",
-      "activeAlerts",
-      "notOperationalMonitors",
-      "ongoingMaintenance",
-      "slosNeedingAttention",
-      "totalMonitors",
-      "totalSlos",
-      "productSignals",
-    ]);
+    // What comes late is handed on as what lands later, not waited for.
+    expect(BATCH_BODY).toContain(
+      "later.push(readSignalsLater(projectId, answer.late));",
+    );
 
-    const entries: Array<string> = promiseAllEntries(BATCH_BODY);
+    // The whole of it: every part and both totals.
+    const whole: string = balancedBlock(
+      OVERVIEW_DATA_SOURCE,
+      OVERVIEW_DATA_SOURCE.indexOf(
+        "{",
+        OVERVIEW_DATA_SOURCE.indexOf("export const WHOLE_HOME_OVERVIEW"),
+      ),
+      "{",
+      "}",
+    );
 
-    expect(entries[0]).toContain("fetchActiveIncidents(");
-    expect(entries[1]).toContain("fetchActiveAlerts(");
-    expect(entries[2]).toContain("fetchNotOperationalMonitors(");
-    expect(entries[3]).toContain("fetchOngoingMaintenance(");
-    expect(entries[4]).toContain("fetchSlosNeedingAttention(");
-    expect(entries[5]).toContain("ModelAPI.count<Monitor>");
-    expect(entries[6]).toContain("ModelAPI.count<ServiceLevelObjective>");
-    expect(entries[7]).toContain("fetchProductAttentionSignals(");
+    expect(whole).toContain("parts: HOME_OVERVIEW_PARTS");
+    expect(whole).toContain("totals: HOME_OVERVIEW_TOTALS");
+    expect(
+      arrowFunctionBody(
+        OVERVIEW_DATA_SOURCE,
+        "export const fetchWholeHomeOverview",
+      ),
+    ).toContain("fetchHomeOverviewParts(");
+
+    // And it is one request: one POST to the server's route.
+    const request: string = arrowFunctionBody(
+      OVERVIEW_DATA_SOURCE,
+      "export const fetchHomeOverviewRead",
+    );
+
+    expect(request.match(/API\.post</g) || []).toHaveLength(1);
+    expect(request).toContain("DASHBOARD_HOME_OVERVIEW_ROUTE");
+    expect(
+      arrowFunctionBody(
+        OVERVIEW_DATA_SOURCE,
+        "export const fetchHomeOverviewParts",
+      ),
+    ).toContain("fetchHomeOverviewRead(");
+
+    // No list or count is read from here at all: no signal, no status list.
+    expect(OVERVIEW_DATA_SOURCE).not.toContain("ModelAPI.getList");
+    expect(OVERVIEW_DATA_SOURCE).not.toContain("ModelAPI.count");
+    expect(OVERVIEW_DATA_SOURCE).not.toContain("getSecurityCaseValues");
   });
 
-  test("the two set-up totals count everything not archived, in the same batch", () => {
-    const entries: Array<string> = promiseAllEntries(BATCH_BODY);
+  test("the server reads every part and total it is asked for side by side", () => {
+    const read: string = arrowFunctionBody(
+      SERVER_SOURCE,
+      "export const readDashboardHomeOverview",
+    );
+    const reads: Array<string> = promiseAllEntries(read);
+
+    expect(reads).toHaveLength(2);
+    expect(reads[0]).toMatch(/Promise\.all\(\s*data\.request\.parts\.map/);
+    expect(reads[1]).toMatch(/Promise\.all\(\s*data\.request\.totals\.map/);
+  });
+
+  test("the two set-up totals count everything not archived", () => {
+    const monitors: string = entryBody(
+      SERVER_SOURCE,
+      "[HomeOverviewTotal.TotalMonitors]",
+    );
+    const slos: string = entryBody(
+      SERVER_SOURCE,
+      "[HomeOverviewTotal.TotalSlos]",
+    );
+
+    expect(monitors).toContain("readTotal<Monitor>");
+    expect(monitors).toContain("service: MonitorService");
+    expect(slos).toContain("readTotal<ServiceLevelObjective>");
+    expect(slos).toContain("service: ServiceLevelObjectiveService");
 
     /*
      * Every monitor that is not archived, whatever its status or whether it
      * is enabled: zero means the project has none in its Monitors list.
      */
-    expect(queryOf(entries[5]!)).toBe(
-      "{ projectId: projectId, isArchived: false }",
+    expect(queryOf(monitors)).toBe(
+      "{ projectId: data.projectId, isArchived: false }",
     );
 
     // Archived SLOs are gone from the SLOs list; disabled ones are set up.
-    expect(queryOf(entries[6]!)).toBe(
-      "{ projectId: projectId, isArchived: false }",
+    expect(queryOf(slos)).toBe(
+      "{ projectId: data.projectId, isArchived: false }",
     );
   });
 
-  test("the batch never waits on a state list itself", () => {
-    /*
-     * The shared state utils are still the source of the lists (a caching
-     * layer lives inside them), but the batch must never await them: the
-     * moment it does, the monitor and SLO reads are back behind them.
-     */
-    expect(BATCH_BODY).not.toContain("getUnresolvedIncidentStates");
-    expect(BATCH_BODY).not.toContain("getUnresolvedAlertStates");
-    expect(BATCH_BODY).not.toContain("getInProgressScheduledMaintenanceStates");
+  test("the Dashboard never reads a state list for Home: the server works out the states", () => {
+    for (const source of [OVERVIEW_DATA_SOURCE, OVERVIEW_HOOK_SOURCE]) {
+      expect(source).not.toContain("getUnresolvedIncidentStates");
+      expect(source).not.toContain("getUnresolvedAlertStates");
+      expect(source).not.toContain("getInProgressScheduledMaintenanceStates");
+      expect(source).not.toContain("ModelListCache");
+    }
   });
 
-  test("each state-scoped read fetches its own states, and asks nothing when there are none", () => {
+  test("each state-scoped part works out its own states on the server, and asks nothing when there are none", () => {
     const chains: Array<[string, string]> = [
-      ["export const fetchActiveIncidents", "getUnresolvedIncidentStates"],
-      ["export const fetchActiveAlerts", "getUnresolvedAlertStates"],
+      ["[HomeOverviewPart.ActiveIncidents]", "getUnresolvedIncidentStateIds"],
+      ["[HomeOverviewPart.ActiveAlerts]", "getUnresolvedAlertStateIds"],
       [
-        "export const fetchOngoingMaintenance",
-        "getInProgressScheduledMaintenanceStates",
+        "[HomeOverviewPart.OngoingMaintenance]",
+        "getInProgressScheduledMaintenanceStateIds",
       ],
     ];
 
     for (const [marker, stateRead] of chains) {
-      const body: string = arrowFunctionBody(OVERVIEW_DATA_SOURCE, marker);
+      const body: string = entryBody(SERVER_SOURCE, marker);
 
       expect({ marker, reads: body.includes(stateRead) }).toEqual({
         marker,
         reads: true,
       });
-      // No open (or in-progress) state: an empty list, and no request.
-      expect(body).toMatch(/\.length === 0\)\s*\{\s*return emptyList/);
-      expect(body.indexOf(stateRead)).toBeLessThan(
-        body.indexOf("ModelAPI.getList"),
-      );
+      // No open (or in-progress) state: an empty part, and no read.
+      expect(body).toMatch(/\.length === 0\)\s*\{\s*return EMPTY_PART/);
+      expect(body.indexOf(stateRead)).toBeLessThan(body.indexOf("readPage<"));
     }
   });
 
-  test("every list in the batch reads the first few rows: its total is the number", () => {
-    const firstFewRows: RegExp = /limit: HOME_ATTENTION_LIST_LIMIT/;
-
-    for (const marker of [
-      "export const fetchActiveIncidents",
-      "export const fetchActiveAlerts",
-      "export const fetchNotOperationalMonitors",
-      "export const fetchOngoingMaintenance",
-      "export const fetchSlosNeedingAttention",
-    ]) {
-      const body: string = arrowFunctionBody(OVERVIEW_DATA_SOURCE, marker);
-
-      expect({ marker, limit: firstFewRows.test(body) }).toEqual({
+  test("every part reads its first few rows and the count of all of them, as one page", () => {
+    for (const marker of PART_READS) {
+      expect({ marker, page: entryBody(SERVER_SOURCE, marker) }).toEqual({
         marker,
-        limit: true,
+        page: expect.stringContaining("readPage<"),
       });
-      expect(body).toContain("toHomeList");
-      // Not a separate count beside the list: the list answers with both.
-      expect(body).not.toContain("ModelAPI.count");
     }
+
+    const page: string = arrowFunctionBody(
+      SERVER_SOURCE,
+      "export const readPage",
+    );
+
+    expect(page).toMatch(/limit: HOME_ATTENTION_LIST_LIMIT/);
+    expect(page).toContain("data.service.findBy(");
+    expect(page).toContain("data.service.countBy(");
   });
 
   test("the strip makes no request of its own", () => {
@@ -468,17 +550,28 @@ describe("Home and its cards", () => {
   test("the batch and every card key their fetch effects on the id's string form", () => {
     /*
      * Belt and braces on the consumer side: a caller that rebuilds the
-     * ObjectID every render must not re-fire the requests.
+     * ObjectID every render must not re-fire the requests. Home's owner
+     * filter (#12701) likewise: the batch and Upcoming maintenance read
+     * again when it changes, keyed on its string form, never on the
+     * OwnedBy built again on each render.
      */
     const hookEffect: string = useEffectContaining(
       OVERVIEW_HOOK_SOURCE,
       "load({ isRefresh: false })",
     );
 
-    expect(hookEffect).toMatch(/\[\s*projectIdString\s*\]\s*\)$/);
+    expect(hookEffect).toMatch(
+      /\[\s*projectIdString\s*,\s*ownerFilterKey\s*\]\s*\)$/,
+    );
     expect(OVERVIEW_HOOK_SOURCE).toMatch(
       /projectIdString[^;]*=[^;]*projectId\.toString\(\)/,
     );
+
+    for (const source of [OVERVIEW_HOOK_SOURCE, UPCOMING_SOURCE]) {
+      expect(source).toMatch(
+        /ownerFilterKey: string = ownedBy \? ownedBy\.toString\(\) : "";/,
+      );
+    }
 
     const keyedOnProjectAndRefresh: RegExp =
       /\[\s*projectIdString\s*,\s*props\.refreshKey\s*\]\s*\)$/;
@@ -487,7 +580,7 @@ describe("Home and its cards", () => {
      * changes, too (#8963): its own key, bumped as it hears one.
      */
     const keyedOnProjectRefreshAndChanges: RegExp =
-      /\[\s*projectIdString\s*,\s*props\.refreshKey\s*,\s*liveRefreshKey\s*\]\s*\)$/;
+      /\[\s*projectIdString\s*,\s*ownerFilterKey\s*,\s*props\.refreshKey\s*,\s*liveRefreshKey\s*\]\s*\)$/;
 
     for (const [name, source, needle, keyedOn] of [
       [

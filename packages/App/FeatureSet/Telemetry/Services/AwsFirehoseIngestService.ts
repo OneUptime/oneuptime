@@ -18,6 +18,9 @@ import TelemetryIngestionKeyRateLimiter, {
   TelemetryIngestionKeyLimitDecision,
   TelemetryIngestionKeyLimitOutcome,
 } from "Common/Server/Utils/Telemetry/TelemetryIngestionKeyRateLimiter";
+import TelemetryIngestShedding, {
+  TelemetryIngestShedError,
+} from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
 import {
   CLOUD_STREAM_LOGS_PATH,
   CLOUD_STREAM_MAX_DECODED_BYTES,
@@ -35,6 +38,10 @@ import { CloudProvider } from "Common/Types/Cloud/CloudPlatform";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import ObjectID from "Common/Types/ObjectID";
+import {
+  TelemetryIngestionBudgetRefusal,
+  TelemetryIngestionBudgetSignal,
+} from "Common/Types/Telemetry/TelemetryIngestionBudget";
 import {
   DecodeBudget,
   gunzipBounded,
@@ -76,7 +83,10 @@ import MetricsQueueService from "./Queue/MetricsQueueService";
  *      names the project it is written to - nothing the records say does;
  *   2. its rate: at most CLOUD_STREAM_REQUESTS_PER_MINUTE deliveries a minute
  *      for one connection, past which Firehose is told 429 and sends the
- *      batch again later;
+ *      batch again later; and its project's backlog: while OneUptime has
+ *      not yet stored what the project sent of the path's signal, or its
+ *      queue is nearly full for everyone (TelemetryIngestShedding), 429
+ *      with a Retry-After too, before the body is read (#12291);
  *   3. its body, at most CLOUD_STREAM_MAX_REQUEST_BYTES as sent and
  *      CLOUD_STREAM_MAX_DECODED_BYTES once gunzipped, its records included
  *      (413, which Firehose does not send again);
@@ -91,7 +101,9 @@ import MetricsQueueService from "./Queue/MetricsQueueService";
  *      records - exactly as an OTLP export is, so drop filters, scrub rules,
  *      pipelines, retention, billing and finding each datapoint's cloud
  *      resource apply to them as to any other telemetry. A queue that
- *      cannot take them is 503, which Firehose sends again;
+ *      cannot take them is 503, which Firehose sends again; a delivery
+ *      holding records of a signal OneUptime is catching up on is 429 with
+ *      a Retry-After, before any of it is queued;
  *   8. what its resources' readings are made of kept for the connection's
  *      read (CloudStreamReadings), noted on the connection
  *      (CloudStreamActivity) and answered 200.
@@ -128,6 +140,8 @@ export default class AwsFirehoseIngestService {
   public static async ingest(
     req: ExpressRequest,
     res: ExpressResponse,
+    // The signal of the path it came to: a metric stream's, or log subscriptions'.
+    signal: TelemetryIngestionBudgetSignal,
   ): Promise<void> {
     const now: Date = new Date();
     let requestId: string = readFirehoseRequestIdHeader(
@@ -194,6 +208,34 @@ export default class AwsFirehoseIngestService {
         }
 
         return answer(429, STREAM_THROTTLED_MESSAGE);
+      }
+
+      /*
+       * A project far ahead of the workers, or a telemetry queue nearly
+       * full for everyone (TelemetryIngestShedding): told 429 with a
+       * Retry-After before the delivery is read, gunzipped or decoded
+       * (#12291), as every other sender is - and Firehose sends it again.
+       * Asked about the signal of the path it came to, the one its stream
+       * sends; records of another are asked about before any is queued.
+       */
+      const shed: TelemetryIngestionBudgetRefusal | null =
+        TelemetryIngestShedding.getRefusal({
+          projectId: authentication.projectId,
+          signal: signal,
+        });
+
+      if (shed) {
+        AwsFirehoseIngestService.drain(req);
+
+        // One taken already, sent again as its answer was lost, is still taken.
+        if (
+          requestId &&
+          (await FirehoseDeliveryLedger.wasTaken({ connectionId, requestId }))
+        ) {
+          return answer(200);
+        }
+
+        return AwsFirehoseIngestService.answerShed(res, shed, answer);
       }
 
       const encoding: string = (
@@ -308,6 +350,15 @@ export default class AwsFirehoseIngestService {
           delivery,
         });
       } catch (error) {
+        // Logged once where it is decided, not once a delivery.
+        if (error instanceof TelemetryIngestShedError) {
+          return AwsFirehoseIngestService.answerShed(
+            res,
+            error.refusal,
+            answer,
+          );
+        }
+
         logger.warn(
           `Cloud stream ${connectionId.toString()}: a delivery could not be queued: ${
             error instanceof Error ? error.message : String(error)
@@ -410,10 +461,55 @@ export default class AwsFirehoseIngestService {
     return chunks;
   }
 
+  /*
+   * A delivery refused while OneUptime catches up: 429, which Firehose sends
+   * again, with the refusal's words and when to come back.
+   */
+  private static answerShed(
+    res: ExpressResponse,
+    refusal: TelemetryIngestionBudgetRefusal,
+    answer: (status: number, errorMessage?: string | undefined) => void,
+  ): void {
+    if (refusal.retryAfterSeconds) {
+      res.setHeader("Retry-After", String(refusal.retryAfterSeconds));
+    }
+
+    return answer(429, refusal.message);
+  }
+
+  /*
+   * Every signal the delivery holds is asked about before any of it is
+   * queued (TelemetryIngestShedding), so a delivery is queued whole or
+   * refused whole (#12291): Firehose sends a refused one again, all of it,
+   * and nothing of it is queued twice. Its jobs are then not asked about
+   * again (telemetryIngestShedDecided).
+   */
   private static async queue(data: {
     projectId: ObjectID;
     delivery: DecodedDelivery;
   }): Promise<void> {
+    const signalsHeld: Array<TelemetryIngestionBudgetSignal> = [];
+
+    if (data.delivery.resourceMetrics.length > 0) {
+      signalsHeld.push(ProductType.Metrics);
+    }
+
+    if (data.delivery.resourceLogs.length > 0) {
+      signalsHeld.push(ProductType.Logs);
+    }
+
+    for (const signal of signalsHeld) {
+      const refusal: TelemetryIngestionBudgetRefusal | null =
+        TelemetryIngestShedding.getRefusal({
+          projectId: data.projectId,
+          signal: signal,
+        });
+
+      if (refusal) {
+        throw new TelemetryIngestShedError(refusal);
+      }
+    }
+
     for (const resourceMetrics of AwsFirehoseIngestService.chunk(
       data.delivery.resourceMetrics,
       MAX_DATAPOINTS_PER_JOB,
@@ -425,6 +521,8 @@ export default class AwsFirehoseIngestService {
         productType: ProductType.Metrics,
         path: CLOUD_STREAM_METRICS_PATH,
         url: CLOUD_STREAM_METRICS_PATH,
+        bodyIsPlainJson: true,
+        telemetryIngestShedDecided: true,
       };
 
       await MetricsQueueService.addMetricIngestJob(job as TelemetryRequest);
@@ -441,6 +539,8 @@ export default class AwsFirehoseIngestService {
         productType: ProductType.Logs,
         path: CLOUD_STREAM_LOGS_PATH,
         url: CLOUD_STREAM_LOGS_PATH,
+        bodyIsPlainJson: true,
+        telemetryIngestShedDecided: true,
       };
 
       await LogsQueueService.addLogIngestJob(job as TelemetryRequest);

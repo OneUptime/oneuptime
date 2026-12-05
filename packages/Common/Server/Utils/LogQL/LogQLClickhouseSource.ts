@@ -10,6 +10,9 @@ import {
 } from "../../Services/AnalyticsDatabaseService";
 import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import TableColumnType from "../../../Types/AnalyticsDatabase/TableColumnType";
+import QueryTooLargeException, {
+  QueryReadLimit,
+} from "../../../Types/Exception/QueryTooLargeException";
 import { JSONObject } from "../../../Types/JSON";
 import { NO_BREAK_SPACE } from "../../../Types/NoBreakSpaces";
 import ObjectID from "../../../Types/ObjectID";
@@ -179,12 +182,15 @@ const appendMatchers: (
         return;
       }
 
-      // Anchored, as a label matcher's pattern is (PromQLRegex).
+      /*
+       * Anchored, as a label matcher's pattern is, in the form every
+       * ClickHouse version reads alike (toClickHouseAnchoredPattern, #12718).
+       */
       statement.append(` match(${column}, `);
       statement.append(
         SQL`${{
           type: TableColumnType.Text,
-          value: compilePromQLRegex(matcher.value).anchoredPattern,
+          value: compilePromQLRegex(matcher.value).clickHousePattern,
         }}`,
       );
       statement.append(")");
@@ -321,10 +327,17 @@ const readSettings: () => string = (): string => {
   });
 };
 
-// Whether a read failed for handing back more than max_result_bytes.
+/*
+ * Whether a read failed for handing back more than max_result_bytes: as
+ * executeQuery reports it (#12263), or as ClickHouse does.
+ */
 export const isResultLimitError: (error: unknown) => boolean = (
   error: unknown,
 ): boolean => {
+  if (error instanceof QueryTooLargeException) {
+    return error.limit === QueryReadLimit.Result;
+  }
+
   if (!error || typeof error !== "object") {
     return false;
   }

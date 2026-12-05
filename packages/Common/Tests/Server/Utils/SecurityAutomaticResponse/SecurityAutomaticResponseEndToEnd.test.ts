@@ -10,7 +10,9 @@ import SecurityBlock from "../../../../Models/DatabaseModels/SecurityBlock";
 import SecurityBlockEnforcement from "../../../../Models/DatabaseModels/SecurityBlockEnforcement";
 import SecurityDetection from "../../../../Models/DatabaseModels/SecurityDetection";
 import SecurityPlaybookRun from "../../../../Models/DatabaseModels/SecurityPlaybookRun";
-import Queue from "../../../../Server/Infrastructure/Queue";
+import Queue, {
+  QueueBulkJobInput,
+} from "../../../../Server/Infrastructure/Queue";
 import Semaphore, {
   SemaphoreMutex,
 } from "../../../../Server/Infrastructure/Semaphore";
@@ -344,6 +346,21 @@ beforeEach(() => {
   ) => {
     queued.push({ name, data, delayInMs: options?.delayInMs || 0 });
   }) as never);
+  // A screen's jobs, together (#12586).
+  jest.spyOn(Queue, "addJobs").mockImplementation((async (
+    _queue: unknown,
+    jobs: Array<QueueBulkJobInput>,
+  ) => {
+    for (const job of jobs) {
+      queued.push({
+        name: job.jobName,
+        data: job.data,
+        delayInMs: job.options?.delayInMs || 0,
+      });
+    }
+
+    return [];
+  }) as never);
 
   // The project's rules: the one real-time rule, on.
   jest
@@ -560,7 +577,16 @@ describe("a scanner, from its requests to the case's line", () => {
       runNext(REAL_TIME_DETECTION_JOB).data,
     )!;
 
-    expect(ruleJob.ruleId).toBe(RULE_ID.toString());
+    expect(ruleJob.rules).toEqual([
+      {
+        ruleId: RULE_ID.toString(),
+        events: PROBES.map((_probe: string, index: number): number => {
+          return index;
+        }),
+        // A rule that counts: its job, of it alone, waits for the window from the start.
+        countsInWindows: true,
+      },
+    ]);
     expect(ruleJob.events).toHaveLength(PROBES.length);
 
     await RealTimeDetectionJob.evaluate(ruleJob);

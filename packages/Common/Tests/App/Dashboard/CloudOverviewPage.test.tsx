@@ -28,6 +28,10 @@ import {
   CloudSavingKind,
 } from "../../../Types/Cloud/CloudCost";
 import { CloudResourceKind } from "../../../Types/Cloud/CloudResourceKind";
+import {
+  CountByGroupResult,
+  CountByGroupRow,
+} from "../../../Types/Database/CountByGroup";
 import ObjectID from "../../../Types/ObjectID";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "../../../UI/Utils/Navigation";
@@ -37,7 +41,10 @@ import PermissionGate, {
 import ProjectUtil from "../../../UI/Utils/Project";
 import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
-import { COST_STATE_LABELS } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudCostWords";
+import {
+  COSTS_CONVERTED_NOTE,
+  COST_STATE_LABELS,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudCostWords";
 import {
   ALL_ACCOUNTS_READING,
   COSTS_NOT_READ_YET,
@@ -194,9 +201,12 @@ function recommendation(): CloudCostRecommendation {
 
 let accountsForTest: Array<CloudAccount> | Error = [];
 let attentionForTest: Array<CloudResource> | Error = [];
+// App Platforms' environments, which the App Platforms card counts.
+let environmentsForTest: Array<CloudResource> = [];
 let createGate: PermissionGateResult = { isAllowed: true };
 let listSpy: jest.SpyInstance<any, any>;
 let countSpy: jest.SpyInstance<any, any>;
+let countByGroupSpy: jest.SpyInstance<any, any>;
 let navigateSpy: jest.SpyInstance<any, any>;
 
 const pageProps: PageComponentProps = {
@@ -219,6 +229,11 @@ beforeEach(() => {
 
   accountsForTest = [webAccount(), dataAccount()];
   attentionForTest = [failingInstance()];
+  // One environment in a connected account, one in another account.
+  environmentsForTest = [
+    environment(ENVIRONMENT_ROW, "123456789012"),
+    environment(OTHER_ENVIRONMENT_ROW, "999999999999"),
+  ];
   createGate = { isAllowed: true };
 
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
@@ -249,15 +264,12 @@ beforeEach(() => {
         return list([recommendation()]);
       }
 
+      // The App Platforms card counts the environments; it lists none (#12437).
       if (
         request.modelType === CloudResource &&
         request.query["cloudResourceKind"] === CloudResourceKind.Environment
       ) {
-        // One environment in a connected account, one in another account.
-        return list([
-          environment(ENVIRONMENT_ROW, "123456789012"),
-          environment(OTHER_ENVIRONMENT_ROW, "999999999999"),
-        ]);
+        throw new Error("The environments are counted, never listed.");
       }
 
       if (request.modelType === CloudResource) {
@@ -272,6 +284,33 @@ beforeEach(() => {
   );
 
   countSpy = getJestSpyOn(ModelAPI, "count").mockResolvedValue(3);
+
+  // The environments by cloud and account, as the server groups them.
+  countByGroupSpy = getJestSpyOn(ModelAPI, "countByGroup").mockImplementation(
+    async (): Promise<CountByGroupResult> => {
+      const groups: Array<CountByGroupRow> = [];
+
+      for (const resource of environmentsForTest) {
+        const values: CountByGroupRow["values"] = {
+          cloudProvider: resource.cloudProvider || null,
+          cloudAccountId: resource.cloudAccountId || null,
+        };
+        const group: CountByGroupRow | undefined = groups.find(
+          (each: CountByGroupRow): boolean => {
+            return JSON.stringify(each.values) === JSON.stringify(values);
+          },
+        );
+
+        if (group) {
+          group.count += 1;
+        } else {
+          groups.push({ values, count: 1 });
+        }
+      }
+
+      return { groups, hasMore: false };
+    },
+  );
 });
 
 afterEach(() => {
@@ -380,6 +419,79 @@ describe("with accounts connected", () => {
       "href",
       expect.stringContaining("/cloud/costs"),
     );
+  });
+
+  /*
+   * #12585: a subscription billed in euros whose cloud gave its costs in
+   * US dollars too is in Spend's dollars, said so once; Accounts orders it
+   * by those dollars and shows what it is billed, in euros.
+   */
+  test("Spend counts an account billed in euros as its cloud converted it, and says so; Accounts orders it by its dollars", async () => {
+    accountsForTest = [
+      webAccount(),
+      dataAccount(),
+      account({
+        _id: "10000000-0000-4000-8000-0000000000b7",
+        name: "eu-shop",
+        provider: "azure",
+        accountId: "11111111-2222-4333-8444-555555555555",
+        lastSeenAt: minutesAgo(3),
+        cloudConnectionId: new ObjectID(DATA_ROW),
+        resourceCount: 12,
+        costSummary: costSummary({
+          currency: "EUR",
+          monthToDate: 4600,
+          lastMonth: 4140,
+          projectedMonth: 7360,
+          topServices: [{ service: "Virtual Machines", amount: 4600 }],
+          inUsd: {
+            monthToDate: 5000,
+            lastMonth: 4500,
+            monthFullDays: 5000,
+            lastMonthToDate: 4000,
+            projectedMonth: 8000,
+            last30Days: 4900,
+            topServices: [{ service: "Virtual Machines", amount: 5000 }],
+          },
+        }),
+      }),
+    ];
+
+    await openPage();
+
+    expect(screen.getByTestId("cloud-spend-month-to-date")).toHaveTextContent(
+      "$17,000",
+    );
+    expect(screen.getByTestId("cloud-spend-projected")).toHaveTextContent(
+      "$17,600",
+    );
+    expect(screen.getByTestId("cloud-spend-last-month")).toHaveTextContent(
+      "$14,500",
+    );
+    expect(screen.getByTestId("cloud-spend-services")).toHaveTextContent(
+      "Virtual Machines",
+    );
+    expect(screen.getByTestId("cloud-spend-converted-note")).toHaveTextContent(
+      COSTS_CONVERTED_NOTE,
+    );
+
+    const rows: Array<HTMLElement> = screen.getAllByTestId(
+      "cloud-accounts-card-row",
+    );
+
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toHaveTextContent("data-lake");
+    expect(rows[1]).toHaveTextContent("eu-shop");
+    // Its own row: what it is billed, as billed.
+    expect(rows[1]).toHaveTextContent("€4,600");
+    expect(rows[2]).toHaveTextContent("web-prod");
+  });
+
+  test("Spend over accounts all billed in dollars says nothing of converting", async () => {
+    await openPage();
+
+    expect(screen.getByTestId("cloud-spend-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("cloud-spend-converted-note")).toBeNull();
   });
 
   test("Ways to spend less: what could be saved a month, and the largest, each linked to its resource", async () => {
@@ -516,18 +628,41 @@ describe("with accounts connected", () => {
       screen.queryByTestId("cloud-app-platforms-other-environments"),
     ).toBeNull();
 
-    const request: { modelType: unknown; query: Record<string, unknown> } =
-      countSpy.mock.calls[0]![0];
-    expect(request.modelType).toBe(CloudApp);
-    expect(JSON.stringify(request.query["cloudResourceId"])).toContain(
-      ENVIRONMENT_ROW,
-    );
-    expect(JSON.stringify(request.query["cloudResourceId"])).not.toContain(
-      OTHER_ENVIRONMENT_ROW,
-    );
+    // The environments counted by cloud and account in one read, never listed.
+    expect(countByGroupSpy).toHaveBeenCalledTimes(1);
+    expect(countByGroupSpy.mock.calls[0]![0]).toEqual({
+      modelType: CloudResource,
+      query: {
+        isArchived: false,
+        cloudResourceKind: CloudResourceKind.Environment,
+      },
+      groupBy: ["cloudProvider", "cloudAccountId"],
+    });
+
+    // The apps of the connected account's environments alone, through them.
+    const appCounts: Array<{
+      modelType: unknown;
+      query: Record<string, unknown>;
+    }> = countSpy.mock.calls
+      .map((call: Array<any>): any => {
+        return call[0];
+      })
+      .filter((request: { modelType: unknown }): boolean => {
+        return request.modelType === CloudApp;
+      });
+    expect(appCounts).toHaveLength(1);
+    expect(appCounts[0]!.query).toEqual({
+      cloudResource: {
+        isArchived: false,
+        cloudResourceKind: CloudResourceKind.Environment,
+        cloudProvider: "aws",
+        cloudAccountId: "123456789012",
+      },
+    });
   });
 
   test("no environment in these accounts: no App Platforms card", async () => {
+    environmentsForTest = [];
     listSpy.mockImplementation(
       async (request: {
         modelType: unknown;

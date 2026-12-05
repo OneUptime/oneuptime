@@ -6,6 +6,7 @@ import MonitorStatusService from "../../../Server/Services/MonitorStatusService"
 import NetworkDeviceService from "../../../Server/Services/NetworkDeviceService";
 import NetworkSiteService, {
   getNothingReportsRootCause,
+  SiteOfProject,
 } from "../../../Server/Services/NetworkSiteService";
 import NetworkSiteStatusTimelineService from "../../../Server/Services/NetworkSiteStatusTimelineService";
 import NetworkSiteOwnerUserService from "../../../Server/Services/NetworkSiteOwnerUserService";
@@ -344,8 +345,13 @@ interface Spies {
   monitorsRead: SpyInstance<typeof MonitorService.findBy>;
   devicesRead: SpyInstance<typeof NetworkDeviceService.findBy>;
   statusRead: SpyInstance<typeof MonitorStatusService.findOneBy>;
+  // Every change has its sites rolled up through this (#12526).
   siteRollups: SpyInstance<
-    typeof NetworkSiteService.recomputeRollupForSiteAndAncestors
+    typeof NetworkSiteService.requestRollupsForSitesAndAncestors
+  >;
+  // How a monitor's status change rolls its sites up without Valkey (#12355).
+  sitesRolledUp: SpyInstance<
+    typeof NetworkSiteService.recomputeRollupsForSitesAndAncestors
   >;
   alertsCreated: SpyInstance<typeof AlertService.create>;
 }
@@ -537,8 +543,11 @@ function stubTheWorld(): Spies {
     }) as never);
 
   const siteRollups: SpyInstance<
-    typeof NetworkSiteService.recomputeRollupForSiteAndAncestors
-  > = jest.spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors");
+    typeof NetworkSiteService.requestRollupsForSitesAndAncestors
+  > = jest.spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors");
+  const sitesRolledUp: SpyInstance<
+    typeof NetworkSiteService.recomputeRollupsForSitesAndAncestors
+  > = jest.spyOn(NetworkSiteService, "recomputeRollupsForSitesAndAncestors");
 
   jest
     .spyOn(
@@ -688,6 +697,7 @@ function stubTheWorld(): Spies {
     devicesRead,
     statusRead,
     siteRollups,
+    sitesRolledUp,
     alertsCreated,
   };
 }
@@ -1018,7 +1028,11 @@ describe("NetworkDeviceService.refreshStampedMonitorStatus and a monitor that is
       .data as Dictionary<unknown>;
     expect(write).toEqual({ currentMonitorStatusId: null, isReachable: null });
     expect(spies.siteRollups).toHaveBeenCalledTimes(1);
-    expect(spies.siteRollups.mock.calls[0]![0].toString()).toBe(SITE_ID);
+    expect(
+      spies.siteRollups.mock.calls[0]![0].map((site: SiteOfProject): string => {
+        return site.siteId.toString();
+      }),
+    ).toEqual([SITE_ID]);
   });
 
   it("writes nothing for a device that already has no status from it", async () => {
@@ -1205,7 +1219,15 @@ describe("NetworkSiteService.onMonitorStatusChanged and a monitor that is not ch
       isReachable: null,
     });
     expect(spies.statusRead).not.toHaveBeenCalled();
-    expect(spies.siteRollups).toHaveBeenCalledTimes(1);
+    // Valkey is not connected here: the status change rolls the site up itself.
+    expect(spies.sitesRolledUp).toHaveBeenCalledTimes(1);
+    expect(
+      spies.sitesRolledUp.mock.calls[0]![0].siteIds.map(
+        (siteId: ObjectID): string => {
+          return siteId.toString();
+        },
+      ),
+    ).toEqual([SITE_ID]);
   });
 
   it("an archived monitor's status change empties the stamp the same way", async () => {
@@ -1298,6 +1320,7 @@ describe("NetworkSiteService.onMonitorStatusChanged and a monitor that is not ch
 
     expect(spies.deviceWrites).not.toHaveBeenCalled();
     expect(spies.siteRollups).not.toHaveBeenCalled();
+    expect(spies.sitesRolledUp).not.toHaveBeenCalled();
     expect(findDevice(DEVICE_ID).currentMonitorStatusId).toBe(
       OPERATIONAL_STATUS_ID,
     );
@@ -1463,7 +1486,7 @@ describe("NetworkSiteService.recomputeRollupForSite when nothing at the site rep
     expect(errors).toHaveBeenCalled();
   });
 
-  it("a site with no status yet only has its run stamped", async () => {
+  it("a site with no status yet only has its run stamped, and when it is next due (#12374)", async () => {
     const writes: SpyInstance<
       typeof NetworkSiteService.updateColumnsByIdWithoutHooks
     > = jest.spyOn(NetworkSiteService, "updateColumnsByIdWithoutHooks");
@@ -1473,6 +1496,7 @@ describe("NetworkSiteService.recomputeRollupForSite when nothing at the site rep
     expect(writes).toHaveBeenCalledTimes(1);
     expect(Object.keys(writes.mock.calls[0]![0].data)).toEqual([
       "lastRollupAt",
+      "nextRollupDueAt",
     ]);
   });
 

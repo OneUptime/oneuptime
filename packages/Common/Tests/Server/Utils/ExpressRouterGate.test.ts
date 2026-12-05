@@ -1,5 +1,6 @@
 import Express from "../../../Server/Utils/Express";
 import ExpressRouterGate from "../../../Server/Utils/ExpressRouterGate";
+import ExpressRouterGroup from "../../../Server/Utils/ExpressRouterGroup";
 import {
   ComparedRuns,
   fastestRun,
@@ -134,13 +135,63 @@ const MODEL_PATHS: Array<string> = [
   "/x",
 ];
 
-// One app: the routers OneUptime mounts, made by `make`.
-function buildApp(make: () => express.Router): express.Application {
-  const app: express.Application = express();
+/*
+ * One app: the routers OneUptime mounts, made by `make`, on an app made by
+ * `makeApp` (one whose routers are grouped: ExpressRouterGroup).
+ */
+function buildApp(
+  make: () => express.Router,
+  makeApp: () => express.Application = express,
+): express.Application {
+  const app: express.Application = makeApp();
+
+  /*
+   * A model's API router with a router of its own mounted at "/", as
+   * AcmeChallengeAPI mounts its /.well-known one (#12196).
+   */
+  const withRouterAtRoot: express.Router = modelRouter(
+    make,
+    "/acme-challenge",
+    "acme",
+  );
+  const wellKnown: express.Router = make();
+  wellKnown.get("/acme-challenge/.well-known/:token", answer("acme token"));
+  wellKnown.get("/well-known-only/:token", answer("well known only"));
+  withRouterAtRoot.use("/", wellKnown);
+  const deeper: express.Router = make();
+  deeper.get("/deeper-at-root", answer("deeper at root"));
+  wellKnown.use(deeper);
+  app.use("/api", withRouterAtRoot);
 
   for (const path of MODEL_PATHS) {
     app.use("/api", modelRouter(make, path, `model ${path}`));
   }
+
+  // A route that changes the URL and hands the request on (#12196).
+  const rewriter: express.Router = make();
+  rewriter.get(
+    "/old-monitor/:rest",
+    (
+      req: express.Request,
+      _res: express.Response,
+      next: express.NextFunction,
+    ) => {
+      req.url = `/monitor/${req.params["rest"]}`;
+      next();
+    },
+  );
+  rewriter.get(
+    "/old-flow/:rest",
+    (
+      req: express.Request,
+      _res: express.Response,
+      next: express.NextFunction,
+    ) => {
+      req.url = `/flow/${req.params["rest"]}`;
+      next();
+    },
+  );
+  app.use("/api", rewriter);
 
   // A router with a middleware of its own: it sees every request.
   const withMiddleware: express.Router = make();
@@ -375,6 +426,17 @@ function requestsToCompare(): Array<{ method: string; path: string }> {
     "/api/nothing-here#fragment",
     "/api/monitor\t/get-list",
     "/api/mon\u00a0itor/get-list",
+    "/api/acme-challenge/.well-known/token-1",
+    "/api/ACME-CHALLENGE/.well-known/token-1",
+    "/api/acme-challenge/get-list",
+    "/api/acme-challenge/.well-known",
+    "/api/well-known-only/token-1",
+    "/api/deeper-at-root",
+    "/api/old-monitor/get-list",
+    "/api/old-monitor/abc-123",
+    "/api/old-flow/value",
+    "/api/old-flow/fail",
+    "/api/old-nothing/x",
   );
 
   const requests: Array<{ method: string; path: string }> = [];
@@ -544,6 +606,38 @@ describe("ExpressRouterGate", () => {
       ).toEqual(["monitor", "other"]);
     });
 
+    test("a router it mounts at / is read as its own routes, however deep (#12196)", () => {
+      const router: express.Router = modelRouter(plainRouter, "/monitor", "m");
+      const atRoot: express.Router = plainRouter();
+      atRoot.get("/well-known/:token", answer("token"));
+      const withoutPath: express.Router = plainRouter();
+      withoutPath.get("/Status/x", answer("status"));
+      const deeper: express.Router = plainRouter();
+      deeper.post("/deeper", answer("deeper"));
+      router.use("/", atRoot);
+      router.use(withoutPath);
+      withoutPath.use("/", deeper);
+
+      expect(
+        Array.from(
+          ExpressRouterGate.getFirstSegments(
+            (router as unknown as { stack: Array<never> }).stack,
+          ) || [],
+        ).sort(),
+      ).toEqual(["deeper", "monitor", "status", "well-known"]);
+
+      // Each router read is watched: a route added to any of them is read.
+      const reading: ReturnType<typeof ExpressRouterGate.read> =
+        ExpressRouterGate.read(router as unknown as { stack: Array<never> });
+
+      expect(reading.watched).toHaveLength(4);
+      expect(ExpressRouterGate.isCurrent(reading)).toBe(true);
+
+      deeper.get("/later", answer("later"));
+
+      expect(ExpressRouterGate.isCurrent(reading)).toBe(false);
+    });
+
     test.each([
       [
         "a middleware",
@@ -555,6 +649,42 @@ describe("ExpressRouterGate", () => {
         "a middleware on a path",
         (router: express.Router): void => {
           router.use("/monitor", answer("middleware"));
+        },
+      ],
+      [
+        "a middleware at /",
+        (router: express.Router): void => {
+          router.use("/", answer("middleware"));
+        },
+      ],
+      [
+        "a router on a path",
+        (router: express.Router): void => {
+          const onPath: express.Router = plainRouter();
+          onPath.get("/x", answer("x"));
+          router.use("/monitor", onPath);
+        },
+      ],
+      [
+        "a router at / that cannot say",
+        (router: express.Router): void => {
+          const atRoot: express.Router = plainRouter();
+          atRoot.get("/:id", answer("parameter"));
+          router.use("/", atRoot);
+        },
+      ],
+      [
+        "itself at /",
+        (router: express.Router): void => {
+          router.use("/", router);
+        },
+      ],
+      [
+        "an app at /",
+        (router: express.Router): void => {
+          const app: express.Application = express();
+          app.get("/x", answer("x"));
+          router.use("/", app);
         },
       ],
       [
@@ -680,6 +810,160 @@ describe("ExpressRouterGate", () => {
       );
       expect(handlers.size).toBeGreaterThan(60);
     });
+  });
+
+  describe("an app whose routers are grouped (ExpressRouterGroup, #12196) answers every request as Express's own", () => {
+    let plain: http.Server;
+    let grouped: http.Server;
+    let agent: http.Agent;
+    let groupedApp: express.Application;
+
+    beforeAll(async () => {
+      plain = await listen(buildApp(plainRouter));
+      groupedApp = buildApp(gatedRouter, (): express.Application => {
+        return ExpressRouterGroup.groupMounts(express());
+      });
+      grouped = await listen(groupedApp);
+      agent = new http.Agent({ keepAlive: true, maxSockets: 16 });
+    });
+
+    afterAll(async () => {
+      agent.destroy();
+      await new Promise<void>((resolve: () => void) => {
+        plain.close(() => {
+          resolve();
+        });
+      });
+      await new Promise<void>((resolve: () => void) => {
+        grouped.close(() => {
+          resolve();
+        });
+      });
+    });
+
+    test("its routers at /api are in groups, each of several", () => {
+      const groups: Array<number> = (
+        groupedApp as unknown as {
+          _router: { stack: Array<{ handle: unknown }> };
+        }
+      )._router.stack
+        .map((layer: { handle: unknown }): number => {
+          return (
+            ExpressRouterGroup.getGroup(layer.handle)?.getRouters().length || 0
+          );
+        })
+        .filter((routers: number): boolean => {
+          return routers > 0;
+        });
+
+      /*
+       * The acme router, the ten model routers, the rewriter and the four
+       * after it up to the one Express made itself; the case-sensitive and
+       * the strict one; /identity's; the one at /.
+       */
+      expect(groups).toEqual([16, 2, 1, 1]);
+    });
+
+    test("for every request of the list", async () => {
+      const requests: Array<{ method: string; path: string }> =
+        requestsToCompare();
+      const plainPort: number = (plain.address() as AddressInfo).port;
+      const groupedPort: number = (grouped.address() as AddressInfo).port;
+      const differing: Array<string> = [];
+      const handlers: Set<string> = new Set();
+
+      const compare: (request: {
+        method: string;
+        path: string;
+      }) => Promise<void> = async (request: {
+        method: string;
+        path: string;
+      }): Promise<void> => {
+        const fromPlain: Answer = await send(
+          plainPort,
+          agent,
+          request.method,
+          request.path,
+        );
+        const fromGrouped: Answer = await send(
+          groupedPort,
+          agent,
+          request.method,
+          request.path,
+        );
+
+        try {
+          handlers.add(
+            String(
+              (JSON.parse(fromPlain.body) as { handler?: string }).handler,
+            ),
+          );
+        } catch {
+          // Not JSON: HEAD, an OPTIONS answer, Express's own errors.
+        }
+
+        if (JSON.stringify(fromGrouped) !== JSON.stringify(fromPlain)) {
+          differing.push(
+            `${request.method} ${request.path}: ${JSON.stringify(fromGrouped)} instead of ${JSON.stringify(fromPlain)}`,
+          );
+        }
+      };
+
+      for (let start: number = 0; start < requests.length; start += 32) {
+        await Promise.all(requests.slice(start, start + 32).map(compare));
+      }
+
+      expect(differing.slice(0, 5)).toEqual([]);
+      expect(requests.length).toBeGreaterThan(2000);
+      // The routers mounted at / in a router, and after a URL is changed, are reached.
+      expect(Array.from(handlers)).toEqual(
+        expect.arrayContaining([
+          "acme token",
+          "well known only",
+          "deeper at root",
+          "flow",
+        ]),
+      );
+    });
+  });
+
+  test("a route added after the first request to a router mounted at / in another is reached (#12196)", async () => {
+    const app: express.Application = express();
+    const router: express.Router = gatedRouter();
+    const atRoot: express.Router = gatedRouter();
+    router.get("/early", answer("early"));
+    atRoot.get("/early-at-root", answer("early at root"));
+    router.use("/", atRoot);
+    app.use("/api", router);
+    app.use((_req: express.Request, res: express.Response) => {
+      res.status(404).send("none");
+    });
+
+    const server: http.Server = await listen(app);
+    const agent: http.Agent = new http.Agent({ keepAlive: false });
+    const port: number = (server.address() as AddressInfo).port;
+
+    try {
+      expect(
+        JSON.parse((await send(port, agent, "GET", "/api/early-at-root")).body)
+          .handler,
+      ).toBe("early at root");
+      expect((await send(port, agent, "GET", "/api/late")).status).toBe(404);
+
+      atRoot.get("/late", answer("late at root"));
+
+      const late: Answer = await send(port, agent, "GET", "/api/late");
+
+      expect(late.status).toBe(200);
+      expect(JSON.parse(late.body).handler).toBe("late at root");
+    } finally {
+      agent.destroy();
+      await new Promise<void>((resolve: () => void) => {
+        server.close(() => {
+          resolve();
+        });
+      });
+    }
   });
 
   test("a route added after the first request is reached", async () => {

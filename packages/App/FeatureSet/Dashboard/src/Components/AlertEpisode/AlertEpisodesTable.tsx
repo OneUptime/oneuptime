@@ -29,6 +29,7 @@ import OwnersCell from "../ResourceOwners/OwnersCell";
 import useResourceOwners from "../ResourceOwners/useResourceOwners";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
+import AlertStateUtil from "../../Utils/AlertState";
 import AlertGroupingRule from "Common/Models/DatabaseModels/AlertGroupingRule";
 import React, {
   FunctionComponent,
@@ -45,8 +46,6 @@ import Navigation from "Common/UI/Utils/Navigation";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { CardButtonSchema } from "Common/UI/Components/Card/Card";
 import IconProp from "Common/Types/Icon/IconProp";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import API from "Common/UI/Utils/API/API";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -162,33 +161,20 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
     },
   });
 
-  // Fetch alert states on mount
+  /*
+   * The project's alert states, as an alert's page draws them, through the
+   * cache (#12706): going from the list to an alert and back reads them once
+   * a minute, one entry shared with the alert's page. The Alert States
+   * settings page drops them when it changes one.
+   */
   useEffect(() => {
     const fetchAlertStates: () => Promise<void> = async (): Promise<void> => {
       try {
-        const result: ListResult<AlertState> =
-          await ModelAPI.getList<AlertState>({
-            modelType: AlertState,
-            query: {
-              projectId: ProjectUtil.getCurrentProjectId()!,
-            },
-            limit: 99,
-            skip: 0,
-            select: {
-              _id: true,
-              name: true,
-              color: true,
-              order: true,
-              isArchived: true,
-              isResolvedState: true,
-              isAcknowledgedState: true,
-              isCreatedState: true,
-            },
-            sort: {
-              order: SortOrder.Ascending,
-            },
-          });
-        setAlertStates(result.data);
+        setAlertStates(
+          await AlertStateUtil.getAlertStatesToDraw(
+            ProjectUtil.getCurrentProjectId(),
+          ),
+        );
       } catch (err) {
         setErrorWhatFailed(
           translationKey("The alert states could not be loaded."),

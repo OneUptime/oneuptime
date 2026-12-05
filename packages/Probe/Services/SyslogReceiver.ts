@@ -5,17 +5,16 @@ import {
   PROBE_SYSLOG_RECEIVER_PORT,
 } from "../Config";
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
+import ProbeUploadBody from "../Utils/ProbeUploadBody";
 import SyslogStreamFramer from "../Utils/Syslog/SyslogStreamFramer";
 import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
-import HTTPMethod from "Common/Types/API/HTTPMethod";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONObject } from "Common/Types/JSON";
 import SyslogMessage, {
   MAX_SYSLOG_RAW_LENGTH,
 } from "Common/Types/Syslog/SyslogMessage";
 import OneUptimeDate from "Common/Types/Date";
-import API from "Common/Utils/API";
 import SyslogEventNormalizer from "Common/Utils/Syslog/SyslogEventNormalizer";
 import {
   ParsedSyslogMessage,
@@ -661,14 +660,15 @@ export default class SyslogReceiver {
             PROBE_INGEST_URL.toString(),
           ).addRoute("/probe/syslog");
 
+          // gzip-compressed from 8 KB, off the event loop (ProbeUploadBody).
           const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-            await API.fetch<JSONObject>({
-              method: HTTPMethod.POST,
+            await ProbeUploadBody.post({
               url: ingestUrl,
-              data: {
+              body: {
                 ...ProbeAPIRequest.getDefaultRequestBody(),
                 syslogMessages: batch as unknown as Array<JSONObject>,
               },
+              holds: "syslog messages",
               options: {
                 ...ProbeAPIRequest.getDefaultRequestOptions(ingestUrl, {
                   timeout: FLUSH_REQUEST_TIMEOUT_MS,

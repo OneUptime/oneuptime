@@ -29,10 +29,10 @@ import DatabaseCommonInteractionPropsUtil, {
 import Dictionary from "../../../../Types/Dictionary";
 import ObjectID from "../../../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   UserGlobalAccessPermission,
   UserPermission,
 } from "../../../../Types/Permission";
+import { PermissionHelper } from "../../../../Types/PermissionHelper";
 
 /*
  * Every permission a team can't be given (#8281) leaves every team, API key

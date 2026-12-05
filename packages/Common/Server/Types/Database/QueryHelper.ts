@@ -3,6 +3,7 @@ import Dictionary from "../../../Types/Dictionary";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../Types/JSON";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
+import { getNotEncryptedSql } from "../../../Types/Database/EncryptedValue";
 import ObjectID from "../../../Types/ObjectID";
 import nextQueryParameterName from "./QueryParameterName";
 import Typeof from "../../../Types/Typeof";
@@ -48,6 +49,22 @@ export interface OwnerTableColumns {
   tableName: string;
   resourceColumnName: string;
   ownerColumnName: string;
+}
+
+// The two tables a kind's owners are kept in: its people's, its teams'.
+export interface OwnerTablesOfKindColumns {
+  userTable: OwnerTableColumns;
+  teamTable: OwnerTableColumns;
+}
+
+/*
+ * A SELECT of the ids of the records some owners own, and the parameters it
+ * binds (QueryHelper.getOwnedRecordIdsSelect): what a condition on a column
+ * naming records reads them by, in the same statement.
+ */
+export interface OwnedRecordIdsSelect {
+  sql: string;
+  parameters: Dictionary<unknown>;
 }
 
 /*
@@ -447,6 +464,29 @@ export default class QueryHelper {
       },
       {
         ...valuesObj,
+      },
+    );
+  }
+
+  /*
+   * A presented key stored as written, before its column was kept encrypted:
+   * equal to `value`, and no ciphertext. A key as written is never a
+   * ciphertext, so this finds what the equality finds. It says so anyway:
+   * the index such keys are found by holds only them (getNotEncryptedSql,
+   * #12210), and Postgres reads a partial index only for a query that says
+   * its WHERE. DatabaseService.findOneByPresentedKey's lookup as written.
+   */
+  public static equalsStoredAsWritten(
+    value: string | ObjectID,
+  ): FindWhereProperty<any> {
+    const rid: string = nextQueryParameterName();
+
+    return Raw(
+      (alias: string) => {
+        return `(${alias} = :${rid} AND ${getNotEncryptedSql(alias)})`;
+      },
+      {
+        [rid]: value.toString(),
       },
     );
   }
@@ -1630,7 +1670,11 @@ export default class QueryHelper {
 
     return Raw((alias: string) => {
       if (branches.length === 0) {
-        // Nothing named (OwnedBy refuses it): no record, or every record.
+        /*
+         * Nobody named - the teams of a person in no team (OwnedBy.myTeams);
+         * OwnedBy refuses any other filter that names nobody: no record, or
+         * every record.
+         */
         return isPositive ? "(FALSE)" : "(TRUE)";
       }
 
@@ -1666,6 +1710,175 @@ export default class QueryHelper {
         })
         .join(" AND ")})`;
     }, parameters);
+  }
+
+  /**
+   * THE RECORDS THE OWNED SCOPE REACHES, AS ONE SELECT OF THEIR IDS (#12191):
+   * of each kind in `kinds`, the records `userId` owns (the kind's user
+   * table) and the ones one of `teamIds` owns (its team table) - by owner
+   * rows of `projectId` alone when it is given, never by one marked deleted
+   * or naming no record - each owner table read once, joined by UNION ALL.
+   *
+   * A query the Owned scope narrows keeps to the records whose id it
+   * selects, in the query's own statement (inOwnedRecords,
+   * linkedToOwnedRecords): Postgres finds who owns what through the owner
+   * tables' indexes on userId and teamId. The ids used to be read first, by
+   * two reads of every kind, and sent back as a list of up to 10,000 each,
+   * the rest left out. Null when it would read no table: no kind, or neither
+   * a person nor a team named.
+   */
+  public static getOwnedRecordIdsSelect(data: {
+    kinds: ReadonlyArray<OwnerTablesOfKindColumns>;
+    userId?: ObjectID | string | null | undefined;
+    teamIds: ReadonlyArray<ObjectID | string>;
+    projectId?: ObjectID | string | null | undefined;
+  }): OwnedRecordIdsSelect | null {
+    const userId: string = data.userId ? data.userId.toString() : "";
+    const teamIds: Array<string> = data.teamIds.map(
+      (teamId: ObjectID | string): string => {
+        return teamId.toString();
+      },
+    );
+    const projectId: string = data.projectId ? data.projectId.toString() : "";
+
+    if (data.kinds.length === 0 || (!userId && teamIds.length === 0)) {
+      return null;
+    }
+
+    const parameters: Dictionary<unknown> = {};
+    const userRid: string | null = userId ? nextQueryParameterName() : null;
+    const teamsRid: string | null =
+      teamIds.length > 0 ? nextQueryParameterName() : null;
+    const projectRid: string | null = projectId
+      ? nextQueryParameterName()
+      : null;
+
+    if (userRid) {
+      parameters[userRid] = userId;
+    }
+
+    if (teamsRid) {
+      parameters[teamsRid] = teamIds;
+    }
+
+    if (projectRid) {
+      parameters[projectRid] = projectId;
+    }
+
+    const quote: (identifier: string) => string = QueryHelper.escapeIdentifier;
+
+    // The records of one owner table its owners asked about own.
+    const getSelect: (table: OwnerTableColumns, owners: string) => string = (
+      table: OwnerTableColumns,
+      owners: string,
+    ): string => {
+      const tableName: string = quote(table.tableName);
+      const resourceColumn: string = quote(table.resourceColumnName);
+      const ownerColumn: string = quote(table.ownerColumnName);
+      const inProject: string = projectRid
+        ? ` AND "${tableName}"."projectId" = :${projectRid}`
+        : "";
+
+      return `SELECT "${tableName}"."${resourceColumn}" FROM "${tableName}" WHERE "${tableName}"."${ownerColumn}" ${owners}${inProject} AND "${tableName}"."deletedAt" IS NULL AND "${tableName}"."${resourceColumn}" IS NOT NULL`;
+    };
+
+    const selects: Array<string> = [];
+
+    for (const kind of data.kinds) {
+      if (userRid) {
+        selects.push(getSelect(kind.userTable, `= :${userRid}`));
+      }
+
+      if (teamsRid) {
+        selects.push(getSelect(kind.teamTable, `IN (:...${teamsRid})`));
+      }
+    }
+
+    return { sql: selects.join(" UNION ALL "), parameters: parameters };
+  }
+
+  /**
+   * Applied to a column naming records - a record's id, or the key naming
+   * its parent: the rows whose column names one of the records `owned`
+   * selects (getOwnedRecordIdsSelect), one of `alsoIds`, or - with `orNull`
+   * - none at all. With nothing selected, the rows of `alsoIds` (and the
+   * empty ones): QueryHelper.any's and inOrNull's conditions on them. An
+   * uncorrelated subquery, so it reads the same in a SELECT, an UPDATE and a
+   * DELETE.
+   */
+  public static inOwnedRecords(data: {
+    owned: OwnedRecordIdsSelect | null;
+    alsoIds?: ReadonlyArray<ObjectID | string> | undefined;
+    orNull?: boolean | undefined;
+  }): FindWhereProperty<any> {
+    const alsoIds: Array<string> = (data.alsoIds || []).map(
+      (id: ObjectID | string): string => {
+        return id.toString();
+      },
+    );
+
+    if (!data.owned) {
+      return data.orNull
+        ? QueryHelper.inOrNull(alsoIds)
+        : QueryHelper.any(alsoIds);
+    }
+
+    const owned: OwnedRecordIdsSelect = data.owned;
+    const parameters: Dictionary<unknown> = { ...owned.parameters };
+    const alsoRid: string | null =
+      alsoIds.length > 0 ? nextQueryParameterName() : null;
+
+    if (alsoRid) {
+      parameters[alsoRid] = alsoIds;
+    }
+
+    return Raw((alias: string): string => {
+      const matches: Array<string> = [`${alias} IN (${owned.sql})`];
+
+      if (alsoRid) {
+        matches.push(`${alias} IN (:...${alsoRid})`);
+      }
+
+      if (data.orNull) {
+        matches.push(`${alias} IS NULL`);
+      }
+
+      return `(${matches.join(" OR ")})`;
+    }, parameters);
+  }
+
+  /**
+   * Applied to a record's primary id when it belongs to its parents through
+   * a many-to-many join table: the records linked to at least one of the
+   * parents `owned` selects (getOwnedRecordIdsSelect) - what
+   * anyOfEntitiesInManyToMany matches given their ids. Nothing selected
+   * matches no record.
+   */
+  public static linkedToOwnedRecords(data: {
+    owned: OwnedRecordIdsSelect | null;
+    joinTableName: string;
+    ownerColumnName: string;
+    relationColumnName: string;
+  }): FindWhereProperty<any> {
+    if (!data.owned) {
+      return QueryHelper.any([]);
+    }
+
+    const owned: OwnedRecordIdsSelect = data.owned;
+    const joinTable: string = QueryHelper.escapeIdentifier(data.joinTableName);
+    const ownerColumn: string = QueryHelper.escapeIdentifier(
+      data.ownerColumnName,
+    );
+    const relationColumn: string = QueryHelper.escapeIdentifier(
+      data.relationColumnName,
+    );
+
+    return Raw(
+      (alias: string): string => {
+        return `(${alias} IN (SELECT "${joinTable}"."${ownerColumn}" FROM "${joinTable}" WHERE "${joinTable}"."${relationColumn}" IN (${owned.sql})))`;
+      },
+      { ...owned.parameters },
+    );
   }
 
   /**
@@ -1979,7 +2192,8 @@ export default class QueryHelper {
     ) as FindWhereProperty<any>;
   }
 
-  public static greaterThan<T extends number | Date | ObjectID>(
+  // A text too: a key read past in its index's order, as a keyset page is.
+  public static greaterThan<T extends number | Date | ObjectID | string>(
     value: T,
   ): FindWhereProperty<any> {
     const rid: string = nextQueryParameterName();
@@ -2207,7 +2421,7 @@ export default class QueryHelper {
     ) as FindWhereProperty<any>;
   }
 
-  public static lessThan<T extends number | Date>(
+  public static lessThan<T extends number | Date | ObjectID>(
     value: T,
   ): FindWhereProperty<any> {
     const rid: string = nextQueryParameterName();
@@ -2216,7 +2430,7 @@ export default class QueryHelper {
         return `(${alias} < :${rid})`;
       },
       {
-        [rid]: value,
+        [rid]: value instanceof ObjectID ? value.toString() : value,
       },
     ) as FindWhereProperty<any>;
   }

@@ -159,7 +159,7 @@ OneUptime opretter de manglende grupper hver time: én for hver tag-værdi i de 
 :::
 
 :::details Tallene udelader en konto
-En visnings tal er i den valuta, de fleste af dine konti faktureres i. En konto, der faktureres i en anden, er udeladt af dem, og det samme er en post i en anden valuta.
+En visnings tal er i den valuta, de fleste af dine konti faktureres i, eller i amerikanske dollars, hvor deres clouds omregner nok af dem. En konto, der ikke kan tælles med i den, er udeladt af dem, og det samme er en post i en anden valuta.
 :::
 
 ## Næste trin

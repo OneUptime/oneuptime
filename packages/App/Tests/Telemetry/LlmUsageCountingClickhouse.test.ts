@@ -32,8 +32,10 @@ import {
   LlmConversationSort,
 } from "Common/Types/Telemetry/LlmConversationApi";
 import {
+  ALL_LLM_USAGE_DIMENSIONS,
   LLM_USAGE_HIDDEN_GROUP_KEY,
   LlmUsageDimension,
+  LlmUsageFigures,
   LlmUsageGroup,
   LlmUsageResponse,
   LlmUsageService,
@@ -1259,6 +1261,57 @@ integration("AI usage counting against ClickHouse (#6349)", () => {
         [SEARCH.toString()]: 0.005,
         [CURSOR.toString()]: 0.08,
       });
+    });
+
+    /*
+     * The Usage tab's tiles show the totals of the read its table makes, of
+     * whatever the table is grouped by, rather than a read of their own
+     * with no dimension (#12276): every dimension's read must carry the
+     * ungrouped read's totals, for every kind of usage the fixtures hold -
+     * calls and a tool's metrics, a counter's restarts, agent runs, a
+     * framework's wrapper spans, scrubbed and redacted people.
+     */
+    test("every dimension's read carries the ungrouped read's totals (#12276)", async () => {
+      const projects: Array<ObjectID> = [
+        MIX_PROJECT,
+        RESET_PROJECT,
+        AGENT_PROJECT,
+        WRAPPER_PROJECT,
+        HIDDEN_PROJECT,
+        PEOPLE_PROJECT,
+      ];
+
+      for (const projectId of projects) {
+        const ungrouped: LlmUsageFigures = (
+          await LlmUsageReader.read(
+            usageQuery(projectId, LlmUsageDimension.None),
+          )
+        ).totals;
+
+        // A project with usage: never totals that agree because both are 0.
+        expect(ungrouped.costUsd).toBeGreaterThan(0);
+
+        for (const dimension of ALL_LLM_USAGE_DIMENSIONS) {
+          const grouped: LlmUsageResponse = await LlmUsageReader.read(
+            usageQuery(projectId, dimension),
+          );
+
+          // The counts and their sources exactly; the cost to a billionth of a dollar.
+          expect({
+            projectId: projectId.toString(),
+            dimension,
+            ...grouped.totals,
+            costUsd: 0,
+          }).toEqual({
+            projectId: projectId.toString(),
+            dimension,
+            ...ungrouped,
+            costUsd: 0,
+          });
+          expect(grouped.totals.costUsd).toBeCloseTo(ungrouped.costUsd, 9);
+          expect(grouped.truncated).toBe(false);
+        }
+      }
     });
 
     test("never puts spend on what a scrub rule left of a person or a team (#10435)", async () => {

@@ -1,0 +1,170 @@
+# How many synthetic checks a probe runs at once, and how much memory each
+# may hold, are fitted by the probe to its own memory limit unless they are
+# set (#12132): it keeps 384 MiB for itself, a check may take the rest up to
+# 1.5 GiB, and as many run at once as fit, up to 4. So the chart passes them
+# only when set, and gives the probe of every scale profile room for at least
+# one check of 1.5 GiB: 2Gi. Tests/Ops/HelmProbeSyntheticMemory.test.js
+# renders every profile and holds what the probe would run to its limit.
+suite: probe synthetic checks fitted to the probe's memory
+templates:
+  - templates/probe.yaml
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: leaves both to the probe when unset
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
+          any: true
+
+  - it: passes both through when set, the bytes as a whole number
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.syntheticMonitorMaxConcurrency: 2
+      probes.one.syntheticMonitorMaxProcessTreeRssBytes: 1073741824
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
+            value: "2"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
+            value: "1073741824"
+
+  - it: passes one through without the other
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.syntheticMonitorMaxConcurrency: 3
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
+            value: "3"
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
+          any: true
+
+  - it: gives the small profile's probe 2Gi, one check at a time of 1.5 GiB
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      scale: small
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 2Gi
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 256Mi
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
+          any: true
+
+  - it: gives the medium profile's probe 4Gi, two checks at a time of 1.5 GiB
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      scale: medium
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 4Gi
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 512Mi
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
+          any: true
+
+  - it: keeps the large and petabyte profiles' probes at 8Gi and 10Gi, four checks at a time
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      scale: large
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 8Gi
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
+          any: true
+
+  - it: keeps the petabyte profile's probe at 10Gi
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      scale: petabyte
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 10Gi
+
+  - it: gives profiles/small.yaml's probe 2Gi
+    documentSelector:
+      path: kind
+      value: Deployment
+    values:
+      - ../profiles/small.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 2Gi
+
+  - it: gives profiles/production.yaml's probes 4Gi each
+    documentSelector:
+      path: kind
+      value: Deployment
+    values:
+      - ../profiles/production.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 4Gi
+
+  - it: keeps a memory limit set for the probe, which the probe then fits its checks to
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      scale: small
+      probes.one.resources.limits.memory: 3Gi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 3Gi
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
+          any: true

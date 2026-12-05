@@ -139,7 +139,9 @@ export class Service extends ProjectReferencesService<Model> {
       createdItem.configYaml || onCreate.createBy.data.configYaml || "";
 
     if (createdItem.projectId) {
-      HostCollectorProjectConfigsMemo.forget(createdItem.projectId.toString());
+      await HostCollectorProjectConfigsMemo.forget(
+        createdItem.projectId.toString(),
+      );
     }
 
     if (createdItem.id && createdItem.projectId && configYaml) {
@@ -280,7 +282,9 @@ export class Service extends ProjectReferencesService<Model> {
     props: DatabaseCommonInteractionProps;
   }): Promise<void> {
     if (data.row.projectId) {
-      HostCollectorProjectConfigsMemo.forget(data.row.projectId.toString());
+      await HostCollectorProjectConfigsMemo.forget(
+        data.row.projectId.toString(),
+      );
     }
   }
 
@@ -324,13 +328,13 @@ export class Service extends ProjectReferencesService<Model> {
       (onDelete.carryForward?.projectIds as Array<string> | undefined) || [];
 
     for (const projectId of projectIds) {
-      HostCollectorProjectConfigsMemo.forget(projectId);
+      await HostCollectorProjectConfigsMemo.forget(projectId);
     }
 
     return super.onDeleteSuccess(onDelete, itemIdsBeforeDelete);
   }
 
-  // A saved config reaches its hosts with their next poll in this process.
+  // A saved config reaches its hosts with their next poll, in any process.
   private async forgetConfigsOf(configIds: Array<ObjectID>): Promise<void> {
     if (configIds.length === 0) {
       return;
@@ -346,7 +350,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     for (const row of rows) {
       if (row.projectId) {
-        HostCollectorProjectConfigsMemo.forget(row.projectId.toString());
+        await HostCollectorProjectConfigsMemo.forget(row.projectId.toString());
       }
     }
   }

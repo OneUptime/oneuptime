@@ -195,14 +195,29 @@ export function readCloudConnectionReadSummary(
 export function countCloudConnectionValues(
   values: Array<string>,
 ): Array<{ value: string; count: number }> {
+  return sumCloudConnectionValues(
+    values.map((value: string): { value: string; count: number } => {
+      return { value, count: 1 };
+    }),
+  );
+}
+
+/*
+ * The same, from values counted already - by the database, a row per value
+ * and count (#12360): each value's counts summed, an empty value left out,
+ * most first and then by name, the top CLOUD_CONNECTION_SUMMARY_TOP.
+ */
+export function sumCloudConnectionValues(
+  counted: Array<{ value: string; count: number }>,
+): Array<{ value: string; count: number }> {
   const counts: Map<string, number> = new Map<string, number>();
 
-  for (const value of values) {
-    if (!value) {
+  for (const entry of counted) {
+    if (!entry.value || !(entry.count > 0)) {
       continue;
     }
 
-    counts.set(value, (counts.get(value) || 0) + 1);
+    counts.set(entry.value, (counts.get(entry.value) || 0) + entry.count);
   }
 
   return Array.from(counts.entries())

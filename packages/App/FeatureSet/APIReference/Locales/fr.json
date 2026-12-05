@@ -452,7 +452,11 @@
       "schemaShowFewer": "Afficher moins de propriétés",
       "aggregateFieldsHeading": "Champs aggregateBy",
       "responseStatusLabel": "Statut de la réponse",
-      "codeLanguageSelectAria": "Choisir le langage de code"
+      "codeLanguageSelectAria": "Choisir le langage de code",
+      "countByGroupHeading": "Comptage par groupe",
+      "countByGroupIntro": "Ce point de terminaison compte vos {{title}} selon les valeurs d'un à trois champs, en une seule requête : combien de ceux que retient le filtre ont chaque valeur. Les plus grands groupes viennent en premier, au plus 1 000, et hasMore vaut true quand il y en avait davantage. Un champ que vous n'avez pas le droit de lire est refusé, comme le serait une liste qui le sélectionne.",
+      "groupByDescription": "Un à trois champs, chacun une fois. Ceux par lesquels grouper : {{fields}}.",
+      "countByGroupRequestTitle": "Requête de comptage par groupe"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "Lire les couches",

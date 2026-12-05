@@ -66,6 +66,7 @@ jest.mock("Common/Server/Services/IncidentSlaService", () => {
   return {
     __esModule: true,
     default: {
+      findIdsDueForBreachCheck: jest.fn(),
       getSlasNeedingBreachCheck: jest.fn(),
       updateOneById: jest.fn(),
     },
@@ -106,6 +107,9 @@ import IncidentSlaService from "Common/Server/Services/IncidentSlaService";
 import IncidentService from "Common/Server/Services/IncidentService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import UserNotificationSettingService from "Common/Server/Services/UserNotificationSettingService";
+import PassesSeen, {
+  idsAsSeen,
+} from "Common/Tests/Server/TestingUtils/PassesSeen";
 
 import "../../../../FeatureSet/Workers/Jobs/IncidentSla/CheckSlaBreaches";
 
@@ -132,8 +136,13 @@ interface SentNotification {
   forceImmediate?: boolean;
 }
 
-const slaService: { getSlasNeedingBreachCheck: jest.Mock } =
-  IncidentSlaService as unknown as { getSlasNeedingBreachCheck: jest.Mock };
+const slaService: {
+  findIdsDueForBreachCheck: jest.Mock;
+  getSlasNeedingBreachCheck: jest.Mock;
+} = IncidentSlaService as unknown as {
+  findIdsDueForBreachCheck: jest.Mock;
+  getSlasNeedingBreachCheck: jest.Mock;
+};
 const incidentService: {
   findOneById: jest.Mock;
   findOwners: jest.Mock;
@@ -216,6 +225,8 @@ beforeEach(() => {
   deadline = OneUptimeDate.addRemoveHours(OneUptimeDate.getCurrentDate(), -1);
   callOrder = [];
 
+  // The one SLA due: the job reads its page of ids, then the SLA.
+  slaService.findIdsDueForBreachCheck.mockResolvedValue([SLA_ID]);
   slaService.getSlasNeedingBreachCheck.mockResolvedValue([breachedSla()]);
   incidentService.findOneById.mockResolvedValue(incident());
   incidentService.findOwners.mockResolvedValue([new User(OWNER_ID)]);
@@ -371,5 +382,62 @@ describe("the WhatsApp message an SLA breach sends", () => {
     expect(whatsApp.templateVariables?.["incident_number"]).toBe("42");
     expect(whatsApp.body).toContain("is still Open and has been open for");
     expect(whatsApp.body).not.toContain("has been created");
+  });
+});
+
+/*
+ * #12603: the owners a breach tells are told in one SharedReads pass that
+ * names them all, so what each one's notification reads of them - their
+ * setting for the event, their verified emails and numbers - is read once
+ * for all of them, not once for each.
+ */
+describe("the people an SLA breach tells, together", () => {
+  const seeAll: () => PassesSeen = (): PassesSeen => {
+    const seen: PassesSeen = new PassesSeen();
+
+    notificationService.addIncidentSlaBreachedNotificationSettings.mockImplementation(
+      async (userId: ObjectID): Promise<void> => {
+        await seen.see("seed", userId);
+      },
+    );
+    notificationService.sendUserNotification.mockImplementation(
+      async (data: SentNotification): Promise<void> => {
+        await seen.see("send", data.userId);
+      },
+    );
+
+    return seen;
+  };
+
+  test("its owners are seeded and told in one pass that names them all", async () => {
+    const owners: Array<ObjectID> = [
+      OWNER_ID,
+      new ObjectID("5114d000-0000-4000-8000-000000000005"),
+      new ObjectID("5114d000-0000-4000-8000-000000000007"),
+    ];
+    incidentService.findOwners.mockResolvedValue(
+      owners.map((id: ObjectID): User => {
+        return new User(id);
+      }),
+    );
+    const seen: PassesSeen = seeAll();
+
+    await runTick();
+
+    expect(seen.people("seed")).toEqual(idsAsSeen(owners));
+    expect(seen.people("send")).toEqual(idsAsSeen(owners));
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    expect(seen.namedBy(1)).toEqual(idsAsSeen(owners));
+  });
+
+  test("the Project Owners told in the place of none are the ones it names", async () => {
+    incidentService.findOwners.mockResolvedValue([]);
+    const seen: PassesSeen = seeAll();
+
+    await runTick();
+
+    expect(seen.people("send")).toEqual(idsAsSeen([PROJECT_OWNER_ID]));
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([PROJECT_OWNER_ID]));
   });
 });

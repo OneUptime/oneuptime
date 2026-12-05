@@ -22,6 +22,7 @@ import {
   ENRICHMENT_MATCHED_ATTRIBUTE,
 } from "Common/Types/SecurityEvent/ThreatIntelConstants";
 import ThreatIntelFeedType from "Common/Types/SecurityEvent/ThreatIntelFeedType";
+import { DETECTION_FINDING_CLASS_UID } from "Common/Types/SecurityEvent/DetectionFindingConstants";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import {
   afterAll,
@@ -95,8 +96,12 @@ import {
 } from "Common/Types/SecurityCase/SecurityEntity";
 import ThreatIntelIndicatorService, {
   ActiveIndicator,
+  FindIndicatorMatchesData,
   IndicatorMatchGroup,
+  WindowObservables,
 } from "Common/Server/Services/ThreatIntelIndicatorService";
+import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
+import type { SpyInstance } from "jest-mock";
 import ThreatIntelEnricher from "Common/Server/Utils/SecurityEvent/ThreatIntel/ThreatIntelEnricher";
 import ThreatIntelFeedPoller, {
   FeedPollResult,
@@ -306,6 +311,140 @@ function describeMatch(match: IndicatorMatchGroup): string {
   return `${match.indicatorValue} (${match.indicatorType}, ${match.confidence}) in ${match.matchCount} event${match.matchCount === 1 ? "" : "s"}`;
 }
 
+// The addresses each range's match names, in one line a test can compare.
+function describeRangeAddresses(
+  matches: Array<IndicatorMatchGroup>,
+): Array<string> {
+  return matches
+    .filter((match: IndicatorMatchGroup): boolean => {
+      return Boolean(match.rangeAddresses);
+    })
+    .map((match: IndicatorMatchGroup): string => {
+      return `${match.indicatorValue}: ${[...(match.rangeAddresses || [])].sort().join(", ")}`;
+    })
+    .sort();
+}
+
+// One stored version of an indicator, as a poll writes one.
+function indicatorRow(data: {
+  projectId: ObjectID;
+  feedId: ObjectID;
+  type: string;
+  value: string;
+  confidence: number;
+  stixId?: string;
+  revoked?: boolean;
+  version?: number;
+  validFrom?: string;
+  validUntil?: string;
+}): JSONObject {
+  return {
+    _id: ObjectID.generate().toString(),
+    createdAt: OneUptimeDate.toClickhouseDateTime(
+      OneUptimeDate.getCurrentDate(),
+    ),
+    projectId: data.projectId.toString(),
+    feedId: data.feedId.toString(),
+    feedName: "A feed of every kind",
+    stixId: data.stixId || "list",
+    indicatorType: data.type,
+    indicatorValue: data.value,
+    indicatorName: "",
+    confidence: data.confidence,
+    stixLabels: [],
+    validFrom: data.validFrom || "2026-01-01 00:00:00.000000000",
+    validUntil: data.validUntil || "2099-01-01 00:00:00.000000000",
+    revoked: data.revoked || false,
+    version: data.version || 1,
+    retentionDate: "2099-01-02 00:00:00",
+  };
+}
+
+// What a check did: the rows its statements read, the statements, and its answer.
+interface CheckReading<T> {
+  rows: number;
+  statements: Array<string>;
+  result: T;
+}
+
+/*
+ * What a check read, every statement of it together: the rows
+ * system.query_log says each statement read, as the server counts them.
+ */
+async function readingOf<T>(
+  client: ClickhouseClient,
+  check: () => Promise<T>,
+): Promise<CheckReading<T>> {
+  const queryIds: Array<string> = [];
+  const statements: Array<string> = [];
+  const execute: typeof ThreatIntelIndicatorService.executeQuery =
+    ThreatIntelIndicatorService.executeQuery.bind(ThreatIntelIndicatorService);
+  const spy: SpyInstance<typeof ThreatIntelIndicatorService.executeQuery> = jest
+    .spyOn(ThreatIntelIndicatorService, "executeQuery")
+    .mockImplementation(
+      (
+        statement: Parameters<
+          typeof ThreatIntelIndicatorService.executeQuery
+        >[0],
+        options?: Parameters<
+          typeof ThreatIntelIndicatorService.executeQuery
+        >[1],
+      ): ReturnType<typeof ThreatIntelIndicatorService.executeQuery> => {
+        const queryId: string = `threat-intel-check-${ObjectID.generate().toString()}`;
+
+        queryIds.push(queryId);
+        statements.push(
+          typeof statement === "string" ? statement : statement.query,
+        );
+
+        return execute(statement, { ...options, queryId });
+      },
+    );
+
+  let result: T;
+
+  try {
+    result = await check();
+  } finally {
+    spy.mockRestore();
+  }
+
+  // The ids are the suite's own: letters, digits and dashes.
+  const logged: string = `SELECT sum(read_rows) AS rows, count() AS reads FROM system.query_log WHERE type = 'QueryFinish' AND is_initial_query AND query_id IN (${
+    queryIds
+      .map((queryId: string): string => {
+        return `'${queryId}'`;
+      })
+      .join(", ") || "''"
+  })`;
+
+  let row: { rows: string; reads: string } | undefined = undefined;
+
+  // A statement's entry can land a moment after its answer: asked again until each one's has.
+  for (let attempt: number = 0; attempt < 50; attempt++) {
+    await client.command({ query: "SYSTEM FLUSH LOGS" });
+
+    [row] = await readJson<{ rows: string; reads: string }>(client, logged);
+
+    if (Number(row?.reads) === queryIds.length) {
+      break;
+    }
+
+    await new Promise<void>((resolve: () => void): void => {
+      setTimeout(resolve, 100);
+    });
+  }
+
+  expect(Number(row!.reads)).toBe(queryIds.length);
+
+  return { rows: Number(row!.rows), statements, result };
+}
+
+// Whether a statement reads the indicators at all.
+function readsIndicators(statement: string): boolean {
+  return statement.includes(`.${new ThreatIntelIndicator().tableName}`);
+}
+
 integration("threat intel address ranges against ClickHouse (#11518)", () => {
   let clickhouse: ClickhouseDatabase;
   let client: ClickhouseClient;
@@ -370,6 +509,13 @@ integration("threat intel address ranges against ClickHouse (#11518)", () => {
     }
 
     process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"] = "true";
+
+    /*
+     * Redis: the generations of the range lengths the checks remember
+     * (#12239), which a poll that writes a range starts. None stored yet.
+     */
+    jest.spyOn(GlobalCache, "getString").mockResolvedValue(null as never);
+    jest.spyOn(GlobalCache, "setString").mockResolvedValue(undefined as never);
 
     // Postgres: the feed row's bookkeeping, and the findings' service.
     jest
@@ -967,6 +1113,612 @@ integration("threat intel address ranges against ClickHouse (#11518)", () => {
 });
 
 /*
+ * A CHECK READS WHAT ITS WINDOW NAMES FIRST (#12239).
+ *
+ * A matcher's check of a feed joined the window's events against every
+ * active indicator of the feed, resolved before the window was read: for
+ * every feed, every minute, a window with no events included. A check now
+ * reads the window's distinct observables first, looks them - and the
+ * ranges of the feed's lengths their addresses are in - up by the table's
+ * sort key, and joins the window against what it found alone; a window
+ * that names too much is joined against the whole feed, as before
+ * (findIndicatorMatchesAcrossFeed).
+ *
+ * One feed holds every kind of indicator a check meets: values and ranges
+ * of both families, a revoked value and a revoked range, an expired value
+ * and an expired range, one not valid yet, a value one identity revoked
+ * and another still claims, another feed's value. Its window's events name
+ * them in every spelling the joins read: mixed case, an IPv4-mapped IPv6
+ * address, an uncompressed IPv6 address, a range's own text. The two ways
+ * of checking must find the same matches, under both analyzers.
+ */
+integration(
+  "a check reads what its window names first, against ClickHouse (#12239)",
+  () => {
+    const windowDatabase: string = `${database}_window`;
+    let clickhouse: ClickhouseDatabase;
+    let client: ClickhouseClient;
+    const connections: Array<Connection> = [];
+    const originals: Array<ConnectableService> = [];
+    const projectId: ObjectID = ObjectID.generate();
+    const otherProjectId: ObjectID = ObjectID.generate();
+    const feedId: ObjectID = ObjectID.generate();
+    const otherFeedId: ObjectID = ObjectID.generate();
+    const waitForAsyncInsert: string | undefined =
+      process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"];
+    let now: Date;
+
+    // What a check of the window finds, whichever way it checks.
+    const EXPECTED: Array<string> = [
+      // "Evil.Example" and "evil.example".
+      "evil.example (domain-name, 80) in 2 events",
+      // "::ffff:203.0.113.7" and "203.0.113.7".
+      "203.0.113.7 (ipv4-addr, 70) in 2 events",
+      // "2001:DB8:0:0:0:0:0:7".
+      "2001:db8::7 (ipv6-addr, 60) in 1 event",
+      // Its first and last address, a mapped one inside it, and its own text.
+      "198.51.100.0/24 (ipv4-addr, 90) in 4 events",
+      // An address in both, and one in the wider alone.
+      "10.20.30.0/24 (ipv4-addr, 55) in 1 event",
+      "10.20.0.0/16 (ipv4-addr, 50) in 2 events",
+      // "2001:DB8:ABCD:1::1".
+      "2001:db8:abcd::/48 (ipv6-addr, 65) in 1 event",
+      // The identity that still claims it, at its own confidence.
+      "shared.example (domain-name, 40) in 1 event",
+    ];
+
+    // The window's values, as the joins read them, and those that are addresses.
+    const WINDOW_ADDRESSES: Array<string> = [
+      "203.0.113.7",
+      "2001:db8::7",
+      "198.51.100.0",
+      "198.51.100.255",
+      "198.51.100.9",
+      "198.51.101.0",
+      "198.51.99.255",
+      "10.20.30.40",
+      "10.20.99.1",
+      "2001:db8:abcd:1::1",
+      "192.0.2.5",
+      "100.64.1.1",
+    ];
+
+    const WINDOW_VALUES: Array<string> = [
+      ...WINDOW_ADDRESSES,
+      "evil.example",
+      "web-01",
+      "revoked.example",
+      "expired.example",
+      "future.example",
+      "shared.example",
+      "other-feed.example",
+      "198.51.100.0/24",
+    ];
+
+    function windowOf(): FindIndicatorMatchesData {
+      return {
+        projectId,
+        feedId,
+        startTime: new Date(now.getTime() - 30 * MINUTE),
+        endTime: now,
+        maxGroups: 100,
+      };
+    }
+
+    beforeAll(async (): Promise<void> => {
+      const url: URL = new URL(endpoint!);
+      const options: ClickHouseClientConfigOptions = {
+        url: `${url.protocol}//${url.host}`,
+        username: decodeURIComponent(url.username) || "default",
+        password: decodeURIComponent(url.password),
+        database: windowDatabase,
+        request_timeout: 120000,
+      };
+
+      clickhouse = new ClickhouseDatabase(options);
+      client = await clickhouse.connect(options);
+
+      await createTable(
+        client,
+        clickhouse,
+        ThreatIntelIndicator,
+        windowDatabase,
+      );
+      await createTable(client, clickhouse, SecurityEvent, windowDatabase);
+
+      connections.push({
+        name: "the current analyzer",
+        database: clickhouse,
+        client,
+      });
+
+      const [setting] = await readJson<{ name: string }>(
+        client,
+        "SELECT name FROM system.settings WHERE name IN ('enable_analyzer', 'allow_experimental_analyzer') ORDER BY name = 'enable_analyzer' DESC LIMIT 1",
+      );
+
+      if (setting) {
+        const olderOptions: ClickHouseClientConfigOptions = {
+          ...options,
+          clickhouse_settings: { [setting.name]: 0 } as ClickHouseSettings,
+        };
+        const olderDatabase: ClickhouseDatabase = new ClickhouseDatabase(
+          olderOptions,
+        );
+
+        connections.push({
+          name: "the older analyzer",
+          database: olderDatabase,
+          client: await olderDatabase.connect(olderOptions),
+        });
+      }
+
+      for (const service of services) {
+        originals.push({ ...service });
+      }
+
+      process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"] = "true";
+
+      // Redis: the generations of the range lengths the checks remember. None stored yet.
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(null as never);
+      jest
+        .spyOn(GlobalCache, "setString")
+        .mockResolvedValue(undefined as never);
+
+      now = OneUptimeDate.getCurrentDate();
+
+      const past: string = "2026-01-02 00:00:00.000000000";
+      const tomorrow: string = OneUptimeDate.toClickhouseDateTime64(
+        OneUptimeDate.addRemoveDays(now, 1),
+      );
+
+      // Written through the service, as a poll writes them.
+      useConnection(connections[0]!);
+
+      await ThreatIntelIndicatorService.insertJsonRows(
+        [
+          { type: "domain-name", value: "evil.example", confidence: 80 },
+          { type: "ipv4-addr", value: "203.0.113.7", confidence: 70 },
+          { type: "ipv6-addr", value: "2001:db8::7", confidence: 60 },
+          { type: "ipv4-addr", value: "198.51.100.0/24", confidence: 90 },
+          { type: "ipv4-addr", value: "10.20.0.0/16", confidence: 50 },
+          { type: "ipv4-addr", value: "10.20.30.0/24", confidence: 55 },
+          { type: "ipv6-addr", value: "2001:db8:abcd::/48", confidence: 65 },
+          // Revoked by a later version of the same identity: a value and a range.
+          { type: "domain-name", value: "revoked.example", confidence: 80 },
+          {
+            type: "domain-name",
+            value: "revoked.example",
+            confidence: 80,
+            revoked: true,
+            version: 2,
+          },
+          { type: "ipv4-addr", value: "192.0.2.0/24", confidence: 80 },
+          {
+            type: "ipv4-addr",
+            value: "192.0.2.0/24",
+            confidence: 80,
+            revoked: true,
+            version: 2,
+          },
+          // Expired: a value and a range. And one not valid until tomorrow.
+          {
+            type: "domain-name",
+            value: "expired.example",
+            confidence: 80,
+            validUntil: past,
+          },
+          {
+            type: "ipv4-addr",
+            value: "100.64.0.0/16",
+            confidence: 80,
+            validUntil: past,
+          },
+          {
+            type: "domain-name",
+            value: "future.example",
+            confidence: 80,
+            validFrom: tomorrow,
+          },
+          // One identity revoked it, another still claims it.
+          {
+            type: "domain-name",
+            value: "shared.example",
+            confidence: 95,
+            stixId: "indicator--a",
+            revoked: true,
+          },
+          {
+            type: "domain-name",
+            value: "shared.example",
+            confidence: 40,
+            stixId: "indicator--b",
+          },
+        ].map(
+          (indicator: {
+            type: string;
+            value: string;
+            confidence: number;
+            stixId?: string;
+            revoked?: boolean;
+            version?: number;
+            validFrom?: string;
+            validUntil?: string;
+          }): JSONObject => {
+            return indicatorRow({ projectId, feedId, ...indicator });
+          },
+        ),
+      );
+
+      // Another feed's value: never this feed's match.
+      await ThreatIntelIndicatorService.insertJsonRows([
+        indicatorRow({
+          projectId,
+          feedId: otherFeedId,
+          type: "domain-name",
+          value: "other-feed.example",
+          confidence: 80,
+        }),
+      ]);
+
+      const inWindow: Date = new Date(now.getTime() - 5 * MINUTE);
+      const event: (
+        observables: Array<string>,
+        message: string,
+      ) => JSONObject = (
+        observables: Array<string>,
+        message: string,
+      ): JSONObject => {
+        return eventRow({ projectId, time: inWindow, observables, message });
+      };
+
+      await client.insert({
+        table: `${windowDatabase}.${new SecurityEvent().tableName}`,
+        format: "JSONEachRow",
+        values: [
+          event(["Evil.Example", "web-01"], "mixed case"),
+          event(["evil.example"], "as stored"),
+          event(["::ffff:203.0.113.7"], "a mapped address"),
+          event(["203.0.113.7", "2001:DB8:0:0:0:0:0:7"], "two addresses"),
+          event(["198.51.100.0"], "the range's first address"),
+          event(["198.51.100.255"], "the range's last address"),
+          event(["::ffff:198.51.100.9"], "a mapped address in the range"),
+          event(["198.51.101.0"], "just above the range"),
+          event(["198.51.99.255"], "just below the range"),
+          event(["10.20.30.40"], "in both ranges"),
+          event(["10.20.99.1"], "in the wider range"),
+          event(["2001:DB8:ABCD:1::1"], "in the IPv6 range"),
+          event(
+            [
+              "revoked.example",
+              "192.0.2.5",
+              "expired.example",
+              "100.64.1.1",
+              "future.example",
+            ],
+            "nothing in force",
+          ),
+          event(["shared.example"], "a value another identity still claims"),
+          event(["other-feed.example"], "another feed's value"),
+          event(["198.51.100.0/24"], "the range's own text"),
+          // A finding, another project's event, and one before the window: none of them read.
+          {
+            ...event(["evil.example"], "a finding"),
+            classUid: DETECTION_FINDING_CLASS_UID,
+          },
+          eventRow({
+            projectId: otherProjectId,
+            time: inWindow,
+            observables: ["evil.example"],
+            message: "another project",
+          }),
+          eventRow({
+            projectId,
+            time: new Date(now.getTime() - 120 * MINUTE),
+            observables: ["evil.example"],
+            message: "before the window",
+          }),
+        ],
+        clickhouse_settings: { wait_for_async_insert: 1 },
+      });
+    });
+
+    afterAll(async (): Promise<void> => {
+      jest.restoreAllMocks();
+
+      services.forEach((service: ConnectableService, index: number): void => {
+        if (originals[index]) {
+          service.database = originals[index]!.database;
+          service.databaseClient = originals[index]!.databaseClient;
+          service.ingestDatabase = originals[index]!.ingestDatabase;
+          service.ingestDatabaseClient = originals[index]!.ingestDatabaseClient;
+        }
+      });
+
+      if (waitForAsyncInsert === undefined) {
+        delete process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"];
+      } else {
+        process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"] = waitForAsyncInsert;
+      }
+
+      if (client) {
+        await client.command({
+          query: `DROP DATABASE IF EXISTS ${windowDatabase}`,
+        });
+      }
+
+      for (const connection of connections) {
+        await connection.database.disconnect();
+      }
+    });
+
+    test("the server knows the older analyzer, so both are run", () => {
+      expect(
+        connections.map((connection: Connection): string => {
+          return connection.name;
+        }),
+      ).toEqual(["the current analyzer", "the older analyzer"]);
+    });
+
+    describe.each([
+      ["the current analyzer", 0],
+      ["the older analyzer", 1],
+    ])("through %s", (_name: string, position: number) => {
+      beforeAll(() => {
+        useConnection(connections[position]!);
+        ThreatIntelIndicatorService.clearRangePrefixLengthsCache();
+      });
+
+      test("a check finds what a check across the feed finds: values and ranges, in force or not, in every spelling", async () => {
+        const fromWindow: CheckReading<Array<IndicatorMatchGroup>> =
+          await readingOf(client, () => {
+            return ThreatIntelIndicatorService.findIndicatorMatches(windowOf());
+          });
+        const acrossFeed: Array<IndicatorMatchGroup> =
+          await ThreatIntelIndicatorService.findIndicatorMatchesAcrossFeed(
+            windowOf(),
+          );
+
+        expect(fromWindow.result.map(describeMatch).sort()).toEqual(
+          [...EXPECTED].sort(),
+        );
+        expect(acrossFeed.map(describeMatch).sort()).toEqual(
+          [...EXPECTED].sort(),
+        );
+
+        // Each range's match names the same addresses, as the events wrote them.
+        expect(describeRangeAddresses(fromWindow.result)).toEqual(
+          describeRangeAddresses(acrossFeed),
+        );
+        expect(describeRangeAddresses(fromWindow.result)).toEqual(
+          [
+            "10.20.0.0/16: 10.20.30.40, 10.20.99.1",
+            "10.20.30.0/24: 10.20.30.40",
+            "198.51.100.0/24: 198.51.100.0, 198.51.100.255, ::ffff:198.51.100.9",
+            "2001:db8:abcd::/48: 2001:DB8:ABCD:1::1",
+          ].sort(),
+        );
+
+        // The window, the feed's lengths, one lookup, and a join of what it found of each kind.
+        expect(fromWindow.statements).toHaveLength(5);
+      });
+
+      test("a check of a window with no events reads nothing of the feed", async () => {
+        const reading: CheckReading<Array<IndicatorMatchGroup>> =
+          await readingOf(client, () => {
+            return ThreatIntelIndicatorService.findIndicatorMatches({
+              ...windowOf(),
+              startTime: new Date(now.getTime() + MINUTE),
+              endTime: new Date(now.getTime() + 2 * MINUTE),
+            });
+          });
+
+        expect(reading.result).toEqual([]);
+        expect(reading.statements).toHaveLength(1);
+        expect(reading.statements.filter(readsIndicators)).toEqual([]);
+        // Not a row of the feed's: the window holds no event.
+        expect(reading.rows).toBe(0);
+      });
+
+      test("the window's values are read as the joins read them, and a window over a bound says so", async () => {
+        const window: WindowObservables =
+          await ThreatIntelIndicatorService.findWindowObservables({
+            projectId,
+            startTime: windowOf().startTime,
+            endTime: now,
+            maxValues: 1000,
+            maxBytes: 1024 * 1024,
+          });
+
+        expect(window.isOverBound).toBe(false);
+        expect([...window.values].sort()).toEqual([...WINDOW_VALUES].sort());
+        expect([...window.addresses].sort()).toEqual(
+          [...WINDOW_ADDRESSES].sort(),
+        );
+
+        // One value more than asked for: over the bound.
+        const fewer: WindowObservables =
+          await ThreatIntelIndicatorService.findWindowObservables({
+            projectId,
+            startTime: windowOf().startTime,
+            endTime: now,
+            maxValues: WINDOW_VALUES.length - 1,
+            maxBytes: 1024 * 1024,
+          });
+
+        expect(fewer.isOverBound).toBe(true);
+
+        // As many as there are: within it.
+        const exactly: WindowObservables =
+          await ThreatIntelIndicatorService.findWindowObservables({
+            projectId,
+            startTime: windowOf().startTime,
+            endTime: now,
+            maxValues: WINDOW_VALUES.length,
+            maxBytes: 1024 * 1024,
+          });
+
+        expect(exactly.isOverBound).toBe(false);
+        expect(exactly.values).toHaveLength(WINDOW_VALUES.length);
+
+        // More bytes than asked for: the values from the one that crosses the bound on are left out.
+        const fewerBytes: WindowObservables =
+          await ThreatIntelIndicatorService.findWindowObservables({
+            projectId,
+            startTime: windowOf().startTime,
+            endTime: now,
+            maxValues: 1000,
+            maxBytes: 40,
+          });
+
+        expect(fewerBytes.isOverBound).toBe(true);
+        expect(fewerBytes.values.length).toBeLessThan(WINDOW_VALUES.length);
+        expect(fewerBytes.values.length).toBeGreaterThan(0);
+      });
+
+      test("a range of a length the feed never had is matched from the check after it is written", async () => {
+        // A project and a feed of their own: the fixture's stay as they are.
+        const rangeProjectId: ObjectID = ObjectID.generate();
+        const rangeFeedId: ObjectID = ObjectID.generate();
+        const check: FindIndicatorMatchesData = {
+          projectId: rangeProjectId,
+          feedId: rangeFeedId,
+          startTime: windowOf().startTime,
+          endTime: now,
+          maxGroups: 100,
+        };
+
+        await ThreatIntelIndicatorService.insertJsonRows([
+          indicatorRow({
+            projectId: rangeProjectId,
+            feedId: rangeFeedId,
+            type: "ipv4-addr",
+            value: "203.0.113.0/24",
+            confidence: 80,
+          }),
+        ]);
+
+        await client.insert({
+          table: `${windowDatabase}.${new SecurityEvent().tableName}`,
+          format: "JSONEachRow",
+          values: [
+            eventRow({
+              projectId: rangeProjectId,
+              time: new Date(now.getTime() - 5 * MINUTE),
+              observables: ["172.20.1.1"],
+              message: "in a /12 the feed does not hold yet",
+            }),
+          ],
+          clickhouse_settings: { wait_for_async_insert: 1 },
+        });
+
+        // The feed's lengths are /24 alone, and remembered so.
+        expect(
+          await ThreatIntelIndicatorService.findIndicatorMatches(check),
+        ).toEqual([]);
+
+        await ThreatIntelIndicatorService.insertJsonRows([
+          indicatorRow({
+            projectId: rangeProjectId,
+            feedId: rangeFeedId,
+            type: "ipv4-addr",
+            value: "172.16.0.0/12",
+            confidence: 75,
+          }),
+        ]);
+
+        expect(
+          (await ThreatIntelIndicatorService.findIndicatorMatches(check)).map(
+            describeMatch,
+          ),
+        ).toEqual(["172.16.0.0/12 (ipv4-addr, 75) in 1 event"]);
+      });
+
+      /*
+       * The enricher's lookup of a batch's addresses keeps the project's
+       * lengths under the generation a write of a range starts (#12504):
+       * read once, remembered batch after batch, and read again for the
+       * batch after a range is written.
+       */
+      test("a batch's address inside a range of a length the project never had is found from the batch after the range is written, the project's lengths read once each write", async () => {
+        // A project and a feed of their own: the fixture's stay as they are.
+        const rangeProjectId: ObjectID = ObjectID.generate();
+        const rangeFeedId: ObjectID = ObjectID.generate();
+
+        const lookUp: () => Promise<
+          CheckReading<Array<ActiveIndicator>>
+        > = async (): Promise<CheckReading<Array<ActiveIndicator>>> => {
+          return await readingOf(client, () => {
+            return ThreatIntelIndicatorService.findActiveIndicatorsByValues({
+              projectId: rangeProjectId,
+              values: ["172.20.1.1"],
+              now: OneUptimeDate.getCurrentDate(),
+            });
+          });
+        };
+
+        const lengthsReads: (reading: CheckReading<unknown>) => number = (
+          reading: CheckReading<unknown>,
+        ): number => {
+          return reading.statements.filter((statement: string): boolean => {
+            return statement.includes(
+              "SELECT DISTINCT indicatorType AS rangeType",
+            );
+          }).length;
+        };
+
+        const found: (
+          reading: CheckReading<Array<ActiveIndicator>>,
+        ) => Array<string> = (
+          reading: CheckReading<Array<ActiveIndicator>>,
+        ): Array<string> => {
+          return reading.result.map((indicator: ActiveIndicator): string => {
+            return `${String(indicator.matchedValue ?? indicator.indicatorValue)} in ${indicator.indicatorValue}`;
+          });
+        };
+
+        await ThreatIntelIndicatorService.insertJsonRows([
+          indicatorRow({
+            projectId: rangeProjectId,
+            feedId: rangeFeedId,
+            type: "ipv4-addr",
+            value: "203.0.113.0/24",
+            confidence: 80,
+          }),
+        ]);
+
+        // The project's lengths are /24 alone: read by the first batch, and remembered.
+        const first: CheckReading<Array<ActiveIndicator>> = await lookUp();
+        const second: CheckReading<Array<ActiveIndicator>> = await lookUp();
+
+        expect(found(first)).toEqual([]);
+        expect(found(second)).toEqual([]);
+        expect(lengthsReads(first)).toBe(1);
+        expect(lengthsReads(second)).toBe(0);
+
+        await ThreatIntelIndicatorService.insertJsonRows([
+          indicatorRow({
+            projectId: rangeProjectId,
+            feedId: rangeFeedId,
+            type: "ipv4-addr",
+            value: "172.16.0.0/12",
+            confidence: 75,
+          }),
+        ]);
+
+        const third: CheckReading<Array<ActiveIndicator>> = await lookUp();
+        const fourth: CheckReading<Array<ActiveIndicator>> = await lookUp();
+
+        expect(found(third)).toEqual(["172.20.1.1 in 172.16.0.0/12"]);
+        expect(found(fourth)).toEqual(["172.20.1.1 in 172.16.0.0/12"]);
+        expect(lengthsReads(third)).toBe(1);
+        expect(lengthsReads(fourth)).toBe(0);
+      });
+    });
+  },
+);
+
+/*
  * HOW FAST A MILLION RANGES ARE MATCHED (#11518).
  *
  * One feed of a million ranges, of five lengths and both families - the
@@ -1301,6 +2053,157 @@ integration("a million threat intel ranges against ClickHouse (#11518)", () => {
       expect(answers.size).toBe(999);
 
       expect(elapsed).toBeLessThan(30000);
+    },
+  );
+  /*
+   * What a check reads of the million (#12239): each window holds events
+   * naming a given number of distinct addresses inside the /24s, spread
+   * over the whole block, so each is in a stretch of the feed of its own.
+   * A check across the feed reads every range, and its lengths, whatever
+   * the window holds; a check from the window reads the window, and the
+   * stretches of the feed its addresses' ranges are in.
+   */
+  test.each([
+    ["the current analyzer", 0],
+    ["the older analyzer", 1],
+  ])(
+    "a check reads the part of a million ranges its window's addresses are in, and nothing of them for a window with no events, through %s",
+    async (name: string, position: number) => {
+      useConnection(connections[position]!);
+
+      const sizes: Array<number> = [10, 100, 1000];
+      const minutesBefore: Record<number, number> = {
+        10: 60,
+        100: 50,
+        1000: 40,
+      };
+
+      if (position === 0) {
+        for (const size of sizes) {
+          const time: Date = new Date(
+            now.getTime() - minutesBefore[size]! * MINUTE,
+          );
+
+          await client.insert({
+            table: `${millionDatabase}.${new SecurityEvent().tableName}`,
+            format: "JSONEachRow",
+            values: Array.from(
+              { length: size },
+              (_value: unknown, index: number): JSONObject => {
+                // The index-th of `size` /24s spread over the 700,000, its .9.
+                const block: number = Math.floor((index * 700000) / size);
+                const address: number = 16777216 + block * 256 + 9;
+
+                return eventRow({
+                  projectId,
+                  time,
+                  observables: [
+                    [
+                      address >>> 24,
+                      (address >>> 16) & 255,
+                      (address >>> 8) & 255,
+                      address & 255,
+                    ].join("."),
+                  ],
+                  message: `one of ${size} addresses`,
+                });
+              },
+            ),
+            clickhouse_settings: { wait_for_async_insert: 1 },
+          });
+        }
+      }
+
+      const windowAround: (minutes: number) => FindIndicatorMatchesData = (
+        minutes: number,
+      ): FindIndicatorMatchesData => {
+        return {
+          projectId,
+          feedId,
+          startTime: new Date(now.getTime() - (minutes + 1) * MINUTE),
+          endTime: new Date(now.getTime() - (minutes - 1) * MINUTE),
+          maxGroups: 10001,
+        };
+      };
+
+      const lines: Array<string> = [];
+
+      // No events: the window's read alone; across the feed, the whole feed all the same.
+      const noEvents: FindIndicatorMatchesData = {
+        ...windowAround(0),
+        startTime: new Date(now.getTime() + MINUTE),
+        endTime: new Date(now.getTime() + 2 * MINUTE),
+      };
+
+      ThreatIntelIndicatorService.clearRangePrefixLengthsCache();
+
+      const nothingAcrossFeed: CheckReading<Array<IndicatorMatchGroup>> =
+        await readingOf(client, () => {
+          return ThreatIntelIndicatorService.findIndicatorMatchesAcrossFeed(
+            noEvents,
+          );
+        });
+      const nothing: CheckReading<Array<IndicatorMatchGroup>> = await readingOf(
+        client,
+        () => {
+          return ThreatIntelIndicatorService.findIndicatorMatches(noEvents);
+        },
+      );
+
+      expect(nothingAcrossFeed.result).toEqual([]);
+      expect(nothing.result).toEqual([]);
+      expect(nothing.statements).toHaveLength(1);
+      expect(nothing.statements.filter(readsIndicators)).toEqual([]);
+      expect(nothing.rows).toBeLessThan(nothingAcrossFeed.rows);
+      lines.push(
+        `no events: ${nothing.rows} rows from the window, ${nothingAcrossFeed.rows} across the feed`,
+      );
+
+      const read: Array<number> = [];
+
+      for (const size of sizes) {
+        const window: FindIndicatorMatchesData = windowAround(
+          minutesBefore[size]!,
+        );
+
+        // Across the feed, as every check read it: its range lengths read afresh, as each check read them.
+        ThreatIntelIndicatorService.clearRangePrefixLengthsCache();
+
+        const acrossFeed: CheckReading<Array<IndicatorMatchGroup>> =
+          await readingOf(client, () => {
+            return ThreatIntelIndicatorService.findIndicatorMatchesAcrossFeed(
+              window,
+            );
+          });
+
+        // From the window, as a check reads it: the lengths remembered from the last check.
+        const fromWindow: CheckReading<Array<IndicatorMatchGroup>> =
+          await readingOf(client, () => {
+            return ThreatIntelIndicatorService.findIndicatorMatches(window);
+          });
+
+        // Each address is in its /24 alone; the same matches either way.
+        expect(fromWindow.result).toHaveLength(size);
+        expect(fromWindow.result.map(describeMatch).sort()).toEqual(
+          acrossFeed.result.map(describeMatch).sort(),
+        );
+
+        // Every range is read at least once across the feed; from the window, never as much.
+        expect(acrossFeed.rows).toBeGreaterThan(RANGE_COUNT);
+        expect(fromWindow.rows).toBeLessThan(acrossFeed.rows);
+
+        read.push(fromWindow.rows);
+        lines.push(
+          `${size} addresses: ${fromWindow.rows} rows from the window, ${acrossFeed.rows} across the feed`,
+        );
+      }
+
+      timings.push(`rows read by a check, ${name}: ${lines.join("; ")}`);
+
+      // What a window names, not the feed, is what a check reads: a few addresses, a small part of it.
+      expect(read[0]!).toBeLessThan(RANGE_COUNT / 2);
+      expect(read[0]!).toBeLessThanOrEqual(read[1]!);
+      expect(read[1]!).toBeLessThanOrEqual(read[2]!);
     },
   );
 });

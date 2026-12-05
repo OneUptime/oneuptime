@@ -87,7 +87,7 @@ Et projekts første politik kan gøre det allerede, når den oprettes: lad **Udl
 | Sektion | Sider |
 | --- | --- |
 | **Politikker** | **Vagtpolitikker**, **Parathed**: hvem dine politikker faktisk kan nå, og **Indgående opkaldspolitikker**: et telefonnummer, der ringer til den, der har vagt |
-| **Tidsplaner** | **Vagtplaner**, **Tidslinje for vagtplaner**, **Brugertilsidesættelser**: hvem der dækker for nogen, mens de er fraværende, og **Kalenderfeeds** |
+| **Tidsplaner** | **Vagtplaner**, **Tidslinje for vagtplaner**, **Brugertilsidesættelser**: hvem der dækker for nogen, mens de er fraværende, **Helligdagskalendere**: helligdage registreret én gang for de lag og arbejdstider, der springer dem over, og **Kalenderfeeds** |
 | **Avanceret** | **Udførelseslogs** og **Arkiverede politikker** |
 | **Rapporter** | **Brugerens vagttid**: hvor længe hver person havde vagt |
 | **Arbejdsområde** | **Slack**, **Microsoft Teams** og **Mattermost**: regler, der sender vagthændelser til en kanal |

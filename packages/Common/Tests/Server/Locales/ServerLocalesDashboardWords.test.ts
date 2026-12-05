@@ -366,6 +366,8 @@ const sentencesTheCloudCostReportLooksUp: () => Set<string> =
             basis: basis,
             section: reportSection,
             otherCurrencies: [{ name: "Azure EU", currency: "EUR" }],
+            // Accounts counted in US dollars, as their cloud converted them (#12585).
+            convertedCurrencies: [{ name: "Azure Japan", currency: "JPY" }],
             costsUrl: "https://oneuptime.example/dashboard/p/cloud/costs",
             csv: "",
             csvFileName: "cloud-costs.csv",

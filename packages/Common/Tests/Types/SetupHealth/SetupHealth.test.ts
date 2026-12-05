@@ -34,6 +34,7 @@ import {
   SETUP_HEALTH_WORDS,
   SetupHealthCertificateReason,
   SetupHealthCheck,
+  SetupHealthCollectorResourceFact,
   SetupHealthDismissal,
   SetupHealthDomainFact,
   SetupHealthEventKind,
@@ -44,6 +45,7 @@ import {
   SetupHealthLevel,
   SetupHealthMonitorFact,
   SetupHealthMonitorReason,
+  SetupHealthMonitorWatch,
   SetupHealthOwnerSubject,
   SetupHealthReadable,
   SetupHealthRecord,
@@ -53,11 +55,13 @@ import {
   applySetupHealthDismissals,
   compareSetupHealthFindings,
   doesSetupHealthFindingConcernRecord,
+  doesSetupHealthWatchCover,
   findSetupHealthDismissal,
   formatEnglishTime,
   formatEnglishUsd,
   getChainFindings,
   getDomainCertificateReason,
+  getResourceNotWatchedFindings,
   getSetupHealthCounts,
   getSetupHealthDismissalId,
   getSetupHealthFactsForReader,
@@ -1504,6 +1508,39 @@ describe("the balance on OneUptime Cloud", () => {
         }),
       ),
     ).toBe(false);
+  });
+
+  test("a page that goes out only through the episode a grouping rule opens is paid from the balance too (#12124)", () => {
+    // The incident pages nobody itself: its episode pages Ana, by SMS.
+    const item: WhoIsToldCriteria = criteriaPaging({
+      policyId: PRIMARY,
+      personChannels: [OnCallPageChannel.SMS],
+    });
+    const event: WhoIsToldEvent = item.events[0]!;
+
+    event.groupingRule = {
+      id: "68120000-1111-4000-8000-0000000000b8",
+      name: "Checkout outages",
+      kind: OnCallTestPageRecordKind.Incident,
+      episodePolicies: [],
+      episode: { rules: [], policies: event.policies },
+    };
+    event.policies = [];
+
+    const paging: SetupHealthFacts = facts({
+      chains: [chain({ criteria: [item] })],
+      channels: channels(),
+      balance: {
+        balanceInUSDCents: 420,
+        isAutoRechargeOn: false,
+        lowBalanceInUSDCents: 1000,
+      },
+    });
+
+    expect(usesPaidMessages(paging)).toBe(true);
+    expect(
+      only(getSetupHealthFindings(paging), SetupHealthCheck.LowBalance),
+    ).toHaveLength(1);
   });
 
   test("a low balance nothing pays from is no finding", () => {
@@ -3767,5 +3804,519 @@ describe("fleet health findings (#11670)", () => {
         },
       ),
     ).toEqual([SetupHealthRecordKind.Probe, SetupHealthRecordKind.Host]);
+  });
+});
+
+/*
+ * WHAT NO MONITOR ALERTS ON (#12553): each host, Kubernetes cluster and
+ * Docker host that reports to OneUptime while no monitor that is on
+ * watches it - by the id its step is bound to, by its value, or as one of
+ * a fleet monitor's kind - is a suggestion of its own, about it, fixed on
+ * its Recommendations page.
+ */
+describe("what no monitor alerts on (#12553)", () => {
+  const WEB: string = "12553000-0000-4000-8000-000000000001";
+  const API_HOST: string = "12553000-0000-4000-8000-000000000002";
+  const CLUSTER: string = "12553000-0000-4000-8000-000000000003";
+  const DOCKER: string = "12553000-0000-4000-8000-000000000004";
+  const HOST_MONITOR: string = "12553000-0000-4000-8000-0000000000a1";
+
+  const WEB_HOST: SetupHealthCollectorResourceFact = {
+    id: WEB,
+    kind: SetupHealthRecordKind.Host,
+    name: "web-01",
+    identifier: "web-01",
+    isDisconnected: false,
+  };
+  const API: SetupHealthCollectorResourceFact = {
+    id: API_HOST,
+    kind: SetupHealthRecordKind.Host,
+    name: "api-01",
+    identifier: "api-01",
+    isDisconnected: false,
+  };
+  // A cluster's name is its own; its monitors name it by its identifier.
+  const PRODUCTION: SetupHealthCollectorResourceFact = {
+    id: CLUSTER,
+    kind: SetupHealthRecordKind.KubernetesCluster,
+    name: "Production",
+    identifier: "prod-eks",
+    isDisconnected: false,
+  };
+  const DOCKER_HOST: SetupHealthCollectorResourceFact = {
+    id: DOCKER,
+    kind: SetupHealthRecordKind.DockerHost,
+    name: "docker-01",
+    identifier: "docker-01",
+    isDisconnected: false,
+  };
+
+  function fleetOf(
+    resources: Array<SetupHealthCollectorResourceFact>,
+  ): SetupHealthFacts["fleet"] {
+    return {
+      serverVersion: null,
+      probes: [],
+      runners: [],
+      resources: resources,
+      connections: [],
+    };
+  }
+
+  function watch(
+    kind: SetupHealthMonitorWatch["kind"],
+    resourceId: string = "",
+    identifier: string = "",
+  ): SetupHealthMonitorWatch {
+    return { kind, resourceId, identifier };
+  }
+
+  function watching(
+    watches: Array<SetupHealthMonitorWatch>,
+    overrides: Partial<SetupHealthMonitorFact> = {},
+  ): SetupHealthMonitorFact {
+    return monitorFact({
+      id: HOST_MONITOR,
+      name: "Host CPU",
+      isCheckedByProbes: false,
+      isTelemetryMonitor: true,
+      watches: watches,
+      ...overrides,
+    });
+  }
+
+  // The ids of the resources said to be unwatched, in the order listed.
+  function unwatched(projectFacts: SetupHealthFacts): Array<string> {
+    return getResourceNotWatchedFindings(projectFacts).map(
+      (finding: SetupHealthFinding): string => {
+        return finding.record.id;
+      },
+    );
+  }
+
+  const NOT_WATCHED_CHECKS: Array<SetupHealthCheck> = [
+    SetupHealthCheck.HostNotWatched,
+    SetupHealthCheck.KubernetesClusterNotWatched,
+    SetupHealthCheck.DockerHostNotWatched,
+  ];
+
+  test("a host, a cluster and a Docker host nothing watches: a suggestion each, about it, fixed on its Recommendations page", () => {
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({ fleet: fleetOf([WEB_HOST, PRODUCTION, DOCKER_HOST]) }),
+    );
+
+    expect(
+      findings.map((finding: SetupHealthFinding) => {
+        return {
+          check: finding.check,
+          level: finding.level,
+          record: finding.record,
+          fix: finding.fix,
+          fixRecordId: finding.fixRecordId,
+          sentence: finding.sentence,
+        };
+      }),
+    ).toEqual([
+      {
+        check: SetupHealthCheck.HostNotWatched,
+        level: SetupHealthLevel.Suggestion,
+        record: { kind: SetupHealthRecordKind.Host, id: WEB, name: "web-01" },
+        fix: SetupHealthFix.HostRecommendations,
+        fixRecordId: WEB,
+        sentence:
+          "Host web-01 reports to OneUptime, but no monitor alerts on it.",
+      },
+      {
+        check: SetupHealthCheck.KubernetesClusterNotWatched,
+        level: SetupHealthLevel.Suggestion,
+        record: {
+          kind: SetupHealthRecordKind.KubernetesCluster,
+          id: CLUSTER,
+          name: "Production",
+        },
+        fix: SetupHealthFix.KubernetesClusterRecommendations,
+        fixRecordId: CLUSTER,
+        sentence:
+          "Kubernetes cluster Production reports to OneUptime, but no monitor alerts on it.",
+      },
+      {
+        check: SetupHealthCheck.DockerHostNotWatched,
+        level: SetupHealthLevel.Suggestion,
+        record: {
+          kind: SetupHealthRecordKind.DockerHost,
+          id: DOCKER,
+          name: "docker-01",
+        },
+        fix: SetupHealthFix.DockerHostRecommendations,
+        fixRecordId: DOCKER,
+        sentence:
+          "Docker host docker-01 reports to OneUptime, but no monitor alerts on it.",
+      },
+    ]);
+
+    // A suggestion: Home's "Needs attention" never counts it.
+    expect(getSetupHealthCounts(findings)).toEqual({
+      pagesWillNotArrive: 0,
+      worthFixing: 0,
+      suggestion: 3,
+      needsALook: 0,
+    });
+    expect(SETUP_HEALTH_LEVELS_ON_HOME).not.toContain(
+      SetupHealthLevel.Suggestion,
+    );
+
+    // Each its own finding, its name the value the words set in.
+    expect(
+      new Set(
+        findings.map((finding: SetupHealthFinding): string => {
+          return finding.key;
+        }),
+      ).size,
+    ).toBe(3);
+    expect(findings[0]!.values).toEqual({ host: "web-01" });
+    expect(findings[1]!.values).toEqual({ cluster: "Production" });
+    expect(findings[2]!.values).toEqual({ host: "docker-01" });
+  });
+
+  test("a monitor watches the host its step is bound to, or the one its value names, case and spaces aside", () => {
+    const withWatches: (
+      watches: Array<SetupHealthMonitorWatch>,
+    ) => SetupHealthFacts = (
+      watches: Array<SetupHealthMonitorWatch>,
+    ): SetupHealthFacts => {
+      return facts({
+        fleet: fleetOf([WEB_HOST, API]),
+        monitors: [watching(watches)],
+      });
+    };
+
+    expect(
+      unwatched(withWatches([watch(SetupHealthRecordKind.Host, WEB)])),
+    ).toEqual([API_HOST]);
+    expect(
+      unwatched(
+        withWatches([watch(SetupHealthRecordKind.Host, "", "  WEB-01 ")]),
+      ),
+    ).toEqual([API_HOST]);
+    // Two steps, a host each: both are watched.
+    expect(
+      unwatched(
+        withWatches([
+          watch(SetupHealthRecordKind.Host, WEB),
+          watch(SetupHealthRecordKind.Host, "", "api-01"),
+        ]),
+      ),
+    ).toEqual([]);
+    // A value that names no host of the project watches none.
+    expect(
+      unwatched(withWatches([watch(SetupHealthRecordKind.Host, "", "web-02")])),
+    ).toEqual([WEB, API_HOST]);
+    // A cluster is named by its identifier, never by its name.
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([PRODUCTION]),
+          monitors: [
+            watching([
+              watch(SetupHealthRecordKind.KubernetesCluster, "", "Production"),
+            ]),
+          ],
+        }),
+      ),
+    ).toEqual([CLUSTER]);
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([PRODUCTION]),
+          monitors: [
+            watching([
+              watch(SetupHealthRecordKind.KubernetesCluster, "", "prod-eks"),
+            ]),
+          ],
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a fleet monitor, whose step names no resource, watches every resource of its kind and no other", () => {
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([WEB_HOST, API, PRODUCTION, DOCKER_HOST]),
+          monitors: [watching([watch(SetupHealthRecordKind.Host)])],
+        }),
+      ),
+    ).toEqual([CLUSTER, DOCKER]);
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([WEB_HOST, API, PRODUCTION, DOCKER_HOST]),
+          monitors: [
+            watching([
+              watch(SetupHealthRecordKind.KubernetesCluster),
+              watch(SetupHealthRecordKind.DockerHost),
+            ]),
+          ],
+        }),
+      ),
+    ).toEqual([WEB, API_HOST]);
+    // Spaces alone name nothing: still the whole fleet.
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([WEB_HOST, API]),
+          monitors: [watching([watch(SetupHealthRecordKind.Host, "", "   ")])],
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a monitor turned off watches nothing, and a monitor of anything else watches no host", () => {
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([WEB_HOST]),
+          monitors: [
+            watching([watch(SetupHealthRecordKind.Host, WEB)], {
+              isTurnedOff: true,
+            }),
+          ],
+        }),
+      ),
+    ).toEqual([WEB]);
+    // A logs or website monitor has no watches.
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([WEB_HOST]),
+          monitors: [
+            monitorFact({ isTelemetryMonitor: true }),
+            monitorFact({ id: CHECKOUT }),
+          ],
+        }),
+      ),
+    ).toEqual([WEB]);
+    // A Docker monitor of the Docker host web-01 does not watch the host web-01.
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([WEB_HOST]),
+          monitors: [
+            watching([watch(SetupHealthRecordKind.DockerHost, "", "web-01")]),
+          ],
+        }),
+      ),
+    ).toEqual([WEB]);
+    // Nor does a host monitor bound to another host's id.
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([WEB_HOST]),
+          monitors: [watching([watch(SetupHealthRecordKind.Host, API_HOST)])],
+        }),
+      ),
+    ).toEqual([WEB]);
+  });
+
+  test("one that stopped reporting is said to have stopped, not to be unwatched; with no fleet read, nothing is said", () => {
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({ fleet: fleetOf([{ ...WEB_HOST, isDisconnected: true }]) }),
+    );
+
+    expect(
+      findings.map((finding: SetupHealthFinding): SetupHealthCheck => {
+        return finding.check;
+      }),
+    ).toEqual([SetupHealthCheck.HostDisconnected]);
+    expect(getResourceNotWatchedFindings(facts())).toEqual([]);
+    expect(
+      getResourceNotWatchedFindings(facts({ fleet: fleetOf([]) })),
+    ).toEqual([]);
+    // A resource with no id is never a finding: nothing could open it.
+    expect(
+      getResourceNotWatchedFindings(
+        facts({ fleet: fleetOf([{ ...WEB_HOST, id: "" }]) }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a resource read without its value is watched only by a step bound to its id; one with no name is named by its value", () => {
+    const withoutValue: SetupHealthCollectorResourceFact = {
+      ...WEB_HOST,
+      identifier: null,
+    };
+
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([withoutValue]),
+          monitors: [
+            watching([watch(SetupHealthRecordKind.Host, "", "web-01")]),
+          ],
+        }),
+      ),
+    ).toEqual([WEB]);
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([withoutValue]),
+          monitors: [watching([watch(SetupHealthRecordKind.Host, WEB)])],
+        }),
+      ),
+    ).toEqual([]);
+
+    const unnamed: Array<SetupHealthFinding> = getResourceNotWatchedFindings(
+      facts({ fleet: fleetOf([{ ...WEB_HOST, name: "" }]) }),
+    );
+
+    expect(unnamed[0]!.sentence).toBe(
+      "Host web-01 reports to OneUptime, but no monitor alerts on it.",
+    );
+    expect(unnamed[0]!.record.name).toBe("web-01");
+  });
+
+  test("each is dismissed on its own: a host left unwatched on purpose hides itself alone, and a new one is still said", () => {
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({ fleet: fleetOf([WEB_HOST, API]) }),
+    );
+    const web: SetupHealthFinding = findings.find(
+      (finding: SetupHealthFinding): boolean => {
+        return finding.record.id === WEB;
+      },
+    )!;
+    const dismissal: SetupHealthDismissal = {
+      id: "12553000-0000-4000-8000-0000000000d1",
+      recommendationId: getSetupHealthDismissalId(web),
+      resourceType: web.record.kind,
+      resourceId: web.record.id,
+      reason: "A build box: its charts are enough.",
+      dismissedByName: "Ana Lopez",
+      dismissedAt: NOW,
+    };
+
+    expect(getSetupHealthDismissalId(web)).toBe("host_not_watched");
+
+    const applied: ReturnType<typeof applySetupHealthDismissals> =
+      applySetupHealthDismissals(findings, [dismissal]);
+
+    expect(
+      applied.findings.map((finding: SetupHealthFinding): string => {
+        return finding.record.id;
+      }),
+    ).toEqual([API_HOST]);
+    expect(applied.dismissed).toHaveLength(1);
+    expect(applied.dismissed[0]!.finding.record.id).toBe(WEB);
+  });
+
+  test("a reader is told only of the hosts, clusters and Docker hosts they may read", () => {
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({ fleet: fleetOf([WEB_HOST, PRODUCTION, DOCKER_HOST]) }),
+    );
+    const readable: SetupHealthReadable = {
+      monitorIds: new Set<string>(),
+      policyIds: new Set<string>(),
+      scheduleIds: new Set<string>(),
+      statusPageIds: new Set<string>(),
+      ingestionKeyIds: new Set<string>(),
+      canReadResponders: true,
+    };
+
+    expect(redactSetupHealthFindings(findings, readable)).toEqual([]);
+    expect(
+      redactSetupHealthFindings(findings, {
+        ...readable,
+        hostIds: new Set<string>([WEB]),
+        dockerHostIds: new Set<string>([DOCKER]),
+      }).map((finding: SetupHealthFinding): SetupHealthCheck => {
+        return finding.check;
+      }),
+    ).toEqual([
+      SetupHealthCheck.HostNotWatched,
+      SetupHealthCheck.DockerHostNotWatched,
+    ]);
+  });
+
+  test("listed after what is worth fixing, each host before the telemetry no monitor alerts on", () => {
+    for (const check of NOT_WATCHED_CHECKS) {
+      expect(SETUP_HEALTH_CHECK_ORDER.indexOf(check)).toBeGreaterThan(-1);
+      expect(SETUP_HEALTH_CHECK_ORDER.indexOf(check)).toBeLessThan(
+        SETUP_HEALTH_CHECK_ORDER.indexOf(SetupHealthCheck.TelemetryNotWatched),
+      );
+    }
+
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({
+        telemetry: { receivesTelemetry: true },
+        fleet: fleetOf([{ ...API, isDisconnected: true }, WEB_HOST]),
+      }),
+    );
+
+    expect(
+      findings.map((finding: SetupHealthFinding): SetupHealthCheck => {
+        return finding.check;
+      }),
+    ).toEqual([
+      SetupHealthCheck.HostDisconnected,
+      SetupHealthCheck.HostNotWatched,
+      SetupHealthCheck.TelemetryNotWatched,
+    ]);
+  });
+
+  test("whether one step watches a resource, on its own", () => {
+    const cases: Array<{
+      watch: SetupHealthMonitorWatch;
+      resource: SetupHealthCollectorResourceFact;
+      covers: boolean;
+    }> = [
+      // The whole fleet of its kind.
+      {
+        watch: watch(SetupHealthRecordKind.Host),
+        resource: WEB_HOST,
+        covers: true,
+      },
+      // Another kind's fleet.
+      {
+        watch: watch(SetupHealthRecordKind.DockerHost),
+        resource: WEB_HOST,
+        covers: false,
+      },
+      // By its id, whatever its value says.
+      {
+        watch: watch(SetupHealthRecordKind.Host, WEB, "old-name"),
+        resource: WEB_HOST,
+        covers: true,
+      },
+      // By its value, case and spaces aside.
+      {
+        watch: watch(SetupHealthRecordKind.Host, "", " Web-01"),
+        resource: WEB_HOST,
+        covers: true,
+      },
+      {
+        watch: watch(SetupHealthRecordKind.Host, API_HOST),
+        resource: WEB_HOST,
+        covers: false,
+      },
+      {
+        watch: watch(SetupHealthRecordKind.Host, "", "web-02"),
+        resource: WEB_HOST,
+        covers: false,
+      },
+      {
+        watch: watch(SetupHealthRecordKind.Host, "", "web-01"),
+        resource: { ...WEB_HOST, identifier: undefined },
+        covers: false,
+      },
+    ];
+
+    for (const item of cases) {
+      expect({
+        ...item,
+        covers: doesSetupHealthWatchCover({
+          watch: item.watch,
+          resource: item.resource,
+        }),
+      }).toEqual(item);
+    }
   });
 });

@@ -198,7 +198,8 @@ describe("QueueWorkflow schedule errors do not leak secret variables", () => {
 
     const persistedLog: WorkflowLog = lastPersistedLog(createLogSpy);
 
-    expect(persistedLog.workflowStatus).toBe(WorkflowStatus.Error);
+    // Nothing was queued: Not Scheduled, which is not a run (#12482).
+    expect(persistedLog.workflowStatus).toBe(WorkflowStatus.NotScheduled);
     expect(JSON.stringify(persistedLog)).not.toContain(
       "sk-live-super-secret-value",
     );

@@ -1,6 +1,7 @@
 import RumSessionService from "../../../../Server/Services/RumSessionService";
 import RumSessionChunkService from "../../../../Server/Services/RumSessionChunkService";
 import { Statement } from "../../../../Server/Utils/AnalyticsDatabase/Statement";
+import SessionReplayReadService from "../../../../Server/Utils/SessionReplay/SessionReplayReadService";
 import SessionReplayUserFlowReadService, {
   clampUserFlowMaxSessions,
   UserFlowJourneysRequest,
@@ -100,7 +101,9 @@ describe("statements", () => {
       AnalyticsTableName.RumSessionChunk,
     );
     expect(boundValues(statement)).toContain(AnalyticsTableName.RumSession);
-    expect(query).toContain("AND sessionId IN ( SELECT sessionId FROM (");
+    expect(query).toContain(
+      "AND sessionId GLOBAL IN ( SELECT sessionId FROM (",
+    );
     expect(query).toContain(
       "ORDER BY flowNewestStart DESC, sessionId DESC LIMIT",
     );
@@ -158,9 +161,16 @@ describe("statements", () => {
       SessionReplayUserFlowReadService.buildCountStatement(REQUEST);
     const query: string = squash(statement.query);
 
-    expect(query).toContain("uniqExact(sessionId)");
+    /*
+     * Each id by a 64-bit hash: half the state of uniqExact over the
+     * strings, which keeps a 128-bit hash of each (#12538).
+     */
+    expect(query).toContain(
+      "SELECT toFloat64(uniqExact(cityHash64(sessionId))) AS flowSessionCount",
+    );
     expect(query).toContain("AND startTime >= ");
     expect(query).toContain("AND retentionDate >= now()");
+    expect(query).not.toContain("GROUP BY");
   });
 
   test("every statement binds the tenant and the application", () => {
@@ -206,7 +216,57 @@ describe("narrowed statements", () => {
     }
   });
 
-  test("a person is judged on the newest header, never in the WHERE", () => {
+  /*
+   * On a sharded install both tables are Distributed, and a plain IN whose
+   * subquery reads one is refused (Code 288), which fails the whole request
+   * (#12485). The real-ClickHouse proof is the two-shard block of
+   * App/Tests/Telemetry/SessionReplayListSemiJoinClickhouse.test.ts.
+   */
+  test("every IN over a subquery is GLOBAL, so a sharded install can run it", () => {
+    const requests: Array<UserFlowJourneysRequest> = [
+      REQUEST,
+      ...SCOPES.map((scope: UserFlowJourneysScope): UserFlowJourneysRequest => {
+        return { ...REQUEST, scope: scope };
+      }),
+    ];
+
+    for (const request of requests) {
+      const [header, chunk, count] = statementsFor(request).map(
+        (statement: Statement): string => {
+          return squash(statement.query);
+        },
+      );
+
+      for (const query of [header!, chunk!, count!]) {
+        const subqueryIns: Array<string> =
+          query.match(/\b\w+ (?:NOT )?IN \( SELECT\b/g) || [];
+
+        expect([request.scope, subqueryIns]).toEqual([
+          request.scope,
+          subqueryIns.map((found: string): string => {
+            return found.replace(/^\w+/, "GLOBAL");
+          }),
+        ]);
+      }
+
+      // Not vacuous: the chunk read is keyed by a subquery, whatever the scope.
+      expect(chunk).toMatch(/AND sessionId GLOBAL IN \( SELECT sessionId\b/);
+    }
+  });
+
+  /*
+   * The person's semi-join (issue #12240): the sessions some header
+   * version of which names them, by sessionId, over the window's rows.
+   */
+  const SEMI_JOIN: RegExp =
+    /sessionId GLOBAL IN \( SELECT sessionId FROM \{p\d+:Identifier\} WHERE projectId = \{p\d+:String\} AND rumApplicationId = \{p\d+:String\} AND startTime >= \{p\d+:DateTime64\(9\)\} AND startTime <= \{p\d+:DateTime64\(9\)\} AND retentionDate >= now\(\) AND (identifiedUserKey|visitorId) = \{p\d+:String\} \)/g;
+
+  // The statement with its person's semi-join taken out.
+  function withoutSemiJoin(query: string): string {
+    return query.replace(SEMI_JOIN, "");
+  }
+
+  test("a person is judged on the newest header, and the WHERE names them only in the semi-join", () => {
     for (const statement of statementsFor({
       ...REQUEST,
       scope: { kind: "user", identifiedUserKey: "k".repeat(64) },
@@ -214,7 +274,12 @@ describe("narrowed statements", () => {
       const query: string = squash(statement.query);
 
       expect(query).toContain("HAVING argMax(identifiedUserKey, version) = ");
-      expect(query).not.toMatch(/WHERE[^)]*\bidentifiedUserKey\s*=/);
+      expect(query.match(SEMI_JOIN)).toHaveLength(1);
+      expect(query.match(SEMI_JOIN)![0]).toContain("AND identifiedUserKey = ");
+      expect(withoutSemiJoin(query)).not.toMatch(
+        /WHERE[^)]*\bidentifiedUserKey\s*=/,
+      );
+      expect(withoutSemiJoin(query)).not.toMatch(/\bidentifiedUserKey\s*=/);
     }
 
     for (const statement of statementsFor({
@@ -224,8 +289,99 @@ describe("narrowed statements", () => {
       const query: string = squash(statement.query);
 
       expect(query).toContain("HAVING argMax(visitorId, version) = ");
-      expect(query).not.toMatch(/WHERE[^)]*\bvisitorId\s*=/);
+      expect(query.match(SEMI_JOIN)).toHaveLength(1);
+      expect(query.match(SEMI_JOIN)![0]).toContain("AND visitorId = ");
+      expect(withoutSemiJoin(query)).not.toMatch(/\bvisitorId\s*=/);
     }
+  });
+
+  test("the semi-join sits in the header window, before the GROUP BY its HAVING follows", () => {
+    for (const scope of SCOPES.slice(0, 2)) {
+      const query: string = squash(
+        SessionReplayUserFlowReadService.buildHeaderStatement(
+          { ...REQUEST, scope: scope },
+          10,
+        ).query,
+      );
+      const semiJoinAt: number = query.search(SEMI_JOIN);
+
+      expect(semiJoinAt).toBeGreaterThan(query.indexOf("retentionDate"));
+      expect(semiJoinAt).toBeLessThan(query.indexOf("GROUP BY sessionId"));
+      expect(query.indexOf("GROUP BY sessionId")).toBeLessThan(
+        query.indexOf("HAVING"),
+      );
+    }
+  });
+
+  test("the semi-join reads the window the statement groups, the person bound in both places", () => {
+    const key: string = "k".repeat(64);
+
+    for (const statement of statementsFor({
+      ...REQUEST,
+      scope: { kind: "user", identifiedUserKey: key },
+    })) {
+      const values: Array<unknown> = boundValues(statement);
+
+      // Once in the semi-join, once in the HAVING.
+      expect(
+        values.filter((value: unknown): boolean => {
+          return value === key;
+        }),
+      ).toHaveLength(2);
+      expect(statement.query).not.toContain(key);
+      // The tenant, the application and both edges: once in the window, once in the semi-join.
+      for (const edge of [
+        REQUEST.projectId.toString(),
+        REQUEST.rumApplicationId.toString(),
+        "2026-09-20 00:00:00.000000000",
+        "2026-09-21 00:00:00.000000000",
+      ]) {
+        expect(
+          values.filter((value: unknown): boolean => {
+            return value === edge;
+          }).length,
+        ).toBeGreaterThanOrEqual(2);
+      }
+    }
+  });
+
+  test("a session scope and a read over everyone take no semi-join", () => {
+    for (const request of [
+      { ...REQUEST, scope: SCOPES[2]! },
+      REQUEST,
+      { ...REQUEST, includeIdentifiedUserLabel: true },
+    ]) {
+      for (const statement of statementsFor(request)) {
+        expect(squash(statement.query)).not.toMatch(SEMI_JOIN);
+        expect(statement.query).not.toMatch(
+          /GLOBAL IN \(\s*SELECT sessionId\s+FROM \{p\d+:Identifier\}\s+WHERE/,
+        );
+      }
+    }
+  });
+
+  test("getScopeSemiJoinMatches names the person in their raw column, and nobody else", () => {
+    expect(
+      SessionReplayUserFlowReadService.getScopeSemiJoinMatches({
+        kind: "user",
+        identifiedUserKey: "k",
+      }),
+    ).toEqual([{ kind: "equals", column: "identifiedUserKey", value: "k" }]);
+    expect(
+      SessionReplayUserFlowReadService.getScopeSemiJoinMatches({
+        kind: "visitor",
+        visitorId: "v",
+      }),
+    ).toEqual([{ kind: "equals", column: "visitorId", value: "v" }]);
+    expect(
+      SessionReplayUserFlowReadService.getScopeSemiJoinMatches({
+        kind: "session",
+        sessionId: "s",
+      }),
+    ).toEqual([]);
+    expect(
+      SessionReplayUserFlowReadService.getScopeSemiJoinMatches(undefined),
+    ).toEqual([]);
   });
 
   test("a session id goes in the WHERE, which the sort key can prune on", () => {
@@ -550,6 +706,23 @@ describe("readJourneys", () => {
             return fakeResultSet([{ flowSessionCount: "7" }]) as never;
           }
 
+          // The key read (#12538): the three newest sessions, then an older one.
+          if (query.includes("AS newestSessionId")) {
+            return fakeResultSet(
+              [
+                ["s-new", 2000],
+                ["s-no-chunks", 1000],
+                ["s-nothing", 500],
+                ["s-older", 400],
+              ].map((row: Array<unknown>): JSONObject => {
+                return {
+                  newestSessionId: row[0] as string,
+                  newestStartTime: row[1] as number,
+                };
+              }),
+            ) as never;
+          }
+
           return fakeResultSet([
             {
               flowSessionId: "s-new",
@@ -649,6 +822,541 @@ describe("readJourneys", () => {
     expect(
       readUserFlowJourneysResponse(JSON.parse(JSON.stringify(response))),
     ).toEqual(response);
+  });
+});
+
+/*
+ * A read over everyone finds the window's newest sessions in the sort key
+ * first, and reads only the sessions that read reached (#12538). The
+ * real-ClickHouse proof that it answers what the whole window's statements
+ * answer is App/Tests/Telemetry/SessionReplayUserFlowNewestClickhouse.test.ts.
+ */
+describe("a read over everyone, newest sessions first", () => {
+  const MAX: number = 3;
+  const CAPPED: UserFlowJourneysRequest = { ...REQUEST, maxSessions: MAX };
+  // Six hours into the window: where the key read stops.
+  const BOUNDARY_MS: number = REQUEST.startTime.getTime() + 6 * 60 * 60 * 1000;
+  const BOUNDARY: string = "2026-09-20 06:00:00.000000000";
+
+  type Kind =
+    | "key read"
+    | "headers of the window"
+    | "headers of the sessions reached"
+    | "chunks of the window's newest"
+    | "chunks of the sessions reached"
+    | "count";
+
+  // For a read over everyone, whose statements name no person to narrow to.
+  function kindOf(statement: Statement): Kind {
+    const query: string = statement.query;
+
+    if (query.includes("AS newestSessionId")) {
+      return "key read";
+    }
+
+    if (query.includes("AS flowSessionCount")) {
+      return "count";
+    }
+
+    if (query.includes("AS flowDeviceType")) {
+      return query.includes("GLOBAL IN")
+        ? "headers of the sessions reached"
+        : "headers of the window";
+    }
+
+    return query.includes("flowNewestStart")
+      ? "chunks of the window's newest"
+      : "chunks of the sessions reached";
+  }
+
+  // The LIMIT a key read binds: its one number.
+  function rowLimitOf(statement: Statement): number {
+    return boundValues(statement).find((value: unknown): boolean => {
+      return typeof value === "number";
+    }) as number;
+  }
+
+  function keyRow(sessionId: string, startMs: number): JSONObject {
+    return { newestSessionId: sessionId, newestStartTime: startMs };
+  }
+
+  function headerRow(sessionId: string, startUnixMs: number): JSONObject {
+    return {
+      flowSessionId: sessionId,
+      flowStartUnixMs: startUnixMs,
+      flowDeviceType: "desktop",
+      flowBrowserName: "Chrome",
+      flowCountryCode: "DK",
+      flowEntryUrl: `https://a.example.com/${sessionId}`,
+    };
+  }
+
+  interface FakeReads {
+    key: (rowLimit: number) => Array<JSONObject>;
+    headersOfTheSessionsReached?: Array<JSONObject>;
+    headersOfTheWindow?: Array<JSONObject>;
+    count?: number;
+  }
+
+  // Answers each statement by its kind, and keeps them in the order they ran.
+  function fakeReads(reads: FakeReads): Array<Statement> {
+    const ran: Array<Statement> = [];
+
+    jest
+      .spyOn(RumSessionService, "executeQuery")
+      .mockImplementation(
+        async (statement: string | Statement): Promise<never> => {
+          const asked: Statement = statement as Statement;
+
+          ran.push(asked);
+
+          switch (kindOf(asked)) {
+            case "key read":
+              return fakeResultSet(reads.key(rowLimitOf(asked))) as never;
+            case "headers of the sessions reached":
+              return fakeResultSet(
+                reads.headersOfTheSessionsReached || [],
+              ) as never;
+            case "headers of the window":
+              return fakeResultSet(reads.headersOfTheWindow || []) as never;
+            case "count":
+              return fakeResultSet([
+                { flowSessionCount: String(reads.count ?? 0) },
+              ]) as never;
+            default:
+              throw new Error("A chunk read sent to the header table");
+          }
+        },
+      );
+
+    jest
+      .spyOn(RumSessionChunkService, "executeQuery")
+      .mockImplementation(
+        async (statement: string | Statement): Promise<never> => {
+          ran.push(statement as Statement);
+
+          return fakeResultSet([]) as never;
+        },
+      );
+
+    return ran;
+  }
+
+  function kindsOf(ran: Array<Statement>): Array<Kind> {
+    return ran.map(kindOf);
+  }
+
+  function sessionIdsOf(response: UserFlowJourneysResponseDto): Array<string> {
+    return response.sessions.map(
+      (session: UserFlowJourneysResponseDto["sessions"][number]): string => {
+        return session.sessionId;
+      },
+    );
+  }
+
+  test("finds the newest sessions in the sort key, then groups and reads only the sessions it reached", async () => {
+    const ran: Array<Statement> = fakeReads({
+      key: (): Array<JSONObject> => {
+        return [
+          // Two versions of the newest session.
+          keyRow("s3", BOUNDARY_MS + 2000),
+          keyRow("s3", BOUNDARY_MS + 2000),
+          keyRow("s2", BOUNDARY_MS + 1000),
+          keyRow("s1", BOUNDARY_MS),
+          keyRow("s0", BOUNDARY_MS - 1000),
+        ];
+      },
+      headersOfTheSessionsReached: [
+        headerRow("s3", BOUNDARY_MS + 2000),
+        headerRow("s2", BOUNDARY_MS + 1000),
+        headerRow("s1", BOUNDARY_MS),
+      ],
+      count: 40,
+    });
+
+    const response: UserFlowJourneysResponseDto =
+      await SessionReplayUserFlowReadService.readJourneys(CAPPED);
+
+    expect(kindsOf(ran)).toEqual([
+      "key read",
+      "headers of the sessions reached",
+      "chunks of the sessions reached",
+      "count",
+    ]);
+
+    // A few rows per session sought, newest first, the list's own key read.
+    const keyRead: Statement = ran[0]!;
+
+    expect(squash(keyRead.query)).toContain(
+      "ORDER BY startTime DESC, sessionId DESC LIMIT",
+    );
+    expect(rowLimitOf(keyRead)).toBe(MAX * 4);
+    expect(keyRead.query).toBe(
+      SessionReplayReadService.buildNewestSessionsStatement(CAPPED, MAX * 4)
+        .query,
+    );
+
+    // The builders' own reads, narrowed to where the key read stopped.
+    const since: Date = new Date(BOUNDARY_MS);
+
+    for (const [asked, built] of [
+      [
+        ran[1]!,
+        SessionReplayUserFlowReadService.buildHeaderStatement(
+          CAPPED,
+          MAX,
+          since,
+        ),
+      ],
+      [
+        ran[2]!,
+        SessionReplayUserFlowReadService.buildChunkStatement(
+          CAPPED,
+          MAX,
+          since,
+        ),
+      ],
+      // The count is the whole window's.
+      [ran[3]!, SessionReplayUserFlowReadService.buildCountStatement(CAPPED)],
+    ] as Array<[Statement, Statement]>) {
+      expect(asked.query).toBe(built.query);
+      expect(asked.query_params).toEqual(built.query_params);
+    }
+
+    expect(boundValues(ran[3]!)).not.toContain(BOUNDARY);
+    expect(sessionIdsOf(response)).toEqual(["s3", "s2", "s1"]);
+    expect(response.sessionsInWindow).toBe(40);
+    expect(response.isSampled).toBe(true);
+    expect(response.maxSessions).toBe(MAX);
+  });
+
+  test("a session whose newest version starts before where the key read stopped has the window read whole", async () => {
+    const ran: Array<Statement> = fakeReads({
+      key: (): Array<JSONObject> => {
+        return [
+          // An older version of s-moved: its newest starts a minute before the boundary.
+          keyRow("s-moved", BOUNDARY_MS + 5000),
+          keyRow("s2", BOUNDARY_MS + 1000),
+          keyRow("s1", BOUNDARY_MS),
+          keyRow("s0", BOUNDARY_MS - 1000),
+        ];
+      },
+      headersOfTheSessionsReached: [
+        headerRow("s2", BOUNDARY_MS + 1000),
+        headerRow("s1", BOUNDARY_MS),
+        headerRow("s-moved", BOUNDARY_MS - 60000),
+      ],
+      headersOfTheWindow: [
+        headerRow("s2", BOUNDARY_MS + 1000),
+        headerRow("s1", BOUNDARY_MS),
+        headerRow("s0", BOUNDARY_MS - 1000),
+      ],
+      count: 40,
+    });
+
+    const response: UserFlowJourneysResponseDto =
+      await SessionReplayUserFlowReadService.readJourneys(CAPPED);
+
+    expect(kindsOf(ran)).toEqual([
+      "key read",
+      "headers of the sessions reached",
+      "chunks of the sessions reached",
+      "count",
+      "headers of the window",
+      "chunks of the window's newest",
+    ]);
+    expect(ran[4]!.query).toBe(
+      SessionReplayUserFlowReadService.buildHeaderStatement(CAPPED, MAX).query,
+    );
+    expect(ran[5]!.query).toBe(
+      SessionReplayUserFlowReadService.buildChunkStatement(CAPPED, MAX).query,
+    );
+    // s0 was not reached, and is the window's third newest.
+    expect(sessionIdsOf(response)).toEqual(["s2", "s1", "s0"]);
+    // Counted once, by the whole window's count.
+    expect(response.sessionsInWindow).toBe(40);
+  });
+
+  test("fewer sessions than asked for, where the key read found enough, has the window read whole", async () => {
+    const ran: Array<Statement> = fakeReads({
+      key: (): Array<JSONObject> => {
+        return [
+          keyRow("s3", BOUNDARY_MS + 2000),
+          keyRow("s2", BOUNDARY_MS + 1000),
+          keyRow("s1", BOUNDARY_MS),
+          keyRow("s0", BOUNDARY_MS - 1000),
+        ];
+      },
+      // s1 left retention between the reads.
+      headersOfTheSessionsReached: [
+        headerRow("s3", BOUNDARY_MS + 2000),
+        headerRow("s2", BOUNDARY_MS + 1000),
+      ],
+      headersOfTheWindow: [
+        headerRow("s3", BOUNDARY_MS + 2000),
+        headerRow("s2", BOUNDARY_MS + 1000),
+        headerRow("s0", BOUNDARY_MS - 1000),
+      ],
+      count: 3,
+    });
+
+    const response: UserFlowJourneysResponseDto =
+      await SessionReplayUserFlowReadService.readJourneys(CAPPED);
+
+    expect(kindsOf(ran).slice(4)).toEqual([
+      "headers of the window",
+      "chunks of the window's newest",
+    ]);
+    expect(sessionIdsOf(response)).toEqual(["s3", "s2", "s0"]);
+  });
+
+  test("sessions tied in the millisecond the key read stopped at keep the read narrowed", async () => {
+    const ran: Array<Statement> = fakeReads({
+      key: (): Array<JSONObject> => {
+        return [
+          keyRow("s3", BOUNDARY_MS + 2000),
+          keyRow("s2", BOUNDARY_MS),
+          keyRow("s1", BOUNDARY_MS),
+          // Tied with the third: reached as well.
+          keyRow("s0", BOUNDARY_MS),
+          keyRow("s-older", BOUNDARY_MS - 1),
+        ];
+      },
+      headersOfTheSessionsReached: [
+        headerRow("s3", BOUNDARY_MS + 2000),
+        headerRow("s2", BOUNDARY_MS),
+        headerRow("s1", BOUNDARY_MS),
+      ],
+      count: 9,
+    });
+
+    const response: UserFlowJourneysResponseDto =
+      await SessionReplayUserFlowReadService.readJourneys(CAPPED);
+
+    expect(kindsOf(ran)).toEqual([
+      "key read",
+      "headers of the sessions reached",
+      "chunks of the sessions reached",
+      "count",
+    ]);
+    expect(sessionIdsOf(response)).toEqual(["s3", "s2", "s1"]);
+  });
+
+  test("a window the key read reads to its start is read whole, and counted by that read", async () => {
+    const ran: Array<Statement> = fakeReads({
+      key: (): Array<JSONObject> => {
+        // Fewer rows than it asked for: every row of the window.
+        return [
+          keyRow("s2", BOUNDARY_MS + 1000),
+          keyRow("s2", BOUNDARY_MS + 1000),
+          keyRow("s1", BOUNDARY_MS),
+        ];
+      },
+      headersOfTheWindow: [
+        headerRow("s2", BOUNDARY_MS + 1000),
+        headerRow("s1", BOUNDARY_MS),
+      ],
+    });
+
+    const response: UserFlowJourneysResponseDto =
+      await SessionReplayUserFlowReadService.readJourneys(CAPPED);
+
+    expect(kindsOf(ran)).toEqual([
+      "key read",
+      "headers of the window",
+      "chunks of the window's newest",
+    ]);
+    expect(sessionIdsOf(response)).toEqual(["s2", "s1"]);
+    expect(response.sessionsInWindow).toBe(2);
+    expect(response.isSampled).toBe(false);
+  });
+
+  test("an empty window asks nothing past the key read", async () => {
+    const ran: Array<Statement> = fakeReads({
+      key: (): Array<JSONObject> => {
+        return [];
+      },
+    });
+
+    const response: UserFlowJourneysResponseDto =
+      await SessionReplayUserFlowReadService.readJourneys(CAPPED);
+
+    expect(kindsOf(ran)).toEqual(["key read"]);
+    expect(response).toEqual({
+      pages: [],
+      sessions: [],
+      sessionsInWindow: 0,
+      isSampled: false,
+      maxSessions: MAX,
+      startUnixMs: REQUEST.startTime.getTime(),
+      endUnixMs: REQUEST.endTime.getTime(),
+      scope: null,
+    });
+  });
+
+  test("a window whose newest rows never tell where its newest sessions end is read whole, after three ever longer key reads", async () => {
+    const ran: Array<Statement> = fakeReads({
+      // One session rewritten more times than any key read takes rows.
+      key: (rowLimit: number): Array<JSONObject> => {
+        return Array.from({ length: rowLimit }, (): JSONObject => {
+          return keyRow("s-busy", BOUNDARY_MS);
+        });
+      },
+      headersOfTheWindow: [headerRow("s-busy", BOUNDARY_MS)],
+      count: 1,
+    });
+
+    const response: UserFlowJourneysResponseDto =
+      await SessionReplayUserFlowReadService.readJourneys(CAPPED);
+
+    expect(kindsOf(ran)).toEqual([
+      "key read",
+      "key read",
+      "key read",
+      "headers of the window",
+      "chunks of the window's newest",
+      "count",
+    ]);
+    expect(ran.slice(0, 3).map(rowLimitOf)).toEqual([
+      MAX * 4,
+      MAX * 16,
+      MAX * 64,
+    ]);
+    expect(sessionIdsOf(response)).toEqual(["s-busy"]);
+  });
+
+  test("a read narrowed to a person or a session never reads the sort key first", async () => {
+    for (const scope of [
+      { kind: "user", identifiedUserKey: "k".repeat(64) },
+      { kind: "visitor", visitorId: "v".repeat(32) },
+      { kind: "session", sessionId: "s".repeat(32) },
+    ] as Array<UserFlowJourneysScope>) {
+      const ran: Array<Statement> = [];
+
+      jest
+        .spyOn(RumSessionService, "executeQuery")
+        .mockImplementation(
+          async (statement: string | Statement): Promise<never> => {
+            ran.push(statement as Statement);
+
+            return fakeResultSet([]) as never;
+          },
+        );
+      jest
+        .spyOn(RumSessionChunkService, "executeQuery")
+        .mockImplementation(
+          async (statement: string | Statement): Promise<never> => {
+            ran.push(statement as Statement);
+
+            return fakeResultSet([]) as never;
+          },
+        );
+
+      const request: UserFlowJourneysRequest = { ...CAPPED, scope: scope };
+
+      await SessionReplayUserFlowReadService.readJourneys(request);
+
+      expect(
+        ran.map((statement: Statement): string => {
+          return statement.query;
+        }),
+      ).toEqual([
+        SessionReplayUserFlowReadService.buildHeaderStatement(request, MAX)
+          .query,
+        SessionReplayUserFlowReadService.buildChunkStatement(request, MAX)
+          .query,
+        SessionReplayUserFlowReadService.buildCountStatement(request).query,
+      ]);
+
+      jest.restoreAllMocks();
+    }
+  });
+
+  describe("the statements narrowed to the sessions reached", () => {
+    const since: Date = new Date(BOUNDARY_MS);
+
+    test("the header read groups each session over every version it has in the window", () => {
+      const statement: Statement =
+        SessionReplayUserFlowReadService.buildHeaderStatement(
+          REQUEST,
+          250,
+          since,
+        );
+      const query: string = squash(statement.query);
+
+      // The window's WHERE, then the sessions with a version from the boundary on.
+      expect(query).toMatch(
+        /WHERE projectId = \{p\d+:String\} AND rumApplicationId = \{p\d+:String\} AND startTime >= \{(p\d+):DateTime64\(9\)\} AND startTime <= \{p\d+:DateTime64\(9\)\} AND retentionDate >= now\(\) AND sessionId GLOBAL IN \( SELECT sessionId FROM \{p\d+:Identifier\} WHERE projectId = \{p\d+:String\} AND rumApplicationId = \{p\d+:String\} AND startTime >= \{(p\d+):DateTime64\(9\)\} AND startTime <= \{p\d+:DateTime64\(9\)\} AND retentionDate >= now\(\) \) GROUP BY sessionId ORDER BY flowStartUnixMs DESC, flowSessionId DESC LIMIT/,
+      );
+
+      const [, windowStart, setStart] = query.match(
+        /startTime >= \{(p\d+):DateTime64\(9\)\}.*startTime >= \{(p\d+):DateTime64\(9\)\}/,
+      )!;
+
+      // The grouping from the window's start, the set from the boundary.
+      expect(statement.query_params[windowStart!]).toBe(
+        "2026-09-20 00:00:00.000000000",
+      );
+      expect(statement.query_params[setStart!]).toBe(BOUNDARY);
+      expect(boundValues(statement)).toContain(250);
+      expect(query).toContain("argMax(deviceType, version) AS flowDeviceType");
+      expect(query).toContain("timeout_overflow_mode = 'throw'");
+    });
+
+    test("the chunk read takes every session reached, not the window's newest", () => {
+      const statement: Statement =
+        SessionReplayUserFlowReadService.buildChunkStatement(
+          REQUEST,
+          777,
+          since,
+        );
+      const query: string = squash(statement.query);
+
+      expect(query).toMatch(
+        /AND sessionId GLOBAL IN \( SELECT sessionId FROM \{p\d+:Identifier\} WHERE projectId = \{p\d+:String\} AND rumApplicationId = \{p\d+:String\} AND startTime >= \{p\d+:DateTime64\(9\)\} AND startTime <= \{p\d+:DateTime64\(9\)\} AND retentionDate >= now\(\) \) AND retentionDate >= now\(\)/,
+      );
+      // No grouping of the headers, and no cap: the header read picks the newest.
+      expect(query).not.toContain("flowNewestStart");
+      expect(query).not.toContain("argMax(startTime, version)");
+      expect(boundValues(statement)).not.toContain(777);
+      expect(boundValues(statement)).toContain(BOUNDARY);
+      expect(boundValues(statement)).not.toContain(
+        "2026-09-20 00:00:00.000000000",
+      );
+      // The rest is the chunk read's own.
+      expect(query).not.toMatch(/\bpayload\b/);
+      expect(query).toContain(
+        "ORDER BY version DESC LIMIT 1 BY sessionId, tabId, chunkIndex",
+      );
+    });
+
+    test("every IN over a subquery is GLOBAL, and no identity column is named", () => {
+      for (const statement of [
+        SessionReplayUserFlowReadService.buildHeaderStatement(
+          { ...REQUEST, includeIdentifiedUserLabel: true },
+          10,
+          since,
+        ),
+        SessionReplayUserFlowReadService.buildChunkStatement(
+          REQUEST,
+          10,
+          since,
+        ),
+      ]) {
+        const query: string = squash(statement.query);
+        const subqueryIns: Array<string> =
+          query.match(/\b\w+ (?:NOT )?IN \( SELECT\b/g) || [];
+
+        expect(subqueryIns.length).toBeGreaterThan(0);
+        expect(subqueryIns).toEqual(
+          subqueryIns.map((found: string): string => {
+            return found.replace(/^\w+/, "GLOBAL");
+          }),
+        );
+        expect(statement.query).not.toMatch(/identifiedUser|visitorId/);
+        expect(statement.query).not.toContain("HAVING");
+      }
+    });
   });
 });
 

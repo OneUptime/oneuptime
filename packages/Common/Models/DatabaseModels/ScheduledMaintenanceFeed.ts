@@ -16,6 +16,7 @@ import ColorField from "../../Types/Database/ColorField";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
@@ -85,6 +86,7 @@ export enum ScheduledMaintenanceFeedEventType {
 })
 @CrudApiEndpoint(new Route("/scheduled-maintenance-feed"))
 @OwnedThrough("scheduledMaintenanceId", ScheduledMaintenance)
+@TimeOrderedIds()
 @Entity({
   name: "ScheduledMaintenanceFeed",
 })
@@ -295,8 +297,7 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -522,8 +523,7 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "userId" })

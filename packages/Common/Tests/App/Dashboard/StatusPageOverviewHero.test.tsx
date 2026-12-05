@@ -8,6 +8,7 @@ import {
   test,
 } from "@jest/globals";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -16,6 +17,12 @@ import {
 } from "@testing-library/react";
 import * as React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 const getItemMock: MockFunction = getJestMockFunction();
 const getListMock: MockFunction = getJestMockFunction();
@@ -102,6 +109,33 @@ jest.mock(
 const mockAccessState: { access: StatusPageAccess | undefined } = {
   access: undefined,
 };
+
+/*
+ * The refresh control, stood in for by a button that picks "every minute",
+ * as someone would from its dropdown, and the same manual refresh it offers.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/TelemetryResource/AutoRefreshControl",
+  () => {
+    return {
+      __esModule: true,
+      default: (props: {
+        onAutoRefreshIntervalChange: (interval: string) => void;
+      }) => {
+        return (
+          <button
+            data-testid="pick-every-minute"
+            onClick={() => {
+              props.onAutoRefreshIntervalChange("1m");
+            }}
+          >
+            Every minute
+          </button>
+        );
+      },
+    };
+  },
+);
 
 import StatusPageOverviewHero, {
   STATUS_PAGE_OVERVIEW_ACCESS_BADGE_TEST_ID,
@@ -413,5 +447,138 @@ describe("StatusPageOverviewHero", () => {
       "_blank",
       "noopener,noreferrer",
     );
+  });
+
+  /*
+   * #12441: once someone picks an interval, the hero reads its five reads
+   * again on it - and that interval ran on a setInterval of its own, on and on
+   * in a tab left hidden. It now ticks only while the tab is shown, and not
+   * while the last round is still running. Each round reads the page once, so
+   * the rounds are counted by the page's reads.
+   */
+  describe("reading the page again on the interval someone picked", () => {
+    const MINUTE: number = 60_000;
+
+    function answerEveryRead(): void {
+      const page: StatusPage = new StatusPage();
+      page._id = STATUS_PAGE_ID.toString();
+      page.name = "Acme Public Status";
+
+      const resource: StatusPageResource = new StatusPageResource();
+      resource._id = "res-1";
+      resource.monitorId = MONITOR_1_ID;
+
+      const monitor: Monitor = makeMonitor({
+        id: MONITOR_1_ID,
+        statusName: "Operational",
+        isOperational: true,
+        priority: 1,
+        colorHex: "#22c55e",
+      });
+
+      getItemMock.mockResolvedValue(page);
+      countMock.mockResolvedValue(3);
+      getListMock.mockImplementation(
+        async (params: { modelType: unknown }): Promise<unknown> => {
+          if (params.modelType === StatusPageResource) {
+            return { data: [resource], count: 1, skip: 0, limit: 100 };
+          }
+          if (params.modelType === Monitor) {
+            return { data: [monitor], count: 1, skip: 0, limit: 100 };
+          }
+          return { data: [], count: 0, skip: 0, limit: 100 };
+        },
+      );
+    }
+
+    async function draw(): Promise<void> {
+      await act(async () => {
+        render(<StatusPageOverviewHero statusPageId={STATUS_PAGE_ID} />);
+      });
+      await advance(0);
+      expect(
+        screen.getByTestId(STATUS_PAGE_OVERVIEW_STATUS_PILL_TEST_ID),
+      ).toHaveTextContent("All Systems Operational");
+    }
+
+    async function pickEveryMinute(): Promise<void> {
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("pick-every-minute"));
+      });
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      tickOnTheInterval();
+      answerEveryRead();
+    });
+
+    afterEach(() => {
+      cleanup();
+      jest.useRealTimers();
+      resetTabVisibility();
+    });
+
+    test("off until someone picks it; then every minute while the tab is shown; hidden for an hour, not once; shown again, once at once", async () => {
+      await draw();
+      expect(getItemMock).toHaveBeenCalledTimes(1);
+
+      await advance(10 * MINUTE);
+      expect(getItemMock).toHaveBeenCalledTimes(1);
+
+      await pickEveryMinute();
+      await advance(MINUTE);
+      expect(getItemMock).toHaveBeenCalledTimes(2);
+
+      await setTabVisibility("hidden");
+      await advance(60 * MINUTE);
+      expect(getItemMock).toHaveBeenCalledTimes(2);
+
+      await setTabVisibility("visible");
+      expect(getItemMock).toHaveBeenCalledTimes(3);
+
+      await advance(MINUTE - 1_000);
+      expect(getItemMock).toHaveBeenCalledTimes(3);
+      await advance(1_000);
+      expect(getItemMock).toHaveBeenCalledTimes(4);
+    });
+
+    test("a round that outlasts the minute is left to land: no round starts on top of it", async () => {
+      await draw();
+      await pickEveryMinute();
+
+      const held: Array<() => void> = [];
+      const page: StatusPage = new StatusPage();
+      page._id = STATUS_PAGE_ID.toString();
+      page.name = "Acme Public Status, renamed";
+      getItemMock.mockImplementation(() => {
+        return new Promise((resolve: (value: unknown) => void) => {
+          held.push(() => {
+            resolve(page);
+          });
+        });
+      });
+      await advance(MINUTE);
+      expect(getItemMock).toHaveBeenCalledTimes(2);
+
+      // Three minutes go by while it runs: not a round among them.
+      await advance(3 * MINUTE);
+      expect(getItemMock).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        for (const release of held.splice(0)) {
+          release();
+        }
+      });
+      await advance(0);
+      expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+        "Acme Public Status, renamed",
+      );
+
+      // The next minute reads once more, not the three it skipped.
+      getItemMock.mockResolvedValue(page);
+      await advance(MINUTE);
+      expect(getItemMock).toHaveBeenCalledTimes(3);
+    });
   });
 });

@@ -17,7 +17,9 @@
  *     and /status/ready answers (database, cache and ClickHouse reached);
  *   - each frontend's page and its bundle (Accounts, Dashboard, Admin
  *     Dashboard, Status Page, Public Dashboard), which the frontends'
- *     removed installs built;
+ *     removed installs built: the entry each build named for its content
+ *     and wrote into its build.json, which the page names and which is
+ *     kept for a year (#12411);
  *   - the docs and the mermaid build they draw diagrams with
  *     (Common/build/mermaid-browser), the API reference and an agent's
  *     install script (/usr/src/agents);
@@ -88,6 +90,16 @@ const CALENDAR_CHECK = [
   "const end = new Date(start.getTime() + 3600000);",
   "const text = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//OneUptime//runtime//EN', 'BEGIN:VEVENT', 'UID:runtime@example.com', 'DTSTAMP:' + stamp(now), 'DTSTART:' + stamp(start), 'DTEND:' + stamp(end), 'SUMMARY:Database upgrade', 'END:VEVENT', 'END:VCALENDAR', ''].join('\\r\\n');",
   "Expansion.expand(text, { now }).then((result) => { console.log(JSON.stringify(result)); process.exit(result.ok ? 0 : 1); }, (error) => { console.error(error); process.exit(2); });",
+].join("\n");
+
+/*
+ * Prints the ETag of the OpenAPI spec the image built (#12497), read as the
+ * App reads it with the server URL given as its argument, or fails where
+ * the image has none.
+ */
+const PREBUILT_OPENAPI_SPEC_ETAG = [
+  'const prebuilt = require("/usr/src/Common/Server/Utils/OpenAPISpecPrebuilt");',
+  "prebuilt.readPrebuiltOpenAPISpec({ filePath: prebuilt.PREBUILT_OPENAPI_SPEC_PATH, serverUrl: process.argv[1] }).then((response) => { if (!response) { console.error('The image has no prebuilt OpenAPI spec at ' + prebuilt.PREBUILT_OPENAPI_SPEC_PATH); process.exit(1); } console.log(response.etag); }, (error) => { console.error(error); process.exit(2); });",
 ].join("\n");
 
 describe("the Build workflow runs these checks", () => {
@@ -264,6 +276,19 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
     }
   }
 
+  // The addresses of the module scripts a page loads: its frontend's entry.
+  function moduleScriptsOf(html) {
+    return Array.from(
+      html.matchAll(/<script type="module" src="([^"]+)"><\/script>/g),
+    ).map((match) => {
+      return match[1];
+    });
+  }
+
+  // A production build's entry, named for its content (#12411).
+  const HASHED_ENTRY = /^Index-[A-Z0-9]{8,}\.js$/;
+  const KEPT_FOR_A_YEAR = /cache-control: public, max-age=31536000, immutable/i;
+
   beforeAll(async () => {
     expect(docker(["image", "inspect", `oneuptime/app:${TAG}`]).status).toBe(0);
 
@@ -328,29 +353,41 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
   });
 
   test.each([
-    ["Accounts", "/accounts/", "/accounts/dist/Index.js"],
-    ["the Dashboard", "/dashboard/", "/dashboard/dist/Index.js"],
-    ["the Admin Dashboard", "/admin/", "/admin/dist/Index.js"],
+    ["Accounts", "/accounts/", "/accounts/dist/"],
+    ["the Dashboard", "/dashboard/", "/dashboard/dist/"],
+    ["the Admin Dashboard", "/admin/", "/admin/dist/"],
   ])(
-    "%s: its page names its bundle, and the bundle is served",
-    (_name, page, bundle) => {
+    "%s: its page names the entry its build named, and the entry is served, kept for a year",
+    (_name, page, dist) => {
+      const manifest = request("GET", `${dist}build.json`);
+      expect(manifest.status).toBe(200);
+      const entry = json(manifest.body).entry;
+      expect(entry).toMatch(HASHED_ENTRY);
+
       const html = request("GET", page, { follow: true });
       expect(html.status).toBe(200);
-      expect(html.body).toContain(`src="${bundle}"`);
+      expect(moduleScriptsOf(html.body)).toEqual([`${dist}${entry}`]);
 
-      const script = request("GET", bundle);
+      const script = request("GET", `${dist}${entry}`);
       expect(script.status).toBe(200);
       expect(script.headers).toMatch(/content-type: [a-z/]*javascript/i);
+      expect(script.headers).toMatch(KEPT_FOR_A_YEAR);
       expect(script.body.length).toBeGreaterThan(1000);
     },
   );
 
   test.each([
-    ["the Status Page", "/status-page/dist/Index.js"],
-    ["the Public Dashboard", "/public-dashboard/dist/Index.js"],
-  ])("%s's bundle is served", (_name, bundle) => {
-    const script = request("GET", bundle);
+    ["the Status Page", "/status-page/dist/"],
+    ["the Public Dashboard", "/public-dashboard/dist/"],
+  ])("%s's entry, as its build.json names it, is served", (_name, dist) => {
+    const manifest = request("GET", `${dist}build.json`);
+    expect(manifest.status).toBe(200);
+    const entry = json(manifest.body).entry;
+    expect(entry).toMatch(HASHED_ENTRY);
+
+    const script = request("GET", `${dist}${entry}`);
     expect(script.status).toBe(200);
+    expect(script.headers).toMatch(KEPT_FOR_A_YEAR);
     expect(script.body.length).toBeGreaterThan(1000);
   });
 
@@ -443,6 +480,58 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
         return item.name;
       }),
     ).toEqual(["Runtime monitor"]);
+  });
+
+  /*
+   * The whole spec is the one the image built (#12497,
+   * Common/Server/Utils/OpenAPISpecPrebuilt.ts), which the App reads with
+   * this deployment's server URL put in, so the App doesn't build it. A
+   * scoped spec is built when it is asked for, in the spec's worker thread
+   * (#12168, OpenAPISpecWorker.cjs), from the JavaScript the build compiled
+   * and with the App's own flags.
+   */
+  test("the API's OpenAPI spec: the whole one the image built, a scoped one built in the spec's worker thread", () => {
+    const whole = request("GET", "/api/openapi/spec");
+    expect({
+      status: whole.status,
+      body: whole.status === 200 ? "" : whole.body.slice(0, 2000),
+    }).toEqual({ status: 200, body: "" });
+    const spec = json(whole.body);
+    expect(String(spec.openapi)).toMatch(/^3\./);
+    expect(Object.keys(spec.paths || {}).length).toBeGreaterThan(2000);
+    expect(whole.headers).toMatch(/^etag: W\/"[0-9a-f]+-[A-Za-z0-9+/]{27}"/im);
+
+    const settings = env();
+    const serverUrl = `${settings.HTTP_PROTOCOL === "https" ? "https" : "http"}://${settings.HOST}/api`;
+    expect(spec.servers).toEqual([
+      { url: serverUrl, description: "API Server" },
+    ]);
+    // What the image's spec gives with that URL is what the App served.
+    const prebuilt = compose([
+      "exec",
+      "-T",
+      "app",
+      "node",
+      "-e",
+      PREBUILT_OPENAPI_SPEC_ETAG,
+      serverUrl,
+    ]);
+    expect({
+      status: prebuilt.status,
+      output: prebuilt.status === 0 ? "" : prebuilt.output.slice(-3000),
+    }).toEqual({ status: 0, output: "" });
+    expect(prebuilt.stdout.trim()).toBe(
+      /^etag: (W\/"[^"]+")/im.exec(whole.headers)[1],
+    );
+
+    const scoped = request("GET", "/api/openapi/spec?group=monitors");
+    expect({
+      status: scoped.status,
+      body: scoped.status === 200 ? "" : scoped.body.slice(0, 2000),
+    }).toEqual({ status: 200, body: "" });
+    const paths = Object.keys(json(scoped.body).paths || {});
+    expect(paths).toContain("/monitor/get-list");
+    expect(paths).not.toContain("/incident/get-list");
   });
 
   test("the external calendar's worker thread expands a calendar: it alone loads ical.js", () => {

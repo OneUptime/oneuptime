@@ -218,6 +218,16 @@ export default interface SecurityBlockDestination {
   readonly quarantinesFiles?: boolean | undefined;
 
   /*
+   * Whether its readBack() reads what OneUptime recorded rather than asking
+   * a provider - a blocklist feed, whose firewall's last fetch OneUptime
+   * keeps - so reading it back costs no provider a call. A pass of what is
+   * due (#12162) reads it back whenever it reconciles the project, and the
+   * every-minute pass decides when that is from the fetches. Left out: it
+   * asks a provider, and is read back only when something is due.
+   */
+  readonly readsBackFromOneUptime?: boolean | undefined;
+
+  /*
    * Readies the destination for a pass, under its lock and before anything
    * else is asked of it: sets up what the provider needs to hold blocks
    * when that was asked for (Cloudflare's lists and rules, when blocking is

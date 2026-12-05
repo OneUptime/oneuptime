@@ -1,10 +1,19 @@
 import {
   MigrationFailureType,
   recordMigrationFailure,
+  recordSchemaMigrationFailureBestEffort,
   scrubMigrationErrorText,
 } from "../../../../Server/Utils/Database/MigrationFailureLog";
-import { DataSource } from "typeorm";
-import { describe, expect, it } from "@jest/globals";
+import SchemaMigrationList from "../../../../Server/Infrastructure/Postgres/SchemaMigrationList";
+import { DataSource, DataSourceOptions } from "typeorm";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from "@jest/globals";
 
 /*
  * The migration-failure diagnostic log.
@@ -451,6 +460,122 @@ describe("recordMigrationFailure", () => {
         }),
       ).resolves.toBe(false);
     });
+  });
+});
+
+/*
+ * Which schema migration a failed migrating boot records: the first, in the
+ * order they run, that the database has not recorded, read on a connection of
+ * its own. The app's own options list no migrations (#12145), so it is the
+ * first of this code's, by name.
+ */
+describe("recordSchemaMigrationFailureBestEffort", () => {
+  const FIRST: string = "AddFirst1790000000100";
+  const SECOND: string = "AddSecond1790000000200";
+  const THIRD: string = "AddThird1790000000300";
+  let queries: Array<RecordedQuery>;
+
+  beforeEach(() => {
+    queries = [];
+    jest
+      .spyOn(DataSource.prototype, "initialize")
+      .mockImplementation(async function (this: DataSource) {
+        Object.assign(this, { isInitialized: true });
+        return this;
+      });
+    jest
+      .spyOn(DataSource.prototype, "destroy")
+      .mockImplementation(async function (this: DataSource) {
+        Object.assign(this, { isInitialized: false });
+      });
+    jest
+      .spyOn(DataSource.prototype, "query")
+      .mockImplementation(async (sql: string, parameters?: Array<unknown>) => {
+        queries.push({ sql, parameters: parameters || [] });
+        return sql === "SELECT name FROM migrations" ? [{ name: FIRST }] : [];
+      });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function recordedName(): unknown {
+    const insert: RecordedQuery | undefined = queries.find(
+      (query: RecordedQuery) => {
+        return query.sql.includes('INSERT INTO "MigrationFailure"');
+      },
+    );
+    return insert ? insert.parameters[0] : null;
+  }
+
+  it("for the app's own options, which list none: the first of this code's migrations not recorded", async () => {
+    const names: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(SchemaMigrationList, "getNames")
+      .mockResolvedValue([FIRST, SECOND, THIRD]);
+
+    await recordSchemaMigrationFailureBestEffort(
+      { type: "postgres", migrationsRun: true } as DataSourceOptions,
+      new Error("relation already exists"),
+    );
+
+    expect(names).toHaveBeenCalledTimes(1);
+    expect(recordedName()).toBe(SECOND);
+  });
+
+  it("for options that list their migrations: the first of those not recorded, in the order they run", async () => {
+    const names: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      SchemaMigrationList,
+      "getNames",
+    );
+    const migration: (name: string) => new () => { name: string } = (
+      name: string,
+    ): new () => { name: string } => {
+      return class {
+        public name: string = name;
+      };
+    };
+
+    await recordSchemaMigrationFailureBestEffort(
+      {
+        type: "postgres",
+        migrationsRun: true,
+        migrations: [migration(THIRD), migration(FIRST), migration(SECOND)],
+      } as DataSourceOptions,
+      new Error("relation already exists"),
+    );
+
+    expect(names).not.toHaveBeenCalled();
+    expect(recordedName()).toBe(SECOND);
+  });
+
+  it("records nothing for a process that does not apply them", async () => {
+    const names: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      SchemaMigrationList,
+      "getNames",
+    );
+
+    await recordSchemaMigrationFailureBestEffort(
+      { type: "postgres", migrationsRun: false } as DataSourceOptions,
+      new Error("connection refused"),
+    );
+
+    expect(names).not.toHaveBeenCalled();
+    expect(queries).toEqual([]);
+  });
+
+  it("names it cannot read are no reason to throw", async () => {
+    jest
+      .spyOn(SchemaMigrationList, "getNames")
+      .mockRejectedValue(new Error("not a list of names"));
+
+    await expect(
+      recordSchemaMigrationFailureBestEffort(
+        { type: "postgres", migrationsRun: true } as DataSourceOptions,
+        new Error("relation already exists"),
+      ),
+    ).resolves.toBeUndefined();
+    expect(recordedName()).toBeNull();
   });
 });
 

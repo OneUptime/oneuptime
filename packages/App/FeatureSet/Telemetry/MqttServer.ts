@@ -26,7 +26,6 @@ import {
 } from "Common/Types/Telemetry/UnitOfWork";
 import IngestRequestMetrics from "./Middleware/IngestRequestMetrics";
 import ObjectID from "Common/Types/ObjectID";
-import ProductType from "Common/Types/MeteredPlan/ProductType";
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
 import PayAsYouGoBillingService from "Common/Server/Services/PayAsYouGoBillingService";
 import PaymentRequiredException from "Common/Types/Exception/PaymentRequiredException";
@@ -47,10 +46,7 @@ import TelemetryIngestRefusalRecorder, {
 import IoTDeviceCredentialService, {
   IoTDeviceCredentialContext,
 } from "Common/Server/Services/IoTDeviceCredentialService";
-import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
-import { JSONObject } from "Common/Types/JSON";
-import MetricsQueueService from "./Services/Queue/MetricsQueueService";
 import { TelemetryIngestShedError } from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
 import {
   QUEUE_REFUSAL_SURFACE_FOR_SIGNAL,
@@ -66,8 +62,9 @@ import GracefulShutdown, {
   ShutdownPriority,
 } from "Common/Server/Utils/GracefulShutdown";
 import MqttPacketSizeGuard from "./Utils/MqttPacketSizeGuard";
+import MqttMetricsBatcher, { MqttBatchFull } from "./Utils/MqttMetricsBatcher";
 import {
-  buildOtlpMetricsBody,
+  buildOtlpResourceMetrics,
   parseMqttPublish,
   MqttIngestPayload,
   MqttPublishParseResult,
@@ -274,8 +271,13 @@ async function resolveAuthContext(
         throw new ProjectBlockedException();
       }
 
+      /*
+       * Admission, like every other ingest path's: a refusal a moment old
+       * answers again rather than asking Stripe on every connect (#12353).
+       */
       await PayAsYouGoBillingService.requirePayAsYouGo(
         new ObjectID(context.projectId),
+        { allowStaleDenial: true },
       );
 
       return {
@@ -560,7 +562,10 @@ async function handleAuthorizePublish(
     throw new ProjectBlockedException();
   }
 
-  await PayAsYouGoBillingService.requirePayAsYouGo(projectId);
+  // Admission: on every publish, so a refusal a moment old answers again.
+  await PayAsYouGoBillingService.requirePayAsYouGo(projectId, {
+    allowStaleDenial: true,
+  });
 
   const payload: Buffer = Buffer.isBuffer(packet.payload)
     ? packet.payload
@@ -648,28 +653,40 @@ async function handleAuthorizePublish(
     return;
   }
 
-  const body: JSONObject = buildOtlpMetricsBody(parsed.payload);
-
   /*
-   * Same synthetic-request shape the gRPC OTLP producer builds: the
-   * queue service serializes the parsed body via TelemetryBodyStore
-   * and the worker decodes it exactly like an OTLP/JSON HTTP POST.
+   * The publish's resourceMetrics entry, serialized once: it is queued
+   * with its project's other publishes of the moment, as one OTLP/JSON
+   * metrics job the worker decodes exactly like an HTTP POST of it
+   * (MqttMetricsBatcher, #12280).
    */
-  const req: Partial<TelemetryRequest> = {
-    body: body,
-    headers: {},
-    projectId: projectId,
-    productType: ProductType.Metrics,
-    path: "/mqtt/v1/metrics",
-    url: "/mqtt/v1/metrics",
-  };
+  const resourceMetricsJson: string = JSON.stringify(
+    buildOtlpResourceMetrics(parsed.payload),
+  );
 
   let outcome: "accepted" | "rejected" | "error" = "error";
   const enqueuePublish: () => Promise<void> = async (): Promise<void> => {
     try {
-      await MetricsQueueService.addMetricIngestJob(req as TelemetryRequest);
+      // Resolves once the job that holds the publish is queued.
+      await MqttMetricsBatcher.add({
+        projectId: projectId,
+        resourceMetricsJson: resourceMetricsJson,
+        packetBytes: payloadBytes,
+      });
       outcome = "accepted";
     } catch (err) {
+      /*
+       * Refused because too many publishes already wait to be queued on
+       * this server: not acknowledged, so the device sends it again.
+       */
+      if (err instanceof MqttBatchFull) {
+        outcome = "rejected";
+        AppMetrics.getIngestRejectedCounter().add(1, {
+          "telemetry.signal": "metrics",
+          "telemetry.surface": TelemetryIngestSurface.Mqtt,
+          reason: "queue_busy",
+        });
+      }
+
       /*
        * Refused while OneUptime catches up (TelemetryIngestShedding): counted
        * against the key the client connected with, as the HTTP and gRPC
@@ -1362,6 +1379,12 @@ export async function shutdownMqttServer(
         })
       : Promise.resolve();
 
+  /*
+   * Queue the publishes that wait to share a job now, while their clients
+   * are still connected to be acknowledged (#12280).
+   */
+  await MqttMetricsBatcher.flushAll();
+
   // Close the Aedes broker (disconnects all registered MQTT sessions).
   const closeBroker: Promise<void> =
     broker && typeof broker.close === "function"
@@ -1381,6 +1404,12 @@ export async function shutdownMqttServer(
       : Promise.resolve();
 
   await closeBroker;
+
+  /*
+   * And any published while the broker closed, before the queue's own
+   * connection is closed after this (ShutdownPriority.DataStores).
+   */
+  await MqttMetricsBatcher.flushAll();
 
   /*
    * Tear down any remaining TCP sockets (e.g. idle/unauthenticated connections

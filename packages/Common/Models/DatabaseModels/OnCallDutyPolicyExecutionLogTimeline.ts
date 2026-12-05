@@ -21,6 +21,7 @@ import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
@@ -59,6 +60,7 @@ import IncidentEpisode from "./IncidentEpisode";
 })
 @CrudApiEndpoint(new Route("/on-call-duty-policy-execution-log-timeline"))
 @OwnedThrough("onCallDutyPolicyId", OnCallDutyPolicy)
+@TimeOrderedIds()
 @Entity({
   name: "OnCallDutyPolicyExecutionLogTimeline",
 })
@@ -74,6 +76,43 @@ import IncidentEpisode from "./IncidentEpisode";
   apiPluralName: "On-Call Duty Execution Log Timeline",
   icon: IconProp.Call,
   tableDescription: "Timeline events for on-call policy execution log.",
+})
+/*
+ * Deleting a team or an on-call schedule clears it from these rows (ON
+ * DELETE SET NULL). Without an index the database reads the whole table to
+ * find them, inside the delete (#12206). Partial, so a row that names
+ * neither costs no entry.
+ */
+@Index(["userBelongsToTeamId"], {
+  where: '"userBelongsToTeamId" IS NOT NULL',
+})
+@Index(["onCallDutyScheduleId"], {
+  where: '"onCallDutyScheduleId" IS NOT NULL',
+})
+/*
+ * A row names the record that paged, and holds NULL in each other key.
+ * Every read by one of these keys asks for a value - the database's own
+ * when the record a key names is deleted, the logs of one record - never
+ * NULL. So each index holds only the rows that set its key (WHERE ... IS
+ * NOT NULL), and a row costs an entry in the indexes of the keys it sets
+ * alone, where it cost one in each (#12207).
+ *
+ * No index of their own, either, for:
+ *   - "projectId": ("projectId", "createdAt") leads with it;
+ *   - "onCallDutyPolicyExecutionLogId": ("onCallDutyPolicyExecutionLogId",
+ *     "createdAt") leads with it.
+ */
+@Index(["triggeredByIncidentId"], {
+  where: '"triggeredByIncidentId" IS NOT NULL',
+})
+@Index(["triggeredByAlertId"], {
+  where: '"triggeredByAlertId" IS NOT NULL',
+})
+@Index(["triggeredByAlertEpisodeId"], {
+  where: '"triggeredByAlertEpisodeId" IS NOT NULL',
+})
+@Index(["triggeredByIncidentEpisodeId"], {
+  where: '"triggeredByIncidentEpisodeId" IS NOT NULL',
 })
 export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
   @ColumnAccessControl({
@@ -125,7 +164,6 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -253,7 +291,6 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -317,7 +354,6 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -382,7 +418,6 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -448,7 +483,6 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -515,7 +549,6 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -1059,8 +1092,7 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -1178,8 +1210,7 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
        * On-call history: deleting this person's account keeps this row
        * and clears the reference (issue #9036).
        */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "overridedByUserId" })

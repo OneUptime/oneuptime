@@ -44,6 +44,13 @@ export const UNSAID_PURPOSE_MESSAGE: string =
 
 const INVALID_TOKEN_MESSAGE: string = "AccessToken is invalid or expired";
 
+/*
+ * A token OneUptime signed, sent for a use it was not signed for (isFor):
+ * refused as one that does not verify, and logged as a client's refusal
+ * (JSONWebToken.logRefusal).
+ */
+class TokenForAnotherUseException extends BadDataException {}
+
 export interface DecodeOptions {
   /*
    * Takes a token that has expired, its signature and what it is for
@@ -111,6 +118,30 @@ export interface FormPrivateUserSessionClaims {
 }
 
 class JSONWebToken {
+  /*
+   * When each token that decode answered expires, kept by the object decode
+   * returned and read from the claims whose signature decode checked. It is
+   * kept outside the object, so what decode returns stays as it was. Only
+   * getExpiresAtMs reads it.
+   */
+  private static readonly expiryOfDecoded: WeakMap<JSONWebTokenData, number> =
+    new WeakMap<JSONWebTokenData, number>();
+
+  /*
+   * When the token that `decoded` came from expires, in ms: its `exp` claim,
+   * as decode read it after checking the signature. undefined if the token
+   * has no expiry, or if decode did not return `decoded`.
+   *
+   * This is for a caller that keeps what decode returned while it answers
+   * one request (UserMiddleware's SSO sign-ins, #12171). Such a caller must
+   * stop trusting the claims the moment the token expires, just as decode
+   * would refuse it then. jsonwebtoken refuses a token once the current
+   * second reaches `exp`, which is never before this moment.
+   */
+  public static getExpiresAtMs(decoded: JSONWebTokenData): number | undefined {
+    return JSONWebToken.expiryOfDecoded.get(decoded);
+  }
+
   /*
    * A dashboard session's access token, the only token the API takes as a
    * session (JsonWebTokenPurpose.UserSession). It names the UserSession it
@@ -489,8 +520,10 @@ class JSONWebToken {
    *
    * This says nothing about what the token is for. A token that names a
    * person is read with decode, which asks.
+   *
+   * No span of its own (#12167): every decode runs it inside decode's span,
+   * and a failure is recorded there, once.
    */
-  @CaptureSpan()
   public static decodeJsonPayload(
     token: string,
     options?: DecodeOptions,
@@ -729,53 +762,82 @@ class JSONWebToken {
           ? issuedAtInSeconds * 1000
           : undefined;
 
-      if (purpose === JsonWebTokenPurpose.StatusPageSession) {
-        return {
-          userId: new ObjectID(decoded["userId"] as string),
-          email: new Email(decoded["email"] as string),
-          statusPageId: new ObjectID(decoded["statusPageId"] as string),
-          isMasterAdmin: false,
-          name: new Name("User"),
-          isGlobalLogin: Boolean(decoded["isGlobalLogin"]),
-          sessionId: decoded["sessionId"]
-            ? new ObjectID(decoded["sessionId"] as string)
-            : undefined,
-          issuedAtMs: issuedAtMs,
-        };
+      const read: JSONWebTokenData = JSONWebToken.readTokenData(
+        decoded,
+        purpose,
+        issuedAtMs,
+      );
+
+      // And when it expires, from the same claims (getExpiresAtMs).
+      const expiresAtInSeconds: unknown = decoded["exp"];
+
+      if (
+        typeof expiresAtInSeconds === "number" &&
+        Number.isFinite(expiresAtInSeconds)
+      ) {
+        JSONWebToken.expiryOfDecoded.set(read, expiresAtInSeconds * 1000);
       }
 
+      return read;
+    } catch (e) {
+      JSONWebToken.logRefusal(e, purpose);
+      throw new BadDataException(INVALID_TOKEN_MESSAGE);
+    }
+  }
+
+  /*
+   * What decode answers for claims whose signature and purpose it has
+   * checked. Called inside decode's try, so a claim that cannot be read
+   * (an address that is not one) is refused as decode refuses a token.
+   */
+  private static readTokenData(
+    decoded: JSONObject,
+    purpose: JsonWebTokenPurpose,
+    issuedAtMs: number | undefined,
+  ): JSONWebTokenData {
+    if (purpose === JsonWebTokenPurpose.StatusPageSession) {
       return {
         userId: new ObjectID(decoded["userId"] as string),
         email: new Email(decoded["email"] as string),
-        name: new Name(decoded["name"] as string),
-        projectId: decoded["projectId"]
-          ? new ObjectID(decoded["projectId"] as string)
-          : undefined,
-        isMasterAdmin: Boolean(decoded["isMasterAdmin"]),
+        statusPageId: new ObjectID(decoded["statusPageId"] as string),
+        isMasterAdmin: false,
+        name: new Name("User"),
         isGlobalLogin: Boolean(decoded["isGlobalLogin"]),
         sessionId: decoded["sessionId"]
           ? new ObjectID(decoded["sessionId"] as string)
           : undefined,
-        ssoProviderId: decoded["ssoProviderId"]
-          ? new ObjectID(decoded["ssoProviderId"] as string)
-          : undefined,
-        ssoProviderType: decoded["ssoProviderType"]
-          ? (decoded["ssoProviderType"] as SsoProviderType)
-          : undefined,
         issuedAtMs: issuedAtMs,
-        signedInAtMs:
-          purpose === JsonWebTokenPurpose.UserSession
-            ? JSONWebToken.readMsClaim(decoded[SIGNED_IN_AT_CLAIM])
-            : undefined,
-        lastActiveAtMs:
-          purpose === JsonWebTokenPurpose.UserSession
-            ? JSONWebToken.readMsClaim(decoded[LAST_ACTIVE_AT_CLAIM])
-            : undefined,
       };
-    } catch (e) {
-      logger.error(e);
-      throw new BadDataException(INVALID_TOKEN_MESSAGE);
     }
+
+    return {
+      userId: new ObjectID(decoded["userId"] as string),
+      email: new Email(decoded["email"] as string),
+      name: new Name(decoded["name"] as string),
+      projectId: decoded["projectId"]
+        ? new ObjectID(decoded["projectId"] as string)
+        : undefined,
+      isMasterAdmin: Boolean(decoded["isMasterAdmin"]),
+      isGlobalLogin: Boolean(decoded["isGlobalLogin"]),
+      sessionId: decoded["sessionId"]
+        ? new ObjectID(decoded["sessionId"] as string)
+        : undefined,
+      ssoProviderId: decoded["ssoProviderId"]
+        ? new ObjectID(decoded["ssoProviderId"] as string)
+        : undefined,
+      ssoProviderType: decoded["ssoProviderType"]
+        ? (decoded["ssoProviderType"] as SsoProviderType)
+        : undefined,
+      issuedAtMs: issuedAtMs,
+      signedInAtMs:
+        purpose === JsonWebTokenPurpose.UserSession
+          ? JSONWebToken.readMsClaim(decoded[SIGNED_IN_AT_CLAIM])
+          : undefined,
+      lastActiveAtMs:
+        purpose === JsonWebTokenPurpose.UserSession
+          ? JSONWebToken.readMsClaim(decoded[LAST_ACTIVE_AT_CLAIM])
+          : undefined,
+    };
   }
 
   /*
@@ -800,7 +862,7 @@ class JSONWebToken {
         sessionId: new ObjectID(decoded["sessionId"] as string),
       };
     } catch (e) {
-      logger.error(e);
+      JSONWebToken.logRefusal(e, JsonWebTokenPurpose.UserSessionSignOut);
       throw new BadDataException(INVALID_TOKEN_MESSAGE);
     }
   }
@@ -831,7 +893,7 @@ class JSONWebToken {
         sessionId: new ObjectID(decoded["sessionId"] as string),
       };
     } catch (e) {
-      logger.error(e);
+      JSONWebToken.logRefusal(e, JsonWebTokenPurpose.StatusPageSessionSignOut);
       throw new BadDataException(INVALID_TOKEN_MESSAGE);
     }
   }
@@ -858,7 +920,10 @@ class JSONWebToken {
         ),
       );
     } catch (e) {
-      logger.error(e);
+      JSONWebToken.logRefusal(
+        e,
+        JsonWebTokenPurpose.DashboardPrivateUserSession,
+      );
       throw new BadDataException(INVALID_TOKEN_MESSAGE);
     }
   }
@@ -883,7 +948,10 @@ class JSONWebToken {
         ),
       );
     } catch (e) {
-      logger.error(e);
+      JSONWebToken.logRefusal(
+        e,
+        JsonWebTokenPurpose.DashboardPrivateUserSessionSignOut,
+      );
       throw new BadDataException(INVALID_TOKEN_MESSAGE);
     }
   }
@@ -920,7 +988,7 @@ class JSONWebToken {
         ),
       );
     } catch (e) {
-      logger.error(e);
+      JSONWebToken.logRefusal(e, JsonWebTokenPurpose.FormPrivateUserSession);
       throw new BadDataException(INVALID_TOKEN_MESSAGE);
     }
   }
@@ -945,7 +1013,10 @@ class JSONWebToken {
         ),
       );
     } catch (e) {
-      logger.error(e);
+      JSONWebToken.logRefusal(
+        e,
+        JsonWebTokenPurpose.FormPrivateUserSessionSignOut,
+      );
       throw new BadDataException(INVALID_TOKEN_MESSAGE);
     }
   }
@@ -973,12 +1044,41 @@ class JSONWebToken {
     const decoded: JSONObject = JSONWebToken.decodeJsonPayload(token, options);
 
     if (!JSONWebToken.isFor(decoded, purpose)) {
-      throw new BadDataException(
+      throw new TokenForAnotherUseException(
         `The token is not one OneUptime signed for this use (${purpose}).`,
       );
     }
 
     return decoded;
+  }
+
+  /*
+   * Why a token was refused, logged once (#12175). A token a client sent
+   * that has expired, is not valid yet, does not verify - another key, a
+   * forgery, a value cut short, no token at all - or was signed for
+   * another use is the client's: an access token lives 15 minutes, and
+   * the mobile app, a page or a realtime join sends it on until it is
+   * renewed. The 401 that answers it is how the client knows, and that
+   * answer is counted by route (ClientRefusalLog). So it is logged at
+   * debug, with its reason and without a stack: as an error, each one was
+   * counted as a fault of OneUptime's own (jsonwebtoken's errors declare
+   * no class) and, with log export on, could become an Issue. Anything
+   * else - a claim of a token OneUptime signed that cannot be read - is
+   * OneUptime's own fault, and is logged as an error.
+   */
+  private static logRefusal(
+    error: unknown,
+    purpose: JsonWebTokenPurpose,
+  ): void {
+    if (
+      error instanceof jwt.JsonWebTokenError ||
+      error instanceof TokenForAnotherUseException
+    ) {
+      logger.debug(`A token for ${purpose} was refused: ${error.message}`);
+      return;
+    }
+
+    logger.error(error);
   }
 
   private static isId(value: unknown): boolean {

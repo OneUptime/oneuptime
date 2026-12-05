@@ -15,8 +15,8 @@
  *   try to join against a table that does not exist for seven of the eight
  *   resource kinds
  * - a Permission enum member with no entry in the permission-description
- *   table throws BadDataException from PermissionHelper.getDescription, which
- *   is only ever called when someone opens Project Settings > Teams
+ *   table throws BadDataException from PermissionDescriptions.getDescription,
+ *   which is only ever called when someone opens Project Settings > Teams
  *
  * None of these are caught by tsc, and none are caught by any test that
  * exercises the service. So they are pinned here.
@@ -27,10 +27,11 @@ import RecommendationDismissal from "../../Models/DatabaseModels/RecommendationD
 import Columns from "../../Types/Database/Columns";
 import { TableColumnMetadata } from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../Types/Permission";
+import Permission from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../Types/PermissionDescriptions";
 import RecommendationType from "../../Types/Recommendation/RecommendationType";
 import { describe, expect, test } from "@jest/globals";
 import { getMetadataArgsStorage } from "typeorm";
@@ -58,9 +59,11 @@ function relationArgs(propertyName: string): RelationMetadataArgs | undefined {
   );
 }
 
-function permissionProps(permission: Permission): PermissionProps | undefined {
-  return PermissionHelper.getAllPermissionProps().find(
-    (props: PermissionProps) => {
+function permissionProps(
+  permission: Permission,
+): DescribedPermissionProps | undefined {
+  return PermissionDescriptions.getAllPermissionProps().find(
+    (props: DescribedPermissionProps) => {
       return props.permission === permission;
     },
   );
@@ -197,21 +200,22 @@ describe("RecommendationDismissal.resourceId is a polymorphic pointer", () => {
 describe("RecommendationDismissal permissions", () => {
   test("every granular permission has a description entry", () => {
     /*
-     * PermissionHelper.getDescription throws BadDataException for a permission
-     * that is missing from getAllPermissionProps. Project Settings > Teams
+     * PermissionDescriptions.getDescription throws BadDataException for a
+     * permission that is missing from getAllPermissionProps. Project Settings > Teams
      * calls it for every permission it renders, so one missing entry does not
      * hide a checkbox — it breaks the whole permissions screen, and only for
      * whoever opens it after the model ships.
      */
     for (const permission of RECOMMENDATION_DISMISSAL_PERMISSIONS) {
-      const props: PermissionProps | undefined = permissionProps(permission);
+      const props: DescribedPermissionProps | undefined =
+        permissionProps(permission);
 
       expect(props).toBeDefined();
       expect(props?.title.length).toBeGreaterThan(0);
       expect(props?.description.length).toBeGreaterThan(0);
 
       expect(() => {
-        return PermissionHelper.getDescription(permission);
+        return PermissionDescriptions.getDescription(permission);
       }).not.toThrow();
       expect(() => {
         return PermissionHelper.getTitle(permission);

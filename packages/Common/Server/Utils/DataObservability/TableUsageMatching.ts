@@ -118,6 +118,172 @@ function normalizeName(value: string): string {
   return value.trim().toLowerCase();
 }
 
+/*
+ * INDEXES OF A CATALOG'S LISTS (#12282).
+ *
+ * A catalog is matched against many times over - each dataset of an
+ * OpenLineage event, each table of a dbt manifest, each span row of a
+ * discovery - and each match used to read every table of the project,
+ * trimming and lowering the name of each in the store, and every store: a
+ * 2,000-model dbt project against 20,000 tables was 40 million steps on the
+ * event loop. Each list is now indexed the way it is matched: the tables
+ * by store and by name, the stores by kind and by database. An index is
+ * built the first time its list is matched against, and kept with the list
+ * (a WeakMap: let go with it). A list is never changed once read
+ * (ProjectCatalog); one whose length changed all the same is indexed again.
+ */
+export interface UsageAssetIndex {
+  // A store's tables by name, trimmed and in lower case, in the list's order, by the store's id.
+  byStoreAndName: Map<string, Map<string, Array<UsageAsset>>>;
+  /*
+   * Each table's place in the list, by its id - the first, for an id listed
+   * twice: built when first asked for (getUsageAssetPositions).
+   */
+  positionById: Map<string, number> | null;
+  // How long the list was.
+  length: number;
+}
+
+const USAGE_ASSET_INDEXES: WeakMap<
+  ReadonlyArray<UsageAsset>,
+  UsageAssetIndex
+> = new WeakMap();
+
+export function getUsageAssetIndex(
+  assets: ReadonlyArray<UsageAsset>,
+): UsageAssetIndex {
+  const known: UsageAssetIndex | undefined = USAGE_ASSET_INDEXES.get(assets);
+
+  if (known && known.length === assets.length) {
+    return known;
+  }
+
+  const index: UsageAssetIndex = {
+    byStoreAndName: new Map(),
+    positionById: null,
+    length: assets.length,
+  };
+
+  for (const asset of assets) {
+    let byName: Map<string, Array<UsageAsset>> | undefined =
+      index.byStoreAndName.get(asset.dataStoreId);
+
+    if (!byName) {
+      byName = new Map();
+      index.byStoreAndName.set(asset.dataStoreId, byName);
+    }
+
+    // A table with no name is never one a collection names.
+    const name: string = normalizeName(asset.name || "");
+    const named: Array<UsageAsset> | undefined = byName.get(name);
+
+    if (named) {
+      named.push(asset);
+    } else {
+      byName.set(name, [asset]);
+    }
+  }
+
+  USAGE_ASSET_INDEXES.set(assets, index);
+
+  return index;
+}
+
+// Each table's place in the list, by its id: what a producer that names tables by id is matched by.
+export function getUsageAssetPositions(
+  assets: ReadonlyArray<UsageAsset>,
+): Map<string, number> {
+  const index: UsageAssetIndex = getUsageAssetIndex(assets);
+
+  if (!index.positionById) {
+    const positionById: Map<string, number> = new Map();
+
+    assets.forEach((asset: UsageAsset, position: number): void => {
+      if (!positionById.has(asset.dataAssetId)) {
+        positionById.set(asset.dataAssetId, position);
+      }
+    });
+
+    index.positionById = positionById;
+  }
+
+  return index.positionById;
+}
+
+// The stores of one kind, as findUsageStore reads them.
+interface UsageStoresOfKind {
+  // In the list's order.
+  stores: Array<UsageStore>;
+  // By the name of the database each reads, trimmed and in lower case.
+  byDatabase: Map<string, Array<UsageStore>>;
+  // Those that name no database: a server-wide MongoDB, MySQL or ClickHouse store.
+  namingNoDatabase: Array<UsageStore>;
+}
+
+interface UsageStoreIndex {
+  byKind: Map<DataStoreKind, UsageStoresOfKind>;
+  // How long the list was.
+  length: number;
+}
+
+const USAGE_STORE_INDEXES: WeakMap<
+  ReadonlyArray<UsageStore>,
+  UsageStoreIndex
+> = new WeakMap();
+
+function getUsageStoreIndex(
+  stores: ReadonlyArray<UsageStore>,
+): UsageStoreIndex {
+  const known: UsageStoreIndex | undefined = USAGE_STORE_INDEXES.get(stores);
+
+  if (known && known.length === stores.length) {
+    return known;
+  }
+
+  const index: UsageStoreIndex = { byKind: new Map(), length: stores.length };
+
+  for (const store of stores) {
+    let ofKind: UsageStoresOfKind | undefined = index.byKind.get(store.kind);
+
+    if (!ofKind) {
+      ofKind = { stores: [], byDatabase: new Map(), namingNoDatabase: [] };
+      index.byKind.set(store.kind, ofKind);
+    }
+
+    ofKind.stores.push(store);
+
+    if (store.databaseName === null) {
+      ofKind.namingNoDatabase.push(store);
+    } else if (typeof store.databaseName === "string") {
+      const database: string = normalizeName(store.databaseName);
+      const named: Array<UsageStore> | undefined =
+        ofKind.byDatabase.get(database);
+
+      if (named) {
+        named.push(store);
+      } else {
+        ofKind.byDatabase.set(database, [store]);
+      }
+    }
+  }
+
+  USAGE_STORE_INDEXES.set(stores, index);
+
+  return index;
+}
+
+/*
+ * Indexes a catalog's lists as it is read (OpenLineageIngest.readCatalog),
+ * once: its first match then costs no more than any other.
+ */
+export function indexUsageLists(data: {
+  stores: ReadonlyArray<UsageStore>;
+  assets: ReadonlyArray<UsageAsset>;
+}): void {
+  getUsageStoreIndex(data.stores);
+  getUsageAssetIndex(data.assets);
+}
+
 export function getStoreKindOfDbSystem(value: unknown): DataStoreKind | null {
   if (typeof value !== "string" || !value.trim()) {
     return null;
@@ -232,23 +398,28 @@ export function findUsageStore(data: {
     return null;
   }
 
-  const ofKind: Array<UsageStore> = data.stores.filter((store: UsageStore) => {
-    return store.kind === kind;
-  });
+  const ofKind: UsageStoresOfKind | undefined = getUsageStoreIndex(
+    data.stores,
+  ).byKind.get(kind);
+
+  if (!ofKind) {
+    return null;
+  }
+
   const database: string | null = readNamespaceDatabase(data.row.dbNamespace);
 
   if (!database) {
-    return ofKind.length === 1 ? ofKind[0]! : null;
+    return ofKind.stores.length === 1 ? ofKind.stores[0]! : null;
   }
 
-  const named: Array<UsageStore> = ofKind.filter((store: UsageStore) => {
-    // A MongoDB, MySQL or ClickHouse store that names no database reads every accessible one.
-    if (store.databaseName === null) {
-      return SERVER_WIDE_STORE_KINDS.includes(kind);
-    }
-
-    return normalizeName(store.databaseName) === database;
-  });
+  const ofDatabase: Array<UsageStore> = ofKind.byDatabase.get(database) || [];
+  // A MongoDB, MySQL or ClickHouse store that names no database reads every accessible one.
+  const serverWide: Array<UsageStore> = SERVER_WIDE_STORE_KINDS.includes(kind)
+    ? ofKind.namingNoDatabase
+    : [];
+  // Which one it is, when it is one, does not depend on their order.
+  const named: Array<UsageStore> =
+    serverWide.length === 0 ? ofDatabase : [...ofDatabase, ...serverWide];
 
   if (named.length <= 1) {
     return named[0] || null;
@@ -273,14 +444,10 @@ export function findUsageAsset(data: {
   collection: CollectionName;
   assets: ReadonlyArray<UsageAsset>;
 }): UsageAsset | null {
-  const sameName: Array<UsageAsset> = data.assets.filter(
-    (asset: UsageAsset) => {
-      return (
-        asset.dataStoreId === data.store.dataStoreId &&
-        normalizeName(asset.name) === data.collection.table
-      );
-    },
-  );
+  const sameName: ReadonlyArray<UsageAsset> =
+    getUsageAssetIndex(data.assets)
+      .byStoreAndName.get(data.store.dataStoreId)
+      ?.get(data.collection.table) || [];
 
   if (data.collection.schema) {
     return (

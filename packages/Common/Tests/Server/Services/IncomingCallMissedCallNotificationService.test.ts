@@ -5,6 +5,7 @@ import IncomingCallMissedCallNotificationService from "../../../Server/Services/
 import IncomingCallPolicyService from "../../../Server/Services/IncomingCallPolicyService";
 import ProjectService from "../../../Server/Services/ProjectService";
 import UserNotificationSettingService from "../../../Server/Services/UserNotificationSettingService";
+import PassesSeen, { idsAsSeen } from "../TestingUtils/PassesSeen";
 import logger from "../../../Server/Utils/Logger";
 import MissedCallNotification from "../../../Server/Utils/IncomingCall/MissedCallNotification";
 import URL from "../../../Types/API/URL";
@@ -290,6 +291,49 @@ describe("IncomingCallMissedCallNotificationService", () => {
           incomingCallLogId: CALL_LOG_ID.toString(),
         }),
       );
+    });
+
+    /*
+     * #12603: in one pass that names them all, so what each one's
+     * notification reads of them is read once for all of them.
+     */
+    function seeAll(): PassesSeen {
+      const seen: PassesSeen = new PassesSeen();
+
+      ensureSetting.mockImplementation(
+        async (data: { userId: ObjectID }): Promise<void> => {
+          await seen.see("seed", data.userId);
+        },
+      );
+      sendUserNotification.mockImplementation(
+        async (data: { userId: ObjectID }): Promise<void> => {
+          await seen.see("send", data.userId);
+        },
+      );
+
+      return seen;
+    }
+
+    test("every owner is seeded and told in one pass that names them all", async () => {
+      const seen: PassesSeen = seeAll();
+
+      await notify();
+
+      expect(seen.people("seed")).toEqual(idsAsSeen([ALICE, BOB]));
+      expect(seen.people("send")).toEqual(idsAsSeen([ALICE, BOB]));
+      expect(seen.isOnePassNamingEveryone()).toBe(true);
+      expect(seen.namedBy(1)).toEqual(idsAsSeen([ALICE, BOB]));
+    });
+
+    test("a recipient without an id is nobody the pass names", async () => {
+      findOwners.mockResolvedValue([new User(), makeUser(BOB)]);
+      const seen: PassesSeen = seeAll();
+
+      await notify();
+
+      expect(seen.people("send")).toEqual(idsAsSeen([BOB]));
+      expect(seen.isOnePassNamingEveryone()).toBe(true);
+      expect(seen.namedBy(1)).toEqual(idsAsSeen([BOB]));
     });
 
     test("a recipient without an id is skipped", async () => {

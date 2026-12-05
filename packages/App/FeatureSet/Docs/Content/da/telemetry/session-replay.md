@@ -77,7 +77,7 @@ Sæt tagget på hver side med din nøgle og din applikations identifikator:
 Åbn en af dine sider, og klik rundt i nogle sekunder. Inden for cirka et minut vises sessionen på applikationens side **Sessionsafspilning**, markeret som **Optager nu**. Gør den ikke det, siger applikationens side **Sundhed** hvorfor: se [Optagelsesstatus](#optagelsesstatus).
 :::
 
-Scriptet på `/v1/recorder.js` er en lille loader. Den tjekker Do Not Track, henter din applikations politik og indlæser først derefter `/latest/recorder.js`. Politikken og optageren leveres med `no-store`, så en ændring i en af dem når den næste sideindlæsning uden at vente på, at en browsercache udløber.
+Scriptet på `/v1/recorder.js` er en lille loader. Den tjekker Do Not Track, henter din applikations politik og indlæser først derefter den version af optageren, som politikken angiver; hver version har sin egen adresse, som browseren gemmer. Når din side ikke angiver sin besøgende (ingen `data-oneuptime-user-ref` eller `userRef`), gemmer browseren også politikken i op til et minut, så en ændring i den når nye sideindlæsninger inden for to minutter. En side, der angiver sin besøgende, henter politikken ved hver indlæsning, og en side, der allerede optager, beholder den politik, den startede med.
 
 ### Script-taggets attributter
 

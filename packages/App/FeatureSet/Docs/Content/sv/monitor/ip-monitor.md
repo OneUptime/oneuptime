@@ -11,7 +11,7 @@ En IP-monitor kontrollerar att en IPv4- eller IPv6-adress svarar på ping (ICMP-
 
 ## Så fungerar det
 
-En IP-monitor kör samma kontroll som en [ping-monitor](/docs/monitor/ping-monitor). Vid varje kontroll skickar en sond fem ekobegäranden till adressen. Om minst ett svar kommer tillbaka är adressen online, och sonden registrerar den genomsnittliga tur och retur-tiden som svarstid, tillsammans med paketförlusten, jittret och det snabbaste och långsammaste svaret. Om inget svar kommer tillbaka försöker sonden igen, upp till det antal återförsök du tillåter. Sedan kör OneUptime resultatet genom monitorns kriterier.
+En IP-monitor kör samma kontroll som en [ping-monitor](/docs/monitor/ping-monitor). Vid varje kontroll skickar en sond fem ekobegäranden till adressen, med en femtedels sekund mellan dem. Om minst ett svar kommer tillbaka är adressen online, och sonden registrerar den genomsnittliga tur och retur-tiden som svarstid, tillsammans med paketförlusten, jittret och det snabbaste och långsammaste svaret. Om inget svar kommer tillbaka försöker sonden igen, upp till det antal återförsök du tillåter. Sedan kör OneUptime resultatet genom monitorns kriterier.
 
 ```mermaid title="En kontroll av en IP-adress"
 flowchart TB
@@ -75,7 +75,7 @@ Behåll eller ändra **Sonder** och **Övervakningsintervall** (det börjar på 
 | Fält | Standard | Vad du anger |
 | --- | --- | --- |
 | **IP-adress** | Ingen | En IPv4-adress, som `192.168.1.1`, eller en IPv6-adress, som `2001:db8::1`. Hakparenteser runt en IPv6-adress tas bort. |
-| **Begärandetimeout (sekunder)** (under **Fler fält**) | `60` | Hur länge det väntas på ett svar vid varje försök. Maxvärdet är 60 sekunder. |
+| **Begärandetimeout (sekunder)** (under **Fler fält**) | `5` | Hur länge det väntas på ett svar vid varje försök, efter dess sista ekobegäran. Maxvärdet är 60 sekunder. |
 | **Återförsök vid misslyckande** (under **Fler fält**) | Sondens standard, oftast `3` | Hur många gånger ett misslyckat försök görs om. Maxvärdet är 3. |
 
 **Återförsök vid misslyckande** räknar återförsök _efter_ det första försöket, så `0` kör kontrollen en gång och `2` upp till tre gånger. Lämnas fältet tomt används sondens standard: 3, om inte sondens `PROBE_MONITOR_RETRY_LIMIT` säger något annat. Varje fel görs om, tidsgränser inräknade, med en paus på en sekund mellan försöken. En lyckad kontroll vars svar tog längre än 10 sekunder kontrolleras också igen.

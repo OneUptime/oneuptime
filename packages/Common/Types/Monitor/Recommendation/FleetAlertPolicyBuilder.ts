@@ -15,12 +15,16 @@ import { JSONObject } from "../../JSON";
 import MetricQueryConfigData from "../../Metrics/MetricQueryConfigData";
 import MetricsViewConfig from "../../Metrics/MetricsViewConfig";
 import ObjectID from "../../ObjectID";
+import type { CloudAlertTemplate } from "../CloudAlertTemplates";
+// Each type's scope attribute, without that type's templates (#12734).
 import {
-  CloudAlertTemplate,
-  getAllCloudAlertTemplates,
-} from "../CloudAlertTemplates";
-import { DATABASE_SERVER_ID_SCOPE_ATTRIBUTE } from "../DatabaseAlertTemplates";
-import { KUBERNETES_CLUSTER_NAME_LOG_ATTRIBUTE } from "../KubernetesEventAlertTemplates";
+  DATABASE_SERVER_ID_SCOPE_ATTRIBUTE,
+  KUBERNETES_CLUSTER_NAME_LOG_ATTRIBUTE,
+  OPENSTACK_CLOUD_LOG_ATTRIBUTE,
+  PROXMOX_CLUSTER_NAME_LOG_ATTRIBUTE,
+  STORAGE_ARRAY_NAME_LOG_ATTRIBUTE,
+  XCP_NG_POOL_ID_LOG_ATTRIBUTE,
+} from "../AlertScopeAttributes";
 import MonitorCriteriaInstance from "../MonitorCriteriaInstance";
 import MonitorStep from "../MonitorStep";
 import MonitorSteps from "../MonitorSteps";
@@ -30,11 +34,6 @@ import {
   InfraFleetStepMeta,
   isFleetScopedInfrastructureStepData,
 } from "../FleetMonitorScope";
-import { OPENSTACK_CLOUD_LOG_ATTRIBUTE } from "../../../Utils/OpenStack/OpenStackLogs";
-import { PROXMOX_CLUSTER_NAME_LOG_ATTRIBUTE } from "../ProxmoxNotificationAlertTemplates";
-import { STORAGE_ARRAY_NAME_LOG_ATTRIBUTE } from "../StorageArrayLogAlertTemplates";
-import { XCP_NG_POOL_ID_LOG_ATTRIBUTE } from "../XcpNgEventAlertTemplates";
-import MonitorRecommendationCatalog from "./MonitorRecommendationCatalog";
 import MonitorRecommendationCreateUtil, {
   MonitorRecommendationCreatePlanItem,
 } from "./MonitorRecommendationCreateUtil";
@@ -663,29 +662,40 @@ export default class FleetAlertPolicyBuilder {
   }
 
   /*
+   * The cloud provider a CloudResource context names, as the cloud baselines
+   * are keyed (getCloudFleetBaselineRecommendations), or undefined for none.
+   */
+  public static getBaselineCloudProvider(
+    context?: MonitorRecommendationContext | undefined,
+  ): CloudProvider | undefined {
+    const provider: CloudProvider | undefined = (context?.cloudProvider || "")
+      .trim()
+      .toLowerCase() as CloudProvider | undefined;
+
+    return provider || undefined;
+  }
+
+  /*
    * Curated baseline recommendations for 1-click enablement during connect
-   * flows and on product list pages.
+   * flows and on product list pages, chosen from what the catalog offers a
+   * resource of the type in this context (`catalogRecommendations`): what
+   * MonitorRecommendationCatalog.getRecommendations(resourceType, context)
+   * answers.
    *
    * For StorageArray (whose templates depend on vendor platform) or
-   * DatabaseServer (whose templates depend on engine), pass `context` to get
-   * that platform/engine's baseline rules. For CloudResource, use
-   * `getCloudFleetBaselineRecommendations`.
+   * DatabaseServer (whose templates depend on engine), the context gives
+   * that platform/engine's baseline rules. CloudResource's are
+   * getCloudFleetBaselineRecommendations'.
+   *
+   * The builder takes the catalog's answer rather than asking the catalog,
+   * which imports every type's alert templates (#12734):
+   * FleetBaselineRecommendations asks the whole catalog, and
+   * FleetBaselineRecommendationsLoader loads one type's module.
    */
-  public static getBaselineRecommendations(data: {
+  public static selectBaselineRecommendations(data: {
     resourceType: MonitorRecommendationResourceType;
-    context?: MonitorRecommendationContext | undefined;
+    catalogRecommendations: Array<MonitorRecommendation>;
   }): Array<MonitorRecommendation> {
-    if (data.resourceType === MonitorRecommendationResourceType.CloudResource) {
-      const provider: CloudProvider | undefined = (
-        data.context?.cloudProvider || ""
-      )
-        .trim()
-        .toLowerCase() as CloudProvider | undefined;
-      return this.getCloudFleetBaselineRecommendations({
-        provider: provider || undefined,
-      });
-    }
-
     const scope: FleetScopeDefinition | undefined =
       this.getFleetScopeDefinition(data.resourceType);
     if (!scope) {
@@ -693,10 +703,7 @@ export default class FleetAlertPolicyBuilder {
     }
 
     const catalogRecommendations: Array<MonitorRecommendation> =
-      MonitorRecommendationCatalog.getRecommendations(
-        data.resourceType,
-        data.context,
-      );
+      data.catalogRecommendations;
 
     if (scope.baselineTemplateIds.length === 0) {
       /*
@@ -728,14 +735,18 @@ export default class FleetAlertPolicyBuilder {
 
   /*
    * Build fleet-scoped Cloud baseline recommendations for a specific provider
-   * (AWS, Azure, GCP) or across all providers when `provider` is omitted.
+   * (AWS, Azure, GCP) or across all providers when `provider` is omitted,
+   * from the cloud templates (`cloudTemplates`: CloudAlertTemplates'
+   * getAllCloudAlertTemplates(), handed in so the builder imports no
+   * templates, #12734).
    */
-  public static getCloudFleetBaselineRecommendations(data?: {
+  public static getCloudFleetBaselineRecommendations(data: {
+    cloudTemplates: Array<CloudAlertTemplate>;
     provider?: CloudProvider | undefined;
     cloudAccountId?: string | undefined;
   }): Array<MonitorRecommendation> {
     const allTemplates: Map<string, CloudAlertTemplate> = new Map(
-      getAllCloudAlertTemplates().map(
+      data.cloudTemplates.map(
         (template: CloudAlertTemplate): [string, CloudAlertTemplate] => {
           return [template.id, template];
         },
@@ -745,7 +756,7 @@ export default class FleetAlertPolicyBuilder {
     const specs: Array<CloudFleetBaselineSpec> =
       CLOUD_FLEET_BASELINE_SPECS.filter(
         (spec: CloudFleetBaselineSpec): boolean => {
-          return !data?.provider || spec.provider === data.provider;
+          return !data.provider || spec.provider === data.provider;
         },
       );
 
@@ -765,7 +776,7 @@ export default class FleetAlertPolicyBuilder {
           fleetLabel: spec.resourceGroupLabel,
           fleetFilterAttributes: {
             ...spec.fleetFilterAttributes,
-            ...(data?.cloudAccountId
+            ...(data.cloudAccountId
               ? { [CLOUD_ACCOUNT_ID_ATTRIBUTE]: data.cloudAccountId }
               : {}),
           },

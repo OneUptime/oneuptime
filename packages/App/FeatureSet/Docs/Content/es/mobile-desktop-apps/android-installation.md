@@ -4,7 +4,7 @@ Instale **OneUptime On-Call** en un teléfono o tableta Android, conéctela a su
 
 :::cards
 - [Instalar la aplicación](#instalar-la-aplicación): Desde Google Play, o el APK en un teléfono sin Google Play.
-- [Iniciar sesión](#iniciar-sesión): La dirección de su OneUptime, y después su cuenta.
+- [Iniciar sesión](#iniciar-sesión): OneUptime Cloud o su propio OneUptime, y después su cuenta.
 - [Comprobar que los avisos llegan al teléfono](#comprobar-que-los-avisos-llegan-al-teléfono): Encontrar el teléfono en el panel y probarlo.
 - [Sonar pese al modo silencio](#sonar-pese-al-modo-silencio): Las alertas críticas y el sonido de alarma.
 - [Solución de problemas](#solución-de-problemas): Problemas de inicio de sesión, notificaciones e instalación.
@@ -38,24 +38,25 @@ Un APK no se actualiza solo: instale de vez en cuando el más reciente encima. S
 
 ```mermaid title="Lo que hace la aplicación cuando inicia sesión"
 flowchart TB
-    Address["Usted escribe la dirección<br/>de su OneUptime"]
-    Check["La aplicación<br/>comprueba que su<br/>OneUptime responde"]
-    SignIn["Usted inicia sesión:<br/>contraseña, clave<br/>de acceso o SSO"]
+    Cloud["La aplicación se abre<br/>en el inicio de sesión<br/>de OneUptime Cloud"]
+    Server["Autoalojado: usted<br/>cambia el servidor, y<br/>la aplicación comprueba<br/>que su OneUptime responde"]
+    SignIn["Usted inicia sesión:<br/>contraseña, Google,<br/>Microsoft, clave de<br/>acceso o SSO"]
     Allow["Usted permite<br/>las notificaciones"]
     Register["La aplicación registra el<br/>teléfono en cada uno<br/>de sus proyectos"]
     Rules["Cada proyecto lista<br/>el teléfono, con las<br/>reglas de guardia<br/>predeterminadas"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### Escribir la dirección de su OneUptime
-Abra la aplicación. En **Connect your workspace**, mantenga `https://oneuptime.com` para OneUptime Cloud, o escriba la dirección de su propio OneUptime, y toque **Connect**. La aplicación continúa en cuanto `https://<your-oneuptime>/api/status` responde.
+### Conectarse a su OneUptime
+Abra la aplicación. Se abre en **Welcome back**, la pantalla de inicio de sesión de OneUptime Cloud, `https://oneuptime.com`: en OneUptime Cloud no hay nada que cambiar. En un OneUptime autoalojado, toque **Using self-hosted? Change server** abajo, escriba la dirección de su OneUptime en **Connect your workspace** y toque **Connect**. La aplicación continúa en cuanto `https://<your-oneuptime>/api/status` responde. Después, la pantalla de inicio de sesión muestra su OneUptime en **Connected server**.
 
 ### Iniciar sesión en su cuenta
 Use la forma en que inicia sesión su cuenta:
 
 - Su correo electrónico y su contraseña, y después **Sign In**. **Forgot password?** le envía por correo un enlace para establecer una nueva.
 - **Sign in with SSO**, si su organización usa inicio de sesión único. Elija su proveedor, o escriba su correo de trabajo y toque **Continue**. Se abre un navegador seguro, y vuelve a la aplicación en cuanto ha iniciado sesión.
+- **Continue with Google** o **Sign in with Microsoft**, cuando su OneUptime los ofrece, como hace OneUptime Cloud. Se abre un navegador seguro, y vuelve a la aplicación en cuanto ha iniciado sesión.
 - **Sign in with a passkey**, una vez que haya añadido una en el panel: consulte [Añadir una clave de acceso](/docs/introduction/your-account#añadir-una-llave-de-acceso). Su navegador se abre para confirmarla y después le devuelve a la aplicación.
 
 Con la autenticación en dos factores activada, escriba el código de seis dígitos de su aplicación de autenticación, o uno de sus códigos de respaldo. Una llave de seguridad no se puede usar en la aplicación. Si su administrador exige la autenticación en dos factores y usted aún no la ha configurado, la aplicación configura primero con usted una aplicación de autenticación.

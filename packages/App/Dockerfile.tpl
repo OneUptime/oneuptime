@@ -40,7 +40,9 @@
 # (Scripts/Docker/PruneUnreachablePackages.js) from its entry, from the
 # external calendar's worker thread (which alone requires ical.js), from
 # Data Security's names-and-addresses model's worker thread (which alone
-# requires ONNX Runtime's WebAssembly build), from the
+# requires ONNX Runtime's WebAssembly build), from the OpenAPI spec's
+# worker thread (which builds what GET /api/openapi/spec serves off the
+# event loop, #12168), from the
 # stack-trace support every start command requires first
 # (Common/Server/Utils/TsNode/PrecompiledSourceMaps.js) and, for the
 # Enterprise Edition, from ee/'s entry, which the Enterprise loader requires,
@@ -134,6 +136,14 @@ COPY ./packages/Common /usr/src/Common
 # above so that it replaces any Common/build/mermaid-browser the build
 # context brought along (a build made on a developer's machine).
 RUN node /usr/src/Common/Scripts/build-mermaid-browser.js
+# The shared vendor assets, the brand images and mermaid's build, each script,
+# stylesheet and drawing with the brotli and the gzip the App sends in its
+# place, as it sends the frontends' (Common/UI/esbuild-precompress.js, #12519).
+# --write fails where a folder is not there or holds nothing to compress.
+RUN node /usr/src/Common/UI/esbuild-precompress.js --write \
+    /usr/src/Common/Server/Static/Vendor \
+    /usr/src/Common/Server/Static/Brand \
+    /usr/src/Common/build/mermaid-browser
 
 ENV PRODUCTION=true
 
@@ -217,25 +227,41 @@ ENV GIT_SHA=${GIT_SHA}
 ENV APP_VERSION=${APP_VERSION}
 LABEL org.opencontainers.image.revision="${GIT_SHA}"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
-# Copy app source. --chown sets node (UID 1000) ownership at copy time so we
-# avoid a slow recursive `chown -R` over node_modules; deps stay root-owned and
-# world-readable, which the node user can still read.
+# Copy app source, the frontends' with it. --chown sets node (UID 1000)
+# ownership at copy time so we avoid a slow recursive `chown -R` over
+# node_modules; deps stay root-owned and world-readable, which the node user
+# can still read.
 COPY --chown=1000:1000 ./packages/App /usr/src/app
-# Copy frontend sources
-COPY --chown=1000:1000 ./packages/App/FeatureSet/Accounts /usr/src/app/FeatureSet/Accounts
-COPY --chown=1000:1000 ./packages/App/FeatureSet/Dashboard /usr/src/app/FeatureSet/Dashboard
-COPY --chown=1000:1000 ./packages/App/FeatureSet/AdminDashboard /usr/src/app/FeatureSet/AdminDashboard
-COPY --chown=1000:1000 ./packages/App/FeatureSet/StatusPage /usr/src/app/FeatureSet/StatusPage
-COPY --chown=1000:1000 ./packages/App/FeatureSet/PublicDashboard /usr/src/app/FeatureSet/PublicDashboard
-COPY --chown=1000:1000 ./packages/App/FeatureSet/BrowserRecorder /usr/src/app/FeatureSet/BrowserRecorder
 # Bundle frontend source. There is no ee/ in this stage, so the Dashboard and
 # Admin Dashboard bundle their Community stubs (Common/UI/esbuild-enterprise.js).
 RUN npm run build-frontends:prod
+# Each production build writes, beside every script and stylesheet, the brotli
+# and the gzip the App sends in its place, so the ingress does not compress the
+# same bytes for every visitor (Common/UI/esbuild-precompress.js, #12392).
+# Refuse an image whose build left one out. The browser recorder has a build
+# of its own.
+RUN node /usr/src/Common/UI/esbuild-precompress.js --check \
+    FeatureSet/Accounts/public/dist \
+    FeatureSet/Dashboard/public/dist \
+    FeatureSet/AdminDashboard/public/dist \
+    FeatureSet/StatusPage/public/dist \
+    FeatureSet/PublicDashboard/public/dist
+# The session recorder's scripts, which customers' sites load: its build is
+# its own and writes no encodings, so they are compressed here, once (#12519).
+RUN node /usr/src/Common/UI/esbuild-precompress.js --write \
+    FeatureSet/BrowserRecorder/public/dist
 # The docs' and the API reference's Tailwind stylesheets, so their pages link
 # one file instead of generating their CSS in the browser (Utils/DocsTailwind.ts).
 # Written into FeatureSet/Docs/build and FeatureSet/APIReference/build, which
 # the pruned stages keep (they remove /usr/src/app/build, the type-check's).
 RUN npm run build-docs-css
+# The docs' own files and the two stylesheets just built, compressed once as
+# the vendor assets are, rather than by the ingress for every first visit
+# (#12519).
+RUN node /usr/src/Common/UI/esbuild-precompress.js --write \
+    FeatureSet/Docs/Static \
+    FeatureSet/Docs/build/tailwind \
+    FeatureSet/APIReference/build/tailwind
 # Type-check app server source (not packages/App/Tests, which the pruned stages
 # delete and the Compile workflow type-checks separately via `npm run compile`).
 # The JavaScript the image runs is compiled in the pruned stages below, after
@@ -315,6 +341,10 @@ RUN grep -rqF ONEUPTIME_EE_DASHBOARD_PLUGIN_v1 FeatureSet/Dashboard/public/dist 
     || { echo "The Dashboard bundle does not contain the Enterprise UI: ONEUPTIME_EE_DASHBOARD_PLUGIN_v1 is not in FeatureSet/Dashboard/public/dist." >&2; exit 1; }
 RUN grep -rqF ONEUPTIME_EE_ADMIN_DASHBOARD_PLUGIN_v1 FeatureSet/AdminDashboard/public/dist \
     || { echo "The Admin Dashboard bundle does not contain the Enterprise UI: ONEUPTIME_EE_ADMIN_DASHBOARD_PLUGIN_v1 is not in FeatureSet/AdminDashboard/public/dist." >&2; exit 1; }
+# The two rebuilt bundles, compressed as the Community build's are.
+RUN node /usr/src/Common/UI/esbuild-precompress.js --check \
+    FeatureSet/Dashboard/public/dist \
+    FeatureSet/AdminDashboard/public/dist
 # ee's devDependencies (typescript, jest, ts-jest, @types) were only needed for
 # the type-check above. The Common and App links are dependencies and stay.
 RUN npm --prefix /usr/src/ee prune --omit=dev --ignore-scripts
@@ -356,12 +386,22 @@ EXPOSE 3002
 
 # ---------------------------------------------------------------------------
 # enterprise-pruned: enterprise-build with only what the Enterprise Edition
-# runs. Common is pruned to the packages the App, the external calendar's
-# worker, the stack-trace support and ee/ reach; the App loses its
-# development packages (ts-node and TypeScript with them: the image runs the
-# JavaScript compiled above, and the check after the prune holds it to that),
-# the frontends their installs (their bundles are built), and Common and the
-# App their tests and the type-check's output.
+# runs. Common is pruned to the packages the App, its worker threads (the
+# external calendar's, the names-and-addresses model's, the compatible
+# endpoints' translation threads), the stack-trace support and ee/ reach;
+# the App loses its development packages (ts-node and TypeScript with them:
+# the image runs the JavaScript compiled above, and the check after the
+# prune holds it to that), the frontends their installs (their bundles are
+# built), and Common and the App their tests and the type-check's output.
+#
+# Each frontend keeps only what the App serves of it once it is built: its
+# bundle and static files (public/) and its page (views/index.ejs), the
+# paths FeatureSet/Frontend/Index.ts reads. Its sources, translations and
+# build configuration went into the bundle, and nothing reads them again:
+# 292 MiB of the image, the Dashboard's src/ with its locales nearly all of
+# it (#12137). The browser recorder keeps its bundle and the Manifest the
+# App reads it through; the React Native recorder, which the App never
+# serves, goes whole.
 # ---------------------------------------------------------------------------
 FROM enterprise-build AS enterprise-pruned
 # Compile the App's TypeScript, Common's and ee/'s to JavaScript, each file
@@ -377,21 +417,41 @@ FROM enterprise-build AS enterprise-pruned
 # package.json names by their .ts - and with it the server's packages
 # (TypeORM's Node build), and failed.
 RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common --root /usr/src/ee
+# Build the whole OpenAPI spec that GET /api/openapi/spec serves, once, here,
+# from the JavaScript just compiled. It goes to Common/build/openapi-spec,
+# with a placeholder where each deployment puts its own server URL (#12497,
+# Common/Server/Utils/OpenAPISpecPrebuilt.ts). Without it, every API pod
+# built the spec at every start: 7 to 10 s of a core, in a thread.
+RUN node /usr/src/Common/Server/Utils/OpenAPISpecPrebuild.js
+# Write the names of the schema migrations, in the order they run, from the
+# JavaScript just compiled, to Common/build/schema-migrations (#12145,
+# Common/Server/Infrastructure/Postgres/SchemaMigrationList.ts). A process that
+# never applies them - every one but the migrate job's, where the Helm chart
+# runs one - waits on these names instead of loading over 1,300 migrations.
+RUN node /usr/src/Common/Server/Infrastructure/Postgres/SchemaMigrationNamesPrebuild.js
 COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js
 RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Index.ts \
         --entry /usr/src/app/Migrate.ts \
         --entry /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs \
         --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs \
+        --entry /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationWorker.cjs \
+        --entry /usr/src/app/FeatureSet/Telemetry/Utils/Dsym/DsymUploadWorker.cjs \
+        --entry /usr/src/Common/Server/Utils/OpenAPISpecWorker.cjs \
         --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js \
         --entry /usr/src/ee/Server/Index.ts \
         --entry-loader /usr/src/app/Utils/EnterpriseLoader.ts \
         --entry-loader /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansion.ts \
         --entry-loader /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelThread.ts \
+        --entry-loader /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationPool.ts \
+        --entry-loader /usr/src/app/FeatureSet/Telemetry/Utils/Dsym/DsymUploadThread.ts \
+        --entry-loader /usr/src/Common/Server/Utils/OpenAPISpecThread.ts \
         --package /usr/src/Common \
     && npm prune --omit=dev --offline --no-audit --no-fund \
     && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" \
-    && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests /usr/src/app/FeatureSet/BrowserRecorder/Tests /usr/src/app/FeatureSet/MCP/Tests /usr/src/app/FeatureSet/MobileRecorder/Tests /usr/src/app/FeatureSet/*/node_modules
+    && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests /usr/src/app/FeatureSet/BrowserRecorder/Tests /usr/src/app/FeatureSet/MCP/Tests /usr/src/app/FeatureSet/MobileRecorder /usr/src/app/FeatureSet/*/node_modules \
+    && for frontend in Accounts Dashboard AdminDashboard StatusPage PublicDashboard; do find /usr/src/app/FeatureSet/$frontend -mindepth 1 -maxdepth 1 ! -name public ! -name views -exec rm -rf {} +; done \
+    && find /usr/src/app/FeatureSet/BrowserRecorder -mindepth 1 -maxdepth 1 ! -name public ! -name 'Manifest.*' -exec rm -rf {} +
 
 # ---------------------------------------------------------------------------
 # enterprise: the Enterprise Edition image (--target enterprise).
@@ -459,20 +519,33 @@ FROM community-build AS community-pruned
 # The App's TypeScript and Common's, compiled as the Enterprise Edition's are
 # (see enterprise-pruned).
 RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common
+# The whole OpenAPI spec, built from this edition's JavaScript, as
+# enterprise-pruned builds it.
+RUN node /usr/src/Common/Server/Utils/OpenAPISpecPrebuild.js
+# The schema migrations' names, written as enterprise-pruned writes them.
+RUN node /usr/src/Common/Server/Infrastructure/Postgres/SchemaMigrationNamesPrebuild.js
 COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js
 RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Index.ts \
         --entry /usr/src/app/Migrate.ts \
         --entry /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs \
         --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs \
+        --entry /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationWorker.cjs \
+        --entry /usr/src/app/FeatureSet/Telemetry/Utils/Dsym/DsymUploadWorker.cjs \
+        --entry /usr/src/Common/Server/Utils/OpenAPISpecWorker.cjs \
         --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js \
         --entry-loader /usr/src/app/Utils/EnterpriseLoader.ts \
         --entry-loader /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansion.ts \
         --entry-loader /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelThread.ts \
+        --entry-loader /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationPool.ts \
+        --entry-loader /usr/src/app/FeatureSet/Telemetry/Utils/Dsym/DsymUploadThread.ts \
+        --entry-loader /usr/src/Common/Server/Utils/OpenAPISpecThread.ts \
         --package /usr/src/Common \
     && npm prune --omit=dev --offline --no-audit --no-fund \
     && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" \
-    && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests /usr/src/app/FeatureSet/BrowserRecorder/Tests /usr/src/app/FeatureSet/MCP/Tests /usr/src/app/FeatureSet/MobileRecorder/Tests /usr/src/app/FeatureSet/*/node_modules
+    && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests /usr/src/app/FeatureSet/BrowserRecorder/Tests /usr/src/app/FeatureSet/MCP/Tests /usr/src/app/FeatureSet/MobileRecorder /usr/src/app/FeatureSet/*/node_modules \
+    && for frontend in Accounts Dashboard AdminDashboard StatusPage PublicDashboard; do find /usr/src/app/FeatureSet/$frontend -mindepth 1 -maxdepth 1 ! -name public ! -name views -exec rm -rf {} +; done \
+    && find /usr/src/app/FeatureSet/BrowserRecorder -mindepth 1 -maxdepth 1 ! -name public ! -name 'Manifest.*' -exec rm -rf {} +
 
 # ---------------------------------------------------------------------------
 # community: the Community Edition image (--target community, and the default

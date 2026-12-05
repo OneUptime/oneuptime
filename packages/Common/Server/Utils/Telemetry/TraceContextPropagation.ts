@@ -19,6 +19,8 @@ import {
 } from "../../../Utils/Telemetry/NetworkHost";
 import Telemetry from "../Telemetry";
 import AppMetrics from "./AppMetrics";
+import { isIngestRequestPath } from "../IngestRequestPath";
+import TraceSampling, { withRootSampleRatio } from "./TraceSampling";
 
 /*
  * W3C trace-context propagation across OneUptime's own processes.
@@ -241,10 +243,23 @@ export default class TraceContextPropagation {
       return;
     }
 
-    const parentContext: Context = OpenTelemetryAPI.propagation.extract(
+    let parentContext: Context = OpenTelemetryAPI.propagation.extract(
       OpenTelemetryAPI.context.active(),
       req.headers,
     );
+
+    /*
+     * Telemetry ingest is most of the requests, all alike: a trace one starts
+     * is kept at the ingest ratio (TraceSampling), not the traces ratio. One
+     * that continues a caller's trace is kept as the caller's is.
+     */
+    if (isIngestRequestPath(req.path || "/")) {
+      parentContext = withRootSampleRatio(
+        parentContext,
+        TraceSampling.getIngestTracesSampleRatio(),
+      );
+    }
+
     const host: string | null = normalizeHost(req.hostname);
     const span: Span = TraceContextPropagation.getTracer().startSpan(
       (req.method || "HTTP").toUpperCase(),
@@ -258,6 +273,18 @@ export default class TraceContextPropagation {
       },
       parentContext,
     );
+
+    /*
+     * A request whose trace is not kept still runs inside its span - so all
+     * it does knows not to trace either - but has nothing to name or end.
+     */
+    if (!span.isRecording()) {
+      OpenTelemetryAPI.context.with(
+        OpenTelemetryAPI.trace.setSpan(parentContext, span),
+        next,
+      );
+      return;
+    }
 
     let ended: boolean = false;
     const endSpan: () => void = (): void => {

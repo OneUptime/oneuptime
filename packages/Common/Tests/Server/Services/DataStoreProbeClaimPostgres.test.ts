@@ -13,9 +13,13 @@ import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase
 import DataStoreService from "../../../Server/Services/DataStoreService";
 import { DATA_OBSERVABILITY_KINDS } from "../../../Server/Utils/DataObservability/DataObservabilityEngines";
 import { TABLE_HEALTH_CLAIM_IN_MINUTES } from "../../../Server/Utils/DataObservability/DataObservabilityProbeCollect";
-import { claimDueTableHealthStoresForProbe } from "../../../Server/Utils/DataObservability/DataObservabilityProbeClaim";
+import {
+  claimDueTableHealthStoresForProbe,
+  getNextTableHealthCollectionDueAt,
+} from "../../../Server/Utils/DataObservability/DataObservabilityProbeClaim";
 import {
   claimDueDataStoresForProbe,
+  getNextContentScanDueAt,
   isDataStoreContentScannableByProbe,
 } from "../../../Server/Utils/DataSecurity/DataSecurityProbeClaim";
 import {
@@ -32,7 +36,9 @@ import { telemetryDataStoreKey } from "../../../Types/DataSecurity/DataStoreKey"
 import {
   DATA_SECURITY_PROBE_CLAIM_IN_MINUTES,
   PROBE_SCANNABLE_KINDS,
+  getProbeClaimableKinds,
 } from "../../../Server/Utils/DataSecurity/DataSecurityProbeScan";
+import { NEXT_DUE_ROWS_READ } from "../../../Server/Utils/Probe/ClaimNextDue";
 import logger from "../../../Server/Utils/Logger";
 import {
   SET_ASIDE_FOR_MINUTES,
@@ -127,6 +133,11 @@ interface StoreClaim {
   kinds: ReadonlyArray<DataStoreKind>;
   // How long a claimed store is held for the probe it was handed to.
   heldForMinutes: number;
+  /*
+   * When the first store the claim may hand the probe comes due after
+   * `after` (#12511): what an empty poll tells the probe.
+   */
+  nextDueAt: (data: { probeId: ObjectID; after: Date }) => Promise<Date | null>;
 }
 
 const CLAIMS: Array<StoreClaim> = [
@@ -138,6 +149,7 @@ const CLAIMS: Array<StoreClaim> = [
     otherNextColumn: "nextTableHealthCollectionAt",
     kinds: PROBE_SCANNABLE_KINDS,
     heldForMinutes: DATA_SECURITY_PROBE_CLAIM_IN_MINUTES,
+    nextDueAt: getNextContentScanDueAt,
   },
   {
     name: "table health",
@@ -147,6 +159,7 @@ const CLAIMS: Array<StoreClaim> = [
     otherNextColumn: "nextContentScanAt",
     kinds: DATA_OBSERVABILITY_KINDS,
     heldForMinutes: TABLE_HEALTH_CLAIM_IN_MINUTES,
+    nextDueAt: getNextTableHealthCollectionDueAt,
   },
 ];
 
@@ -688,6 +701,231 @@ describePostgres("Data store probe claims against Postgres", () => {
           return idsOf(await claim.claim({ probeId: probeId, limit: 10 }));
         },
       });
+    });
+  });
+
+  /*
+   * WHEN A PROBE'S NEXT STORE COMES DUE (#12511). A poll that found nothing
+   * tells the probe when the first store its claim may hand it comes due,
+   * read by the claim's own rule, so an idle probe asks then and not at its
+   * fallback poll.
+   */
+  describe.each(CLAIMS)(
+    "when the $name claim's next store comes due",
+    (claim: StoreClaim) => {
+      function switchedOff(): {
+        contentScan?: boolean;
+        tableHealth?: boolean;
+      } {
+        return claim.isOn === "contentScan"
+          ? { contentScan: false }
+          : { tableHealth: false };
+      }
+
+      test("the first upcoming store the claim may hand the probe: not one due already, one nothing may read, or another probe's", async () => {
+        const after: Date = new Date();
+
+        // Due already: the claim's to hand out, not the next due time.
+        await insertStore({ times: dueAt(claim, minutesFromNow(-1)) });
+
+        // Coming up sooner, but nothing may read them: never a due time.
+        await insertStore({
+          ...switchedOff(),
+          times: dueAt(claim, minutesFromNow(1)),
+        });
+        await insertStore({
+          archived: true,
+          times: dueAt(claim, minutesFromNow(2)),
+        });
+        await insertStore({
+          kind: DataStoreKind.Redis,
+          times: dueAt(claim, minutesFromNow(3)),
+        });
+        await insertStore({
+          connectionVariable: null,
+          times: dueAt(claim, minutesFromNow(4)),
+        });
+        await insertStore({
+          provider: DataStoreProvider.Aws,
+          times: dueAt(claim, minutesFromNow(5)),
+        });
+        await insertStore({
+          deleted: true,
+          times: dueAt(claim, minutesFromNow(6)),
+        });
+
+        // Another probe's, of this project: its own due time.
+        const siblings: Date = minutesFromNow(7);
+        await insertStore({
+          probe: siblingProbeId,
+          times: dueAt(claim, siblings),
+        });
+
+        const next: Date = minutesFromNow(30);
+        await insertStore({ times: dueAt(claim, next) });
+        const later: Date = minutesFromNow(45);
+        await insertStore({ times: dueAt(claim, later) });
+
+        expect(
+          await claim.nextDueAt({ probeId: probeId, after: after }),
+        ).toEqual(next);
+        expect(
+          await claim.nextDueAt({ probeId: siblingProbeId, after: after }),
+        ).toEqual(siblings);
+
+        // Asked from later on: the next one after then.
+        expect(
+          await claim.nextDueAt({ probeId: probeId, after: next }),
+        ).toEqual(later);
+        expect(
+          await claim.nextDueAt({ probeId: probeId, after: later }),
+        ).toBeNull();
+      });
+
+      test("no due time when nothing upcoming may be read, for a project not served, or through a probe the stores may not be read by", async () => {
+        await insertStore({
+          ...switchedOff(),
+          times: dueAt(claim, minutesFromNow(10)),
+        });
+        await insertStore({ times: dueAt(claim, minutesFromNow(-10)) });
+
+        expect(
+          await claim.nextDueAt({ probeId: probeId, after: new Date() }),
+        ).toBeNull();
+
+        const blocked: { project: ObjectID; probe: ObjectID } =
+          await insertProjectWithProbe({ blocked: true });
+        const canceled: { project: ObjectID; probe: ObjectID } =
+          await insertProjectWithProbe({
+            subscriptionStatus: SubscriptionStatus.Canceled,
+          });
+
+        for (const owner of [blocked, canceled]) {
+          await insertStore({
+            project: owner.project,
+            probe: owner.probe,
+            times: dueAt(claim, minutesFromNow(10)),
+          });
+
+          expect(
+            await claim.nextDueAt({ probeId: owner.probe, after: new Date() }),
+          ).toBeNull();
+        }
+
+        // A global probe, or another project's probe, never reads a store.
+        await insertStore({
+          probe: globalProbeId,
+          times: dueAt(claim, minutesFromNow(10)),
+        });
+        await insertStore({
+          project: otherProjectId,
+          probe: probeId,
+          times: dueAt(claim, minutesFromNow(11)),
+        });
+
+        for (const probe of [globalProbeId, probeId]) {
+          expect(
+            await claim.nextDueAt({ probeId: probe, after: new Date() }),
+          ).toBeNull();
+        }
+      });
+
+      test("past as many upcoming stores as it reads, none of them readable, the last one read is the due time", async () => {
+        for (let index: number = 1; index <= NEXT_DUE_ROWS_READ; index++) {
+          await insertStore({
+            ...switchedOff(),
+            times: dueAt(claim, minutesFromNow(index)),
+          });
+        }
+
+        const readable: Date = minutesFromNow(NEXT_DUE_ROWS_READ + 10);
+        await insertStore({ times: dueAt(claim, readable) });
+
+        const nextDueAt: Date | null = await claim.nextDueAt({
+          probeId: probeId,
+          after: new Date(),
+        });
+
+        // Asked then, the probe reads on from there and finds the readable one.
+        expect(nextDueAt!.getTime()).toBeGreaterThan(
+          minutesFromNow(NEXT_DUE_ROWS_READ - 1).getTime(),
+        );
+        expect(nextDueAt!.getTime()).toBeLessThan(readable.getTime());
+        expect(
+          await claim.nextDueAt({ probeId: probeId, after: nextDueAt! }),
+        ).toEqual(readable);
+      });
+    },
+  );
+
+  describe("when the content scan claim's next store comes due, for what the probe and the project allow", () => {
+    test("read for the kinds the probe may be handed: a search cluster only for a probe whose build reads one", async () => {
+      const databaseKinds: ReadonlyArray<DataStoreKind> =
+        getProbeClaimableKinds({ readsSearchClusters: false });
+      const searchKind: DataStoreKind | undefined = PROBE_SCANNABLE_KINDS.find(
+        (kind: DataStoreKind): boolean => {
+          return !databaseKinds.includes(kind);
+        },
+      );
+      expect(searchKind).toBeDefined();
+
+      const searchCluster: Date = minutesFromNow(5);
+      await insertStore({
+        kind: searchKind!,
+        times: { nextContentScanAt: searchCluster },
+      });
+      const databaseStore: Date = minutesFromNow(15);
+      await insertStore({ times: { nextContentScanAt: databaseStore } });
+
+      expect(
+        await getNextContentScanDueAt({
+          probeId: probeId,
+          after: new Date(),
+          kinds: databaseKinds,
+        }),
+      ).toEqual(databaseStore);
+      expect(
+        await getNextContentScanDueAt({
+          probeId: probeId,
+          after: new Date(),
+          kinds: getProbeClaimableKinds({ readsSearchClusters: true }),
+        }),
+      ).toEqual(searchCluster);
+      // Every kind a probe samples, when none is said.
+      expect(
+        await getNextContentScanDueAt({ probeId: probeId, after: new Date() }),
+      ).toEqual(searchCluster);
+    });
+
+    test("none for a project whose Data Security scans no content, while its tables' collections still come due", async () => {
+      const owner: { project: ObjectID; probe: ObjectID } =
+        await insertProjectWithProbe();
+      await insertSetting({
+        project: owner.project,
+        isContentScanEnabled: false,
+      });
+      const times: StoreTimes = {
+        nextContentScanAt: minutesFromNow(10),
+        nextTableHealthCollectionAt: minutesFromNow(20),
+      };
+      await insertStore({
+        project: owner.project,
+        probe: owner.probe,
+        times: times,
+      });
+
+      expect(
+        await getNextContentScanDueAt({
+          probeId: owner.probe,
+          after: new Date(),
+        }),
+      ).toBeNull();
+      expect(
+        await getNextTableHealthCollectionDueAt({
+          probeId: owner.probe,
+          after: new Date(),
+        }),
+      ).toEqual(times.nextTableHealthCollectionAt);
     });
   });
 

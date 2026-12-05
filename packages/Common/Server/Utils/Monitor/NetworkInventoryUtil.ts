@@ -185,6 +185,32 @@ export default class NetworkInventoryUtil {
     return stableStringify(data.stored) === stableStringify(data.value);
   }
 
+  /*
+   * The LLDP or CDP neighbours a poll's forwarding table is read against
+   * (EndpointAttachmentUtil.computeEndpointAttachments): a port a neighbour
+   * sits on is an uplink, and a MAC learned on an uplink is passing through
+   * the device, not plugged into it.
+   *
+   * The poll's own, when it read them. Each neighbour walk is best-effort,
+   * and one that failed leaves the poll with none for its protocol while the
+   * forwarding table still arrived. The device's stored snapshot stands in
+   * then: such a poll leaves it as it was, so it holds what the last walk
+   * that read the neighbours found (issue #12621). Taking none read as a
+   * device with no uplinks, and attached every MAC learned on its uplink to
+   * it. A table the poll read stands even when it is empty: that device has
+   * no neighbour on that protocol.
+   */
+  public static neighborsForUplinks<T>(data: {
+    polled: Array<T> | undefined;
+    stored: Array<T> | null | undefined;
+  }): Array<T> | undefined {
+    if (data.polled !== undefined) {
+      return data.polled;
+    }
+
+    return Array.isArray(data.stored) ? data.stored : undefined;
+  }
+
   public static async updateFromWalk(data: {
     projectId: ObjectID;
     deviceId: ObjectID;
@@ -281,7 +307,9 @@ export default class NetworkInventoryUtil {
           lastSnmpSeenAt: true,
           /*
            * What the walk's device enrichment below would write, so only
-           * what changed is written (withoutUnchangedInventory).
+           * what changed is written (withoutUnchangedInventory). The stored
+           * LLDP and CDP neighbours also say where the device's uplinks are
+           * when this poll's neighbour walk failed (neighborsForUplinks).
            */
           ...INVENTORY_COMPARED_SELECT,
         },
@@ -836,7 +864,9 @@ export default class NetworkInventoryUtil {
        * collection off omit them and must flow through this function exactly
        * as before. The pure attachment logic strips uplink/self/transit
        * MACs; the service applies the FDB-over-ARP precedence rules per
-       * (project, MAC).
+       * (project, MAC). The uplinks are where this poll's neighbours sit, or
+       * the stored ones for a protocol whose walk failed this poll
+       * (neighborsForUplinks).
        */
       if (fdbEntries !== undefined || arpEntries !== undefined) {
         const endpointResult: EndpointAttachmentResult =
@@ -844,8 +874,14 @@ export default class NetworkInventoryUtil {
             deviceId: deviceId.toString(),
             fdbEntries: fdbEntries,
             arpEntries: arpEntries,
-            lldpNeighbors: lldpNeighbors,
-            cdpNeighbors: cdpNeighbors,
+            lldpNeighbors: NetworkInventoryUtil.neighborsForUplinks({
+              polled: lldpNeighbors,
+              stored: ownedDevice.lldpNeighbors,
+            }),
+            cdpNeighbors: NetworkInventoryUtil.neighborsForUplinks({
+              polled: cdpNeighbors,
+              stored: ownedDevice.cdpNeighbors,
+            }),
             interfaces: walkedInterfaces.map((walked: SnmpInterface) => {
               return {
                 interfaceIndex: walked.interfaceIndex,

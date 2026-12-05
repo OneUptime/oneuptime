@@ -1,6 +1,12 @@
-import Queue, { QueueName } from "../../Infrastructure/Queue";
+import Queue, {
+  QueueBulkJobInput,
+  QueueName,
+} from "../../Infrastructure/Queue";
 import logger from "../Logger";
+import { isAccountId } from "./Cloud/Aws/AwsPolicyGrammar";
+import { DataStoreProvider } from "../../../Types/DataSecurity/DataStoreKind";
 import ObjectID from "../../../Types/ObjectID";
+import { createHash } from "crypto";
 
 /*
  * THE QUEUE JOBS DATA SECURITY'S WORK IS SPLIT INTO.
@@ -102,29 +108,39 @@ export const TUNE_SCANS_DELAY_IN_MS: number = 3 * 60 * 1000;
  */
 export const DATA_TYPE_DISCOVERY_DELAY_IN_MS: number = 10 * 60 * 1000;
 
-// Whether it was queued: a caller with somewhere else to go can go there.
-async function queue(data: {
+// One piece of Data Security's work, as the queue is asked for it.
+interface DataSecurityWork {
   jobName: string;
   key: string;
   payload: Record<string, string>;
   description: string;
   // How long it waits before it runs.
   delayInMs?: number | undefined;
-}): Promise<boolean> {
+}
+
+// Deduplicated by what it is about, keeping the latest asked for.
+function optionsOf(
+  work: DataSecurityWork,
+): NonNullable<QueueBulkJobInput["options"]> {
+  return {
+    deduplication: {
+      id: work.key,
+      keepLastIfActive: true,
+    },
+    removeWhenDone: true,
+    ...(work.delayInMs ? { delayInMs: work.delayInMs } : {}),
+  };
+}
+
+// Whether it was queued: a caller with somewhere else to go can go there.
+async function queue(data: DataSecurityWork): Promise<boolean> {
   try {
     await Queue.addJob(
       QueueName.Worker,
       `${data.key}-${ObjectID.generate().toString()}`,
       data.jobName,
       data.payload,
-      {
-        deduplication: {
-          id: data.key,
-          keepLastIfActive: true,
-        },
-        removeWhenDone: true,
-        ...(data.delayInMs ? { delayInMs: data.delayInMs } : {}),
-      },
+      optionsOf(data),
     );
 
     return true;
@@ -135,48 +151,123 @@ async function queue(data: {
   }
 }
 
-// Finds a project's stores in inventory, the Database product and the service map.
-export async function queueDataSecurityDiscovery(
-  projectId: ObjectID,
-): Promise<void> {
-  await queue({
+/*
+ * The schedules' half (#12156): the work of every project, store or
+ * connection a schedule found, queued together - one round trip to the
+ * queue for each thousand jobs (Queue.addJobs), where one job at a time
+ * took one each. Each job is the one queue() adds for its work. Returns
+ * how many were queued: none when the queue could not take them, which is
+ * logged, never thrown - the schedule's next run asks again.
+ */
+async function queueEach(
+  works: Array<DataSecurityWork>,
+  description: string,
+): Promise<number> {
+  if (works.length === 0) {
+    return 0;
+  }
+
+  try {
+    await Queue.addJobs(
+      QueueName.Worker,
+      works.map((work: DataSecurityWork): QueueBulkJobInput => {
+        return {
+          jobId: `${work.key}-${ObjectID.generate().toString()}`,
+          jobName: work.jobName,
+          data: work.payload,
+          options: optionsOf(work),
+        };
+      }),
+    );
+
+    return works.length;
+  } catch (error) {
+    logger.error(`DataSecurity: could not queue ${description}:`);
+    logger.error(error);
+    return 0;
+  }
+}
+
+function discoveryOf(projectId: ObjectID): DataSecurityWork {
+  return {
     jobName: DATA_SECURITY_DISCOVER_PROJECT_JOB,
     key: `data-security-discover-${projectId.toString()}`,
     payload: { projectId: projectId.toString() },
     description: `the discovery of project ${projectId.toString()}`,
-  });
+  };
+}
+
+// Finds a project's stores in inventory, the Database product and the service map.
+export async function queueDataSecurityDiscovery(
+  projectId: ObjectID,
+): Promise<void> {
+  await queue(discoveryOf(projectId));
+}
+
+export async function queueDataSecurityDiscoveryForEach(
+  projectIds: Array<ObjectID>,
+): Promise<number> {
+  return await queueEach(
+    projectIds.map(discoveryOf),
+    `the discovery of ${projectIds.length} projects`,
+  );
+}
+
+function telemetryScanOf(projectId: ObjectID): DataSecurityWork {
+  return {
+    jobName: DATA_SECURITY_SCAN_TELEMETRY_JOB,
+    key: `data-security-telemetry-${projectId.toString()}`,
+    payload: { projectId: projectId.toString() },
+    description: `the telemetry scan of project ${projectId.toString()}`,
+  };
 }
 
 // Samples a project's recent logs, traces and exceptions for sensitive data.
 export async function queueDataSecurityTelemetryScan(
   projectId: ObjectID,
 ): Promise<void> {
-  await queue({
-    jobName: DATA_SECURITY_SCAN_TELEMETRY_JOB,
-    key: `data-security-telemetry-${projectId.toString()}`,
+  await queue(telemetryScanOf(projectId));
+}
+
+export async function queueDataSecurityTelemetryScanForEach(
+  projectIds: Array<ObjectID>,
+): Promise<number> {
+  return await queueEach(
+    projectIds.map(telemetryScanOf),
+    `the telemetry scan of ${projectIds.length} projects`,
+  );
+}
+
+function evaluationOf(projectId: ObjectID): DataSecurityWork {
+  return {
+    jobName: DATA_SECURITY_EVALUATE_PROJECT_JOB,
+    key: `data-security-evaluate-${projectId.toString()}`,
     payload: { projectId: projectId.toString() },
-    description: `the telemetry scan of project ${projectId.toString()}`,
-  });
+    description: `the evaluation of project ${projectId.toString()}`,
+  };
 }
 
 // Evaluates a project's stores again: sensitivity, checks, issues, risk.
 export async function queueDataSecurityEvaluation(
   projectId: ObjectID,
 ): Promise<void> {
-  await queue({
-    jobName: DATA_SECURITY_EVALUATE_PROJECT_JOB,
-    key: `data-security-evaluate-${projectId.toString()}`,
-    payload: { projectId: projectId.toString() },
-    description: `the evaluation of project ${projectId.toString()}`,
-  });
+  await queue(evaluationOf(projectId));
 }
 
-// Samples one store's content now, instead of at its next scheduled scan.
-export async function queueDataStoreScan(data: {
+export async function queueDataSecurityEvaluationForEach(
+  projectIds: Array<ObjectID>,
+): Promise<number> {
+  return await queueEach(
+    projectIds.map(evaluationOf),
+    `the evaluation of ${projectIds.length} projects`,
+  );
+}
+
+function storeScanOf(data: {
   projectId: ObjectID;
   dataStoreId: ObjectID;
-}): Promise<void> {
-  await queue({
+}): DataSecurityWork {
+  return {
     jobName: DATA_SECURITY_SCAN_STORE_JOB,
     key: `data-security-scan-${data.dataStoreId.toString()}`,
     payload: {
@@ -184,7 +275,24 @@ export async function queueDataStoreScan(data: {
       dataStoreId: data.dataStoreId.toString(),
     },
     description: `the scan of store ${data.dataStoreId.toString()}`,
-  });
+  };
+}
+
+// Samples one store's content now, instead of at its next scheduled scan.
+export async function queueDataStoreScan(data: {
+  projectId: ObjectID;
+  dataStoreId: ObjectID;
+}): Promise<void> {
+  await queue(storeScanOf(data));
+}
+
+export async function queueDataStoreScanForEach(
+  stores: Array<{ projectId: ObjectID; dataStoreId: ObjectID }>,
+): Promise<number> {
+  return await queueEach(
+    stores.map(storeScanOf),
+    `the scan of ${stores.length} stores`,
+  );
 }
 
 /*
@@ -318,17 +426,11 @@ export function readHeldOwnerNotice(
   };
 }
 
-/*
- * Has OneUptime AI propose owners for a project's stores that have none
- * (Server/Utils/AI/DataSecurity/DataStoreOwnerProposalRun, #10374): the
- * stores new today, or those of a cloud connection read for the first
- * time. One job per project a day, and one per connection's first read.
- */
-export async function queueDataStoreOwnerProposals(data: {
+function ownerProposalsOf(data: {
   projectId: ObjectID;
   cloudConnectionId?: ObjectID | undefined;
-}): Promise<void> {
-  await queue({
+}): DataSecurityWork {
+  return {
     jobName: DATA_SECURITY_PROPOSE_STORE_OWNERS_JOB,
     key: data.cloudConnectionId
       ? `data-security-owners-${data.cloudConnectionId.toString()}`
@@ -340,7 +442,41 @@ export async function queueDataStoreOwnerProposals(data: {
         : {}),
     },
     description: `OneUptime AI's owners for the stores of project ${data.projectId.toString()}`,
-  });
+  };
+}
+
+/*
+ * Has OneUptime AI propose owners for a project's stores that have none
+ * (Server/Utils/AI/DataSecurity/DataStoreOwnerProposalRun, #10374): the
+ * stores new today, or those of a cloud connection read for the first
+ * time. One job per project a day, and one per connection's first read.
+ */
+export async function queueDataStoreOwnerProposals(data: {
+  projectId: ObjectID;
+  cloudConnectionId?: ObjectID | undefined;
+}): Promise<void> {
+  await queue(ownerProposalsOf(data));
+}
+
+// The daily run's: one job for each project.
+export async function queueDataStoreOwnerProposalsForEach(
+  projectIds: Array<ObjectID>,
+): Promise<number> {
+  return await queueEach(
+    projectIds.map((projectId: ObjectID): DataSecurityWork => {
+      return ownerProposalsOf({ projectId });
+    }),
+    `OneUptime AI's owners for the stores of ${projectIds.length} projects`,
+  );
+}
+
+function recordDraftsOf(projectId: ObjectID): DataSecurityWork {
+  return {
+    jobName: DATA_SECURITY_DRAFT_RECORDS_JOB,
+    key: `data-security-record-drafts-${projectId.toString()}`,
+    payload: { projectId: projectId.toString() },
+    description: `OneUptime AI's record of processing drafts for project ${projectId.toString()}`,
+  };
 }
 
 /*
@@ -351,12 +487,16 @@ export async function queueDataStoreOwnerProposals(data: {
 export async function queueDataSecurityRecordDrafts(
   projectId: ObjectID,
 ): Promise<void> {
-  await queue({
-    jobName: DATA_SECURITY_DRAFT_RECORDS_JOB,
-    key: `data-security-record-drafts-${projectId.toString()}`,
-    payload: { projectId: projectId.toString() },
-    description: `OneUptime AI's record of processing drafts for project ${projectId.toString()}`,
-  });
+  await queue(recordDraftsOf(projectId));
+}
+
+export async function queueDataSecurityRecordDraftsForEach(
+  projectIds: Array<ObjectID>,
+): Promise<number> {
+  return await queueEach(
+    projectIds.map(recordDraftsOf),
+    `OneUptime AI's record of processing drafts for ${projectIds.length} projects`,
+  );
 }
 
 /*
@@ -475,6 +615,16 @@ export async function queueDataSecurityScanTuning(
   });
 }
 
+function dataTypeDiscoveryOf(projectId: ObjectID): DataSecurityWork {
+  return {
+    jobName: DATA_SECURITY_DISCOVER_DATA_TYPES_JOB,
+    key: `data-security-data-types-${projectId.toString()}`,
+    payload: { projectId: projectId.toString() },
+    description: `OneUptime AI's data types for project ${projectId.toString()}`,
+    delayInMs: DATA_TYPE_DISCOVERY_DELAY_IN_MS,
+  };
+}
+
 /*
  * Has OneUptime AI find the project's own data types in the fields its
  * scans could not place, and decides the drafts being proven
@@ -484,27 +634,165 @@ export async function queueDataSecurityScanTuning(
 export async function queueDataTypeDiscovery(
   projectId: ObjectID,
 ): Promise<void> {
-  await queue({
-    jobName: DATA_SECURITY_DISCOVER_DATA_TYPES_JOB,
-    key: `data-security-data-types-${projectId.toString()}`,
-    payload: { projectId: projectId.toString() },
-    description: `OneUptime AI's data types for project ${projectId.toString()}`,
-    delayInMs: DATA_TYPE_DISCOVERY_DELAY_IN_MS,
-  });
+  await queue(dataTypeDiscoveryOf(projectId));
+}
+
+export async function queueDataTypeDiscoveryForEach(
+  projectIds: Array<ObjectID>,
+): Promise<number> {
+  return await queueEach(
+    projectIds.map(dataTypeDiscoveryOf),
+    `OneUptime AI's data types for ${projectIds.length} projects`,
+  );
+}
+
+/*
+ * A read of a cloud connection's stores: of every account it reads, or of
+ * only the accounts whose changes made it due (#12625), for an AWS
+ * organization connection.
+ */
+export interface DataSecurityConnectionRead {
+  projectId: ObjectID;
+  cloudConnectionId: ObjectID;
+  accountIds?: Array<string> | undefined;
+}
+
+// Where a read of only some accounts carries them: one text, the ids comma separated.
+export const CONNECTION_READ_ACCOUNT_IDS_KEY: string = "accountIds";
+
+/*
+ * How many accounts a read's key names one by one; more are named by a
+ * hash of them, so a fix watch's read of many accounts keeps a short key.
+ */
+export const ACCOUNT_IDS_NAMED_IN_READ_KEY_AT_MOST: number = 3;
+
+// The accounts a read names, each once, in a fixed order.
+function normalizeAccountIds(
+  accountIds: ReadonlyArray<string> | undefined,
+): Array<string> {
+  return Array.from(
+    new Set(
+      (accountIds || [])
+        .map((accountId: string): string => {
+          return String(accountId || "").trim();
+        })
+        .filter(Boolean),
+    ),
+  ).sort();
+}
+
+// The accounts in a read's key: the ids for a few, a hash of them for more.
+function accountsKeyOf(accountIds: Array<string>): string {
+  if (accountIds.length <= ACCOUNT_IDS_NAMED_IN_READ_KEY_AT_MOST) {
+    return accountIds.join("-");
+  }
+
+  return createHash("sha256")
+    .update(accountIds.join(","))
+    .digest("hex")
+    .slice(0, 32);
+}
+
+/*
+ * A read of only some accounts is queued apart from a read of every one:
+ * one waiting in the queue keeps the next from being queued by its key, and
+ * a read of every account asked for - by the schedule, or by someone - is
+ * never kept out by a read of a few. Its key names its accounts (#12694):
+ * Check Now on a store in one account is never dropped because a read of
+ * another account of the connection waits, and the same accounts asked for
+ * twice are one read.
+ */
+function connectionReadOf(data: DataSecurityConnectionRead): DataSecurityWork {
+  const accountIds: Array<string> = normalizeAccountIds(data.accountIds);
+  const payload: Record<string, string> = {
+    projectId: data.projectId.toString(),
+    cloudConnectionId: data.cloudConnectionId.toString(),
+  };
+
+  if (accountIds.length > 0) {
+    payload[CONNECTION_READ_ACCOUNT_IDS_KEY] = accountIds.join(",");
+  }
+
+  return {
+    jobName: DATA_SECURITY_READ_CONNECTION_JOB,
+    key:
+      accountIds.length > 0
+        ? `data-security-read-accounts-${data.cloudConnectionId.toString()}-${accountsKeyOf(accountIds)}`
+        : `data-security-read-${data.cloudConnectionId.toString()}`,
+    payload,
+    description:
+      accountIds.length > 0
+        ? `the read of connection ${data.cloudConnectionId.toString()}'s accounts ${accountIds.join(", ")}`
+        : `the read of connection ${data.cloudConnectionId.toString()}`,
+  };
+}
+
+// A store, as what it names of where it is decides which accounts read it.
+export interface StoreToRead {
+  provider?: string | undefined;
+  cloudAccountNumber?: string | undefined;
+}
+
+/*
+ * The accounts a read of these stores' connection needs (#12694): each
+ * store's own AWS account, when every one of them is an AWS store that
+ * names one - Check Now on a bucket in one member account of an AWS
+ * organization reads that account, not every account of the organization.
+ * None - a read of every account - when any of them is not: a store of
+ * Azure or Google Cloud, or one whose account is not known, is read with
+ * its whole connection, as it always was. A connection that is not an
+ * organization reads every account whatever it is asked
+ * (getAwsReadAccountScope).
+ */
+export function getStoreReadAccountIds(
+  stores: ReadonlyArray<StoreToRead>,
+): Array<string> | undefined {
+  const accountIds: Set<string> = new Set<string>();
+
+  for (const store of stores) {
+    const accountId: string = String(store.cloudAccountNumber || "").trim();
+
+    if (store.provider !== DataStoreProvider.Aws || !isAccountId(accountId)) {
+      return undefined;
+    }
+
+    accountIds.add(accountId);
+  }
+
+  return accountIds.size > 0 ? Array.from(accountIds).sort() : undefined;
+}
+
+// The accounts a read's payload names (CONNECTION_READ_ACCOUNT_IDS_KEY): none for a read of every account.
+export function readConnectionReadAccountIds(payload: unknown): Array<string> {
+  const value: unknown =
+    payload && typeof payload === "object"
+      ? (payload as Record<string, unknown>)[CONNECTION_READ_ACCOUNT_IDS_KEY]
+      : undefined;
+
+  if (typeof value !== "string") {
+    return [];
+  }
+
+  return value
+    .split(",")
+    .map((accountId: string): string => {
+      return accountId.trim();
+    })
+    .filter(Boolean);
 }
 
 // Reads one cloud connection's stores' configuration and access now.
-export async function queueDataSecurityConnectionRead(data: {
-  projectId: ObjectID;
-  cloudConnectionId: ObjectID;
-}): Promise<void> {
-  await queue({
-    jobName: DATA_SECURITY_READ_CONNECTION_JOB,
-    key: `data-security-read-${data.cloudConnectionId.toString()}`,
-    payload: {
-      projectId: data.projectId.toString(),
-      cloudConnectionId: data.cloudConnectionId.toString(),
-    },
-    description: `the read of connection ${data.cloudConnectionId.toString()}`,
-  });
+export async function queueDataSecurityConnectionRead(
+  data: DataSecurityConnectionRead,
+): Promise<void> {
+  await queue(connectionReadOf(data));
+}
+
+export async function queueDataSecurityConnectionReadForEach(
+  connections: Array<DataSecurityConnectionRead>,
+): Promise<number> {
+  return await queueEach(
+    connections.map(connectionReadOf),
+    `the read of ${connections.length} connections`,
+  );
 }

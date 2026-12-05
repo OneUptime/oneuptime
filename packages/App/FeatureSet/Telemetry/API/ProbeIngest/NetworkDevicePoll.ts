@@ -3,6 +3,7 @@ import {
   getUnreadableProbeReport,
 } from "Common/Types/Probe/ProbeConnectionRefusals";
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
+import { readProbeBatchBody } from "../../Middleware/ProbeBatchBody";
 import ProbeSchedulingMiddleware from "../../Middleware/ProbeScheduling";
 import { ProbeExpressRequest } from "../../Types/Request";
 import TelemetryQueueService from "../../Services/Queue/TelemetryQueueService";
@@ -38,6 +39,7 @@ import Express, {
 } from "Common/Server/Utils/Express";
 import Response from "Common/Server/Utils/Response";
 import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import ProbeDevicePollRate from "Common/Server/Utils/Probe/ProbeDevicePollRate";
 import ProbeSchedulingLane from "Common/Server/Utils/Probe/ProbeSchedulingLane";
 import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import NumberUtil from "Common/Utils/Number";
@@ -284,6 +286,9 @@ router.post(
       const asksAgainWhileDue: boolean = typeof req.body["limit"] === "number";
       const limit: number = getDevicePollRequestLimit(req.body["limit"]);
 
+      // Before the claim reads anything: see ProbePendingWorkState.
+      const pollStartedAt: Date = OneUptimeDate.getCurrentDate();
+
       const claimedDeviceIds: Array<ObjectID> =
         await NetworkDeviceService.claimDevicesForPolling({
           probeId: probeId,
@@ -294,11 +299,21 @@ router.post(
       const isFullBatch: boolean = claimedDeviceIds.length >= limit;
 
       if (claimedDeviceIds.length === 0) {
-        ProbePendingWorkHints.recordPollOutcome(
-          probeId,
-          ProbePendingWorkFeature.NetworkDevices,
-          false,
-        ).catch(() => {});
+        /*
+         * None due: the hints say when the next device comes due, so the
+         * probe asks then, not only at its fallback poll (#12300).
+         */
+        ProbePendingWorkHints.recordEmptyPoll({
+          probeId: probeId,
+          feature: ProbePendingWorkFeature.NetworkDevices,
+          pollStartedAt: pollStartedAt,
+          readNextDueAt: async (): Promise<Date | null> => {
+            return await NetworkDeviceService.getNextPollDueAt({
+              probeId: probeId,
+              after: pollStartedAt,
+            });
+          },
+        }).catch(() => {});
         return Response.sendJsonObjectResponse(req, res, {
           devices: [],
           isFullBatch: false,
@@ -309,7 +324,18 @@ router.post(
         probeId,
         ProbePendingWorkFeature.NetworkDevices,
         true,
+        { pollStartedAt: pollStartedAt },
       ).catch(() => {});
+
+      /*
+       * The devices it polls a minute, for a behind probe's page to say what
+       * to set (ProbeDevicePollRate, #11880). Never waited for.
+       */
+      ProbeDevicePollRate.recordClaimed({
+        probeId: probeId,
+        count: claimedDeviceIds.length,
+        at: pollStartedAt,
+      }).catch(() => {});
 
       const devices: Array<NetworkDevice> = await NetworkDeviceService.findBy({
         query: {
@@ -802,6 +828,7 @@ router.post(
  */
 router.post(
   "/probe/network-device/response/ingest-batch",
+  readProbeBatchBody,
   ProbeAuthorization.isAuthorizedServiceMiddleware,
   async (
     req: ProbeExpressRequest,

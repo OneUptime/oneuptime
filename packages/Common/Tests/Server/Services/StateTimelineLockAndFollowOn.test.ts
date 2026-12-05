@@ -391,7 +391,7 @@ const ALERT_EPISODE_CASE: TimelineCase = {
     getJestSpyOn(
       AlertEpisodeService,
       "cascadeStateToMemberAlerts",
-    ).mockResolvedValue(undefined);
+    ).mockResolvedValue({ count: 0, together: [] });
     getJestSpyOn(
       AlertEpisodeFeedService,
       "createAlertEpisodeFeedItem",
@@ -448,7 +448,11 @@ const INCIDENT_EPISODE_CASE: TimelineCase = {
     getJestSpyOn(
       IncidentEpisodeService,
       "cascadeStateToMemberIncidents",
-    ).mockResolvedValue(undefined);
+    ).mockResolvedValue({
+      count: 0,
+      together: [],
+      linkedAlertsMoved: Promise.resolve([]),
+    });
     getJestSpyOn(
       IncidentEpisodeFeedService,
       "createIncidentEpisodeFeedItem",

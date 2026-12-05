@@ -51,10 +51,12 @@ import { JSONArray, JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
   PermissionGroup,
-  PermissionHelper,
-  PermissionProps,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 import UserType from "../../../Types/UserType";
 import {
   ModelSchema,
@@ -90,8 +92,8 @@ import type { RelationMetadataArgs } from "typeorm/metadata-args/RelationMetadat
 type ModelType = { new (): BaseModel };
 
 const MODEL_TYPES: Array<ModelType> = Models as Array<ModelType>;
-const PERMISSION_PROPS: Array<PermissionProps> =
-  PermissionHelper.getAllPermissionProps();
+const PERMISSION_PROPS: Array<DescribedPermissionProps> =
+  PermissionDescriptions.getAllPermissionProps();
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "0194d4ba-0000-4000-8000-00000000f001",
@@ -462,8 +464,8 @@ describe("the form permissions", () => {
   test.each(GRANULAR_PERMISSIONS)(
     "%s is a tenant-assignable Form permission titled %j",
     (permission: Permission, title: string) => {
-      const props: PermissionProps | undefined = PERMISSION_PROPS.find(
-        (candidate: PermissionProps): boolean => {
+      const props: DescribedPermissionProps | undefined = PERMISSION_PROPS.find(
+        (candidate: DescribedPermissionProps): boolean => {
           return candidate.permission === permission;
         },
       );
@@ -488,10 +490,10 @@ describe("the form permissions", () => {
 
     expect(PermissionGroup.Form).toBe("Form");
     expect(
-      PERMISSION_PROPS.filter((props: PermissionProps): boolean => {
+      PERMISSION_PROPS.filter((props: DescribedPermissionProps): boolean => {
         return props.group === PermissionGroup.Form;
       })
-        .map((props: PermissionProps): Permission => {
+        .map((props: DescribedPermissionProps): Permission => {
           return props.permission;
         })
         .sort(),
@@ -547,7 +549,7 @@ describe("the form permissions", () => {
         expect({
           permission,
           catalogued: PERMISSION_PROPS.some(
-            (candidate: PermissionProps): boolean => {
+            (candidate: DescribedPermissionProps): boolean => {
               return candidate.permission === permission;
             },
           ),
@@ -1095,12 +1097,6 @@ describe("Form columns", () => {
       modelType: Project,
       onDelete: "CASCADE",
     },
-    {
-      relation: "createdByUser",
-      idColumn: "createdByUserId",
-      modelType: User,
-      onDelete: "SET NULL",
-    },
   ] as Array<RelationCase>)(
     "$relation points at its model through $idColumn, and is $onDelete on delete",
     ({ relation, idColumn, modelType, onDelete }: RelationCase) => {
@@ -1114,6 +1110,24 @@ describe("Form columns", () => {
       expect(relationArgs(Form, relation).options.onDelete).toBe(onDelete);
     },
   );
+
+  test("createdByUser points at the user through createdByUserId, and keeps no key: the form keeps naming them when their account goes (#12212)", () => {
+    const metadata: TableColumnMetadata =
+      model.getTableColumnMetadata("createdByUser");
+
+    expect(metadata.type).toBe(TableColumnType.Entity);
+    expect(metadata.modelType).toBe(User);
+    expect(metadata.manyToOneRelationColumn).toBe("createdByUserId");
+    expect(relationArgs(Form, "createdByUser").relationType).toBe(
+      "many-to-one",
+    );
+    expect(
+      relationArgs(Form, "createdByUser").options.createForeignKeyConstraints,
+    ).toBe(false);
+    expect(
+      relationArgs(Form, "createdByUser").options.onDelete,
+    ).toBeUndefined();
+  });
 });
 
 /*

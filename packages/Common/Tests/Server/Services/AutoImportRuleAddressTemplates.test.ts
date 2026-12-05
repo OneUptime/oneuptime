@@ -474,6 +474,32 @@ function sameId(value: unknown, other: unknown): boolean {
   );
 }
 
+/*
+ * The devices behind a QueryHelper.any() filter - the scan's devices, as a
+ * pass reads the monitors made for them before its hosts (#12376) - or null
+ * for a filter on one device, as the device's own read names it.
+ */
+function devicesNamedBy(filter: unknown): Array<string> | null {
+  const parameters: Record<string, unknown> | undefined = (
+    filter as { _objectLiteralParameters?: Record<string, unknown> }
+  )?._objectLiteralParameters;
+  const values: unknown = parameters ? Object.values(parameters)[0] : null;
+
+  return Array.isArray(values)
+    ? values.map((value: unknown): string => {
+        return String(value).toLowerCase();
+      })
+    : null;
+}
+
+// How many reads of one device's own monitors made for it a test's runs made.
+function ownMonitorReads(): number {
+  return monitorFindByMock.mock.calls.filter((call: Array<any>): boolean => {
+    const filter: unknown = call[0].query["autoProvisionedNetworkDeviceId"];
+    return Boolean(filter) && devicesNamedBy(filter) === null;
+  }).length;
+}
+
 beforeEach(() => {
   jest.clearAllMocks();
   inventory = [];
@@ -501,10 +527,22 @@ beforeEach(() => {
     return device;
   });
 
-  // The device's monitors as the duplicate check and the snapshot read them.
+  /*
+   * The device's monitors as the duplicate check reads them, and the scan's
+   * devices' as a pass reads them before its hosts.
+   */
   monitorFindByMock.mockImplementation(
     async (data: { query: Record<string, unknown> }) => {
       const deviceId: unknown = data.query["autoProvisionedNetworkDeviceId"];
+      const scanDeviceIds: Array<string> | null = devicesNamedBy(deviceId);
+
+      if (scanDeviceIds) {
+        return monitors.filter((monitor: Monitor): boolean => {
+          return scanDeviceIds.includes(
+            String(monitor.autoProvisionedNetworkDeviceId || "").toLowerCase(),
+          );
+        });
+      }
 
       if (deviceId) {
         return monitors.filter((monitor: Monitor): boolean => {
@@ -518,12 +556,6 @@ beforeEach(() => {
       if (tiedToDeviceId) {
         return monitors.filter((monitor: Monitor): boolean => {
           return sameId(monitor.networkDeviceId, tiedToDeviceId);
-        });
-      }
-
-      if (data.query["monitorType"] === MonitorType.NetworkDevice) {
-        return monitors.filter((monitor: Monitor): boolean => {
-          return monitor.monitorType === MonitorType.NetworkDevice;
         });
       }
 
@@ -982,6 +1014,32 @@ describe("never a second monitor of the same kind for a device (issue #9509)", (
       monitorsCreated: 0,
       monitorsSkippedAlreadyExisting: 2,
     });
+    expect(monitorCreateMock).not.toHaveBeenCalled();
+  });
+
+  /*
+   * #12376: a later pass settles each device from the Ping monitor made for
+   * it, in the one read of the scan's devices' monitors before its hosts.
+   * Only Network Device monitors used to be read up front, so every pass
+   * read each Ping template device's own monitors again.
+   */
+  it("settles each device's Ping monitor on a later run from the one made for it, reading no device's own", async () => {
+    await processScan([WB1567KSK02, kiosk("10.40.12.8", "WB1567KSK03")]);
+    expect(monitorCreateMock).toHaveBeenCalledTimes(2);
+
+    jest.clearAllMocks();
+    const again: AutoImportRuleRunResult | null = await processScan([
+      WB1567KSK02,
+      kiosk("10.40.12.8", "WB1567KSK03"),
+    ]);
+
+    expect(again).toMatchObject({
+      devicesCreated: 0,
+      monitorsCreated: 0,
+      monitorsSkippedAlreadyExisting: 2,
+    });
+    expect(ownMonitorReads()).toBe(0);
+    expect(deviceLocks()).toEqual([]);
     expect(monitorCreateMock).not.toHaveBeenCalled();
   });
 

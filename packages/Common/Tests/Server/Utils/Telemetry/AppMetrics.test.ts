@@ -22,6 +22,12 @@ jest.mock("../../../../Server/Utils/Telemetry", () => {
       getGauge: jest.fn((data: { name: string; unit: string }) => {
         return { __kind: "gauge", ...data };
       }),
+      isMetricsEnabled: jest.fn(() => {
+        return true;
+      }),
+      getObservableGauge: jest.fn((data: { name: string; unit: string }) => {
+        return { __kind: "observable-gauge", ...data };
+      }),
     },
   };
 });
@@ -112,6 +118,13 @@ const CATALOG: Array<Instrument> = [
     unit: "ms",
   },
   {
+    getter: "getProbeCertificateRevocationCacheCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "probe.certificate_revocation.cache.lookup.count",
+    unit: "1",
+  },
+  {
     getter: "getNotificationCounter",
     factory: "getCounter",
     kind: "counter",
@@ -159,6 +172,27 @@ const CATALOG: Array<Instrument> = [
     kind: "histogram",
     name: "notification.delivery.duration",
     unit: "ms",
+  },
+  {
+    getter: "getOnCallPolicyStartFailureCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "oneuptime.on_call.policy_start.failure.count",
+    unit: "1",
+  },
+  {
+    getter: "getCreateChainsUnfinishedAtShutdownCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "oneuptime.create_chain.unfinished_at_shutdown.count",
+    unit: "1",
+  },
+  {
+    getter: "getScheduledMaintenanceStateChangeFailureCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "oneuptime.scheduled_maintenance.state_change.failure.count",
+    unit: "1",
   },
   {
     getter: "getIngestCounter",
@@ -270,6 +304,13 @@ const CATALOG: Array<Instrument> = [
     factory: "getCounter",
     kind: "counter",
     name: "oneuptime.telemetry.fanin.retry.count",
+    unit: "1",
+  },
+  {
+    getter: "getFanInTooManyPartitionsRowsCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "oneuptime.telemetry.fanin.too_many_partitions.rows",
     unit: "1",
   },
   {
@@ -431,6 +472,13 @@ const CATALOG: Array<Instrument> = [
     factory: "getCounter",
     kind: "counter",
     name: "oneuptime.cache.eviction.count",
+    unit: "1",
+  },
+  {
+    getter: "getRuleSetCacheGenerationCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "oneuptime.cache.rule_set.generation.count",
     unit: "1",
   },
   {
@@ -749,6 +797,20 @@ const CATALOG: Array<Instrument> = [
     unit: "1",
   },
   {
+    getter: "getBillingMeteredReportPassCounter",
+    factory: "getCounter",
+    kind: "counter",
+    name: "oneuptime.billing.metered_report.pass.count",
+    unit: "1",
+  },
+  {
+    getter: "getBillingMeteredReportPassDuration",
+    factory: "getHistogram",
+    kind: "histogram",
+    name: "oneuptime.billing.metered_report.pass.duration",
+    unit: "s",
+  },
+  {
     getter: "getMarketplaceUsageReportCounter",
     factory: "getCounter",
     kind: "counter",
@@ -760,6 +822,13 @@ const CATALOG: Array<Instrument> = [
     factory: "getCounter",
     kind: "counter",
     name: "oneuptime.license.sync.count",
+    unit: "1",
+  },
+  {
+    getter: "getConnectionReadsLeftDue",
+    factory: "getHistogram",
+    kind: "histogram",
+    name: "oneuptime.connection_read.due_unclaimed",
     unit: "1",
   },
 ];
@@ -1109,5 +1178,161 @@ describe("AppMetrics catalog", () => {
     expect(buckets).toContain(2000);
     expect(buckets[buckets.length - 1]!).toBeGreaterThan(2000);
     expect(options.description).toContain("before it was made");
+  });
+});
+
+describe("the daily metered usage report's pass", () => {
+  /*
+   * The pass over every project is carried on by hourly runs (ee:
+   * MeteredReportPass, #12340). Whether it finishes every day is read from
+   * how long a pass took - hours to days - and how many projects are left.
+   */
+  test("its duration is in seconds, with buckets from minutes to days", async () => {
+    const { Telemetry, AppMetrics } = await loadFresh();
+
+    AppMetrics["getBillingMeteredReportPassDuration"]!();
+
+    const buckets: Array<number> =
+      (
+        Telemetry.getHistogram.mock.calls[0]![0] as {
+          explicitBucketBoundaries?: Array<number>;
+        }
+      ).explicitBucketBoundaries || [];
+
+    for (let i: number = 1; i < buckets.length; i++) {
+      expect(buckets[i]!).toBeGreaterThan(buckets[i - 1]!);
+    }
+    // A day, and a pass that took longer than one.
+    expect(buckets).toContain(86400);
+    expect(buckets[buckets.length - 1]!).toBeGreaterThan(86400);
+  });
+
+  test("its projects-left gauge is registered once, and observes only a count this server has", async () => {
+    const { Telemetry, AppMetrics } = await loadFresh();
+
+    const register: (read: () => number | null) => void = (
+      AppMetrics as unknown as {
+        registerBillingMeteredReportPassGauge: (
+          read: () => number | null,
+        ) => void;
+      }
+    ).registerBillingMeteredReportPassGauge.bind(AppMetrics);
+    const getObservableGauge: jest.Mock = (
+      Telemetry as unknown as { getObservableGauge: jest.Mock }
+    ).getObservableGauge;
+
+    getObservableGauge.mockClear();
+
+    let projectsLeft: number | null = null;
+    const read: () => number | null = (): number | null => {
+      return projectsLeft;
+    };
+
+    register(read);
+    register(read);
+
+    expect(getObservableGauge).toHaveBeenCalledTimes(1);
+
+    const options: {
+      name: string;
+      unit: string;
+      callback: (result: { observe: (value: number) => void }) => void;
+    } = getObservableGauge.mock.calls[0]![0] as {
+      name: string;
+      unit: string;
+      callback: (result: { observe: (value: number) => void }) => void;
+    };
+
+    expect(options.name).toBe(
+      "oneuptime.billing.metered_report.pass.projects_left",
+    );
+    expect(options.unit).toBe("1");
+
+    const observed: Array<number> = [];
+    const result: { observe: (value: number) => void } = {
+      observe: (value: number): void => {
+        observed.push(value);
+      },
+    };
+
+    // Another server ran the report last: nothing to observe here.
+    options.callback(result);
+    projectsLeft = 1234;
+    options.callback(result);
+    projectsLeft = 0;
+    options.callback(result);
+
+    expect(observed).toEqual([1234, 0]);
+  });
+});
+
+describe("the probe's certificate revocation caches", () => {
+  /*
+   * How full the probe's CRL cache is (#12306): how many CRLs it keeps and
+   * the memory they take, which PROBE_CRL_CACHE_MAX_MB bounds.
+   */
+  test("its CRL cache gauges are registered once, and observe what the probe keeps now", async () => {
+    const { Telemetry, AppMetrics } = await loadFresh();
+
+    const register: (read: () => { entries: number; bytes: number }) => void = (
+      AppMetrics as unknown as {
+        registerProbeCrlCacheGauges: (
+          read: () => { entries: number; bytes: number },
+        ) => void;
+      }
+    ).registerProbeCrlCacheGauges.bind(AppMetrics);
+    const getObservableGauge: jest.Mock = (
+      Telemetry as unknown as { getObservableGauge: jest.Mock }
+    ).getObservableGauge;
+
+    getObservableGauge.mockClear();
+
+    let kept: { entries: number; bytes: number } = { entries: 0, bytes: 0 };
+    const read: () => { entries: number; bytes: number } = (): {
+      entries: number;
+      bytes: number;
+    } => {
+      return kept;
+    };
+
+    register(read);
+    register(read);
+
+    expect(getObservableGauge).toHaveBeenCalledTimes(2);
+
+    const gauges: Array<{
+      name: string;
+      unit: string;
+      callback: (result: { observe: (value: number) => void }) => void;
+    }> = getObservableGauge.mock.calls.map((call: Array<unknown>) => {
+      return call[0] as {
+        name: string;
+        unit: string;
+        callback: (result: { observe: (value: number) => void }) => void;
+      };
+    });
+
+    expect(
+      gauges.map((gauge: { name: string; unit: string }): Array<string> => {
+        return [gauge.name, gauge.unit];
+      }),
+    ).toEqual([
+      ["probe.certificate_revocation.crl_cache.size", "1"],
+      ["probe.certificate_revocation.crl_cache.bytes", "By"],
+    ]);
+
+    kept = { entries: 300, bytes: 55 * 1024 * 1024 };
+
+    const observed: Array<number> = [];
+
+    for (const gauge of gauges) {
+      gauge.callback({
+        observe: (value: number): void => {
+          observed.push(value);
+        },
+      });
+    }
+
+    expect(observed).toEqual([300, 55 * 1024 * 1024]);
   });
 });

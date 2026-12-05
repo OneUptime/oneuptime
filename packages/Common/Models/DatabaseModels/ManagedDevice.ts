@@ -104,7 +104,6 @@ export default class ManagedDevice extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -142,7 +141,6 @@ export default class ManagedDevice extends BaseModel {
   public connection?: DeviceManagementConnection = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -378,8 +376,17 @@ export default class ManagedDevice extends BaseModel {
   })
   public providerState?: number = undefined;
 
+  /*
+   * Not indexed (#12359): every read moves it on each device that checked
+   * in since the last one, and an update that changes a column an index
+   * names cannot be HOT - it writes an entry into every index on the table
+   * and leaves a dead one in each for vacuum. Nothing reads devices in its
+   * order but a person sorting their project's list, which reads the
+   * project's devices by ("projectId", "removedAt") and sorts them. The
+   * table keeps half of each page free for these updates
+   * (1809188823600-SetManagedDeviceFillfactor).
+   */
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Date,

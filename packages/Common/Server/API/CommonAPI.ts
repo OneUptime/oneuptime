@@ -12,10 +12,8 @@ import DatabaseBaseModel, {
 import ObjectID from "../../Types/ObjectID";
 import BadDataException from "../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../Types/Permission";
+import Permission, { PermissionProps } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import DatabaseCommonInteractionPropsUtil from "../../Types/BaseDatabase/DatabaseCommonInteractionPropsUtil";
 import HeldPermissionsUtil from "../../Types/HeldPermissions";
 import CallerPermission from "../Utils/Permission/CallerPermission";

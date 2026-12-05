@@ -131,6 +131,8 @@ describe("the bundled global Runner in Docker Compose", () => {
         "ENABLE_PROFILING",
         "LOG_LEVEL",
         "NODE_ENV",
+        // Its heap's ceiling, which npm start sizes under 16 GB (#12131).
+        "NODE_MAX_HEAP_MB",
         "ONEUPTIME_RUNNER_CONCURRENCY",
         "ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS",
         "ONEUPTIME_RUNNER_ID",
@@ -140,6 +142,9 @@ describe("the bundled global Runner in Docker Compose", () => {
         "OPENTELEMETRY_EXPORTER_OTLP_HEADERS",
         // How its own metrics are sent, beside the exporter's settings (#6760).
         "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
+        // Which of its own traces are sent (#12167).
+        "OPENTELEMETRY_TRACES_SAMPLE_RATIO",
+        "OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO",
         "PORT",
       ].sort(),
     );

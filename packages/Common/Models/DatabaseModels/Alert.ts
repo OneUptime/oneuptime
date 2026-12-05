@@ -108,6 +108,15 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
   ],
 })
 @CrudApiEndpoint(new Route("/alert"))
+/*
+ * The alerts whose owners are not yet told of their creation, by when they
+ * were created, as findCreatedNotificationsDue reads them: only those - the
+ * index stays a few pages however many alerts were told of before
+ * (#12215).
+ */
+@Index(["createdAt", "_id"], {
+  where: '"isOwnerNotifiedOfAlertCreation" = false AND "deletedAt" IS NULL',
+})
 @Entity({
   name: "Alert",
 })
@@ -140,6 +149,14 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
  * index of its own.
  */
 @Index(["projectId", "createdAt"])
+/*
+ * Every project's alerts by age, oldest first: how the Workers job
+ * Monitor:TrimAgedStoredChecks finds the alerts whose check has been kept in
+ * full long enough (AgedStoredChecks, #12203), from where its last run
+ * stopped, without reading the whole table. The index above serves one
+ * project's alerts only.
+ */
+@Index(["createdAt"])
 /*
  * The alerts an investigation rule makes OneUptime AI wait on: a handful at
  * any moment, so the index holds only them, and the rule-wait job's "wait
@@ -449,8 +466,7 @@ export default class Alert extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -2224,7 +2240,6 @@ export default class Alert extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,
@@ -2264,6 +2279,30 @@ export default class Alert extends BaseModel {
   })
   @Column({ type: ColumnType.Date, nullable: true })
   public createdNotificationHeldAt?: Date = undefined;
+
+  /*
+   * When the alert's create started its on-call policies (#12323): set
+   * once, by the step that pages them, in the write that claims them, before
+   * any of them runs. A later run of its create's steps - the follow-up job
+   * taking over from a server that stopped part-way (RecordCreatedFollowUp)
+   * - finds it set, and pages only the policies no execution log for the
+   * alert names yet: none runs twice for it. Null until then, for alerts
+   * with no on-call policy to run, and for every alert from before it.
+   * Written by that step and nobody else - computed: no caller's create is
+   * refused for it.
+   */
+  @ColumnAccessControl({ create: [], read: [], update: [] })
+  @TableColumn({
+    required: false,
+    computed: true,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Date,
+    title: "On-Call Policies Started At",
+    description:
+      "Internal: when the alert's create started its on-call policies, so that no later run of its create's steps runs one of them again.",
+  })
+  @Column({ type: ColumnType.Date, nullable: true })
+  public onCallPoliciesStartedAt?: Date = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -2420,6 +2459,41 @@ export default class Alert extends BaseModel {
     nullable: true,
   })
   public seriesLabels?: JSONObject = undefined;
+
+  /*
+   * The series this alert stands for, when it stands for many: those an
+   * evaluation found breaching past the alerts it opens for a criteria at
+   * once (MonitorSeriesRollup, #12327). Each of them counts as having this
+   * alert open, and the alert resolves once none of them breaches. Written
+   * by OneUptime only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.AlertAdmin,
+      Permission.AlertMember,
+      Permission.AlertViewer,
+      Permission.ReadAlert,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    isDefaultValueColumn: false,
+    title: "Rolled Up Series Fingerprints",
+    description:
+      "When this alert stands for many series of a grouped monitor - those an evaluation found breaching past the alerts it opens for a criteria at once - the fingerprints of those series. It resolves once none of them breaches.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public rolledUpSeriesFingerprints?: Array<string> = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -2930,6 +3004,7 @@ export default class Alert extends BaseModel {
   })
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -2958,6 +3033,7 @@ export default class Alert extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     isDefaultValueColumn: false,
@@ -2995,6 +3071,7 @@ export default class Alert extends BaseModel {
   })
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,

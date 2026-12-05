@@ -19,6 +19,8 @@ import Response from "../../../Server/Utils/Response";
 import Entities from "../../../Models/DatabaseModels/Index";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { DASHBOARD_HOME_OVERVIEW_ROUTE } from "../../../Types/Dashboard/DashboardHomeOverview";
 import Dictionary from "../../../Types/Dictionary";
 import NotFoundException from "../../../Types/Exception/NotFoundException";
 import { JSONObject } from "../../../Types/JSON";
@@ -143,6 +145,12 @@ export default class PostgresListRouteHarness {
   private dataSource: DataSource | null = null;
   // The headers the last answer set (res.set), by name.
   private lastAnswerHeaders: Dictionary<string> = {};
+  /*
+   * The dashboard's reads routed through the server (routeModelAPIReads,
+   * routeHomeOverviewPosts), in the order they were sent: each waits for the
+   * one before it, answered or refused.
+   */
+  private readsInLine: Promise<unknown> = Promise.resolve();
 
   public constructor(data: { schemaPrefix: string; tables: Array<string> }) {
     this.schema = `${data.schemaPrefix}_${ObjectID.generate()
@@ -432,6 +440,183 @@ export default class PostgresListRouteHarness {
   }
 
   /*
+   * A count, through POST <path>/count, as ModelAPI.count sends it: the
+   * query serialized for the wire. In the project named (tenantid), or -
+   * with no project - across every project the person is a member of, as
+   * listAcrossProjects reads them. Throws with the server's answer when the
+   * count is refused.
+   */
+  public async count(request: {
+    // The route the count is read from, without "/count": "/incident".
+    path: string;
+    query: Dictionary<unknown>;
+    userId: ObjectID;
+    projectId?: ObjectID | undefined;
+  }): Promise<number> {
+    jest.mocked(Response.sendJsonObjectResponse).mockClear();
+    jest.mocked(Response.sendErrorResponse).mockClear();
+
+    const body: JSONObject = JSON.parse(
+      JSON.stringify({
+        query: JSONFunctions.serialize(request.query as JSONObject),
+      }),
+    );
+
+    await this.answer({
+      uri: `${request.path}/count`,
+      what: "The count",
+      req: {
+        method: "POST",
+        params: {},
+        query: {},
+        cookies: {},
+        headers: request.projectId
+          ? {
+              authorization: `Bearer ${request.userId.toString()}`,
+              tenantid: request.projectId.toString(),
+            }
+          : {
+              authorization: `Bearer ${request.userId.toString()}`,
+              [MultiTenantQuery.HEADER]: "true",
+            },
+        body: body,
+      } as unknown as ExpressRequest,
+    });
+
+    const call: Array<unknown> | undefined = jest.mocked(
+      Response.sendJsonObjectResponse,
+    ).mock.calls[0];
+
+    if (!call) {
+      throw new Error(
+        `${request.path}/count answered nothing: ${String(
+          jest.mocked(Response.sendErrorResponse).mock.calls[0]?.[2],
+        )}`,
+      );
+    }
+
+    return Number((call[2] as JSONObject)["count"]);
+  }
+
+  /*
+   * A grouped count, through POST <path>/count-by-group, as
+   * ModelAPI.countByGroup sends it (#12436): the query serialized for the
+   * wire, and the columns grouped on. In the project named, or - with no
+   * project - across every project the person is a member of. The groups it
+   * answers, each with its values and how many records hold them. Throws
+   * with the server's answer when the count is refused.
+   */
+  public async countByGroup(request: {
+    // The route the count is read from, without "/count-by-group": "/monitor".
+    path: string;
+    query: Dictionary<unknown>;
+    groupBy: Array<string>;
+    userId: ObjectID;
+    projectId?: ObjectID | undefined;
+  }): Promise<Array<{ values: JSONObject; count: number }>> {
+    jest.mocked(Response.sendJsonObjectResponse).mockClear();
+    jest.mocked(Response.sendErrorResponse).mockClear();
+
+    const body: JSONObject = JSON.parse(
+      JSON.stringify({
+        query: JSONFunctions.serialize(request.query as JSONObject),
+        groupBy: request.groupBy,
+      }),
+    );
+
+    await this.answer({
+      uri: `${request.path}/count-by-group`,
+      what: "The grouped count",
+      req: {
+        method: "POST",
+        params: {},
+        query: {},
+        cookies: {},
+        headers: request.projectId
+          ? {
+              authorization: `Bearer ${request.userId.toString()}`,
+              tenantid: request.projectId.toString(),
+            }
+          : {
+              authorization: `Bearer ${request.userId.toString()}`,
+              [MultiTenantQuery.HEADER]: "true",
+            },
+        body: body,
+      } as unknown as ExpressRequest,
+    });
+
+    const call: Array<unknown> | undefined = jest.mocked(
+      Response.sendJsonObjectResponse,
+    ).mock.calls[0];
+
+    if (!call) {
+      throw new Error(
+        `${request.path}/count-by-group answered nothing: ${String(
+          jest.mocked(Response.sendErrorResponse).mock.calls[0]?.[2],
+        )}`,
+      );
+    }
+
+    return (((call[2] as JSONObject)["groups"] as Array<JSONObject>) || []).map(
+      (group: JSONObject): { values: JSONObject; count: number } => {
+        return {
+          values: group["values"] as JSONObject,
+          count: Number(group["count"]),
+        };
+      },
+    );
+  }
+
+  /*
+   * A POST to one of the server's own routes that answers one JSON object
+   * (Response.sendJsonObjectResponse), as the Dashboard sends it: its body
+   * as JSON, as the member, in the project named. The answer as the browser
+   * gets it. Throws with the server's answer when the route refuses it.
+   * Home's one request reads through it (#12710).
+   */
+  public async postJsonObject(request: {
+    // The route as its router registers it: "/dashboard/home-overview".
+    uri: string;
+    body: JSONObject;
+    userId: ObjectID;
+    projectId: ObjectID;
+  }): Promise<JSONObject> {
+    jest.mocked(Response.sendJsonObjectResponse).mockClear();
+    jest.mocked(Response.sendErrorResponse).mockClear();
+
+    await this.answer({
+      uri: request.uri,
+      what: `POST ${request.uri}`,
+      req: {
+        method: "POST",
+        params: {},
+        query: {},
+        cookies: {},
+        headers: {
+          authorization: `Bearer ${request.userId.toString()}`,
+          tenantid: request.projectId.toString(),
+        },
+        body: JSON.parse(JSON.stringify(request.body)),
+      } as unknown as ExpressRequest,
+    });
+
+    const call: Array<unknown> | undefined = jest.mocked(
+      Response.sendJsonObjectResponse,
+    ).mock.calls[0];
+
+    if (!call) {
+      throw new Error(
+        `POST ${request.uri} answered nothing: ${String(
+          jest.mocked(Response.sendErrorResponse).mock.calls[0]?.[2],
+        )}`,
+      );
+    }
+
+    // Through JSON, as the browser gets it.
+    return JSON.parse(JSON.stringify(call[2])) as JSONObject;
+  }
+
+  /*
    * The Dashboard's project list, POST /project/list-user-projects, as its
    * App sends it - across projects - and read as root by the route (#11653).
    * The projects it answers, as the browser gets them.
@@ -676,7 +861,6 @@ export default class PostgresListRouteHarness {
     projectId: ObjectID;
   }): Array<ListRequest> {
     const reads: Array<ListRequest> = [];
-    let previous: Promise<unknown> = Promise.resolve();
 
     getJestSpyOn(ModelAPI, "getList").mockImplementation((async (options: {
       modelType: { new (): BaseModel };
@@ -700,16 +884,9 @@ export default class PostgresListRouteHarness {
 
       reads.push(request);
 
-      const answered: Promise<ListedPage> = previous.then(() => {
+      const page: ListedPage = await this.inLine((): Promise<ListedPage> => {
         return this.list(request);
       });
-
-      // The next read waits for this one, answered or refused.
-      previous = answered.catch(() => {
-        return undefined;
-      });
-
-      const page: ListedPage = await answered;
 
       return {
         data: page.rows,
@@ -720,6 +897,73 @@ export default class PostgresListRouteHarness {
     }) as never);
 
     return reads;
+  }
+
+  /*
+   * Home's one request (#12710), as the Dashboard's own code sends it: every
+   * API.post to /dashboard/home-overview answered by postJsonObject, as the
+   * member, in one line with the reads routeModelAPIReads answers, so Home's
+   * read code runs as it runs in the browser. A route that refuses it throws
+   * the server's own error at the Dashboard, as a refused list read does.
+   * Any other POST is refused. Restored with the other mocks (tearDown). The
+   * bodies are kept, in order, as the server got them.
+   */
+  public routeHomeOverviewPosts(data: {
+    userId: ObjectID;
+    projectId: ObjectID;
+  }): Array<JSONObject> {
+    const bodies: Array<JSONObject> = [];
+
+    getJestSpyOn(API, "post").mockImplementation((async (options: {
+      url?: unknown;
+      data?: unknown;
+    }): Promise<HTTPResponse<JSONObject>> => {
+      const url: string = String(options.url || "");
+
+      if (!url.includes(DASHBOARD_HOME_OVERVIEW_ROUTE)) {
+        throw new Error(`No route here answers POST ${url}.`);
+      }
+
+      // Through JSON, as the browser sends it.
+      const body: JSONObject = JSON.parse(
+        JSON.stringify(options.data || {}),
+      ) as JSONObject;
+
+      bodies.push(body);
+
+      const answer: JSONObject = await this.inLine((): Promise<JSONObject> => {
+        return this.postJsonObject({
+          uri: DASHBOARD_HOME_OVERVIEW_ROUTE,
+          body: body,
+          userId: data.userId,
+          projectId: data.projectId,
+        });
+      });
+
+      return new HTTPResponse<JSONObject>(200, answer, {});
+    }) as never);
+
+    return bodies;
+  }
+
+  /*
+   * Once every routed read sent so far is answered or refused: a page whose
+   * batch was refused part way still sends the reads it had started.
+   */
+  public async readsSettled(): Promise<void> {
+    await this.readsInLine;
+  }
+
+  // A routed read, sent once every read sent before it is answered or refused.
+  private inLine<T>(read: () => Promise<T>): Promise<T> {
+    const answered: Promise<T> = this.readsInLine.then(read);
+
+    // The next read waits for this one, answered or refused.
+    this.readsInLine = answered.catch(() => {
+      return undefined;
+    });
+
+    return answered;
   }
 
   /*

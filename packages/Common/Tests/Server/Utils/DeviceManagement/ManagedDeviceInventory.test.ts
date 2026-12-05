@@ -1,9 +1,15 @@
-import { describe, expect, test } from "@jest/globals";
-import {
+import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import { FindOperator } from "typeorm";
+import DeviceManagementConnection from "../../../../Models/DatabaseModels/DeviceManagementConnection";
+import ManagedDevice from "../../../../Models/DatabaseModels/ManagedDevice";
+import ManagedDeviceService from "../../../../Server/Services/ManagedDeviceService";
+import ManagedDeviceInventory, {
   IMPORT_ONLY_ATTRIBUTE_KEYS,
+  MANAGED_DEVICE_INVENTORY_SELECT,
   ManagedDeviceHostCandidate,
   ManagedDeviceHostChoice,
   ManagedDeviceHostSubject,
+  ManagedDeviceInventoryOutcome,
   chooseManagedDeviceHost,
   getManagedDeviceHostAttributes,
   getManagedDeviceHostDisplayName,
@@ -11,6 +17,12 @@ import {
   mergeManagedDeviceHostAttributes,
   readWrittenHostState,
 } from "../../../../Server/Utils/DeviceManagement/ManagedDeviceInventory";
+import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
+import ObjectID from "../../../../Types/ObjectID";
+import {
+  FakeDeviceManagementDb,
+  installFakeDeviceManagementDb,
+} from "./FakeDeviceManagementDb";
 import {
   MANAGED_DEVICE_RESOURCE_TYPE,
   ManagedDeviceHostMatch,
@@ -421,5 +433,338 @@ describe("what the import wrote last time", () => {
       attributes: {},
       displayName: "",
     });
+  });
+});
+
+/*
+ * #12378: the pass is handed the devices the read read once - it reads none
+ * of the connection's devices itself - and letting a connection go walks
+ * them along the connection's index, never by OFFSET. Postgres is played by
+ * maps (FakeDeviceManagementDb).
+ */
+describe("the devices a pass is handed, and a connection let go", () => {
+  const PROJECT: ObjectID = new ObjectID(
+    "11111111-1111-4111-8111-111111111111",
+  );
+  const CONNECTION: ObjectID = new ObjectID(
+    "22222222-2222-4222-8222-222222222222",
+  );
+  const NOW: Date = new Date("2026-12-03T12:00:00.000Z");
+
+  let db: FakeDeviceManagementDb;
+
+  interface DeviceRead {
+    query: Record<string, unknown>;
+    sort: JSONObject;
+    skip: number;
+    limit: number;
+  }
+
+  function deviceReads(): Array<DeviceRead> {
+    return jest
+      .mocked(ManagedDeviceService.findBy)
+      .mock.calls.map((call: Array<unknown>): DeviceRead => {
+        return call[0] as DeviceRead;
+      });
+  }
+
+  // The key a read reads past: the parameter of its "providerDeviceId > :p".
+  function readPast(read: DeviceRead): string | undefined {
+    const condition: unknown = read.query["providerDeviceId"];
+
+    if (!(condition instanceof FindOperator)) {
+      return undefined;
+    }
+
+    expect(condition.getSql!("x")).toMatch(/^\(x > :[a-z]+\)$/);
+
+    return String(
+      Object.values(
+        condition.objectLiteralParameters as Record<string, unknown>,
+      )[0],
+    );
+  }
+
+  function deviceId(index: number): string {
+    return `dddddddd-0000-4000-8000-${String(index).padStart(12, "0")}`;
+  }
+
+  /*
+   * Devices of the connection in service, as a read hands them on: in _id
+   * order, read before the pass (and not counted among its reads).
+   */
+  async function handedDevices(
+    count: number,
+    nameOf: (index: number) => string,
+  ): Promise<Array<ManagedDevice>> {
+    for (let index: number = 0; index < count; index++) {
+      db.devices.set(deviceId(index), {
+        _id: deviceId(index),
+        projectId: PROJECT.toString(),
+        connectionId: CONNECTION.toString(),
+        providerDeviceId: `device-${String(index).padStart(5, "0")}`,
+        platform: ManagedDevicePlatform.IOS,
+        deviceName: nameOf(index),
+        serialNumber: `F2LXK${String(index).padStart(5, "0")}`,
+        isInventoryItemArchivedOnRemoval: false,
+      });
+    }
+
+    const devices: Array<ManagedDevice> = await ManagedDeviceService.findBy({
+      query: { projectId: PROJECT, connectionId: CONNECTION },
+      select: MANAGED_DEVICE_INVENTORY_SELECT,
+      sort: { _id: SortOrder.Ascending },
+      skip: 0,
+      limit: count,
+      props: { isRoot: true },
+    });
+
+    jest.mocked(ManagedDeviceService.findBy).mockClear();
+
+    return devices;
+  }
+
+  // The host names the pass made, as telemetry keys a host: lower case.
+  function hostNames(): Array<string> {
+    return Array.from(db.items.values()).map((item: JSONObject): string => {
+      return String(
+        (item["identifyingAttributes"] as JSONObject)["host.name"] || "",
+      );
+    });
+  }
+
+  beforeEach(() => {
+    const connection: DeviceManagementConnection =
+      new DeviceManagementConnection();
+    connection.id = CONNECTION;
+    connection.projectId = PROJECT;
+    db = installFakeDeviceManagementDb(connection);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("the pass reads none of the connection's devices, and tells apart two that share a name a page apart", async () => {
+    const devices: Array<ManagedDevice> = await handedDevices(
+      600,
+      (index: number): string => {
+        return index === 0 || index === 550 ? "iPhone" : `PHONE-${index}`;
+      },
+    );
+
+    const outcome: ManagedDeviceInventoryOutcome =
+      await ManagedDeviceInventory.record({
+        projectId: PROJECT,
+        connectionId: CONNECTION,
+        provider: "intune",
+        now: NOW,
+        devices,
+        isConnectionThere: async (): Promise<boolean> => {
+          return true;
+        },
+      });
+
+    expect(outcome.createdHostCount).toBe(600);
+
+    // No device read of its own but which devices hold a page's hosts: none here, with no host there yet.
+    for (const read of deviceReads()) {
+      expect(Object.keys(read.query).sort()).toEqual([
+        "inventoryItemId",
+        "projectId",
+      ]);
+    }
+
+    // The two iPhones, on pages of their own, are each a host by its serial number.
+    expect(hostNames()).toContain("f2lxk00000");
+    expect(hostNames()).toContain("f2lxk00550");
+    expect(hostNames()).not.toContain("iphone");
+    expect(new Set<string>(hostNames()).size).toBe(600);
+  });
+
+  test("a connection deleted part way through the pass gives the pages after that no host", async () => {
+    const devices: Array<ManagedDevice> = await handedDevices(
+      700,
+      (index: number): string => {
+        return `PHONE-${index}`;
+      },
+    );
+    let asked: number = 0;
+
+    const outcome: ManagedDeviceInventoryOutcome =
+      await ManagedDeviceInventory.record({
+        projectId: PROJECT,
+        connectionId: CONNECTION,
+        provider: "intune",
+        now: NOW,
+        devices,
+        isConnectionThere: async (): Promise<boolean> => {
+          asked++;
+          // There for the first page; deleted before the second.
+          return asked === 1;
+        },
+      });
+
+    expect(asked).toBe(2);
+    expect(outcome.createdHostCount).toBe(500);
+    expect(db.items.size).toBe(500);
+
+    for (const [index, device] of devices.entries()) {
+      expect({
+        index,
+        hasHost: Boolean(
+          db.devices.get(String(device._id))!["inventoryItemId"],
+        ),
+      }).toEqual({ index, hasHost: index < 500 });
+    }
+  });
+
+  test("letting a connection go walks its devices along the connection's index, 500 a page, none by OFFSET", async () => {
+    for (let index: number = 0; index < 1234; index++) {
+      const id: string = deviceId(index);
+      const itemId: string = db.addItem({
+        projectId: PROJECT.toString(),
+        entityType: "host",
+        entityKey: `key-${index}`,
+        source: "inventory",
+        resourceType: MANAGED_DEVICE_RESOURCE_TYPE,
+        resourceId: id,
+        descriptiveAttributes: {},
+        isArchived: false,
+      });
+
+      db.devices.set(id, {
+        _id: id,
+        projectId: PROJECT.toString(),
+        connectionId: CONNECTION.toString(),
+        // Not in _id order: the walk goes by the service's ID.
+        providerDeviceId: `device-${String((index * 7919) % 1234).padStart(5, "0")}`,
+        deviceName: `PHONE-${index}`,
+        inventoryItemId: itemId,
+        inventoryMatch: ManagedDeviceHostMatch.Created,
+        inventoryAttributes: { attributes: {}, displayName: `PHONE-${index}` },
+      });
+    }
+
+    // A device of another connection keeps its host.
+    const otherHost: string = db.addItem({
+      projectId: PROJECT.toString(),
+      entityType: "host",
+      entityKey: "key-other",
+      source: "inventory",
+      resourceType: MANAGED_DEVICE_RESOURCE_TYPE,
+      resourceId: "eeeeeeee-0000-4000-8000-000000000001",
+      descriptiveAttributes: {},
+      isArchived: false,
+    });
+    db.devices.set("eeeeeeee-0000-4000-8000-000000000001", {
+      _id: "eeeeeeee-0000-4000-8000-000000000001",
+      projectId: PROJECT.toString(),
+      connectionId: "99999999-0000-4000-8000-0000000000aa",
+      providerDeviceId: "device-other",
+      inventoryItemId: otherHost,
+      inventoryMatch: ManagedDeviceHostMatch.Created,
+    });
+
+    expect(
+      await ManagedDeviceInventory.releaseConnection({
+        projectId: PROJECT,
+        connectionId: CONNECTION,
+      }),
+    ).toBe(1234);
+
+    const reads: Array<DeviceRead> = deviceReads();
+    expect(reads).toHaveLength(3);
+
+    for (const read of reads) {
+      expect(read.query["projectId"]).toEqual(PROJECT);
+      expect(read.query["connectionId"]).toEqual(CONNECTION);
+      expect(read.skip).toBe(0);
+      expect(read.limit).toBe(500);
+      expect(read.sort).toEqual({ providerDeviceId: SortOrder.Ascending });
+    }
+
+    expect(reads.map(readPast)).toEqual([
+      undefined,
+      "device-00499",
+      "device-00999",
+    ]);
+
+    // Every host of the connection's devices let go; the other connection's kept.
+    expect(Array.from(db.items.keys())).toEqual([otherHost]);
+  });
+
+  /*
+   * The prune of what telemetry stopped reporting finds its rows by
+   * coarseLastSeenAt (#12217), and the import's bumps of lastSeenAt never
+   * write it: a host handed back takes it from its lastSeenAt.
+   */
+  test("a host handed back to telemetry takes the coarse copy of its lastSeenAt, so the prune finds it once telemetry stops reporting it", async () => {
+    const seenAt: Date = new Date("2026-11-20T08:15:00.000Z");
+    const id: string = db.addItem({
+      projectId: PROJECT.toString(),
+      entityType: "host",
+      entityKey: "key-adopted",
+      source: "inventory",
+      resourceType: MANAGED_DEVICE_RESOURCE_TYPE,
+      resourceId: deviceId(1),
+      descriptiveAttributes: { "os.name": "iOS" },
+      isArchived: false,
+      lastSeenAt: seenAt,
+    });
+
+    await ManagedDeviceInventory.releaseHost({
+      item: host(id, {
+        source: "inventory",
+        resourceType: MANAGED_DEVICE_RESOURCE_TYPE,
+        resourceId: deviceId(1),
+        descriptiveAttributes: { "os.name": "iOS" },
+        lastSeenAt: seenAt,
+      }),
+      deleteIt: false,
+    });
+
+    expect(db.items.get(id)).toMatchObject({
+      source: "discovered",
+      resourceType: null,
+      resourceId: null,
+      lastSeenAt: seenAt,
+      coarseLastSeenAt: seenAt,
+    });
+    expect(db.itemWrites).toEqual([
+      {
+        kind: "update",
+        id,
+        data: expect.objectContaining({
+          source: "discovered",
+          coarseLastSeenAt: seenAt,
+        }),
+      },
+    ]);
+  });
+
+  test("a host never seen is handed back with no coarse copy: it has no lastSeenAt to age out by", async () => {
+    const id: string = db.addItem({
+      projectId: PROJECT.toString(),
+      entityType: "host",
+      entityKey: "key-never-seen",
+      source: "inventory",
+      resourceType: MANAGED_DEVICE_RESOURCE_TYPE,
+      resourceId: deviceId(2),
+      descriptiveAttributes: {},
+      isArchived: false,
+    });
+
+    await ManagedDeviceInventory.releaseHost({
+      item: host(id, {
+        source: "inventory",
+        resourceType: MANAGED_DEVICE_RESOURCE_TYPE,
+        resourceId: deviceId(2),
+      }),
+      deleteIt: false,
+    });
+
+    expect(db.items.get(id)!["source"]).toBe("discovered");
+    expect(db.items.get(id)).not.toHaveProperty("coarseLastSeenAt");
   });
 });

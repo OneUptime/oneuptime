@@ -1,14 +1,34 @@
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import { getTelemetryIngestionBudgetSignalForSurface } from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetHttp";
+import TelemetryIngestRefusalRecorder from "Common/Server/Utils/Telemetry/TelemetryIngestRefusalRecorder";
+import TelemetryIngestShedding, {
+  TelemetryIngestShedError,
+} from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
 import logger, {
   getLogAttributesFromRequest,
   type RequestLike,
 } from "Common/Server/Utils/Logger";
-import { JSONArray, JSONObject } from "Common/Types/JSON";
+import { JSONObject } from "Common/Types/JSON";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
-import { TelemetryIngestionBudgetSignal } from "Common/Types/Telemetry/TelemetryIngestionBudget";
+import {
+  TelemetryIngestionBudgetRefusal,
+  TelemetryIngestionBudgetSignal,
+} from "Common/Types/Telemetry/TelemetryIngestionBudget";
+import {
+  QUEUE_REFUSAL_SURFACE_FOR_SIGNAL,
+  getTelemetryIngestRefusalReasonForBudget,
+} from "Common/Types/Telemetry/TelemetryIngestRefusal";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import { CompatibleQueueUnavailableError } from "../Utils/Compatible/CompatibleIngestFailure";
+import CompatibleOtlpBatches, {
+  CompatibleIngestBytes,
+  CompatibleOtlpBatch,
+  CompatibleResourceKey,
+  CompatibleSignal,
+} from "../Utils/Compatible/CompatibleOtlpBatch";
+import CompatibleTranslation, {
+  CompatibleStagedSignal,
+} from "../Utils/Compatible/CompatibleTranslation";
 import TelemetryQueueService from "./Queue/TelemetryQueueService";
 
 /*
@@ -20,6 +40,11 @@ import TelemetryQueueService from "./Queue/TelemetryQueueService";
  * them here. Each non-empty one is queued as its own job, exactly as an
  * OTLP/HTTP export of that signal is (TelemetryQueueService), so the worker
  * cannot tell them apart from what an OpenTelemetry SDK sends.
+ *
+ * They come staged: serialized as the OTLP JSON the worker parses, and
+ * compressed with zstd, which the worker undoes as it undoes an OTLP/HTTP
+ * export's - by a translation thread (CompatibleTranslation), so the
+ * request thread only stores and queues them (#12278).
  *
  * INGESTION BUDGETS
  *
@@ -43,19 +68,31 @@ import TelemetryQueueService from "./Queue/TelemetryQueueService";
  * at its share - the door's charge settled at it, or its own budget
  * checked with it - and carries it for the worker to share out over the
  * batch's services, teams and labels (TelemetryIngestAttribution), so every
- * budget counts the same bytes, and a request is counted once in all.
+ * budget counts the same bytes, and a request is counted once in all. A
+ * job the endpoint gave no size for is counted at its OTLP JSON - carried
+ * the same way, since the body it is stored with is that JSON compressed.
+ *
+ * WHILE ONEUPTIME CATCHES UP
+ *
+ * A project far ahead of the workers, or a queue nearly full for everyone
+ * (TelemetryIngestShedding): the ingest guard refuses a request before its
+ * body is read when every signal its route may carry is refused. One read
+ * because it might carry something taken is asked about here, every
+ * signal it became before the first is queued, and refused whole -
+ * TelemetryIngestShedError, which each endpoint answers with a Retry-After
+ * - when any is refused (#12291). So a sender told to send it again sends
+ * all of it, and nothing of it is queued twice: its jobs are marked as
+ * asked about (telemetryIngestShedDecided), and the queue does not ask
+ * again. Counted against the key under that signal, as the guard counts
+ * what it refuses, and logged as no error: the flood is logged once, where
+ * it is decided.
  */
 
-export interface CompatibleOtlpBatch {
-  // An ExportLogsServiceRequest: { resourceLogs: [...] }.
-  logs?: JSONObject | null | undefined;
-  // An ExportMetricsServiceRequest: { resourceMetrics: [...] }.
-  metrics?: JSONObject | null | undefined;
-  // An ExportTraceServiceRequest: { resourceSpans: [...] }.
-  traces?: JSONObject | null | undefined;
-  // An ExportProfilesServiceRequest: { resourceProfiles: [...] }.
-  profiles?: JSONObject | null | undefined;
-}
+export type {
+  CompatibleIngestBytes,
+  CompatibleOtlpBatch,
+  CompatibleSignalBytes,
+} from "../Utils/Compatible/CompatibleOtlpBatch";
 
 export interface CompatibleEnqueueResult {
   queuedLogs: boolean;
@@ -64,64 +101,31 @@ export interface CompatibleEnqueueResult {
   queuedProfiles: boolean;
 }
 
-// Each signal's own bytes of a request, decompressed.
-export interface CompatibleSignalBytes {
-  logs?: number | undefined;
-  metrics?: number | undefined;
-  traces?: number | undefined;
-  profiles?: number | undefined;
-}
-
-/*
- * The size of a request's body decompressed, to be shared out over the
- * signals it is queued as - or each signal's own.
- */
-export type CompatibleIngestBytes = number | CompatibleSignalBytes;
-
-type CompatibleSignal = keyof CompatibleSignalBytes;
-
-type ResourceKey =
-  | "resourceLogs"
-  | "resourceMetrics"
-  | "resourceSpans"
-  | "resourceProfiles";
-
-interface SignalJob {
-  signal: CompatibleSignal;
-  payload: JSONObject;
-  productType: ProductType;
-  enqueue: (req: TelemetryRequest) => Promise<void>;
-}
-
-const RESOURCE_KEYS: Record<CompatibleSignal, ResourceKey> = {
-  logs: "resourceLogs",
-  metrics: "resourceMetrics",
-  traces: "resourceSpans",
-  profiles: "resourceProfiles",
+const PRODUCT_TYPE_BY_SIGNAL: Record<CompatibleSignal, ProductType> = {
+  logs: ProductType.Logs,
+  metrics: ProductType.Metrics,
+  traces: ProductType.Traces,
+  profiles: ProductType.Profiles,
 };
 
-// The datapoints of every shape an OTLP metric can carry them in.
-const METRIC_SHAPES: ReadonlyArray<string> = [
-  "gauge",
-  "sum",
-  "histogram",
-  "exponentialHistogram",
-  "summary",
-];
+// The signal TelemetryIngestShedding counts each job's batches under.
+const SHEDDING_SIGNAL_BY_SIGNAL: Record<
+  CompatibleSignal,
+  TelemetryIngestionBudgetSignal
+> = {
+  logs: ProductType.Logs,
+  metrics: ProductType.Metrics,
+  traces: ProductType.Traces,
+  profiles: ProductType.Profiles,
+};
 
 export default class CompatibleIngestService {
   // Whether an export request holds anything: a non-empty resource list.
   public static hasContent(
     payload: JSONObject | null | undefined,
-    resourceKey: ResourceKey,
+    resourceKey: CompatibleResourceKey,
   ): payload is JSONObject {
-    if (!payload) {
-      return false;
-    }
-
-    const resources: unknown = payload[resourceKey];
-
-    return Array.isArray(resources) && (resources as JSONArray).length > 0;
+    return CompatibleOtlpBatches.hasContent(payload, resourceKey);
   }
 
   /*
@@ -130,53 +134,9 @@ export default class CompatibleIngestService {
    */
   public static recordCount(
     payload: JSONObject,
-    resourceKey: ResourceKey,
+    resourceKey: CompatibleResourceKey,
   ): number {
-    let count: number = 0;
-
-    for (const resource of CompatibleIngestService.objectsOf(
-      payload[resourceKey],
-    )) {
-      if (resourceKey === "resourceLogs") {
-        for (const scope of CompatibleIngestService.objectsOf(
-          resource["scopeLogs"],
-        )) {
-          count += CompatibleIngestService.lengthOf(scope["logRecords"]);
-        }
-      } else if (resourceKey === "resourceSpans") {
-        for (const scope of CompatibleIngestService.objectsOf(
-          resource["scopeSpans"],
-        )) {
-          count += CompatibleIngestService.lengthOf(scope["spans"]);
-        }
-      } else if (resourceKey === "resourceProfiles") {
-        for (const scope of CompatibleIngestService.objectsOf(
-          resource["scopeProfiles"],
-        )) {
-          count += CompatibleIngestService.lengthOf(scope["profiles"]);
-        }
-      } else {
-        for (const scope of CompatibleIngestService.objectsOf(
-          resource["scopeMetrics"],
-        )) {
-          for (const metric of CompatibleIngestService.objectsOf(
-            scope["metrics"],
-          )) {
-            for (const shape of METRIC_SHAPES) {
-              const data: unknown = metric[shape];
-
-              if (data && typeof data === "object") {
-                count += CompatibleIngestService.lengthOf(
-                  (data as JSONObject)["dataPoints"],
-                );
-              }
-            }
-          }
-        }
-      }
-    }
-
-    return count;
+    return CompatibleOtlpBatches.recordCount(payload, resourceKey);
   }
 
   /*
@@ -255,9 +215,11 @@ export default class CompatibleIngestService {
   }
 
   /*
-   * Queues each signal the batch holds. Throws
-   * CompatibleQueueUnavailableError when the queue cannot take one, for the
-   * endpoint to answer as its protocol says a sender should retry (a 503).
+   * Queues each signal the batch holds, staged here, on the calling thread
+   * (the endpoints stage theirs in a translation thread: enqueueStaged).
+   * Throws CompatibleQueueUnavailableError when the queue cannot take one,
+   * for the endpoint to answer as its protocol says a sender should retry
+   * (a 503).
    */
   public static async enqueue(data: {
     req: TelemetryRequest;
@@ -268,6 +230,28 @@ export default class CompatibleIngestService {
      * by their records - or each signal's own: what each job is counted at.
      * Absent, a job is counted at the size of the OTLP JSON it is queued as.
      */
+    ingestBytes?: CompatibleIngestBytes | undefined;
+  }): Promise<CompatibleEnqueueResult> {
+    return await CompatibleIngestService.enqueueStaged({
+      req: data.req,
+      surface: data.surface,
+      signals: CompatibleTranslation.stageBatch(data.batch),
+      ingestBytes: data.ingestBytes,
+    });
+  }
+
+  /*
+   * Queues each staged signal (CompatibleTranslation.stageBatch: the
+   * non-empty ones, logs, metrics, traces, profiles). Throws
+   * CompatibleQueueUnavailableError when the queue cannot take one, and
+   * TelemetryIngestShedError, before queuing any, while one is refused
+   * (WHILE ONEUPTIME CATCHES UP, above).
+   */
+  public static async enqueueStaged(data: {
+    req: TelemetryRequest;
+    surface: TelemetryIngestSurface;
+    signals: ReadonlyArray<CompatibleStagedSignal>;
+    // As enqueue's.
     ingestBytes?: CompatibleIngestBytes | undefined;
   }): Promise<CompatibleEnqueueResult> {
     const req: TelemetryRequest = data.req;
@@ -281,64 +265,10 @@ export default class CompatibleIngestService {
       queuedProfiles: false,
     };
 
-    const jobs: Array<SignalJob> = [];
-
-    if (CompatibleIngestService.hasContent(data.batch.logs, "resourceLogs")) {
-      jobs.push({
-        signal: "logs",
-        payload: data.batch.logs,
-        productType: ProductType.Logs,
-        enqueue: (request: TelemetryRequest): Promise<void> => {
-          return TelemetryQueueService.addLogIngestJob(request);
-        },
-      });
-    }
-
-    if (
-      CompatibleIngestService.hasContent(data.batch.metrics, "resourceMetrics")
-    ) {
-      jobs.push({
-        signal: "metrics",
-        payload: data.batch.metrics,
-        productType: ProductType.Metrics,
-        enqueue: (request: TelemetryRequest): Promise<void> => {
-          return TelemetryQueueService.addMetricIngestJob(request);
-        },
-      });
-    }
-
-    if (
-      CompatibleIngestService.hasContent(data.batch.traces, "resourceSpans")
-    ) {
-      jobs.push({
-        signal: "traces",
-        payload: data.batch.traces,
-        productType: ProductType.Traces,
-        enqueue: (request: TelemetryRequest): Promise<void> => {
-          return TelemetryQueueService.addTraceIngestJob(request);
-        },
-      });
-    }
-
-    if (
-      CompatibleIngestService.hasContent(
-        data.batch.profiles,
-        "resourceProfiles",
-      )
-    ) {
-      jobs.push({
-        signal: "profiles",
-        payload: data.batch.profiles,
-        productType: ProductType.Profiles,
-        enqueue: (request: TelemetryRequest): Promise<void> => {
-          return TelemetryQueueService.addProfileIngestJob(request);
-        },
-      });
-    }
+    const jobs: ReadonlyArray<CompatibleStagedSignal> = data.signals;
 
     const doorCharge: TelemetryRequest["telemetryIngestionBudgetCharge"] =
       req.telemetryIngestionBudgetCharge;
-    let isDoorChargeTaken: boolean = false;
 
     // Records are counted only when a size is to be shared between jobs.
     const isShared: boolean =
@@ -347,34 +277,109 @@ export default class CompatibleIngestService {
       CompatibleIngestService.shareIngestBytes(
         jobs.map(
           (
-            job: SignalJob,
+            job: CompatibleStagedSignal,
           ): {
             signal: CompatibleSignal;
             records: number;
           } => {
             return {
               signal: job.signal,
-              records: isShared
-                ? CompatibleIngestService.recordCount(
-                    job.payload,
-                    RESOURCE_KEYS[job.signal],
-                  )
-                : 0,
+              records: isShared ? job.records : 0,
             };
           },
         ),
         data.ingestBytes,
       );
 
-    // The body is queued as OTLP JSON, with no coding left to undo.
+    CompatibleIngestService.refuseWhileShed(req, jobs);
+
+    // The body is queued as OTLP JSON.
     req.headers["content-type"] = "application/json";
+
+    // Asked about above: the queue does not ask again (telemetryIngestShedDecided).
+    req.telemetryIngestShedDecided = true;
+
+    try {
+      await CompatibleIngestService.enqueueJobs({
+        req: req,
+        surface: data.surface,
+        jobs: jobs,
+        shares: shares,
+        doorSignal: doorSignal,
+        doorCharge: doorCharge,
+        result: result,
+      });
+    } finally {
+      delete req.telemetryIngestShedDecided;
+    }
+
+    req.body = null;
+    delete req.telemetryIngestBytes;
     delete req.headers["content-encoding"];
 
-    for (const [index, job] of jobs.entries()) {
+    return result;
+  }
+
+  /*
+   * Refuses the request, before any of it is queued, while any signal it
+   * became is refused (WHILE ONEUPTIME CATCHES UP, above): the first such
+   * signal's refusal, counted against the key under that signal.
+   */
+  private static refuseWhileShed(
+    req: TelemetryRequest,
+    jobs: ReadonlyArray<CompatibleStagedSignal>,
+  ): void {
+    for (const job of jobs) {
+      const signal: TelemetryIngestionBudgetSignal =
+        SHEDDING_SIGNAL_BY_SIGNAL[job.signal];
+      const refusal: TelemetryIngestionBudgetRefusal | null =
+        TelemetryIngestShedding.getRefusal({
+          projectId: req.projectId,
+          signal: signal,
+        });
+
+      if (!refusal) {
+        continue;
+      }
+
+      const policy: TelemetryRequest["ingestionKeyPolicy"] | undefined =
+        req.ingestionKeyPolicy;
+
+      if (policy) {
+        TelemetryIngestRefusalRecorder.record({
+          projectId: policy.projectId,
+          ingestionKeyId: policy.ingestionKeyId,
+          reason: getTelemetryIngestRefusalReasonForBudget(refusal),
+          surface: QUEUE_REFUSAL_SURFACE_FOR_SIGNAL[signal],
+        });
+      }
+
+      throw new TelemetryIngestShedError(refusal);
+    }
+  }
+
+  private static async enqueueJobs(data: {
+    req: TelemetryRequest;
+    surface: TelemetryIngestSurface;
+    jobs: ReadonlyArray<CompatibleStagedSignal>;
+    shares: Array<number | undefined>;
+    doorSignal: TelemetryIngestionBudgetSignal | null;
+    doorCharge: TelemetryRequest["telemetryIngestionBudgetCharge"];
+    result: CompatibleEnqueueResult;
+  }): Promise<void> {
+    const req: TelemetryRequest = data.req;
+    const doorSignal: TelemetryIngestionBudgetSignal | null = data.doorSignal;
+    const doorCharge: TelemetryRequest["telemetryIngestionBudgetCharge"] =
+      data.doorCharge;
+    const result: CompatibleEnqueueResult = data.result;
+    let isDoorChargeTaken: boolean = false;
+
+    for (const [index, job] of data.jobs.entries()) {
+      const productType: ProductType = PRODUCT_TYPE_BY_SIGNAL[job.signal];
       const takesDoorCharge: boolean =
         !isDoorChargeTaken &&
         doorSignal !== null &&
-        (job.productType as string) === (doorSignal as string);
+        (productType as string) === (doorSignal as string);
 
       /*
        * Absent, not null: null tells the queue a gate already decided this
@@ -387,66 +392,72 @@ export default class CompatibleIngestService {
         delete req.telemetryIngestionBudgetCharge;
       }
 
-      const share: number | undefined = shares[index];
-
-      if (share !== undefined) {
-        req.telemetryIngestBytes = share;
-      } else {
-        delete req.telemetryIngestBytes;
-      }
+      /*
+       * Its share of the request, or its OTLP JSON: the size its body
+       * decodes to, which the queue cannot read off the compressed body.
+       */
+      const share: number | undefined = data.shares[index];
+      req.telemetryIngestBytes = share !== undefined ? share : job.jsonBytes;
 
       if (takesDoorCharge) {
         isDoorChargeTaken = true;
       }
 
-      req.body = job.payload;
-      req.productType = job.productType;
+      // The coding the worker undoes: zstd, or none.
+      if (job.encoding === "zstd") {
+        req.headers["content-encoding"] = "zstd";
+      } else {
+        delete req.headers["content-encoding"];
+      }
+
+      req.body = job.body;
+      req.productType = productType;
 
       try {
-        await job.enqueue(req);
+        await CompatibleIngestService.enqueueSignal(job.signal, req);
       } catch (error) {
+        // Refused while OneUptime catches up: the endpoint answers it, unlogged.
+        if (error instanceof TelemetryIngestShedError) {
+          throw error;
+        }
+
         logger.error(
-          `Compatible ingest (${data.surface}): could not queue ${job.productType}`,
+          `Compatible ingest (${data.surface}): could not queue ${productType}`,
           getLogAttributesFromRequest(req as RequestLike),
         );
         logger.error(error, getLogAttributesFromRequest(req as RequestLike));
         throw new CompatibleQueueUnavailableError();
       }
 
-      if (job.productType === ProductType.Logs) {
+      if (productType === ProductType.Logs) {
         result.queuedLogs = true;
-      } else if (job.productType === ProductType.Metrics) {
+      } else if (productType === ProductType.Metrics) {
         result.queuedMetrics = true;
-      } else if (job.productType === ProductType.Profiles) {
+      } else if (productType === ProductType.Profiles) {
         result.queuedProfiles = true;
       } else {
         result.queuedTraces = true;
       }
     }
+  }
 
-    req.body = null;
-    delete req.telemetryIngestBytes;
-
-    return result;
+  private static async enqueueSignal(
+    signal: CompatibleSignal,
+    req: TelemetryRequest,
+  ): Promise<void> {
+    switch (signal) {
+      case "logs":
+        return await TelemetryQueueService.addLogIngestJob(req);
+      case "metrics":
+        return await TelemetryQueueService.addMetricIngestJob(req);
+      case "traces":
+        return await TelemetryQueueService.addTraceIngestJob(req);
+      case "profiles":
+        return await TelemetryQueueService.addProfileIngestJob(req);
+    }
   }
 
   private static isSize(value: unknown): value is number {
     return typeof value === "number" && Number.isFinite(value) && value >= 0;
-  }
-
-  private static objectsOf(value: unknown): Array<JSONObject> {
-    if (!Array.isArray(value)) {
-      return [];
-    }
-
-    return (value as Array<unknown>).filter(
-      (item: unknown): item is JSONObject => {
-        return Boolean(item) && typeof item === "object";
-      },
-    );
-  }
-
-  private static lengthOf(value: unknown): number {
-    return Array.isArray(value) ? value.length : 0;
   }
 }

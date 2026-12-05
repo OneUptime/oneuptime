@@ -118,14 +118,14 @@ export const MAX_INVESTIGATION_ATTEMPTS: number =
  *
  * So background work may hold at most (cap - RESERVED) slots: at least one
  * slot is always unreachable by it. Combined with the job that enqueue()
- * sends for every run — an incident/alert run's at the highest priority,
- * so a worker takes it before any background job — that reserved slot is
- * enough on its own: an incident/alert run is claimed as soon as a worker
- * is free, against a cap that background work cannot have saturated,
- * without ever waiting for the poller (so it can also never be TTL-expired
- * behind it). Splitting the poller's oldest-first query into two lane
- * queries would therefore only re-order runs that are ALREADY late, at the
- * cost of an extra query every tick — deliberately not done.
+ * sends for every run — an incident/alert run's ahead of every background
+ * job (RUN_JOB_PRIORITY_SPAN), so a worker takes it first — that reserved
+ * slot is enough on its own: an incident/alert run is claimed as soon as a
+ * worker is free, against a cap that background work cannot have
+ * saturated, without ever waiting for the poller (so it can also never be
+ * TTL-expired behind it). Splitting the poller's oldest-first query into two
+ * lane queries would therefore only re-order runs that are ALREADY late, at
+ * the cost of an extra query every tick — deliberately not done.
  */
 export const INSIGHT_TRIAGE_RESERVED_SLOTS: number = 1;
 
@@ -136,8 +136,18 @@ export const INSIGHT_TRIAGE_RESERVED_SLOTS: number = 1;
  */
 export const QUEUE_TTL_MINUTES: number = 30;
 
-// How many queued runs one poller tick sends to the workers.
+// How many queued runs one poller read sends to the workers.
 const POLLER_BATCH_SIZE: number = 10;
+
+/*
+ * One poller tick reads the due runs a batch at a time, oldest first: the
+ * oldest of them all, then - while a batch comes back full - the oldest of
+ * the projects no batch has reached yet, at most this many batches. One
+ * project's backlog then never hides another project's runs from the
+ * poller: a run a cap or the budget held back, a retry that came due, a
+ * run whose job was lost (#12350).
+ */
+export const POLLER_BATCHES_PER_TICK: number = 5;
 
 // The kinds of run the queue holds, expires and sends to the workers.
 export const QUEUED_RUN_TYPES: Array<AIRunType> = [
@@ -161,12 +171,30 @@ export const RUNS_NEVER_HANDED_BACK: ReadonlyArray<AIRunType> = [
 const RUN_JOB_NAME: string = "ProcessQueuedRun";
 
 /*
- * The priority of a background run's job (isBackgroundRun). An incident or
- * alert RCA's job keeps BullMQ's default, 0, the highest: a paged human is
- * waiting for it, so a worker takes it before any background job, however
- * many are waiting.
+ * The priority of a run's job (getJobPriority). A worker takes the waiting
+ * job with the lowest number first, and one at 0 - BullMQ's default - before
+ * any other.
+ *
+ * Every project's runs share one queue and its workers' slots. So a job's
+ * number is how many of its project's runs of the same kind are Queued or
+ * Running when it is sent: a project's first incident RCA is 0, its second
+ * 1, and so on. A storm of 500 alerts in one project then takes the
+ * workers' slots in turn with every other project's runs, not ahead of all
+ * of them: another project's incident, sent during the storm, waits for at
+ * most the storm's first run, not for all 500 (#12350). Runs a project
+ * sends while its earlier ones wait are numbered after them, so they start
+ * in the order they were sent. A number is fixed when its job is sent: a
+ * run sent once some of its project's earlier runs have finished can start
+ * before older ones still waiting.
+ *
+ * An incident or alert RCA - a paged human waits for it - is numbered from
+ * 0, background work (isBackgroundRun) from BACKGROUND_RUN_JOB_PRIORITY: a
+ * worker takes every RCA before any background job, however many are
+ * waiting. Past a span's last number, a project's runs share it, in the
+ * order they were sent.
  */
-const BACKGROUND_RUN_JOB_PRIORITY: number = 10;
+export const RUN_JOB_PRIORITY_SPAN: number = 1000;
+export const BACKGROUND_RUN_JOB_PRIORITY: number = RUN_JOB_PRIORITY_SPAN;
 
 /*
  * How many times a run may be handed back by a server shutting down without
@@ -596,7 +624,7 @@ export default class AIInvestigationQueue {
         {
           skipExistenceCheck: true,
           removeWhenDone: true,
-          priority: this.isBackgroundRun(run) ? BACKGROUND_RUN_JOB_PRIORITY : 0,
+          priority: await this.getJobPriority(run),
         },
       );
     } catch (error) {
@@ -604,6 +632,75 @@ export default class AIInvestigationQueue {
         `AI: could not send run ${run.id.toString()} to the workers; the poller sends it again: ${error}`,
       );
     }
+  }
+
+  /*
+   * The priority of the run's job (RUN_JOB_PRIORITY_SPAN): its kind's first
+   * number, plus how many of its project's runs of the same kind are Queued
+   * or Running. Never throws: a count that fails gives the kind's first
+   * number, as every job had before, and the run is sent all the same.
+   */
+  public static async getJobPriority(run: QueuedRunRef): Promise<number> {
+    const firstNumber: number = this.isBackgroundRun(run)
+      ? BACKGROUND_RUN_JOB_PRIORITY
+      : 0;
+
+    try {
+      const runsAhead: number = (
+        await AIRunService.countBy({
+          query: {
+            projectId: run.projectId,
+            _id: QueryHelper.notEquals(run.id),
+            status: QueryHelper.any([AIRunStatus.Queued, AIRunStatus.Running]),
+            ...this.getSameKindQuery(run),
+          },
+          props: { isRoot: true },
+        })
+      ).toNumber();
+
+      return (
+        firstNumber +
+        Math.min(Math.max(0, runsAhead), RUN_JOB_PRIORITY_SPAN - 1)
+      );
+    } catch (error) {
+      logger.error(
+        `AI: could not count the runs ahead of run ${run.id.toString()} in its project; its job is sent at its kind's first place: ${error}`,
+      );
+      return firstNumber;
+    }
+  }
+
+  /*
+   * The project's runs a run takes its turn after (getJobPriority): its
+   * incident RCAs for an incident RCA, its alert RCAs for an alert RCA - so a
+   * project's alert storm does not hold back its own incidents - its
+   * remediation plans and executions for one of those, and its other work
+   * outside incidents and alerts (insight triage, security cases) for that.
+   */
+  private static getSameKindQuery(run: QueuedRunRef): Query<AIRun> {
+    if (
+      run.runType === AIRunType.RemediationPlan ||
+      run.runType === AIRunType.RemediationExecution
+    ) {
+      return {
+        runType: QueryHelper.any([
+          AIRunType.RemediationPlan,
+          AIRunType.RemediationExecution,
+        ]),
+      };
+    }
+
+    if (run.triggeredByIncidentId || run.triggeredByAlertId) {
+      return {
+        runType: AIRunType.Investigation,
+        ...this.getSubjectLaneQuery(run),
+      };
+    }
+
+    return {
+      runType: QueryHelper.any(QUEUED_RUN_TYPES),
+      ...this.getSubjectLaneQuery(run),
+    };
   }
 
   /*
@@ -716,7 +813,8 @@ export default class AIInvestigationQueue {
 
   /*
    * One poller tick: expire runs that queued past their usefulness window,
-   * then send the oldest of the rest to the workers again — a run whose job
+   * then send the oldest of the rest to the workers again, the oldest of
+   * each project's among them (POLLER_BATCHES_PER_TICK) — a run whose job
    * is still there is not added twice (sendToWorkers). Called every minute
    * from Workers; the recovery path for a job that could not be added, a
    * run a cap or the budget held back, and a requeued attempt.
@@ -775,6 +873,7 @@ export default class AIInvestigationQueue {
        */
       if (expiredCount > 0) {
         await this.handOffSettledInvestigationToRemediation({
+          id: expired.id || undefined,
           runType: expired.runType,
           projectId: expired.projectId,
           triggeredByIncidentId: expired.triggeredByIncidentId,
@@ -785,49 +884,70 @@ export default class AIInvestigationQueue {
       }
     }
 
-    const queuedRuns: Array<AIRun> = await AIRunService.findBy({
-      query: {
-        runType: QueryHelper.any(QUEUED_RUN_TYPES),
-        status: AIRunStatus.Queued,
-        // A run waiting before its next attempt is not sent before it is due.
-        retryAt: QueryHelper.lessThanEqualToOrNull(now),
-      },
-      select: {
-        _id: true,
-        projectId: true,
-        attemptCount: true,
-        handedBackCount: true,
-        runType: true,
-        triggeredByIncidentId: true,
-        triggeredByAlertId: true,
-        triggeredByAiInsightId: true,
-        triggeredByAutoRemediationSuggestionId: true,
-        triggeredBySecurityCaseId: true,
-        followUpForAlertId: true,
-        ruleWaitMinutes: true,
-      },
-      sort: { createdAt: SortOrder.Ascending },
-      limit: POLLER_BATCH_SIZE,
-      skip: 0,
-      props: { isRoot: true },
-    });
+    // The projects a batch of this tick reached (POLLER_BATCHES_PER_TICK).
+    const projectsReached: Map<string, ObjectID> = new Map<string, ObjectID>();
 
-    for (const queued of queuedRuns) {
-      await this.sendToWorkers({
-        id: queued.id!,
-        projectId: queued.projectId!,
-        attemptCount: queued.attemptCount || 0,
-        handedBackCount: queued.handedBackCount || 0,
-        runType: queued.runType,
-        triggeredByIncidentId: queued.triggeredByIncidentId,
-        triggeredByAlertId: queued.triggeredByAlertId,
-        triggeredByAiInsightId: queued.triggeredByAiInsightId,
-        triggeredByAutoRemediationSuggestionId:
-          queued.triggeredByAutoRemediationSuggestionId,
-        triggeredBySecurityCaseId: queued.triggeredBySecurityCaseId,
-        followUpForAlertId: queued.followUpForAlertId,
-        ruleWaitMinutes: queued.ruleWaitMinutes,
+    for (let batch: number = 0; batch < POLLER_BATCHES_PER_TICK; batch++) {
+      const queuedRuns: Array<AIRun> = await AIRunService.findBy({
+        query: {
+          runType: QueryHelper.any(QUEUED_RUN_TYPES),
+          status: AIRunStatus.Queued,
+          // A run waiting before its next attempt is not sent before it is due.
+          retryAt: QueryHelper.lessThanEqualToOrNull(now),
+          ...(projectsReached.size > 0
+            ? {
+                projectId: QueryHelper.notIn(
+                  Array.from(projectsReached.values()),
+                ),
+              }
+            : {}),
+        },
+        select: {
+          _id: true,
+          projectId: true,
+          attemptCount: true,
+          handedBackCount: true,
+          runType: true,
+          triggeredByIncidentId: true,
+          triggeredByAlertId: true,
+          triggeredByAiInsightId: true,
+          triggeredByAutoRemediationSuggestionId: true,
+          triggeredBySecurityCaseId: true,
+          followUpForAlertId: true,
+          ruleWaitMinutes: true,
+        },
+        sort: { createdAt: SortOrder.Ascending },
+        limit: POLLER_BATCH_SIZE,
+        skip: 0,
+        props: { isRoot: true },
       });
+
+      for (const queued of queuedRuns) {
+        await this.sendToWorkers({
+          id: queued.id!,
+          projectId: queued.projectId!,
+          attemptCount: queued.attemptCount || 0,
+          handedBackCount: queued.handedBackCount || 0,
+          runType: queued.runType,
+          triggeredByIncidentId: queued.triggeredByIncidentId,
+          triggeredByAlertId: queued.triggeredByAlertId,
+          triggeredByAiInsightId: queued.triggeredByAiInsightId,
+          triggeredByAutoRemediationSuggestionId:
+            queued.triggeredByAutoRemediationSuggestionId,
+          triggeredBySecurityCaseId: queued.triggeredBySecurityCaseId,
+          followUpForAlertId: queued.followUpForAlertId,
+          ruleWaitMinutes: queued.ruleWaitMinutes,
+        });
+
+        if (queued.projectId) {
+          projectsReached.set(queued.projectId.toString(), queued.projectId);
+        }
+      }
+
+      // A batch that was not full held every due run left: nothing is hidden.
+      if (queuedRuns.length < POLLER_BATCH_SIZE) {
+        return;
+      }
     }
   }
 
@@ -1337,6 +1457,7 @@ export default class AIInvestigationQueue {
    * rules ran when it was created, since nothing was queued then.
    */
   private static async handOffSettledInvestigationToRemediation(run: {
+    id?: ObjectID | undefined;
     runType?: AIRunType | undefined;
     projectId?: ObjectID | undefined;
     triggeredByIncidentId?: ObjectID | undefined;
@@ -1346,6 +1467,28 @@ export default class AIInvestigationQueue {
   }): Promise<void> {
     if (run.runType !== AIRunType.Investigation) {
       return;
+    }
+
+    /*
+     * The alerts an alert's investigation covers (InvestigationCoverage,
+     * #12350) waited for it, whatever its own alert did: released first,
+     * a rule's wait or not. Lazy require, as RemediationHandoff below.
+     */
+    if (run.id && run.projectId && run.triggeredByAlertId) {
+      try {
+        const investigationCoverage: typeof import("./InvestigationCoverage").default =
+          // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+          require("./InvestigationCoverage").default;
+
+        await investigationCoverage.handOffCoveredAlerts({
+          projectId: run.projectId,
+          runId: run.id,
+        });
+      } catch (error) {
+        logger.error(
+          `AI: remediation hand-off of the alerts a settled investigation covers failed: ${error}`,
+        );
+      }
     }
 
     if (run.followUpForAlertId) {

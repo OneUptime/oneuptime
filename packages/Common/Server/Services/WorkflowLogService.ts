@@ -1,9 +1,24 @@
 import { IsBillingEnabled } from "../EnvironmentConfig";
-import DatabaseService from "./DatabaseService";
+import { LogRetentionKind } from "../../Types/Retention/LogRetention";
+import DatabaseService, { ServerLogRetentionOfTable } from "./DatabaseService";
 import Model from "../../Models/DatabaseModels/WorkflowLog";
 import ObjectID from "../../Types/ObjectID";
 import WorkflowStatus from "../../Types/Workflow/WorkflowStatus";
+import Query from "../Types/Database/Query";
+import QueryHelper from "../Types/Database/QueryHelper";
 import { UpdateQueryBuilder } from "typeorm";
+
+/*
+ * A run still in flight: Scheduled to run, Running, or Waiting for a Sleep to
+ * resume it. Resuming a run reads its row (RunWorkflow), and Sleeps in a row
+ * keep a run waiting longer than any retention, so the purge by age leaves it
+ * however old it is. Workflow:TimeoutJobs ends a run stuck in any of them.
+ */
+export const WORKFLOW_RUN_IN_FLIGHT_STATUSES: ReadonlyArray<WorkflowStatus> = [
+  WorkflowStatus.Scheduled,
+  WorkflowStatus.Running,
+  WorkflowStatus.Waiting,
+];
 
 export class Service extends DatabaseService<Model> {
   public constructor() {
@@ -11,6 +26,23 @@ export class Service extends DatabaseService<Model> {
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 30);
     }
+  }
+
+  // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
+  public override get serverLogRetention(): ServerLogRetentionOfTable {
+    return {
+      kind: LogRetentionKind.RunLogs,
+      columnName: "createdAt",
+    };
+  }
+
+  // A run still in flight stays, however old (WORKFLOW_RUN_IN_FLIGHT_STATUSES).
+  public override getRowsPurgedByAge(): Query<Model> {
+    return {
+      workflowStatus: QueryHelper.notInOrNull([
+        ...WORKFLOW_RUN_IN_FLIGHT_STATUSES,
+      ]),
+    };
   }
 
   /*

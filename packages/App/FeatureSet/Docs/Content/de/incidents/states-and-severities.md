@@ -146,7 +146,7 @@ Die Reihenfolge wird durchgesetzt, wenn ein Statuswechsel geschrieben wird, nich
 
 Platzieren Sie einen neuen Status also dort, wo ein Vorfall ihn tatsächlich durchläuft. Eine falsche Reihenfolge sieht nicht nur merkwürdig aus – sie macht Übergänge unmöglich. Einen Status nach unten zu verschieben ändert sofort beim Loslassen, wie die Vorfälle darin zählen.
 
-Eine Episode verschiebt ihre Vorfälle nur dorthin, wohin sie gelangen können. Wechselt eine Episode ihren Status, wird jeder ihrer Vorfälle nur dann mitverschoben, wenn die eigene Reihenfolge des Vorfalls den Wechsel zulässt: Ein Vorfall, der schon in diesem Status ist oder ihn hinter sich hat – eigenständig behoben oder in einem Ihrer eigenen Status nach dem behobenen Status –, bleibt, wo er ist.
+Eine Episode verschiebt ihre Vorfälle nur dorthin, wohin sie gelangen können. Wechselt eine Episode ihren Status, wird jeder ihrer Vorfälle nur dann mitverschoben, wenn die eigene Reihenfolge des Vorfalls den Wechsel zulässt: Ein Vorfall, der schon in diesem Status ist oder ihn hinter sich hat – eigenständig behoben oder in einem Ihrer eigenen Status nach dem behobenen Status –, bleibt, wo er ist. Der Wechsel jedes Vorfalls steht in seiner eigenen Zeitachse und seinem eigenen Feed. In Slack und Microsoft Teams sagt der Statuswechsel der Episode selbst, wie viele ihrer Vorfälle mitgewechselt sind: eine Nachricht, nicht eine pro Vorfall. Ein Vorfall mit einem eigenen Kanal erfährt dort auch von seinem Wechsel, wie wenn er allein wechselt. Ein Kanal, in den Ihre Vorfallsregeln posten und der nichts von der Episode erfährt, erfährt einmal von den Vorfällen, die sie bewegt hat, in einer Nachricht, die sie nennt.
 
 Ein Wechsel führt in der Liste wieder nach oben: das Wiedereröffnen durch eine Gruppierungsregel. Eine Regel, die kürzlich behobene Episoden wiedereröffnen soll, eröffnet eine behobene Episode wieder, wenn innerhalb ihres Zeitfensters ein passender Vorfall eintrifft, und versetzt die Episode dabei zurück in Ihren Erstellungsstatus. Diesen Wechsel nimmt OneUptime selbst vor – nichts, was Sie senden, kann ihn anfordern –, und er eröffnet die Vorfälle der Episode nicht wieder.
 
@@ -248,7 +248,7 @@ Die Seite **Zustands-Zeitachse** im Seitenmenü des Vorfalls ist der Prüfpfad j
 Jede Änderung hat zwei Aktionen:
 
 - **Ursache anzeigen** – öffnet einen Dialog **Grundursache** mit dem Markdown, das mit diesem Statuswechsel festgehalten wurde.
-- **Protokolle anzeigen** – öffnet einen Dialog, der erklärt, warum sich der Status geändert hat, mit einem Betrachter **Vorfallstatus-Protokoll**.
+- **Protokolle anzeigen** – öffnet einen Dialog, der erklärt, warum sich der Status geändert hat, mit einem Betrachter **Vorfallstatus-Protokoll**. Ist die Änderung älter als 90 Tage, zeigt der Betrachter nur die Zusammenfassung der Prüfung dahinter, sofern ein selbst gehosteter Server Prüfungen nicht länger vollständig aufbewahrt: siehe [Datenaufbewahrung](/docs/telemetry/data-retention).
 
 **Zeitachse** und **Tabelle** im Kopf der Karte wechseln zwischen der Zeitachse und der Tabelle, die die Seite früher war: eine Zeile pro Änderung mit **Beginnt am**, **Endet am** und **Dauer**, Filtern, gespeicherten Ansichten und Massenaktionen. Ihre Wahl wird in Ihrem Browser gespeichert, für jede Status-Zeitachse. Warnungen, Episoden und Wartungsereignisse zeichnen ihre Zustands-Zeitachsen genauso. Die **Status-Zeitachse** eines Monitors und eines Netzwerkstandorts öffnet stattdessen auf dem letzten Monat, gewählt wie jeder andere Zeitbereich, mit dem Zeitraum davor und danach nur einen Klick entfernt.
 
@@ -264,6 +264,8 @@ Im Dashboard lassen sich Zeitachsenzeilen hinzufügen und löschen, aber nicht b
 Der Eintrag im Seitenmenü trägt ein rotes Zähler-Badge mit derselben Abfrage, sodass Badge und Liste immer übereinstimmen. Gibt es nichts zu sehen, sagt die Seite das.
 
 Die praktische Folge: Ein eigener Status, den Sie über dem behobenen Status anlegen, hält Vorfälle in dieser Liste – „Mitigated“ heißt nicht „erledigt“ –, und einer, den Sie danach platzieren, nimmt sie heraus, wie der behobene Status selbst. Warnungen und Episoden folgen derselben Regel mit ihren eigenen Status, und die Zähler im Seitenmenü, Erinnerungen, Statusseiten und die mobile App lesen sie alle.
+
+**Alle Projekte**, oben in dieser Liste, wenn Sie zu mehr als einem Projekt gehören, öffnet sie für alle Projekte, zu denen Sie gehören, auf einmal, mit dem Projekt jedes Vorfalls daneben. Die Benachrichtigungsglocke und **Aktive Vorfälle** in der Befehlspalette öffnen sie ebenfalls. Die Vorfälle jedes Projekts folgen dessen eigenen Status, jeder Vorfall öffnet sich in seinem eigenen Projekt, und Sie sehen, was Sie in diesem Projekt sehen könnten: nichts aus einem Projekt, in dem Ihre Rolle keine Vorfälle lesen darf oder das Single Sign-On verlangt, bis Sie sich damit anmelden, und einen privaten Vorfall nur, wenn er Ihnen oder einem Ihrer Teams gehört. **Nicht bestätigt** beschränkt die Liste auf die Vorfälle, die noch im Erstellungsstatus ihres Projekts sind. Genau diese zählt die Glocke, und sie öffnet die Liste mit dieser Ansicht.
 
 ## Statusseiten-Abonnenten über einen Statuswechsel informieren
 

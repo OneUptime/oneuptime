@@ -1,10 +1,5 @@
-import zlib from "zlib";
-import { promisify } from "util";
 import { ExpressRequest } from "Common/Server/Utils/Express";
-import OtelPayloadDecoder, {
-  MAX_DECOMPRESSED_OTLP_BODY_BYTES,
-  OtelPayloadEncoding,
-} from "../OtelPayloadDecoder";
+import OtelPayloadDecoder from "../OtelPayloadDecoder";
 import { MAX_OTLP_REQUEST_BYTES } from "../../Middleware/OtelRequestMiddleware";
 import IngestRequestMetrics from "../../Middleware/IngestRequestMetrics";
 import {
@@ -12,7 +7,11 @@ import {
   drainCloudStreamBody,
   readCloudStreamBody,
 } from "../CloudStreamBody";
-import SnappyBlock, { SnappyTooLargeError } from "./SnappyBlock";
+import CompatibleBodyDecoding, {
+  CompatibleBodyEncoding,
+  CompatibleBodyError,
+  CompatibleBodyLimits,
+} from "./CompatibleBodyDecoding";
 
 /*
  * A COMPATIBLE ENDPOINT'S BODY: READ RAW, BOUNDED, AND DECODED.
@@ -30,9 +29,16 @@ import SnappyBlock, { SnappyTooLargeError } from "./SnappyBlock";
  * endpoint holds it to less (CompatibleBodyLimits). The codings are the
  * ones these tools send: gzip, deflate (zlib or raw), zstd, brotli
  * (Sentry's Python SDK) and snappy (Prometheus remote write).
+ *
+ * The coding is undone where the body is translated (CompatibleBodyDecoding,
+ * in a translation thread): readUndecoded reads it, and says what it is.
  */
 
-export type CompatibleBodyEncoding = OtelPayloadEncoding | "snappy" | "br";
+export {
+  CompatibleBodyError,
+  type CompatibleBodyEncoding,
+  type CompatibleBodyLimits,
+} from "./CompatibleBodyDecoding";
 
 export const SUPPORTED_COMPATIBLE_CONTENT_ENCODINGS: ReadonlyArray<string> = [
   "gzip",
@@ -42,31 +48,11 @@ export const SUPPORTED_COMPATIBLE_CONTENT_ENCODINGS: ReadonlyArray<string> = [
   "snappy",
 ];
 
-// An endpoint's own ceilings, below the shared ones.
-export interface CompatibleBodyLimits {
-  // As sent.
-  maxBodyBytes?: number | undefined;
-  // Once its coding is undone.
-  maxDecompressedBytes?: number | undefined;
+// A body as sent, and the coding to undo.
+export interface CompatibleUndecodedBody {
+  raw: Buffer;
+  encoding: CompatibleBodyEncoding;
 }
-
-export class CompatibleBodyError extends Error {
-  public readonly statusCode: number;
-
-  public constructor(statusCode: number, message: string) {
-    super(message);
-    this.name = "CompatibleBodyError";
-    this.statusCode = statusCode;
-  }
-}
-
-const brotliDecompressAsync: (
-  buffer: Buffer | Uint8Array,
-  options?: zlib.BrotliOptions,
-) => Promise<Buffer> = promisify(zlib.brotliDecompress) as unknown as (
-  buffer: Buffer | Uint8Array,
-  options?: zlib.BrotliOptions,
-) => Promise<Buffer>;
 
 export default class CompatibleIngestBody {
   /*
@@ -161,17 +147,17 @@ export default class CompatibleIngestBody {
   }
 
   /*
-   * The body with its Content-Encoding undone. `assumeEncoding` is what a
-   * protocol sends without saying so: Prometheus remote write is always
-   * snappy, whether or not a sender sets the header.
+   * The body as sent, and the coding read() would undo: a coding none of
+   * these endpoints can undo is a 415 before the body is read.
+   * `assumeEncoding` is what a protocol sends without saying so.
    */
-  public static async read(
+  public static async readUndecoded(
     req: ExpressRequest,
     options?: {
       assumeEncoding?: CompatibleBodyEncoding | undefined;
       limits?: CompatibleBodyLimits | undefined;
     },
-  ): Promise<Buffer> {
+  ): Promise<CompatibleUndecodedBody> {
     const encoding: CompatibleBodyEncoding | null =
       CompatibleIngestBody.encodingOf(req.headers["content-encoding"]);
 
@@ -193,12 +179,35 @@ export default class CompatibleIngestBody {
       options?.limits,
     );
 
-    const effective: CompatibleBodyEncoding =
-      encoding === "none" && options?.assumeEncoding
-        ? options.assumeEncoding
-        : encoding;
+    return {
+      raw: raw,
+      encoding:
+        encoding === "none" && options?.assumeEncoding
+          ? options.assumeEncoding
+          : encoding,
+    };
+  }
 
-    return await CompatibleIngestBody.decode(raw, effective, options?.limits);
+  /*
+   * The body with its Content-Encoding undone. `assumeEncoding` is what a
+   * protocol sends without saying so: Prometheus remote write is always
+   * snappy, whether or not a sender sets the header.
+   */
+  public static async read(
+    req: ExpressRequest,
+    options?: {
+      assumeEncoding?: CompatibleBodyEncoding | undefined;
+      limits?: CompatibleBodyLimits | undefined;
+    },
+  ): Promise<Buffer> {
+    const body: CompatibleUndecodedBody =
+      await CompatibleIngestBody.readUndecoded(req, options);
+
+    return await CompatibleBodyDecoding.decode(
+      body.raw,
+      body.encoding,
+      options?.limits,
+    );
   }
 
   public static async decode(
@@ -206,52 +215,7 @@ export default class CompatibleIngestBody {
     encoding: CompatibleBodyEncoding,
     limits?: CompatibleBodyLimits | undefined,
   ): Promise<Buffer> {
-    const maxDecompressedBytes: number =
-      CompatibleIngestBody.maxDecompressedBytes(limits);
-
-    try {
-      if (encoding === "snappy") {
-        return SnappyBlock.decompress(raw, maxDecompressedBytes);
-      }
-
-      if (encoding === "br") {
-        return await brotliDecompressAsync(raw, {
-          maxOutputLength: maxDecompressedBytes,
-        });
-      }
-
-      const decoded: Buffer = await OtelPayloadDecoder.decompress(
-        raw,
-        encoding,
-      );
-
-      /*
-       * The shared decoder stops at the shared ceiling; a lower one of the
-       * endpoint's own is held here. A body sent as it is counts as its
-       * own decompressed size.
-       */
-      if (decoded.length > maxDecompressedBytes) {
-        throw CompatibleIngestBody.decompressesTooLarge(maxDecompressedBytes);
-      }
-
-      return decoded;
-    } catch (error) {
-      if (error instanceof CompatibleBodyError) {
-        throw error;
-      }
-
-      if (
-        error instanceof SnappyTooLargeError ||
-        (error as { code?: string } | null)?.code === "ERR_BUFFER_TOO_LARGE"
-      ) {
-        throw CompatibleIngestBody.decompressesTooLarge(maxDecompressedBytes);
-      }
-
-      throw new CompatibleBodyError(
-        400,
-        `The request body is not valid ${encoding} data.`,
-      );
-    }
+    return await CompatibleBodyDecoding.decode(raw, encoding, limits);
   }
 
   // The most a body may be as sent: the endpoint's ceiling, or the shared one.
@@ -268,19 +232,13 @@ export default class CompatibleIngestBody {
   public static maxDecompressedBytes(
     limits?: CompatibleBodyLimits | undefined,
   ): number {
-    return Math.min(
-      MAX_DECOMPRESSED_OTLP_BODY_BYTES,
-      limits?.maxDecompressedBytes ?? MAX_DECOMPRESSED_OTLP_BODY_BYTES,
-    );
+    return CompatibleBodyDecoding.maxDecompressedBytes(limits);
   }
 
   public static decompressesTooLarge(
     maxDecompressedBytes: number,
   ): CompatibleBodyError {
-    return new CompatibleBodyError(
-      413,
-      `The request body may not decompress to more than ${maxDecompressedBytes} bytes.`,
-    );
+    return CompatibleBodyDecoding.decompressesTooLarge(maxDecompressedBytes);
   }
 
   private static tooLarge(maxBodyBytes: number): CompatibleBodyError {

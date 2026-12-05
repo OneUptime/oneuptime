@@ -8,11 +8,13 @@ import NormalizedSecurityEvent from "../../../../Types/SecurityEvent/NormalizedS
 import { SecurityConnectorCheck } from "../../../../Types/SecurityEvent/Connectors/ConnectorDiagnostics";
 import {
   SECURITY_CONNECTION_ID_ATTRIBUTE,
+  SecurityEventConnectionLateSweepResult,
   SecurityEventConnectionRunOptions,
   SecurityEventConnectionRunResult,
 } from "../../../../Types/SecurityEvent/Connectors/SecurityEventConnectionDiagnostics";
 import {
   SecurityEventConnectorDefinition,
+  SecurityEventConnectorLateSweep,
   areSecurityEventConnectorAlertsPushed,
   getSecurityEventConnectorDefinition,
 } from "../../../../Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
@@ -31,7 +33,9 @@ import logger from "../../Logger";
 import { redactLogString } from "../../LogRedaction";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import ConnectorErrorMessage from "../ConnectorErrorMessage";
-import SecurityEventDedupe from "../SecurityEventDedupe";
+import SecurityEventDedupe, {
+  SecurityEventDedupeTimeoutError,
+} from "../SecurityEventDedupe";
 import { buildSecurityEventDbRow } from "../SecurityEventRow";
 import ThreatIntelEnricher from "../ThreatIntel/ThreatIntelEnricher";
 import { isRequestTimeoutMessage } from "./RequestTimeoutMessage";
@@ -42,6 +46,7 @@ import {
   ConnectorFetchOptions,
   ConnectorFetchPurpose,
   ConnectorFetchResult,
+  ConnectorFetchWindow,
   SecurityConnectorSettings,
   SecurityEventConnector,
   readConnectorChecks,
@@ -49,7 +54,9 @@ import {
   toConnectorTestResult,
 } from "./Types";
 import SecurityConnectionCases from "../../SecurityCase/SecurityConnectionCases";
-import SecurityEventStoreOnce from "../SecurityEventStoreOnce";
+import SecurityEventStoreOnce, {
+  KeepProductLock,
+} from "../SecurityEventStoreOnce";
 
 /*
  * The generic pull loop behind every Security Event Connection.
@@ -123,6 +130,9 @@ export const MAX_RANGE_MS: number = 7 * 24 * 60 * 60 * 1000;
 export const POLL_REQUEST_TIMEOUT_IN_MS: number = 60 * 1000;
 export const SECURITY_EVENT_SOURCE_LOCK_NAMESPACE: string =
   "SecurityEventConnectionSource";
+// The check a poll's late sweep reports under (sweepLateRecords).
+export const LATE_SWEEP_CHECK_KEY: string = "late-sweep";
+export const LATE_SWEEP_CHECK_NAME: string = "Read late records";
 
 const MINUTE_IN_MS: number = 60 * 1000;
 /*
@@ -165,6 +175,11 @@ export interface PollWindow {
    */
   requestedChunkMinutes?: number | undefined;
   overlapFloor?: Date | undefined;
+  /*
+   * The stretch before the window this poll reads again for records its
+   * provider made readable late (getLateSweepWindow), when it sweeps.
+   */
+  lateSweep?: ConnectorFetchWindow | undefined;
 }
 
 export class RecordedConnectionPollFailure extends Error {}
@@ -434,7 +449,7 @@ export default class SecurityEventConnectionPoller {
            * After a forced advance the overlap must not reach back over the
            * minute that overflowed: every such poll would overflow on the
            * same records and force one more minute past, skipping up to the
-           * whole overlap (30 minutes for AWS Security Hub) instead of one.
+           * whole overlap (10 minutes for Cloudflare) instead of one.
            * A floor later than the cursor cannot come from this poller, so
            * it is ignored rather than allowed to skip ground.
            */
@@ -461,6 +476,17 @@ export default class SecurityEventConnectionPoller {
         );
       }
 
+      const lateSweep: ConnectorFetchWindow | undefined =
+        this.getLateSweepWindow({
+          provider: connection.provider,
+          hasUsableCursor,
+          progressFrom,
+          windowStart: startTime,
+          windowEnd: endTime,
+          reachesNow: endTime.getTime() === now.getTime(),
+          isClampedToFloor: overlapFloor !== undefined,
+        });
+
       return {
         startTime,
         endTime,
@@ -469,6 +495,7 @@ export default class SecurityEventConnectionPoller {
         overlapInMinutes,
         progressFrom,
         overlapFloor,
+        ...(lateSweep ? { lateSweep } : {}),
         requestedChunkMinutes: chunkLimitInMinutes,
         chunkMinutes: Math.max(
           MIN_CHUNK_MINUTES,
@@ -533,6 +560,64 @@ export default class SecurityEventConnectionPoller {
     }
 
     return DEFAULT_CURSOR_OVERLAP_IN_MINUTES;
+  }
+
+  /*
+   * The stretch a scheduled poll reads again for records its provider made
+   * readable later than the overlap (the catalog's lateSweep, #12365), or
+   * undefined when this poll does not sweep. A poll sweeps when the ground
+   * it adds - from the saved cursor to its end - takes in a boundary of UTC
+   * time every lateSweep.everyMinutes: polls follow each other, so one does
+   * for each boundary whatever the poll interval (one that held its cursor
+   * can sweep again, and the dedupe drops what it finds twice). It reads
+   * from lateSweep.lookBackMinutes before the cursor up to where the window
+   * starts. Never on a first poll, which looks back a day; nor on one
+   * catching up, which reads the past; nor on one clamped to a forced
+   * advance's floor, which would read the minute it moved past again.
+   */
+  public static getLateSweepWindow(data: {
+    provider: string | undefined;
+    hasUsableCursor: boolean;
+    progressFrom: Date;
+    windowStart: Date;
+    windowEnd: Date;
+    reachesNow: boolean;
+    isClampedToFloor: boolean;
+  }): ConnectorFetchWindow | undefined {
+    const sweep: SecurityEventConnectorLateSweep | undefined =
+      getSecurityEventConnectorDefinition(data.provider)?.lateSweep;
+
+    if (
+      !sweep ||
+      !this.isPositiveWholeNumber(sweep.everyMinutes) ||
+      !this.isPositiveWholeNumber(sweep.lookBackMinutes) ||
+      !data.hasUsableCursor ||
+      !data.reachesNow ||
+      data.isClampedToFloor
+    ) {
+      return undefined;
+    }
+
+    const everyMs: number = sweep.everyMinutes * MINUTE_IN_MS;
+    const progressFromMs: number = data.progressFrom.getTime();
+    const endMs: number = data.windowEnd.getTime();
+    const boundaryMs: number = Math.floor(endMs / everyMs) * everyMs;
+    const startMs: number =
+      progressFromMs - sweep.lookBackMinutes * MINUTE_IN_MS;
+
+    if (
+      boundaryMs < progressFromMs ||
+      boundaryMs >= endMs ||
+      startMs >= data.windowStart.getTime()
+    ) {
+      return undefined;
+    }
+
+    return { startTime: new Date(startMs), endTime: data.windowStart };
+  }
+
+  private static isPositiveWholeNumber(value: unknown): boolean {
+    return typeof value === "number" && Number.isInteger(value) && value > 0;
   }
 
   /*
@@ -613,6 +698,8 @@ export default class SecurityEventConnectionPoller {
      */
     let resumeAfter: Date | undefined = undefined;
     let onlyNormalizationFailed: boolean = false;
+    // The check for records imported before ran out of time (#12238).
+    let duplicateCheckTimedOut: boolean = false;
 
     try {
       const connector: SecurityEventConnector =
@@ -681,6 +768,7 @@ export default class SecurityEventConnectionPoller {
               DEFAULT_POLL_INTERVAL_IN_MINUTES,
           ),
         };
+        const fetchStartedMs: number = Date.now();
         const fetched: ConnectorFetchResult = await connector.fetchEvents(
           settings,
           { startTime: window.startTime, endTime: window.endTime },
@@ -774,6 +862,28 @@ export default class SecurityEventConnectionPoller {
             message: `${result.ingestedCount} imported; ${result.duplicateCount} already imported.`,
           });
         }
+
+        if (options.type === "poll" && window.lateSweep) {
+          await this.sweepLateRecords({
+            connection,
+            definition,
+            connector,
+            settings,
+            sweep: window.lateSweep,
+            fetchOptions,
+            left: {
+              maxRequests: budget.maxRequests - fetched.requestCount,
+              maxEvents: budget.maxEvents - fetched.fetchedCount,
+              ...(budget.maxDurationMs !== undefined
+                ? {
+                    maxDurationMs:
+                      budget.maxDurationMs - (Date.now() - fetchStartedMs),
+                  }
+                : {}),
+            },
+            result,
+          });
+        }
       }
 
       result.status = !result.complete
@@ -784,6 +894,7 @@ export default class SecurityEventConnectionPoller {
     } catch (error) {
       result.status = "failed";
       result.complete = false;
+      duplicateCheckTimedOut = error instanceof SecurityEventDedupeTimeoutError;
       result.error = redactLogString(
         ConnectorErrorMessage.toMessage(error, { truncate: false }),
       );
@@ -865,6 +976,7 @@ export default class SecurityEventConnectionPoller {
             result,
             resumeAfter,
             onlyNormalizationFailed,
+            duplicateCheckTimedOut,
           })
         : undefined;
 
@@ -928,6 +1040,7 @@ export default class SecurityEventConnectionPoller {
     result: SecurityEventConnectionRunResult;
     resumeAfter: Date | undefined;
     onlyNormalizationFailed: boolean;
+    duplicateCheckTimedOut?: boolean | undefined;
   }): string | undefined {
     const { window, result } = data;
     const overlapInMinutes: number =
@@ -961,11 +1074,13 @@ export default class SecurityEventConnectionPoller {
        * wide window usually means the window itself is too heavy (Splunk
        * sorts the whole window on the search head before returning a row),
        * and retrying the same window would time out forever. Halve it, as a
-       * poll that could not read its window would.
+       * poll that could not read its window would. The same goes for the
+       * check for records imported before, which reads the window's span
+       * of stored events (#12238): a narrower window is a lighter check.
        */
       if (
         chunkMinutes > MIN_CHUNK_MINUTES &&
-        isRequestTimeoutMessage(result.error)
+        (data.duplicateCheckTimedOut || isRequestTimeoutMessage(result.error))
       ) {
         const nextChunkMinutes: number = Math.max(
           MIN_CHUNK_MINUTES,
@@ -973,7 +1088,9 @@ export default class SecurityEventConnectionPoller {
         );
         result.nextChunkMinutes = nextChunkMinutes;
         result.warnings.push(
-          `The source did not answer in time for this window; the next poll reads a ${nextChunkMinutes} minute window from the same starting point.`,
+          data.duplicateCheckTimedOut
+            ? `Checking which records were imported before did not finish in time for this window; the next poll reads a ${nextChunkMinutes} minute window from the same starting point.`
+            : `The source did not answer in time for this window; the next poll reads a ${nextChunkMinutes} minute window from the same starting point.`,
         );
         return firstPollAnchor;
       }
@@ -1021,8 +1138,8 @@ export default class SecurityEventConnectionPoller {
        * Resume exactly where this poll stopped, without the overlap. The
        * overlap exists for records delivered late while a connection is
        * caught up; during a backlog it only re-reads what this poll just
-       * read. With a 30 minute overlap (AWS Security Hub) and more than one
-       * run's worth of records inside those 30 minutes, every following poll
+       * read. With a 10 minute overlap (AWS Security Hub) and more than one
+       * run's worth of records inside those 10 minutes, every following poll
        * would re-read only duplicates, never pass the cursor, and end in a
        * forced advance past records nobody read. The floor is dropped once
        * the cursor has moved one overlap past it, which restores the overlap.
@@ -1066,6 +1183,137 @@ export default class SecurityEventConnectionPoller {
     return result.windowEnd;
   }
 
+  /*
+   * The late sweep (getLateSweepWindow, #12365): the stretch before the
+   * window read again, within what the window's read left of the fetch's
+   * budget, and what it finds imported once - the dedupe drops what was
+   * imported before. An addition: it never throws and never holds or moves
+   * the cursor. What stops it - a bound, a failure, no budget left - is a
+   * warning under its own check; the next sweep reads again what of the
+   * stretch its own look back still reaches. Its records and requests count
+   * in the run's own counts too.
+   */
+  private static async sweepLateRecords(data: {
+    connection: SecurityEventConnection;
+    definition: SecurityEventConnectorDefinition;
+    connector: SecurityEventConnector;
+    settings: SecurityConnectorSettings;
+    sweep: ConnectorFetchWindow;
+    fetchOptions: ConnectorFetchOptions;
+    left: ResolvedFetchBudget;
+    result: SecurityEventConnectionRunResult;
+  }): Promise<void> {
+    const { definition, result, sweep } = data;
+    const startedMs: number = Date.now();
+    const from: string = sweep.startTime.toISOString();
+    const to: string = sweep.endTime.toISOString();
+    const records: string = `${definition.importedRecordName}s`;
+    const swept: SecurityEventConnectionLateSweepResult = {
+      windowStart: from,
+      windowEnd: to,
+      fetchedCount: 0,
+      ingestedCount: 0,
+      duplicateCount: 0,
+      requestCount: 0,
+      complete: false,
+    };
+    const addCheck: (
+      status: SecurityConnectorCheck["status"],
+      message: string,
+    ) => void = (
+      status: SecurityConnectorCheck["status"],
+      message: string,
+    ): void => {
+      result.checks.push({
+        key: LATE_SWEEP_CHECK_KEY,
+        name: LATE_SWEEP_CHECK_NAME,
+        status,
+        durationMs: Date.now() - startedMs,
+        message,
+      });
+    };
+
+    result.lateSweep = swept;
+
+    if (
+      data.left.maxRequests < 1 ||
+      data.left.maxEvents < 1 ||
+      (data.left.maxDurationMs !== undefined && data.left.maxDurationMs <= 0)
+    ) {
+      const message: string = `The window took this poll's whole budget, so the ${records} from ${from} to ${to} were not read again for ones made readable late.`;
+
+      result.warnings.push(message);
+      addCheck("warn", message);
+      return;
+    }
+
+    const ingestedBefore: number = result.ingestedCount;
+    const duplicatesBefore: number = result.duplicateCount;
+    let hasRead: boolean = false;
+
+    try {
+      const fetched: ConnectorFetchResult = await data.connector.fetchEvents(
+        data.settings,
+        sweep,
+        {
+          ...data.fetchOptions,
+          maxRequests: Math.floor(data.left.maxRequests),
+          maxEvents: Math.floor(data.left.maxEvents),
+          ...(data.left.maxDurationMs !== undefined
+            ? { maxDurationMs: data.left.maxDurationMs }
+            : {}),
+          sampleLimit: 0,
+          purpose: "lateSweep",
+        },
+      );
+
+      hasRead = true;
+      swept.fetchedCount = fetched.fetchedCount;
+      swept.requestCount = fetched.requestCount;
+      swept.complete = fetched.complete && fetched.failedCount === 0;
+      result.fetchedCount += fetched.fetchedCount;
+      result.requestCount += fetched.requestCount;
+
+      await this.ingest(data.connection, definition, fetched.events, result, {
+        opensCases: true,
+      });
+
+      swept.ingestedCount = result.ingestedCount - ingestedBefore;
+      swept.duplicateCount = result.duplicateCount - duplicatesBefore;
+
+      for (const warning of fetched.warnings) {
+        result.warnings.push(`Late sweep: ${warning}`);
+      }
+
+      addCheck(
+        swept.complete ? "pass" : "warn",
+        `Read the ${records} from ${from} to ${to} again, for ones ${definition.title} made readable late: ${fetched.fetchedCount} read, ${swept.ingestedCount} imported, ${swept.duplicateCount} imported before.${fetched.failedCount ? ` ${fetched.failedCount} could not be normalized.` : ""}${fetched.complete ? "" : " The sweep stopped before reading all of it; the warnings say why."}`,
+      );
+    } catch (error) {
+      const message: string = redactLogString(
+        ConnectorErrorMessage.toMessage(error, { truncate: false }),
+      );
+      // What a connector read before it failed (readConnectorFetchSummary).
+      const summary: ConnectorFetchFailureSummary | undefined =
+        readConnectorFetchSummary(error);
+
+      if (summary && !hasRead) {
+        swept.fetchedCount = summary.fetchedCount;
+        swept.requestCount = summary.requestCount;
+        result.fetchedCount += summary.fetchedCount;
+        result.requestCount += summary.requestCount;
+      }
+
+      swept.ingestedCount = result.ingestedCount - ingestedBefore;
+      swept.duplicateCount = result.duplicateCount - duplicatesBefore;
+      swept.error = message;
+      result.warnings.push(
+        `The ${records} from ${from} to ${to} were not read again for ones made readable late: ${message} The window itself was read and imported.`,
+      );
+      addCheck("warn", message);
+    }
+  }
+
   private static async ingest(
     connection: SecurityEventConnection,
     definition: SecurityEventConnectorDefinition,
@@ -1095,21 +1343,27 @@ export default class SecurityEventConnectionPoller {
      * export), under the product's lock that way takes as well
      * (SecurityEventStoreOnce), so a record both read is stored once.
      */
-    const lookUpAndInsert: () => Promise<{
+    const lookUpAndInsert: (keepLock?: KeepProductLock) => Promise<{
       fresh: Array<NormalizedSecurityEvent>;
       rows: Array<JSONObject>;
-    }> = async (): Promise<{
+    }> = async (
+      keepLock?: KeepProductLock,
+    ): Promise<{
       fresh: Array<NormalizedSecurityEvent>;
       rows: Array<JSONObject>;
     }> => {
+      // Each record read around its own time (SecurityEventDedupe.lookupOf).
       const existing: Set<string> =
         await SecurityEventDedupe.findExistingEventUids({
           projectId: connection.projectId!,
           vendorName: definition.vendorName,
           productName: definition.productName,
-          ids: unique.map((event: NormalizedSecurityEvent): string => {
-            return event.eventUid;
+          ...SecurityEventDedupe.lookupOf(unique, {
+            storedUntilNow: SecurityEventStoreOnce.isStampedWhenStored(
+              definition.productName,
+            ),
           }),
+          keepLock,
         });
 
       const fresh: Array<NormalizedSecurityEvent> = unique.filter(
@@ -1172,7 +1426,9 @@ export default class SecurityEventConnectionPoller {
        * The source lock cannot be released before buffered writes are
        * visible, so this low-volume path asks for synchronous
        * acknowledgement regardless of the high-volume telemetry defaults.
+       * A product lock is kept until they are (SecurityEventStoreOnce).
        */
+      await keepLock?.();
       await SecurityEventService.insertJsonRows(rows, {
         clickhouseSettings: { async_insert: 0, insert_distributed_sync: 1 },
       });
@@ -1203,7 +1459,8 @@ export default class SecurityEventConnectionPoller {
       rows,
     });
 
-    result.ingestedCount = rows.length;
+    // A poll imports twice when it also sweeps (sweepLateRecords): counted together.
+    result.ingestedCount += rows.length;
 
     if (options?.opensCases) {
       await SecurityConnectionCases.recordImportedAlerts({
@@ -1221,9 +1478,16 @@ export default class SecurityEventConnectionPoller {
         ).toISOString();
       })
       .sort();
+    const first: string = times[0]!;
+    const last: string = times[times.length - 1]!;
 
-    result.eventTimeStart = times[0];
-    result.eventTimeEnd = times[times.length - 1];
+    if (!result.eventTimeStart || first < result.eventTimeStart) {
+      result.eventTimeStart = first;
+    }
+
+    if (!result.eventTimeEnd || last > result.eventTimeEnd) {
+      result.eventTimeEnd = last;
+    }
   }
 }
 

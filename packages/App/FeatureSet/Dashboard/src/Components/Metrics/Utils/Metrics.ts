@@ -8,7 +8,7 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
-import { JSONObject, ObjectType } from "Common/Types/JSON";
+import { JSONObject } from "Common/Types/JSON";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import API from "Common/UI/Utils/API/API";
 import URL from "Common/Types/API/URL";
@@ -40,15 +40,12 @@ import RangeStartAndEndDateTime from "Common/Types/Time/RangeStartAndEndDateTime
 import { getLookupWindowBody } from "Common/UI/Utils/Telemetry/AttributeValueSuggestions";
 import { DashboardResourceScope } from "Common/Types/Dashboard/DashboardResourceScope";
 import Includes from "Common/Types/BaseDatabase/Includes";
-import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import MetricQueryServices from "Common/Utils/Metrics/MetricQueryServices";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
 import {
   DictionaryEntryValue,
-  DictionaryFilterOperator,
-  DictionaryFilterOperatorOption,
-  detectOperatorFromValue,
-  getOperatorOption,
+  DictionaryEntryValues,
+  getAppliedDictionaryFilterValue,
 } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
 import {
   getPublicDashboardContext,
@@ -316,42 +313,14 @@ type SanitizeAttributeFiltersFunction = (
 ) => Dictionary<DictionaryEntryValue> | undefined;
 
 /*
- * Recognize a multi-value operator (Includes / IncludesNone — "is any of" /
- * "is none of") whether it arrived as a hydrated class instance or as the
- * `{_type, value: [...]}` JSON shape (which is what round-tripping through
- * the dashboard view config produces, since the server never rehydrates
- * dashboard JSON into typed instances). These carry an array, not a scalar.
+ * The filters a read applies: an empty key and every value that filters
+ * nothing are left out (getAppliedDictionaryFilterValue) - a blank row of
+ * the chart's filter form, an operator with no value, a membership with no
+ * members ("All"), whether it arrived as an instance or as the
+ * `{_type, value}` JSON a dashboard's stored view holds. A same-key AND (an
+ * array, `@k:a* @k:*b`) keeps those of its filters that apply (#12631): a
+ * chart opened from a filtered metrics list reads it as the list did.
  */
-function isMultiValueFilter(
-  value: unknown,
-): value is
-  | Includes
-  | IncludesNone
-  | { _type: ObjectType.Includes; value: Array<unknown> }
-  | { _type: ObjectType.IncludesNone; value: Array<unknown> } {
-  if (value instanceof Includes || value instanceof IncludesNone) {
-    return true;
-  }
-  const type: string | undefined =
-    value && typeof value === "object"
-      ? (value as { _type?: string })._type
-      : undefined;
-  return type === ObjectType.Includes || type === ObjectType.IncludesNone;
-}
-
-function getMultiValueFilterValues(
-  value:
-    | Includes
-    | IncludesNone
-    | { _type: ObjectType.Includes; value: Array<unknown> }
-    | { _type: ObjectType.IncludesNone; value: Array<unknown> },
-): Array<unknown> {
-  if (value instanceof Includes || value instanceof IncludesNone) {
-    return value.values || [];
-  }
-  return (value.value as Array<unknown>) || [];
-}
-
 export const sanitizeAttributeFilters: SanitizeAttributeFiltersFunction = (
   attributes: Dictionary<DictionaryEntryValue> | undefined,
 ): Dictionary<DictionaryEntryValue> | undefined => {
@@ -360,37 +329,31 @@ export const sanitizeAttributeFilters: SanitizeAttributeFiltersFunction = (
   }
   const result: Dictionary<DictionaryEntryValue> = {};
   for (const [key, value] of Object.entries(attributes)) {
-    if (key.trim() === "" || value === undefined || value === null) {
+    if (key.trim() === "") {
       continue;
     }
-    /*
-     * Multi-value operators (Includes / IncludesNone) carry an array, not a
-     * scalar string. The generic operator detector below can't read them, so
-     * handle them here: drop if no values were picked ("All"), otherwise pass
-     * through.
-     */
-    if (isMultiValueFilter(value)) {
-      const multiValues: Array<unknown> = getMultiValueFilterValues(value);
-      if (multiValues.length === 0) {
-        continue;
-      }
-      result[key] = value as DictionaryEntryValue;
+    const applied: DictionaryEntryValue | DictionaryEntryValues | undefined =
+      getAppliedDictionaryFilterValue(value);
+    if (applied === undefined) {
       continue;
     }
-    const detected: {
-      operator: DictionaryFilterOperator;
-      rawValue: string;
-    } = detectOperatorFromValue(value);
-    const option: DictionaryFilterOperatorOption = getOperatorOption(
-      detected.operator,
-    );
-    if (!option.hidesValueInput && detected.rawValue.trim() === "") {
-      continue;
-    }
-    result[key] = value;
+    result[key] = applied as DictionaryEntryValue;
   }
   return Object.keys(result).length > 0 ? result : undefined;
 };
+
+/*
+ * The entity scope a metrics list is pinned to (contract C4). The server
+ * reads it as `hasAny(entityKeys, [...]) OR attributes[attributeKey] =
+ * attributeValue`, so rows from before the entity keys still match. A
+ * host's, a cluster's or a container's scope is read from its per-entity
+ * rollup.
+ */
+export interface SparklineEntityScope {
+  entityKeys: Array<string>;
+  attributeKey: string;
+  attributeValue: string;
+}
 
 export default class MetricUtil {
   /*
@@ -553,16 +516,21 @@ export default class MetricUtil {
            * request cache/dedup key (buildAggregateCacheKey stringifies the
            * whole AggregateBy) busts automatically when it changes.
            */
-          const queryTopN: number | undefined =
-            topNOverrideByQueryKey.get(
-              MetricUtil.getQueryConfigTopNKey(
-                queryConfig,
-                queryIndex,
-                data.topNOverrideScope,
-              ),
-            ) ??
-            queryConfig.metricQueryData.topN ??
-            (data.defaultTopN ? DEFAULT_TOP_N_SERIES : undefined);
+          /*
+           * A query whose groups are added up into one line (sumSeries,
+           * #12713) reads every group: a total of the top ten is no total.
+           */
+          const queryTopN: number | undefined = queryConfig.sumSeries
+            ? SHOW_ALL_SERIES_TOP_N
+            : topNOverrideByQueryKey.get(
+                MetricUtil.getQueryConfigTopNKey(
+                  queryConfig,
+                  queryIndex,
+                  data.topNOverrideScope,
+                ),
+              ) ??
+              queryConfig.metricQueryData.topN ??
+              (data.defaultTopN ? DEFAULT_TOP_N_SERIES : undefined);
 
           return dedupedAggregate(
             {
@@ -764,6 +732,12 @@ export default class MetricUtil {
    *
    * Each name is read with Avg unless `getAggregationType` names another
    * for it (a row whose series add up to its number, MetricRowScope).
+   *
+   * A list pinned to an entity (a host's, a cluster's, a database's Metrics
+   * tab) passes the entity's scope, which goes on every request (#12432).
+   * Its page used to be read one aggregate request a row. The reader's
+   * attribute filters go on every request as they are, on every list
+   * (#12599).
    */
   public static async fetchSparklineAggregates(data: {
     metricNames: Array<string>;
@@ -772,6 +746,10 @@ export default class MetricUtil {
     getAggregationType?:
       | ((metricName: string) => MetricsAggregationType)
       | undefined;
+    // The rows carrying any of these entity keys: `hasAny(entityKeys, [...])`.
+    entityKeys?: Array<string> | undefined;
+    // An entity's keys, or its resource attribute for rows from before them.
+    entityScope?: SparklineEntityScope | undefined;
   }): Promise<Map<string, AggregatedResult>> {
     const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
     if (!projectId || data.metricNames.length === 0) {
@@ -781,8 +759,30 @@ export default class MetricUtil {
     const startTimestamp: Date = data.startAndEndDate.startValue as Date;
     const endTimestamp: Date = data.startAndEndDate.endValue as Date;
 
-    const sanitizedAttributes: Dictionary<DictionaryEntryValue> | undefined =
-      sanitizeAttributeFilters(data.attributes);
+    const entityKeys: Array<string> = data.entityKeys || [];
+
+    /*
+     * Every list, pinned to an entity or project-wide, reads the reader's
+     * filters as they are, as its name match does (MetricsViewer): a row's
+     * sparkline is of the series its name was matched on. Run through
+     * sanitizeAttributeFilters, which tidies the chart's filter form, two
+     * operators on one key (`@k:a* @k:*b`, an array) and a value typed as
+     * `""` were dropped, and the project-wide list drew each row across
+     * series the reader had filtered out (#12599).
+     */
+    const attributes: Dictionary<DictionaryEntryValue> | undefined =
+      data.attributes && Object.keys(data.attributes).length > 0
+        ? data.attributes
+        : undefined;
+
+    // What every request filters by besides the metric's name and the time.
+    const scope: Record<string, unknown> = {
+      ...(attributes ? { attributes } : {}),
+      ...(entityKeys.length > 0
+        ? { entityKeys: new Includes(entityKeys) }
+        : {}),
+      ...(data.entityScope ? { entityScope: data.entityScope } : {}),
+    };
 
     /*
      * Group unique metric names by their aggregation type so a page of 25-100
@@ -849,9 +849,7 @@ export default class MetricUtil {
                     projectId,
                     time: data.startAndEndDate,
                     name: singleName,
-                    ...(sanitizedAttributes
-                      ? { attributes: sanitizedAttributes as any }
-                      : {}),
+                    ...scope,
                   },
                   aggregationType,
                   aggregateColumnName: "value",
@@ -874,9 +872,7 @@ export default class MetricUtil {
                   projectId,
                   time: data.startAndEndDate,
                   name: new Includes(chunk),
-                  ...(sanitizedAttributes
-                    ? { attributes: sanitizedAttributes as any }
-                    : {}),
+                  ...scope,
                 },
                 groupBy: {
                   name: true,

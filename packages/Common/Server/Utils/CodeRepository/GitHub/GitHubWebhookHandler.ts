@@ -22,6 +22,9 @@ import GitHubConversation, {
   GitHubPullRequestDetails,
   GitHubReaction,
 } from "./GitHubConversation";
+import GitHubFixPullRequestEvents, {
+  GitHubFixPullRequestOutcome,
+} from "./GitHubFixPullRequestEvents";
 import GitHubReplyComposer from "./GitHubReplyComposer";
 import GitHubRunReply from "./GitHubRunReply";
 import GitHubWebhookEvents, {
@@ -63,7 +66,11 @@ const DELIVERY_DEDUPE_SECONDS: number = 60 * 60 * 6;
 const DELIVERY_DEDUPE_NAMESPACE: string = "github-webhook-delivery";
 
 export interface GitHubWebhookHandlingResult {
-  // True when this delivery started a run or wrote something to GitHub.
+  /*
+   * True when this delivery started a run, wrote something to GitHub, or
+   * recorded that one of OneUptime's AI agent pull requests merged, closed,
+   * got new commits or finished its CI.
+   */
   handled: boolean;
   // A short machine-readable reason, for logs and tests.
   outcome: string;
@@ -141,6 +148,8 @@ export default class GitHubWebhookHandler {
           return await GitHubWebhookHandler.handleIssuesEvent(data);
         case GitHubWebhookEvent.PullRequest:
           return await GitHubWebhookHandler.handlePullRequestEvent(data);
+        case GitHubWebhookEvent.CheckSuite:
+          return await GitHubWebhookHandler.handleCheckSuiteEvent(data.payload);
         default:
           return NOT_HANDLED("event-not-interactive");
       }
@@ -199,8 +208,28 @@ export default class GitHubWebhookHandler {
       event === GitHubWebhookEvent.Issues ||
       event === GitHubWebhookEvent.PullRequest ||
       event === GitHubWebhookEvent.PullRequestReview ||
-      event === GitHubWebhookEvent.PullRequestReviewComment
+      event === GitHubWebhookEvent.PullRequestReviewComment ||
+      event === GitHubWebhookEvent.CheckSuite
     );
+  }
+
+  /*
+   * A check suite that completed: the CI of one of OneUptime's AI agent pull
+   * requests may have finished (GitHubFixPullRequestEvents, #12612). Nothing
+   * else here reads check suites.
+   */
+  private static async handleCheckSuiteEvent(
+    payload: JSONObject,
+  ): Promise<GitHubWebhookHandlingResult> {
+    const outcome: GitHubFixPullRequestOutcome =
+      await GitHubFixPullRequestEvents.onCheckSuiteEvent(payload);
+
+    return {
+      handled:
+        outcome === GitHubFixPullRequestOutcome.CiRead ||
+        outcome === GitHubFixPullRequestOutcome.DueForRead,
+      outcome: outcome,
+    };
   }
 
   /*
@@ -408,9 +437,31 @@ export default class GitHubWebhookHandler {
   }
 
   /*
+   * What GitHubFixPullRequestEvents made of a pull request delivery, or null
+   * when it failed: the delivery goes on to the production review all the
+   * same, and AIAgent:SyncPullRequestStates reads the pull request within a
+   * day, as it does for a delivery that never arrives.
+   */
+  private static async recordFixPullRequestEvent(
+    payload: JSONObject,
+  ): Promise<GitHubFixPullRequestOutcome | null> {
+    try {
+      return await GitHubFixPullRequestEvents.onPullRequestEvent(payload);
+    } catch (error) {
+      logger.error(
+        "Could not record a GitHub pull request event against OneUptime's AI agent pull requests; the next sync reads it:",
+      );
+      logger.error(error);
+      return null;
+    }
+  }
+
+  /*
    * A pull request that opened or changed (ProductionReviewGitHubTrigger decides
    * whether it is reviewed against production on its own), or a review
-   * requested from the app's bot user.
+   * requested from the app's bot user. One of OneUptime's AI agent pull
+   * requests that merged, closed or got new commits is recorded as such
+   * first (GitHubFixPullRequestEvents, #12368).
    */
   private static async handlePullRequestEvent(data: {
     event: string | undefined;
@@ -418,9 +469,21 @@ export default class GitHubWebhookHandler {
     payload: JSONObject;
   }): Promise<GitHubWebhookHandlingResult> {
     if (GitHubWebhookEvents.getAction(data.payload) !== "review_requested") {
-      return await ProductionReviewGitHubTrigger.onPullRequestChanged(
-        data.payload,
-      );
+      const fixPullRequest: GitHubFixPullRequestOutcome | null =
+        await GitHubWebhookHandler.recordFixPullRequestEvent(data.payload);
+
+      const review: GitHubWebhookHandlingResult =
+        await ProductionReviewGitHubTrigger.onPullRequestChanged(data.payload);
+
+      if (
+        !review.handled &&
+        (fixPullRequest === GitHubFixPullRequestOutcome.Closed ||
+          fixPullRequest === GitHubFixPullRequestOutcome.DueForRead)
+      ) {
+        return { handled: true, outcome: fixPullRequest };
+      }
+
+      return review;
     }
 
     const pullRequestNumber: number | null = GitHubWebhookEvents.getNumber(

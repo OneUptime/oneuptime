@@ -12,6 +12,7 @@ import {
   parseEventTime,
   readString,
   readValue,
+  sourceTimeOrNow,
 } from "./NormalizerHelpers";
 import { prettifyUdmEventType } from "./UdmNormalizer";
 
@@ -257,7 +258,7 @@ export default class GenericNormalizer {
     const attributes: JSONObject = flattenPayload(payload);
 
     return {
-      time: time || new Date(),
+      ...sourceTimeOrNow(time),
       eventUid: readFirst(payload, ID_FIELDS) || contentHashEventUid(payload),
       categoryUid: 0,
       categoryName: "Uncategorized",

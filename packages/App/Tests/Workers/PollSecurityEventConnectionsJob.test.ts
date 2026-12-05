@@ -237,7 +237,7 @@ describe("PollSecurityEventConnections - the job is wired into the worker at all
     ).toHaveLength(1);
   });
 
-  test("App/Index.ts loads the workers feature set in every role", () => {
+  test("App/Index.ts loads the workers feature set in every role that runs the workers", () => {
     const appIndexSource: string = readSource(APP_INDEX_PATH);
 
     const workersIndexSpecifier: string = moduleSpecifierFor(
@@ -247,12 +247,16 @@ describe("PollSecurityEventConnections - the job is wired into the worker at all
 
     expect(workersIndexSpecifier).toBe("./FeatureSet/Workers/Index");
 
+    /*
+     * Since #12136 each feature set is imported where init() starts it, so
+     * a process loads the workers, and this job with them, when its role
+     * runs them: behind the workers feature set and nothing else.
+     */
     expect(appIndexSource).toMatch(
       new RegExp(
-        `^\\s*import\\s+\\w+\\s+from\\s+["']${escapeRegExp(
+        `if\\s*\\(\\s*isFeatureSetEnabled\\(\\s*["']workers["']\\s*\\)\\s*\\)\\s*\\{\\s*const\\s*\\{\\s*default\\s*:\\s*WorkersRoutes\\s*\\}\\s*=\\s*await\\s+import\\(\\s*["']${escapeRegExp(
           workersIndexSpecifier,
-        )}["']\\s*;?\\s*$`,
-        "m",
+        )}["']\\s*,?\\s*\\)\\s*;\\s*await\\s+WorkersRoutes\\s*\\.\\s*init\\s*\\(\\s*\\)`,
       ),
     );
 

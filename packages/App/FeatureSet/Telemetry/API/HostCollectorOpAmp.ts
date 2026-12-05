@@ -22,10 +22,11 @@ import { createTooLargeError } from "Common/Server/Utils/RequestBodyRefusal";
 
 /*
  * OpAMP over HTTP for the hosts OneUptime manages: the supervisor the host
- * installer puts on a host posts an AgentToServer here every 30 seconds
- * (and whenever something changes), with the project's telemetry ingestion
- * key in the x-oneuptime-token header, and gets a ServerToAgent back - with
- * the host's config when the host needs it (HostCollectorAgent).
+ * installer puts on a host posts an AgentToServer here every 2 minutes, as
+ * OneUptime tells it (HOST_COLLECTOR_POLL_INTERVAL_SECONDS), and whenever
+ * something changes, with the project's telemetry ingestion key in the
+ * x-oneuptime-token header, and gets a ServerToAgent back - with the host's
+ * config when the host needs it (HostCollectorAgent).
  *
  * The key is checked as for every ingest route (TelemetryIngest): a
  * missing, wrong or expired key is 401, a disabled one 422, a browser key

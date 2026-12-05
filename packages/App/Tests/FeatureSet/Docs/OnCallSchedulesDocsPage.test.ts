@@ -7,6 +7,8 @@ import OnCallDutyPolicySchedule from "Common/Models/DatabaseModels/OnCallDutyPol
 import OnCallDutyPolicyScheduleLayer from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
 import OnCallDutyPolicyScheduleLayerUser from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
 import OnCallDutyPolicyUserOverride from "Common/Models/DatabaseModels/OnCallDutyPolicyUserOverride";
+import Holiday from "Common/Models/DatabaseModels/Holiday";
+import HolidayCalendar from "Common/Models/DatabaseModels/HolidayCalendar";
 import EventInterval from "Common/Types/Events/EventInterval";
 import {
   SCHEDULE_FIRST_LAYER_ROTATION_KEY,
@@ -29,6 +31,7 @@ import {
   sectionByTitle,
   startsCollapsed,
 } from "./DocsDashboardMenus";
+import { drawnDashboardLabel } from "./DocsDashboardLabels";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -194,6 +197,104 @@ const FORM_LABELS: Array<string> = [
   "Labels",
 ];
 
+/*
+ * "Holidays" (#12639): a team's holidays kept once, in a holiday calendar on
+ * its own page under On-Call, and picked in a layer - each label with the
+ * file that draws it, so a renamed button fails here rather than leaving the
+ * docs naming one nobody sees.
+ */
+const HOLIDAY_CALENDARS_PAGE_FILE: string =
+  "App/FeatureSet/Dashboard/src/Pages/OnCallDuty/HolidayCalendars.tsx";
+const HOLIDAY_CALENDAR_PAGE_FILE: string =
+  "App/FeatureSet/Dashboard/src/Pages/OnCallDuty/HolidayCalendarView.tsx";
+const HOLIDAY_LINK_CARD_FILE: string =
+  "App/FeatureSet/Dashboard/src/Components/OnCallPolicy/HolidayCalendar/HolidayCalendarLinkCard.tsx";
+const LAYER_HOLIDAYS_FIELD_FILE: string =
+  "App/FeatureSet/Dashboard/src/Components/OnCallPolicy/HolidayCalendar/LayerHolidaysField.tsx";
+
+const HOLIDAY_LABELS: Array<{ label: string; drawnBy: Array<string> }> = [
+  {
+    label: "Holiday Calendars",
+    drawnBy: [ON_CALL_SIDE_MENU_FILE, 'title: "Holiday Calendars"'],
+  },
+  {
+    label: "Name",
+    drawnBy: [HOLIDAY_CALENDARS_PAGE_FILE, 'title: "Name"'],
+  },
+  {
+    label: "First day",
+    drawnBy: [HOLIDAY_CALENDAR_PAGE_FILE, 'title: "First day"'],
+  },
+  {
+    label: "Final day",
+    drawnBy: [HOLIDAY_CALENDAR_PAGE_FILE, 'title: "Final day"'],
+  },
+  {
+    label: "Calendar Link",
+    drawnBy: [HOLIDAY_LINK_CARD_FILE, 'title="Calendar Link"'],
+  },
+  { label: "Add link", drawnBy: [HOLIDAY_LINK_CARD_FILE, 'title: "Add link"'] },
+  {
+    label: "Holidays",
+    drawnBy: [LAYER_HOLIDAYS_FIELD_FILE, 'translationKey("Holidays")'],
+  },
+  { label: "Layers", drawnBy: [SCHEDULE_SIDE_MENU_FILE, 'title: "Layers"'] },
+  // A layer's settings are saved with the rest, by the bar's Save changes.
+  { label: "Save changes", drawnBy: [SAVE_BAR_FILE, '"Save changes"'] },
+  {
+    label: TIMELINE_PAGE_TITLE,
+    drawnBy: [ON_CALL_SIDE_MENU_FILE, `title: "${TIMELINE_PAGE_TITLE}"`],
+  },
+];
+
+/*
+ * The two create buttons the section names: drawn by their tables from the
+ * name each gives its rows, "Create" the calendars' and "Add" the holidays'.
+ */
+const HOLIDAY_CREATE_BUTTONS: Array<{
+  label: string;
+  drawnBy: Array<string>;
+}> = [
+  {
+    label: "Create Holiday Calendar",
+    drawnBy: [HOLIDAY_CALENDARS_PAGE_FILE, 'singularName="Holiday Calendar"'],
+  },
+  {
+    label: "Add Holiday",
+    drawnBy: [HOLIDAY_CALENDAR_PAGE_FILE, 'createVerb="Add"'],
+  },
+];
+
+// The API facts of the Holidays section, in every language.
+const HOLIDAY_API_FACTS: Array<string> = [
+  apiRoute(new HolidayCalendar().crudApiPath?.toString()),
+  apiRoute(new Holiday().crudApiPath?.toString()),
+  "`startsOn`",
+  "`endsOn`",
+  "`2026-12-25`",
+  "`calendarUrl`",
+  "`holidayCalendarId`",
+  "`null`",
+];
+
+// The example every language gives: the issue's own, a Danish Christmas.
+const HOLIDAY_EXAMPLE_FACTS: Array<string> = [
+  "08:00",
+  "16:00",
+  "Europe/Copenhagen",
+  "25",
+  "2026",
+  "28",
+  "(.ics)",
+];
+
+// Persian pages write their numbers in Persian digits: read them as Latin ones.
+function withLatinDigits(text: string): string {
+  return text.replace(/[\u06F0-\u06F9]/g, (digit: string): string => {
+    return String(digit.charCodeAt(0) - 0x06f0);
+  });
+}
+
 const ROTATION_EXAMPLE: string =
   '`{"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}`';
 
@@ -320,12 +421,14 @@ const WEEKLY_WINDOW_API_FACTS: Array<string> = [
 
 /*
  * The labels the Layers section names a window to check by, as the
- * dashboard draws them: the pill on its card and the button that saves it.
+ * dashboard draws them: the pill on its card and the button that saves it,
+ * the Layers page's Save changes (a layer has no Save Layer button of its
+ * own since the page saves every change at once).
  */
 const WEEKLY_WINDOW_LABELS: Array<string> = [
   "Specific Times of the Week",
   "Active hours to check",
-  "Save Layer",
+  "Save changes",
 ];
 
 const ENGLISH: string = readPage("en");
@@ -397,7 +500,7 @@ describe("the On-Call Schedules docs page", () => {
     const pageSections: Array<{ heading: string; body: string }> =
       sections(ENGLISH);
 
-    it("has its four sections and its next steps, in order", () => {
+    it("has its five sections and its next steps, in order", () => {
       expect(
         pageSections.map((section: { heading: string }): string => {
           return section.heading;
@@ -406,6 +509,7 @@ describe("the On-Call Schedules docs page", () => {
         "Who takes turns",
         "Layers",
         "When someone is away",
+        "Holidays",
         "Creating schedules with the API or Terraform",
         "Next steps",
       ]);
@@ -509,10 +613,13 @@ describe("the On-Call Schedules docs page", () => {
         "**Discard** puts the layers back as they were last saved.",
         "Leaving the page before you save asks first",
         "If someone else changed the layers after you opened the page, your changes are not saved over theirs.",
-        "**Add Layer** adds its layer at once",
+        "A layer added with **Add Layer**, and a change to a layer's settings, wait for **Save changes** too.",
       ]) {
         expect(layers).toContain(sentence);
       }
+
+      // A new layer is in the draft until Save changes, as every other change is.
+      expect(layers).not.toContain("adds its layer at once");
     });
 
     it("says each person keeps one colour, as the layer cards and the timeline both draw it", () => {
@@ -601,7 +708,7 @@ describe("the On-Call Schedules docs page", () => {
     });
 
     it("gives the API: the routes, the misc data keys the server reads and the rotation's shape", () => {
-      const api: string = pageSections[3]!.body;
+      const api: string = pageSections[4]!.body;
 
       for (const fact of [
         SCHEDULES_ROUTE,
@@ -640,7 +747,7 @@ describe("the On-Call Schedules docs page", () => {
      * are quiet (#7813): the page says how long, as the server waits it.
      */
     it("gives the API that saves a schedule's layers in one call, all or nothing, held to the version read", () => {
-      const api: string = pageSections[3]!.body;
+      const api: string = pageSections[4]!.body;
 
       for (const fact of SAVE_LAYERS_FACTS) {
         expect({ fact, found: api.includes(fact) }).toEqual({
@@ -691,13 +798,18 @@ describe("the On-Call Schedules docs page", () => {
 
     it("REGRESSION #11455: says a weekly window is on call on the days it names, and what a write, the upgrade and a new time zone do", () => {
       const layers: string = pageSections[1]!.body;
-      const api: string = pageSections[3]!.body;
+      const api: string = pageSections[4]!.body;
 
       expect(layers).toContain("the days it shows are the days it is on call");
       expect(layers).toContain(
         "is marked **Active hours to check** on its layer",
       );
-      expect(layers).toContain("**Save Layer** keeps it there");
+      expect(layers).toContain("**Save changes** keeps it there");
+      // No layer has a Save Layer button: a new layer and its settings wait for Save changes.
+      expect(layers).not.toContain("**Save Layer**");
+      expect(layers).toContain(
+        "A layer added with **Add Layer**, and a change to a layer's settings, wait for **Save changes** too.",
+      );
 
       for (const fact of [
         ...WEEKLY_WINDOW_API_FACTS,
@@ -719,7 +831,7 @@ describe("the On-Call Schedules docs page", () => {
     });
 
     it("REGRESSION #11456: says restictionType in answers is deprecated, and when answers stop carrying it", () => {
-      const api: string = pageSections[3]!.body;
+      const api: string = pageSections[4]!.body;
 
       expect(api).toContain(
         "`restictionType` in answers is deprecated: answers carry it until the first major version released on or after 1 June 2027, and writes will always read it. Write `restrictionType`.",
@@ -743,8 +855,86 @@ describe("the On-Call Schedules docs page", () => {
       ).toContain("A NEW TIME ZONE KEEPS EVERY TIME ON THE CLOCK (#11455).");
     });
 
+    it("says how to keep a team's holidays once, with the menu, the buttons and the fields the pages draw (#12639)", () => {
+      const holidays: string = pageSections[3]!.body;
+
+      for (const entry of [...HOLIDAY_LABELS, ...HOLIDAY_CREATE_BUTTONS]) {
+        expect(readRepoFile(entry.drawnBy[0]!)).toContain(entry.drawnBy[1]!);
+        expect({
+          label: entry.label,
+          found: holidays.includes(`**${entry.label}**`),
+        }).toEqual({ label: entry.label, found: true });
+      }
+
+      // Its page is in On-Call's open Schedules section, beside the schedules.
+      const sideMenu: string = readRepoFile(ON_CALL_SIDE_MENU_FILE);
+      expect(
+        sectionByTitle(menuSections(sideMenu), "Schedules").items,
+      ).toContain("Holiday Calendars");
+      expect(startsCollapsed(sideMenu, "Schedules")).toBe(false);
+      expect(holidays).toContain("Go to **On-Call** > **Holiday Calendars**");
+
+      // The layer's choice of none, as its menu draws it, in the Layers table.
+      expect(readRepoFile(LAYER_HOLIDAYS_FIELD_FILE)).toContain(
+        'translationKey("None: on call on holidays too")',
+      );
+      expect(pageSections[1]!.body).toContain(
+        "| **Holidays** | A holiday calendar whose holidays the layer is off on, or **None: on call on holidays too**.",
+      );
+
+      // What a holiday does, as the engine does it (LayerUtilHolidays).
+      expect(holidays).toContain(
+        "from the start of the day to its end on the schedule's clock, nobody in the layer is on call",
+      );
+      expect(holidays).toContain("The layers below it take over");
+      expect(holidays).toContain("a holiday moves nobody's turn");
+      expect(holidays).toContain(
+        "Someone who joins the layer later is off on the holidays at once",
+      );
+      expect(holidays).toContain(
+        "OneUptime reads it at once and every day after that",
+      );
+      expect(holidays).toContain("never shown again");
+
+      // The issue's example, which the engine's tests work through.
+      expect(holidays).toContain(
+        "a layer on call Monday to Friday from 08:00 to 16:00 in Europe/Copenhagen, off on a calendar with 25 December in it, has nobody on call on Friday 25 December 2026, and is on call again from 08:00 on Monday 28 December",
+      );
+      expect(holidays).toContain("(/docs/alerts/settings)");
+      expect(holidays).toContain("(/docs/incidents/settings)");
+    });
+
+    it("gives the API of holiday calendars: their routes, a holiday's dates, the write-only link and a layer's calendar (#12639)", () => {
+      const api: string = pageSections[4]!.body;
+
+      for (const fact of HOLIDAY_API_FACTS) {
+        expect({ fact, found: api.includes(fact) }).toEqual({
+          fact,
+          found: true,
+        });
+      }
+
+      expect(new HolidayCalendar().crudApiPath?.toString()).toBe(
+        "/holiday-calendar",
+      );
+      expect(new Holiday().crudApiPath?.toString()).toBe("/holiday");
+
+      // The link is written, and never read back: no one may read the column.
+      expect(
+        new HolidayCalendar().getColumnAccessControlFor("calendarUrl")?.read,
+      ).toEqual([]);
+      expect(api).toContain("can be written but is never read back");
+
+      // A layer's calendar is optional: null puts it on call on holidays again.
+      expect(
+        new OnCallDutyPolicyScheduleLayer().getTableColumnMetadata(
+          "holidayCalendarId",
+        ).required,
+      ).toBe(false);
+    });
+
     it("says a change made through the API is told once, after the quiet period the server waits", () => {
-      const api: string = pageSections[3]!.body;
+      const api: string = pageSections[4]!.body;
 
       expect(api).toContain(
         "is told as one change: who is on call is worked out once the layers have had no change for half a minute",
@@ -758,9 +948,9 @@ describe("the On-Call Schedules docs page", () => {
   });
 
   /*
-   * Each translation has the same four sections, names the form and the
-   * away section's controls with the words that language's dashboard shows,
-   * and gives the same API facts.
+   * Each translation has the same five sections, names the form, the away
+   * section's and the holidays section's controls with the words that
+   * language's dashboard shows, and gives the same API facts.
    */
   describe("in every docs language", () => {
     it("is mirrored in every docs language", () => {
@@ -782,16 +972,70 @@ describe("the On-Call Schedules docs page", () => {
         const pageSections: Array<{ heading: string; body: string }> =
           sections(page);
 
-        expect(pageSections).toHaveLength(5);
+        expect(pageSections).toHaveLength(6);
 
-        // One title, four sections and the next steps, nothing deeper.
+        // One title, five sections and the next steps, nothing deeper.
         expect(page.match(/^# /gm)).toHaveLength(1);
         expect(page.match(/^### /gm)).toBeNull();
 
         const first: string = pageSections[0]!.body;
         const layers: string = pageSections[1]!.body;
         const away: string = pageSections[2]!.body;
-        const api: string = pageSections[3]!.body;
+        const holidays: string = pageSections[3]!.body;
+        const api: string = pageSections[4]!.body;
+
+        // Holidays (#12639): the menu, the pages' buttons and fields, the layer's choice.
+        for (const entry of HOLIDAY_LABELS) {
+          expect({
+            lang,
+            label: entry.label,
+            found: holidays.includes(`**${dashboard[entry.label]}**`),
+          }).toEqual({ lang, label: entry.label, found: true });
+        }
+
+        for (const entry of HOLIDAY_CREATE_BUTTONS) {
+          expect({
+            lang,
+            label: entry.label,
+            found: holidays.includes(
+              `**${drawnDashboardLabel(lang, entry.label)}**`,
+            ),
+          }).toEqual({ lang, label: entry.label, found: true });
+        }
+
+        expect({
+          lang,
+          found: holidays.includes(
+            `**${dashboard["On-Call"]}** > **${dashboard["Holiday Calendars"]}**`,
+          ),
+        }).toEqual({ lang, found: true });
+
+        expect({
+          lang,
+          found: layers.includes(
+            `**${dashboard["None: on call on holidays too"]}**`,
+          ),
+        }).toEqual({ lang, found: true });
+
+        for (const fact of HOLIDAY_EXAMPLE_FACTS) {
+          expect({
+            lang,
+            fact,
+            found: withLatinDigits(holidays).includes(fact),
+          }).toEqual({
+            lang,
+            fact,
+            found: true,
+          });
+        }
+
+        for (const fact of HOLIDAY_API_FACTS) {
+          expect({ lang, fact, found: api.includes(fact) }).toEqual({
+            lang,
+            fact,
+            found: true,
+          });
+        }
 
         // When someone is away: Skip until..., the form, the layer card.
         for (const label of AWAY_LABELS) {

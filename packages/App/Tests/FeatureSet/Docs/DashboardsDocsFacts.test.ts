@@ -147,7 +147,8 @@ import { PROJECT_METRICS_DATA_SOURCE_ID } from "Common/Types/DataSource/ProjectM
 import HashedString from "Common/Types/HashedString";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { isProductLevelPermission } from "Common/Types/Product/ProductLevels";
 import TimeRange from "Common/Types/Time/TimeRange";
 import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/FoldedSection/FoldedSectionTitles";

@@ -504,6 +504,12 @@ describe("a test page uses exactly the methods and order a real page of that sev
     );
 
     const realImmediate: Array<string> = executedRuleIds();
+
+    /*
+     * A real page reads the cell's rules once, every wait of them, and runs
+     * those that wait for nothing now (#12333).
+     */
+    expect(findBySpy).toHaveBeenCalledTimes(1);
     const realImmediateQuery: RuleQuery = (
       findBySpy.mock.calls[0]![0] as { query: RuleQuery }
     ).query;
@@ -539,13 +545,13 @@ describe("a test page uses exactly the methods and order a real page of that sev
 
     expect(testRun).toEqual([...realImmediate, ...realLater]);
 
-    // The same read, but for the waits.
+    // The same read: the cell's rules, whatever they wait.
     expect(testQuery.ruleType).toBe(realImmediateQuery.ruleType);
     expect(testQuery.incidentSeverityId?.toString()).toBe(
       realImmediateQuery.incidentSeverityId?.toString(),
     );
     expect(testQuery.projectId).toBe(realImmediateQuery.projectId);
-    expect(realImmediateQuery.notifyAfterMinutes).toBe(0);
+    expect(realImmediateQuery.notifyAfterMinutes).toBeUndefined();
     expect(testQuery.notifyAfterMinutes).toBeUndefined();
     expect(describeCondition(testQuery.isOptOut)).toBe(
       describeCondition(realImmediateQuery.isOptOut),

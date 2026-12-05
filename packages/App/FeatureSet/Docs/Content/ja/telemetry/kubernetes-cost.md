@@ -1,9 +1,9 @@
 # Kubernetes コストオブザーバビリティ
 
-すべての Kubernetes ワークロードのコスト (namespace、ワークロード、Pod ごとの支出、アイドル容量、各 request のうち実際に使われている割合) を、[Kubernetes エージェント](/docs/telemetry/kubernetes-agent) がすでに収集しているメトリクス、ログ、トレースと並べて確認できます。既定で有効になっており、クラウドの認証情報は不要です。クラスターの概要にはクラスターのコストが表示され、**コスト** ページではどの request を縮小すべきかがわかります。コストメトリクスも、ほかのメトリクスと同じようにグラフにしたり、アラートを設定したりできます。
+すべての Kubernetes ワークロードのコスト (namespace、ワークロード、Pod ごとの支出、アイドル容量、各 request のうち実際に使われている割合) を、[Kubernetes エージェント](/docs/telemetry/kubernetes-agent) がすでに収集しているメトリクス、ログ、トレースと並べて確認できます。1 回の `helm upgrade` で有効になり、クラウドの認証情報は不要です。クラスターの概要にはクラスターのコストが表示され、**コスト** ページではどの request を縮小すべきかがわかります。コストメトリクスも、ほかのメトリクスと同じようにグラフにしたり、アラートを設定したりできます。
 
 :::cards
-- [有効にする](#コストオブザーバビリティを有効にする): 既定で有効。そうでない場合は `helm upgrade` 1 回。
+- [有効にする](#コストオブザーバビリティを有効にする): 既定で無効。`helm upgrade` 1 回で有効になります。
 - [コストに対するアラート](#コストに対するアラート): クラスター、namespace、ワークロードごとのコストを、メトリクスとして。
 - [独自のエンジン](#kubecost-や-opencost-をすでに実行している場合): すでに実行している Kubecost や OpenCost を見つけて読み取ります。
 - [適正サイズ](#適正サイズ): request の推奨値と、その算出方法。
@@ -12,7 +12,7 @@
 
 ## 仕組み
 
-コストの監視が既定どおり有効な場合 (`cost.enabled: auto`)、チャートはエージェントの横で 4 つのものを実行します:
+コストの監視が有効な場合 (`cost.enabled: true`、または `auto`)、チャートはエージェントの横で 4 つのものを実行します:
 
 ```mermaid title="コストの数値の出どころ"
 flowchart TB
@@ -32,11 +32,11 @@ flowchart TB
 
 OpenCost は、クラウドプロバイダー (AWS、Google Cloud、Azure) の公開定価から、認証情報なしでノードの価格を算出します。それ以外の環境では OpenCost の既定の料金を使い、独自の [料金表](#オンプレミスとベアメタルの価格設定) を設定するとそれに置き換わります。
 
-3 つの Pod が要求するリソースは、合わせて CPU 約 150m、メモリ約 450Mi です。`gke-autopilot` と `eks-fargate` のプリセットでは、コストの監視は既定で無効です。これらのプラットフォームはすべての Pod をその request に応じて課金するため、コストの Pod が、自らが測定する請求額を増やしてしまいます。また、OpenCost はノード単位で価格を算出しますが、どちらのプラットフォームもそのようには課金しません。
+3 つの Pod が要求するリソースは、合わせて CPU 約 150m、メモリ約 450Mi です。`gke-autopilot` と `eks-fargate` のプリセットでは、`cost.enabled: auto` と `profile=full` はコストの監視を無効のままにします。これらのプラットフォームはすべての Pod をその request に応じて課金するため、コストの Pod が、自らが測定する請求額を増やしてしまいます。また、OpenCost はノード単位で価格を算出しますが、どちらのプラットフォームもそのようには課金しません。
 
 ## コストオブザーバビリティを有効にする
 
-新規インストールでは何もする必要はありません。コストの監視は既定で有効です。既定で有効になる前にインストールしたエージェントをアップグレードするか、`gke-autopilot` または `eks-fargate` のプリセットで有効にするには、次のようにします:
+コストの監視は既定で無効です。どのプリセットでも、1 回のアップグレードで有効にします:
 
 :::steps
 ### エージェントをアップグレードする
@@ -112,7 +112,7 @@ cost:
 
 ```yaml title="values.yaml"
 cost:
-  enabled: auto           # on, except with the gke-autopilot and eks-fargate presets
+  enabled: true           # default false; auto: on, except with the gke-autopilot and eks-fargate presets
   agent:
     windowSeconds: 3600   # allocation window length (hourly = native)
     includeIdle: true     # ship the engine's __idle__ allocation
@@ -183,7 +183,7 @@ Kubernetes モニターには、これらのメトリクス用のテンプレー
 ## トラブルシューティング
 
 :::details コストのページが空
-`gke-autopilot` と `eks-fargate` のプリセットでは、コストの監視は既定で無効です。`--set cost.enabled=true` で有効にしてください。それ以外の場合は、コストポーラーのログを確認してください: `kubectl logs -n oneuptime-agent deploy/kubernetes-agent-cost`。(リリース名に `kubernetes-agent` が含まれない場合、Deployment は `<release>-kubernetes-agent-cost` です。`kubectl get deploy -n oneuptime-agent` で一覧できます。) `HTTP 401` は、OneUptime が取り込みキーを拒否したことを意味します。`did not answer any known allocation path` は、エンジンがまだ起動していない (同梱の OpenCost は最初の数時間の価格を算出するのに数分かかります) か、`cost.engine.url` が誤っていることを意味します。
+コストの監視は既定で無効です。`--set cost.enabled=true` で有効にしてください (`gke-autopilot` と `eks-fargate` のプリセットでは、`auto` と `profile=full` は無効のままにします)。それ以外の場合は、コストポーラーのログを確認してください: `kubectl logs -n oneuptime-agent deploy/kubernetes-agent-cost`。(リリース名に `kubernetes-agent` が含まれない場合、Deployment は `<release>-kubernetes-agent-cost` です。`kubectl get deploy -n oneuptime-agent` で一覧できます。) `HTTP 401` は、OneUptime が取り込みキーを拒否したことを意味します。`did not answer any known allocation path` は、エンジンがまだ起動していない (同梱の OpenCost は最初の数時間の価格を算出するのに数分かかります) か、`cost.engine.url` が誤っていることを意味します。
 :::
 
 :::details 同梱の OpenCost が準備完了にならない

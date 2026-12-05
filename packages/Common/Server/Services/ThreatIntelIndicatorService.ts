@@ -1,3 +1,4 @@
+import CacheGenerations from "../Infrastructure/CacheGenerations";
 import ClickhouseDatabase from "../Infrastructure/ClickhouseDatabase";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
 import AnalyticsDatabaseService, {
@@ -158,8 +159,124 @@ export function chunkLookupValues(
   return chunks;
 }
 
-// How long a project's range lengths are remembered between lookups.
-export const RANGE_PREFIX_LENGTHS_CACHE_TTL_IN_MS: number = 60 * 1000;
+/*
+ * How long the lengths of a project's ranges, or of a feed's, are
+ * remembered: by the enricher's lookups of a batch's addresses and by the
+ * checks. Every write of a range starts a new generation of them
+ * (ThreatIntelIndicatorService.generations), in every process, so this
+ * only bounds how long lengths kept while Redis could not be reached are
+ * served (#12504).
+ */
+export const RANGE_PREFIX_LENGTHS_CACHE_TTL_IN_MS: number = 10 * 60 * 1000;
+
+/*
+ * The most values one check looks up among its feed's indicators (#12239):
+ * the distinct observables its window's events name, and the ranges of the
+ * feed's lengths their addresses are in. As many as the enricher looks up
+ * for a batch of events, and at most MATCH_WINDOW_MAX_LOOKUP_BYTES of them:
+ * sixteen lookups of LOOKUP_VALUES_MAX_BYTES. A window that names more - a
+ * catch-up after downtime, a flood - is joined against the whole feed
+ * instead, as every check was before (findIndicatorMatchesAcrossFeed).
+ */
+export const MATCH_WINDOW_MAX_LOOKUP_VALUES: number = 50000;
+export const MATCH_WINDOW_MAX_LOOKUP_BYTES: number =
+  16 * LOOKUP_VALUES_MAX_BYTES;
+
+// The key a project's range lengths are kept under, however its id is written.
+function getRangeLengthsKey(projectId: ObjectID | string): string {
+  return projectId.toString().trim().toLowerCase();
+}
+
+// The projects some of these indicator rows write a range (#11518) for.
+export function getProjectsWritingRanges(
+  rows: Array<JSONObject>,
+): Array<string> {
+  const projects: Set<string> = new Set<string>();
+
+  for (const row of rows) {
+    const type: unknown = row["indicatorType"];
+    const value: unknown = row["indicatorValue"];
+    const projectId: unknown = row["projectId"];
+
+    if (
+      (type === ThreatIntelIndicatorType.Ipv4Address ||
+        type === ThreatIntelIndicatorType.Ipv6Address) &&
+      typeof value === "string" &&
+      value.includes("/") &&
+      (typeof projectId === "string" || projectId instanceof ObjectID)
+    ) {
+      projects.add(getRangeLengthsKey(projectId));
+    }
+  }
+
+  return Array.from(projects);
+}
+
+/*
+ * The ranges of these lengths the window's addresses are in, each once,
+ * written as ranges are kept (getIndicatorRangeCandidates). It stops once
+ * there are more than a check looks up: the check is then joined against
+ * the whole feed.
+ */
+export function getWindowRangeCandidates(
+  addresses: Array<string>,
+  lengths: IndicatorRangePrefixLengths,
+): Array<string> {
+  const candidates: Set<string> = new Set<string>();
+
+  if (!hasIndicatorRangePrefixLengths(lengths)) {
+    return [];
+  }
+
+  for (const address of addresses) {
+    for (const range of getIndicatorRangeCandidates(address, lengths)) {
+      candidates.add(range);
+    }
+
+    if (candidates.size > MATCH_WINDOW_MAX_LOOKUP_VALUES) {
+      break;
+    }
+  }
+
+  return Array.from(candidates);
+}
+
+/*
+ * Values to look up, each once, in the order the table keeps them (byte
+ * order, for the ASCII they mostly are): so each lookup of a long list
+ * reads its own stretch of the feed, not the whole feed again.
+ */
+export function getSortedLookupValues(values: Array<string>): Array<string> {
+  return Array.from(new Set<string>(values)).sort();
+}
+
+// Whether a check looks these values up, or joins against the whole feed.
+export function isWithinMatchLookupBounds(values: Array<string>): boolean {
+  if (values.length > MATCH_WINDOW_MAX_LOOKUP_VALUES) {
+    return false;
+  }
+
+  let bytes: number = 0;
+
+  for (const value of values) {
+    bytes += Buffer.byteLength(value, "utf8");
+
+    if (bytes > MATCH_WINDOW_MAX_LOOKUP_BYTES) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/*
+ * The values a join's indicator side is narrowed to: all of them when one
+ * lookup takes them, or none - the whole feed's - when it would take more
+ * than one (each lookup a join of the window of its own).
+ */
+function getJoinRestriction(values: Array<string>): Array<string> | undefined {
+  return chunkLookupValues(values).length <= 1 ? values : undefined;
+}
 
 // The value an active indicator answers for: what was looked up.
 export function getIndicatorMatchedValue(indicator: ActiveIndicator): string {
@@ -278,6 +395,16 @@ export interface FindIndicatorMatchesData {
   maxGroups: number;
 }
 
+// What a check's window names (findWindowObservables).
+export interface WindowObservables {
+  // Each distinct observable, written as indicators are stored.
+  values: Array<string>;
+  // Those the range join reads as an address.
+  addresses: Array<string>;
+  // More than a check looks up: it is joined against the whole feed instead.
+  isOverBound: boolean;
+}
+
 /*
  * The latest stored version of one (stixId, indicatorValue) identity in a
  * feed — what the poller reads before ingesting a page, to retract values
@@ -317,26 +444,80 @@ function appendActiveHavingClause(statement: Statement, now: Date): void {
 
 export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<ThreatIntelIndicator> {
   /*
+   * Generations of the range lengths the checks (#12239) and the enricher's
+   * lookups (#12504) remember, by project: one for the process, whatever
+   * instances of the service there are. Every write of a range
+   * (insertJsonRows) starts a new one, once the range is stored: here at
+   * once, and in every other process through Redis within a second. So a
+   * range of a length its feed never had before is matched from the next
+   * check, and the next batch of events, on - as when each read the lengths
+   * afresh.
+   */
+  private static readonly generations: CacheGenerations = new CacheGenerations({
+    namespace: "threat-intel-range-lengths-generation",
+    ttlSeconds: 24 * 60 * 60,
+    maxKeys: 10000,
+    description: "the lengths of the address ranges threat intel feeds hold",
+  });
+
+  /*
    * The lengths of the ranges each project's feeds hold, as the lookups
    * last read them (findRangePrefixLengths): a lookup of addresses asks
-   * for the ranges of those lengths alone. Remembered for a minute, and
-   * forgotten by the poller once it writes a project's indicators.
+   * for the ranges of those lengths alone. Kept under their project's
+   * generation (ThreatIntelIndicatorService.generations), as a feed's are.
    */
   private rangePrefixLengthsCache: InMemoryTTLCache<IndicatorRangePrefixLengths> =
+    new InMemoryTTLCache<IndicatorRangePrefixLengths>();
+
+  /*
+   * The lengths of each feed's ranges, as the checks last read them
+   * (getFeedRangePrefixLengths), kept under their project's generation
+   * (ThreatIntelIndicatorService.generations).
+   */
+  private feedRangePrefixLengthsCache: InMemoryTTLCache<IndicatorRangePrefixLengths> =
     new InMemoryTTLCache<IndicatorRangePrefixLengths>();
 
   public constructor(clickhouseDatabase?: ClickhouseDatabase | undefined) {
     super({ modelType: ThreatIntelIndicator, database: clickhouseDatabase });
   }
 
-  // The poller wrote the project's indicators: its next lookup reads the lengths again.
-  public forgetRangePrefixLengths(projectId: ObjectID): void {
-    this.rangePrefixLengthsCache.delete(projectId.toString());
-  }
-
   // Test seam.
   public clearRangePrefixLengthsCache(): void {
     this.rangePrefixLengthsCache.clear();
+    this.feedRangePrefixLengthsCache.clear();
+    ThreatIntelIndicatorService.generations.clear();
+  }
+
+  /*
+   * Rows written as the base writes them. A batch with a range in it (#11518)
+   * then starts a new generation of its project's range lengths
+   * (ThreatIntelIndicatorService.generations), so the checks of its feeds
+   * read their lengths again and a range of a new length is matched from
+   * the next check on. Such a batch waits until ClickHouse has stored it, whatever
+   * TELEMETRY_WAIT_FOR_ASYNC_INSERT says, so no check reads the lengths
+   * under the new generation before the range is there to be read.
+   */
+  public override async insertJsonRows(
+    rows: Array<JSONObject>,
+    options?: Parameters<
+      AnalyticsDatabaseService<ThreatIntelIndicator>["insertJsonRows"]
+    >[1],
+  ): Promise<void> {
+    const projects: Array<string> = getProjectsWritingRanges(rows || []);
+
+    if (projects.length === 0) {
+      return super.insertJsonRows(rows, options);
+    }
+
+    await super.insertJsonRows(rows, {
+      ...options,
+      clickhouseSettings: {
+        ...options?.clickhouseSettings,
+        wait_for_async_insert: 1,
+      },
+    });
+
+    await ThreatIntelIndicatorService.generations.bump(projects);
   }
 
   /*
@@ -505,13 +686,18 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
 
   /*
    * The lengths of the ranges a project's feeds hold, as findRangePrefixLengths
-   * reads them, remembered for RANGE_PREFIX_LENGTHS_CACHE_TTL_IN_MS: the
-   * lookups ask for them with every batch of events.
+   * reads them: the lookups ask for them with every batch of events. Remembered
+   * under the project's generation (ThreatIntelIndicatorService.generations),
+   * read before the lengths are, so every process reads a project's range
+   * rows once each time a range is written (#12504), not once a minute.
    */
   private async getProjectRangePrefixLengths(
     projectId: ObjectID,
   ): Promise<IndicatorRangePrefixLengths> {
-    const key: string = projectId.toString();
+    const project: string = getRangeLengthsKey(projectId);
+    const generation: string =
+      await ThreatIntelIndicatorService.generations.get(project);
+    const key: string = `${project}|${generation}`;
     const cached: IndicatorRangePrefixLengths | undefined =
       this.rangePrefixLengthsCache.get(key);
 
@@ -523,6 +709,44 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
       await this.findRangePrefixLengths({ projectId });
 
     this.rangePrefixLengthsCache.set(
+      key,
+      lengths,
+      RANGE_PREFIX_LENGTHS_CACHE_TTL_IN_MS,
+    );
+
+    return lengths;
+  }
+
+  /*
+   * The lengths of one feed's ranges, as findRangePrefixLengths reads them,
+   * for a check of the feed: remembered under the project's generation
+   * (ThreatIntelIndicatorService.generations), which every write of a
+   * range starts anew, so the feed's range rows are not read again by every
+   * check (#12239).
+   */
+  public async getFeedRangePrefixLengths(data: {
+    projectId: ObjectID;
+    feedId: ObjectID;
+  }): Promise<IndicatorRangePrefixLengths> {
+    const generation: string =
+      await ThreatIntelIndicatorService.generations.get(
+        getRangeLengthsKey(data.projectId),
+      );
+    const key: string = `${data.feedId.toString().toLowerCase()}|${generation}`;
+    const cached: IndicatorRangePrefixLengths | undefined =
+      this.feedRangePrefixLengthsCache.get(key);
+
+    if (cached) {
+      return cached;
+    }
+
+    const lengths: IndicatorRangePrefixLengths =
+      await this.findRangePrefixLengths({
+        projectId: data.projectId,
+        feedId: data.feedId,
+      });
+
+    this.feedRangePrefixLengthsCache.set(
       key,
       lengths,
       RANGE_PREFIX_LENGTHS_CACHE_TTL_IN_MS,
@@ -629,6 +853,8 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
    */
   private async findActiveByOwnValues(data: {
     projectId: ObjectID;
+    // One feed's alone, for a check of it; every feed's of the project when left out.
+    feedId?: ObjectID | undefined;
     values: Array<string>;
     now: Date;
   }): Promise<Array<ActiveIndicator>> {
@@ -638,6 +864,7 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
       found.push(
         ...(await this.findActiveByOwnValuesAtOnce({
           projectId: data.projectId,
+          feedId: data.feedId,
           values,
           now: data.now,
         })),
@@ -649,6 +876,7 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
 
   private async findActiveByOwnValuesAtOnce(data: {
     projectId: ObjectID;
+    feedId?: ObjectID | undefined;
     values: Array<string>;
     now: Date;
   }): Promise<Array<ActiveIndicator>> {
@@ -682,16 +910,32 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
      */
     const observables: Array<string> = data.values;
 
-    this.appendPerIdentityActiveSubquery(statement, {
-      databaseName,
-      whereClause: SQL` WHERE projectId = ${{
-        type: TableColumnType.ObjectID,
-        value: data.projectId,
-      }} AND indicatorValue IN ${{
+    const whereClause: Statement = SQL` WHERE projectId = ${{
+      type: TableColumnType.ObjectID,
+      value: data.projectId,
+    }}`;
+
+    // The table is sorted by project, feed and value: one feed's values are a narrow read.
+    if (data.feedId) {
+      whereClause.append(
+        SQL` AND feedId = ${{
+          type: TableColumnType.ObjectID,
+          value: data.feedId,
+        }}`,
+      );
+    }
+
+    whereClause.append(
+      SQL` AND indicatorValue IN ${{
         type: TableColumnType.Text,
         value: new Includes(observables),
         keepOutOfPlan: true,
       }}`,
+    );
+
+    this.appendPerIdentityActiveSubquery(statement, {
+      databaseName,
+      whereClause,
       groupByFeedId: true,
       now: data.now,
     });
@@ -741,16 +985,126 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
    * range is one group, of the events whose addresses are inside it. A
    * value both joins find - a range whose text an event also named - is one
    * group (mergeIndicatorMatchGroups).
+   *
+   * THE WINDOW FIRST (#12239). The joins' indicator side was every active
+   * indicator of the feed, each identity's versions resolved, built before
+   * the window was looked at - for every feed, every minute, a window with
+   * no events included - and the feed's range lengths were read again for
+   * every check. A check now reads what the window's events name first
+   * (findWindowObservables): nothing, and the feed is not read at all.
+   * Otherwise it looks those values up among the feed's indicators, by the
+   * table's sort key (projectId, feedId, indicatorValue), with the ranges
+   * of the feed's lengths (remembered, getFeedRangePrefixLengths) its
+   * addresses are in, and joins the window against the indicators it found
+   * alone: the same joins, resolving indicators the same way at the same
+   * time, so the same matches, counted the same way. A window that names
+   * more than a check looks up (MATCH_WINDOW_MAX_LOOKUP_VALUES and _BYTES)
+   * is joined against the whole feed, as before
+   * (findIndicatorMatchesAcrossFeed).
    */
   public async findIndicatorMatches(
+    data: FindIndicatorMatchesData,
+  ): Promise<Array<IndicatorMatchGroup>> {
+    const window: WindowObservables = await this.findWindowObservables({
+      projectId: data.projectId,
+      startTime: data.startTime,
+      endTime: data.endTime,
+      maxValues: MATCH_WINDOW_MAX_LOOKUP_VALUES,
+      maxBytes: MATCH_WINDOW_MAX_LOOKUP_BYTES,
+    });
+
+    if (window.isOverBound) {
+      return this.findIndicatorMatchesAcrossFeed(data);
+    }
+
+    // The window's events name nothing: nothing of the feed is read.
+    if (window.values.length === 0) {
+      return [];
+    }
+
+    const lengths: IndicatorRangePrefixLengths =
+      window.addresses.length > 0
+        ? await this.getFeedRangePrefixLengths({
+            projectId: data.projectId,
+            feedId: data.feedId,
+          })
+        : emptyIndicatorRangePrefixLengths();
+
+    const ranges: Array<string> = getWindowRangeCandidates(
+      window.addresses,
+      lengths,
+    );
+
+    const lookup: Array<string> = getSortedLookupValues([
+      ...window.values,
+      ...ranges,
+    ]);
+
+    if (!isWithinMatchLookupBounds(lookup)) {
+      return this.findIndicatorMatchesAcrossFeed(data);
+    }
+
+    // Which of them are this feed's active indicators, as the joins resolve them.
+    const found: Set<string> = new Set<string>();
+
+    for (const indicator of await this.findActiveByOwnValues({
+      projectId: data.projectId,
+      feedId: data.feedId,
+      values: lookup,
+      now: data.endTime,
+    })) {
+      found.add(indicator.indicatorValue);
+    }
+
+    const values: Array<string> = window.values.filter(
+      (value: string): boolean => {
+        return found.has(value);
+      },
+    );
+    const rangesFound: Array<string> = ranges.filter(
+      (range: string): boolean => {
+        return found.has(range);
+      },
+    );
+
+    // None: the window's events touched none of the feed's indicators.
+    if (values.length === 0 && rangesFound.length === 0) {
+      return [];
+    }
+
+    const exact: Array<IndicatorMatchGroup> =
+      values.length > 0
+        ? await this.findOwnValueMatches({
+            ...data,
+            values: getJoinRestriction(getSortedLookupValues(values)),
+          })
+        : [];
+
+    const inRanges: Array<IndicatorMatchGroup> =
+      rangesFound.length > 0
+        ? await this.findRangeMatches({
+            ...data,
+            lengths,
+            values: getJoinRestriction(getSortedLookupValues(rangesFound)),
+          })
+        : [];
+
+    return mergeIndicatorMatchGroups(exact, inRanges, data.maxGroups);
+  }
+
+  /*
+   * A check's joins against every active indicator of the feed, as every
+   * check made them before #12239: how a window naming more values than a
+   * check looks up is checked.
+   */
+  public async findIndicatorMatchesAcrossFeed(
     data: FindIndicatorMatchesData,
   ): Promise<Array<IndicatorMatchGroup>> {
     const exact: Array<IndicatorMatchGroup> =
       await this.findOwnValueMatches(data);
 
-    // Read for each check: a range of a length polled since the last one is matched at once.
     const lengths: IndicatorRangePrefixLengths =
-      await this.findRangePrefixLengths({
+      await this.getFeedRangePrefixLengths({
         projectId: data.projectId,
         feedId: data.feedId,
       });
@@ -764,6 +1118,106 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
       await this.findRangeMatches({ ...data, lengths }),
       data.maxGroups,
     );
+  }
+
+  /*
+   * What the events of a check's window name - the window the joins read,
+   * [startTime, endTime), findings left out - each distinct value once:
+   *
+   *  - written as indicators are stored (canonicalObservableSql), what the
+   *    exact join compares with an indicator's value;
+   *  - said to be an address when the range join reads it as one
+   *    (addressFamilySql), so its ranges are looked up exactly when the
+   *    join would pair it with them. A value the join reads as an address
+   *    is written the one way NetworkAddressBlock writes one (dotted IPv4,
+   *    RFC 5952 IPv6), which is what the ranges it is in are found by.
+   *
+   * At most maxValues values and about maxBytes of them are read: the
+   * DISTINCT stops at one value more than maxValues, and of those, in
+   * order, the values from the one that crosses maxBytes on are left out.
+   * windowCount, the values there were before that cut, tells a window
+   * read whole from one that was not (isOverBound).
+   */
+  public async findWindowObservables(data: {
+    projectId: ObjectID;
+    startTime: Date;
+    endTime: Date;
+    maxValues: number;
+    maxBytes: number;
+  }): Promise<WindowObservables> {
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+
+    const databaseName: string =
+      this.database!.getDatasourceOptions().database!;
+
+    const maxValues: number = Math.max(1, Math.trunc(data.maxValues));
+
+    const statement: Statement = new Statement([
+      `SELECT windowObservable, windowIsAddress, windowCount FROM (SELECT windowObservable, windowIsAddress, sum(length(windowObservable)) OVER (ORDER BY windowObservable ASC, windowIsAddress ASC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS windowBytesBefore, count() OVER () AS windowCount FROM (SELECT DISTINCT ${canonicalObservableSql(
+        "observableInWindow",
+      )} AS windowObservable, ${addressFamilySql(
+        "observableInWindow",
+      )} != 0 AS windowIsAddress FROM ${databaseName}.${AnalyticsTableName.SecurityEvent} AS e ARRAY JOIN e.observables AS observableInWindow`,
+    ]);
+
+    statement.append(
+      SQL` WHERE e.projectId = ${{
+        type: TableColumnType.ObjectID,
+        value: data.projectId,
+      }} AND e.time >= ${{
+        type: TableColumnType.DateTime64,
+        value: data.startTime,
+      }} AND e.time < ${{
+        type: TableColumnType.DateTime64,
+        value: data.endTime,
+      }} AND e.classUid != ${{
+        type: TableColumnType.Number,
+        value: 2004,
+      }} LIMIT ${{
+        type: TableColumnType.Number,
+        value: maxValues + 1,
+      }})) WHERE windowBytesBefore <= ${{
+        type: TableColumnType.Number,
+        value: Math.max(0, Math.trunc(data.maxBytes)),
+      }}`,
+    );
+
+    statement.append(getQuerySettings({ maxExecutionTimeInSeconds: 60 }));
+
+    const result: Results = await this.executeQuery(statement);
+    const response: DbJSONResponse = await result.json<{
+      data?: Array<JSONObject>;
+    }>();
+
+    const rows: Array<JSONObject> = (response.data || []) as Array<JSONObject>;
+    const values: Set<string> = new Set<string>();
+    const addresses: Set<string> = new Set<string>();
+    let windowCount: number = 0;
+
+    for (const row of rows) {
+      windowCount = Math.max(windowCount, Number(row["windowCount"] || 0));
+
+      const value: unknown = row["windowObservable"];
+
+      // An empty observable is never an indicator.
+      if (typeof value !== "string" || value.length === 0) {
+        continue;
+      }
+
+      values.add(value);
+
+      if (Number(row["windowIsAddress"] || 0) === 1) {
+        addresses.add(value);
+      }
+    }
+
+    return {
+      values: Array.from(values),
+      addresses: Array.from(addresses),
+      isOverBound: windowCount > maxValues || rows.length < windowCount,
+    };
   }
 
   /*
@@ -784,7 +1238,11 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
    *    match left out whenever it was stored.
    */
   private async findRangeMatches(
-    data: FindIndicatorMatchesData & { lengths: IndicatorRangePrefixLengths },
+    data: FindIndicatorMatchesData & {
+      lengths: IndicatorRangePrefixLengths;
+      // These ranges of the feed's alone (#12239); every one when left out.
+      values?: Array<string> | undefined;
+    },
   ): Promise<Array<IndicatorMatchGroup>> {
     if (!this.database) {
       this.useDefaultDatabase();
@@ -846,19 +1304,22 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
 
     this.appendPerIdentityActiveSubquery(statement, {
       databaseName,
-      whereClause: SQL` WHERE projectId = ${{
-        type: TableColumnType.ObjectID,
-        value: data.projectId,
-      }} AND feedId = ${{
-        type: TableColumnType.ObjectID,
-        value: data.feedId,
-      }} AND indicatorType IN ${{
-        type: TableColumnType.Text,
-        value: new Includes([
-          ThreatIntelIndicatorType.Ipv4Address,
-          ThreatIntelIndicatorType.Ipv6Address,
-        ]),
-      }} AND position(indicatorValue, '/') > 0`,
+      whereClause: this.appendIndicatorValuesFilter(
+        SQL` WHERE projectId = ${{
+          type: TableColumnType.ObjectID,
+          value: data.projectId,
+        }} AND feedId = ${{
+          type: TableColumnType.ObjectID,
+          value: data.feedId,
+        }} AND indicatorType IN ${{
+          type: TableColumnType.Text,
+          value: new Includes([
+            ThreatIntelIndicatorType.Ipv4Address,
+            ThreatIntelIndicatorType.Ipv6Address,
+          ]),
+        }} AND position(indicatorValue, '/') > 0`,
+        data.values,
+      ),
       groupByFeedId: false,
       now: data.endTime,
     });
@@ -905,9 +1366,37 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
     return (response.data || []).map(readMatchGroupRow);
   }
 
+  /*
+   * A join's indicator side narrowed to these values of the feed's (#12239):
+   * by the table's sort key, so only the rows of those values are read and
+   * resolved. The values are indicators, kept out of ClickHouse's records
+   * (#11623). Left as it is when no values are given.
+   */
+  private appendIndicatorValuesFilter(
+    whereClause: Statement,
+    values: Array<string> | undefined,
+  ): Statement {
+    if (values === undefined) {
+      return whereClause;
+    }
+
+    whereClause.append(
+      SQL` AND indicatorValue IN ${{
+        type: TableColumnType.Text,
+        value: new Includes(values),
+        keepOutOfPlan: true,
+      }}`,
+    );
+
+    return whereClause;
+  }
+
   // The exact join: events whose observables are one of the feed's values.
   private async findOwnValueMatches(
-    data: FindIndicatorMatchesData,
+    data: FindIndicatorMatchesData & {
+      // These values of the feed's alone (#12239); every one when left out.
+      values?: Array<string> | undefined;
+    },
   ): Promise<Array<IndicatorMatchGroup>> {
     if (!this.database) {
       this.useDefaultDatabase();
@@ -941,13 +1430,16 @@ export class ThreatIntelIndicatorService extends AnalyticsDatabaseService<Threat
 
     this.appendPerIdentityActiveSubquery(statement, {
       databaseName,
-      whereClause: SQL` WHERE projectId = ${{
-        type: TableColumnType.ObjectID,
-        value: data.projectId,
-      }} AND feedId = ${{
-        type: TableColumnType.ObjectID,
-        value: data.feedId,
-      }}`,
+      whereClause: this.appendIndicatorValuesFilter(
+        SQL` WHERE projectId = ${{
+          type: TableColumnType.ObjectID,
+          value: data.projectId,
+        }} AND feedId = ${{
+          type: TableColumnType.ObjectID,
+          value: data.feedId,
+        }}`,
+        data.values,
+      ),
       groupByFeedId: false,
       now,
     });

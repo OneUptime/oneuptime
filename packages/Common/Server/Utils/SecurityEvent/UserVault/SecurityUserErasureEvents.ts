@@ -1,6 +1,7 @@
 import { ResponseJSON } from "@clickhouse/client";
 import SecurityEventService from "../../../Services/SecurityEventService";
 import {
+  ClickhouseExecuteOptions,
   MigrationExecuteOptions,
   Results,
 } from "../../../Services/AnalyticsDatabaseService";
@@ -51,15 +52,144 @@ import {
  * and Keeper's copy of the queued DDL) and a query with its parameters
  * filled in (system.query_log) long after they ran.
  *
- * The update is a mutation on the local table, ON CLUSTER, as every write
- * to an analytics table that already holds rows is
- * (AnalyticsDatabaseService.toDeleteStatement); a lightweight UPDATE cannot
- * run ON CLUSTER either. It matches only events that still keep a token
- * beside a user, so running it again changes nothing.
+ * The update is a mutation on the local table, ON CLUSTER (ALTER TABLE ...
+ * UPDATE), which every node runs; ClickHouse 24.8 has no lightweight
+ * UPDATE. It matches only events that still keep a token beside a user, so
+ * running it again changes nothing.
  */
 
 // The most pairs one read of named users returns, for each role.
 export const MAX_NAMED_PAIRS_PER_ROLE: number = 1000;
+
+/*
+ * The most hours one read of how many events happened in each hour returns
+ * (#12590): past them, a check reads on from the last.
+ */
+export const MAX_EVENT_HOURS_PER_READ: number = 10000;
+
+const HOUR_MS: number = 60 * 60 * 1000;
+
+/*
+ * A stretch of a project's events, by when they happened (#12590): from
+ * `fromMs` on, up to `toMs` and not including it, in milliseconds since the
+ * epoch. Null for no bound: a stretch with neither is every event.
+ */
+export interface SecurityEventsStretch {
+  fromMs: number | null;
+  toMs: number | null;
+}
+
+// How many of a project's events happened in one hour, from its start in milliseconds since the epoch.
+export interface SecurityEventsHour {
+  startMs: number;
+  events: number;
+}
+
+// The hours a project's events happened in, from a time on, in order.
+export interface SecurityEventsByHour {
+  hours: Array<SecurityEventsHour>;
+  // Whether `hours` holds every hour with an event from that time on, not only the first MAX_EVENT_HOURS_PER_READ.
+  isComplete: boolean;
+}
+
+// Milliseconds since the epoch, as the nanoseconds an event's time is compared in.
+function nanosecondsOf(milliseconds: number): {
+  type: TableColumnType;
+  value: string;
+} {
+  return {
+    type: TableColumnType.BigNumber,
+    value: (BigInt(Math.trunc(milliseconds)) * BigInt(1000000)).toString(),
+  };
+}
+
+// A stretch's bounds on when an event happened, to go on a WHERE: none for a bound it does not have.
+export function appendEventsStretch(
+  statement: Statement,
+  stretch: SecurityEventsStretch | null | undefined,
+): Statement {
+  if (stretch && stretch.fromMs !== null) {
+    statement.append(
+      SQL` AND time >= fromUnixTimestamp64Nano(${nanosecondsOf(stretch.fromMs)})`,
+    );
+  }
+
+  if (stretch && stretch.toMs !== null) {
+    statement.append(
+      SQL` AND time < fromUnixTimestamp64Nano(${nanosecondsOf(stretch.toMs)})`,
+    );
+  }
+
+  return statement;
+}
+
+// The hours of a read by hour that end after `fromMs`, in order.
+function hoursFrom(
+  byHour: SecurityEventsByHour,
+  fromMs: number | null,
+): Array<SecurityEventsHour> {
+  return byHour.hours
+    .filter((hour: SecurityEventsHour): boolean => {
+      return fromMs === null || hour.startMs + HOUR_MS > fromMs;
+    })
+    .sort((a: SecurityEventsHour, b: SecurityEventsHour): number => {
+      return a.startMs - b.startMs;
+    });
+}
+
+/*
+ * Whether a read by hour can plan the stretch from `fromMs`: it found every
+ * hour, or has one left from there. One that stopped at its limit before
+ * `fromMs` is read again from there first.
+ */
+export function canPlanStretchFrom(
+  byHour: SecurityEventsByHour,
+  fromMs: number | null,
+): boolean {
+  return byHour.isComplete || hoursFrom(byHour, fromMs).length > 0;
+}
+
+/*
+ * The next stretch of a project's events a check (#12590) or a tell
+ * (#12609) reads: from
+ * `fromMs`, as many of the hours `byHour` read as hold at most `maxEvents`
+ * events between them - one at least, whatever it holds - up to the next
+ * hour with an event. Once it takes the last hour of a read that found
+ * every one, it has no end, so an event written since that read is in it,
+ * whenever it happened. Each stretch starts where the last one ended, so
+ * the stretches of a check leave out no time.
+ */
+export function planEventsStretch(data: {
+  fromMs: number | null;
+  byHour: SecurityEventsByHour;
+  maxEvents: number;
+}): SecurityEventsStretch {
+  const hours: Array<SecurityEventsHour> = hoursFrom(data.byHour, data.fromMs);
+  let events: number = 0;
+  let index: number = 0;
+
+  while (
+    index < hours.length &&
+    (index === 0 || events + hours[index]!.events <= data.maxEvents)
+  ) {
+    events += hours[index]!.events;
+    index++;
+  }
+
+  if (index < hours.length) {
+    return { fromMs: data.fromMs, toMs: hours[index]!.startMs };
+  }
+
+  if (hours.length === 0 || data.byHour.isComplete) {
+    return { fromMs: data.fromMs, toMs: null };
+  }
+
+  // The read stopped at its limit: the stretch ends with its last hour, and the next reads on from there.
+  return {
+    fromMs: data.fromMs,
+    toMs: hours[hours.length - 1]!.startMs + HOUR_MS,
+  };
+}
 
 // A user the vault named, and what the Hash rule had left in their place.
 export interface SecurityUserErasurePair {
@@ -123,11 +253,15 @@ export default class SecurityUserErasureEvents {
     );
   }
 
-  // The users the vault named in a project's events of a role, from its tokens.
+  /*
+   * The users the vault named in a project's events of a role, from its
+   * tokens: in every event, or in a stretch of them (a tell's, #12609).
+   */
   public static toNamedPairsStatement(data: {
     projectId: ObjectID;
     role: ScrubbedUserRole;
     tokens: Array<string>;
+    stretch?: SecurityEventsStretch | undefined;
   }): Statement {
     const statement: Statement = SQL`SELECT `;
     statement.append(getEventUserColumn(data.role));
@@ -139,8 +273,10 @@ export default class SecurityUserErasureEvents {
       SQL` WHERE projectId = ${{
         type: TableColumnType.ObjectID,
         value: data.projectId,
-      }} AND `,
+      }}`,
     );
+    appendEventsStretch(statement, data.stretch);
+    statement.append(" AND ");
     this.holdsToken({ statement, role: data.role, tokens: data.tokens });
     statement.append(
       ` GROUP BY named, hashed ORDER BY named, hashed LIMIT ${MAX_NAMED_PAIRS_PER_ROLE}`,
@@ -152,11 +288,15 @@ export default class SecurityUserErasureEvents {
   /*
    * Who the vault named in a project's events, from its tokens, and what
    * the rule left in each one's place: what an erasure takes the person out
-   * of Postgres by, where the events' users were copied.
+   * of Postgres by, where the events' users were copied. In every event, or
+   * in a stretch of them (a tell's, #12609).
    */
   public static async findNamedPairs(data: {
     projectId: ObjectID;
     tokens: ReadonlyArray<string>;
+    stretch?: SecurityEventsStretch | undefined;
+    // How the reads are sent: on the migration pool with no time limit, unless the caller says (a tell's, #12609).
+    executeOptions?: ClickhouseExecuteOptions | undefined;
   }): Promise<Array<SecurityUserErasurePair>> {
     const tokens: Array<string> = erasableTokens(data.tokens);
     const pairs: Map<string, SecurityUserErasurePair> = new Map();
@@ -167,8 +307,13 @@ export default class SecurityUserErasureEvents {
 
     for (const role of SCRUBBED_USER_ROLES) {
       const result: Results = await SecurityEventService.executeQuery(
-        this.toNamedPairsStatement({ projectId: data.projectId, role, tokens }),
-        MigrationExecuteOptions,
+        this.toNamedPairsStatement({
+          projectId: data.projectId,
+          role,
+          tokens,
+          stretch: data.stretch,
+        }),
+        data.executeOptions || MigrationExecuteOptions,
       );
       const response: ResponseJSON<JSONObject> =
         await result.json<JSONObject>();
@@ -186,10 +331,14 @@ export default class SecurityUserErasureEvents {
     return Array.from(pairs.values());
   }
 
-  // How many of a project's events the vault named a user in from its tokens.
+  /*
+   * How many of a project's events the vault named a user in from its
+   * tokens: every event, or a stretch of them (a check's, #12590).
+   */
   public static toCountEventsStatement(data: {
     projectId: ObjectID;
     tokens: Array<string>;
+    stretch?: SecurityEventsStretch | undefined;
   }): Statement {
     const statement: Statement = SQL`SELECT count() AS namedEvents FROM `;
     statement.append(eventsTable());
@@ -197,8 +346,10 @@ export default class SecurityUserErasureEvents {
       SQL` WHERE projectId = ${{
         type: TableColumnType.ObjectID,
         value: data.projectId,
-      }} AND (`,
+      }}`,
     );
+    appendEventsStretch(statement, data.stretch);
+    statement.append(" AND (");
 
     SCRUBBED_USER_ROLES.forEach(
       (role: ScrubbedUserRole, index: number): void => {
@@ -218,6 +369,14 @@ export default class SecurityUserErasureEvents {
   public static async countNamedEvents(data: {
     projectId: ObjectID;
     tokens: ReadonlyArray<string>;
+    // Every event when none is given.
+    stretch?: SecurityEventsStretch | undefined;
+    /*
+     * How the read is sent: on the migration pool with no time limit,
+     * unless the caller says (a check's or a tell's time limit, #12246,
+     * #12609).
+     */
+    executeOptions?: ClickhouseExecuteOptions | undefined;
   }): Promise<number> {
     const tokens: Array<string> = erasableTokens(data.tokens);
 
@@ -226,8 +385,12 @@ export default class SecurityUserErasureEvents {
     }
 
     const result: Results = await SecurityEventService.executeQuery(
-      this.toCountEventsStatement({ projectId: data.projectId, tokens }),
-      MigrationExecuteOptions,
+      this.toCountEventsStatement({
+        projectId: data.projectId,
+        tokens,
+        stretch: data.stretch,
+      }),
+      data.executeOptions || MigrationExecuteOptions,
     );
     const response: ResponseJSON<JSONObject> = await result.json<JSONObject>();
     const row: JSONObject | undefined = (response.data || [])[0] as
@@ -235,6 +398,75 @@ export default class SecurityUserErasureEvents {
       | undefined;
 
     return Number(row?.["namedEvents"] || 0) || 0;
+  }
+
+  /*
+   * How many of a project's events happened in each hour, from `fromMs` on,
+   * the first `limit` hours with any (#12590): what a check and a tell
+   * (#12609) plan their stretches by. Reads when the events happened, and
+   * nothing else of them.
+   */
+  public static toEventsByHourStatement(data: {
+    projectId: ObjectID;
+    fromMs: number | null;
+    limit: number;
+  }): Statement {
+    const statement: Statement = SQL`SELECT `;
+
+    statement.append(
+      `intDiv(toUnixTimestamp64Milli(time), ${HOUR_MS}) AS eventsHour, count() AS hourEvents FROM `,
+    );
+    statement.append(eventsTable());
+    statement.append(
+      SQL` WHERE projectId = ${{
+        type: TableColumnType.ObjectID,
+        value: data.projectId,
+      }}`,
+    );
+    appendEventsStretch(statement, { fromMs: data.fromMs, toMs: null });
+    statement.append(
+      SQL` GROUP BY eventsHour ORDER BY eventsHour LIMIT ${{
+        type: TableColumnType.Number,
+        value: Math.max(1, Math.trunc(data.limit)),
+      }}`,
+    );
+
+    return statement;
+  }
+
+  public static async countEventsByHour(data: {
+    projectId: ObjectID;
+    fromMs: number | null;
+    // How the read is sent: a check's or a tell's time limit (#12246, #12609).
+    executeOptions?: ClickhouseExecuteOptions | undefined;
+    limit?: number | undefined;
+  }): Promise<SecurityEventsByHour> {
+    const limit: number = Math.max(
+      1,
+      Math.trunc(data.limit ?? MAX_EVENT_HOURS_PER_READ),
+    );
+    const result: Results = await SecurityEventService.executeQuery(
+      this.toEventsByHourStatement({
+        projectId: data.projectId,
+        fromMs: data.fromMs,
+        limit,
+      }),
+      data.executeOptions || MigrationExecuteOptions,
+    );
+    const response: ResponseJSON<JSONObject> = await result.json<JSONObject>();
+    const rows: Array<JSONObject> = (response.data || []) as Array<JSONObject>;
+    const hours: Array<SecurityEventsHour> = [];
+
+    for (const row of rows) {
+      const hour: number = Number(row["eventsHour"]);
+      const events: number = Number(row["hourEvents"]);
+
+      if (Number.isFinite(hour) && Number.isFinite(events) && events > 0) {
+        hours.push({ startMs: hour * HOUR_MS, events });
+      }
+    }
+
+    return { hours, isComplete: rows.length < limit };
   }
 
   /*

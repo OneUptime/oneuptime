@@ -210,4 +210,107 @@ describe("MemoryUtil", () => {
       expect(MemoryUtil.getContainerAwareAvailableMemoryInBytes()).toEqual(100);
     });
   });
+
+  /*
+   * The container's memory limit, read where the images' start scripts read
+   * it to size the Node.js heap: the probe fits its synthetic checks to it
+   * (#12132), and a different answer from the start script's would size the
+   * two against different limits.
+   */
+  describe("getContainerMemoryLimitInBytes", () => {
+    const OWN_CGROUP: string = "/proc/self/cgroup";
+    const GIB: number = 1024 * 1024 * 1024;
+
+    function readerOf(files: Record<string, string>): (path: string) => string {
+      return (path: string): string => {
+        const value: string | undefined = files[path];
+
+        if (value === undefined) {
+          throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+        }
+
+        return value;
+      };
+    }
+
+    test("reads the memory.max of the cgroup /proc/self/cgroup names, as on a host sharing its cgroup namespace", () => {
+      expect(
+        MemoryUtil.getContainerMemoryLimitInBytes(
+          readerOf({
+            [OWN_CGROUP]: "0::/system.slice/docker-abc.scope\n",
+            "/sys/fs/cgroup/system.slice/docker-abc.scope/memory.max": `${2 * GIB}\n`,
+            [CGROUP_V2_LIMIT]: "max\n",
+          }),
+        ),
+      ).toBe(2 * GIB);
+    });
+
+    test("reads /sys/fs/cgroup/memory.max in a cgroup namespace of the container's own", () => {
+      expect(
+        MemoryUtil.getContainerMemoryLimitInBytes(
+          readerOf({
+            [OWN_CGROUP]: "0::/\n",
+            [CGROUP_V2_LIMIT]: "1610612736\n",
+          }),
+        ),
+      ).toBe(1610612736);
+    });
+
+    test("passes over a cgroup of its own without a limit, to the next place", () => {
+      expect(
+        MemoryUtil.getContainerMemoryLimitInBytes(
+          readerOf({
+            [OWN_CGROUP]: "0::/kubepods/pod1/abc\n",
+            "/sys/fs/cgroup/kubepods/pod1/abc/memory.max": "max\n",
+            [CGROUP_V2_LIMIT]: "805306368\n",
+          }),
+        ),
+      ).toBe(805306368);
+    });
+
+    test("reads cgroup v1's limit, after the v2 places, on a host with v1 hierarchies only", () => {
+      expect(
+        MemoryUtil.getContainerMemoryLimitInBytes(
+          readerOf({
+            [OWN_CGROUP]: "12:memory:/docker/abc\n11:cpu,cpuacct:/docker/abc\n",
+            [CGROUP_V1_LIMIT]: "1073741824\n",
+          }),
+        ),
+      ).toBe(GIB);
+    });
+
+    test.each([
+      ["cgroup v2's max", { [CGROUP_V2_LIMIT]: "max\n" }],
+      [
+        "cgroup v1's page-rounded 2^63, which has 19 digits",
+        { [CGROUP_V1_LIMIT]: "9223372036854771712\n" },
+      ],
+      ["a value of 16 digits", { [CGROUP_V2_LIMIT]: "1000000000000000\n" }],
+      ["0", { [CGROUP_V2_LIMIT]: "0\n" }],
+      ["no cgroup files at all", {}],
+    ])("is null for %s", (_name: string, files: Record<string, string>) => {
+      expect(
+        MemoryUtil.getContainerMemoryLimitInBytes(
+          readerOf({ [OWN_CGROUP]: "0::/\n", ...files }),
+        ),
+      ).toBeNull();
+    });
+
+    test("reads the fixed places when /proc/self/cgroup cannot be read", () => {
+      expect(
+        MemoryUtil.getContainerMemoryLimitInBytes(
+          readerOf({ [CGROUP_V2_LIMIT]: "536870912" }),
+        ),
+      ).toBe(536870912);
+    });
+
+    test("reads the real files by default", () => {
+      stubCgroupFiles({
+        [OWN_CGROUP]: "0::/\n",
+        [CGROUP_V2_LIMIT]: "268435456\n",
+      });
+
+      expect(MemoryUtil.getContainerMemoryLimitInBytes()).toBe(268435456);
+    });
+  });
 });

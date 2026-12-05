@@ -14,7 +14,7 @@ Un monitor de API llama a un endpoint HTTP según una programación, con el mét
 
 ## Cómo funciona
 
-En cada comprobación, una sonda envía la solicitud, sigue las redirecciones y registra el código de estado, el tiempo de respuesta, los encabezados y el cuerpo. Una solicitud que falla, agota el tiempo de espera, responde con un estado `4xx` o `5xx`, o tarda más de 10 segundos se vuelve a intentar, hasta el número de reintentos que permita. Después, OneUptime pasa el resultado por los criterios del monitor.
+En cada comprobación, una sonda envía la solicitud, sigue las redirecciones y registra el código de estado, el tiempo de respuesta, los encabezados y el cuerpo. Una solicitud que falla, agota el tiempo de espera, responde con un estado `4xx` o `5xx`, o tarda más de 10 segundos se vuelve a intentar, hasta el número de reintentos que permita. No ocurre si los criterios del monitor aceptan esa respuesta tal como es. Después, OneUptime pasa el resultado por los criterios del monitor.
 
 ```mermaid title="Una comprobación de una API"
 sequenceDiagram
@@ -98,7 +98,7 @@ Use `{{random}}` de la misma manera: `https://api.example.com/health?nocache={{r
 
 ### Tipo de solicitud de API
 
-El método HTTP que se envía. **GET** es el predeterminado; los otros son **POST**, **PUT**, **PATCH**, **DELETE** y **HEAD**. Si una solicitud **HEAD** recibe un estado `4xx` o `5xx`, la sonda la repite como `GET`.
+El método HTTP que se envía. **GET** es el predeterminado; los otros son **POST**, **PUT**, **PATCH**, **DELETE** y **HEAD**. Si una solicitud **HEAD** recibe un estado `4xx` o `5xx`, la sonda la repite como `GET`. Cuando un servidor responde a `HEAD` con `405` o `501`, ese monitor envía `GET` directamente durante la hora siguiente.
 
 ### Más campos
 
@@ -150,9 +150,9 @@ El certificado de cliente solo se presenta mientras la solicitud se mantiene en 
 
 #### Reintentos y tiempos de espera
 
-**Reintentos en caso de fallo** cuenta los reintentos _después_ del primer intento, así que `0` ejecuta la comprobación una vez y `2` hasta tres veces. Si se deja en blanco, usa el valor predeterminado de la sonda: 3, a menos que `PROBE_MONITOR_RETRY_LIMIT` de la sonda indique otra cosa. La sonda espera un segundo entre intentos, y cada intento recibe el **Tiempo de espera de la solicitud (segundos)** completo.
+**Reintentos en caso de fallo** cuenta los reintentos _después_ del primer intento, así que `0` ejecuta la comprobación una vez y `2` hasta tres veces. Si se deja en blanco, usa el valor predeterminado de la sonda: 3, a menos que `PROBE_MONITOR_RETRY_LIMIT` de la sonda indique otra cosa. La sonda espera un segundo entre intentos. Una comprobación debe caber en el 90 % del intervalo de monitoreo: cada intento recibe el **Tiempo de espera de la solicitud (segundos)** completo, o el tiempo que queda cuando es menor, y un intento fallido solo se reintenta cuando queda tiempo para otro igual de largo. Un monitor que se comprueba cada minuto, con el valor predeterminado de 60 segundos, recibe un solo intento de 54 segundos cuando nada responde.
 
-Estos fallos se reintentan: errores de conexión, tiempos de espera agotados, respuestas `4xx` y `5xx`, y respuestas más lentas que 10 segundos. Estos no, porque reintentar no los cambia: una URL no válida o bloqueada, más de 10 redirecciones y una respuesta de más de 512 KiB.
+Estos fallos se reintentan: errores de conexión, tiempos de espera agotados, respuestas `4xx` y `5xx`, y respuestas más lentas que 10 segundos. Estos no, porque reintentar no los cambia: una URL no válida o bloqueada, más de 10 redirecciones y una respuesta de más de 512 KiB. Tampoco un estado `4xx` o `5xx` que sus criterios cuentan como en línea, como el `401` de una página tras un inicio de sesión o el `404` de una dirección que debe seguir sin existir. Una respuesta más lenta que 10 segundos solo se reintenta cuando un criterio lee el tiempo de respuesta.
 
 ## Criterios de monitoreo
 

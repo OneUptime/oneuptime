@@ -5,6 +5,7 @@ import Queue, { QueueName } from "../../Infrastructure/Queue";
 import SecurityCaseFeedService from "../../Services/SecurityCaseFeedService";
 import SecurityCaseService from "../../Services/SecurityCaseService";
 import SecurityPlaybookRunService from "../../Services/SecurityPlaybookRunService";
+import QueryHelper from "../../Types/Database/QueryHelper";
 import logger from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import SecurityPlaybookActions, {
@@ -19,6 +20,7 @@ import {
   Red500,
   Yellow500,
 } from "../../../Types/BrandColors";
+import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../Types/Date";
 
 import ObjectID from "../../../Types/ObjectID";
@@ -1066,14 +1068,25 @@ export default class SecurityPlaybookEngine {
   public static async recoverRuns(): Promise<void> {
     const now: Date = OneUptimeDate.getCurrentDate();
 
+    /*
+     * Only the runs it is for, the one waiting longest first (#12157): it
+     * read the newest 500 Queued runs - and then the newest 500 Running
+     * ones - and judged their age itself, so past 500 the oldest, the ones
+     * most likely lost, were never read.
+     */
     const queued: Array<SecurityPlaybookRun> =
       await SecurityPlaybookRunService.findBy({
         query: {
           status: SecurityPlaybookRunStatus.Queued,
+          updatedAt: QueryHelper.lessThan(
+            new Date(now.getTime() - SECURITY_PLAYBOOK_STALE_QUEUED_MS),
+          ),
         },
         select: {
           _id: true,
-          updatedAt: true,
+        },
+        sort: {
+          updatedAt: SortOrder.Ascending,
         },
         skip: 0,
         limit: 500,
@@ -1083,12 +1096,7 @@ export default class SecurityPlaybookEngine {
       });
 
     for (const run of queued) {
-      if (
-        run.id &&
-        run.updatedAt &&
-        now.getTime() - OneUptimeDate.fromString(run.updatedAt).getTime() >
-          SECURITY_PLAYBOOK_STALE_QUEUED_MS
-      ) {
+      if (run.id) {
         try {
           /*
            * Rewriting its status moves its updatedAt, so the next sweep
@@ -1125,13 +1133,18 @@ export default class SecurityPlaybookEngine {
       await SecurityPlaybookRunService.findBy({
         query: {
           status: SecurityPlaybookRunStatus.Running,
+          updatedAt: QueryHelper.lessThan(
+            new Date(now.getTime() - SECURITY_PLAYBOOK_STALE_RUNNING_MS),
+          ),
         },
         select: {
           _id: true,
-          updatedAt: true,
           projectId: true,
           securityCaseId: true,
           playbookName: true,
+        },
+        sort: {
+          updatedAt: SortOrder.Ascending,
         },
         skip: 0,
         limit: 500,
@@ -1141,12 +1154,7 @@ export default class SecurityPlaybookEngine {
       });
 
     for (const run of running) {
-      if (
-        run.id &&
-        run.updatedAt &&
-        now.getTime() - OneUptimeDate.fromString(run.updatedAt).getTime() >
-          SECURITY_PLAYBOOK_STALE_RUNNING_MS
-      ) {
+      if (run.id) {
         await this.finishRun({
           runId: run.id,
           status: SecurityPlaybookRunStatus.Failed,

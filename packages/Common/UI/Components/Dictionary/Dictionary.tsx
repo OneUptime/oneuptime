@@ -2,6 +2,7 @@ import Button, { ButtonSize, ButtonStyleType } from "../Button/Button";
 import Dropdown, { DropdownOption, DropdownValue } from "../Dropdown/Dropdown";
 import Input, { InputType } from "../Input/Input";
 import Dictionary from "../../../Types/Dictionary";
+import EqualTo from "../../../Types/BaseDatabase/EqualTo";
 import IconProp from "../../../Types/Icon/IconProp";
 import React, {
   FunctionComponent,
@@ -78,6 +79,15 @@ export interface ComponentProps {
    * hold still: a disabled fieldset around the rows does that.
    */
   readOnly?: boolean | undefined;
+  /*
+   * Rows that share a key all apply (#12631). A metric's attribute filters
+   * read `@k:a* @k:*b` as two conditions on one key: an array, which the
+   * analytics compiler reads element by element. With this, a stored array
+   * is drawn as one row each, and rows on one key go out as that array, a
+   * plain value among them as an equality. Without it, a later row on a key
+   * replaces an earlier one, as it always has.
+   */
+  joinsRowsOnOneKey?: boolean | undefined;
 }
 
 // What a read-only dictionary with no rows says (readOnly).
@@ -239,7 +249,15 @@ const DictionaryForm: FunctionComponent<ComponentProps> = (
   const updateData: UpdateDataFunction = (
     json: Dictionary<DictionaryEntryValue>,
   ): void => {
-    const newData: Array<Item> = Object.keys(json).map((key: string) => {
+    type ToItemFunction = (
+      key: string,
+      rawEntry: DictionaryEntryValue | undefined,
+    ) => Item;
+
+    const toItem: ToItemFunction = (
+      key: string,
+      rawEntry: DictionaryEntryValue | undefined,
+    ): Item => {
       // check if the value type is in data
 
       const valueTypeInData: ValueType | undefined = data.find((item: Item) => {
@@ -247,8 +265,6 @@ const DictionaryForm: FunctionComponent<ComponentProps> = (
       })?.type;
 
       let valueType: ValueType = valueTypeInData || ValueType.Text;
-
-      const rawEntry: DictionaryEntryValue | undefined = json[key];
 
       if (!valueTypeInData) {
         if (typeof rawEntry === "number") {
@@ -293,7 +309,22 @@ const DictionaryForm: FunctionComponent<ComponentProps> = (
         type: valueType,
         operator: detected.operator,
       };
-    });
+    };
+
+    const newData: Array<Item> = Object.keys(json).flatMap(
+      (key: string): Array<Item> => {
+        const rawEntry: unknown = json[key];
+
+        // Several filters on one key: a row each (joinsRowsOnOneKey).
+        if (props.joinsRowsOnOneKey && Array.isArray(rawEntry)) {
+          return rawEntry.map((element: unknown): Item => {
+            return toItem(key, element as DictionaryEntryValue);
+          });
+        }
+
+        return [toItem(key, rawEntry as DictionaryEntryValue | undefined)];
+      },
+    );
 
     setData(newData);
   };
@@ -313,6 +344,25 @@ const DictionaryForm: FunctionComponent<ComponentProps> = (
 
   const onDataChange: OnDataChangeFunction = (data: Array<Item>): void => {
     const result: Dictionary<DictionaryEntryValue> = {};
+    // Each key's values in row order, while rows on one key join.
+    const valuesByKey: Map<string, Array<DictionaryEntryValue>> = new Map();
+
+    type PutFunction = (key: string, value: DictionaryEntryValue) => void;
+
+    const put: PutFunction = (
+      key: string,
+      value: DictionaryEntryValue,
+    ): void => {
+      if (!props.joinsRowsOnOneKey) {
+        result[key] = value;
+        return;
+      }
+
+      const values: Array<DictionaryEntryValue> = valuesByKey.get(key) || [];
+      values.push(value);
+      valuesByKey.set(key, values);
+    };
+
     data.forEach((item: Item) => {
       /*
        * Non-text types skip the operator system — the existing
@@ -328,11 +378,11 @@ const DictionaryForm: FunctionComponent<ComponentProps> = (
         if (typeof item.value !== "number" || isNaN(item.value)) {
           return;
         }
-        result[item.key] = item.value;
+        put(item.key, item.value);
         return;
       }
       if (item.type === ValueType.Boolean) {
-        result[item.key] = item.value as boolean;
+        put(item.key, item.value as boolean);
         return;
       }
 
@@ -340,27 +390,54 @@ const DictionaryForm: FunctionComponent<ComponentProps> = (
         item.operator,
       );
       if (operatorOption.hidesValueInput) {
-        result[item.key] = buildDictionaryValue({
-          operator: item.operator,
-          rawValue: "",
-        });
+        put(
+          item.key,
+          buildDictionaryValue({
+            operator: item.operator,
+            rawValue: "",
+          }),
+        );
         return;
       }
       if (operatorOption.expectsMultiValue) {
-        result[item.key] = buildDictionaryValue({
-          operator: item.operator,
-          rawValue: "",
-          rawValues: Array.isArray(item.value)
-            ? (item.value as Array<string>)
-            : [],
-        });
+        put(
+          item.key,
+          buildDictionaryValue({
+            operator: item.operator,
+            rawValue: "",
+            rawValues: Array.isArray(item.value)
+              ? (item.value as Array<string>)
+              : [],
+          }),
+        );
         return;
       }
-      result[item.key] = buildDictionaryValue({
-        operator: item.operator,
-        rawValue: String(item.value ?? ""),
-      });
+      put(
+        item.key,
+        buildDictionaryValue({
+          operator: item.operator,
+          rawValue: String(item.value ?? ""),
+        }),
+      );
     });
+    /*
+     * One row on a key is that row's value; several are every one of them,
+     * a plain value among them as an equality (the compiler reads an array
+     * only when each element is an operator). The form's value type has no
+     * array in it, so the list goes out under it.
+     */
+    for (const [key, values] of valuesByKey) {
+      result[key] =
+        values.length === 1
+          ? values[0]!
+          : (values.map((value: DictionaryEntryValue): DictionaryEntryValue => {
+              return typeof value === "string" ||
+                typeof value === "number" ||
+                typeof value === "boolean"
+                ? new EqualTo<string>(String(value))
+                : value;
+            }) as unknown as DictionaryEntryValue);
+    }
     if (props.onChange) {
       props.onChange(result);
     }

@@ -518,7 +518,8 @@ describe("the MAC address is normalised on update", () => {
 
     const result: OnUpdate<NetworkDevice> = await internals.onBeforeUpdate({
       query: { _id: DEVICE_ID.toString() },
-      data: { pollingIntervalInMinutes: 10 },
+      // Nothing a site's rollup reads either: a polling interval is (#12374).
+      data: { description: "Rack 4, top" },
       props: { isRoot: true },
     } as unknown as UpdateBy<NetworkDevice>);
 

@@ -30,7 +30,7 @@ import MonitorStepSnmpMonitor from "Common/Types/Monitor/MonitorStepSnmpMonitor"
 import SnmpMonitorResponse from "Common/Types/Monitor/SnmpMonitor/SnmpMonitorResponse";
 import API from "Common/Utils/API";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
-import BasicCron from "Common/Server/Utils/BasicCron";
+import BasicCron, { runBasicCronJobNow } from "Common/Server/Utils/BasicCron";
 import logger from "Common/Server/Utils/Logger";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 
@@ -370,6 +370,17 @@ const InitJob: VoidFunction = (): void => {
       }
     },
   });
+
+  /*
+   * Run at once, not at the next tick, when the pending-work hints turn to
+   * "work" - a device added from the dashboard (#12300).
+   */
+  ProbePendingWorkGate.setWaker(
+    ProbePendingWorkFeature.NetworkDevices,
+    (): void => {
+      runBasicCronJobNow("Probe:NetworkDeviceFetchList").catch(() => {});
+    },
+  );
 };
 
 /*
@@ -788,6 +799,22 @@ function buildPingTarget(host: string): Hostname | IPv4 | IPv6 {
 }
 
 /*
+ * Who a device's kept inventory belongs to (SnmpInventoryCache, #12307):
+ * the device, at its address, port and SNMPv3 context, so a device moved to
+ * another agent is read in full again.
+ */
+export function getInventoryCacheKey(
+  networkDeviceId: string,
+  snmpMonitor: MonitorStepSnmpMonitor,
+): string {
+  const contextName: string = SnmpMonitor.getV3ContextName(snmpMonitor);
+
+  return `${networkDeviceId}@${snmpMonitor.hostname}:${snmpMonitor.port || 161}${
+    contextName ? `/${contextName}` : ""
+  }`;
+}
+
+/*
  * The SNMP walk, wrapped so it can never reject: whatever happens it yields
  * a response the server can ingest, because a walk that ran must be
  * reported even when it failed (isSnmpReachable false is a real verdict).
@@ -814,6 +841,15 @@ async function walkDevice(
          */
         collectTransceivers: device.collectTransceivers === true,
         transceiverCacheKey: `${device.networkDeviceId}@${snmpMonitor.hostname}`,
+        /*
+         * What the device is and what it is cabled to (ENTITY-MIB, LLDP,
+         * CDP) is read once an hour and after a restart, and kept on this
+         * probe between those polls.
+         */
+        inventoryCacheKey: getInventoryCacheKey(
+          device.networkDeviceId,
+          snmpMonitor,
+        ),
         /*
          * The device's SNMP engine ID, polled over v1 or v2c too: what
          * tells its SNMPv3 traps from its neighbours' at one address
@@ -935,6 +971,17 @@ export async function pollDevice(device: DevicePollConfig): Promise<void> {
     // Batch device poll results into POST /probe/network-device/response/ingest-batch (#11922).
     await NetworkDeviceResponseBatcher.enqueue({ report });
   } catch (err) {
+    /*
+     * What this poll read of the device's inventory never reached
+     * OneUptime, so the next poll reads it again rather than trusting what
+     * this probe kept (#12307).
+     */
+    if (device.snmpMonitor) {
+      SnmpMonitor.inventoryCache.forget(
+        getInventoryCacheKey(device.networkDeviceId, device.snmpMonitor),
+      );
+    }
+
     logger.error(
       `Failed to report poll for device ${device.networkDeviceId}: ${err}`,
     );

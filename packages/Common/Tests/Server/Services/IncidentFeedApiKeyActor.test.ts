@@ -376,6 +376,62 @@ describe("every change a request makes to an incident hands its feed item the ke
     return calls;
   };
 
+  /*
+   * An incident's state change files its feed item through
+   * getStateChangeFeedItem, from the post written as the change is made
+   * (StateChangePost), which the incident's follow-up job may post later
+   * (#12321): the post names the key, and the helper hands the feed item
+   * the key the post names.
+   */
+  const handsTheKeyThroughItsPost: (source: string) => boolean = (
+    source: string,
+  ): boolean => {
+    const helperAt: number = source.indexOf("private getStateChangeFeedItem(");
+    const postAt: number = source.indexOf(
+      "const stateChangePost: StateChangePost = {",
+    );
+
+    return (
+      helperAt !== -1 &&
+      postAt !== -1 &&
+      source
+        .slice(helperAt, source.indexOf("workspaceNotification", helperAt))
+        .includes("apiKeyActor: data.post.apiKeyActor") &&
+      source
+        .slice(postAt, source.indexOf("};", postAt))
+        .includes(
+          "apiKeyActor: FeedApiKeyActorUtil.fromProps(onCreate.createBy.props)",
+        )
+    );
+  };
+
+  test("a feed item filed from a state change's post hands the key only when the post names it", () => {
+    const source: string =
+      "const stateChangePost: StateChangePost = { userId: onCreate.createBy.props.userId, }; " +
+      "await IncidentFeedService.createIncidentFeedItem( this.getStateChangeFeedItem({ post: stateChangePost }), ); " +
+      "private getStateChangeFeedItem(data) { return { apiKeyActor: data.post.apiKeyActor, workspaceNotification: {} }; }";
+
+    expect(handsTheKeyThroughItsPost(source)).toBe(false);
+    expect(
+      handsTheKeyThroughItsPost(
+        source.replace(
+          "{ userId:",
+          "{ apiKeyActor: FeedApiKeyActorUtil.fromProps(onCreate.createBy.props), userId:",
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      handsTheKeyThroughItsPost(
+        source
+          .replace(
+            "{ userId:",
+            "{ apiKeyActor: FeedApiKeyActorUtil.fromProps(onCreate.createBy.props), userId:",
+          )
+          .replace("apiKeyActor: data.post.apiKeyActor, ", ""),
+      ),
+    ).toBe(false);
+  });
+
   test.each([
     "IncidentPublicNoteService.ts",
     "IncidentInternalNoteService.ts",
@@ -387,12 +443,18 @@ describe("every change a request makes to an incident hands its feed item the ke
     "IncidentAlertService.ts",
     "IncidentService.ts",
   ])("%s", (file: string) => {
-    const calls: Array<string> = feedCalls(readSource(file));
+    const source: string = readSource(file);
+    const calls: Array<string> = feedCalls(source);
 
     expect(calls.length).toBeGreaterThan(0);
 
     for (const call of calls) {
-      expect([file, call.includes("apiKeyActor")]).toEqual([file, true]);
+      const handsTheKey: boolean =
+        call.includes("apiKeyActor") ||
+        (call.includes("this.getStateChangeFeedItem(") &&
+          handsTheKeyThroughItsPost(source));
+
+      expect([file, handsTheKey]).toEqual([file, true]);
     }
   });
 

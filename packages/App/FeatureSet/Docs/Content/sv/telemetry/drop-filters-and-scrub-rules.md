@@ -23,7 +23,7 @@ flowchart TB
     pipelines --> stored["Lagrad, redo<br/>att sökas i"]
 ```
 
-- **De verkar bara på nya poster.** En regel som du skapar eller ändrar gäller för poster som kommer in ungefär en minut senare. Poster som redan är lagrade ändras inte.
+- **De verkar bara på nya poster.** En regel som du skapar eller ändrar gäller för poster som kommer in några sekunder senare. Poster som redan är lagrade ändras inte.
 - **En kasserad post är borta.** Ingen sökning, graf, övervakning eller inspelningsregel ser den någonsin, och inget undantag skapas från den. På OneUptime Cloud faktureras den inte heller.
 - **Varje lista körs i ordning.** Dra raderna i en lista för att ändra ordningen. Bara aktiverade filter och regler körs.
 
@@ -50,7 +50,7 @@ Klicka på **Skapa Logg Drop Filter**, eller på **Skapa Spår-droppfilter** fö
 Under **Åtgärd** behåller du **Kassera** för att kasta varje matchande post, eller väljer **Stickprov** och anger den **Stickprovsprocent** som ska behållas, från 1 till 99. Skapa sedan filtret.
 :::
 
-Filtret börjar kassera inom en minut. För att spara det utan att kassera något ännu stänger du av **Aktiverad** under **Avancerad** innan du skapar det.
+Filtret börjar kassera inom några sekunder. För att spara det utan att kassera något ännu stänger du av **Aktiverad** under **Avancerad** innan du skapar det.
 
 > [!WARNING]
 > En kasserad post går inte att få tillbaka. Håll ett filters fråga smal, och håll ett öga på dess **Kasserade**-räknare efter att du har skapat det.

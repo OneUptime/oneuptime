@@ -109,6 +109,35 @@ function sourceOf(statement: Statement): TelemetrySampleSource | null {
     : TelemetrySampleSource.Traces;
 }
 
+/*
+ * A read listing the owners of several sources of a table (#12254): each
+ * listed source's owners, each row naming its source.
+ */
+function listedTogether(statement: Statement): Array<JSONObject> | null {
+  const end: number = statement.query.indexOf(" AS ownerKind, ");
+
+  if (end < 0) {
+    return null;
+  }
+
+  return Array.from(
+    statement.query.slice(0, end).matchAll(/\{(p\d+):String\}/g),
+  )
+    .map((match: RegExpMatchArray): unknown => {
+      return statement.query_params[match[1]!];
+    })
+    .filter((value: unknown): value is TelemetrySampleSource => {
+      return (Object.values(TelemetrySampleSource) as Array<unknown>).includes(
+        value,
+      );
+    })
+    .flatMap((source: TelemetrySampleSource): Array<JSONObject> => {
+      return (ownerRows[source] || []).map((row: JSONObject): JSONObject => {
+        return { ...row, ownerKind: source };
+      });
+    });
+}
+
 function policyNumbers(count: number, seed: number): Array<string> {
   return Array.from({ length: count }, (_value: unknown, index: number) => {
     return `PL-${String(1000000 + seed * 1000 + index * 37)}`;
@@ -210,6 +239,12 @@ beforeEach(() => {
   jest
     .spyOn(AnalyticsDatabaseService.prototype, "executeQuery")
     .mockImplementation((async (statement: Statement): Promise<Results> => {
+      const listed: Array<JSONObject> | null = listedTogether(statement);
+
+      if (listed) {
+        return answer(listed);
+      }
+
       const source: TelemetrySampleSource | null = sourceOf(statement);
 
       if (!source || statement.query.includes(" AS newestMinutePoints, ")) {

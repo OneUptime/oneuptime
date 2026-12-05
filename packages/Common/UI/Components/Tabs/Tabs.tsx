@@ -1,4 +1,5 @@
 import TabElement, { Tab, TabsVariant } from "./Tab";
+import { TabPanelOpenedContext } from "./MountWhenTabOpened";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import React, {
@@ -207,7 +208,8 @@ export interface ComponentProps {
    * Keep inactive tab panels mounted (with the HTML `hidden` attribute)
    * instead of unmounting them on switch. Useful when switching tabs must
    * preserve background polling, live header status callbacks, or chart zoom
-   * state without re-fetching.
+   * state without re-fetching. A part of a panel that only the reader needs
+   * waits for its tab to be opened inside MountWhenTabOpened.
    */
   keepPanelsMounted?: boolean | undefined;
   /*
@@ -299,6 +301,18 @@ const Tabs: FunctionComponent<ComponentProps> = (
   const currentIndex: number = props.tabs.findIndex((t: Tab) => {
     return t.name === currentTabName;
   });
+
+  /*
+   * The tabs shown so far, for the MountWhenTabOpened parts of a kept-mounted
+   * panel. Set while rendering, so a part mounts in the commit that first
+   * shows its tab: onTabChange, which runs an action waiting for the tab,
+   * comes after it.
+   */
+  const [openedTabNames, setOpenedTabNames] = useState<Array<string>>([]);
+
+  if (currentTabName !== null && !openedTabNames.includes(currentTabName)) {
+    setOpenedTabNames([...openedTabNames, currentTabName]);
+  }
 
   useEffect(() => {
     if (moveFocusToActiveTab.current && currentIndex >= 0) {
@@ -552,7 +566,11 @@ const Tabs: FunctionComponent<ComponentProps> = (
                   : "hidden"
               }
             >
-              {tab.children}
+              <TabPanelOpenedContext.Provider
+                value={isSelected || openedTabNames.includes(tab.name)}
+              >
+                {tab.children}
+              </TabPanelOpenedContext.Provider>
             </div>
           );
         })

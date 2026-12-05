@@ -89,6 +89,7 @@ export const INCIDENT_FEED_UPDATE_KINDS: Readonly<
   [IncidentFeedEventType.LabelRuleExecuted]: NotificationRuleUpdateKind.Other,
   [IncidentFeedEventType.OwnerRuleExecuted]: NotificationRuleUpdateKind.Other,
   [IncidentFeedEventType.PrivacyRuleExecuted]: NotificationRuleUpdateKind.Other,
+  [IncidentFeedEventType.EpisodeNotOpened]: NotificationRuleUpdateKind.Other,
   [IncidentFeedEventType.ChannelMemberAdded]: NotificationRuleUpdateKind.Other,
 };
 
@@ -124,6 +125,7 @@ export const ALERT_FEED_UPDATE_KINDS: Readonly<
   [AlertFeedEventType.OwnerNotificationSent]: NotificationRuleUpdateKind.Other,
   [AlertFeedEventType.AddedToEpisode]: NotificationRuleUpdateKind.Other,
   [AlertFeedEventType.RemovedFromEpisode]: NotificationRuleUpdateKind.Other,
+  [AlertFeedEventType.EpisodeNotOpened]: NotificationRuleUpdateKind.Other,
   [AlertFeedEventType.LinkedToIncident]: NotificationRuleUpdateKind.Other,
   [AlertFeedEventType.UnlinkedFromIncident]: NotificationRuleUpdateKind.Other,
   [AlertFeedEventType.LabelRuleExecuted]: NotificationRuleUpdateKind.Other,

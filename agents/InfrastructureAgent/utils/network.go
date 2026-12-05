@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"oneuptime-infrastructure-agent/model"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -101,6 +102,31 @@ func readProcSocketCounts() (total int, established int, ok bool) {
 	return parseProcSocketCounts(string(rawSockstat), string(rawSockstat6), string(rawSnmp))
 }
 
+// The interfaces the agent leaves out (#12453): loopback, and the interfaces
+// the host gives its containers, pods and VMs, and the bridges, tunnels and
+// overlays they hang off. A Docker host with 100 containers carries 100
+// veths, a Kubernetes node one a pod, each renamed when its container
+// restarts: 6 metric rows a report each on the server, new series at every
+// restart, and traffic the host's own interface counts again, so the totals
+// counted it twice or more.
+//
+// The same two patterns as every host collector config OneUptime hands out
+// (HOST_COLLECTOR_EXCLUDED_INTERFACES in
+// packages/Common/Utils/HostCollector/HostCollectorDefaultConfig.ts, which
+// names each one; its test holds these equal to it): whole names, then
+// starts of names.
+const (
+	virtualInterfaceNames    = `^(lo[0-9]*|cbr0|[0-9a-f]{15})$`
+	virtualInterfacePrefixes = `^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)`
+)
+
+var virtualInterface = regexp.MustCompile(virtualInterfaceNames + "|" + virtualInterfacePrefixes)
+
+// isVirtualInterface reports whether an interface is one the agent leaves out.
+func isVirtualInterface(name string) bool {
+	return virtualInterface.MatchString(name)
+}
+
 // GetNetworkMetrics returns per-interface and aggregate network counters.
 // Counters are cumulative since boot — the backend or UI computes deltas/rates.
 func GetNetworkMetrics() *model.NetworkMetrics {
@@ -110,13 +136,40 @@ func GetNetworkMetrics() *model.NetworkMetrics {
 		return nil
 	}
 
+	metrics := networkMetricsFrom(perInterface)
+
+	// Prefer O(1) /proc/net/sockstat + /proc/net/snmp on Linux instead of
+	// scanning /proc/<pid>/fd/* across every process. Fall back to
+	// net.Connections("inet") on non-Linux hosts or when /proc is unavailable.
+	if total, established, ok := readProcSocketCounts(); ok {
+		metrics.ConnectionsTotal = total
+		metrics.ConnectionsEstablished = established
+	} else if conns, err := net.Connections("inet"); err == nil {
+		metrics.ConnectionsTotal = len(conns)
+		for _, c := range conns {
+			switch c.Status {
+			case "ESTABLISHED":
+				metrics.ConnectionsEstablished++
+			case "LISTEN":
+				metrics.ConnectionsListen++
+			}
+		}
+	}
+
+	return metrics
+}
+
+// networkMetricsFrom turns each interface's counters into the report's
+// interfaces and totals, leaving out the virtual interfaces and the ones
+// that have carried nothing.
+func networkMetricsFrom(perInterface []net.IOCountersStat) *model.NetworkMetrics {
 	metrics := &model.NetworkMetrics{}
 
 	for _, c := range perInterface {
-		// Skip loopback and down interfaces with zero traffic so the payload stays lean.
-		if c.Name == "lo" || c.Name == "lo0" {
+		if isVirtualInterface(c.Name) {
 			continue
 		}
+		// Skip down interfaces with zero traffic so the payload stays lean.
 		if c.BytesRecv == 0 && c.BytesSent == 0 && c.PacketsRecv == 0 && c.PacketsSent == 0 {
 			continue
 		}
@@ -138,24 +191,6 @@ func GetNetworkMetrics() *model.NetworkMetrics {
 		metrics.TotalBytesSent += c.BytesSent
 		metrics.TotalPacketsReceived += c.PacketsRecv
 		metrics.TotalPacketsSent += c.PacketsSent
-	}
-
-	// Prefer O(1) /proc/net/sockstat + /proc/net/snmp on Linux instead of
-	// scanning /proc/<pid>/fd/* across every process. Fall back to
-	// net.Connections("inet") on non-Linux hosts or when /proc is unavailable.
-	if total, established, ok := readProcSocketCounts(); ok {
-		metrics.ConnectionsTotal = total
-		metrics.ConnectionsEstablished = established
-	} else if conns, err := net.Connections("inet"); err == nil {
-		metrics.ConnectionsTotal = len(conns)
-		for _, c := range conns {
-			switch c.Status {
-			case "ESTABLISHED":
-				metrics.ConnectionsEstablished++
-			case "LISTEN":
-				metrics.ConnectionsListen++
-			}
-		}
 	}
 
 	return metrics

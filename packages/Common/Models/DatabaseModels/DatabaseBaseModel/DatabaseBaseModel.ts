@@ -64,6 +64,7 @@ import PositiveNumber from "../../../Types/PositiveNumber";
 import Text from "../../../Types/Text";
 import {
   BaseEntity,
+  BeforeInsert,
   Column,
   CreateDateColumn,
   DeleteDateColumn,
@@ -289,10 +290,16 @@ export default class DatabaseBaseModel extends BaseEntity {
   })
   public createdAt?: Date = undefined;
 
+  /*
+   * Every write moves it, OneUptime's own included - a monitor's check, a
+   * host's report - so it is volatile: the Terraform provider leaves it out
+   * of its resources, which read lastModifiedAt below instead (#12470).
+   */
   @TableColumn({
     title: "Updated At",
     type: TableColumnType.Date,
     computed: true,
+    volatile: true,
     description: "Date and Time when the object was updated.",
   })
   @UpdateDateColumn({
@@ -600,6 +607,12 @@ export default class DatabaseBaseModel extends BaseEntity {
   // Read without a read of that record too (CanAccessIfCanReadOn's options).
   public isParentReadOptional!: boolean;
 
+  /*
+   * Set by the @TimeOrderedIds() decorator: a new row of this table takes a
+   * time-ordered id, not a random one (Types/Database/TimeOrderedIds).
+   */
+  public hasTimeOrderedIds!: boolean | null;
+
   public constructor(id?: ObjectID) {
     super();
     if (id) {
@@ -790,6 +803,33 @@ export default class DatabaseBaseModel extends BaseEntity {
   public set id(value: ObjectID | null) {
     if (value) {
       this._id = value.toString();
+    }
+  }
+
+  /*
+   * The id a new row of this table takes when it is given none: a
+   * time-ordered one where the table has them (@TimeOrderedIds), else a
+   * random one, like the column's own default.
+   */
+  public generateIdForNewRow(): ObjectID {
+    return this.hasTimeOrderedIds
+      ? ObjectID.generateTimeOrdered()
+      : ObjectID.generate();
+  }
+
+  /*
+   * A new row of a table with time-ordered ids (@TimeOrderedIds) takes its
+   * id here as TypeORM inserts it, through save() or an INSERT of model
+   * instances, unless it was given one. This runs during the insert, not
+   * before save(): save() first reads any row whose id it is handed, to tell
+   * an update from an insert, so an id set before it would cost every
+   * create a SELECT. A row of any other table still takes the column's
+   * default (uuid_generate_v4()).
+   */
+  @BeforeInsert()
+  public stampTimeOrderedIdOnInsert(): void {
+    if (this.hasTimeOrderedIds && !this._id) {
+      this._id = ObjectID.generateTimeOrdered().toString();
     }
   }
 

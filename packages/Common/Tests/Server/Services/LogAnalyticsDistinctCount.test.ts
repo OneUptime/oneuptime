@@ -139,6 +139,13 @@ describe("the distinct count of an attribute", () => {
 });
 
 describe("counting rows, and the distinct values of a column, as before", () => {
+  /*
+   * As before but for the names the dimensions are selected under:
+   * dim_<position>_<key>, never a column's own name, which a filter or an
+   * aggregate beside the split would read in place of the column (#12543);
+   * and an attribute's, written as text rather than bound as a parameter,
+   * which ClickHouse 24.8 refuses (#12724).
+   */
   test("the time series counting rows builds the statement it built before", () => {
     const statement: Statement = build(
       "buildAnalyticsTimeseriesStatement",
@@ -146,16 +153,15 @@ describe("counting rows, and the distinct values of a column, as before", () => 
     );
 
     expect(sqlOf(statement)).toBe(
-      "SELECT\n  toStartOfInterval(time, INTERVAL {p0:Int32} SECOND) AS bucket, count() AS cnt, attributes[{p1:String}] AS {p2:Identifier}, toString(severityText) AS severityText\nFROM {p3:Identifier}\nWHERE projectId = {p4:String}\n  AND time >= {p5:DateTime}\n  AND time <= {p6:DateTime} AND retentionDate >= now() GROUP BY bucket, attr_http_route, severityText ORDER BY bucket ASC LIMIT 50000",
+      "SELECT\n  toStartOfInterval(time, INTERVAL {p0:Int32} SECOND) AS bucket, count() AS cnt, attributes[{p1:String}] AS dim_0_http_route, toString(severityText) AS dim_1_severityText\nFROM {p2:Identifier}\nWHERE projectId = {p3:String}\n  AND time >= {p4:DateTime}\n  AND time <= {p5:DateTime} AND retentionDate >= now() GROUP BY bucket, dim_0_http_route, dim_1_severityText ORDER BY bucket ASC LIMIT 50000",
     );
     expect(statement.query_params).toEqual({
       p0: 3600,
       p1: "http.route",
-      p2: "attr_http_route",
-      p3: "LogItemV3",
-      p4: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-      p5: "2026-03-01 00:00:00",
-      p6: "2026-03-12 00:00:00",
+      p2: "LogItemV3",
+      p3: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      p4: "2026-03-01 00:00:00",
+      p5: "2026-03-12 00:00:00",
     });
   });
 
@@ -166,14 +172,14 @@ describe("counting rows, and the distinct values of a column, as before", () => 
     );
 
     expect(sqlOf(statement)).toBe(
-      "SELECT attributes[{p0:String}] AS val, count() AS cnt FROM LogItemV3 WHERE projectId = {p1:String} AND time >= {p2:DateTime} AND time <= {p3:DateTime} AND has(attributeKeys, {p4:String}) AND mapContains(attributes, {p5:String}) AND retentionDate >= now() GROUP BY val ORDER BY cnt DESC LIMIT {p6:Int32}",
+      "SELECT attributes[{p0:String}] AS val, count() AS cnt FROM LogItemV3 WHERE projectId = {p1:String} AND time >= {p2:DateTime} AND time <= {p3:DateTime} AND indexHint(hasAny(attributeKeys, {p4:Array(String)})) AND mapContains(attributes, {p5:String}) AND retentionDate >= now() GROUP BY val ORDER BY cnt DESC LIMIT {p6:Int32}",
     );
     expect(statement.query_params).toEqual({
       p0: "http.route",
       p1: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       p2: "2026-03-01 00:00:00",
       p3: "2026-03-12 00:00:00",
-      p4: "http.route",
+      p4: ["http.route"],
       p5: "http.route",
       p6: 10,
     });
@@ -191,7 +197,7 @@ describe("counting rows, and the distinct values of a column, as before", () => 
     );
 
     expect(sqlOf(statement)).toBe(
-      "SELECT uniq(traceId) AS cnt, attributes[{p0:String}] AS {p1:Identifier}, toString(severityText) AS severityText\nFROM {p2:Identifier}\nWHERE projectId = {p3:String}\n  AND time >= {p4:DateTime}\n  AND time <= {p5:DateTime} AND retentionDate >= now() GROUP BY attr_http_route, severityText ORDER BY cnt DESC LIMIT {p6:Int32}",
+      "SELECT uniq(traceId) AS cnt, attributes[{p0:String}] AS dim_0_http_route, toString(severityText) AS dim_1_severityText\nFROM {p1:Identifier}\nWHERE projectId = {p2:String}\n  AND time >= {p3:DateTime}\n  AND time <= {p4:DateTime} AND retentionDate >= now() GROUP BY dim_0_http_route, dim_1_severityText ORDER BY cnt DESC LIMIT {p5:Int32}",
     );
   });
 

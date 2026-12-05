@@ -9,7 +9,9 @@ import {
 import type { Mock } from "jest-mock";
 import SnmpTrapReceiverUsersCache, {
   MAX_PROBES_SHARING_SNMP_TRAP_RECEIVER_USERS,
+  MAX_SNMP_TRAP_RECEIVER_USERS_KEPT_BYTES,
   SNMP_TRAP_RECEIVER_USERS_SHARED_FOR_MS,
+  SnmpTrapReceiverUsersRead,
 } from "../../../../Server/Utils/Monitor/SnmpTrapReceiverUsersCache";
 import logger from "../../../../Server/Utils/Logger";
 import SnmpAuthProtocol from "../../../../Types/Monitor/SnmpMonitor/SnmpAuthProtocol";
@@ -29,6 +31,11 @@ import ObjectID from "../../../../Types/ObjectID";
  * start, a failure is kept for nobody, probes never answer for each other,
  * what is handed out is frozen, and the memory it takes is bounded. The
  * clock is the test's own, and every read is answered by hand.
+ *
+ * With a generation of what the users are read from (#12308), a read
+ * answers for as long as that stands and the read's own time lasts: a
+ * change is read again at once, and with no generation to trust, the
+ * twenty seconds above hold.
  */
 
 const PROBE_A: ObjectID = new ObjectID("11050000-0000-4000-8000-0000000000a1");
@@ -40,6 +47,9 @@ const SITE: string = "11050000-0000-4000-8000-0000000000f1";
 
 const WINDOW_MS: number = SNMP_TRAP_RECEIVER_USERS_SHARED_FOR_MS;
 
+const HOUR_MS: number = 60 * 60 * 1000;
+const FIVE_MINUTES_MS: number = 5 * 60 * 1000;
+
 // One read asked for, answered when a test says so.
 interface ReadCall {
   probeId: string;
@@ -49,16 +59,22 @@ interface ReadCall {
 
 let calls: Array<ReadCall>;
 let nowMs: number;
+// How long each read says it may be kept for, while its generation stands.
+let readKeepForMs: number;
 
-function read(probeId: ObjectID): Promise<Array<SnmpTrapReceiverUser>> {
-  return new Promise<Array<SnmpTrapReceiverUser>>(
+function read(probeId: ObjectID): Promise<SnmpTrapReceiverUsersRead> {
+  return new Promise<SnmpTrapReceiverUsersRead>(
     (
-      resolve: (users: Array<SnmpTrapReceiverUser>) => void,
+      resolve: (read: SnmpTrapReceiverUsersRead) => void,
       reject: (error: unknown) => void,
     ): void => {
+      const keepForMs: number = readKeepForMs;
+
       calls.push({
         probeId: probeId.toString(),
-        resolve: resolve,
+        resolve: (users: Array<SnmpTrapReceiverUser>): void => {
+          resolve({ users: users, keepForMs: keepForMs });
+        },
         reject: reject,
       });
     },
@@ -68,6 +84,8 @@ function read(probeId: ObjectID): Promise<Array<SnmpTrapReceiverUser>> {
 function cache(options?: {
   sharedForMs?: number;
   maxProbes?: number;
+  maxBytes?: number;
+  generation?: (probeId: ObjectID) => Promise<string | null>;
 }): SnmpTrapReceiverUsersCache {
   return new SnmpTrapReceiverUsersCache({
     read: read,
@@ -76,6 +94,17 @@ function cache(options?: {
     },
     ...options,
   });
+}
+
+// The generation of each probe's users, as a test sets it; null, none to trust.
+let generations: Map<string, string | null>;
+
+async function generationOf(probeId: ObjectID): Promise<string | null> {
+  const generation: string | null | undefined = generations.get(
+    probeId.toString(),
+  );
+
+  return generation === undefined ? "first" : generation;
 }
 
 // A probe's users, each probe's with its own passphrases.
@@ -152,6 +181,8 @@ function outcome(
 beforeEach(() => {
   calls = [];
   nowMs = Date.UTC(2026, 11, 2, 12, 0, 0);
+  readKeepForMs = HOUR_MS;
+  generations = new Map();
 });
 
 afterEach(() => {
@@ -282,8 +313,8 @@ describe("a read that fails", () => {
 
   test("so is a read that throws before it is a promise at all", async () => {
     const readThatThrows: Mock<
-      (probeId: ObjectID) => Promise<Array<SnmpTrapReceiverUser>>
-    > = jest.fn((): Promise<Array<SnmpTrapReceiverUser>> => {
+      (probeId: ObjectID) => Promise<SnmpTrapReceiverUsersRead>
+    > = jest.fn((): Promise<SnmpTrapReceiverUsersRead> => {
       throw new Error("no connection to read with");
     });
     const users: SnmpTrapReceiverUsersCache = new SnmpTrapReceiverUsersCache({
@@ -657,8 +688,9 @@ describe("memory", () => {
     expect(users.getKeptProbeCount()).toBe(1);
   });
 
-  test("by default the users of a thousand probes at most", async () => {
-    expect(MAX_PROBES_SHARING_SNMP_TRAP_RECEIVER_USERS).toBe(1000);
+  test("by default the users of twenty thousand probes at most, and 64 MiB of them", async () => {
+    expect(MAX_PROBES_SHARING_SNMP_TRAP_RECEIVER_USERS).toBe(20000);
+    expect(MAX_SNMP_TRAP_RECEIVER_USERS_KEPT_BYTES).toBe(64 * 1024 * 1024);
 
     const users: SnmpTrapReceiverUsersCache = cache();
     const probes: Array<ObjectID> = Array.from(
@@ -734,6 +766,282 @@ describe("memory", () => {
     await answered(users, PROBE_A, usersOf(PROBE_A));
     await answered(users, PROBE_B, usersOf(PROBE_B));
     expect(calls).toHaveLength(4);
+  });
+});
+
+describe("with a generation of what the users are read from (#12308)", () => {
+  test("a read answers past twenty seconds while its generation stands, for the hour it gave, then a new read does", async () => {
+    const users: SnmpTrapReceiverUsersCache = cache({
+      generation: generationOf,
+    });
+    const startedAt: number = nowMs;
+    const first: ReadonlyArray<SnmpTrapReceiverUser> = await answered(
+      users,
+      PROBE_A,
+      usersOf(PROBE_A, "old"),
+    );
+
+    // A probe's asks, thirty seconds apart: none reads.
+    for (const atMs of [30 * 1000, 10 * 60 * 1000, HOUR_MS - 1]) {
+      nowMs = startedAt + atMs;
+      expect(await users.getUsers(PROBE_A)).toBe(first);
+    }
+    expect(calls).toHaveLength(1);
+
+    nowMs = startedAt + HOUR_MS;
+    expect(await answered(users, PROBE_A, usersOf(PROBE_A, "new"))).toEqual(
+      usersOf(PROBE_A, "new"),
+    );
+    expect(calls).toHaveLength(2);
+  });
+
+  test("a new generation is read again at once, within the twenty seconds too, and the new read is kept under it", async () => {
+    const users: SnmpTrapReceiverUsersCache = cache({
+      generation: generationOf,
+    });
+
+    await answered(users, PROBE_A, usersOf(PROBE_A, "old"));
+
+    generations.set(PROBE_A.toString(), "second");
+    nowMs += 1000;
+    expect(await answered(users, PROBE_A, usersOf(PROBE_A, "new"))).toEqual(
+      usersOf(PROBE_A, "new"),
+    );
+
+    nowMs += 10 * 60 * 1000;
+    expect(await users.getUsers(PROBE_A)).toEqual(usersOf(PROBE_A, "new"));
+    expect(calls).toHaveLength(2);
+  });
+
+  test("another probe's new generation reads nothing of this one's", async () => {
+    const users: SnmpTrapReceiverUsersCache = cache({
+      generation: generationOf,
+    });
+
+    await answered(users, PROBE_A, usersOf(PROBE_A));
+    await answered(users, PROBE_B, usersOf(PROBE_B));
+
+    generations.set(PROBE_B.toString(), "second");
+    nowMs += 60 * 1000;
+
+    expect(await users.getUsers(PROBE_A)).toEqual(usersOf(PROBE_A));
+    await answered(users, PROBE_B, usersOf(PROBE_B, "new"));
+    expect(probeIdsRead()).toEqual([
+      PROBE_A.toString(),
+      PROBE_B.toString(),
+      PROBE_B.toString(),
+    ]);
+  });
+
+  test("with none to trust now, a read answers for its twenty seconds only, as without generations", async () => {
+    const users: SnmpTrapReceiverUsersCache = cache({
+      generation: generationOf,
+    });
+    const startedAt: number = nowMs;
+
+    await answered(users, PROBE_A, usersOf(PROBE_A, "old"));
+
+    generations.set(PROBE_A.toString(), null);
+    nowMs = startedAt + WINDOW_MS - 1;
+    expect(await users.getUsers(PROBE_A)).toEqual(usersOf(PROBE_A, "old"));
+    expect(calls).toHaveLength(1);
+
+    nowMs = startedAt + WINDOW_MS;
+    await answered(users, PROBE_A, usersOf(PROBE_A, "new"));
+    expect(calls).toHaveLength(2);
+  });
+
+  test("a read made with none to trust is read again once there is one", async () => {
+    const users: SnmpTrapReceiverUsersCache = cache({
+      generation: generationOf,
+    });
+
+    generations.set(PROBE_A.toString(), null);
+    await answered(users, PROBE_A, usersOf(PROBE_A, "old"));
+
+    generations.delete(PROBE_A.toString());
+    nowMs += 1000;
+    await answered(users, PROBE_A, usersOf(PROBE_A, "new"));
+    expect(calls).toHaveLength(2);
+  });
+
+  test("the generation is taken before the read begins: a change made while it runs is read again by the next request", async () => {
+    const users: SnmpTrapReceiverUsersCache = cache({
+      generation: generationOf,
+    });
+    const asked: Promise<ReadonlyArray<SnmpTrapReceiverUser>> =
+      users.getUsers(PROBE_A);
+
+    await settle();
+    // The write lands while the read runs; the read may or may not see it.
+    generations.set(PROBE_A.toString(), "second");
+    calls[0]!.resolve(usersOf(PROBE_A, "old"));
+    expect(await asked).toEqual(usersOf(PROBE_A, "old"));
+
+    nowMs += 1000;
+    await answered(users, PROBE_A, usersOf(PROBE_A, "new"));
+    expect(calls).toHaveLength(2);
+  });
+
+  test("a probe's replicas asking together under one generation share one read", async () => {
+    const users: SnmpTrapReceiverUsersCache = cache({
+      generation: generationOf,
+    });
+    const asked: Array<Promise<ReadonlyArray<SnmpTrapReceiverUser>>> = [];
+
+    for (let replica: number = 0; replica < 10; replica++) {
+      asked.push(users.getUsers(PROBE_A));
+    }
+
+    await settle();
+    expect(calls).toHaveLength(1);
+    calls[0]!.resolve(usersOf(PROBE_A));
+
+    for (const answer of await Promise.all(asked)) {
+      expect(answer).toEqual(usersOf(PROBE_A));
+    }
+  });
+
+  test("a read that holds a DNS name's answer answers for the five minutes it gave", async () => {
+    const users: SnmpTrapReceiverUsersCache = cache({
+      generation: generationOf,
+    });
+    const startedAt: number = nowMs;
+
+    readKeepForMs = FIVE_MINUTES_MS;
+    await answered(users, PROBE_A, usersOf(PROBE_A, "old"));
+
+    nowMs = startedAt + FIVE_MINUTES_MS - 1;
+    await users.getUsers(PROBE_A);
+    expect(calls).toHaveLength(1);
+
+    nowMs = startedAt + FIVE_MINUTES_MS;
+    await answered(users, PROBE_A, usersOf(PROBE_A, "new"));
+    expect(calls).toHaveLength(2);
+  });
+
+  test("a read slower than twenty seconds is kept under its generation, from when it began", async () => {
+    const users: SnmpTrapReceiverUsersCache = cache({
+      generation: generationOf,
+    });
+    const startedAt: number = nowMs;
+    const asked: Promise<ReadonlyArray<SnmpTrapReceiverUser>> =
+      users.getUsers(PROBE_A);
+
+    await settle();
+    nowMs = startedAt + WINDOW_MS + 5 * 1000;
+    calls[0]!.resolve(usersOf(PROBE_A));
+    await asked;
+
+    expect(users.getKeptProbeCount()).toBe(1);
+    nowMs = startedAt + 2 * 60 * 1000;
+    expect(await users.getUsers(PROBE_A)).toEqual(usersOf(PROBE_A));
+    expect(calls).toHaveLength(1);
+  });
+
+  test("a read still running twenty seconds after it began is not waited for, under the same generation too", async () => {
+    const users: SnmpTrapReceiverUsersCache = cache({
+      generation: generationOf,
+    });
+    const startedAt: number = nowMs;
+    const early: Promise<ReadonlyArray<SnmpTrapReceiverUser>> =
+      users.getUsers(PROBE_A);
+
+    await settle();
+    nowMs = startedAt + WINDOW_MS;
+    const late: Promise<ReadonlyArray<SnmpTrapReceiverUser>> =
+      users.getUsers(PROBE_A);
+
+    await settle();
+    expect(calls).toHaveLength(2);
+
+    calls[1]!.resolve(usersOf(PROBE_A, "new"));
+    calls[0]!.resolve(usersOf(PROBE_A, "old"));
+    expect(await late).toEqual(usersOf(PROBE_A, "new"));
+    expect(await early).toEqual(usersOf(PROBE_A, "old"));
+
+    nowMs = startedAt + 10 * 60 * 1000;
+    expect(await users.getUsers(PROBE_A)).toEqual(usersOf(PROBE_A, "new"));
+    expect(calls).toHaveLength(2);
+  });
+
+  test("a read that fails is kept for nobody under a generation either", async () => {
+    const users: SnmpTrapReceiverUsersCache = cache({
+      generation: generationOf,
+    });
+    const failed: Promise<ReadonlyArray<SnmpTrapReceiverUser> | Error> =
+      outcome(users.getUsers(PROBE_A));
+
+    await settle();
+    calls[0]!.reject(new Error("connection reset"));
+    expect(await failed).toEqual(new Error("connection reset"));
+
+    nowMs += 1000;
+    await answered(users, PROBE_A, usersOf(PROBE_A));
+    expect(calls).toHaveLength(2);
+  });
+
+  test("users past their time are let go of within twenty seconds of it, whichever was kept first", async () => {
+    const users: SnmpTrapReceiverUsersCache = cache({
+      generation: generationOf,
+    });
+    const startedAt: number = nowMs;
+
+    // A, for five minutes; B, kept after it, for the hour.
+    readKeepForMs = FIVE_MINUTES_MS;
+    await answered(users, PROBE_A, usersOf(PROBE_A));
+    readKeepForMs = HOUR_MS;
+    nowMs = startedAt + 1000;
+    await answered(users, PROBE_B, usersOf(PROBE_B));
+
+    nowMs = startedAt + FIVE_MINUTES_MS + WINDOW_MS;
+    // Any probe's request: here B's, answered from what is kept.
+    expect(await users.getUsers(PROBE_B)).toEqual(usersOf(PROBE_B));
+    expect(users.getKeptProbeCount()).toBe(1);
+  });
+
+  test("at most maxBytes of users are kept, the oldest let go of first, and a read larger than all of it is shared only", async () => {
+    const oneProbeBytes: number = JSON.stringify(usersOf(PROBE_A)).length;
+    const users: SnmpTrapReceiverUsersCache = cache({
+      generation: generationOf,
+      maxBytes: 2 * oneProbeBytes,
+    });
+
+    await answered(users, PROBE_A, usersOf(PROBE_A));
+    await answered(users, PROBE_B, usersOf(PROBE_B));
+    expect(users.getKeptBytes()).toBe(2 * oneProbeBytes);
+
+    await answered(users, PROBE_C, usersOf(PROBE_C));
+    expect(users.getKeptProbeCount()).toBe(2);
+    expect(users.getKeptBytes()).toBe(2 * oneProbeBytes);
+
+    // A, the oldest, went for C.
+    expect(await users.getUsers(PROBE_B)).toEqual(usersOf(PROBE_B));
+    expect(await users.getUsers(PROBE_C)).toEqual(usersOf(PROBE_C));
+    await answered(users, PROBE_A, usersOf(PROBE_A));
+
+    // A read larger than everything kept may be: its requests get it, nobody keeps it.
+    const large: Array<SnmpTrapReceiverUser> = [
+      ...usersOf(PROBE_A, "1"),
+      ...usersOf(PROBE_A, "2"),
+      ...usersOf(PROBE_A, "3"),
+    ];
+    generations.set(PROBE_A.toString(), "second");
+    expect(await answered(users, PROBE_A, large)).toEqual(large);
+    expect(users.getKeptBytes()).toBeLessThanOrEqual(2 * oneProbeBytes);
+    await answered(users, PROBE_A, large);
+  });
+
+  test("clear lets go of what is kept, and its size", async () => {
+    const users: SnmpTrapReceiverUsersCache = cache({
+      generation: generationOf,
+    });
+
+    await answered(users, PROBE_A, usersOf(PROBE_A));
+    users.clear();
+
+    expect(users.getKeptProbeCount()).toBe(0);
+    expect(users.getKeptBytes()).toBe(0);
   });
 });
 

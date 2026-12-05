@@ -1,7 +1,7 @@
 import { getFrontmostEscapeLayer } from "Common/UI/Components/Tooltip/TooltipEscape";
 import { usePageInert } from "Common/UI/Utils/PageInert";
 import { usePageScrollLock } from "Common/UI/Utils/PageScrollLock";
-import { getCoveredPageInertScope } from "./CoveredPage";
+import { getCoveredPageInertScope } from "../../../Utils/CoveredPage";
 import {
   MutableRefObject,
   RefObject,

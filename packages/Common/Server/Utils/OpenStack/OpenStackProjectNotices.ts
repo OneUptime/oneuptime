@@ -55,6 +55,25 @@ import {
 } from "./OpenStackAlertContext";
 import OpenStackMaintenanceReach from "./OpenStackMaintenanceReach";
 
+// One notice prepareForIncident decided on: whom it tells, and what it says.
+export interface OpenStackIncidentNoticeTold extends JSONObject {
+  openStackProjectNoticeId: string;
+  openStackProjectId: string;
+  facts: JSONObject;
+}
+
+/*
+ * Who is to be told of an incident on a part, decided before the incident exists
+ * (prepareForIncident). Plain JSON, so the incident's create and its follow-up job can carry it.
+ */
+export interface OpenStackIncidentNotices extends JSONObject {
+  openStackCloudId: string;
+  partKey: string;
+  told: Array<OpenStackIncidentNoticeTold>;
+  // What the incident's feed says of it, when it says anything.
+  line: string | null;
+}
+
 /*
  * WRITING DOWN WHO IS TO BE TOLD.
  *
@@ -278,6 +297,31 @@ export default class OpenStackProjectNotices {
     series: OpenStackSeriesDescription;
     monitorSteps?: unknown;
   }): Promise<void> {
+    const notices: OpenStackIncidentNotices | null =
+      await this.prepareForIncident(data);
+
+    if (notices) {
+      await this.recordPreparedForIncident({
+        projectId: data.projectId,
+        incidentId: data.incidentId,
+        notices,
+      });
+    }
+  }
+
+  /*
+   * Who is to be told of an incident on a part, decided before the incident exists, as
+   * recordForIncident decides it. A monitor hands it over with the incident's create, and the
+   * incident's first steps write it down (recordPreparedForIncident). They run again in its
+   * follow-up job if the server that made it stops, so the notices are not lost with that server
+   * (#12533). Null when nobody is to be told and nothing is to be said. Never throws.
+   */
+  public static async prepareForIncident(data: {
+    projectId: ObjectID;
+    isPrivate?: boolean | undefined;
+    series: OpenStackSeriesDescription;
+    monitorSteps?: unknown;
+  }): Promise<OpenStackIncidentNotices | null> {
     try {
       const context: OpenStackAlertContextResult | undefined =
         data.series.context;
@@ -290,7 +334,7 @@ export default class OpenStackProjectNotices {
         data.isPrivate ||
         isOpenStackMonitorOfDisabledWorkers(data.monitorSteps)
       ) {
-        return;
+        return null;
       }
 
       const decision: OpenStackProjectNoticeDecision = await this.decide({
@@ -300,28 +344,26 @@ export default class OpenStackProjectNotices {
         ownerProjectId: context.projectId,
       });
 
-      const partKey: string = getOpenStackNoticePartKey({
-        kind: context.partKind,
-        externalId: context.partExternalId,
-        name: context.partName,
-        regionName: context.partRegionName,
-      });
       const occurredAt: Date = OneUptimeDate.getCurrentDate();
+      const line: MarkdownText | null = this.describeDecision(decision);
 
-      await OpenStackProjectNoticeDeliveryService.recordIfNew(
-        decision.told.map(
-          (
-            told: OpenStackProjectTold,
-          ): OpenStackProjectNoticeDeliveryToRecord => {
+      if (decision.told.length === 0 && !line) {
+        return null;
+      }
+
+      return {
+        openStackCloudId: openStackCloudId.toString(),
+        partKey: getOpenStackNoticePartKey({
+          kind: context.partKind,
+          externalId: context.partExternalId,
+          name: context.partName,
+          regionName: context.partRegionName,
+        }),
+        told: decision.told.map(
+          (told: OpenStackProjectTold): OpenStackIncidentNoticeTold => {
             return {
-              projectId: data.projectId,
-              openStackCloudId,
               openStackProjectNoticeId: told.notice.id,
               openStackProjectId: told.project.projectId,
-              event: OpenStackProjectNoticeEvent.IncidentOpened,
-              dedupeKey: `incident:${data.incidentId.toString()}:opened`,
-              partKey,
-              incidentId: data.incidentId,
               facts: this.factsFor({
                 told,
                 event: OpenStackProjectNoticeEvent.IncidentOpened,
@@ -334,18 +376,65 @@ export default class OpenStackProjectNotices {
             };
           },
         ),
+        line: line ? line.toString() : null,
+      };
+    } catch (error) {
+      logger.error(
+        `Could not write down who to tell about an OpenStack incident: ${error instanceof Error ? error.message : String(error)}`,
       );
 
-      const line: MarkdownText | null = this.describeDecision(decision);
+      return null;
+    }
+  }
 
-      if (line) {
+  /*
+   * Writes down the notices prepareForIncident decided on, once the incident exists, and says so in
+   * its feed. Each notice is written at most once, however often this runs. So when it runs again
+   * after a stop, its feed line is written again only if it wrote a notice the first run did not.
+   * Never throws.
+   */
+  public static async recordPreparedForIncident(data: {
+    projectId: ObjectID;
+    incidentId: ObjectID;
+    notices: OpenStackIncidentNotices;
+  }): Promise<void> {
+    try {
+      const openStackCloudId: ObjectID = new ObjectID(
+        data.notices.openStackCloudId,
+      );
+
+      const written: number =
+        await OpenStackProjectNoticeDeliveryService.recordIfNew(
+          data.notices.told.map(
+            (
+              told: OpenStackIncidentNoticeTold,
+            ): OpenStackProjectNoticeDeliveryToRecord => {
+              return {
+                projectId: data.projectId,
+                openStackCloudId,
+                openStackProjectNoticeId: told.openStackProjectNoticeId,
+                openStackProjectId: told.openStackProjectId,
+                event: OpenStackProjectNoticeEvent.IncidentOpened,
+                dedupeKey: `incident:${data.incidentId.toString()}:opened`,
+                partKey: data.notices.partKey,
+                incidentId: data.incidentId,
+                facts: told.facts,
+              };
+            },
+          ),
+        );
+
+      if (
+        data.notices.line &&
+        (data.notices.told.length === 0 || written > 0)
+      ) {
         await IncidentFeedService.createIncidentFeedItem({
           incidentId: data.incidentId,
           projectId: data.projectId,
           incidentFeedEventType:
             IncidentFeedEventType.SubscriberNotificationSent,
           displayColor: Indigo500,
-          feedInfoInMarkdown: line.toString(),
+          feedInfoInMarkdown: data.notices.line,
         });
       }
     } catch (error) {

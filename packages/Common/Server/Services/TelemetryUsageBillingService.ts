@@ -29,6 +29,7 @@ import RumSessionService from "./RumSessionService";
 import ProfileSampleService from "./ProfileSampleService";
 import DiskSize from "../../Types/DiskSize";
 import logger from "../Utils/Logger";
+import JobDeadline from "../Utils/JobDeadline";
 import ServiceModel from "../../Models/DatabaseModels/Service";
 import HostService from "./HostService";
 import DockerHostService from "./DockerHostService";
@@ -77,6 +78,8 @@ import {
   IsBillingEnabled,
 } from "../EnvironmentConfig";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import ProjectLimitLock from "../Utils/Database/ProjectLimitLock";
+import { EntityManager } from "typeorm";
 import Query from "../Types/Database/Query";
 import QueryHelper from "../Types/Database/QueryHelper";
 import GlobalConfigService from "./GlobalConfigService";
@@ -86,7 +89,7 @@ import {
   getTelemetryUsageRetentionInDays,
 } from "../../Types/Telemetry/TelemetryUsage";
 import PayAsYouGoBillingService, {
-  LiveUsageAuthorization,
+  MeteredReportAuthorization,
 } from "./PayAsYouGoBillingService";
 import { TelemetryUsageAttributeFilter } from "./AnalyticsDatabaseService";
 import {
@@ -212,6 +215,17 @@ export const TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES: ReadonlyArray<string> = [
  */
 export const TELEMETRY_USAGE_STAGING_LOOKBACK_IN_DAYS: number = 7;
 
+// A span of time usage is read over, both ends included.
+export interface TelemetryUsageWindow {
+  startDate: Date;
+  endDate: Date;
+}
+
+// A page of projects, and the window their telemetry is read over.
+export interface ProjectsInWindow extends TelemetryUsageWindow {
+  projectIds: Array<ObjectID>;
+}
+
 /*
  * How long a usage row billing has yet to charge - one that costs something
  * and has not been reported to the payment provider - is kept, whatever the
@@ -264,6 +278,81 @@ export const getBilledExceptionsFilter: (
   };
 };
 
+/*
+ * The lock a project's staging of one product is written under
+ * (ProjectLimitLock: one transaction, one advisory lock a name and
+ * project). Two stagers of the same day - the daily usage report and a plan
+ * change, which reports every plan at once - each read the day's rows
+ * before either wrote, so both wrote every resource's row, and the day was
+ * billed twice. Under the lock, the second reads the rows the first wrote,
+ * and writes none.
+ */
+export const getTelemetryUsageStagingLockName: (
+  productType: ProductType,
+) => string = (productType: ProductType): string => {
+  return `telemetry-usage-staging-${productType}`;
+};
+
+/*
+ * The resources a day of one product already has usage rows for, read under
+ * the staging lock: the rows the day's earlier staging wrote, reported to
+ * the payment provider or not.
+ */
+export const STAGED_RESOURCES_OF_DAY_STATEMENT: string =
+  'SELECT DISTINCT "primaryEntityId" FROM "TelemetryUsageBilling" WHERE "projectId" = $1 AND "productType" = $2 AND "day" = $3 AND "deletedAt" IS NULL';
+
+// A row a usage report claimed (claimUnreportedUsageBilling), and its cost.
+export interface ClaimedUsageBilling {
+  id: ObjectID;
+  totalCostInUSD: number;
+}
+
+/*
+ * Claims a report's rows: the ones of $3, in project $4, that cost
+ * something and nobody has reported. The check and the write are one
+ * statement, so two reports never claim the same row. The UPDATE sits in a
+ * CTE so the statement reads as the rows it wrote (as
+ * DatabaseService.compareAndSetColumnsByIdWithoutHooks does): a bare
+ * UPDATE ... RETURNING comes back through TypeORM with the count beside
+ * the rows.
+ */
+export const CLAIM_UNREPORTED_USAGE_STATEMENT: string =
+  'WITH "claimed" AS (UPDATE "TelemetryUsageBilling" SET "isReportedToBillingProvider" = true, "reportedToBillingProviderAt" = $1, "billingReportId" = $2, "updatedAt" = $1 WHERE "_id" = ANY($3::uuid[]) AND "projectId" = $4 AND "isReportedToBillingProvider" = false AND "totalCostInUSD" > 0 AND "deletedAt" IS NULL RETURNING "_id", "totalCostInUSD") SELECT "_id"::text AS "_id", "totalCostInUSD"::text AS "totalCostInUSD" FROM "claimed"';
+
+// Gives back the rows of $3, in project $4, that report $2 claimed.
+export const RELEASE_CLAIMED_USAGE_STATEMENT: string =
+  'WITH "released" AS (UPDATE "TelemetryUsageBilling" SET "isReportedToBillingProvider" = false, "reportedToBillingProviderAt" = NULL, "billingReportId" = NULL, "updatedAt" = $1 WHERE "_id" = ANY($3::uuid[]) AND "projectId" = $4 AND "billingReportId" = $2 AND "isReportedToBillingProvider" = true RETURNING "_id") SELECT "_id"::text AS "_id" FROM "released"';
+
+// One resource's usage of one product on one day, as a usage row records it.
+export interface TelemetryUsageRowData {
+  projectId: ObjectID;
+  productType: ProductType;
+  primaryEntityId: ObjectID;
+  primaryEntityType?: ServiceType | undefined;
+  /*
+   * Everything the row is billed for. For Traces, the spans and the
+   * exceptions found in them together, and for Logs the log records and
+   * the exceptions found in them: the cost is worked out from this alone.
+   */
+  dataIngestedInGB: number;
+  /*
+   * For Traces and Logs only: how much of dataIngestedInGB was exceptions,
+   * kept on the row for the usage pages to show apart (issues #6356,
+   * #6590). It is a part of dataIngestedInGB, never added to it, and
+   * nothing is charged for it - the cost above already covers it. Ignored
+   * for any other product.
+   */
+  exceptionDataIngestedInGB?: number | undefined;
+  retentionInDays: number;
+  usageDate?: Date;
+  /*
+   * False for usage metered where billing is off: the row is staged at no
+   * cost (meterTelemetryUsageForProject). Left out, or true, the cost is
+   * the product's metered price, as billing stages it.
+   */
+  isBillable?: boolean | undefined;
+}
+
 export class Service extends DatabaseService<Model> {
   public constructor() {
     super(Model);
@@ -301,17 +390,118 @@ export class Service extends DatabaseService<Model> {
     });
   }
 
+  /*
+   * Claims a usage report's rows: of `ids`, the project's rows that cost
+   * something and are not reported yet are marked reported, for
+   * `billingReportId`, and answered with what each costs. One statement,
+   * however many rows: a report that lost a row to another one meanwhile
+   * is told so by the answer, and never charges it.
+   *
+   * A report claims its rows BEFORE it writes the usage record to the
+   * payment provider (TelemetryMeteredPlan). It used to write first and
+   * then mark the rows one by one - a read, a permission check and an
+   * UPDATE each - so a crash, a deploy or a lost connection part way
+   * through left rows unmarked after the provider had counted them, and
+   * the next run charged them again (#12373).
+   */
+  @CaptureSpan()
+  public async claimUnreportedUsageBilling(data: {
+    projectId: ObjectID;
+    ids: Array<ObjectID>;
+    billingReportId: ObjectID;
+    /*
+     * The transaction to claim in, when the caller holds one. A
+     * marketplace report claims its rows in the transaction that writes
+     * the report, so the two commit together or not at all
+     * (MarketplaceUsageReporter, #12575).
+     */
+    manager?: EntityManager | undefined;
+  }): Promise<Array<ClaimedUsageBilling>> {
+    if (data.ids.length === 0) {
+      return [];
+    }
+
+    const claimedAt: Date = OneUptimeDate.getCurrentDate();
+
+    const manager: EntityManager = data.manager || this.getRepository().manager;
+
+    const rows: unknown = await manager.query(
+      CLAIM_UNREPORTED_USAGE_STATEMENT,
+      [
+        claimedAt,
+        data.billingReportId.toString(),
+        data.ids.map((id: ObjectID): string => {
+          return id.toString();
+        }),
+        data.projectId.toString(),
+      ],
+    );
+
+    return (Array.isArray(rows) ? rows : []).map(
+      (row: {
+        _id?: unknown;
+        totalCostInUSD?: unknown;
+      }): ClaimedUsageBilling => {
+        const totalCostInUSD: number = Number(row?.totalCostInUSD);
+
+        return {
+          id: new ObjectID(String(row?._id)),
+          totalCostInUSD: Number.isFinite(totalCostInUSD) ? totalCostInUSD : 0,
+        };
+      },
+    );
+  }
+
+  /*
+   * Gives a report's claimed rows back, unreported, when the payment
+   * provider refused its usage record: nothing was charged, and the next
+   * report charges them. Answers how many it gave back. Never called when
+   * the provider may have counted the record (an outcome not known): those
+   * rows stay claimed, and are never charged twice.
+   */
+  @CaptureSpan()
+  public async releaseClaimedUsageBilling(data: {
+    projectId: ObjectID;
+    ids: Array<ObjectID>;
+    billingReportId: ObjectID;
+  }): Promise<number> {
+    if (data.ids.length === 0) {
+      return 0;
+    }
+
+    const rows: unknown = await this.getRepository().manager.query(
+      RELEASE_CLAIMED_USAGE_STATEMENT,
+      [
+        OneUptimeDate.getCurrentDate(),
+        data.billingReportId.toString(),
+        data.ids.map((id: ObjectID): string => {
+          return id.toString();
+        }),
+        data.projectId.toString(),
+      ],
+    );
+
+    return Array.isArray(rows) ? rows.length : 0;
+  }
+
+  /*
+   * Zero the cost of a project's usage that was never reported: of one
+   * product, or of every product when none is named - what the daily report
+   * does in one statement for a project that may not incur usage charges,
+   * instead of one a product (#12351). Usage before `before` only, when it
+   * is given.
+   */
   public async waiveUnreportedUsageBilling(data: {
     projectId: ObjectID;
-    productType: ProductType;
-    before?: Date;
+    productType?: ProductType | undefined;
+    before?: Date | undefined;
   }): Promise<void> {
     let updated: number;
     do {
       updated = await this.updateBy({
         query: {
           projectId: data.projectId,
-          productType: data.productType,
+          ...(data.productType ? { productType: data.productType } : {}),
           isReportedToBillingProvider: false,
           totalCostInUSD: QueryHelper.greaterThan(0),
           ...(data.before
@@ -346,29 +536,39 @@ export class Service extends DatabaseService<Model> {
   public async stageUnstagedTelemetryUsageForProject(data: {
     projectId: ObjectID;
     productType: ProductType;
-    liveAuthorization?: LiveUsageAuthorization | undefined;
     /*
-     * The project's telemetry billing cutoff, when the caller has already
-     * read it. Days before it are never billed, so they are dropped here
-     * instead of each asking the payment provider for the cutoff again;
-     * stageTelemetryUsageForProject still enforces it either way.
+     * The report's live check of the project's payment setup and the
+     * billing cutoff read with it (MeteredReportAuthorization). While it
+     * answers for the project, days before the cutoff are dropped here, and
+     * each day is staged on it instead of reading both again: the cutoff
+     * used to be read from the payment provider once more for every day
+     * staged (#12351). stageTelemetryUsageForProject enforces both either
+     * way.
      */
-    billingStartsAt?: Date | undefined;
+    authorization?: MeteredReportAuthorization | undefined;
   }): Promise<void> {
     if (!IsBillingEnabled) {
       return;
     }
 
+    const authorization: MeteredReportAuthorization | undefined =
+      PayAsYouGoBillingService.isMeteredReportAuthorizationFor(
+        data.authorization,
+        data.projectId,
+      )
+        ? data.authorization
+        : undefined;
+
     await this.stageUnstagedDays({
       projectId: data.projectId,
       productType: data.productType,
-      earliestDay: data.billingStartsAt,
+      earliestDay: authorization?.telemetryBillingStartsAt,
       stageDay: async (usageDay: Date): Promise<void> => {
         await this.stageTelemetryUsageForProject({
           projectId: data.projectId,
           productType: data.productType,
           usageDate: usageDay,
-          liveAuthorization: data.liveAuthorization,
+          authorization: authorization,
         });
       },
     });
@@ -536,6 +736,127 @@ export class Service extends DatabaseService<Model> {
     return usageDays;
   }
 
+  /*
+   * The staging window as one span of time: from the UTC midnight of its
+   * first day to the last moment of yesterday, UTC. The daily usage report
+   * asks which projects have telemetry in it (ee MeteredReportVisits).
+   */
+  public getStagingWindow(): TelemetryUsageWindow {
+    const usageDays: Array<Date> = this.getStagingWindowDays();
+
+    return {
+      startDate: OneUptimeDate.getStartOfDay(usageDays[0]!, "UTC"),
+      endDate: OneUptimeDate.getEndOfDay(
+        usageDays[usageDays.length - 1]!,
+        "UTC",
+      ),
+    };
+  }
+
+  /*
+   * Of `projectIds`, the ones with rows a telemetry product bills in a
+   * window, as their ids in lower case: the projects the daily usage report
+   * may have telemetry to stage for (ee MeteredReportVisits, #12340). One
+   * read of each table staging reads, each for the projects not found yet,
+   * until every one is found.
+   *
+   * Exception rows are read whole, without the attribute filter that tells
+   * the ones logs bill from the ones traces bill: a project with either is
+   * found. Metric rows never billed (TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES)
+   * are left out, as staging leaves them out. A read that fails throws: it
+   * is never taken for no telemetry.
+   */
+  @CaptureSpan()
+  public async getProjectIdsWithTelemetry(
+    data: ProjectsInWindow,
+  ): Promise<Set<string>> {
+    const found: Set<string> = new Set<string>();
+    let left: Array<ObjectID> = data.projectIds;
+
+    for (const readTable of this.getBilledTelemetryTableReads()) {
+      if (left.length === 0) {
+        break;
+      }
+
+      const withRows: Set<string> = await readTable({
+        projectIds: left,
+        startDate: data.startDate,
+        endDate: data.endDate,
+      });
+
+      for (const projectId of withRows) {
+        found.add(projectId.toLowerCase());
+      }
+
+      left = left.filter((projectId: ObjectID): boolean => {
+        return !found.has(projectId.toString().toLowerCase());
+      });
+    }
+
+    return found;
+  }
+
+  /*
+   * Each table staging reads (getDaysWithTelemetry), asked which of a page
+   * of projects have rows in a window: logs first, where most projects with
+   * telemetry have it.
+   */
+  private getBilledTelemetryTableReads(): Array<
+    (window: ProjectsInWindow) => Promise<Set<string>>
+  > {
+    return [
+      (window: ProjectsInWindow): Promise<Set<string>> => {
+        return LogService.getProjectIdsWithRows({
+          ...window,
+          timestampColumnName: "time",
+        });
+      },
+      (window: ProjectsInWindow): Promise<Set<string>> => {
+        return SpanService.getProjectIdsWithRows({
+          ...window,
+          timestampColumnName: "startTime",
+        });
+      },
+      (window: ProjectsInWindow): Promise<Set<string>> => {
+        return MetricService.getProjectIdsWithRows({
+          ...window,
+          timestampColumnName: "time",
+          excludeNames: [...TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES],
+        });
+      },
+      (window: ProjectsInWindow): Promise<Set<string>> => {
+        return ExceptionInstanceService.getProjectIdsWithRows({
+          ...window,
+          timestampColumnName: "time",
+        });
+      },
+      (window: ProjectsInWindow): Promise<Set<string>> => {
+        return SecurityEventService.getProjectIdsWithRows({
+          ...window,
+          timestampColumnName: "time",
+        });
+      },
+      (window: ProjectsInWindow): Promise<Set<string>> => {
+        return RumSessionService.getProjectIdsWithRows({
+          ...window,
+          timestampColumnName: "startTime",
+        });
+      },
+      (window: ProjectsInWindow): Promise<Set<string>> => {
+        return ProfileService.getProjectIdsWithRows({
+          ...window,
+          timestampColumnName: "startTime",
+        });
+      },
+      (window: ProjectsInWindow): Promise<Set<string>> => {
+        return ProfileSampleService.getProjectIdsWithRows({
+          ...window,
+          timestampColumnName: "time",
+        });
+      },
+    ];
+  }
+
   // A UTC day as getDaysWithRows names it: YYYY-MM-DD.
   private getUtcDateKey(usageDay: Date): string {
     return usageDay.toISOString().slice(0, 10);
@@ -632,28 +953,38 @@ export class Service extends DatabaseService<Model> {
     projectId: ObjectID;
     productType: ProductType;
     usageDate?: Date;
-    liveAuthorization?: LiveUsageAuthorization | undefined;
+    authorization?: MeteredReportAuthorization | undefined;
   }): Promise<void> {
     if (!IsBillingEnabled) {
       return;
     }
 
     /*
-     * A report that has just authorized this project live passes that answer
-     * down instead of having it read again. Anything else - a direct call, a
-     * token made for another project, one that has aged out - checks live,
-     * exactly as every staging call did before.
+     * A report that has just authorized this project live, and read its
+     * billing cutoff with it, passes both down instead of having them read
+     * again. Anything else - a direct call, an authorization made for
+     * another project, one that has aged out - checks live and reads the
+     * cutoff, exactly as every staging call did before.
      */
-    if (
-      !PayAsYouGoBillingService.isLiveAuthorizationFor(
-        data.liveAuthorization,
+    const authorization: MeteredReportAuthorization | undefined =
+      PayAsYouGoBillingService.isMeteredReportAuthorizationFor(
+        data.authorization,
         data.projectId,
-      ) &&
-      !(await PayAsYouGoBillingService.canUsePayAsYouGo(data.projectId, {
-        useCache: false,
-      }))
-    ) {
-      await this.waiveUnreportedUsageBilling(data);
+      )
+        ? data.authorization
+        : undefined;
+
+    const isAuthorized: boolean = authorization
+      ? Boolean(authorization.liveAuthorization)
+      : await PayAsYouGoBillingService.canUsePayAsYouGo(data.projectId, {
+          useCache: false,
+        });
+
+    if (!isAuthorized) {
+      await this.waiveUnreportedUsageBilling({
+        projectId: data.projectId,
+        productType: data.productType,
+      });
       return;
     }
 
@@ -664,10 +995,11 @@ export class Service extends DatabaseService<Model> {
           -1,
         );
 
-    const billingStartsAt: Date | undefined =
-      await PayAsYouGoBillingService.getTelemetryBillingStartDate(
-        data.projectId,
-      );
+    const billingStartsAt: Date | undefined = authorization
+      ? authorization.telemetryBillingStartsAt
+      : await PayAsYouGoBillingService.getTelemetryBillingStartDate(
+          data.projectId,
+        );
     if (
       billingStartsAt &&
       OneUptimeDate.getStartOfDay(usageDate, "UTC").getTime() <
@@ -1000,7 +1332,12 @@ export class Service extends DatabaseService<Model> {
    * One UTC day of a product's usage, one row per resource that sent any:
    * billed (isBillable) where billing stages it, at no cost where metering
    * does. Resources already staged for the day are skipped, so a re-run
-   * never counts one twice (updateUsageBilling adds into the day's row).
+   * never counts one twice.
+   *
+   * The rows are built here and written together (insertUnstagedRowsOfDay):
+   * a multi-row INSERT for every few hundred resources, where each row used
+   * to be a read and a create of its own - some 1,000 round trips a product
+   * a day for a project with 500 services (#12373).
    */
   private async stageUsageOfDay(data: {
     projectId: ObjectID;
@@ -1042,41 +1379,9 @@ export class Service extends DatabaseService<Model> {
       ? getApplicationSessionReplayRetentionInDays(undefined)
       : await this.getProjectDefaultRetentionInDays(data.projectId);
 
-    /*
-     * Skip serviceIds already staged for this day so re-runs of the cron
-     * don't double-count (updateUsageBilling accumulates into the day's
-     * row). One query instead of a findOneBy per primaryEntityId.
-     */
-    const alreadyStaged: Array<Model> = await this.findBy({
-      query: {
-        projectId: data.projectId,
-        productType: data.productType,
-        day: usageDayString,
-      },
-      select: {
-        primaryEntityId: true,
-      },
-      skip: 0,
-      limit: LIMIT_MAX,
-      props: {
-        isRoot: true,
-      },
-    });
-    const stagedServiceIds: Set<string> = new Set(
-      alreadyStaged
-        .map((row: Model) => {
-          return row.primaryEntityId?.toString();
-        })
-        .filter((id: string | undefined): id is string => {
-          return Boolean(id);
-        }),
-    );
+    const rows: Array<Model> = [];
 
     for (const [serviceIdStr, usage] of usageByResource) {
-      if (stagedServiceIds.has(serviceIdStr)) {
-        continue;
-      }
-
       const estimatedGigabytes: number = DiskSize.byteSizeToGB(usage.bytes);
       if (!Number.isFinite(estimatedGigabytes) || estimatedGigabytes <= 0) {
         continue;
@@ -1085,23 +1390,96 @@ export class Service extends DatabaseService<Model> {
       const retentionInDays: number =
         retentionByServiceId.get(serviceIdStr) ?? defaultRetentionInDays;
 
-      await this.updateUsageBilling({
-        projectId: data.projectId,
-        productType: data.productType,
-        primaryEntityId: new ObjectID(serviceIdStr),
-        primaryEntityType: usage.primaryEntityType,
-        // What the row is billed for: for Traces, spans and exceptions.
-        dataIngestedInGB: estimatedGigabytes,
-        // Of that, the exceptions' part - shown apart, never billed apart.
-        exceptionDataIngestedInGB:
-          usage.exceptionBytes === undefined
-            ? undefined
-            : DiskSize.byteSizeToGB(usage.exceptionBytes),
-        retentionInDays: retentionInDays,
-        usageDate: data.usageDate,
-        isBillable: data.isBillable,
-      });
+      rows.push(
+        this.buildUsageBillingRow({
+          projectId: data.projectId,
+          productType: data.productType,
+          primaryEntityId: new ObjectID(serviceIdStr),
+          primaryEntityType: usage.primaryEntityType,
+          // What the row is billed for: for Traces, spans and exceptions.
+          dataIngestedInGB: estimatedGigabytes,
+          // Of that, the exceptions' part - shown apart, never billed apart.
+          exceptionDataIngestedInGB:
+            usage.exceptionBytes === undefined
+              ? undefined
+              : DiskSize.byteSizeToGB(usage.exceptionBytes),
+          retentionInDays: retentionInDays,
+          usageDate: data.usageDate,
+          isBillable: data.isBillable,
+        }),
+      );
     }
+
+    await this.insertUnstagedRowsOfDay({
+      projectId: data.projectId,
+      productType: data.productType,
+      day: usageDayString,
+      rows: rows,
+    });
+  }
+
+  /*
+   * Writes the rows of the resources a day of one product has no row for
+   * yet, and returns how many it wrote. The day's staged resources are read
+   * and the rows inserted in one transaction holding the project's staging
+   * lock for the product (getTelemetryUsageStagingLockName), so a resource
+   * staged meanwhile by another stager is never written - nor billed - a
+   * second time. The INSERT is DatabaseService.createMany's: a statement
+   * for every CREATE_MANY_DEFAULT_CHUNK_SIZE rows, with no hooks - this
+   * service has none - and no audit entry: usage rows are OneUptime's own
+   * bookkeeping, which nobody writes but staging.
+   */
+  private async insertUnstagedRowsOfDay(data: {
+    projectId: ObjectID;
+    productType: ProductType;
+    day: string;
+    rows: Array<Model>;
+  }): Promise<number> {
+    if (data.rows.length === 0) {
+      return 0;
+    }
+
+    return await ProjectLimitLock.run({
+      limitName: getTelemetryUsageStagingLockName(data.productType),
+      projectId: data.projectId,
+      run: async (manager: EntityManager): Promise<number> => {
+        const stagedRows: unknown = await manager.query(
+          STAGED_RESOURCES_OF_DAY_STATEMENT,
+          [data.projectId.toString(), data.productType, data.day],
+        );
+
+        // A uuid as Postgres writes it is lower case; ClickHouse may not.
+        const stagedResourceIds: Set<string> = new Set(
+          (Array.isArray(stagedRows) ? stagedRows : []).map(
+            (row: { primaryEntityId?: unknown }): string => {
+              return String(row?.primaryEntityId ?? "").toLowerCase();
+            },
+          ),
+        );
+
+        const unstagedRows: Array<Model> = data.rows.filter(
+          (row: Model): boolean => {
+            return !stagedResourceIds.has(
+              String(row.primaryEntityId?.toString() ?? "").toLowerCase(),
+            );
+          },
+        );
+
+        if (unstagedRows.length === 0) {
+          return 0;
+        }
+
+        await this.createMany({
+          items: unstagedRows,
+          props: {
+            isRoot: true,
+          },
+          manager: manager,
+        });
+
+        return unstagedRows.length;
+      },
+    });
   }
 
   /*
@@ -1134,9 +1512,14 @@ export class Service extends DatabaseService<Model> {
    * window: the retention is at least TELEMETRY_USAGE_MIN_RETENTION_IN_DAYS,
    * well past TELEMETRY_USAGE_STAGING_LOOKBACK_IN_DAYS, and a day deleted
    * inside the window would be staged - and billed - again.
+   *
+   * A batch at a time, none started once `deadline` has passed: what is
+   * left is the next run's (#12154).
    */
   @CaptureSpan()
-  public async deleteUsageOlderThanRetention(): Promise<{
+  public async deleteUsageOlderThanRetention(
+    deadline: JobDeadline = JobDeadline.none(),
+  ): Promise<{
     deleted: number;
     cutoff: Date;
     retentionInDays: number;
@@ -1157,7 +1540,7 @@ export class Service extends DatabaseService<Model> {
       return {
         deleted: await this.hardDeleteAllWhere((): Query<Model> => {
           return { createdAt: QueryHelper.lessThan(cutoff) };
-        }),
+        }, deadline),
         cutoff: cutoff,
         retentionInDays: retentionInDays,
       };
@@ -1176,14 +1559,14 @@ export class Service extends DatabaseService<Model> {
         createdAt: QueryHelper.lessThan(cutoff),
         isReportedToBillingProvider: true,
       };
-    });
+    }, deadline);
 
     deleted += await this.hardDeleteAllWhere((): Query<Model> => {
       return {
         createdAt: QueryHelper.lessThan(cutoff),
         totalCostInUSD: QueryHelper.lessThanEqualTo(0),
       };
-    });
+    }, deadline);
 
     const unreportedCutoff: Date = daysAgo(
       TELEMETRY_USAGE_UNREPORTED_BILLING_RETENTION_IN_DAYS,
@@ -1191,7 +1574,7 @@ export class Service extends DatabaseService<Model> {
 
     deleted += await this.hardDeleteAllWhere((): Query<Model> => {
       return { createdAt: QueryHelper.lessThan(unreportedCutoff) };
-    });
+    }, deadline);
 
     return {
       deleted: deleted,
@@ -1200,14 +1583,22 @@ export class Service extends DatabaseService<Model> {
     };
   }
 
-  // Every row the query matches, deleted a batch at a time; how many.
+  /*
+   * Every row the query matches, deleted a batch at a time, until the
+   * deadline passes; how many.
+   */
   private async hardDeleteAllWhere(
     getQuery: () => Query<Model>,
+    deadline: JobDeadline,
   ): Promise<number> {
     let deleted: number = 0;
     let deletedInBatch: number = 0;
 
     do {
+      if (deadline.hasPassed()) {
+        break;
+      }
+
       deletedInBatch = await this.hardDeleteBy({
         query: getQuery(),
         props: {
@@ -1536,35 +1927,115 @@ export class Service extends DatabaseService<Model> {
     return clampTelemetryRetentionDays(baseDays, limits.effectiveMaxInDays);
   }
 
+  /*
+   * Adds a resource's usage of a day to the day's unreported row, or writes
+   * the row when it has none. Staging writes a whole day at once instead
+   * (stageUsageOfDay); the row is built the same way here and there
+   * (buildUsageBillingRow).
+   */
   @CaptureSpan()
-  public async updateUsageBilling(data: {
-    projectId: ObjectID;
-    productType: ProductType;
-    primaryEntityId: ObjectID;
-    primaryEntityType?: ServiceType | undefined;
+  public async updateUsageBilling(data: TelemetryUsageRowData): Promise<void> {
+    const row: Model = this.buildUsageBillingRow(data);
+
+    const usageBilling: Model | null = await this.findOneBy({
+      query: {
+        projectId: data.projectId,
+        productType: data.productType,
+        primaryEntityId: data.primaryEntityId,
+        isReportedToBillingProvider: false,
+        day: row.day!,
+      },
+      select: {
+        _id: true,
+        dataIngestedInGB: true,
+        exceptionDataIngestedInGB: true,
+        totalCostInUSD: true,
+      },
+      props: {
+        isRoot: true,
+      },
+      sort: {
+        createdAt: SortOrder.Descending,
+      },
+    });
+
+    if (!usageBilling || !usageBilling.id) {
+      await this.create({
+        data: row,
+        props: {
+          isRoot: true,
+        },
+      });
+      return;
+    }
+
+    let totalCostInUSD: number = usageBilling.totalCostInUSD?.value || 0;
+
+    if (
+      isNaN(totalCostInUSD) ||
+      totalCostInUSD === undefined ||
+      totalCostInUSD === null ||
+      (typeof totalCostInUSD === "string" && totalCostInUSD === "NaN")
+    ) {
+      totalCostInUSD = 0;
+    }
+
+    // What this usage costs, and its exceptions' part: as the row records them.
+    const totalCostOfThisOperationInUSD: number =
+      row.totalCostInUSD?.value || 0;
+    const exceptionDataIngestedInGB: number | undefined =
+      row.exceptionDataIngestedInGB instanceof Decimal
+        ? row.exceptionDataIngestedInGB.value
+        : undefined;
+
     /*
-     * Everything the row is billed for. For Traces, the spans and the
-     * exceptions found in them together, and for Logs the log records and
-     * the exceptions found in them: the cost is worked out from this alone.
+     * The exceptions' part of the row once this is added: both parts
+     * summed when each is known, and none once either is not - a part
+     * that covered only some of the row's bytes would show some of its
+     * exceptions as spans. (Staging never adds to a row it counted: it
+     * skips the resources a day has rows for.)
      */
-    dataIngestedInGB: number;
-    /*
-     * For Traces and Logs only: how much of dataIngestedInGB was exceptions,
-     * kept on the row for the usage pages to show apart (issues #6356,
-     * #6590). It is a part of dataIngestedInGB, never added to it, and
-     * nothing is charged for it - the cost above already covers it. Ignored
-     * for any other product.
-     */
-    exceptionDataIngestedInGB?: number | undefined;
-    retentionInDays: number;
-    usageDate?: Date;
-    /*
-     * False for usage metered where billing is off: the row is staged at no
-     * cost (meterTelemetryUsageForProject). Left out, or true, the cost is
-     * the product's metered price, as billing stages it.
-     */
-    isBillable?: boolean | undefined;
-  }): Promise<void> {
+    const existingExceptionDataIngestedInGB: number | null =
+      usageBilling.exceptionDataIngestedInGB instanceof Decimal &&
+      Number.isFinite(usageBilling.exceptionDataIngestedInGB.value)
+        ? usageBilling.exceptionDataIngestedInGB.value
+        : null;
+
+    await this.updateOneById({
+      id: usageBilling.id,
+      data: {
+        dataIngestedInGB: new Decimal(
+          (usageBilling.dataIngestedInGB?.value || 0) + data.dataIngestedInGB,
+        ),
+        ...(isExceptionBillingProductType(data.productType)
+          ? {
+              exceptionDataIngestedInGB:
+                existingExceptionDataIngestedInGB !== null &&
+                exceptionDataIngestedInGB !== undefined
+                  ? new Decimal(
+                      existingExceptionDataIngestedInGB +
+                        exceptionDataIngestedInGB,
+                    )
+                  : (null as unknown as Decimal),
+            }
+          : {}),
+        totalCostInUSD: new Decimal(
+          totalCostInUSD + totalCostOfThisOperationInUSD,
+        ),
+        retainTelemetryDataForDays: data.retentionInDays,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+  }
+
+  /*
+   * A resource's usage row of a day, not yet written: what it sent, how
+   * long it is kept and - where it is billable - what that costs, on the
+   * UTC day it is for (its createdAt and its day).
+   */
+  private buildUsageBillingRow(data: TelemetryUsageRowData): Model {
     if (
       data.productType !== ProductType.Traces &&
       data.productType !== ProductType.Metrics &&
@@ -1587,8 +2058,6 @@ export class Service extends DatabaseService<Model> {
       ? OneUptimeDate.fromString(data.usageDate)
       : OneUptimeDate.getCurrentDate();
 
-    const usageDayString: string = this.getUsageDayString(usageDate);
-
     /*
      * The cost is the product's price for everything the row is billed for
      * (dataIngestedInGB) - exactly what it was before the exceptions were
@@ -1605,109 +2074,26 @@ export class Service extends DatabaseService<Model> {
     const exceptionDataIngestedInGB: number | undefined =
       this.getExceptionPartInGB(data);
 
-    const usageBilling: Model | null = await this.findOneBy({
-      query: {
-        projectId: data.projectId,
-        productType: data.productType,
-        primaryEntityId: data.primaryEntityId,
-        isReportedToBillingProvider: false,
-        day: usageDayString,
-      },
-      select: {
-        _id: true,
-        dataIngestedInGB: true,
-        exceptionDataIngestedInGB: true,
-        totalCostInUSD: true,
-      },
-      props: {
-        isRoot: true,
-      },
-      sort: {
-        createdAt: SortOrder.Descending,
-      },
-    });
-
-    if (usageBilling && usageBilling.id) {
-      let totalCostInUSD: number = usageBilling.totalCostInUSD?.value || 0;
-
-      if (
-        isNaN(totalCostInUSD) ||
-        totalCostInUSD === undefined ||
-        totalCostInUSD === null ||
-        (typeof totalCostInUSD === "string" && totalCostInUSD === "NaN")
-      ) {
-        totalCostInUSD = 0;
-      }
-
-      /*
-       * The exceptions' part of the row once this is added: both parts
-       * summed when each is known, and none once either is not - a part
-       * that covered only some of the row's bytes would show some of its
-       * exceptions as spans. (Staging never adds to a row it counted: it
-       * skips the resources a day has rows for.)
-       */
-      const existingExceptionDataIngestedInGB: number | null =
-        usageBilling.exceptionDataIngestedInGB instanceof Decimal &&
-        Number.isFinite(usageBilling.exceptionDataIngestedInGB.value)
-          ? usageBilling.exceptionDataIngestedInGB.value
-          : null;
-
-      await this.updateOneById({
-        id: usageBilling.id,
-        data: {
-          dataIngestedInGB: new Decimal(
-            (usageBilling.dataIngestedInGB?.value || 0) + data.dataIngestedInGB,
-          ),
-          ...(isExceptionBillingProductType(data.productType)
-            ? {
-                exceptionDataIngestedInGB:
-                  existingExceptionDataIngestedInGB !== null &&
-                  exceptionDataIngestedInGB !== undefined
-                    ? new Decimal(
-                        existingExceptionDataIngestedInGB +
-                          exceptionDataIngestedInGB,
-                      )
-                    : (null as unknown as Decimal),
-              }
-            : {}),
-          totalCostInUSD: new Decimal(
-            totalCostInUSD + totalCostOfThisOperationInUSD,
-          ),
-          retainTelemetryDataForDays: data.retentionInDays,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-    } else {
-      const usageBilling: Model = new Model();
-      usageBilling.projectId = data.projectId;
-      usageBilling.productType = data.productType;
-      usageBilling.dataIngestedInGB = new Decimal(data.dataIngestedInGB);
-      if (exceptionDataIngestedInGB !== undefined) {
-        usageBilling.exceptionDataIngestedInGB = new Decimal(
-          exceptionDataIngestedInGB,
-        );
-      }
-      usageBilling.primaryEntityId = data.primaryEntityId;
-      if (data.primaryEntityType) {
-        usageBilling.primaryEntityType = data.primaryEntityType;
-      }
-      usageBilling.retainTelemetryDataForDays = data.retentionInDays;
-      usageBilling.isReportedToBillingProvider = false;
-      usageBilling.createdAt = usageDate;
-
-      usageBilling.day = usageDayString;
-
-      usageBilling.totalCostInUSD = new Decimal(totalCostOfThisOperationInUSD);
-
-      await this.create({
-        data: usageBilling,
-        props: {
-          isRoot: true,
-        },
-      });
+    const usageBilling: Model = new Model();
+    usageBilling.projectId = data.projectId;
+    usageBilling.productType = data.productType;
+    usageBilling.dataIngestedInGB = new Decimal(data.dataIngestedInGB);
+    if (exceptionDataIngestedInGB !== undefined) {
+      usageBilling.exceptionDataIngestedInGB = new Decimal(
+        exceptionDataIngestedInGB,
+      );
     }
+    usageBilling.primaryEntityId = data.primaryEntityId;
+    if (data.primaryEntityType) {
+      usageBilling.primaryEntityType = data.primaryEntityType;
+    }
+    usageBilling.retainTelemetryDataForDays = data.retentionInDays;
+    usageBilling.isReportedToBillingProvider = false;
+    usageBilling.createdAt = usageDate;
+    usageBilling.day = this.getUsageDayString(usageDate);
+    usageBilling.totalCostInUSD = new Decimal(totalCostOfThisOperationInUSD);
+
+    return usageBilling;
   }
 
   /*

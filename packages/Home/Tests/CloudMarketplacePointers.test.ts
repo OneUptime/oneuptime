@@ -9,6 +9,7 @@ import {
 import { getPageSEO, PageSEOData } from "../Utils/PageSEO";
 import Pricing, { getWatchedTablePricingContent } from "../Utils/Pricing";
 import { SelfHostedContent, getSelfHostedContent } from "../Utils/SelfHosted";
+import { withSharedScriptsInline } from "./Helpers/SharedScripts";
 import { beforeAll, describe, expect, test } from "@jest/globals";
 import ejs from "ejs";
 import { JSDOM } from "jsdom";
@@ -285,8 +286,12 @@ describe("the pricing page's line about the cloud marketplaces", () => {
       cloudMarketplaces: content,
     });
 
-    expect(html).toContain("a[data-ou-cta]");
-    expect(html).toContain(`this.getAttribute('data-ou-cta')`);
+    // The listener is a file every page loads (#12711): read as the page runs it.
+    const page: string = withSharedScriptsInline(html);
+
+    expect(html).toMatch(/<script src="\/js\/site-analytics\.js[^"]*" defer>/);
+    expect(page).toContain("a[data-ou-cta]");
+    expect(page).toContain(`this.getAttribute('data-ou-cta')`);
   });
 });
 

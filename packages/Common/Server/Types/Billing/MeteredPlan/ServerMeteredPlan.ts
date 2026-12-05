@@ -4,7 +4,10 @@ import NotImplementedException from "../../../../Types/Exception/NotImplementedE
 import ProductType from "../../../../Types/MeteredPlan/ProductType";
 import ObjectID from "../../../../Types/ObjectID";
 import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
-import type { BillingProviderMeteredPlan } from "../BillingProvider";
+import type {
+  BillingProviderMeteredPlan,
+  MeteredPlanReportOptions,
+} from "../BillingProvider";
 
 export default class ServerMeteredPlan implements BillingProviderMeteredPlan {
   public getProductType(): ProductType {
@@ -21,9 +24,7 @@ export default class ServerMeteredPlan implements BillingProviderMeteredPlan {
   @CaptureSpan()
   public async reportQuantityToBillingProvider(
     _projectId: ObjectID,
-    _options: {
-      meteredPlanSubscriptionId?: string | undefined;
-    },
+    _options: MeteredPlanReportOptions,
   ): Promise<void> {
     throw new NotImplementedException();
   }

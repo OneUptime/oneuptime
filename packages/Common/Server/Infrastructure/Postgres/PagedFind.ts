@@ -1,10 +1,14 @@
 import {
+  Any,
+  EntityManager,
   FindManyOptions,
   FindOperator,
   ObjectLiteral,
+  QueryRunner,
   Repository,
   SelectQueryBuilder,
 } from "typeorm";
+import { Driver } from "typeorm/driver/Driver";
 import { EntityMetadata } from "typeorm/metadata/EntityMetadata";
 import { RelationMetadata } from "typeorm/metadata/RelationMetadata";
 import { JoinAttribute } from "typeorm/query-builder/JoinAttribute";
@@ -58,11 +62,50 @@ import TypeOrmPatchVersion from "./TypeOrmPatchVersion";
  * the plans to the SQL they make, PagedFindPostgres.test.ts holds the pages
  * to TypeORM's own on a real Postgres.
  *
+ * A read that selects two or more to-many relations reads them apart from
+ * its records (#12185). Joined in one statement, each list multiplies the
+ * rows of a record by its length: an incident on 50 monitors, 5 labels, 5
+ * services, 3 hosts and 2 SLOs is 7,500 rows, each carrying every selected
+ * column, for TypeORM to fold back into one record - and the Incidents list
+ * selects 19 such lists, a join of some 40 tables for Postgres to plan on
+ * every read, even when most of them are empty. Read apart, the rows add up
+ * instead of multiplying:
+ *
+ *  - the records: the read without those relations - its filter, order,
+ *    page and every other relation as it asked - by the plans above (its
+ *    to-one joins alone take the page in one query);
+ *  - which of the lists any record on the page has an entry in: one
+ *    statement for all of them, a probe of each list's join table by the
+ *    page's ids (readLinkedRelations), so an empty list costs no read;
+ *  - each list that has entries: the records' primary keys with that one
+ *    relation, as the read selected it, for the page's ids (readRelation) -
+ *    the same LEFT JOIN TypeORM writes for it in the one statement, with
+ *    the same columns and the same related rows (deleted ones left out but
+ *    for a read with deleted rows), only not beside the others;
+ *
+ * and each record is given each list as TypeORM gives it: the related
+ * records the join finds for it, or none. The order inside a list is the
+ * order Postgres returns the joined rows in, as before: no read asks for
+ * one. Every statement goes where the read's own goes: to its transaction,
+ * or the read replica's runner it reads through (queryAsRead). Like the
+ * rows of TypeORM's two-query page, read after its ids, a list is read a
+ * statement after its record. Only owning many-to-many relations on
+ * single-column keys are read apart (every to-many relation OneUptime
+ * has), and only by a read whose filter and order go through no to-many
+ * relation - a filter through a relation it also selects keeps that
+ * relation's list to the rows the filter matched, which only the join
+ * gives - that sets nothing but the options the id page knows and selects
+ * the records' primary key, so a list can be matched to its record. Every
+ * other read is read as above. So is a read of one record by its primary
+ * key that selects at most three lists (MOST_LISTS_JOINED_FOR_ONE_RECORD):
+ * the hottest read there is, a monitor's for each of its results, is one,
+ * and its one statement would otherwise be two or more.
+ *
  * A read may also hand an adjuster (FindBuilderAdjuster): it is given every
- * builder the read makes from its options - the read's own and its id
- * page's - once TypeORM has built it, before it runs. DatabaseService hands
- * PendingInviteeProfiles' order of a person's profile, as its reader sees
- * them (#9895).
+ * builder the read makes from its options - the read's own, its id page's
+ * and each list's it reads apart - once TypeORM has built it, before it
+ * runs. DatabaseService hands PendingInviteeProfiles' order of a person's
+ * profile, as its reader sees them (#9895).
  */
 
 /*
@@ -72,6 +115,25 @@ import TypeOrmPatchVersion from "./TypeOrmPatchVersion";
 export type FindBuilderAdjuster = <TEntity extends ObjectLiteral>(
   queryBuilder: SelectQueryBuilder<TEntity>,
 ) => void;
+
+// A to-many relation a read selects, read apart from its records (see above).
+export interface RelationReadApart {
+  relation: RelationMetadata;
+  // Its value in the read's relations: true, or the relations under it.
+  relations: unknown;
+  // What the read selects of it - its key of the select - if it says.
+  selection: unknown;
+}
+
+// How a read that selects several to-many relations reads them apart.
+export interface ToManyReadApart<TEntity extends ObjectLiteral> {
+  // The read without the relations read apart: its records.
+  recordOptions: FindManyOptions<TEntity>;
+  relations: Array<RelationReadApart>;
+  // The read's own, for each list's read: what its join would have read.
+  withDeleted: boolean | undefined;
+  loadEagerRelations: boolean | undefined;
+}
 
 export default class PagedFind {
   /*
@@ -92,10 +154,23 @@ export default class PagedFind {
     ]);
 
   /*
+   * The most lists a read of one record by its primary key keeps joined
+   * (planToManyReadApart). Three lists are six joined tables, which
+   * Postgres still orders in full (join_collapse_limit is 8). The rows
+   * they make are one record's lists multiplied, not a page's. So one
+   * statement costs less than reading them apart: the record, then which
+   * lists have entries, then each list that has. A monitor's result reads
+   * its monitor so, with its three lists, which are empty for nearly
+   * every monitor (MonitorResultStatementsPostgres).
+   */
+  public static readonly MOST_LISTS_JOINED_FOR_ONE_RECORD: number = 3;
+
+  /*
    * What repository.find(options) returns, through the query builder
    * repository.find builds (EntityManager.find), with the page taken in one
-   * query when that gives the same page, and from the table itself when
-   * only a selected relation joins to many.
+   * query when that gives the same page, from the table itself when only a
+   * selected relation joins to many, and two or more selected to-many
+   * relations read apart from the records.
    */
   public static async find<TEntity extends ObjectLiteral>(
     repository: Repository<TEntity>,
@@ -131,6 +206,34 @@ export default class PagedFind {
       return await typeOrmBuilder.getMany();
     }
 
+    const readApart: ToManyReadApart<TEntity> | null =
+      PagedFind.planToManyReadApart(repository, options, adjust);
+
+    if (!readApart) {
+      return await PagedFind.findPage(repository, options, adjust);
+    }
+
+    const records: Array<TEntity> = await PagedFind.findPage(
+      repository,
+      readApart.recordOptions,
+      adjust,
+    );
+
+    await PagedFind.readToManyApart(repository, records, readApart, adjust);
+
+    return records;
+  }
+
+  /*
+   * A page of the read, every relation it asks for joined: in one query
+   * where that gives the same page, its ids from the table itself where only
+   * a selected relation joins to many, else in TypeORM's two queries.
+   */
+  public static async findPage<TEntity extends ObjectLiteral>(
+    repository: Repository<TEntity>,
+    options: FindManyOptions<TEntity>,
+    adjust?: FindBuilderAdjuster | null | undefined,
+  ): Promise<Array<TEntity>> {
     const queryBuilder: SelectQueryBuilder<TEntity> =
       PagedFind.createQueryBuilder(repository, options, adjust);
 
@@ -217,30 +320,14 @@ export default class PagedFind {
       return null;
     }
 
-    const optionNames: Array<string> = Object.keys(options || {}).filter(
-      (name: string): boolean => {
-        return (options as Record<string, unknown>)[name] !== undefined;
-      },
-    );
-
-    if (
-      !optionNames.every((name: string): boolean => {
-        return PagedFind.ID_PAGE_OPTIONS.has(name);
-      })
-    ) {
+    if (!PagedFind.setsOnlyIdPageOptions(options)) {
       return null;
     }
 
-    const metadata: EntityMetadata = repository.metadata;
+    const primaryColumn: EntityMetadata["primaryColumns"][number] | null =
+      PagedFind.getSinglePrimaryColumn(repository.metadata);
 
-    if (metadata.primaryColumns.length !== 1) {
-      return null;
-    }
-
-    const primaryColumn: EntityMetadata["primaryColumns"][number] =
-      metadata.primaryColumns[0]!;
-
-    if (primaryColumn.embeddedMetadata) {
+    if (!primaryColumn) {
       return null;
     }
 
@@ -377,6 +464,483 @@ export default class PagedFind {
 
     queryBuilder.expressionMap.extraAppendedAndWhereCondition = `${mainAliasName}.${primaryColumn.propertyPath} IN (:...orm_distinct_ids)`;
     queryBuilder.setParameters({ orm_distinct_ids: ids });
+  }
+
+  /*
+   * How a read reads its to-many relations apart from its records (see the
+   * top of this file), or null where it reads them joined, as before:
+   *
+   *  - it selects fewer than two to-many relations: one such join already
+   *    adds its rows up, there is nothing to multiply;
+   *  - it reads one record by its primary key, from the first row, with
+   *    at most MOST_LISTS_JOINED_FOR_ONE_RECORD to-many relations: one
+   *    statement costs less than the two or more it would be apart;
+   *  - none of them can be read apart (canReadApart);
+   *  - its filter or its order goes through a to-many relation: that join
+   *    decides which records are on the page, and the rows a relation it
+   *    also selects lists for each;
+   *  - it sets an option the id page does not read (ID_PAGE_OPTIONS), names
+   *    its relations or its select by a list of paths, or does not select
+   *    its table's single primary key, by which a list finds its record;
+   *  - it is not read from Postgres.
+   *
+   * The records are read with the read's own options less the relations
+   * read apart, from its relations and its select. The read's options are
+   * copied, never changed.
+   */
+  public static planToManyReadApart<TEntity extends ObjectLiteral>(
+    repository: Repository<TEntity>,
+    options: FindManyOptions<TEntity>,
+    adjust?: FindBuilderAdjuster | null | undefined,
+  ): ToManyReadApart<TEntity> | null {
+    const relations: unknown = options?.relations;
+
+    if (!PagedFind.isPlainObject(relations)) {
+      return null;
+    }
+
+    if (repository.manager.connection.driver.options.type !== "postgres") {
+      return null;
+    }
+
+    if (!PagedFind.setsOnlyIdPageOptions(options)) {
+      return null;
+    }
+
+    const metadata: EntityMetadata = repository.metadata;
+    const primaryColumn: EntityMetadata["primaryColumns"][number] | null =
+      PagedFind.getSinglePrimaryColumn(metadata);
+
+    /*
+     * The records' ids are sent as they are read, and a list is matched to
+     * its record by its id: a key a transformer turns into something else
+     * on the way would match nothing.
+     */
+    if (!primaryColumn || primaryColumn.transformer) {
+      return null;
+    }
+
+    const select: unknown = options.select;
+
+    if (
+      select !== undefined &&
+      !(
+        PagedFind.isPlainObject(select) &&
+        select[primaryColumn.propertyName] === true
+      )
+    ) {
+      return null;
+    }
+
+    let toManyRelations: number = 0;
+    const readApart: Array<RelationReadApart> = [];
+
+    for (const propertyName of Object.keys(relations)) {
+      const value: unknown = relations[propertyName];
+
+      // What TypeORM joins (buildRelations): true, or the relations under it.
+      if (!(value === true || typeof value === "object")) {
+        continue;
+      }
+
+      const relation: RelationMetadata | undefined =
+        metadata.findRelationWithPropertyPath(propertyName);
+
+      // An embedded entity's relations, or a name TypeORM refuses itself.
+      if (!relation) {
+        return null;
+      }
+
+      if (!(relation.isManyToMany || relation.isOneToMany)) {
+        continue;
+      }
+
+      toManyRelations++;
+
+      if (
+        relation.propertyName === propertyName &&
+        PagedFind.canReadApart(relation)
+      ) {
+        readApart.push({
+          relation: relation,
+          relations: value,
+          selection:
+            select === undefined
+              ? undefined
+              : (select as Record<string, unknown>)[propertyName],
+        });
+      }
+    }
+
+    if (toManyRelations < 2 || readApart.length === 0) {
+      return null;
+    }
+
+    // One record by its primary key, with a few lists: one statement.
+    if (
+      toManyRelations <= PagedFind.MOST_LISTS_JOINED_FOR_ONE_RECORD &&
+      !options.skip &&
+      PagedFind.namesOneRecordByPrimaryKey(metadata, options)
+    ) {
+      return null;
+    }
+
+    if (
+      !PagedFind.filtersAndOrdersThroughToOneOnly(repository, options, adjust)
+    ) {
+      return null;
+    }
+
+    const recordRelations: Record<string, unknown> = { ...relations };
+    const recordSelect: Record<string, unknown> | undefined =
+      select === undefined
+        ? undefined
+        : { ...(select as Record<string, unknown>) };
+
+    for (const apart of readApart) {
+      delete recordRelations[apart.relation.propertyName];
+
+      if (recordSelect) {
+        delete recordSelect[apart.relation.propertyName];
+      }
+    }
+
+    const recordOptions: FindManyOptions<TEntity> = {
+      ...options,
+      relations: recordRelations as NonNullable<
+        FindManyOptions<TEntity>["relations"]
+      >,
+    };
+
+    if (recordSelect) {
+      recordOptions.select = recordSelect as NonNullable<
+        FindManyOptions<TEntity>["select"]
+      >;
+    }
+
+    /*
+     * Ordered by the primary key last, as TypeORM's page of a read that
+     * joins to many is (and its id page): the records' own read may now be
+     * one query, which would otherwise break the order's ties as Postgres
+     * pleases, and page them differently.
+     */
+    const order: Record<string, unknown> = PagedFind.isPlainObject(
+      options.order,
+    )
+      ? options.order
+      : {};
+
+    if (order[primaryColumn.propertyName] === undefined) {
+      recordOptions.order = {
+        ...order,
+        [primaryColumn.propertyName]: "ASC",
+      } as NonNullable<FindManyOptions<TEntity>["order"]>;
+    }
+
+    return {
+      recordOptions: recordOptions,
+      relations: readApart,
+      withDeleted: options.withDeleted,
+      loadEagerRelations: options.loadEagerRelations,
+    };
+  }
+
+  /*
+   * Whether a to-many relation can be read apart: the owning side of a
+   * many-to-many relation (every relation of many OneUptime has), not lazy
+   * and not in an embedded entity, whose join table holds one column for
+   * its record's single primary key and one for the related record's.
+   */
+  public static canReadApart(relation: RelationMetadata): boolean {
+    if (
+      !relation.isManyToManyOwner ||
+      relation.isLazy ||
+      relation.embeddedMetadata ||
+      !relation.junctionEntityMetadata
+    ) {
+      return false;
+    }
+
+    if (
+      relation.joinColumns.length !== 1 ||
+      relation.inverseJoinColumns.length !== 1 ||
+      relation.entityMetadata.primaryColumns.length !== 1 ||
+      relation.inverseEntityMetadata.primaryColumns.length !== 1
+    ) {
+      return false;
+    }
+
+    return Boolean(
+      relation.joinColumns[0]!.referencedColumn?.isPrimary &&
+        relation.inverseJoinColumns[0]!.referencedColumn?.isPrimary,
+    );
+  }
+
+  /*
+   * Whether the read's filter and order join only to-one relations: built
+   * as its id page is - its filter, its order and its adjuster, the primary
+   * key alone selected - its joins are the ones they name.
+   */
+  public static filtersAndOrdersThroughToOneOnly<TEntity extends ObjectLiteral>(
+    repository: Repository<TEntity>,
+    options: FindManyOptions<TEntity>,
+    adjust?: FindBuilderAdjuster | null | undefined,
+  ): boolean {
+    const primaryColumn: EntityMetadata["primaryColumns"][number] | null =
+      PagedFind.getSinglePrimaryColumn(repository.metadata);
+
+    if (!primaryColumn) {
+      return false;
+    }
+
+    const filterOptions: FindManyOptions<TEntity> = {
+      select: {
+        [primaryColumn.propertyName]: true,
+      } as NonNullable<FindManyOptions<TEntity>["select"]>,
+      loadEagerRelations: false,
+    };
+
+    if (options.where !== undefined) {
+      filterOptions.where = options.where;
+    }
+
+    if (options.order !== undefined) {
+      filterOptions.order = options.order;
+    }
+
+    if (options.withDeleted !== undefined) {
+      filterOptions.withDeleted = options.withDeleted;
+    }
+
+    return PagedFind.createQueryBuilder(
+      repository,
+      filterOptions,
+      adjust,
+    ).expressionMap.joinAttributes.every((join: JoinAttribute): boolean => {
+      return PagedFind.isOneRowPerRecordJoin(join);
+    });
+  }
+
+  /*
+   * Gives each record the lists read apart (see the top of this file): a
+   * list none of the records has an entry in is empty for each, with no
+   * read; every other list is read for all the records at once.
+   */
+  public static async readToManyApart<TEntity extends ObjectLiteral>(
+    repository: Repository<TEntity>,
+    records: Array<TEntity>,
+    readApart: ToManyReadApart<TEntity>,
+    adjust?: FindBuilderAdjuster | null | undefined,
+  ): Promise<void> {
+    if (records.length === 0) {
+      return;
+    }
+
+    const primaryColumn: EntityMetadata["primaryColumns"][number] =
+      PagedFind.getSinglePrimaryColumn(repository.metadata)!;
+    const ids: Array<unknown> = [];
+    const seen: Set<unknown> = new Set<unknown>();
+
+    for (const record of records) {
+      const id: unknown = primaryColumn.getEntityValue(record);
+
+      if (id === undefined || id === null || seen.has(id)) {
+        continue;
+      }
+
+      seen.add(id);
+      ids.push(id);
+    }
+
+    const linked: Set<number> =
+      ids.length > 0
+        ? await PagedFind.readLinkedRelations(
+            repository,
+            readApart.relations.map(
+              (apart: RelationReadApart): RelationMetadata => {
+                return apart.relation;
+              },
+            ),
+            ids,
+          )
+        : new Set<number>();
+
+    for (let index: number = 0; index < readApart.relations.length; index++) {
+      const apart: RelationReadApart = readApart.relations[index]!;
+      const lists: Map<unknown, unknown> = linked.has(index)
+        ? await PagedFind.readRelation(
+            repository,
+            apart,
+            ids,
+            readApart,
+            adjust,
+          )
+        : new Map<unknown, unknown>();
+
+      for (const record of records) {
+        const list: unknown = lists.get(primaryColumn.getEntityValue(record));
+
+        // A join that finds no row gives a to-many relation an empty list.
+        apart.relation.setEntityValue(record, list === undefined ? [] : list);
+      }
+    }
+  }
+
+  /*
+   * Which of the relations - by their place in the list - have an entry for
+   * any of the records, in one statement: a probe of each relation's join
+   * table by the records' ids, which stops at the first entry it finds. An
+   * entry whose related record is deleted still counts here; the read of
+   * the list leaves that record out, as the join does.
+   */
+  public static async readLinkedRelations<TEntity extends ObjectLiteral>(
+    repository: Repository<TEntity>,
+    relations: Array<RelationMetadata>,
+    ids: Array<unknown>,
+  ): Promise<Set<number>> {
+    const rows: Array<Record<string, unknown>> = await PagedFind.queryAsRead(
+      repository.manager,
+      PagedFind.buildLinkedRelationsQuery(
+        repository.manager.connection.driver,
+        relations,
+      ),
+      [ids],
+    );
+    const linked: Set<number> = new Set<number>();
+
+    for (const row of rows) {
+      linked.add(Number(row["relation"]));
+    }
+
+    return linked;
+  }
+
+  /*
+   * A statement of a read's own, sent where TypeORM sends the read's
+   * builders (SelectQueryBuilder.obtainQueryRunner): to the query runner its
+   * manager is bound to - a transaction's, or the read replica's runner
+   * DatabaseService reads a lag-tolerant read through - else to one taken
+   * for it in the data source's mode for reads, and released after.
+   */
+  public static async queryAsRead(
+    manager: EntityManager,
+    sql: string,
+    parameters: Array<unknown>,
+  ): Promise<Array<Record<string, unknown>>> {
+    const queryRunner: QueryRunner =
+      manager.queryRunner ||
+      manager.connection.createQueryRunner(
+        manager.connection.defaultReplicationModeForReads(),
+      );
+
+    try {
+      return await queryRunner.query(sql, parameters);
+    } finally {
+      if (queryRunner !== manager.queryRunner) {
+        await queryRunner.release();
+      }
+    }
+  }
+
+  /*
+   * The statement readLinkedRelations sends, its one parameter ($1) the
+   * records' ids: a row for each relation, by its place in the list, whose
+   * join table has an entry for one of them.
+   */
+  public static buildLinkedRelationsQuery(
+    driver: Driver,
+    relations: Array<RelationMetadata>,
+  ): string {
+    return relations
+      .map((relation: RelationMetadata, index: number): string => {
+        const joinTable: string = PagedFind.escapeTablePath(
+          driver,
+          relation.junctionEntityMetadata!.tablePath,
+        );
+        const ownerColumn: string = driver.escape(
+          relation.joinColumns[0]!.databaseName,
+        );
+
+        return `SELECT ${index} AS ${driver.escape("relation")} WHERE EXISTS (SELECT 1 FROM ${joinTable} WHERE ${ownerColumn} = ANY($1))`;
+      })
+      .join(" UNION ALL ");
+  }
+
+  /*
+   * One relation's list for each of the records, by the record's id: the
+   * records' primary keys with that relation joined as the read joins it -
+   * TypeORM's own LEFT JOIN, the columns and the relations under it the
+   * read selects, a deleted related record left out unless the read reads
+   * deleted rows, the related records' eager relations joined if the read
+   * loads them - so a record's list is the one the read's join gives it.
+   * The ids are one parameter, however many: no page is too big for it.
+   * The read's adjuster is given the builder too, as every builder of the
+   * read is.
+   */
+  public static async readRelation<TEntity extends ObjectLiteral>(
+    repository: Repository<TEntity>,
+    apart: RelationReadApart,
+    ids: Array<unknown>,
+    readApart: Pick<
+      ToManyReadApart<TEntity>,
+      "withDeleted" | "loadEagerRelations"
+    >,
+    adjust?: FindBuilderAdjuster | null | undefined,
+  ): Promise<Map<unknown, unknown>> {
+    const primaryColumn: EntityMetadata["primaryColumns"][number] =
+      PagedFind.getSinglePrimaryColumn(repository.metadata)!;
+    const propertyName: string = apart.relation.propertyName;
+    const select: Record<string, unknown> = {
+      [primaryColumn.propertyName]: true,
+    };
+
+    if (apart.selection !== undefined) {
+      select[propertyName] = apart.selection;
+    }
+
+    const options: FindManyOptions<TEntity> = {
+      where: {
+        [primaryColumn.propertyName]: Any(ids),
+      } as NonNullable<FindManyOptions<TEntity>["where"]>,
+      select: select as NonNullable<FindManyOptions<TEntity>["select"]>,
+      relations: {
+        [propertyName]: apart.relations,
+      } as NonNullable<FindManyOptions<TEntity>["relations"]>,
+    };
+
+    if (readApart.withDeleted !== undefined) {
+      options.withDeleted = readApart.withDeleted;
+    }
+
+    if (readApart.loadEagerRelations !== undefined) {
+      options.loadEagerRelations = readApart.loadEagerRelations;
+    }
+
+    const owners: Array<TEntity> = await PagedFind.createQueryBuilder(
+      repository,
+      options,
+      adjust,
+    ).getMany();
+    const lists: Map<unknown, unknown> = new Map<unknown, unknown>();
+
+    for (const owner of owners) {
+      lists.set(
+        primaryColumn.getEntityValue(owner),
+        apart.relation.getEntityValue(owner),
+      );
+    }
+
+    return lists;
+  }
+
+  // A table's path, escaped as TypeORM escapes it (QueryBuilder.getTableName).
+  public static escapeTablePath(driver: Driver, tablePath: string): string {
+    return tablePath
+      .split(".")
+      .map((part: string): string => {
+        return part === "" ? part : driver.escape(part);
+      })
+      .join(".");
   }
 
   public static createQueryBuilder<TEntity extends ObjectLiteral>(
@@ -555,5 +1119,38 @@ export default class PagedFind {
     }
 
     return false;
+  }
+
+  // Whether the read sets no option but those the id page reads.
+  private static setsOnlyIdPageOptions<TEntity extends ObjectLiteral>(
+    options: FindManyOptions<TEntity>,
+  ): boolean {
+    return Object.keys(options || {}).every((name: string): boolean => {
+      return (
+        (options as Record<string, unknown>)[name] === undefined ||
+        PagedFind.ID_PAGE_OPTIONS.has(name)
+      );
+    });
+  }
+
+  // The table's primary key, if it is one column, not in an embedded entity.
+  private static getSinglePrimaryColumn(
+    metadata: EntityMetadata,
+  ): EntityMetadata["primaryColumns"][number] | null {
+    if (metadata.primaryColumns.length !== 1) {
+      return null;
+    }
+
+    const primaryColumn: EntityMetadata["primaryColumns"][number] =
+      metadata.primaryColumns[0]!;
+
+    return primaryColumn.embeddedMetadata ? null : primaryColumn;
+  }
+
+  // An object of names (find options' select and relations), not a list.
+  private static isPlainObject(
+    value: unknown,
+  ): value is Record<string, unknown> {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
   }
 }

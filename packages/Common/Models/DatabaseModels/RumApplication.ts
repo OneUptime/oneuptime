@@ -161,7 +161,6 @@ export default class RumApplication extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -433,6 +432,7 @@ export default class RumApplication extends BaseModel {
    * data.
    */
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     title: "OTel Collector Status",
@@ -488,6 +488,7 @@ export default class RumApplication extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -528,6 +529,7 @@ export default class RumApplication extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Traces Last Received At",
@@ -555,6 +557,7 @@ export default class RumApplication extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Logs Last Received At",
@@ -581,6 +584,7 @@ export default class RumApplication extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Metrics Last Received At",
@@ -2062,6 +2066,7 @@ export default class RumApplication extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Session Replay Last Chunk Received At",
@@ -2137,8 +2142,7 @@ export default class RumApplication extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -2277,8 +2281,7 @@ export default class RumApplication extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "archivedByUserId" })

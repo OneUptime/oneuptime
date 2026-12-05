@@ -1,6 +1,6 @@
 # Værter
 
-Tilføj en Linux-, Windows- eller macOS-maskine til OneUptime med én kommando. Kommandoen installerer OpenTelemetry Collector på værten, og OneUptime sender collectoren dens konfiguration og holder den opdateret: Der er ingen `config.yaml` at skrive, kopiere til hver vært eller holde i takt. For at ændre, hvad dine værter indsamler, redigerer du en collector-konfiguration én gang, og hver vært, den gælder for, får ændringen inden for et minut.
+Tilføj en Linux-, Windows- eller macOS-maskine til OneUptime med én kommando. Kommandoen installerer OpenTelemetry Collector på værten, og OneUptime sender collectoren dens konfiguration og holder den opdateret: Der er ingen `config.yaml` at skrive, kopiere til hver vært eller holde i takt. For at ændre, hvad dine værter indsamler, redigerer du en collector-konfiguration én gang, og hver vært, den gælder for, får ændringen inden for to minutter.
 
 :::cards
 - [Tilføj en vært](#tilføj-en-vært): Én kommando på Linux, Windows eller macOS.
@@ -17,13 +17,13 @@ Kommandoen installerer to programmer fra OpenTelemetry Collectors udgivelser, hv
 ```mermaid title="Én kommando, derefter holder OneUptime værten konfigureret"
 flowchart TB
     command["Installationskommandoen<br/>på værten"] --> supervisor["opampsupervisor"]
-    supervisor -->|"beder om sin konfiguration<br/>hvert 30. sekund"| oneuptime["OneUptime"]
+    supervisor -->|"beder om sin konfiguration<br/>hvert 2. minut"| oneuptime["OneUptime"]
     oneuptime -->|"den konfiguration,<br/>værten kører"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"OTLP over HTTPS"| oneuptime
 ```
 
-Supervisoren beder OneUptime om værtens konfiguration cirka hvert 30. sekund med din indtagelsesnøgle og rapporterer, hvilken konfiguration værten kører, og om den startede. Værten registreres under **Værter**, når supervisoren første gang forbinder, med maskinens navn, og dens sider fyldes ud, efterhånden som dens metrikker og logs ankommer.
+Supervisoren beder OneUptime om værtens konfiguration cirka hvert 2. minut med din indtagelsesnøgle og rapporterer, hvilken konfiguration værten kører, og om den startede. Værten registreres under **Værter**, når supervisoren første gang forbinder, med maskinens navn, og dens sider fyldes ud, efterhånden som dens metrikker og logs ankommer.
 
 Hver vært kører én konfiguration, valgt i denne rækkefølge:
 
@@ -76,7 +76,7 @@ Hver OneUptime leverer sine egne installationsprogrammer, så en selvhostet OneU
 
 ### Vent på værten
 
-Dialogens sidste trin viser, når værten forbinder, med et link til den. På listen vises den som **Starter**, indtil dens første metrikker ankommer, normalt inden for et minut, og derefter med sin tilstand, **Sund**, når intet på den bør ses på, og sin collector **Kører**. Værtens side **Topologi** tegner på ét kort, hvad der kører på den, hvad der kalder den, og hvad den kalder: se [Topologi](/docs/telemetry/topology#åbn-en-ressources-eget-kort).
+Dialogens sidste trin følger værten: det viser, når værten forbinder, og når dens første data ankommer, normalt inden for et minut, med et link til værten. Hvis værtens collector melder om et problem, for eksempel en konfiguration, der ikke startede, siger trinnet, hvad det er, med et link til værtens side **Collector**. Hvis værten ikke har forbundet eller sendt data efter et par minutter, siger trinnet, hvad du skal tjekke, med kommandoen, der læser collectorens log på værten. På listen vises den som **Starter**, indtil dens første metrikker ankommer, og derefter med sin tilstand, **Sund**, når intet på den bør ses på, og sin collector **Kører**. Værtens side **Topologi** tegner på ét kort, hvad der kører på den, hvad der kalder den, og hvad den kalder: se [Topologi](/docs/telemetry/topology#åbn-en-ressources-eget-kort).
 :::
 
 ## Hvad der tæller som en vært
@@ -144,10 +144,12 @@ Vælg **Rediger konfiguration** på konfigurationens side, ændr YAML-koden, og 
 
 ### Se den nå værterne
 
-Hver gemt ændring er en ny version, og de værter, den gælder for, får den inden for et minut. Konfigurationens fane **Værter** viser hver vært, dens collectors tilstand og den version, den kører.
+Hver gemt ændring er en ny version, og de værter, den gælder for, får den inden for to minutter. Konfigurationens fane **Værter** viser hver vært, dens collectors tilstand og den version, den kører.
 :::
 
 En vært kører den første konfiguration på listen, der gælder for den: Træk rækkerne under **Collector-konfigurationer** for at ændre rækkefølgen. Sæt de smalleste konfigurationer først, f.eks. en til webservere med `env:production`, og brede, f.eks. en til alle Linux-værter, efter dem. Hver række viser, hvor mange værter der kører konfigurationen, og på hvor mange den fejlede. Kortet **OneUptime-standarder** under listen viser, hvad en vært kører, når ingen konfiguration gælder, og hvor mange værter der kører det. For at ændre det for et system skal du vælge **Vis konfiguration** ved dets standard og derefter **Opret en konfiguration ud fra den**.
+
+OneUptimes standard for Windows læser kun de hændelser fra hændelsesloggen Security, som [Sikkerhedsbegivenheder](/docs/telemetry/security-events) læser: logins, startede processer, ændringer af konti, grupper, tjenester, planlagte opgaver og overvågningspolitikken, og ryddet log. Netværks- og tjenestelogins, logoffs og Kerberos-billetter, som er det meste af en domænecontrollers eller en filservers log, bliver på værten. For at sende hele loggen skal du oprette en konfiguration ud fra Windows-standarden og i dens modtager `windows_event_log/security` sætte `channel: Security` i stedet for `query`: modtageren tager det ene eller det andet, ikke begge.
 
 ### Versioner og gendannelse
 
@@ -218,6 +220,7 @@ Kør kommandoen igen for at ændre nogen af disse eller for at skifte til en nye
 | `--version VERSION` | `-Version VERSION` | Den collector-udgivelse, der installeres, som standard 0.165.0. |
 | `--download-url URL` | `-DownloadUrl URL` | Henter udgivelserne fra et spejl med samme mappestruktur som GitHubs. |
 | `--proxy URL` | `-Proxy URL` | Sender overførslerne og al collectorens trafik gennem en HTTP-proxy. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | Hvor meget hukommelse collectoren højst må bruge, i MiB: 1024 som standard, mindst 512, eller 0 for ingen grænse. På Linux genstartes collectoren, hvis den bruger mere. |
 | `--replace-existing` | `-ReplaceExisting` | Stopper og deaktiverer en manuelt installeret collector. |
 | `--uninstall` | `-Uninstall` | Fjerner collectoren og alt, hvad kommandoen installerede. |
 
@@ -252,6 +255,10 @@ HTTP `404`: Adressen, hvor collectoren beder om sin konfiguration, din OneUptime
 
 :::details Værten dukker ikke op
 Tjek, at værten kan nå din OneUptime-URL over HTTPS, og læs derefter collectorens log med kommandoen til dens system under [Tjek en værts collector](#tjek-en-værts-collector).
+:::
+
+:::details Værten forbinder, men der kommer ingen data
+Collectoren forbinder på din OneUptime-URL efterfulgt af `/telemetry/opamp/v1`, men sender sine data til din OneUptime-URL efterfulgt af `/otlp`. Hvis en proxy, firewall eller load balancer står mellem værten og OneUptime, skal den også slippe `/otlp` igennem. Collectorens log siger, hvad den ikke kunne sende: se [Tjek en værts collector](#tjek-en-værts-collector).
 :::
 
 :::details Værten siger, at dens konfiguration mislykkedes

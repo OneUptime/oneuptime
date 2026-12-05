@@ -12,14 +12,14 @@ La blocklist del tuo progetto può essere applicata nelle ACL web di AWS WAF che
 
 ```mermaid title="Da un blocco ad AWS WAF"
 flowchart TB
-    Block["Un blocco nella blocklist"] --> Pass["Il passaggio di OneUptime,<br/>ogni minuto"]
+    Block["Un blocco nella blocklist"] --> Pass["Il passaggio di OneUptime,<br/>quando un blocco cambia"]
     Pass --> Sets["I set IP di OneUptime<br/>nella regione dell'ACL web"]
     Sets --> Rule["La regola di OneUptime<br/>nell'ACL web"]
     Rule --> Requests["Le richieste<br/>dall'indirizzo<br/>vengono bloccate"]
     Pass -->|rilegge i set| Enforced["Applicato su:<br/>AWS WAF (prod-alb)"]
 ```
 
-OneUptime mantiene i propri set IP in ogni regione in cui si trova un'ACL web scelta, e in ogni ACL web una regola che blocca gli indirizzi che contengono. Ogni minuto scrive una volta ogni set con ciò che contiene la blocklist, poi rilegge i set. Nella pagina **Blocklist**, la colonna **Applicato su** di un blocco nomina AWS WAF (prod-alb) solo quando AWS WAF contiene il blocco e la regola dell'ACL web blocca il suo set; fino ad allora il blocco non è applicato.
+OneUptime mantiene i propri set IP in ogni regione in cui si trova un'ACL web scelta, e in ogni ACL web una regola che blocca gli indirizzi che contengono. Entro un minuto dalla creazione, dalla revoca o dalla modifica di un blocco, OneUptime scrive una volta ogni set con ciò che contiene la blocklist, poi rilegge i set. Li rilegge inoltre ogni pochi minuti, così un blocco tolto da un set in AWS vi viene rimesso. Nella pagina **Blocklist**, la colonna **Applicato su** di un blocco nomina AWS WAF (prod-alb) solo quando AWS WAF contiene il blocco e la regola dell'ACL web blocca il suo set; fino ad allora il blocco non è applicato.
 
 ## Prima di iniziare
 

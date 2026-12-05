@@ -52,7 +52,7 @@ flowchart TB
 | `global-runner` | `oneuptime/runner` | The bundled global Runner, which runs runbooks' JavaScript steps and OneUptime AI's code fixes for every project. |
 | `postgres` | `postgres:15` | Configuration and state: monitors, incidents, users. Stored in the `postgres` volume. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetry: logs, metrics, traces and exceptions. Stored in the `clickhouse` volume. |
-| `valkey` | `valkey/valkey:9.1-alpine` | Cache and queues. It keeps nothing on disk. |
+| `valkey` | `valkey/valkey:9.1-alpine` | Cache and queues. It keeps nothing on disk unless you set `VALKEY_APPEND_ONLY=yes`, which keeps queued jobs and accepted telemetry in the `valkey` volume across a restart. |
 
 > [!NOTE]
 > The `valkey` service runs [Valkey](https://valkey.io), the BSD-licensed fork of Redis 7.2, configured through the `VALKEY_*` settings in `config.env`. Any Redis-protocol server works — point `VALKEY_HOST` at a managed Redis if you prefer. These settings were named `REDIS_*` until 13.0.0; the old names are still read, the container still answers to the hostname `redis`, and `npm run update` will not rewrite them, so an older `config.env` needs no edits.
@@ -491,31 +491,51 @@ MQTT_INGEST_ENABLED=false
 | Setting | What it does |
 | --- | --- |
 | `SERVER_PRODUCTS=monitoring-and-status-pages` | Every project offers Monitors, Incidents, On-Call, Status Pages and Scheduled Maintenance. |
-| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime keeps none of the logs, metrics, traces or profiles it is sent. Logs, Metrics, Traces, Profiles and Exceptions show as off. |
+| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime keeps none of the logs, metrics, traces or profiles it is sent. The SNMP traps probes forward are not kept as logs either, but still raise incidents and alerts through the monitors that watch for them. Logs, Metrics, Traces, Profiles and Exceptions show as off. |
 | `GLOBAL_RUNNER_REPLICAS=0` | The `global-runner` service does not start. Only runbooks and OneUptime AI's code fixes use it. |
 | `MQTT_INGEST_ENABLED=false` | The MQTT listeners that IoT devices send to are turned off. |
 
 Six services still run: `ingress`, `app`, `probe-1`, `postgres`, `clickhouse` and `valkey`. ClickHouse stays, because monitors keep their results and logs in it. On Kubernetes, set `products.onThisServer: monitoring-and-status-pages`, `telemetry.disableIngestion: true` and `globalRunner.enabled: false` in the Helm values.
 
-**What it needs.** Measured on release 15.0.0 with Docker Compose, each service held to the same 4 CPU cores, as on a 4-core server. Memory is what `docker stats` reports, the mean of five readings 30 seconds apart:
+**What it needs.** Measured on release 18.3.0 with Docker Compose, each service held to the same 4 CPU cores, as on a 4-core server. Memory is what `docker stats` reports, the mean of five readings 30 seconds apart:
 
 | Service | At rest | With 100 monitors |
 | --- | --- | --- |
-| `ingress` | 304 MiB | 302 MiB |
-| `app` | 782 MiB | 849 MiB |
-| `probe-1` | 286 MiB | 231 MiB |
-| `postgres` | 228 MiB | 269 MiB |
-| `clickhouse` | 661 MiB | 818 MiB |
-| `valkey` | 13 MiB | 17 MiB |
-| Total | 2,274 MiB | 2,486 MiB |
+| `ingress` | 397 MiB | 389 MiB |
+| `app` | 623 MiB | 659 MiB |
+| `probe-1` | 196 MiB | 173 MiB |
+| `postgres` | 186 MiB | 198 MiB |
+| `clickhouse` | 550 MiB | 574 MiB |
+| `valkey` | 12 MiB | 13 MiB |
+| Total | 1,964 MiB | 2,006 MiB |
 
-At rest is 10 minutes after OneUptime is up, with no monitors. With 100 monitors is 30 minutes after adding 100 Website monitors that check every minute and a public status page that shows them. While OneUptime starts, the services use more for a minute or two: up to 3,584 MiB together. At rest, none of them used more than a tenth of a CPU core.
+At rest is 10 minutes after OneUptime is up, with no monitors. With 100 monitors is 30 minutes after adding 100 Website monitors that check every minute and a public status page that shows them. While OneUptime starts, the services use more for a minute or two: up to 3,639 MiB together. At rest, none of them used more than a tenth of a CPU core.
 
-After those 30 minutes, PostgreSQL's data took 163 MiB and ClickHouse's 452 MiB, nearly all of it ClickHouse's own logs: the monitors' checks took under 2 MiB.
+After those 30 minutes, PostgreSQL's data took 189 MiB and ClickHouse's 322 MiB, nearly all of it ClickHouse's own logs: the monitors' checks took under 2 MiB.
 
-So this profile runs on a server with 4 CPU cores and 6 GB of memory, with room for the system, Docker and an update. nginx in `ingress` starts one worker per core, so on a server with more cores it uses more: about 510 MiB on 32 cores.
+So this profile runs on a server with 4 CPU cores and 6 GB of memory, with room for the system, Docker and an update. nginx in `ingress` starts one worker per core, so on a server with more cores it uses more: about 655 MiB on 32 cores.
 
-With its default settings, one probe checks up to 50 monitors at once: 5 workers (`GLOBAL_PROBE_1_MONITORING_WORKERS`) of 10 monitors each (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`). It asks for more as soon as it has room, so it is not limited to 50 monitors a minute: measured with 252 Website, API and Port monitors that check every minute, it checked each of them every minute. The probe of release 15.0.0 asked only once a minute, so it checked at most 50 monitors a minute: for the 100 monitors to be checked every minute, the measurement above set `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20` in `config.env`. A probe that falls behind says so on OneUptime Health in the Admin Dashboard: raise either setting in `config.env` so it checks more at once.
+With its default settings, one probe checks up to 50 monitors at once: 5 workers (`GLOBAL_PROBE_1_MONITORING_WORKERS`) of 10 monitors each (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`). It asks for more as soon as it has room, so it is not limited to 50 monitors a minute: measured with 252 Website, API and Port monitors that check every minute, it checked each of them every minute. The measurement above kept these defaults: the probe checked each of the 100 monitors every minute. A probe that falls behind says so on OneUptime Health in the Admin Dashboard: raise either setting in `config.env` so it checks more at once.
+
+## Memory limits
+
+On a server where Docker has less than 16 GB of memory, `npm start` gives each service a memory limit of its own and writes it into `config.env`. A busy moment then makes one service work within its own limit, instead of running the whole server out of memory. With PostgreSQL's shared buffers, the limits come to about four fifths of the memory, and `npm start` prints what it set.
+
+| Setting | What it limits | Share of the memory | At least |
+| --- | --- | --- | --- |
+| `APP_NODE_MAX_HEAP_MB` | The Node.js heap of `app`, in MB | 1/4 | 1536 MB |
+| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, in bytes | 1/3 | 1024 MB |
+| `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
+| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | The Node.js heap of `probe-1`, in MB | 1/16 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | All of `probe-1`: its Node.js process and its synthetic checks' browsers | — | 2048 MB |
+| `INGRESS_NODE_MAX_HEAP_MB` | The Node.js heap of `ingress`, in MB | 1/20 | 384 MB |
+| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | The Node.js heap of `global-runner`, in MB | 1/20 | 384 MB |
+
+`GLOBAL_PROBE_1_MEMORY_LIMIT` is 2048 MB on every server it is set on: room for the probe and one synthetic check of up to 1.5 GiB, so `probe-1` runs its synthetic checks one at a time, and its log says so when it starts. It is not part of the four fifths, as a check's browser, usually 600 to 900 MiB, takes its memory only while the check runs. While `config.env` sets `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` or `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`, `npm start` gives `probe-1` no limit, and says so at every start: a `config.env` from release 18.3.0 or earlier sets them to `4` and `1610612736`, four checks at once of up to 1.5 GiB each, which 2048 MB cannot hold. Empty both to have the limit set.
+
+`npm start` fills only a setting that is empty or missing: a value you set stays, and a setting you empty is sized again at the next start. With 16 GB or more it sets none, and each service keeps its own default. It sets none with the low-RAM overlay either, which limits every container itself. An install from before these settings has `VALKEY_MAX_MEMORY=2gb` in `config.env`, which `npm start` keeps: when it says the limits come to too much of the memory, empty that setting.
+
+A Node.js service that needs more than its limit stops with `JavaScript heap out of memory` in its logs and restarts. If it keeps restarting, `npm run doctor` names the setting to raise. ClickHouse refuses a query that would take more than its limit, and a full Valkey refuses writes, which the senders of telemetry retry. The `worker` and `telemetry-writer` services of the scale overlay, and `probe-2`, take `WORKER_NODE_MAX_HEAP_MB`, `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` and `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, which `npm start` leaves to you.
 
 ## Low-RAM and scale profiles
 
@@ -528,6 +548,8 @@ Layer `docker-compose.low-ram.yml` to cap container memory, tune PostgreSQL (`sh
 ```bash
 COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 ```
+
+The overlay holds `ingress` to 512 MiB, and nginx in it to two workers instead of one per core, so it needs no more memory on a server with more cores. For another number, set `NGINX_WORKER_PROCESSES` in `config.env` and run the command above again: each worker takes about 7 MiB, and with four, `ingress` used 359 MiB on release 18.3.0.
 
 ### Scale overlay and opt-in profiles (16+ GB servers)
 
@@ -544,6 +566,8 @@ sh ./Scripts/Install/WithConfig.sh docker compose \
 | `worker` | Dedicated BullMQ queue workers (`WORKER_REPLICAS`, default `2`). | Set `DISABLE_QUEUE_WORKERS=true` so `app` only serves API/UI/ingest. |
 | `telemetry-writer` | Fixed-size ClickHouse fan-in writer tier (`TELEMETRY_WRITER_REPLICAS`, default `2`). | Set `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`. |
 | `pgbouncer` | PgBouncer transaction connection pooler on internal port `6432`. | Set `DATABASE_HOST=pgbouncer` and `DATABASE_PORT=6432`. |
+
+The `worker` containers start only the queue workers (`APP_ROLE=worker`), and the `telemetry-writer` containers only the telemetry endpoints (`APP_ROLE=telemetry-writer`): neither serves the API, the UI or the docs, nor listens for OTLP over gRPC or MQTT. To have one start the API, UI and docs as well, set `WORKER_APP_ROLE=all` or `TELEMETRY_WRITER_APP_ROLE=all` in `config.env`.
 
 You can also fine-tune datastore limits directly in `config.env` via `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE`, and `VALKEY_MAX_MEMORY`.
 

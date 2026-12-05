@@ -32,7 +32,7 @@ flowchart LR
 | Workload | Type | Hva den gjør | På som standard |
 | --- | --- | --- | --- |
 | Cluster-collector | Deployment | Clustermålinger, Kubernetes-hendelser og de fullstendige spesifikasjonene for pods, noder og workloads, fra Kubernetes-API-et. | Ja |
-| Node-collector | DaemonSet | Pod-logger fra `/var/log/pods`, kubelet- og cAdvisor-målinger og nodens operativsystemmålinger. | Ja |
+| Node-collector | DaemonSet | Pod-logger fra `/var/log/pods`, kubelet-målinger og, når du slår dem på, cAdvisor-målinger og nodens operativsystemmålinger. | Ja |
 | eBPF-instrumentering (OBI) | DaemonSet | HTTP-, gRPC-, SQL- og Redis-spor og forespørselsmålinger fra hver pod, og tjenestekartet. | Nei |
 | Kubernetes AI-agent | Deployment | Lar OneUptime AI kjøre skrivebeskyttet `kubectl` mens den undersøker en hendelse eller et varsel på dette clusteret. | Nei |
 | Kostnadsmotor og poller | Deployments | Hva hvert namespace og hver workload koster: OpenCost, den lille Prometheus-en den trenger, og kostnadsagenten som sender det de regner ut. | Ja, unntatt med presetene `gke-autopilot` og `eks-fargate` |
@@ -93,11 +93,11 @@ Noen Kubernetes-plattformer lar ikke en workload montere et `hostPath`-volum ell
 
 | Preset | Brukes til | Pod-logger | På hver node |
 | --- | --- | --- | --- |
-| `standard` (standard) | Selvadministrert, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Node-collectoren leser `/var/log/pods` | Kubelet-, cAdvisor- og operativsystemmålinger |
-| `gke-autopilot` | **GKE Autopilot** | Logg-taileren leser dem gjennom Kubernetes-API-et | Kubelet- og cAdvisor-målinger, uten `hostPath` |
+| `standard` (standard) | Selvadministrert, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Node-collectoren leser `/var/log/pods` | Kubelet-målinger, og cAdvisor- og operativsystemmålinger når de er slått på |
+| `gke-autopilot` | **GKE Autopilot** | Logg-taileren leser dem gjennom Kubernetes-API-et | Kubelet-målinger, og cAdvisor-målinger når de er slått på, uten `hostPath` |
 | `eks-fargate` | **EKS Fargate** | Logg-taileren leser dem gjennom Kubernetes-API-et | Ingenting: Fargate kjører ingen DaemonSets |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | Node-collectoren leser `/var/log/pods` | Kubelet-, cAdvisor- og operativsystemmålinger |
-| `openshift-restricted` | **OpenShift**, hvis en administrator ikke vil legge til en SCC | Logg-taileren leser dem gjennom Kubernetes-API-et | Kubelet- og cAdvisor-målinger, uten `hostPath` |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | Node-collectoren leser `/var/log/pods` | Kubelet-målinger, og cAdvisor- og operativsystemmålinger når de er slått på |
+| `openshift-restricted` | **OpenShift**, hvis en administrator ikke vil legge til en SCC | Logg-taileren leser dem gjennom Kubernetes-API-et | Kubelet-målinger, og cAdvisor-målinger når de er slått på, uten `hostPath` |
 
 Er du usikker, lar du `preset` stå tom for å få `standard`. Hvis installasjonen feiler med en Pod Security-feil som nevner `hostPath`, installerer du på nytt med `gke-autopilot`, eller `eks-fargate` på EKS Fargate.
 
@@ -213,15 +213,15 @@ Logg-taileren kjører da ved siden av node-collectorene, bare for podene på Win
 
 ## Applikasjonsspor med eBPF
 
-Chartet kjører [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) på hver node. OBI laster eBPF-programmer inn i Linux-kjernen og følger med på nettverkstrafikken til hver pod, så det kan gjenskape HTTP- og HTTPS-, gRPC- og SQL- og Redis-kall uten noen endring i appene dine: ingen SDK, ingen sidecar. Det sender dem til OneUptime som spor og forespørselsmålinger.
+Med `--set ebpf.enabled=true` (eller `--set profile=full`) kjører chartet [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) på hver node. OBI laster eBPF-programmer inn i Linux-kjernen og følger med på nettverkstrafikken til hver pod, så det kan gjenskape HTTP- og HTTPS-, gRPC- og SQL- og Redis-kall uten noen endring i appene dine: ingen SDK, ingen sidecar. Det sender dem til OneUptime som spor og forespørselsmålinger.
 
 Tjenestene dine vises under **Produkter → Spor** og på tjenestekartet innen et minutt eller to, med `k8s.cluster.name` satt til clusterets navn, så du kan filtrere etter cluster.
 
-### Når du skal slå av eBPF
+### Slå på eBPF
 
-eBPF er slått på som standard. Slå det av med `--set ebpf.enabled=false` når:
+eBPF er slått av som standard. Slå det på med `--set ebpf.enabled=true`, unntatt når:
 
-- Clusteret er **GKE Autopilot** eller **EKS Fargate**. Presetene deres gjør det for deg: de plattformene avviser privilegerte pods, og OBI må være privilegert for å laste programmene sine.
+- Clusteret er **GKE Autopilot** eller **EKS Fargate**. Presetene deres lar eBPF være av, uansett hva `ebpf.enabled` sier: de plattformene avviser privilegerte pods, og OBI må være privilegert for å laste programmene sine.
 - Nodene kjører en kjerne som er eldre enn **Linux 5.8**, uten BTF. Debian 11, Ubuntu 20.10, Fedora 34, RHEL 9 og nyere er greit.
 - Appene dine allerede sender spor med en OpenTelemetry-SDK, og du ikke vil ha dem dobbelt.
 
@@ -356,10 +356,10 @@ Profilering krever **Linux 5.10** eller nyere og en privilegert pod med nodens p
 
 | Innstilling | Standard | Hva den legger til |
 | --- | --- | --- |
-| `hostMetrics.enabled` | på | Hver nodes operativsystemmålinger fra `/proc` og `/sys`: diskens I/O-køer, filsystemenes inoder, feil på nettverksgrensesnitt, paging og load average. Kjører i node-collectoren, uten ekstra pods. |
+| `hostMetrics.enabled` | av | Hver nodes operativsystemmålinger fra `/proc` og `/sys`: diskens I/O-køer, filsystemenes inoder, feil på nettverksgrensesnitt, paging og load average. Kjører i node-collectoren, uten ekstra pods. Ingen OneUptime-side eller monitormal leser dem, og node-collectoren monterer nodens rotfilsystem for å lese dem: slå dem på for egne diagrammer og monitorer. |
 | `kubeletstats.utilizationMetrics.enabled` | på | CPU og minne for containere og pods i prosent av request og limit, som malene Pod CPU Saturating Container Limit og Pod Memory Saturating Container Limit leser. En container uten limit (eller request) får ingen av disse seriene, og en pod bare når hver container i den har en. |
 | `kubeletstats.volumeMetrics.enabled` | på | Ledig og total plass for hver PVC (`k8s.volume.available`, `k8s.volume.capacity`), navngitt etter claimet sitt: brukt, ledig og kapasitet på sidene for Persistent Volume Claims, og det malen PVC Almost Full leser. Fra 80 % fullt vises et claim under klyngens Krever oppmerksomhet. Noen få serier per volum per pod, for volumene som har data (claims, emptyDirs, hostPaths): en pods configMap-, secret-, downwardAPI- og serviceaccount-token-volumer droppes på noden. |
-| `cadvisor.enabled` | på | CPU-struping og OOM-avslutninger fra hver kubelets `/metrics/cadvisor`: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` og `container_oom_events_total`, og ingenting annet. |
+| `cadvisor.enabled` | av | CPU-struping og OOM-avslutninger fra hver kubelets `/metrics/cadvisor`: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` og `container_oom_events_total`, og ingenting annet. Ingen OneUptime-side eller monitormal leser dem, og hver scrape får kubelet til å lage cAdvisor-målingene for alle containerne sine: slå den på for egne diagrammer og monitorer. |
 | `kubeStateMetrics.enabled` | av | Pod-faser (Pending, Terminating), pods som ikke kan planlegges, containeres venteårsaker (CrashLoopBackOff, ImagePullBackOff) og bruk av ressurskvoter, fra kube-state-metrics. `kubeStateMetrics.mode: bundled` (standarden) kjører en liten kube-state-metrics for deg; `external` leser en du allerede kjører, på `kubeStateMetrics.endpoint`. |
 | `auditLogs.enabled` | av | Kubernetes' revisjonslogg, `/var/log/kubernetes/audit.log`: hver forespørsel til API-et, fra hvem og på hva. Bare selvadministrerte clustere: administrerte (EKS, GKE, AKS, DOKS) sender den til skyleverandøren. |
 | `csi.enabled` | av | Målinger fra CSI-lagringsdrivere, fra pods med etiketten `app=csi-driver` eller `app.kubernetes.io/component=csi-driver`: tider for å koble til og fra volumer, klargjøringsfeil, IOPS. |

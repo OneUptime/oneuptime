@@ -69,6 +69,7 @@ import Team from "Common/Models/DatabaseModels/Team";
 import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import TeamPermission from "Common/Models/DatabaseModels/TeamPermission";
 import AuditLog from "Common/Models/AnalyticsModels/AuditLog";
+import { RETENTION_TTL_ROUNDED_UP_TO_DAY } from "Common/Types/AnalyticsDatabase/RetentionTtl";
 import AuditLogAction from "Common/Types/AuditLog/AuditLogAction";
 import { AUDIT_LOG_ACTION_LABELS } from "Common/Types/AuditLog/AuditLogActionLabel";
 import {
@@ -115,7 +116,8 @@ import CloudMarketplace, {
 import MonitorType, {
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import PermissionScope from "Common/Types/Database/AccessControl/PermissionScope";
 import {
   InviteTeam,
@@ -2375,11 +2377,18 @@ describe("Billing & Usage", () => {
     const count: string = between(
       service,
       "public async getUniqueTeamMemberCountInProject(",
-      "return [...new Set(memberIds)].length;",
+      "statement: PEOPLE_IN_PROJECT_STATEMENT,",
+    );
+    const people: string = between(
+      service,
+      "export const PEOPLE_IN_PROJECT_STATEMENT: string =",
+      ";",
     );
 
     // Every membership counts, an invitation not accepted yet included.
     expect(count).not.toContain("hasAcceptedInvitation");
+    expect(people).toContain('COUNT(DISTINCT "userId")');
+    expect(people).not.toContain("hasAcceptedInvitation");
     expect(
       between(
         service,
@@ -3406,6 +3415,31 @@ describe("Audit Logs", () => {
     expect(
       projectService.split("this.applyAuditLogRetentionRules(").length - 1,
     ).toBe(2);
+  });
+
+  /*
+   * #12222: a month of entries held every project's, and the table dropped
+   * a part only once all of it had expired, so a 7-day entry stayed on disk
+   * for the rest of its month plus the longest retention of that month's
+   * entries. Reads already hid it (retentionDate >= now()). The table now
+   * deletes each day's expired entries at the first midnight after.
+   */
+  it("says when an entry stops showing and when it leaves the disk, as the table's TTL deletes it", () => {
+    const auditLog: AuditLog = new AuditLog();
+
+    expect(section(page, "## How long entries are kept")).toContain(
+      "It stops showing as soon as its retention ends, and is deleted from disk at the first midnight (ClickHouse server time) after that.",
+    );
+    expect(auditLog.ttlExpression).toBe(RETENTION_TTL_ROUNDED_UP_TO_DAY);
+    expect(auditLog.tableSettings || "").not.toContain("ttl_only_drop_parts");
+    expect(RETENTION_TTL_ROUNDED_UP_TO_DAY).toBe(
+      "toStartOfDay(retentionDate) + INTERVAL 1 DAY DELETE",
+    );
+    // Reads go through the analytics service, which hides an expired entry.
+    expect(auditLog.getTableColumn("retentionDate")).toBeTruthy();
+    expect(
+      readCommonSource("Server/Services/AnalyticsDatabaseService.ts"),
+    ).toContain('return " AND retentionDate >= now()";');
   });
 
   it("says the audit log can be read through the API, by the permission that reads it", () => {

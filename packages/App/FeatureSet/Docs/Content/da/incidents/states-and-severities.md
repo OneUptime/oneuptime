@@ -146,7 +146,7 @@ Rækkefølgen håndhæves, når en tilstandsændring skrives, ikke kun når list
 
 Så når du tilføjer en tilstand, så placér den, hvor en hændelse faktisk ville passere den. At ordne den forkert ser ikke bare mærkeligt ud — det gør overgange umulige. At flytte en tilstand længere ned ændrer, hvad hændelserne i den allerede tæller som, i det øjeblik du slipper den.
 
-En episode flytter kun sine hændelser derhen, hvor de kan komme. Når en episode skifter tilstand, flyttes hver af dens hændelser kun med, hvis hændelsens egen rækkefølge tillader skiftet: En hændelse, der allerede er i den tilstand eller forbi den — løst for sig selv eller i en af dine egne tilstande efter den løste tilstand — bliver, hvor den er.
+En episode flytter kun sine hændelser derhen, hvor de kan komme. Når en episode skifter tilstand, flyttes hver af dens hændelser kun med, hvis hændelsens egen rækkefølge tillader skiftet: En hændelse, der allerede er i den tilstand eller forbi den — løst for sig selv eller i en af dine egne tilstande efter den løste tilstand — bliver, hvor den er. Hver hændelses flytning står i dens egen tidslinje og feed. I Slack og Microsoft Teams siger episodens egen tilstandsændring, hvor mange af dens hændelser der flyttede med: én besked, ikke én pr. hændelse. En hændelse med sin egen kanal får også besked om flytningen dér, som når den flytter alene. En kanal, dine hændelsesregler slår op i, og som ikke hører om episoden, får én gang besked om de hændelser, den flyttede, i én besked, der nævner dem.
 
 Ét skift går op ad listen igen: en grupperingsregels genåbning. En regel, der er sat til at genåbne nyligt løste episoder, genåbner en løst episode, når en matchende hændelse kommer inden for dens tidsvindue, og flytter episoden tilbage til din oprettelsestilstand. Det er OneUptimes eget skift — intet, du sender, kan bede om det — og det genåbner ikke episodens hændelser.
 
@@ -248,7 +248,7 @@ Hændelsens side **Tilstandstidslinje** i hændelsens sidemenu er revisionsspore
 Hver ændring har to handlinger:
 
 - **Vis årsag** — åbner en dialog **Grundårsag**, der viser den Markdown, der blev registreret med tilstandsændringen.
-- **Vis logge** — åbner en dialog, der forklarer, hvorfor statussen ændrede sig, med en visning **Hændelsestilstandslog**.
+- **Vis logge** — åbner en dialog, der forklarer, hvorfor statussen ændrede sig, med en visning **Hændelsestilstandslog**. Når ændringen er mere end 90 dage gammel, viser visningen kun resuméet af den kontrol, der ligger bag den, medmindre en selvhostet server beholder kontroller i deres helhed længere: se [Dataopbevaring](/docs/telemetry/data-retention).
 
 **Tidslinje** og **Tabel** i kortets overskrift skifter mellem tidslinjen og den tabel, siden var før: en række pr. ændring med **Begynder den**, **Slutter den** og **Varighed**, filtre, gemte visninger og massehandlinger. Dit valg gemmes i din browser, for alle statustidslinjer. Advarsler, episoder og vedligeholdelseshændelser tegner deres tilstandstidslinjer på samme måde. En monitors og en netværkslokations **Statustidslinje** åbner i stedet på den seneste måned, valgt som ethvert andet tidsinterval, med perioden før og efter et klik væk.
 
@@ -264,6 +264,8 @@ I dashboardet kan tidslinjerækker tilføjes og slettes, men ikke redigeres; en 
 Punktet i sidemenuen har et rødt mærke med en tæller, der bruger den samme forespørgsel, så mærket og listen er altid enige. Er der intet at se, siger siden det.
 
 Den praktiske konsekvens: en egen tilstand, du tilføjer over den løste tilstand, holder hændelser i denne liste — "Mitigated" er ikke "færdig" — og en, du placerer efter den, tager dem ud, ligesom den løste tilstand gør. Advarsler og episoder følger samme regel med deres egne tilstande, og tællerne i sidemenuen, påmindelserne, statussiderne og mobilappen læser den alle.
+
+**Alle projekter**, øverst på denne liste, når du hører til mere end ét projekt, åbner den for alle de projekter, du hører til, på én gang, med hver hændelses projekt ved siden af. Notifikationsklokken og **Aktive hændelser** i kommandopaletten åbner den også. Hvert projekts hændelser følger projektets egne tilstande, hver hændelse åbner i sit eget projekt, og du ser det, du kunne se i det projekt: intet fra et projekt, hvor din rolle ikke må læse hændelser, eller som kræver single sign-on, indtil du logger ind med det, og en privat hændelse kun, hvis den ejes af dig eller et af dine teams. **Ikke bekræftet** begrænser listen til de hændelser, der stadig er i deres projekts oprettelsestilstand. Det er dem, klokken tæller, og den åbner listen på dem.
 
 ## Giv statussideabonnenter besked om en tilstandsændring
 

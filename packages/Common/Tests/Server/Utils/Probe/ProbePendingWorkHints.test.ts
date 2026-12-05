@@ -2,6 +2,11 @@ import ProbePendingWorkHints, {
   PROBE_PENDING_WORK_KEY_PREFIX,
   PROBE_PENDING_WORK_TTL_SECONDS,
 } from "../../../../Server/Utils/Probe/ProbePendingWorkHints";
+import {
+  MARKED_AT_FIELD_SUFFIX,
+  MARK_PENDING_MARGIN_MS,
+  ProbePendingWork,
+} from "../../../../Server/Utils/Probe/ProbePendingWorkState";
 import ProbePendingWorkUtil, {
   PROBE_PENDING_WORK_FIELD,
   ProbePendingWorkFeature,
@@ -16,6 +21,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 const mockRedisState: {
   connected: boolean;
@@ -34,11 +40,14 @@ const mockRedisState: {
 };
 
 const fakeRedisClient: {
-  hset: (key: string, field: string, value: string) => Promise<number>;
+  hset: (key: string, ...fieldsAndValues: Array<string>) => Promise<number>;
   expire: (key: string, ttl: number) => Promise<number>;
   hgetall: (key: string) => Promise<Record<string, string>>;
 } = {
-  hset: async (key: string, field: string, value: string): Promise<number> => {
+  hset: async (
+    key: string,
+    ...fieldsAndValues: Array<string>
+  ): Promise<number> => {
     mockRedisState.hsetCalls++;
     if (mockRedisState.failNext) {
       mockRedisState.failNext = false;
@@ -46,9 +55,11 @@ const fakeRedisClient: {
     }
     const existing: Record<string, string> =
       mockRedisState.hashes.get(key) || {};
-    existing[field] = value;
+    for (let i: number = 0; i < fieldsAndValues.length; i += 2) {
+      existing[fieldsAndValues[i]!] = fieldsAndValues[i + 1]!;
+    }
     mockRedisState.hashes.set(key, existing);
-    return 1;
+    return fieldsAndValues.length / 2;
   },
   expire: async (key: string, ttl: number): Promise<number> => {
     mockRedisState.expiries.set(key, ttl);
@@ -172,5 +183,214 @@ describe("ProbePendingWorkHints", () => {
     mockRedisState.connected = true;
     mockRedisState.failNext = true;
     expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toBeNull();
+  });
+
+  test("an empty poll records when the probe's next work comes due (#12300)", async () => {
+    const pollStartedAt: Date = new Date("2026-12-03T10:00:00.000Z");
+    const nextDueAt: Date = new Date("2026-12-03T10:02:00.000Z");
+    let reads: number = 0;
+
+    await ProbePendingWorkHints.recordEmptyPoll({
+      probeId,
+      feature: ProbePendingWorkFeature.VMware,
+      pollStartedAt,
+      readNextDueAt: async (): Promise<Date | null> => {
+        reads++;
+        return nextDueAt;
+      },
+    });
+
+    expect(reads).toBe(1);
+
+    const pendingWork: ProbePendingWork | null =
+      await ProbePendingWorkHints.getPendingWorkForProbe(probeId);
+
+    expect(pendingWork).toEqual({
+      flags: { [ProbePendingWorkFeature.VMware]: false },
+      dueAtMs: { [ProbePendingWorkFeature.VMware]: nextDueAt.getTime() },
+    });
+    expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toEqual({
+      [ProbePendingWorkFeature.VMware]: false,
+    });
+  });
+
+  test("an empty poll whose due-time read fails records no due time, and never throws", async () => {
+    await ProbePendingWorkHints.recordEmptyPoll({
+      probeId,
+      feature: ProbePendingWorkFeature.NetworkDevices,
+      pollStartedAt: new Date(),
+      readNextDueAt: async (): Promise<Date | null> => {
+        throw new Error("the read failed");
+      },
+    });
+
+    expect(await ProbePendingWorkHints.getPendingWorkForProbe(probeId)).toEqual(
+      {
+        flags: { [ProbePendingWorkFeature.NetworkDevices]: false },
+        dueAtMs: {},
+      },
+    );
+  });
+
+  test("an empty poll that lands after a later poll found work does not hide it", async () => {
+    const earlier: Date = new Date("2026-12-03T10:00:00.000Z");
+    const later: Date = new Date("2026-12-03T10:00:10.000Z");
+
+    await ProbePendingWorkHints.recordPollOutcome(
+      probeId,
+      ProbePendingWorkFeature.XcpNg,
+      true,
+      { pollStartedAt: later },
+    );
+    await ProbePendingWorkHints.recordEmptyPoll({
+      probeId,
+      feature: ProbePendingWorkFeature.XcpNg,
+      pollStartedAt: earlier,
+      readNextDueAt: async (): Promise<Date | null> => {
+        return new Date("2026-12-03T10:05:00.000Z");
+      },
+    });
+
+    expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toEqual({
+      [ProbePendingWorkFeature.XcpNg]: true,
+    });
+  });
+
+  test("a write is read back at once on the pod that made it", async () => {
+    await ProbePendingWorkHints.recordPollOutcome(
+      probeId,
+      ProbePendingWorkFeature.VMware,
+      true,
+    );
+    expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toEqual({
+      [ProbePendingWorkFeature.VMware]: true,
+    });
+
+    await ProbePendingWorkHints.recordPollOutcome(
+      probeId,
+      ProbePendingWorkFeature.VMware,
+      false,
+      { pollStartedAt: new Date(Date.now() + 1000) },
+    );
+    expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toEqual({
+      [ProbePendingWorkFeature.VMware]: false,
+    });
+    expect(mockRedisState.hgetallCalls).toBe(2);
+  });
+
+  /*
+   * Work created for a probe - a Test Monitor, a connection test, a device
+   * added - marked pending from its create path (#12300).
+   */
+  test("work marked pending survives an empty poll that started before it, wherever that write lands", async () => {
+    const before: number = Date.now();
+
+    await ProbePendingWorkHints.markPending(
+      probeId,
+      ProbePendingWorkFeature.MonitorTests,
+    );
+
+    const redisKey: string = `${PROBE_PENDING_WORK_KEY_PREFIX}${probeId.toString()}`;
+    const markedAt: number = Number(
+      mockRedisState.hashes.get(redisKey)![
+        `${ProbePendingWorkFeature.MonitorTests}${MARKED_AT_FIELD_SUFFIX}`
+      ],
+    );
+    expect(markedAt).toBeGreaterThanOrEqual(before + MARK_PENDING_MARGIN_MS);
+    expect(markedAt).toBeLessThanOrEqual(Date.now() + MARK_PENDING_MARGIN_MS);
+    expect(mockRedisState.expiries.get(redisKey)).toBe(
+      PROBE_PENDING_WORK_TTL_SECONDS,
+    );
+
+    // A poll whose claim ran before the test was saved lands its "nothing" now.
+    await ProbePendingWorkHints.recordPollOutcome(
+      probeId,
+      ProbePendingWorkFeature.MonitorTests,
+      false,
+      { pollStartedAt: new Date(before - 1000) },
+    );
+    expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toEqual({
+      [ProbePendingWorkFeature.MonitorTests]: true,
+    });
+
+    // A poll that started after the mark saw the test: its "nothing" clears it.
+    await ProbePendingWorkHints.recordPollOutcome(
+      probeId,
+      ProbePendingWorkFeature.MonitorTests,
+      false,
+      { pollStartedAt: new Date(markedAt + 1) },
+    );
+    expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toEqual({
+      [ProbePendingWorkFeature.MonitorTests]: false,
+    });
+  });
+
+  test("marked without waiting: only work that names a probe, and a failed write is no failure", async () => {
+    const markSpy: SpyInstance<typeof ProbePendingWorkHints.markPending> =
+      jest.spyOn(ProbePendingWorkHints, "markPending");
+
+    ProbePendingWorkHints.markPendingWithoutWaiting(
+      undefined,
+      ProbePendingWorkFeature.PacketCaptures,
+    );
+    ProbePendingWorkHints.markPendingWithoutWaiting(
+      null,
+      ProbePendingWorkFeature.PacketCaptures,
+    );
+    expect(markSpy).not.toHaveBeenCalled();
+
+    mockRedisState.failNext = true;
+    expect(() => {
+      ProbePendingWorkHints.markPendingWithoutWaiting(
+        probeId,
+        ProbePendingWorkFeature.PacketCaptures,
+      );
+    }).not.toThrow();
+    expect(markSpy).toHaveBeenCalledWith(
+      probeId,
+      ProbePendingWorkFeature.PacketCaptures,
+    );
+
+    // Let the failed write settle: nothing was recorded, nothing thrown.
+    await markSpy.mock.results[0]!.value;
+    expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toBeNull();
+  });
+
+  test("a fresh read goes to Redis, past this pod's copy: work marked on another pod is seen at once", async () => {
+    await ProbePendingWorkHints.recordPollOutcome(
+      probeId,
+      ProbePendingWorkFeature.VMware,
+      false,
+    );
+    expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toEqual({
+      [ProbePendingWorkFeature.VMware]: false,
+    });
+    expect(mockRedisState.hgetallCalls).toBe(1);
+
+    // Another pod marks a connection test: this pod's copy does not know.
+    const redisKey: string = `${PROBE_PENDING_WORK_KEY_PREFIX}${probeId.toString()}`;
+    mockRedisState.hashes.get(redisKey)![
+      `${ProbePendingWorkFeature.VMware}${MARKED_AT_FIELD_SUFFIX}`
+    ] = String(Date.now() + MARK_PENDING_MARGIN_MS);
+
+    expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toEqual({
+      [ProbePendingWorkFeature.VMware]: false,
+    });
+    expect(mockRedisState.hgetallCalls).toBe(1);
+
+    expect(
+      (
+        await ProbePendingWorkHints.getPendingWorkForProbe(probeId, {
+          fresh: true,
+        })
+      )?.flags,
+    ).toEqual({ [ProbePendingWorkFeature.VMware]: true });
+    expect(mockRedisState.hgetallCalls).toBe(2);
+
+    // And the copy is the fresh answer now.
+    expect(await ProbePendingWorkHints.getHintsForProbe(probeId)).toEqual({
+      [ProbePendingWorkFeature.VMware]: true,
+    });
+    expect(mockRedisState.hgetallCalls).toBe(2);
   });
 });

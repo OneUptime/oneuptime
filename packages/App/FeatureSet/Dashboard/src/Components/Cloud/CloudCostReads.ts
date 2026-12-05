@@ -40,8 +40,9 @@ import { fetchCloudCostAllocation } from "./CostGroups/CloudCostAllocationReads"
  * time or breaks down - each day's spend, the services, Regions, accounts
  * and resources that cost the most - is summed from the cost rows
  * (CloudCost) through /aggregate, in the window the page shows and in one
- * currency (a company's accounts are billed in one; an account billed in
- * another is left out and said so).
+ * currency - in US dollars, every cost's dollars, an account billed in
+ * another currency counting as its cloud converted it (#12585); an account
+ * that cannot be counted in it is left out and said so.
  *
  * How each breakdown is worked out lives in Common
  * (Types/Cloud/CloudCostBreakdowns), so the API, the CLI, a scheduled

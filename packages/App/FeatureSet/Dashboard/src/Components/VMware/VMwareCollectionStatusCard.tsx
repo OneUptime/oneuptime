@@ -17,6 +17,7 @@ import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -125,22 +126,19 @@ const VMwareCollectionStatusCard: FunctionComponent<ComponentProps> = (
         )
       : null;
 
-  // Ask again while the probe has the new settings and has not answered yet.
-  useEffect(() => {
-    if (!view?.isPending) {
-      return undefined;
-    }
-
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      load().catch(() => {
+  /*
+   * Ask again every ten seconds while the probe has the new settings and has
+   * not answered yet: paused while the tab is hidden, once on coming back,
+   * and never on top of a read still running (#12692).
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
+      return load().catch(() => {
         // A failed background read keeps what the card shows.
       });
-    }, VMWARE_STATUS_POLL_INTERVAL_IN_MS);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [view?.isPending]);
+    },
+    view?.isPending ? VMWARE_STATUS_POLL_INTERVAL_IN_MS : null,
+  );
 
   if (isLoading) {
     return <DetailListSkeleton />;

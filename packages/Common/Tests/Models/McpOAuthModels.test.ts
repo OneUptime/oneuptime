@@ -15,11 +15,11 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import Dictionary from "../../Types/Dictionary";
 import { TableColumnMetadata } from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
-import Permission, {
-  PermissionGroup,
-  PermissionHelper,
-  PermissionProps,
-} from "../../Types/Permission";
+import Permission, { PermissionGroup } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../Types/PermissionDescriptions";
 import { describe, expect, test } from "@jest/globals";
 import { getMetadataArgsStorage } from "typeorm";
 import type { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArgs";
@@ -742,9 +742,11 @@ describe("the MCP client permissions", () => {
     ],
   ];
 
-  function propsOf(permission: Permission): PermissionProps | undefined {
-    return PermissionHelper.getAllPermissionProps().find(
-      (props: PermissionProps): boolean => {
+  function propsOf(
+    permission: Permission,
+  ): DescribedPermissionProps | undefined {
+    return PermissionDescriptions.getAllPermissionProps().find(
+      (props: DescribedPermissionProps): boolean => {
         return props.permission === permission;
       },
     );
@@ -762,8 +764,8 @@ describe("the MCP client permissions", () => {
     "%s is described exactly once in the catalogue",
     (permission: Permission) => {
       expect(
-        PermissionHelper.getAllPermissionProps().filter(
-          (props: PermissionProps): boolean => {
+        PermissionDescriptions.getAllPermissionProps().filter(
+          (props: DescribedPermissionProps): boolean => {
             return props.permission === permission;
           },
         ),
@@ -774,7 +776,7 @@ describe("the MCP client permissions", () => {
   test.each(NEW_PERMISSIONS)(
     "%s is a Settings permission a team can be given (or blocked from)",
     (permission: Permission, _value: string, title: string) => {
-      const props: PermissionProps | undefined = propsOf(permission);
+      const props: DescribedPermissionProps | undefined = propsOf(permission);
 
       expect(props).toBeDefined();
       expect(props!.title).toBe(title);
@@ -790,14 +792,14 @@ describe("the MCP client permissions", () => {
     "%s is offered in the team permission picker, and is not a label-scoped or role permission",
     (permission: Permission) => {
       const assignable: Array<Permission> =
-        PermissionHelper.getTenantPermissionProps().map(
-          (props: PermissionProps): Permission => {
+        PermissionDescriptions.getTenantPermissionProps().map(
+          (props: DescribedPermissionProps): Permission => {
             return props.permission;
           },
         );
       const roles: Array<Permission> =
-        PermissionHelper.getRolePermissionProps().map(
-          (props: PermissionProps): Permission => {
+        PermissionDescriptions.getRolePermissionProps().map(
+          (props: DescribedPermissionProps): Permission => {
             return props.permission;
           },
         );

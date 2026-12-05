@@ -1,4 +1,9 @@
-import { DocsFence, readPage, scanMarkdown } from "./DocsContentSupport";
+import {
+  DocsFence,
+  TRANSLATED_LANGUAGES,
+  readPage,
+  scanMarkdown,
+} from "./DocsContentSupport";
 import { ONEUPTIME_LABEL_ATTRIBUTE_PREFIX } from "Common/Server/Utils/Telemetry/OneuptimeLabel";
 import {
   KUBERNETES_AGENT_HELM_NAMESPACE,
@@ -187,14 +192,15 @@ const DEFAULTS: Array<{ option: string; page: string; chart: unknown }> = [
   { option: "profiling.offCpuThreshold", page: "`0`", chart: 0 },
   { option: "profiling.tracers", page: '`""` (every runtime)', chart: "" },
   { option: "profiling.obiProcessContext", page: "`true`", chart: true },
-  { option: "hostMetrics.enabled", page: "on", chart: true },
+  // Off by default (#12452): no OneUptime page or monitor template reads them.
+  { option: "hostMetrics.enabled", page: "off", chart: false },
   {
     option: "kubeletstats.utilizationMetrics.enabled",
     page: "on",
     chart: true,
   },
   { option: "kubeletstats.volumeMetrics.enabled", page: "on", chart: true },
-  { option: "cadvisor.enabled", page: "on", chart: true },
+  { option: "cadvisor.enabled", page: "off", chart: false },
   { option: "auditLogs.enabled", page: "off", chart: false },
   { option: "csi.enabled", page: "off", chart: false },
   { option: "coreDns.enabled", page: "off", chart: false },
@@ -454,7 +460,7 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
       const rows: Array<Array<string>> = tableAfter("## Pick a preset");
 
       expect(rows[4]![3]).toBe(
-        "Kubelet and cAdvisor metrics, without `hostPath`",
+        "Kubelet metrics, and cAdvisor metrics when turned on, without `hostPath`",
       );
       expect(rows[4]![1]).toBe(
         "**OpenShift**, where an admin will not add an SCC",
@@ -485,7 +491,9 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
       const rows: Array<Array<string>> = tableAfter("## Pick a preset");
 
       expect(rows[3]![2]).toBe("The node collector reads `/var/log/pods`");
-      expect(rows[3]![3]).toBe("Kubelet, cAdvisor and OS metrics");
+      expect(rows[3]![3]).toBe(
+        "Kubelet metrics, and cAdvisor and OS metrics when turned on",
+      );
       expect(english).toContain(
         "On OpenShift, the default security context constraint (SCC), `restricted-v2`, refuses the node collector and the eBPF pods. The `openshift` preset creates an SCC for each, used only by its own service account, and lets OpenShift choose the user ID of every other pod:",
       );
@@ -498,9 +506,11 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
 
       const rows: Array<Array<string>> = tableAfter("## Pick a preset");
 
-      expect(rows[0]![3]).toBe("Kubelet, cAdvisor and OS metrics");
+      expect(rows[0]![3]).toBe(
+        "Kubelet metrics, and cAdvisor and OS metrics when turned on",
+      );
       expect(rows[1]![3]).toBe(
-        "Kubelet and cAdvisor metrics, without `hostPath`",
+        "Kubelet metrics, and cAdvisor metrics when turned on, without `hostPath`",
       );
       expect(rows[2]![3]).toBe("Nothing: Fargate runs no DaemonSets");
     });
@@ -581,7 +591,7 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
         "GKE Autopilot and EKS Fargate also refuse privileged pods, which the eBPF instrumentation and profiling need, so their presets leave both out.",
       );
       expect(english).toContain(
-        "- The cluster is **GKE Autopilot** or **EKS Fargate**. Their presets do it for you: those platforms refuse privileged pods, and OBI must be privileged to load its programs.",
+        "- The cluster is **GKE Autopilot** or **EKS Fargate**. Their presets leave eBPF off whatever `ebpf.enabled` says: those platforms refuse privileged pods, and OBI must be privileged to load its programs.",
       );
       expect(english).toContain(
         "it cannot run on GKE Autopilot or EKS Fargate, and their presets leave it off.",
@@ -753,6 +763,18 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
       expect(valueAt("profiling.enabled")).toBe(false);
       expect(valueAt("kubeStateMetrics.enabled")).toBe(false);
 
+      // The node collector runs by default, but reads cAdvisor and the node's OS only when turned on (#12452).
+      const nodeCollector: Array<string> | undefined = rows.find(
+        (row: Array<string>): boolean => {
+          return row[0] === "Node collector";
+        },
+      );
+      expect(nodeCollector![2]).toBe(
+        "Pod logs from `/var/log/pods`, kubelet metrics, and cAdvisor and the node's OS metrics when you turn them on.",
+      );
+      expect(valueAt("cadvisor.enabled")).toBe(false);
+      expect(valueAt("hostMetrics.enabled")).toBe(false);
+
       for (const template of [
         "deployment.yaml",
         "daemonset.yaml",
@@ -823,6 +845,85 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
       "The nodes run a kernel older than **Linux 5.8** without BTF.",
     );
     expect(english).toContain("Profiling needs **Linux 5.10** or later");
+  });
+});
+
+/*
+ * eBPF auto-instrumentation and cost monitoring are opt-in: values.yaml
+ * leaves ebpf.enabled and cost.enabled false (#11688). The monitor pages
+ * say so in every language and give the value that turns each on (#12577),
+ * so nobody waits for traces or costs that a default install never sends.
+ * The pages are line-aligned (TemplatingAndAgentMonitorDocsTranslations),
+ * so a translation's line is the English line's number.
+ */
+const EBPF_ON_FLAG: string = "`--set ebpf.enabled=true`";
+const COST_ON_FLAG: string = "`--set cost.enabled=true`";
+const EBPF_OPT_IN_LINE: string =
+  "eBPF is off by default. Turn it on with `--set ebpf.enabled=true`, unless:";
+const COST_TEMPLATES_LEAD: string =
+  "- For the cost templates (**Cluster Daily Cost Over Budget**,";
+const MONITOR_PAGE: string = "monitor/kubernetes-monitor";
+
+function lineIndexOf(markdown: string, start: string): number {
+  const index: number = markdown.split("\n").findIndex((line: string) => {
+    return line.startsWith(start);
+  });
+
+  expect({ start, found: index >= 0 }).toEqual({ start, found: true });
+
+  return index;
+}
+
+describe("eBPF and cost monitoring on the monitor pages, against the chart", () => {
+  it("are off in values.yaml", () => {
+    expect(valueAt("ebpf.enabled")).toBe(false);
+    expect(valueAt("cost.enabled")).toBe(false);
+  });
+
+  it("in English, the eBPF section says eBPF is off by default and gives the flag that turns it on", () => {
+    const lines: Array<string> = english.split("\n");
+    const turnOn: number = lines.indexOf("### Turn eBPF on");
+
+    expect(turnOn).toBeGreaterThan(-1);
+    expect(lines[turnOn + 2]).toBe(EBPF_OPT_IN_LINE);
+    expect(english).not.toContain("eBPF is on by default");
+    expect(english).not.toContain("### When to turn eBPF off");
+  });
+
+  it("in English, the cost templates' requirement says cost monitoring is off until cost.enabled=true", () => {
+    const page: string = readPage("en", MONITOR_PAGE);
+    const line: string = page.split("\n")[
+      lineIndexOf(page, COST_TEMPLATES_LEAD)
+    ] as string;
+
+    expect(line).toContain(
+      `the agent's cost monitoring, which is off until you turn it on with ${COST_ON_FLAG}`,
+    );
+    expect(line).not.toContain("on by default");
+  });
+
+  describe.each(TRANSLATED_LANGUAGES)("in %s", (language: string) => {
+    it("the eBPF line gives the flag that turns eBPF on, not the one that turns it off", () => {
+      const line: string = readPage(language, PAGE).split("\n")[
+        lineIndexOf(english, EBPF_OPT_IN_LINE)
+      ] as string;
+
+      expect(line).toContain(EBPF_ON_FLAG);
+      expect(line).not.toContain("ebpf.enabled=false");
+      expect(line).not.toBe(EBPF_OPT_IN_LINE);
+    });
+
+    it("the cost templates' line gives the flag that turns cost monitoring on", () => {
+      const englishMonitor: string = readPage("en", MONITOR_PAGE);
+      const index: number = lineIndexOf(englishMonitor, COST_TEMPLATES_LEAD);
+      const line: string = readPage(language, MONITOR_PAGE).split("\n")[
+        index
+      ] as string;
+
+      expect(line).toContain(COST_ON_FLAG);
+      expect(line).toContain("(/docs/telemetry/kubernetes-cost)");
+      expect(line).not.toBe(englishMonitor.split("\n")[index]);
+    });
   });
 });
 

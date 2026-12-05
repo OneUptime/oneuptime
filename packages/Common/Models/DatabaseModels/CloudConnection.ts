@@ -323,6 +323,7 @@ export default class CloudConnection extends BaseModel {
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Next Read At",
@@ -334,6 +335,7 @@ export default class CloudConnection extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Read At",
@@ -346,6 +348,7 @@ export default class CloudConnection extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Successful Read At",
@@ -358,6 +361,7 @@ export default class CloudConnection extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     required: false,
     title: "Last Read Result",
@@ -369,6 +373,7 @@ export default class CloudConnection extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.VeryLongText,
     required: false,
     title: "Last Error",
@@ -495,8 +500,7 @@ export default class CloudConnection extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

@@ -945,6 +945,91 @@ describe("API keys", () => {
  * The readers below are what the tests above lean on; a reader that found
  * nothing would make them pass for the wrong reason.
  */
+/*
+ * An incident episode's state change moves its incidents together (#12683),
+ * as an alert episode's moves its alerts (#12329, #12682): what the states
+ * page says of it is what the episode's timeline and IncidentStatesChange do.
+ */
+describe("an episode's state carried over to its incidents", () => {
+  it("moves them together, each move in its own feed, the episode's own change counting them in one message", () => {
+    const page: string = readPage("states-and-severities");
+    const episodeService: string = readCommon(
+      "Server/Services/IncidentEpisodeService.ts",
+    );
+    const timeline: string = readCommon(
+      "Server/Services/IncidentEpisodeStateTimelineService.ts",
+    );
+    const statesChange: string = readCommon(
+      "Server/Utils/Incident/IncidentStatesChange.ts",
+    );
+    const feedService: string = readCommon(
+      "Server/Services/IncidentFeedService.ts",
+    );
+
+    // Only where each incident can go...
+    expect(timeline).toContain(
+      "await IncidentEpisodeService.cascadeStateToMemberIncidents({",
+    );
+    expect(episodeService).toContain("StateMoveUtil.isMoveAllowed({");
+    expect(page).toContain(
+      "An episode moves its incidents only where they can go.",
+    );
+
+    // ...together, each move an entry in the incident's own feed...
+    expect(episodeService).toContain("await IncidentStatesChange.change({");
+    expect(statesChange).toContain(
+      "await IncidentFeedService.createStateChangeFeedItems(items);",
+    );
+
+    // ...written without a post to Slack or Microsoft Teams...
+    const feedWriteStart: number = feedService.indexOf(
+      "public async createStateChangeFeedItems(",
+    );
+    expect(feedWriteStart).toBeGreaterThan(-1);
+    const feedWrite: string = feedService.slice(
+      feedWriteStart,
+      feedService.indexOf("\n  }\n", feedWriteStart),
+    );
+    expect(feedWrite).toContain("await this.createMany({");
+    expect(feedWrite).not.toContain("sendWorkspaceNotification");
+    expect(page).toContain(
+      "Each incident's move is recorded in its own timeline and feed.",
+    );
+
+    // ...the episode's own change counting them, in one message...
+    expect(episodeService).toContain(
+      "result.movedIncidentIds.length + result.movedAloneIncidentIds.length",
+    );
+    expect(timeline).toMatch(
+      /incidentsMoved =\s*await IncidentEpisodeService\.cascadeStateToMemberIncidents\(\{/,
+    );
+    expect(timeline).toContain("}** in it moved to **${data.stateName}** too.");
+    expect(page).toContain(
+      "In Slack and Microsoft Teams, the episode's own state change says how many of its incidents moved with it: one message, not one per incident.",
+    );
+
+    // ...each incident's move told in its own channel...
+    expect(statesChange).toContain("onlyRecordChannels: true,");
+    expect(page).toContain(
+      "An incident with a channel of its own is also told of its move there, as when it moves on its own.",
+    );
+
+    /*
+     * ...and a channel the incidents' rules name that does not hear the
+     * episode told once of them all, once every page has moved (#12717).
+     */
+    expect(statesChange).toContain("sharedChannelsOnly: true,");
+    expect(statesChange).toContain("exceptWhereHeard: {");
+    expect(timeline).toContain(
+      "this.tellIncidentsSharedChannelsInBackground({",
+    );
+    expect(page).toContain(
+      "A channel your incident rules post to that does not hear of the episode is told once of the incidents it moved, in one message that names them.",
+    );
+    expect(page).not.toContain("needs an episode rule too");
+  });
+});
+
 describe("the source readers", () => {
   it("read a JSX menu and an array menu the same way", () => {
     const jsx: string = [

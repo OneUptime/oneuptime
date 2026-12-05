@@ -110,6 +110,8 @@ The API answers Loki's HTTP API routes, with `GET` or `POST`, under `/api/loki`:
 
 Times are nanoseconds since 1970, Unix seconds or RFC 3339, and a range is the hour before `end` unless it says otherwise. A log query answers `limit` lines, 100 by default, newest first unless `direction=forward`. Answers are in Loki's format, and errors are plain text, as Loki writes them. `/loki/api/v1/status/buildinfo` answers as a Loki 3 server.
 
+Metric queries' answers are kept for a few seconds. A metric query whose time, or whose range's end, is now is worked out at most once every 15 seconds and shared by everyone who asks it and may read the same services; a range of more than an hour is worked out at most every 30 seconds, of more than a day every 45, and of a week or more every 60. So the viewers of a dashboard share one answer, and its newest point can be that many seconds old. A metric query of an earlier time or range answers exactly the time it asks, and a log query reads its lines every time. A metric query answered from what was kept counts toward the 12,000 requests a minute, not toward the 1,200.
+
 ## Limits
 
 Every query is bounded, so a dashboard of many panels cannot overload OneUptime:
@@ -123,7 +125,8 @@ Every query is bounded, so a dashboard of many panels cannot overload OneUptime:
 | Points in one series of a range query | 11,000 |
 | Logs one read hands back | 64 MB |
 | Time a read may take | 30 seconds |
-| Queries a project may send each minute | 1,200 |
+| Requests a project may send each minute | 12,000 |
+| Requests each minute not answered from what was kept | 1,200 |
 
 A metric query whose pipeline is line filters alone, such as `sum(count_over_time({service_name="checkout"} |= "error" [5m]))`, is counted where the logs are, so it reads no lines at all.
 
@@ -138,7 +141,7 @@ The selector matches logs without naming a value, such as `{service_name=~".*"}`
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-The project's dashboards and clients sent more than 1,200 queries to the API this minute. The panels load again in the next minute; refresh dashboards less often to stay under it.
+The project's dashboards and clients sent more than 1,200 requests this minute that were not answered from what was kept, or more than 12,000 in all. The panels load again in the next minute; refresh dashboards less often to stay under it.
 :::
 
 ## Next steps

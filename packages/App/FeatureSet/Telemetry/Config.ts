@@ -1,3 +1,4 @@
+import os from "os";
 import { DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY } from "Common/Types/Rum/SessionReplay";
 import logger from "Common/Server/Utils/Logger";
 
@@ -108,6 +109,16 @@ export const TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED: boolean =
  */
 export const INCOMING_REQUEST_INGEST_COALESCE_ENABLED: boolean =
   process.env["INCOMING_REQUEST_INGEST_COALESCE_ENABLED"] !== "false";
+
+/*
+ * Whether the queue zstd-codes an OTel body that came uncompressed - every
+ * OTLP/gRPC export, and the OTLP JSON its other producers build - before
+ * it stores it in Valkey (codeBodyForStore, #12285). On by default; set
+ * TELEMETRY_BODY_STORE_COMPRESS=false to store such bodies as they came,
+ * without a code change.
+ */
+export const TELEMETRY_BODY_STORE_COMPRESS: boolean =
+  process.env["TELEMETRY_BODY_STORE_COMPRESS"] !== "false";
 
 /*
  * A WHOLE NUMBER AN OPERATOR MAY SET, WITHIN BOUNDS (#10652).
@@ -405,6 +416,34 @@ export const GRPC_MAX_CONCURRENT_STREAMS: number = parseBatchSize(
 );
 
 /*
+ * HOW MANY THREADS TRANSLATE THE COMPATIBLE ENDPOINTS' REQUESTS (#12278).
+ *
+ * Prometheus remote write, Loki, Datadog, Splunk HEC, Sentry and Pyroscope
+ * requests are decoded and translated into OTLP in threads of their own
+ * (CompatibleTranslationPool; Pyroscope's since #12286), so the pod's other
+ * requests - the dashboard's API among them - never wait behind one. At most this many,
+ * each translating one request at a time; they start as requests come and
+ * stop after a minute with nothing to do. The default is the CPUs this
+ * process may use (its container's CPU limit counts), less one for the
+ * request thread, from 1 to 4: a remote write of Prometheus's default
+ * 2,000 samples takes a thread about 16 ms on a core of its own, so four
+ * keep up with some 200 a second. 0 translates on the request thread, as
+ * before.
+ */
+export const TELEMETRY_COMPATIBLE_INGEST_THREADS_SETTING: BoundedIntegerSetting =
+  {
+    envKey: "TELEMETRY_COMPATIBLE_INGEST_THREADS",
+    defaultValue: Math.min(4, Math.max(1, os.availableParallelism() - 1)),
+    min: 0,
+    max: 64,
+  };
+
+export const TELEMETRY_COMPATIBLE_INGEST_THREADS: number =
+  readBoundedIntegerFromEnvironment(
+    TELEMETRY_COMPATIBLE_INGEST_THREADS_SETTING,
+  );
+
+/*
  * MQTT ingestion for IoT devices. On by default (like the gRPC OTLP
  * listener); set MQTT_INGEST_ENABLED=false to skip starting both the
  * TCP listener and the WebSocket endpoint without a code change.
@@ -433,3 +472,60 @@ export const MQTT_MAX_CONNECTIONS: number = parseBatchSize(
  * the same way the socket.io /realtime path does.
  */
 export const MQTT_WEBSOCKET_PATH: string = "/mqtt";
+
+/*
+ * HOW LONG AN MQTT PUBLISH WAITS FOR OTHERS TO SHARE ITS JOB (#12280).
+ *
+ * The broker queues a project's publishes a batch at a time
+ * (MqttMetricsBatcher), not one metrics job each. A batch is queued once
+ * no publish has joined it for 2 ms, once it holds 500 publishes or 4 MiB,
+ * or once its first publish has waited this long. A publish is acknowledged
+ * only once the job that holds it is queued, so a device that waits for
+ * each PUBACK before it publishes again waits at most this much longer
+ * than it did. 0 queues each batch at the next turn of the event loop.
+ */
+export const MQTT_BATCH_MAX_WAIT_MS_SETTING: BoundedIntegerSetting = {
+  envKey: "MQTT_BATCH_MAX_WAIT_MS",
+  defaultValue: 20,
+  min: 0,
+  max: 1000,
+};
+
+export const MQTT_BATCH_MAX_WAIT_MS: number = readBoundedIntegerFromEnvironment(
+  MQTT_BATCH_MAX_WAIT_MS_SETTING,
+);
+
+/*
+ * HOW MUCH OF ITS DEVICES' PUBLISHES ONE SERVER HOLDS WHILE THEY ARE QUEUED
+ * (#12280), in MiB, over every project. A publish that comes while this
+ * much waits - the queue is slower than the devices - is refused: the
+ * broker closes its connection without acknowledging it, and the device
+ * connects again and sends it again, as it does when the queue cannot take
+ * a publish. What waits never grows past this.
+ */
+export const MQTT_BATCH_MAX_PENDING_MIB_SETTING: BoundedIntegerSetting = {
+  envKey: "MQTT_BATCH_MAX_PENDING_MIB",
+  defaultValue: 64,
+  min: 1,
+  max: 4096,
+};
+
+export const MQTT_BATCH_MAX_PENDING_MIB: number =
+  readBoundedIntegerFromEnvironment(MQTT_BATCH_MAX_PENDING_MIB_SETTING);
+
+/*
+ * HOW MUCH OF GOOGLE CLOUD PUB/SUB'S LOG PUSHES ONE SERVER HOLDS WHILE THEY
+ * ARE QUEUED (#12516), in MiB, over every project. A push that comes while
+ * this much waits - the queue is slower than the pushes - is refused with
+ * the answer a push the queue cannot take gets (503), and Pub/Sub backs
+ * off and pushes it again. What waits never grows past this.
+ */
+export const PUBSUB_BATCH_MAX_PENDING_MIB_SETTING: BoundedIntegerSetting = {
+  envKey: "PUBSUB_BATCH_MAX_PENDING_MIB",
+  defaultValue: 64,
+  min: 1,
+  max: 4096,
+};
+
+export const PUBSUB_BATCH_MAX_PENDING_MIB: number =
+  readBoundedIntegerFromEnvironment(PUBSUB_BATCH_MAX_PENDING_MIB_SETTING);

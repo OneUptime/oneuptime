@@ -26,7 +26,7 @@ absolute path, or from server code via the `OneUptimeLogoUrl` constant -
 | -------------------------- | ------------------------------------------------------------------------------------- |
 | `oneuptime-logo.svg`       | `packages/Common/UI/Images/logos/OneUptimeSVG/3-transparent.svg`                      |
 | `oneuptime-logo-dark.svg`  | `oneuptime-logo.svg` with its letters light (`#121212` to `#f8fafc`), for a dark page |
-| `oneuptime-email-logo.png` | `packages/Common/UI/Images/logos/OneUptimePNG/1.png`, at 96 x 96 with rounded corners |
+| `oneuptime-email-logo.png` | `packages/Home/Static/img/OneUptimePNG/1.png`, at 96 x 96 with rounded corners        |
 | `ou-wb.svg`, `hou-wb.svg`  | `packages/Home/Static/img/`                                                           |
 | `favicons/`                | `packages/Home/Static/img/favicons/`                                                  |
 
@@ -44,7 +44,8 @@ Outlook, which ignores `border-radius`, draws it as every other client does.
 `oneuptime-logo-dark.svg` is the wordmark on a page drawn in the dark theme
 (`packages/Common/Server/Views/Partials/ProductLogo.ejs` shows one of the two,
 by the theme `Partials/Theme.ejs` drew): the same file with its dark letters
-recoloured, as the apps' `ProductLogo` recolours the wordmark in the browser.
+recoloured. The apps' `ProductLogo` draws the same bytes,
+`packages/Common/UI/Images/logos/OneUptimeSVG/3-transparent-dark.svg`.
 `packages/Common/Tests/Server/Utils/VendorAssets.test.ts` holds it to exactly
 that, so a rebrand that changes `oneuptime-logo.svg` fails until it is made
 again.

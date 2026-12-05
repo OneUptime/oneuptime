@@ -12,6 +12,7 @@ import {
 } from "@jest/globals";
 import MonitorUtil from "../../../Utils/Monitors/Monitor";
 import ProbeResponseBatcher from "../../../Utils/Monitors/ProbeResponseBatcher";
+import sentBody from "../../TestingUtils/SentBody";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
@@ -307,7 +308,8 @@ describe("periodic monitor response lifetime", () => {
 
     const totalResponsesReported: number = fetchSpy.mock.calls.reduce(
       (sum: number, call: Parameters<typeof API.fetch>) => {
-        const responses: unknown = (call[0].data as Record<string, unknown>)[
+        // Batches of 8 KB and more are sent gzip-compressed.
+        const responses: unknown = sentBody(call[0].data)[
           "probeMonitorResponses"
         ];
         return sum + (Array.isArray(responses) ? responses.length : 0);

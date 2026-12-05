@@ -630,7 +630,10 @@ describe("every connection page's form", () => {
 /*
  * How far before the saved cursor each provider's polls start, as its page
  * says: a minute for most, longer where a record becomes readable after its
- * creation time (AWS Security Hub's delivery, Okta's delayed events).
+ * creation time (AWS Security Hub's delivery, Microsoft Entra ID's logs,
+ * Okta's delayed events). What Google Workspace, Microsoft Entra ID and AWS
+ * Security Hub make readable later than that is read again by an hourly
+ * sweep instead (#12365, #12570).
  */
 const OVERLAP_IN_MINUTES: Partial<
   Record<SecurityEventConnectorProvider, number>
@@ -640,10 +643,10 @@ const OVERLAP_IN_MINUTES: Partial<
   [SecurityEventConnectorProvider.CrowdStrikeFalcon]: 1,
   [SecurityEventConnectorProvider.SplunkEnterpriseSecurity]: 1,
   [SecurityEventConnectorProvider.ElasticSecurity]: 1,
-  [SecurityEventConnectorProvider.AwsSecurityHub]: 30,
-  [SecurityEventConnectorProvider.OktaSystemLog]: 15,
-  [SecurityEventConnectorProvider.MicrosoftEntraId]: 30,
-  [SecurityEventConnectorProvider.GoogleWorkspace]: 120,
+  [SecurityEventConnectorProvider.AwsSecurityHub]: 10,
+  [SecurityEventConnectorProvider.OktaSystemLog]: 5,
+  [SecurityEventConnectorProvider.MicrosoftEntraId]: 10,
+  [SecurityEventConnectorProvider.GoogleWorkspace]: 5,
   [SecurityEventConnectorProvider.Cloudflare]: 10,
 };
 

@@ -32,7 +32,7 @@ flowchart LR
 | Workload | Soort | Wat hij doet | Standaard aan |
 | --- | --- | --- | --- |
 | Cluster-collector | Deployment | Clustermetrieken, Kubernetes-events en de volledige specificaties van pods, nodes en workloads, uit de Kubernetes-API. | Ja |
-| Node-collector | DaemonSet | Podlogs uit `/var/log/pods`, kubelet- en cAdvisor-metrieken, en de besturingssysteemmetrieken van de node. | Ja |
+| Node-collector | DaemonSet | Podlogs uit `/var/log/pods`, kubelet-metrieken en, als je ze aanzet, cAdvisor-metrieken en de besturingssysteemmetrieken van de node. | Ja |
 | eBPF-instrumentatie (OBI) | DaemonSet | HTTP-, gRPC-, SQL- en Redis-traces en verzoekmetrieken van elke pod, en de servicemap. | Nee |
 | Kubernetes AI-agent | Deployment | Laat OneUptime AI alleen-lezen `kubectl` uitvoeren terwijl het een incident of waarschuwing op dit cluster onderzoekt. | Nee |
 | Kostenengine en poller | Deployments | Wat elke namespace en workload kost: OpenCost, de kleine Prometheus die het nodig heeft, en de kostenagent die verstuurt wat ze berekenen. | Ja, behalve met de presets `gke-autopilot` en `eks-fargate` |
@@ -93,11 +93,11 @@ Sommige Kubernetes-platforms staan niet toe dat een workload een `hostPath`-volu
 
 | Preset | Gebruiken voor | Podlogs | Op elke node |
 | --- | --- | --- | --- |
-| `standard` (standaard) | Zelfbeheerd, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | De node-collector leest `/var/log/pods` | Kubelet-, cAdvisor- en besturingssysteemmetrieken |
-| `gke-autopilot` | **GKE Autopilot** | De log-tailer leest ze via de Kubernetes-API | Kubelet- en cAdvisor-metrieken, zonder `hostPath` |
+| `standard` (standaard) | Zelfbeheerd, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | De node-collector leest `/var/log/pods` | Kubelet-metrieken, en cAdvisor- en besturingssysteemmetrieken als ze aan staan |
+| `gke-autopilot` | **GKE Autopilot** | De log-tailer leest ze via de Kubernetes-API | Kubelet-metrieken, en cAdvisor-metrieken als ze aan staan, zonder `hostPath` |
 | `eks-fargate` | **EKS Fargate** | De log-tailer leest ze via de Kubernetes-API | Niets: Fargate draait geen DaemonSets |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | De node-collector leest `/var/log/pods` | Kubelet-, cAdvisor- en besturingssysteemmetrieken |
-| `openshift-restricted` | **OpenShift**, als een beheerder geen SCC wil toevoegen | De log-tailer leest ze via de Kubernetes-API | Kubelet- en cAdvisor-metrieken, zonder `hostPath` |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | De node-collector leest `/var/log/pods` | Kubelet-metrieken, en cAdvisor- en besturingssysteemmetrieken als ze aan staan |
+| `openshift-restricted` | **OpenShift**, als een beheerder geen SCC wil toevoegen | De log-tailer leest ze via de Kubernetes-API | Kubelet-metrieken, en cAdvisor-metrieken als ze aan staan, zonder `hostPath` |
 
 Weet je het niet zeker, laat `preset` dan leeg om `standard` te krijgen. Mislukt de installatie met een Pod Security-fout die `hostPath` noemt, installeer dan opnieuw met `gke-autopilot`, of met `eks-fargate` op EKS Fargate.
 
@@ -213,15 +213,15 @@ De log-tailer draait dan naast de node-collectors, alleen voor de pods op Window
 
 ## Applicatietraces met eBPF
 
-De chart draait [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) op elke node. OBI laadt eBPF-programma's in de Linux-kernel en bekijkt het netwerkverkeer van elke pod, zodat het HTTP- en HTTPS-, gRPC-, en SQL- en Redis-aanroepen kan reconstrueren zonder enige wijziging in je apps: geen SDK, geen sidecar. Het stuurt ze naar OneUptime als traces en verzoekmetrieken.
+Met `--set ebpf.enabled=true` (of `--set profile=full`) draait de chart [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) op elke node. OBI laadt eBPF-programma's in de Linux-kernel en bekijkt het netwerkverkeer van elke pod, zodat het HTTP- en HTTPS-, gRPC-, en SQL- en Redis-aanroepen kan reconstrueren zonder enige wijziging in je apps: geen SDK, geen sidecar. Het stuurt ze naar OneUptime als traces en verzoekmetrieken.
 
 Je services verschijnen binnen een minuut of twee onder **Producten → Traces** en op de servicemap, met `k8s.cluster.name` ingesteld op de naam van het cluster, zodat je op cluster kunt filteren.
 
-### Wanneer je eBPF uitzet
+### eBPF aanzetten
 
-eBPF staat standaard aan. Zet het uit met `--set ebpf.enabled=false` wanneer:
+eBPF staat standaard uit. Zet het aan met `--set ebpf.enabled=true`, behalve wanneer:
 
-- Het cluster **GKE Autopilot** of **EKS Fargate** is. Hun presets doen dat voor u: die platforms weigeren geprivilegieerde pods, en OBI moet geprivilegieerd zijn om zijn programma's te laden.
+- Het cluster **GKE Autopilot** of **EKS Fargate** is. Hun presets laten eBPF uit, wat `ebpf.enabled` ook zegt: die platforms weigeren geprivilegieerde pods, en OBI moet geprivilegieerd zijn om zijn programma's te laden.
 - De nodes een kernel ouder dan **Linux 5.8** draaien zonder BTF. Debian 11, Ubuntu 20.10, Fedora 34, RHEL 9 en later zijn in orde.
 - Je apps al traces sturen met een OpenTelemetry-SDK, en je ze niet dubbel wilt.
 
@@ -356,10 +356,10 @@ Profilering vereist **Linux 5.10** of later, en een geprivilegieerde pod met de 
 
 | Optie | Standaard | Wat het toevoegt |
 | --- | --- | --- |
-| `hostMetrics.enabled` | aan | De besturingssysteemmetrieken van elke node uit `/proc` en `/sys`: schijf-I/O-wachtrijen, inodes van bestandssystemen, fouten van netwerkinterfaces, paging en load average. Draait in de node-collector, zonder extra pods. |
+| `hostMetrics.enabled` | uit | De besturingssysteemmetrieken van elke node uit `/proc` en `/sys`: schijf-I/O-wachtrijen, inodes van bestandssystemen, fouten van netwerkinterfaces, paging en load average. Draait in de node-collector, zonder extra pods. Geen OneUptime-pagina of monitorsjabloon leest ze, en de node-collector koppelt er het rootbestandssysteem van de node voor aan: zet ze aan voor je eigen grafieken en monitors. |
 | `kubeletstats.utilizationMetrics.enabled` | aan | CPU en geheugen van containers en pods als percentage van hun request en limit, die de sjablonen Pod CPU Saturating Container Limit en Pod Memory Saturating Container Limit lezen. Een container zonder limit (of request) krijgt geen van deze reeksen, en een pod alleen als elke container erin er een heeft. |
 | `kubeletstats.volumeMetrics.enabled` | aan | De vrije en totale ruimte van elke PVC (`k8s.volume.available`, `k8s.volume.capacity`), genoemd naar zijn claim: het gebruik, de vrije ruimte en de capaciteit op de pagina's van de Persistent Volume Claims, en wat de sjabloon PVC Almost Full leest. Vanaf 80% vol staat een claim onder Vraagt aandacht van het cluster. Een paar series per volume en pod, voor de volumes die gegevens bevatten (claims, emptyDirs, hostPaths): de configMap-, secret-, downwardAPI- en serviceaccounttokenvolumes van een pod worden op de node weggelaten. |
-| `cadvisor.enabled` | aan | CPU-throttling en OOM-kills uit de `/metrics/cadvisor` van elke kubelet: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` en `container_oom_events_total`, en verder niets. |
+| `cadvisor.enabled` | uit | CPU-throttling en OOM-kills uit de `/metrics/cadvisor` van elke kubelet: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` en `container_oom_events_total`, en verder niets. Geen OneUptime-pagina of monitorsjabloon leest ze, en elke scrape laat de kubelet de cAdvisor-metrieken van al zijn containers opbouwen: zet hem aan voor je eigen grafieken en monitors. |
 | `kubeStateMetrics.enabled` | uit | Podfasen (Pending, Terminating), pods die niet gepland kunnen worden, wachtredenen van containers (CrashLoopBackOff, ImagePullBackOff) en het gebruik van resourcequota, uit kube-state-metrics. `kubeStateMetrics.mode: bundled` (de standaard) draait een kleine kube-state-metrics voor je; `external` leest er een die je al draait, op `kubeStateMetrics.endpoint`. |
 | `auditLogs.enabled` | uit | De Kubernetes-auditlog, `/var/log/kubernetes/audit.log`: elk verzoek aan de API, door wie, waarop. Alleen zelfbeheerde clusters: beheerde clusters (EKS, GKE, AKS, DOKS) sturen hem naar de cloudprovider. |
 | `csi.enabled` | uit | De metrieken van CSI-opslagdrivers, van pods met het label `app=csi-driver` of `app.kubernetes.io/component=csi-driver`: koppel- en ontkoppeltijden van volumes, provisioningfouten, IOPS. |

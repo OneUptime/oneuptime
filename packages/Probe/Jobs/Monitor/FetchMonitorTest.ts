@@ -18,7 +18,7 @@ import { JSONArray } from "Common/Types/JSON";
 import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
 import API from "Common/Utils/API";
 import logger from "Common/Server/Utils/Logger";
-import BasicCron from "Common/Server/Utils/BasicCron";
+import BasicCron, { runBasicCronJobNow } from "Common/Server/Utils/BasicCron";
 import { EVERY_TEN_SECONDS } from "Common/Utils/CronTime";
 
 /*
@@ -88,6 +88,17 @@ const InitJob: VoidFunction = (): void => {
       }
     },
   });
+
+  /*
+   * Run at once, not at the next tick, when the pending-work hints turn to
+   * "work" - a Test Monitor started from the dashboard (#12300).
+   */
+  ProbePendingWorkGate.setWaker(
+    ProbePendingWorkFeature.MonitorTests,
+    (): void => {
+      runBasicCronJobNow("Probe:MonitorTest").catch(() => {});
+    },
+  );
 };
 
 class FetchMonitorTestAndProbe {

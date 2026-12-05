@@ -813,7 +813,12 @@ describe("CloudResourceReadingsWriter", () => {
         payloads: buildMetricsPayloads([group]),
       });
 
-    expect(result).toEqual({ written: 1, needingAttention: 1, cleared: 0 });
+    expect(result).toEqual({
+      written: 1,
+      unchanged: 0,
+      needingAttention: 1,
+      cleared: 0,
+    });
     expect(writes()[0]!.parameters[4]).toEqual([CloudHealthSeverity.Critical]);
   });
 

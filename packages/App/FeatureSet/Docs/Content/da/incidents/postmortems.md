@@ -56,6 +56,8 @@ En redigeringssession slutter, når ingen har redigeret postmortem i to minutter
 
 At skrive en postmortem kræver rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med tilladelsen Edit Incident. Alle, der kan læse hændelsen, kan læse dens postmortem. Den, der ikke kan skrive den, ser **Kun visning** i kortets hoved og postmortem, som den er skrevet.
 
+For at skrive uden andet på skærmen skal du klikke på **Fuld skærm**, den firkantede knap ved siden af **⋯** i kortets hoved, eller i menuen **⋯**. Postmortem fylder så vinduet under en bjælke, der navngiver hændelsen og hele tiden viser, hvem der ellers har den åben, om dine ændringer er gemt, kommentarerne og menuen **⋯**. På en bred skærm bliver kommentarerne ved siden af postmortem, mens du ruller. Intet åbnes igen på vej ind eller ud: de ord, du læste, bliver, hvor de var, og det samme gør en kommentar, du var ved at skrive. **Afslut fuld skærm**, eller Esc, bringer den tilbage til siden; et Esc, der lukker en menu, en dialog eller listen `/`, gør kun det. Alle, der kan læse postmortem, kan læse den i fuld skærm.
+
 ## Kommentér og nævn personer
 
 Drøft postmortem der, hvor den skrives. **Kommentarer**, ved siden af postmortem på en bred skærm og ellers under den, viser de åbne tråde: først dem på postmortemmens ord i den rækkefølge, ordene kommer i, derefter dem på hele postmortem. Panelet vises, mens der er åbne tråde, og knappen med deres antal i kortets hoved, **Vis kommentarer** eller **Skjul kommentarer**, viser og skjuler det.

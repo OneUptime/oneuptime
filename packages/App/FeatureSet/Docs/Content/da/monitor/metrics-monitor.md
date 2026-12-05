@@ -195,6 +195,10 @@ Uden Group By er den samme monitor én skalar: forespørgslen samler alle værte
 
 Hver advarsel pr. gruppe følger sin egen gruppe. Når vært A falder under tærsklen igen, løses dens advarsel af sig selv, og advarslen for vært B forbliver åben, indtil vært B kommer sig. Når én gruppe kommer sig, lukker det aldrig en anden gruppes advarsel.
 
+### Mange grupper på én gang
+
+Et tjek åbner et kriteriums advarsel for højst 50 grupper og dets hændelse for højst 50. Når flere grupper kommer over tærsklen på én gang, som når en node går ned med alle sine pods, får de første 50 deres egen, og der åbnes én advarsel (eller hændelse) mere for resten: titlen siger, hvor mange grupper den står for, og beskrivelsen nævner dem. Mens den er åben, åbner de grupper intet af deres eget, og den løses, så snart ingen af dem er over tærsklen længere. En gruppe, der kommer over tærsklen senere, får sin egen, som enhver gruppe.
+
 ### Hver serie på oversigten
 
 Monitorens **Oversigt** viser i **Serier** hver serie, det seneste tjek læste: seriens labels, som dens advarsler navngiver dem, dens seneste værdi, de kriterier, den opfylder, og dens åbne hændelse eller advarsel. En serie, der holder monitorens status, viser **Holder status**. En monitor med mange serier viser 50 af dem, dem, der holder status eller opfylder et kriterium, først, og siger, hvor mange der er.

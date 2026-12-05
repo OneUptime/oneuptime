@@ -2552,6 +2552,7 @@ export default class NetworkDevice extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     /*
      * The database fills this in, and no caller may supply it (the create
      * access control below is deliberately empty). Without this flag
@@ -2605,6 +2606,7 @@ export default class NetworkDevice extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     required: false,
     title: "Last Walk Log",
@@ -3073,6 +3075,7 @@ export default class NetworkDevice extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -3170,6 +3173,7 @@ export default class NetworkDevice extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.JSON,
     title: "SNMP Table Snapshot",
@@ -3202,6 +3206,7 @@ export default class NetworkDevice extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.JSON,
     title: "Transceiver Snapshot",
@@ -3234,6 +3239,7 @@ export default class NetworkDevice extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -3266,6 +3272,7 @@ export default class NetworkDevice extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -3310,6 +3317,7 @@ export default class NetworkDevice extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Poll Received At",
@@ -3341,6 +3349,7 @@ export default class NetworkDevice extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
@@ -3374,6 +3383,7 @@ export default class NetworkDevice extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
@@ -3407,6 +3417,7 @@ export default class NetworkDevice extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -3587,8 +3598,7 @@ export default class NetworkDevice extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -3727,8 +3737,7 @@ export default class NetworkDevice extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "archivedByUserId" })

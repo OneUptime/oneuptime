@@ -5,6 +5,7 @@ import TraceAggregationService, {
 } from "../../../Server/Services/TraceAggregationService";
 import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
 import ObjectID from "../../../Types/ObjectID";
+import ServiceType from "../../../Types/Telemetry/ServiceType";
 import { describe, expect, test } from "@jest/globals";
 
 describe("TraceAggregationService", () => {
@@ -370,14 +371,15 @@ describe("TraceAggregationService", () => {
       expect(query).toContain(
         "quantile(0.5)(durationUnixNano) / 1000000 AS val",
       );
-      // The alias binds as an Identifier param (same as the logs builder).
-      expect(query).toMatch(
-        /attributes\[\{p\d+:String\}\] AS \{p\d+:Identifier\}/,
-      );
+      /*
+       * The key is bound; the alias is written as text (as the logs builder
+       * writes it): ClickHouse 24.8 refuses one bound as a parameter (#12724).
+       */
+      expect(query).toMatch(/attributes\[\{p\d+:String\}\] AS dim_0_url_host/);
       expect(query).toContain("mapContains(attributes, ");
-      expect(query).toContain(" GROUP BY bucket, attr_0_url_host");
+      expect(query).toContain(" GROUP BY bucket, dim_0_url_host");
       expect(paramValues(statement)).toContain("url.host");
-      expect(paramValues(statement)).toContain("attr_0_url_host");
+      expect(paramValues(statement)).not.toContain("dim_0_url_host");
     });
 
     test("timeseries caps series to pre-resolved top dimension values", () => {
@@ -410,8 +412,9 @@ describe("TraceAggregationService", () => {
 
       const query: string = normalizedQuery(statement);
       expect(query).toContain("count() AS val");
-      expect(query).toContain(", toString(name) AS name");
-      expect(query).toContain(" GROUP BY bucket, name");
+      // Under an alias of its own, never the column's name (#12543).
+      expect(query).toContain(", toString(name) AS dim_0_name");
+      expect(query).toContain(" GROUP BY bucket, dim_0_name");
     });
 
     test("top list ranks by the selected metric and returns counts", () => {
@@ -460,7 +463,7 @@ describe("TraceAggregationService", () => {
       expect(query).toContain("min(durationUnixNano) / 1000000 AS min_ms");
       expect(query).toContain("max(durationUnixNano) / 1000000 AS max_ms");
       expect(query).toContain(" AND name IN (");
-      expect(query).toContain(" GROUP BY attr_0_url_host ORDER BY cnt DESC");
+      expect(query).toContain(" GROUP BY dim_0_url_host ORDER BY cnt DESC");
     });
 
     test("group-by rejects malicious dimension keys and >2 dimensions", () => {
@@ -489,10 +492,13 @@ describe("TraceAggregationService", () => {
 
       const query: string = normalizedQuery(statement);
       expect(query).toContain(
-        " GROUP BY bucket, attr_0_url_host, attr_1_url_host",
+        " GROUP BY bucket, dim_0_url_host, dim_1_url_host",
       );
-      expect(paramValues(statement)).toContain("attr_0_url_host");
-      expect(paramValues(statement)).toContain("attr_1_url_host");
+      // Written as text, never bound (#12724).
+      expect(query).toContain(" AS dim_0_url_host");
+      expect(query).toContain(" AS dim_1_url_host");
+      expect(paramValues(statement)).not.toContain("dim_0_url_host");
+      expect(paramValues(statement)).not.toContain("dim_1_url_host");
     });
 
     test("Service dimension is restricted to telemetry-service spans", () => {
@@ -505,9 +511,30 @@ describe("TraceAggregationService", () => {
       });
 
       const query: string = normalizedQuery(statement);
+      // Written so idx_service_type can skip (#12641).
       expect(query).toContain(
-        " AND (primaryEntityType = '' OR primaryEntityType = ",
+        " AND (assumeNotNull(primaryEntityType) IN ('', {p",
       );
+      expect(query).toContain(" AND isNotNull(primaryEntityType))");
+      expect(paramValues(statement)).toContain(ServiceType.OpenTelemetry);
+    });
+
+    test("a resource dimension is restricted to that resource type's spans", () => {
+      const statement: Statement = (
+        TraceAggregationService as any
+      ).buildAnalyticsTableStatement({
+        ...analyticsRequest,
+        chartType: "table",
+        groupBy: ["hostId"],
+      });
+
+      const query: string = normalizedQuery(statement);
+      // Written so idx_service_type can skip (#12641).
+      expect(query).toMatch(
+        / AND assumeNotNull\(primaryEntityType\) = \{p\d+:String\}/,
+      );
+      expect(query).not.toMatch(/(?<!\()primaryEntityType = /);
+      expect(paramValues(statement)).toContain(ServiceType.Host);
     });
 
     test("metric validation", () => {

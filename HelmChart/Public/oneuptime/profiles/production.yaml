@@ -94,13 +94,15 @@ globalRunner:
 probes:
   one:
     replicaCount: 2
+    # 4Gi: two synthetic checks at a time of up to 1.5 GiB each per replica,
+    # which the probe fits to its memory limit (#12132).
     resources:
       requests:
         cpu: 250m
         memory: 512Mi
       limits:
         cpu: "1"
-        memory: 2Gi
+        memory: 4Gi
 
 migrate:
   resources:

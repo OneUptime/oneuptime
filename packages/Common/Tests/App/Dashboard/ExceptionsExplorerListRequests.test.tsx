@@ -46,6 +46,7 @@ jest.mock("../../../UI/Components/TelemetryViewer/TelemetryViewer", () => {
 
 const getListMock: MockFunction = getJestMockFunction();
 const countMock: MockFunction = getJestMockFunction();
+const countByGroupMock: MockFunction = getJestMockFunction();
 const postMock: MockFunction = getJestMockFunction();
 const analyticsGetListMock: MockFunction = getJestMockFunction();
 
@@ -58,6 +59,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       },
       count: (...args: Array<any>) => {
         return countMock(...args);
+      },
+      countByGroup: (...args: Array<any>) => {
+        return countByGroupMock(...args);
       },
       getCommonHeaders: () => {
         return {};
@@ -184,10 +188,12 @@ function countCalls(): Array<CountCall> {
   });
 }
 
-// The Error Class facet's counts: one per class, each naming its class.
+// The Error Class facet's count: one grouped read of the classes (#12442).
 function errorClassCounts(): number {
-  return countCalls().filter((call: CountCall): boolean => {
-    return "errorClass" in call.query;
+  return countByGroupMock.mock.calls.filter((call: Array<unknown>): boolean => {
+    return (call[0] as { groupBy: Array<string> }).groupBy.includes(
+      "errorClass",
+    );
   }).length;
 }
 
@@ -299,6 +305,7 @@ beforeEach(() => {
 
   getListMock.mockReset();
   countMock.mockReset();
+  countByGroupMock.mockReset();
   postMock.mockReset();
   analyticsGetListMock.mockReset();
 
@@ -326,6 +333,12 @@ beforeEach(() => {
   });
   countMock.mockImplementation(async () => {
     return 3;
+  });
+  countByGroupMock.mockImplementation(async () => {
+    return {
+      groups: [{ values: { errorClass: "code-fault" }, count: 3 }],
+      hasMore: false,
+    };
   });
   analyticsGetListMock.mockImplementation(async () => {
     if (fingerprintGate) {
@@ -374,21 +387,32 @@ describe("a page load reads everything once (#4709)", () => {
     expect(new URLSearchParams(window.location.search).get("page")).toBe("2");
   });
 
-  test("a plain open: one list, one chart, one facet read, one round of class counts", async () => {
+  test("a plain open: one list, one chart, one facet read, one grouped count of the classes", async () => {
     await openAt("");
 
     expect(listReads()).toHaveLength(1);
     expect(histogramReads()).toHaveLength(1);
     expect(facetReads()).toHaveLength(1);
-    // One count per error class, once.
-    const classCounts: number = errorClassCounts();
-    expect(classCounts).toBeGreaterThan(0);
+    // One grouped count of the error classes, once: it was one per class.
+    expect(errorClassCounts()).toBe(1);
     await settle();
-    expect(errorClassCounts()).toBe(classCounts);
+    expect(errorClassCounts()).toBe(1);
+    expect(countByGroupMock.mock.calls).toHaveLength(1);
     expect(fingerprintReads()).toHaveLength(0);
-    // And one count of the project's split pairs: every count accounted for.
+    /*
+     * And two counts: the project's split pairs, and the list's own split
+     * exceptions, the Split toggle's figure - every count accounted for.
+     */
     expect(splitPairCounts()).toBe(1);
-    expect(countMock.mock.calls).toHaveLength(classCounts + 1);
+    expect(countMock.mock.calls).toHaveLength(2);
+    expect(
+      countCalls().filter((call: CountCall): boolean => {
+        return (
+          "splitFromTelemetryExceptionId" in call.query &&
+          "errorClass" in call.query
+        );
+      }),
+    ).toHaveLength(1);
   });
 
   test("the project's split pairs are counted once per page load, never again for a change of the list", async () => {

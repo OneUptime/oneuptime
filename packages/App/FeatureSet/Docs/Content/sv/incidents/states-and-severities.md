@@ -146,7 +146,7 @@ Ordningen upprätthålls när en tillståndsändring skrivs, inte bara när list
 
 Så när du lägger till ett tillstånd, placera det där en incident verkligen skulle passera det. Att ordna det fel ser inte bara konstigt ut — det gör övergångar omöjliga. Att flytta ett tillstånd längre ner ändrar vad incidenterna som redan är i det räknas som, i samma ögonblick som du släpper det.
 
-En episod flyttar bara sina incidenter dit de kan gå. När en episod byter tillstånd flyttas var och en av dess incidenter med bara om incidentens egen ordning tillåter flytten: En incident som redan är i det tillståndet, eller förbi det — löst på egen hand, eller i ett eget tillstånd efter det lösta tillståndet — stannar där den är.
+En episod flyttar bara sina incidenter dit de kan gå. När en episod byter tillstånd flyttas var och en av dess incidenter med bara om incidentens egen ordning tillåter flytten: En incident som redan är i det tillståndet, eller förbi det — löst på egen hand, eller i ett eget tillstånd efter det lösta tillståndet — stannar där den är. Varje incidents flytt står i incidentens egen tidslinje och flöde. I Slack och Microsoft Teams säger episodens egen tillståndsändring hur många av dess incidenter som flyttades med: ett meddelande, inte ett per incident. En incident med en egen kanal får också veta om flytten där, som när den flyttas ensam. En kanal som dina incidentregler publicerar i och som inte hör om episoden får veta om incidenterna den flyttade en gång, i ett meddelande som nämner dem.
 
 En flytt går uppåt i listan igen: en grupperingsregels återöppning. En regel som är inställd på att öppna nyligen lösta episoder igen öppnar en löst episod igen när en matchande incident kommer inom dess tidsfönster, och flyttar episoden tillbaka till ditt skapandetillstånd. Det är OneUptimes egen flytt — inget du skickar kan be om den — och den öppnar inte episodens incidenter igen.
 
@@ -248,7 +248,7 @@ Incidentens sida **Tillståndstidslinje** i incidentens sidomeny är gransknings
 Varje ändring har två åtgärder:
 
 - **Visa orsak** — öppnar en dialog **Rotorsak** som visar den Markdown som registrerades med tillståndsändringen.
-- **Visa loggar** — öppnar en dialog som förklarar varför statusen ändrades, med en vy **Incidenttillståndslogg**.
+- **Visa loggar** — öppnar en dialog som förklarar varför statusen ändrades, med en vy **Incidenttillståndslogg**. När ändringen är mer än 90 dagar gammal visar vyn bara sammanfattningen av kontrollen bakom den, om inte en server i egen drift behåller kontroller i sin helhet längre: se [Datalagring](/docs/telemetry/data-retention).
 
 **Tidslinje** och **Tabell** i kortets rubrik växlar mellan tidslinjen och tabellen som sidan var tidigare: en rad per ändring med **Börjar den**, **Slutar den** och **Varaktighet**, filter, sparade vyer och massåtgärder. Ditt val sparas i webbläsaren, för alla statustidslinjer. Larm, episoder och underhållshändelser ritar sina tillståndstidslinjer på samma sätt. En monitors och en nätverksplats **Statustidslinje** öppnas i stället på den senaste månaden, vald som vilket annat tidsintervall som helst, med perioden före och efter ett klick bort.
 
@@ -264,6 +264,8 @@ I instrumentpanelen kan tidslinjerader läggas till och tas bort, men inte redig
 Posten i sidomenyn har ett rött märke med en räknare som använder samma fråga, så märket och listan är alltid överens. Finns det inget att se, säger sidan det.
 
 Den praktiska följden: ett eget tillstånd som du lägger till ovanför det lösta tillståndet håller incidenter kvar i den här listan — "Mitigated" är inte "klart" — och ett som du placerar efter det tar ut dem, som det lösta tillståndet gör. Larm och episoder följer samma regel med sina egna tillstånd, och räknarna i sidomenyn, påminnelserna, statussidorna och mobilappen läser alla den.
+
+**Alla projekt**, överst i den här listan när du tillhör mer än ett projekt, öppnar den för alla projekt du tillhör på en gång, med varje incidents projekt bredvid. Aviseringsklockan och **Aktiva incidenter** i kommandopaletten öppnar den också. Varje projekts incidenter följer projektets egna tillstånd, varje incident öppnas i sitt eget projekt, och du ser det du kunde se i det projektet: ingenting från ett projekt där din roll inte får läsa incidenter, eller som kräver enkel inloggning tills du loggar in med den, och en privat incident bara om den ägs av dig eller ett av dina team. **Inte bekräftad** begränsar listan till de incidenter som fortfarande är i sitt projekts skapandetillstånd. Det är dem klockan räknar, och den öppnar listan på dem.
 
 ## Meddela statussidans prenumeranter om en tillståndsändring
 

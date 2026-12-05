@@ -297,11 +297,12 @@ describe.each(KINDS)("once $name created with owners exists", (kind: Kind) => {
         return [];
       }) as never);
     step(kind.service, "changeEpisodeState", "first state");
-    step(kind.service, "createEpisodeCreatedFeed", "Episode Created");
+    // The last step stood in: its pages come before it (#12324).
+    step(kind.service, "createEpisodeCreatedFeed", "Episode Created", end);
     step(kind.ownerEngine, "applyRulesToEpisode", "owner rules");
     step(kind.labelEngine, "applyRulesToEpisode", "labels");
     step(kind.onCallEngine, "applyRulesToEpisode", "on-call");
-    step(kind.service, "executeEpisodeOnCallDutyPoliciesAsync", "paging", end);
+    step(kind.service, "executeEpisodeOnCallDutyPoliciesAsync", "paging");
 
     jest
       .spyOn(OwnerRuleAssignment, "addOwnersPickedOnCreate")
@@ -381,10 +382,10 @@ describe.each(KINDS)("once $name created with owners exists", (kind: Kind) => {
       "picked owners",
       "owner rules",
       "labels",
-      "workspace",
-      "Episode Created",
       "on-call",
       "paging",
+      "workspace",
+      "Episode Created",
     ]);
   });
 

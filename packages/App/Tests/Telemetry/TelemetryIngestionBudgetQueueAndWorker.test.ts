@@ -279,6 +279,27 @@ const enqueuedJob: () => TelemetryIngestJobData | undefined = ():
     : undefined;
 };
 
+/*
+ * The batch a syslog, Fluent or security events job was queued with: staged
+ * out of the job (#12279), as the worker reads it back.
+ */
+const stagedBatch: () => Promise<unknown> = async (): Promise<unknown> => {
+  const job: TelemetryIngestJobData = enqueuedJob()!;
+
+  expect(job.requestBody).toBeUndefined();
+  expect(job.bodyKey).toBe("telemetry:body:k");
+
+  const stored: Buffer = storeBody.mock.calls[
+    storeBody.mock.calls.length - 1
+  ]![0] as Buffer;
+
+  return JSON.parse(
+    (await OtelPayloadDecoder.decompress(stored, job.bodyEncoding!)).toString(
+      "utf8",
+    ),
+  );
+};
+
 const lastMeasure: () => TelemetryIngestBodySize =
   (): TelemetryIngestBodySize => {
     const call: Record<string, unknown> = admit.mock.calls[
@@ -540,6 +561,86 @@ describe("the enqueue counts a batch once", () => {
     expect(lastMeasure()).toEqual({ bytes: 9, isExact: true });
   });
 
+  /*
+   * A compatible endpoint's batch comes as its OTLP JSON, zstd-coded
+   * (CompatibleTranslation, #12278): counted, as it was when it came as an
+   * object, at the size the endpoint hands in - never at the compressed
+   * bytes stored, nor at an estimate the worker would settle.
+   */
+  test("a compatible endpoint's staged batch checked at the door is counted at the size it hands in, not at the bytes stored", async () => {
+    const json: Buffer = Buffer.from(
+      JSON.stringify({
+        resourceMetrics: [{ scopeMetrics: [{ metrics: [{ name: "up" }] }] }],
+      }),
+    );
+    const req: TelemetryRequest = request({
+      body: zlib.zstdCompressSync(json),
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "zstd",
+      },
+      charge: charge({ isPending: true, signal: ProductType.Metrics }),
+    });
+    (req as unknown as Record<string, unknown>)["telemetryIngestBytes"] = 42;
+
+    await TelemetryQueueService.addMetricIngestJob(req);
+
+    expect(chargePending).toHaveBeenCalledTimes(1);
+    expect(chargePending.mock.calls[0]![0].size).toEqual({
+      bytes: 42,
+      isExact: true,
+    });
+    // Counted exactly: nothing for the worker to settle.
+    expect(enqueuedJob()?.ingestionBudgetCharge).toBeUndefined();
+    expect(enqueuedJob()?.ingestBytes).toBe(42);
+    expect(enqueuedJob()?.bodyFormat).toBe(OtelPayloadFormat.Json);
+    expect(enqueuedJob()?.bodyEncoding).toBe("zstd");
+    expect(storeBody.mock.calls[0]![0]).toEqual(zlib.zstdCompressSync(json));
+  });
+
+  test("a staged batch no gate saw (a HEC batch's metric events) is decided at the size it carries", async () => {
+    const req: TelemetryRequest = request({
+      body: zlib.zstdCompressSync(Buffer.from('{"resourceMetrics":[]}')),
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "zstd",
+      },
+    });
+    (req as unknown as Record<string, unknown>)["telemetryIngestBytes"] = 9;
+
+    await TelemetryQueueService.addMetricIngestJob(req);
+
+    expect(admit).toHaveBeenCalledTimes(1);
+    expect(lastMeasure()).toEqual({ bytes: 9, isExact: true });
+  });
+
+  test("its job's body is read back as the JSON it was, by the worker's decoder", async () => {
+    const json: string = JSON.stringify({
+      resourceLogs: [{ scopeLogs: [{ logRecords: [{ body: {} }] }] }],
+    });
+    const req: TelemetryRequest = request({
+      body: zlib.zstdCompressSync(Buffer.from(json)),
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "zstd",
+      },
+      charge: null,
+    });
+    (req as unknown as Record<string, unknown>)["telemetryIngestBytes"] =
+      Buffer.byteLength(json);
+
+    await TelemetryQueueService.addLogIngestJob(req);
+
+    const stored: Buffer = storeBody.mock.calls[0]![0] as Buffer;
+    const job: TelemetryIngestJobData = enqueuedJob()!;
+
+    expect(
+      (await OtelPayloadDecoder.decompress(stored, job.bodyEncoding!)).toString(
+        "utf8",
+      ),
+    ).toBe(json);
+  });
+
   test("a raw gzip body no gate saw is sized from its trailer and settled by the worker", async () => {
     admit.mockImplementation(
       async (data: { measure: () => TelemetryIngestBodySize }) => {
@@ -576,7 +677,7 @@ describe("the enqueue counts a batch once", () => {
       bytes: Buffer.byteLength(rawBody),
       isExact: true,
     });
-    expect(enqueuedJob()?.requestBody).toEqual({ messages: ["x"] });
+    expect(await stagedBatch()).toEqual({ messages: ["x"] });
   });
 });
 
@@ -832,7 +933,7 @@ describe("a Fluent or syslog batch of a project that needs attribution", () => {
       // Counted once, at the gate: not again here.
       expect(admit).not.toHaveBeenCalled();
       expect(enqueuedJob()?.ingestBytes).toBe(640);
-      expect(enqueuedJob()?.requestBody).toEqual({ messages: ["x"] });
+      expect(await stagedBatch()).toEqual({ messages: ["x"] });
     }
   });
 

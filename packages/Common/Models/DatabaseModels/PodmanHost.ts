@@ -170,7 +170,6 @@ export default class PodmanHost extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -367,6 +366,7 @@ export default class PodmanHost extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
@@ -438,6 +438,7 @@ export default class PodmanHost extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -648,8 +649,7 @@ export default class PodmanHost extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -788,8 +788,7 @@ export default class PodmanHost extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "archivedByUserId" })
@@ -1111,6 +1110,7 @@ export default class PodmanHost extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "AI Access Last Verified At",
@@ -1138,6 +1138,7 @@ export default class PodmanHost extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.LongText,
     title: "AI Access Last Error",

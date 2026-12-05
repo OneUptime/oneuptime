@@ -1,4 +1,5 @@
 import Redis, { ClientType } from "../../Infrastructure/Redis";
+import JobDataRedis from "../../Infrastructure/JobDataRedis";
 import Dictionary from "../../../Types/Dictionary";
 
 /*
@@ -187,10 +188,21 @@ export async function getRedisInfoSnapshot(
  * separately from primary (VALKEY_QUEUE_HOST / VALKEY_QUEUE_SENTINELS / etc.).
  * Returns null when queues share the primary Valkey or the queue client is not
  * ready.
+ *
+ * Read through the job-data client (JobDataRedis) when it is connected: every
+ * process has one once the queue Valkey is separate, where BullMQ's shared
+ * client exists only once the process opened a queue, and it has a command
+ * timeout, so an INFO cannot hang the page. BullMQ's client otherwise.
  */
 export async function getQueueRedisInfoSnapshot(): Promise<RedisInfoSnapshot | null> {
   if (!Redis.isQueueValkeySeparate()) {
     return null;
+  }
+
+  const jobDataClient: ClientType | null = JobDataRedis.getConnectedClient();
+
+  if (jobDataClient) {
+    return await getRedisInfoSnapshot(jobDataClient);
   }
 
   return await getRedisInfoSnapshot(Redis.getBullMqClient());

@@ -32,7 +32,7 @@ flowchart LR
 | Workload | Kind | What it does | On by default |
 | --- | --- | --- | --- |
 | Cluster collector | Deployment | Cluster metrics, Kubernetes events and the full specs of pods, nodes and workloads, from the Kubernetes API. | Yes |
-| Node collector | DaemonSet | Pod logs from `/var/log/pods`, kubelet and cAdvisor metrics, and the node's OS metrics. | Yes |
+| Node collector | DaemonSet | Pod logs from `/var/log/pods`, kubelet metrics, and cAdvisor and the node's OS metrics when you turn them on. | Yes |
 | eBPF instrumentation (OBI) | DaemonSet | HTTP, gRPC, SQL and Redis traces and request metrics from every pod, and the service map. | No |
 | Kubernetes AI agent | Deployment | Lets OneUptime AI run read-only `kubectl` while it investigates an incident or alert on this cluster. | No |
 | Cost engine and poller | Deployments | What each namespace and workload costs: OpenCost, the small Prometheus it needs, and the cost agent that sends what they work out. | No (when turned on, runs except with the `gke-autopilot` and `eks-fargate` presets) |
@@ -93,11 +93,11 @@ Some Kubernetes platforms do not let a workload mount a `hostPath` volume or run
 
 | Preset | Use for | Pod logs | On every node |
 | --- | --- | --- | --- |
-| `standard` (default) | Self-managed, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | The node collector reads `/var/log/pods` | Kubelet, cAdvisor and OS metrics |
-| `gke-autopilot` | **GKE Autopilot** | The log tailer reads them through the Kubernetes API | Kubelet and cAdvisor metrics, without `hostPath` |
+| `standard` (default) | Self-managed, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | The node collector reads `/var/log/pods` | Kubelet metrics, and cAdvisor and OS metrics when turned on |
+| `gke-autopilot` | **GKE Autopilot** | The log tailer reads them through the Kubernetes API | Kubelet metrics, and cAdvisor metrics when turned on, without `hostPath` |
 | `eks-fargate` | **EKS Fargate** | The log tailer reads them through the Kubernetes API | Nothing: Fargate runs no DaemonSets |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | The node collector reads `/var/log/pods` | Kubelet, cAdvisor and OS metrics |
-| `openshift-restricted` | **OpenShift**, where an admin will not add an SCC | The log tailer reads them through the Kubernetes API | Kubelet and cAdvisor metrics, without `hostPath` |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | The node collector reads `/var/log/pods` | Kubelet metrics, and cAdvisor and OS metrics when turned on |
+| `openshift-restricted` | **OpenShift**, where an admin will not add an SCC | The log tailer reads them through the Kubernetes API | Kubelet metrics, and cAdvisor metrics when turned on, without `hostPath` |
 
 If you are not sure, leave `preset` unset to get `standard`. If the install fails with a Pod Security error that names `hostPath`, install again with `gke-autopilot`, or `eks-fargate` on EKS Fargate.
 
@@ -213,15 +213,15 @@ The log tailer then runs next to the node collectors, for the pods on Windows no
 
 ## Application traces with eBPF
 
-The chart runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. OBI loads eBPF programs into the Linux kernel and watches each pod's network traffic, so it can rebuild HTTP and HTTPS, gRPC, and SQL and Redis calls without any change to your apps: no SDK, no sidecar. It sends them to OneUptime as traces and request metrics.
+With `--set ebpf.enabled=true` (or `--set profile=full`), the chart runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. OBI loads eBPF programs into the Linux kernel and watches each pod's network traffic, so it can rebuild HTTP and HTTPS, gRPC, and SQL and Redis calls without any change to your apps: no SDK, no sidecar. It sends them to OneUptime as traces and request metrics.
 
 Your services appear under **Products → Traces** and on the service map within a minute or two, with `k8s.cluster.name` set to the cluster's name, so you can filter by cluster.
 
-### When to turn eBPF off
+### Turn eBPF on
 
-eBPF is on by default. Turn it off with `--set ebpf.enabled=false` when:
+eBPF is off by default. Turn it on with `--set ebpf.enabled=true`, unless:
 
-- The cluster is **GKE Autopilot** or **EKS Fargate**. Their presets do it for you: those platforms refuse privileged pods, and OBI must be privileged to load its programs.
+- The cluster is **GKE Autopilot** or **EKS Fargate**. Their presets leave eBPF off whatever `ebpf.enabled` says: those platforms refuse privileged pods, and OBI must be privileged to load its programs.
 - The nodes run a kernel older than **Linux 5.8** without BTF. Debian 11, Ubuntu 20.10, Fedora 34, RHEL 9 and later are fine.
 - Your apps already send traces with an OpenTelemetry SDK, and you do not want them twice.
 
@@ -356,10 +356,10 @@ Profiling needs **Linux 5.10** or later, and a privileged pod with the node's pr
 
 | Option | Default | What it adds |
 | --- | --- | --- |
-| `hostMetrics.enabled` | on | Each node's OS metrics from `/proc` and `/sys`: disk I/O queues, filesystem inodes, network interface errors, paging and load average. Runs in the node collector, with no extra pods. |
+| `hostMetrics.enabled` | off | Each node's OS metrics from `/proc` and `/sys`: disk I/O queues, filesystem inodes, network interface errors, paging and load average. Runs in the node collector, with no extra pods. No OneUptime page or monitor template reads them, and the node collector mounts the node's root filesystem to read them: turn them on for charts and monitors of your own. |
 | `kubeletstats.utilizationMetrics.enabled` | on | Container and pod CPU and memory as a percentage of their request and limit, which the Pod CPU and Pod Memory Saturating Container Limit templates read. A container with no limit (or request) gets none of these series, and a pod only when every container in it has one. |
 | `kubeletstats.volumeMetrics.enabled` | on | Each PVC's free and total space (`k8s.volume.available`, `k8s.volume.capacity`), named by its claim: the used, free and capacity on the Persistent Volume Claims pages, and what the PVC Almost Full template reads. A claim from 80% full is listed under the cluster's Needs attention. A few series per volume per pod, for the volumes that hold data (claims, emptyDirs, hostPaths): a pod's configMap, secret, downwardAPI and service account token volumes are dropped on the node. |
-| `cadvisor.enabled` | on | CPU throttling and OOM kills from each kubelet's `/metrics/cadvisor`: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` and `container_oom_events_total`, and nothing else. |
+| `cadvisor.enabled` | off | CPU throttling and OOM kills from each kubelet's `/metrics/cadvisor`: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` and `container_oom_events_total`, and nothing else. No OneUptime page or monitor template reads them, and each scrape makes the kubelet render the cAdvisor metrics of all its containers: turn it on for charts and monitors of your own. |
 | `kubeStateMetrics.enabled` | off | Pod phases (Pending, Terminating), pods that cannot be scheduled, container waiting reasons (CrashLoopBackOff, ImagePullBackOff) and resource quota use, from kube-state-metrics. `kubeStateMetrics.mode: bundled` (the default) runs a small kube-state-metrics for you; `external` reads one you already run, at `kubeStateMetrics.endpoint`. |
 | `auditLogs.enabled` | off | The Kubernetes audit log, `/var/log/kubernetes/audit.log`: every request to the API, by whom, on what. Self-managed clusters only: managed ones (EKS, GKE, AKS, DOKS) send it to the cloud provider. |
 | `csi.enabled` | off | The metrics of CSI storage drivers, from pods labelled `app=csi-driver` or `app.kubernetes.io/component=csi-driver`: volume attach and detach times, provisioning failures, IOPS. |

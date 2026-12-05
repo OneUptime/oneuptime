@@ -172,6 +172,9 @@ const isOneUptime: (props: DatabaseCommonInteractionProps) => boolean = (
 };
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   /*
    * Server-owned columns decided during onBeforeUpdate and written in
    * onUpdatePermitted once DatabaseService's column permission check has

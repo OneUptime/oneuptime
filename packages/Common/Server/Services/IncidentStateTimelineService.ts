@@ -74,6 +74,11 @@ import FeedMarkdown, { mdText } from "../../Utils/Markdown/FeedMarkdown";
 import StateMoveCheck from "../Utils/StateMoveCheck";
 import { StateMoveRecord, StateMoveState } from "../../Utils/StateMove";
 import FeedApiKeyActorUtil from "../Utils/Feed/FeedApiKeyActor";
+import RecordStateChangeFollowUp from "../Utils/RecordCreatedFollowUp/RecordStateChangeFollowUp";
+import StateChangePostJSON, {
+  StateChangePost,
+} from "../Utils/RecordCreatedFollowUp/StateChangePost";
+import { CreatedRecordType } from "../Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
 import OnCallAcknowledgementTimeout from "../Utils/OnCall/OnCallAcknowledgementTimeout";
 import IncidentRoleFeedText from "../Utils/Incident/IncidentRoleFeedText";
 import FindBy from "../Types/Database/FindBy";
@@ -81,8 +86,21 @@ import CountBy from "../Types/Database/CountBy";
 import { applyIncidentRelatedRecordPrivacyFilter } from "../Utils/Incident/IncidentPrivacyFilter";
 import PublicNoteApprovalPolicy from "../Utils/Notes/PublicNoteApprovalPolicy";
 import { PublicNoteApprovalEventType } from "../../Types/StatusPage/PublicNoteApproval";
+import { WorkflowEventOfRow } from "./DatabaseService";
+
+/*
+ * Why a state change that does not notify the status page's subscribers
+ * notified none, as its row says (StateChangeSubscriberNotification): one
+ * made through the timeline's create, and the incidents an episode moves
+ * together (IncidentStatesChange).
+ */
+export const INCIDENT_STATE_CHANGE_SUBSCRIBERS_SKIPPED_MESSAGE: string =
+  "Notifications skipped as subscribers are not to be notified for this incident state change.";
 
 export class Service extends ProjectReferencesService<IncidentStateTimeline> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(IncidentStateTimeline);
     if (IsBillingEnabled) {
@@ -474,8 +492,7 @@ export class Service extends ProjectReferencesService<IncidentStateTimeline> {
       StateChangeSubscriberNotification.applyToStateChange({
         stateChange: createBy.data,
         hasPublicNote: noteTellsSubscribers,
-        skippedMessage:
-          "Notifications skipped as subscribers are not to be notified for this incident state change.",
+        skippedMessage: INCIDENT_STATE_CHANGE_SUBSCRIBERS_SKIPPED_MESSAGE,
       });
 
       return {
@@ -653,29 +670,6 @@ export class Service extends ProjectReferencesService<IncidentStateTimeline> {
     } as LogAttributes);
 
     /*
-     * Carry the incident's new state over to its linked alerts, when the
-     * project's linked alert switches say so (acknowledge and/or resolve them
-     * with the incident; both are on for new projects). Only for the incident's current state - a back-dated row has
-     * an endsAt - and after the mutex is released, since it writes alert
-     * timelines. Fire-and-forget: it never fails or delays the state change.
-     */
-    if (!createdItem.endsAt && createdItem.projectId) {
-      IncidentAlertService.cascadeIncidentStateToLinkedAlerts({
-        projectId: createdItem.projectId,
-        incidentId: createdItem.incidentId,
-        incidentStateId: createdItem.incidentStateId,
-      }).catch((error: Error) => {
-        logger.error(
-          `Error while carrying the incident state over to linked alerts: ${error}`,
-          {
-            projectId: createdItem.projectId?.toString(),
-            incidentId: createdItem.incidentId?.toString(),
-          } as LogAttributes,
-        );
-      });
-    }
-
-    /*
      * Whether the incident is resolved in this state, and was in the state
      * before it, by the one rule (Common/Utils/ResolvedState): the project's
      * resolved state, or a state placed after it, flagged or not.
@@ -756,55 +750,127 @@ export class Service extends ProjectReferencesService<IncidentStateTimeline> {
       incidentId: createdItem.incidentId,
     });
     const incidentNumberDisplay: string =
-      incidentNumberResult.numberWithPrefix ||
-      "#" + incidentNumberResult.number;
+      this.getIncidentNumberDisplay(incidentNumberResult);
 
     const projectId: ObjectID = createdItem.projectId!;
     const incidentId: ObjectID = createdItem.incidentId!;
 
-    await IncidentFeedService.createIncidentFeedItem({
-      incidentId: createdItem.incidentId!,
-      projectId: createdItem.projectId!,
-      incidentFeedEventType: IncidentFeedEventType.IncidentStateChanged,
+    const incidentLink: string = (
+      await IncidentService.getIncidentLinkInDashboard(projectId, incidentId)
+    ).toString();
+
+    // The incident's last state archives its channels.
+    const isLastIncidentState: boolean = await this.isLastIncidentState({
+      projectId: projectId,
+      incidentStateId: createdItem.incidentStateId,
+    });
+
+    /*
+     * What the change posts (StateChangePost): its feed entry, which the
+     * project's rules post to Slack, Microsoft Teams and Mattermost, and -
+     * for the incident's last state - the message its channels get before
+     * they are archived.
+     */
+    const stateChangePost: StateChangePost = {
+      ...this.getStateChangeFeedText({
+        stateEmoji: stateEmoji,
+        incidentNumberDisplay: incidentNumberDisplay,
+        incidentLink: incidentLink,
+        stateName: stateName,
+        rootCause: createdItem.rootCause,
+      }),
       displayColor: incidentState?.color,
-      feedInfoInMarkdown:
-        mdText`${stateEmoji} Changed **[Incident ${incidentNumberDisplay}](${(await IncidentService.getIncidentLinkInDashboard(projectId!, incidentId!)).toString()}) State** to **${stateName}**`.toString(),
-      /*
-       * The cause, when one was given. Without one the entry has no details:
-       * a "Cause:" with nothing after it opened an empty box in the feed.
-       */
-      moreInformationInMarkdown: createdItem.rootCause
-        ? mdText`**Cause:**
-${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
-        : undefined,
       userId: createdItem.createdByUserId || onCreate.createBy.props.userId,
       apiKeyActor: FeedApiKeyActorUtil.fromProps(onCreate.createBy.props),
-      workspaceNotification: {
-        /*
-         * Not posted to Slack and Microsoft Teams for the record's first
-         * state: the message that announced the record names it already
-         * (WorkspaceStateChangePosting). The feed keeps the entry.
-         */
-        sendWorkspaceNotification: WorkspaceStateChangePosting.postsToWorkspace(
+      postedAt: OneUptimeDate.getCurrentDate(),
+      /*
+       * Not posted to Slack and Microsoft Teams for the record's first
+       * state: the message that announced the record names it already
+       * (WorkspaceStateChangePosting). The feed keeps the entry.
+       */
+      sendWorkspaceNotification: WorkspaceStateChangePosting.postsToWorkspace({
+        stateBeforeThis: onCreate.carryForward.statusTimelineBeforeThisStatus,
+        stateAfterThis: onCreate.carryForward.statusTimelineAfterThisStatus,
+      }),
+      /*
+       * Resolving it, or reopening it, is an update of its own for the
+       * rules that choose their updates: a quiet channel hears of it.
+       */
+      updateKinds: [
+        NotificationRuleUpdates.getStateChangeKind({
+          isResolved: isResolved,
+          wasResolved: previousStateWasResolved,
+        }),
+      ],
+      archiveMessageInMarkdown: isLastIncidentState
+        ? this.getArchiveMessage({
+            incidentNumberDisplay: incidentNumberDisplay,
+            incidentLink: incidentLink,
+          })
+        : undefined,
+    };
+
+    /*
+     * Carry the incident's new state over to its linked alerts, when the
+     * project's linked alert switches say so (acknowledge and/or resolve them
+     * with the incident; both are on for new projects). Only for the
+     * incident's current state - a back-dated row has an endsAt - and after
+     * the mutex is released, since it writes alert timelines. Fire-and-forget:
+     * it never fails or delays the state change. Once they have moved, the
+     * incident's feed says how many did, posted as this change is posted
+     * (#12682).
+     */
+    if (!createdItem.endsAt && createdItem.projectId) {
+      IncidentAlertService.cascadeIncidentStateToLinkedAlerts({
+        projectId: createdItem.projectId,
+        incidentId: createdItem.incidentId,
+        incidentStateId: createdItem.incidentStateId,
+        stateChangePosting: {
+          sendWorkspaceNotification: stateChangePost.sendWorkspaceNotification,
+          updateKinds: stateChangePost.updateKinds,
+        },
+      }).catch((error: Error) => {
+        logger.error(
+          `Error while carrying the incident state over to linked alerts: ${error}`,
           {
-            stateBeforeThis:
-              onCreate.carryForward.statusTimelineBeforeThisStatus,
-            stateAfterThis: onCreate.carryForward.statusTimelineAfterThisStatus,
-          },
-        ),
-        leadWithAuthor: true,
-        /*
-         * Resolving it, or reopening it, is an update of its own for the
-         * rules that choose their updates: a quiet channel hears of it.
-         */
-        updateKinds: [
-          NotificationRuleUpdates.getStateChangeKind({
-            isResolved: isResolved,
-            wasResolved: previousStateWasResolved,
-          }),
-        ],
-      },
-    });
+            projectId: createdItem.projectId?.toString(),
+            incidentId: createdItem.incidentId?.toString(),
+          } as LogAttributes,
+        );
+      });
+    }
+
+    /*
+     * Made while a monitor's result is evaluated, the monitor's evaluation
+     * lock is still held: what the change posts waits in the incident's
+     * line for its follow-up job (RecordStateChangeFollowUp), so the
+     * monitor's next result need not wait for Slack or Teams (#12321). So
+     * does a change made elsewhere while that line has some waiting, to
+     * stay in order behind them. Otherwise - or when Valkey or the queue
+     * cannot take it - it is posted here, as it always was.
+     */
+    const isPostQueued: boolean = createdItem.id
+      ? await RecordStateChangeFollowUp.queue({
+          recordType: CreatedRecordType.Incident,
+          recordId: incidentId,
+          projectId: projectId,
+          stateChangeId: createdItem.id,
+          startsAt: createdItem.startsAt,
+          postsToWorkspace: stateChangePost.sendWorkspaceNotification,
+          post: StateChangePostJSON.toJSON(stateChangePost),
+        })
+      : false;
+
+    if (!isPostQueued) {
+      await IncidentFeedService.createIncidentFeedItem(
+        this.getStateChangeFeedItem({
+          incidentId: incidentId,
+          projectId: projectId,
+          post: stateChangePost,
+          isPostedLater: false,
+        }),
+      );
+    }
 
     if (
       !createdItem.endsAt &&
@@ -1067,39 +1133,229 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
       } as LogAttributes);
     });
 
-    const isLastIncidentState: boolean = await this.isLastIncidentState({
-      projectId: createdItem.projectId!,
-      incidentStateId: createdItem.incidentStateId,
-    });
-
-    if (isLastIncidentState) {
-      WorkspaceNotificationRuleService.archiveWorkspaceChannels({
-        projectId: createdItem.projectId!,
-        notificationFor: {
-          incidentId: createdItem.incidentId,
-        },
-        sendMessageBeforeArchiving: {
-          _type: "WorkspacePayloadMarkdown",
-          text: mdText`**[Incident ${incidentNumberDisplay}](${(
-            await IncidentService.getIncidentLinkInDashboard(
-              createdItem.projectId!,
-              createdItem.incidentId!,
-            )
-          ).toString()})** is resolved. Archiving channel.`.toString(),
-        },
-      }).catch((error: Error) => {
-        logger.error(`Error while archiving workspace channels:`, {
-          projectId: createdItem.projectId?.toString(),
-          incidentId: createdItem.incidentId?.toString(),
-        } as LogAttributes);
-        logger.error(error, {
-          projectId: createdItem.projectId?.toString(),
-          incidentId: createdItem.incidentId?.toString(),
-        } as LogAttributes);
+    /*
+     * The incident's last state archives its channels, once the change was
+     * posted in them: here, or by the incident's follow-up job right after
+     * it posts the change, when the post waits in its line
+     * (postWaitingStateChange).
+     */
+    if (stateChangePost.archiveMessageInMarkdown && !isPostQueued) {
+      void this.archiveChannels({
+        projectId: projectId,
+        incidentId: incidentId,
+        messageInMarkdown: stateChangePost.archiveMessageInMarkdown,
       });
     }
 
     return createdItem;
+  }
+
+  /*
+   * Posts a state change that waited in its incident's line
+   * (RecordStateChangeFollowUp, #12321) as it would have been posted where
+   * it was made: its feed entry, filed when the change was made, then - for
+   * the incident's last state - the message its channels get, and their
+   * archive. The incident's follow-up job calls it, one state change at a
+   * time, earliest first.
+   */
+  @CaptureSpan()
+  public async postWaitingStateChange(data: {
+    incidentId: ObjectID;
+    projectId: ObjectID;
+    post: JSONObject;
+  }): Promise<void> {
+    const post: StateChangePost | null = StateChangePostJSON.fromJSON(
+      data.post,
+    );
+
+    if (!post) {
+      logger.error(
+        `Incident ${data.incidentId.toString()}: a state change waiting to be posted does not say what to post, so it is not posted.`,
+        {
+          projectId: data.projectId.toString(),
+          incidentId: data.incidentId.toString(),
+        } as LogAttributes,
+      );
+      return;
+    }
+
+    await IncidentFeedService.createIncidentFeedItem(
+      this.getStateChangeFeedItem({
+        incidentId: data.incidentId,
+        projectId: data.projectId,
+        post: post,
+        isPostedLater: true,
+      }),
+    );
+
+    if (post.archiveMessageInMarkdown) {
+      await this.archiveChannels({
+        projectId: data.projectId,
+        incidentId: data.incidentId,
+        messageInMarkdown: post.archiveMessageInMarkdown,
+      });
+    }
+  }
+
+  /*
+   * The feed entry a state change posts. Posted later by the incident's
+   * follow-up job, it is filed when the change was made.
+   */
+  private getStateChangeFeedItem(data: {
+    incidentId: ObjectID;
+    projectId: ObjectID;
+    post: StateChangePost;
+    isPostedLater: boolean;
+  }): Parameters<typeof IncidentFeedService.createIncidentFeedItem>[0] {
+    return {
+      incidentId: data.incidentId,
+      projectId: data.projectId,
+      incidentFeedEventType: IncidentFeedEventType.IncidentStateChanged,
+      displayColor: data.post.displayColor,
+      feedInfoInMarkdown: data.post.feedInfoInMarkdown,
+      moreInformationInMarkdown: data.post.moreInformationInMarkdown,
+      userId: data.post.userId,
+      apiKeyActor: data.post.apiKeyActor,
+      ...(data.isPostedLater ? { postedAt: data.post.postedAt } : {}),
+      workspaceNotification: {
+        sendWorkspaceNotification: data.post.sendWorkspaceNotification,
+        leadWithAuthor: true,
+        updateKinds: data.post.updateKinds,
+      },
+    };
+  }
+
+  /*
+   * How a state change names its incident: its number with the project's
+   * prefix, or "#" and its number.
+   */
+  public getIncidentNumberDisplay(incidentNumber: {
+    number: number | null;
+    numberWithPrefix: string | null;
+  }): string {
+    return incidentNumber.numberWithPrefix || "#" + incidentNumber.number;
+  }
+
+  /*
+   * A state change's feed entry, as the incident's feed shows it and Slack
+   * and Microsoft Teams are posted it: the incident moved into its new
+   * state, and why. The one wording for an incident moved on its own
+   * (onCreateSuccess) and for incidents moved together
+   * (IncidentStatesChange, #12683).
+   */
+  public getStateChangeFeedText(data: {
+    stateEmoji: string;
+    incidentNumberDisplay: string;
+    incidentLink: string;
+    stateName: string;
+    rootCause: string | undefined;
+  }): {
+    feedInfoInMarkdown: string;
+    moreInformationInMarkdown: string | undefined;
+  } {
+    return {
+      feedInfoInMarkdown:
+        mdText`${data.stateEmoji} Changed **[Incident ${data.incidentNumberDisplay}](${data.incidentLink}) State** to **${data.stateName}**`.toString(),
+      /*
+       * The cause, when one was given. Without one the entry has no details:
+       * a "Cause:" with nothing after it opened an empty box in the feed.
+       */
+      moreInformationInMarkdown: data.rootCause
+        ? mdText`**Cause:**
+${FeedMarkdown.asMarkdown(data.rootCause)}`.toString()
+        : undefined,
+    };
+  }
+
+  // What the incident's own channels are told at its last state, before they are archived.
+  public getArchiveMessage(data: {
+    incidentNumberDisplay: string;
+    incidentLink: string;
+  }): string {
+    return mdText`**[Incident ${data.incidentNumberDisplay}](${data.incidentLink})** is resolved. Archiving channel.`.toString();
+  }
+
+  /*
+   * ROWS OF MANY INCIDENTS' TIMELINES, WRITTEN AT ONCE BY ONEUPTIME
+   * (IncidentStatesChange, #12683): one INSERT for every few hundred, and
+   * each row's On Create workflow event, as a create of one posts it. Their
+   * hooks do not run - IncidentStatesChange does for the whole set what
+   * they would do for each, under each incident's own lock - so nothing
+   * else may call this.
+   */
+  @CaptureSpan()
+  public async createRowsOfStatesChange(
+    rows: Array<IncidentStateTimeline>,
+  ): Promise<Array<IncidentStateTimeline>> {
+    const created: Array<IncidentStateTimeline> = await this.createMany({
+      items: rows,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (this.getModel().enableWorkflowOn?.create) {
+      const written: Array<{ id: ObjectID; projectId: ObjectID }> = [];
+
+      for (const row of created) {
+        if (row.id && row.projectId) {
+          written.push({ id: row.id, projectId: row.projectId });
+        }
+      }
+
+      // Whether a workflow listens, asked once for them all.
+      const events: Map<string, WorkflowEventOfRow> =
+        await this.getWorkflowEventsOfRows({
+          rows: written,
+          triggerType: "on-create",
+        });
+
+      for (const row of written) {
+        await this.triggerWorkflowAfterWrite({
+          id: row.id,
+          projectId: row.projectId,
+          triggerType: "on-create",
+          event: events.get(row.id.toString().toLowerCase()),
+        });
+      }
+    }
+
+    return created;
+  }
+
+  /*
+   * Archives the incident's channels, posting `messageInMarkdown` in them
+   * first. Never throws: a failure is logged.
+   */
+  private async archiveChannels(data: {
+    projectId: ObjectID;
+    incidentId: ObjectID;
+    messageInMarkdown: string;
+  }): Promise<void> {
+    try {
+      await WorkspaceNotificationRuleService.archiveWorkspaceChannels({
+        projectId: data.projectId,
+        notificationFor: {
+          incidentId: data.incidentId,
+        },
+        sendMessageBeforeArchiving: {
+          _type: "WorkspacePayloadMarkdown",
+          text: data.messageInMarkdown,
+        },
+      });
+    } catch (error) {
+      logger.error(`Error while archiving workspace channels:`, {
+        projectId: data.projectId.toString(),
+        incidentId: data.incidentId.toString(),
+      } as LogAttributes);
+      logger.error(
+        error as Error,
+        {
+          projectId: data.projectId.toString(),
+          incidentId: data.incidentId.toString(),
+        } as LogAttributes,
+      );
+    }
   }
 
   /*
@@ -1444,8 +1700,14 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
     );
   }
 
+  /*
+   * The incident's SLA as a move of its state leaves it: responded,
+   * resolved, or a new one for a reopen. For a change made here
+   * (onCreateSuccess), and for the incidents an episode moves together
+   * (IncidentStatesChange). What fails is logged, and thrown to the caller.
+   */
   @CaptureSpan()
-  private async trackSlaStateChange(data: {
+  public async trackSlaStateChange(data: {
     incidentId: ObjectID;
     projectId: ObjectID;
     // The new state counts as acknowledged (Common/Utils/AcknowledgedState).

@@ -185,7 +185,7 @@ It works the chain out as a real incident or alert does: with the owner rules, p
 | **On-call policy** | Each policy those rules run: who its first and later escalation rules reach right now and by what, whether it repeats, and who it can't reach, and why. |
 | **Status pages** | The status pages that show it, each with the monitor group it shows the monitor through. |
 | **Chat channels** | Matching Slack, Microsoft Teams and Mattermost notification rules that post on status changes, incidents or alerts. |
-| **Grouping rule** | The alert or incident grouping rule that matches and any episode on-call policies it routes to. |
+| **Grouping rule** | The alert or incident grouping rule that groups it into an episode, and whom that episode pages: the episode on-call rules that match it, the episode label rules whose labels make them match, and each policy it pages, with who that policy reaches right now. A rule that opens the episode only once several matching incidents or alerts are ongoing says how many. |
 | **Incident Rule** | For an alert: the alert incident rule that declares an incident from it, right away or once the alert has stayed open, and that incident, told as any incident is. |
 | **Workflows** | Enabled workflows triggered when this monitor updates its status or opens a public incident or alert. |
 | **Dependencies** | Upstream monitors this monitor depends on, noting when one is currently suppressing alerts. |
@@ -207,7 +207,7 @@ It works the chain out as a real incident or alert does: with the owner rules, p
 | The project has no balance left for SMS and calls (OneUptime Cloud). | **Open Billing** |
 | The server can't send email, SMS or calls yet. | **Open Admin Dashboard**, for the server's admins |
 
-An alert that an alert incident rule turns into an incident that pages someone is not a break: the incident's own policies are checked instead.
+An alert that an alert incident rule turns into an incident that pages someone is not a break: the incident's own policies are checked instead. Nor is an incident or alert paged only through the episode its grouping rule opens: the episode's policies are checked instead.
 
 Owners who aren't emailed are listed after the breaks, each with why and where they are named: someone who isn't a member of the project, a team with nobody in it who is (**Open Team**), or a team of another project, named in the criteria (**Open Criteria**), on the network device the monitor watches (**Open Network Device**) or by an owner rule (**Open Owner Rules**). The email still goes out, to the owners it reaches or to the Project Owners, so they are not breaks. Setup Health lists them too, as worth fixing.
 

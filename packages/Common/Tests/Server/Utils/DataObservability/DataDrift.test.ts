@@ -1,13 +1,21 @@
-import { describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, test } from "@jest/globals";
 import AIInsightSeverity from "../../../../Types/AI/AIInsightSeverity";
 import AIInsightType from "../../../../Types/AI/AIInsightType";
 import { DATA_CHECK_METRIC_NAME } from "../../../../Types/DataObservability/DataCheckMetric";
 import { DataObservabilityMetricName } from "../../../../Types/DataObservability/DataObservabilityMetric";
+import ObjectID from "../../../../Types/ObjectID";
+import MetricService from "../../../../Server/Services/MetricService";
 import DataDriftDetector, {
+  DATA_DRIFT_LOOK,
   DATA_DRIFT_MAX_INSIGHTS,
+  DATA_DRIFT_SCAN_HOUR_IN_UTC,
   DataDriftFinding,
   DataDriftRow,
 } from "../../../../Server/Utils/AI/SRE/Insights/Detectors/DataDriftDetector";
+import {
+  METRIC_DRIFT_LOOK,
+  METRIC_DRIFT_SCAN_HOUR_IN_UTC,
+} from "../../../../Server/Utils/AI/SRE/Insights/Detectors/MetricDriftDetector";
 import { InsightCandidate } from "../../../../Server/Utils/AI/SRE/Insights/Types";
 
 /*
@@ -102,5 +110,75 @@ describe("what it says", () => {
         relativeChange: 0.5,
       }).title,
     ).toBe('Data check "Emails look right" moved +50% in a week');
+  });
+});
+
+/*
+ * Its one read is a day's worth: once a day from 06:00 UTC, an hour apart
+ * from Metric Drift's look. Which scan gives a project that look is the
+ * scanner's to decide - the project's first scan from that hour, at whatever
+ * minute a long scan reaches it (InsightDailyLooks.test.ts).
+ */
+describe("when it looks", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const projectId: ObjectID = ObjectID.generate();
+
+  function spyOnStatements(
+    rows: Array<Record<string, unknown>> = [],
+  ): jest.SpyInstance {
+    return jest.spyOn(MetricService, "executeQuery").mockImplementation(() => {
+      return Promise.resolve({
+        json: () => {
+          return Promise.resolve({ data: rows });
+        },
+      }) as unknown as ReturnType<typeof MetricService.executeQuery>;
+    });
+  }
+
+  test("once a day, from 06:00 UTC", () => {
+    expect(DATA_DRIFT_SCAN_HOUR_IN_UTC).toBe(6);
+    expect(DATA_DRIFT_LOOK).toEqual({
+      everyMinutes: 24 * 60,
+      offsetMinutes: 6 * 60,
+    });
+    expect(new DataDriftDetector().look).toBe(DATA_DRIFT_LOOK);
+  });
+
+  test("its hour is not MetricDrift's, so the two daily reads lengthen different sweeps", () => {
+    expect(DATA_DRIFT_SCAN_HOUR_IN_UTC).not.toBe(METRIC_DRIFT_SCAN_HOUR_IN_UTC);
+    expect(DATA_DRIFT_LOOK.offsetMinutes).not.toBe(
+      METRIC_DRIFT_LOOK.offsetMinutes,
+    );
+  });
+
+  test("run on a project a long sweep reached late, it still reads, and gives its findings", async () => {
+    const statements: jest.SpyInstance = spyOnStatements([
+      {
+        name: DataObservabilityMetricName.RowCount,
+        subject: "table-1",
+        subjectName: "public.orders",
+        recentMean: 700,
+        priorMean: 1000,
+        recentSamples: 2000,
+        priorSamples: 2000,
+      },
+    ]);
+    const detector: DataDriftDetector = new DataDriftDetector();
+
+    const candidates: Array<InsightCandidate> = await detector.detect({
+      projectId,
+      now: new Date("2026-12-03T06:31:00.000Z"),
+      tickStartedAt: new Date("2026-12-03T06:05:59.000Z"),
+    });
+
+    expect(statements).toHaveBeenCalledTimes(1);
+    expect(
+      candidates.map((candidate: InsightCandidate) => {
+        return candidate.fingerprint;
+      }),
+    ).toEqual([`data-drift:${DataObservabilityMetricName.RowCount}:table-1`]);
   });
 });

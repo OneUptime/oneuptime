@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident, monitor<br/>en elke bron"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -104,7 +104,7 @@ oneuptime context delete <name>
 
 ## Opdrachten voor bronnen
 
-`<resource>` is de opdracht van een soort record uit de tabel [Bronnen](#bronnen), zoals `incident` of `monitor`. Een bron heeft de bewerkingen die de API ervoor aanneemt, de meeste alle zes, en `oneuptime <resource> --help` toont die van de bron zelf. Zie [Bewerkingen op bronnen](/docs/cli/resource-operations) voor voorbeelden.
+`<resource>` is de opdracht van een soort record uit de tabel [Bronnen](#bronnen), zoals `incident` of `monitor`. Een bron heeft de bewerkingen die de API ervoor aanneemt, de meeste alle zeven, en `oneuptime <resource> --help` toont die van de bron zelf. Zie [Bewerkingen op bronnen](/docs/cli/resource-operations) voor voorbeelden.
 
 ### `oneuptime <resource> list`
 
@@ -193,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | Optie | Verplicht | Wat het is |
 | --- | --- | --- |
+| `--query <json>` | Nee | Een filter, als JSON. Zonder filter elk record dat de sleutel mag lezen |
+
+### `oneuptime <resource> count-by-group`
+
+Telt records op de waarden van één tot drie velden en drukt voor elke waarde een rij af met het aantal, de grootste eerst, tot 1.000 rijen.
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| Optie | Verplicht | Wat het is |
+| --- | --- | --- |
+| `--group-by <fields>` | Ja | Eén tot drie velden, gescheiden door komma's, zoals `currentIncidentStateId`. `oneuptime <resource> count-by-group --help` toont de velden waarop een bron groepeert |
 | `--query <json>` | Nee | Een filter, als JSON. Zonder filter elk record dat de sleutel mag lezen |
 
 ### `oneuptime <resource> fields`
@@ -323,6 +336,7 @@ Elke bewerking is één verzoek aan de API, met de sleutel in de header `APIKey`
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | Geen, of `miscDataProps` met `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query` en `groupBy` |
 
 Een actie leest de statussen van je project en het record, en maakt dan een rij in de statustijdlijn van het record, net als de knop in het dashboard: `acknowledge` op een incident maakt een `incident-state-timeline`. `add-note` maakt een `incident-internal-note`, of met `--public` een `incident-public-note`. Een e-mailvlag toont eerst de teamleden van het project met dat adres. Als OneUptime een veld weigert dat de sleutel niet mag lezen, vraagt een lijst of een leesbewerking opnieuw zonder dat veld.
 
@@ -371,7 +385,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-Stuurt de dSYM's van een iOS-app na een build, vanuit CI of een buildfase in Xcode, zodat de frames van de crashes en vastlopers ervan in **Uitzonderingen** naar hun functies worden genoemd en van de ene release naar de volgende op die functies worden gegroepeerd. Hij leest elke dSYM op je computer: een `.dSYM`-bundel, een map ervan zoals de map `dSYMs` van een archief, een zip ervan zoals App Store Connect ze geeft, of het DWARF-bestand van een dSYM. Hij stuurt alleen de UUID, de architectuur en de functienamen van elk binair bestand en schrijft met een telemetrie-ingestiesleutel, niet met een API-sleutel. Een binair bestand waaruit de functies zijn verwijderd, wordt met een waarschuwing overgeslagen. Zie [Je dSYM's uploaden](/docs/rum/mobile-setup#je-dsyms-uploaden).
+Stuurt de dSYM's van een iOS-app na een build, vanuit CI of een buildfase in Xcode, zodat de frames van de crashes en vastlopers ervan in **Uitzonderingen** naar hun functies worden genoemd en van de ene release naar de volgende op die functies worden gegroepeerd. Hij leest elke dSYM op je computer: een `.dSYM`-bundel, een map ervan zoals de map `dSYMs` van een archief, een zip ervan zoals App Store Connect ze geeft, of het DWARF-bestand van een dSYM. Hij stuurt alleen de UUID, de architectuur en de functienamen van elk binair bestand en schrijft met een telemetrie-ingestiesleutel, niet met een API-sleutel. Een binair bestand waaruit de functies zijn verwijderd, wordt met een waarschuwing overgeslagen. Als OneUptime het druk heeft en vraagt te wachten, wacht hij zo lang als gevraagd, hooguit een minuut, en stuurt ze opnieuw; na de vijfde poging mislukt hij. Zie [Je dSYM's uploaden](/docs/rum/mobile-setup#je-dsyms-uploaden).
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
@@ -444,7 +458,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | Nee | Filter logberichten die deze tekst bevatten | |
 | `--limit <n>` | Nee | Maximaal aantal logregels per aanvraag | `50` |
 | `-f, --follow` | Nee | Blijf polling uitvoeren voor nieuwe logs tot onderbreking | |
-| `--interval <seconds>` | Nee | Polling-interval in seconden wanneer `--follow` actief is | `2` |
+| `--interval <seconds>` | Nee | Polling-interval in seconden wanneer `--follow` actief is. Na elke poll zonder nieuwe logs verdubbelt de wachttijd, tot 30 seconden, en gaat terug naar dit interval zodra er nieuwe logs binnenkomen | `2` |
 
 ### `oneuptime completion`
 

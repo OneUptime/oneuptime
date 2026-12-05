@@ -13,8 +13,13 @@ import URL from "Common/Types/API/URL";
  *     add_header X-Content-Type-Options "nosniff" always;
  *     add_header X-Frame-Options       "DENY"    always;
  *     add_header X-XSS-Protection      "1; mode=block" always;
- *     add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+ *     add_header Cache-Control $spa_cache_control always;
  *   }
+ *
+ * $spa_cache_control is "no-cache, no-store, must-revalidate" on every page,
+ * on env.js and on every error. It is empty, so no header is added, only on
+ * a file the App itself sends public, to be kept and asked for again
+ * (#12400).
  *
  * These headers are what stop the authenticated Dashboard from being framed
  * (clickjacking), MIME-sniffed into executing an uploaded payload, or cached by

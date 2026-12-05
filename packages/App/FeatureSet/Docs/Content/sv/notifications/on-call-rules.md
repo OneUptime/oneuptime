@@ -48,18 +48,20 @@ Trycker du på en knapp som samtalet inte erbjöd, till exempel 3, # eller *, s�
 
 Samtalet nämner ditt projekt. Ett samtal som inte hör till ett projekt, till exempel en verifieringskod, nämner OneUptime eller det namn som din självhostade installation använder. En titel på mer än ungefär 100 tecken kortas efter ett helt ord, och OneUptime sparar hela titeln. Bokstäverna i ett nummer som `INC-42` sägs en i taget, så att rösten aldrig läser dem som ett ord.
 
+En Projektägare eller Projektadministratör kan välja vad samtal säger i stället för titeln, i **Meddelande för samtal**, hopfällt under **Fler inställningar** på **Projektinställningar → Aviseringar → Aviseringskanaler**. Ett meddelande kan säga incidentens eller larmets `{{title}}`, `{{severity}}`, `{{resourcesAffected}}`, `{{state}}`, `{{number}}` och `{{description}}`: med `{{severity}} on {{resourcesAffected}}. {{title}}.` säger samtalet ovan "Critical Incident on Checkout API, payments-db. Checkout API is down for customers in Europe." efter knapparna, och igen tillsammans med dem. Resten av samtalet, från vem det kommer från till knapparna och avskedet, förblir OneUptimes, på samtalets språk; meddelandet sägs som du skriver det. En mening som nämner något som incidenten eller larmet inte har, till exempel en beskrivning, hoppas över, och finns inget kvar att säga säger samtalet titeln. Ett samtal säger upp till 150 tecken av meddelandet och 100 av varje enskilt värde, kortat efter ett helt ord, och utelämnar webbadresser. Kortet visar samtalet för en exempelincident medan du skriver. Via API:et är meddelandet projektets `callMessageTemplate`.
+
 Ett samtal är på det språk du använder OneUptime på när Twilio-kontot som det går ut genom talar med en av OneUptimes röster: allt det säger, svaren på dina knapptryck inräknade, med en röst på ditt språk, en kvinnoröst om kontots röst är en kvinnoröst och en mansröst om den är en mansröst. Knapparna är desamma: 1 för att bekräfta, 2 för att eskalera. Ett samtal via ett konto som behåller sin standardröst är på engelska, och det är också ett samtal till någon som använder OneUptime på persiska, som ingen röst talar: se [Rösten som samtalen använder](/docs/self-hosted/twilio-integration#rösten-som-samtalen-använder).
 
 Samtalet som verifierar ditt telefonnummer är också på ditt språk: det säger sin kod en siffra i taget, med en paus mellan siffrorna, tre gånger. Detsamma gäller SMS:et med din verifieringskod: koden står i slutet som vanliga siffror, och det ryms i ett enda SMS oavsett språk. Ett samtal via installationens egen [SMS- och samtalsgateway](/docs/self-hosted/sms-and-call-gateway) får sina ord på ditt språk, och gatewayen väljer rösten.
 
 ## En ordning för allt
 
-**Användarinställningar → Så når man mig** öppnas med din ordning: numrerade steg som varje larm provar i tur och ordning, för incidenter, larm och episoder av alla allvarlighetsgrader. Varje steg är en tidpunkt, till exempel direkt eller efter 5 minuter, med de verifierade metoder som går ut tillsammans då. Ett senare steg går bara ut om ingen har bekräftat larmet innan dess.
+**Användarinställningar → Så når man mig** öppnas med din ordning: numrerade steg som varje larm provar i tur och ordning, för incidenter, larm och episoder av alla allvarlighetsgrader. Varje steg är en tidpunkt, till exempel direkt eller efter 5 minuter, med de metoder som går ut tillsammans då. Ett senare steg går bara ut om ingen har bekräftat larmet innan dess.
 
 :::steps
 ### Lägg till ett sätt att nå dig
 
-Klicka på **Lägg till** vid ett steg för att skicka en av dina verifierade metoder vid stegets tidpunkt, eller på **Lägg till steg** för att börja ett nytt steg efter det sista. Ett nummer eller en adress som fortfarande väntar på sin kod står under **Inte verifierad än**, med **Verifiera**. Utan att lämna sidan skickar **Lägg till din telefon** under stegen en kod till ditt nummer, och när det är verifierat larmar numret dig via SMS och telefonsamtal; **Använd den här webbläsaren** och **Skaffa appen** lägger till push på samma sätt.
+Klicka på **Lägg till** vid ett steg för att skicka en av dina verifierade metoder vid stegets tidpunkt, eller på **Lägg till steg** för att börja ett nytt steg efter det sista. Ett nummer eller en adress som fortfarande väntar på sin kod står under **Inte verifierad än**, med **Verifiera**. Ett nummer för SMS eller samtal som en administratör har lagt till åt dig kan hamna i ett steg innan du verifierar det, markerat **Ej verifierad**, om din server tillåter det: se [En kollegas regler](#en-kollegas-regler). Utan att lämna sidan skickar **Lägg till din telefon** under stegen en kod till ditt nummer, och när det är verifierat larmar numret dig via SMS och telefonsamtal; **Använd den här webbläsaren** och **Skaffa appen** lägger till push på samma sätt.
 
 ### Välj när den används
 
@@ -115,9 +117,9 @@ Med en standardordning får en metod som du verifierar en regel vid varje steg i
 
 För att ge den till medlemmar som redan har regler använder en administratör **Använd standardordning** på sidan Beredskap: se [Använd standardordningen](/docs/on-call/readiness#använd-standardordningen). Var och en av dem får ett e-postmeddelande.
 
-För att följa den själv klickar du på **Börja från projektets standardordning**, bredvid **Annorlunda för vissa allvarlighetsgrader**. Dina steg blir standardens, med dina egna verifierade metoder: ett sätt som du inte har verifierat utelämnas och nämns, och du behåller dina egna steg i stället. Ingenting ändras förrän du klickar på **Spara ändringar**.
+För att följa den själv klickar du på **Börja från projektets standardordning**, bredvid **Annorlunda för vissa allvarlighetsgrader**. Dina steg blir standardens, med dina egna verifierade metoder, eller ett nummer markerat **Ej verifierad** om din server tillåter det: ett sätt som ännu inte kan nå dig utelämnas och nämns, och du behåller dina egna steg i stället. Ingenting ändras förrän du klickar på **Spara ändringar**.
 
-**Telefon för personer i jour**, bredvid, ber alla i jour att ha ett verifierat nummer för SMS, telefonsamtal eller WhatsApp. Så länge du inte har något säger den här sidan det ovanför **Lägg till din telefon**, och Beredskap och Inställningarnas hälsa nämner dig. Ingen blir utelåst.
+**Telefon för personer i jour**, bredvid, ber alla i jour att ha ett verifierat nummer för SMS, telefonsamtal eller WhatsApp, eller ett nummer för SMS eller samtal markerat **Ej verifierad** om din server tillåter det. Så länge du inte har något säger den här sidan det ovanför **Lägg till din telefon**, och Beredskap och Inställningarnas hälsa nämner dig. Ingen blir utelåst.
 
 ## Lägg till en regel
 
@@ -128,7 +130,7 @@ Gå till **Användarinställningar → Så når man mig**, öppna fliken för ty
 
 ### Välj metoden
 
-Klicka på **Lägg till aviseringsregel**. Välj under **Aviseringsmetod** en av dina verifierade metoder; en metod som du inte har verifierat erbjuds inte.
+Klicka på **Lägg till aviseringsregel**. Välj under **Aviseringsmetod** en av dina verifierade metoder; en metod som du inte har verifierat erbjuds inte, utom ett nummer för SMS eller samtal som en administratör har lagt till, om din server tillåter det: under namnet står **Tillagd av administratör · Aktiv (Ej verifierad)**.
 
 ### Välj hur en push låter
 
@@ -175,6 +177,8 @@ En Projektägare, eller någon med **Manage Billing**, kan ställa in projektets
 ## En kollegas regler
 
 Projektägare och Projektadministratörer kan se och ändra samma sida för alla i projektet: under **Användare** öppnar de personen och sedan **Så når man mig** i avsnittet **Jour**. **Beredskap**, bredvid, visar om varje allvarlighetsgrad når personen. När någon annan lägger till, ändrar eller tar bort dina regler får du ett e-postmeddelande om det, och varje ändring finns i projektets granskningslogg.
+
+De kan också lägga till ett nummer för SMS eller samtal åt någon, under **Aviseringsmetoder** bredvid. Bara ägaren kan verifiera det, men administratören för en självhostad server kan låta ett larm nå det redan innan dess: se [Verifiera teammedlemmarnas telefonnummer](/docs/self-hosted/twilio-integration#5-verifiera-teammedlemmarnas-telefonnummer). Numret kan då hamna i ett steg utan att vänta, markerat **Ej verifierad** där det väljs och i sitt steg, och så snart ägaren verifierar det försvinner markeringen och stegen som nämner det blir kvar som de är. Med den inställningen avstängd, som den alltid är på OneUptime Cloud, når ett larm ett nummer först när det är verifierat, och ett steg som fortfarande nämner ett overifierat nummer är också markerat **Ej verifierad**, med skälet till att det inte skickas.
 
 ## Felsökning
 

@@ -174,6 +174,10 @@ import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHin
 import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
 import {
   PROBE_PENDING_WORK_FIELD,
+  PROBE_PENDING_WORK_DUE_IN_FIELD,
+  PROBE_PENDING_WORK_REFRESH_FIELD,
+  PROBE_PENDING_WORK_REFRESH_INTERVAL_MS,
+  PROBE_PENDING_WORK_REFRESH_ROUTE,
   ProbePendingWorkFeature,
 } from "Common/Types/Probe/ProbePendingWork";
 import { PROBE_REPLICA_DIAGNOSTICS_FIELD } from "Common/Types/Probe/ProbeReplicaDiagnostics";
@@ -382,10 +386,16 @@ describe("POST /alive keeps the probe's interface addresses", () => {
   });
 
   test("returns optional pendingWork hints when cached in Redis, with zero Postgres work (#11745)", async () => {
-    const hintsSpy: SpyInstance<typeof ProbePendingWorkHints.getHintsForProbe> =
-      jest.spyOn(ProbePendingWorkHints, "getHintsForProbe").mockResolvedValue({
-        [ProbePendingWorkFeature.VMware]: false,
-        [ProbePendingWorkFeature.MonitorTests]: true,
+    const hintsSpy: SpyInstance<
+      typeof ProbePendingWorkHints.getPendingWorkForProbe
+    > = jest
+      .spyOn(ProbePendingWorkHints, "getPendingWorkForProbe")
+      .mockResolvedValue({
+        flags: {
+          [ProbePendingWorkFeature.VMware]: false,
+          [ProbePendingWorkFeature.MonitorTests]: true,
+        },
+        dueAtMs: {},
       });
 
     try {
@@ -401,11 +411,67 @@ describe("POST /alive keeps the probe's interface addresses", () => {
             [ProbePendingWorkFeature.VMware]: false,
             [ProbePendingWorkFeature.MonitorTests]: true,
           },
+          // How often to ask for them between heartbeats (#12300).
+          [PROBE_PENDING_WORK_REFRESH_FIELD]:
+            PROBE_PENDING_WORK_REFRESH_INTERVAL_MS,
         },
       );
       expect(probeService.updateLastAlive).not.toHaveBeenCalled();
       expect(probeService.findOneBy).not.toHaveBeenCalled();
       expect(next).not.toHaveBeenCalled();
+    } finally {
+      hintsSpy.mockRestore();
+    }
+  });
+
+  test("says how long until each idle feature's next work comes due (#12300)", async () => {
+    const nowMs: number = Date.now();
+    const hintsSpy: SpyInstance<
+      typeof ProbePendingWorkHints.getPendingWorkForProbe
+    > = jest
+      .spyOn(ProbePendingWorkHints, "getPendingWorkForProbe")
+      .mockResolvedValue({
+        flags: {
+          [ProbePendingWorkFeature.VMware]: false,
+          [ProbePendingWorkFeature.NetworkDevices]: false,
+          [ProbePendingWorkFeature.XcpNg]: true,
+        },
+        dueAtMs: {
+          // Passed already: due now.
+          [ProbePendingWorkFeature.NetworkDevices]: nowMs - 5_000,
+          [ProbePendingWorkFeature.VMware]: nowMs + 3_600_000,
+        },
+      });
+
+    try {
+      await callAliveEndpoint(makeRequest({}));
+
+      expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledTimes(1);
+      const body: Record<string, Record<string, number | boolean>> = (
+        responseUtil.sendJsonObjectResponse as unknown as jest.Mock
+      ).mock.calls[0]![2] as Record<string, Record<string, number | boolean>>;
+
+      expect(body[PROBE_PENDING_WORK_FIELD]).toEqual({
+        [ProbePendingWorkFeature.VMware]: false,
+        [ProbePendingWorkFeature.NetworkDevices]: false,
+        [ProbePendingWorkFeature.XcpNg]: true,
+      });
+
+      const dueIn: Record<string, number | boolean> =
+        body[PROBE_PENDING_WORK_DUE_IN_FIELD]!;
+      expect(Object.keys(dueIn).sort()).toEqual(
+        [
+          ProbePendingWorkFeature.NetworkDevices,
+          ProbePendingWorkFeature.VMware,
+        ].sort(),
+      );
+      expect(dueIn[ProbePendingWorkFeature.NetworkDevices]).toBe(0);
+      expect(dueIn[ProbePendingWorkFeature.VMware]).toBeGreaterThan(
+        3_600_000 - 5_000,
+      );
+      expect(dueIn[ProbePendingWorkFeature.VMware]).toBeLessThanOrEqual(
+        3_600_000,
+      );
     } finally {
       hintsSpy.mockRestore();
     }
@@ -514,6 +580,131 @@ describe("POST /alive records per-replica probe diagnostics (#12026)", () => {
       expect(next).not.toHaveBeenCalled();
     } finally {
       storeSpy.mockRestore();
+    }
+  });
+});
+
+/*
+ * The pending-work hints between heartbeats (#12300): POST /alive comes once
+ * a minute, so a probe that /alive told how often asks this route for its
+ * hints that often - one request for every feature - and work created from
+ * the dashboard reaches it in seconds.
+ */
+describe("POST /probe/pending-work", () => {
+  const probeId: ObjectID = ObjectID.generate();
+
+  function makeRequest(): ExpressRequest {
+    return {
+      body: {
+        probeId: probeId.toString(),
+        probeKey: "test-probe-key",
+      },
+      probe: { id: probeId },
+    } as unknown as ExpressRequest;
+  }
+
+  async function callPendingWorkEndpoint(
+    req: ExpressRequest,
+  ): Promise<{ next: NextFunction }> {
+    const next: NextFunction = jest.fn() as unknown as NextFunction;
+    await mockRouter
+      .match("post", PROBE_PENDING_WORK_REFRESH_ROUTE)
+      .handlerFunction(req, mockResponse, next);
+    return { next };
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test("is the route the probe asks, behind the probe-auth middleware", () => {
+    expect(PROBE_PENDING_WORK_REFRESH_ROUTE).toBe("/probe/pending-work");
+    expect(
+      mockRouter.match("post", PROBE_PENDING_WORK_REFRESH_ROUTE).middleware,
+    ).toBe(ProbeAuthorization.isAuthorizedServiceMiddleware);
+  });
+
+  test("answers what /alive answers of the hints, read fresh from Redis, with no Postgres work", async () => {
+    const nowMs: number = Date.now();
+    const hintsSpy: SpyInstance<
+      typeof ProbePendingWorkHints.getPendingWorkForProbe
+    > = jest
+      .spyOn(ProbePendingWorkHints, "getPendingWorkForProbe")
+      .mockResolvedValue({
+        flags: {
+          [ProbePendingWorkFeature.MonitorTests]: true,
+          [ProbePendingWorkFeature.VMware]: false,
+        },
+        dueAtMs: { [ProbePendingWorkFeature.VMware]: nowMs + 60_000 },
+      });
+
+    try {
+      const { next } = await callPendingWorkEndpoint(makeRequest());
+
+      // Fresh: past this pod's few-second copy, to see a mark made on any pod.
+      expect(hintsSpy).toHaveBeenCalledTimes(1);
+      expect(String(hintsSpy.mock.calls[0]![0])).toBe(probeId.toString());
+      expect(hintsSpy.mock.calls[0]![1]).toEqual({ fresh: true });
+
+      expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledTimes(1);
+      const body: Record<string, unknown> = (
+        responseUtil.sendJsonObjectResponse as unknown as jest.Mock
+      ).mock.calls[0]![2] as Record<string, unknown>;
+
+      expect(body[PROBE_PENDING_WORK_FIELD]).toEqual({
+        [ProbePendingWorkFeature.MonitorTests]: true,
+        [ProbePendingWorkFeature.VMware]: false,
+      });
+      const dueIn: Record<string, number> = body[
+        PROBE_PENDING_WORK_DUE_IN_FIELD
+      ] as Record<string, number>;
+      expect(dueIn[ProbePendingWorkFeature.VMware]).toBeGreaterThan(55_000);
+      expect(dueIn[ProbePendingWorkFeature.VMware]).toBeLessThanOrEqual(60_000);
+      expect(body[PROBE_PENDING_WORK_REFRESH_FIELD]).toBe(
+        PROBE_PENDING_WORK_REFRESH_INTERVAL_MS,
+      );
+
+      expect(probeService.updateLastAlive).not.toHaveBeenCalled();
+      expect(probeService.findOneBy).not.toHaveBeenCalled();
+      expect(probeService.recordInterfaceAddresses).not.toHaveBeenCalled();
+      expect(next).not.toHaveBeenCalled();
+    } finally {
+      hintsSpy.mockRestore();
+    }
+  });
+
+  test("nothing recorded, or Redis unreachable: an empty answer, and the probe polls every feature", async () => {
+    const hintsSpy: SpyInstance<
+      typeof ProbePendingWorkHints.getPendingWorkForProbe
+    > = jest
+      .spyOn(ProbePendingWorkHints, "getPendingWorkForProbe")
+      .mockResolvedValue(null);
+
+    try {
+      const { next } = await callPendingWorkEndpoint(makeRequest());
+
+      expect(responseUtil.sendEmptySuccessResponse).toHaveBeenCalledTimes(1);
+      expect(responseUtil.sendJsonObjectResponse).not.toHaveBeenCalled();
+      expect(next).not.toHaveBeenCalled();
+    } finally {
+      hintsSpy.mockRestore();
+    }
+  });
+
+  test("a read that throws goes to the error handler", async () => {
+    const failure: Error = new Error("unexpected");
+    const hintsSpy: SpyInstance<
+      typeof ProbePendingWorkHints.getPendingWorkForProbe
+    > = jest
+      .spyOn(ProbePendingWorkHints, "getPendingWorkForProbe")
+      .mockRejectedValue(failure);
+
+    try {
+      const { next } = await callPendingWorkEndpoint(makeRequest());
+
+      expect(next).toHaveBeenCalledWith(failure);
+    } finally {
+      hintsSpy.mockRestore();
     }
   });
 });

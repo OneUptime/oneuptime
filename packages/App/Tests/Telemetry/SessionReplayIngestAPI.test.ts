@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 import { EventEmitter } from "events";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import ObjectID from "Common/Types/ObjectID";
 import StatusCode from "Common/Types/API/StatusCode";
@@ -198,8 +199,12 @@ jest.mock(
           return 65536;
         },
         isUnprocessableParseError: (error: string): boolean => {
-          return error === "snapshot-too-large";
+          return (
+            error === "snapshot-too-large" ||
+            error === "chunk-offset-out-of-bounds"
+          );
         },
+        recordRefusedFrames: jest.fn(),
       },
       SessionReplayGateOutcome: {
         Accepted: "accepted",
@@ -240,6 +245,7 @@ import SessionReplayIngestService, {
 import TelemetryQueueService from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
 import SessionReplayRequestMiddleware from "../../FeatureSet/Telemetry/Middleware/SessionReplayRequestMiddleware";
 import SessionReplayEnvelopeParser, {
+  ParsedSessionReplayFrame,
   SessionReplayParseResult,
 } from "../../FeatureSet/Telemetry/Utils/SessionReplayEnvelopeParser";
 // Importing the router module registers the routes on the mocked router.
@@ -249,6 +255,8 @@ type MockedFn = ReturnType<typeof jest.fn>;
 
 const gateMock: MockedFn =
   SessionReplayIngestService.gateChunkRequest as unknown as MockedFn;
+const recordRefusedFramesMock: MockedFn =
+  SessionReplayIngestService.recordRefusedFrames as unknown as MockedFn;
 const addJobMock: MockedFn =
   TelemetryQueueService.addSessionReplayIngestJob as unknown as MockedFn;
 const sendJsonMock: MockedFn =
@@ -1123,6 +1131,165 @@ describe("POST /session-replay/v1/chunk", () => {
     expect(payload["directive"]).toBeUndefined();
   });
 
+  /*
+   * #12594: a chunk placed past where any session reaches (an offset past
+   * MAX_SESSION_REPLAY_CHUNK_OFFSET_MS) is refused on its own. The frames
+   * beside it are staged byte for byte and the request answered 202, the
+   * refused one counted once the request is taken; a request of nothing
+   * else is a per-chunk 422, which the recorder drops and carries on from.
+   */
+  describe("a chunk past where any session reaches", () => {
+    const OUT_OF_BOUNDS: string = "chunk-offset-out-of-bounds";
+
+    function concat(frames: Array<Buffer>): Buffer {
+      return Buffer.concat(
+        frames.map((frame: Buffer): Uint8Array => {
+          return new Uint8Array(frame);
+        }),
+      );
+    }
+
+    test("the frames beside it are staged byte for byte, the request answered 202, and it is counted", async () => {
+      const first: Buffer = buildBody({ chunkIndex: 0 });
+      const refused: Buffer = buildBody({
+        chunkIndex: 1,
+        chunkEndOffsetMs: 2 ** 31,
+      });
+      const third: Buffer = buildBody({
+        chunkIndex: 2,
+        chunkStartOffsetMs: 30_000,
+        chunkEndOffsetMs: 45_000,
+      });
+
+      const { res } = await invokeChunkRoute({
+        body: concat([first, refused, third]),
+      });
+
+      expect(getStatus(res)).toBe(202);
+
+      const staged: Buffer = (addJobMock.mock.calls[0]![0] as JSONObject)[
+        "body"
+      ] as Buffer;
+
+      expect(staged.toString("base64")).toBe(
+        concat([first, third]).toString("base64"),
+      );
+
+      // What the worker will read back: the two kept frames, nothing refused.
+      const reparsed: SessionReplayParseResult =
+        SessionReplayEnvelopeParser.parse(staged, APP_IDENTIFIER);
+
+      expect(reparsed.isValid).toBe(true);
+
+      if (!reparsed.isValid) {
+        throw new Error(`Unexpected parse failure: ${reparsed.error}`);
+      }
+
+      expect(
+        reparsed.frames.map((frame: ParsedSessionReplayFrame): number => {
+          return frame.envelope.chunkIndex;
+        }),
+      ).toEqual([0, 2]);
+      expect(reparsed.refusedFrames).toEqual([]);
+
+      // The gate judged, and budgets were charged for, what is staged.
+      const gateInput: JSONObject = gateMock.mock.calls[0]![0] as JSONObject;
+      expect(gateInput["chunkCount"]).toBe(2);
+      expect(gateInput["maxChunkIndex"]).toBe(2);
+      expect(gateInput["payloadBytes"]).toBe(first.length + third.length);
+
+      expect(recordRefusedFramesMock).toHaveBeenCalledTimes(1);
+      expect(recordRefusedFramesMock).toHaveBeenCalledWith(
+        [
+          {
+            reason: OUT_OF_BOUNDS,
+            sessionId: "a".repeat(32),
+            tabId: "b".repeat(16),
+            chunkIndex: 1,
+          },
+        ],
+        { projectId: PROJECT_ID, appIdentifier: APP_IDENTIFIER },
+      );
+
+      // Counted only once the chunks it rode with were staged.
+      expect(
+        recordRefusedFramesMock.mock.invocationCallOrder[0]!,
+      ).toBeGreaterThan(addJobMock.mock.invocationCallOrder[0]!);
+    });
+
+    test("a request of nothing else is a per-chunk 422, with no stop, and nothing staged or counted", async () => {
+      const { res } = await invokeChunkRoute({
+        body: concat([
+          buildBody({ chunkIndex: 0, chunkStartOffsetMs: 7_430_000_000_000 }),
+          buildBody({ chunkIndex: 1, chunkEndOffsetMs: 1e21 }),
+        ]),
+      });
+
+      expect(getStatus(res)).toBe(422);
+
+      const payload: JSONObject = sendJsonMock.mock
+        .calls[0]![2] as unknown as JSONObject;
+      expect(payload["error"]).toBe(OUT_OF_BOUNDS);
+      // Per chunk: the recorder drops it and goes on recording.
+      expect(payload["directive"]).toBeUndefined();
+      expect(res.locals["replayGateReason"]).toBe(OUT_OF_BOUNDS);
+
+      expect(gateMock).not.toHaveBeenCalled();
+      expect(addJobMock).not.toHaveBeenCalled();
+      expect(recordRefusedFramesMock).not.toHaveBeenCalled();
+    });
+
+    test("nothing is counted for a request the gate turns away", async () => {
+      gateMock.mockResolvedValue({
+        outcome: SessionReplayGateOutcome.Stop,
+        directive: "stop",
+        configEpoch: 7,
+        reason: "not-enabled",
+      } as never);
+
+      const { res } = await invokeChunkRoute({
+        body: concat([
+          buildBody({ chunkIndex: 0 }),
+          buildBody({ chunkIndex: 1, chunkEndOffsetMs: 2 ** 31 }),
+        ]),
+      });
+
+      expect(res.statusCode).toBe(204);
+      expect(addJobMock).not.toHaveBeenCalled();
+      expect(recordRefusedFramesMock).not.toHaveBeenCalled();
+    });
+
+    test("nothing is counted when the chunks beside it could not be staged", async () => {
+      addJobMock.mockRejectedValue(new Error("redis down") as never);
+
+      const { res } = await invokeChunkRoute({
+        body: concat([
+          buildBody({ chunkIndex: 0 }),
+          buildBody({ chunkIndex: 1, chunkEndOffsetMs: 2 ** 31 }),
+        ]),
+      });
+
+      expect(getStatus(res)).toBe(503);
+      expect(recordRefusedFramesMock).not.toHaveBeenCalled();
+    });
+
+    test("a request with nothing refused is staged as the very body that arrived", async () => {
+      const body: Buffer = concat([
+        buildBody({ chunkIndex: 0 }),
+        buildBody({ chunkIndex: 1, chunkEndOffsetMs: 3 * 60 * 60 * 1000 }),
+      ]);
+
+      await invokeChunkRoute({ body });
+
+      expect((addJobMock.mock.calls[0]![0] as JSONObject)["body"]).toBe(body);
+
+      // Nothing to count: any call made carries no refused frame.
+      for (const call of recordRefusedFramesMock.mock.calls) {
+        expect(call[0]).toEqual([]);
+      }
+    });
+  });
+
   test("stages the raw request body, unchanged", async () => {
     const body: Buffer = buildBody();
 
@@ -1590,6 +1757,146 @@ describe("recorder artifact delivery", () => {
   });
 });
 
+/*
+ * THE RECORDER GOES AS THE IMAGE COMPRESSED IT (#12519): the image writes
+ * each artifact's brotli and gzip beside it (Common/UI/esbuild-precompress.js
+ * --write), and a browser on a customer's site that takes one is sent it,
+ * with every header the artifact has always had.
+ */
+describe("recorder artifact delivery, compressed once", () => {
+  interface EsbuildPrecompressModule {
+    precompressFile: (filePath: string) => Promise<unknown>;
+  }
+
+  interface EncodedResponse extends FakeResponse {
+    sentRoot: string | null;
+    vary: (field: string) => void;
+    type: (extension: string) => void;
+    removeHeader: (name: string) => void;
+  }
+
+  const buildEncodedResponse: () => EncodedResponse = (): EncodedResponse => {
+    const res: EncodedResponse = {
+      ...buildResponse(),
+      sentRoot: null,
+      vary: (field: string): void => {
+        res.headers["Vary"] = field;
+      },
+      type: (extension: string): void => {
+        res.headers["Content-Type"] = `type of ${extension}`;
+      },
+      removeHeader: (name: string): void => {
+        delete res.headers[name];
+      },
+    } as EncodedResponse;
+
+    res.setHeader = (name: string, value: string): void => {
+      res.headers[name] = value;
+    };
+    res.sendFile = ((
+      filePath: string,
+      options: { root?: string } | ((error?: Error) => void),
+      callback?: (error?: Error) => void,
+    ): void => {
+      res.sentFilePath = filePath;
+      res.sentRoot = typeof options === "object" ? options.root || null : null;
+      res.headersSent = true;
+      (typeof options === "function" ? options : callback)?.();
+    }) as FakeResponse["sendFile"];
+
+    return res;
+  };
+
+  const latestHandler: () => (
+    req: ExpressRequest,
+    res: ExpressResponse,
+  ) => void | Promise<void> = (): ((
+    req: ExpressRequest,
+    res: ExpressResponse,
+  ) => void | Promise<void>) => {
+    const handlers: Array<unknown> | undefined =
+      registeredGetHandlers["/session-replay/latest/recorder.js"];
+
+    return handlers![handlers!.length - 1] as (
+      req: ExpressRequest,
+      res: ExpressResponse,
+    ) => void | Promise<void>;
+  };
+
+  let directory: string = "";
+  let recorderPath: string = "";
+
+  beforeEach(async () => {
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-recorder-"));
+    recorderPath = path.join(directory, "recorder.js");
+    fs.writeFileSync(
+      recorderPath,
+      `(function(){${'var a="rrweb-recorder";'.repeat(400)}})();\n`,
+    );
+
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+    const precompress: EsbuildPrecompressModule = require(
+      path.resolve(__dirname, "../../../Common/UI/esbuild-precompress.js"),
+    ) as EsbuildPrecompressModule;
+
+    await precompress.precompressFile(recorderPath);
+  });
+
+  test("latest goes to a browser that takes brotli as its .br, with the artifact's own headers", async () => {
+    const latestPathSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(BrowserRecorderManifest, "getLatestRecorderPath")
+      .mockReturnValue(recorderPath);
+    const res: EncodedResponse = buildEncodedResponse();
+
+    await latestHandler()(
+      {
+        params: {},
+        headers: { "accept-encoding": "gzip, deflate, br" },
+      } as unknown as ExpressRequest,
+      res as unknown as ExpressResponse,
+    );
+
+    expect([res.sentRoot, res.sentFilePath]).toEqual([
+      directory,
+      "recorder.js.br",
+    ]);
+    expect(res.headers["Content-Encoding"]).toBe("br");
+    expect(res.headers["Content-Type"]).toBe(
+      BrowserRecorderManifest.ARTIFACT_CONTENT_TYPE,
+    );
+    expect(res.headers["Cache-Control"]).toBe("no-store");
+    expect(res.headers["Access-Control-Allow-Origin"]).toBe("*");
+    expect(res.headers["X-Content-Type-Options"]).toBe("nosniff");
+    expect(res.headers["Vary"]).toBe("Accept-Encoding");
+
+    latestPathSpy.mockRestore();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  test("latest goes as it is, with the same headers, to a client that takes neither", async () => {
+    const latestPathSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(BrowserRecorderManifest, "getLatestRecorderPath")
+      .mockReturnValue(recorderPath);
+    const res: EncodedResponse = buildEncodedResponse();
+
+    await latestHandler()(
+      { params: {}, headers: {} } as unknown as ExpressRequest,
+      res as unknown as ExpressResponse,
+    );
+
+    expect(res.sentFilePath).toBe(recorderPath);
+    expect(res.headers["Content-Encoding"]).toBeUndefined();
+    expect(res.headers["Content-Type"]).toBe(
+      BrowserRecorderManifest.ARTIFACT_CONTENT_TYPE,
+    );
+    expect(res.headers["Cache-Control"]).toBe("no-store");
+    expect(res.headers["Access-Control-Allow-Origin"]).toBe("*");
+
+    latestPathSpy.mockRestore();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+});
+
 describe("SessionReplayRequestMiddleware.parseBody", () => {
   interface FakeRequest extends EventEmitter {
     body?: unknown;
@@ -1733,29 +2040,41 @@ describe("StartServer body-parser bypass covers session replay", () => {
     "utf-8",
   );
 
-  test("both bypass predicates use .includes with the session-replay path", () => {
-    const matches: Array<string> =
-      startServerSource.match(
-        /req\.path\.includes\("\/session-replay\/v1\/"\)/g,
-      ) || [];
+  /*
+   * Which paths the body parsers leave unread is IngestRequestPath's to say
+   * (isIngestRequestPath, since #12167): StartServer asks it once a request,
+   * and the tracing that samples the ingest routes asks it too.
+   */
+  const ingestRequestPathSource: string = fs.readFileSync(
+    path.join(__dirname, "../../../Common/Server/Utils/IngestRequestPath.ts"),
+    "utf-8",
+  );
 
-    /*
-     * Either both JSON and urlencoded middlewares repeat the .includes check,
-     * or the JSON middleware sets BODY_PARSER_BYPASSED after checking .includes
-     * and the urlencoded middleware reuses that same BODY_PARSER_BYPASSED flag.
-     */
-    const sharesBypassFlag: boolean =
-      matches.length === 1 &&
-      startServerSource.includes("[BODY_PARSER_BYPASSED] = true;") &&
-      startServerSource.includes("[BODY_PARSER_BYPASSED])");
+  test("the ingest paths name session replay with .includes, so every prefix the router is mounted on is one", () => {
+    expect(ingestRequestPathSource).toContain(
+      'path.includes("/session-replay/v1/")',
+    );
+  });
 
-    expect(matches.length === 2 || sharesBypassFlag).toBe(true);
+  test("the JSON parser is bypassed on isIngestRequestPath, which sets the bypass flag, and the urlencoded parser reuses that flag", () => {
+    // The JSON parser's middleware: the one place StartServer asks.
+    expect(
+      startServerSource.match(/isIngestRequestPath\(req\.path\)/g),
+    ).toEqual(["isIngestRequestPath(req.path)"]);
+    expect(startServerSource).toMatch(
+      /if \(isIngestRequestPath\(req\.path\)\) \{\s*\(req as unknown as Record<symbol, boolean>\)\[BODY_PARSER_BYPASSED\] = true;\s*return next\(\);/,
+    );
+
+    // The urlencoded parser's middleware: the flag, not the path again.
+    expect(startServerSource).toMatch(
+      /if \(\(req as unknown as Record<symbol, boolean>\)\[BODY_PARSER_BYPASSED\]\) \{\s*next\(\);\s*\} else \{\s*(\/\/[^\n]*\s*)?AppBodyParsers\.readForm\(/,
+    );
   });
 
   test("the session-replay bypass is never written as startsWith", () => {
-    expect(startServerSource).not.toContain(
-      'req.path.startsWith("/session-replay',
-    );
+    for (const source of [startServerSource, ingestRequestPathSource]) {
+      expect(source).not.toMatch(/\.startsWith\(\s*["'`]\/session-replay/);
+    }
   });
 
   test("the app-identifier header is listed on Access-Control-Allow-Headers", () => {

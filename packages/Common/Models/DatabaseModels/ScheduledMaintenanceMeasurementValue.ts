@@ -173,7 +173,6 @@ export default class ScheduledMaintenanceMeasurementValue extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

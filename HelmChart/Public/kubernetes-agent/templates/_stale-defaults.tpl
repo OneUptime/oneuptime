@@ -55,6 +55,12 @@ Returns JSON:
   routeHarvestStale       bool    stale, eBPF is on, and ebpf.routes has no
                                   disabledHarvesters, so OBI still harvests
                                   Node.js routes, which this chart skips
+  cadvisorStale           bool    stale, and the node collector scrapes
+                                  cAdvisor, which this chart leaves off (the
+                                  charts before scraped it by default)
+  hostMetricsStale        bool    stale, and the node collector reads the
+                                  nodes' OS metrics, which this chart leaves
+                                  off (the charts before read them by default)
 Usage: {{- $defaults := include "kubernetes-agent.staleDefaults" . | fromJson }}
 */}}
 {{- define "kubernetes-agent.staleDefaults" -}}
@@ -72,7 +78,11 @@ Usage: {{- $defaults := include "kubernetes-agent.staleDefaults" . | fromJson }}
 {{- $contextPropagationStale := and $stale $ebpfOn (ne (toString $ebpf.contextPropagation) "true") -}}
 {{- /* Only a missing key is the old default: [] is a choice to harvest everything. */ -}}
 {{- $routeHarvestStale := and $stale $ebpfOn (not (hasKey ($ebpf.routes | default dict) "disabledHarvesters")) -}}
-{{- dict "stale" $stale "from" $from "ebpfImageTagStale" $ebpfImageTagStale "ebpfImageTag" $tag "collectorImageTagStale" $collectorImageTagStale "collectorImageTag" $collectorTag "contextPropagationStale" $contextPropagationStale "routeHarvestStale" $routeHarvestStale | toJson -}}
+{{- /* On the way configmap-daemonset.yaml reads them: the node collector runs and the flag is set. */ -}}
+{{- $nodeMetricsOn := eq (include "kubernetes-agent.daemonSetMetricsEnabled" .) "true" -}}
+{{- $cadvisorStale := and $stale $nodeMetricsOn (not (empty ((.Values.cadvisor | default dict).enabled))) -}}
+{{- $hostMetricsStale := and $stale (eq (include "kubernetes-agent.hostMetricsEnabled" .) "true") -}}
+{{- dict "stale" $stale "from" $from "ebpfImageTagStale" $ebpfImageTagStale "ebpfImageTag" $tag "collectorImageTagStale" $collectorImageTagStale "collectorImageTag" $collectorTag "contextPropagationStale" $contextPropagationStale "routeHarvestStale" $routeHarvestStale "cadvisorStale" $cadvisorStale "hostMetricsStale" $hostMetricsStale | toJson -}}
 {{- end -}}
 
 {{/*

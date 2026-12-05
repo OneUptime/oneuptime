@@ -49,7 +49,7 @@ Under **Testa** klickar du på **Testa anslutningen**. OneUptime läser användn
 Klicka på **Anslut**. Den första läsningen startar inom en minut och hämtar de senaste 30 dagarna.
 :::
 
-Anslutna konton listas under rutorna, med **Status** och **Senast läst**. **Läs nu** läser direkt, **Testa** kontrollerar de sparade inställningarna igen, **Stäng av** slutar läsa och behåller det som lästs, och **Redigera** ändrar inställningarna: en hemlighet som lämnas tom behåller den sparade. **Visa fel** visar varför en läsning misslyckades, utan någon hemlighet. Statusen för ett konto som fungerar anger den senaste dagen med användning eller, när läsningarna inte hittade någon, den första lästa dagen; en Azure-anslutning som inte hittar någon resurs säger det.
+Anslutna konton listas under rutorna, med **Status** och **Senast läst**. **Läs nu** läser direkt, **Testa** kontrollerar de sparade inställningarna igen, **Stäng av** slutar läsa och behåller det som lästs, och **Redigera** ändrar inställningarna: en hemlighet som lämnas tom behåller den sparade. **Visa fel** visar varför en läsning misslyckades, utan någon hemlighet. Statusen för ett konto som fungerar anger den senaste dagen med användning eller, när läsningarna inte hittade någon, den första lästa dagen. En Azure-anslutning vars app inte kan läsa någon Azure OpenAI- eller Foundry-resurs står som **Fungerar inte** och anger vilken roll som ska ges. Ändrar du ett kontos inställningar eller inloggningsuppgifter börjar läsningarna om, 30 dagar bakåt.
 
 ## Vad varje leverantör ger
 
@@ -162,6 +162,8 @@ Med Enterprise-planen kan Cursor också skicka sin användning medan den sker, m
 
 Öppna **Användning** och välj **Leverantörskonton**. Där ser du de kostnader, tokens och förfrågningar som dina konton rapporterade för tidsperioden, rangordnade efter **Modell**, **Person**, **Leverantör**, **Projekt eller resurs**, **API-nyckel** eller **Anslutning**. Perioden börjar vid midnatt UTC den första dagen, eftersom leverantörerna rapporterar hela dagar.
 
+Ett konto vars senaste läsning misslyckades nämns ovanför siffrorna, eftersom det som det har använt sedan dess kan saknas i dem. **Öppna Anslut** visar varför, och vad du ska göra.
+
 **Leverantörskonton** och **Dina AI-anrop** läggs aldrig ihop. Ett anrop som din app gör med en nyckel från ett anslutet konto finns i båda, så att lägga ihop dem skulle räkna det två gånger.
 
 ## Budgetar och larm
@@ -183,6 +185,7 @@ Varje punkt får tidsstämpeln för början av sitt UTC-dygn. Den bär `oneuptim
 | Läsning | När |
 | --- | --- |
 | Den första | Inom en minut efter anslutningen, 30 dagar bakåt |
+| Efter ändrade inställningar eller inloggningsuppgifter | Inom en minut, 30 dagar bakåt |
 | De följande | Var 15:e minut |
 | Efter att en nyckel eller behörighet har nekats | 60 minuter senare |
 | Efter alla andra fel | 15 minuter senare |
@@ -205,6 +208,10 @@ Kontrollera att du kopierade allt, att den inte har återkallats och att det är
 
 :::details Inloggningsuppgifterna fungerar men får inte läsa det som anslutningen behöver
 Ge dem den roll som den här sidan nämner för leverantören: Monitoring Reader på Azure-prenumerationen, de två CloudWatch-åtgärderna i AWS, Monitoring Viewer på Google Cloud-projektet.
+:::
+
+:::details Azure godtog appregistreringen, men den får inte läsa prenumerationens Azure OpenAI- eller Foundry-resurser
+Appen ser ingen Azure OpenAI- eller Foundry-resurs i prenumerationen: dess roll gavs någon annanstans, eller så anger **Prenumerations-ID** en annan prenumeration. Ge den rollen Monitoring Reader på prenumerationen, eller på resursgrupperna som innehåller dem, och klicka sedan på **Läs nu**: läsningen hämtar in de dagar den missade.
 :::
 
 :::details Cursor godtog nyckeln, men den får inte läsa teamets användning

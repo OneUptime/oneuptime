@@ -80,6 +80,15 @@ import {
   read: true,
 })
 @CrudApiEndpoint(new Route("/incident-episode-public-note"))
+/*
+ * The rows not yet told of, oldest first, as the job that tells an
+ * episode's owners of its public notes reads them (#12667): only those -
+ * the index stays a few pages however many rows were told of before - in
+ * the job's order, so its page needs no sort (#12215).
+ */
+@Index(["createdAt", "_id"], {
+  where: '"isOwnerNotified" = false AND "deletedAt" IS NULL',
+})
 @Entity({
   name: "IncidentEpisodePublicNote",
 })
@@ -285,8 +294,7 @@ export default class IncidentEpisodePublicNote extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -626,6 +634,13 @@ export default class IncidentEpisodePublicNote extends BaseModel {
   public shouldStatusPageSubscribersBeNotifiedOnNoteCreated?: boolean =
     undefined;
 
+  /*
+   * Whether the episode's owners were told of the note: the job that tells
+   * them (IncidentEpisodeOwners SendNotePostedNotification, #12667) reads
+   * the published notes not told of yet, through the class's partial index
+   * of the rows still to tell of. A note waiting for approval stays false
+   * until it is published, and its owners are told then.
+   */
   @ColumnAccessControl({
     create: [],
     read: [
@@ -640,7 +655,6 @@ export default class IncidentEpisodePublicNote extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,

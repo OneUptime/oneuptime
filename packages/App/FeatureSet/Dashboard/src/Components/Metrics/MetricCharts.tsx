@@ -137,10 +137,7 @@ import {
 import TimeRange from "Common/Types/Time/TimeRange";
 import {
   DictionaryEntryValue,
-  DictionaryFilterOperator,
-  DictionaryFilterOperatorOption,
-  detectOperatorFromValue,
-  getOperatorOption,
+  getAppliedDictionaryFilterValue,
 } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import {
@@ -798,9 +795,10 @@ export function buildThresholdReferenceLines(input: {
  * grouped-series splitter (explicit getSeries, or synthesized from
  * groupByAttributeKeys), the optional per-datapoint value transform, and
  * the optional per-second rate transform. Extracted so overlay panels can
- * build each member query's series independently before merging.
+ * build each member query's series independently before merging, and
+ * exported so a test can draw a page's queries from an answer (#12507).
  */
-function buildQuerySeries(
+export function buildQuerySeries(
   queryConfig: MetricQueryConfigData,
   result: AggregatedResult,
 ): Array<SeriesPoint> {
@@ -938,7 +936,52 @@ function buildQuerySeries(
     }
   }
 
+  /*
+   * A total taken from its parts (`sumSeries`, #12713): each group's
+   * series, transformed on its own above, added up per point in time into
+   * one line named for the query.
+   */
+  if (queryConfig.sumSeries && chartSeries.length > 0) {
+    return [sumSeriesIntoOne(queryConfig, chartSeries)];
+  }
+
   return chartSeries;
+}
+
+// Every series' value at each point in time, added up: one line, in time order.
+function sumSeriesIntoOne(
+  queryConfig: MetricQueryConfigData,
+  chartSeries: Array<SeriesPoint>,
+): SeriesPoint {
+  const totalByTime: Map<number, { x: Date; y: number }> = new Map<
+    number,
+    { x: Date; y: number }
+  >();
+
+  for (const series of chartSeries) {
+    for (const point of series.data) {
+      const time: number = point.x.getTime();
+      const total: { x: Date; y: number } | undefined = totalByTime.get(time);
+
+      if (total) {
+        total.y += point.y;
+      } else {
+        totalByTime.set(time, { x: point.x, y: point.y });
+      }
+    }
+  }
+
+  return {
+    seriesName:
+      queryConfig.metricAliasData?.legend ||
+      queryConfig.metricQueryData.filterData.metricName?.toString() ||
+      "",
+    data: Array.from(totalByTime.values()).sort(
+      (a: { x: Date; y: number }, b: { x: Date; y: number }): number => {
+        return a.x.getTime() - b.x.getTime();
+      },
+    ),
+  };
 }
 
 // One query's contribution to a chart panel.
@@ -3536,18 +3579,17 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
 
       if (filterAttributes) {
         for (const key of Object.keys(filterAttributes)) {
-          const value: unknown = filterAttributes[key];
-          if (key.trim() === "" || value === undefined || value === null) {
+          if (key.trim() === "") {
             continue;
           }
-          const detected: {
-            operator: DictionaryFilterOperator;
-            rawValue: string;
-          } = detectOperatorFromValue(value);
-          const option: DictionaryFilterOperatorOption = getOperatorOption(
-            detected.operator,
+          /*
+           * The filter as stored, for the details' sentence to say; a
+           * same-key AND (#12631) as those of its filters that apply.
+           */
+          const value: unknown = getAppliedDictionaryFilterValue(
+            filterAttributes[key],
           );
-          if (!option.hidesValueInput && detected.rawValue.trim() === "") {
+          if (value === undefined) {
             continue;
           }
           metricAttributes[key] = value;
@@ -3626,6 +3668,20 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
       let serverTotalGroups: number | undefined = undefined;
       let serverTruncatedWithoutTopK: boolean = false;
       for (const member of members) {
+        /*
+         * A query whose groups are added up into one line (sumSeries,
+         * #12713) has no groups of its own to page through: its line is
+         * every one of them. Cut by the server's row limit, its total is
+         * of some of them, and the chart says the answer was cut.
+         */
+        if (member.queryConfig.sumSeries) {
+          if (member.result.truncated) {
+            serverTruncatedWithoutTopK = true;
+          }
+
+          continue;
+        }
+
         if (member.result.totalGroups !== undefined) {
           serverTotalGroups =
             (serverTotalGroups ?? 0) + member.result.totalGroups;

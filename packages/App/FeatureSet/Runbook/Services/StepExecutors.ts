@@ -48,8 +48,11 @@ import {
 } from "Common/Types/Runbook/RunbookStepTimeout";
 import ObjectID from "Common/Types/ObjectID";
 import RunnerJobService, {
+  getRunnerJobNextLookAt,
+  getRunnerJobWaitDeadline,
   isTerminalAgentJobStatus,
 } from "Common/Server/Services/RunnerJobService";
+import OneUptimeDate from "Common/Types/Date";
 import RunnerJobStatus from "Common/Types/Runbook/RunnerJobStatus";
 import RunnerJob from "Common/Models/DatabaseModels/RunnerJob";
 import { RunbookStepExecutionState } from "Common/Types/Runbook/RunbookStepExecution";
@@ -67,7 +70,26 @@ export interface StepRunResult {
   success: boolean;
   output: string;
   errorMessage?: string;
+  /*
+   * The step's job is with a Runner still, or waiting for one (#12161): the
+   * run parks, to look again at nextLookAt unless the job's result wakes it
+   * first. success and output say nothing yet.
+   */
+  waitingOnRunner?: RunnerStepWait | undefined;
 }
+
+export interface RunnerStepWait {
+  nextLookAt: Date;
+}
+
+/*
+ * How long a step waits here for a Runner job it has just sent before its
+ * run parks (#12161): a script that is done in seconds - most are - comes
+ * back in this run, with no second one. A job it finds sent already (a
+ * parked run looking again, or a Worker that stopped mid-step) is looked at
+ * once.
+ */
+export const RUNNER_STEP_WAIT_BEFORE_PARKING_MS: number = 10_000;
 
 export interface StepExecutionContext {
   projectId: ObjectID;
@@ -97,6 +119,12 @@ export interface StepExecutionContext {
   trigger?: RunbookTriggerType | undefined;
   triggerDetails?: JSONObject | undefined;
   inputs?: JSONObject | undefined;
+  /*
+   * Wait for a Runner job's result here, as long as the step's window, as
+   * steps did before runs parked (#12161): what a run does when it could not
+   * queue its next look.
+   */
+  waitForRunnerHere?: boolean | undefined;
 }
 
 const MAX_OUTPUT_BYTES: number = 50_000;
@@ -120,6 +148,35 @@ export function truncate(s: string): string {
   );
 }
 
+/*
+ * What a wait on a step's job came back with: the step's result when the job
+ * has one, else when the parked run looks again (#12161).
+ */
+function toStepResultOrWait(
+  job: RunnerJob,
+  window: {
+    waitStartedAt: Date;
+    claimTimeoutInMs: number;
+    executionTimeoutInMs: number;
+  },
+): StepRunResult {
+  if (isTerminalAgentJobStatus(job.status)) {
+    return toStepResult(job);
+  }
+
+  return {
+    success: false,
+    output: "",
+    waitingOnRunner: {
+      nextLookAt: getRunnerJobNextLookAt({
+        job,
+        waitDeadline: getRunnerJobWaitDeadline(window),
+        now: OneUptimeDate.getCurrentDate(),
+      }),
+    },
+  };
+}
+
 // Translate a finished agent job row into the step result the runner records.
 function toStepResult(job: RunnerJob): StepRunResult {
   const output: string = truncate(job.output || "");
@@ -141,9 +198,9 @@ function toStepResult(job: RunnerJob): StepRunResult {
 
 /*
  * Bash, JavaScript, SSH and Kubernetes steps share one dispatch path: decide
- * where the step runs, enqueue a job for it, poll until it reports back.
- * Only the stepType differs — the Runner uses it to pick the right local
- * executor.
+ * where the step runs, enqueue a job for it, wait a little for it to report
+ * back, then park the run until it does (#12161). Only the stepType differs
+ * — the Runner uses it to pick the right local executor.
  *
  * Where it runs is the one rule, in its default order (GlobalRunnerChoice):
  * the Runner the step picked, always, when it picked one of its project's
@@ -157,10 +214,10 @@ function toStepResult(job: RunnerJob): StepRunResult {
  * or Kubernetes step that picked the Global Runner, can never run, and never
  * could have been sent. After that the rule's server facts decide a NEW
  * dispatch only. A
- * step that already has a job - the Worker restarted mid-step and walked
- * back to it - adopts that job's result, or waits on it, whatever the facts
- * say now: the job was sent where the rule said when it was sent, and may be
- * running there.
+ * step that already has a job - its run parked on it, or the Worker
+ * restarted mid-step and walked back to it - adopts that job's result, or
+ * looks at it, whatever the facts say now: the job was sent where the rule
+ * said when it was sent, and may be running there.
  */
 async function dispatchToAgent(args: {
   stepType: RunbookStepType;
@@ -209,14 +266,15 @@ async function dispatchToAgent(args: {
 
   try {
     /*
-     * A runbook execution occupies one BullMQ job for its whole run, so a
-     * Worker restart mid-step gets the execution redelivered and walks us back
-     * to this same step. Enqueueing again would hand the agent a second copy
-     * of the script — a database restore run twice. The row this step already
-     * produced is the source of truth: adopt it if it finished, wait on it if
-     * it did not - before the rule below is asked anything, since what it
-     * would say now (the project turned global Runners off since, say) is not
-     * where the job went.
+     * A run comes back to this same step after it parked on the step's job
+     * (#12161) - the job's result or its next look queues it again - and
+     * after a Worker restart mid-step, which redelivers the execution.
+     * Enqueueing again would hand the agent a second copy of the script — a
+     * database restore run twice. The row this step already produced is the
+     * source of truth: adopt it if it finished, look at it if it did not -
+     * before the rule below is asked anything, since what it would say now
+     * (the project turned global Runners off since, say) is not where the job
+     * went.
      */
     const existingJob: RunnerJob | null = isNoOp
       ? null
@@ -233,25 +291,39 @@ async function dispatchToAgent(args: {
     }
 
     if (existingJob) {
-      logger.info(
+      /*
+       * A parked run looking again, which is every one now (#12161), or a
+       * Worker that stopped mid-step: logged at debug.
+       */
+      logger.debug(
         `Runbook step ${args.step.id} already has an in-flight agent job (${existingJob.status}); re-attaching to it rather than dispatching a second one.`,
       );
 
       /*
        * Re-attaching keeps the original job's clock, so a step cannot buy
        * itself another full window on each redelivery - and the window the
-       * job was sent with: a global Runner's is held to its most.
+       * job was sent with: a global Runner's is held to its most. Looked at
+       * once, and parked again if it is still in flight (#12161).
        */
-      const terminal: RunnerJob = await RunnerJobService.pollUntilTerminal({
-        jobId: new ObjectID(existingJob._id!),
+      const window: {
+        waitStartedAt: Date;
+        claimTimeoutInMs: number;
+        executionTimeoutInMs: number;
+      } = {
+        waitStartedAt: existingJob.createdAt || OneUptimeDate.getCurrentDate(),
         claimTimeoutInMs: args.claimTimeoutInMs,
         executionTimeoutInMs: existingJob.runsOnGlobalRunner
           ? clampGlobalRunnerExecutionTimeoutInMs(args.timeoutInMs)
           : args.timeoutInMs,
-        waitStartedAt: existingJob.createdAt,
+      };
+
+      const job: RunnerJob = await RunnerJobService.pollUntilTerminal({
+        jobId: new ObjectID(existingJob._id!),
+        ...window,
+        ...(args.ctx.waitForRunnerHere ? {} : { parkAfterMs: 0 }),
       });
 
-      return toStepResult(terminal);
+      return toStepResultOrWait(job, window);
     }
   } catch (err) {
     logger.error(`${args.stepType} step dispatch failed`);
@@ -339,13 +411,25 @@ async function dispatchToAgent(args: {
     });
 
     // A fresh dispatch starts its window now.
-    const terminal: RunnerJob = await RunnerJobService.pollUntilTerminal({
-      jobId: new ObjectID(job._id!),
+    const window: {
+      waitStartedAt: Date;
+      claimTimeoutInMs: number;
+      executionTimeoutInMs: number;
+    } = {
+      waitStartedAt: OneUptimeDate.getCurrentDate(),
       claimTimeoutInMs: args.claimTimeoutInMs,
       executionTimeoutInMs,
+    };
+
+    const waited: RunnerJob = await RunnerJobService.pollUntilTerminal({
+      jobId: new ObjectID(job._id!),
+      ...window,
+      ...(args.ctx.waitForRunnerHere
+        ? {}
+        : { parkAfterMs: RUNNER_STEP_WAIT_BEFORE_PARKING_MS }),
     });
 
-    return toStepResult(terminal);
+    return toStepResultOrWait(waited, window);
   } catch (err) {
     logger.error(`${args.stepType} step dispatch failed`);
     logger.error(err);

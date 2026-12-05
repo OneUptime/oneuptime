@@ -52,6 +52,10 @@ import {
 } from "../../../../Types/SecurityBlocklist/SecurityProtectedAddress";
 import InMemoryLocks from "../../TestingUtils/InMemoryLocks";
 import {
+  SecurityBlockConfirmationsInMemory,
+  confirmSecurityBlockRowsInMemory,
+} from "../../TestingUtils/SecurityBlockConfirmationsInMemory";
+import {
   afterEach,
   beforeEach,
   describe,
@@ -116,6 +120,8 @@ let fetches: Array<SecurityBlocklistFeedFetchRecord>;
 let protections: Array<SecurityAddressProtection>;
 let reconcilesQueued: number;
 let locks: InMemoryLocks;
+// What a pass confirms (#12366, #12499), and a row's confirmation as a reader is given it.
+let confirmations: SecurityBlockConfirmationsInMemory;
 
 // A row as a read hands it back: a copy of its own, so a test changes the table only through the service.
 function copy<T>(model: T): T {
@@ -162,14 +168,19 @@ function rowOf(index: number): SecurityBlockEnforcement | undefined {
   );
 }
 
+// A row as the Blocklist page reads it: confirmed when its feed last was (#12499).
 function viewOf(index: number, now: Date): SecurityBlockEnforcementView | null {
   const row: SecurityBlockEnforcement | undefined = rowOf(index);
-  return row ? getSecurityBlockEnforcementView(row, now) : null;
+  return row
+    ? getSecurityBlockEnforcementView(confirmations.asRead(row), now)
+    : null;
 }
 
 function isEnforced(index: number, now: Date): boolean {
   const row: SecurityBlockEnforcement | undefined = rowOf(index);
-  return row ? isSecurityBlockEnforced([row], now) : false;
+  return row
+    ? isSecurityBlockEnforced([confirmations.asRead(row)], now)
+    : false;
 }
 
 // A firewall fetches the feed at `minutes`: the route's answer, and its bookkeeping, done.
@@ -312,6 +323,9 @@ beforeEach(() => {
       };
       Object.assign(rows.get(data.id.toString())!, data.data);
     }) as never);
+
+  // A pass's confirmations: its feed's (#12499), and the rows with none of their own (#12366).
+  confirmations = confirmSecurityBlockRowsInMemory(rows);
 
   jest
     .spyOn(SecurityCaseFeedService, "createSecurityCaseFeedItem")
@@ -468,13 +482,14 @@ describe("a block is enforced at a feed once a firewall fetched it", () => {
     expect(row.state).toBe(SecurityBlockEnforcementState.Applied);
     // From the fetch, not from when the reconciler looked: "fetched 2 minutes after the block".
     expect(row.appliedAt).toEqual(at(2));
-    expect(row.lastConfirmedAt).toEqual(at(2));
+    expect(confirmations.confirmedAtOf(row)).toEqual(at(2));
     expect(row.destinationName).toBe(FEED_NAME);
     expect(row.provider).toBe(SecurityBlockDestinationProvider.Feed);
     expect(viewOf(1, at(3))).toBe(SecurityBlockEnforcementView.Enforced);
-    expect(getSecurityBlockEnforcementSummary([row], at(3)).enforcedAt).toEqual(
-      [FEED_NAME],
-    );
+    expect(
+      getSecurityBlockEnforcementSummary([confirmations.asRead(row)], at(3))
+        .enforcedAt,
+    ).toEqual([FEED_NAME]);
   });
 
   test("a fetch made before the block does not count for it, nor does the reconciler's own read", async () => {
@@ -513,7 +528,9 @@ describe("a block is enforced at a feed once a firewall fetched it", () => {
     await reconcile(11);
     await reconcile(16);
     expect(rowOf(1)!.state).toBe(SecurityBlockEnforcementState.Applied);
-    expect(rowOf(1)!.lastConfirmedAt).toEqual(at(6));
+    expect(confirmations.confirmedAtOf(rowOf(1))).toEqual(at(6));
+    // Confirmed by its feed's confirmation alone: the row was not written since it was Applied (#12499).
+    expect(rowOf(1)!.lastConfirmedAt).toEqual(at(1));
 
     const tenMinutesAfter: Date = new Date(
       at(6).getTime() + SECURITY_BLOCK_CONFIRMATION_MAX_AGE_IN_MS,
@@ -526,7 +543,7 @@ describe("a block is enforced at a feed once a firewall fetched it", () => {
     // It reads the feed again: enforced again.
     await fetchFeed(20);
     await reconcile(20);
-    expect(rowOf(1)!.lastConfirmedAt).toEqual(at(20));
+    expect(confirmations.confirmedAtOf(rowOf(1))).toEqual(at(20));
     expect(isEnforced(1, at(21))).toBe(true);
   });
 
@@ -550,7 +567,7 @@ describe("a block is enforced at a feed once a firewall fetched it", () => {
     expect(fetches[1]!.isChanged).toBe(false);
 
     await reconcile(9);
-    expect(rowOf(1)!.lastConfirmedAt).toEqual(at(9));
+    expect(confirmations.confirmedAtOf(rowOf(1))).toEqual(at(9));
     expect(isEnforced(1, at(18))).toBe(true);
   });
 

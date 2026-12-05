@@ -3,6 +3,7 @@ import Button, { ButtonStyleType } from "../Button/Button";
 import Input from "../Input/Input";
 import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
 import LayeredPopover from "../Tooltip/LayeredPopover";
+import { isInFrontmostEscapeLayer } from "../Tooltip/TooltipEscape";
 import IconProp from "../../../Types/Icon/IconProp";
 import useTranslator from "../../Utils/UseTranslator";
 import { translationKey, Translator } from "../../Utils/TranslateTemplate";
@@ -34,6 +35,12 @@ import React, {
  * left it. Below the words on a touch screen, where the phone's own menu
  * sits above them. Each button keeps the editor's focus and selection
  * while it is pressed.
+ *
+ * Escape puts it away, as it does every menu, and is spent there (#12705):
+ * the link's address closes, back to the menu over the words, as Cancel
+ * does; the menu itself goes with the selection, the caret left where the
+ * selection ended. So the next Escape is the page's - a postmortem written
+ * full screen leaves it - and never the same press.
  */
 
 export const COMMENT_ON_SELECTION: string = translationKey("Comment");
@@ -275,6 +282,67 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
       setLinkAddress(String(editor.getAttributes("link")["href"] || ""));
     }
   }, [props.isLinkOpen]);
+
+  // The latest props, read by the Escape listener below, which is added once.
+  const propsRef: React.MutableRefObject<ComponentProps> =
+    useRef<ComponentProps>(props);
+  propsRef.current = props;
+
+  /*
+   * Escape puts the menu away, and is spent. Heard on the window as the key
+   * goes down, as a menu's is (LayeredPopover): the focus is in the editor,
+   * in the link's address - or, for someone who may only read the
+   * postmortem, in neither. Whether the menu is up is read as the key goes
+   * down, from the selection then. A dialog or a menu in front hears its
+   * own Escape, and a tooltip's - which the window hears first - closes
+   * before the menu does.
+   */
+  useEffect(() => {
+    const onKeyDown: (event: KeyboardEvent) => void = (
+      event: KeyboardEvent,
+    ): void => {
+      if (
+        (event.key !== "Escape" && event.key !== "Esc") ||
+        event.isComposing ||
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey ||
+        editor.isDestroyed
+      ) {
+        return;
+      }
+
+      const latest: ComponentProps = propsRef.current;
+      const isLinkShown: boolean = latest.isLinkOpen && latest.isEditable;
+      const isMenuShown: boolean =
+        (latest.isEditable || Boolean(latest.onComment)) &&
+        (isLinkShown || isSelectingWords(editor));
+
+      if (!isMenuShown || !isInFrontmostEscapeLayer(editor.view.dom)) {
+        return;
+      }
+
+      event.preventDefault();
+      event.stopImmediatePropagation();
+
+      if (isLinkShown) {
+        // As Cancel: back to the words, still selected, and the menu over them.
+        latest.onLinkOpenChange(false);
+        editor.commands.focus();
+        return;
+      }
+
+      editor.commands.setTextSelection(editor.state.selection.head);
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+
+    return (): void => {
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [editor]);
 
   const canFormat: boolean = props.isEditable;
   const canComment: boolean = Boolean(props.onComment);

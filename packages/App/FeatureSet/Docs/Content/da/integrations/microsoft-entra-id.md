@@ -5,7 +5,7 @@ Importér logins, mappeændringer og risikoregistreringer fra [Microsoft Entra I
 :::cards
 - [Opsæt forbindelsen](#opsæt-forbindelsen): En appregistrering, dens tilladelser og forbindelsens formular.
 - [Hvad der importeres](#hvad-der-importeres): Hvilke poster, og hvordan hver bliver en sikkerhedsbegivenhed.
-- [Sådan fungerer polling](#sådan-fungerer-polling): Det vindue, hver poll læser, og hvorfor det overlapper det forrige med 30 minutter.
+- [Sådan fungerer polling](#sådan-fungerer-polling): Det vindue, hver poll læser, og hvorfor det overlapper det forrige med 10 minutter.
 - [Fejlfinding](#fejlfinding): Hvad hver fejl betyder, og hvad du skal ændre.
 :::
 
@@ -105,7 +105,7 @@ De samme logins, mappeændringer og risikoregistreringer kan også nå OneUptime
 
 - **Poster læses efter, hvornår Entra ID registrerede dem**, `activityDateTime` for en ændring, `createdDateTime` for et login og `detectedDateTime` for en risikoregistrering.
 - **Den første poll ser 24 timer tilbage**, så en ny forbindelse straks viser sine nylige poster.
-- **Hver senere poll starter 30 minutter før den gemte markør.** Microsoft dokumenterer, at begge logs ankommer minutter for sent, så overlappet læser en forsinket post ved den næste poll, og dubletter kasseres efter post-id i projektet.
+- **Hver senere poll starter 10 minutter før den gemte markør.** Microsoft dokumenterer, at begge logs ankommer minutter for sent, så overlappet læser en forsinket post ved den næste poll, og dubletter kasseres efter post-id i projektet. En gang i timen læser én poll også de 3 timer før markøren igen, og dens tjek **Read late records** fortæller, hvad den fandt, så en post, som Microsoft gør læsbar op til 2 timer for sent, læses inden for cirka en time.
 - **En poll læser højst 24 timer forbi markøren.** En forbindelse, hvis markør er kommet bagud, indhenter i en række vinduer på 24 timer.
 - **En lejer uden Microsoft Entra ID P1 eller P2** importerer sine mappeændringer, og hver kørsels kontrol **Read sign-ins** advarer om, at logins ikke blev læst.
 - **En mislykket kørsel ændrer intet.** Efter en netværksfejl eller en fejlstatus fra Graph forbliver markøren og vindueslængden, som de var, og den næste poll læser det samme vindue igen. Den eneste undtagelse er en anmodning, der fik timeout: markøren bliver, men det næste vindue er halvt så langt, fordi et vindue, der er for tungt til at blive besvaret i tide, ville få timeout ved hvert forsøg.

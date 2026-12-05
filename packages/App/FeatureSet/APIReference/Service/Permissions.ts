@@ -5,11 +5,10 @@ import {
   ReferencePageRenderContext,
   buildPageRenderContext,
 } from "../Utils/RenderContext";
-import {
-  PermissionGroup,
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import { PermissionGroup } from "Common/Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "Common/Types/PermissionDescriptions";
 import { ExpressRequest, ExpressResponse } from "Common/Server/Utils/Express";
 import { GoogleTagManagerEnabled } from "Common/Server/EnvironmentConfig";
 import Dictionary from "Common/Types/Dictionary";
@@ -25,22 +24,23 @@ export default class ServiceHandler {
     const ctx: ReferencePageRenderContext = await buildPageRenderContext(req);
     const pageData: Dictionary<unknown> = {};
 
-    const tenantPermissions: Array<PermissionProps> =
-      PermissionHelper.getAllPermissionProps().filter((i: PermissionProps) => {
-        return i.isAssignableToTenant;
-      });
+    const tenantPermissions: Array<DescribedPermissionProps> =
+      PermissionDescriptions.getAllPermissionProps().filter(
+        (i: DescribedPermissionProps) => {
+          return i.isAssignableToTenant;
+        },
+      );
 
     const permissionGroups: Array<{
       group: string;
-      permissions: Array<PermissionProps>;
+      permissions: Array<DescribedPermissionProps>;
     }> = [];
 
     for (const group of Object.values(PermissionGroup)) {
-      const groupPermissions: Array<PermissionProps> = tenantPermissions.filter(
-        (p: PermissionProps) => {
+      const groupPermissions: Array<DescribedPermissionProps> =
+        tenantPermissions.filter((p: DescribedPermissionProps) => {
           return p.group === group;
-        },
-      );
+        });
 
       if (groupPermissions.length > 0) {
         permissionGroups.push({

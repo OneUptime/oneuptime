@@ -205,7 +205,7 @@ Ogni report contiene il nome host del server e:
 | Carico | Medie di carico a 1, 5 e 15 minuti |
 | Rete | Per ogni interfaccia: byte e pacchetti inviati e ricevuti, errori e scarti in ingresso e in uscita; più le connessioni stabilite e in ascolto |
 | Host | Sistema operativo, piattaforma e versione, versione e architettura del kernel, uptime, ora di avvio, virtualizzazione e numero di processi |
-| Processi | Ogni processo in esecuzione: nome, PID, comando, CPU in %, memoria, stato, thread, utente e ora di avvio; un processo di cui non si può leggere la riga di comando, come un processo Windows protetto, senza il suo comando |
+| Processi | Fino a 100 processi, quelli che usano più CPU e poi più memoria, e qualsiasi altro processo indicato dai filtri sui processi del monitor: nome, PID, comando, CPU in %, memoria, stato, thread, utente e ora di avvio; un processo di cui non si può leggere la riga di comando, come un processo Windows protetto, senza il suo comando |
 
 I valori che il sistema operativo non fornisce vengono omessi, e un criterio su un valore che il report non contiene non è soddisfatto: un valore mancante non vale 0. La scheda **Metriche** del monitor mostra i grafici di disponibilità, CPU, memoria, utilizzo e I/O dei dischi, medie di carico, swap, traffico ed errori di rete, connessioni, uptime e numero di processi.
 
@@ -229,6 +229,8 @@ I criteri decidono quando il monitor è online, degradato od offline, e quando a
 | PID del processo del server | Se è in esecuzione un processo con questo PID | È in esecuzione, Non è in esecuzione |
 
 **Percorso del disco** accetta un punto di montaggio o un dispositivo, come `/`, `/mnt/data`, `C:\` o `/dev/sda1`; se lasciato vuoto vale `/`. Inserite `*` per controllare ogni disco comunicato dall'agente: ogni disco che supera la soglia riceve un avviso proprio, così un secondo disco che si riempie non resta nascosto dietro l'avviso aperto del primo. Maiuscole e minuscole e un `/` o `\` finale non contano, e un dispositivo indica il disco montato da esso. Un percorso che non indica nessun disco comunicato dall'agente non corrisponde. Quando l'agente non riesce a leggere i processi del server, il suo report non ha un elenco dei processi e nessun filtro sui processi corrisponde, che controlli che un processo sia in esecuzione o che non lo sia.
+
+Un filtro sui processi controlla ogni processo del server, non solo i 100 elencati in un report. All'avvio, e poi ogni 5 minuti, l'agente chiede a OneUptime i nomi, le righe di comando e i PID indicati dai filtri sui processi del monitor, e ogni report aggiunge un processo per ciascuno di essi che trova tra gli altri. Un filtro aggiunto o modificato dall'ultima richiesta dell'agente controlla solo i processi elencati nel report fino alla richiesta successiva: un processo tra questi è in esecuzione, e di un processo al di fuori non si sa se sia in esecuzione o no, quindi nessuna delle due condizioni è soddisfatta. Un agente della versione 18.3.0 o precedente non chiede, e un processo al di fuori dei 100 che elenca conta come non in esecuzione: aggiornatelo perché venga controllato ogni processo.
 
 ### Valutare su un periodo di tempo
 

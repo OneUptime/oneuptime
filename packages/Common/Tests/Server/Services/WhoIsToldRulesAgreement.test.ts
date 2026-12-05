@@ -102,7 +102,9 @@ import {
 import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import ProbeMonitorResponse from "../../../Types/Probe/ProbeMonitorResponse";
+import CreateBy from "../../../Server/Types/Database/CreateBy";
 import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
+import MonitorHandOver from "../TestingUtils/MonitorHandOver";
 import {
   afterEach,
   beforeEach,
@@ -770,6 +772,11 @@ const DATA_TO_PROCESS: ProbeMonitorResponse = {
 let facts: CaseFacts;
 let createdIncidents: Array<Incident> = [];
 let createdAlerts: Array<Alert> = [];
+// What each alert's create handed over: the monitor's owners among it (#12533).
+const createOfAlert: WeakMap<Alert, CreateBy<Alert>> = new WeakMap<
+  Alert,
+  CreateBy<Alert>
+>();
 let errors: SpyInstance<typeof logger.error>;
 
 // Every read both the card and the real record make, as the case says.
@@ -936,11 +943,12 @@ function stubBase(): void {
     createdIncidents.push(incident);
     return incident;
   }) as never);
-  jest.spyOn(AlertService, "create").mockImplementation((async (createBy: {
-    data: Alert;
-  }) => {
+  jest.spyOn(AlertService, "create").mockImplementation((async (
+    createBy: CreateBy<Alert>,
+  ) => {
     const alert: Alert = createBy.data;
     alert._id = ObjectID.generate().toString();
+    createOfAlert.set(alert, createBy);
 
     // The monitor it is of, under either name.
     const monitorId: ObjectID | undefined =
@@ -1886,8 +1894,13 @@ describe("a new alert's owners and its Alert Owner rules (#9407)", () => {
 
       const alert: Alert = createdAlerts[0]!;
 
-      // The create's chain, in its order: privacy, owners, labels, on-call.
+      /*
+       * The create's chain, in its order: privacy, the owners the monitor
+       * handed over with the create (#12533), the owner rules', labels,
+       * on-call.
+       */
       await AlertPrivacyRuleEngineService.applyRulesToAlert(alert);
+      await MonitorHandOver.applyToAlert(createOfAlert.get(alert)!, alert);
       await AlertOwnerRuleEngineService.applyRulesToAlert(alert);
       await AlertLabelRuleEngineService.applyRulesToAlert(alert);
       const paging: OnCallRulesPaging =

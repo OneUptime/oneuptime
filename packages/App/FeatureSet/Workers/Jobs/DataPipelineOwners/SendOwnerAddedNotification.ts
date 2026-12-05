@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import OwnerNotificationJobs from "../../Utils/OwnerNotificationJobs";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import Select from "Common/Server/Types/Database/Select";
 import Dictionary from "Common/Types/Dictionary";
@@ -15,7 +16,11 @@ import OwnerNotificationDeliveries, {
   OwnerNotificationDelivery,
 } from "Common/Server/Utils/Notification/OwnerNotificationDeliveries";
 import { OwnerNotificationKind } from "Common/Types/Notification/OwnerNotificationDelivery";
-import { ownersToTell, tellOwnersAdded } from "../../Utils/OwnersAdded";
+import {
+  ownersToTell,
+  tellOwnersAdded,
+  ownersAddedWork,
+} from "../../Utils/OwnersAdded";
 import { getDataPipelineName } from "../../Utils/DataOwnersAdded";
 import {
   OwnerAddedMessage,
@@ -48,7 +53,21 @@ const DATA_PIPELINE_SELECT: Select<DataPipeline> = {
 
 RunCron(
   DATA_PIPELINE_OWNER_ADDED_JOB_NAME,
-  { schedule: EVERY_MINUTE, runOnStartup: false },
+  {
+    schedule: EVERY_MINUTE,
+    runOnStartup: false,
+    // Run in a minute only when a new owner row is there (OwnerNotificationJobs).
+    dispatchedBy: OwnerNotificationJobs.whenThereIsWork(
+      ownersAddedWork({
+        kind: OwnerNotificationKind.DataPipelineOwnerAdded,
+        teamService: DataPipelineOwnerTeamService,
+        userService: DataPipelineOwnerUserService,
+        isOff: (): Promise<boolean> => {
+          return isOwnerWorkOff("DataPipelineOwnerUser");
+        },
+      }),
+    ),
+  },
   async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     if (await isOwnerWorkOff("DataPipelineOwnerUser")) {
       return;

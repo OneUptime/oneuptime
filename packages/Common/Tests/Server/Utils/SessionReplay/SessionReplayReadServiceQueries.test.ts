@@ -7,6 +7,10 @@ import SessionReplayReadService, {
   MAX_SESSION_REPLAY_SESSION_ID_LENGTH,
   MAX_SESSION_REPLAY_SUMMARIES_BATCH_SIZE,
   MAX_SESSION_REPLAY_USERS_LIMIT,
+  NEWEST_SESSION_READ_GROWTH,
+  NEWEST_SESSION_READS,
+  NEWEST_SESSION_ROWS_PER_SESSION,
+  SESSION_IDENTITY_START_TOLERANCE_MS,
   SESSION_REPLAY_ACTIVITY_SUMMARY_CACHE_TTL_MS,
   SessionReplayApplicationActivitySummary,
   SessionReplayChunkReadResult,
@@ -41,6 +45,7 @@ import {
 } from "../../../../Types/Rum/SessionReplay";
 import { SessionReplaySortBy } from "../../../../Types/Rum/SessionReplayApi";
 import ServiceType from "../../../../Types/Telemetry/ServiceType";
+import { SeededRandom, seededRandom } from "../../../Helpers/SeededRandom";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
@@ -97,6 +102,50 @@ function whereSection(query: string): string {
   return query.substring(start, end > 0 ? end : undefined);
 }
 
+/*
+ * The semi-join a selective filter adds to the list's WHERE (issue
+ * #12240): `AND sessionId GLOBAL IN ( ... )` up to the parenthesis that
+ * closes it, or "" when the statement has none.
+ */
+const SEMI_JOIN_START: string = "AND sessionId GLOBAL IN (";
+
+function semiJoinSection(query: string): string {
+  const start: number = query.indexOf(SEMI_JOIN_START);
+
+  if (start < 0) {
+    return "";
+  }
+
+  let depth: number = 0;
+
+  for (
+    let index: number = start + SEMI_JOIN_START.length - 1;
+    index < query.length;
+    index++
+  ) {
+    if (query[index] === "(") {
+      depth++;
+    }
+
+    if (query[index] === ")") {
+      depth--;
+
+      if (depth === 0) {
+        return query.substring(start, index + 1);
+      }
+    }
+  }
+
+  throw new Error("The semi-join is never closed");
+}
+
+/* The WHERE without its semi-join: what the read's own rows are filtered by. */
+function outerWhereSection(query: string): string {
+  const semiJoin: string = semiJoinSection(query);
+
+  return whereSection(semiJoin ? query.replace(semiJoin, "") : query);
+}
+
 describe("SessionReplayReadService statements", () => {
   const projectId: ObjectID = ObjectID.generate();
   const rumApplicationId: ObjectID = ObjectID.generate();
@@ -104,6 +153,7 @@ describe("SessionReplayReadService statements", () => {
   let headerQuerySpy: jest.SpyInstance;
   let chunkQuerySpy: jest.SpyInstance;
   let exceptionQuerySpy: jest.SpyInstance;
+  let pageFirstSpy: jest.SpyInstance;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -119,6 +169,15 @@ describe("SessionReplayReadService statements", () => {
     exceptionQuerySpy = jest
       .spyOn(ExceptionInstanceService, "executeQuery")
       .mockResolvedValue(fakeResultSet([]) as never);
+    /*
+     * The list's whole statement, which most tests here pin. A list first
+     * finds its page's sessions and then reads this statement narrowed to
+     * them (#12248), or reads it whole when that cannot answer. That path
+     * has its own tests ("a list finds its page's sessions first").
+     */
+    pageFirstSpy = jest
+      .spyOn(SessionReplayReadService, "readListPageFirst")
+      .mockResolvedValue(null);
   });
 
   afterEach(() => {
@@ -667,10 +726,11 @@ describe("SessionReplayReadService statements", () => {
     /*
      * "Every session from this browser". The recorder-minted visitor id is
      * argMax'd like every other header column, so the predicate runs over
-     * the alias in HAVING - a WHERE on the raw column would match a
+     * the alias in HAVING - a WHERE on the raw column alone would match a
      * superseded header version, and a provisional header written before
      * the recorder's first meta chunk carries no id at all - and the id is
-     * bound, never interpolated.
+     * bound, never interpolated. The raw column is named only inside the
+     * semi-join that keeps whole sessions (issue #12240).
      */
     test("visitorId is a HAVING predicate over the visitor alias with the id bound", async () => {
       const visitorId: string = "0123456789abcdef0123456789abcdef";
@@ -679,7 +739,8 @@ describe("SessionReplayReadService statements", () => {
       expect(havingSection(query)).toMatch(
         /AND aggVisitorId = \{p\d+:String\}/,
       );
-      expect(whereSection(query)).not.toContain("visitorId");
+      expect(outerWhereSection(query)).not.toContain("visitorId");
+      expect(semiJoinSection(query)).toMatch(/AND visitorId = \{p\d+:String\}/);
       expect(query).toContain("argMax(visitorId, version) AS aggVisitorId");
       expect(query).not.toContain(`'${visitorId}'`);
       expect(boundValues(statementOf(headerQuerySpy))).toContain(visitorId);
@@ -894,7 +955,7 @@ describe("SessionReplayReadService statements", () => {
       expect(searchAt).toBeGreaterThan(having.indexOf("aggIsFinalized = 0"));
     });
 
-    test("the WHERE stays the sort-key prefix whatever filters are set", async () => {
+    test("outside its semi-join the WHERE stays the sort-key prefix whatever filters are set", async () => {
       const query: string = await listQuery({
         search: "acme",
         urlPrefix: "/x",
@@ -906,7 +967,7 @@ describe("SessionReplayReadService statements", () => {
         browserNames: ["Chrome"],
         visitorId: "0123456789abcdef0123456789abcdef",
       });
-      const where: string = whereSection(query);
+      const where: string = outerWhereSection(query);
 
       expect(where).toContain("projectId = ");
       expect(where).toContain("rumApplicationId = ");
@@ -925,6 +986,27 @@ describe("SessionReplayReadService statements", () => {
         "sealedReason",
       ]) {
         expect(where).not.toContain(forbidden);
+      }
+
+      /*
+       * The semi-join names the selective filters' raw columns and nothing
+       * else: the rest are judged by the HAVING alone.
+       */
+      const semiJoin: string = semiJoinSection(query);
+
+      expect(semiJoin).toMatch(/AND visitorId = \{p\d+:String\}/);
+      expect(semiJoin).toMatch(/AND has\(routes, \{p\d+:String\}\)/);
+
+      for (const forbidden of [
+        "tags",
+        "traceIds",
+        "entryUrl",
+        "browserName",
+        "identifiedUserKey",
+        "sealedReason",
+        "isFinalized",
+      ]) {
+        expect(semiJoin).not.toContain(forbidden);
       }
     });
 
@@ -951,7 +1033,10 @@ describe("SessionReplayReadService statements", () => {
         "argMax(customSignalNames, version) AS aggCustomSignalNames",
       );
       expect(query).not.toContain("Payment failed");
-      expect(whereSection(query)).not.toContain("customSignalNames");
+      expect(outerWhereSection(query)).not.toContain("customSignalNames");
+      expect(semiJoinSection(query)).toMatch(
+        /AND has\(customSignalNames, \{p\d+:String\}\)/,
+      );
     });
 
     test("frustration counts the application's own frustration signals, never the marker-only ones", async () => {
@@ -970,6 +1055,282 @@ describe("SessionReplayReadService statements", () => {
       expect(havingSection(calm)).toContain(
         "(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount + aggCustomSignalFrustrationCount) = 0",
       );
+    });
+  });
+
+  /*
+   * Issue #12240: a HAVING alone read and aggregated every session in the
+   * window to find one visitor's few. The selective filters also keep the
+   * WHERE to the sessions some version of which matches - a read their
+   * skip indexes prune - and the HAVING still decides, so the list is the
+   * one it was. App/Tests/Telemetry/SessionReplayListSemiJoinClickhouse
+   * proves that against a server; these pin the shape.
+   */
+  describe("selective filters also narrow the WHERE through a semi-join", () => {
+    const SELECTIVE: Array<{
+      name: string;
+      filters: SessionReplayListFilters;
+      raw: RegExp;
+      having: RegExp;
+    }> = [
+      {
+        name: "visitorId",
+        filters: { visitorId: "0123456789abcdef0123456789abcdef" },
+        raw: /AND visitorId = \{p\d+:String\}/,
+        having: /AND aggVisitorId = \{p\d+:String\}/,
+      },
+      {
+        name: "identifiedUserKey",
+        filters: { identifiedUserKey: "k".repeat(64) },
+        raw: /AND identifiedUserKey = \{p\d+:String\}/,
+        having: /AND aggIdentifiedUserKey = \{p\d+:String\}/,
+      },
+      {
+        name: "route",
+        filters: { route: "https://shop.example.com/checkout" },
+        raw: /AND has\(routes, \{p\d+:String\}\)/,
+        having: /AND has\(aggRoutes, \{p\d+:String\}\)/,
+      },
+      {
+        name: "customSignalName",
+        filters: { customSignalName: "Payment failed" },
+        raw: /AND has\(customSignalNames, \{p\d+:String\}\)/,
+        having: /AND has\(aggCustomSignalNames, \{p\d+:String\}\)/,
+      },
+      {
+        name: "hasError: true",
+        filters: { hasError: true },
+        raw: /AND hasError = true/,
+        having: /AND aggHasError = \{p\d+:Bool\}/,
+      },
+    ];
+
+    test.each(SELECTIVE)(
+      "$name adds one GLOBAL IN by sessionId over its raw column, and keeps its HAVING",
+      async ({
+        filters,
+        raw,
+        having,
+      }: {
+        filters: SessionReplayListFilters;
+        raw: RegExp;
+        having: RegExp;
+      }) => {
+        const query: string = await listQuery(filters);
+        const semiJoin: string = semiJoinSection(query);
+
+        expect(query.match(/GLOBAL IN/g)).toHaveLength(1);
+        expect(semiJoin).toMatch(raw);
+        expect(semiJoin).toMatch(
+          /^AND sessionId GLOBAL IN \(\s*SELECT sessionId\s+FROM \{p\d+:Identifier\}\s+WHERE projectId = /,
+        );
+        /* In the WHERE, before the GROUP BY: rows, not groups. */
+        expect(query.indexOf(semiJoin)).toBeLessThan(query.indexOf("GROUP BY"));
+        /* And the newest version still decides. */
+        expect(havingSection(query)).toMatch(having);
+        /* Never a plain IN over the Distributed table, never a start-time tuple. */
+        expect(query).not.toMatch(/sessionId IN \(/);
+        expect(query).not.toContain("(startTime, sessionId)");
+      },
+    );
+
+    test.each([
+      ["hasError: false", { hasError: false }],
+      ["hasFrustration", { hasFrustration: true }],
+      ["isFinalized", { isFinalized: false }],
+      ["hasIdentifiedUser", { hasIdentifiedUser: true }],
+      ["isPlayable", { isPlayable: true }],
+      ["hasTraces", { hasTraces: true }],
+      ["triggerReasons", { triggerReasons: ["error"] }],
+      ["browserNames", { browserNames: ["Chrome"] }],
+      ["osNames", { osNames: ["iOS"] }],
+      ["deviceTypes", { deviceTypes: ["mobile"] }],
+      ["countryCodes", { countryCodes: ["NZ"] }],
+      ["minDurationMs", { minDurationMs: 60000 }],
+      ["tags", { tags: { build: "1.2.3" } }],
+      ["urlPrefix", { urlPrefix: "/checkout" }],
+      ["search", { search: "acme" }],
+      ["an empty visitorId", { visitorId: "" }],
+      ["an empty route", { route: "" }],
+      ["no filter at all", {}],
+    ] as Array<[string, SessionReplayListFilters]>)(
+      "%s is left to the HAVING alone",
+      async (_name: string, filters: SessionReplayListFilters) => {
+        const query: string = await listQuery(filters);
+
+        expect(semiJoinSection(query)).toBe("");
+        expect(query).not.toContain("GLOBAL IN");
+      },
+    );
+
+    test("several selective filters are one subquery: a version that matches them all", async () => {
+      const query: string = await listQuery({
+        visitorId: "0123456789abcdef0123456789abcdef",
+        route: "https://shop.example.com/checkout",
+        hasError: true,
+        browserNames: ["Chrome"],
+      });
+      const semiJoin: string = semiJoinSection(query);
+
+      expect(query.match(/GLOBAL IN/g)).toHaveLength(1);
+      expect(semiJoin).toMatch(
+        /AND retentionDate >= now\(\)\s+AND visitorId = \{p\d+:String\}\s+AND has\(routes, \{p\d+:String\}\)\s+AND hasError = true\s+\)$/,
+      );
+      expect(semiJoin).not.toContain("browserName");
+      expect(havingSection(query)).toMatch(/AND aggBrowserName IN/);
+    });
+
+    test("the subquery reads the very rows the list groups: the same tenant, application, window and retention", async () => {
+      const query: string = await listQuery({
+        visitorId: "0123456789abcdef0123456789abcdef",
+      });
+      const statement: Statement = statementOf(headerQuerySpy);
+      const semiJoin: string = semiJoinSection(query);
+      const valueOf: (placeholder: string) => unknown = (
+        placeholder: string,
+      ): unknown => {
+        return statement.query_params[placeholder.split(":")[0]!];
+      };
+      // The bound value each of `column op {pN:...}` names, in order.
+      const bound: (section: string, column: string) => Array<unknown> = (
+        section: string,
+        column: string,
+      ): Array<unknown> => {
+        return [
+          ...section.matchAll(
+            new RegExp(`${column} \\{(p\\d+:[A-Za-z0-9()]+)\\}`, "g"),
+          ),
+        ].map((match: RegExpMatchArray): unknown => {
+          return valueOf(match[1]!);
+        });
+      };
+      const outer: string = outerWhereSection(query);
+
+      for (const column of [
+        "projectId =",
+        "rumApplicationId =",
+        "startTime >=",
+        "startTime <=",
+      ]) {
+        expect(bound(semiJoin, column)).toEqual(bound(outer, column));
+        expect(bound(semiJoin, column)).toHaveLength(1);
+      }
+
+      expect(bound(semiJoin, "projectId =")).toEqual([projectId.toString()]);
+      expect(bound(semiJoin, "rumApplicationId =")).toEqual([
+        rumApplicationId.toString(),
+      ]);
+      expect(semiJoin).toContain("retentionDate >= now()");
+      expect(Object.values(statement.query_params)).toContain(
+        AnalyticsTableName.RumSession,
+      );
+    });
+
+    test("a newest-first cursor bounds the subquery as it bounds the read", async () => {
+      const query: string = await listQuery(
+        { visitorId: "0123456789abcdef0123456789abcdef" },
+        {
+          cursor: {
+            sortBy: "startTime",
+            sortValue: 1700000000000,
+            sessionId: "s-9",
+          },
+        },
+      );
+      const statement: Statement = statementOf(headerQuerySpy);
+      const cursorBounds: (section: string) => Array<unknown> = (
+        section: string,
+      ): Array<unknown> => {
+        return [
+          ...section.matchAll(/startTime <= \{(p\d+):DateTime64\(9\)\}/g),
+        ].map((match: RegExpMatchArray): unknown => {
+          return statement.query_params[match[1]!];
+        });
+      };
+
+      /* The window's upper bound and the cursor's, in both. */
+      expect(cursorBounds(outerWhereSection(query))).toEqual([
+        "2026-08-08 00:00:00.000000000",
+        "2023-11-14 22:13:20.000000000",
+      ]);
+      expect(cursorBounds(semiJoinSection(query))).toEqual([
+        "2026-08-08 00:00:00.000000000",
+        "2023-11-14 22:13:20.000000000",
+      ]);
+    });
+
+    test("a cursor on any other sort bounds neither the read nor the subquery", async () => {
+      const query: string = await listQuery(
+        { visitorId: "0123456789abcdef0123456789abcdef" },
+        {
+          sortBy: "errorCount",
+          cursor: { sortBy: "errorCount", sortValue: 4, sessionId: "s-9" },
+        },
+      );
+
+      expect(outerWhereSection(query).match(/startTime <= /g)).toHaveLength(1);
+      expect(semiJoinSection(query).match(/startTime <= /g)).toHaveLength(1);
+    });
+
+    test("the filter values are bound in both places, never interpolated", async () => {
+      const visitorId: string = "0123456789abcdef0123456789abcdef";
+      const route: string = "https://shop.example.com/it's";
+      const query: string = await listQuery({
+        visitorId: visitorId,
+        route: route,
+      });
+      const values: Array<unknown> = boundValues(statementOf(headerQuerySpy));
+
+      expect(query).not.toContain(visitorId);
+      expect(query).not.toContain(route);
+      /* Once in the subquery, once in the HAVING. */
+      expect(
+        values.filter((value: unknown): boolean => {
+          return value === visitorId;
+        }),
+      ).toHaveLength(2);
+      expect(
+        values.filter((value: unknown): boolean => {
+          return value === route;
+        }),
+      ).toHaveLength(2);
+    });
+
+    test("getListSemiJoinMatches picks the selective filters, in a fixed order", () => {
+      expect(
+        SessionReplayReadService.getListSemiJoinMatches({
+          hasError: true,
+          customSignalName: "Payment failed",
+          route: "/checkout",
+          identifiedUserKey: "k",
+          visitorId: "v",
+          hasFrustration: true,
+          tags: { a: "b" },
+        }),
+      ).toEqual([
+        { kind: "equals", column: "visitorId", value: "v" },
+        { kind: "equals", column: "identifiedUserKey", value: "k" },
+        { kind: "has", column: "routes", value: "/checkout" },
+        { kind: "has", column: "customSignalNames", value: "Payment failed" },
+        { kind: "hasError" },
+      ]);
+      expect(
+        SessionReplayReadService.getListSemiJoinMatches({ hasError: false }),
+      ).toEqual([]);
+      expect(SessionReplayReadService.getListSemiJoinMatches({})).toEqual([]);
+    });
+
+    test("the per-user rollup takes no filter, so it reads as it did", async () => {
+      await SessionReplayReadService.listUsers({
+        projectId: projectId,
+        rumApplicationId: rumApplicationId,
+        startTime: new Date("2026-08-01T00:00:00.000Z"),
+        endTime: new Date("2026-08-08T00:00:00.000Z"),
+        limit: 20,
+        includeIdentifiedUserLabel: false,
+      });
+
+      expect(statementOf(headerQuerySpy).query).not.toContain("GLOBAL IN");
     });
   });
 
@@ -1076,6 +1437,906 @@ describe("SessionReplayReadService statements", () => {
           listRequest({ limit: 3, sortBy: "errorCount" }),
         );
       expect(lastPage.nextCursor).toBeNull();
+    });
+  });
+
+  /*
+   * A list finds its page's sessions first, then reads the whole statement
+   * narrowed to them (#12248). These tests run the real readListPageFirst
+   * against a model of the header table: every version a row, with the
+   * whole statement's argMax, HAVING tiebreak, sort and LIMIT. The model
+   * answers each statement by its kind, and every page must be the one the
+   * whole statement returns.
+   */
+  describe("a list finds its page's sessions first", () => {
+    interface ModelVersion {
+      startMs: number;
+      version: number;
+    }
+
+    interface ModelSession {
+      sessionId: string;
+      versions: Array<ModelVersion>;
+    }
+
+    interface ModelRequest {
+      windowStartMs: number;
+      windowEndMs: number;
+      cursor?: { sortValue: number; sessionId: string } | undefined;
+    }
+
+    type StatementKind = "key" | "ids" | "narrowed" | "whole";
+
+    // The read of a page's session ids (readListSessionIds).
+    const IDS_READ: RegExp = /^\s*SELECT\s+sessionId AS pageSessionId\b/;
+
+    const WINDOW_START: number = Date.parse("2026-08-01T00:00:00.000Z");
+    const WINDOW_END: number = Date.parse("2026-08-08T00:00:00.000Z");
+
+    let kinds: Array<StatementKind> = [];
+
+    beforeEach(() => {
+      pageFirstSpy.mockRestore();
+      kinds = [];
+    });
+
+    function kindOf(statement: Statement): StatementKind {
+      const query: string = statement.query;
+
+      if (query.includes("AS newestStartTime")) {
+        return "key";
+      }
+
+      if (IDS_READ.test(query)) {
+        return "ids";
+      }
+
+      return query.includes("AND sessionId IN (") ? "narrowed" : "whole";
+    }
+
+    function lastNumberOf(statement: Statement): number {
+      const numbers: Array<number> = Object.values(
+        statement.query_params,
+      ).filter((value: unknown): value is number => {
+        return typeof value === "number";
+      });
+
+      return numbers[numbers.length - 1]!;
+    }
+
+    function idsOf(statement: Statement): Array<string> {
+      const list: unknown = Object.values(statement.query_params).find(
+        (value: unknown): boolean => {
+          return Array.isArray(value);
+        },
+      );
+
+      return list as Array<string>;
+    }
+
+    function inWindow(request: ModelRequest, startMs: number): boolean {
+      return (
+        startMs >= request.windowStartMs &&
+        startMs <= request.windowEndMs &&
+        (!request.cursor || startMs <= request.cursor.sortValue)
+      );
+    }
+
+    // Newest first by (start, id), as both ORDER BYs are.
+    function newestFirst(
+      a: { startMs: number; sessionId: string },
+      b: { startMs: number; sessionId: string },
+    ): number {
+      if (a.startMs !== b.startMs) {
+        return b.startMs - a.startMs;
+      }
+
+      if (a.sessionId === b.sessionId) {
+        return 0;
+      }
+
+      return a.sessionId < b.sessionId ? 1 : -1;
+    }
+
+    // The whole statement's rows over the sessions given: argMax, HAVING, sort, LIMIT.
+    function grouped(
+      sessions: Array<ModelSession>,
+      request: ModelRequest,
+      pageRows: number,
+    ): Array<JSONObject> {
+      const rows: Array<{ startMs: number; sessionId: string }> = [];
+
+      for (const session of sessions) {
+        let newest: ModelVersion | undefined = undefined;
+
+        for (const version of session.versions) {
+          if (
+            inWindow(request, version.startMs) &&
+            (!newest || version.version > newest.version)
+          ) {
+            newest = version;
+          }
+        }
+
+        if (!newest) {
+          continue;
+        }
+
+        const cursor: { sortValue: number; sessionId: string } | undefined =
+          request.cursor;
+
+        if (
+          cursor &&
+          !(
+            newest.startMs < cursor.sortValue ||
+            (newest.startMs === cursor.sortValue &&
+              session.sessionId < cursor.sessionId)
+          )
+        ) {
+          continue;
+        }
+
+        rows.push({ startMs: newest.startMs, sessionId: session.sessionId });
+      }
+
+      return rows
+        .sort(newestFirst)
+        .slice(0, pageRows)
+        .map((row: { startMs: number; sessionId: string }): JSONObject => {
+          return {
+            sessionId: row.sessionId,
+            aggStartTime: row.startMs,
+            aggEndTime: row.startMs,
+            aggIsFinalized: true,
+          };
+        });
+    }
+
+    // Every version a row, newest first, as the key read returns them.
+    function keyRows(
+      sessions: Array<ModelSession>,
+      request: ModelRequest,
+      rowLimit: number,
+    ): Array<JSONObject> {
+      const rows: Array<{ startMs: number; sessionId: string }> = [];
+
+      for (const session of sessions) {
+        for (const version of session.versions) {
+          const cursor: { sortValue: number; sessionId: string } | undefined =
+            request.cursor;
+
+          if (
+            inWindow(request, version.startMs) &&
+            (!cursor ||
+              version.startMs < cursor.sortValue ||
+              session.sessionId < cursor.sessionId)
+          ) {
+            rows.push({
+              startMs: version.startMs,
+              sessionId: session.sessionId,
+            });
+          }
+        }
+      }
+
+      return rows
+        .sort(newestFirst)
+        .slice(0, rowLimit)
+        .map((row: { startMs: number; sessionId: string }): JSONObject => {
+          return {
+            newestStartTime: row.startMs,
+            newestSessionId: row.sessionId,
+          };
+        });
+    }
+
+    function answerFrom(
+      sessions: Array<ModelSession>,
+      request: ModelRequest,
+    ): void {
+      headerQuerySpy.mockImplementation((async (
+        statement: Statement,
+      ): Promise<unknown> => {
+        const kind: StatementKind = kindOf(statement);
+        const limit: number = lastNumberOf(statement);
+        kinds.push(kind);
+
+        if (kind === "key") {
+          return fakeResultSet(keyRows(sessions, request, limit));
+        }
+
+        if (kind === "ids") {
+          return fakeResultSet(
+            grouped(sessions, request, limit).map(
+              (row: JSONObject): JSONObject => {
+                return { pageSessionId: row["sessionId"] };
+              },
+            ),
+          );
+        }
+
+        if (kind === "narrowed") {
+          const ids: Set<string> = new Set<string>(idsOf(statement));
+
+          return fakeResultSet(
+            grouped(
+              sessions.filter((session: ModelSession): boolean => {
+                return ids.has(session.sessionId);
+              }),
+              request,
+              limit,
+            ),
+          );
+        }
+
+        return fakeResultSet(grouped(sessions, request, limit));
+      }) as never);
+    }
+
+    function requestOf(
+      model: ModelRequest,
+      limit: number,
+    ): SessionReplayListRequest {
+      return listRequest({
+        startTime: new Date(model.windowStartMs),
+        endTime: new Date(model.windowEndMs),
+        limit: limit,
+        ...(model.cursor
+          ? {
+              cursor: {
+                sortBy: "startTime",
+                sortValue: model.cursor.sortValue,
+                sessionId: model.cursor.sessionId,
+              },
+            }
+          : {}),
+      });
+    }
+
+    interface Walked {
+      pages: Array<Array<string>>;
+      kinds: Array<Array<StatementKind>>;
+    }
+
+    // Every page of the newest-first list, through its cursors.
+    async function walk(
+      sessions: Array<ModelSession>,
+      limit: number,
+      isWhole: boolean,
+    ): Promise<Walked> {
+      const walked: Walked = { pages: [], kinds: [] };
+      let model: ModelRequest = {
+        windowStartMs: WINDOW_START,
+        windowEndMs: WINDOW_END,
+      };
+
+      for (let page: number = 0; page < 500; page++) {
+        kinds = [];
+        answerFrom(sessions, model);
+
+        const listSpy: jest.SpyInstance | null = isWhole
+          ? jest
+              .spyOn(SessionReplayReadService, "readListPageFirst")
+              .mockResolvedValue(null)
+          : null;
+
+        const result: SessionReplayListResult =
+          await SessionReplayReadService.listSessions(requestOf(model, limit));
+
+        listSpy?.mockRestore();
+
+        walked.pages.push(
+          result.sessions.map((session: SessionReplayListItem): string => {
+            return session.sessionId;
+          }),
+        );
+        walked.kinds.push(kinds);
+
+        if (!result.nextCursor) {
+          return walked;
+        }
+
+        model = {
+          ...model,
+          cursor: {
+            sortValue: result.nextCursor.sortValue,
+            sessionId: result.nextCursor.sessionId,
+          },
+        };
+      }
+
+      throw new Error("The list never ended");
+    }
+
+    function session(
+      sessionId: string,
+      ...versions: Array<[number, number]>
+    ): ModelSession {
+      return {
+        sessionId: sessionId,
+        versions: versions.map((version: [number, number]): ModelVersion => {
+          return { startMs: WINDOW_START + version[0], version: version[1] };
+        }),
+      };
+    }
+
+    test("an unfiltered newest-first list reads its newest sessions in key order, then only theirs", async () => {
+      const sessions: Array<ModelSession> = [
+        session("a", [5000, 1], [5000, 2]),
+        session("b", [4000, 1], [4000, 2]),
+        session("c", [3000, 1]),
+        session("d", [2000, 1], [2000, 2], [2000, 3]),
+        session("e", [1000, 1]),
+      ];
+
+      answerFrom(sessions, {
+        windowStartMs: WINDOW_START,
+        windowEndMs: WINDOW_END,
+      });
+
+      const result: SessionReplayListResult =
+        await SessionReplayReadService.listSessions(listRequest({ limit: 2 }));
+
+      expect(
+        result.sessions.map((item: SessionReplayListItem): string => {
+          return item.sessionId;
+        }),
+      ).toEqual(["a", "b"]);
+      expect(result.nextCursor).toEqual({
+        sortBy: "startTime",
+        sortValue: WINDOW_START + 4000,
+        sessionId: "b",
+      });
+      expect(kinds).toEqual(["key", "narrowed"]);
+
+      // The list's own WHERE, read in the sort key's order with a LIMIT.
+      const key: Statement = statementOf(headerQuerySpy, 0);
+      expect(key.query).toMatch(
+        /WHERE projectId = \{p\d+:String\}\s+AND rumApplicationId = \{p\d+:String\}\s+AND startTime >= \{p\d+:DateTime64\(9\)\}\s+AND startTime <= \{p\d+:DateTime64\(9\)\}\s*AND retentionDate >= now\(\) ORDER BY startTime DESC, sessionId DESC LIMIT \{p\d+:Int32\} SETTINGS max_execution_time = 30/,
+      );
+      // Four rows for each session of the page and the one more: 12 for a page of 2.
+      expect(lastNumberOf(key)).toBe(3 * NEWEST_SESSION_ROWS_PER_SESSION);
+      for (const notInKeyOrder of [
+        "GROUP BY",
+        "argMax",
+        "LIMIT 1 BY",
+        "DISTINCT",
+        "HAVING",
+      ]) {
+        expect(key.query).not.toContain(notInKeyOrder);
+      }
+
+      // The narrowed read: the whole statement, its sessions bound in place of the semi-join.
+      const narrowed: Statement = statementOf(headerQuerySpy, 1);
+      expect(idsOf(narrowed)).toEqual(["a", "b", "c"]);
+      expect(narrowed.query).toContain(
+        "ORDER BY aggStartTime DESC, sessionId DESC",
+      );
+      expect(narrowed.query).not.toContain("GLOBAL IN");
+    });
+
+    test("the narrowed read is the whole statement with the sessions' IN, and nothing else", async () => {
+      const request: SessionReplayListRequest = listRequest({
+        includeIdentifiedUserLabel: true,
+        cursor: {
+          sortBy: "startTime",
+          sortValue: 1754000000000,
+          sessionId: "s-9",
+        },
+      });
+      const whole: string = SessionReplayReadService.buildListStatement(
+        request,
+        "startTime",
+        21,
+      ).query;
+      const narrowed: string = SessionReplayReadService.buildListStatement(
+        request,
+        "startTime",
+        21,
+        { sessionIds: ["x", "y"] },
+      ).query;
+
+      const inClause: RegExpMatchArray | null = narrowed.match(
+        / AND sessionId IN \(\{p\d+:Array\(String\)\}\)/,
+      );
+      expect(inClause).not.toBeNull();
+      // Placeholders are numbered in order, so compare with them blanked out.
+      const blank: (query: string) => string = (query: string): string => {
+        return query.replace(/\{p\d+:/g, "{p:");
+      };
+      expect(blank(narrowed.replace(inClause![0], ""))).toBe(blank(whole));
+    });
+
+    test("a newest-first cursor bounds the key read where the HAVING would", async () => {
+      answerFrom([], {
+        windowStartMs: WINDOW_START,
+        windowEndMs: WINDOW_END,
+      });
+
+      await SessionReplayReadService.listSessions(
+        listRequest({
+          cursor: {
+            sortBy: "startTime",
+            sortValue: 1754000000000,
+            sessionId: "s-9",
+          },
+        }),
+      );
+
+      const key: Statement = statementOf(headerQuerySpy, 0);
+      expect(key.query).toMatch(
+        /AND startTime <= \{p(\d+):DateTime64\(9\)\} AND \(startTime < \{p(\d+):DateTime64\(9\)\} OR sessionId < \{p(\d+):String\}\)/,
+      );
+      expect(boundValues(key)).toContain("s-9");
+      // An empty window: no other read.
+      expect(kinds).toEqual(["key"]);
+    });
+
+    test("a session's versions that fill the first key read are read again with more rows", async () => {
+      // pageRows 2: the first read takes 8 rows, all of one session's versions.
+      const versions: Array<[number, number]> = [];
+      for (let index: number = 1; index <= 10; index++) {
+        versions.push([9000, index]);
+      }
+
+      const walked: Walked = await walk(
+        [session("many", ...versions), session("b", [1000, 1])],
+        1,
+        false,
+      );
+
+      expect(walked.pages).toEqual([["many"], ["b"]]);
+      expect(walked.kinds[0]).toEqual(["key", "key", "narrowed"]);
+    });
+
+    test("after its last key read the list finds its page by its own statement", async () => {
+      const versions: Array<[number, number]> = [];
+      const reads: number =
+        2 *
+        NEWEST_SESSION_ROWS_PER_SESSION *
+        NEWEST_SESSION_READ_GROWTH ** (NEWEST_SESSION_READS - 1);
+      for (let index: number = 1; index <= reads + 1; index++) {
+        versions.push([9000, index]);
+      }
+
+      const walked: Walked = await walk(
+        [session("many", ...versions), session("b", [1000, 1])],
+        1,
+        false,
+      );
+
+      expect(walked.pages).toEqual([["many"], ["b"]]);
+      expect(walked.kinds[0]).toEqual([
+        ...Array.from({ length: NEWEST_SESSION_READS }, (): StatementKind => {
+          return "key";
+        }),
+        "ids",
+        "narrowed",
+      ]);
+    });
+
+    test("a session whose newest version starts earlier than the page's last is not trusted to the key read", async () => {
+      /*
+       * "moved" was first written with a later start, then its newest
+       * version with an earlier one, as when the ingest's start memo was out
+       * of reach. The key read meets it first, by its older version, but
+       * the whole statement puts it where its newest version starts.
+       */
+      const sessions: Array<ModelSession> = [
+        session("moved", [9000, 1], [1000, 2]),
+        session("b", [8000, 1]),
+        session("c", [7000, 1]),
+        session("d", [6000, 1]),
+      ];
+
+      const fresh: Walked = await walk(sessions, 2, false);
+      const whole: Walked = await walk(sessions, 2, true);
+
+      expect(fresh.pages).toEqual(whole.pages);
+      expect(fresh.pages).toEqual([
+        ["b", "c"],
+        ["d", "moved"],
+      ]);
+      // The first page's key read met "moved", whose page could not be shown, so its own statement found it.
+      expect(fresh.kinds[0]).toEqual(["key", "narrowed", "ids", "narrowed"]);
+    });
+
+    test("sessions that share the boundary millisecond are all read, so the page is exact", async () => {
+      const sessions: Array<ModelSession> = [
+        session("a", [5000, 1]),
+        session("b", [3000, 1]),
+        session("c", [3000, 1]),
+        session("d", [3000, 1]),
+        session("e", [1000, 1]),
+      ];
+
+      answerFrom(sessions, {
+        windowStartMs: WINDOW_START,
+        windowEndMs: WINDOW_END,
+      });
+      await SessionReplayReadService.listSessions(listRequest({ limit: 1 }));
+
+      // pageRows 2: a and d, then c and b share d's millisecond.
+      expect(idsOf(statementOf(headerQuerySpy, 1))).toEqual([
+        "a",
+        "d",
+        "c",
+        "b",
+      ]);
+    });
+
+    test("sessions that move to the boundary millisecond do not push out one that started there", async () => {
+      /*
+       * "a" and "c" are met first by older versions; their newest start at
+       * 5000, where "z" and "n" started. Had the key read stopped at the
+       * page's third session ("z"), "c" would take n's place on the page:
+       * the check passes, because the third row ("a") still starts at 5000.
+       */
+      const sessions: Array<ModelSession> = [
+        session("a", [9000, 1], [5000, 2]),
+        session("c", [8000, 1], [5000, 2]),
+        session("n", [5000, 1]),
+        session("z", [5000, 1]),
+      ];
+
+      const fresh: Walked = await walk(sessions, 2, false);
+      const whole: Walked = await walk(sessions, 2, true);
+
+      expect(whole.pages).toEqual([
+        ["z", "n"],
+        ["c", "a"],
+      ]);
+      expect(fresh.pages).toEqual(whole.pages);
+      expect(fresh.kinds[0]).toEqual(["key", "narrowed"]);
+    });
+
+    test("when the narrowed read loses a session its own statement found, the whole statement is read", async () => {
+      const page: Array<JSONObject> = [
+        { sessionId: "a", aggStartTime: 3, aggErrorCount: 5 },
+        { sessionId: "b", aggStartTime: 2, aggErrorCount: 4 },
+      ];
+
+      headerQuerySpy.mockImplementation((async (
+        statement: Statement,
+      ): Promise<unknown> => {
+        const kind: StatementKind = kindOf(statement);
+        kinds.push(kind);
+
+        if (kind === "ids") {
+          return fakeResultSet([
+            { pageSessionId: "a" },
+            { pageSessionId: "b" },
+          ]);
+        }
+
+        // "b" left between the reads, say a new version without the error.
+        return fakeResultSet(kind === "narrowed" ? page.slice(0, 1) : page);
+      }) as never);
+
+      const result: SessionReplayListResult =
+        await SessionReplayReadService.listSessions(
+          listRequest({ sortBy: "errorCount", limit: 5 }),
+        );
+
+      expect(kinds).toEqual(["ids", "narrowed", "whole"]);
+      expect(
+        result.sessions.map((item: SessionReplayListItem): string => {
+          return item.sessionId;
+        }),
+      ).toEqual(["a", "b"]);
+    });
+
+    test.each([
+      ["a filter", { isFinalized: true }, "startTime", ["aggIsFinalized"]],
+      [
+        "a selective filter",
+        { visitorId: "v".repeat(32) },
+        "startTime",
+        ["aggVisitorId"],
+      ],
+      ["another sort", {}, "errorCount", ["aggErrorCount"]],
+      ["the duration sort", {}, "durationMs", ["aggDurationMs"]],
+      [
+        "the frustration sort",
+        {},
+        "frustration",
+        [
+          "aggRageClickCount",
+          "aggDeadClickCount",
+          "aggErrorClickCount",
+          "aggRefreshRageCount",
+          "aggCustomSignalFrustrationCount",
+        ],
+      ],
+      [
+        "a search",
+        { search: "jane" },
+        "startTime",
+        ["aggEntryUrl", "aggExitUrl", "aggRoutes", "aggIdentifiedUserLabel"],
+      ],
+      [
+        "the playable filter",
+        { isPlayable: true },
+        "durationMs",
+        ["aggDurationMs", "aggIsFinalized", "aggChunkCount", "aggSealedReason"],
+      ],
+    ] as Array<
+      [string, SessionReplayListFilters, SessionReplaySortBy, Array<string>]
+    >)(
+      "with %s the page's sessions come from the list's own statement",
+      async (
+        _name: string,
+        filters: SessionReplayListFilters,
+        sortBy: SessionReplaySortBy,
+        named: Array<string>,
+      ) => {
+        headerQuerySpy.mockImplementation((async (
+          statement: Statement,
+        ): Promise<unknown> => {
+          const kind: StatementKind = kindOf(statement);
+          kinds.push(kind);
+
+          if (kind === "ids") {
+            return fakeResultSet([{ pageSessionId: "a" }]);
+          }
+
+          return fakeResultSet([
+            { sessionId: "a", aggStartTime: 1, aggErrorCount: 1 },
+          ]);
+        }) as never);
+
+        const request: SessionReplayListRequest = listRequest({
+          filters: filters,
+          sortBy: sortBy,
+          includeIdentifiedUserLabel: true,
+        });
+
+        await SessionReplayReadService.listSessions(request);
+
+        expect(kinds).toEqual(["ids", "narrowed"]);
+
+        /*
+         * The ids read is the whole statement - its WHERE, GROUP BY,
+         * HAVING, ORDER BY and LIMIT - selecting the ids and only the
+         * aggregates those name.
+         */
+        const flat: (query: string) => string = (query: string): string => {
+          return query
+            .replace(/\{p\d+:/g, "{p:")
+            .replace(/\s+/g, " ")
+            .trim();
+        };
+        const ids: string = flat(statementOf(headerQuerySpy, 0).query);
+        const whole: string = flat(
+          SessionReplayReadService.buildListStatement(request, sortBy, 21)
+            .query,
+        );
+        const selectOf: (query: string) => string = (query: string): string => {
+          return query.substring(0, query.indexOf(" FROM "));
+        };
+        const restOf: (query: string) => string = (query: string): string => {
+          return query.substring(query.indexOf(" FROM "));
+        };
+
+        /*
+         * From FROM on, it is the whole statement, with the read settings,
+         * grouped by sessionId alone: the WHERE pins the project and the
+         * application, so the groups are the same.
+         */
+        expect(restOf(whole)).toContain(
+          " GROUP BY projectId, rumApplicationId, sessionId HAVING 1 = 1",
+        );
+        expect(restOf(ids)).toBe(
+          `${restOf(whole).replace(
+            " GROUP BY projectId, rumApplicationId, sessionId HAVING 1 = 1",
+            " GROUP BY sessionId HAVING 1 = 1",
+          )} SETTINGS max_execution_time = 30, timeout_overflow_mode = 'throw', max_memory_usage = 3221225472, max_bytes_before_external_group_by = 1610612736, max_bytes_before_external_sort = 1610612736`,
+        );
+        expect(restOf(whole)).toContain(
+          "WHERE projectId = {p:String} AND rumApplicationId = {p:String}",
+        );
+        // Nothing after the GROUP BY names a column it no longer groups by.
+        const afterGroupBy: string = restOf(ids).substring(
+          restOf(ids).indexOf(" GROUP BY "),
+        );
+        expect(afterGroupBy).not.toMatch(/\b(projectId|rumApplicationId)\b/);
+        expect(selectOf(ids)).toMatch(/^SELECT sessionId AS pageSessionId, /);
+
+        /*
+         * It selects the sort's aggregates and the filter's, and nothing else...
+         * The select list's columns: split at the commas outside any parentheses.
+         */
+        const selected: Array<string> = [];
+        let depth: number = 0;
+        let column: string = "";
+
+        for (const character of selectOf(ids).substring(
+          "SELECT sessionId AS pageSessionId, ".length,
+        )) {
+          if (character === "," && depth === 0) {
+            selected.push(column.trim());
+            column = "";
+            continue;
+          }
+
+          depth += character === "(" ? 1 : character === ")" ? -1 : 0;
+          column += character;
+        }
+
+        selected.push(column.trim());
+        const aliasesOf: (columns: Array<string>) => Array<string> = (
+          columns: Array<string>,
+        ): Array<string> => {
+          return columns
+            .map((column: string): string => {
+              return column.substring(column.lastIndexOf(" AS ") + 4);
+            })
+            .sort();
+        };
+        const sortAliases: Array<string> =
+          sortBy === "startTime" ? ["aggStartTime"] : [];
+
+        expect(aliasesOf(selected)).toEqual(
+          [...new Set([...sortAliases, ...named])].sort(),
+        );
+
+        // ...each computed as the whole statement computes it.
+        for (const column of selected) {
+          expect(selectOf(whole)).toContain(column);
+        }
+
+        const narrowed: Statement = statementOf(headerQuerySpy, 1);
+        expect(idsOf(narrowed)).toEqual(["a"]);
+        // The ids already passed the semi-join, so it is not read again.
+        expect(narrowed.query).not.toContain("GLOBAL IN");
+      },
+    );
+
+    test("a list whose own statement finds nothing reads nothing more", async () => {
+      headerQuerySpy.mockImplementation((async (
+        statement: Statement,
+      ): Promise<unknown> => {
+        kinds.push(kindOf(statement));
+        return fakeResultSet([]);
+      }) as never);
+
+      const result: SessionReplayListResult =
+        await SessionReplayReadService.listSessions(
+          listRequest({ filters: { hasError: true } }),
+        );
+
+      expect(result.sessions).toEqual([]);
+      expect(result.nextCursor).toBeNull();
+      expect(kinds).toEqual(["ids"]);
+    });
+
+    test("pickNewestSessions folds versions, stops past the boundary millisecond, and asks for more when it cannot tell", () => {
+      const rows: (
+        ...pairs: Array<[number, string]>
+      ) => Array<{ startMs: number; sessionId: string }> = (
+        ...pairs: Array<[number, string]>
+      ): Array<{ startMs: number; sessionId: string }> => {
+        return pairs.map(
+          (pair: [number, string]): { startMs: number; sessionId: string } => {
+            return { startMs: pair[0], sessionId: pair[1] };
+          },
+        );
+      };
+
+      // Versions of one session count once; ties at the boundary are kept.
+      expect(
+        SessionReplayReadService.pickNewestSessions({
+          rows: rows(
+            [9, "a"],
+            [9, "a"],
+            [8, "b"],
+            [8, "c"],
+            [8, "b"],
+            [7, "d"],
+          ),
+          pageRows: 2,
+          isEveryRow: false,
+        }),
+      ).toEqual({ sessionIds: ["a", "b", "c"], boundaryStartMs: 8 });
+
+      // The rows end at the boundary millisecond: more may share it.
+      expect(
+        SessionReplayReadService.pickNewestSessions({
+          rows: rows([9, "a"], [8, "b"], [8, "c"]),
+          pageRows: 2,
+          isEveryRow: false,
+        }),
+      ).toBeNull();
+
+      // Unless they are every row there is.
+      expect(
+        SessionReplayReadService.pickNewestSessions({
+          rows: rows([9, "a"], [8, "b"], [8, "c"]),
+          pageRows: 2,
+          isEveryRow: true,
+        }),
+      ).toEqual({ sessionIds: ["a", "b", "c"], boundaryStartMs: null });
+
+      // Fewer sessions than the page: every one, and no boundary to check.
+      expect(
+        SessionReplayReadService.pickNewestSessions({
+          rows: rows([9, "a"], [9, "a"]),
+          pageRows: 3,
+          isEveryRow: true,
+        }),
+      ).toEqual({ sessionIds: ["a"], boundaryStartMs: null });
+
+      expect(
+        SessionReplayReadService.pickNewestSessions({
+          rows: rows([9, "a"], [9, "a"]),
+          pageRows: 3,
+          isEveryRow: false,
+        }),
+      ).toBeNull();
+
+      expect(
+        SessionReplayReadService.pickNewestSessions({
+          rows: [],
+          pageRows: 3,
+          isEveryRow: true,
+        }),
+      ).toEqual({ sessionIds: [], boundaryStartMs: null });
+    });
+
+    test("seeded worlds: every page of every page size is the whole statement's", async () => {
+      let fallbacks: number = 0;
+      let keyPages: number = 0;
+
+      for (let world: number = 1; world <= 40; world++) {
+        const random: SeededRandom = seededRandom(world);
+        const sessions: Array<ModelSession> = [];
+        const count: number = 5 + random(40);
+
+        for (let index: number = 0; index < count; index++) {
+          // Few distinct starts, so ties at a millisecond are common.
+          const startMs: number = random(30) * 1000;
+          const versions: Array<ModelVersion> = [];
+          const versionCount: number = 1 + random(4);
+
+          for (let v: number = 1; v <= versionCount; v++) {
+            const isSkewed: boolean = random(10) === 0;
+            versions.push({
+              startMs: WINDOW_START + (isSkewed ? random(30) * 1000 : startMs),
+              version: v,
+            });
+          }
+
+          sessions.push({
+            sessionId: `s${String(random(1000)).padStart(3, "0")}${index}`,
+            versions: versions,
+          });
+        }
+
+        // A version outside the window, which neither read groups.
+        sessions[0]!.versions.push({
+          startMs: WINDOW_START - 5000,
+          version: 99,
+        });
+
+        for (const limit of [1, 2, 3, 7, 50]) {
+          const fresh: Walked = await walk(sessions, limit, false);
+          const whole: Walked = await walk(sessions, limit, true);
+
+          expect(fresh.pages).toEqual(whole.pages);
+
+          for (const read of fresh.kinds) {
+            if (read.includes("ids")) {
+              fallbacks++;
+            } else {
+              keyPages++;
+            }
+          }
+        }
+      }
+
+      // The worlds met both: pages the key read answered, and pages it could not.
+      expect(keyPages).toBeGreaterThan(100);
+      expect(fallbacks).toBeGreaterThan(5);
     });
   });
 
@@ -2129,6 +3390,26 @@ describe("SessionReplayReadService statements", () => {
   });
 
   describe("getSessionIdentity", () => {
+    // The header's start, as getSessionHeader reads it: whole milliseconds.
+    const headerStart: Date = new Date("2026-08-03T10:15:42.123Z");
+
+    // The bound value of each `startTime op {pN:...}` in the WHERE, in order.
+    function startBounds(
+      statement: Statement,
+      operator: string,
+    ): Array<unknown> {
+      return [
+        ...whereSection(statement.query).matchAll(
+          new RegExp(
+            `startTime ${operator} \\{(p\\d+):DateTime64\\(9\\)\\}`,
+            "g",
+          ),
+        ),
+      ].map((match: RegExpMatchArray): unknown => {
+        return statement.query_params[match[1]!];
+      });
+    }
+
     test("names both identity columns, pinned to the application", async () => {
       headerQuerySpy.mockResolvedValue(
         fakeResultSet([
@@ -2144,6 +3425,7 @@ describe("SessionReplayReadService statements", () => {
           projectId: projectId,
           rumApplicationId: rumApplicationId,
           sessionId: "s-1",
+          startTime: headerStart,
         });
 
       const statement: Statement = statementOf(headerQuerySpy);
@@ -2164,12 +3446,92 @@ describe("SessionReplayReadService statements", () => {
       });
     });
 
+    /*
+     * #12252. The start is in the sort key, so the read is a granule or two
+     * of one day instead of a bloom-index probe of every granule the
+     * application keeps.
+     */
+    test("reads a second either side of the header's start, and no more", async () => {
+      await SessionReplayReadService.getSessionIdentity({
+        projectId: projectId,
+        rumApplicationId: rumApplicationId,
+        sessionId: "s-1",
+        startTime: headerStart,
+      });
+
+      const statement: Statement = statementOf(headerQuerySpy);
+
+      expect(SESSION_IDENTITY_START_TOLERANCE_MS).toBe(1000);
+      expect(startBounds(statement, ">=")).toEqual([
+        "2026-08-03 10:15:41.123000000",
+      ]);
+      expect(startBounds(statement, "<=")).toEqual([
+        "2026-08-03 10:15:43.123000000",
+      ]);
+      // Nothing else narrows it: the answer is still the newest version's.
+      expect(startBounds(statement, "<")).toEqual([]);
+      expect(startBounds(statement, ">")).toEqual([]);
+    });
+
+    test("keeps the key prefix whole: project, application, then the start", async () => {
+      await SessionReplayReadService.getSessionIdentity({
+        projectId: projectId,
+        rumApplicationId: rumApplicationId,
+        sessionId: "s-1",
+        startTime: headerStart,
+      });
+
+      const statement: Statement = statementOf(headerQuerySpy);
+      const where: string = whereSection(statement.query);
+      const valueOf: (pattern: RegExp) => unknown = (
+        pattern: RegExp,
+      ): unknown => {
+        const match: RegExpMatchArray | null = where.match(pattern);
+
+        return match ? statement.query_params[match[1]!] : undefined;
+      };
+
+      expect(valueOf(/projectId = \{(p\d+):/)).toBe(projectId.toString());
+      expect(valueOf(/rumApplicationId = \{(p\d+):/)).toBe(
+        rumApplicationId.toString(),
+      );
+      expect(valueOf(/sessionId = \{(p\d+):/)).toBe("s-1");
+      expect(where.indexOf("projectId = ")).toBeLessThan(
+        where.indexOf("rumApplicationId = "),
+      );
+      expect(where.indexOf("rumApplicationId = ")).toBeLessThan(
+        where.indexOf("startTime >= "),
+      );
+      expect(statement.query).toContain(
+        "GROUP BY projectId, rumApplicationId, sessionId LIMIT 1",
+      );
+    });
+
+    test("a start on a day's first second still reaches back into the day before", async () => {
+      await SessionReplayReadService.getSessionIdentity({
+        projectId: projectId,
+        rumApplicationId: rumApplicationId,
+        sessionId: "s-1",
+        startTime: new Date("2026-08-03T00:00:00.400Z"),
+      });
+
+      const statement: Statement = statementOf(headerQuerySpy);
+
+      expect(startBounds(statement, ">=")).toEqual([
+        "2026-08-02 23:59:59.400000000",
+      ]);
+      expect(startBounds(statement, "<=")).toEqual([
+        "2026-08-03 00:00:01.400000000",
+      ]);
+    });
+
     test("answers empty rather than throwing when no row survives retention", async () => {
       const identity: SessionReplaySessionIdentity =
         await SessionReplayReadService.getSessionIdentity({
           projectId: projectId,
           rumApplicationId: rumApplicationId,
           sessionId: "s-1",
+          startTime: headerStart,
         });
 
       expect(identity).toEqual({
@@ -3845,7 +5207,10 @@ describe("SessionReplayReadService statements", () => {
 
       const instances: Statement = statementOf(exceptionQuerySpy);
       expect(instances.query).toContain("AND primaryEntityId = ");
-      expect(instances.query).toContain("AND primaryEntityType = ");
+      // Written so idx_service_type can skip (#12641).
+      expect(instances.query).toMatch(
+        /AND assumeNotNull\(primaryEntityType\) = \{p\d+:String\}/,
+      );
       expect(boundValues(instances)).toContain(primaryEntityId.toString());
       expect(boundValues(instances)).toContain(ServiceType.RealUserMonitor);
 
@@ -3895,9 +5260,11 @@ describe("SessionReplayReadService statements", () => {
 
       const instances: Statement = statementOf(exceptionQuerySpy);
       expect(instances.query).toContain("AND primaryEntityId = ");
-      expect(instances.query).toContain(
-        "ifNull(primaryEntityType, '') = '' OR primaryEntityType = ",
+      // OpenTelemetry, '' or NULL, written so idx_service_type can skip (#12641).
+      expect(instances.query).toMatch(
+        /AND assumeNotNull\(primaryEntityType\) IN \('', \{p\d+:String\}\)/,
       );
+      expect(instances.query).not.toContain("isNotNull(primaryEntityType)");
       expect(boundValues(instances)).toContain(ServiceType.OpenTelemetry);
 
       const headers: Statement = statementOf(headerQuerySpy);
@@ -3938,7 +5305,7 @@ describe("SessionReplayReadService statements", () => {
 
       const instances: Statement = statementOf(exceptionQuerySpy);
       expect(instances.query).toContain("AND primaryEntityId = ");
-      expect(instances.query).not.toContain("AND primaryEntityType = ");
+      expect(instances.query).not.toContain("primaryEntityType");
 
       const headers: Statement = statementOf(headerQuerySpy);
       expect(headers.query).not.toContain("hasAny(exceptionFingerprints");

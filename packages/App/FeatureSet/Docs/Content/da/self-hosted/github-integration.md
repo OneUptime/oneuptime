@@ -95,6 +95,7 @@ OneUptime bruger to sæt events, og de har forskellige opgaver.
 
 | Event | Hvad det muliggør |
 | --- | --- |
+| **Check suite** | at læse CI-resultatet af en rettelses pull request, så snart dens CI er færdig. GitHub tilbyder kun dette event til en app med tilladelsen **Checks** |
 | **Issue comment** | `@mention`-kommandoer i issues **og** i pull requests |
 | **Issues** | at tildele appen et issue, og repositoryets trigger-label |
 | **Pull request** | at anmode appen om et review, og produktionsgennemgange af pull requests, når de åbnes og ændres |

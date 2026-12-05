@@ -1,9 +1,12 @@
 import net from "net";
 import CloudConnection from "../../../../Models/DatabaseModels/CloudConnection";
 import CloudResource from "../../../../Models/DatabaseModels/CloudResource";
-import Queue from "../../../../Server/Infrastructure/Queue";
+import Queue, {
+  QueueBulkJobInput,
+} from "../../../../Server/Infrastructure/Queue";
 import Redis from "../../../../Server/Infrastructure/Redis";
 import CloudConnectionService from "../../../../Server/Services/CloudConnectionService";
+import { ForEachBatchByKeyset } from "../../../../Server/Services/DatabaseService";
 import PayAsYouGoBillingService from "../../../../Server/Services/PayAsYouGoBillingService";
 import ProjectService from "../../../../Server/Services/ProjectService";
 import CloudStreamActivity from "../../../../Server/Utils/CloudConnection/CloudStreamActivity";
@@ -11,6 +14,7 @@ import CloudStreamReader, {
   AzureStreamContext,
   AzureStreamDelivered,
   CLOUD_STREAM_READ_JOB,
+  CLOUD_STREAM_READS_PER_PAGE,
   CloudStreamReadOutcome,
 } from "../../../../Server/Utils/CloudConnection/CloudStreamReader";
 import { CloudConnectionSettings } from "../../../../Server/Utils/CloudConnection/CloudConnectorTypes";
@@ -20,6 +24,7 @@ import {
   DataSourceHttpRequest,
   DataSourceHttpResponse,
 } from "../../../../Server/Utils/DataSource/HttpFetch";
+import JobDeadline from "../../../../Server/Utils/JobDeadline";
 import LlmConnectionPullRunner from "../../../../Server/Utils/LlmObservability/LlmConnectionPullRunner";
 import { CloudProvider } from "../../../../Types/Cloud/CloudPlatform";
 import {
@@ -268,6 +273,21 @@ beforeEach(async () => {
     options: JSONObject,
   ) => {
     jobs.push({ jobId, name, data, options });
+  }) as never);
+  jest.spyOn(Queue, "addJobs").mockImplementation((async (
+    _queue: unknown,
+    added: Array<QueueBulkJobInput>,
+  ) => {
+    for (const job of added) {
+      jobs.push({
+        jobId: job.jobId,
+        name: job.jobName,
+        data: job.data,
+        options: job.options as JSONObject,
+      });
+    }
+
+    return [];
   }) as never);
 
   CloudStreamActivity.readSummary = async (
@@ -578,26 +598,74 @@ describe("a read of a streaming Azure connection", () => {
 });
 
 describe("the reads queued each minute", () => {
+  // Hands the connections given to the sweep in pages, as the keyset walk does.
+  function walk(
+    connections: Array<CloudConnection>,
+  ): jest.SpyInstance<
+    Promise<number>,
+    [ForEachBatchByKeyset<CloudConnection>]
+  > {
+    return jest
+      .spyOn(CloudConnectionService, "forEachBatchByKeyset")
+      .mockImplementation(
+        async (
+          options: ForEachBatchByKeyset<CloudConnection>,
+        ): Promise<number> => {
+          const size: number = options.batchSize || 1000;
+          let walked: number = 0;
+
+          for (let at: number = 0; at < connections.length; at += size) {
+            const page: Array<CloudConnection> = connections.slice(
+              at,
+              at + size,
+            );
+            walked += page.length;
+
+            if ((await options.onBatch(page)) === false) {
+              break;
+            }
+          }
+
+          return walked;
+        },
+      );
+  }
+
+  function streaming(count: number): Array<CloudConnection> {
+    return Array.from(
+      { length: count },
+      (_value: unknown, index: number): CloudConnection => {
+        return Object.assign(new CloudConnection(), {
+          id: new ObjectID(
+            `00000000-0000-4000-8000-${index.toString().padStart(12, "0")}`,
+          ),
+        });
+      },
+    );
+  }
+
   test("are one job per Azure connection that streams, each kept to one at a time", async () => {
     const other: ObjectID = new ObjectID(
       "7f1c3a2e-9b8d-4c7e-a1f0-2d3c4b5a6e7f",
     );
-    const findBy: jest.SpyInstance = jest
-      .spyOn(CloudConnectionService, "findBy")
-      .mockImplementation((async () => {
-        return [row, Object.assign(new CloudConnection(), { id: other })];
-      }) as never);
+    const walked: jest.SpyInstance = walk([
+      row,
+      Object.assign(new CloudConnection(), { id: other }),
+    ]);
 
     expect(
       await CloudStreamReader.enqueueDue(new Date("2026-11-06T10:00:30.000Z")),
     ).toBe(2);
 
-    const query: JSONObject = (
-      findBy.mock.calls[0]![0] as { query: JSONObject }
-    ).query;
+    const options: ForEachBatchByKeyset<CloudConnection> = walked.mock
+      .calls[0]![0] as ForEachBatchByKeyset<CloudConnection>;
+    const query: JSONObject = options.query as JSONObject;
     expect(query["provider"]).toBe(CloudProvider.Azure);
     expect(query["isEnabled"]).toBe(true);
     expect(query["streamKeyCreatedAt"]).toBeDefined();
+    expect(options.select).toEqual({ _id: true });
+    expect(options.batchSize).toBe(CLOUD_STREAM_READS_PER_PAGE);
+    expect(options.props).toEqual({ isRoot: true });
 
     expect(jobs).toEqual([
       {
@@ -619,6 +687,43 @@ describe("the reads queued each minute", () => {
         },
       },
     ]);
+  });
+
+  test("every connection that streams is queued, past the newest 500 it used to stop at, a page to a round trip", async () => {
+    const connections: Array<CloudConnection> = streaming(1234);
+    walk(connections);
+
+    expect(await CloudStreamReader.enqueueDue(new Date())).toBe(1234);
+
+    expect(
+      new Set(
+        jobs.map((job: { data: JSONObject }): string => {
+          return job.data["connectionId"] as string;
+        }),
+      ).size,
+    ).toBe(1234);
+    expect(
+      (Queue.addJobs as jest.Mock).mock.calls.map(
+        (call: Array<unknown>): number => {
+          return (call[1] as Array<unknown>).length;
+        },
+      ),
+    ).toEqual([500, 500, 234]);
+  });
+
+  test("stops between pages once its deadline passed", async () => {
+    walk(streaming(1234));
+    const deadline: JobDeadline = new JobDeadline();
+    deadline.end();
+
+    expect(await CloudStreamReader.enqueueDue(new Date(), deadline)).toBe(500);
+  });
+
+  test("nothing that streams is nothing queued", async () => {
+    walk([]);
+
+    expect(await CloudStreamReader.enqueueDue(new Date())).toBe(0);
+    expect(Queue.addJobs).not.toHaveBeenCalled();
   });
 });
 

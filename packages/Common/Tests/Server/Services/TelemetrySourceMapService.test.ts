@@ -43,6 +43,7 @@ import TelemetrySourceMapService, {
   MAX_SOURCE_MAPS_PER_RELEASE,
   SOURCE_MAP_RETENTION_DAYS,
 } from "../../../Server/Services/TelemetrySourceMapService";
+import TelemetrySourceMapContentService from "../../../Server/Services/TelemetrySourceMapContentService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import TelemetrySourceMap from "../../../Models/DatabaseModels/TelemetrySourceMap";
 import BadDataException from "../../../Types/Exception/BadDataException";
@@ -50,7 +51,12 @@ import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
 import logger from "../../../Server/Utils/Logger";
-import { MAX_FRAMES_TO_RESOLVE } from "../../../Server/Utils/Telemetry/SourceMapResolver";
+import SourceMapResolver, {
+  MAX_FRAMES_TO_RESOLVE,
+} from "../../../Server/Utils/Telemetry/SourceMapResolver";
+import SourceMapCache, {
+  KEPT_HEAP_BYTES,
+} from "../../../Server/Utils/Telemetry/SourceMapCache";
 import {
   SourceMapMaxMapsPerRelease,
   SourceMapRetentionInDays,
@@ -75,6 +81,8 @@ import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
  */
 beforeEach(() => {
   stubProjectDirectory({});
+  // Each case reads its own maps: none is kept from the case before.
+  SourceMapCache.clear();
 });
 
 /*
@@ -234,38 +242,97 @@ const makeFrame: MakeFrameFunction = (fileName: string): MinifiedStackFrame => {
 
 type FindBySpy = ReturnType<typeof jest.spyOn>;
 
-type ContentFetchArgsFunction = (findBySpy: FindBySpy) => {
+interface FindByArgs {
   query: Record<string, unknown>;
+  select: Record<string, unknown>;
   limit: number;
+  skip: number;
+}
+
+type ContentReadsFunction = (findBySpy: FindBySpy) => Array<FindByArgs>;
+
+/*
+ * The arguments of every content read, in the order the maps were read:
+ * each findBy that selects a map's content, one map a read (#12288).
+ */
+const contentReads: ContentReadsFunction = (
+  findBySpy: FindBySpy,
+): Array<FindByArgs> => {
+  return findBySpy.mock.calls
+    .map((call: Array<unknown>): FindByArgs => {
+      return call[0] as FindByArgs;
+    })
+    .filter((args: FindByArgs): boolean => {
+      return Boolean(args.select && args.select["content"]);
+    });
 };
 
-/** Arguments of the SECOND findBy — the content fetch. */
+type ContentFetchArgsFunction = (findBySpy: FindBySpy) => FindByArgs;
+
+/** Arguments of the first content read. */
 const contentFetchArgs: ContentFetchArgsFunction = (
   findBySpy: FindBySpy,
-): { query: Record<string, unknown>; limit: number } => {
-  return findBySpy.mock.calls[1]![0] as never;
+): FindByArgs => {
+  return contentReads(findBySpy)[0]!;
 };
 
 type RequestedContentIdsFunction = (findBySpy: FindBySpy) => Array<string>;
 
-/*
- * The ids the content fetch actually asked for. QueryHelper.any produces a
- * TypeORM Raw operator whose parameters object holds the id list under a
- * random key, so it is dug out rather than compared structurally.
- */
+// The ids of the maps the content reads asked for, in the order they were read.
 const requestedContentIds: RequestedContentIdsFunction = (
   findBySpy: FindBySpy,
 ): Array<string> => {
-  const idOperator: { objectLiteralParameters?: Record<string, unknown> } =
-    contentFetchArgs(findBySpy).query["_id"] as never;
-
-  const idList: Array<unknown> = Object.values(
-    idOperator.objectLiteralParameters || {},
-  )[0] as Array<unknown>;
-
-  return idList.map((id: unknown) => {
-    return String(id);
+  return contentReads(findBySpy).map((args: FindByArgs): string => {
+    return String(args.query["_id"]);
   });
+};
+
+type MockSourceMapReadsFunction = (data: {
+  listing: Array<TelemetrySourceMap>;
+  contents: Array<TelemetrySourceMap>;
+}) => FindBySpy;
+
+/*
+ * findBy as the database answers resolveFramesForService: the release's
+ * listing, then each map it reads by the listed row's id, with the content
+ * stored for that row's bundle. A bundle with no content here reads as gone.
+ */
+const mockSourceMapReads: MockSourceMapReadsFunction = (data: {
+  listing: Array<TelemetrySourceMap>;
+  contents: Array<TelemetrySourceMap>;
+}): FindBySpy => {
+  return jest
+    .spyOn(TelemetrySourceMapService, "findBy")
+    .mockImplementation((async (
+      args: FindByArgs,
+    ): Promise<Array<TelemetrySourceMap>> => {
+      if (!args.select["content"]) {
+        return data.listing.slice(args.skip, args.skip + args.limit);
+      }
+
+      const listed: TelemetrySourceMap | undefined = data.listing.find(
+        (row: TelemetrySourceMap): boolean => {
+          return row.id!.toString() === String(args.query["_id"]);
+        },
+      );
+      const stored: TelemetrySourceMap | undefined = listed
+        ? data.contents.find((row: TelemetrySourceMap): boolean => {
+            return row.bundlePath === listed.bundlePath;
+          })
+        : undefined;
+
+      if (!listed || !stored) {
+        return [];
+      }
+
+      const read: TelemetrySourceMap = makeRow(
+        listed.bundlePath!,
+        stored.content,
+      );
+      read._id = listed.id!.toString();
+
+      return [read];
+    }) as never);
 };
 
 type MockReleaseRowCountFunction = (count: number) => FindBySpy;
@@ -314,6 +381,34 @@ const SCORED_FRAME_FILE_NAME: string =
 const STRONG_MATCH_PATH: string = "x/y/main.abc123.js";
 const MEDIUM_MATCH_PATH: string = "y/main.abc123.js";
 const WEAK_MATCH_PATH: string = "main.abc123.js";
+
+/*
+ * Three stored bundles of three different files, each the best match of a
+ * frame of its own, at three strengths: the strong one is the scored
+ * frame's (3 shared segments), the vendor one shares 2 with its frame, the
+ * chunk 1. A map is read only for the frames that resolve through it
+ * (#12288), so with one frame for each, which maps the byte budget kept is
+ * which maps were read.
+ */
+const VENDOR_FRAME_FILE_NAME: string =
+  "https://cdn.example.com/y/vendor.abc123.js";
+const VENDOR_PATH: string = "y/vendor.abc123.js";
+const CHUNK_FRAME_FILE_NAME: string = "https://cdn.example.com/chunk.abc123.js";
+const CHUNK_PATH: string = "chunk.abc123.js";
+
+// The three bundles' content, as the database holds it.
+const THREE_FILES_CONTENT: Array<TelemetrySourceMap> = [
+  makeRow(STRONG_MATCH_PATH, FIXTURE_MAP),
+  makeRow(VENDOR_PATH, FIXTURE_MAP),
+  makeRow(CHUNK_PATH, FIXTURE_MAP),
+];
+
+// One frame of each of the three files, the scored frame first.
+const THREE_FILES_FRAMES: Array<MinifiedStackFrame> = [
+  makeFrame(SCORED_FRAME_FILE_NAME),
+  makeFrame(VENDOR_FRAME_FILE_NAME),
+  makeFrame(CHUNK_FRAME_FILE_NAME),
+];
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -800,8 +895,28 @@ describe("onBeforeCreate per-release ceiling, under either name of the service",
 });
 
 describe("replaceSourceMap", () => {
-  it("hard deletes existing rows for the same bundle before creating the new one", async () => {
-    const callOrder: Array<string> = [];
+  type CallOrder = Array<string>;
+
+  // The bundle's row as the database holds it before the upload: naming its JSON by hash.
+  const REPLACED_HASH: string = "a".repeat(64);
+
+  function mockReplaceSteps(callOrder: CallOrder): {
+    findBySpy: ReturnType<typeof jest.spyOn>;
+    hardDeleteSpy: ReturnType<typeof jest.spyOn>;
+    forgetSpy: ReturnType<typeof jest.spyOn>;
+  } {
+    const findBySpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(TelemetrySourceMapService, "findBy")
+      .mockImplementation(async () => {
+        callOrder.push("findBy");
+
+        const replaced: TelemetrySourceMap = makeRow("main.abc123.js");
+        replaced.projectId = PROJECT_ID;
+        replaced.serviceId = SERVICE_ID;
+        replaced.contentHash = REPLACED_HASH;
+
+        return [replaced];
+      });
 
     const hardDeleteSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(TelemetrySourceMapService, "hardDeleteBy")
@@ -809,6 +924,20 @@ describe("replaceSourceMap", () => {
         callOrder.push("hardDeleteBy");
         return 1;
       });
+
+    const forgetSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(TelemetrySourceMapContentService, "forgetUnnamed")
+      .mockImplementation(async () => {
+        callOrder.push("forgetUnnamed");
+        return 0;
+      });
+
+    return { findBySpy, hardDeleteSpy, forgetSpy };
+  }
+
+  it("hard deletes existing rows for the same bundle before creating the new one, and forgets their JSON once it is created", async () => {
+    const callOrder: CallOrder = [];
+    const { findBySpy, hardDeleteSpy, forgetSpy } = mockReplaceSteps(callOrder);
 
     const created: TelemetrySourceMap = new TelemetrySourceMap();
     const createSpy: ReturnType<typeof jest.spyOn> = jest
@@ -828,7 +957,25 @@ describe("replaceSourceMap", () => {
       });
 
     expect(result).toBe(created);
-    expect(callOrder).toEqual(["hardDeleteBy", "create"]);
+    expect(callOrder).toEqual([
+      "findBy",
+      "hardDeleteBy",
+      "create",
+      "forgetUnnamed",
+    ]);
+
+    // The JSON the replaced rows named is read off them first, by the same tuple.
+    const readArgs: {
+      query: Record<string, unknown>;
+      select: Record<string, unknown>;
+    } = findBySpy.mock.calls[0]![0] as never;
+    expect(readArgs.query).toEqual({
+      projectId: PROJECT_ID,
+      serviceId: SERVICE_ID,
+      serviceVersion: "1.4.2",
+      bundlePath: "main.abc123.js",
+    });
+    expect(readArgs.select["contentHash"]).toBe(true);
 
     // The delete targets exactly the (project, service, release, bundle) tuple.
     const deleteArgs: {
@@ -840,6 +987,11 @@ describe("replaceSourceMap", () => {
     expect(deleteArgs.query["serviceVersion"]).toBe("1.4.2");
     expect(deleteArgs.query["bundlePath"]).toBe("main.abc123.js");
     expect(deleteArgs.props["isRoot"]).toBe(true);
+    /*
+     * Without the delete hooks, which would forget the JSON at once: an
+     * unchanged map uploaded again would be deleted and kept again.
+     */
+    expect(deleteArgs.props["ignoreHooks"]).toBe(true);
 
     // The created row carries the same tuple plus the content.
     const createArgs: { data: TelemetrySourceMap } = createSpy.mock
@@ -849,6 +1001,36 @@ describe("replaceSourceMap", () => {
     expect(createArgs.data.serviceVersion).toBe("1.4.2");
     expect(createArgs.data.bundlePath).toBe("main.abc123.js");
     expect(createArgs.data.content).toBe(FIXTURE_MAP);
+
+    // Once the new row names what it keeps, the JSON only the replaced rows named goes.
+    expect(forgetSpy).toHaveBeenCalledWith([
+      {
+        projectId: PROJECT_ID,
+        serviceId: SERVICE_ID,
+        contentHash: REPLACED_HASH,
+      },
+    ]);
+  });
+
+  it("forgets the replaced rows' JSON when the new row could not be created", async () => {
+    const callOrder: CallOrder = [];
+    const { forgetSpy } = mockReplaceSteps(callOrder);
+
+    jest
+      .spyOn(TelemetrySourceMapService, "create")
+      .mockRejectedValue(new BadDataException("Source map is too large."));
+
+    await expect(
+      TelemetrySourceMapService.replaceSourceMap({
+        projectId: PROJECT_ID,
+        serviceId: SERVICE_ID,
+        serviceVersion: "1.4.2",
+        bundlePath: "main.abc123.js",
+        content: FIXTURE_MAP,
+      }),
+    ).rejects.toThrow("Source map is too large.");
+
+    expect(forgetSpy).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -980,39 +1162,36 @@ describe("resolveFramesForService", () => {
     // Both stored maps are reported, but only the matched one was loaded.
     expect(result.sourceMapCount).toBe(2);
     expect(result.frames[0]!.resolved).toBe(true);
-
-    /*
-     * QueryHelper.any produces a TypeORM Raw operator whose parameters
-     * object holds the id list under a random key.
-     */
-    const contentArgs: { query: Record<string, unknown> } = findBySpy.mock
-      .calls[1]![0] as never;
-    const idOperator: { objectLiteralParameters?: Record<string, unknown> } =
-      contentArgs.query["_id"] as never;
-    const idList: Array<unknown> = Object.values(
-      idOperator.objectLiteralParameters || {},
-    )[0] as Array<unknown>;
-    expect(idList).toHaveLength(1);
-    expect(String(idList[0])).toBe(matchedRow.id!.toString());
+    expect(requestedContentIds(findBySpy)).toEqual([matchedRow.id!.toString()]);
   });
 
-  it("asks the content fetch for exactly as many rows as it selected", async () => {
+  it("reads one map a read, and only the map a frame resolves through", async () => {
     /*
      * The content limit used to be the per-release ceiling, which asked the
-     * database for room for a thousand rows to fetch two. It is the size of
-     * the selected set now, so the query cannot return more than was chosen.
+     * database for room for a thousand rows to fetch two, and then the size
+     * of the selected set, every map of it read at once. A resolve reads one
+     * map at a time now (#12288), so each read asks for its one row.
+     *
+     * The weak bundle matches the frame too, and fits the budget, but the
+     * frame resolves through the strong one, as resolveFrames would pick:
+     * reading the weak one would read megabytes nothing is resolved by.
      */
-    const findBySpy: ReturnType<typeof jest.spyOn> = jest
-      .spyOn(TelemetrySourceMapService, "findBy")
-      .mockResolvedValueOnce([
-        makeListingRow({ bundlePath: STRONG_MATCH_PATH, sizeInBytes: 100 }),
+    const strongRow: TelemetrySourceMap = makeListingRow({
+      bundlePath: STRONG_MATCH_PATH,
+      sizeInBytes: 100,
+    });
+
+    const findBySpy: FindBySpy = mockSourceMapReads({
+      listing: [
+        strongRow,
         makeListingRow({ bundlePath: WEAK_MATCH_PATH, sizeInBytes: 100 }),
         makeListingRow({ bundlePath: "admin.f00baa.js", sizeInBytes: 100 }),
-      ] as never)
-      .mockResolvedValueOnce([
+      ],
+      contents: [
         makeRow(STRONG_MATCH_PATH, FIXTURE_MAP),
         makeRow(WEAK_MATCH_PATH, FIXTURE_MAP),
-      ] as never);
+      ],
+    });
 
     const result: ResolveStackTraceResult =
       await TelemetrySourceMapService.resolveFramesForService({
@@ -1023,8 +1202,10 @@ describe("resolveFramesForService", () => {
       });
 
     expect(result.sourceMapCount).toBe(3);
-    expect(requestedContentIds(findBySpy)).toHaveLength(2);
-    expect(contentFetchArgs(findBySpy).limit).toBe(2);
+    expect(result.resolvedCount).toBe(1);
+    expect(result.sourceMapsSkippedForSize).toBe(0);
+    expect(requestedContentIds(findBySpy)).toEqual([strongRow.id!.toString()]);
+    expect(contentFetchArgs(findBySpy).limit).toBe(1);
   });
 
   it("skips the content fetch entirely when no stored bundle matches any frame", async () => {
@@ -1272,38 +1453,42 @@ describe("resolveFramesForService byte budget", () => {
       bundlePath: STRONG_MATCH_PATH,
       sizeInBytes: 100,
     });
-    const mediumRow: TelemetrySourceMap = makeListingRow({
-      bundlePath: MEDIUM_MATCH_PATH,
+    const vendorRow: TelemetrySourceMap = makeListingRow({
+      bundlePath: VENDOR_PATH,
       sizeInBytes: 100,
     });
-    const weakRow: TelemetrySourceMap = makeListingRow({
-      bundlePath: WEAK_MATCH_PATH,
+    const chunkRow: TelemetrySourceMap = makeListingRow({
+      bundlePath: CHUNK_PATH,
       sizeInBytes: 100,
     });
 
-    const findBySpy: ReturnType<typeof jest.spyOn> = jest
-      .spyOn(TelemetrySourceMapService, "findBy")
-      .mockResolvedValueOnce([strongRow, mediumRow, weakRow] as never)
-      .mockResolvedValueOnce([
-        makeRow(STRONG_MATCH_PATH, FIXTURE_MAP),
-      ] as never);
+    const findBySpy: FindBySpy = mockSourceMapReads({
+      listing: [strongRow, vendorRow, chunkRow],
+      contents: THREE_FILES_CONTENT,
+    });
 
     const result: ResolveStackTraceResult =
       await TelemetrySourceMapService.resolveFramesForService({
         projectId: PROJECT_ID,
         serviceId: SERVICE_ID,
         serviceVersion: "1.4.2",
-        frames: [makeFrame(SCORED_FRAME_FILE_NAME)],
+        frames: THREE_FILES_FRAMES,
       });
 
     expect(requestedContentIds(findBySpy).sort()).toEqual(
       [
         strongRow.id!.toString(),
-        mediumRow.id!.toString(),
-        weakRow.id!.toString(),
+        vendorRow.id!.toString(),
+        chunkRow.id!.toString(),
       ].sort(),
     );
-    expect(contentFetchArgs(findBySpy).limit).toBe(3);
+
+    // One map a read, never the whole matched set at once (#12288).
+    for (const read of contentReads(findBySpy)) {
+      expect(read.limit).toBe(1);
+    }
+
+    expect(result.resolvedCount).toBe(3);
     expect(result.sourceMapsSkippedForSize).toBe(0);
     // Nothing was dropped, so there is nothing for an operator to hear about.
     expect(warnSpy).not.toHaveBeenCalled();
@@ -1321,34 +1506,37 @@ describe("resolveFramesForService byte budget", () => {
       bundlePath: STRONG_MATCH_PATH,
       sizeInBytes: 100,
     });
-    const mediumRow: TelemetrySourceMap = makeListingRow({
-      bundlePath: MEDIUM_MATCH_PATH,
+    const vendorRow: TelemetrySourceMap = makeListingRow({
+      bundlePath: VENDOR_PATH,
       sizeInBytes: 100,
     });
-    const weakRow: TelemetrySourceMap = makeListingRow({
-      bundlePath: WEAK_MATCH_PATH,
+    const chunkRow: TelemetrySourceMap = makeListingRow({
+      bundlePath: CHUNK_PATH,
       sizeInBytes: 100,
     });
 
-    const findBySpy: ReturnType<typeof jest.spyOn> = jest
-      .spyOn(TelemetrySourceMapService, "findBy")
-      .mockResolvedValueOnce([strongRow, mediumRow, weakRow] as never)
-      .mockResolvedValueOnce([
-        makeRow(STRONG_MATCH_PATH, FIXTURE_MAP),
-      ] as never);
+    const findBySpy: FindBySpy = mockSourceMapReads({
+      listing: [strongRow, vendorRow, chunkRow],
+      contents: THREE_FILES_CONTENT,
+    });
 
     const result: ResolveStackTraceResult =
       await TelemetrySourceMapService.resolveFramesForService({
         projectId: PROJECT_ID,
         serviceId: SERVICE_ID,
         serviceVersion: "1.4.2",
-        frames: [makeFrame(SCORED_FRAME_FILE_NAME)],
+        frames: THREE_FILES_FRAMES,
       });
 
     expect(requestedContentIds(findBySpy).sort()).toEqual(
-      [strongRow.id!.toString(), mediumRow.id!.toString()].sort(),
+      [strongRow.id!.toString(), vendorRow.id!.toString()].sort(),
     );
-    expect(contentFetchArgs(findBySpy).limit).toBe(2);
+    // The weakest match's frame is the one left as it came.
+    expect(
+      result.frames.map((frame: { resolved: boolean }): boolean => {
+        return frame.resolved;
+      }),
+    ).toEqual([true, true, false]);
     /*
      * The count is the whole point of the field: a half-resolved stack trace
      * looks identical to "the maps were never uploaded" without it.
@@ -1417,39 +1605,37 @@ describe("resolveFramesForService byte budget", () => {
       bundlePath: STRONG_MATCH_PATH,
       sizeInBytes: 100,
     });
-    const oversizedMediumRow: TelemetrySourceMap = makeListingRow({
-      bundlePath: MEDIUM_MATCH_PATH,
+    const oversizedVendorRow: TelemetrySourceMap = makeListingRow({
+      bundlePath: VENDOR_PATH,
       sizeInBytes: 5000,
     });
-    const smallWeakRow: TelemetrySourceMap = makeListingRow({
-      bundlePath: WEAK_MATCH_PATH,
+    const smallChunkRow: TelemetrySourceMap = makeListingRow({
+      bundlePath: CHUNK_PATH,
       sizeInBytes: 50,
     });
 
-    const findBySpy: ReturnType<typeof jest.spyOn> = jest
-      .spyOn(TelemetrySourceMapService, "findBy")
-      .mockResolvedValueOnce([
-        strongRow,
-        oversizedMediumRow,
-        smallWeakRow,
-      ] as never)
-      .mockResolvedValueOnce([
-        makeRow(STRONG_MATCH_PATH, FIXTURE_MAP),
-        makeRow(WEAK_MATCH_PATH, FIXTURE_MAP),
-      ] as never);
+    const findBySpy: FindBySpy = mockSourceMapReads({
+      listing: [strongRow, oversizedVendorRow, smallChunkRow],
+      contents: THREE_FILES_CONTENT,
+    });
 
     const result: ResolveStackTraceResult =
       await TelemetrySourceMapService.resolveFramesForService({
         projectId: PROJECT_ID,
         serviceId: SERVICE_ID,
         serviceVersion: "1.4.2",
-        frames: [makeFrame(SCORED_FRAME_FILE_NAME)],
+        frames: THREE_FILES_FRAMES,
       });
 
     expect(requestedContentIds(findBySpy).sort()).toEqual(
-      [strongRow.id!.toString(), smallWeakRow.id!.toString()].sort(),
+      [strongRow.id!.toString(), smallChunkRow.id!.toString()].sort(),
     );
-    expect(contentFetchArgs(findBySpy).limit).toBe(2);
+    // The small chunk's frame kept its symbols; only the oversized map's lost them.
+    expect(
+      result.frames.map((frame: { resolved: boolean }): boolean => {
+        return frame.resolved;
+      }),
+    ).toEqual([true, false, true]);
     expect(result.sourceMapsSkippedForSize).toBe(1);
   });
 
@@ -1526,25 +1712,25 @@ describe("resolveFramesForService byte budget", () => {
       bundlePath: STRONG_MATCH_PATH,
       sizeInBytes: 100,
     });
-    const weakRow: TelemetrySourceMap = makeListingRow({
-      bundlePath: WEAK_MATCH_PATH,
+    const chunkRow: TelemetrySourceMap = makeListingRow({
+      bundlePath: CHUNK_PATH,
       sizeInBytes: 100,
     });
 
-    const findBySpy: ReturnType<typeof jest.spyOn> = jest
-      .spyOn(TelemetrySourceMapService, "findBy")
-      .mockResolvedValueOnce([strongRow, weakRow] as never)
-      .mockResolvedValueOnce([
-        makeRow(STRONG_MATCH_PATH, FIXTURE_MAP),
-        makeRow(WEAK_MATCH_PATH, FIXTURE_MAP),
-      ] as never);
+    const findBySpy: FindBySpy = mockSourceMapReads({
+      listing: [strongRow, chunkRow],
+      contents: THREE_FILES_CONTENT,
+    });
 
     const result: ResolveStackTraceResult =
       await TelemetrySourceMapService.resolveFramesForService({
         projectId: PROJECT_ID,
         serviceId: SERVICE_ID,
         serviceVersion: "1.4.2",
-        frames: [makeFrame(SCORED_FRAME_FILE_NAME)],
+        frames: [
+          makeFrame(SCORED_FRAME_FILE_NAME),
+          makeFrame(CHUNK_FRAME_FILE_NAME),
+        ],
       });
 
     expect(requestedContentIds(findBySpy)).toHaveLength(2);
@@ -1558,24 +1744,25 @@ describe("resolveFramesForService byte budget", () => {
       bundlePath: STRONG_MATCH_PATH,
       sizeInBytes: 100,
     });
-    const weakRow: TelemetrySourceMap = makeListingRow({
-      bundlePath: WEAK_MATCH_PATH,
+    const chunkRow: TelemetrySourceMap = makeListingRow({
+      bundlePath: CHUNK_PATH,
       sizeInBytes: 100,
     });
 
-    const findBySpy: ReturnType<typeof jest.spyOn> = jest
-      .spyOn(TelemetrySourceMapService, "findBy")
-      .mockResolvedValueOnce([strongRow, weakRow] as never)
-      .mockResolvedValueOnce([
-        makeRow(STRONG_MATCH_PATH, FIXTURE_MAP),
-      ] as never);
+    const findBySpy: FindBySpy = mockSourceMapReads({
+      listing: [strongRow, chunkRow],
+      contents: THREE_FILES_CONTENT,
+    });
 
     const result: ResolveStackTraceResult =
       await TelemetrySourceMapService.resolveFramesForService({
         projectId: PROJECT_ID,
         serviceId: SERVICE_ID,
         serviceVersion: "1.4.2",
-        frames: [makeFrame(SCORED_FRAME_FILE_NAME)],
+        frames: [
+          makeFrame(SCORED_FRAME_FILE_NAME),
+          makeFrame(CHUNK_FRAME_FILE_NAME),
+        ],
       });
 
     expect(requestedContentIds(findBySpy)).toEqual([strongRow.id!.toString()]);
@@ -1686,24 +1873,24 @@ describe("resolveFramesForService byte budget", () => {
       sizeInBytes: 100,
     });
     const unknownSizeRow: TelemetrySourceMap = makeListingRow({
-      bundlePath: MEDIUM_MATCH_PATH,
+      bundlePath: VENDOR_PATH,
       sizeInBytes: undefined,
     });
 
-    const findBySpy: ReturnType<typeof jest.spyOn> = jest
-      .spyOn(TelemetrySourceMapService, "findBy")
-      .mockResolvedValueOnce([strongRow, unknownSizeRow] as never)
-      .mockResolvedValueOnce([
-        makeRow(STRONG_MATCH_PATH, FIXTURE_MAP),
-        makeRow(MEDIUM_MATCH_PATH, FIXTURE_MAP),
-      ] as never);
+    const findBySpy: FindBySpy = mockSourceMapReads({
+      listing: [strongRow, unknownSizeRow],
+      contents: THREE_FILES_CONTENT,
+    });
 
     const result: ResolveStackTraceResult =
       await TelemetrySourceMapService.resolveFramesForService({
         projectId: PROJECT_ID,
         serviceId: SERVICE_ID,
         serviceVersion: "1.4.2",
-        frames: [makeFrame(SCORED_FRAME_FILE_NAME)],
+        frames: [
+          makeFrame(SCORED_FRAME_FILE_NAME),
+          makeFrame(VENDOR_FRAME_FILE_NAME),
+        ],
       });
 
     expect(requestedContentIds(findBySpy).sort()).toEqual(
@@ -1794,5 +1981,307 @@ describe("resolveFramesForService frame budget", () => {
      */
     expect(result.frames).toHaveLength(MAX_FRAMES_TO_RESOLVE + 1);
     expect(result.frames[MAX_FRAMES_TO_RESOLVE]!.resolved).toBe(false);
+  });
+});
+
+/*
+ * #12288: every view of an exception used to read each of its maps from
+ * Postgres again and parse it again. A map is read once now, one map at a
+ * time, and kept parsed for the views after it (SourceMapCache).
+ */
+describe("resolveFramesForService reads each map once (#12288)", () => {
+  const MAPS: number = 20;
+  const RESOLVES: number = 10;
+
+  type ResolveFunction = (
+    frames: Array<MinifiedStackFrame>,
+  ) => Promise<ResolveStackTraceResult>;
+
+  const resolve: ResolveFunction = (
+    frames: Array<MinifiedStackFrame>,
+  ): Promise<ResolveStackTraceResult> => {
+    return TelemetrySourceMapService.resolveFramesForService({
+      projectId: PROJECT_ID,
+      serviceId: SERVICE_ID,
+      serviceVersion: "1.4.2",
+      frames,
+    });
+  };
+
+  it("two resolves of the same frames: the second reads no map, and resolves them the same", async () => {
+    const findBySpy: FindBySpy = mockSourceMapReads({
+      listing: [
+        makeListingRow({ bundlePath: STRONG_MATCH_PATH, sizeInBytes: 100 }),
+        makeListingRow({ bundlePath: CHUNK_PATH, sizeInBytes: 100 }),
+      ],
+      contents: THREE_FILES_CONTENT,
+    });
+    const frames: Array<MinifiedStackFrame> = [
+      makeFrame(SCORED_FRAME_FILE_NAME),
+      makeFrame(CHUNK_FRAME_FILE_NAME),
+    ];
+
+    const first: ResolveStackTraceResult = await resolve(frames);
+
+    expect(first.resolvedCount).toBe(2);
+    expect(requestedContentIds(findBySpy)).toHaveLength(2);
+
+    const second: ResolveStackTraceResult = await resolve(frames);
+
+    // The release is listed again; no map is read again.
+    expect(findBySpy).toHaveBeenCalledTimes(4);
+    expect(requestedContentIds(findBySpy)).toHaveLength(2);
+    expect(second).toEqual(first);
+  });
+
+  it("a bundle uploaded again is a new row, and is read again", async () => {
+    const listing: Array<TelemetrySourceMap> = [
+      makeListingRow({ bundlePath: WEAK_MATCH_PATH, sizeInBytes: 100 }),
+    ];
+    const contents: Array<TelemetrySourceMap> = [
+      makeRow(WEAK_MATCH_PATH, FIXTURE_MAP),
+    ];
+    const findBySpy: FindBySpy = mockSourceMapReads({ listing, contents });
+    const frames: Array<MinifiedStackFrame> = [makeFrame(WEAK_MATCH_PATH)];
+
+    expect((await resolve(frames)).frames[0]!.originalFunctionName).toBe(
+      "onSelect",
+    );
+
+    // replaceSourceMap: the old row deleted, a new one created.
+    const uploadedAgain: TelemetrySourceMap = makeListingRow({
+      bundlePath: WEAK_MATCH_PATH,
+      sizeInBytes: 100,
+    });
+    listing.splice(0, 1, uploadedAgain);
+    contents.splice(
+      0,
+      1,
+      makeRow(
+        WEAK_MATCH_PATH,
+        JSON.stringify({
+          ...JSON.parse(FIXTURE_MAP),
+          names: ["uploaded", "again", "uploadedAgain"],
+        }),
+      ),
+    );
+
+    expect((await resolve(frames)).frames[0]!.originalFunctionName).toBe(
+      "uploadedAgain",
+    );
+    expect(requestedContentIds(findBySpy)[1]).toBe(
+      uploadedAgain.id!.toString(),
+    );
+  });
+
+  it("a row written since its map was read is read again", async () => {
+    const row: TelemetrySourceMap = makeListingRow({
+      bundlePath: WEAK_MATCH_PATH,
+      sizeInBytes: 100,
+    });
+    row.updatedAt = new Date("2026-12-01T09:00:00.000Z");
+
+    const findBySpy: FindBySpy = mockSourceMapReads({
+      listing: [row],
+      contents: [makeRow(WEAK_MATCH_PATH, FIXTURE_MAP)],
+    });
+    const frames: Array<MinifiedStackFrame> = [makeFrame(WEAK_MATCH_PATH)];
+
+    await resolve(frames);
+    await resolve(frames);
+    expect(requestedContentIds(findBySpy)).toHaveLength(1);
+
+    row.updatedAt = new Date("2026-12-02T09:00:00.000Z");
+    await resolve(frames);
+    expect(requestedContentIds(findBySpy)).toHaveLength(2);
+  });
+
+  it("a map that will not parse is read once, and its frames stay as they came", async () => {
+    const findBySpy: FindBySpy = mockSourceMapReads({
+      listing: [
+        makeListingRow({ bundlePath: WEAK_MATCH_PATH, sizeInBytes: 100 }),
+      ],
+      contents: [makeRow(WEAK_MATCH_PATH, "{not json")],
+    });
+    const frames: Array<MinifiedStackFrame> = [makeFrame(WEAK_MATCH_PATH)];
+
+    expect((await resolve(frames)).resolvedCount).toBe(0);
+    expect((await resolve(frames)).resolvedCount).toBe(0);
+    expect(requestedContentIds(findBySpy)).toHaveLength(1);
+  });
+
+  it("a read that fails fails its resolve, and the next resolve reads the map again", async () => {
+    const listed: TelemetrySourceMap = makeListingRow({
+      bundlePath: WEAK_MATCH_PATH,
+      sizeInBytes: 100,
+    });
+    let contentReadsSoFar: number = 0;
+
+    jest.spyOn(TelemetrySourceMapService, "findBy").mockImplementation((async (
+      args: FindByArgs,
+    ): Promise<Array<TelemetrySourceMap>> => {
+      if (!args.select["content"]) {
+        return [listed];
+      }
+
+      contentReadsSoFar++;
+
+      if (contentReadsSoFar === 1) {
+        throw new Error("Postgres is down");
+      }
+
+      const read: TelemetrySourceMap = makeRow(WEAK_MATCH_PATH, FIXTURE_MAP);
+      read._id = listed.id!.toString();
+      return [read];
+    }) as never);
+
+    const frames: Array<MinifiedStackFrame> = [makeFrame(WEAK_MATCH_PATH)];
+
+    await expect(resolve(frames)).rejects.toThrow("Postgres is down");
+    expect((await resolve(frames)).resolvedCount).toBe(1);
+    expect(contentReadsSoFar).toBe(2);
+  });
+
+  /*
+   * Ten views at once of a release whose stack names twenty bundles: each
+   * map is read once, for all ten, and one at a time - never ten reads of
+   * it, nor twenty maps read at once. The reads take a turn of the event
+   * loop each, so the resolves are all under way while they are answered.
+   */
+  function aRelease(): {
+    listing: Array<TelemetrySourceMap>;
+    frames: Array<MinifiedStackFrame>;
+  } {
+    const listing: Array<TelemetrySourceMap> = [];
+    const frames: Array<MinifiedStackFrame> = [];
+
+    for (let index: number = 0; index < MAPS; index++) {
+      listing.push(
+        makeListingRow({
+          bundlePath: `chunk-${index}.abc123.js`,
+          sizeInBytes: 10 * 1024 * 1024,
+        }),
+      );
+      frames.push(
+        makeFrame(`https://cdn.example.com/chunk-${index}.abc123.js`),
+      );
+    }
+
+    return { listing, frames };
+  }
+
+  function answerSlowly(listing: Array<TelemetrySourceMap>): {
+    contentReads: () => number;
+    mostAtOnce: () => number;
+    mostKeptHeapBytes: () => number;
+  } {
+    let contentReadsSoFar: number = 0;
+    let underWay: number = 0;
+    let mostAtOnce: number = 0;
+    let mostKeptHeapBytes: number = 0;
+
+    jest.spyOn(TelemetrySourceMapService, "findBy").mockImplementation((async (
+      args: FindByArgs,
+    ): Promise<Array<TelemetrySourceMap>> => {
+      if (!args.select["content"]) {
+        return listing;
+      }
+
+      contentReadsSoFar++;
+      underWay++;
+      mostAtOnce = Math.max(mostAtOnce, underWay);
+      mostKeptHeapBytes = Math.max(
+        mostKeptHeapBytes,
+        SourceMapCache.getKeptHeapBytes(),
+      );
+
+      await new Promise<void>((resolveTurn: () => void) => {
+        setTimeout(resolveTurn, 0);
+      });
+
+      underWay--;
+
+      const listed: TelemetrySourceMap = listing.find(
+        (row: TelemetrySourceMap): boolean => {
+          return row.id!.toString() === String(args.query["_id"]);
+        },
+      )!;
+      const read: TelemetrySourceMap = makeRow(listed.bundlePath!, FIXTURE_MAP);
+      read._id = listed.id!.toString();
+
+      return [read];
+    }) as never);
+
+    return {
+      contentReads: (): number => {
+        return contentReadsSoFar;
+      },
+      mostAtOnce: (): number => {
+        return mostAtOnce;
+      },
+      mostKeptHeapBytes: (): number => {
+        return Math.max(mostKeptHeapBytes, SourceMapCache.getKeptHeapBytes());
+      },
+    };
+  }
+
+  it("ten resolves at once of a release with twenty maps read each map once, one map at a time", async () => {
+    const release: {
+      listing: Array<TelemetrySourceMap>;
+      frames: Array<MinifiedStackFrame>;
+    } = aRelease();
+    const database: {
+      contentReads: () => number;
+      mostAtOnce: () => number;
+    } = answerSlowly(release.listing);
+
+    const results: Array<ResolveStackTraceResult> = await Promise.all(
+      Array.from({ length: RESOLVES }, (): Promise<ResolveStackTraceResult> => {
+        return resolve(release.frames);
+      }),
+    );
+
+    expect(database.contentReads()).toBe(MAPS);
+    expect(database.mostAtOnce()).toBe(1);
+
+    for (const result of results) {
+      expect(result.resolvedCount).toBe(MAPS);
+    }
+  });
+
+  it("maps of 10 MiB, seven times that parsed: what is kept stays within its bound, beside the one map being read", async () => {
+    // A 10 MiB map takes about 70 MiB of heap parsed (SourceMapResolver.heapBytesOf).
+    jest
+      .spyOn(SourceMapResolver, "heapBytesOf")
+      .mockReturnValue(70 * 1024 * 1024);
+
+    const release: {
+      listing: Array<TelemetrySourceMap>;
+      frames: Array<MinifiedStackFrame>;
+    } = aRelease();
+    const database: {
+      contentReads: () => number;
+      mostAtOnce: () => number;
+      mostKeptHeapBytes: () => number;
+    } = answerSlowly(release.listing);
+
+    const results: Array<ResolveStackTraceResult> = await Promise.all(
+      Array.from({ length: RESOLVES }, (): Promise<ResolveStackTraceResult> => {
+        return resolve(release.frames);
+      }),
+    );
+
+    for (const result of results) {
+      expect(result.resolvedCount).toBe(MAPS);
+    }
+
+    /*
+     * One 70 MiB map kept at a time within the 128 MiB bound, and one read
+     * at a time beside it: the ten resolves go through the maps together,
+     * so each map is still read once.
+     */
+    expect(database.mostKeptHeapBytes()).toBeLessThanOrEqual(KEPT_HEAP_BYTES);
+    expect(database.mostAtOnce()).toBe(1);
+    expect(database.contentReads()).toBe(MAPS);
   });
 });

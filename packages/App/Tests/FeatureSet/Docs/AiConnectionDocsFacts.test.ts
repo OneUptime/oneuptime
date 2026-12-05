@@ -96,6 +96,9 @@ const SOURCES: Record<string, string> = {
   connectionHealth: `${DASHBOARD}/Components/AI/Connect/LlmConnectionHealth.ts`,
   testWords: `${DASHBOARD}/Components/AI/Connect/LlmConnectionTestWords.ts`,
   setupCheckWords: `${DASHBOARD}/Components/AI/SetupCheck/LlmSetupCheckWords.ts`,
+  providerUsage: `${DASHBOARD}/Components/AI/LlmProviderUsage.tsx`,
+  connectionService:
+    "packages/Common/Server/Services/LlmObservabilityConnectionService.ts",
 };
 
 const INLINE_CODE: RegExp = /`([^`]+)`/g;
@@ -532,7 +535,8 @@ describe("the AI Provider Accounts page", () => {
  * reads had covered, and an Azure connection that could see no resource
  * looked like a quiet account. The page now says what a working account's
  * status names, and what to do when it reads no usage or the views stay
- * empty.
+ * empty. Since #12551 an Azure connection that can see no resource is not
+ * working at all (see the next suite).
  */
 describe("the AI Provider Accounts page: an account that reads no usage", () => {
   const page: string = englishPage(PROVIDER_ACCOUNTS);
@@ -547,7 +551,7 @@ describe("the AI Provider Accounts page: an account that reads no usage", () => 
     expect(source("pullRunner")).toContain("newestUsageDay");
     expect(source("pullRunner")).toContain("readSince");
     expect(page).toContain(
-      "A working account's status names the last day it had usage or, when its reads found none, the first day they read; an Azure connection that finds no resource says so.",
+      "A working account's status names the last day it had usage or, when its reads found none, the first day they read.",
     );
   });
 
@@ -582,6 +586,99 @@ describe("the AI Provider Accounts page: an account that reads no usage", () => 
     );
     expect(page).toContain(
       "[Check what is arriving](/docs/telemetry/ai-llm-observability#check-what-is-arriving)",
+    );
+  });
+});
+
+/*
+ * #12551: an Azure subscription whose resources the app registration may
+ * not read was a working account with no usage, and its reads moved on past
+ * days nobody read; a failed read forgot what the reads had covered; Usage
+ * showed what the accounts that could be read used as if it were all; and
+ * an account given another key or subscription went on from the old one's
+ * last day. The page says what each does now, held to the code that does it.
+ */
+describe("the AI Provider Accounts page: an account that could not be read", () => {
+  const page: string = englishPage(PROVIDER_ACCOUNTS);
+  const AZURE_HEADLINE: string =
+    "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources";
+
+  it("says an Azure connection that can read no resource is Not working, with the role to give, as the connector and the Dashboard say", () => {
+    const azure: string = source("azure");
+
+    expect(azure).toContain(
+      "The app registration can see no Azure OpenAI or Foundry resource in subscription",
+    );
+    expect(azure).toContain("kind: LlmConnectionFailureKind.Permission,");
+    expect(source("connectionHealth")).toContain(
+      'label: translationKey("Not working"),',
+    );
+    expect(page).toContain(
+      "An Azure connection whose app can read no Azure OpenAI or Foundry resource is **Not working**, and says which role to give.",
+    );
+  });
+
+  it("has a troubleshooting entry under the words the Dashboard shows, with the role and where it goes", () => {
+    const words: string = source("testWords");
+
+    expect(words).toContain(`"${AZURE_HEADLINE}."`);
+    expect(words).toContain(
+      '"Give the app registration the Monitoring Reader role on the subscription, or on the resource groups, that hold them. Then test again."',
+    );
+    expect(page).toContain(`:::details ${AZURE_HEADLINE}\n`);
+    expect(page).toContain(
+      "Give it the Monitoring Reader role on the subscription, or on the resource groups, that hold them, then click **Read now**: the read brings in the days it missed.",
+    );
+    // A missing role is tried again an hour later, as the schedule says.
+    expect(
+      rowNamed(
+        rowsOf(page, "How reads are scheduled"),
+        "After a key or permission is refused",
+      )[1],
+    ).toBe("60 minutes later");
+  });
+
+  it("says another account's settings start its reads over, back 30 days, as the connection service does", () => {
+    const service: string = source("connectionService");
+
+    for (const column of [
+      "pullState",
+      "lastPullResult",
+      "lastPulledAt",
+      "lastSuccessfulPullAt",
+    ]) {
+      expect(service).toContain(`incoming["${column}"] = null;`);
+    }
+
+    for (const definition of getLlmConnectionDefinitionsOfKind(
+      LlmConnectionKind.ProviderAccount,
+    )) {
+      expect({
+        provider: definition.provider,
+        backfill: definition.backfillDays,
+      }).toEqual({ provider: definition.provider, backfill: 30 });
+    }
+
+    expect(page).toContain(
+      "Changing an account's settings or credentials starts its reads over, back 30 days.",
+    );
+    expect(
+      rowNamed(
+        rowsOf(page, "How reads are scheduled"),
+        "After its settings or credentials change",
+      )[1],
+    ).toBe("Within a minute, back 30 days");
+  });
+
+  it("says Usage names an account it could not read, with the way to Connect, as the view does", () => {
+    const view: string = source("providerUsage");
+
+    expect(view).toContain(
+      'other: "{{names}} could not be read, so their usage may be missing here.",',
+    );
+    expect(view).toContain('translationKey("Open Connect")');
+    expect(page).toContain(
+      "An account whose last read failed is named above the figures, because what it used since may be missing from them. **Open Connect** shows why, and what to do.",
     );
   });
 });

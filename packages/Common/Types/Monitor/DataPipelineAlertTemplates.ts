@@ -8,7 +8,6 @@ import RollingTime from "../RollingTime/RollingTime";
 import MetricsAggregationType from "../Metrics/MetricsAggregationType";
 import {
   DATA_PIPELINE_METRICS,
-  DataPipelineAttribute,
   DataPipelineMetricDefinition,
   DataPipelineMetricName,
 } from "../DataObservability/DataPipelineMetric";
@@ -18,6 +17,7 @@ import {
   buildUnhealthyCriteriaInstance,
   getRecoveryFilterType,
 } from "./Recommendation/RecommendationCriteriaBuilder";
+import { DATA_PIPELINE_ID_SCOPE_ATTRIBUTE } from "./AlertScopeAttributes";
 
 /*
  * The curated alert library for ONE data pipeline (a DataPipeline row), from
@@ -42,9 +42,8 @@ import {
  *    Filed with the runs: a stop is a run held back.
  */
 
-// The attribute every query is scoped by: this pipeline's runs and nothing else.
-export const DATA_PIPELINE_ID_SCOPE_ATTRIBUTE: string =
-  DataPipelineAttribute.PipelineId;
+// Declared with the other scope attributes, so reading it loads no templates (#12734).
+export { DATA_PIPELINE_ID_SCOPE_ATTRIBUTE };
 
 export type DataPipelineAlertTemplateCategory = "Runs" | "Schedule";
 

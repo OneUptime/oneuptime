@@ -27,6 +27,7 @@ import {
   WriteRequestV1,
   WriteRequestV2,
 } from "../../../FeatureSet/Telemetry/Utils/Compatible/PrometheusRemoteWrite";
+import PrometheusRemoteWriteV1Reader from "../../../FeatureSet/Telemetry/Utils/Compatible/PrometheusRemoteWriteV1Reader";
 import { snappyCompress } from "./SnappyTestCompressor";
 import {
   INGESTION_KEY,
@@ -617,7 +618,10 @@ describe("the size limits: as sent, decompressed, and in objects", () => {
   });
 
   test("a small snappy body of half a million empty series - tens of megabytes of objects once decoded - is a 413, and is never decoded", async () => {
-    const decode: jest.SpyInstance = jest.spyOn(WriteRequestV1, "decode");
+    const read: jest.SpyInstance = jest.spyOn(
+      PrometheusRemoteWriteV1Reader,
+      "read",
+    );
     const series: number = PROMETHEUS_REMOTE_WRITE_MAX_ELEMENTS + 1;
     const protobuf: Buffer = Buffer.alloc(series * 2);
 
@@ -635,7 +639,7 @@ describe("the size limits: as sent, decompressed, and in objects", () => {
 
     expect(response.status).toBe(413);
     expect(response.text).toContain("max_samples_per_send");
-    expect(decode).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
     expect(jobs).toHaveLength(0);
   });
 

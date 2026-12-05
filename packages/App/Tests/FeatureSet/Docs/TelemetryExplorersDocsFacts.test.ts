@@ -68,7 +68,8 @@ import MetricPipelineRuleFilterCondition, {
   MetricPipelineRuleFilterCheckOn,
   MetricPipelineRuleFilterConditionType,
 } from "Common/Types/Metrics/MetricPipelineRuleFilterCondition";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import ProductKey from "Common/Types/Product/ProductKey";
 import { withoutProductLevels } from "./DocsProductLevels";
 import ErrorClass, {
@@ -2484,14 +2485,18 @@ describe("Exception Tracking (telemetry/exceptions)", () => {
     );
     expect(update).not.toContain('"isArchived"');
 
-    // Archived exceptions stop counting towards monitors and new insights.
+    /*
+     * Archived exceptions stop counting towards monitors and new insights:
+     * a monitor leaves them out of what it adds up (#12264).
+     */
     expect(
       readPackageFile(
         "App/FeatureSet/Workers/Jobs/TelemetryMonitor/MonitorTelemetryMonitor.ts",
       ),
-    ).toContain(
-      "const excludeArchived: boolean = !exceptionMonitorConfig.includeArchived;",
-    );
+    ).toContain("await ExceptionMonitorExclusion.read({");
+    expect(
+      readCommonSource("Server/Utils/Monitor/ExceptionMonitorExclusion.ts"),
+    ).toContain("const archived: boolean = !data.config.includeArchived;");
 
     for (const detector of ["NewExceptionDetector", "ExceptionSpikeDetector"]) {
       expect(

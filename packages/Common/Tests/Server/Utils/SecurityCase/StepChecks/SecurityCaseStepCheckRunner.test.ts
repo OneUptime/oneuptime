@@ -43,6 +43,7 @@ import {
   ProductContainment,
   ProductContainmentHow,
 } from "../../../../../Server/Utils/SecurityPlaybook/SecurityPlaybookContainment";
+import QueryTimeoutException from "../../../../../Types/Exception/QueryTimeoutException";
 import { JSONObject } from "../../../../../Types/JSON";
 import ObjectID from "../../../../../Types/ObjectID";
 import {
@@ -864,6 +865,46 @@ describe("the every-minute run over the due cases", () => {
       sort: { nextStepCheckAt: "ASC" },
       props: { isRoot: true },
     });
+  });
+
+  test("a case whose check fails - a read that ran out of its time - stops no other case of the run (#12247)", async () => {
+    const stuck: SecurityCase = scannerCase();
+    const next: SecurityCase = scannerCase({
+      id: new ObjectID("77777777-7777-4777-8777-777777777777"),
+    });
+
+    jest
+      .spyOn(SecurityCaseService, "findBy")
+      .mockResolvedValueOnce([stuck, next])
+      .mockResolvedValue([]);
+
+    const checked: Array<string> = [];
+
+    jest
+      .spyOn(SecurityCaseStepCheckRunner, "checkCase")
+      .mockImplementation(
+        async (data: {
+          securityCase: SecurityCase;
+        }): Promise<StepCheckRunOutcome> => {
+          checked.push(data.securityCase.id!.toString());
+
+          if (data.securityCase === stuck) {
+            throw new QueryTimeoutException(
+              "The read was stopped at its time limit.",
+            );
+          }
+
+          return {
+            isClaimed: true,
+            checkedStepKeys: [],
+            regressedStepKeys: [],
+            isContained: false,
+          };
+        },
+      );
+
+    expect(await SecurityCaseStepCheckRunner.checkDueCases(at(10))).toBe(2);
+    expect(checked).toEqual([CASE_ID.toString(), next.id!.toString()]);
   });
 
   test("the idle moment of a case with nothing due is half an hour on (control)", () => {

@@ -5,6 +5,8 @@ import AIRunRecordingService, {
 import DatabaseService from "../../../Server/Services/DatabaseService";
 import Services from "../../../Server/Services/Index";
 import { toStorableJson } from "../../../Server/Utils/Database/PostgresStorableValue";
+import InvestigationRecordingCompression from "../../../Server/Utils/AI/SRE/InvestigationRecordingCompression";
+import logger from "../../../Server/Utils/Logger";
 import {
   OLDER_ROWS_PURGE_BATCH_SIZE,
   OLDER_ROWS_PURGE_TIME_BUDGET_MS,
@@ -24,6 +26,7 @@ import "../../../../App/FeatureSet/Workers/Jobs/HardDelete/HardDeleteItemsInData
 import fs from "fs";
 import path from "path";
 import { FindOperator } from "typeorm";
+import zlib from "zlib";
 
 jest.mock("../../../../App/FeatureSet/Workers/Utils/Cron", () => {
   return { __esModule: true, default: jest.fn() };
@@ -55,9 +58,11 @@ jest.mock("../../../Server/EnvironmentConfig", () => {
  *     written, by the daily worker job, on every install - billed or not;
  *   - saveForRun: one row for the run, written as the system, its text
  *     made storable (a NUL a log line carried, half of an emoji a result
- *     was cut through) without touching what it was handed;
- *   - getForRun: the run's latest recording in its project, or null for a
- *     run that kept none or one this server cannot read.
+ *     was cut through) without touching what it was handed, and kept
+ *     compressed (#12381);
+ *   - getForRun: the run's latest recording in its project - compressed,
+ *     or jsonb as rows written before #12381 keep it - or null for a run
+ *     that kept none or one this server cannot read.
  */
 
 type CronHandler = () => Promise<void>;
@@ -99,10 +104,26 @@ function recording(
   };
 }
 
+// A row written before #12381: the recording as jsonb.
 function rowWith(stored: unknown): AIRunRecording {
   const row: AIRunRecording = new AIRunRecording();
   row.recording = stored as InvestigationRecording;
   return row;
+}
+
+// A row written since: the recording's JSON, compressed.
+async function compressedRowWith(stored: unknown): Promise<AIRunRecording> {
+  const row: AIRunRecording = new AIRunRecording();
+  row.compressedRecording = await InvestigationRecordingCompression.compress(
+    stored as InvestigationRecording,
+  );
+  return row;
+}
+
+// What a row written since holds, as the replay reads it.
+async function inflated(row: AIRunRecording): Promise<unknown> {
+  expect(row.compressedRecording).toBeInstanceOf(Buffer);
+  return InvestigationRecordingCompression.inflate(row.compressedRecording!);
 }
 
 function jobHandler(): CronHandler {
@@ -231,9 +252,42 @@ describe("AIRunRecordingService.saveForRun", () => {
     expect(written.data).toBeInstanceOf(AIRunRecording);
     expect(written.data.projectId).toEqual(PROJECT_ID);
     expect(written.data.aiRunId).toEqual(RUN_ID);
-    expect(written.data.recording).toEqual(kept);
-    // A copy for storage: never the caller's object.
-    expect(written.data.recording).not.toBe(kept);
+    // Kept compressed: the jsonb column is left empty (#12381).
+    await expect(inflated(written.data)).resolves.toEqual(kept);
+    expect(written.data.recording).toBeUndefined();
+  });
+
+  test("keeps the recording compressed: far fewer bytes than its JSON", async () => {
+    const create: jest.SpyInstance = captureCreate();
+    const kept: InvestigationRecording = recording({
+      toolCalls: Array.from(
+        { length: 30 },
+        (_value: unknown, index: number) => {
+          return {
+            toolName: "search_logs",
+            arguments: { query: `checkout ${index}` },
+            success: true,
+            text: Array.from({ length: 50 }, (_row: unknown, line: number) => {
+              return `{"time":"2026-11-10T08:${String(line).padStart(2, "0")}:00.000Z","severityText":"ERROR","serviceName":"checkout","body":"pool exhausted after ${index * 50 + line} ms"}`;
+            }).join("\n"),
+          };
+        },
+      ),
+    });
+
+    await AIRunRecordingService.saveForRun({
+      projectId: PROJECT_ID,
+      aiRunId: RUN_ID,
+      recording: kept,
+    });
+
+    const written: AIRunRecording = (
+      create.mock.calls[0]![0] as { data: AIRunRecording }
+    ).data;
+
+    expect(written.compressedRecording!.length).toBeLessThan(
+      Buffer.byteLength(JSON.stringify(kept)) / 5,
+    );
   });
 
   test("a character Postgres will not keep in JSON becomes U+FFFD, one for one, and the caller's recording is left as it was", async () => {
@@ -256,9 +310,9 @@ describe("AIRunRecordingService.saveForRun", () => {
       recording: kept,
     });
 
-    const stored: InvestigationRecording = (
-      create.mock.calls[0]![0] as { data: AIRunRecording }
-    ).data.recording!;
+    const stored: InvestigationRecording = (await inflated(
+      (create.mock.calls[0]![0] as { data: AIRunRecording }).data,
+    )) as InvestigationRecording;
 
     expect(stored.toolCalls[0]!.text).toBe(
       "line one\ufffdline two, cut through an emoji \ufffd",
@@ -307,11 +361,73 @@ describe("AIRunRecordingService.getForRun", () => {
     ).toBe(kept);
     expect(findOneBy).toHaveBeenCalledWith({
       query: { projectId: PROJECT_ID, aiRunId: RUN_ID },
-      select: { recording: true },
+      select: { recording: true, compressedRecording: true },
       sort: { createdAt: SortOrder.Descending },
       props: { isRoot: true },
     });
   });
+
+  test("reads a recording kept compressed, as every one written since #12381 is", async () => {
+    const kept: InvestigationRecording = recording();
+    getJestSpyOn(AIRunRecordingService, "findOneBy").mockResolvedValue(
+      await compressedRowWith(kept),
+    );
+
+    expect(
+      await AIRunRecordingService.getForRun({
+        projectId: PROJECT_ID,
+        aiRunId: RUN_ID,
+      }),
+    ).toEqual(kept);
+  });
+
+  test("a row that holds both is read from its compressed copy", async () => {
+    const row: AIRunRecording = await compressedRowWith(
+      recording({ toolCallsNotKept: 2 }),
+    );
+    row.recording = recording();
+    getJestSpyOn(AIRunRecordingService, "findOneBy").mockResolvedValue(row);
+
+    expect(
+      (
+        await AIRunRecordingService.getForRun({
+          projectId: PROJECT_ID,
+          aiRunId: RUN_ID,
+        })
+      )?.toolCallsNotKept,
+    ).toBe(2);
+  });
+
+  test.each([
+    ["bytes that are no Brotli", Buffer.from("not brotli at all")],
+    [
+      "Brotli of what is no JSON",
+      zlib.brotliCompressSync(Buffer.from("{ not json", "utf8")),
+    ],
+  ])(
+    "a compressed copy that cannot be read is none, and is logged: %s",
+    async (_name: string, bytes: Buffer) => {
+      const row: AIRunRecording = new AIRunRecording();
+      row.compressedRecording = bytes;
+      // Never the jsonb beside it: the compressed copy is the recording.
+      row.recording = recording();
+      getJestSpyOn(AIRunRecordingService, "findOneBy").mockResolvedValue(row);
+      const logged: jest.SpyInstance = getJestSpyOn(
+        logger,
+        "error",
+      ).mockImplementation((): void => {});
+
+      expect(
+        await AIRunRecordingService.getForRun({
+          projectId: PROJECT_ID,
+          aiRunId: RUN_ID,
+        }),
+      ).toBeNull();
+      expect(String(logged.mock.calls[0]![0])).toContain(
+        `the recording of run ${RUN_ID.toString()} could not be read`,
+      );
+    },
+  );
 
   test("a run that kept none, or whose recording is gone, has none", async () => {
     getJestSpyOn(AIRunRecordingService, "findOneBy").mockResolvedValue(null);
@@ -351,6 +467,20 @@ describe("AIRunRecordingService.getForRun", () => {
           aiRunId: RUN_ID,
         }),
       ).toBeNull();
+
+      // Nor kept compressed.
+      if (stored !== undefined) {
+        getJestSpyOn(AIRunRecordingService, "findOneBy").mockResolvedValue(
+          await compressedRowWith(stored),
+        );
+
+        expect(
+          await AIRunRecordingService.getForRun({
+            projectId: PROJECT_ID,
+            aiRunId: RUN_ID,
+          }),
+        ).toBeNull();
+      }
     },
   );
 

@@ -21,11 +21,10 @@ import RuleRunRegistry, {
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
 import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
-import Permission, {
-  PermissionGroup,
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission, { PermissionGroup } from "../../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 import {
   RuleRunAction,
   RuleRunType,
@@ -52,8 +51,8 @@ import type { JoinTableMetadataArgs } from "typeorm/metadata-args/JoinTableMetad
 type ModelType = { new (): BaseModel };
 
 const MODEL_TYPES: Array<ModelType> = Models as Array<ModelType>;
-const PERMISSION_PROPS: Array<PermissionProps> =
-  PermissionHelper.getAllPermissionProps();
+const PERMISSION_PROPS: Array<DescribedPermissionProps> =
+  PermissionDescriptions.getAllPermissionProps();
 
 const LEGACY_MATCH_FIELDS: Array<string> = [
   "serviceLevelObjectiveLabels",
@@ -204,8 +203,8 @@ describe.each(RULE_MODELS)("$name", (c: RuleModelCase) => {
 
   test("has its four permissions, assignable to a team, in the SLO group", () => {
     for (const permission of [c.create, c.read, c.update, c.delete]) {
-      const props: PermissionProps | undefined = PERMISSION_PROPS.find(
-        (candidate: PermissionProps): boolean => {
+      const props: DescribedPermissionProps | undefined = PERMISSION_PROPS.find(
+        (candidate: DescribedPermissionProps): boolean => {
           return candidate.permission === permission;
         },
       );

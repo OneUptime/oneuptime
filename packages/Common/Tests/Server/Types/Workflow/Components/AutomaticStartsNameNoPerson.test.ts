@@ -168,27 +168,51 @@ describe("a call to the webhook URL", () => {
   });
 });
 
+/*
+ * A schedule is registered when its workflow is saved (update), and kept in
+ * step by the workflow service's reconciler in App (whose runs name nobody
+ * either: WorkflowScheduleReconciler.test.ts). The trigger registers nothing
+ * as a server starts.
+ */
 describe("a schedule", () => {
   test("of a workflow that is off is not registered, and is taken down", async () => {
-    jest
-      .spyOn(WorkflowService, "findBy")
-      .mockResolvedValue([workflowRow({ isEnabled: false })] as never);
+    const trigger: ScheduleTrigger = new ScheduleTrigger();
+    await trigger.setupComponent(initProps(recorded));
 
-    await new ScheduleTrigger().setupComponent(initProps(recorded));
+    jest
+      .spyOn(WorkflowService, "findOneBy")
+      .mockResolvedValue(workflowRow({ isEnabled: false }) as never);
+
+    await trigger.update({ workflowId: WORKFLOW_ID });
 
     expect(recorded.scheduled).toEqual([]);
     expect(recorded.removed).toEqual([WORKFLOW_ID.toString()]);
   });
 
   test("of a workflow that is on is registered with no person", async () => {
+    const trigger: ScheduleTrigger = new ScheduleTrigger();
+    await trigger.setupComponent(initProps(recorded));
+
     jest
+      .spyOn(WorkflowService, "findOneBy")
+      .mockResolvedValue(workflowRow({ isEnabled: true }) as never);
+
+    await trigger.update({ workflowId: WORKFLOW_ID });
+
+    expect(recorded.scheduled).toHaveLength(1);
+    expect(keysOf(recorded.scheduled[0]!.run)).toEqual(NO_PERSON_KEYS);
+  });
+
+  test("is not registered, or taken down, by the trigger as a server starts", async () => {
+    const findBy: SpyInstance<typeof WorkflowService.findBy> = jest
       .spyOn(WorkflowService, "findBy")
       .mockResolvedValue([workflowRow({ isEnabled: true })] as never);
 
     await new ScheduleTrigger().setupComponent(initProps(recorded));
 
-    expect(recorded.scheduled).toHaveLength(1);
-    expect(keysOf(recorded.scheduled[0]!.run)).toEqual(NO_PERSON_KEYS);
+    expect(findBy).not.toHaveBeenCalled();
+    expect(recorded.scheduled).toEqual([]);
+    expect(recorded.removed).toEqual([]);
   });
 });
 

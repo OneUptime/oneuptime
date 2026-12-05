@@ -125,6 +125,8 @@ De API beantwoordt de routes van de Prometheus HTTP API, met `GET` of `POST`, on
 
 Tijdstippen zijn Unix-seconden of RFC 3339, tijdsduren zijn seconden of een duur zoals `15s`, en antwoorden volgen het formaat van Prometheus. `/api/v1/status/buildinfo` antwoordt als een Prometheus 3-server; regels en waarschuwingen zijn leeg, omdat OneUptime waarschuwt met [monitors](/docs/monitor/metrics-monitor).
 
+Antwoorden worden een paar seconden bewaard. Een query waarvan het tijdstip nu is, of waarvan het bereik nu eindigt, wordt hoogstens eens per 15 seconden berekend en gedeeld door iedereen die hem stelt en dezelfde services mag lezen; een bereik van meer dan een uur wordt hoogstens elke 30 seconden berekend, van meer dan een dag elke 45, en van een week of meer elke 60. Zo delen de kijkers van een dashboard één antwoord, en kan het nieuwste punt zoveel seconden oud zijn. Een query van een eerder tijdstip of bereik antwoordt voor precies het tijdstip dat hij vraagt. Een query die met een bewaard antwoord wordt beantwoord, telt mee voor de 12.000 verzoeken per minuut, maar niet voor de 1.200.
+
 ## Wat PromQL ondersteunt
 
 - **Selectors** met elke matcher (`=`, `!=`, `=~`, `!~`), bereiken, `offset`, `@` (met `start()` en `end()`) en subquery's.
@@ -147,7 +149,8 @@ Elke query is begrensd, zodat een dashboard met veel panelen OneUptime niet kan 
 | Tijd die het evalueren mag duren | 30 seconden |
 | Hoe ver een selector terugkijkt naar de laatste meetwaarde van een reeks | 5 minuten |
 | De stap van een subquery, als de query die weglaat | 1 minuut |
-| Query's die een project per minuut mag sturen | 1.200 |
+| Verzoeken die een project per minuut mag sturen | 12.000 |
+| Verzoeken per minuut die niet met een bewaard antwoord worden beantwoord | 1.200 |
 
 ## Problemen oplossen
 
@@ -164,7 +167,7 @@ De query vraagt om meer dan een leesactie mag bevatten. Voeg labelmatchers toe, 
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-De dashboards, Grafana en scripts van het project stuurden deze minuut samen meer dan 1.200 query's naar de API. De panelen laden de volgende minuut weer; vernieuw dashboards minder vaak om eronder te blijven.
+De dashboards, Grafana en scripts van het project stuurden deze minuut samen meer dan 1.200 verzoeken die niet met een bewaard antwoord werden beantwoord, of meer dan 12.000 in totaal. De panelen laden de volgende minuut weer; vernieuw dashboards minder vaak om eronder te blijven.
 :::
 
 ## Volgende stappen

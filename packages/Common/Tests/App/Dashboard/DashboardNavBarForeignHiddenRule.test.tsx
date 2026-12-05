@@ -65,8 +65,8 @@ import englishLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/en.j
  */
 
 /*
- * The header logo decodes its .svg import to recolour the mark for dark mode;
- * jest maps every .svg to one shared mock, so one factory covers it.
+ * The header logo draws .svg imports; jest maps every .svg to one shared
+ * mock, so one factory covers them.
  */
 const ASSET_DATA_URL: string = "data:image/svg+xml;base64,bG9nbw==";
 

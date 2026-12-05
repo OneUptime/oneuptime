@@ -22,11 +22,11 @@ import {
   bytesToReadable,
   evaluateInstanceHealthNotification,
   getErrorMessage,
-  getLatestInstanceHealthLog,
   InstanceHealthCheckResult,
   notApplicable,
   serializeForMetadata,
 } from "App/FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthNotification";
+import { getLatestInstanceHealthLog } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
 import {
   getQueueRedisHealthSnapshot,
   getRedisHealthSnapshot,

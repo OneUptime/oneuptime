@@ -5,7 +5,7 @@ Importez les connexions, les modifications d'annuaire et les détections de risq
 :::cards
 - [Configurer la connexion](#configurer-la-connexion): Une inscription d'application, ses autorisations et le formulaire de la connexion.
 - [Ce qui est importé](#ce-qui-est-importé): Quels enregistrements, et comment chacun devient un événement de sécurité.
-- [Fonctionnement des interrogations](#fonctionnement-des-interrogations): La fenêtre que lit chaque interrogation, et pourquoi elle chevauche la précédente de 30 minutes.
+- [Fonctionnement des interrogations](#fonctionnement-des-interrogations): La fenêtre que lit chaque interrogation, et pourquoi elle chevauche la précédente de 10 minutes.
 - [Dépannage](#dépannage): Ce que signifie chaque erreur, et ce qu'il faut changer.
 :::
 
@@ -105,7 +105,7 @@ Les mêmes connexions, modifications d'annuaire et détections de risque peuvent
 
 - **Les enregistrements sont lus selon le moment où Entra ID les a enregistrés**, `activityDateTime` pour une modification, `createdDateTime` pour une connexion et `detectedDateTime` pour une détection de risque.
 - **La première interrogation remonte 24 heures en arrière**, si bien qu'une nouvelle connexion montre tout de suite ses enregistrements récents.
-- **Chaque interrogation suivante commence 30 minutes avant le curseur enregistré.** Microsoft indique que les deux journaux arrivent avec quelques minutes de retard, le chevauchement lit donc un enregistrement en retard à l'interrogation suivante, et les doublons sont écartés par ID d'enregistrement dans le projet.
+- **Chaque interrogation suivante commence 10 minutes avant le curseur enregistré.** Microsoft indique que les deux journaux arrivent avec quelques minutes de retard, le chevauchement lit donc un enregistrement en retard à l'interrogation suivante, et les doublons sont écartés par ID d'enregistrement dans le projet. Une fois par heure, une interrogation relit aussi les 3 heures précédant le curseur, et sa vérification **Read late records** indique ce qu'elle a trouvé, si bien qu'un enregistrement que Microsoft rend lisible jusqu'à 2 heures en retard est lu en une heure environ.
 - **Une interrogation lit au plus 24 heures au-delà du curseur.** Une connexion dont le curseur a pris du retard le rattrape en une suite de fenêtres de 24 heures.
 - **Un locataire sans Microsoft Entra ID P1 ou P2** importe ses modifications d'annuaire, et la vérification **Read sign-ins** de chaque exécution avertit que les connexions n'ont pas été lues.
 - **Une exécution en échec ne change rien.** Après une erreur réseau, ou un statut d'erreur de Graph, le curseur et la longueur de fenêtre restent tels quels, et l'interrogation suivante relit la même fenêtre. La seule exception est une requête qui a expiré : le curseur reste, mais la fenêtre suivante est deux fois plus courte, car une fenêtre trop lourde pour recevoir une réponse à temps expirerait à chaque essai.

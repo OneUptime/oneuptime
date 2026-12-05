@@ -47,6 +47,9 @@ const METRIC_TYPE_CATALOG_REDIS_NAMESPACE: string = "metric-type-catalog";
 const METRIC_TYPE_CATALOG_MISSING_MARKER: string = "__MISSING__";
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   /*
    * Bounded L1 + Redis L2 cache for metric catalog metadata
    * (unit, isMonotonic, aggregationTemporality) per (projectId, name).

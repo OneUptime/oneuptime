@@ -42,6 +42,7 @@ import {
 import { findCollectorMessagingQueues } from "./CloudCollectorQueuesReader";
 import CloudConnectionResourceSync, {
   CloudConnectionSyncResult,
+  getResourceBudgetWarning,
 } from "./CloudConnectionResourceSync";
 import CloudConnectionLanes, {
   CloudChangesLaneOutcome,
@@ -378,9 +379,10 @@ export default class CloudConnectionPullRunner {
         dependencies.transport ||
         DataSourceHttpFetch.fetch.bind(DataSourceHttpFetch);
 
+      // What the connection holds, as the read knows it: not the tags an inventory compares (#12360).
       const linked: Awaited<
-        ReturnType<typeof CloudConnectionResourceSync.loadLinked>
-      > = await CloudConnectionResourceSync.loadLinked({
+        ReturnType<typeof CloudConnectionResourceSync.loadHeld>
+      > = await CloudConnectionResourceSync.loadHeld({
         projectId: connection.projectId,
         connectionId: connection.id!,
       });
@@ -559,6 +561,15 @@ export default class CloudConnectionPullRunner {
         });
 
       warnings.push(...inventory.warnings);
+
+      /*
+       * The project's budget refused new resources: said once, and not a
+       * reason to read again within a minute - the next read is on the
+       * connection's interval, and adds them once some are archived.
+       */
+      if (synced.budgetReached || inventory.synced?.budgetReached) {
+        warnings.push(getResourceBudgetWarning());
+      }
 
       // What changed, after the inventory: a just-listed resource is matched.
       const changes: CloudChangesLaneOutcome =

@@ -21,6 +21,7 @@ import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import Dictionary from "../../../Types/Dictionary";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import MonitorEvaluationLock from "./MonitorEvaluationLock";
+import MonitorStatusChangeFollowUp from "./MonitorStatusChangeFollowUp";
 import IncomingMonitorRequest from "../../../Types/Monitor/IncomingMonitor/IncomingMonitorRequest";
 import IncomingEmailMonitorRequest from "../../../Types/Monitor/IncomingEmailMonitor/IncomingEmailMonitorRequest";
 import MonitorCriteria from "../../../Types/Monitor/MonitorCriteria";
@@ -531,8 +532,25 @@ export default class MonitorResourceUtil {
     return events;
   }
 
+  /*
+   * Evaluates a result for its monitor. What follows a status change it
+   * makes - the network-site bridge, the feed item and its Slack/Teams
+   * post - is not run while it holds the monitor's evaluation lock: the
+   * monitor's follow-up job runs it (MonitorStatusChangeFollowUp, #12321).
+   */
   @CaptureSpan()
   public static async monitorResource(
+    dataToProcess: DataToProcess,
+    options?: MonitorResourceOptions | undefined,
+  ): Promise<ProbeApiIngestResponse> {
+    return await MonitorStatusChangeFollowUp.runInEvaluation(
+      (): Promise<ProbeApiIngestResponse> => {
+        return MonitorResourceUtil.evaluateResource(dataToProcess, options);
+      },
+    );
+  }
+
+  private static async evaluateResource(
     dataToProcess: DataToProcess,
     options?: MonitorResourceOptions | undefined,
   ): Promise<ProbeApiIngestResponse> {

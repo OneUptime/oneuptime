@@ -1,7 +1,12 @@
 import JobDictionary from "./JobDictionary";
 import CronLock, { CronLockTake, CronLockTakeResult } from "./CronLock";
 import Queue, { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
-import { DisableQueueWorkers } from "Common/Server/EnvironmentConfig";
+import {
+  AppVersion,
+  DisableQueueWorkers,
+  IsDevelopment,
+} from "Common/Server/EnvironmentConfig";
+import CronTab from "Common/Server/Utils/CronTab";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import TimeoutException from "Common/Types/Exception/TimeoutException";
 import logger from "Common/Server/Utils/Logger";
@@ -94,6 +99,11 @@ const WHOLE_NUMBER_REGEX: RegExp = /^\d+$/;
  *
  * Explicit minute lists (e.g. "2,7,12,...,57") are used instead of "2/5" so
  * every cron-parser version interprets the staggered pattern identically.
+ *
+ * Minute 0 leaves the minute to this (EVERY_HOUR is "0 * * * *", #12150); a
+ * schedule at any other minute names that minute on purpose ("15 * * * *":
+ * after a job at :01) and keeps it. Tests/Workers/CronStaggerGuard.test.ts
+ * checks that every job's schedule is moved, but those listed with why.
  */
 export function staggerCronSchedule(jobName: string, schedule: string): string {
   const trimmed: string = schedule.trim();
@@ -211,6 +221,57 @@ export function resolveCronQueueName(
 }
 
 /*
+ * A job's run at startup (runOnStartup) is queued once per rollout, not once
+ * per process that starts (#12151). The first process of a release to start
+ * queues it. The others queue nothing until the job's window has passed:
+ * the rest of the rollout, a scale-out, and a process that crashes and
+ * starts again. So a rollout of 20 pods runs Monitor:KeepCurrentStateConsistent
+ * once, not 20 times. A new release has windows of its own, so its first
+ * process runs each job at once, as an upgrade needs.
+ *
+ * The window is the job's period: the longest gap between two of its runs.
+ * Within it, the job's schedule runs the job anyway. It is at least
+ * STARTUP_RUN_MIN_WINDOW_MS, which covers a rollout of a job that runs every
+ * few minutes, and at most STARTUP_RUN_MAX_WINDOW_MS.
+ *
+ * In development every start still queues the run. There is one process,
+ * restarted on every change, and a developer may restart it to try a job.
+ */
+export const STARTUP_RUN_MIN_WINDOW_MS: number = 15 * 60 * 1000;
+
+export const STARTUP_RUN_MAX_WINDOW_MS: number = 24 * 60 * 60 * 1000;
+
+export function startupRunWindowInMs(schedule: string): number {
+  const periodInSeconds: number | null = CronTab.getIntervalInSeconds(schedule);
+
+  if (!periodInSeconds) {
+    return STARTUP_RUN_MIN_WINDOW_MS;
+  }
+
+  return Math.min(
+    STARTUP_RUN_MAX_WINDOW_MS,
+    Math.max(STARTUP_RUN_MIN_WINDOW_MS, periodInSeconds * 1000),
+  );
+}
+
+// Queue.addJob's options for a job's run at startup.
+export function startupRunOptions(
+  jobName: string,
+  schedule: string,
+): { onceWithin?: { key: string; ms: number } | undefined } {
+  if (IsDevelopment) {
+    return {};
+  }
+
+  return {
+    onceWithin: {
+      key: `startup:${jobName}:${AppVersion}`,
+      ms: startupRunWindowInMs(schedule),
+    },
+  };
+}
+
+/*
  * What a scheduled job runs, handed its deadline: when its time limit runs
  * out, or it lost its lock (JobDeadline, CronLock). A job that loops checks
  * deadline.hasPassed() between pages and items and stops there. RunCron
@@ -219,7 +280,28 @@ export function resolveCronQueueName(
  */
 export type CronRunFunction = (deadline?: JobDeadline) => Promise<void>;
 
+/*
+ * A job that runs jobs only when they have work, at their schedule, in place
+ * of a schedule of each job's own (CronOptions.dispatchedBy, #12153): each
+ * time, it looks for the work of every job it runs at once, and queues only
+ * the jobs that have some (Utils/OwnerNotificationJobs).
+ */
+export interface CronDispatcher {
+  // The dispatcher's own job, the one with the schedule.
+  readonly jobName: string;
+  // Takes on a job, as RunCron registers it.
+  add: (job: {
+    jobName: string;
+    queueName: QueueName;
+    schedule: string;
+  }) => void;
+}
+
 export interface CronOptions {
+  /*
+   * When the job runs. A job with a dispatcher (dispatchedBy) runs at most
+   * this often, and only when its dispatcher finds it has work.
+   */
   schedule: string;
   runOnStartup: boolean;
   timeoutInMS?: number | undefined;
@@ -230,6 +312,15 @@ export interface CronOptions {
    * for a job whose runs must overlap, and say why where it is set.
    */
   allowOverlap?: boolean | undefined;
+  /*
+   * The dispatcher that runs this job when it has work (CronDispatcher).
+   * The job then has no schedule of its own in Redis, and no run at
+   * startup. Each run is the same as a scheduled run: it takes the job's
+   * lock (CronLock) and has the job's time limit. The schedule an earlier
+   * release registered for the job is retired once no running server
+   * claims it (runWorkerJob).
+   */
+  dispatchedBy?: CronDispatcher | undefined;
 }
 
 type RunCronFunction = (
@@ -359,6 +450,44 @@ export function buildCronJobFunction(data: {
   };
 }
 
+/*
+ * Hands a job to its dispatcher (CronOptions.dispatchedBy): true once the
+ * dispatcher has taken it on, and the job is not to be scheduled. A job its
+ * dispatcher could not take on is scheduled as any other job instead: a job
+ * nothing runs would tell nobody anything.
+ */
+function dispatch(jobName: string, options: CronOptions): boolean {
+  const dispatcher: CronDispatcher | undefined = options.dispatchedBy;
+
+  if (!dispatcher) {
+    return false;
+  }
+
+  try {
+    dispatcher.add({
+      jobName: jobName,
+      queueName: resolveCronQueueName(jobName, options.queueName),
+      schedule: options.schedule,
+    });
+  } catch (err) {
+    logger.error(
+      `${jobName}: ${dispatcher.jobName} could not take it on, so it runs on a schedule of its own.`,
+      { service: "workers" },
+    );
+    logger.error(err, { service: "workers" });
+    return false;
+  }
+
+  JobDictionary.setDispatched(jobName);
+
+  logger.debug(
+    `${jobName}: no schedule of its own; ${dispatcher.jobName} runs it when it has work.`,
+    { service: "workers" },
+  );
+
+  return true;
+}
+
 const RunCron: RunCronFunction = (
   jobName: string,
   options: CronOptions,
@@ -390,6 +519,11 @@ const RunCron: RunCronFunction = (
             runFunction: runFunction,
           }),
         );
+
+        // Run by its dispatcher when it has work, with no schedule of its own.
+        if (options.dispatchedBy && dispatch(jobName, options)) {
+          return;
+        }
 
         /*
          * API / ingest pods with DISABLE_QUEUE_WORKERS=true never consume
@@ -453,13 +587,20 @@ const RunCron: RunCronFunction = (
           return logger.error(err, { service: "workers" });
         });
 
-        // Run the job immediately on startup if specified
+        /*
+         * Run the job now if specified: once per rollout, by the first
+         * process of the release to start (startupRunOptions).
+         */
         if (options.runOnStartup) {
-          Queue.addJob(queueName, jobName, jobName, {}, {}).catch(
-            (err: Error) => {
-              return logger.error(err, { service: "workers" });
-            },
-          );
+          Queue.addJob(
+            queueName,
+            jobName,
+            jobName,
+            {},
+            startupRunOptions(jobName, options.schedule),
+          ).catch((err: Error) => {
+            return logger.error(err, { service: "workers" });
+          });
         }
       } catch (err) {
         // log this error

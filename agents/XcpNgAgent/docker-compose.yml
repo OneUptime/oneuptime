@@ -58,6 +58,15 @@ services:
       # uses an address the certificate does not list. Empty: XO_ADDRESS's
       # host.
       - XO_TLS_SERVER_NAME=${XO_TLS_SERVER_NAME:-}
+      # The Go runtime's soft memory limit, the memory limiter's limit_mib:
+      # the collector collects garbage harder as it nears it (mem_limit).
+      - GOMEMLIMIT=512MiB
+    # A quarter above the memory limiter's limit_mib (512) in
+    # otel-collector-config.yaml, as the Kubernetes agent's chart sizes its
+    # collectors: the limiter sheds load first, and this stops a collector
+    # that cannot keep up before it takes the host's memory. GOMEMLIMIT is the
+    # limiter's. Raise the three together.
+    mem_limit: 640m
     restart: unless-stopped
     logging:
       driver: json-file

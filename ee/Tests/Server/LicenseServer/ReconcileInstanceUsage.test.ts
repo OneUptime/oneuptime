@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import { afterAll, beforeEach, describe, expect, test } from "@jest/globals";
 import { EVERY_HOUR } from "Common/Utils/CronTime";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 
 /*
  * The hosted reconciliation pass turns the seven-day instance freshness rule
@@ -13,9 +14,13 @@ import { EVERY_HOUR } from "Common/Utils/CronTime";
  * handler directly. It pins the billing gate, deliberately narrow reads,
  * freshness boundary, cross-instance deduplication, legacy fallback, no-op
  * behavior, atomic compare-and-set guard, and per-license failure isolation.
+ *
+ * A run goes through the licenses by id, starts none once its deadline has
+ * passed, and its next run starts with the ones it did not reach (#12556).
+ * The run's place is kept in memory here, in place of Valkey.
  */
 
-type CronHandler = () => Promise<void>;
+type CronHandler = (deadline?: JobDeadline) => Promise<void>;
 
 interface CronOptions {
   schedule: string;
@@ -133,9 +138,20 @@ import ObjectID from "Common/Types/ObjectID";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "Common/Types/Date";
 import EnterpriseLicenseUserCountSource from "Common/Types/EnterpriseLicense/EnterpriseLicenseUserCountSource";
+import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
+import { JOB_ROTATION_CURSOR_NAMESPACE } from "Common/Server/Utils/JobRotation";
 import logger from "Common/Server/Utils/Logger";
 
 const JOB_NAME: string = "EnterpriseLicense:ReconcileInstanceUsage";
+
+// License ids in the order a run goes through them.
+const ID_1: string = "10000000-0000-4000-8000-000000012556";
+const ID_2: string = "20000000-0000-4000-8000-000000012556";
+const ID_3: string = "30000000-0000-4000-8000-000000012556";
+
+// Where each job's last run was: Valkey's job, kept in memory here.
+const cursors: Map<string, string> = new Map<string, string>();
+
 const NOW: Date = new Date("2026-09-02T12:00:00.000Z");
 
 const mockCurrentDate: jest.SpiedFunction<typeof OneUptimeDate.getCurrentDate> =
@@ -157,6 +173,7 @@ interface CompareAndSetArgs {
 }
 
 interface MakeLicenseData {
+  id?: string | undefined;
   currentUserCount?: number | undefined;
   userCountUpdatedAt?: Date | undefined;
   userCountSource?: EnterpriseLicenseUserCountSource | undefined;
@@ -174,7 +191,9 @@ const licensesById: Map<string, EnterpriseLicense> = new Map<
 const makeLicense: MakeLicenseFunction = (
   data?: MakeLicenseData,
 ): EnterpriseLicense => {
-  const license: EnterpriseLicense = new EnterpriseLicense(ObjectID.generate());
+  const license: EnterpriseLicense = new EnterpriseLicense(
+    data?.id ? new ObjectID(data.id) : ObjectID.generate(),
+  );
 
   if (data?.currentUserCount !== undefined) {
     license.currentUserCount = data.currentUserCount;
@@ -242,7 +261,7 @@ const makeInstance: MakeInstanceFunction = (
   return instance;
 };
 
-const runTick: CronHandler = async (): Promise<void> => {
+const runTick: CronHandler = async (deadline?: JobDeadline): Promise<void> => {
   const captured: CapturedJob | undefined = mockCapturedJobs[JOB_NAME];
 
   if (!captured) {
@@ -251,7 +270,16 @@ const runTick: CronHandler = async (): Promise<void> => {
     );
   }
 
-  await captured.handler();
+  await captured.handler(deadline);
+};
+
+// The licenses a run reconciled, in order: the locks it took.
+const lockedLicenseIds: () => Array<string> = (): Array<string> => {
+  return mockEnterpriseLicenseService.runWithUsageAggregationLock.mock.calls.map(
+    (call: Array<unknown>): string => {
+      return (call[0] as { licenseId: ObjectID }).licenseId.toString();
+    },
+  );
 };
 
 const firstLicenseRead: () => FindByArgs = (): FindByArgs => {
@@ -276,6 +304,28 @@ describe("EnterpriseLicense:ReconcileInstanceUsage", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     licensesById.clear();
+    cursors.clear();
+
+    jest
+      .spyOn(GlobalCache, "getString")
+      .mockImplementation(
+        async (namespace: string, key: string): Promise<string | null> => {
+          expect(namespace).toBe(JOB_ROTATION_CURSOR_NAMESPACE);
+          return cursors.get(key) || null;
+        },
+      );
+    jest
+      .spyOn(GlobalCache, "setString")
+      .mockImplementation(
+        async (
+          namespace: string,
+          key: string,
+          value: string,
+        ): Promise<void> => {
+          expect(namespace).toBe(JOB_ROTATION_CURSOR_NAMESPACE);
+          cursors.set(key, value);
+        },
+      );
 
     mockBillingEnabled = true;
     mockCurrentDate.mockReturnValue(NOW);
@@ -880,12 +930,17 @@ describe("EnterpriseLicense:ReconcileInstanceUsage", () => {
 
   test("isolates instance-read and CAS-write failures to their licenses", async () => {
     const readFailure: EnterpriseLicense = makeLicense({
+      id: ID_1,
       currentUserCount: 7,
     });
     const writeFailure: EnterpriseLicense = makeLicense({
+      id: ID_2,
       currentUserCount: 7,
     });
-    const healthy: EnterpriseLicense = makeLicense({ currentUserCount: 7 });
+    const healthy: EnterpriseLicense = makeLicense({
+      id: ID_3,
+      currentUserCount: 7,
+    });
 
     mockEnterpriseLicenseService.findBy
       .mockResolvedValueOnce([readFailure, writeFailure])
@@ -928,5 +983,106 @@ describe("EnterpriseLicense:ReconcileInstanceUsage", () => {
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringContaining(writeFailure.id!.toString()),
     );
+  });
+
+  describe("a run stops at its deadline, and the next carries on (#12556)", () => {
+    // Every license, as the paged read answers them (LIMIT_MAX is 2 here).
+    const serveLicenses: (licenses: Array<EnterpriseLicense>) => void = (
+      licenses: Array<EnterpriseLicense>,
+    ): void => {
+      mockEnterpriseLicenseService.findBy.mockImplementation(
+        async (args: FindByArgs): Promise<Array<EnterpriseLicense>> => {
+          return licenses.slice(args.skip, args.skip + args.limit);
+        },
+      );
+    };
+
+    test("goes through the licenses by id, each once, whatever order they are read in", async () => {
+      serveLicenses([
+        makeLicense({ id: ID_3 }),
+        makeLicense({ id: ID_1 }),
+        makeLicense({ id: ID_2 }),
+      ]);
+
+      await runTick(new JobDeadline());
+
+      expect(lockedLicenseIds()).toEqual([ID_1, ID_2, ID_3]);
+    });
+
+    test("starts no license once its deadline has passed; the license in flight is finished", async () => {
+      const first: EnterpriseLicense = makeLicense({
+        id: ID_1,
+        currentUserCount: 7,
+      });
+      serveLicenses([
+        first,
+        makeLicense({ id: ID_2, currentUserCount: 7 }),
+        makeLicense({ id: ID_3, currentUserCount: 7 }),
+      ]);
+      mockEnterpriseLicenseInstanceService.findBy.mockResolvedValue([
+        makeInstance({ daysSinceReport: 8, userCount: 7 }),
+      ]);
+
+      const deadline: JobDeadline = new JobDeadline();
+      mockEnterpriseLicenseService.runWithUsageAggregationLock.mockImplementation(
+        async (data: { fn: () => Promise<void> }): Promise<void> => {
+          // The time limit runs out while the first license is reconciled.
+          deadline.end();
+          await data.fn();
+        },
+      );
+
+      await runTick(deadline);
+
+      expect(lockedLicenseIds()).toEqual([ID_1]);
+      expect(
+        compareAndSetCalls().map((call: CompareAndSetArgs): string => {
+          return call.id.toString();
+        }),
+      ).toEqual([first.id!.toString()]);
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    test("the next run starts with the licenses the stopped one did not reach", async () => {
+      serveLicenses([
+        makeLicense({ id: ID_1 }),
+        makeLicense({ id: ID_2 }),
+        makeLicense({ id: ID_3 }),
+      ]);
+
+      const stopped: JobDeadline = new JobDeadline();
+      mockEnterpriseLicenseService.runWithUsageAggregationLock.mockImplementation(
+        async (data: { fn: () => Promise<void> }): Promise<void> => {
+          stopped.end();
+          await data.fn();
+        },
+      );
+
+      await runTick(stopped);
+
+      mockEnterpriseLicenseService.runWithUsageAggregationLock.mockClear();
+      mockEnterpriseLicenseService.runWithUsageAggregationLock.mockImplementation(
+        async (data: { fn: () => Promise<void> }): Promise<void> => {
+          await data.fn();
+        },
+      );
+
+      await runTick(new JobDeadline());
+
+      // From the license after the one the stopped run started, round to it.
+      expect(lockedLicenseIds()).toEqual([ID_2, ID_3, ID_1]);
+    });
+
+    test("a run whose deadline passed before it began reconciles no license", async () => {
+      serveLicenses([makeLicense({ id: ID_1 }), makeLicense({ id: ID_2 })]);
+
+      const deadline: JobDeadline = new JobDeadline();
+      deadline.end();
+
+      await runTick(deadline);
+
+      expect(lockedLicenseIds()).toEqual([]);
+      expect(cursors.size).toBe(0);
+    });
   });
 });

@@ -22,7 +22,7 @@ import crypto from "crypto";
  * nothing (docs/search_found_nothing, Utils/DocsSearchReport). Each goes to
  * PostHog only where ANALYTICS_KEY and ANALYTICS_HOST are set - OneUptime
  * Cloud sets them, a self-hosted server does not - and the page posts it
- * only with the reader's consent (Views/Partials/Scripts.ejs,
+ * only with the reader's consent (Static/js/docs.js,
  * isMeasurementAllowed). Anywhere else nothing is sent, whatever arrives.
  *
  * A reader is never identified: each event goes under an id of its own,

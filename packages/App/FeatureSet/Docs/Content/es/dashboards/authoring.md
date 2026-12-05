@@ -108,7 +108,7 @@ En modo de lectura, el selector de intervalo de tiempo de la barra de herramient
 
 Las listas de incidentes, alertas, monitores y recursos muestran su estado actual, sea cual sea el intervalo de tiempo.
 
-Junto al intervalo de tiempo, el menú de actualización automática vuelve a leer cada widget cada 5 segundos, 10 segundos, 30 segundos, 1 minuto, 5 minutos o 15 minutos, con una cuenta atrás hasta la siguiente actualización. Déjala desactivada mientras investigas, para que la vista se quede quieta. El panel se abre con su actualización automática predeterminada: desactivada, salvo que alguien que lo edite elija otra.
+Junto al intervalo de tiempo, el menú de actualización automática vuelve a leer cada widget cada 5 segundos, 10 segundos, 30 segundos, 1 minuto, 5 minutos o 15 minutos, con una cuenta atrás hasta la siguiente actualización. Un widget que ha quedado fuera de la vista al desplazarte se vuelve a leer cuando vuelves a él. Si las lecturas de la última actualización no han vuelto todas cuando toca la siguiente, como cuando el servidor va lento, el panel se salta esa actualización en lugar de pedirlo todo dos veces. Déjala desactivada mientras investigas, para que la vista se quede quieta. El panel se abre con su actualización automática predeterminada: desactivada, salvo que alguien que lo edite elija otra.
 
 El selector de intervalo de tiempo, las variables y la actualización automática aparecen en cuanto el panel tiene un widget.
 

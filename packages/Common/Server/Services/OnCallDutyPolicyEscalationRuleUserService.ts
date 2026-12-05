@@ -23,6 +23,7 @@ import PendingInviteeProfiles, {
   WithheldProfile,
 } from "../Utils/TeamMember/PendingInviteeProfiles";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
+import SharedReads from "../Utils/SharedReads";
 import {
   ESCALATION_RULE_USER_INDEX,
   EscalationRuleNames,
@@ -619,120 +620,152 @@ export class Service extends OnCallDutyPolicyEscalationRuleResponderService<Mode
     // One message for one person on one rule, however many rows went.
     const told: Set<string> = new Set<string>();
 
-    for (const deletedItem of deletedItems) {
-      const sendEmailToUserId: ObjectID | null =
-        Service.getUserIdOfRow(deletedItem);
-      const projectId: ObjectID | undefined = deletedItem.projectId;
-      const rule: EscalationRuleOfReach = this.getRuleOfRow(deletedItem);
-      const onCallDutyPolicyId: ObjectID | null = rule.policyId;
-      const ruleId: ObjectID | undefined = rule.ruleId;
+    /*
+     * One pass that names everybody the rows may tell - each person named
+     * on a rule who is a member of the project and whom nothing else on the
+     * rule pages: what their notifications read of each of them - their
+     * setting for the event, their verified emails and numbers - is read
+     * once for all of them (SharedReads, #12689), each handed what a read of
+     * their own finds.
+     */
+    await SharedReads.newPass({
+      people: deletedItems.map((deletedItem: Model): ObjectID | null => {
+        const userId: ObjectID | null = Service.getUserIdOfRow(deletedItem);
+        const projectId: ObjectID | undefined = deletedItem.projectId;
 
-      // Without them the row names nobody to tell, nor a log to keep.
-      if (!sendEmailToUserId || !projectId || !ruleId || !onCallDutyPolicyId) {
-        continue;
-      }
+        if (!userId || !projectId || !members.isMember(projectId, userId)) {
+          return null;
+        }
 
-      const reach: RuleReach | null | undefined = reachByRule.get(
-        EscalationRuleReach.getRuleKey(rule),
-      );
-      const paths: Array<RulePath> = reach
-        ? EscalationRuleReach.getPaths(reach, sendEmailToUserId)
-        : [];
+        const reach: RuleReach | null | undefined = reachByRule.get(
+          EscalationRuleReach.getRuleKey(this.getRuleOfRow(deletedItem)),
+        );
 
-      if (paths.length > 0) {
-        EscalationRuleReach.keepTimeLogsOpen({
-          ...rule,
+        return reach && EscalationRuleReach.getPaths(reach, userId).length > 0
+          ? null
+          : userId;
+      }),
+    }).run(async (): Promise<void> => {
+      for (const deletedItem of deletedItems) {
+        const sendEmailToUserId: ObjectID | null =
+          Service.getUserIdOfRow(deletedItem);
+        const projectId: ObjectID | undefined = deletedItem.projectId;
+        const rule: EscalationRuleOfReach = this.getRuleOfRow(deletedItem);
+        const onCallDutyPolicyId: ObjectID | null = rule.policyId;
+        const ruleId: ObjectID | undefined = rule.ruleId;
+
+        // Without them the row names nobody to tell, nor a log to keep.
+        if (
+          !sendEmailToUserId ||
+          !projectId ||
+          !ruleId ||
+          !onCallDutyPolicyId
+        ) {
+          continue;
+        }
+
+        const reach: RuleReach | null | undefined = reachByRule.get(
+          EscalationRuleReach.getRuleKey(rule),
+        );
+        const paths: Array<RulePath> = reach
+          ? EscalationRuleReach.getPaths(reach, sendEmailToUserId)
+          : [];
+
+        if (paths.length > 0) {
+          EscalationRuleReach.keepTimeLogsOpen({
+            ...rule,
+            userId: sendEmailToUserId,
+            paths: paths,
+          });
+
+          continue;
+        }
+
+        const toldKey: string = `${EscalationRuleReach.getRuleKey(rule)}:${sendEmailToUserId.toString().toLowerCase()}`;
+
+        if (
+          told.has(toldKey) ||
+          !members.isMember(projectId, sendEmailToUserId)
+        ) {
+          continue;
+        }
+
+        told.add(toldKey);
+
+        const vars: Dictionary<string> = {
+          onCallPolicyName:
+            deletedItem.onCallDutyPolicy?.name || "No name provided",
+          escalationRuleName:
+            deletedItem.onCallDutyPolicyEscalationRule?.name ||
+            "No name provided",
+          escalationRuleOrder:
+            deletedItem.onCallDutyPolicyEscalationRule?.order?.toString() ||
+            "No order provided",
+          reason:
+            "You have been removed from the on-call policy escalation rule.",
+          onCallPolicyViewLink: (
+            await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(
+              projectId,
+              onCallDutyPolicyId,
+            )
+          ).toString(),
+        };
+
+        // current user changed, send alert the new current user.
+        const emailMessage: EmailEnvelope = {
+          templateType: EmailTemplateType.UserRemovedFromOnCallPolicy,
+          vars: vars,
+          subject: `You have been removed from the on-call policy ${deletedItem.onCallDutyPolicy?.name}`,
+          isSubjectLiteral: true,
+        };
+
+        const sms: SMSMessage = {
+          message: buildNotificationSms(
+            `You have been removed from the on-call policy ${deletedItem.onCallDutyPolicy?.name} for escalation rule ${deletedItem.onCallDutyPolicyEscalationRule?.name} with order ${deletedItem.onCallDutyPolicyEscalationRule?.order}.`,
+          ),
+        };
+
+        const callMessage: CallRequestMessage = {
+          data: [
+            {
+              sayMessage: `This is a message from OneUptime. You have been removed from the on-call policy ${deletedItem.onCallDutyPolicy?.name} for escalation rule ${deletedItem.onCallDutyPolicyEscalationRule?.name} with order ${deletedItem.onCallDutyPolicyEscalationRule?.order}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good Bye`,
+            },
+          ],
+        };
+
+        const pushMessage: PushNotificationMessage =
+          PushNotificationUtil.createOnCallPolicyRemovedNotification({
+            policyName: deletedItem.onCallDutyPolicy?.name || "",
+          });
+
+        const eventType: NotificationSettingEventType =
+          NotificationSettingEventType.SEND_WHEN_USER_IS_REMOVED_FROM_ON_CALL_POLICY;
+
+        const whatsAppMessage: WhatsAppMessagePayload =
+          createWhatsAppMessageFromTemplate({
+            eventType,
+            templateVariables: {
+              on_call_policy_name:
+                deletedItem.onCallDutyPolicy?.name || "No name provided",
+              on_call_context: `escalation rule ${deletedItem.onCallDutyPolicyEscalationRule?.name || "No name provided"}`,
+              policy_link: vars["onCallPolicyViewLink"] || "",
+            },
+          });
+
+        UserNotificationSettingService.sendUserNotification({
           userId: sendEmailToUserId,
-          paths: paths,
-        });
-
-        continue;
-      }
-
-      const toldKey: string = `${EscalationRuleReach.getRuleKey(rule)}:${sendEmailToUserId.toString().toLowerCase()}`;
-
-      if (
-        told.has(toldKey) ||
-        !members.isMember(projectId, sendEmailToUserId)
-      ) {
-        continue;
-      }
-
-      told.add(toldKey);
-
-      const vars: Dictionary<string> = {
-        onCallPolicyName:
-          deletedItem.onCallDutyPolicy?.name || "No name provided",
-        escalationRuleName:
-          deletedItem.onCallDutyPolicyEscalationRule?.name ||
-          "No name provided",
-        escalationRuleOrder:
-          deletedItem.onCallDutyPolicyEscalationRule?.order?.toString() ||
-          "No order provided",
-        reason:
-          "You have been removed from the on-call policy escalation rule.",
-        onCallPolicyViewLink: (
-          await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(
-            projectId,
-            onCallDutyPolicyId,
-          )
-        ).toString(),
-      };
-
-      // current user changed, send alert the new current user.
-      const emailMessage: EmailEnvelope = {
-        templateType: EmailTemplateType.UserRemovedFromOnCallPolicy,
-        vars: vars,
-        subject: `You have been removed from the on-call policy ${deletedItem.onCallDutyPolicy?.name}`,
-        isSubjectLiteral: true,
-      };
-
-      const sms: SMSMessage = {
-        message: buildNotificationSms(
-          `You have been removed from the on-call policy ${deletedItem.onCallDutyPolicy?.name} for escalation rule ${deletedItem.onCallDutyPolicyEscalationRule?.name} with order ${deletedItem.onCallDutyPolicyEscalationRule?.order}.`,
-        ),
-      };
-
-      const callMessage: CallRequestMessage = {
-        data: [
-          {
-            sayMessage: `This is a message from OneUptime. You have been removed from the on-call policy ${deletedItem.onCallDutyPolicy?.name} for escalation rule ${deletedItem.onCallDutyPolicyEscalationRule?.name} with order ${deletedItem.onCallDutyPolicyEscalationRule?.order}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good Bye`,
-          },
-        ],
-      };
-
-      const pushMessage: PushNotificationMessage =
-        PushNotificationUtil.createOnCallPolicyRemovedNotification({
-          policyName: deletedItem.onCallDutyPolicy?.name || "",
-        });
-
-      const eventType: NotificationSettingEventType =
-        NotificationSettingEventType.SEND_WHEN_USER_IS_REMOVED_FROM_ON_CALL_POLICY;
-
-      const whatsAppMessage: WhatsAppMessagePayload =
-        createWhatsAppMessageFromTemplate({
+          projectId: projectId,
+          emailEnvelope: emailMessage,
+          smsMessage: sms,
+          callRequestMessage: callMessage,
+          pushNotificationMessage: pushMessage,
+          whatsAppMessage,
           eventType,
-          templateVariables: {
-            on_call_policy_name:
-              deletedItem.onCallDutyPolicy?.name || "No name provided",
-            on_call_context: `escalation rule ${deletedItem.onCallDutyPolicyEscalationRule?.name || "No name provided"}`,
-            policy_link: vars["onCallPolicyViewLink"] || "",
-          },
+          onCallPolicyId: onCallDutyPolicyId,
+          onCallPolicyEscalationRuleId: ruleId,
         });
-
-      UserNotificationSettingService.sendUserNotification({
-        userId: sendEmailToUserId,
-        projectId: projectId,
-        emailEnvelope: emailMessage,
-        smsMessage: sms,
-        callRequestMessage: callMessage,
-        pushNotificationMessage: pushMessage,
-        whatsAppMessage,
-        eventType,
-        onCallPolicyId: onCallDutyPolicyId,
-        onCallPolicyEscalationRuleId: ruleId,
-      });
-    }
+      }
+    });
 
     return onDelete;
   }

@@ -9,11 +9,13 @@ import { beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
  * The detection rules, the "Your logs" scan and the SIEM forwarding each
- * run as a cron that queues one turn per project, and a queue job that does
- * that turn (SecurityProjectWork). This file loads the three cron modules
- * with the REAL RunCron and JobDictionary, and pins both halves: what each
- * cron schedules and calls, and that each project job runs its engine for
- * the project its payload names, under the project's lease.
+ * run as a cron that puts the projects with work due in the pipeline's
+ * line, and turn-takers that give each its turn (SecurityProjectWork,
+ * #12148). This file loads the three cron modules with the REAL RunCron and
+ * JobDictionary, and pins both halves: what each cron schedules and calls,
+ * and that each turn-taker runs its engine for the projects it takes, under
+ * each project's lease. A job of a project's own, queued by a server not
+ * yet updated, puts its project in line.
  */
 
 const mockAddJob: jest.Mock = jest.fn(() => {
@@ -27,11 +29,17 @@ const mockScanProject: jest.Mock = jest.fn();
 const mockEnqueueProjectsWithEnabledDestinations: jest.Mock = jest.fn();
 const mockForwardProject: jest.Mock = jest.fn();
 
+/*
+ * A turn-taker takes a permit and projects from the line, which need
+ * Valkey; here it gives one project its turn straight away, with a lease of
+ * its own, so the job's delegation is what is observed.
+ */
 const TEST_LEASE: { keep: jest.Mock; hasTimeLeft: jest.Mock } = {
   keep: jest.fn(),
   hasTimeLeft: jest.fn(),
 };
-const mockRunForProject: jest.Mock = jest.fn();
+const mockRunTurns: jest.Mock = jest.fn();
+const mockEnqueueProjects: jest.Mock = jest.fn();
 
 jest.mock("Common/Server/Infrastructure/Queue", () => {
   return {
@@ -106,16 +114,21 @@ jest.mock("Common/Server/Utils/SecurityEvent/SecurityProjectWork", () => {
   const actual: Record<string, unknown> = jest.requireActual(
     "Common/Server/Utils/SecurityEvent/SecurityProjectWork",
   );
-  const actualDefault: { projectIdOfJob: unknown } = actual["default"] as {
-    projectIdOfJob: unknown;
-  };
+  const actualDefault: Record<string, unknown> = actual["default"] as Record<
+    string,
+    unknown
+  >;
 
   return {
     ...actual,
     __esModule: true,
     default: {
-      projectIdOfJob: actualDefault.projectIdOfJob,
-      runForProject: mockRunForProject,
+      projectIdOfJob: actualDefault["projectIdOfJob"],
+      turnsJobNameOf: actualDefault["turnsJobNameOf"],
+      // The real one: it reads the payload, then puts the project in line.
+      lineUpJob: actualDefault["lineUpJob"],
+      enqueueProjects: mockEnqueueProjects,
+      runTurns: mockRunTurns,
     },
   };
 });
@@ -134,6 +147,7 @@ jest.mock("Common/Server/Utils/Logger", () => {
 
 // Imported AFTER the mocks; the job imports come last - their side effects are the subject.
 import { QueueJob } from "Common/Server/Infrastructure/Queue";
+import ObjectID from "Common/Types/ObjectID";
 import { SECURITY_PROJECT_WORK_JOB_TIMEOUT_IN_MS } from "Common/Server/Utils/SecurityEvent/SecurityProjectWork";
 import JobDictionary from "../../FeatureSet/Workers/Utils/JobDictionary";
 import "../../FeatureSet/Workers/Jobs/DetectionRules/EvaluateDetectionRules";
@@ -184,17 +198,18 @@ beforeEach(() => {
     pipeline.turn.mockResolvedValue(undefined as never);
   }
 
-  mockRunForProject.mockReset();
-  mockRunForProject.mockImplementation(
+  mockRunTurns.mockReset();
+  mockRunTurns.mockImplementation(
     async (
       _work: unknown,
-      _projectId: unknown,
-      turn: (lease: unknown) => Promise<void>,
-    ): Promise<string> => {
-      await turn(TEST_LEASE);
-      return "Done";
+      turn: (projectId: ObjectID, lease: unknown) => Promise<void>,
+    ): Promise<unknown> => {
+      await turn(new ObjectID(PROJECT_ID), TEST_LEASE);
+      return { hasPermit: true, turns: 1, busy: 0 };
     },
   );
+  mockEnqueueProjects.mockReset();
+  mockEnqueueProjects.mockResolvedValue(1 as never);
 });
 
 describe("security project jobs — the crons", () => {
@@ -224,7 +239,7 @@ describe("security project jobs — the crons", () => {
 
       expect(pipeline.dispatch).toHaveBeenCalledTimes(1);
       expect(pipeline.turn).not.toHaveBeenCalled();
-      expect(mockRunForProject).not.toHaveBeenCalled();
+      expect(mockRunTurns).not.toHaveBeenCalled();
     }
   });
 
@@ -239,51 +254,88 @@ describe("security project jobs — the crons", () => {
   });
 });
 
-describe("security project jobs — a project's turn", () => {
-  test("each project job is registered with the project-work timeout", () => {
+describe("security project jobs — the turn-takers", () => {
+  test("each pipeline's turn-takers are registered with the project-work timeout", () => {
     for (const pipeline of PIPELINES) {
-      expect(typeof JobDictionary.getJobFunction(pipeline.projectJobName)).toBe(
+      const turnsJobName: string = `${pipeline.projectJobName}:Turns`;
+
+      expect(typeof JobDictionary.getJobFunction(turnsJobName)).toBe(
         "function",
       );
-      expect(JobDictionary.getTimeoutInMs(pipeline.projectJobName)).toBe(
+      expect(JobDictionary.getTimeoutInMs(turnsJobName)).toBe(
         SECURITY_PROJECT_WORK_JOB_TIMEOUT_IN_MS,
       );
     }
   });
 
-  test("each runs its engine for the project in the payload, under that project's lease", async () => {
+  test("a turn-taker runs its engine for each project it takes from the line, under that project's lease", async () => {
     for (const pipeline of PIPELINES) {
-      mockRunForProject.mockClear();
+      mockRunTurns.mockClear();
 
-      await JobDictionary.getJobFunction(pipeline.projectJobName)({
-        data: { projectId: PROJECT_ID },
+      await JobDictionary.getJobFunction(`${pipeline.projectJobName}:Turns`)({
+        data: { turnTaker: 0 },
       } as unknown as QueueJob);
 
-      expect(mockRunForProject).toHaveBeenCalledTimes(1);
-      expect(mockRunForProject.mock.calls[0]?.[0]).toMatchObject({
+      expect(mockRunTurns).toHaveBeenCalledTimes(1);
+      expect(mockRunTurns.mock.calls[0]?.[0]).toMatchObject({
         jobName: pipeline.projectJobName,
       });
-      expect(String(mockRunForProject.mock.calls[0]?.[1])).toBe(PROJECT_ID);
       expect(pipeline.turn).toHaveBeenCalledTimes(1);
       expect(String(pipeline.turn.mock.calls[0]?.[0])).toBe(PROJECT_ID);
       expect(pipeline.turn.mock.calls[0]?.[1]).toBe(TEST_LEASE);
     }
   });
 
-  test("a project whose lease is held elsewhere is left alone this minute", async () => {
-    mockRunForProject.mockResolvedValue("Busy" as never);
+  test("a turn-taker no permit is left for ends at once, quietly", async () => {
+    mockRunTurns.mockResolvedValue({
+      hasPermit: false,
+      turns: 0,
+      busy: 0,
+    } as never);
 
     for (const pipeline of PIPELINES) {
       await expect(
-        JobDictionary.getJobFunction(pipeline.projectJobName)({
-          data: { projectId: PROJECT_ID },
-        } as unknown as QueueJob),
+        JobDictionary.getJobFunction(`${pipeline.projectJobName}:Turns`)(),
       ).resolves.toBeUndefined();
       expect(pipeline.turn).not.toHaveBeenCalled();
     }
   });
 
-  test("a payload without a valid project id is refused before any lease is taken", async () => {
+  test("a turn-taker whose turns failed fails its job, so the failure is seen", async () => {
+    mockRunTurns.mockRejectedValue(
+      new Error(
+        `DetectionRules:EvaluateProject: 1 project turn(s) failed - project ${PROJECT_ID}: ClickHouse is down`,
+      ) as never,
+    );
+
+    await expect(
+      JobDictionary.getJobFunction("DetectionRules:EvaluateProject:Turns")(),
+    ).rejects.toThrow("1 project turn(s) failed");
+  });
+});
+
+describe("security project jobs — a project's own turn, queued by a server not yet updated", () => {
+  test("puts its project in line for the turn-takers, and does no work itself", async () => {
+    for (const pipeline of PIPELINES) {
+      mockEnqueueProjects.mockClear();
+
+      await JobDictionary.getJobFunction(pipeline.projectJobName)({
+        data: { projectId: PROJECT_ID },
+      } as unknown as QueueJob);
+
+      expect(mockEnqueueProjects).toHaveBeenCalledTimes(1);
+      expect(mockEnqueueProjects.mock.calls[0]?.[0]).toMatchObject({
+        jobName: pipeline.projectJobName,
+      });
+      expect(
+        (mockEnqueueProjects.mock.calls[0]?.[1] as Array<unknown>).map(String),
+      ).toEqual([PROJECT_ID]);
+      expect(pipeline.turn).not.toHaveBeenCalled();
+      expect(mockRunTurns).not.toHaveBeenCalled();
+    }
+  });
+
+  test("a payload without a valid project id is refused, and nothing is put in line", async () => {
     for (const pipeline of PIPELINES) {
       await expect(
         JobDictionary.getJobFunction(pipeline.projectJobName)({
@@ -292,6 +344,6 @@ describe("security project jobs — a project's turn", () => {
       ).rejects.toThrow("A valid project ID is required.");
     }
 
-    expect(mockRunForProject).not.toHaveBeenCalled();
+    expect(mockEnqueueProjects).not.toHaveBeenCalled();
   });
 });

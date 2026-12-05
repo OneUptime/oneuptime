@@ -17,6 +17,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import i18next from "i18next";
@@ -344,6 +345,10 @@ beforeEach(() => {
         return rowsOf(options.modelType).length;
       },
     );
+  // The SLO list's status strip counts in one grouped read (#12442).
+  jest
+    .spyOn(ModelAPI, "countByGroup")
+    .mockResolvedValue({ groups: [], hasMore: false });
   jest.spyOn(API, "get").mockResolvedValue({ data: {} } as never);
   jest.spyOn(API, "post").mockResolvedValue({ data: {} } as never);
 });
@@ -484,6 +489,20 @@ async function readSearchedFilterMenu(
   if (!menu) {
     throw new Error(`The ${field} menu did not open`);
   }
+
+  /*
+   * The menu reads its first page on a timer once it opens (EntityDropdown),
+   * and says "Searching..." until that read is done: then its options, or
+   * that it has none. Read it once it has answered: settle()'s fixed run of
+   * act() turns can end before the timer fires, and the menu then lists
+   * nothing (CI's runner, on the State menu).
+   */
+  await waitFor(() => {
+    expect(
+      within(menu).queryAllByRole("option").length +
+        within(menu).queryAllByTestId("entity-dropdown-empty-list").length,
+    ).toBeGreaterThan(0);
+  });
 
   const options: Array<string> = within(menu)
     .queryAllByRole("option")

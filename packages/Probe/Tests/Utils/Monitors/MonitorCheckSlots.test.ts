@@ -363,4 +363,136 @@ describe("MonitorCheckSlots", () => {
       expect(split.isSyntheticSaturated()).toBe(false);
     });
   });
+
+  describe("room in the synthetic lane (#12299)", () => {
+    function makeSplit(): SplitMonitorCheckSlots {
+      return new SplitMonitorCheckSlots({
+        lightweightCapacity: 10,
+        syntheticCapacity: 2,
+        syntheticMaxWaiters: 3,
+      });
+    }
+
+    test("the lane holds its slots and its queue: that is its room, before anything is held", () => {
+      const split: SplitMonitorCheckSlots = makeSplit();
+
+      expect(split.getSyntheticLaneSize()).toBe(5);
+      expect(split.getSyntheticRoom()).toBe(5);
+      expect(split.getSyntheticHeld()).toBe(0);
+    });
+
+    test("holding takes what is asked for while there is room, and no more than there is", () => {
+      const split: SplitMonitorCheckSlots = makeSplit();
+
+      expect(split.holdSyntheticRoom(3)).toBe(3);
+      expect(split.getSyntheticRoom()).toBe(2);
+      expect(split.holdSyntheticRoom(10)).toBe(2);
+      expect(split.getSyntheticRoom()).toBe(0);
+      expect(split.holdSyntheticRoom(4)).toBe(0);
+      expect(split.getSyntheticHeld()).toBe(5);
+    });
+
+    test("two holds at once never add up to more than the lane", () => {
+      const split: SplitMonitorCheckSlots = makeSplit();
+
+      const first: number = split.holdSyntheticRoom(4);
+      const second: number = split.holdSyntheticRoom(4);
+
+      expect(first + second).toBe(5);
+      expect(split.getSyntheticHeld()).toBe(5);
+    });
+
+    test("room given back is room again, and nothing goes below zero", () => {
+      const split: SplitMonitorCheckSlots = makeSplit();
+
+      split.holdSyntheticRoom(5);
+      split.releaseSyntheticRoom(2);
+      expect(split.getSyntheticRoom()).toBe(2);
+
+      split.releaseSyntheticRoom(99);
+      expect(split.getSyntheticHeld()).toBe(0);
+      expect(split.getSyntheticRoom()).toBe(5);
+
+      split.releaseSyntheticRoom(-3);
+      split.releaseSyntheticRoom(Number.NaN);
+      expect(split.getSyntheticHeld()).toBe(0);
+      expect(split.holdSyntheticRoom(-2)).toBe(0);
+      expect(split.holdSyntheticRoom(Number.NaN)).toBe(0);
+      expect(split.getSyntheticHeld()).toBe(0);
+    });
+
+    test("every held place a check takes fits the lane: none is turned away", async () => {
+      const split: SplitMonitorCheckSlots = makeSplit();
+
+      const held: number = split.holdSyntheticRoom(5);
+      const checks: Array<Promise<number> | null> = [];
+      for (let i: number = 0; i < held; i++) {
+        checks.push(split.synthetic.tryReserve(1, 1));
+      }
+
+      expect(
+        checks.every((check: Promise<number> | null) => {
+          return check !== null;
+        }),
+      ).toBe(true);
+      expect(split.synthetic.getInUse()).toBe(2);
+      expect(split.getSyntheticWaiterCount()).toBe(3);
+      expect(split.getSyntheticRejectedCount()).toBe(0);
+      expect(split.isSyntheticSaturated()).toBe(true);
+
+      // A check settles: its slot goes to the first waiting one, its place back to the lane.
+      split.synthetic.release(1);
+      split.releaseSyntheticRoom(1);
+      expect(split.getSyntheticWaiterCount()).toBe(2);
+      expect(split.getSyntheticRoom()).toBe(1);
+      expect(split.isSyntheticSaturated()).toBe(false);
+
+      split.reset();
+      await Promise.all(
+        checks.map((check: Promise<number> | null): Promise<number> => {
+          return check || Promise.resolve(0);
+        }),
+      );
+    });
+
+    test("room is never more than the lane's free slots and queue places, should a check have taken one without holding it", () => {
+      const split: SplitMonitorCheckSlots = makeSplit();
+
+      split.synthetic.tryReserve(1, 1);
+      split.synthetic.tryReserve(1, 1);
+      split.synthetic.tryReserve(1, 1);
+
+      expect(split.getSyntheticHeld()).toBe(0);
+      expect(split.getSyntheticRoom()).toBe(2);
+      expect(split.holdSyntheticRoom(5)).toBe(2);
+    });
+
+    test("room held for a fetch still out is not the lane being full: an older server's monitors still take its free places", () => {
+      const split: SplitMonitorCheckSlots = makeSplit();
+
+      split.holdSyntheticRoom(5);
+      expect(split.getSyntheticRoom()).toBe(0);
+      expect(split.isSyntheticSaturated()).toBe(false);
+
+      // An older server handed out one past the room: it takes a place the lane has.
+      split.takeSyntheticRoom(1);
+      expect(split.getSyntheticHeld()).toBe(6);
+      expect(split.synthetic.tryReserve(1, 1)).not.toBeNull();
+      expect(split.getSyntheticRoom()).toBe(0);
+
+      split.releaseSyntheticRoom(6);
+      expect(split.getSyntheticRoom()).toBe(4);
+    });
+
+    test("reset forgets every place held", () => {
+      const split: SplitMonitorCheckSlots = makeSplit();
+
+      split.holdSyntheticRoom(4);
+      split.takeSyntheticRoom(3);
+      split.reset();
+
+      expect(split.getSyntheticHeld()).toBe(0);
+      expect(split.getSyntheticRoom()).toBe(5);
+    });
+  });
 });

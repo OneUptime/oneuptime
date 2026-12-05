@@ -23,8 +23,8 @@ import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
@@ -60,17 +60,62 @@ import Alert from "./Alert";
 })
 @CrudApiEndpoint(new Route("/user-notification-log"))
 @OwnedThrough("onCallDutyPolicyId", OnCallDutyPolicy)
+@TimeOrderedIds()
 @Entity({
   name: "UserOnCallLog",
 })
-// BRIN("createdAt") for cross-project retention purges (1809188131748-AddShortRetentionLogBrinIndexes).
-@Index("IDX_USERONCALLLOG_CREATED_AT_BRIN", ["createdAt"], UNSYNCHRONIZED_INDEX)
+/*
+ * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
+ * every project's rows written before its cutoff. A B-tree, not BRIN: once
+ * purged pages are written again, a BRIN range keeps its oldest minimum and
+ * the read visits it anyway (#12736).
+ */
+@Index(["createdAt"])
 @TableMetadata({
   tableName: "UserOnCallLog",
   singularName: "User Notification Log",
   pluralName: "User Notification Logs",
   icon: IconProp.Logs,
   tableDescription: "Log events for user notifications",
+})
+/*
+ * A person's On-Call Logs (User Settings > On-Call Logs), newest first: the
+ * page reads one person's pages in the project, and deleting a user deletes
+ * theirs (ON DELETE CASCADE). Without it the page read every page of the
+ * project, then sorted them (#12206).
+ */
+@Index(["userId", "createdAt"])
+/*
+ * Deleting a team or an on-call schedule clears it from these rows (ON
+ * DELETE SET NULL). Without an index the database reads the whole table to
+ * find them, inside the delete (#12206). Partial, so a row that names
+ * neither costs no entry.
+ */
+@Index(["userBelongsToTeamId"], {
+  where: '"userBelongsToTeamId" IS NOT NULL',
+})
+@Index(["onCallDutyScheduleId"], {
+  where: '"onCallDutyScheduleId" IS NOT NULL',
+})
+/*
+ * A row names the record that paged, and holds NULL in each other key.
+ * Every read by one of these keys asks for a value - the database's own
+ * when the record a key names is deleted, the logs of one record - never
+ * NULL. So each index holds only the rows that set its key (WHERE ... IS
+ * NOT NULL), and a row costs an entry in the indexes of the keys it sets
+ * alone, where it cost one in each (#12207).
+ */
+@Index(["triggeredByIncidentId"], {
+  where: '"triggeredByIncidentId" IS NOT NULL',
+})
+@Index(["triggeredByAlertId"], {
+  where: '"triggeredByAlertId" IS NOT NULL',
+})
+@Index(["triggeredByAlertEpisodeId"], {
+  where: '"triggeredByAlertEpisodeId" IS NOT NULL',
+})
+@Index(["triggeredByIncidentEpisodeId"], {
+  where: '"triggeredByIncidentEpisodeId" IS NOT NULL',
 })
 export default class UserOnCallLog extends BaseModel {
   @ColumnAccessControl({
@@ -402,11 +447,11 @@ export default class UserOnCallLog extends BaseModel {
     update: [],
   })
   /*
-   * Indexed: deleting the record it points at finds these rows by it
-   * (the foreign key's ON DELETE), as the purge of resolved incidents
-   * and alerts does in batches (#6903), without reading the whole table.
+   * Indexed where set (see the class): deleting the record it points at
+   * finds these rows by it (the foreign key's ON DELETE), as the purge of
+   * resolved incidents and alerts does in batches (#6903), without reading
+   * the whole table.
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Triggered By Incident ID",
@@ -454,11 +499,11 @@ export default class UserOnCallLog extends BaseModel {
     update: [],
   })
   /*
-   * Indexed: deleting the record it points at finds these rows by it
-   * (the foreign key's ON DELETE), as the purge of resolved incidents
-   * and alerts does in batches (#6903), without reading the whole table.
+   * Indexed where set (see the class): deleting the record it points at
+   * finds these rows by it (the foreign key's ON DELETE), as the purge of
+   * resolved incidents and alerts does in batches (#6903), without reading
+   * the whole table.
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Triggered By Alert ID",
@@ -507,11 +552,11 @@ export default class UserOnCallLog extends BaseModel {
     update: [],
   })
   /*
-   * Indexed: deleting the record it points at finds these rows by it
-   * (the foreign key's ON DELETE), as the purge of resolved incidents
-   * and alerts does in batches (#6903), without reading the whole table.
+   * Indexed where set (see the class): deleting the record it points at
+   * finds these rows by it (the foreign key's ON DELETE), as the purge of
+   * resolved incidents and alerts does in batches (#6903), without reading
+   * the whole table.
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Triggered By Alert Episode ID",
@@ -560,11 +605,11 @@ export default class UserOnCallLog extends BaseModel {
     update: [],
   })
   /*
-   * Indexed: deleting the record it points at finds these rows by it
-   * (the foreign key's ON DELETE), as the purge of resolved incidents
-   * and alerts does in batches (#6903), without reading the whole table.
+   * Indexed where set (see the class): deleting the record it points at
+   * finds these rows by it (the foreign key's ON DELETE), as the purge of
+   * resolved incidents and alerts does in batches (#6903), without reading
+   * the whole table.
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Triggered By Incident Episode ID",
@@ -713,8 +758,7 @@ export default class UserOnCallLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -764,8 +808,7 @@ export default class UserOnCallLog extends BaseModel {
        * On-call history: deleting this person's account keeps this row
        * and clears the reference (issue #9036).
        */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "acknowledgedByUserId" })
@@ -908,8 +951,7 @@ export default class UserOnCallLog extends BaseModel {
        * On-call history: deleting this person's account keeps this row
        * and clears the reference (issue #9036).
        */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "overridedByUserId" })

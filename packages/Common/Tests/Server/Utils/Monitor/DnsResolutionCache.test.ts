@@ -813,11 +813,43 @@ describe("how many lookups the threadpool can spare", () => {
     expect(getThreadpoolSize("5000")).toBe(1024);
   });
 
-  test("a cache that guards the pool takes half of it, at least one", () => {
+  test("a cache that guards the pool takes half of it, at least one and at most two", () => {
     expect(MAX_SYSTEM_DNS_LOOKUPS_AT_ONCE).toBe(
-      Math.max(1, Math.floor(getThreadpoolSize() / 2)),
+      Math.max(1, Math.min(2, Math.floor(getThreadpoolSize() / 2))),
     );
   });
+
+  test.each([
+    ["1", 1],
+    ["2", 1],
+    ["4", 2],
+    ["5", 2],
+    ["16", 2],
+    ["64", 2],
+  ])(
+    "with UV_THREADPOOL_SIZE=%s, %i at once: an App sized for many CPUs (#12172) still looks names up two at a time",
+    (poolSize: string, atOnce: number) => {
+      const previous: string | undefined = process.env["UV_THREADPOOL_SIZE"];
+      process.env["UV_THREADPOOL_SIZE"] = poolSize;
+
+      try {
+        jest.isolateModules(() => {
+          const fresh: { MAX_SYSTEM_DNS_LOOKUPS_AT_ONCE: number } =
+            jest.requireActual(
+              "../../../../Server/Utils/Monitor/DnsResolutionCache",
+            ) as { MAX_SYSTEM_DNS_LOOKUPS_AT_ONCE: number };
+
+          expect(fresh.MAX_SYSTEM_DNS_LOOKUPS_AT_ONCE).toBe(atOnce);
+        });
+      } finally {
+        if (previous === undefined) {
+          delete process.env["UV_THREADPOOL_SIZE"];
+        } else {
+          process.env["UV_THREADPOOL_SIZE"] = previous;
+        }
+      }
+    },
+  );
 
   test("a turn handed back twice frees one turn", async () => {
     const turns: DnsLookupTurns = new DnsLookupTurns(1);

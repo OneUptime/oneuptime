@@ -121,7 +121,6 @@ export default class UserNotificationEmailRollupBatch extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

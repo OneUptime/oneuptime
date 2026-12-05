@@ -174,7 +174,6 @@ export default class ProxmoxCluster extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -326,6 +325,7 @@ export default class ProxmoxCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
@@ -442,6 +442,7 @@ export default class ProxmoxCluster extends BaseModel {
    * below says whether the agent is still sending (issue #7439).
    */
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -479,6 +480,7 @@ export default class ProxmoxCluster extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -511,6 +513,7 @@ export default class ProxmoxCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Node Count",
     description: "Cached count of nodes in this cluster",
@@ -542,6 +545,7 @@ export default class ProxmoxCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Online Node Count",
     description:
@@ -574,6 +578,7 @@ export default class ProxmoxCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Guest Count",
     description: "Cached count of guests (VMs and containers) in this cluster",
@@ -605,6 +610,7 @@ export default class ProxmoxCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Storage Count",
     description: "Cached count of storage pools in this cluster",
@@ -636,6 +642,7 @@ export default class ProxmoxCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Guests Without Backup",
     description:
@@ -701,6 +708,7 @@ export default class ProxmoxCluster extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Last Notification At",
     description:
@@ -839,8 +847,7 @@ export default class ProxmoxCluster extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -979,8 +986,7 @@ export default class ProxmoxCluster extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "archivedByUserId" })
@@ -1302,6 +1308,7 @@ export default class ProxmoxCluster extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "AI Access Last Verified At",
@@ -1329,6 +1336,7 @@ export default class ProxmoxCluster extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.LongText,
     title: "AI Access Last Error",

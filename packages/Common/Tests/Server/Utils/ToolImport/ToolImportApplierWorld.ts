@@ -129,6 +129,7 @@ export function idsNamedBy(value: unknown): Set<string> | null {
 
 // A read of a table, as DatabaseService.findBy is asked for one.
 export interface TableRead {
+  query?: Record<string, unknown> | undefined;
   select?: Record<string, unknown> | undefined;
   sort?: Record<string, unknown> | undefined;
   skip?: unknown;
@@ -136,11 +137,45 @@ export interface TableRead {
 }
 
 /*
+ * The id a page of a read in the order of `_id` is read past (findAllBy,
+ * #12192): the value of its `_id > :id`, alone or beside the query's own
+ * condition on `_id`; null when it reads past none.
+ */
+export function idReadPast(read: TableRead): string | null {
+  const condition: unknown = read.query?.["_id"];
+  const parts: Array<unknown> =
+    condition instanceof FindOperator && condition.type === "and"
+      ? (condition.value as unknown as Array<unknown>)
+      : [condition];
+
+  for (const part of parts) {
+    if (!(part instanceof FindOperator) || part.type !== "raw") {
+      continue;
+    }
+
+    const entries: Array<[string, unknown]> = Object.entries(
+      part.objectLiteralParameters || {},
+    );
+
+    if (
+      entries.length === 1 &&
+      typeof entries[0]![1] === "string" &&
+      part.getSql?.("column") === `(column > :${entries[0]![0]})`
+    ) {
+      return (entries[0]![1] as string).toLowerCase();
+    }
+  }
+
+  return null;
+}
+
+/*
  * The rows a read of the database returns of `rows` (oldest first): in the
  * read's order - by `_id` when it sorts by it, newest first when it names
- * no order, as DatabaseService does - from `skip`, and at most `limit`. So
- * a read that stops at its limit misses the oldest rows, as one of the
- * database would, and a read of every row (findAllBy) pages through them.
+ * no order, as DatabaseService does - past the id it is read past, from
+ * `skip`, and at most `limit`. So a read that stops at its limit misses the
+ * oldest rows, as one of the database would, and a read of every row
+ * (findAllBy) pages through them.
  */
 export function readAsTheDatabaseWould<T extends BaseModel>(
   rows: Array<T>,
@@ -165,11 +200,18 @@ export function readAsTheDatabaseWould<T extends BaseModel>(
         return left < right ? -1 : left > right ? 1 : 0;
       })
     : [...rows].reverse();
+  const pastId: string | null = idReadPast(read);
+  const remaining: Array<T> =
+    pastId === null
+      ? ordered
+      : ordered.filter((row: T): boolean => {
+          return (row._id || "").toLowerCase() > pastId;
+        });
   const skip: number = typeof read.skip === "number" ? read.skip : 0;
   const limit: number =
-    typeof read.limit === "number" ? read.limit : ordered.length;
+    typeof read.limit === "number" ? read.limit : remaining.length;
 
-  return ordered.slice(skip, skip + limit);
+  return remaining.slice(skip, skip + limit);
 }
 
 /*

@@ -21,10 +21,8 @@ import {
   PACKET_CAPTURE_RETENTION_IN_DAYS,
   PacketCaptureLimitsUtil,
 } from "Common/Types/PacketCapture/PacketCaptureLimits";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import {
   createTranslator,
   Translator,

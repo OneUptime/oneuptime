@@ -197,6 +197,7 @@ export const OTHER_NAMES: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Checks",
     "Read & write",
     "Permissions & events",
+    "Check suite",
     "Issue comment",
     "Pull request",
     "Pull request review",
@@ -377,6 +378,8 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     // What a fix that waits for approval shows under each change.
     "What it does, in plain words.",
     "How the same change went before.",
+    // An alert storm's alerts of one signal share one investigation (#12350).
+    "joins the investigation already under way of another alert",
   ],
   [INFRASTRUCTURE_AI_AGENTS]: [
     "resource AI agents",

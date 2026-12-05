@@ -346,9 +346,10 @@ describe.each(PAGES)(
     });
 
     test("a refresh is a background refresh", () => {
+      // Returned, for the header to wait on after its own action (#12443).
       const refreshBody: string = arrowBodyAfter(
         page.view,
-        "const refreshData: () => void =",
+        "const refreshData: () => Promise<void> =",
       );
 
       expect(refreshBody).toContain("fetchData({ isBackgroundRefresh: true })");
@@ -391,6 +392,8 @@ describe.each(PAGES)(
       expect(actionBody).toContain("refreshData();");
       expect(actionBody).toContain("refreshFeed();");
       expect(actionBody).not.toContain("fetchData(");
+      // The header waits for the page's read again of the timeline it hands down (#12443).
+      expect(actionBody).toContain("return refreshed;");
     });
 
     test("saving the details card refreshes in the background", () => {
@@ -490,6 +493,8 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
       'name="Affected Resources"',
       page.affectedResourcesElement,
       'name: "Telemetry & AI"',
+      // The header's own read of the AI status, then the AI card (#12512).
+      "<InvestigationHeaderReader",
       "<InvestigationPanel",
       // The logs, traces or exceptions card (a metrics one comes just before).
       "<TelemetrySnapshotPanel",
@@ -507,6 +512,61 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
     ).toEqual(overviewOrder);
     expect(page.view).toContain("keepPanelsMounted={true}");
     expect(page.view).toContain("hideCard={true}");
+  });
+
+  /*
+   * #12429, #12512: the hidden tabs' cards that only their reader needs wait
+   * for their tab - the AI card too. The header's own read of the AI
+   * status, which the header shows on every tab, mounts with the page.
+   */
+  test("the AI card, the telemetry, the monitor's summary and the runbooks wait for their tab; the header's read of the AI status does not", () => {
+    const view: string = page.view;
+    const telemetryTab: number = indexOfOrFail(view, 'name: "Telemetry & AI"');
+    const headerReader: number = indexOfOrFail(
+      view,
+      "<InvestigationHeaderReader",
+    );
+    const investigation: number = indexOfOrFail(view, "<InvestigationPanel");
+    const waits: number = view.indexOf("<MountWhenTabOpened>", telemetryTab);
+    const runbooksTab: number = indexOfOrFail(view, 'name: "Runbooks"');
+
+    const summary: number = indexOfOrFail(view, "<MonitorSummarySnapshotCard");
+    const waitsUntil: number = view.indexOf("</MountWhenTabOpened>", waits);
+
+    expect(headerReader).toBeGreaterThan(telemetryTab);
+    expect(waits).toBeGreaterThan(headerReader);
+    // The AI card is the first to wait.
+    expect(investigation).toBeGreaterThan(waits);
+    expect(investigation).toBeLessThan(waitsUntil);
+    expect(
+      view.slice(waits + "<MountWhenTabOpened>".length, investigation).trim(),
+    ).toBe("");
+    // Handed the header's callbacks, as the reader is.
+    for (const callback of [
+      "onStatusChange={onAIInvestigationStatusChange}",
+      "onReportSummaryChange={onAIInvestigationReportSummaryChange}",
+      "onVerdictChange={onAIInvestigationVerdictChange}",
+      "onAnalysisAvailable={refreshFeedAfterAnalysisAvailable}",
+    ]) {
+      expect(countOccurrences(tight(view), tight(callback))).toBe(2);
+    }
+    expect(waits).toBeLessThan(
+      indexOfOrFail(view, "<EventMetricInvestigationPanel"),
+    );
+    expect(waits).toBeLessThan(indexOfOrFail(view, "<TelemetrySnapshotPanel"));
+    expect(waits).toBeLessThan(summary);
+    // The summary is inside, and an alert's data lineage after it.
+    expect(waitsUntil).toBeGreaterThan(summary);
+    expect(waitsUntil).toBeLessThan(runbooksTab);
+    expect(waitsUntil).toBeGreaterThan(
+      page.model === "Alert" ? indexOfOrFail(view, "<DataAlertLineage") : 0,
+    );
+    expect(view.indexOf("<MountWhenTabOpened>", runbooksTab)).toBeLessThan(
+      indexOfOrFail(view, "<EntityRunbooks"),
+    );
+    expect(view.indexOf("<MountWhenTabOpened>", runbooksTab)).toBeGreaterThan(
+      runbooksTab,
+    );
   });
 
   /*
@@ -669,8 +729,13 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
 
   test("the header never flashes a full-page loader of its own", () => {
     expect(page.changeState).not.toContain("PageLoader");
-    expect(page.changeState).toContain(
-      "const [isLoading, setIsLoading] = useState<boolean>(true);",
+    /*
+     * It starts on its placeholder while it reads its states and timeline;
+     * handed them by the page, it has nothing to read and starts drawn
+     * (#12443).
+     */
+    expect(tight(page.changeState)).toContain(
+      "const [isLoading, setIsLoading] = useState<boolean>(!(props.states && props.stateTimeline));",
     );
     expect(page.changeState).toContain("StatePlaceholder />");
   });

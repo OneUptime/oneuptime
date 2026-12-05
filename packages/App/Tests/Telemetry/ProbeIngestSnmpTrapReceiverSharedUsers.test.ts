@@ -1,6 +1,10 @@
 import { mockRouter } from "Common/Tests/Server/API/Helpers";
 import SnmpTrapReceiverReports from "Common/Server/Utils/Monitor/SnmpTrapReceiverReports";
-import SnmpTrapReceiverUsers from "Common/Server/Utils/Monitor/SnmpTrapReceiverUsers";
+import SnmpTrapReceiverUsers, {
+  SNMP_TRAP_RECEIVER_DNS_USERS_KEPT_FOR_MS,
+  SNMP_TRAP_RECEIVER_USERS_KEPT_FOR_MS,
+} from "Common/Server/Utils/Monitor/SnmpTrapReceiverUsers";
+import SnmpTrapReceiverUsersGeneration from "Common/Server/Utils/Monitor/SnmpTrapReceiverUsersGeneration";
 import logger from "Common/Server/Utils/Logger";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import Response from "Common/Server/Utils/Response";
@@ -67,7 +71,7 @@ jest.mock("Common/Server/Utils/Monitor/SnmpTrapReceiverReports", () => {
   return {
     __esModule: true,
     default: {
-      record: jest.fn(),
+      recordUnlessUnchanged: jest.fn(),
     },
   };
 });
@@ -89,10 +93,15 @@ jest.mock("../../FeatureSet/Telemetry/Middleware/ProbeAuthorization", () => {
  * them answers every report of the probe to this process that comes while
  * it runs or within twenty seconds of its start. Here the real route and
  * the real shared read (SnmpTrapReceiverUsers.getSharedUsersForProbe) run,
- * with only the read itself (getUsersForProbe) and the report's keeping
+ * with only the read itself (readUsersForProbe) and the report's keeping
  * standing in: twenty replicas cost one read, two probes never hear each
  * other's users, a failed read is kept for nobody, and what one replica is
  * handed no other request can change.
+ *
+ * With no generation of the probe's users to trust - Valkey unreachable,
+ * as here unless a test says otherwise - that is all. Under one (#12308),
+ * a read answers every ask while the generation stands, for as long as the
+ * read says it may (SnmpTrapReceiverUsersGeneration, readUsersForProbe).
  */
 
 type RouteStep = (
@@ -116,7 +125,8 @@ const REPORT: SnmpTrapReceiverReport = {
   refusals: [],
 };
 
-const recordReport: Mock = SnmpTrapReceiverReports.record as unknown as Mock;
+const recordReport: Mock =
+  SnmpTrapReceiverReports.recordUnlessUnchanged as unknown as Mock;
 const responseUtil: {
   sendErrorResponse: Mock;
   sendJsonObjectResponse: Mock;
@@ -177,7 +187,11 @@ async function settle(): Promise<void> {
 }
 
 let nowMs: number;
+// The read of a probe's users, as readUsersForProbe makes it: the users.
 let readUsers: Mock;
+// How long each read says it may answer under its generation.
+let keepForMs: number;
+let usersGenerationOf: Mock;
 
 // One replica's report, as the authenticated probe.
 async function report(
@@ -229,13 +243,25 @@ beforeEach(() => {
     return nowMs;
   });
 
-  readUsers = jest
-    .spyOn(SnmpTrapReceiverUsers, "getUsersForProbe")
-    .mockImplementation((async (
-      probeId: ObjectID,
-    ): Promise<Array<SnmpTrapReceiverUser>> => {
+  readUsers = jest.fn(
+    async (probeId: ObjectID): Promise<Array<SnmpTrapReceiverUser>> => {
       return usersOf(probeId);
-    }) as never) as unknown as Mock;
+    },
+  ) as unknown as Mock;
+  keepForMs = SNMP_TRAP_RECEIVER_USERS_KEPT_FOR_MS;
+  jest
+    .spyOn(SnmpTrapReceiverUsers, "readUsersForProbe")
+    .mockImplementation((async (probeId: ObjectID) => {
+      return {
+        users: (await readUsers(probeId)) as Array<SnmpTrapReceiverUser>,
+        keepForMs: keepForMs,
+      };
+    }) as never);
+
+  // Valkey unreachable: no generation to trust, as before #12308.
+  usersGenerationOf = jest
+    .spyOn(SnmpTrapReceiverUsersGeneration, "get")
+    .mockResolvedValue(null as never) as unknown as Mock;
 
   recordReport.mockResolvedValue(true as never);
 });
@@ -327,6 +353,129 @@ describe("a probe's replicas reporting at once", () => {
 
     expect(probeIdsRead()).toEqual([PROBE_ID.toString()]);
     expect(handed()[1]!.users).toEqual(usersOf(PROBE_ID));
+  });
+});
+
+/*
+ * Under a generation of the probe's users (#12308): a probe that reports
+ * every thirty seconds while nothing its users are read from changed is
+ * answered from one read, and from a new one at its first ask after a
+ * change - or once the read's time is up.
+ */
+describe("a probe reporting every thirty seconds under a generation of its users", () => {
+  test("is answered from one read for as long as it stands: an hour of asks, one read", async () => {
+    usersGenerationOf.mockResolvedValue("every-probe.0/probe.0" as never);
+
+    // Every thirty seconds, for just under the hour the read may answer.
+    for (let ask: number = 0; ask < 120; ask++) {
+      nowMs = STARTED_AT + ask * 30 * 1000;
+      await report(PROBE_ID);
+    }
+
+    expect(readUsers).toHaveBeenCalledTimes(1);
+    expect(handed()).toHaveLength(120);
+
+    for (const answer of handed()) {
+      expect(answer.users).toEqual(usersOf(PROBE_ID));
+    }
+
+    // The hour up: read again, though nothing changed.
+    nowMs = STARTED_AT + SNMP_TRAP_RECEIVER_USERS_KEPT_FOR_MS;
+    await report(PROBE_ID);
+    expect(readUsers).toHaveBeenCalledTimes(2);
+  });
+
+  test("a change - a new generation - is handed over at the probe's next ask", async () => {
+    usersGenerationOf.mockResolvedValue("every-probe.0/probe.0" as never);
+    readUsers
+      .mockResolvedValueOnce(usersOf(PROBE_ID, "before") as never)
+      .mockResolvedValueOnce(usersOf(PROBE_ID, "after") as never);
+
+    await report(PROBE_ID);
+    nowMs = STARTED_AT + 30 * 1000;
+    await report(PROBE_ID);
+
+    // A device's credential changed: its probe's generation started anew.
+    usersGenerationOf.mockResolvedValue("every-probe.0/probe.1" as never);
+    nowMs = STARTED_AT + 60 * 1000;
+    await report(PROBE_ID);
+
+    expect(readUsers).toHaveBeenCalledTimes(2);
+    expect(
+      handed().map((answer: { users: Array<SnmpTrapReceiverUser> }): string => {
+        return answer.users[0]!.userName;
+      }),
+    ).toEqual([
+      usersOf(PROBE_ID, "before")[0]!.userName,
+      usersOf(PROBE_ID, "before")[0]!.userName,
+      usersOf(PROBE_ID, "after")[0]!.userName,
+    ]);
+
+    // Each report recorded against the generation its users were read under.
+    expect(
+      recordReport.mock.calls.map((call: Array<unknown>): unknown => {
+        return (call[0] as { usersGeneration: string | null }).usersGeneration;
+      }),
+    ).toEqual([
+      "every-probe.0/probe.0",
+      "every-probe.0/probe.0",
+      "every-probe.0/probe.1",
+    ]);
+  });
+
+  test("another probe's change reads nothing for this one", async () => {
+    usersGenerationOf.mockImplementation((async (probeId: ObjectID) => {
+      return probeId.toString() === PROBE_ID.toString()
+        ? "every-probe.0/probe.0"
+        : "every-probe.0/other-probe.0";
+    }) as never);
+
+    await report(PROBE_ID);
+    await report(OTHER_PROBE_ID);
+
+    usersGenerationOf.mockImplementation((async (probeId: ObjectID) => {
+      return probeId.toString() === PROBE_ID.toString()
+        ? "every-probe.0/probe.0"
+        : "every-probe.0/other-probe.1";
+    }) as never);
+    nowMs = STARTED_AT + 30 * 1000;
+
+    await report(PROBE_ID);
+    await report(OTHER_PROBE_ID);
+
+    expect(probeIdsRead()).toEqual([
+      PROBE_ID.toString(),
+      OTHER_PROBE_ID.toString(),
+      OTHER_PROBE_ID.toString(),
+    ]);
+  });
+
+  test("a probe with a device added by its DNS name is read again every five minutes: what the name resolves to is looked up that often", async () => {
+    usersGenerationOf.mockResolvedValue("every-probe.0/probe.0" as never);
+    keepForMs = SNMP_TRAP_RECEIVER_DNS_USERS_KEPT_FOR_MS;
+
+    await report(PROBE_ID);
+    nowMs = STARTED_AT + SNMP_TRAP_RECEIVER_DNS_USERS_KEPT_FOR_MS - 30 * 1000;
+    await report(PROBE_ID);
+    expect(readUsers).toHaveBeenCalledTimes(1);
+
+    nowMs = STARTED_AT + SNMP_TRAP_RECEIVER_DNS_USERS_KEPT_FOR_MS;
+    await report(PROBE_ID);
+    expect(readUsers).toHaveBeenCalledTimes(2);
+  });
+
+  test("Valkey gone meanwhile: the read answers for twenty seconds only, as before", async () => {
+    usersGenerationOf.mockResolvedValue("every-probe.0/probe.0" as never);
+    await report(PROBE_ID);
+
+    usersGenerationOf.mockResolvedValue(null as never);
+    nowMs = STARTED_AT + 19 * 1000;
+    await report(PROBE_ID);
+    expect(readUsers).toHaveBeenCalledTimes(1);
+
+    nowMs = STARTED_AT + 30 * 1000;
+    await report(PROBE_ID);
+    expect(readUsers).toHaveBeenCalledTimes(2);
   });
 });
 

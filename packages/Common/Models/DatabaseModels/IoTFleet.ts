@@ -172,7 +172,6 @@ export default class IoTFleet extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -324,6 +323,7 @@ export default class IoTFleet extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
@@ -395,6 +395,7 @@ export default class IoTFleet extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -427,6 +428,7 @@ export default class IoTFleet extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Device Count",
     description: "Cached count of devices in this fleet",
@@ -458,6 +460,7 @@ export default class IoTFleet extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Online Device Count",
     description:
@@ -507,8 +510,7 @@ export default class IoTFleet extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -647,8 +649,7 @@ export default class IoTFleet extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "archivedByUserId" })

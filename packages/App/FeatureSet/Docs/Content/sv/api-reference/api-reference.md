@@ -93,7 +93,9 @@ Ett fält i en post som resursen namnger filtreras under dess relation: `"user":
 
 En resurs med ägare - en monitor, en incident, en jourpolicy och varje annan med användar- och teamägare - filtreras också efter vem som äger den, under `owners`: `"owners": { "_type": "OwnedBy", "userIds": ["..."], "teamIds": ["..."] }` hittar de poster som en eller flera av de personerna och teamen äger. `match` är `AnyOf` om du inte anger den: `NoneOf` hittar de poster som ingen av dem äger, även poster utan ägare, och `AnyOwner` och `NoOwner` hittar de poster som har någon ägare eller ingen, utan att namnge någon. Ett teams medlemmar är inte ägare till det som teamet äger. Ett filter namnger högst 1 000 personer och team tillsammans, en resurs utan ägare avvisar det med en `400`, och att filtrera på ägare utan behörighet att läsa dem nekas med en `422`.
 
-`select` namnger fälten som ska returneras, och `_id` kommer alltid med. `sort` ordnar dem, `ASC` eller `DESC`; utan sortering kommer de nyaste först. En lista returnerar 10 poster om du inte anger `limit`, upp till 10 000, och `skip` hoppar först över så många: fortsätt att öka `skip` med `limit` tills du har `count` av dem. På en lång lista tar det tid att räkna varje träff: lägg till `countUpTo`, till exempel `10000`, så slutar räkningen där, eller vid sidans slut om det är längre fram. När fler poster matchar är `count` där räkningen slutade, och svaret har också `"isCountCapped": true`: med `"countUpTo": 1` säger det om fler poster följer efter sidan. Lägg till `?output-type=csv` i en listbegäran för CSV i stället för JSON.
+Ett filter kan också namnge personen som skickar det, och personens team, i stället för ID:n: `"me": true` står för dig, och `"myTeams": true` för de team du är medlem i i projektet, så `"owners": { "_type": "OwnedBy", "me": true, "myTeams": true }` hittar de poster som du eller något av dina team äger. De läses varje gång begäran skickas, så en sparad fråga som någon annan skickar igen hittar den personens poster, och `myTeams` följer dig när du går med i och lämnar team. De används med `userIds`, `teamIds` och `NoneOf` som ID:n. En API-nyckel är ingen person och har inga team: ett filter med något av dem, skickat med en API-nyckel, avvisas med en `400`.
+
+`select` namnger fälten som ska returneras, och `_id` kommer alltid med. `sort` ordnar dem, `ASC` eller `DESC`; utan sortering kommer de nyaste först. En lista returnerar 10 poster om du inte anger `limit`, upp till 10 000, och `skip` hoppar först över så många: fortsätt att öka `skip` med `limit` tills du har `count` av dem. På en lång lista tar det tid att räkna varje träff: lägg till `countUpTo`, till exempel `10000`, så slutar räkningen där, eller vid sidans slut om det är längre fram. När fler poster matchar är `count` där räkningen slutade, och svaret har också `"isCountCapped": true`: med `"countUpTo": 1` säger det om fler poster följer efter sidan. Lägg till `?output-type=csv` i en listbegäran för CSV i stället för JSON. Ett `select` som namnger ett fält dina behörigheter inte låter dig läsa avvisas med en `422` som namnger fältet; lägg till `"readableColumnsOnly": true` i en list- eller `get-item`-begäran, så utelämnas de fälten ur svaret i stället.
 
 Ett fälts ordning kan också säga var posterna utan värde i det hamnar: `{ "declaredAt": { "direction": "DESC", "nulls": "LAST" } }` sätter de senaste först och de utan värde sist, och `FIRST` sätter dem först. En relation till en post sorterar efter ett fält i posten den namnger: `{ "incidentSeverity": { "order": "ASC" } }` listar incidenter i ordningen för deras allvarlighetsgrader. En relation som bara får en riktning, som i `{ "incidentSeverity": "DESC" }`, avvisas med en `400` som i stället namnger ett fält att sortera efter, och detsamma gäller en relation till många poster, som en incidents `labels`: varje incident har en lista av dem, och en lista har inget enda värde att ordna incidenter efter. Att sortera efter ett fält kräver också behörighet att läsa det, genom en relation som på själva resursen: en sortering efter ett fält du inte får läsa avvisas med en `422`.
 
@@ -121,6 +123,21 @@ Varje id som en begäran filtrerar på eller skriver - `_id`, ett fält som `mon
 ```text
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
+
+### Räkna per grupp
+
+`POST /api/<resource>/count-by-group` berättar i en enda begäran hur många av posterna som en `query` matchar som har varje värde av ett till tre fält: monitorerna med varje status, till exempel, och hur många av dem som är pausade. Ange fälten i `groupBy`, vart och ett en gång:
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+Svaret är `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`: varje grupps värde i varje fält, och hur många poster som har dem. Ett värde är JSON: ett ID som text, ett datum som ISO-text, `null` för inget. De största grupperna kommer först, högst 1 000 av dem, och `hasMore` är `true` när det fanns fler.
+
+Ett fält med få värden kan grupperas: ID:t för en annan post, en brytare, kort text som en status eller en typ, eller ett tal. Postens eget `_id`, ett fält som är unikt för varje post, en hemlighet och ett datum kan inte det, och en `groupBy` som anger ett av dem avvisas med en `400`, liksom en som inte anger något fält, fler än tre eller ett fält två gånger. Ett fält du inte får läsa avvisas med en `422`, som en lista som väljer det skulle avvisas. Liksom `/count` räknar den bara de poster du får läsa: en privat incident bara för dem som får se den. Vissa resurser avvisar en räkning per grupp med en `400`, bland dem larm: deras läsningar döljer poster för vissa läsare på sätt som en räkning per grupp inte kan följa. Räkna dem med `/count`, ett värde i taget. Den [fullständiga API-referensen](/reference) visar fälten som varje resurs kan grupperas efter.
 
 ### Statuskoder
 

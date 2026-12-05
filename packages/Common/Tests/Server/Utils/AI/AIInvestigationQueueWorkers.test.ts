@@ -1,7 +1,9 @@
 import AIInvestigationQueue, {
+  BACKGROUND_RUN_JOB_PRIORITY,
   MAX_INVESTIGATION_ATTEMPTS,
   MAX_INVESTIGATION_HAND_BACKS,
   QueuedRunRef,
+  RUN_JOB_PRIORITY_SPAN,
 } from "../../../../Server/Utils/AI/SRE/InvestigationQueue";
 import AIIncidentInvestigationRunner from "../../../../Server/Utils/AI/SRE/IncidentInvestigationRunner";
 import RemediationExecutionRunner from "../../../../Server/Utils/AI/Remediation/RemediationExecutionRunner";
@@ -137,11 +139,14 @@ describe("AIInvestigationQueue — the workers' queue", () => {
       },
     ],
   ])(
-    "%s reaches the workers as one job named for the run and its attempt count, at the highest priority",
+    "%s reaches the workers as one job named for the run and its attempt count, at the highest priority while its project has no other of its kind waiting or running",
     async (_name: string, subject: Partial<QueuedRunRef>) => {
       const addJob: jest.SpyInstance = jest
         .spyOn(Queue, "addJob")
         .mockResolvedValue({} as never);
+      jest
+        .spyOn(AIRunService, "countBy")
+        .mockResolvedValue(new PositiveNumber(0));
       const run: QueuedRunRef = incidentRun({
         attemptCount: 1,
         handedBackCount: 1,
@@ -194,18 +199,31 @@ describe("AIInvestigationQueue — the workers' queue", () => {
       },
     ],
   ])(
-    "%s waits behind every incident and alert RCA",
+    "%s waits behind every incident and alert RCA - even the last of a storm",
     async (_name: string, overrides: Partial<QueuedRunRef>) => {
       const addJob: jest.SpyInstance = jest
         .spyOn(Queue, "addJob")
         .mockResolvedValue({} as never);
+      const countBy: jest.SpyInstance = jest
+        .spyOn(AIRunService, "countBy")
+        .mockResolvedValue(new PositiveNumber(0));
 
       await AIInvestigationQueue.sendToWorkers(incidentRun(overrides));
 
-      const options: { priority: number } = addJob.mock.calls[0]![4] as {
-        priority: number;
-      };
-      expect(options.priority).toBeGreaterThan(0);
+      // The last RCA of a storm: thousands of its project's ahead of it.
+      countBy.mockResolvedValue(new PositiveNumber(5000));
+      await AIInvestigationQueue.sendToWorkers(incidentRun());
+
+      const background: number = (
+        addJob.mock.calls[0]![4] as { priority: number }
+      ).priority;
+      const lastRcaOfAStorm: number = (
+        addJob.mock.calls[1]![4] as { priority: number }
+      ).priority;
+
+      expect(background).toBe(BACKGROUND_RUN_JOB_PRIORITY);
+      expect(lastRcaOfAStorm).toBe(RUN_JOB_PRIORITY_SPAN - 1);
+      expect(background).toBeGreaterThan(lastRcaOfAStorm);
     },
   );
 

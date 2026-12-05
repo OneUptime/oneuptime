@@ -18,8 +18,8 @@ import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 
 /*
  * How long a managed host may be quiet before it reads as not reporting.
- * Its supervisor reports every 30 seconds; OneUptime writes the last contact
- * of a host that reports nothing new every 5 minutes.
+ * Its supervisor asks for its config every 2 minutes; OneUptime writes the
+ * last contact of a host that reports nothing new every 5 minutes.
  */
 export const HOST_COLLECTOR_SILENT_AFTER_MS: number = 15 * 60 * 1000;
 

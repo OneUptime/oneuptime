@@ -62,11 +62,11 @@ import React, {
   Fragment,
   FunctionComponent,
   ReactElement,
-  useEffect,
   useRef,
   useState,
 } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { translateText, Translator } from "Common/UI/Utils/TranslateTemplate";
 import {
@@ -340,11 +340,8 @@ const ExecutionView: FunctionComponent<
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
   const [stepUsers, setStepUsers] = useState<Map<string, User>>(new Map());
-  const pollRef: React.MutableRefObject<ReturnType<typeof setInterval> | null> =
-    useRef<ReturnType<typeof setInterval> | null>(null);
   const isRefreshingRef: React.MutableRefObject<boolean> =
     useRef<boolean>(false);
-  const wasHiddenRef: React.MutableRefObject<boolean> = useRef<boolean>(false);
 
   const loadStepUsers: (
     steps: RunbookStepExecutionState[],
@@ -464,106 +461,24 @@ const ExecutionView: FunctionComponent<
   }, []);
 
   /*
-   * Adaptive, visibility-aware polling while the execution is still active:
-   * 2s while Running or Scheduled, 15s while WaitingForManualStep, paused
-   * while the tab is hidden, with an immediate refresh on returning to focus.
+   * Adaptive polling while the execution is still active: every 2 seconds
+   * while it is Running or Scheduled, every 15 while it waits for a manual
+   * step, and not at all once it is done. Paused while the tab is hidden
+   * (#12692): one read on coming back once an interval has passed, and none
+   * on top of a read still out - this page's own Refresh and step actions
+   * included.
    */
   const activePollIntervalMs: number | null = execution
     ? getExecutionPollIntervalMs(execution.status as RunbookExecutionStatus)
     : null;
 
-  useEffect(() => {
-    if (!execution || activePollIntervalMs === null) {
+  useVisibilityAwareInterval(async (): Promise<void> => {
+    if (isRefreshingRef.current) {
       return;
     }
 
-    const stopPoll: () => void = (): void => {
-      if (pollRef.current) {
-        clearInterval(pollRef.current);
-        pollRef.current = null;
-      }
-    };
-
-    const startPoll: () => void = (): void => {
-      stopPoll();
-      if (
-        typeof document !== "undefined" &&
-        document.visibilityState === "hidden"
-      ) {
-        return;
-      }
-      pollRef.current = setInterval(() => {
-        if (
-          (typeof document === "undefined" ||
-            document.visibilityState !== "hidden") &&
-          !isRefreshingRef.current
-        ) {
-          void loadRef.current();
-        }
-      }, activePollIntervalMs);
-    };
-
-    const refreshOnReturnFromHidden: () => void = (): void => {
-      if (
-        typeof document !== "undefined" &&
-        document.visibilityState === "hidden"
-      ) {
-        return;
-      }
-      if (wasHiddenRef.current) {
-        wasHiddenRef.current = false;
-        if (!isRefreshingRef.current) {
-          void loadRef.current();
-        }
-      }
-      startPoll();
-    };
-
-    const handleVisibilityChange: () => void = (): void => {
-      if (
-        typeof document !== "undefined" &&
-        document.visibilityState === "hidden"
-      ) {
-        wasHiddenRef.current = true;
-        stopPoll();
-        return;
-      }
-      refreshOnReturnFromHidden();
-    };
-
-    const handleWindowFocus: () => void = (): void => {
-      refreshOnReturnFromHidden();
-    };
-
-    if (
-      typeof document !== "undefined" &&
-      document.visibilityState === "hidden"
-    ) {
-      wasHiddenRef.current = true;
-    } else {
-      startPoll();
-    }
-
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", handleVisibilityChange);
-    }
-    if (typeof window !== "undefined") {
-      window.addEventListener("focus", handleWindowFocus);
-    }
-
-    return () => {
-      stopPoll();
-      if (typeof document !== "undefined") {
-        document.removeEventListener(
-          "visibilitychange",
-          handleVisibilityChange,
-        );
-      }
-      if (typeof window !== "undefined") {
-        window.removeEventListener("focus", handleWindowFocus);
-      }
-    };
-  }, [Boolean(execution), activePollIntervalMs]);
+    await loadRef.current();
+  }, activePollIntervalMs);
 
   // What failed, as the button the person pressed names it (#7680).
   const failedAs: (actionTitle: string) => string = (

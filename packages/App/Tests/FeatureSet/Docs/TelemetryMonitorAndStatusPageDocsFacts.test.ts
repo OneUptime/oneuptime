@@ -1628,10 +1628,17 @@ describe("criteria", () => {
       "**Exceptions spike** compares the window with the same hours of the weeks before, not with a fixed number.",
     );
 
-    // The history is the monitor's own query, so its filters are not a superset.
+    /*
+     * The history is the monitor's own query, so its filters are not a
+     * superset, the exceptions it leaves out left out too (#12264).
+     */
     expect(
-      readSource("Common/Server/Utils/Monitor/ExceptionLearnedBaseline.ts"),
-    ).toContain("ExceptionInstanceService.countPerWindow({");
+      oneLine(
+        readSource("Common/Server/Utils/Monitor/ExceptionLearnedBaseline.ts"),
+      ),
+    ).toContain(
+      "await ExceptionMonitorExclusion.countKeptPerWindow({ countQuery: { ...data.countQuery, time: new InBetween(week.start, week.end), }, excluded: data.excluded || NO_EXCLUDED_EXCEPTIONS,",
+    );
     expect(EXCEPTIONS).toContain(
       "History is read with the monitor's own filters",
     );
@@ -2470,14 +2477,29 @@ describe("the Exceptions monitor", () => {
       readSource("Common/Server/Utils/Monitor/ExceptionMonitorMeasures.ts"),
     );
 
-    // Over the check's own window, its end left out (#11334).
+    /*
+     * Over the check's own window, its end left out (#11334): the window's
+     * occurrences per fingerprint, the count's own read (#12264).
+     */
     expect(reader).toContain(
-      "MonitorStepExceptionMonitorUtil.hasEntityFilter(data.config) ? ExceptionMonitorMeasureReader.readOccurrenceFingerprints({ countQuery: data.countQuery, window, })",
+      "MonitorStepExceptionMonitorUtil.hasEntityFilter(data.config) ? getWindowCounts().then(",
     );
     expect(reader).toContain(
-      "const window: InBetween<Date> = TelemetryCheckWindow.ofSeconds( windowSeconds, data.evaluateUntil, );",
+      "windowCounts = ExceptionInstanceService.countByFingerprint({ query: { ...data.countQuery, time: window },",
     );
-    expect(reader).toContain("groupBy: { fingerprint: true },");
+    expect(reader).toContain(
+      "return ExceptionMonitorMeasureReader.toGroupFingerprints( counts, excluded, );",
+    );
+    /*
+     * The window is the check's own (getWindow), which an incident's or
+     * alert's {{exceptions}} reads too (#12583).
+     */
+    expect(reader).toContain(
+      "const window: InBetween<Date> = ExceptionMonitorMeasureReader.getWindow({ config: data.config, evaluateUntil: data.evaluateUntil, });",
+    );
+    expect(reader).toContain(
+      "return TelemetryCheckWindow.ofSeconds( ExceptionMonitorMeasureReader.getWindowSeconds(data.config), data.evaluateUntil, );",
+    );
     expect(reader).toContain(
       "query.fingerprint = new Includes(data.fingerprints);",
     );
@@ -2504,14 +2526,28 @@ describe("the Exceptions monitor", () => {
     expect(MonitorStepExceptionMonitorUtil.fromJSON({}).includeResolved).toBe(
       false,
     );
-    expect(TELEMETRY_JOB).toContain(
-      "const excludeResolved: boolean = !exceptionMonitorConfig.includeResolved;",
+    /*
+     * The check leaves them out of its count in-process, never with a list
+     * sent to ClickHouse (#12264).
+     */
+    const exclusion: string = oneLine(
+      readSource("Common/Server/Utils/Monitor/ExceptionMonitorExclusion.ts"),
+    );
+
+    expect(exclusion).toContain(
+      "const resolved: boolean = !data.config.includeResolved;",
+    );
+    expect(exclusion).toContain(
+      "const archived: boolean = !data.config.includeArchived;",
     );
     expect(TELEMETRY_JOB).toContain(
-      "const excludeArchived: boolean = !exceptionMonitorConfig.includeArchived;",
+      "const excluded: ExcludedExceptions = await ExceptionMonitorExclusion.read({ projectId: data.projectId, config: exceptionMonitorConfig, });",
     );
     expect(TELEMETRY_JOB).toContain(
-      "countQuery.fingerprint = new IncludesNone(excludedFingerprints);",
+      "const exceptionCount: number = ExceptionMonitorExclusion.countKept( windowCounts, excluded, );",
+    );
+    expect(TELEMETRY_JOB).not.toContain(
+      "new IncludesNone(excludedFingerprints)",
     );
 
     for (const title of [
@@ -2650,8 +2686,16 @@ describe("the Profiles monitor's criteria", () => {
       readSource("Common/Server/Services/ProfileAggregationService.ts"),
     );
 
+    /*
+     * The stacks whose frames match, a sample's own or, written without
+     * them, its stack's stored frames (appendFramesMatch, #12234).
+     */
+    expect(query).toContain("SELECT toFloat64(sumIf(value, `;");
     expect(query).toContain(
-      "toFloat64(sumIf(value, arrayExists(x -> positionCaseInsensitiveUTF8(x, ${{ type: TableColumnType.Text, value: request.frameText, }}) > 0, stacktrace))) AS matchedValue, toFloat64(sum(value)) AS windowTotal,",
+      "framesFilter: SQL`arrayExists(x -> positionCaseInsensitiveUTF8(x, ${{ type: TableColumnType.Text, value: request.frameText, }}) > 0, stacktrace)`, });",
+    );
+    expect(query).toContain(
+      "statement.append(SQL`)) AS matchedValue, toFloat64(sum(value)) AS windowTotal,",
     );
     expect(oneLine(PROFILES)).toContain(
       "**Function Share (in %)** is the share of the window's time, from 0 to 100, that ran through the monitor's function: each stack with a frame that matches `functionName` counts once, whatever its depth, so the function's own code and everything it calls are both in it.",
@@ -3960,7 +4004,7 @@ describe("status page branding", () => {
 });
 
 describe("custom domain timings", () => {
-  it("unverified domains are checked every 15 minutes, as the page says", () => {
+  it("unverified domains are checked every 15 minutes in their first hour, as the page says", () => {
     expect(EVERY_FIFTEEN_MINUTE).toBe("*/15 * * * *");
     expect(
       oneLine(
@@ -3971,8 +4015,9 @@ describe("custom domain timings", () => {
     ).toContain(
       '"StatusPageCerts:VerifyCnameWhoseCnameisNotVerified", { schedule: IsDevelopment ? EVERY_FIFTEEN_MINUTE : EVERY_FIFTEEN_MINUTE,',
     );
+    // After the first hour, less often (CustomDomainCheckScheduleDocs, #12687).
     expect(BRANDING).toContain(
-      "OneUptime checks the CNAME record of every unverified domain every 15 minutes",
+      "OneUptime checks the CNAME record of every unverified domain and verifies yours as soon as it is live, whether or not you come back: every 15 minutes for the first hour after the domain is added,",
     );
   });
 

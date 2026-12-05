@@ -1,5 +1,11 @@
-import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
+import {
+  bareIdentifier,
+  SQL,
+  Statement,
+} from "../Utils/AnalyticsDatabase/Statement";
+import { rowsWithAttribute } from "../Utils/AnalyticsDatabase/AttributeKeyPrefilter";
 import TelemetryHistogramBuckets from "../Utils/Telemetry/TelemetryHistogramBuckets";
+import { getAnalyticsDimensionAlias } from "../Utils/Telemetry/AnalyticsDimensionAlias";
 import Timezone from "../../Types/Timezone";
 import { appendAttributeFilters } from "../Utils/AnalyticsDatabase/AttributeFilterStatement";
 import HashedAddressSearch, {
@@ -22,6 +28,10 @@ import {
   getExceptionSpanScopeFingerprints,
 } from "../../Types/Telemetry/ExceptionSpanScope";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import {
+  primaryEntityTypeIs,
+  primaryEntityTypeIsService,
+} from "../Utils/Telemetry/PrimaryEntityTypeCondition";
 import TelemetryReadScopeUtil from "../Utils/Telemetry/TelemetryReadScope";
 import { DbJSONResponse, Results } from "./AnalyticsDatabaseService";
 import logger from "../Utils/Logger";
@@ -421,7 +431,7 @@ export interface ServiceLatencyProfile {
 
 /*
  * Per-service span counts over a whole window - every span, the failed ones
- * (an error status) and the root ones - from the proj_hist_by_minute
+ * (an error status) and the root ones - from the proj_hist_by_minute_v2
  * aggregate projection (getServiceSpanHealth).
  */
 export interface ServiceSpanHealthRequest {
@@ -489,10 +499,10 @@ export class TraceAggregationService {
   private static readonly MAX_FACET_KEY_LENGTH: number = 256;
   /*
    * Read-side retention filter for raw-table queries (rows past their
-   * per-service retention stay in their part until the whole part drops
-   * — ttl_only_drop_parts). Deliberately NOT applied to the
+   * per-service retention stay on disk until the midnight after it —
+   * RetentionTtl). Deliberately NOT applied to the
    * projection-shaped queries (histogram / resource facet counts): the
-   * proj_hist_by_minute aggregate projection does not store
+   * proj_hist_by_minute_v2 aggregate projection does not store
    * retentionDate, so the predicate would silently force a full
    * base-table scan.
    */
@@ -741,12 +751,18 @@ export class TraceAggregationService {
      * Defense in depth: the sample query is sort-key aligned and should
      * return in well under a second, but cap runtime below nginx's 60s
      * proxy_read_timeout regardless.
+     *
+     * No row cap (#12263, stopsAtLimit): ClickHouse checks one against every
+     * row of the window, and refused this sample of a 7-day window holding
+     * more than the tier's 500 million spans though it reads a few granules.
+     * The refusal was caught, so the sidebar showed no facets at all.
      */
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
         tier: "interactive",
         boundScanMemory: true,
+        stopsAtLimit: true,
       }),
     );
 
@@ -852,10 +868,11 @@ export class TraceAggregationService {
    * recent N root spans read 0 — the "top 1000" symptom. This GROUP BY is
    * exact regardless of skew.
    *
-   * It is cheap because it rides the proj_hist_by_minute aggregate projection
-   * (projectId, minute, primaryEntityId, statusCode, isRootSpan -> count): a
-   * 1-month window reads a few thousand pre-aggregated minute rows in
-   * single-digit ms instead of scanning tens of millions of raw spans. Two
+   * It is cheap because it rides the proj_hist_by_minute_v2 aggregate
+   * projection (projectId, minute, primaryEntityId, statusCode, isRootSpan,
+   * isEntrySpan, hasException -> count): a 1-month window reads a few
+   * thousand pre-aggregated minute rows in single-digit ms instead of
+   * scanning tens of millions of raw spans. Two
    * things are required for ClickHouse to actually pick that projection, both
    * load-bearing:
    *   1. The time predicate must be on toStartOfMinute(startTime) — the
@@ -908,8 +925,8 @@ export class TraceAggregationService {
 
     /*
      * Cap runtime below nginx's 60s proxy_read_timeout and explicitly allow
-     * projection use so proj_hist_by_minute is read when eligible (see the
-     * toStartOfMinute note above).
+     * projection use so proj_hist_by_minute_v2 is read when eligible (see
+     * the toStartOfMinute note above).
      */
     statement.append(
       getQuerySettings({
@@ -962,10 +979,10 @@ export class TraceAggregationService {
   /*
    * Exact root-span vs non-root-span counts over the full window, backing the
    * "Span Type" sidebar facet. Like getResourceFacetCounts this rides the
-   * proj_hist_by_minute aggregate projection (isRootSpan is a projection key),
-   * so it reads a few pre-aggregated minute rows in single-digit ms rather than
-   * scanning raw spans — same toStartOfMinute()/optimize_use_projections
-   * requirements apply.
+   * proj_hist_by_minute_v2 aggregate projection (isRootSpan is a projection
+   * key), so it reads a few pre-aggregated minute rows in single-digit ms
+   * rather than scanning raw spans — same
+   * toStartOfMinute()/optimize_use_projections requirements apply.
    *
    * rootOnly and entryOnly are deliberately forced OFF here: a facet must not
    * filter by its own dimension, or the unselected bucket would always read 0
@@ -1051,9 +1068,10 @@ export class TraceAggregationService {
    * Over the same rows as getRootSpanCounts - the same minute-aligned window
    * and filters, rootOnly and entryOnly forced off - so the three choices
    * count one set of spans: entry spans are never fewer than root spans.
-   * isEntrySpan is not a proj_hist_by_minute key, so this one reads the table
-   * (one Bool column - for rows stored before it existed, its DEFAULT
-   * expression over isRootSpan and kind), still bounded by the time limit.
+   * isEntrySpan is a proj_hist_by_minute_v2 key as well, so like
+   * getRootSpanCounts this one reads the projection's pre-aggregated minute
+   * rows (seen in system.query_log on ClickHouse 24.8 and 26.7), still
+   * bounded by the time limit.
    */
   @CaptureSpan()
   public static async getEntrySpanCounts(request: MultiFacetRequest): Promise<{
@@ -1213,7 +1231,7 @@ export class TraceAggregationService {
   private static buildHistogramStatement(request: HistogramRequest): Statement {
     /*
      * Two-stage aggregation. The inner query groups by minute + statusCode,
-     * which exactly matches the proj_hist_by_minute projection. With
+     * both keys of the proj_hist_by_minute_v2 projection. With
      * optimize_use_projections=1 (default in modern ClickHouse), the inner
      * scan reads pre-aggregated rows instead of the 1.8B-row span table —
      * even for multi-week ranges. The outer query then re-buckets the tiny
@@ -1225,8 +1243,9 @@ export class TraceAggregationService {
      * The time window is filtered on toStartOfMinute(startTime) — the
      * projection's key expression — NOT raw startTime. A raw startTime
      * predicate references a column the aggregate projection does not store,
-     * so ClickHouse rejects proj_hist_by_minute and full-scans the base table
-     * (verified: 32M rows / ~220ms vs 1.5K rows / ~6ms with this form). The
+     * so ClickHouse rejects proj_hist_by_minute_v2 and full-scans the base
+     * table (verified: 32M rows / ~220ms vs 1.5K rows / ~6ms with this form,
+     * on the projection before it kept isEntrySpan and hasException). The
      * start edge rounds down to the minute, which is consistent with the
      * minute-bucketed output and only widens the first bucket by the partial
      * boundary minute when the range is not minute-aligned. The end edge
@@ -1353,29 +1372,16 @@ export class TraceAggregationService {
     );
 
     if (isResourceFacet) {
-      statement.append(
-        SQL` AND primaryEntityType = ${{
-          type: TableColumnType.Text,
-          value: resourceServiceType as string,
-        }}`,
-      );
+      // Written so idx_service_type skips the granules of other types (#12641).
+      statement.append(" AND ");
+      statement.append(primaryEntityTypeIs(resourceServiceType!));
     } else if (request.facetKey === "primaryEntityId") {
-      statement.append(
-        SQL` AND (primaryEntityType = '' OR primaryEntityType = ${{
-          type: TableColumnType.Text,
-          value: ServiceType.OpenTelemetry as string,
-        }})`,
-      );
+      statement.append(" AND ");
+      statement.append(primaryEntityTypeIsService());
     } else if (!isTopLevelColumn) {
-      statement.append(
-        SQL` AND has(attributeKeys, ${{
-          type: TableColumnType.Text,
-          value: request.facetKey,
-        }}) AND mapContains(attributes, ${{
-          type: TableColumnType.Text,
-          value: request.facetKey,
-        }})`,
-      );
+      // Its key's granules by the index alone, then its rows (#12510).
+      statement.append(" AND ");
+      statement.append(rowsWithAttribute(request.facetKey));
     }
 
     statement.append(TraceAggregationService.RETENTION_FILTER);
@@ -1810,6 +1816,12 @@ export class TraceAggregationService {
    * Metric → ClickHouse aggregate expression. Values are an allowlist — the
    * expression is interpolated into SQL, so it must never come from user
    * input directly. Durations are converted to milliseconds.
+   *
+   * Each reads its columns by their bare names (statusCode,
+   * durationUnixNano), which read the columns only because no alias of the
+   * statement spells one: a group-by dimension is selected as
+   * dim_<n>_<key> (groupByAlias), never as the column it splits by
+   * (#12543).
    */
   private static readonly METRIC_EXPRESSIONS: Record<
     TraceAnalyticsMetric,
@@ -2438,7 +2450,7 @@ export class TraceAggregationService {
    *   3. GROUP BY must stay a subset of the projection's grouping keys.
    *      Dropping `minute` merges the per-minute aggregate STATES into a
    *      whole-window value (the same subset-group-by getResourceFacetCounts
-   *      does against proj_hist_by_minute).
+   *      does against proj_hist_by_minute_v2).
    *   4. Every predicate must be on a projection column — so NO
    *      RETENTION_FILTER (retentionDate is not stored by this projection)
    *      and no statusCode / name / attribute filters.
@@ -2551,10 +2563,10 @@ export class TraceAggregationService {
   /**
    * Per-service span counts over the whole window - every span, the failed
    * ones (statusCode 2, an error) and the root ones - served by the
-   * proj_hist_by_minute aggregate projection (projectId, minute,
-   * primaryEntityId, statusCode, isRootSpan -> count()): the Traces
-   * product's AI section reads every service's at once, once an hour,
-   * unattended (Utils/Traces/TraceInsight).
+   * proj_hist_by_minute_v2 aggregate projection (projectId, minute,
+   * primaryEntityId, statusCode, isRootSpan, isEntrySpan, hasException ->
+   * count()): the Traces product's AI section reads every service's at
+   * once, once an hour, unattended (Utils/Traces/TraceInsight).
    *
    * The same rules hold as for getServiceLatencyProfile, for the same
    * reason - each one, broken, silently reverts this to a full scan: the
@@ -2682,20 +2694,15 @@ export class TraceAggregationService {
       .slice(0, Math.max(0, limit));
   }
 
+  /*
+   * The alias a dimension is selected and grouped under, a column's as an
+   * attribute's: never the name of a span's column, which the metric (the
+   * error count reads statusCode) and the filters (rootOnly reads
+   * isRootSpan) would read in its place (getAnalyticsDimensionAlias,
+   * #12543).
+   */
   private static groupByAlias(key: string, index: number): string {
-    if (
-      TraceAggregationService.isTopLevelColumn(key) ||
-      TraceAggregationService.RESOURCE_FACET_KEYS.has(key)
-    ) {
-      return key;
-    }
-
-    /*
-     * Attribute keys get a sanitized alias. The dimension index is included
-     * so two distinct keys that sanitize identically (url.host vs url:host)
-     * never collide into one alias (ClickHouse rejects duplicate aliases).
-     */
-    return `attr_${index}_${key.replace(/[^a-zA-Z0-9_]/g, "_")}`;
+    return bareIdentifier(getAnalyticsDimensionAlias(key, index));
   }
 
   /*
@@ -2711,18 +2718,27 @@ export class TraceAggregationService {
     for (const [index, key] of groupByKeys.entries()) {
       TraceAggregationService.validateFacetKey(key);
 
+      const alias: string = TraceAggregationService.groupByAlias(key, index);
+
       if (TraceAggregationService.RESOURCE_FACET_KEYS.has(key)) {
-        statement.append(`, toString(primaryEntityId) AS ${key}`);
+        statement.append(`, toString(primaryEntityId) AS ${alias}`);
       } else if (TraceAggregationService.isTopLevelColumn(key)) {
-        statement.append(`, toString(${key}) AS ${key}`);
+        statement.append(`, toString(${key}) AS ${alias}`);
       } else {
-        const alias: string = TraceAggregationService.groupByAlias(key, index);
+        /*
+         * The key is bound; the alias, letters, digits and _ alone
+         * (getAnalyticsDimensionAlias, checked by bareIdentifier), is
+         * written as it is, as the other dimensions' are. Bound as an
+         * Identifier parameter it was a syntax error on ClickHouse 24.8
+         * (#12724).
+         */
         statement.append(
           SQL`, attributes[${{
             type: TableColumnType.Text,
             value: key,
-          }}] AS ${alias}`,
+          }}]`,
         );
+        statement.append(` AS ${alias}`);
       }
     }
   }
@@ -2750,12 +2766,9 @@ export class TraceAggregationService {
         TraceAggregationService.RESOURCE_FACET_KEYS.get(key);
 
       if (resourceType !== undefined) {
-        statement.append(
-          SQL` AND primaryEntityType = ${{
-            type: TableColumnType.Text,
-            value: resourceType as string,
-          }}`,
-        );
+        // Written so idx_service_type skips the granules of other types (#12641).
+        statement.append(" AND ");
+        statement.append(primaryEntityTypeIs(resourceType));
         continue;
       }
 
@@ -2766,12 +2779,8 @@ export class TraceAggregationService {
          * reuse the primaryEntityId slot, disambiguated by
          * primaryEntityType).
          */
-        statement.append(
-          SQL` AND (primaryEntityType = '' OR primaryEntityType = ${{
-            type: TableColumnType.Text,
-            value: ServiceType.OpenTelemetry as string,
-          }})`,
-        );
+        statement.append(" AND ");
+        statement.append(primaryEntityTypeIsService());
         continue;
       }
 
@@ -2779,15 +2788,9 @@ export class TraceAggregationService {
         continue;
       }
 
-      statement.append(
-        SQL` AND has(attributeKeys, ${{
-          type: TableColumnType.Text,
-          value: key,
-        }}) AND mapContains(attributes, ${{
-          type: TableColumnType.Text,
-          value: key,
-        }})`,
-      );
+      // Its key's granules by the index alone, then its rows (#12510).
+      statement.append(" AND ");
+      statement.append(rowsWithAttribute(key));
     }
   }
 

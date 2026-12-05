@@ -3,6 +3,7 @@ import QueueJobConnections from "../../../Server/Infrastructure/Postgres/QueueJo
 import SchemaMigrationWait from "../../../Server/Infrastructure/Postgres/SchemaMigrationWait";
 import {
   DatabaseConnectionShares,
+  DatabaseQueueJobConnectionTimeoutMs,
   DisableQueueWorkers,
   MaxPostgresConnections,
   PostgresConnectionAcquireTimeoutMs,
@@ -26,9 +27,10 @@ import { DataSource, DataSourceOptions } from "typeorm";
  * the app's pool as soon as it is open (#7920): with the defaults - a
  * process that serves requests and runs the queue workers, a pool of 50 -
  * queue jobs hold at most 28 (the pool less a fifth kept for requests and
- * less probe scheduling's two lanes, #10819), waiting as long as a checkout from the pool
- * does. The database is stubbed; QueueJobConnections.limitsFor's own suite
- * covers the processes that get no cap.
+ * less probe scheduling's two lanes, #10819), each waiting up to 30 seconds
+ * for one (DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS, #12158), not the 5 a
+ * request waits for a checkout from the pool. The database is stubbed;
+ * QueueJobConnections.limitsFor's own suite covers the other processes.
  */
 
 const OPTIONS: DataSourceOptions = {
@@ -74,7 +76,7 @@ describe("PostgresDatabase.connect() and the queue jobs' share of the pool", () 
     jest.restoreAllMocks();
   });
 
-  test("the defaults: queue jobs hold at most 28 of the pool's 50, and wait as long as a checkout does", async () => {
+  test("the defaults: queue jobs hold at most 28 of the pool's 50, and wait 30 seconds for one, not a request's 5", async () => {
     expect(DisableQueueWorkers).toBe(false);
     expect(ReceivesIngressTraffic).toBe(true);
     expect(MaxPostgresConnections).toBe(50);
@@ -88,7 +90,9 @@ describe("PostgresDatabase.connect() and the queue jobs' share of the pool", () 
     expect(limiter!.limits.maxRunning).toBe(
       DatabaseConnectionShares.maxQueueJobConnections,
     );
-    expect(limiter!.limits.maxWaitMs).toBe(PostgresConnectionAcquireTimeoutMs);
+    expect(limiter!.limits.maxWaitMs).toBe(DatabaseQueueJobConnectionTimeoutMs);
+    expect(DatabaseQueueJobConnectionTimeoutMs).toBe(30000);
+    expect(PostgresConnectionAcquireTimeoutMs).toBe(5000);
     expect(DatabaseConnectionShares.connectionsKeptForRequests).toBe(10);
 
     // And says so once, at boot, with the settings that change it.
@@ -97,6 +101,11 @@ describe("PostgresDatabase.connect() and the queue jobs' share of the pool", () 
     );
     expect(logger.info).toHaveBeenCalledWith(
       expect.stringContaining("so requests always have 10"),
+    );
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "a job waits up to 30000\u00A0ms for one (DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS)",
+      ),
     );
     expect(logger.info).toHaveBeenCalledWith(
       expect.stringContaining(

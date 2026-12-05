@@ -1,5 +1,6 @@
 import OnCallDutyPolicyScheduleLayer from "../../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
 import OnCallDutyPolicyScheduleLayerUser from "../../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
+import HolidayService from "../../../../Server/Services/HolidayService";
 import OnCallDutyPolicyEscalationRuleScheduleService from "../../../../Server/Services/OnCallDutyPolicyEscalationRuleScheduleService";
 import OnCallDutyPolicyScheduleLayerService from "../../../../Server/Services/OnCallDutyPolicyScheduleLayerService";
 import OnCallDutyPolicyScheduleLayerUserService from "../../../../Server/Services/OnCallDutyPolicyScheduleLayerUserService";
@@ -22,6 +23,7 @@ import EventInterval from "../../../../Types/Events/EventInterval";
 import Recurring from "../../../../Types/Events/Recurring";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
+import { HolidayDates } from "../../../../Types/OnCallDutyPolicy/HolidayCalendar";
 import { LayerProps } from "../../../../Types/OnCallDutyPolicy/Layer";
 import RestrictionTimes from "../../../../Types/OnCallDutyPolicy/RestrictionTimes";
 import {
@@ -77,6 +79,12 @@ const SAM: string = "0e931600-0000-4000-8000-0000000000b2";
 const KIM: string = "0e931600-0000-4000-8000-0000000000b3";
 const RIA: string = "0e931600-0000-4000-8000-0000000000b4";
 const GONE: string = "0e931600-0000-4000-8000-0000000000b5";
+const HOLIDAYS: string = "0e931600-0000-4000-8000-0000000000c1";
+
+const CHRISTMAS_DAY: HolidayDates = {
+  startsOn: "2026-12-25",
+  endsOn: "2026-12-25",
+};
 
 type Row = Record<string, unknown>;
 
@@ -114,6 +122,8 @@ function layerColumns(
     name: string;
     order: number;
     restriction?: RestrictionTimes | undefined;
+    // The holiday calendar it is off on, if any (#12639).
+    holidayCalendarId?: string | undefined;
   } | null,
 ): Row {
   return {
@@ -128,6 +138,7 @@ function layerColumns(
     layer_restrictionTimes: layer
       ? stored(layer.restriction || noRestriction())
       : null,
+    layer_holidayCalendarId: layer?.holidayCalendarId ?? null,
     layer_updatedAt: layer ? UPDATED_AT : null,
   };
 }
@@ -169,6 +180,7 @@ function scheduleRows(
     layerIds?: [string, string] | undefined;
     weekdays?: Array<string> | undefined;
     weekdaysRestriction?: RestrictionTimes | undefined;
+    weekdaysHolidayCalendarId?: string | undefined;
     backup?: Array<string> | undefined;
     timezone?: string | null | undefined;
   } = {},
@@ -187,6 +199,7 @@ function scheduleRows(
         name: "Weekdays",
         order: 1,
         restriction: options.weekdaysRestriction,
+        holidayCalendarId: options.weekdaysHolidayCalendarId,
       },
       options.weekdays || [ALEX, SAM, KIM],
     ],
@@ -327,6 +340,7 @@ describe("the statement", () => {
       `"layer"."handOffTime"`,
       `"layer"."rotation"`,
       `"layer"."restrictionTimes"`,
+      `"layer"."holidayCalendarId"`,
       `"layer"."updatedAt"`,
       `"layerUser"."projectId"`,
       `"layerUser"."userId"`,
@@ -382,6 +396,21 @@ describe("the rows read", () => {
     );
     expect(weekdays.restrictionTimes).toBeInstanceOf(RestrictionTimes);
     expect(weekdays.restrictionTimes?.toJSON()).toEqual(office.toJSON());
+  });
+
+  test("a layer off on a holiday calendar carries the calendar's id; a layer off on none, none (#12639)", () => {
+    const entry: ScheduleLayersSnapshotEntry = ScheduleLayersSnapshot.fromRows(
+      scheduleRows({ weekdaysHolidayCalendarId: HOLIDAYS }),
+    ).get(SCHEDULE)!;
+
+    expect(
+      entry.layers.map((layer: OnCallDutyPolicyScheduleLayer) => {
+        return [layer.name, layer.holidayCalendarId?.toString() ?? null];
+      }),
+    ).toEqual([
+      ["Weekdays", HOLIDAYS],
+      ["Backup", null],
+    ]);
   });
 
   test("each person in their layer, in turn order, with their user", () => {
@@ -838,6 +867,82 @@ describe("the schedule service reads a schedule's layers in one statement", () =
     ).toEqual([ALEX, SAM, KIM, RIA]);
   });
 
+  test("a layer off on a holiday calendar: the calendar's holidays are read once, and handed to that layer alone (#12639)", async () => {
+    rows[SCHEDULE] = scheduleRows({ weekdaysHolidayCalendarId: HOLIDAYS });
+
+    const holidaysRead: SpyInstance<
+      typeof HolidayService.getHolidaysOfCalendars
+    > = jest
+      .spyOn(HolidayService, "getHolidaysOfCalendars")
+      .mockResolvedValue(
+        new Map<string, Array<HolidayDates>>([[HOLIDAYS, [CHRISTMAS_DAY]]]),
+      );
+
+    const read: ScheduleLayerProps =
+      await OnCallDutyPolicyScheduleService.getScheduleLayerProps({
+        scheduleId: new ObjectID(SCHEDULE),
+      });
+
+    expect(holidaysRead).toHaveBeenCalledTimes(1);
+    expect(
+      holidaysRead.mock.calls[0]![0].map((id: ObjectID) => {
+        return id.toString();
+      }),
+    ).toEqual([HOLIDAYS]);
+    expect(
+      read.layerProps.map((layer: LayerProps) => {
+        return [layer.layerName, layer.holidays];
+      }),
+    ).toEqual([
+      ["Weekdays", [CHRISTMAS_DAY]],
+      ["Backup", undefined],
+    ]);
+    // Still one statement for the layers.
+    expect(database.asked).toEqual([[SCHEDULE]]);
+  });
+
+  test("a layer off on a calendar with no holidays - deleted, or empty - is on every day (#12639)", async () => {
+    rows[SCHEDULE] = scheduleRows({ weekdaysHolidayCalendarId: HOLIDAYS });
+
+    jest
+      .spyOn(HolidayService, "getHolidaysOfCalendars")
+      .mockResolvedValue(new Map<string, Array<HolidayDates>>());
+
+    const read: ScheduleLayerProps =
+      await OnCallDutyPolicyScheduleService.getScheduleLayerProps({
+        scheduleId: new ObjectID(SCHEDULE),
+      });
+
+    expect(read.layerProps[0]!.holidays).toEqual([]);
+  });
+
+  test("no layer off on a calendar: no holidays are read at all (#12639)", async () => {
+    const holidaysRead: SpyInstance<
+      typeof HolidayService.getHolidaysOfCalendars
+    > = jest.spyOn(HolidayService, "getHolidaysOfCalendars");
+
+    await OnCallDutyPolicyScheduleService.getScheduleLayerProps({
+      scheduleId: new ObjectID(SCHEDULE),
+    });
+
+    expect(holidaysRead).not.toHaveBeenCalled();
+  });
+
+  test("holidays that cannot be read: who is on call is worked out as if the layer were off on none, rather than not at all (#12639)", async () => {
+    rows[SCHEDULE] = scheduleRows({ weekdaysHolidayCalendarId: HOLIDAYS });
+
+    jest
+      .spyOn(HolidayService, "getHolidaysOfCalendars")
+      .mockRejectedValue(new Error("database went away"));
+
+    const onCall: CurrentOnCallInSchedule | null =
+      await OnCallDutyPolicyScheduleService.getCurrentOnCallInSchedule(
+        new ObjectID(SCHEDULE),
+      );
+
+    expect(onCall?.userId.toString()).toBe(ALEX);
+  });
+
   test("a schedule with no timezone: the layers have none either, as before", async () => {
     rows[SCHEDULE] = scheduleRows({ timezone: null });
 
@@ -947,6 +1052,9 @@ describe("the schedule service reads a schedule's layers in one statement", () =
     > = jest
       .spyOn(OnCallDutyPolicyEscalationRuleScheduleService, "findBy")
       .mockResolvedValue([] as never);
+    const holidaysRead: SpyInstance<
+      typeof HolidayService.getHolidaysOfCalendars
+    > = jest.spyOn(HolidayService, "getHolidaysOfCalendars");
 
     const resolved: Array<ResolvedShiftSegments> =
       await OnCallDutyPolicyScheduleService.getResolvedShiftSegmentsForSchedules(
@@ -959,6 +1067,8 @@ describe("the schedule service reads a schedule's layers in one statement", () =
 
     expect(database.asked).toEqual([[SCHEDULE, OTHER_SCHEDULE]]);
     expect(attachments).toHaveBeenCalledTimes(1);
+    // No layer is off on a holiday calendar: no holidays read.
+    expect(holidaysRead).not.toHaveBeenCalled();
     expect(
       resolved.map((item: ResolvedShiftSegments) => {
         return [
@@ -990,5 +1100,47 @@ describe("the schedule service reads a schedule's layers in one statement", () =
     // The schedule row is no part of when its shifts last changed.
     expect(resolved[0]!.lastModifiedAt).toEqual(UPDATED_AT);
     expect(resolved[0]!.schedule.shiftConfigVersion).toBe(7);
+  });
+
+  test("the calendar feeds: the holidays of every calendar the schedules' layers are off on, read once for them all (#12639)", async () => {
+    rows[SCHEDULE] = scheduleRows({ weekdaysHolidayCalendarId: HOLIDAYS });
+    rows[OTHER_SCHEDULE] = scheduleRows({
+      scheduleId: OTHER_SCHEDULE,
+      layerIds: [OTHER_LAYER, OTHER_BACKUP],
+      weekdays: [KIM, SAM],
+      weekdaysHolidayCalendarId: HOLIDAYS,
+    });
+
+    jest
+      .spyOn(OnCallDutyPolicyEscalationRuleScheduleService, "findBy")
+      .mockResolvedValue([] as never);
+    const holidaysRead: SpyInstance<
+      typeof HolidayService.getHolidaysOfCalendars
+    > = jest
+      .spyOn(HolidayService, "getHolidaysOfCalendars")
+      .mockResolvedValue(
+        new Map<string, Array<HolidayDates>>([[HOLIDAYS, [CHRISTMAS_DAY]]]),
+      );
+
+    const resolved: Array<ResolvedShiftSegments> =
+      await OnCallDutyPolicyScheduleService.getResolvedShiftSegmentsForSchedules(
+        {
+          scheduleIds: [new ObjectID(SCHEDULE), new ObjectID(OTHER_SCHEDULE)],
+          windowStart: new Date(),
+          windowEnd: new Date(Date.now() + 60 * 60 * 1000),
+        },
+      );
+
+    expect(holidaysRead).toHaveBeenCalledTimes(1);
+    expect(
+      resolved.map((item: ResolvedShiftSegments) => {
+        return item.layerProps.map((layer: LayerProps) => {
+          return layer.holidays;
+        });
+      }),
+    ).toEqual([
+      [[CHRISTMAS_DAY], undefined],
+      [[CHRISTMAS_DAY], undefined],
+    ]);
   });
 });

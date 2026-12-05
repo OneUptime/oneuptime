@@ -14,7 +14,7 @@ Um monitor de API chama um endpoint HTTP conforme um agendamento, com o método,
 
 ## Como funciona
 
-A cada verificação, uma sonda envia a requisição, segue os redirecionamentos e registra o código de status, o tempo de resposta, os cabeçalhos e o corpo. Uma requisição que falha, excede o tempo limite, responde com um status `4xx` ou `5xx` ou demora mais de 10 segundos é tentada de novo, até o número de novas tentativas que você permitir. Depois, o OneUptime passa o resultado pelos critérios do monitor.
+A cada verificação, uma sonda envia a requisição, segue os redirecionamentos e registra o código de status, o tempo de resposta, os cabeçalhos e o corpo. Uma requisição que falha, excede o tempo limite, responde com um status `4xx` ou `5xx` ou demora mais de 10 segundos é tentada de novo, até o número de novas tentativas que você permitir. Isso não acontece se os critérios do monitor aceitam essa resposta como ela é. Depois, o OneUptime passa o resultado pelos critérios do monitor.
 
 ```mermaid title="Uma verificação de uma API"
 sequenceDiagram
@@ -98,7 +98,7 @@ Use `{{random}}` da mesma forma: `https://api.example.com/health?nocache={{rando
 
 ### Tipo de requisição de API
 
-O método HTTP a enviar. **GET** é o padrão; os outros são **POST**, **PUT**, **PATCH**, **DELETE** e **HEAD**. Se uma requisição **HEAD** recebe um status `4xx` ou `5xx`, a sonda a repete como `GET`.
+O método HTTP a enviar. **GET** é o padrão; os outros são **POST**, **PUT**, **PATCH**, **DELETE** e **HEAD**. Se uma requisição **HEAD** recebe um status `4xx` ou `5xx`, a sonda a repete como `GET`. Depois que um servidor responde a `HEAD` com `405` ou `501`, esse monitor envia `GET` direto durante a hora seguinte.
 
 ### Mais campos
 
@@ -150,9 +150,9 @@ O certificado de cliente só é apresentado enquanto a requisição permanece na
 
 #### Novas tentativas e tempos limite
 
-**Tentativas em caso de falha** conta as novas tentativas _depois_ da primeira, então `0` executa a verificação uma vez e `2` até três vezes. Em branco, usa o padrão da sonda: 3, a menos que `PROBE_MONITOR_RETRY_LIMIT` da sonda diga outra coisa. A sonda espera um segundo entre as tentativas, e cada tentativa recebe o **Tempo Limite da Requisição (segundos)** inteiro.
+**Tentativas em caso de falha** conta as novas tentativas _depois_ da primeira, então `0` executa a verificação uma vez e `2` até três vezes. Em branco, usa o padrão da sonda: 3, a menos que `PROBE_MONITOR_RETRY_LIMIT` da sonda diga outra coisa. A sonda espera um segundo entre as tentativas. Uma verificação precisa caber em 90% do intervalo de monitoramento: cada tentativa recebe o **Tempo Limite da Requisição (segundos)** inteiro, ou o tempo que sobra quando é menor, e uma tentativa que falhou só é repetida quando sobra tempo para outra tão longa. Um monitor verificado a cada minuto, com o padrão de 60 segundos, recebe uma única tentativa de 54 segundos quando nada responde.
 
-Estas falhas são repetidas: erros de conexão, tempos limite excedidos, respostas `4xx` e `5xx` e respostas mais lentas que 10 segundos. Estas não, porque tentar de novo não muda nada: uma URL inválida ou bloqueada, mais de 10 redirecionamentos e uma resposta maior que 512 KiB.
+Estas falhas são repetidas: erros de conexão, tempos limite excedidos, respostas `4xx` e `5xx` e respostas mais lentas que 10 segundos. Estas não, porque tentar de novo não muda nada: uma URL inválida ou bloqueada, mais de 10 redirecionamentos e uma resposta maior que 512 KiB. Nem um status `4xx` ou `5xx` que seus critérios contam como online, como o `401` de uma página atrás de um login ou o `404` de um endereço que deve continuar inexistente. Uma resposta mais lenta que 10 segundos só é repetida quando um critério lê o tempo de resposta.
 
 ## Critérios de monitoramento
 

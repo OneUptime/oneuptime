@@ -51,6 +51,8 @@ import { Gray500, Red500 } from "../../../Types/BrandColors";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import ModelListCache from "../../../UI/Utils/ModelListCache";
+import MonitorListTelemetryUtil from "../../../Utils/Monitor/MonitorListTelemetryUtil";
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "0193c0de-5555-4aaa-8bbb-000000000101",
@@ -304,6 +306,12 @@ describe("MonitorStatusSummaryTiles pure rules (#11993)", () => {
 describe("MonitorStatusSummaryCards component (#11993)", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    // The project's statuses are read through the cache (#12436).
+    ModelListCache.invalidate();
+  });
+
+  afterEach(() => {
+    ModelListCache.invalidate();
   });
 
   test("renders clickable Operational / Degraded / Offline / Paused tiles with counts and fires onTileClick", async () => {
@@ -318,12 +326,40 @@ describe("MonitorStatusSummaryCards component (#11993)", () => {
       limit: 100,
     } as never);
 
-    jest
-      .spyOn(ModelAPI, "count")
-      .mockResolvedValueOnce(14)
-      .mockResolvedValueOnce(2)
-      .mockResolvedValueOnce(1)
-      .mockResolvedValueOnce(3);
+    // The four tiles' monitors, in one grouped count (#12436).
+    jest.spyOn(ModelAPI, "countByGroup").mockResolvedValue({
+      groups: [
+        {
+          values: {
+            currentMonitorStatusId: OP_STATUS_ID,
+            disableActiveMonitoring: false,
+          },
+          count: 14,
+        },
+        {
+          values: {
+            currentMonitorStatusId: OP_STATUS_ID,
+            disableActiveMonitoring: true,
+          },
+          count: 3,
+        },
+        {
+          values: {
+            currentMonitorStatusId: DEG_STATUS_ID,
+            disableActiveMonitoring: false,
+          },
+          count: 2,
+        },
+        {
+          values: {
+            currentMonitorStatusId: OFF_STATUS_ID,
+            disableActiveMonitoring: false,
+          },
+          count: 1,
+        },
+      ],
+      hasMore: false,
+    });
 
     const onTileClick: Mock<
       (tile: MonitorStatusSummaryTile, buckets: MonitorStatusBuckets) => void
@@ -388,7 +424,9 @@ describe("MonitorStatusSummaryCards component (#11993)", () => {
       skip: 0,
       limit: 100,
     } as never);
-    jest.spyOn(ModelAPI, "count").mockResolvedValue(0);
+    jest
+      .spyOn(ModelAPI, "countByGroup")
+      .mockResolvedValue({ groups: [], hasMore: false });
 
     render(
       <MonitorStatusSummaryCards
@@ -400,7 +438,7 @@ describe("MonitorStatusSummaryCards component (#11993)", () => {
     );
 
     await waitFor(() => {
-      expect(ModelAPI.count).toHaveBeenCalledTimes(4);
+      expect(ModelAPI.countByGroup).toHaveBeenCalledTimes(1);
     });
 
     expect(
@@ -409,13 +447,8 @@ describe("MonitorStatusSummaryCards component (#11993)", () => {
   });
 });
 
-describe("MonitorListTelemetry extraction (#11993)", () => {
-  test("extracts latest checked time and response time from enabled MonitorProbe rows", () => {
-    const monitor: Monitor = Object.assign(new Monitor(), {
-      _id: "33333333-3333-4333-8333-000000000001",
-      monitorType: MonitorType.API,
-    });
-
+describe("MonitorListTelemetry extraction (#11993, #12427)", () => {
+  test("works a probe-based monitor's values out from its enabled MonitorProbe rows (on the server since #12427)", () => {
     const older: Date = new Date("2026-10-01T10:00:00.000Z");
     const newer: Date = new Date("2026-10-01T10:05:00.000Z");
 
@@ -452,14 +485,51 @@ describe("MonitorListTelemetry extraction (#11993)", () => {
       } as unknown as MonitorStepProbeResponse,
     });
 
-    const telemetry: MonitorRowTelemetry = extractMonitorRowTelemetry(monitor, [
-      probeA,
-      probeB,
-      disabledProbe,
-    ]);
+    const telemetry: MonitorRowTelemetry =
+      MonitorListTelemetryUtil.getProbeTelemetry([
+        probeA,
+        probeB,
+        disabledProbe,
+      ]);
 
     expect(telemetry.lastCheckedAt?.toISOString()).toBe(newer.toISOString());
     expect(telemetry.responseTimeInMs).toBe(42);
+  });
+
+  test("a probe-based monitor shows the values the server worked out for it, and dashes when it has none", () => {
+    const checkedAt: Date = new Date("2026-10-01T10:05:00.000Z");
+
+    for (const monitorType of [
+      MonitorType.API,
+      MonitorType.Website,
+      MonitorType.Ping,
+      MonitorType.SyntheticMonitor,
+    ]) {
+      const monitor: Monitor = Object.assign(new Monitor(), {
+        _id: "33333333-3333-4333-8333-000000000001",
+        monitorType: monitorType,
+      });
+
+      expect(
+        extractMonitorRowTelemetry(monitor, {
+          lastCheckedAt: checkedAt,
+          responseTimeInMs: 42,
+        }),
+      ).toEqual({ lastCheckedAt: checkedAt, responseTimeInMs: 42 });
+
+      expect(extractMonitorRowTelemetry(monitor)).toEqual({
+        lastCheckedAt: null,
+        responseTimeInMs: null,
+      });
+    }
+
+    // Values handed in for a monitor that is not probe-based are not its own.
+    expect(
+      extractMonitorRowTelemetry(
+        Object.assign(new Monitor(), { monitorType: MonitorType.Manual }),
+        { lastCheckedAt: checkedAt, responseTimeInMs: 42 },
+      ),
+    ).toEqual({ lastCheckedAt: null, responseTimeInMs: null });
   });
 
   test("extracts check timestamps for Server, IncomingRequest, IncomingEmail, Telemetry, and returns empty for Manual", () => {

@@ -18,7 +18,7 @@ import BadDataException from "../../Types/Exception/BadDataException";
 import Exception from "../../Types/Exception/Exception";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
-import { PermissionHelper } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import { ExternalMcpServerConnectionCheck } from "../../Types/AI/ExternalMcpServer/ExternalMcpServerConnectionCheck";
 
 /*

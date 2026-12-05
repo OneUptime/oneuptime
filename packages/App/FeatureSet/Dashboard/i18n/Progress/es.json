@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 71263,
-    "untranslated": 2318
+    "keys": 68861,
+    "untranslated": 2090
   },
   "sameAsEnglish": [
     "\"/health\"",
@@ -407,7 +407,6 @@
     "Pull request {{label}}",
     "Pull requests",
     "Push",
-    "Push: ",
     "Qtree",
     "RTT",
     "RX",
@@ -438,7 +437,6 @@
     "SHA-512",
     "SHA256",
     "SLO {{name}}",
-    "SMS: ",
     "SNMP:",
     "SQL Server",
     "SSH",
@@ -451,6 +449,7 @@
     "Seccomp (Restricted)",
     "Selector",
     "Senegal",
+    "Sensor",
     "Serbia",
     "Series",
     "Serverless",
@@ -476,7 +475,6 @@
     "TTL",
     "TX",
     "Tebibytes",
-    "Telegram: ",
     "Tenant",
     "Tenant: {{tenant}}",
     "Tennessee",
@@ -542,7 +540,6 @@
     "Web, iOS, Android, React Native",
     "Webhook",
     "Webhooks",
-    "WhatsApp: ",
     "Widgets",
     "Wisconsin",
     "Workers",
@@ -553,7 +550,6 @@
     "[\".customer-name\", \"#invoice-total\"]",
     "[\"ResizeObserver loop\", \"third-party-tag\\\\.js\"]",
     "[\"iframe.payment\", \".id-document\"]",
-    "[\"systemctl restart *\", \"kubectl rollout restart *\"]",
     "^PostgreSQL",
     "`new PubSub({ enableOpenTelemetryTracing: true })`.",
     "`pubsub.ClientConfig{EnableOpenTelemetryTracing: true}`.",

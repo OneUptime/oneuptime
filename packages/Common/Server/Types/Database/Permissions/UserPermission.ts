@@ -3,10 +3,8 @@ import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/Datab
 import UserModel from "../../../../Models/DatabaseModels/User";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 
 export default class UserPermissions {
-  @CaptureSpan()
   public static async addUserScopeToQuery<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,

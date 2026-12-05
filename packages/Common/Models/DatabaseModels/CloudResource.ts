@@ -116,6 +116,29 @@ import {
   ["providerResourceId"],
   UNSYNCHRONIZED_INDEX,
 )
+/*
+ * A cloud resource found by its identifier, and a new one's name checked,
+ * whatever their case (#12490): CloudResourceService reads "projectId" = $1
+ * AND LOWER(<column>) = $2 AND "deletedAt" IS NULL (QueryHelper.
+ * findWithSameText) at metric ingest's first contact with a resource, for an
+ * environment OpenTelemetry names, for a new resource's first free name, and
+ * in the create's checks of both columns. The real definitions are b-tree
+ * indexes on ("projectId", LOWER(<column>)) WHERE "deletedAt" IS NULL, built
+ * online by migration 1809188740000-AddCloudResourceLowerIdentifierAndNameIndexes,
+ * so each lookup is one index probe rather than a read of every resource of
+ * the project. Declared here by name with synchronize: false, as the index
+ * above is.
+ */
+@Index(
+  "IDX_CLOUD_RESOURCE_PROJECT_LOWER_RESOURCE_IDENTIFIER",
+  ["projectId", "resourceIdentifier"],
+  UNSYNCHRONIZED_INDEX,
+)
+@Index(
+  "IDX_CLOUD_RESOURCE_PROJECT_LOWER_NAME",
+  ["projectId", "name"],
+  UNSYNCHRONIZED_INDEX,
+)
 @TableMetadata({
   tableName: "CloudResource",
   singularName: "Cloud Resource",
@@ -191,7 +214,6 @@ export default class CloudResource extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -1083,6 +1105,7 @@ export default class CloudResource extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     title: "OTel Collector Status",
@@ -1138,6 +1161,7 @@ export default class CloudResource extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -1333,8 +1357,7 @@ export default class CloudResource extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -1474,8 +1497,7 @@ export default class CloudResource extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "archivedByUserId" })

@@ -154,8 +154,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "設定はすでに、マシンの IP アドレス、MAC アドレス、アーキテクチャ、マシン ID、OS の説明と OS のバージョンを、**インベントリ** のそのマシンの項目に入れています。CMDB のエクスポートが読むのはこの項目です。シリアル番号、メーカー、モデル、ファームウェア (BIOS / UEFI) のバージョンは事情が異なり、**どのリソース検出器もこれらを取得できません**。これらは WMI を通じてマシンのファームウェアから取得します。",
   "Run this from an elevated PowerShell prompt on the machine — it queries WMI and prints the exact YAML for *this* machine:":
     "マシン上で、管理者として実行した PowerShell プロンプトからこれを実行します。WMI を照会し、*このマシン* 用の正確な YAML を出力します:",
-  "It prints one processor entry, already indented. Add it inside the `processors:` block your `config.yaml` already has — alongside `resourcedetection:`, `resource:` and `batch:`, not as a second `processors:` key — then name it in the metrics pipeline:":
-    "インデント済みのプロセッサーのエントリが 1 つ出力されます。`config.yaml` にすでにある `processors:` ブロックの中に、`resourcedetection:`、`resource:`、`batch:` と並べて追加し (2 つ目の `processors:` キーにはしないでください)、メトリクスパイプラインで指定します:",
+  "It prints one processor entry, already indented. Add it inside the `processors:` block your `config.yaml` already has — alongside `memory_limiter:`, `resourcedetection:`, `resourcedetection/cloud:`, `resource:` and `batch:`, not as a second `processors:` key — then name it in the metrics pipeline:":
+    "インデント済みのプロセッサーのエントリが 1 つ出力されます。`config.yaml` にすでにある `processors:` ブロックの中に、`memory_limiter:`、`resourcedetection:`、`resourcedetection/cloud:`、`resource:`、`batch:` と並べて追加し (2 つ目の `processors:` キーにはしないでください)、メトリクスパイプラインで指定します:",
   "Use `Get-CimInstance`, not the deprecated `Get-WmiObject` — it is absent from PowerShell 7 and later. Values are emitted in single quotes with any embedded quote doubled, so a serial or model containing punctuation stays valid YAML. A field the firmware leaves empty prints as `''`; drop that attribute rather than shipping a blank one.":
     "非推奨の `Get-WmiObject` ではなく `Get-CimInstance` を使ってください。前者は PowerShell 7 以降にはありません。値はシングルクォートで囲まれ、内部の引用符は二重にして出力されるので、記号を含むシリアル番号やモデルでも有効な YAML のままです。ファームウェアが空のままにしている項目は `''` と出力されます。空の属性を送らず、その属性を削除してください。",
   "Within a few minutes the machine's **Inventory** item shows `host.serial_number`, `device.manufacturer`, `device.model.name` and `device.firmware.version` under **Details**, alongside the IP and MAC addresses and machine id the detector already supplies. Run this again after a motherboard swap or a BIOS update — the values are stamped, not detected, so they do not update themselves.":
@@ -182,13 +182,13 @@ const TRANSLATION: SetupGuideTranslation = {
     "クラスターが違いますか？ `kubectl config use-context <context-name>` で切り替えます。",
   "Replace `my-cluster` with a name for this cluster, such as `prod-us-east-1`. It is how the cluster appears in OneUptime, so keep it stable: a new name registers a new cluster.":
     "`my-cluster` をこのクラスターの名前 (例: `prod-us-east-1`) に置き換えます。OneUptime ではこの名前でクラスターが表示されるので、変えないでください。新しい名前は新しいクラスターとして登録されます。",
-  "`--set aiAgent.enabled=true` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.":
-    "`--set aiAgent.enabled=true` は、chart の既定どおり **AI 調査** をオンにします。OneUptime AI は Kubernetes AI エージェントを通じて、読み取り専用の kubectl でこのクラスターのインシデントやアラートを調査します。",
+  "`--set aiAgent.enabled=true` turns **AI investigations** on: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent, which the chart leaves off without it.":
+    "`--set aiAgent.enabled=true` は **AI 調査** をオンにします。OneUptime AI は Kubernetes AI エージェントを通じて、読み取り専用の kubectl でこのクラスターのインシデントやアラートを調査します。chart は、この設定がなければこのエージェントをオフのままにします。",
   "You should see:": "次のように表示されます:",
-  "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
-    "コレクターと Kubernetes AI エージェント、さらに各ノードに `-logs` と `-ebpf` の Pod が 1 つずつ。これらが `Running` になると、クラスターは **Kubernetes** セクションに自動で表示されます。通常は 1、2 分です。",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**Kubernetes AI エージェント (既定でオン、読み取り専用)。** `kubernetes-agent-ai-agent` Pod は、同じ取り込みキーを使い、読み取り専用の kubectl (`get`、`describe`、`logs`、`events`、`top`) で OneUptime AI がこのクラスターのインシデントやアラートを調査できるようにします。後で書き込み権限を与えない限り、何も変更できません。確認するには、クラスターを開いて **AI → エージェント** に移動します。不要ですか？ `--set aiAgent.enabled=true` の代わりに `--set aiAgent.enabled=false` を付けてインストールしてください。",
+  "The collector and the Kubernetes AI agent, plus one `-logs` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
+    "コレクターと Kubernetes AI エージェント、さらに各ノードに `-logs` の Pod が 1 つずつ。これらが `Running` になると、クラスターは **Kubernetes** セクションに自動で表示されます。通常は 1、2 分です。",
+  "**Kubernetes AI agent (read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**Kubernetes AI エージェント (読み取り専用)。** `kubernetes-agent-ai-agent` Pod は、同じ取り込みキーを使い、読み取り専用の kubectl (`get`、`describe`、`logs`、`events`、`top`) で OneUptime AI がこのクラスターのインシデントやアラートを調査できるようにします。後で書き込み権限を与えない限り、何も変更できません。確認するには、クラスターを開いて **AI → エージェント** に移動します。不要ですか？ `--set aiAgent.enabled=true` の代わりに `--set aiAgent.enabled=false` を付けてインストールしてください。",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "名前空間のルールで、エージェントが各名前空間から何を収集するかが決まります。`default`、`production`、`staging` からだけ Pod のログと eBPF データを収集するには:",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":
@@ -207,8 +207,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**重要な行だけを送る。** クラスターから出る前に、一定の重大度未満の Pod のログ行を破棄します:",
   'Accepts `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` and `FATAL`: `WARN` keeps warnings, errors and fatal lines. The severity is read from the log line itself (`[ERROR]`, `level=warn`, `"level":"info"`). Kubernetes events are never dropped by this.':
     '`TRACE`、`DEBUG`、`INFO`、`WARN`、`ERROR`、`FATAL` を受け付けます。`WARN` は警告、エラー、致命的な行を残します。重大度はログ行そのもの (`[ERROR]`、`level=warn`、`"level":"info"`) から読み取ります。Kubernetes のイベントがこれで破棄されることはありません。',
-  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet and cAdvisor metrics, it just stops reading pod logs:":
-    "**Pod のログをオフにする。** メトリクスには影響しません。ノードコレクターは kubelet と cAdvisor のメトリクスのために動き続け、Pod のログを読むのをやめるだけです:",
+  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet metrics, it just stops reading pod logs:":
+    "**Pod のログをオフにする。** メトリクスには影響しません。ノードコレクターは kubelet のメトリクスのために動き続け、Pod のログを読むのをやめるだけです:",
   "**Change how logs are read.** The preset picks this for you; an explicit `logs.mode` always wins over it:":
     "**ログの読み方を変える。** プリセットが自動で選びますが、明示した `logs.mode` が常に優先されます:",
   "- `logs.mode=daemonset` — reads `/var/log/pods` on every node through hostPath (lowest overhead; needs hostPath).":
@@ -225,24 +225,22 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **etcd** は、前述のとおり kubeadm の `--listen-metrics-urls` (ポート 2381。ノードのアドレスを追加するまで `127.0.0.1` にバインド) で平文 HTTP のメトリクスを提供します。または、要求されるクライアント証明書を使って HTTPS のクライアントポート 2379 を収集します。`ca.crt`、`tls.crt`、`tls.key` を `oneuptime-agent` の Secret に入れ、`controlPlane.etcd.clientCertSecret` にその名前を指定してください。",
   "Only for self-managed clusters: managed services (EKS, GKE, AKS) do not expose their control plane metrics.":
     "自己管理クラスターのみ: マネージドサービス (EKS、GKE、AKS) はコントロールプレーンのメトリクスを公開しません。",
-  "Cost monitoring is on by default: the agent bundles the open-source OpenCost engine (plus the small Prometheus it needs), prices your nodes and volumes from your cloud provider's public list prices — no credentials required — and sends what each namespace and workload costs. The first data appears on the cluster's overview and Costs page after the first full hour.":
-    "コストの監視は既定でオンです。エージェントにはオープンソースの OpenCost エンジン (と、それが必要とする小さな Prometheus) が含まれ、クラウドプロバイダーの公開価格表をもとにノードとボリュームに価格を付け (認証情報は不要です)、各名前空間とワークロードのコストを送信します。最初の 1 時間が経過した後、クラスターの概要ページと「コスト」ページに最初のデータが表示されます。",
-  "On an agent installed before it was on by default, upgrade it:":
-    "既定でオンになる前にインストールしたエージェントでは、次のようにアップグレードします:",
-  "- **Turn it off:** add `--set cost.enabled=false` to the same upgrade.":
-    "- **オフにするには:** 同じアップグレードに `--set cost.enabled=false` を追加します。",
+  "Cost monitoring is off by default. Turn it on with one upgrade:":
+    "コストの監視は既定でオフです。1 回のアップグレードでオンにします:",
+  "That alone is a complete install: the chart bundles the open-source OpenCost engine (plus the small Prometheus it needs) and prices your nodes and volumes from your cloud provider's public list prices — no credentials required. It adds three small pods; the first data appears after the first full hour.":
+    "これだけで完全なインストールです。chart にはオープンソースの OpenCost エンジン (と、それが必要とする小さな Prometheus) が含まれ、クラウドプロバイダーの公開価格表をもとにノードとボリュームに価格を付けます。認証情報は不要です。小さな Pod が 3 つ追加され、最初の 1 時間が経過した後に最初のデータが表示されます。",
   "- **Already running Kubecost or OpenCost?** The agent finds it and reads it instead of the bundled engine, and the cluster's overview says so: add `--set cost.engine.url=auto` to stop bundling a second one.":
     "- **すでに Kubecost や OpenCost を使っていますか？** エージェントがそれを見つけて同梱のエンジンの代わりに読み取り、クラスターの概要ページにもそう表示されます。2 つ目のエンジンを同梱しないようにするには、`--set cost.engine.url=auto` を追加します。",
   "- **On-prem or bare metal?** Set a rate card with `--set cost.opencost.customPricing.enabled=true` (USD per resource-hour — see the chart's `values.yaml`).":
     "- **オンプレミスやベアメタルですか？** `--set cost.opencost.customPricing.enabled=true` で料金表を設定します (リソース時間あたりの USD。chart の `values.yaml` を参照)。",
   "Full guide: [Kubernetes Cost Observability](/docs/telemetry/kubernetes-cost).":
     "詳しいガイド: [Kubernetes のコストオブザーバビリティ](/docs/telemetry/kubernetes-cost)。",
-  "The agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
-    "エージェントは各ノードで [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) を実行します。Go、.NET、Java、Node.js、Python、Ruby、Rust のサービスの HTTP/HTTPS、gRPC、SQL/Redis のトラフィックを、SDK もサイドカーもなしで捕捉し、トレース、リクエスト (RED) メトリクス、サービスグラフのデータをコレクター経由で送信します。",
+  "With eBPF on, the agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
+    "eBPF をオンにすると、エージェントは各ノードで [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) を実行します。Go、.NET、Java、Node.js、Python、Ruby、Rust のサービスの HTTP/HTTPS、gRPC、SQL/Redis のトラフィックを、SDK もサイドカーもなしで捕捉し、トレース、リクエスト (RED) メトリクス、サービスグラフのデータをコレクター経由で送信します。",
   "**Requirements:** Linux kernel **5.8+** with BTF (the default on Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL 9+). The eBPF pods run **privileged**, which they need to load eBPF programs.":
     "**要件:** BTF 付きの Linux カーネル **5.8+** (Debian 11+、Ubuntu 20.10+、Fedora 34+、RHEL 9+ では既定)。eBPF の Pod は eBPF プログラムを読み込むために **特権** で動作します。",
-  "**Turn it off** if your nodes run an older kernel, if privileged pods are not allowed, or if your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
-    "ノードのカーネルが古い場合、特権 Pod が許可されていない場合、またはサービスがすでに OpenTelemetry SDK でトレースを送っていて重複を避けたい場合は、**オフにします**:",
+  "**Turn it on** unless your nodes run an older kernel, privileged pods are not allowed, or your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
+    "ノードのカーネルが古い場合、特権 Pod が許可されていない場合、またはサービスがすでに OpenTelemetry SDK でトレースを送っていて重複を避けたい場合を除き、**オンにします**:",
   "**Choose the signals.** Each family is switched with `--set ebpf.features.<name>=false` (or `=true`):":
     "**シグナルを選ぶ。** 各ファミリーは `--set ebpf.features.<name>=false` (または `=true`) で切り替えます:",
   "| `ebpf.features.*` | Default | What it adds |":
@@ -282,14 +280,14 @@ const TRANSLATION: SetupGuideTranslation = {
     "| **Kubernetes のイベント** | 警告、エラー、スケジューリングのイベント |",
   "| **Pod logs** | stdout/stderr of every container, read from each node |":
     "| **Pod のログ** | 各ノードで読み取る、すべてのコンテナーの stdout/stderr |",
-  "| **Application traces** *(eBPF)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
-    "| **アプリケーショントレース** *(eBPF)* | すべての Pod からの HTTP、gRPC、SQL/Redis のスパン。SDK もコード変更も不要 |",
-  "| **Request metrics and service graph** *(eBPF)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
-    "| **リクエストのメトリクスとサービスグラフ** *(eBPF)* | サービスごとのリクエスト率、エラー、レイテンシーと、サービスマップ用の呼び出し元 → 呼び出し先のエッジ |",
-  "| **Network flows** *(eBPF)* | Pod-to-pod TCP/UDP byte and packet counters |":
-    "| **ネットワークフロー** *(eBPF)* | Pod 間の TCP/UDP のバイト数とパケット数のカウンター |",
-  "| **Workload costs** *(on by default)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
-    "| **ワークロードのコスト** *(既定でオン)* | 名前空間、ワークロード、Pod ごとの支出と、アイドル容量および効率。アラートを設定できるメトリクスとしても提供 |",
+  "| **Application traces** *(opt-in, `ebpf.enabled=true`)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
+    "| **アプリケーショントレース** *(オプトイン、`ebpf.enabled=true`)* | すべての Pod からの HTTP、gRPC、SQL/Redis のスパン。SDK もコード変更も不要 |",
+  "| **Request metrics and service graph** *(opt-in, `ebpf.enabled=true`)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
+    "| **リクエストのメトリクスとサービスグラフ** *(オプトイン、`ebpf.enabled=true`)* | サービスごとのリクエスト率、エラー、レイテンシーと、サービスマップ用の呼び出し元 → 呼び出し先のエッジ |",
+  "| **Network flows** *(opt-in, `ebpf.enabled=true`)* | Pod-to-pod TCP/UDP byte and packet counters |":
+    "| **ネットワークフロー** *(オプトイン、`ebpf.enabled=true`)* | Pod 間の TCP/UDP のバイト数とパケット数のカウンター |",
+  "| **Workload costs** *(opt-in, `cost.enabled=true`)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
+    "| **ワークロードのコスト** *(オプトイン、`cost.enabled=true`)* | 名前空間、ワークロード、Pod ごとの支出と、アイドル容量および効率。アラートを設定できるメトリクスとしても提供 |",
   "Your cluster blocks `hostPath` volumes or privileged pods. That is normal on **GKE Autopilot** and **EKS Fargate** — pick that platform at the top of this guide and follow its steps. On **OpenShift** the install succeeds instead, but the agent's node pods never start: pick **Red Hat OpenShift**.":
     "クラスターが `hostPath` ボリュームか特権 Pod をブロックしています。**GKE Autopilot** と **EKS Fargate** ではこれが普通です。このガイドの上部でそのプラットフォームを選び、手順に従ってください。一方 **OpenShift** ではインストール自体は成功しますが、エージェントのノード Pod が起動しません。**Red Hat OpenShift** を選んでください。",
   "On any other cluster with a restrictive Pod Security policy, remove the failed release:":

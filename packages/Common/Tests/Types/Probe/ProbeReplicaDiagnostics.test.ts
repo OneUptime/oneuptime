@@ -10,8 +10,10 @@ import {
   ProbeReplicaEvaluation,
   ProbeReplicaIssueKind,
   evaluateProbeReplicaDiagnostics,
+  getProbeConfigEnvPrefix,
   isInvertedMonitorBatching,
   parseProbeReplicaDiagnostics,
+  readProbeConfigEnvPrefix,
 } from "../../../Types/Probe/ProbeReplicaDiagnostics";
 
 function makeHealthyReplica(
@@ -150,6 +152,118 @@ describe("parseProbeReplicaDiagnostics", () => {
     expect(parsed!.playwrightReady).toBe(false);
     expect(parsed!.devShmFreeBytes).toBeNull();
   });
+
+  /*
+   * Whose settings in config.env a Docker Compose probe is set by (#11880):
+   * OneUptime Health's fix names that probe's own setting by it, so only a
+   * GLOBAL_PROBE_n prefix is kept, and nothing is kept for anything else.
+   */
+  test.each([
+    ["probe-1's", "GLOBAL_PROBE_1", "GLOBAL_PROBE_1"],
+    ["probe-2's", "GLOBAL_PROBE_2", "GLOBAL_PROBE_2"],
+    ["a third probe's", "GLOBAL_PROBE_12", "GLOBAL_PROBE_12"],
+    ["one with spaces around it", "  GLOBAL_PROBE_2 ", "GLOBAL_PROBE_2"],
+  ])(
+    "keeps %s settings prefix",
+    (_what: string, reported: string, kept: string) => {
+      expect(
+        parseProbeReplicaDiagnostics(
+          { instanceId: "replica-1", configEnvPrefix: reported },
+          NOW,
+        )!.configEnvPrefix,
+      ).toBe(kept);
+      expect(readProbeConfigEnvPrefix(reported)).toBe(kept);
+    },
+  );
+
+  test.each([
+    ["nothing", undefined],
+    ["null", null],
+    ["a number", 2],
+    ["an empty string", ""],
+    [
+      "a setting, not its prefix",
+      "GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY",
+    ],
+    ["lower case", "global_probe_2"],
+    ["no number", "GLOBAL_PROBE_"],
+    ["probe zero", "GLOBAL_PROBE_0"],
+    ["too long a number", "GLOBAL_PROBE_1234"],
+    ["words around it", "raise GLOBAL_PROBE_2 instead"],
+    ["markup", "<b>GLOBAL_PROBE_2</b>"],
+  ])("keeps no settings prefix for %s", (_what: string, reported: unknown) => {
+    const parsed: ProbeReplicaDiagnostics | null = parseProbeReplicaDiagnostics(
+      { instanceId: "replica-1", configEnvPrefix: reported },
+      NOW,
+    );
+
+    expect(parsed).not.toBeNull();
+    expect(parsed).not.toHaveProperty("configEnvPrefix");
+    expect(readProbeConfigEnvPrefix(reported)).toBeNull();
+  });
+});
+
+describe("getProbeConfigEnvPrefix", () => {
+  const NOW: Date = new Date("2026-12-02T12:00:00.000Z");
+  const WITHIN_MS: number = 3 * 60 * 1000;
+
+  test("is the one prefix every copy heard from within the window says, and null otherwise", () => {
+    const probe2: ProbeReplicaDiagnostics = makeHealthyReplica({
+      configEnvPrefix: "GLOBAL_PROBE_2",
+    });
+    const stale: ProbeReplicaDiagnostics = makeHealthyReplica({
+      instanceId: "replica-old",
+      reportedAt: "2026-12-02T11:50:00.000Z",
+      configEnvPrefix: "GLOBAL_PROBE_1",
+    });
+
+    expect(
+      getProbeConfigEnvPrefix({
+        replicas: [probe2, { ...probe2, instanceId: "replica-2" }],
+        now: NOW,
+        withinMs: WITHIN_MS,
+      }),
+    ).toBe("GLOBAL_PROBE_2");
+    // One that went in a restart is not counted.
+    expect(
+      getProbeConfigEnvPrefix({
+        replicas: [stale, probe2],
+        now: NOW,
+        withinMs: WITHIN_MS,
+      }),
+    ).toBe("GLOBAL_PROBE_2");
+    expect(
+      getProbeConfigEnvPrefix({ replicas: [], now: NOW, withinMs: WITHIN_MS }),
+    ).toBeNull();
+    expect(
+      getProbeConfigEnvPrefix({
+        replicas: [stale],
+        now: NOW,
+        withinMs: WITHIN_MS,
+      }),
+    ).toBeNull();
+    // A copy without one, or with another, and OneUptime cannot tell.
+    expect(
+      getProbeConfigEnvPrefix({
+        replicas: [probe2, makeHealthyReplica({ instanceId: "replica-2" })],
+        now: NOW,
+        withinMs: WITHIN_MS,
+      }),
+    ).toBeNull();
+    expect(
+      getProbeConfigEnvPrefix({
+        replicas: [
+          probe2,
+          makeHealthyReplica({
+            instanceId: "replica-2",
+            configEnvPrefix: "GLOBAL_PROBE_1",
+          }),
+        ],
+        now: NOW,
+        withinMs: WITHIN_MS,
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("evaluateProbeReplicaDiagnostics", () => {
@@ -274,5 +388,26 @@ describe("evaluateProbeReplicaDiagnostics", () => {
         return i.kind === ProbeReplicaIssueKind.SyntheticSaturated;
       })?.severity,
     ).toBe("warning");
+  });
+
+  test("a saturated synthetic lane says to give the probe more memory first, and the concurrency only for a probe without a memory limit (#12515)", () => {
+    const recommendation: string | undefined = evaluateProbeReplicaDiagnostics([
+      makeHealthyReplica({
+        instanceId: "r-full",
+        syntheticSlotsUsed: 1,
+        syntheticSlotsTotal: 1,
+        syntheticWaiterCount: 3,
+        syntheticRejectedCount: 0,
+      }),
+    ]).issues.find((i: { kind: ProbeReplicaIssueKind }): boolean => {
+      return i.kind === ProbeReplicaIssueKind.SyntheticSaturated;
+    })?.recommendation;
+
+    expect(recommendation).toBe(
+      "Give the probe more memory, or scale probe replicas. A probe without a memory limit can also raise PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY and PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE.",
+    );
+    expect(recommendation!.indexOf("more memory")).toBeLessThan(
+      recommendation!.indexOf("PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY"),
+    );
   });
 });

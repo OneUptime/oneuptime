@@ -1,30 +1,31 @@
+{{- define "oneuptime.valkey.statefulSetFor" }}
 {{- $valkey := include "oneuptime.valkey" . | fromYaml }}
 {{- if $valkey.enabled }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: {{ .Release.Name }}-valkey
+  name: {{ $.ValkeyBase }}
   namespace: {{ .Release.Namespace }}
   labels:
-    app: {{ .Release.Name }}-valkey
+    app: {{ $.ValkeyBase }}
     app.kubernetes.io/part-of: oneuptime
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: valkey
+    app.kubernetes.io/component: {{ $.ValkeyComponent }}
     appname: oneuptime
 spec:
-  serviceName: {{ .Release.Name }}-valkey-headless
+  serviceName: {{ $.ValkeyBase }}-headless
   replicas: 1
   selector:
     matchLabels:
-      app: {{ .Release.Name }}-valkey
-      app.kubernetes.io/component: valkey
+      app: {{ $.ValkeyBase }}
+      app.kubernetes.io/component: {{ $.ValkeyComponent }}
   template:
     metadata:
       labels:
-        app: {{ .Release.Name }}-valkey
+        app: {{ $.ValkeyBase }}
         app.kubernetes.io/part-of: oneuptime
         app.kubernetes.io/managed-by: Helm
-        app.kubernetes.io/component: valkey
+        app.kubernetes.io/component: {{ $.ValkeyComponent }}
         appname: oneuptime
       annotations:
         # Roll the Valkey pod whenever valkey.conf.template inputs change (e.g.
@@ -113,7 +114,7 @@ spec:
               name: {{ $valkey.auth.existingSecret.name }}
               key: {{ $valkey.auth.existingSecret.passwordKey }}
               {{- else }}
-              name: {{ .Release.Name }}-valkey
+              name: {{ $.ValkeyBase }}
               key: valkey-password
               {{- end }}
         # Authenticate valkey-cli (readinessProbe and interactive exec) via
@@ -126,7 +127,7 @@ spec:
               name: {{ $valkey.auth.existingSecret.name }}
               key: {{ $valkey.auth.existingSecret.passwordKey }}
               {{- else }}
-              name: {{ .Release.Name }}-valkey
+              name: {{ $.ValkeyBase }}
               key: valkey-password
               {{- end }}
         {{- $vkSp := $valkey.startupProbe | default dict }}
@@ -183,16 +184,16 @@ spec:
       volumes:
       - name: valkey-config
         configMap:
-          name: {{ .Release.Name }}-valkey-config
+          name: {{ $.ValkeyBase }}-config
   {{- if $valkey.master.persistence.enabled }}
   volumeClaimTemplates:
   - metadata:
       name: data
       labels:
-        app: {{ .Release.Name }}-valkey
+        app: {{ $.ValkeyBase }}
         app.kubernetes.io/part-of: oneuptime
         app.kubernetes.io/managed-by: Helm
-        app.kubernetes.io/component: valkey
+        app.kubernetes.io/component: {{ $.ValkeyComponent }}
         appname: oneuptime
     spec:
       accessModes:
@@ -206,7 +207,7 @@ spec:
         forbidden". lookup returns nothing under `helm template`, so fresh
         installs and rendering take the normal path.
       */}}
-      {{- $existingStatefulSet := lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-valkey" .Release.Name) }}
+      {{- $existingStatefulSet := lookup "apps/v1" "StatefulSet" .Release.Namespace $.ValkeyBase }}
       {{- $existingClaim := dict }}
       {{- range (dig "spec" "volumeClaimTemplates" list $existingStatefulSet) }}
       {{- if eq (dig "metadata" "name" "" .) "data" }}
@@ -228,6 +229,22 @@ spec:
       {{- end }}
       resources:
         requests:
-          storage: {{ include "oneuptime.effectivePersistenceSize" (dict "Values" .Values "Service" "valkey" "Configured" $valkey.master.persistence.size "StockDefault" "8Gi") }}
+          storage: {{ (include "oneuptime.persistence.state" (dict "Root" $.RealRoot "Service" $.ValkeyVolume) | fromYaml).render }}
   {{- end }}
+{{- end }}
+{{- end }}
+{{- /*
+  The cache Valkey, then the dedicated queue Valkey (valkey.queue), from one
+  definition: the queue's root carries oneuptime.valkeyQueue as .Values.valkey,
+  so every helper reads its settings, and its objects are named
+  <release>-valkey-queue.
+*/}}
+{{- include "oneuptime.valkey.statefulSetFor" (dict "Values" .Values "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "RealRoot" . "ValkeyBase" (printf "%s-valkey" .Release.Name) "ValkeyComponent" "valkey" "ValkeyVolume" "valkey") }}
+{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml }}
+{{- if $queueValkey.enabled }}
+{{- $queueValues := deepCopy .Values }}
+{{- $_ := set $queueValues "valkey" $queueValkey }}
+{{- $_ := set $queueValues "redis" dict }}
+---
+{{- include "oneuptime.valkey.statefulSetFor" (dict "Values" $queueValues "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "RealRoot" . "ValkeyBase" (printf "%s-valkey-queue" .Release.Name) "ValkeyComponent" "valkey-queue" "ValkeyVolume" "valkey-queue") }}
 {{- end }}

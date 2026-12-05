@@ -192,7 +192,7 @@ Every line carries a stable `code`. Look yours up here.
 | code | what it means |
 | --- | --- |
 | `artifact-requested` | The latest recorder bundle is being injected. The `url` is the exact one. |
-| `artifact-load-failed` | It did not load. In order of likelihood: a CSP `script-src` that does not allow your OneUptime origin, an SRI mismatch (a proxy rewriting the bundle), or a 404 because this deployment did not build the recorder. |
+| `artifact-load-failed` | It did not load. In order of likelihood: a CSP `script-src` that does not allow your OneUptime origin, an SRI mismatch (a proxy rewriting the bundle), or a 404 because this deployment did not build the recorder. Right after OneUptime is upgraded, it can also be the previous build, named by a policy the browser kept: the loader then fetches the policy once more and loads the build it names, so a second `artifact-requested` follows. |
 | `artifact-url-invalid` | The policy did not name exact lowercase `latest`, so no URL was built. A tampered or proxied config response. |
 | `artifact-api-missing` | The bundle loaded but did not publish `window.OneUptimeReplay` — another script on the page overwrote it. |
 | `bootstrap` | The recorder artifact is starting. |
@@ -272,7 +272,7 @@ What the ingest endpoint answers a chunk `POST` with, as you would see it in the
 | `401` | The ingestion key is wrong, revoked, expired or from another project. |
 | `403` | The page's origin is not on the ingestion key's or the application's allowlist. Terminal — the recorder does not retry. A 403 whose body is an HTML page, or empty, did not come from OneUptime: a web application firewall refused the request — see [A firewall in front of OneUptime refuses the chunks](#a-firewall-in-front-of-oneuptime-refuses-the-chunks). |
 | `413` | The body was over the request cap. The recorder splits chunks well below it, so this is a proxy that re-inflated a compressed body. That one chunk is dropped; the session continues. |
-| `422` | `snapshot-too-large`: one frame declared a payload over the cap — an indivisible full-page snapshot that will not fit. Per-chunk, not terminal: the session survives with a fidelity notice saying that snapshot is missing, and playback resumes at the next one. Trim the DOM, or expect a gap at that page load. |
+| `422` | `snapshot-too-large`: one frame declared a payload over the cap — an indivisible full-page snapshot that will not fit. Per-chunk, not terminal: the session survives with a fidelity notice saying that snapshot is missing, and playback resumes at the next one. Trim the DOM, or expect a gap at that page load. `chunk-offset-out-of-bounds`, also per-chunk: the chunk says it starts or ends more than 3 days 4 hours after its session began, further than any session runs — usually a device clock that jumped while the page was open. When the same request carried other chunks, it is answered `202` instead: those are stored, and this one shows up on the **Health** page as a drop with the reason `chunk-offset-out-of-bounds`. |
 | `429` | Rate limited. `Retry-After` says for how long; uploads pause and resume on their own. |
 | `503` | The chunk store was unreachable. The recorder retries. |
 

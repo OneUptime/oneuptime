@@ -21,10 +21,10 @@ import NotFoundException from "../../../../../Types/Exception/NotFoundException"
 import Includes from "../../../../../Types/BaseDatabase/Includes";
 import ObjectID from "../../../../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   UserPermission,
   UserTenantAccessPermission,
 } from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 import UserType from "../../../../../Types/UserType";
 import { withLabelJoinTables } from "../../../TestingUtils/LabelJoinTables";
 import {

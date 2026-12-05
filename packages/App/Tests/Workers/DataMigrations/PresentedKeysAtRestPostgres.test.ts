@@ -41,6 +41,7 @@ import PresentedKeysAtRest, {
   SETTLE_PERIOD_MS,
 } from "Common/Server/Utils/PresentedKey/PresentedKeysAtRest";
 import TableColumnType from "Common/Types/Database/TableColumnType";
+import { ENCRYPTED_VALUE_PREFIX } from "Common/Types/Database/EncryptedValue";
 import HashedString from "Common/Types/HashedString";
 import ObjectID from "Common/Types/ObjectID";
 import { DataSource, QueryRunner } from "Common/node_modules/typeorm";
@@ -562,6 +563,26 @@ describePostgres(
         await database.query(
           `CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING ALL)`,
         );
+      }
+
+      /*
+       * Newer still, DropIndexesOnMarkdownAndCiphertext1809188830000 (#12210)
+       * made the indexes of the keys stored as written partial: their WHERE
+       * reads a key as text, which no column below was before the upgrade,
+       * so no column could go back to uuid under them. Their copies go first.
+       */
+      const indexesOfKeysAsWritten: Array<{ name: string }> =
+        await database.query(
+          `SELECT i.indexrelid::regclass::text AS name FROM pg_index i
+             JOIN pg_class t ON t.oid = i.indrelid
+             JOIN pg_namespace n ON n.oid = t.relnamespace
+            WHERE n.nspname = $1 AND i.indpred IS NOT NULL
+              AND strpos(pg_get_expr(i.indpred, i.indrelid), $2) > 0`,
+          [schema, ENCRYPTED_VALUE_PREFIX],
+        );
+
+      for (const index of indexesOfKeysAsWritten) {
+        await database.query(`DROP INDEX ${index.name}`);
       }
 
       // The tables as they were before the upgrade, newest migration first.

@@ -146,7 +146,7 @@ L'ordre est appliqué quand un changement d'état est écrit, pas seulement quan
 
 Alors, quand vous ajoutez un état, placez-le là où un incident passerait réellement par lui. Le mal ordonner n'a pas qu'un air étrange — cela rend des transitions impossibles. Déplacer un état plus loin change la façon dont comptent les incidents qui s'y trouvent déjà, dès que vous le déposez.
 
-Un épisode ne déplace ses incidents que là où ils peuvent aller. Quand un épisode change d'état, chacun de ses incidents n'est déplacé avec lui que si l'ordre propre de l'incident permet ce passage : un incident déjà dans cet état, ou au-delà — résolu de son côté, ou dans l'un de vos états placé après l'état résolu —, reste où il est.
+Un épisode ne déplace ses incidents que là où ils peuvent aller. Quand un épisode change d'état, chacun de ses incidents n'est déplacé avec lui que si l'ordre propre de l'incident permet ce passage : un incident déjà dans cet état, ou au-delà — résolu de son côté, ou dans l'un de vos états placé après l'état résolu —, reste où il est. Le déplacement de chaque incident figure dans sa propre chronologie et son fil d'activité. Dans Slack et Microsoft Teams, le changement d'état de l'épisode lui-même indique combien de ses incidents ont suivi : un message, pas un par incident. Un incident qui a son propre canal y est aussi informé de son déplacement, comme lorsqu'il bouge seul. Un canal où publient vos règles d'incidents et qui n'est pas informé de l'épisode est informé une fois des incidents qu'il a déplacés, en un seul message qui les nomme.
 
 Un seul passage remonte la liste : la réouverture par une règle de regroupement. Une règle configurée pour rouvrir les épisodes récemment résolus rouvre un épisode résolu quand un incident correspondant arrive dans sa fenêtre, et ramène l'épisode à votre état de création. C'est un passage que fait OneUptime lui-même — rien de ce que vous envoyez ne peut le demander — et il ne rouvre pas les incidents de l'épisode.
 
@@ -248,7 +248,7 @@ La page **Chronologie d'état** du menu latéral de l'incident est la piste d'au
 Chaque changement a deux actions :
 
 - **Voir la cause** — ouvre une boîte de dialogue **Cause racine** qui affiche le Markdown enregistré avec ce changement d'état.
-- **Voir les journaux** — ouvre une boîte de dialogue qui explique pourquoi le statut a changé, avec une visionneuse **Journal des états de l'incident**.
+- **Voir les journaux** — ouvre une boîte de dialogue qui explique pourquoi le statut a changé, avec une visionneuse **Journal des états de l'incident**. Une fois le changement vieux de plus de 90 jours, la visionneuse n'affiche plus que le résumé de la vérification qui l'a provoqué, sauf si un serveur auto-hébergé conserve les vérifications complètes plus longtemps : voir [Rétention des données](/docs/telemetry/data-retention).
 
 **Chronologie** et **Tableau**, dans l'en-tête de la carte, passent de la chronologie au tableau qu'était la page auparavant, et inversement : une ligne par changement avec **Commence le**, **Se termine le** et **Durée**, des filtres, des vues enregistrées et des actions groupées. Votre choix est conservé dans votre navigateur, pour chaque chronologie de statut. Les alertes, les épisodes et les événements de maintenance dessinent leur chronologie d'état de la même façon. La **Chronologie de statut** d'un moniteur et d'un site réseau s'ouvre plutôt sur le dernier mois, choisi comme n'importe quelle autre plage temporelle, avec la période précédente et la suivante à un clic.
 
@@ -264,6 +264,8 @@ Dans le tableau de bord, les lignes de chronologie peuvent être ajoutées et su
 L'entrée du menu latéral porte un badge rouge de compteur qui utilise la même requête, si bien que le badge et la liste concordent toujours. Quand il n'y a rien à voir, la page le dit.
 
 La conséquence pratique : un état personnalisé que vous ajoutez au-dessus de l'état résolu garde les incidents dans cette liste — « Mitigated » ne veut pas dire « terminé » — et un état que vous placez après les en retire, comme le fait l'état résolu. Les alertes et les épisodes suivent la même règle avec leurs propres états, et les compteurs du menu latéral, les rappels, les pages de statut et l'application mobile la lisent tous.
+
+**Tous les projets**, en haut de cette liste lorsque vous appartenez à plus d'un projet, l'ouvre pour tous les projets auxquels vous appartenez à la fois, avec le projet de chaque incident à côté. La cloche de notifications et **Incidents actifs** dans la palette de commandes l'ouvrent aussi. Les incidents de chaque projet suivent ses propres états, chaque incident s'ouvre dans son propre projet, et vous voyez ce que vous pourriez voir dans ce projet : rien d'un projet où votre rôle ne peut pas lire les incidents, ou qui exige l'authentification unique tant que vous ne vous êtes pas connecté avec elle, et un incident privé seulement s'il vous appartient, à vous ou à l'une de vos équipes. **Non pris en compte** limite la liste aux incidents encore dans l'état de création de leur projet. Ce sont eux que la cloche compte, et elle ouvre la liste sur cette vue.
 
 ## Prévenir les abonnés de la page de statut d'un changement d'état
 

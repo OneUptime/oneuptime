@@ -58,6 +58,15 @@ function readJson(relativePath) {
   return JSON.parse(read(relativePath));
 }
 
+// The App's web frontends: each is bundled in the build, and served from its bundle.
+const WEB_FRONTENDS = [
+  "Accounts",
+  "Dashboard",
+  "AdminDashboard",
+  "StatusPage",
+  "PublicDashboard",
+];
+
 const TEMPLATES = findTemplates(REPO_ROOT);
 const ENVIRONMENTS = ["production", "development"];
 
@@ -239,10 +248,34 @@ describe("every Node image updates npm with Scripts/Docker/UpdateNpmCli.js", () 
 });
 
 /*
- * .dockerignore semantics for plain (glob-free) patterns: a pattern matches a
- * path or any of its parent directories, `!` re-includes, and the last
- * matching line wins. Enough for the lines that decide the script's fate; the
- * real Docker check is in UpdateNpmCli.test.js.
+ * A .dockerignore pattern as a regular expression for a path or any of its
+ * parent directories: `*` is any run of characters but `/`, `?` one of them,
+ * and `**` any number of directories. Character classes are not supported,
+ * and no line of the file uses one.
+ */
+function dockerignorePatternExpression(pattern) {
+  let source = "";
+  for (let index = 0; index < pattern.length; index++) {
+    const character = pattern[index];
+    if (character === "*" && pattern[index + 1] === "*") {
+      source += ".*";
+      index++;
+    } else if (character === "*") {
+      source += "[^/]*";
+    } else if (character === "?") {
+      source += "[^/]";
+    } else {
+      source += character.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  return new RegExp(`^${source}(/.*)?$`);
+}
+
+/*
+ * .dockerignore semantics: a pattern matches a path or any of its parent
+ * directories, `!` re-includes, and the last matching line wins. Enough for
+ * the lines these tests decide; the real Docker check is in
+ * UpdateNpmCli.test.js.
  */
 function dockerignored(relativePath) {
   let ignored = false;
@@ -253,12 +286,10 @@ function dockerignored(relativePath) {
     }
     const negated = line.startsWith("!");
     const pattern = (negated ? line.slice(1) : line).replace(/^\/+|\/+$/g, "");
-    if (/[*?[]/.test(pattern)) {
+    if (/\[/.test(pattern)) {
       continue;
     }
-    const matches =
-      relativePath === pattern || relativePath.startsWith(`${pattern}/`);
-    if (matches) {
+    if (dockerignorePatternExpression(pattern).test(relativePath)) {
       ignored = !negated;
     }
   }
@@ -274,6 +305,190 @@ describe(".dockerignore", () => {
     expect(dockerignored("Scripts/Security/ValidateNpmAudit.js")).toBe(true);
     expect(dockerignored("Scripts/Docker/Other.js")).toBe(true);
     expect(dockerignored("Scripts")).toBe(true);
+  });
+
+  /*
+   * `npm run compile` in a package writes tsc's output to its build folder,
+   * and the images copy their packages whole: an image built from a
+   * checkout where a package was compiled carried that output, its compiled
+   * tests included (#12561).
+   */
+  test("keeps every package's compile output out, and the package itself in", () => {
+    const packages = fs
+      .readdirSync(path.join(REPO_ROOT, "packages"), { withFileTypes: true })
+      .filter((entry) => {
+        return (
+          entry.isDirectory() &&
+          fs.existsSync(
+            path.join(REPO_ROOT, "packages", entry.name, "tsconfig.json"),
+          )
+        );
+      })
+      .map((entry) => {
+        return entry.name;
+      });
+
+    expect(packages).toEqual(expect.arrayContaining(["Common", "Probe"]));
+
+    for (const name of packages) {
+      const tsconfig = read(`packages/${name}/tsconfig.json`);
+      const outDir = /"outDir"\s*:\s*"(?:\.\/)?([^"]+)"/.exec(tsconfig);
+
+      // Where its compile writes, if it writes (the mobile app's does not):
+      // a build folder of its own.
+      if (outDir) {
+        expect({ name, outDir: outDir[1] }).toEqual({
+          name,
+          outDir: "build/dist",
+        });
+      }
+      expect({
+        name,
+        compiled: dockerignored(`packages/${name}/build/dist/Index.js`),
+        buildFolder: dockerignored(`packages/${name}/build`),
+        packageJson: dockerignored(`packages/${name}/package.json`),
+      }).toEqual({
+        name,
+        compiled: true,
+        buildFolder: true,
+        packageJson: false,
+      });
+    }
+  });
+
+  /*
+   * The pictures Common/UI shows are in its Images folder
+   * (packages/Common/Tests/UI/ImagesInUseGuard.test.ts holds each to being
+   * used). The others are its components' screenshots, which only the README
+   * beside them shows. Every image that copies packages/Common carried those
+   * 11 pictures, 1.8 MB, until .dockerignore left them out (#12658).
+   */
+  describe("Common/UI's component screenshots (#12658)", () => {
+    const PICTURE = /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg|mp4|webm|mov)$/i;
+    const UI = "packages/Common/UI";
+    const NAMED_SCREENSHOT = /[\w@~./-]*\bScreenshots\/[\w@./-]*\w/g;
+
+    function gitFiles(args) {
+      const result = spawnSync("git", args, {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+        maxBuffer: 256 * 1024 * 1024,
+      });
+
+      // git grep exits 1 when nothing matches.
+      if (result.status !== 0 && !(args[0] === "grep" && result.status === 1)) {
+        throw new Error(`git ${args[0]} failed: ${result.stderr}`);
+      }
+
+      return result.stdout.split("\0").filter(Boolean);
+    }
+
+    /*
+     * The file a source names by a path through a Screenshots folder: from
+     * the source's folder when the path starts "./" or "../", through
+     * Common/UI when it has "Common/UI/" in it, none otherwise (a URL such as
+     * the Dashboard manifest's).
+     */
+    function resolveNamed(source, named) {
+      if (named.startsWith("./") || named.startsWith("../")) {
+        return path.posix.join(path.posix.dirname(source), named);
+      }
+
+      const at = named.lastIndexOf("Common/UI/");
+
+      return at === -1
+        ? null
+        : `${UI}/${named.slice(at + "Common/UI/".length)}`;
+    }
+
+    test("stay out of every image, as does any other picture under Common/UI outside its Images folder", () => {
+      const pictures = gitFiles(["ls-files", "-z", "--", UI]).filter((file) => {
+        return PICTURE.test(file) && !file.startsWith(`${UI}/Images/`);
+      });
+
+      expect(pictures).toEqual(
+        expect.arrayContaining([
+          `${UI}/Components/KeyboardShortcut/Screenshots/keyboard-shortcuts-dialog.png`,
+          `${UI}/Components/Pagination/Screenshots/pagination-dark.png`,
+        ]),
+      );
+      expect(
+        pictures.filter((file) => {
+          return !dockerignored(file);
+        }),
+      ).toEqual([]);
+    });
+
+    test("go whole, the README beside them too, and the components and Common/UI's images stay", () => {
+      expect(dockerignored(`${UI}/Components/Pagination/Screenshots`)).toBe(
+        true,
+      );
+      expect(
+        dockerignored(`${UI}/Components/Pagination/Screenshots/README.md`),
+      ).toBe(true);
+
+      for (const kept of [
+        UI,
+        `${UI}/Components/Pagination/Pagination.tsx`,
+        `${UI}/Components/KeyboardShortcut/KeyboardShortcut.tsx`,
+        `${UI}/Images/logo-sm.svg`,
+        // Not Common/UI's: the Dashboard's web app manifest lists these for a browser's install prompt.
+        "packages/App/FeatureSet/Dashboard/public/assets/img/Screenshots/Desktop/monitors.png",
+      ]) {
+        expect({ kept, ignored: dockerignored(kept) }).toEqual({
+          kept,
+          ignored: false,
+        });
+      }
+    });
+
+    test("are named by nothing an image runs or serves, the E2E image's specs included", () => {
+      // Every text file but the READMEs and the unit tests, which no image serves or runs: the docs the App serves too.
+      const sources = gitFiles([
+        "grep",
+        "-l",
+        "-z",
+        "-I",
+        "-e",
+        "Screenshots/",
+        "--",
+        ":(exclude)*README.md",
+        ":(exclude)*.test.*",
+      ]);
+      const named = sources.flatMap((source) => {
+        return [...read(source).matchAll(NAMED_SCREENSHOT)]
+          .map((match) => {
+            return resolveNamed(source, match[0]);
+          })
+          .filter((file) => {
+            return file !== null && dockerignored(file);
+          })
+          .map((file) => {
+            return `${source} names ${file}`;
+          });
+      });
+
+      expect(named).toEqual([]);
+      // The search finds a file that names a Screenshots folder.
+      expect(sources).toContain(
+        "packages/App/FeatureSet/Dashboard/public/manifest.json",
+      );
+      // And a component naming its screenshot would be found.
+      expect(
+        resolveNamed(
+          `${UI}/Components/Pagination/Pagination.tsx`,
+          "./Screenshots/pagination-dark.png",
+        ),
+      ).toBe(`${UI}/Components/Pagination/Screenshots/pagination-dark.png`);
+      expect(
+        dockerignored(
+          resolveNamed(
+            "packages/App/FeatureSet/Dashboard/src/Index.tsx",
+            "Common/UI/Components/Pagination/Screenshots/pagination-dark.png",
+          ),
+        ),
+      ).toBe(true);
+    });
   });
 });
 
@@ -395,12 +610,12 @@ describe("production images do not ship a build toolchain", () => {
 
   test("the Debian purges use --auto-remove, which is what takes the kernel headers and binutils", () => {
     /*
-     * The Runner's production image never has the toolchain (only its build
-     * stage, which does not ship, installs it): its development image is the
-     * one that purges.
+     * The Runner's and the Probe's production images never have the
+     * toolchain (only their build stages, which do not ship, install it): the
+     * Runner's development image is the one that purges, and the Probe's
+     * keeps it (below).
      */
     for (const [template, environment] of [
-      ["packages/Probe/Dockerfile.tpl", "production"],
       ["packages/Runner/Dockerfile.tpl", "development"],
       ["packages/E2E/Dockerfile.tpl", "production"],
     ]) {
@@ -519,15 +734,16 @@ describe("Runner", () => {
    * Installing Common in the image that ships put 810 MB of packages and
    * Common's 181 MB of tests in it, for a Runner that loads a fraction of
    * them: 1.6 GB unpacked, a 474 MB download. The build stage installs,
-   * type-checks and prunes; the image copies /usr/src out of it and installs
-   * nothing (PruneUnreachablePackages.test.js covers the prune, and
-   * RunnerImageRuntime.test.js starts the image and has it run steps).
+   * type-checks and prunes, Common's packages and the modules of its source
+   * the Runner never loads (--source); the image copies /usr/src out of it
+   * and installs nothing (PruneUnreachablePackages.test.js covers the prune,
+   * and RunnerImageRuntime.test.js starts the image and has it run steps).
    */
   describe("ships only what the Runner runs", () => {
     const PRUNE_COPY =
       "COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js";
     const PRUNE_RUN =
-      "RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --package /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e \"for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }\" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests";
+      "RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --package /usr/src/Common --source /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e \"for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }\" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests";
     const PRECOMPILE =
       "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common";
 
@@ -724,6 +940,282 @@ describe("Runner", () => {
         return /\bupdate-ca-certificates\b/.test(line);
       }),
     ).toBe(false);
+  });
+});
+
+/*
+ * The probe installed Common in the image that ships, so it carried every
+ * package any part of OneUptime needs, its own development packages
+ * (TypeScript, jest, ts-node), the type-check's output and, in the layer that
+ * installed it, the build toolchain it purged later: 4.8 GB unpacked and a
+ * 1,023 MiB download at 18.3.0. As for the Runner, the build stage installs,
+ * type-checks, compiles and prunes, and the image copies /usr/src and the
+ * synthetic monitors' helpers out of it. Unlike the Runner's, the image then
+ * installs Playwright's browsers, with the probe's own Playwright.
+ */
+describe("Probe", () => {
+  const TEMPLATE = "packages/Probe/Dockerfile.tpl";
+  const stages = stagesOf(TEMPLATE, "production");
+  const final = stages[stages.length - 1];
+  const base = stages.find((stage) => {
+    return stage.name === "base";
+  });
+  const build = stages.find((stage) => {
+    return stage.name === "build";
+  });
+
+  const MODEL = "/usr/src/Common/Server/Utils/DataSecurity/Model";
+  const SYNTHETIC = "/usr/src/app/Utils/Monitors/SyntheticRuntime";
+  const PRUNE_COPY =
+    "COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js";
+  /*
+   * The walk starts from what the probe runs: its entry, the synthetic-check
+   * worker ProcessRunner forks by a path SyntheticMonitor computes, the
+   * names-and-addresses model's worker thread and the stack-trace support
+   * every start command requires first. The files that start or load them by
+   * a computed name are entry loaders, and so is SqlMonitor, which loads the
+   * SQL Server driver with createRequire() from the probe's own packages.
+   * --source takes out of Common the modules the probe never loads.
+   */
+  const PRUNE_RUN = `RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry ${SYNTHETIC}/SyntheticMonitorWorker.ts --entry ${MODEL}/NameAddressModelWorker.cjs --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader ${SYNTHETIC}/ProcessRunner.ts --entry-loader /usr/src/app/Utils/Monitors/MonitorTypes/SqlMonitor.ts --entry-loader ${MODEL}/NameAddressModelThread.ts --package /usr/src/Common --source /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build && chmod -R a+rX /usr/src/Common /usr/src/app`;
+  const PRECOMPILE =
+    "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common";
+  const INSTALL =
+    "RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline";
+  const BROWSERS =
+    "RUN apt-get update && npx playwright install --with-deps chromium firefox && apt-get purge -y --auto-remove libavcodec59 xvfb xserver-common && rm -rf /var/lib/apt/lists/* && chmod -R a+rX /ms-playwright-browsers";
+  const NATIVE_CHECK = `RUN node -e "require('mssql/msnodesqlv8')" && odbcinst -q -d -n "ODBC Driver 18 for SQL Server" && node -e "require('/usr/src/Common/node_modules/isolated-vm')" && { /usr/lib/oneuptime-probe/synthetic-process-memory 2>/dev/null; test $? -eq 2; }`;
+
+  function indexOf(lines, line, from = 0) {
+    const index = lines.indexOf(line, from);
+    expect({ line, found: index !== -1 }).toEqual({ line, found: true });
+    return index;
+  }
+
+  function installsToolchain(stage) {
+    return stage.instructions.some((line) => {
+      return installedPackagesIn(line).some((name) => {
+        return COMPILERS.includes(name);
+      });
+    });
+  }
+
+  test("has a base stage, a build stage, and an image that starts from the base", () => {
+    expect(base).toBeDefined();
+    expect(build).toBeDefined();
+    expect(stages).toHaveLength(3);
+    expect(build.from).toBe("base");
+    expect(final.from).toBe("base");
+    expect(final.name).toBeNull();
+  });
+
+  test("the toolchain for native modules and the helpers is installed in the build stage only, before its first npm install", () => {
+    expect(installsToolchain(build)).toBe(true);
+    expect(installsToolchain(base)).toBe(false);
+    expect(installsToolchain(final)).toBe(false);
+    const install = build.instructions.findIndex((line) => {
+      return installedPackagesIn(line).includes("g++");
+    });
+    expect(installedPackagesIn(build.instructions[install])).toEqual([
+      "python3",
+      "make",
+      "g++",
+      "unixodbc-dev",
+    ]);
+    const firstNpm = build.instructions.findIndex((line) => {
+      return NPM_INSTALLS.test(line);
+    });
+    expect(install).toBeGreaterThanOrEqual(0);
+    expect(install).toBeLessThan(firstNpm);
+    // Nothing purges it: no stage that ships ever had it.
+    expect(
+      stages
+        .flatMap((stage) => {
+          return stage.instructions;
+        })
+        .filter((line) => {
+          return /\bapt-get (purge|remove)\b[^&|;]*\s(g\+\+|python3|make|unixodbc-dev)(\s|$)/.test(
+            line,
+          );
+        }),
+    ).toEqual([]);
+  });
+
+  test("the base installs what the running probe needs: the monitors' tools, the Kerberos client and the ODBC driver", () => {
+    const installed = base.instructions.flatMap(installedPackagesIn);
+    for (const runtimePackage of [
+      "iputils-ping",
+      "fping",
+      "traceroute",
+      "dnsutils",
+      "tcpdump",
+      "tini",
+      "krb5-user",
+      "msodbcsql18",
+    ]) {
+      expect(installed).toContain(runtimePackage);
+    }
+  });
+
+  test("the image copies only /usr/src and the synthetic monitors' helpers out of the build stage, and installs with npm only Playwright's browsers", () => {
+    expect(
+      final.instructions.filter((line) => {
+        return /^COPY/.test(line);
+      }),
+    ).toEqual([
+      "COPY --from=build /usr/src /usr/src",
+      "COPY --from=build /usr/lib/oneuptime-probe /usr/lib/oneuptime-probe",
+    ]);
+    expect(
+      final.instructions.filter((line) => {
+        return NPM_INSTALLS.test(line);
+      }),
+    ).toEqual([BROWSERS]);
+    // With the probe's own Playwright, which the browsers must match.
+    expect(final.instructions.indexOf("WORKDIR /usr/src/app")).toBeLessThan(
+      final.instructions.indexOf(BROWSERS),
+    );
+    expect(final.instructions.indexOf(BROWSERS)).toBeGreaterThan(
+      final.instructions.indexOf("COPY --from=build /usr/src /usr/src"),
+    );
+  });
+
+  test("the build stage compiles the helpers; the image loads every native piece once more, after its last install", () => {
+    for (const helper of [
+      "-o /usr/lib/oneuptime-probe/libsynthetic-no-sync.so /tmp/synthetic-no-sync.c",
+      "-o /usr/lib/oneuptime-probe/synthetic-process-memory /tmp/synthetic-process-memory.c",
+    ]) {
+      expect({
+        helper,
+        compiled: build.instructions.some((line) => {
+          return line.includes(helper);
+        }),
+      }).toEqual({ helper, compiled: true });
+    }
+    const check = indexOf(final.instructions, NATIVE_CHECK);
+    expect(check).toBeGreaterThan(indexOf(final.instructions, BROWSERS));
+  });
+
+  test("the build stage installs Common and the probe, type-checks, compiles, then prunes both", () => {
+    const lines = build.instructions;
+    const commonInstall = indexOf(lines, INSTALL);
+    expect(lines[commonInstall - 3]).toBe("WORKDIR /usr/src/Common");
+    const probeInstall = indexOf(lines, INSTALL, commonInstall + 1);
+    expect(lines.slice(commonInstall, probeInstall)).toContain(
+      "COPY --exclude=Tests ./packages/Common /usr/src/Common",
+    );
+    expect(lines.slice(commonInstall, probeInstall)).toContain(
+      "WORKDIR /usr/src/app",
+    );
+    const typeCheck = indexOf(lines, "RUN npm run compile");
+    const compile = indexOf(lines, PRECOMPILE);
+    const copy = indexOf(lines, PRUNE_COPY);
+    const prune = indexOf(lines, PRUNE_RUN);
+    expect(probeInstall).toBeLessThan(typeCheck);
+    expect(lines.slice(probeInstall, typeCheck)).toContain(
+      "COPY --exclude=Tests ./packages/Probe /usr/src/app",
+    );
+    // The JavaScript is compiled once the types are checked, with the
+    // TypeScript and ts-node the prune then takes away.
+    expect(typeCheck).toBeLessThan(compile);
+    // The prune comes last: the development packages the type-check read
+    // go with it, and so does the type-check's output (build/).
+    expect(compile).toBeLessThan(copy);
+    expect(prune).toBe(copy + 1);
+    expect(prune).toBe(lines.length - 1);
+  });
+
+  test("every file the prune walks or lets load is where the build stage copies it", () => {
+    const inImage = [
+      ["/usr/src/app/", "packages/Probe/"],
+      ["/usr/src/Common/", "packages/Common/"],
+    ];
+    const prune = build.instructions.find((line) => {
+      return line.startsWith("RUN node /tmp/PruneUnreachablePackages.js");
+    });
+    const files = [...prune.matchAll(/--(?:entry|entry-loader) (\S+)/g)].map(
+      (match) => {
+        return match[1];
+      },
+    );
+
+    expect(files).toHaveLength(7);
+    for (const file of files) {
+      const [prefix, repository] = inImage.find(([candidate]) => {
+        return file.startsWith(candidate);
+      });
+      expect({
+        file,
+        exists: fs.existsSync(
+          path.join(REPO_ROOT, repository, file.slice(prefix.length)),
+        ),
+      }).toEqual({ file, exists: true });
+    }
+  });
+
+  /*
+   * ProcessRunner forks the worker by the path SyntheticMonitor builds beside
+   * its own file, so the walk from Index.ts never reads it: it is an entry
+   * of its own. If the worker moves, this fails before the image's prune
+   * does.
+   */
+  test("the prune walks the worker SyntheticMonitor has ProcessRunner fork for each synthetic check", () => {
+    const monitor = read(
+      "packages/Probe/Utils/Monitors/MonitorTypes/SyntheticMonitor.ts",
+    );
+    expect(monitor).toMatch(
+      /workerEntryPath: path\.join\(\s*__dirname,\s*"\.\.\/SyntheticRuntime",\s*`SyntheticMonitorWorker\$\{path\.extname\(__filename\)\}`,?\s*\)/,
+    );
+    expect(PRUNE_RUN).toContain(
+      `--entry ${SYNTHETIC}/SyntheticMonitorWorker.ts `,
+    );
+  });
+
+  test("the prune walks the TypeScript of the file the probe's start command runs, from the folder it is copied to", () => {
+    const probePackage = readJson("packages/Probe/package.json");
+    expect(probePackage.scripts.start).toMatch(
+      /exec node --no-node-snapshot --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js$/,
+    );
+    expect(fs.existsSync(path.join(REPO_ROOT, "packages/Probe/Index.ts"))).toBe(
+      true,
+    );
+    expect(probePackage.dependencies.Common).toBe("file:../Common");
+    // The image runs JavaScript: ts-node and TypeScript are development
+    // packages, and go with the prune.
+    for (const name of ["ts-node", "typescript"]) {
+      expect(probePackage.dependencies[name]).toBeUndefined();
+      expect(probePackage.devDependencies[name]).toBeDefined();
+    }
+    // Playwright runs the browsers the image installs with it, so it is one
+    // of the probe's own packages, which the prune keeps.
+    expect(probePackage.dependencies.playwright).toBeDefined();
+    expect(final.instructions).toContain("WORKDIR /usr/src/app");
+    expect(final.instructions[final.instructions.length - 1]).toMatch(
+      /exec node --no-node-snapshot --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js"\s*\]$/,
+    );
+  });
+
+  test("the development image is the build stage with the browsers, everything installed where it runs", () => {
+    const development = stagesOf(TEMPLATE, "development");
+    expect(
+      development.map((stage) => {
+        return stage.name;
+      }),
+    ).toEqual(["base", "build"]);
+    const developmentLines = development[1].instructions;
+    expect(
+      developmentLines.filter((line) => {
+        return NPM_INSTALLS.test(line);
+      }),
+    ).toEqual([
+      INSTALL,
+      INSTALL,
+      `${BROWSERS} && chmod -R a+rX /usr/src/Common /usr/src/app`,
+    ]);
+    expect(installsToolchain(development[1])).toBe(true);
+    expect(developmentLines[developmentLines.length - 1]).toBe(
+      'CMD [ "bash", "/usr/src/app/Start.dev.sh" ]',
+    );
   });
 });
 
@@ -1370,6 +1862,20 @@ describe("App", () => {
       "/usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar";
     // Data Security's names-and-addresses model, whose worker thread alone requires ONNX Runtime.
     const MODEL = "/usr/src/Common/Server/Utils/DataSecurity/Model";
+    // The compatible endpoints' translation threads (#12278), which the App's pool starts.
+    const COMPATIBLE = "/usr/src/app/FeatureSet/Telemetry/Utils/Compatible";
+    // The thread a dSYM upload is read in, off the event loop (#12289).
+    const DSYM = "/usr/src/app/FeatureSet/Telemetry/Utils/Dsym";
+    // The worker thread the OpenAPI spec is built in, off the event loop (#12168).
+    const UTILS = "/usr/src/Common/Server/Utils";
+    /*
+     * Each frontend keeps only what the App serves of it once it is built,
+     * its bundle (public/) and its page (views/), and the browser recorder its
+     * bundle and the Manifest the App reads it through (#12137).
+     */
+    const FRONTENDS_REMOVAL = `for frontend in ${WEB_FRONTENDS.join(" ")}; do find /usr/src/app/FeatureSet/$frontend -mindepth 1 -maxdepth 1 ! -name public ! -name views -exec rm -rf {} +; done`;
+    const BROWSER_RECORDER_REMOVAL =
+      "find /usr/src/app/FeatureSet/BrowserRecorder -mindepth 1 -maxdepth 1 ! -name public ! -name 'Manifest.*' -exec rm -rf {} +";
     const pruneLine = (extraEntries) => {
       return [
         "RUN node /tmp/PruneUnreachablePackages.js",
@@ -1377,6 +1883,9 @@ describe("App", () => {
         "--entry /usr/src/app/Migrate.ts",
         `--entry ${CALENDAR}/ExternalCalendarExpansionWorker.cjs`,
         `--entry ${MODEL}/NameAddressModelWorker.cjs`,
+        `--entry ${COMPATIBLE}/CompatibleTranslationWorker.cjs`,
+        `--entry ${DSYM}/DsymUploadWorker.cjs`,
+        `--entry ${UTILS}/OpenAPISpecWorker.cjs`,
         "--entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js",
         ...extraEntries.map((entry) => {
           return `--entry ${entry}`;
@@ -1384,10 +1893,15 @@ describe("App", () => {
         "--entry-loader /usr/src/app/Utils/EnterpriseLoader.ts",
         `--entry-loader ${CALENDAR}/ExternalCalendarExpansion.ts`,
         `--entry-loader ${MODEL}/NameAddressModelThread.ts`,
+        `--entry-loader ${COMPATIBLE}/CompatibleTranslationPool.ts`,
+        `--entry-loader ${DSYM}/DsymUploadThread.ts`,
+        `--entry-loader ${UTILS}/OpenAPISpecThread.ts`,
         "--package /usr/src/Common",
         "&& npm prune --omit=dev --offline --no-audit --no-fund",
         "&& node -e \"for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }\"",
-        "&& rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests /usr/src/app/FeatureSet/BrowserRecorder/Tests /usr/src/app/FeatureSet/MCP/Tests /usr/src/app/FeatureSet/MobileRecorder/Tests /usr/src/app/FeatureSet/*/node_modules",
+        "&& rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests /usr/src/app/FeatureSet/BrowserRecorder/Tests /usr/src/app/FeatureSet/MCP/Tests /usr/src/app/FeatureSet/MobileRecorder /usr/src/app/FeatureSet/*/node_modules",
+        `&& ${FRONTENDS_REMOVAL}`,
+        `&& ${BROWSER_RECORDER_REMOVAL}`,
       ].join(" ");
     };
 
@@ -1421,6 +1935,30 @@ describe("App", () => {
         }),
       ].join(" ");
     };
+    /*
+     * The whole OpenAPI spec, built once from the JavaScript just compiled,
+     * so no API pod builds it at its start (#12497).
+     */
+    const PREBUILD_SPEC =
+      "RUN node /usr/src/Common/Server/Utils/OpenAPISpecPrebuild.js";
+    /*
+     * The schema migrations' names, written once from the same JavaScript,
+     * so a process that never applies them waits on their names instead of
+     * loading over 1,300 migrations (#12145).
+     */
+    const PREBUILD_MIGRATION_NAMES =
+      "RUN node /usr/src/Common/Server/Infrastructure/Postgres/SchemaMigrationNamesPrebuild.js";
+    /*
+     * A pruned stage's prune, found by what it runs rather than where it
+     * stands: a step added before it moves it, and #12497's did.
+     */
+    const pruneOf = (stageName) => {
+      const prunes = byName(stageName).instructions.filter((line) => {
+        return line.startsWith("RUN node /tmp/PruneUnreachablePackages.js ");
+      });
+      expect(prunes).toHaveLength(1);
+      return prunes[0];
+    };
 
     test.each([
       ["community", "community-build", [], []],
@@ -1445,6 +1983,8 @@ describe("App", () => {
         ).toEqual([`COPY --from=${edition}-pruned /usr/src /usr/src`]);
         expect(pruned.instructions).toEqual([
           precompileLine(extraRoots),
+          PREBUILD_SPEC,
+          PREBUILD_MIGRATION_NAMES,
           PRUNE_COPY,
           pruneLine(extraEntries),
         ]);
@@ -1458,14 +1998,14 @@ describe("App", () => {
         ["/usr/src/ee/", "ee/"],
       ];
       const files = [
-        ...byName("enterprise-pruned").instructions[2].matchAll(
+        ...pruneOf("enterprise-pruned").matchAll(
           /--(?:entry|entry-loader) (\S+)/g,
         ),
       ].map((match) => {
         return match[1];
       });
 
-      expect(files).toHaveLength(9);
+      expect(files).toHaveLength(15);
       for (const file of files) {
         const [prefix, repository] = inImage.find(([candidate]) => {
           return file.startsWith(candidate);
@@ -1498,8 +2038,9 @@ describe("App", () => {
     });
 
     test("the build's other files under /usr/src stay: the licence files, the agents, the mermaid build and the features whose tests go", () => {
-      const removed = byName("community-pruned")
-        .instructions[2].split("rm -rf ")[1]
+      const removed = pruneOf("community-pruned")
+        .split("rm -rf ")[1]
+        .split(" && ")[0]
         .split(" ");
       expect(removed).toEqual([
         "/tmp/PruneUnreachablePackages.js",
@@ -1508,7 +2049,7 @@ describe("App", () => {
         "/usr/src/app/Tests",
         "/usr/src/app/FeatureSet/BrowserRecorder/Tests",
         "/usr/src/app/FeatureSet/MCP/Tests",
-        "/usr/src/app/FeatureSet/MobileRecorder/Tests",
+        "/usr/src/app/FeatureSet/MobileRecorder",
         "/usr/src/app/FeatureSet/*/node_modules",
       ]);
       for (const kept of [
@@ -1518,7 +2059,6 @@ describe("App", () => {
         "/usr/src/app/FeatureSet/Dashboard/public",
         "/usr/src/app/FeatureSet/BrowserRecorder",
         "/usr/src/app/FeatureSet/MCP",
-        "/usr/src/app/FeatureSet/MobileRecorder",
       ]) {
         expect(
           removed.some((removedPath) => {
@@ -1526,6 +2066,152 @@ describe("App", () => {
           }),
         ).toBe(false);
       }
+    });
+
+    /*
+     * The frontends were shipped whole: every image carried their sources,
+     * translations and build configuration, 292 MiB that only the bundler
+     * read - the Dashboard's src/ alone 273 MiB, its locales most of that.
+     * Now each frontend keeps what the App serves of it (#12137).
+     */
+    describe("each frontend keeps only what the App serves of it", () => {
+      const FEATURE_SET = "packages/App/FeatureSet";
+
+      test.each(["community-pruned", "enterprise-pruned"])(
+        "%s removes each web frontend's all but its bundle and page, the browser recorder's all but its bundle and Manifest, and the React Native recorder",
+        (stageName) => {
+          const prune = pruneOf(stageName);
+
+          expect(prune).toContain(` && ${FRONTENDS_REMOVAL}`);
+          expect(prune).toContain(` && ${BROWSER_RECORDER_REMOVAL}`);
+          expect(prune.split("rm -rf ")[1].split(" ")).toContain(
+            "/usr/src/app/FeatureSet/MobileRecorder",
+          );
+          // After the prune: nothing reads a frontend's sources after that.
+          expect(prune.indexOf(FRONTENDS_REMOVAL)).toBeGreaterThan(
+            prune.indexOf("npm prune"),
+          );
+        },
+      );
+
+      test("the web frontends whose sources go are the ones the build bundles", () => {
+        const check = byName("community-build").instructions.find((line) => {
+          return line.startsWith(
+            "RUN node /usr/src/Common/UI/esbuild-precompress.js --check",
+          );
+        });
+
+        expect(check).toBeDefined();
+        expect(
+          [...check.matchAll(/FeatureSet\/(\w+)\/public\/dist/g)].map(
+            (match) => {
+              return match[1];
+            },
+          ),
+        ).toEqual(WEB_FRONTENDS);
+        // And every frontend folder with a page is one of them.
+        expect(
+          fs
+            .readdirSync(path.join(REPO_ROOT, FEATURE_SET))
+            .filter((name) => {
+              return fs.existsSync(
+                path.join(REPO_ROOT, FEATURE_SET, name, "views", "index.ejs"),
+              );
+            })
+            .sort(),
+        ).toEqual([...WEB_FRONTENDS].sort());
+      });
+
+      test("every file the App serves of a web frontend is in its bundle or its page", () => {
+        const frontendIndex = read(`${FEATURE_SET}/Frontend/Index.ts`);
+        const served = [
+          ...frontendIndex.matchAll(
+            /"\/usr\/src\/app\/FeatureSet\/(\w+)\/([^"]*)"/g,
+          ),
+        ].map((match) => {
+          return { frontend: match[1], path: match[2] };
+        });
+
+        expect(
+          [
+            ...new Set(
+              served.map((file) => {
+                return file.frontend;
+              }),
+            ),
+          ].sort(),
+        ).toEqual([...WEB_FRONTENDS].sort());
+        for (const file of served) {
+          expect({
+            ...file,
+            kept:
+              file.path === "public" ||
+              file.path.startsWith("public/") ||
+              file.path.startsWith("views/"),
+          }).toEqual({ ...file, kept: true });
+        }
+      });
+
+      test("the server imports nothing from a frontend's folder but the browser recorder's Manifest, which reads the bundle it keeps", () => {
+        const frontends = [
+          ...WEB_FRONTENDS,
+          "BrowserRecorder",
+          "MobileRecorder",
+        ];
+        const roots = [
+          path.join(REPO_ROOT, "packages", "App"),
+          path.join(REPO_ROOT, "packages", "Common", "Server"),
+        ];
+        const skipped = new Set(["node_modules", "build", "Tests"]);
+        const IMPORTED =
+          /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)["']([^"']+)["']/gm;
+        const reached = new Set();
+        const files = [];
+        const walk = (directory) => {
+          for (const entry of fs.readdirSync(directory, {
+            withFileTypes: true,
+          })) {
+            const full = path.join(directory, entry.name);
+            if (entry.isDirectory()) {
+              const inFrontend =
+                path.dirname(full) === path.join(REPO_ROOT, FEATURE_SET) &&
+                frontends.includes(entry.name);
+              if (!skipped.has(entry.name) && !inFrontend) {
+                walk(full);
+              }
+            } else if (/\.(ts|js|cjs)$/.test(entry.name)) {
+              files.push(full);
+            }
+          }
+        };
+        roots.forEach(walk);
+
+        for (const file of files) {
+          for (const match of fs
+            .readFileSync(file, "utf8")
+            .matchAll(IMPORTED)) {
+            if (!match[1].startsWith(".")) {
+              continue;
+            }
+            const target = path
+              .relative(
+                path.join(REPO_ROOT, FEATURE_SET),
+                path.resolve(path.dirname(file), match[1]),
+              )
+              .split(path.sep);
+            if (frontends.includes(target[0])) {
+              reached.add(target.join("/"));
+            }
+          }
+        }
+
+        // Read in enough files that a broken walk could not pass.
+        expect(files.length).toBeGreaterThan(1000);
+        expect([...reached].sort()).toEqual(["BrowserRecorder/Manifest"]);
+        expect(read(`${FEATURE_SET}/BrowserRecorder/Manifest.ts`)).toContain(
+          'nodePath.join(__dirname, "public", "dist")',
+        );
+      });
     });
   });
 });
@@ -1618,9 +2304,10 @@ describe("Nginx", () => {
    * Installing Common in the image that ships put 1.1 GB in an image of
    * 1.5 GB: every package any part of OneUptime needs, npm's download cache
    * and Common's tests, for a sidecar that loads about 105 MB of packages.
-   * The build stage installs, type-checks and prunes; the image copies
-   * /usr/src out of it and installs nothing (PruneUnreachablePackages.test.js
-   * covers the prune itself).
+   * The build stage installs, type-checks and prunes, Common's packages and
+   * the modules of its source the sidecar never loads (--source); the image
+   * copies /usr/src out of it and installs nothing
+   * (PruneUnreachablePackages.test.js covers the prune itself).
    */
   describe("ships only what the certificate sidecar runs", () => {
     const PRUNE_COPY =
@@ -1632,7 +2319,7 @@ describe("Nginx", () => {
      * starter through as an entry loader, as the App's image does.
      */
     const MODEL = "/usr/src/Common/Server/Utils/DataSecurity/Model";
-    const PRUNE_RUN = `RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry ${MODEL}/NameAddressModelWorker.cjs --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader ${MODEL}/NameAddressModelThread.ts --package /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests && chmod +x /usr/src/app/run.sh`;
+    const PRUNE_RUN = `RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry ${MODEL}/NameAddressModelWorker.cjs --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader ${MODEL}/NameAddressModelThread.ts --package /usr/src/Common --source /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests && chmod +x /usr/src/app/run.sh`;
     // What the prune keeps of ONNX Runtime: what the model's thread loads.
     const SLIM_COPY =
       "COPY ./Scripts/Docker/FetchDataSecurityModel.js /tmp/FetchDataSecurityModel.js";
@@ -1640,6 +2327,9 @@ describe("Nginx", () => {
       "RUN node /tmp/FetchDataSecurityModel.js --runtime /usr/src/Common/node_modules/onnxruntime-web && rm /tmp/FetchDataSecurityModel.js";
     const PRECOMPILE =
       "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common";
+    // The schema migrations' names the sidecar waits on (#12145).
+    const PREBUILD_MIGRATION_NAMES =
+      "RUN node /usr/src/Common/Server/Infrastructure/Postgres/SchemaMigrationNamesPrebuild.js";
 
     function indexOf(lines, line) {
       const index = lines.indexOf(line);
@@ -1674,6 +2364,7 @@ describe("Nginx", () => {
       );
       const typeCheck = indexOf(lines, "RUN npm run compile");
       const compile = indexOf(lines, PRECOMPILE);
+      const names = indexOf(lines, PREBUILD_MIGRATION_NAMES);
       const copy = indexOf(lines, PRUNE_COPY);
       const prune = indexOf(lines, PRUNE_RUN);
       expect(sidecarInstall).toBeLessThan(typeCheck);
@@ -1683,6 +2374,12 @@ describe("Nginx", () => {
       // The JavaScript is compiled once the types are checked, with the
       // TypeScript and ts-node the prune then takes away.
       expect(typeCheck).toBeLessThan(compile);
+      /*
+       * The sidecar waits for the schema migrations its code needs: their
+       * names are written from that JavaScript, and it reads them instead of
+       * loading the migrations.
+       */
+      expect(names).toBe(compile + 1);
       // The prune comes last: the development packages (the @types the
       // type-check reads, ts-node and TypeScript) go with it.
       expect(compile).toBeLessThan(copy);
@@ -1772,6 +2469,237 @@ describe("Nginx", () => {
           ignored: false,
         });
         expect(fs.existsSync(path.join(REPO_ROOT, script))).toBe(true);
+      }
+    });
+  });
+});
+
+/*
+ * Home's image installed Common and Home in the stage that shipped: the
+ * toolchain's layer, npm's download cache, Common's development packages and
+ * every package any part of OneUptime needs, for a site that loads a fraction
+ * of them. Besides the blog, that was 558 MB to download in 33 layers, 2.9 GB
+ * unpacked. The build stage now installs, type-checks, compiles, builds the
+ * stylesheet and prunes, Common's packages and the modules of its source
+ * Home never loads (--source); the image copies the blog out of the blog
+ * stage, its history out of the history's, and /usr/src out of the build
+ * stage, and installs nothing: 273 MB in 17 layers, 1.3 GB unpacked
+ * (measured with a stand-in blog, #12142).
+ */
+describe("Home", () => {
+  const stages = stagesOf("packages/Home/Dockerfile.tpl", "production");
+  const final = stages[stages.length - 1];
+  const stageNamed = (name) => {
+    return stages.find((stage) => {
+      return stage.name === name;
+    });
+  };
+  const base = stageNamed("base");
+  const blog = stageNamed("blog");
+  // The blog's history, read once (Tests/Ops/HomeBlogHistory.test.js).
+  const blogHistory = stageNamed("blog-history");
+  const build = stageNamed("build");
+  const TOOLCHAIN = "RUN apk add --no-cache python3 make g++";
+  const TOOLCHAIN_PACKAGES = ["python3", "make", "g++", "gcc"];
+
+  function indexOf(lines, line) {
+    const index = lines.indexOf(line);
+    expect({ line, found: index !== -1 }).toEqual({ line, found: true });
+    return index;
+  }
+
+  test("has a base stage, a blog stage with one for its history, a build stage, and an image that starts from the base", () => {
+    expect(base).toBeDefined();
+    expect(blog).toBeDefined();
+    expect(blogHistory).toBeDefined();
+    expect(build).toBeDefined();
+    expect(blog.from).toBe("base");
+    expect(blogHistory.from).toBe("blog");
+    expect(build.from).toBe("base");
+    expect(final.from).toBe("base");
+    expect(final.name).toBeNull();
+  });
+
+  test("the toolchain for native modules is installed in the build stage only, before its first npm install", () => {
+    const toolchain = indexOf(build.instructions, TOOLCHAIN);
+    const firstInstall = build.instructions.findIndex((line) => {
+      return NPM_INSTALLS.test(line);
+    });
+    expect(firstInstall).toBeGreaterThan(toolchain);
+
+    for (const stage of [base, blog, blogHistory, final]) {
+      const compilers = stage.instructions
+        .filter((line) => {
+          return /\bapk add\b/.test(line);
+        })
+        .flatMap((line) => {
+          return installedPackagesIn(line).filter((name) => {
+            return TOOLCHAIN_PACKAGES.includes(name);
+          });
+        });
+      expect({ stage: stage.name, compilers }).toEqual({
+        stage: stage.name,
+        compilers: [],
+      });
+    }
+  });
+
+  describe("ships only what Home runs", () => {
+    const PRUNE_COPY =
+      "COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js";
+    // Home reaches, through Common, the code that starts Data Security's
+    // names-and-addresses model in a worker thread: see Nginx above.
+    const MODEL = "/usr/src/Common/Server/Utils/DataSecurity/Model";
+    const PRUNE_RUN = `RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry ${MODEL}/NameAddressModelWorker.cjs --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader ${MODEL}/NameAddressModelThread.ts --package /usr/src/Common --source /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build/dist`;
+    const SLIM_COPY =
+      "COPY ./Scripts/Docker/FetchDataSecurityModel.js /tmp/FetchDataSecurityModel.js";
+    const SLIM_RUN =
+      "RUN node /tmp/FetchDataSecurityModel.js --runtime /usr/src/Common/node_modules/onnxruntime-web && rm /tmp/FetchDataSecurityModel.js";
+    const INSTALL =
+      "RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline";
+    const COMMON_COPY =
+      "COPY --exclude=Tests ./packages/Common /usr/src/Common";
+    const HOME_COPY =
+      "COPY --chown=1000:1000 --exclude=Tests ./packages/Home /usr/src/app";
+    const PRECOMPILE =
+      "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common";
+    const STYLESHEET =
+      "RUN --mount=from=blog,source=/usr/src/blog,target=/tmp/blog TAILWIND_BLOG_ROOT=/tmp/blog npm run build:css -- --require-blog";
+    const COMPRESS =
+      "RUN node /usr/src/Common/UI/esbuild-precompress.js --write Static build/tailwind";
+
+    test("the image installs nothing, and takes only the blog, its history and /usr/src from the stages before it", () => {
+      expect(
+        final.instructions.filter((line) => {
+          return NPM_INSTALLS.test(line) || /\bapk add\b/.test(line);
+        }),
+      ).toEqual([]);
+      expect(
+        final.instructions.filter((line) => {
+          return /^(COPY|ADD)\b/.test(line);
+        }),
+      ).toEqual([
+        "COPY --from=blog --chown=1000:1000 /usr/src/blog /usr/src/blog",
+        "COPY --from=blog-history /usr/src/blog-history /usr/src/blog-history",
+        "COPY --from=build /usr/src /usr/src",
+      ]);
+    });
+
+    test("the build stage installs Common and Home, type-checks, compiles, builds and compresses the stylesheet, then prunes", () => {
+      const lines = build.instructions;
+      const commonInstall = indexOf(lines, INSTALL);
+      expect(lines[commonInstall - 2]).toBe("WORKDIR /usr/src/Common");
+      const homeInstall = lines.indexOf(INSTALL, commonInstall + 1);
+      expect(homeInstall).toBeGreaterThan(commonInstall);
+      expect(lines[homeInstall - 2]).toBe("WORKDIR /usr/src/app");
+      const commonCopy = indexOf(lines, COMMON_COPY);
+      const homeCopy = indexOf(lines, HOME_COPY);
+      const typeCheck = indexOf(lines, "RUN npm run compile");
+      const compile = indexOf(lines, PRECOMPILE);
+      const stylesheet = indexOf(lines, STYLESHEET);
+      const compress = indexOf(lines, COMPRESS);
+      const copy = indexOf(lines, PRUNE_COPY);
+      const prune = indexOf(lines, PRUNE_RUN);
+
+      // Both installs come before the sources, so a change to the sources
+      // installs nothing again.
+      expect(homeInstall).toBeLessThan(commonCopy);
+      expect(commonCopy).toBeLessThan(homeCopy);
+      expect(homeCopy).toBeLessThan(typeCheck);
+      // The JavaScript is compiled once the types are checked, with the
+      // TypeScript and ts-node the prune then takes away, and so is the
+      // stylesheet, with the Tailwind it takes away.
+      expect(typeCheck).toBeLessThan(compile);
+      expect(compile).toBeLessThan(stylesheet);
+      expect(stylesheet).toBeLessThan(compress);
+      expect(compress).toBeLessThan(copy);
+      expect(prune).toBe(copy + 1);
+      expect(prune).toBe(lines.length - 1);
+    });
+
+    test("Home's start command, stylesheet build and type-check use only what the prune takes away once they are done", () => {
+      const homePackage = readJson("packages/Home/package.json");
+      for (const name of ["ts-node", "typescript", "tailwindcss"]) {
+        expect({ name, runtime: name in homePackage.dependencies }).toEqual({
+          name,
+          runtime: false,
+        });
+        expect(homePackage.devDependencies[name]).toBeDefined();
+      }
+      expect(homePackage.scripts.start).toMatch(
+        /exec node --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js$/,
+      );
+      expect(homePackage.scripts["build:css"]).toMatch(/\bts-node\b/);
+    });
+
+    test("the build stage keeps of ONNX Runtime only what the model's thread loads, and fetches none of the model", () => {
+      const lines = build.instructions;
+      const commonInstall = indexOf(lines, INSTALL);
+      const slim = indexOf(lines, SLIM_RUN);
+
+      expect(lines[slim - 1]).toBe(SLIM_COPY);
+      // After the install that puts the package there, before Common's
+      // sources, so a change to them does not slim it again.
+      expect(slim - 1).toBe(commonInstall + 1);
+      expect(slim).toBeLessThan(lines.indexOf(COMMON_COPY));
+      expect(
+        stages
+          .flatMap((stage) => {
+            return stage.instructions;
+          })
+          .filter((line) => {
+            return /NameAddressModel\.json|--manifest|huggingface/.test(line);
+          }),
+      ).toEqual([]);
+    });
+
+    test("every file the prune walks or lets load is where the build stage copies it", () => {
+      const inImage = [
+        ["/usr/src/app/", "packages/Home/"],
+        ["/usr/src/Common/", "packages/Common/"],
+      ];
+      const files = [
+        ...PRUNE_RUN.matchAll(/--(?:entry|entry-loader) (\S+)/g),
+      ].map((match) => {
+        return match[1];
+      });
+
+      expect(files).toHaveLength(4);
+      for (const file of files) {
+        const [prefix, repository] = inImage.find(([candidate]) => {
+          return file.startsWith(candidate);
+        });
+        expect({
+          file,
+          exists: fs.existsSync(
+            path.join(REPO_ROOT, repository, file.slice(prefix.length)),
+          ),
+        }).toEqual({ file, exists: true });
+      }
+    });
+
+    test("the prune walks the TypeScript of the file the image's start command runs, from the folder it runs in", () => {
+      expect(
+        fs.existsSync(path.join(REPO_ROOT, "packages/Home/Index.ts")),
+      ).toBe(true);
+      expect(readJson("packages/Home/package.json").dependencies.Common).toBe(
+        "file:../Common",
+      );
+      expect(final.instructions).toContain("WORKDIR /usr/src/app");
+      expect(final.instructions[final.instructions.length - 1]).toMatch(
+        /exec node --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js" \]$/,
+      );
+    });
+
+    test("the build context lets the prune script and the runtime's slimmer in", () => {
+      for (const script of [
+        "Scripts/Docker/PruneUnreachablePackages.js",
+        "Scripts/Docker/FetchDataSecurityModel.js",
+      ]) {
+        expect({ script, ignored: dockerignored(script) }).toEqual({
+          script,
+          ignored: false,
+        });
       }
     });
   });
@@ -2214,7 +3142,9 @@ describe("the images that ship carry no tests", () => {
  * That --exclude does what the check above reads it to do, with the frontend
  * the Probe asks for and the real .dockerignore. These are the Probe's own
  * copies, and it is the fixture ClamAV flags that must not arrive. BuildKit
- * sends only what they copy, so this needs docker but no image.
+ * sends only what they copy, so this needs docker but no image. The copy of
+ * Common also shows the real .dockerignore leaving Common/UI's component
+ * screenshots out (#12658).
  */
 function hasBuildx() {
   const plugin = spawnSync("docker", ["buildx", "version"], {
@@ -2238,7 +3168,7 @@ function hasBuildx() {
     let output = "";
     let build = null;
 
-    function foldersNamedTests(directory) {
+    function foldersNamed(directory, name) {
       return fs
         .readdirSync(directory, { withFileTypes: true })
         .filter((entry) => {
@@ -2247,9 +3177,7 @@ function hasBuildx() {
         .flatMap((entry) => {
           const inside = path.join(directory, entry.name);
 
-          return entry.name === TEST_FOLDER_NAME
-            ? [inside]
-            : foldersNamedTests(inside);
+          return entry.name === name ? [inside] : foldersNamed(inside, name);
         });
     }
 
@@ -2307,7 +3235,31 @@ function hasBuildx() {
       expect(fs.existsSync(path.join(REPO_ROOT, "packages/Probe/Tests"))).toBe(
         true,
       );
-      expect(foldersNamedTests(path.join(output, "usr/src"))).toEqual([]);
+      expect(
+        foldersNamed(path.join(output, "usr/src"), TEST_FOLDER_NAME),
+      ).toEqual([]);
+    });
+
+    test("leaves out Common/UI's component screenshots (#12658)", () => {
+      expect(
+        fs.existsSync(
+          path.join(
+            REPO_ROOT,
+            "packages/Common/UI/Components/Pagination/Screenshots",
+          ),
+        ),
+      ).toBe(true);
+      expect(
+        foldersNamed(path.join(output, "usr/src/Common/UI"), "Screenshots"),
+      ).toEqual([]);
+      for (const kept of [
+        "usr/src/Common/UI/Components/Pagination/Pagination.tsx",
+        "usr/src/Common/UI/Images/logo-sm.svg",
+      ]) {
+        expect({ kept, there: fs.existsSync(path.join(output, kept)) }).toEqual(
+          { kept, there: true },
+        );
+      }
     });
 
     test("and copies the rest", () => {
@@ -2508,7 +3460,9 @@ describe("the OpenTelemetry collector pin", () => {
     expect(text).toMatch(
       /\n {4}image: &collector-image otel\/opentelemetry-collector-contrib:/,
     );
-    expect(text).toMatch(/\n {2}powerstore-syslog:\n {4}image: \*collector-image\n/);
+    expect(text).toMatch(
+      /\n {2}powerstore-syslog:\n {4}image: \*collector-image\n/,
+    );
   });
 
   /*

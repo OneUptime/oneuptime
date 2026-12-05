@@ -7,6 +7,7 @@ import MetricBaselineService, {
 import {
   InsightCandidate,
   InsightDetector,
+  InsightLookSchedule,
   InsightScanContext,
 } from "../Types";
 
@@ -17,7 +18,7 @@ import {
  * MetricBaselineHourly materialized view (already maintained for anomaly
  * monitors — this detector adds no write load); the recent/prior join and
  * the drift decision are pure functions here so they are unit-testable
- * without any ClickHouse.
+ * without any ClickHouse. It looks once a day (METRIC_DRIFT_SCAN_HOUR_IN_UTC).
  *
  * Drift severity is always Low and NEVER routes to an auto-fix: direction
  * and goodness are unknowable without semantics (a 60% drop in latency is
@@ -55,6 +56,25 @@ export const METRIC_DRIFT_MAX_INSIGHTS: number = 5;
 export const METRIC_DRIFT_ROWS_PER_WINDOW: number =
   MetricBaselineServiceClass.DRIFT_MAX_ROWS_PER_WINDOW;
 
+/*
+ * The hour (UTC) of its one look a day. The weeks it compares move by the
+ * day - the prior week not at all until midnight - and each look merges
+ * every series of the project over two weeks, twice, so the scanner's other
+ * ninety-five ticks would only read the same weeks again. An hour before
+ * DataDrift's look, so the two daily reads do not lengthen the same sweep.
+ */
+export const METRIC_DRIFT_SCAN_HOUR_IN_UTC: number = 5;
+
+/*
+ * Once a day, on the project's first scan from METRIC_DRIFT_SCAN_HOUR_IN_UTC:
+ * wherever the project sits in a long scan, it gets one look a day
+ * (InsightScanner, InsightScanSchedule).
+ */
+export const METRIC_DRIFT_LOOK: InsightLookSchedule = {
+  everyMinutes: 24 * 60,
+  offsetMinutes: METRIC_DRIFT_SCAN_HOUR_IN_UTC * 60,
+};
+
 // One joined-and-qualified drift finding, ready to become an insight.
 export interface MetricDriftFinding {
   metricName: string;
@@ -69,6 +89,9 @@ export interface MetricDriftFinding {
 
 export default class MetricDriftDetector implements InsightDetector {
   public insightType: AIInsightType = AIInsightType.MetricDrift;
+
+  // Two weeks of every series: read once a day, not on every scan.
+  public look: InsightLookSchedule = METRIC_DRIFT_LOOK;
 
   /*
    * Pure join + decision: pair each (name, entity) cell's recent and

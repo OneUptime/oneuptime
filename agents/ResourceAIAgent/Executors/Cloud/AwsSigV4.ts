@@ -17,9 +17,9 @@ import crypto from "crypto";
  * path as sent (each segment already percent-encoded once) encoded once
  * more — the double encoding AWS requires, which botocore does too (an ARN
  * in a Lambda path is "%3A" on the wire and "%253A" in the canonical
- * request). Every header the agent sends is signed, besides those the
- * transport adds itself (Content-Length, User-Agent): Host, X-Amz-Date,
- * X-Amz-Security-Token for temporary credentials, Content-Type and
+ * request). Every header the agent sends is signed, besides User-Agent
+ * and those the transport adds itself (Content-Length): Host, X-Amz-Date,
+ * X-Amz-Security-Token for temporary credentials, Accept, Content-Type and
  * X-Amz-Target.
  *
  * Pure (the date is an input): tested against AWS's published example and

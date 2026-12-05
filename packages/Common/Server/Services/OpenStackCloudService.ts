@@ -1,4 +1,6 @@
 import BadDataException from "../../Types/Exception/BadDataException";
+import ProbePendingWorkHints from "../Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "../../Types/Probe/ProbePendingWork";
 import {
   OpenStackInstanceMetricsOptions,
   normalizeOpenStackInstanceMetricsOptions,
@@ -143,6 +145,17 @@ export class Service extends ProjectReferencesService<Model> {
     limit: number;
   }): Promise<Array<OpenStackCollectionJob>> {
     return await OpenStackProbeCollectionStore.claimDueClouds(this, data);
+  }
+
+  // When this probe's next cloud comes due, after a claim found none (#12300).
+  public async getNextCollectionDueAt(data: {
+    probeId: ObjectID;
+    after: Date;
+  }): Promise<Date | null> {
+    return await OpenStackProbeCollectionStore.getNextCollectionDueAt(
+      this,
+      data,
+    );
   }
 
   // Record what a probe found for a cloud it collected.
@@ -405,6 +418,15 @@ export class Service extends ProjectReferencesService<Model> {
         userId: onCreate.createBy.props.userId,
       });
     }
+
+    /*
+     * Once its columns are written: its probe polls for it within seconds,
+     * not at its next fallback poll (#12300).
+     */
+    ProbePendingWorkHints.markPendingWithoutWaiting(
+      createdItem.collectionProbeId,
+      ProbePendingWorkFeature.OpenStackWork,
+    );
 
     return createdItem;
   }
@@ -823,17 +845,37 @@ export class Service extends ProjectReferencesService<Model> {
         }),
       );
 
-      await this.afterConnectionWrites({
-        changes: carryForward.openStackConnectionChanges.filter(
+      const changes: Array<OpenStackConnectionChange> =
+        carryForward.openStackConnectionChanges.filter(
           (change: OpenStackConnectionChange): boolean => {
             return (
               Boolean(change.openStackCloudId) &&
               updatedIds.has(change.openStackCloudId!.toString())
             );
           },
-        ),
+        );
+
+      await this.afterConnectionWrites({
+        changes: changes,
         userId: onUpdate.updateBy.props.userId,
       });
+
+      /*
+       * A cloud the write made due at once (OpenStackCloudConnection.
+       * afterWrite) waits on the probe that collects it now, and that probe
+       * is told within seconds, not at its fallback poll: one it was moved
+       * to may hold no hint of it at all (#12511). Its checks that name no
+       * probe of their own moved with it.
+       */
+      await this.markProbesPendingOf(
+        changes
+          .filter((change: OpenStackConnectionChange): boolean => {
+            return change.isConnectionChanged && !change.isSwitchedToAgent;
+          })
+          .map((change: OpenStackConnectionChange): ObjectID => {
+            return change.openStackCloudId!;
+          }),
+      );
     }
 
     /*
@@ -987,6 +1029,44 @@ export class Service extends ProjectReferencesService<Model> {
         });
       }
     }
+  }
+
+  /*
+   * Marks the OpenStack work of the probes these clouds are on now pending:
+   * their collections, and the checks that name no probe of their own.
+   */
+  private async markProbesPendingOf(
+    openStackCloudIds: Array<ObjectID>,
+  ): Promise<void> {
+    if (openStackCloudIds.length === 0) {
+      return;
+    }
+
+    await ProbePendingWorkHints.markProbesPending({
+      features: [
+        ProbePendingWorkFeature.OpenStackWork,
+        ProbePendingWorkFeature.OpenStackChecks,
+      ],
+      readProbeIds: async (): Promise<Array<ObjectID | undefined>> => {
+        const clouds: Array<Model> = await this.findBy({
+          query: {
+            _id: QueryHelper.any(openStackCloudIds),
+          },
+          select: {
+            collectionProbeId: true,
+          },
+          limit: openStackCloudIds.length,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+
+        return clouds.map((cloud: Model): ObjectID | undefined => {
+          return cloud.collectionProbeId;
+        });
+      },
+    });
   }
 }
 

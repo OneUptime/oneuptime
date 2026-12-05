@@ -206,7 +206,7 @@ Each kind reaches OneUptime as ordinary logs:
 | CEF, LEEF | The product's syslog, relayed by [rsyslog](/docs/telemetry/syslog) |
 | Palo Alto Networks, FortiGate, Cisco ASA | The firewall's own syslog, relayed by [rsyslog](/docs/telemetry/syslog) |
 | Kubernetes audit logs | The API server's audit log file, read by the collector's `filelog` receiver |
-| Web attacks | A web server's access log, read by the collector's `filelog` receiver |
+| Web attacks | A web server's access log, or HAProxy's, read by the collector's `filelog` receiver |
 
 On **Your logs**, each kind says when it was last found, and **Check a log line** shows what a line you paste becomes, before any arrives. OneUptime reads it as the scans read your logs, with your [trusted proxies](#trusted-proxies) and your access logs' settings, so it names the client the stored event will, and saves nothing.
 
@@ -298,7 +298,7 @@ Events stored before OneUptime 14.0.84 leave the process fields empty and name t
 
 An event names the address a request came from only when the request's sender could not have written it. That address is verified, and it becomes the event's **Principal IP**: detection rules count it, threat intelligence matches it, and a case's **Response Plan** offers to block it. Any other address a request names is claimed: the event keeps it as **Claimed IP**, and nothing counts or blocks it.
 
-- The connection's own address is verified: a server span's `network.peer.address`, or the first field of a web server's access log line. Nobody can write it into a request.
+- The connection's own address is verified: a server span's `network.peer.address`, the first field of a web server's access log line, or the client HAProxy writes first in its own. Nobody can write it into a request.
 - Behind a proxy you trust, the connection's address is the proxy's, and the client is the address the proxy forwarded in `X-Forwarded-For`. Each proxy appends the address it took the connection from, so OneUptime reads the header from the right and takes the first address that is no proxy you trust. What a sender writes in the header lands on its left, and stays a claim.
 - An address a request names about itself is claimed: `client.address`, which instrumentation fills from the left of the header, the rest of `X-Forwarded-For`, and `Forwarded`.
 
@@ -392,6 +392,13 @@ Each line in your format is read field by field: the address that connected from
 - When nginx sets `$remote_addr` from `X-Forwarded-For` itself, with its realip module or ingress-nginx's `use-forwarded-headers`, it believes whoever `set_real_ip_from` or `proxy-real-ip-cidr` names, and ingress-nginx's default names everyone. Log the address that really connected, `$realip_remote_addr`, beside `$http_x_forwarded_for`: Security Events then reads `$realip_remote_addr` as the connection, `$remote_addr` only as a claim, and decides with your Trusted Proxies.
 
 A Project Owner, Project Admin or Security Admin gives it, and every change is in the project's audit log.
+
+#### HAProxy's own logs
+
+HAProxy's `option httplog` and `option httpslog` lines are read as HAProxy writes them, also behind the syslog header rsyslog adds in `/var/log/haproxy.log`, and need no **Log Format**: a format you gave for your web servers leaves them as they are. Each event names the client, what HAProxy answered and the request, and keeps the frontend, backend and server in `haproxy.frontend_name`, `haproxy.backend_name` and `haproxy.server_name`.
+
+- HAProxy writes the address that connected to it. Behind a load balancer, have HAProxy write the client instead: accept the PROXY protocol from the load balancer (`accept-proxy` on its `bind` line), or set the client from the load balancer's `X-Forwarded-For` with `http-request set-src`, for the load balancer's connections only. Nothing a request carries, such as a header HAProxy captured, is read as the client.
+- The size HAProxy logs counts the headers, so a 200 for a file that holds secrets, such as `/.env`, says nothing of what was sent, and is no event. The access log of the web server behind HAProxy records the size of what it sent.
 
 ### Hidden by a scrub rule
 
@@ -819,7 +826,7 @@ What it does:
 - What that confidence decided is worked out again as if the indicator had none, where nobody set it by hand. A case the match opened takes the most urgent priority its detections give now, the priority people were told about it at is never more urgent than that, and its response targets not met or missed yet move as a change of priority moves them. An alert or incident the match opened takes the severity a match with no confidence gets, the line that announced it says that one, and its reminders and an incident's SLA deadlines follow. Nobody is paged or told again: no on-call policy runs and nothing is posted. A line on the case's timeline, or on the alert's or incident's feed, says it was worked out again for an erasure, never what it was. A case a person opened, or whose priority a person, a playbook or OneUptime AI changed, keeps its priority, and an alert or incident whose severity was changed, or is not the one the confidence gave, keeps its severity.
 - A playbook run or an action of OneUptime AI that waits for approval to act on them is withdrawn, and says why.
 
-Each request shows its status, **Queued**, **Erasing**, **Erased** or **Failed**, and what it changed: the vault entries deleted, the events and cases unnamed and the proposals withdrawn. While it reads **Erasing**, a line under it says how far it has got: taking the person out of cases and events, waiting for those changes to be applied, reading the Detection Findings (which pass, and up to which finding's time), when the final check starts, and the final check itself. Erasing starts two minutes after the request is filed, once every OneUptime server has stopped naming the person, and a request reads **Erased** only when every change has been applied and a last read of the project's Detection Findings finds nothing left to change. That read waits until no detection that read the person's name can still be running, so a request usually reads **Erased** about 15 minutes after it is filed. A project with more Detection Findings than one run can read is read over several runs, each going on where the last one stopped. A request that fails is tried again, and after five attempts it reads **Failed** with the reason, and the project's Owners are emailed. Security Events still refuses to name the person, and filing the request again retries it.
+Each request shows its status, **Queued**, **Erasing**, **Erased** or **Failed**, and what it changed: the vault entries deleted, the events and cases unnamed and the proposals withdrawn. While it reads **Erasing**, a line under it says how far it has got: taking the person out of cases and events, waiting for those changes to be applied, reading the Detection Findings (which pass, and up to which finding's time), when the final check starts, and the final check itself. Erasing starts two minutes after the request is filed, once every OneUptime server has stopped naming the person, and a request reads **Erased** only when every change has been applied and a last read of the project's Detection Findings finds nothing left to change. That read waits until no detection that read the person's name can still be running, so a request usually reads **Erased** about 15 minutes after it is filed. A project with more events or Detection Findings than one run can read is read over several runs, each going on where the last one stopped. A request that fails is tried again, and after five attempts it reads **Failed** with the reason, and the project's Owners are emailed. Security Events still refuses to name the person, and filing the request again retries it.
 
 What it leaves:
 

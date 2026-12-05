@@ -2,11 +2,14 @@ import { RunbookStep } from "../../../Types/Runbook/RunbookStep";
 import { RunbookStepExecutionState } from "../../../Types/Runbook/RunbookStepExecution";
 import RunbookStepExecutionStatus from "../../../Types/Runbook/RunbookStepExecutionStatus";
 import RunbookStepType from "../../../Types/Runbook/RunbookStepType";
+import RunbookExecutionStatus from "../../../Types/Runbook/RunbookExecutionStatus";
 import {
   STUCK_EXECUTION_GRACE_IN_MS,
   UNBOUNDED_STEP_ALLOWANCE_IN_MS,
   getRunningExecutionDeadline,
+  getRunningExecutionStuckAfter,
   getStepMaxRuntimeInMs,
+  getStuckAfter,
 } from "../../../Types/Runbook/RunbookExecutionDeadline";
 import {
   DEFAULT_AGENT_CLAIM_TIMEOUT_IN_MS,
@@ -264,5 +267,105 @@ describe("getRunningExecutionDeadline", () => {
 
   it("keeps the grace margin at five minutes", () => {
     expect(STUCK_EXECUTION_GRACE_IN_MS).toBe(5 * 60 * 1000);
+  });
+});
+
+/*
+ * When the stuck-execution sweep fails a Running execution, and what every
+ * write that leaves one Running keeps as its stuckAfter (#12157).
+ */
+describe("getRunningExecutionStuckAfter and getStuckAfter", () => {
+  const writtenAt: Date = new Date("2026-07-31T12:00:00.000Z");
+
+  const hourLongRestore: RunbookStep = makeStep(RunbookStepType.Bash, {
+    script: "restore.sh",
+    claimTimeoutInMs: 60_000,
+    timeoutInMs: 60 * 60_000,
+  });
+
+  const running: (startedAt: string) => Array<RunbookStepExecutionState> = (
+    startedAt: string,
+  ): Array<RunbookStepExecutionState> => {
+    return [
+      {
+        step: hourLongRestore,
+        status: RunbookStepExecutionStatus.Running,
+        startedAt,
+      },
+    ];
+  };
+
+  it("is the running step's deadline when the step was marked Running by the write", () => {
+    expect(
+      getRunningExecutionStuckAfter({
+        stepExecutions: running(writtenAt.toISOString()),
+        executionUpdatedAt: writtenAt,
+      }).getTime(),
+    ).toBe(writtenAt.getTime() + 61 * 60_000 + STUCK_EXECUTION_GRACE_IN_MS);
+  });
+
+  it("is the grace period after the write when no step is Running", () => {
+    expect(
+      getRunningExecutionStuckAfter({
+        stepExecutions: [
+          {
+            step: hourLongRestore,
+            status: RunbookStepExecutionStatus.Completed,
+          },
+        ],
+        executionUpdatedAt: writtenAt,
+      }).getTime(),
+    ).toBe(writtenAt.getTime() + STUCK_EXECUTION_GRACE_IN_MS);
+  });
+
+  it("is never sooner than the grace period after the write, however long ago a step still marked Running started", () => {
+    const startedLongAgo: string = "2026-07-31T09:00:00.000Z";
+
+    // The step's own deadline has long passed...
+    expect(
+      getRunningExecutionDeadline({
+        stepExecutions: running(startedLongAgo),
+        executionUpdatedAt: writtenAt,
+      }).getTime(),
+    ).toBeLessThan(writtenAt.getTime());
+
+    // ...but a run written just now is given the grace period, as the sweep always gave it.
+    expect(
+      getRunningExecutionStuckAfter({
+        stepExecutions: running(startedLongAgo),
+        executionUpdatedAt: writtenAt,
+      }).getTime(),
+    ).toBe(writtenAt.getTime() + STUCK_EXECUTION_GRACE_IN_MS);
+  });
+
+  it("is kept by a write that leaves the execution Running", () => {
+    expect(
+      getStuckAfter({
+        status: RunbookExecutionStatus.Running,
+        stepExecutions: running(writtenAt.toISOString()),
+        writtenAt,
+      }),
+    ).toEqual(
+      getRunningExecutionStuckAfter({
+        stepExecutions: running(writtenAt.toISOString()),
+        executionUpdatedAt: writtenAt,
+      }),
+    );
+  });
+
+  it("is none for an execution that is not Running: waiting on a person, queued or ended, it is never failed as stuck", () => {
+    for (const status of Object.values(RunbookExecutionStatus)) {
+      if (status === RunbookExecutionStatus.Running) {
+        continue;
+      }
+
+      expect(
+        getStuckAfter({
+          status,
+          stepExecutions: running(writtenAt.toISOString()),
+          writtenAt,
+        }),
+      ).toBeNull();
+    }
   });
 });

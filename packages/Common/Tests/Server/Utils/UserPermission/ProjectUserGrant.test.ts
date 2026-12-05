@@ -15,8 +15,9 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
  * Three things have to hold, and each has bitten a permission system before:
  *   - a member gets it, exactly once, unrestricted;
  *   - a snapshot cached before the grant existed still comes back with it (the
- *     entry lives for 30 days unless a membership change rewrites it, so a
- *     signed-in user would otherwise stay locked out for weeks after deploy);
+ *     entry lived for 30 days then - a day since #12180 - unless a membership
+ *     change rewrote it, so a signed-in user would otherwise have stayed
+ *     locked out for weeks after deploy);
  *   - a caller who is only *part way* into the project — the SSO-required,
  *     SSO-not-satisfied path — does not get it.
  *

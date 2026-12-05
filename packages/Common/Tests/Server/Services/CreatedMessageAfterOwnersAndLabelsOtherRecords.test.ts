@@ -64,6 +64,7 @@ import WorkspaceRuleOwnersOnCreate from "../../../Server/Utils/Workspace/Workspa
 import OneUptimeDate from "../../../Types/Date";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
+import { getRuleCriteriaOwnerFieldsForModel } from "../../../Types/Rules/RuleCriteriaFieldRegistry";
 import NotificationRuleEventType from "../../../Types/Workspace/NotificationRules/EventType";
 import { StartingStage } from "../../../Utils/StartingStage";
 
@@ -90,8 +91,11 @@ jest.mock("../../../Server/Utils/Logger");
  *   - every other message about it is held from the start of the chain
  *     until right after the Created message (WorkspaceCreatedMessageFirst),
  *     and let go even when the chain stops short of it;
- *   - an episode's pages, and a maintenance event's runbooks and reminders,
- *     still come after all of that.
+ *   - an episode's pages come before its channels and its Created message,
+ *     once its owners and labels are in (#12324), so a slow Slack or
+ *     Microsoft Teams holds up no page - and what they say is held until
+ *     the Created message is out; a maintenance event's runbooks and
+ *     reminders still come after all of that.
  *
  * An on-call policy ran its label and owner rules first already; what it
  * lacked was the hold, so the owners those rules added were posted ahead of
@@ -142,6 +146,7 @@ function step(
     result?: unknown;
     fail?: boolean;
     done?: () => void;
+    run?: () => Promise<void>;
   },
 ): SpyInstance<(...args: Array<unknown>) => Promise<unknown>> {
   return jest
@@ -152,6 +157,10 @@ function step(
     .mockImplementation((async (): Promise<unknown> => {
       steps.push(name);
       heldAt.set(name, WorkspaceCreatedMessageFirst.isHeld(record));
+
+      if (options?.run) {
+        await options.run();
+      }
 
       if (options?.done) {
         options.done();
@@ -190,6 +199,16 @@ async function turns(): Promise<void> {
   });
 }
 
+// A Slack, a Microsoft Teams or a step that never answers.
+function neverAnswers(): Promise<void> {
+  return new Promise<void>(() => {
+    // never settles
+  });
+}
+
+// Called once the held messages are let go: the last step of some chains.
+let afterRelease: (() => void) | null = null;
+
 // Logs the held messages being let go, and lets them go.
 function logRelease(): void {
   const postHeld: (released: WorkspaceRecord) => Promise<void> =
@@ -200,6 +219,10 @@ function logRelease(): void {
     .mockImplementation(async (released: WorkspaceRecord): Promise<void> => {
       steps.push("held messages");
       await postHeld(released);
+
+      if (afterRelease) {
+        afterRelease();
+      }
     });
 }
 
@@ -232,6 +255,7 @@ beforeEach(() => {
   steps = [];
   heldAt = new Map<string, boolean>();
   record = {};
+  afterRelease = null;
 
   jest.spyOn(ProductAnalytics, "captureForUser").mockImplementation((() => {
     // no analytics in tests
@@ -253,6 +277,8 @@ interface EpisodeKind {
   ownerRules: unknown;
   labelRules: unknown;
   onCallRules: unknown;
+  // Its on-call rules' model, whose owner conditions there are none of.
+  onCallRuleModel: string;
   members: unknown;
   addMembers: string;
   membersAddedEntry: string;
@@ -271,6 +297,7 @@ const EPISODE_KINDS: Array<EpisodeKind> = [
     ownerRules: IncidentEpisodeOwnerRuleEngineService,
     labelRules: IncidentEpisodeLabelRuleEngineService,
     onCallRules: IncidentEpisodeOnCallRuleEngineService,
+    onCallRuleModel: "IncidentEpisodeOnCallRule",
     members: IncidentEpisodeMemberService,
     addMembers: "addIncidentsToNewEpisode",
     membersAddedEntry: "createIncidentsAddedFeedItem",
@@ -291,6 +318,7 @@ const EPISODE_KINDS: Array<EpisodeKind> = [
     ownerRules: AlertEpisodeOwnerRuleEngineService,
     labelRules: AlertEpisodeLabelRuleEngineService,
     onCallRules: AlertEpisodeOnCallRuleEngineService,
+    onCallRuleModel: "AlertEpisodeOnCallRule",
     members: AlertEpisodeMemberService,
     addMembers: "addAlertsToNewEpisode",
     membersAddedEntry: "createAlertsAddedFeedItem",
@@ -344,9 +372,9 @@ describe.each(EPISODE_KINDS)("$name's create chain", (kind: EpisodeKind) => {
     );
     step(ChannelMembersNotAddedNotice, "noteAll", "note");
     step(kind.onCallRules, "applyRulesToEpisode", "on-call rules");
-    step(kind.service, "executeEpisodeOnCallDutyPoliciesAsync", "paging", {
-      done: end,
-    });
+    step(kind.service, "executeEpisodeOnCallDutyPoliciesAsync", "paging");
+    // The chain's last step: what waited for Episode Created goes out.
+    afterRelease = end;
 
     return ended;
   }
@@ -383,7 +411,7 @@ describe.each(EPISODE_KINDS)("$name's create chain", (kind: EpisodeKind) => {
     await hookOf(kind.service, "onCreateSuccess")(hookInput, episode);
   }
 
-  test("REGRESSION (#11188): its owners and labels are in before its channels open and Episode Created is posted, and its pages come after", async () => {
+  test("REGRESSION (#11188, #12324): its owners and labels are in before its pages, and its pages come before its channels open and Episode Created is posted", async () => {
     const ended: Promise<void> = standIn();
     await create();
     await waitFor(ended);
@@ -395,14 +423,59 @@ describe.each(EPISODE_KINDS)("$name's create chain", (kind: EpisodeKind) => {
       "owners picked",
       "owner rules",
       "label rules",
+      "on-call rules",
+      "paging",
       "owners waited for",
       "channels",
       "Episode Created",
       "note",
       "held messages",
-      "on-call rules",
-      "paging",
     ]);
+  });
+
+  test("REGRESSION (#12324): a Slack or Microsoft Teams that never answers holds up no page", async () => {
+    const { ended: paged, end: endPaging } = chainEnd();
+
+    standIn();
+    step(kind.service, "handleEpisodeWorkspaceOperationsAsync", "channels", {
+      run: neverAnswers,
+    });
+    step(kind.service, "executeEpisodeOnCallDutyPoliciesAsync", "paging", {
+      done: endPaging,
+    });
+
+    await create();
+    await waitFor(paged);
+    // And on, to the step that never answers.
+    await turns();
+
+    expect(steps).toContain("paging");
+    expect(steps[steps.length - 1]).toBe("channels");
+    expect(steps).not.toContain("Episode Created");
+  });
+
+  test("REGRESSION (#12324): the owners its chat rules wait for hold up no page - its on-call rules never match on owners", async () => {
+    const { ended: paged, end: endPaging } = chainEnd();
+
+    standIn();
+    step(
+      WorkspaceRuleOwnersOnCreate,
+      "waitForOwnersOfCreate",
+      "owners waited for",
+      { run: neverAnswers },
+    );
+    step(kind.service, "executeEpisodeOnCallDutyPoliciesAsync", "paging", {
+      done: endPaging,
+    });
+
+    await create();
+    await waitFor(paged);
+
+    expect(steps).toContain("paging");
+    expect(steps).not.toContain("channels");
+    expect(getRuleCriteriaOwnerFieldsForModel(kind.onCallRuleModel)).toEqual(
+      [],
+    );
   });
 
   test("its other messages are held from the start of the chain until right after Episode Created and the note", async () => {

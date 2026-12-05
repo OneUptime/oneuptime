@@ -21,6 +21,7 @@ export enum GitHubWebhookEvent {
   PullRequestReviewComment = "pull_request_review_comment",
   Installation = "installation",
   InstallationRepositories = "installation_repositories",
+  CheckSuite = "check_suite",
 }
 
 export interface GitHubWebhookRepository {

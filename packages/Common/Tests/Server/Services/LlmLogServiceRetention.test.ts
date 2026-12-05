@@ -9,7 +9,9 @@ import OlderRowsPurge, {
   OLDER_ROWS_PURGE_BATCH_SIZE,
   OlderRowsPurgeSummary,
 } from "../../../Server/Utils/Retention/OlderRowsPurge";
+import DeleteBy from "../../../Server/Types/Database/DeleteBy";
 import ObjectID from "../../../Types/ObjectID";
+import { LogRetentionKind } from "../../../Types/Retention/LogRetention";
 import { getJestSpyOn } from "../../Spy";
 import {
   afterEach,
@@ -31,7 +33,8 @@ import { DeleteResult, FindOperator, Repository } from "typeorm";
  * Server/Services/Index.ts, so HardDelete:HardDeleteOlderItemsInDatabase never
  * swept LlmLog at all. It is now listed with a 30-day Cloud window
  * (LLM_LOG_CLOUD_RETENTION_IN_DAYS), so AI Logs outlive postmortems and audits
- * while Postgres stays bounded, and self-hosted installs keep them indefinitely.
+ * while Postgres stays bounded. A self-hosted server keeps them as long as its
+ * master admin sets for run logs (#12202): 90 days unless changed, or Forever.
  */
 
 type MockBillingGlobal = typeof globalThis & {
@@ -201,6 +204,11 @@ describe("LlmLogService retention (#10828)", () => {
     expect(service.hardDeleteItemByColumnName).toBe("");
     expect(service.hardDeleteItemsOlderThanDays).toBe(0);
     expect(OlderRowsPurge.isPurged(service)).toBe(false);
+    // Kept as long as the server's run logs (#12202), which a run hands the purge.
+    expect(service.serverLogRetention).toEqual({
+      kind: LogRetentionKind.RunLogs,
+      columnName: "createdAt",
+    });
 
     const summary: OlderRowsPurgeSummary = await OlderRowsPurge.run({
       services: [service],
@@ -214,6 +222,68 @@ describe("LlmLogService retention (#10828)", () => {
       failedTables: 0,
       isCutShort: false,
     });
+  });
+
+  test("on self-hosted installs, OlderRowsPurge sweeps rows older than the server's run log length (#12202)", async () => {
+    setBillingEnabled(false);
+
+    const service: LlmLogServiceClass = new LlmLogServiceClass();
+    const hardDeleteBy: jest.SpyInstance = getJestSpyOn(service, "hardDeleteBy")
+      .mockResolvedValueOnce(4 as never)
+      .mockResolvedValue(0 as never);
+
+    const summary: OlderRowsPurgeSummary = await OlderRowsPurge.run({
+      services: [service],
+      logRetention: {
+        [LogRetentionKind.NotificationLogs]: 30,
+        [LogRetentionKind.RunLogs]: 90,
+      },
+    });
+
+    expect(hardDeleteBy).toHaveBeenCalledTimes(2);
+
+    const request: DeleteBy<LlmLog> = hardDeleteBy.mock
+      .calls[0]![0] as DeleteBy<LlmLog>;
+    const createdAt: FindOperator<Date> = (
+      request.query as unknown as RetentionQuery
+    ).createdAt;
+
+    expect(Object.values(createdAt.objectLiteralParameters!)[0]).toEqual(
+      new Date(NOW.getTime() - 90 * DAY_MS),
+    );
+    expect(summary.purgedTables).toEqual([{ table: "LlmLog", purged: 4 }]);
+  });
+
+  test("on self-hosted installs kept Forever, OlderRowsPurge leaves every row", async () => {
+    setBillingEnabled(false);
+
+    const service: LlmLogServiceClass = new LlmLogServiceClass();
+    const hardDeleteBy: jest.SpyInstance = getJestSpyOn(
+      service,
+      "hardDeleteBy",
+    );
+
+    await OlderRowsPurge.run({
+      services: [service],
+      logRetention: {
+        [LogRetentionKind.NotificationLogs]: 30,
+        [LogRetentionKind.RunLogs]: 0,
+      },
+    });
+
+    expect(hardDeleteBy).not.toHaveBeenCalled();
+  });
+
+  test("on OneUptime Cloud, its own 30-day window wins over any server length", () => {
+    setBillingEnabled(true);
+
+    const service: LlmLogServiceClass = new LlmLogServiceClass();
+
+    expect(
+      OlderRowsPurge.getWindow(service, {
+        [LogRetentionKind.RunLogs]: 1095,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 30 });
   });
 
   test("on OneUptime Cloud, OlderRowsPurge sweeps rows older than 30 days in 1,000-row batches and keeps newer rows", async () => {

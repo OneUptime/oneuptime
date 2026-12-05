@@ -29,7 +29,7 @@ flowchart TB
     savings --> overview
 ```
 
-- **Os custos vêm do próprio faturamento da sua nuvem.** AWS Cost Explorer, Azure Cost Management e a exportação de faturamento do Google Cloud para o BigQuery, na moeda em que a conta é faturada, cada um guardado faturado, amortizado e líquido: veja [Faturado, amortizado e líquido](#faturado-amortizado-e-líquido). Cada valor é o de um dia, em dias UTC, como a sua nuvem os fatura.
+- **Os custos vêm do próprio faturamento da sua nuvem.** AWS Cost Explorer, Azure Cost Management e a exportação de faturamento do Google Cloud para o BigQuery, na moeda em que a conta é faturada, cada um guardado faturado, amortizado e líquido: veja [Faturado, amortizado e líquido](#faturado-amortizado-e-líquido). Quando a sua nuvem também diz quanto um custo deu em dólares americanos, isso também é guardado: veja [Contas em várias moedas](#contas-em-várias-moedas). Cada valor é o de um dia, em dias UTC, como a sua nuvem os fatura.
 - **Uma nuvem informa o último dia ou dois com atraso.** Cada leitura retoma a última semana, e o mês passado inteiro nos primeiros dias de um mês, então o custo de um dia se firma à medida que a sua nuvem o fecha. A primeira leitura de uma conexão volta até o início do penúltimo mês.
 - **A projeção do mês segue o ritmo da última semana.** É quanto o mês custou até agora, com cada dia que falta pela média dos últimos sete dias completos.
 - **As economias vêm do próprio recomendador da sua nuvem.** AWS Cost Optimization Hub, Azure Advisor e o Recommender do Google Cloud: um tamanho menor, um recurso ocioso, um compromisso que vale a pena, cada um com quanto economizaria por mês. Uma recomendação que você aplica ou descarta no console da sua nuvem some na leitura seguinte.
@@ -70,7 +70,7 @@ az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --
 
 O Cost Management responde por cada assinatura, com o recurso a que cada custo se refere, e lê-lo não custa nada. Quando não consegue responder por uma assinatura, os **Custos** da conta dizem por quê.
 
-O Cost Management limita a rapidez com que os custos de um locatário são lidos, igual para todos que os leem: cada consulta custa uma unidade de processamento de consultas (QPU) por mês de dados que lê, e um locatário tem 12 QPU a cada 10 segundos, 60 por minuto e 600 por hora. O OneUptime lê as assinaturas de um locatário uma após a outra dentro de dois terços de cada cota, espera o tempo que o Cost Management pedir quando recusa uma consulta e continua na leitura seguinte de onde parou. Uma assinatura ainda não lida diz **Na fila**, com quando é lida; uma que já tem valores os mantém enquanto isso. O custo amortizado dela é lido a cada leitura e o custo real uma vez por dia, então a primeira leitura de uma assinatura consulta o Cost Management duas vezes e gasta o dobro de unidades de consulta: os primeiros valores de um locatário grande levam algumas leituras a mais.
+O Cost Management limita a rapidez com que os custos de um locatário são lidos, igual para todos que os leem: cada consulta custa uma unidade de processamento de consultas (QPU) por mês de dados que lê, e um locatário tem 12 QPU a cada 10 segundos, 60 por minuto e 600 por hora. O OneUptime lê as assinaturas de um locatário uma após a outra dentro de dois terços de cada cota, espera o tempo que o Cost Management pedir quando recusa uma consulta e continua na leitura seguinte de onde parou. Uma assinatura ainda não lida diz **Na fila**, com quando é lida; uma que já tem valores os mantém enquanto isso. Uma assinatura grande demais para uma só leitura é lida alguns dias de cada vez, os mais recentes primeiro, e cada leitura continua de onde a anterior parou até que todos os dias sejam lidos. O custo amortizado dela é lido a cada leitura e o custo real uma vez por dia, então a primeira leitura de uma assinatura consulta o Cost Management duas vezes e gasta o dobro de unidades de consulta: os primeiros valores de um locatário grande levam algumas leituras a mais.
 
 As reservas e os planos de economia do locatário são lidos com **Reservations Reader** e **Savings plan Reader**, que o Azure concede no escopo do próprio locatário, onde só um administrador global com acesso elevado pode concedê-los. O comando de configuração tenta, e avisa quando não pode. Para concedê-los depois, como administrador global com acesso elevado:
 
@@ -118,6 +118,20 @@ Cada custo é guardado de três formas, e **Nuvem → Gastos → Custos**, os **
 O seletor acima dos valores muda a base na página, e o OneUptime lembra a sua escolha neste projeto, no seu navegador. A base do próprio projeto, com a qual as páginas abrem e que os orçamentos acompanham, fica em **Nuvem → Configurações → Configurações de custos**. Um orçamento pode acompanhar uma base própria: edite-o e defina **Base de custo**.
 
 Os custos lidos antes de os três serem guardados mostram o valor faturado em todas as bases. Cada conexão lê os custos de novo uma vez, tão para trás quanto uma primeira leitura, para que cada base seja preenchida.
+
+## Contas em várias moedas
+
+O OneUptime nunca converte um custo por conta própria. Cada custo é guardado na moeda em que a sua nuvem o fatura e, quando a sua nuvem diz quanto ele deu em dólares americanos, neles também:
+
+- O AWS Cost Explorer dá os custos em dólares americanos, seja qual for a moeda em que a fatura é paga. Uma conta nas regiões da AWS na China é faturada em yuans chineses, sem dólares americanos.
+- O Azure Cost Management dá dólares americanos ao lado da moeda de faturamento com um Microsoft Customer Agreement. Uma assinatura com Enterprise Agreement ou paga conforme o uso pode dar só a moeda de faturamento.
+- A exportação de faturamento do Google Cloud dá a taxa de câmbio de cada custo, que o leva de volta para dólares americanos.
+
+Os valores de várias contas estão na moeda que conta a maioria delas. Cada conta é contada na moeda em que é faturada, e também em dólares americanos quando a nuvem dela os dá: contas faturadas todas em euros somam em euros, como as faturas delas, e contas faturadas em várias moedas somam em dólares americanos quando as nuvens delas dão o suficiente. Uma nota diz então que os custos faturados em outra moeda aparecem em dólares americanos, como a nuvem deles os converteu: às taxas da sua nuvem, que podem diferir um pouco das da sua fatura. A página própria de uma conta mostra os custos dela como faturados.
+
+Uma conta que não pode ser contada na moeda dos valores aparece abaixo, com a moeda dela. Economias e compromissos somam na moeda em que a maioria das contas é faturada, pois nenhuma nuvem os converte. Um orçamento conta as contas faturadas na sua moeda, e um orçamento em dólares americanos também as contas cuja nuvem converteu os custos. Um relatório responde na mesma moeda das páginas, e cita as contas que conta em dólares americanos.
+
+Os custos lidos antes de seus dólares americanos serem guardados são lidos de novo uma vez, até onde vai uma primeira leitura, para que os dólares americanos sejam preenchidos.
 
 ## Formas de gastar menos
 
@@ -191,7 +205,7 @@ Em **Nuvem → Gastos → Economias**, selecione **Aplicar** em uma economia. A 
 
 ### Um proprietário a aprova
 
-Uma pessoa indicada como proprietária do recurso, ou um membro de uma equipe que o possui, que também possa editá-lo, aprova a alteração. Um recurso sem proprietário é aprovado por um Proprietário do projeto ou um Administrador do projeto. Quando você mesmo pode aprová-la, **Aplicar** a faz na hora, em seu nome. Caso contrário, ela aguarda em **Aguardando aprovação** até que um proprietário escolha **Aprovar**, ou **Dispensar** com um motivo.
+Uma pessoa indicada como proprietária do recurso, ou um membro de uma equipe que o possui, que também possa editá-lo, aprova a alteração. Um recurso sem proprietário é aprovado por um Proprietário do projeto ou um Administrador do projeto. Quando você mesmo pode aprová-la, **Aplicar** a faz na hora, em seu nome. Caso contrário, ela aguarda em **Aguardando aprovação** até que um proprietário escolha **Aprovar**, ou **Dispensar** com um motivo. Enquanto aguarda, o menu lateral a conta ao lado de **Economias**, com todas as outras alterações que aguardam aprovação.
 
 ### O OneUptime a faz
 
@@ -255,7 +269,7 @@ O **Período** é um mês, um trimestre ou um ano, e o **Valor** é quanto um pe
 As pessoas e equipes em **Notificar** são avisadas por e-mail e chat quando o gasto ultrapassa uma parcela abaixo de 100%, sem alerta, então ninguém é acionado por um gasto dentro do orçamento. **Avisar a equipe do grupo de custos** também avisa a equipe à qual o grupo de custos pertence. A partir de 100%, um alerta é criado, elas são donas dele, e as **Políticas de plantão** são acionadas. Um orçamento sem ninguém para avisar cria um alerta a cada parcela.
 :::
 
-Um orçamento é verificado após cada leitura dos custos e a cada hora. Quando o gasto do período ultrapassa uma parcela, as pessoas a notificar são avisadas, ou a partir de 100% um alerta é criado, uma vez para a mais alta quando uma leitura ultrapassa várias de uma vez, e um novo período resolve os alertas do anterior. Um ano dividido por mês é verificado um mês por vez, contra a parcela daquele mês. Um orçamento só conta as contas faturadas na sua moeda, na sua base: um orçamento amortizado não é disparado por um compromisso comprado antecipadamente, que um orçamento faturado conta no dia da compra.
+Um orçamento é verificado após cada leitura dos custos e a cada hora. Quando o gasto do período ultrapassa uma parcela, as pessoas a notificar são avisadas, ou a partir de 100% um alerta é criado, uma vez para a mais alta quando uma leitura ultrapassa várias de uma vez, e um novo período resolve os alertas do anterior. Um ano dividido por mês é verificado um mês por vez, contra a parcela daquele mês. Um orçamento conta as contas faturadas na sua moeda, e um orçamento em dólares americanos também as contas cuja nuvem converteu os custos, na sua base: um orçamento amortizado não é disparado por um compromisso comprado antecipadamente, que um orçamento faturado conta no dia da compra.
 
 Um período está a caminho de ultrapassar o orçamento quando o que custou até agora, o restante deste mês no ritmo da última semana completa e os meses seguintes de um trimestre ou de um ano conforme a [previsão](#previsões) somam mais que o orçamento.
 
@@ -373,7 +387,7 @@ O comando aplica a tag em uma etapa, no próprio shell da sua nuvem: `aws resour
 - **Base de custo**: faturado, amortizado ou líquido. Vazia, é a do projeto, com a qual Custos abre. O relatório sempre diz em que base está.
 - **Agendamento**: toda semana ou todo mês, num dia e horário de um fuso horário, pelas mesmas regras dos resumos do Slack e do Microsoft Teams. Um novo relatório semanal sai na próxima segunda-feira às 09:00 no seu fuso horário, um mensal no dia 1, e os relatórios seguintes mantêm esse dia e horário o ano todo.
 
-O e-mail diz quanto o período custou em relação ao período anterior, os orçamentos que ele consome (cada mês até hoje, na base do próprio orçamento), os serviços que mais subiram e mais caíram, os grupos de uma visão de custos e o que nenhum grupo assume, os dias incomuns, as maiores economias pendentes e quanto dos gastos os compromissos cobrem. Os números vão anexados em CSV. **Abrir Custos** abre **Custos** exatamente nos dias, na base e na visão do relatório, para que os números do relatório e os da página sejam os mesmos. Contas faturadas em outra moeda ficam fora dos números, e o relatório as cita.
+O e-mail diz quanto o período custou em relação ao período anterior, os orçamentos que ele consome (cada mês até hoje, na base do próprio orçamento), os serviços que mais subiram e mais caíram, os grupos de uma visão de custos e o que nenhum grupo assume, os dias incomuns, as maiores economias pendentes e quanto dos gastos os compromissos cobrem. Os números vão anexados em CSV. **Abrir Custos** abre **Custos** exatamente nos dias, na base e na visão do relatório, para que os números do relatório e os da página sejam os mesmos. Os números estão na mesma moeda das páginas: ele cita as contas que conta em dólares americanos, como a nuvem delas as converteu, e as que deixa de fora.
 
 Um canal do Slack ou do Microsoft Teams recebe uma mensagem curta: o total e sua variação, o orçamento, as primeiras linhas das listas do relatório e **Abrir Custos**.
 
@@ -453,7 +467,7 @@ A nuvem dela ainda não tem custos para fornecer. Na AWS, ative o Cost Explorer;
 :::
 
 :::details Uma conta diz Na fila
-Os custos dela aguardam a vez: o Azure Cost Management limita a rapidez com que os custos de um locatário são lidos. A conta diz quando são lidos, na primeira leitura da conexão a partir de então, e não há nada a fazer. Uma conta que já tem valores os mantém enquanto isso.
+Os custos dela aguardam a vez: o Azure Cost Management limita a rapidez com que os custos de um locatário são lidos. A conta diz quando são lidos, na primeira leitura da conexão a partir de então, e não há nada a fazer. Uma conta que já tem valores os mantém enquanto isso. Uma assinatura grande é lida alguns dias de cada vez, ao longo de algumas leituras, cada uma continuando de onde a anterior parou.
 :::
 
 :::details Custos por recurso diz Não configurado
@@ -473,7 +487,11 @@ Um compromisso que se renova sozinho, ou cuja renovação está na fila para com
 :::
 
 :::details Os valores deixam uma conta de fora
-Os valores estão na moeda em que a maioria das suas contas é faturada. Uma conta faturada em outra aparece abaixo com a moeda dela, e um orçamento conta só as contas faturadas na dele.
+Os valores estão na moeda que conta a maioria das suas contas: veja [Contas em várias moedas](#contas-em-várias-moedas). Uma conta que não pode ser contada nela aparece abaixo com a moeda dela: para valores em dólares americanos, uma conta faturada em outra moeda cuja nuvem não dá dólares americanos ao lado.
+:::
+
+:::details Custos em dólares americanos diferem da fatura
+São a conversão de cada custo feita pela própria nuvem, às taxas dela, não a taxa de câmbio da sua fatura. A página própria de uma conta mostra os custos dela como faturados.
 :::
 
 :::details Uma economia não tem Aplicar

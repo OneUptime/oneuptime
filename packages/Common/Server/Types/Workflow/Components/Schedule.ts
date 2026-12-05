@@ -1,12 +1,7 @@
 import WorkflowService from "../../../Services/WorkflowService";
 import QueryHelper from "../../Database/QueryHelper";
 import { RunOptions, RunReturnType } from "../ComponentCode";
-import TriggerCode, {
-  ExecuteWorkflowType,
-  InitProps,
-  UpdateProps,
-} from "../TriggerCode";
-import LIMIT_MAX from "../../../../Types/Database/LimitMax";
+import TriggerCode, { ExecuteWorkflowType, UpdateProps } from "../TriggerCode";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
@@ -43,68 +38,16 @@ export default class WebhookTrigger extends TriggerCode {
     this.setMetadata(component);
   }
 
-  @CaptureSpan()
-  public override async init(props: InitProps): Promise<void> {
-    const workflows: Array<Workflow> = await WorkflowService.findBy({
-      query: {
-        triggerId: ComponentID.Schedule as string,
-        triggerArguments: QueryHelper.notNull(),
-      },
-      select: {
-        _id: true,
-        triggerArguments: true,
-        isEnabled: true,
-        isArchived: true,
-      },
-      props: {
-        isRoot: true,
-      },
-      limit: LIMIT_MAX,
-      skip: 0,
-    });
-
-    // query all workflows.
-    for (const workflow of workflows) {
-      /*
-       * An archived workflow keeps its isEnabled value (unarchiving gives it
-       * back), so "should this schedule be registered" is both flags.
-       */
-      const shouldRun: boolean = isScheduleLive(workflow);
-
-      /*
-       * Isolate each workflow: a single workflow whose schedule can't be
-       * registered (e.g. an invalid cron, or a transient queue error) must not
-       * abort the startup scan and leave every other scheduled workflow
-       * unregistered.
-       */
-      try {
-        const executeWorkflow: ExecuteWorkflowType = {
-          workflowId: new ObjectID(workflow._id!),
-          returnValues: {},
-        };
-
-        if (
-          workflow.triggerArguments &&
-          workflow.triggerArguments["schedule"] &&
-          shouldRun
-        ) {
-          await props.scheduleWorkflow(
-            executeWorkflow,
-            workflow.triggerArguments["schedule"] as string,
-          );
-        }
-
-        if (!shouldRun) {
-          await props.removeWorkflow(workflow.id!);
-        }
-      } catch (err) {
-        logger.error(
-          `Failed to register schedule for workflow ${workflow._id}`,
-        );
-        logger.error(err);
-      }
-    }
-  }
+  /*
+   * Nothing is registered when a server starts. Every process used to
+   * register every scheduled workflow here as it booted, which with
+   * thousands of them and many pods was millions of Valkey commands per
+   * rollout (#12147). The workflow service keeps the queue in step with the
+   * Workflow rows instead, in one process at a time
+   * (App/FeatureSet/Workflow/Services/WorkflowScheduleReconciler): once per
+   * release, when Valkey lost its data, and hourly; and update() below
+   * registers a schedule whenever its workflow is saved.
+   */
 
   @CaptureSpan()
   public override async run(

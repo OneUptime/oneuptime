@@ -18,7 +18,7 @@ import { JSONObject } from "Common/Types/JSON";
 import API from "Common/Utils/API";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
-import BasicCron from "Common/Server/Utils/BasicCron";
+import BasicCron, { runBasicCronJobNow } from "Common/Server/Utils/BasicCron";
 import logger from "Common/Server/Utils/Logger";
 import {
   DatabaseConnection,
@@ -421,6 +421,19 @@ const InitJob: VoidFunction = (): void => {
       }
     },
   });
+
+  /*
+   * Run at once, not at the next tick, when the pending-work hints turn to
+   * "work", and when its next store comes due as they say - a store added, its scan turned on, or one due between ticks
+   * (#12511). It ticks every five minutes, as it polled before hints.
+   */
+  ProbePendingWorkGate.setWaker(
+    ProbePendingWorkFeature.DataSecurity,
+    (): void => {
+      runBasicCronJobNow("Probe:DataSecurityScanDatabases").catch(() => {});
+    },
+    { whenDue: true },
+  );
 };
 
 export default InitJob;

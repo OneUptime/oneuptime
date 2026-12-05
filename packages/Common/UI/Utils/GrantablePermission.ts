@@ -2,11 +2,11 @@ import PermissionScope from "../../Types/Database/AccessControl/PermissionScope"
 import HeldPermissionsUtil from "../../Types/HeldPermissions";
 import { isRolePermissionGivenToApiKeys } from "../../Types/Team/CustomRoleCopyPlan";
 import Permission, {
-  PermissionHelper,
   UserGlobalAccessPermission,
   UserPermission,
   UserTenantAccessPermission,
 } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import PermissionUtil from "./Permission";
 import User from "./User";
 

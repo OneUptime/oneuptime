@@ -5,6 +5,7 @@ import {
   SecurityBlockEnforcementState,
   SecurityBlockEnforcementSummary,
   SecurityBlockEnforcementView,
+  getSecurityBlockEnforcementConfirmedAt,
   getSecurityBlockEnforcementSummary,
   getSecurityBlockEnforcementView,
   isSecurityBlockEnforced,
@@ -109,6 +110,98 @@ describe("isSecurityBlockEnforcementHolding", () => {
         ),
       ).toBe(false);
     }
+  });
+});
+
+/*
+ * #12499: a read-back that finds a destination's blocks renews one record
+ * for the destination, not each block's row. A row is read as confirmed
+ * at the later of the two only while it is Applied with a confirmation of
+ * its own: the reconciler clears that of an Applied row a read-back did
+ * not find, so no read-back that missed it confirms it.
+ */
+describe("getSecurityBlockEnforcementConfirmedAt", () => {
+  test("an Applied row with its own confirmation is confirmed at the later of its own and its destination's", () => {
+    expect(
+      getSecurityBlockEnforcementConfirmedAt({
+        state: SecurityBlockEnforcementState.Applied,
+        lastConfirmedAt: at(-30 * MINUTE_IN_MS),
+        destinationConfirmedAt: at(-MINUTE_IN_MS),
+      }),
+    ).toEqual(at(-MINUTE_IN_MS));
+    expect(
+      getSecurityBlockEnforcementConfirmedAt({
+        state: SecurityBlockEnforcementState.Applied,
+        lastConfirmedAt: at(-MINUTE_IN_MS).toISOString(),
+        destinationConfirmedAt: at(-30 * MINUTE_IN_MS).toISOString(),
+      }),
+    ).toEqual(at(-MINUTE_IN_MS));
+  });
+
+  test("with no destination confirmation, or one that is no date, it is its own", () => {
+    for (const destinationConfirmedAt of [null, undefined, "not a date"]) {
+      expect(
+        getSecurityBlockEnforcementConfirmedAt({
+          state: SecurityBlockEnforcementState.Applied,
+          lastConfirmedAt: at(-30 * MINUTE_IN_MS),
+          destinationConfirmedAt,
+        }),
+      ).toEqual(at(-30 * MINUTE_IN_MS));
+    }
+  });
+
+  test("an Applied row with no confirmation of its own - cleared by a read-back that did not find it - is not confirmed, however fresh its destination's", () => {
+    for (const lastConfirmedAt of [null, undefined, "not a date"]) {
+      expect(
+        getSecurityBlockEnforcementConfirmedAt({
+          state: SecurityBlockEnforcementState.Applied,
+          lastConfirmedAt,
+          destinationConfirmedAt: NOW,
+        }),
+      ).toBeNull();
+    }
+  });
+
+  test("a row not Applied is confirmed at its own: its destination's read-back did not find it holding", () => {
+    for (const state of SECURITY_BLOCK_ENFORCEMENT_STATES.filter(
+      (candidate: SecurityBlockEnforcementState): boolean => {
+        return candidate !== SecurityBlockEnforcementState.Applied;
+      },
+    )) {
+      expect(
+        getSecurityBlockEnforcementConfirmedAt({
+          state,
+          lastConfirmedAt: at(-30 * MINUTE_IN_MS),
+          destinationConfirmedAt: NOW,
+        }),
+      ).toEqual(at(-30 * MINUTE_IN_MS));
+    }
+  });
+
+  test("read with its destination's confirmation, a row holds ten minutes after the destination's last read-back, and not after", () => {
+    const enforcement: SecurityBlockEnforcementShape = row(
+      SecurityBlockEnforcementState.Applied,
+      {
+        lastConfirmedAt: getSecurityBlockEnforcementConfirmedAt({
+          state: SecurityBlockEnforcementState.Applied,
+          lastConfirmedAt: at(-60 * MINUTE_IN_MS),
+          destinationConfirmedAt: NOW,
+        }),
+      },
+    );
+
+    expect(
+      isSecurityBlockEnforcementHolding(
+        enforcement,
+        at(SECURITY_BLOCK_CONFIRMATION_MAX_AGE_IN_MS),
+      ),
+    ).toBe(true);
+    expect(
+      isSecurityBlockEnforcementHolding(
+        enforcement,
+        at(SECURITY_BLOCK_CONFIRMATION_MAX_AGE_IN_MS + 1),
+      ),
+    ).toBe(false);
   });
 });
 

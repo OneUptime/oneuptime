@@ -20,6 +20,7 @@ jest.mock("Common/Server/Utils/Logger", () => {
   };
 });
 
+import logger from "Common/Server/Utils/Logger";
 import SessionReplayScrubService, {
   CompiledScrubRule,
   SessionReplayScrubResult,
@@ -531,6 +532,112 @@ describe("what a session remembers of its fields, and how much (#11563)", () => 
     expect(names.size).toBe(2);
     expect(names.get(10)).toEqual(["phone"]);
     expect(names.get(15)).toEqual(["password"]);
+  });
+});
+
+/*
+ * The ingest worker reads a session's fields with the job's other reads,
+ * in one pipeline (#12294), and hands load the HGETALL's reply. It is read
+ * by the rules the HGETALL load makes itself is read by.
+ */
+describe("a session's fields read ahead by the caller (#12294)", () => {
+  const KEY: string = `${SESSION_FORM_FIELDS_KEY_PREFIX}${PROJECT_ID.toString()}:${SESSION_ID}`;
+
+  test("keyFor names the key the fields are held under", () => {
+    expect(SessionReplayFormFields.keyFor(PROJECT_ID, SESSION_ID)).toBe(KEY);
+    expect(
+      SessionReplayFormFields.keyFor(PROJECT_ID.toString(), SESSION_ID),
+    ).toBe(KEY);
+  });
+
+  test("the reply is read as the HGETALL's is, and no HGETALL is sent", async () => {
+    jest.mocked(logger.warn).mockClear();
+
+    const names: SessionReplayFormFieldNames =
+      await SessionReplayFormFields.load({
+        projectId: PROJECT_ID,
+        sessionId: SESSION_ID,
+        // Any call to it would fail, and be logged.
+        client: brokenValkey(),
+        held: [
+          null,
+          {
+            "10": JSON.stringify(["phone"]),
+            "11": "not json",
+            "014": JSON.stringify(["phone"]),
+            "15": JSON.stringify([7, "password"]),
+          },
+        ],
+      });
+
+    expect(names.size).toBe(2);
+    expect(names.get(10)).toEqual(["phone"]);
+    expect(names.get(15)).toEqual(["password"]);
+    expect(jest.mocked(logger.warn)).not.toHaveBeenCalled();
+  });
+
+  test("a session Valkey holds nothing of reads as none", async () => {
+    const names: SessionReplayFormFieldNames =
+      await SessionReplayFormFields.load({
+        projectId: PROJECT_ID,
+        sessionId: SESSION_ID,
+        held: [null, {}],
+      });
+
+    expect(names.size).toBe(0);
+  });
+
+  test("a read that failed is logged, and what this process holds of the session stands, as when the HGETALL threw", async () => {
+    const remembered: SessionReplayFormFieldNames =
+      new SessionReplayFormFieldNames();
+
+    remembered.remember(10, ["phone"]);
+
+    await SessionReplayFormFields.save({
+      projectId: PROJECT_ID,
+      sessionId: SESSION_ID,
+      names: remembered,
+      client: null,
+    });
+
+    jest.mocked(logger.warn).mockClear();
+
+    const names: SessionReplayFormFieldNames =
+      await SessionReplayFormFields.load({
+        projectId: PROJECT_ID,
+        sessionId: SESSION_ID,
+        held: [new Error("LOADING Valkey is loading"), null],
+      });
+
+    expect(names.get(10)).toEqual(["phone"]);
+    expect(jest.mocked(logger.warn)).toHaveBeenCalledWith(
+      `SessionReplayFormFields: could not read the form fields of session ${SESSION_ID}`,
+    );
+  });
+
+  test("what the reply holds and what this process holds are put together, as the HGETALL's are", async () => {
+    const remembered: SessionReplayFormFieldNames =
+      new SessionReplayFormFieldNames();
+
+    remembered.remember(10, ["phone"]);
+
+    await SessionReplayFormFields.save({
+      projectId: PROJECT_ID,
+      sessionId: SESSION_ID,
+      names: remembered,
+      client: null,
+    });
+
+    const names: SessionReplayFormFieldNames =
+      await SessionReplayFormFields.load({
+        projectId: PROJECT_ID,
+        sessionId: SESSION_ID,
+        held: [null, { "11": JSON.stringify(["password"]) }],
+      });
+
+    expect(names.size).toBe(2);
+    expect(names.get(10)).toEqual(["phone"]);
+    expect(names.get(11)).toEqual(["password"]);
   });
 });
 

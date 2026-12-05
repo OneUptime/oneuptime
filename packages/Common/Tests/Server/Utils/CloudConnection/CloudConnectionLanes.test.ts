@@ -396,6 +396,43 @@ describe("the inventory lane", () => {
     ).toBe(true);
   });
 
+  test("a listing the project's budget stopped lists again on its interval, not a minute later (#12341)", async () => {
+    syncInventory.mockResolvedValue({
+      ...SYNCED,
+      hasMore: false,
+      budgetReached: true,
+    });
+    const state: CloudConnectionPullState = {};
+
+    const outcome: CloudInventoryLaneOutcome =
+      await CloudConnectionLanes.runInventory(
+        lane({
+          state,
+          connector: connector({
+            readInventory: async () => {
+              return inventoryResult();
+            },
+          }),
+        }),
+      );
+
+    // The read says the budget, once, for the read and the listing.
+    expect(outcome.warnings).toEqual([]);
+    expect(outcome.synced?.budgetReached).toBe(true);
+    expect(
+      CloudConnectionLanes.isInventoryDue(
+        state,
+        new Date(NOW.getTime() + CLOUD_INVENTORY_CONTINUE_MS),
+      ),
+    ).toBe(false);
+    expect(
+      CloudConnectionLanes.isInventoryDue(
+        state,
+        new Date(NOW.getTime() + CLOUD_INVENTORY_INTERVAL_MS),
+      ),
+    ).toBe(true);
+  });
+
   test("the connector signs with the read's clock when it has one, else with the read's time", async () => {
     const seen: Array<Date> = [];
     const later: Date = new Date(NOW.getTime() + 6 * MINUTE);

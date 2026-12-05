@@ -4,6 +4,10 @@ import IncidentService from "../../../../Server/Services/IncidentService";
 import AlertService from "../../../../Server/Services/AlertService";
 import IncidentEpisodeService from "../../../../Server/Services/IncidentEpisodeService";
 import AlertEpisodeService from "../../../../Server/Services/AlertEpisodeService";
+import IncidentOwnerUserService from "../../../../Server/Services/IncidentOwnerUserService";
+import IncidentOwnerTeamService from "../../../../Server/Services/IncidentOwnerTeamService";
+import AlertOwnerUserService from "../../../../Server/Services/AlertOwnerUserService";
+import AlertOwnerTeamService from "../../../../Server/Services/AlertOwnerTeamService";
 import ServiceLevelObjectiveService from "../../../../Server/Services/ServiceLevelObjectiveService";
 import SecurityCaseService from "../../../../Server/Services/SecurityCaseService";
 import SecurityPlaybookRunService from "../../../../Server/Services/SecurityPlaybookRunService";
@@ -437,6 +441,14 @@ describe("every model that sends live updates is read the way its service reads 
     AlertService,
     IncidentEpisodeService,
     AlertEpisodeService,
+    /*
+     * An owner added to an incident or an alert, or taken off, shows at once
+     * on an open list of them (#12591).
+     */
+    IncidentOwnerUserService,
+    IncidentOwnerTeamService,
+    AlertOwnerUserService,
+    AlertOwnerTeamService,
     ServiceLevelObjectiveService,
     SecurityCaseService,
     // A colleague ticking a task off shows on the case's Tasks page at once.

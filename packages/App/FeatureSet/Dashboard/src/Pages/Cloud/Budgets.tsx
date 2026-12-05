@@ -144,7 +144,7 @@ const CloudBudgets: FunctionComponent<
   const context: CloudBudgetFormContext = useCloudBudgetFormContext();
   // The project's cost basis: what a budget with none of its own watches.
   const basisChoice: CloudCostBasisChoice = useCloudCostBasis();
-  // A new budget is in the currency most accounts are billed in.
+  // A new budget is in the currency Costs shows the accounts' totals in.
   const currency: string = context.currency;
   const now: Date = OneUptimeDate.getCurrentDate();
 

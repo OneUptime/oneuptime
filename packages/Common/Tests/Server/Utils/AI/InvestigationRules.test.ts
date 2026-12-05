@@ -271,6 +271,121 @@ describe("InvestigationRules.getAlertScope", () => {
 });
 
 /*
+ * One investigation may cover the alerts of a storm's other series, or of
+ * its episode, only when the same AI rules decide them all (#12573): the
+ * run's external MCP servers, code repositories and AI context are its own
+ * alert's. Each alert's rules, as one key.
+ */
+describe("InvestigationRules.getAlertRuleKeys", () => {
+  function alertWith(values: Partial<Alert>): Alert {
+    return Object.assign(alert(), {
+      _id: ObjectID.generate().toString(),
+      ...values,
+    });
+  }
+
+  test("each alert's key is the rules that investigate it, sorted: alerts the same rules decide share one", async () => {
+    const lowSeverity: AutoRemediationRule = rule({
+      alertSeverities: [ref(AlertSeverity, SEVERITY_LOW)],
+    });
+    const monitorA: AutoRemediationRule = rule({
+      monitors: [ref(Monitor, MONITOR_A)],
+    });
+    const findRules: SpyInstance<typeof AutoRemediationRuleService.findBy> =
+      mockRules([lowSeverity, monitorA]);
+    const both: Alert = alertWith({});
+    const bothToo: Alert = alertWith({});
+    const lowOnly: Alert = alertWith({ monitorId: MONITOR_B });
+    const none: Alert = alertWith({
+      monitorId: MONITOR_B,
+      alertSeverityId: SEVERITY_HIGH,
+    });
+    const gone: ObjectID = ObjectID.generate();
+    const findAlerts: SpyInstance<typeof AlertService.findBy> = jest
+      .spyOn(AlertService, "findBy")
+      .mockResolvedValue([both, bothToo, lowOnly, none]);
+
+    const keys: Map<string, string> | null =
+      await InvestigationRules.getAlertRuleKeys({
+        projectId: PROJECT_ID,
+        alertIds: [both.id!, bothToo.id!, lowOnly.id!, none.id!, gone],
+      });
+
+    expect(keys).toEqual(
+      new Map<string, string>([
+        [
+          both.id!.toString(),
+          [lowSeverity.id!.toString(), monitorA.id!.toString()]
+            .sort()
+            .join(","),
+        ],
+        [
+          bothToo.id!.toString(),
+          [lowSeverity.id!.toString(), monitorA.id!.toString()]
+            .sort()
+            .join(","),
+        ],
+        [lowOnly.id!.toString(), lowSeverity.id!.toString()],
+        [none.id!.toString(), ""],
+      ]),
+    );
+    // The rules once, and the alerts in one read, as root, in the project.
+    expect(findRules).toHaveBeenCalledTimes(1);
+    expect(findRules.mock.calls[0]![0]).toMatchObject({
+      query: {
+        projectId: PROJECT_ID,
+        triggerEntityType: AutoRemediationTriggerEntity.Alert,
+        investigates: true,
+      },
+    });
+    expect(findAlerts).toHaveBeenCalledTimes(1);
+    expect(findAlerts.mock.calls[0]![0]).toMatchObject({
+      query: { projectId: PROJECT_ID },
+      limit: 5,
+      props: { isRoot: true },
+    });
+  });
+
+  test("with no rule, every alert has the same key", async () => {
+    mockRules([]);
+    const first: Alert = alertWith({});
+    const second: Alert = alertWith({ monitorId: MONITOR_B });
+    jest.spyOn(AlertService, "findBy").mockResolvedValue([first, second]);
+
+    expect(
+      await InvestigationRules.getAlertRuleKeys({
+        projectId: PROJECT_ID,
+        alertIds: [first.id!, second.id!],
+      }),
+    ).toEqual(
+      new Map<string, string>([
+        [first.id!.toString(), ""],
+        [second.id!.toString(), ""],
+      ]),
+    );
+  });
+
+  test("rules that cannot be read give no keys, and no alert is read", async () => {
+    mockRules(new Error("database is down"));
+    jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+    const findAlerts: SpyInstance<typeof AlertService.findBy> = jest.spyOn(
+      AlertService,
+      "findBy",
+    );
+
+    await expect(
+      InvestigationRules.getAlertRuleKeys({
+        projectId: PROJECT_ID,
+        alertIds: [ObjectID.generate()],
+      }),
+    ).resolves.toBeNull();
+    expect(findAlerts).not.toHaveBeenCalled();
+  });
+});
+
+/*
  * A rule may make OneUptime AI wait (issue #5074): "only if the incident is
  * still open after N minutes" (onlyIfOpenAfterMinutes). Rules widen what is
  * investigated, so the rule that lets OneUptime AI start soonest decides:

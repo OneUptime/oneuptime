@@ -107,7 +107,7 @@ A lista mostra cada tipo de registro com que você pode trabalhar, e o comando d
 | `oneuptime data-checks apply` | Faz as verificações de dados do projeto corresponderem a um arquivo do seu repositório | [Referência de comandos](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Envia os artefatos de um projeto dbt depois de um build para a Observabilidade de dados | [Referência de comandos](/docs/cli/command-reference#oneuptime-dbt-upload) |
 | `oneuptime dsym upload <paths...>` | Envia os dSYMs de um aplicativo iOS depois de um build, para que as suas falhas e travamentos sejam lidos por função | [Configuração para dispositivos móveis](/docs/rum/mobile-setup#enviar-seus-dsyms) |
-| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | Trabalha com um tipo de registro | [Operações de recursos](/docs/cli/resource-operations) |
+| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count`, `count-by-group` | Trabalha com um tipo de registro | [Operações de recursos](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | Lista os campos de um recurso e as flags que os definem | [Operações de recursos](/docs/cli/resource-operations#ver-os-campos-de-um-recurso) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | Faz o que os botões do painel fazem em incidentes, alertas e manutenções programadas | [Operações de recursos](/docs/cli/resource-operations#confirmar-resolver-e-adicionar-notas) |
 | `oneuptime <resource> breakdown`, `export` | Detalha os gastos de nuvem de um período, ou os exporta como arquivo FOCUS 1.2, para `cloud-cost` | [Relatórios e exportações](/docs/telemetry/cloud-costs#relatórios-e-exportações) |

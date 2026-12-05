@@ -22,8 +22,8 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
@@ -45,11 +45,17 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [],
 })
 @CrudApiEndpoint(new Route("/webhook-log"))
+@TimeOrderedIds()
 @Entity({
   name: "WebhookLog",
 })
-// BRIN("createdAt") for cross-project retention purges (1809188131748-AddShortRetentionLogBrinIndexes).
-@Index("IDX_WEBHOOKLOG_CREATED_AT_BRIN", ["createdAt"], UNSYNCHRONIZED_INDEX)
+/*
+ * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
+ * every project's rows written before its cutoff. A B-tree, not BRIN: once
+ * purged pages are written again, a BRIN range keeps its oldest minimum and
+ * the read visits it anyway (#12736).
+ */
+@Index(["createdAt"])
 @EnableWorkflow({
   create: true,
   delete: false,
@@ -62,6 +68,47 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Webhook,
   tableDescription:
     "Logs of all the outbound Webhook requests sent for this project.",
+})
+/*
+ * A row names the records it was sent about, and holds NULL in each other
+ * key. Every read by one of these keys asks for a value - the database's
+ * own when the record a key names is deleted, the logs of one record -
+ * never NULL. So each index holds only the rows that set its key (WHERE ...
+ * IS NOT NULL), and a row costs an entry in the indexes of the keys it sets
+ * alone, where it cost one in each (#12207).
+ */
+@Index(["incidentId"], {
+  where: '"incidentId" IS NOT NULL',
+})
+@Index(["alertId"], {
+  where: '"alertId" IS NOT NULL',
+})
+@Index(["monitorId"], {
+  where: '"monitorId" IS NOT NULL',
+})
+@Index(["scheduledMaintenanceId"], {
+  where: '"scheduledMaintenanceId" IS NOT NULL',
+})
+@Index(["statusPageId"], {
+  where: '"statusPageId" IS NOT NULL',
+})
+@Index(["statusPageAnnouncementId"], {
+  where: '"statusPageAnnouncementId" IS NOT NULL',
+})
+@Index(["userId"], {
+  where: '"userId" IS NOT NULL',
+})
+@Index(["teamId"], {
+  where: '"teamId" IS NOT NULL',
+})
+@Index(["onCallDutyPolicyId"], {
+  where: '"onCallDutyPolicyId" IS NOT NULL',
+})
+@Index(["onCallDutyPolicyEscalationRuleId"], {
+  where: '"onCallDutyPolicyEscalationRuleId" IS NOT NULL',
+})
+@Index(["onCallDutyPolicyScheduleId"], {
+  where: '"onCallDutyPolicyScheduleId" IS NOT NULL',
 })
 export default class WebhookLog extends BaseModel {
   @ColumnAccessControl({
@@ -323,7 +370,6 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -381,7 +427,6 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -439,7 +484,6 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -497,7 +541,6 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -555,7 +598,6 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -614,7 +656,6 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -673,7 +714,6 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -736,7 +776,6 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -794,7 +833,6 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -858,7 +896,6 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -921,7 +958,6 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,

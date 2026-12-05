@@ -452,7 +452,11 @@
       "schemaShowFewer": "Show fewer properties",
       "aggregateFieldsHeading": "aggregateBy fields",
       "responseStatusLabel": "Response status",
-      "codeLanguageSelectAria": "Select code language"
+      "codeLanguageSelectAria": "Select code language",
+      "countByGroupHeading": "Count by group",
+      "countByGroupIntro": "This endpoint counts your {{title}} by the values of one to three fields, in one request: how many of those the query matches have each value. The largest groups come first, at most 1,000 of them, and hasMore is true when there were more. A field you may not read is refused, as a list that selects it would be.",
+      "groupByDescription": "One to three fields, each once. These can be grouped by: {{fields}}.",
+      "countByGroupRequestTitle": "Count by Group Request"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "Read Layers",

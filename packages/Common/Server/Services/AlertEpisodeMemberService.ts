@@ -57,6 +57,7 @@ import EpisodeMembersAdd, {
 import EpisodeMembersBatch, {
   EpisodeMemberFeedMention,
 } from "../Utils/Episode/EpisodeMembersBatch";
+import FeedPostLater from "../Utils/Feed/FeedPostLater";
 import EpisodeSingleMembership, {
   ALERT_IN_ANOTHER_EPISODE_REASON,
   ALERT_SINGLE_MEMBERSHIP,
@@ -70,6 +71,8 @@ import QueryHelper from "../Types/Database/QueryHelper";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import DatabaseService, { PendingRecord } from "./DatabaseService";
 import EpisodeMemberAddScope from "../Utils/Episode/EpisodeMemberAddScope";
+import EpisodeMembersAddedPost from "../Utils/Episode/EpisodeMembersAddedPost";
+import { CreatedRecordType } from "../Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
 
 /*
  * The unique index that lets at most one membership of an alert be its
@@ -193,6 +196,9 @@ const isSameId: IsSameIdFunction = (
 };
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {
@@ -451,16 +457,20 @@ export class Service extends ProjectReferencesService<Model> {
      * alert.
      */
     if (createBy.data.isOwnerNotifiedOfAlertAdded === undefined) {
-      const existingMemberCount: PositiveNumber = await this.countBy({
+      // Whether it has any member: one row, not a count of them all (#12325).
+      const anyMember: Model | null = await this.findOneBy({
         query: {
           alertEpisodeId: alertEpisodeId,
+        },
+        select: {
+          _id: true,
         },
         props: {
           isRoot: true,
         },
       });
 
-      if (existingMemberCount.toNumber() === 0) {
+      if (!anyMember) {
         createBy.data.isOwnerNotifiedOfAlertAdded = true;
       }
     }
@@ -778,13 +788,13 @@ export class Service extends ProjectReferencesService<Model> {
       },
     });
 
-    // Update episode's alertCount and lastAlertAddedAt
+    // The episode's count, up by this one, and its last-added time (#12325).
     if (!isAddedTogether) {
       try {
-        await AlertEpisodeService.updateAlertCount(createdItem.alertEpisodeId!);
-        await AlertEpisodeService.updateLastAlertAddedAt(
-          createdItem.alertEpisodeId!,
-        );
+        await AlertEpisodeService.countAlertsAdded({
+          episodeId: createdItem.alertEpisodeId!,
+          added: 1,
+        });
       } catch (error) {
         logger.error(
           `Error updating episode counts in AlertEpisodeMemberService.onCreateSuccess: ${error}`,
@@ -1476,10 +1486,12 @@ export class Service extends ProjectReferencesService<Model> {
    * episode's created notification covers them all: none is announced again
    * as added. The episode's side is written once: its count, one feed entry
    * naming them, and its severity raised to the most severe of them, as a
-   * rule raises it for each alert that joins. An alert that cannot be added
-   * - in the episode already, or put in another one meanwhile in a project
-   * that allows an alert in only one - is skipped. Written as OneUptime.
-   * Hands back the ids added.
+   * rule raises it for each alert that joins. The entry waits in the
+   * episode's line with the alerts the rule adds after them, and names them
+   * all at once (EpisodeMembersAddedPost, #12325). An alert that cannot be
+   * added - in the episode already, or put in another one meanwhile in a
+   * project that allows an alert in only one - is skipped. Written as
+   * OneUptime. Hands back the ids added.
    */
   @CaptureSpan()
   public async addAlertsGroupedByRule(data: {
@@ -1487,6 +1499,8 @@ export class Service extends ProjectReferencesService<Model> {
     alertEpisodeId: ObjectID;
     alertIds: Array<ObjectID>;
     matchedRuleId: ObjectID;
+    // The feed entry's post sent by the caller, later (FeedPostLater).
+    postWorkspaceNotificationLater?: FeedPostLater | undefined;
   }): Promise<Array<ObjectID>> {
     const addedAlertIds: Array<ObjectID> = [];
 
@@ -1537,13 +1551,27 @@ export class Service extends ProjectReferencesService<Model> {
       }
     }
 
+    /*
+     * Their "added" entry waits in the episode's line, with the alerts the
+     * rule adds after them this window: one entry names them all, posted
+     * once (EpisodeMembersAddedPost, #12325). False when it is written here
+     * instead.
+     */
+    const isNamedLater: boolean = await EpisodeMembersAddedPost.queue({
+      memberType: CreatedRecordType.Alert,
+      projectId: data.projectId,
+      episodeId: data.alertEpisodeId,
+      recordIds: addedAlertIds,
+    });
+
     await this.updateEpisodeAfterAddingTogether({
       projectId: data.projectId,
       alertEpisodeId: data.alertEpisodeId,
       addedAlertIds: addedAlertIds,
       addedByUserId: undefined,
       raiseSeverity: true,
-      writeFeedItem: true,
+      writeFeedItem: !isNamedLater,
+      postWorkspaceNotificationLater: data.postWorkspaceNotificationLater,
     });
 
     return addedAlertIds;
@@ -1562,6 +1590,14 @@ export class Service extends ProjectReferencesService<Model> {
     alertEpisodeId: ObjectID;
     alertIds: Array<ObjectID>;
     addedByUserId: ObjectID | undefined;
+    // Its post sent by the caller, later (FeedPostLater).
+    postWorkspaceNotificationLater?: FeedPostLater | undefined;
+    /*
+     * When it is filed, in the feed's order: when the first of them was
+     * added, for an entry written later (EpisodeMembersAddedPost). Now,
+     * when not given.
+     */
+    postedAt?: Date | undefined;
   }): Promise<void> {
     if (data.alertIds.length === 0) {
       return;
@@ -1624,6 +1660,8 @@ export class Service extends ProjectReferencesService<Model> {
           sendWorkspaceNotification: true,
           leadWithAuthor: true,
         },
+        postWorkspaceNotificationLater: data.postWorkspaceNotificationLater,
+        postedAt: data.postedAt,
       });
     } catch (error) {
       logger.error(
@@ -1859,13 +1897,16 @@ export class Service extends ProjectReferencesService<Model> {
    * added when asked - as a grouping rule raises it. Nothing when none was
    * added. Never throws: each step is logged if it fails.
    */
-  private async updateEpisodeAfterAddingTogether(data: {
+  @CaptureSpan()
+  public async updateEpisodeAfterAddingTogether(data: {
     projectId: ObjectID;
     alertEpisodeId: ObjectID;
     addedAlertIds: Array<ObjectID>;
     addedByUserId: ObjectID | undefined;
     raiseSeverity: boolean;
     writeFeedItem: boolean;
+    // The feed entry's post sent by the caller, later (FeedPostLater).
+    postWorkspaceNotificationLater?: FeedPostLater | undefined;
   }): Promise<void> {
     if (data.addedAlertIds.length === 0) {
       return;
@@ -1876,9 +1917,12 @@ export class Service extends ProjectReferencesService<Model> {
       alertEpisodeId: data.alertEpisodeId.toString(),
     };
 
+    // Up by as many as were added, with the last-added time (#12325).
     try {
-      await AlertEpisodeService.updateAlertCount(data.alertEpisodeId);
-      await AlertEpisodeService.updateLastAlertAddedAt(data.alertEpisodeId);
+      await AlertEpisodeService.countAlertsAdded({
+        episodeId: data.alertEpisodeId,
+        added: data.addedAlertIds.length,
+      });
     } catch (error) {
       logger.error(
         `Error updating the episode's count after alerts were added together: ${error}`,
@@ -1896,6 +1940,7 @@ export class Service extends ProjectReferencesService<Model> {
         alertEpisodeId: data.alertEpisodeId,
         alertIds: data.addedAlertIds,
         addedByUserId: data.addedByUserId,
+        postWorkspaceNotificationLater: data.postWorkspaceNotificationLater,
       });
     }
 

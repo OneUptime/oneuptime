@@ -11,7 +11,7 @@ En syntetisk monitor styr din webbapp i en riktig webbläsare, enligt ett schema
 
 ## Så fungerar det
 
-Vid varje kontroll kör en sond ditt skript en gång för varje webbläsare och skärmstorlek du har valt, en i taget. Varje körning startar en ny webbläsare utan cookies eller lagring från tidigare körningar; skriptet styr sin sida, tar skärmbilder och returnerar ett resultat eller kastar ett fel. Sonden rapporterar varje körning, och OneUptime utvärderar dina kriterier mot dem.
+Vid varje kontroll kör en sond ditt skript en gång för varje webbläsare och skärmstorlek du har valt, en i taget. Varje körning öppnar en ny webbläsarkontext utan cookies eller lagring från tidigare körningar; skriptet styr sin sida, tar skärmbilder och returnerar ett resultat eller kastar ett fel. Sonden rapporterar varje körning, och OneUptime utvärderar dina kriterier mot dem.
 
 ```mermaid title="En kontroll av en syntetisk monitor"
 sequenceDiagram
@@ -158,6 +158,8 @@ En körning sparar upp till 20 skärmbilder, var och en upp till 10 MB och 50 MB
 
 När en körning får timeout tar sonden också en skärmbild av varje sida som skriptet fortfarande har öppen, så att du kan se var det stannade. Skärmbilden av den första sidan heter `timed-out-page`, och de andras `timed-out-page-2`, `timed-out-page-3` och så vidare, i den ordning sidorna öppnades. Monitorns sammanfattning visar dem som ”Sida när skriptet fick timeout” och ”Sida 2 när skriptet fick timeout”, och beskrivningen av en incident eller ett larm kan visa dem som vilken annan skärmbild som helst. De räknas in i gränserna ovan, efter skriptets egna skärmbilder.
 
+En kontroll sparar högst 8 MiB skärmbilder sammanlagt för alla sina körningar, så att dess resultat når fram till OneUptime: varje körning får en lika stor del av det som körningarna före den lämnade kvar, och sparar de senaste av sina skärmbilder som får plats. En körning som utelämnar skärmbilder nämner dem i sin logg.
+
 En kontrolls skärmbilder sparas i monitorns egna loggar, inte i en incidents eller ett larms loggar och inte i en monitors statusändringar: de sparar resten av kontrollen, och varje körning vars skärmbilder utelämnades säger det (`areScreenshotsOmitted`). Skärmbilder som redan har sparats där rensas efter uppgraderingen av ett jobb som körs varje timme, lite i taget, tills inga finns kvar.
 
 > [!NOTE]
@@ -276,10 +278,13 @@ Skriptet körs i en webbläsar-worker, inte i Node.js, och kan inte öppna egna 
 | Tidsgräns för skriptet | 60 sekunder. Workers som når tidsgränsen och alla webbläsarens underprocesser avslutas. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
 | Minne för en körnings hela processträd | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Skrivbar webbläsarlagring | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
+| Skärmbilder som en kontroll sparar, över alla sina webbläsare och skärmstorlekar | 8 MiB, högst 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
 | Samtidiga körningar på en sond | 4 | `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY` |
 | Sidor per körning | 8 | — |
 
 Om gränsen för minne eller lagring överskrids avslutas den körningen och dess tillfälliga profil tas bort. Sondinställningarna gäller självhostade sonder; Helm-diagrammet anger samma värden per sond (till exempel `syntheticMonitorScriptTimeoutInMs`).
+
+På en sond med en minnesgräns, som en containers, anpassar sonden minnet för en körning och de samtidiga körningarna till gränsen, var och en när dess inställning är tom: den behåller 384 MiB för sig själv, en körning får använda resten upp till 1,5 GiB, och så många körningar som får plats körs samtidigt, upp till 4. En sond med en gräns på 2 GiB kör en i taget, och en med 7 GiB kör fyra. Sonden loggar vad den valde när den startar, och varnar när en körning får mindre än 1 GiB, eftersom en webbläsare oftast använder 600 till 900 MiB, eller när värdena du har satt behöver mer minne än gränsen lämnar.
 
 Webbläsarna följer med i sondens Docker-avbildning, så en självhostad sond får nyare webbläsare när du uppdaterar dess avbildning.
 

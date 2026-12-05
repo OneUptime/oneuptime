@@ -32,7 +32,7 @@ flowchart LR
 | Carga de trabajo | Tipo | Qué hace | Activado por defecto |
 | --- | --- | --- | --- |
 | Colector del clúster | Deployment | Métricas del clúster, eventos de Kubernetes y las especificaciones completas de pods, nodos y cargas de trabajo, desde la API de Kubernetes. | Sí |
-| Colector de nodo | DaemonSet | Registros de pods desde `/var/log/pods`, métricas de kubelet y cAdvisor, y las métricas del sistema operativo del nodo. | Sí |
+| Colector de nodo | DaemonSet | Registros de pods desde `/var/log/pods`, métricas de kubelet y, si se activan, las métricas de cAdvisor y del sistema operativo del nodo. | Sí |
 | Instrumentación eBPF (OBI) | DaemonSet | Trazas HTTP, gRPC, SQL y Redis y métricas de solicitudes de cada pod, y el mapa de servicios. | No |
 | Agente de IA de Kubernetes | Deployment | Permite que OneUptime AI ejecute `kubectl` de solo lectura mientras investiga un incidente o una alerta de este clúster. | No |
 | Motor de costos y sondeador | Deployments | Cuánto cuesta cada namespace y cada carga de trabajo: OpenCost, el pequeño Prometheus que necesita y el agente de costos que envía lo que calculan. | Sí, excepto con los presets `gke-autopilot` y `eks-fargate` |
@@ -93,11 +93,11 @@ Algunas plataformas de Kubernetes no permiten que una carga de trabajo monte un 
 
 | Preset | Para | Registros de pods | En cada nodo |
 | --- | --- | --- | --- |
-| `standard` (predeterminado) | Autogestionado, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | El colector de nodo lee `/var/log/pods` | Métricas de kubelet, cAdvisor y del sistema operativo |
-| `gke-autopilot` | **GKE Autopilot** | El lector de registros los lee a través de la API de Kubernetes | Métricas de kubelet y cAdvisor, sin `hostPath` |
+| `standard` (predeterminado) | Autogestionado, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | El colector de nodo lee `/var/log/pods` | Métricas de kubelet, y de cAdvisor y del sistema operativo si se activan |
+| `gke-autopilot` | **GKE Autopilot** | El lector de registros los lee a través de la API de Kubernetes | Métricas de kubelet, y de cAdvisor si se activan, sin `hostPath` |
 | `eks-fargate` | **EKS Fargate** | El lector de registros los lee a través de la API de Kubernetes | Nada: Fargate no ejecuta DaemonSets |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | El colector de nodo lee `/var/log/pods` | Métricas de kubelet, cAdvisor y del sistema operativo |
-| `openshift-restricted` | **OpenShift**, si un administrador no quiere añadir ninguna SCC | El lector de registros los lee a través de la API de Kubernetes | Métricas de kubelet y cAdvisor, sin `hostPath` |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | El colector de nodo lee `/var/log/pods` | Métricas de kubelet, y de cAdvisor y del sistema operativo si se activan |
+| `openshift-restricted` | **OpenShift**, si un administrador no quiere añadir ninguna SCC | El lector de registros los lee a través de la API de Kubernetes | Métricas de kubelet, y de cAdvisor si se activan, sin `hostPath` |
 
 Si no está seguro, deje `preset` sin definir para obtener `standard`. Si la instalación falla con un error de Pod Security que menciona `hostPath`, instale de nuevo con `gke-autopilot`, o con `eks-fargate` en EKS Fargate.
 
@@ -213,15 +213,15 @@ El lector de registros se ejecuta entonces junto a los colectores de nodo, solo 
 
 ## Trazas de aplicación con eBPF
 
-El chart ejecuta [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) en cada nodo. OBI carga programas eBPF en el kernel de Linux y observa el tráfico de red de cada pod, de modo que puede reconstruir las llamadas HTTP y HTTPS, gRPC, y SQL y Redis sin ningún cambio en sus aplicaciones: sin SDK, sin sidecar. Las envía a OneUptime como trazas y métricas de solicitudes.
+Con `--set ebpf.enabled=true` (o `--set profile=full`), el chart ejecuta [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) en cada nodo. OBI carga programas eBPF en el kernel de Linux y observa el tráfico de red de cada pod, de modo que puede reconstruir las llamadas HTTP y HTTPS, gRPC, y SQL y Redis sin ningún cambio en sus aplicaciones: sin SDK, sin sidecar. Las envía a OneUptime como trazas y métricas de solicitudes.
 
 Sus servicios aparecen en **Productos → Trazas** y en el mapa de servicios en uno o dos minutos, con `k8s.cluster.name` establecido al nombre del clúster, para que pueda filtrar por clúster.
 
-### Cuándo desactivar eBPF
+### Activar eBPF
 
-eBPF está activado por defecto. Desactívelo con `--set ebpf.enabled=false` cuando:
+eBPF está desactivado por defecto. Actívelo con `--set ebpf.enabled=true`, excepto cuando:
 
-- El clúster es **GKE Autopilot** o **EKS Fargate**. Sus presets lo hacen por usted: esas plataformas rechazan los pods privilegiados, y OBI debe ser privilegiado para cargar sus programas.
+- El clúster es **GKE Autopilot** o **EKS Fargate**. Sus presets dejan eBPF desactivado, diga lo que diga `ebpf.enabled`: esas plataformas rechazan los pods privilegiados, y OBI debe ser privilegiado para cargar sus programas.
 - Los nodos ejecutan un kernel anterior a **Linux 5.8** sin BTF. Debian 11, Ubuntu 20.10, Fedora 34, RHEL 9 y posteriores sirven.
 - Sus aplicaciones ya envían trazas con un SDK de OpenTelemetry, y no las quiere por duplicado.
 
@@ -356,10 +356,10 @@ El perfilado necesita **Linux 5.10** o posterior, y un pod privilegiado con los 
 
 | Opción | Predeterminado | Qué añade |
 | --- | --- | --- |
-| `hostMetrics.enabled` | activado | Las métricas del sistema operativo de cada nodo desde `/proc` y `/sys`: colas de E/S de disco, inodos del sistema de archivos, errores de interfaces de red, paginación y carga media. Se ejecuta en el colector de nodo, sin pods adicionales. |
+| `hostMetrics.enabled` | desactivado | Las métricas del sistema operativo de cada nodo desde `/proc` y `/sys`: colas de E/S de disco, inodos del sistema de archivos, errores de interfaces de red, paginación y carga media. Se ejecuta en el colector de nodo, sin pods adicionales. Ninguna página ni plantilla de monitor de OneUptime las lee, y el colector de nodo monta el sistema de archivos raíz del nodo para leerlas: actívelas para sus propios gráficos y monitores. |
 | `kubeletstats.utilizationMetrics.enabled` | activado | La CPU y la memoria de contenedores y pods como porcentaje de su solicitud y su límite, que leen las plantillas Pod CPU Saturating Container Limit y Pod Memory Saturating Container Limit. Un contenedor sin límite (o sin solicitud) no tiene ninguna de estas series, y un pod solo cuando todos sus contenedores lo tienen. |
 | `kubeletstats.volumeMetrics.enabled` | activado | El espacio libre y total de cada PVC (`k8s.volume.available`, `k8s.volume.capacity`), nombrado por su reclamación: el uso, el espacio libre y la capacidad en las páginas de reclamaciones de volúmenes persistentes, y lo que lee la plantilla PVC Almost Full. Una reclamación llena al 80 % o más aparece en Requiere atención del clúster. Unas pocas series por volumen y pod, para los volúmenes que guardan datos (reclamaciones, emptyDirs, hostPaths): los volúmenes configMap, secret, downwardAPI y de token de cuenta de servicio de un pod se descartan en el nodo. |
-| `cadvisor.enabled` | activado | La limitación de CPU y los cierres por OOM desde el `/metrics/cadvisor` de cada kubelet: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` y `container_oom_events_total`, y nada más. |
+| `cadvisor.enabled` | desactivado | La limitación de CPU y los cierres por OOM desde el `/metrics/cadvisor` de cada kubelet: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` y `container_oom_events_total`, y nada más. Ninguna página ni plantilla de monitor de OneUptime los lee, y cada scrape hace que el kubelet genere las métricas de cAdvisor de todos sus contenedores: actívelo para sus propios gráficos y monitores. |
 | `kubeStateMetrics.enabled` | desactivado | Fases de los pods (Pending, Terminating), pods que no pueden programarse, motivos de espera de los contenedores (CrashLoopBackOff, ImagePullBackOff) y uso de cuotas de recursos, desde kube-state-metrics. `kubeStateMetrics.mode: bundled` (lo predeterminado) ejecuta un pequeño kube-state-metrics por usted; `external` lee uno que ya ejecuta, en `kubeStateMetrics.endpoint`. |
 | `auditLogs.enabled` | desactivado | El registro de auditoría de Kubernetes, `/var/log/kubernetes/audit.log`: cada solicitud a la API, de quién y sobre qué. Solo clústeres autogestionados: los gestionados (EKS, GKE, AKS, DOKS) lo envían al proveedor de la nube. |
 | `csi.enabled` | desactivado | Las métricas de los controladores de almacenamiento CSI, de los pods etiquetados `app=csi-driver` o `app.kubernetes.io/component=csi-driver`: tiempos de conexión y desconexión de volúmenes, fallos de aprovisionamiento, IOPS. |

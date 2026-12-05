@@ -59,6 +59,15 @@ services:
       # Arrays ship a self-signed certificate, so the collector does not
       # verify the native endpoint's certificate unless this is "false".
       - STORAGE_ARRAY_INSECURE_SKIP_VERIFY=${STORAGE_ARRAY_INSECURE_SKIP_VERIFY:-true}
+      # The Go runtime's soft memory limit, the memory limiter's limit_mib:
+      # the collector collects garbage harder as it nears it (mem_limit).
+      - GOMEMLIMIT=512MiB
+    # A quarter above the memory limiter's limit_mib (512) in each collector
+    # config, as the Kubernetes agent's chart sizes its collectors: the
+    # limiter sheds load first, and this stops a collector that cannot keep up
+    # before it takes the host's memory. GOMEMLIMIT is the limiter's. Raise
+    # the three together.
+    mem_limit: 640m
     restart: unless-stopped
     logging:
       driver: json-file
@@ -128,9 +137,9 @@ services:
     build:
       context: .
       dockerfile: powerstore-exporter.Dockerfile
-    # Dell's release, and this image's own revision (-2): Compose builds the
+    # Dell's release, and this image's own revision (-3): Compose builds the
     # image only when no image has this tag, so the tag moves with either.
-    image: oneuptime-storage-array-agent/powerstore-exporter:1.0.3-2
+    image: oneuptime-storage-array-agent/powerstore-exporter:1.0.3-3
     # Built here, never pulled, so `docker compose pull` passes it over.
     pull_policy: never
     profiles: ["powerstore"]
@@ -249,11 +258,20 @@ services:
       - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       - STORAGE_ARRAY_NAME=${STORAGE_ARRAY_NAME}
       - STORAGE_SYSTEM=${STORAGE_SYSTEM:-dell.powerstore}
+      # The Go runtime's soft memory limit, the memory limiter's limit_mib:
+      # the collector collects garbage harder as it nears it (mem_limit).
+      - GOMEMLIMIT=256MiB
     read_only: true
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # A quarter above the memory limiter's limit_mib (256) in
+    # powerstore-syslog.yaml, as the Kubernetes agent's chart sizes its
+    # collectors: the limiter sheds load first, and this stops a collector
+    # that cannot keep up before it takes the host's memory. GOMEMLIMIT is the
+    # limiter's. Raise the three together.
+    mem_limit: 320m
     restart: unless-stopped
     logging:
       driver: json-file

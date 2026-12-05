@@ -1,0 +1,31 @@
+# image.tag `release` moves to every new OneUptime release, so a pod that
+# restarts can come back on newer code than the rest, before helm upgrade runs
+# that version's migrations, and helm rollback cannot take the code back. The
+# published chart pins image.tag to its own version (.github/workflows/release.yml
+# stamps it); NOTES says so when an install floats.
+suite: a floating image tag is pointed out
+templates:
+  - templates/NOTES.txt
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: points out the repository's release tag
+    asserts:
+      - matchRegexRaw:
+          pattern: "Note: image\\.tag is release, which moves to every new OneUptime release\\."
+
+  - it: points out latest, and the enterprise tags too
+    set:
+      image.tag: enterprise-latest
+    asserts:
+      - matchRegexRaw:
+          pattern: "Note: image\\.tag is enterprise-latest, which moves to every new OneUptime release\\."
+
+  - it: says nothing for a pinned version - what the published chart ships
+    set:
+      image.tag: "18.3.0"
+      image.pullPolicy: IfNotPresent
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "which moves to every new OneUptime release"

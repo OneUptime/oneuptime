@@ -160,7 +160,6 @@ export default class SecurityCaseStepCheck extends BaseModel {
   public securityCase?: SecurityCase = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -260,6 +259,7 @@ export default class SecurityCaseStepCheck extends BaseModel {
   @ColumnAccessControl(columnAccess)
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Next Check At",
     description:
@@ -286,8 +286,7 @@ export default class SecurityCaseStepCheck extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

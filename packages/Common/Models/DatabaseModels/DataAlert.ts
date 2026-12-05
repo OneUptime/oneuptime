@@ -100,7 +100,6 @@ export default class DataAlert extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -405,8 +404,7 @@ export default class DataAlert extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

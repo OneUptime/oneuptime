@@ -67,6 +67,10 @@ import TransceiverWalker, {
   TransceiverSnmpAccess,
   TransceiverWalkResult,
 } from "../../Snmp/TransceiverWalker";
+import SnmpInventoryCache, {
+  SnmpInventoryPart,
+  SnmpInventoryPlan,
+} from "../../Snmp/SnmpInventoryCache";
 import FibreChannelPortWalker, {
   FIBRE_CHANNEL_WALK_BUDGET_MS,
   FibreChannelWalkInput,
@@ -351,6 +355,13 @@ export interface SnmpQueryOptions {
    */
   transceiverCacheKey?: string | undefined;
   /*
+   * Who the device is, so what it is and what it is cabled to - ENTITY-MIB
+   * and the vendor's identity objects, LLDP and CDP - is read once an hour
+   * and after a restart, not on every poll (SnmpInventoryCache, #12307).
+   * Device polls set it; without it everything is read every time.
+   */
+  inventoryCacheKey?: string | undefined;
+  /*
    * Read the agent's SNMP engine ID on a v1 or v2c walk too (#11405): what
    * tells a device's SNMPv3 traps from its neighbours' at one address.
    * Network device polls set it, the poll whose result keeps it
@@ -361,6 +372,10 @@ export interface SnmpQueryOptions {
 }
 
 export default class SnmpMonitor {
+  // What each device is, kept between its polls: one per probe process.
+  public static readonly inventoryCache: SnmpInventoryCache =
+    new SnmpInventoryCache();
+
   public static async query(
     config: MonitorStepSnmpMonitor,
     options?: SnmpQueryOptions,
@@ -1198,34 +1213,60 @@ export default class SnmpMonitor {
         );
       }
 
-      // Best-effort hardware identity (ENTITY-MIB chassis row).
-      let entityInfo: SnmpEntityInfo | undefined = undefined;
+      /*
+       * What the device is and what it is cabled to change when someone
+       * swaps hardware or moves a cable, not between polls: where the poll
+       * says who the device is, each part is read once an hour and after a
+       * restart, and the parts this poll reads whole are kept for the polls
+       * that follow (SnmpInventoryCache, #12307).
+       */
+      const inventoryReadAtMs: number = Date.now();
+      const inventory: SnmpInventoryPlan = SnmpMonitor.inventoryCache.plan({
+        key: options.inventoryCacheKey,
+        systemInfo: systemInfo,
+        nowMs: inventoryReadAtMs,
+      });
+      const inventoryRead: Set<SnmpInventoryPart> =
+        new Set<SnmpInventoryPart>();
+
+      // Best-effort hardware identity (ENTITY-MIB chassis row), or the one kept.
+      let entityInfo: SnmpEntityInfo | undefined = inventory.entityInfo;
       // The same rows, reused by the transceiver read below.
       let entityRows: SnmpTableRows | undefined = undefined;
-      try {
-        entityRows = await SnmpMonitor.getTableColumns(
-          session,
-          ENT_PHYSICAL_TABLE_OID,
-          Object.values(ENT_PHYSICAL_COLUMNS),
-        );
-        entityInfo = SnmpMonitor.pickEntityInfo(entityRows);
-      } catch (err) {
-        logger.debug(
-          `SNMP ENTITY-MIB walk failed for ${config.hostname} (device may not implement it): ${err}`,
-        );
-      }
 
-      // Best-effort: what ENTITY-MIB left empty, from the vendor's own MIB.
-      try {
-        entityInfo = await SnmpMonitor.readVendorIdentity(
-          session,
-          systemInfo?.sysObjectId,
-          entityInfo,
-        );
-      } catch (err) {
-        logger.debug(
-          `SNMP vendor identity read failed for ${config.hostname}: ${err}`,
-        );
+      if (inventory.read.has(SnmpInventoryPart.Entity)) {
+        let entityTableAnswered: boolean = false;
+
+        try {
+          entityRows = await SnmpMonitor.getTableColumns(
+            session,
+            ENT_PHYSICAL_TABLE_OID,
+            Object.values(ENT_PHYSICAL_COLUMNS),
+          );
+          entityInfo = SnmpMonitor.pickEntityInfo(entityRows);
+          entityTableAnswered = true;
+        } catch (err) {
+          logger.debug(
+            `SNMP ENTITY-MIB walk failed for ${config.hostname} (device may not implement it): ${err}`,
+          );
+        }
+
+        // Best-effort: what ENTITY-MIB left empty, from the vendor's own MIB.
+        try {
+          entityInfo = await SnmpMonitor.readVendorIdentity(
+            session,
+            systemInfo?.sysObjectId,
+            entityInfo,
+          );
+
+          if (entityTableAnswered) {
+            inventoryRead.add(SnmpInventoryPart.Entity);
+          }
+        } catch (err) {
+          logger.debug(
+            `SNMP vendor identity read failed for ${config.hostname}: ${err}`,
+          );
+        }
       }
 
       const ifTable: SnmpTableRows = await SnmpMonitor.getTableColumns(
@@ -1381,18 +1422,31 @@ export default class SnmpMonitor {
         );
       }
 
+      /*
+       * Neighbours are read when due, and on every poll that reads the
+       * forwarding table: the server tells an uplink from an access port by
+       * the neighbours of the poll that reports the endpoints
+       * (EndpointAttachmentUtil), so that poll reports them too. A poll
+       * that reads none sends none, and the server keeps the ones it has.
+       */
+      const readsEndpoints: boolean = options.collectEndpoints === true;
+
       // Best-effort LLDP neighbor discovery for the topology graph.
       let lldpNeighbors: Array<LldpNeighbor> | undefined = undefined;
-      try {
-        lldpNeighbors = await SnmpMonitor.walkLldpNeighbors(session);
-      } catch (err) {
-        logger.debug(
-          `SNMP LLDP walk failed for ${config.hostname} (device may not run LLDP): ${err}`,
-        );
+      if (readsEndpoints || inventory.read.has(SnmpInventoryPart.Lldp)) {
+        try {
+          lldpNeighbors = await SnmpMonitor.walkLldpNeighbors(session);
+          inventoryRead.add(SnmpInventoryPart.Lldp);
+        } catch (err) {
+          logger.debug(
+            `SNMP LLDP walk failed for ${config.hostname} (device may not run LLDP): ${err}`,
+          );
+        }
       }
 
       /*
-       * Best-effort CDP neighbors, attempted unconditionally.
+       * Best-effort CDP neighbors, read whenever LLDP's are, whatever LLDP
+       * found.
        *
        * This used to be skipped on non-Cisco gear that returned ANY LLDP
        * row, to save "a round-trip per poll" — but the two protocols cover
@@ -1407,12 +1461,15 @@ export default class SnmpMonitor {
        * this rides alongside already costs.
        */
       let cdpNeighbors: Array<CdpNeighbor> | undefined = undefined;
-      try {
-        cdpNeighbors = await SnmpMonitor.walkCdpNeighbors(session);
-      } catch (err) {
-        logger.debug(
-          `SNMP CDP walk failed for ${config.hostname} (device may not run CDP): ${err}`,
-        );
+      if (readsEndpoints || inventory.read.has(SnmpInventoryPart.Cdp)) {
+        try {
+          cdpNeighbors = await SnmpMonitor.walkCdpNeighbors(session);
+          inventoryRead.add(SnmpInventoryPart.Cdp);
+        } catch (err) {
+          logger.debug(
+            `SNMP CDP walk failed for ${config.hostname} (device may not run CDP): ${err}`,
+          );
+        }
       }
 
       /*
@@ -1435,6 +1492,7 @@ export default class SnmpMonitor {
               sysObjectId: systemInfo?.sysObjectId,
               interfaces: transceiverInterfaces,
               entityRows: entityRows,
+              inventoryKept: Boolean(options.inventoryCacheKey),
               cacheKey: options.transceiverCacheKey,
             });
           transceiverResults = transceiverWalk.results;
@@ -1515,6 +1573,15 @@ export default class SnmpMonitor {
       if (systemInfo && snmpEngineId) {
         systemInfo.snmpEngineId = snmpEngineId;
       }
+
+      // The walk answered: what it read whole is kept for the next polls.
+      SnmpMonitor.inventoryCache.record({
+        key: options.inventoryCacheKey,
+        systemInfo: systemInfo,
+        nowMs: inventoryReadAtMs,
+        read: inventoryRead,
+        entityInfo: entityInfo,
+      });
 
       return {
         interfaces,
@@ -2088,6 +2155,7 @@ export default class SnmpMonitor {
     sysObjectId: string | undefined;
     interfaces: Array<TransceiverInterfaceCandidate>;
     entityRows: SnmpTableRows | undefined;
+    inventoryKept: boolean;
     cacheKey: string | undefined;
   }): Promise<TransceiverWalkResult> {
     const deadlineAt: number = Date.now() + TRANSCEIVER_WALK_BUDGET_MS;
@@ -2096,6 +2164,7 @@ export default class SnmpMonitor {
       sysObjectId: data.sysObjectId,
       interfaces: data.interfaces,
       entityRows: data.entityRows,
+      inventoryKept: data.inventoryKept,
       cacheKey: data.cacheKey,
       access: SnmpMonitor.boundAccess(data.session, deadlineAt),
     });

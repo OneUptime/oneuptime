@@ -167,7 +167,7 @@ La saisir demande la permission de modifier l'alerte, en plus de celle de change
 La page **Chronologie d'état** de l'alerte est le registre de chaque état par lequel elle est passée. Sa carte les dessine en chronologie : une bande où chaque état occupe le temps qu'il a duré, et dessous chaque changement, du plus récent au plus ancien. **Tableau**, dans l'en-tête de la carte, les liste plutôt en lignes, avec **Statut de l'alerte**, **Commence le**, **Se termine le** et **Durée**.
 
 - **Voir la cause** affiche la cause racine enregistrée avec ce changement.
-- **Voir les journaux** affiche ce que OneUptime a enregistré quand l'alerte a changé, comme la vérification du moniteur qui l'a provoqué.
+- **Voir les journaux** affiche ce que OneUptime a enregistré quand l'alerte a changé, comme la vérification du moniteur qui l'a provoqué. Une fois le changement vieux de plus de 90 jours, il n'affiche plus que le résumé de cette vérification, sauf si un serveur auto-hébergé conserve les vérifications complètes plus longtemps : voir [Rétention des données](/docs/telemetry/data-retention).
 
 Les lignes peuvent être ajoutées et supprimées, mais pas modifiées, et une alerte en garde toujours au moins une. Supprimer la dernière ligne remet l'alerte dans l'état de la ligne précédente.
 

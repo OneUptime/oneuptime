@@ -40,6 +40,7 @@ import LogAggregationService, {
   HistogramRequest,
   FacetValue,
   FacetRequest,
+  ResourceFacetsRequest as LogResourceFacetsRequest,
   LogAttributeFilters,
   AnalyticsRequest,
   AnalyticsChartType,
@@ -48,6 +49,7 @@ import LogAggregationService, {
   AnalyticsTimeseriesRow,
   AnalyticsTopItem,
   AnalyticsTableRow,
+  ErrorPatternDetail,
   ErrorPatternFilters,
   ErrorPatternTimelineRequest,
   TopErrorPattern,
@@ -81,6 +83,7 @@ import ExceptionAggregationService, {
   HistogramRequest as ExceptionHistogramRequest,
   FacetValue as ExceptionFacetValue,
   FacetRequest as ExceptionFacetRequest,
+  ResourceFacetsRequest as ExceptionResourceFacetsRequest,
   SessionCountResult as ExceptionSessionCountResult,
 } from "../Services/ExceptionAggregationService";
 import { getMetricReadPermissions } from "../Utils/Telemetry/MetricReadPermissions";
@@ -106,7 +109,10 @@ import ProfileAggregationService, {
   TracePresenceResult,
   FunctionComparisonRequest,
   FunctionComparisonResult,
+  ServiceHotSpotsItem,
+  ProfileSampleTime,
 } from "../Services/ProfileAggregationService";
+import { PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES } from "../../Types/Telemetry/ProfileServiceHotSpotsApi";
 import { ProfileTypeActivity } from "../../Utils/Profiles/ProfileTypes";
 import MonitorStepProfileMonitor, {
   MonitorStepProfileMonitorUtil,
@@ -115,7 +121,13 @@ import { ProfileFunctionShareReading } from "../../Types/Monitor/ProfileMonitor/
 import ProfileMonitorShare from "../Utils/Profile/ProfileMonitorShare";
 import Query from "../../Types/BaseDatabase/Query";
 import PositiveNumber from "../../Types/PositiveNumber";
-import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
+import {
+  DEFAULT_LIMIT,
+  LIMIT_PER_PROJECT,
+} from "../../Types/Database/LimitMax";
+import JSONFunctions from "../../Types/JSONFunctions";
+import AnalyticsSelect from "../Types/AnalyticsDatabase/Select";
+import AnalyticsSort from "../Types/AnalyticsDatabase/Sort";
 import PprofEncoder, {
   PprofProfile,
   PprofSample,
@@ -192,7 +204,8 @@ import ProfileSample from "../../Models/AnalyticsModels/ProfileSample";
 import ProfileService from "../Services/ProfileService";
 import ProfileSampleService from "../Services/ProfileSampleService";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
-import Permission, { PermissionHelper } from "../../Types/Permission";
+import Permission from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import ProductKey from "../../Types/Product/ProductKey";
 import { withProductLevelsOf } from "../../Types/Product/ProductLevels";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
@@ -1372,9 +1385,12 @@ router.post(
        * counts merged in, so low-volume resources stay visible and search
        * reaches resources outside the window. Their lists are fetched FIRST:
        * a resource type the project has none of skips its ClickHouse scan
-       * entirely (see ResourceFacetPlanner). A facet whose count was stopped
-       * at the time limit is named in timedOutFacets, so the sidebar says so
-       * rather than show "No values" or every resource at 0.
+       * entirely (see ResourceFacetPlanner). Two or more that listed rows -
+       * Services and each resource type - share ONE count (#12698): every
+       * type that logs all day lies all through the window, so a count per
+       * type read the window again for each. A facet whose count was
+       * stopped at the time limit is named in timedOutFacets, so the sidebar
+       * says so rather than show "No values" or every resource at 0.
        */
       const hashedAddresses: HashedAddressTokens | undefined =
         await hashedAddressesOf(HashedAddressSignal.Logs, projectId, {
@@ -1411,6 +1427,25 @@ router.post(
         work: async (): Promise<JSONObject> => {
           const timedOutFacets: TimedOutFacets = new TimedOutFacets();
 
+          // What every count reads: the window, scope and filters.
+          const counted: Omit<FacetRequest, "facetKey"> = {
+            projectId,
+            startTime,
+            endTime,
+            limit,
+            ...serviceFilter,
+            entityKeys,
+            resourceScopes,
+            severityTexts,
+            excludedSeverityTexts,
+            bodySearchText,
+            traceIds,
+            spanIds,
+            sessionIds,
+            attributes,
+            hashedAddresses,
+          };
+
           const facets: Record<
             string,
             Array<FacetValue>
@@ -1421,26 +1456,24 @@ router.post(
             limit,
             scope,
             countFacet: (facetKey: string): Promise<Array<FacetValue>> => {
-              const request: FacetRequest = {
-                projectId,
-                startTime,
-                endTime,
-                facetKey,
-                limit,
-                ...serviceFilter,
-                entityKeys,
-                resourceScopes,
-                severityTexts,
-                excludedSeverityTexts,
-                bodySearchText,
-                traceIds,
-                spanIds,
-                sessionIds,
-                attributes,
-                hashedAddresses,
-              };
+              const request: FacetRequest = { ...counted, facetKey };
               return timedOutFacets.watch(facetKey, () => {
                 return LogAggregationService.getFacetValues(request);
+              });
+            },
+            /*
+             * One read for the resource facets that listed rows: a stop at
+             * the time limit leaves each of them uncounted, and names each.
+             */
+            countResourceFacets: (
+              resourceFacetKeys: Array<string>,
+            ): Promise<Record<string, Array<FacetValue>>> => {
+              const request: LogResourceFacetsRequest = {
+                ...counted,
+                facetKeys: resourceFacetKeys,
+              };
+              return timedOutFacets.watch(resourceFacetKeys, () => {
+                return LogAggregationService.getResourceFacetValues(request);
               });
             },
           });
@@ -2529,31 +2562,48 @@ router.post(
         ...traceFilters,
       };
 
-      if (chartType === "timeseries") {
-        const data: Array<TraceAnalyticsTimeseriesRow> =
-          await TraceAggregationService.getAnalyticsTimeseries(request);
+      /*
+       * Kept for the window's snapped slot, as the histograms are (#12265):
+       * a dashboard's Trace Chart and Trace Table widgets read this on every
+       * refresh tick for every viewer, and a service's, a cloud app's or a
+       * RUM app's overview for everyone who opens it. The key is the request
+       * after read-access scoping, resource scopes and hashed addresses, so
+       * a reader with a narrower scope gets a key of their own. A read that
+       * runs out of time throws (INTERACTIVE_READ_TIME_LIMIT) rather than
+       * answer part of the window, so nothing partial is kept.
+       */
+      const responseBody: JSONObject = await runWithTelemetryWindowCache({
+        namespace: `telemetry-traces-analytics-${chartType}`,
+        projectId: databaseProps.tenantId,
+        startTime,
+        endTime,
+        keyPayload: request,
+        work: async (): Promise<JSONObject> => {
+          if (chartType === "timeseries") {
+            const data: Array<TraceAnalyticsTimeseriesRow> =
+              await TraceAggregationService.getAnalyticsTimeseries(request);
 
-        return Response.sendJsonObjectResponse(req, res, {
-          data: data as unknown as JSONObject,
-          ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
-        });
-      }
+            return {
+              data: data as unknown as JSONObject,
+              ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
+            };
+          }
 
-      if (chartType === "toplist") {
-        const data: Array<TraceAnalyticsTopItem> =
-          await TraceAggregationService.getAnalyticsTopList(request);
+          if (chartType === "toplist") {
+            const data: Array<TraceAnalyticsTopItem> =
+              await TraceAggregationService.getAnalyticsTopList(request);
 
-        return Response.sendJsonObjectResponse(req, res, {
-          data: data as unknown as JSONObject,
-        });
-      }
+            return { data: data as unknown as JSONObject };
+          }
 
-      const data: Array<TraceAnalyticsTableRow> =
-        await TraceAggregationService.getAnalyticsTable(request);
+          const data: Array<TraceAnalyticsTableRow> =
+            await TraceAggregationService.getAnalyticsTable(request);
 
-      return Response.sendJsonObjectResponse(req, res, {
-        data: data as unknown as JSONObject,
+          return { data: data as unknown as JSONObject };
+        },
       });
+
+      return Response.sendJsonObjectResponse(req, res, responseBody);
     } catch (err: unknown) {
       next(err);
     }
@@ -3572,8 +3622,11 @@ router.post(
        * gracefully to [] so a slow / failing facet can't block the others.
        * Resource facets answer with the Postgres source-of-truth list
        * (filtered by facetSearchText, enriched with displayName), listed
-       * first so a type with no rows skips its count query. Same flow as the
-       * log facets endpoint, timedOutFacets included.
+       * first so a type with no rows skips its count query. Two or more
+       * that listed rows - Services and each resource type - share ONE
+       * count (#12274): every type's exceptions lie all through the window,
+       * so a count per type read the window again for each. Same flow as
+       * the log facets endpoint, timedOutFacets included.
        */
       const exceptionHashedAddresses: HashedAddressTokens | undefined =
         await hashedAddressesOf(HashedAddressSignal.Exceptions, projectId, {
@@ -3608,6 +3661,24 @@ router.post(
         work: async (): Promise<JSONObject> => {
           const timedOutFacets: TimedOutFacets = new TimedOutFacets();
 
+          // What every count reads: the window, scope and filters.
+          const counted: Omit<ExceptionFacetRequest, "facetKey"> = {
+            projectId,
+            startTime,
+            endTime,
+            limit,
+            ...serviceFilter,
+            exceptionTypes,
+            environments,
+            excludedExceptionTypes,
+            excludedEnvironments,
+            fingerprints,
+            traceIds,
+            escaped,
+            messageSearchText,
+            hashedAddresses: exceptionHashedAddresses,
+          };
+
           const facets: Record<
             string,
             Array<ExceptionFacetValue>
@@ -3620,25 +3691,26 @@ router.post(
             countFacet: (
               facetKey: string,
             ): Promise<Array<ExceptionFacetValue>> => {
-              const request: ExceptionFacetRequest = {
-                projectId,
-                startTime,
-                endTime,
-                facetKey,
-                limit,
-                ...serviceFilter,
-                exceptionTypes,
-                environments,
-                excludedExceptionTypes,
-                excludedEnvironments,
-                fingerprints,
-                traceIds,
-                escaped,
-                messageSearchText,
-                hashedAddresses: exceptionHashedAddresses,
-              };
+              const request: ExceptionFacetRequest = { ...counted, facetKey };
               return timedOutFacets.watch(facetKey, () => {
                 return ExceptionAggregationService.getFacetValues(request);
+              });
+            },
+            /*
+             * One read for every resource facet that listed rows: a stop at
+             * the time limit leaves each of them uncounted, and names each.
+             */
+            countResourceFacets: (
+              resourceFacetKeys: Array<string>,
+            ): Promise<Record<string, Array<ExceptionFacetValue>>> => {
+              const request: ExceptionResourceFacetsRequest = {
+                ...counted,
+                facetKeys: resourceFacetKeys,
+              };
+              return timedOutFacets.watch(resourceFacetKeys, () => {
+                return ExceptionAggregationService.getResourceFacetValues(
+                  request,
+                );
               });
             },
           });
@@ -4141,32 +4213,48 @@ router.post(
         request,
       );
 
-      if (chartType === "timeseries") {
-        const data: Array<AnalyticsTimeseriesRow> =
-          await LogAggregationService.getAnalyticsTimeseries(request);
+      /*
+       * Kept for the window's snapped slot, as the log histogram is
+       * (#12265): the Logs analytics view, Logs Insights and a dashboard's
+       * log charts read this for every viewer, on every refresh. The key is
+       * the request after read-access scoping and hashed addresses, so a
+       * reader with a narrower scope gets a key of their own. A read that
+       * runs out of time throws (INTERACTIVE_READ_TIME_LIMIT), so nothing
+       * partial is kept.
+       */
+      const responseBody: JSONObject = await runWithTelemetryWindowCache({
+        namespace: `telemetry-logs-analytics-${chartType}`,
+        projectId: databaseProps.tenantId,
+        startTime,
+        endTime,
+        keyPayload: request,
+        work: async (): Promise<JSONObject> => {
+          if (chartType === "timeseries") {
+            const data: Array<AnalyticsTimeseriesRow> =
+              await LogAggregationService.getAnalyticsTimeseries(request);
 
-        return Response.sendJsonObjectResponse(req, res, {
-          data: data as unknown as JSONObject,
-          ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
-        });
-      }
+            return {
+              data: data as unknown as JSONObject,
+              ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
+            };
+          }
 
-      if (chartType === "toplist") {
-        const data: Array<AnalyticsTopItem> =
-          await LogAggregationService.getAnalyticsTopList(request);
+          if (chartType === "toplist") {
+            const data: Array<AnalyticsTopItem> =
+              await LogAggregationService.getAnalyticsTopList(request);
 
-        return Response.sendJsonObjectResponse(req, res, {
-          data: data as unknown as JSONObject,
-        });
-      }
+            return { data: data as unknown as JSONObject };
+          }
 
-      // table
-      const data: Array<AnalyticsTableRow> =
-        await LogAggregationService.getAnalyticsTable(request);
+          // table
+          const data: Array<AnalyticsTableRow> =
+            await LogAggregationService.getAnalyticsTable(request);
 
-      return Response.sendJsonObjectResponse(req, res, {
-        data: data as unknown as JSONObject,
+          return { data: data as unknown as JSONObject };
+        },
       });
+
+      return Response.sendJsonObjectResponse(req, res, responseBody);
     } catch (err: unknown) {
       next(err);
     }
@@ -4288,12 +4376,24 @@ router.post(
         limit: typeof body["limit"] === "number" ? body["limit"] : undefined,
       };
 
-      const patterns: Array<TopErrorPattern> =
-        await LogAggregationService.getTopErrorPatterns(request);
+      // Kept for the window's snapped minute, as the histograms are (#12267).
+      const responseBody: JSONObject = await runWithTelemetryWindowCache({
+        namespace: "telemetry-logs-error-patterns",
+        projectId: databaseProps.tenantId,
+        startTime: window.startTime,
+        endTime: window.endTime,
+        keyPayload: request,
+        work: async (): Promise<JSONObject> => {
+          const patterns: Array<TopErrorPattern> =
+            await LogAggregationService.getTopErrorPatterns(request);
 
-      return Response.sendJsonObjectResponse(req, res, {
-        patterns: patterns as unknown as JSONObject,
+          return {
+            patterns: patterns as unknown as JSONObject,
+          };
+        },
       });
+
+      return Response.sendJsonObjectResponse(req, res, responseBody);
     } catch (err: unknown) {
       next(err);
     }
@@ -4306,10 +4406,11 @@ router.post(
  * have in common, which resources and traces carry it, and a handful of
  * raw lines.
  *
- * The six aggregations run concurrently and each degrades to an empty
- * result on its own failure. A correlation panel is supplementary
- * information — one slow or unlucky sub-query should cost the user that
- * section, not the whole page.
+ * Three reads, run at once (LogAggregationService.getErrorPatternDetail):
+ * the pattern's occurrences, the patterns that fired alongside it, and its
+ * newest lines. Each degrades its sections to empty on its own failure. A
+ * correlation panel is supplementary information — one slow or unlucky
+ * sub-query should cost the user that section, not the whole page.
  */
 router.post(
   "/telemetry/logs/error-pattern-correlation",
@@ -4368,50 +4469,44 @@ router.post(
         limit: typeof body["limit"] === "number" ? body["limit"] : undefined,
       };
 
-      const degradeToEmpty: <T>(
-        promise: Promise<Array<T>>,
-      ) => Promise<Array<T>> = async <T>(
-        promise: Promise<Array<T>>,
-      ): Promise<Array<T>> => {
-        try {
-          return await promise;
-        } catch {
-          return [];
-        }
-      };
+      /*
+       * Kept for the window's snapped minute, as the histograms are
+       * (#12267): a reader who opens the pattern again, or another reader
+       * who opens it, is answered without a read. Not kept when a read
+       * failed, so an empty section is not answered again.
+       */
+      const detailKept: { complete: boolean } = { complete: true };
 
-      const [timeline, coOccurring, attributes, resources, traces, samples] =
-        await Promise.all([
-          degradeToEmpty(
-            LogAggregationService.getErrorPatternTimeline(detailRequest),
-          ),
-          degradeToEmpty(
-            LogAggregationService.getErrorPatternCoOccurrences(detailRequest),
-          ),
-          degradeToEmpty(
-            LogAggregationService.getErrorPatternAttributes(detailRequest),
-          ),
-          degradeToEmpty(
-            LogAggregationService.getErrorPatternResources(detailRequest),
-          ),
-          degradeToEmpty(
-            LogAggregationService.getErrorPatternTraces(detailRequest),
-          ),
-          degradeToEmpty(
-            LogAggregationService.getErrorPatternSamples(detailRequest),
-          ),
-        ]);
+      const responseBody: JSONObject = await runWithTelemetryWindowCache({
+        namespace: "telemetry-logs-error-pattern-detail",
+        projectId: databaseProps.tenantId,
+        startTime: window.startTime,
+        endTime: window.endTime,
+        keyPayload: detailRequest,
+        work: async (): Promise<JSONObject> => {
+          const detail: ErrorPatternDetail =
+            await LogAggregationService.getErrorPatternDetail(detailRequest);
 
-      return Response.sendJsonObjectResponse(req, res, {
-        pattern,
-        bucketSizeInMinutes,
-        timeline: timeline as unknown as JSONObject,
-        coOccurringPatterns: coOccurring as unknown as JSONObject,
-        attributes: attributes as unknown as JSONObject,
-        resources: resources as unknown as JSONObject,
-        traces: traces as unknown as JSONObject,
-        samples: samples as unknown as JSONObject,
+          detailKept.complete = detail.failedReads.length === 0;
+
+          return {
+            pattern,
+            bucketSizeInMinutes,
+            timeline: detail.timeline as unknown as JSONObject,
+            coOccurringPatterns:
+              detail.coOccurringPatterns as unknown as JSONObject,
+            attributes: detail.attributes as unknown as JSONObject,
+            resources: detail.resources as unknown as JSONObject,
+            traces: detail.traces as unknown as JSONObject,
+            samples: detail.samples as unknown as JSONObject,
+          };
+        },
+        shouldCache: (): boolean => {
+          return detailKept.complete;
+        },
       });
+
+      return Response.sendJsonObjectResponse(req, res, responseBody);
     } catch (err: unknown) {
       next(err);
     }
@@ -5258,6 +5353,142 @@ router.post(
   },
 );
 
+// --- Profile Service Hot Spots Endpoint ---
+
+/*
+ * For each service asked for, what /telemetry/profiles/function-list
+ * answers for that service alone, sorted by self time with a limit of one:
+ * the Profiles overview reads each service's hot spot from it, every
+ * service in one read (#12259). Only the services the caller may read are
+ * answered, each under the id it was asked for.
+ */
+router.post(
+  "/telemetry/profiles/service-hot-spots",
+  ...requireProfileReadAccess,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const databaseProps: DatabaseCommonInteractionProps =
+        await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+      if (!databaseProps?.tenantId) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException("A project scope is required."),
+        );
+      }
+
+      const body: JSONObject = req.body as JSONObject;
+
+      // Each service once, under the id it was first asked for.
+      const askedFor: Map<string, string> = new Map();
+
+      for (const id of Array.isArray(body["serviceIds"])
+        ? (body["serviceIds"] as Array<unknown>)
+        : []) {
+        if (typeof id !== "string" || id.trim().length === 0) {
+          continue;
+        }
+
+        const normalized: string = TelemetryReadScopeUtil.normalizeId(id);
+
+        if (!askedFor.has(normalized)) {
+          askedFor.set(normalized, id);
+        }
+      }
+
+      if (askedFor.size === 0) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(
+            "Name at least one service in serviceIds to read its hot spot.",
+          ),
+        );
+      }
+
+      if (askedFor.size > PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(
+            `Ask for at most ${PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES} services' hot spots at once.`,
+          ),
+        );
+      }
+
+      const startTime: Date = body["startTime"]
+        ? OneUptimeDate.fromString(body["startTime"] as string)
+        : OneUptimeDate.addRemoveHours(OneUptimeDate.getCurrentDate(), -1);
+
+      const endTime: Date = body["endTime"]
+        ? OneUptimeDate.fromString(body["endTime"] as string)
+        : OneUptimeDate.getCurrentDate();
+
+      const profileType: string | undefined = body["profileType"]
+        ? (body["profileType"] as string)
+        : undefined;
+
+      const profileTypes: Array<string> | undefined = Array.isArray(
+        body["profileTypes"],
+      )
+        ? (body["profileTypes"] as Array<string>).filter(
+            (t: unknown): t is string => {
+              return typeof t === "string" && t.length > 0;
+            },
+          )
+        : undefined;
+
+      const scope: {
+        serviceIds?: Array<ObjectID>;
+        excludedServiceIds?: Array<ObjectID>;
+      } = await getProfileServiceFilter(
+        ProfileSample,
+        databaseProps,
+        Array.from(askedFor.values()).map((id: string): ObjectID => {
+          return new ObjectID(id);
+        }),
+      );
+
+      const answers: Array<ServiceHotSpotsItem> =
+        await ProfileAggregationService.getServiceHotSpots({
+          projectId: databaseProps.tenantId,
+          startTime,
+          endTime,
+          serviceIds: scope.serviceIds || [],
+          ...(scope.excludedServiceIds !== undefined && {
+            excludedServiceIds: scope.excludedServiceIds,
+          }),
+          ...(profileType !== undefined && { profileType }),
+          ...(profileTypes !== undefined &&
+            profileTypes.length > 0 && { profileTypes }),
+        });
+
+      const services: Array<ServiceHotSpotsItem> = [];
+
+      for (const answer of answers) {
+        const askedAs: string | undefined = askedFor.get(
+          TelemetryReadScopeUtil.normalizeId(answer.serviceId),
+        );
+
+        if (askedAs !== undefined) {
+          services.push({ ...answer, serviceId: askedAs });
+        }
+      }
+
+      return Response.sendJsonObjectResponse(req, res, {
+        services: services as unknown as JSONObject,
+      });
+    } catch (err: unknown) {
+      next(err);
+    }
+  },
+);
+
 // --- Profile Service Activity Endpoint ---
 
 router.post(
@@ -5408,6 +5639,19 @@ router.get(
 
       const profile: Profile = profiles[0];
 
+      /*
+       * The samples are read over when the profile ran (#12260): read by
+       * its id alone, the read opened every day of the retention. The
+       * caller may read the profile, so its time is looked up by its id
+       * alone: every row of it, the widest time. A profile whose time is
+       * not found is read as before.
+       */
+      const sampleTime: ProfileSampleTime | null =
+        await ProfileAggregationService.getProfileSampleTime({
+          projectId: databaseProps.tenantId,
+          profileId: profileId,
+        });
+
       // Fetch profile samples
       const samplesResult: Array<ProfileSample> =
         await ProfileSampleService.findBy({
@@ -5415,6 +5659,12 @@ router.get(
             {
               projectId: databaseProps.tenantId,
               profileId: profileId,
+              ...(sampleTime && {
+                time: new InBetween<Date>(
+                  sampleTime.startTime,
+                  sampleTime.endTime,
+                ),
+              }),
             },
             "primaryEntityId",
             sampleScope,
@@ -6290,6 +6540,109 @@ router.post(
   ),
 );
 
+/*
+ * THE EXCEPTIONS AN EXCEPTIONS MONITOR'S FILTERS MATCH, a page at a time:
+ * the list under its form's "Matching exceptions" (#12661). The form's
+ * table reads it as it reads any list of exceptions - the query, select
+ * and sort in the body, limit and skip as parameters (AnalyticsModelAPI
+ * .getList) - with the monitor's settings beside them (exceptionMonitor).
+ * The exceptions the monitor does not count are left out here, as its
+ * check leaves them out (TelemetryRulePreviewService.listExceptions): the
+ * form used to send their fingerprints in the query, up to 5,000, and
+ * ClickHouse refuses a parameter over 128 KiB, so past about 1,800 the
+ * list failed to load. Answered as the list of exceptions answers (one
+ * row past the page read, to say whether there is another).
+ */
+router.post(
+  "/telemetry/exceptions/monitor-preview/list",
+  ...requireExceptionReadAccess,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const databaseProps: DatabaseCommonInteractionProps =
+        await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+      if (!databaseProps?.tenantId) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(
+            "This request names no project. Send the project's ID in the tenantid header.",
+          ),
+        );
+      }
+
+      const skip: number = req.query["skip"]
+        ? new PositiveNumber(req.query["skip"] as string).toNumber()
+        : 0;
+      const limit: number = req.query["limit"]
+        ? new PositiveNumber(req.query["limit"] as string).toNumber()
+        : DEFAULT_LIMIT;
+
+      if (limit > LIMIT_PER_PROJECT) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(
+            `A page holds at most ${LIMIT_PER_PROJECT} exceptions.`,
+          ),
+        );
+      }
+
+      const body: JSONObject = (req.body || {}) as JSONObject;
+      const readObject: (value: unknown) => JSONObject = (
+        value: unknown,
+      ): JSONObject => {
+        return value && typeof value === "object" && !Array.isArray(value)
+          ? (JSONFunctions.deserialize(value as JSONObject) as JSONObject)
+          : {};
+      };
+      const settings: unknown = body["exceptionMonitor"];
+
+      const list: Array<ExceptionInstance> =
+        await TelemetryRulePreviewService.listExceptions({
+          projectId: databaseProps.tenantId,
+          exceptionMonitor: MonitorStepExceptionMonitorUtil.fromJSON(
+            settings && typeof settings === "object" && !Array.isArray(settings)
+              ? (settings as JSONObject)
+              : {},
+          ),
+          query: readObject(body["query"]) as Query<ExceptionInstance>,
+          select: readObject(
+            body["select"],
+          ) as AnalyticsSelect<ExceptionInstance>,
+          sort: readObject(body["sort"]) as AnalyticsSort<ExceptionInstance>,
+          skip,
+          limit: limit + 1,
+          scope: await TelemetryReadAccess.getScope(
+            ExceptionInstance,
+            databaseProps,
+          ),
+        });
+
+      const hasMore: boolean = list.length > limit;
+
+      if (hasMore) {
+        list.length = limit;
+      }
+
+      return Response.sendEntityArrayResponse(
+        req,
+        res,
+        list,
+        new PositiveNumber(skip + list.length + (hasMore ? 1 : 0)),
+        ExceptionInstance,
+        { hasMore },
+      );
+    } catch (err: unknown) {
+      next(err);
+    }
+  },
+);
+
 // --- Profile Trace Presence Endpoint ---
 
 router.post(
@@ -7153,17 +7506,54 @@ const isApplicationInSessionReplayScopeById: IsApplicationInSessionReplayScopeBy
     }
   };
 
+/*
+ * A session id the header read did not find, and what the expired-header
+ * read said about it, kept for the same 30 s as a found header (#12252).
+ *
+ * A miss used to be read again on every request. The header read probes
+ * the session-id bloom index of every granule the project or application
+ * has in retention. The expired-header read then does the same without
+ * the retention filter, over everything the TTL has not yet dropped. The
+ * player polls an unfinalized session's manifest every 30 s and keeps
+ * polling through every failure. So a session erased while someone
+ * watches it was read twice a minute, both reads, for as long as the tab
+ * stayed open. A bad link that is reloaded or shared, or the manifest,
+ * chunk and viewer reads one page makes, repeated them too.
+ *
+ * What is kept is the DATA, never the answer. explainMissingSession still
+ * checks the caller's scope and the erasure tombstone on every request, so
+ * a caller outside the application's scope is told nothing more, and an
+ * erasure since is reported at once. The cost is that a header landing
+ * after a miss is found up to 30 s late. Players open sessions that a
+ * list or a link has just found, so in practice that means a recording
+ * uploaded days late from a device's offline queue. A failed read is
+ * never kept, nor an id refused as ambiguous. Misses have a map of their
+ * own, so ids nobody recorded cannot push found headers out.
+ *
+ * The miss is kept for the manifest too, though the manifest reads found
+ * headers fresh. The manifest poll is the read a stale tab repeats, and
+ * a miss has no live header to be stale about.
+ */
+interface CachedMissingSession {
+  expired: SessionReplayExpiredSessionInfo | null;
+  expiresAt: number;
+}
+
+const missingSessionCache: OldestKeyMap<string, CachedMissingSession> =
+  new OldestKeyMap<string, CachedMissingSession>();
+
 type ExplainMissingSessionFunction = (data: {
   projectId: ObjectID;
   sessionId: string;
-  rumApplicationId: ObjectID | undefined;
+  // What getExpiredSessionInfo answered for this id, read or kept.
+  expired: SessionReplayExpiredSessionInfo | null;
   databaseProps: DatabaseCommonInteractionProps;
 }) => Promise<NotFoundException>;
 
 const explainMissingSession: ExplainMissingSessionFunction = async (data: {
   projectId: ObjectID;
   sessionId: string;
-  rumApplicationId: ObjectID | undefined;
+  expired: SessionReplayExpiredSessionInfo | null;
   databaseProps: DatabaseCommonInteractionProps;
 }): Promise<NotFoundException> => {
   /*
@@ -7183,14 +7573,11 @@ const explainMissingSession: ExplainMissingSessionFunction = async (data: {
    *
    * This read is deliberately retention-free (an expired row is the whole
    * point), so it is the one place a scope check has to be written out by
-   * hand rather than inherited from resolveAuthorizedSession.
+   * hand rather than inherited from resolveAuthorizedSession. The caller
+   * reads it (or finds it kept, see missingSessionCache), and the check
+   * below runs either way.
    */
-  const expired: SessionReplayExpiredSessionInfo | null =
-    await SessionReplayReadService.getExpiredSessionInfo({
-      projectId: data.projectId,
-      sessionId: data.sessionId,
-      rumApplicationId: data.rumApplicationId,
-    });
+  const expired: SessionReplayExpiredSessionInfo | null = data.expired;
 
   if (expired && expired.rumApplicationId) {
     if (
@@ -7295,26 +7682,49 @@ const resolveAuthorizedSession: ResolveAuthorizedSessionFunction =
     }
 
     if (!header) {
+      // A miss is kept for every caller (see missingSessionCache).
+      const missing: CachedMissingSession | undefined =
+        missingSessionCache.get(headerCacheKey);
+
+      if (missing && missing.expiresAt > Date.now()) {
+        throw await explainMissingSession({
+          projectId: data.projectId,
+          sessionId: data.sessionId,
+          expired: missing.expired,
+          databaseProps: data.databaseProps,
+        });
+      }
+
       header = await SessionReplayReadService.getSessionHeader({
         projectId: data.projectId,
         sessionId: data.sessionId,
         rumApplicationId: data.rumApplicationId,
       });
 
-      if (header) {
-        boundedCacheSet(sessionHeaderCache, headerCacheKey, {
-          header: header,
+      if (!header) {
+        const expired: SessionReplayExpiredSessionInfo | null =
+          await SessionReplayReadService.getExpiredSessionInfo({
+            projectId: data.projectId,
+            sessionId: data.sessionId,
+            rumApplicationId: data.rumApplicationId,
+          });
+
+        boundedCacheSet(missingSessionCache, headerCacheKey, {
+          expired: expired,
           expiresAt: Date.now() + SESSION_REPLAY_AUTHORIZATION_CACHE_TTL_MS,
         });
-      }
-    }
 
-    if (!header) {
-      throw await explainMissingSession({
-        projectId: data.projectId,
-        sessionId: data.sessionId,
-        rumApplicationId: data.rumApplicationId,
-        databaseProps: data.databaseProps,
+        throw await explainMissingSession({
+          projectId: data.projectId,
+          sessionId: data.sessionId,
+          expired: expired,
+          databaseProps: data.databaseProps,
+        });
+      }
+
+      boundedCacheSet(sessionHeaderCache, headerCacheKey, {
+        header: header,
+        expiresAt: Date.now() + SESSION_REPLAY_AUTHORIZATION_CACHE_TTL_MS,
       });
     }
 
@@ -8479,6 +8889,52 @@ const readProductAnalyticsRequest: ReadProductAnalyticsRequestFunction = async (
 };
 
 /*
+ * A product analytics read, kept in the snapped-window cache the log, trace
+ * and metric charts use (runWithTelemetryWindowCache, #12251): a reload of
+ * the same page, or a second viewer of it, within the window's TTL reads
+ * nothing from ClickHouse.
+ *
+ * Called only after readProductAnalyticsRequest has checked who may read
+ * the application, and after every body value is checked, so a refusal is
+ * never answered from the cache. The key holds everything the answer
+ * depends on: the read, the project and application, the range (snapped to
+ * the window's bucket) and the read's own values. None of these reads names
+ * a person, so its answer is the same for everyone allowed to read the
+ * application. People and person, which name signed-in users for some
+ * readers only, are not kept.
+ */
+type KeepProductAnalyticsReadFunction = (data: {
+  read: string;
+  request: ProductAnalyticsRequest;
+  range: { startTime: Date; endTime: Date };
+  keyPayload: Record<string, unknown>;
+  work: () => Promise<JSONObject>;
+}) => Promise<JSONObject>;
+
+const keepProductAnalyticsRead: KeepProductAnalyticsReadFunction =
+  async (data: {
+    read: string;
+    request: ProductAnalyticsRequest;
+    range: { startTime: Date; endTime: Date };
+    keyPayload: Record<string, unknown>;
+    work: () => Promise<JSONObject>;
+  }): Promise<JSONObject> => {
+    return await runWithTelemetryWindowCache({
+      namespace: `rum-product-analytics-${data.read}`,
+      projectId: data.request.projectId,
+      startTime: data.range.startTime,
+      endTime: data.range.endTime,
+      keyPayload: {
+        rumApplicationId: data.request.rumApplicationId.toString(),
+        startTime: data.range.startTime,
+        endTime: data.range.endTime,
+        ...data.keyPayload,
+      },
+      work: data.work,
+    });
+  };
+
+/*
  * The range: the last 7 days by default, never inverted, and no longer than
  * the application keeps - PRODUCT_ANALYTICS_MAX_RANGE_DAYS, or the days of
  * its retention when it keeps longer (getProductAnalyticsMaxRangeDays, issue
@@ -8603,17 +9059,29 @@ router.post(
 
       const range: { startTime: Date; endTime: Date } =
         readProductAnalyticsRange(request.body, request.application);
+      const dormantAfterDays: number = readDormantAfterDays(request.body);
 
-      const summary: ProductAnalyticsSummaryDto =
-        await RumProductAnalyticsReadService.getSummary({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
-          dormantAfterDays: readDormantAfterDays(request.body),
-          now: OneUptimeDate.getCurrentDate(),
-        });
+      const summary: JSONObject = await keepProductAnalyticsRead({
+        read: "summary",
+        request: request,
+        range: range,
+        keyPayload: { dormantAfterDays: dormantAfterDays },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsSummaryDto =
+            await RumProductAnalyticsReadService.getSummary({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              dormantAfterDays: dormantAfterDays,
+              now: OneUptimeDate.getCurrentDate(),
+            });
 
+          return read as unknown as JSONObject;
+        },
+      });
+
+      /* The application's setting as it is now, never a kept one. */
       return Response.sendJsonObjectResponse(req, res, {
         ...summary,
         retentionMonths: readProductAnalyticsRetentionMonths(
@@ -8654,20 +9122,26 @@ router.post(
         );
       }
 
-      const trend: ProductAnalyticsTrendDto =
-        await RumProductAnalyticsReadService.getTrend({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
-          timeZone: timeZone,
-        });
+      const trend: JSONObject = await keepProductAnalyticsRead({
+        read: "trend",
+        request: request,
+        range: range,
+        keyPayload: { timeZone: timeZone },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsTrendDto =
+            await RumProductAnalyticsReadService.getTrend({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              timeZone: timeZone,
+            });
 
-      return Response.sendJsonObjectResponse(
-        req,
-        res,
-        trend as unknown as JSONObject,
-      );
+          return read as unknown as JSONObject;
+        },
+      });
+
+      return Response.sendJsonObjectResponse(req, res, trend);
     } catch (err: unknown) {
       next(err);
     }
@@ -8702,20 +9176,26 @@ router.post(
       const range: { startTime: Date; endTime: Date } =
         readProductAnalyticsRange(request.body, request.application);
 
-      const breakdown: ProductAnalyticsBreakdownDto =
-        await RumProductAnalyticsReadService.getBreakdown({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
-          dimension: dimension as ProductAnalyticsDimension,
-        });
+      const breakdown: JSONObject = await keepProductAnalyticsRead({
+        read: "breakdown",
+        request: request,
+        range: range,
+        keyPayload: { dimension: dimension },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsBreakdownDto =
+            await RumProductAnalyticsReadService.getBreakdown({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              dimension: dimension as ProductAnalyticsDimension,
+            });
 
-      return Response.sendJsonObjectResponse(
-        req,
-        res,
-        breakdown as unknown as JSONObject,
-      );
+          return read as unknown as JSONObject;
+        },
+      });
+
+      return Response.sendJsonObjectResponse(req, res, breakdown);
     } catch (err: unknown) {
       next(err);
     }
@@ -9003,24 +9483,31 @@ router.post(
 
       const range: { startTime: Date; endTime: Date } =
         readProductAnalyticsRange(request.body, request.application);
+      const kind: ProductAnalyticsEventKind | undefined =
+        rawKind === undefined || rawKind === null
+          ? undefined
+          : (rawKind as ProductAnalyticsEventKind);
 
-      const names: ProductAnalyticsEventNamesDto =
-        await RumProductAnalyticsEventReadService.listEventNames({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
-          kind:
-            rawKind === undefined || rawKind === null
-              ? undefined
-              : (rawKind as ProductAnalyticsEventKind),
-        });
+      const names: JSONObject = await keepProductAnalyticsRead({
+        read: "event-names",
+        request: request,
+        range: range,
+        keyPayload: { kind: kind || null },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsEventNamesDto =
+            await RumProductAnalyticsEventReadService.listEventNames({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              kind: kind,
+            });
 
-      return Response.sendJsonObjectResponse(
-        req,
-        res,
-        names as unknown as JSONObject,
-      );
+          return read as unknown as JSONObject;
+        },
+      });
+
+      return Response.sendJsonObjectResponse(req, res, names);
     } catch (err: unknown) {
       next(err);
     }
@@ -9050,22 +9537,28 @@ router.post(
       const range: { startTime: Date; endTime: Date } =
         readProductAnalyticsRange(request.body, request.application);
 
-      const trend: ProductAnalyticsEventTrendDto =
-        await RumProductAnalyticsEventReadService.getEventTrend({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
-          event: event,
-          filters: filters,
-          timeZone: timeZone,
-        });
+      const trend: JSONObject = await keepProductAnalyticsRead({
+        read: "event-trend",
+        request: request,
+        range: range,
+        keyPayload: { event: event, filters: filters, timeZone: timeZone },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsEventTrendDto =
+            await RumProductAnalyticsEventReadService.getEventTrend({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              event: event,
+              filters: filters,
+              timeZone: timeZone,
+            });
 
-      return Response.sendJsonObjectResponse(
-        req,
-        res,
-        trend as unknown as JSONObject,
-      );
+          return read as unknown as JSONObject;
+        },
+      });
+
+      return Response.sendJsonObjectResponse(req, res, trend);
     } catch (err: unknown) {
       next(err);
     }
@@ -9108,23 +9601,34 @@ router.post(
       const range: { startTime: Date; endTime: Date } =
         readProductAnalyticsRange(request.body, request.application);
 
-      const result: ProductAnalyticsEventBreakdownDto =
-        await RumProductAnalyticsEventReadService.getEventBreakdown({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
+      const result: JSONObject = await keepProductAnalyticsRead({
+        read: "event-breakdown",
+        request: request,
+        range: range,
+        keyPayload: {
           event: event,
           filters: filters,
           breakdown: breakdown,
           limit: limit,
-        });
+        },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsEventBreakdownDto =
+            await RumProductAnalyticsEventReadService.getEventBreakdown({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              event: event,
+              filters: filters,
+              breakdown: breakdown,
+              limit: limit,
+            });
 
-      return Response.sendJsonObjectResponse(
-        req,
-        res,
-        result as unknown as JSONObject,
-      );
+          return read as unknown as JSONObject;
+        },
+      });
+
+      return Response.sendJsonObjectResponse(req, res, result);
     } catch (err: unknown) {
       next(err);
     }
@@ -9151,20 +9655,26 @@ router.post(
       const range: { startTime: Date; endTime: Date } =
         readProductAnalyticsRange(request.body, request.application);
 
-      const properties: ProductAnalyticsEventPropertiesDto =
-        await RumProductAnalyticsEventReadService.getEventProperties({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
-          event: event,
-        });
+      const properties: JSONObject = await keepProductAnalyticsRead({
+        read: "event-properties",
+        request: request,
+        range: range,
+        keyPayload: { event: event },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsEventPropertiesDto =
+            await RumProductAnalyticsEventReadService.getEventProperties({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              event: event,
+            });
 
-      return Response.sendJsonObjectResponse(
-        req,
-        res,
-        properties as unknown as JSONObject,
-      );
+          return read as unknown as JSONObject;
+        },
+      });
+
+      return Response.sendJsonObjectResponse(req, res, properties);
     } catch (err: unknown) {
       next(err);
     }
@@ -9231,23 +9741,29 @@ router.post(
       const range: { startTime: Date; endTime: Date } =
         readProductAnalyticsRange(request.body, request.application);
 
-      const funnel: ProductAnalyticsFunnelDto =
-        await RumProductAnalyticsEventReadService.getFunnel({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
-          steps: steps,
-          filters: filters,
-          windowMs: windowMs,
-          now: OneUptimeDate.getCurrentDate(),
-        });
+      const funnel: JSONObject = await keepProductAnalyticsRead({
+        read: "funnel",
+        request: request,
+        range: range,
+        keyPayload: { steps: steps, filters: filters, windowMs: windowMs },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsFunnelDto =
+            await RumProductAnalyticsEventReadService.getFunnel({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              steps: steps,
+              filters: filters,
+              windowMs: windowMs,
+              now: OneUptimeDate.getCurrentDate(),
+            });
 
-      return Response.sendJsonObjectResponse(
-        req,
-        res,
-        funnel as unknown as JSONObject,
-      );
+          return read as unknown as JSONObject;
+        },
+      });
+
+      return Response.sendJsonObjectResponse(req, res, funnel);
     } catch (err: unknown) {
       next(err);
     }
@@ -9294,24 +9810,36 @@ router.post(
       const range: { startTime: Date; endTime: Date } =
         readProductAnalyticsRange(request.body, request.application);
 
-      const retention: ProductAnalyticsRetentionDto =
-        await RumProductAnalyticsEventReadService.getRetention({
-          projectId: request.projectId,
-          rumApplicationId: request.rumApplicationId,
-          startTime: range.startTime,
-          endTime: range.endTime,
+      const retention: JSONObject = await keepProductAnalyticsRead({
+        read: "retention",
+        request: request,
+        range: range,
+        keyPayload: {
           startEvent: startEvent,
           returnEvent: returnEvent,
           filters: filters,
           period: period,
           timeZone: timeZone,
-        });
+        },
+        work: async (): Promise<JSONObject> => {
+          const read: ProductAnalyticsRetentionDto =
+            await RumProductAnalyticsEventReadService.getRetention({
+              projectId: request.projectId,
+              rumApplicationId: request.rumApplicationId,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              startEvent: startEvent,
+              returnEvent: returnEvent,
+              filters: filters,
+              period: period,
+              timeZone: timeZone,
+            });
 
-      return Response.sendJsonObjectResponse(
-        req,
-        res,
-        retention as unknown as JSONObject,
-      );
+          return read as unknown as JSONObject;
+        },
+      });
+
+      return Response.sendJsonObjectResponse(req, res, retention);
     } catch (err: unknown) {
       next(err);
     }
@@ -9685,6 +10213,9 @@ router.post(
        * the caller was just authorized against. Nothing above named them,
        * so a caller without the permission never causes a statement that
        * touches identifiedUserLabel or identifiedUserTraits to exist.
+       *
+       * It reads at the header's start, the newest version's, which is
+       * the row its answer comes from (see getSessionIdentity).
        */
       let identity: SessionReplaySessionIdentity | null = null;
 
@@ -9698,6 +10229,7 @@ router.post(
           projectId: projectId,
           rumApplicationId: authorizedApplicationId,
           sessionId: sessionId,
+          startTime: header.startTime,
         });
       }
 

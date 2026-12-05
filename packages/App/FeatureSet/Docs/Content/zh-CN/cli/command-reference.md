@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident、monitor<br/>等每种资源"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -104,7 +104,7 @@ oneuptime context delete <name>
 
 ## 资源命令
 
-`<resource>` 是某种记录的命令，来自 [资源](#资源) 表格，例如 `incident` 或 `monitor`。资源带有 API 为它接受的操作，大多数是全部六种，`oneuptime <resource> --help` 会列出它自己的操作。示例参见 [资源操作](/docs/cli/resource-operations)。
+`<resource>` 是某种记录的命令，来自 [资源](#资源) 表格，例如 `incident` 或 `monitor`。资源带有 API 为它接受的操作，大多数是全部七种，`oneuptime <resource> --help` 会列出它自己的操作。示例参见 [资源操作](/docs/cli/resource-operations)。
 
 ### `oneuptime <resource> list`
 
@@ -193,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | 选项 | 必需 | 说明 |
 | --- | --- | --- |
+| `--query <json>` | 否 | JSON 形式的筛选。不给出时为密钥可读取的所有记录 |
+
+### `oneuptime <resource> count-by-group`
+
+按一到三个字段的值统计记录，每个值打印一行及其数量，数量最多的在前，最多 1,000 行。
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| 选项 | 必需 | 说明 |
+| --- | --- | --- |
+| `--group-by <fields>` | 是 | 一到三个字段，以逗号分隔，例如 `currentIncidentStateId`。`oneuptime <resource> count-by-group --help` 会列出资源可以分组的字段 |
 | `--query <json>` | 否 | JSON 形式的筛选。不给出时为密钥可读取的所有记录 |
 
 ### `oneuptime <resource> fields`
@@ -323,6 +336,7 @@ CLI 与 OneUptime 一同发布，因此 `oneuptime resources` 列出的是你所
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | 无，或在给出 `--workflows-run-as` 时为 `miscDataProps` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query` 和 `groupBy` |
 
 动作会读取项目的各个状态和该记录，然后像仪表盘按钮那样在记录的状态时间线上创建一行：对事件执行 `acknowledge` 会创建一个 `incident-state-timeline`。`add-note` 创建一个 `incident-internal-note`，加上 `--public` 时则创建一个 `incident-public-note`。电子邮件标志会先列出项目中使用该地址的团队成员。当 OneUptime 拒绝密钥无法读取的字段时，列表或读取会去掉该字段重新请求。
 
@@ -371,7 +385,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-在一次构建之后，从 CI 或 Xcode 构建阶段发送 iOS 应用的 dSYM，让 **异常** 中它的崩溃和卡顿的帧以其函数命名，并在不同版本之间按函数分组。它在你的机器上读取每个 dSYM：一个 `.dSYM` 包、包含它们的文件夹（例如归档的 `dSYMs` 文件夹）、App Store Connect 提供的包含它们的 zip，或 dSYM 的 DWARF 文件。它只发送每个二进制文件的 UUID、架构和函数名，并使用遥测摄取密钥写入，而不是 API 密钥。函数已被剥离的二进制文件会被跳过，并给出警告。参见 [上传 dSYM](/docs/rum/mobile-setup#上传-dsym)。
+在一次构建之后，从 CI 或 Xcode 构建阶段发送 iOS 应用的 dSYM，让 **异常** 中它的崩溃和卡顿的帧以其函数命名，并在不同版本之间按函数分组。它在你的机器上读取每个 dSYM：一个 `.dSYM` 包、包含它们的文件夹（例如归档的 `dSYMs` 文件夹）、App Store Connect 提供的包含它们的 zip，或 dSYM 的 DWARF 文件。它只发送每个二进制文件的 UUID、架构和函数名，并使用遥测摄取密钥写入，而不是 API 密钥。函数已被剥离的二进制文件会被跳过，并给出警告。当 OneUptime 繁忙并要求它等待时，它会按要求等待（最长 1 分钟）后重新发送；第 5 次尝试仍被拒绝时，它会失败。参见 [上传 dSYM](/docs/rum/mobile-setup#上传-dsym)。
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
@@ -444,7 +458,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | 否 | 筛选包含此文本的日志正文 | |
 | `--limit <n>` | 否 | 每次查询返回的最大日志条数 | `50` |
 | `-f, --follow` | 否 | 持续轮询新日志直至中断 | |
-| `--interval <seconds>` | 否 | 启用 `--follow` 时的轮询间隔（秒） | `2` |
+| `--interval <seconds>` | 否 | 启用 `--follow` 时的轮询间隔（秒）。每次轮询没有新日志时，等待时间翻倍，最长 30 秒；有新日志到达时恢复为此间隔 | `2` |
 
 ### `oneuptime completion`
 

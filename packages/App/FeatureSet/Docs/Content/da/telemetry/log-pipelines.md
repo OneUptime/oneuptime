@@ -30,7 +30,7 @@ flowchart TB
 
 - **Pipelines kører i rækkefølge**: listens rækkefølge, som du ændrer ved at trække rækkerne. En pipeline rører kun de logs, dens filter matcher, og alle pipelines, hvis filter matcher, kører, ikke kun den første.
 - **Processorer kører også i rækkefølge**, og hver af dem ser, hvad den forrige har lavet, så en parser skal komme før en processor, der læser de felter, den trækker ud. En senere pipelines filter ser også, hvad tidligere pipelines har ændret.
-- **Behandlingen sker ved indlæsning.** En ændring af en pipeline påvirker de logs, der ankommer bagefter, inden for cirka et minut; allerede gemte logs behandles ikke igen.
+- **Behandlingen sker ved indlæsning.** En ændring af en pipeline påvirker de logs, der ankommer bagefter, inden for få sekunder; allerede gemte logs behandles ikke igen.
 - **En processor kasserer eller tømmer aldrig en log.** En linje, som en parser ikke kan læse, går uændret igennem. Brug **Protokoller → Indstillinger → Drop-filtre** til at kassere logs.
 - **Kun aktiverede pipelines og processorer kører.** Slå en fra på dens side for at sætte den på pause uden at miste dens opsætning.
 
@@ -66,7 +66,7 @@ Klik på **Tilføj processor** under **Processorer**, skriv et **Processornavn**
 
 ### Sæt dem i rækkefølge
 
-Træk processorer for at ændre den rækkefølge, de kører i, og træk pipelines på listen **Pipelines** på samme måde. Nye logs behandles inden for cirka et minut.
+Træk processorer for at ændre den rækkefølge, de kører i, og træk pipelines på listen **Pipelines** på samme måde. Nye logs behandles inden for få sekunder.
 :::
 
 ### Filterbetingelser

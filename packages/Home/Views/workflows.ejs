@@ -1016,7 +1016,7 @@
                 <!-- Original workflow message -->
                 <div class="group relative">
                   <div class="flex items-start gap-3">
-                    <img src="/img/OneUptimePNG/1.png" alt="OneUptime" class="w-10 h-10 rounded-lg flex-shrink-0 shadow-lg" width="40" height="40" loading="lazy" decoding="async" />
+                    <img src="/img/OneUptimePNG/1-80.png" alt="OneUptime" class="w-10 h-10 rounded-lg flex-shrink-0 shadow-lg" width="40" height="40" loading="lazy" decoding="async" />
                     <div class="flex-1 min-w-0">
                       <div class="flex items-center gap-2">
                         <span class="font-bold text-white text-sm hover:underline cursor-pointer">OneUptime</span>
@@ -1141,7 +1141,7 @@
               countEl.textContent = workflowsReplyCount + (workflowsReplyCount === 1 ? ' reply' : ' replies');
               avatarsEl.innerHTML = workflowsAvatars.slice(-3).map(a =>
                 a.isBot
-                  ? `<img src="/img/OneUptimePNG/1.png" alt="O" class="w-5 h-5 rounded-full ring-2 ring-[#1a1d21]" />`
+                  ? `<img src="/img/OneUptimePNG/1-80.png" alt="O" class="w-5 h-5 rounded-full ring-2 ring-[#1a1d21]" />`
                   : `<div class="w-5 h-5 rounded-full ${a.bg} flex items-center justify-center ring-2 ring-[#1a1d21]">
                       <span class="text-white text-[8px] font-bold">${a.initial}</span>
                     </div>`
@@ -1176,7 +1176,7 @@
             updateWorkflowsThreadIndicator();
 
             const avatarHtml = isBot
-              ? `<img src="/img/OneUptimePNG/1.png" alt="OneUptime" class="w-8 h-8 rounded-lg flex-shrink-0 shadow-md" />`
+              ? `<img src="/img/OneUptimePNG/1-80.png" alt="OneUptime" class="w-8 h-8 rounded-lg flex-shrink-0 shadow-md" />`
               : `<div class="w-8 h-8 rounded-lg bg-gradient-to-br ${avatarClass} flex items-center justify-center flex-shrink-0 shadow-md"><span class="text-white text-xs font-bold">${initial}</span></div>`;
 
             reply.innerHTML = `

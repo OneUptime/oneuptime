@@ -859,8 +859,8 @@ describe("the email's words", () => {
 
   /*
    * #7185: the moment the first of the entries waiting is deleted can have
-   * passed by the try the email goes on - the audit log drops a whole part
-   * only once every entry in it is past its stamp, so the export can wait
+   * passed by the try the email goes on - the audit log deletes an entry at
+   * the first midnight after its stamp (#12222), so the export can wait
    * to send an entry older than its retention (an Export From further back
    * than the retention, an export turned off for longer, a backlog). The
    * email said "will start losing entries" and "fix the destination before
@@ -2324,9 +2324,9 @@ describe("the exporter tells people as its failures go on", () => {
   });
 
   /*
-   * ClickHouse drops a whole part of the audit log only once every entry in
-   * it has passed its stamp (the table's ttl_only_drop_parts), so an entry
-   * can outlive its retentionDate, and an export reading from far back
+   * ClickHouse deletes an audit entry at the first midnight after its stamp,
+   * in a background merge (the table's TTL, #12222), so an entry can
+   * outlive its retentionDate, and an export reading from far back
    * finds it waiting. It can go at any moment: "losing entries" goes with
    * the first email, 30 minutes in, from its own stamp, never one reckoned
    * later.

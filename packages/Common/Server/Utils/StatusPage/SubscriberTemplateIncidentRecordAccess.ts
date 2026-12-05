@@ -7,7 +7,8 @@ import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/Database
 import { isCustomFieldTemplateVariableName } from "../../../Types/CustomField/CustomFieldVariableKey";
 import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
 import HeldPermissionsUtil from "../../../Types/HeldPermissions";
-import Permission, { PermissionHelper } from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import CallerPermission from "../Permission/CallerPermission";
 
 /*

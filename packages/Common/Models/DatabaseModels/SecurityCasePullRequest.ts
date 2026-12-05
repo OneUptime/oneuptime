@@ -194,7 +194,6 @@ export default class SecurityCasePullRequest extends BaseModel {
   public securityCase?: SecurityCase = undefined;
 
   @ColumnAccessControl(linkColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -321,6 +320,7 @@ export default class SecurityCasePullRequest extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     computed: true,
     allowedValues: Object.values(PullRequestState),
@@ -416,6 +416,7 @@ export default class SecurityCasePullRequest extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     title: "Followed At",
@@ -443,8 +444,7 @@ export default class SecurityCasePullRequest extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

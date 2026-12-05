@@ -10,6 +10,7 @@ import NetworkDeviceRoleService from "Common/Server/Services/NetworkDeviceRoleSe
 import CommonAPI from "Common/Server/API/CommonAPI";
 import Response from "Common/Server/Utils/Response";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
+import NetworkDeviceRole from "Common/Models/DatabaseModels/NetworkDeviceRole";
 import NetworkInterface from "Common/Models/DatabaseModels/NetworkInterface";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
@@ -238,6 +239,61 @@ describe("POST /network-device/topology", () => {
       deviceA.id!.toString(),
       deviceB.id!.toString(),
     ]);
+  });
+
+  /*
+   * A role's icon (#12555) is read with the rest of the role, and every node
+   * of the role carries it, so the map draws it without a second read. An
+   * icon the map cannot draw - a hand-edited row - reaches no node.
+   */
+  test("reads each role's icon, and stamps it on the role's nodes", async () => {
+    const kiosk: NetworkDevice = makeDevice("lobby-kiosk");
+    kiosk.deviceRole = "kiosk";
+    const odd: NetworkDevice = makeDevice("odd-box");
+    odd.deviceRole = "odd";
+    const plain: NetworkDevice = makeDevice("plain-box");
+    plain.deviceRole = "plain";
+    deviceService.findBy.mockResolvedValue([kiosk, odd, plain] as never);
+
+    const role: (
+      key: string,
+      topologyIcon: string | undefined,
+    ) => NetworkDeviceRole = (
+      key: string,
+      topologyIcon: string | undefined,
+    ): NetworkDeviceRole => {
+      const row: NetworkDeviceRole = new NetworkDeviceRole(ObjectID.generate());
+      row.key = key;
+      row.name = key;
+      row.topologyShape = "rounded-square";
+      if (topologyIcon !== undefined) {
+        row.topologyIcon = topologyIcon;
+      }
+      return row;
+    };
+    deviceRoleService.findBy.mockResolvedValue([
+      role("kiosk", "kiosk"),
+      role("odd", "hologram"),
+      role("plain", undefined),
+    ] as never);
+
+    await callTopology({});
+
+    const select: JSONObject = (
+      deviceRoleService.findBy.mock.calls[0]![0] as JSONObject
+    )["select"] as JSONObject;
+    expect(select["topologyIcon"]).toBe(true);
+
+    const iconOf: (name: string) => unknown = (name: string): unknown => {
+      return (lastResponseBody()["nodes"] as Array<JSONObject>).find(
+        (node: JSONObject): boolean => {
+          return node["name"] === name;
+        },
+      )?.["roleIcon"];
+    };
+    expect(iconOf("lobby-kiosk")).toBe("kiosk");
+    expect(iconOf("odd-box")).toBeUndefined();
+    expect(iconOf("plain-box")).toBeUndefined();
   });
 
   test("skips the interface query entirely when the graph has no devices", async () => {

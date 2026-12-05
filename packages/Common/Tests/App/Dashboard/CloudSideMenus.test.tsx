@@ -28,6 +28,8 @@ refuseRequestsTo([
   "/alert/count",
   "/cloud-account/*/get-item",
   "/cloud-resource/*/get-item",
+  // The changes to the clouds waiting for an owner, counted beside Savings (#12553).
+  "/cloud-savings-action/count",
   "/incident-state/get-list",
   "/incident/count",
   "/scheduled-maintenance-state/get-list",

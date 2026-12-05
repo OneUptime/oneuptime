@@ -19,10 +19,8 @@ import { TableColumnMetadata } from "../../../../../Types/Database/TableColumn";
 import TableColumnType from "../../../../../Types/Database/TableColumnType";
 import Dictionary from "../../../../../Types/Dictionary";
 import ObjectID from "../../../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../../../../Types/Permission";
+import Permission, { UserPermission } from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 import UserType from "../../../../../Types/UserType";
 import { meetsCondition } from "../../../TestingUtils/QueryConditions";
 import { ON_HIGHEST_PLAN } from "../../../TestingUtils/RequestPlan";
@@ -37,6 +35,7 @@ import {
   test,
 } from "@jest/globals";
 import PrivateRecordPermission from "../../../../../Server/Types/Database/Permissions/PrivateRecordPermission";
+import readOwnedRecordsAsLists from "../../../TestingUtils/OwnedRecordsAsLists";
 
 /*
  * A write of an incident, an alert or an episode - or of a part of one - is
@@ -418,6 +417,7 @@ function ownsOnly(id: string): void {
   jest
     .spyOn(OwnedScopePermission as never, "getAllowedResourceIds")
     .mockResolvedValue([new ObjectID(id)] as never);
+  readOwnedRecordsAsLists();
 }
 
 // Runs `run` with the registry changed, and puts it back as it was, in order.
@@ -617,6 +617,7 @@ describe("an owner row is owned through its resource", () => {
       const OWNED_BY_THEM: string = "c27d8e9f-0a1b-4c2d-8e3f-4a5b6c7d8e9f";
       const OWNED_BY_THEIR_TEAM: string =
         "d38e9f0a-1b2c-4d3e-9f4a-5b6c7d8e9f0a";
+      const OWNED_BY_NOBODY: string = "e49f0a1b-2c3d-4e4f-8a5b-6c7d8e9f0a1b";
 
       interface FindBy {
         query: Dictionary<unknown>;
@@ -638,9 +639,9 @@ describe("an owner row is owned through its resource", () => {
 
           // Read by OneUptime, for the column the registry names.
           expect(findBy.props.isRoot).toBe(true);
-          expect(findBy.select).toEqual({ [table.fkColumn]: true });
+          expect(findBy.select[table.fkColumn]).toBe(true);
 
-          return [{ [table.fkColumn]: new ObjectID(id) }];
+          return [{ [table.fkColumn]: new ObjectID(id), teamId: TEAM_ID }];
         };
       };
 
@@ -656,6 +657,7 @@ describe("an owner row is owned through its resource", () => {
           table.modelType,
           readsEveryManagesOwn(table),
           [TEAM_ID],
+          [OWNED_BY_THEM, OWNED_BY_THEIR_TEAM, OWNED_BY_NOBODY],
         )
       )
         .map((id: ObjectID): string => {
@@ -676,6 +678,19 @@ describe("an owner row is owned through its resource", () => {
 
       for (const each of asked) {
         expect(String(each.query["projectId"])).toBe(PROJECT_ID.toString());
+
+        // Of the resources asked about alone (#12191).
+        for (const id of [
+          OWNED_BY_THEM,
+          OWNED_BY_THEIR_TEAM,
+          OWNED_BY_NOBODY,
+        ]) {
+          expect(meetsCondition(each.query[table.fkColumn], id)).toBe(true);
+        }
+
+        expect(meetsCondition(each.query[table.fkColumn], PROJECT_ID)).toBe(
+          false,
+        );
       }
     },
   );

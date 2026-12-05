@@ -10,6 +10,12 @@ import {
 import { act, cleanup, render, screen } from "@testing-library/react";
 import React, { ReactElement } from "react";
 import { MemoryRouter } from "react-router-dom";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * The Network Map, rendered for the two cases that used to dead-end.
@@ -299,5 +305,115 @@ describe("drilling into a site", () => {
     expect(screen.queryByTestId("topology-live-view")).toBeNull();
     expect(screen.queryByTestId("topology-explorer")).toBeNull();
     expect(screen.getByTestId("site-container-graph")).toBeInTheDocument();
+  });
+});
+
+/*
+ * #12441: the map reads its level again every minute only while the tab is
+ * shown - its own setInterval read on and on in a tab left hidden, two
+ * reads a minute (the level and its map) - and a minute never starts a read
+ * on top of one still running. A minute that came while the page's own
+ * read ran took that read over, and a minute's read never lowers the
+ * loader, so the page stayed behind it.
+ */
+describe("reading the map again", () => {
+  const MINUTE: number = 60_000;
+
+  function levelReads(): number {
+    return postSpy.mock.calls.length;
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    tickOnTheInterval();
+    childrenAnswer = {
+      breadcrumb: [],
+      children: [site({ id: SITE_ID, deviceCount: 4 })],
+      links: [],
+    };
+    mapAnswer = {
+      sites: [
+        {
+          id: SITE_ID,
+          name: "Springfield",
+          siteType: "Store",
+          latitude: 39.78,
+          longitude: -89.65,
+        },
+      ],
+      links: [],
+    };
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+    resetTabVisibility();
+  });
+
+  test("hidden for an hour it reads nothing; shown again, once at once, and again a minute later", async () => {
+    await renderMapAt("");
+    expect(screen.getByTestId("geo-map")).toBeInTheDocument();
+    expect(levelReads()).toBe(2);
+
+    await setTabVisibility("hidden");
+    await advance(60 * MINUTE);
+    expect(levelReads()).toBe(2);
+
+    await setTabVisibility("visible");
+    expect(levelReads()).toBe(4);
+
+    await advance(MINUTE - 1_000);
+    expect(levelReads()).toBe(4);
+    await advance(1_000);
+    expect(levelReads()).toBe(6);
+  });
+
+  test("a minute that comes while the page's own read runs reads nothing, and the page shows once it lands", async () => {
+    const held: Array<() => void> = [];
+    const answer: (options: {
+      url: unknown;
+    }) => HTTPResponse<JSONObject> = (options: {
+      url: unknown;
+    }): HTTPResponse<JSONObject> => {
+      return new HTTPResponse<JSONObject>(
+        200,
+        String(options.url).includes("/network-site/children")
+          ? childrenAnswer
+          : mapAnswer,
+        {},
+      );
+    };
+    postSpy.mockImplementation(((options: { url: unknown }) => {
+      return new Promise<HTTPResponse<JSONObject>>(
+        (resolve: (value: HTTPResponse<JSONObject>) => void) => {
+          held.push(() => {
+            resolve(answer(options));
+          });
+        },
+      );
+    }) as never);
+
+    await renderMapAt("");
+    expect(levelReads()).toBe(2);
+
+    // Three minutes go by while it runs: not a read among them.
+    await advance(3 * MINUTE);
+    expect(levelReads()).toBe(2);
+
+    postSpy.mockImplementation((async (options: { url: unknown }) => {
+      return answer(options);
+    }) as never);
+    await act(async () => {
+      for (const release of held.splice(0)) {
+        release();
+      }
+    });
+    await advance(0);
+    expect(screen.getByTestId("geo-map")).toBeInTheDocument();
+
+    // The next minute reads the level again, once.
+    await advance(MINUTE);
+    expect(levelReads()).toBe(4);
   });
 });

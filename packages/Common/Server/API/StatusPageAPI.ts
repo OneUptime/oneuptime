@@ -43,6 +43,7 @@ import UptimeDailyAggregateUtil, {
 } from "../../Utils/StatusPage/UptimeDailyAggregateUtil";
 import MonitorGroupUptimeDailyAggregateUtil from "../../Utils/StatusPage/MonitorGroupUptimeDailyAggregateUtil";
 import StatusPageUptimeTimezone from "../../Utils/StatusPage/StatusPageUptimeTimezone";
+import StatusPageOverviewTimelines from "../../Utils/StatusPage/StatusPageOverviewTimelines";
 import MonitorGroupMergedDowntimeUtil from "../../Utils/StatusPage/MonitorGroupMergedDowntimeUtil";
 import StatusPageSsoService from "../Services/StatusPageSsoService";
 import StatusPageOidcService from "../Services/StatusPageOidcService";
@@ -73,6 +74,7 @@ import {
   parseStatusPageVisualTheme,
   STATUS_PAGE_VISUAL_THEME_COLUMN,
 } from "../../Types/StatusPage/StatusPageVisualTheme";
+import PublicCacheHeaders from "../Utils/PublicCacheHeaders";
 import Response, {
   CachedJsonResponseOptions,
   PreEncodedJsonPayload,
@@ -91,6 +93,7 @@ import ArrayUtil from "../../Utils/Array";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import SubscriberContactSql from "../Utils/StatusPage/SubscriberContactSql";
+import { getStatusPageCustomCodeClasses } from "../Utils/StatusPage/StatusPageCustomCodeClasses";
 import { isPoweredByOneUptimeHidden } from "../Utils/StatusPage/StatusPagePoweredBy";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import OneUptimeDate from "../../Types/Date";
@@ -185,6 +188,7 @@ import FrozenMonitorResources, {
 import { MONITORING_OFF_SELECT } from "../../Utils/Monitor/MonitoringOff";
 import IncidentStatusPageScope from "../Utils/StatusPage/IncidentStatusPageScope";
 import StatusPageVisibilityQuery from "../Utils/StatusPage/StatusPageVisibilityQuery";
+import StatusPageUptimeFallbackRows from "../Utils/StatusPage/StatusPageUptimeFallbackRows";
 import StatusPageEpisodeIncidents, {
   ShownEpisodeOfIncident,
 } from "../Utils/StatusPage/StatusPageEpisodeIncidents";
@@ -325,9 +329,10 @@ const SERVED_IMAGE_SELECT: {
 };
 
 /*
- * Lightweight ownership-only image select for GET /master-page (omitting the
- * raw bytea blob so Postgres never ships large images when the client loads
- * them from the ETag-cached binary routes /status-page-api/{logo,...}/:id).
+ * How a page's settings (GET /master-page) read its images: whose each is,
+ * never the bytes - the app loads them from their ETag-cached routes,
+ * /status-page-api/{logo,dark-theme-logo,cover-image,favicon}/:id, so
+ * Postgres never sends a large image for the page's settings (#12390).
  */
 const SERVED_IMAGE_OWNERSHIP_SELECT: {
   _id: true;
@@ -337,8 +342,22 @@ const SERVED_IMAGE_OWNERSHIP_SELECT: {
   projectId: true,
 };
 
+/*
+ * How long the browser, and a cache in front of OneUptime, keeps a page's
+ * answer when the page is open to everyone: 10 seconds in the browser, 15 in
+ * a shared cache, and 15 more served stale while the cache fetches it again.
+ *
+ * Kept and stale together stay under the minute after which a page left open
+ * reads its overview again (StatusPageLiveRefreshUtil), so each refresh
+ * reaches a copy fetched for it. A cache answers a request with a copy it
+ * may still serve stale, and fetches the page behind it - the browser, and
+ * the ingress's micro-cache, which updates in the background - so with 60
+ * seconds of stale-while-revalidate, a refresh was answered with the copy the
+ * refresh before it got: a minute late (#12391). It also bounds how long a
+ * shared cache may keep answering for a page made private: 30 seconds.
+ */
 export const PUBLIC_STATUS_PAGE_CACHE_CONTROL: string =
-  "public, max-age=10, s-maxage=15, stale-while-revalidate=60";
+  "public, max-age=10, s-maxage=15, stale-while-revalidate=15";
 
 export const PUBLIC_STATUS_PAGE_BADGE_CACHE_CONTROL: string =
   "public, max-age=30, s-maxage=60, stale-while-revalidate=120";
@@ -381,12 +400,8 @@ const sendPreEncodedStatusPageJson: (
 
   // Fallback for tests that replace Response with a minimal mock object.
   if (options?.cacheControl) {
-    if (typeof res.removeHeader === "function") {
-      res.removeHeader("Pragma");
-      res.removeHeader("Expires");
-    }
     if (typeof res.setHeader === "function") {
-      res.setHeader("Cache-Control", options.cacheControl);
+      PublicCacheHeaders.setCacheControl(res, options.cacheControl);
       res.setHeader("ETag", payload.etag);
     }
   } else if (options?.setNoCache) {
@@ -516,6 +531,29 @@ const keepItemsShown: (
   };
 };
 
+/*
+ * What a status page shows its reader - a list, or an item of it - and
+ * whether the page is open to everyone: only then may a GET of it be kept
+ * by a browser or a cache in front of OneUptime (#12391).
+ */
+type ShownToReader = {
+  response: JSONObject;
+  isOpenToEveryone: boolean;
+};
+
+/*
+ * A list a page's tab reads: how it is read, after the reader's access is
+ * checked, and - for an item of it - the route parameter naming the item.
+ */
+type ShownList = {
+  itemIdParam?: string | undefined;
+  read: (
+    statusPageId: ObjectID,
+    itemId: ObjectID | null,
+    req: ExpressRequest,
+  ) => Promise<ShownToReader>;
+};
+
 type KeepOwnStatusPageImagesFunction = (statusPage: StatusPage) => void;
 
 /*
@@ -545,6 +583,27 @@ export const keepOwnStatusPageImages: KeepOwnStatusPageImagesFunction = (
 
   delete statusPage.projectId;
 };
+
+/*
+ * What a page's HTML is rendered with (/seo, readSeoEntry): what /seo
+ * sends, whether anyone may read it, and whether the page has custom code -
+ * header or footer HTML, or JavaScript - of its own. Where that code is
+ * served (its custom domains), its page loads Tailwind's runtime, which
+ * styles the classes the code writes, rather than the stylesheet built for
+ * OneUptime's own (App/FeatureSet/Frontend/Index.ts, #12407) - unless the
+ * stylesheet holds every class the code writes (#12502). So the classes are
+ * kept with the flag, never the code itself.
+ */
+export interface StatusPageSeoEntry {
+  seo: JSONObject;
+  isOpenToEveryone: boolean;
+  hasCustomCode: boolean;
+  /*
+   * The classes its header and footer HTML write, or null where only the
+   * runtime can tell what its code styles (StatusPageCustomCodeClasses).
+   */
+  customCodeClasses: Array<string> | null;
+}
 
 export default class StatusPageAPI extends BaseAPI<
   StatusPage,
@@ -578,23 +637,20 @@ export default class StatusPageAPI extends BaseAPI<
     StatusPageOverviewCache.TTL_MS;
 
   // What a page's HTML is rendered with (/seo), alongside its public cacheability: null for no such page.
-  private static seoCache: StatusPageReadCache<{
-    seo: JSONObject;
-    isOpenToEveryone: boolean;
-  } | null> = new StatusPageReadCache<{
-    seo: JSONObject;
-    isOpenToEveryone: boolean;
-  } | null>({
-    kind: "seo",
-    ttlMs: StatusPageAPI.SETTINGS_TTL_MS,
-    maxEntries: 10_000,
-  });
+  private static seoCache: StatusPageReadCache<StatusPageSeoEntry | null> =
+    new StatusPageReadCache<StatusPageSeoEntry | null>({
+      kind: "seo",
+      ttlMs: StatusPageAPI.SETTINGS_TTL_MS,
+      maxEntries: 10_000,
+    });
 
   /*
    * A page's settings (/master-page): the same for every visitor on the same
    * kind of host - its own domain, where its custom code is served with
    * them, or OneUptime's, where it never is - so the two are kept apart.
-   * They carry the page's images, so they are bounded by their bytes too.
+   * Those a tab from before #12390 asks for with POST carry the page's
+   * images, so they are bounded by their bytes too; the app's GET carries
+   * none, and is a few KB however large the images are.
    */
   private static masterPageCache: StatusPageReadCache<JSONObject> =
     new StatusPageReadCache<JSONObject>({
@@ -706,10 +762,22 @@ export default class StatusPageAPI extends BaseAPI<
    * server (eliminating HTTP self-loopback to /seo/:statusPageIdOrDomain).
    * Enforces BlockedProjectStatusPages and shares seoCache with the HTTP route.
    */
-  public static async getSeoByIdOrDomain(
-    statusPageIdOrDomain: string,
-  ): Promise<
-    | { status: "ok"; data: JSONObject; statusPageId: ObjectID }
+  public static async getSeoByIdOrDomain(statusPageIdOrDomain: string): Promise<
+    | {
+        status: "ok";
+        data: JSONObject;
+        statusPageId: ObjectID;
+        // Whether the page has custom code of its own (StatusPageSeoEntry).
+        hasCustomCode?: boolean | undefined;
+        // The classes that code writes, or null where only the runtime can tell.
+        customCodeClasses?: Array<string> | null | undefined;
+        /*
+         * Whether anyone may read the page (StatusPageSeoEntry): its HTML
+         * says so, and the app asks for its overview alongside its
+         * settings (StatusPageBootstrap, #12396).
+         */
+        isOpenToEveryone?: boolean | undefined;
+      }
     | { status: "not_found" }
   > {
     const statusPageId: ObjectID | null =
@@ -725,16 +793,13 @@ export default class StatusPageAPI extends BaseAPI<
       return { status: "not_found" };
     }
 
-    const seoEntry: { seo: JSONObject; isOpenToEveryone: boolean } | null =
+    const seoEntry: StatusPageSeoEntry | null =
       await StatusPageAPI.seoCache.getOrRead({
         statusPageId: statusPageId,
         readProjectId: (): Promise<ObjectID | null> => {
           return StatusPageService.getProjectIdOfStatusPage(statusPageId);
         },
-        read: (): Promise<{
-          seo: JSONObject;
-          isOpenToEveryone: boolean;
-        } | null> => {
+        read: (): Promise<StatusPageSeoEntry | null> => {
           return StatusPageAPI.readSeoEntry(statusPageId);
         },
       });
@@ -748,6 +813,9 @@ export default class StatusPageAPI extends BaseAPI<
       status: "ok",
       data: seoEntry.seo,
       statusPageId: statusPageId,
+      hasCustomCode: seoEntry.hasCustomCode === true,
+      customCodeClasses: seoEntry.customCodeClasses,
+      isOpenToEveryone: seoEntry.isOpenToEveryone === true,
     };
   }
 
@@ -952,16 +1020,13 @@ export default class StatusPageAPI extends BaseAPI<
          * every visitor (seoCache) - it is what the page shows anyone, its
          * sign-in page included.
          */
-        const seoEntry: { seo: JSONObject; isOpenToEveryone: boolean } | null =
+        const seoEntry: StatusPageSeoEntry | null =
           await StatusPageAPI.seoCache.getOrRead({
             statusPageId: statusPageId,
             readProjectId: (): Promise<ObjectID | null> => {
               return StatusPageService.getProjectIdOfStatusPage(statusPageId);
             },
-            read: (): Promise<{
-              seo: JSONObject;
-              isOpenToEveryone: boolean;
-            } | null> => {
+            read: (): Promise<StatusPageSeoEntry | null> => {
               return StatusPageAPI.readSeoEntry(statusPageId);
             },
           });
@@ -1417,12 +1482,8 @@ export default class StatusPageAPI extends BaseAPI<
               },
             });
 
-          if (typeof res.removeHeader === "function") {
-            res.removeHeader("Pragma");
-            res.removeHeader("Expires");
-          }
-          res.setHeader(
-            "Cache-Control",
+          PublicCacheHeaders.setCacheControl(
+            res,
             PUBLIC_STATUS_PAGE_BADGE_CACHE_CONTROL,
           );
           res.setHeader("ETag", renderedBadge.etag);
@@ -1853,15 +1914,16 @@ export default class StatusPageAPI extends BaseAPI<
           });
 
         /*
-         * POST preserves the full legacy payload with inlined image blobs for
-         * existing SPA clients and rolling deploys. GET omits raw binary blobs
-         * by default (unless ?includeImageFiles=true), returning image IDs and
-         * URLs pointing to the ETag-cached binary image routes so CDN/edge
-         * caches stay tiny.
+         * GET - what the status page app reads (#12390) - names the page's
+         * images and their routes, and never carries their bytes: the app
+         * reads each image from its own route, which a browser keeps with
+         * its ETag (serveStatusPageImage), so the settings stay a few KB a
+         * cache can keep. POST still answers with the bytes inlined, as the
+         * app read them until then: only a tab still running an app from
+         * before asks with POST, and its header draws the logo and cover
+         * from them.
          */
-        const includeImageFiles: boolean = options.isGet
-          ? req.query?.["includeImageFiles"] === "true"
-          : true;
+        const includeImageFiles: boolean = !options.isGet;
 
         const baseVariant: string = allowStatusPageCustomizations
           ? "with-custom-code"
@@ -2237,7 +2299,6 @@ export default class StatusPageAPI extends BaseAPI<
             notMonitoredResourceIds,
             statusPageResources,
             statusPage,
-            monitorStatusTimelines,
             uptimeDailyAggregate,
             statusPageGroups,
             monitorsInGroup,
@@ -2245,6 +2306,13 @@ export default class StatusPageAPI extends BaseAPI<
             statusPageId: statusPageId,
             startDateForMonitorTimeline: startDate,
             endDateForMonitorTimeline: endDate,
+            /*
+             * Not the page's timeline rows - up to 10,000 of them, read on
+             * every request of this public endpoint nothing caches, which
+             * measured nothing but what the aggregate and the merged
+             * downtime leave out (#12540). Those rows are read below.
+             */
+            includeMonitorStatusTimelines: false,
           });
 
           const notMonitoredResourceIdSet: Set<string> = new Set<string>(
@@ -2281,6 +2349,29 @@ export default class StatusPageAPI extends BaseAPI<
               startDate: startDate,
               endDate: endDate,
             });
+
+          /*
+           * The rows of only the monitors measured from them below: a
+           * monitor resource the aggregate has no day for, a monitor group
+           * the merge left out. Normally none, and then nothing is read.
+           */
+          const monitorIdsMeasuredFromRows: Array<ObjectID> =
+            StatusPageUptimeFallbackRows.getMonitorIds({
+              statusPageResources: statusPageResources,
+              monitorsInGroup: monitorsInGroup,
+              uptimeDailyAggregate: uptimeDailyAggregate,
+              mergedDowntimeByMonitorGroupId: mergedDowntimeByMonitorGroupId,
+              uptimeWindow: uptimeWindow,
+            });
+
+          const monitorStatusTimelines: Array<MonitorStatusTimeline> =
+            monitorIdsMeasuredFromRows.length > 0
+              ? await StatusPageService.getMonitorStatusTimelineForStatusPage({
+                  monitorIds: monitorIdsMeasuredFromRows,
+                  startDate: startDate,
+                  endDate: endDate,
+                })
+              : [];
 
           type ResourceUptime = {
             statusPageResourceId: ObjectID;
@@ -2639,7 +2730,8 @@ export default class StatusPageAPI extends BaseAPI<
      * Shared handler for the overview endpoint. Registered for both POST
      * (used by the status page SPA) and GET (machine-readable access for
      * crawlers / AI agents) so the authentication and authorization path
-     * can never drift between the two methods. It does not read req.body.
+     * can never drift between the two methods. A GET's answer is its URL's
+     * alone: it never reads req.body.
      */
     const overviewHandler: (
       req: ExpressRequest,
@@ -2669,6 +2761,17 @@ export default class StatusPageAPI extends BaseAPI<
           });
 
         /*
+         * What the reader asks for: from the body of a POST, and from the
+         * URL alone of a GET. A cache in front of OneUptime - the ingress's
+         * micro-cache, a CDN - keeps a GET's answer by its URL, so a GET's
+         * answer must depend on nothing else: one sent with a body naming
+         * another zone was kept, and served to every visitor of that URL.
+         */
+        const asked: JSONObject | undefined = options.isGet
+          ? undefined
+          : (req.body as JSONObject | undefined);
+
+        /*
          * The visitor's zone, so each bar of the uptime history is one of
          * their days: the status page sends it in the body; a GET can name
          * it with ?timezone=. Without one, the history is cut in UTC, as it
@@ -2676,9 +2779,16 @@ export default class StatusPageAPI extends BaseAPI<
          */
         const encoded: PreEncodedJsonPayload =
           await this.getCachedEncodedOverviewResponse(statusPageId, {
-            timezone:
-              (req.body as JSONObject | undefined)?.["timezone"] ??
-              req.query?.["timezone"],
+            timezone: asked?.["timezone"] ?? req.query?.["timezone"],
+            /*
+             * With its timeline rows, unless the reader says false, from the
+             * body of a POST or the query of a GET. The status page does: it
+             * draws nothing from them (StatusPageOverviewTimelines, #12393).
+             */
+            withMonitorStatusTimelines: StatusPageOverviewTimelines.areAskedFor(
+              asked?.[StatusPageOverviewTimelines.PARAMETER] ??
+                req.query?.[StatusPageOverviewTimelines.PARAMETER],
+            ),
           });
 
         const isPublicCacheable: boolean =
@@ -2893,307 +3003,265 @@ export default class StatusPageAPI extends BaseAPI<
     );
 
     /*
-     * Shared handler for the incidents list endpoint. Registered for both
-     * POST and GET (same auth path). It does not read req.body.
+     * The lists a page's tabs read - its incidents, episodes, scheduled
+     * maintenance events and announcements - and each item of them by its
+     * id. The status page app reads them with GET (#12391); POST answers the
+     * same, for a tab still running the app from before. One handler for
+     * both, so the two can never answer differently; neither reads req.body.
+     *
+     * The reader's access is checked before any copy is asked for
+     * (getIncidents and the others). A GET of a page open to everyone carries
+     * a public Cache-Control and an ETag: a browser keeps it for a few seconds,
+     * then asks again with If-None-Match and gets 304 while nothing changed,
+     * and a cache in front of OneUptime - a CDN, or the ingress's
+     * micro-cache - answers a crowd from one copy. Any other page's answer,
+     * and every POST, is no-store, as before. The JSON is encoded and
+     * gzipped once per kept copy (encodeJsonOnce), not on every request.
      */
-    const incidentsListHandler: (
+    const shownListHandler: (
+      list: ShownList,
+      options: { isGet: boolean },
+    ) => (
       req: ExpressRequest,
       res: ExpressResponse,
       next: NextFunction,
-    ) => Promise<void> = async (
+    ) => Promise<void> = (
+      list: ShownList,
+      options: { isGet: boolean },
+    ): ((
       req: ExpressRequest,
       res: ExpressResponse,
       next: NextFunction,
-    ): Promise<void> => {
-      try {
-        const objectId: ObjectID = await resolveStatusPageIdOrThrow(
-          req.params["statusPageIdOrDomain"] as string,
-        );
+    ) => Promise<void>) => {
+      return async (
+        req: ExpressRequest,
+        res: ExpressResponse,
+        next: NextFunction,
+      ): Promise<void> => {
+        try {
+          const statusPageId: ObjectID = await resolveStatusPageIdOrThrow(
+            req.params["statusPageIdOrDomain"] as string,
+          );
 
-        const response: JSONObject = await this.getIncidents(
-          objectId,
-          null,
-          req,
-        );
+          const itemId: ObjectID | null = list.itemIdParam
+            ? new ObjectID(req.params[list.itemIdParam] as string)
+            : null;
 
-        // These can serve private-page data on a GET; never let shared caches store them.
-        Response.setNoCacheHeaders(res);
+          const shown: ShownToReader = await list.read(
+            statusPageId,
+            itemId,
+            req,
+          );
 
-        return Response.sendJsonObjectResponse(req, res, response);
-      } catch (err) {
-        next(err);
-      }
+          const isPublicCacheable: boolean =
+            options.isGet && shown.isOpenToEveryone;
+
+          return sendPreEncodedStatusPageJson(
+            req,
+            res,
+            encodeJsonOnce(shown.response),
+            {
+              cacheControl: isPublicCacheable
+                ? PUBLIC_STATUS_PAGE_CACHE_CONTROL
+                : undefined,
+              setNoCache: !isPublicCacheable,
+            },
+          );
+        } catch (err) {
+          next(err);
+        }
+      };
     };
 
-    const incidentsListApiPath: string = `${new this.entityType()
-      .getCrudApiPath()
-      ?.toString()}/incidents/:statusPageIdOrDomain`;
+    const incidents: ShownList = {
+      read: (
+        statusPageId: ObjectID,
+        incidentId: ObjectID | null,
+        req: ExpressRequest,
+      ): Promise<ShownToReader> => {
+        return this.getIncidents(statusPageId, incidentId, req);
+      },
+    };
 
-    this.router.post(
-      incidentsListApiPath,
-      UserMiddleware.getPublicRouteUserMiddleware,
-      incidentsListHandler,
-    );
+    const episodes: ShownList = {
+      read: (
+        statusPageId: ObjectID,
+        episodeId: ObjectID | null,
+        req: ExpressRequest,
+      ): Promise<ShownToReader> => {
+        return this.getEpisodes(statusPageId, episodeId, req);
+      },
+    };
+
+    const scheduledMaintenanceEvents: ShownList = {
+      read: (
+        statusPageId: ObjectID,
+        scheduledMaintenanceId: ObjectID | null,
+        req: ExpressRequest,
+      ): Promise<ShownToReader> => {
+        return this.getScheduledMaintenanceEvents(
+          statusPageId,
+          scheduledMaintenanceId,
+          req,
+        );
+      },
+    };
+
+    const announcements: ShownList = {
+      read: (
+        statusPageId: ObjectID,
+        announcementId: ObjectID | null,
+        req: ExpressRequest,
+      ): Promise<ShownToReader> => {
+        return this.getAnnouncements(statusPageId, announcementId, req);
+      },
+    };
+
+    const statusPageApiPath: string = `${new this.entityType()
+      .getCrudApiPath()
+      ?.toString()}`;
+
+    // Each verb by its name, so the routes guard reads both (ProductCustomRoutesGuard).
+    const incidentsListApiPath: string = `${statusPageApiPath}/incidents/:statusPageIdOrDomain`;
 
     this.router.get(
       incidentsListApiPath,
       UserMiddleware.getPublicRouteUserMiddleware,
-      incidentsListHandler,
+      shownListHandler(incidents, { isGet: true }),
     );
-
-    /*
-     * Shared handler for the scheduled maintenance events list endpoint.
-     * Registered for both POST and GET (same auth path). It does not read
-     * req.body.
-     */
-    const scheduledMaintenanceEventsListHandler: (
-      req: ExpressRequest,
-      res: ExpressResponse,
-      next: NextFunction,
-    ) => Promise<void> = async (
-      req: ExpressRequest,
-      res: ExpressResponse,
-      next: NextFunction,
-    ): Promise<void> => {
-      try {
-        const objectId: ObjectID = await resolveStatusPageIdOrThrow(
-          req.params["statusPageIdOrDomain"] as string,
-        );
-
-        const response: JSONObject = await this.getScheduledMaintenanceEvents(
-          objectId,
-          null,
-
-          req,
-        );
-
-        // These can serve private-page data on a GET; never let shared caches store them.
-        Response.setNoCacheHeaders(res);
-
-        return Response.sendJsonObjectResponse(req, res, response);
-      } catch (err) {
-        next(err);
-      }
-    };
-
-    const scheduledMaintenanceEventsListApiPath: string = `${new this.entityType()
-      .getCrudApiPath()
-      ?.toString()}/scheduled-maintenance-events/:statusPageIdOrDomain`;
 
     this.router.post(
-      scheduledMaintenanceEventsListApiPath,
+      incidentsListApiPath,
       UserMiddleware.getPublicRouteUserMiddleware,
-      scheduledMaintenanceEventsListHandler,
+      shownListHandler(incidents, { isGet: false }),
     );
+
+    const incidentApiPath: string = `${incidentsListApiPath}/:incidentId`;
+
+    this.router.get(
+      incidentApiPath,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      shownListHandler(
+        { ...incidents, itemIdParam: "incidentId" },
+        { isGet: true },
+      ),
+    );
+
+    this.router.post(
+      incidentApiPath,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      shownListHandler(
+        { ...incidents, itemIdParam: "incidentId" },
+        { isGet: false },
+      ),
+    );
+
+    const episodesListApiPath: string = `${statusPageApiPath}/episodes/:statusPageIdOrDomain`;
+
+    this.router.get(
+      episodesListApiPath,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      shownListHandler(episodes, { isGet: true }),
+    );
+
+    this.router.post(
+      episodesListApiPath,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      shownListHandler(episodes, { isGet: false }),
+    );
+
+    const episodeApiPath: string = `${episodesListApiPath}/:episodeId`;
+
+    this.router.get(
+      episodeApiPath,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      shownListHandler(
+        { ...episodes, itemIdParam: "episodeId" },
+        { isGet: true },
+      ),
+    );
+
+    this.router.post(
+      episodeApiPath,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      shownListHandler(
+        { ...episodes, itemIdParam: "episodeId" },
+        { isGet: false },
+      ),
+    );
+
+    const scheduledMaintenanceEventsListApiPath: string = `${statusPageApiPath}/scheduled-maintenance-events/:statusPageIdOrDomain`;
 
     this.router.get(
       scheduledMaintenanceEventsListApiPath,
       UserMiddleware.getPublicRouteUserMiddleware,
-      scheduledMaintenanceEventsListHandler,
+      shownListHandler(scheduledMaintenanceEvents, { isGet: true }),
     );
-
-    /*
-     * Shared handler for the announcements list endpoint. Registered for
-     * both POST and GET (same auth path). It does not read req.body.
-     */
-    const announcementsListHandler: (
-      req: ExpressRequest,
-      res: ExpressResponse,
-      next: NextFunction,
-    ) => Promise<void> = async (
-      req: ExpressRequest,
-      res: ExpressResponse,
-      next: NextFunction,
-    ): Promise<void> => {
-      try {
-        const objectId: ObjectID = await resolveStatusPageIdOrThrow(
-          req.params["statusPageIdOrDomain"] as string,
-        );
-
-        const response: JSONObject = await this.getAnnouncements(
-          objectId,
-          null,
-
-          req,
-        );
-
-        // These can serve private-page data on a GET; never let shared caches store them.
-        Response.setNoCacheHeaders(res);
-
-        return Response.sendJsonObjectResponse(req, res, response);
-      } catch (err) {
-        next(err);
-      }
-    };
-
-    const announcementsListApiPath: string = `${new this.entityType()
-      .getCrudApiPath()
-      ?.toString()}/announcements/:statusPageIdOrDomain`;
 
     this.router.post(
-      announcementsListApiPath,
+      scheduledMaintenanceEventsListApiPath,
       UserMiddleware.getPublicRouteUserMiddleware,
-      announcementsListHandler,
+      shownListHandler(scheduledMaintenanceEvents, { isGet: false }),
     );
+
+    const scheduledMaintenanceEventApiPath: string = `${scheduledMaintenanceEventsListApiPath}/:scheduledMaintenanceId`;
+
+    this.router.get(
+      scheduledMaintenanceEventApiPath,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      shownListHandler(
+        {
+          ...scheduledMaintenanceEvents,
+          itemIdParam: "scheduledMaintenanceId",
+        },
+        { isGet: true },
+      ),
+    );
+
+    this.router.post(
+      scheduledMaintenanceEventApiPath,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      shownListHandler(
+        {
+          ...scheduledMaintenanceEvents,
+          itemIdParam: "scheduledMaintenanceId",
+        },
+        { isGet: false },
+      ),
+    );
+
+    const announcementsListApiPath: string = `${statusPageApiPath}/announcements/:statusPageIdOrDomain`;
 
     this.router.get(
       announcementsListApiPath,
       UserMiddleware.getPublicRouteUserMiddleware,
-      announcementsListHandler,
+      shownListHandler(announcements, { isGet: true }),
     );
 
     this.router.post(
-      `${new this.entityType()
-        .getCrudApiPath()
-        ?.toString()}/incidents/:statusPageIdOrDomain/:incidentId`,
+      announcementsListApiPath,
       UserMiddleware.getPublicRouteUserMiddleware,
-      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
-        try {
-          const objectId: ObjectID = await resolveStatusPageIdOrThrow(
-            req.params["statusPageIdOrDomain"] as string,
-          );
+      shownListHandler(announcements, { isGet: false }),
+    );
 
-          const incidentId: ObjectID = new ObjectID(
-            req.params["incidentId"] as string,
-          );
+    const announcementApiPath: string = `${announcementsListApiPath}/:announcementId`;
 
-          const response: JSONObject = await this.getIncidents(
-            objectId,
-            incidentId,
-            req,
-          );
-
-          // What a page shows its readers: never kept by a shared cache.
-          Response.setNoCacheHeaders(res);
-
-          return Response.sendJsonObjectResponse(req, res, response);
-        } catch (err) {
-          next(err);
-        }
-      },
+    this.router.get(
+      announcementApiPath,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      shownListHandler(
+        { ...announcements, itemIdParam: "announcementId" },
+        { isGet: true },
+      ),
     );
 
     this.router.post(
-      `${new this.entityType()
-        .getCrudApiPath()
-        ?.toString()}/scheduled-maintenance-events/:statusPageIdOrDomain/:scheduledMaintenanceId`,
+      announcementApiPath,
       UserMiddleware.getPublicRouteUserMiddleware,
-      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
-        try {
-          const objectId: ObjectID = await resolveStatusPageIdOrThrow(
-            req.params["statusPageIdOrDomain"] as string,
-          );
-
-          const scheduledMaintenanceId: ObjectID = new ObjectID(
-            req.params["scheduledMaintenanceId"] as string,
-          );
-
-          const response: JSONObject = await this.getScheduledMaintenanceEvents(
-            objectId,
-            scheduledMaintenanceId,
-
-            req,
-          );
-
-          // What a page shows its readers: never kept by a shared cache.
-          Response.setNoCacheHeaders(res);
-
-          return Response.sendJsonObjectResponse(req, res, response);
-        } catch (err) {
-          next(err);
-        }
-      },
-    );
-
-    this.router.post(
-      `${new this.entityType()
-        .getCrudApiPath()
-        ?.toString()}/announcements/:statusPageIdOrDomain/:announcementId`,
-      UserMiddleware.getPublicRouteUserMiddleware,
-      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
-        try {
-          const objectId: ObjectID = await resolveStatusPageIdOrThrow(
-            req.params["statusPageIdOrDomain"] as string,
-          );
-
-          const announcementId: ObjectID = new ObjectID(
-            req.params["announcementId"] as string,
-          );
-
-          const response: JSONObject = await this.getAnnouncements(
-            objectId,
-            announcementId,
-
-            req,
-          );
-
-          // What a page shows its readers: never kept by a shared cache.
-          Response.setNoCacheHeaders(res);
-
-          return Response.sendJsonObjectResponse(req, res, response);
-        } catch (err) {
-          next(err);
-        }
-      },
-    );
-
-    // Episodes endpoints
-    this.router.post(
-      `${new this.entityType()
-        .getCrudApiPath()
-        ?.toString()}/episodes/:statusPageIdOrDomain`,
-      UserMiddleware.getPublicRouteUserMiddleware,
-      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
-        try {
-          const objectId: ObjectID = await resolveStatusPageIdOrThrow(
-            req.params["statusPageIdOrDomain"] as string,
-          );
-
-          const response: JSONObject = await this.getEpisodes(
-            objectId,
-            null,
-            req,
-          );
-
-          // What a page shows its readers: never kept by a shared cache.
-          Response.setNoCacheHeaders(res);
-
-          return Response.sendJsonObjectResponse(req, res, response);
-        } catch (err) {
-          next(err);
-        }
-      },
-    );
-
-    this.router.post(
-      `${new this.entityType()
-        .getCrudApiPath()
-        ?.toString()}/episodes/:statusPageIdOrDomain/:episodeId`,
-      UserMiddleware.getPublicRouteUserMiddleware,
-      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
-        try {
-          const objectId: ObjectID = await resolveStatusPageIdOrThrow(
-            req.params["statusPageIdOrDomain"] as string,
-          );
-
-          const episodeId: ObjectID = new ObjectID(
-            req.params["episodeId"] as string,
-          );
-
-          const response: JSONObject = await this.getEpisodes(
-            objectId,
-            episodeId,
-            req,
-          );
-
-          // What a page shows its readers: never kept by a shared cache.
-          Response.setNoCacheHeaders(res);
-
-          return Response.sendJsonObjectResponse(req, res, response);
-        } catch (err) {
-          next(err);
-        }
-      },
+      shownListHandler(
+        { ...announcements, itemIdParam: "announcementId" },
+        { isGet: false },
+      ),
     );
   }
 
@@ -3246,30 +3314,38 @@ export default class StatusPageAPI extends BaseAPI<
     statusPageId: ObjectID,
     scheduledMaintenanceId: ObjectID | null,
     req: ExpressRequest,
-  ): Promise<JSONObject> {
-    await this.checkHasReadAccess({
-      statusPageId: statusPageId,
-      req: req,
-    });
+  ): Promise<ShownToReader> {
+    const access: { isOpenToEveryone: boolean } = await this.checkHasReadAccess(
+      {
+        statusPageId: statusPageId,
+        req: req,
+      },
+    );
 
     // The list, or an event of it, after the reader's access is checked.
-    return await StatusPageAPI.scheduledMaintenanceListCache.getOrRead({
-      statusPageId: statusPageId,
-      variant: itemVariantOf(scheduledMaintenanceId),
-      readProjectId: (): Promise<ObjectID | null> => {
-        return StatusPageService.getProjectIdOfStatusPage(statusPageId);
-      },
-      read: (): Promise<JSONObject> => {
-        return StatusPageAPI.readShownScheduledMaintenanceEvents({
-          statusPageId: statusPageId,
-          scheduledMaintenanceId: scheduledMaintenanceId,
-        });
-      },
-      shouldKeep: keepItemsShown(
-        scheduledMaintenanceId,
-        "scheduledMaintenanceEvents",
-      ),
-    });
+    const response: JSONObject =
+      await StatusPageAPI.scheduledMaintenanceListCache.getOrRead({
+        statusPageId: statusPageId,
+        variant: itemVariantOf(scheduledMaintenanceId),
+        readProjectId: (): Promise<ObjectID | null> => {
+          return StatusPageService.getProjectIdOfStatusPage(statusPageId);
+        },
+        read: (): Promise<JSONObject> => {
+          return StatusPageAPI.readShownScheduledMaintenanceEvents({
+            statusPageId: statusPageId,
+            scheduledMaintenanceId: scheduledMaintenanceId,
+          });
+        },
+        shouldKeep: keepItemsShown(
+          scheduledMaintenanceId,
+          "scheduledMaintenanceEvents",
+        ),
+      });
+
+    return {
+      response: response,
+      isOpenToEveryone: access.isOpenToEveryone,
+    };
   }
 
   /*
@@ -3682,24 +3758,32 @@ export default class StatusPageAPI extends BaseAPI<
     statusPageId: ObjectID,
     announcementId: ObjectID | null,
     req: ExpressRequest,
-  ): Promise<JSONObject> {
-    await this.checkHasReadAccess({
-      statusPageId: statusPageId,
-      req: req,
-    });
+  ): Promise<ShownToReader> {
+    const access: { isOpenToEveryone: boolean } = await this.checkHasReadAccess(
+      {
+        statusPageId: statusPageId,
+        req: req,
+      },
+    );
 
     // The list, or an announcement of it, after the reader's access is checked.
-    return await StatusPageAPI.announcementListCache.getOrRead({
-      statusPageId: statusPageId,
-      variant: itemVariantOf(announcementId),
-      readProjectId: (): Promise<ObjectID | null> => {
-        return StatusPageService.getProjectIdOfStatusPage(statusPageId);
-      },
-      read: (): Promise<JSONObject> => {
-        return this.readShownAnnouncements(statusPageId, announcementId);
-      },
-      shouldKeep: keepItemsShown(announcementId, "announcements"),
-    });
+    const response: JSONObject =
+      await StatusPageAPI.announcementListCache.getOrRead({
+        statusPageId: statusPageId,
+        variant: itemVariantOf(announcementId),
+        readProjectId: (): Promise<ObjectID | null> => {
+          return StatusPageService.getProjectIdOfStatusPage(statusPageId);
+        },
+        read: (): Promise<JSONObject> => {
+          return this.readShownAnnouncements(statusPageId, announcementId);
+        },
+        shouldKeep: keepItemsShown(announcementId, "announcements"),
+      });
+
+    return {
+      response: response,
+      isOpenToEveryone: access.isOpenToEveryone,
+    };
   }
 
   /*
@@ -5438,24 +5522,32 @@ export default class StatusPageAPI extends BaseAPI<
     statusPageId: ObjectID,
     incidentId: ObjectID | null,
     req: ExpressRequest,
-  ): Promise<JSONObject> {
-    await this.checkHasReadAccess({
-      statusPageId: statusPageId,
-      req: req,
-    });
+  ): Promise<ShownToReader> {
+    const access: { isOpenToEveryone: boolean } = await this.checkHasReadAccess(
+      {
+        statusPageId: statusPageId,
+        req: req,
+      },
+    );
 
     // The list, or an incident of it, after the reader's access is checked.
-    return await StatusPageAPI.incidentListCache.getOrRead({
-      statusPageId: statusPageId,
-      variant: itemVariantOf(incidentId),
-      readProjectId: (): Promise<ObjectID | null> => {
-        return StatusPageService.getProjectIdOfStatusPage(statusPageId);
-      },
-      read: (): Promise<JSONObject> => {
-        return this.readShownIncidents(statusPageId, incidentId);
-      },
-      shouldKeep: keepItemsShown(incidentId, "incidents"),
-    });
+    const response: JSONObject =
+      await StatusPageAPI.incidentListCache.getOrRead({
+        statusPageId: statusPageId,
+        variant: itemVariantOf(incidentId),
+        readProjectId: (): Promise<ObjectID | null> => {
+          return StatusPageService.getProjectIdOfStatusPage(statusPageId);
+        },
+        read: (): Promise<JSONObject> => {
+          return this.readShownIncidents(statusPageId, incidentId);
+        },
+        shouldKeep: keepItemsShown(incidentId, "incidents"),
+      });
+
+    return {
+      response: response,
+      isOpenToEveryone: access.isOpenToEveryone,
+    };
   }
 
   /*
@@ -5793,24 +5885,33 @@ export default class StatusPageAPI extends BaseAPI<
     statusPageId: ObjectID,
     episodeId: ObjectID | null,
     req: ExpressRequest,
-  ): Promise<JSONObject> {
-    await this.checkHasReadAccess({
-      statusPageId: statusPageId,
-      req: req,
-    });
+  ): Promise<ShownToReader> {
+    const access: { isOpenToEveryone: boolean } = await this.checkHasReadAccess(
+      {
+        statusPageId: statusPageId,
+        req: req,
+      },
+    );
 
     // The list, or an episode of it, after the reader's access is checked.
-    return await StatusPageAPI.episodeListCache.getOrRead({
-      statusPageId: statusPageId,
-      variant: itemVariantOf(episodeId),
-      readProjectId: (): Promise<ObjectID | null> => {
-        return StatusPageService.getProjectIdOfStatusPage(statusPageId);
+    const response: JSONObject = await StatusPageAPI.episodeListCache.getOrRead(
+      {
+        statusPageId: statusPageId,
+        variant: itemVariantOf(episodeId),
+        readProjectId: (): Promise<ObjectID | null> => {
+          return StatusPageService.getProjectIdOfStatusPage(statusPageId);
+        },
+        read: (): Promise<JSONObject> => {
+          return this.readShownEpisodes(statusPageId, episodeId);
+        },
+        shouldKeep: keepItemsShown(episodeId, "episodes"),
       },
-      read: (): Promise<JSONObject> => {
-        return this.readShownEpisodes(statusPageId, episodeId);
-      },
-      shouldKeep: keepItemsShown(episodeId, "episodes"),
-    });
+    );
+
+    return {
+      response: response,
+      isOpenToEveryone: access.isOpenToEveryone,
+    };
   }
 
   /*
@@ -6288,6 +6389,15 @@ export default class StatusPageAPI extends BaseAPI<
      * whole-window total needs.
      */
     includeUptimeDailyAggregate?: boolean | undefined;
+    /*
+     * Every row of the page's monitors over the window, up to 10,000. Both
+     * callers ask for none here - they come back empty, and Postgres is not
+     * asked: the overview reads them apart, only for a reader that asks for
+     * them (buildMonitorStatusTimelines, StatusPageOverviewTimelines), and
+     * the uptime endpoint reads only those of the monitors it measures from
+     * them, normally none (StatusPageUptimeFallbackRows, #12540).
+     */
+    includeMonitorStatusTimelines?: boolean | undefined;
   }): Promise<{
     statusPageResources: StatusPageResource[];
     monitorStatuses: MonitorStatus[];
@@ -6641,20 +6751,23 @@ export default class StatusPageAPI extends BaseAPI<
     }
 
     const monitorStatusTimelines: Array<MonitorStatusTimeline> =
-      await StatusPageService.getMonitorStatusTimelineForStatusPage({
-        monitorIds: monitorsOnStatusPageForTimeline,
-        startDate: startDateForMonitorTimeline,
-        endDate: endDateForMonitorTimeline,
-      });
+      data.includeMonitorStatusTimelines === false
+        ? []
+        : await StatusPageService.getMonitorStatusTimelineForStatusPage({
+            monitorIds: monitorsOnStatusPageForTimeline,
+            startDate: startDateForMonitorTimeline,
+            endDate: endDateForMonitorTimeline,
+          });
 
     /*
      * What the uptime bars are actually painted from.
      *
-     * `monitorStatusTimelines` above stays in the response - it is documented
-     * public API and the E2E helpers read it for current status - but it must
-     * NOT drive the bars. It is capped at LIMIT_MAX across every monitor on
-     * the page and sorted newest-first, so on a page with churny monitors it
-     * returns a few recent days and silently drops the rest.
+     * `monitorStatusTimelines` above stays in the overview for a reader that
+     * asks for it - it is documented public API and the E2E helpers read it
+     * for current status - but it must NOT drive the bars. It is capped at
+     * LIMIT_MAX across every monitor on the page and sorted newest-first, so
+     * on a page with churny monitors it returns a few recent days and
+     * silently drops the rest.
      */
     const uptimeDailyAggregate: UptimeDailyAggregate =
       data.includeUptimeDailyAggregate === false
@@ -6775,6 +6888,12 @@ export default class StatusPageAPI extends BaseAPI<
        * is kept beside it per clock.
        */
       timezone?: unknown;
+      /*
+       * Whether the response carries the timeline rows
+       * (StatusPageOverviewTimelines): it does unless this is false, as the
+       * overview always did. The status page asks without them.
+       */
+      withMonitorStatusTimelines?: boolean | undefined;
     },
   ): Promise<JSONObject> {
     const encoded: PreEncodedJsonPayload =
@@ -6787,6 +6906,7 @@ export default class StatusPageAPI extends BaseAPI<
     statusPageId: ObjectID,
     options?: {
       timezone?: unknown;
+      withMonitorStatusTimelines?: boolean | undefined;
     },
   ): Promise<PreEncodedJsonPayload> {
     const base: StatusPageOverviewBase =
@@ -6805,6 +6925,13 @@ export default class StatusPageAPI extends BaseAPI<
           timezone: timezone,
         });
       },
+      // Read for the first reader that asks for them, and kept on the overview.
+      buildMonitorStatusTimelines:
+        options?.withMonitorStatusTimelines === false
+          ? undefined
+          : async (): Promise<JSONObject> => {
+              return await this.buildMonitorStatusTimelines(base.uptimeHistory);
+            },
     });
   }
 
@@ -6909,6 +7036,8 @@ export default class StatusPageAPI extends BaseAPI<
     options?: {
       // the zone to cut the uptime history in; see getCachedOverviewResponse.
       timezone?: unknown;
+      // false leaves the timeline rows out; see getCachedOverviewResponse.
+      withMonitorStatusTimelines?: boolean | undefined;
     },
   ): Promise<JSONObject> {
     const base: StatusPageOverviewBase =
@@ -6920,13 +7049,54 @@ export default class StatusPageAPI extends BaseAPI<
         timezone: StatusPageUptimeTimezone.resolve(options?.timezone),
       });
 
-    return { ...base.response, ...history.json };
+    const monitorStatusTimelines: JSONObject =
+      options?.withMonitorStatusTimelines === false
+        ? {}
+        : await this.buildMonitorStatusTimelines(base.uptimeHistory);
+
+    return { ...base.response, ...monitorStatusTimelines, ...history.json };
+  }
+
+  /*
+   * The overview's timeline rows (StatusPageOverviewTimelines): every row
+   * of the monitors whose history or uptime the page shows, over the
+   * overview's window, newest first, at most LIMIT_MAX for the whole page
+   * (StatusPageService.getMonitorStatusTimelineForStatusPage). The same
+   * monitors and window as the uptime history, so a pure function of the
+   * overview it is read for.
+   *
+   * Read only for a reader that asks for them, once per overview
+   * (StatusPageOverviewCache.getOrBuildMonitorStatusTimelines): the status
+   * page draws nothing from them, and buildOverviewBase no longer reads
+   * them on every build.
+   */
+  @CaptureSpan()
+  public async buildMonitorStatusTimelines(
+    inputs: StatusPageUptimeHistoryInputs,
+  ): Promise<JSONObject> {
+    const monitorStatusTimelines: Array<MonitorStatusTimeline> =
+      await StatusPageService.getMonitorStatusTimelineForStatusPage({
+        monitorIds: inputs.monitorIds,
+        startDate: inputs.startDate,
+        endDate: inputs.endDate,
+      });
+
+    const response: JSONObject = {
+      monitorStatusTimelines: BaseModel.toJSONArray(
+        monitorStatusTimelines,
+        MonitorStatusTimeline,
+      ),
+    };
+
+    return response;
   }
 
   /*
    * Everything in the overview but its uptime history, which is cut in each
-   * visitor's zone (buildUptimeHistory), and what that history is built
-   * from. A pure function of the statusPageId, like the overview.
+   * visitor's zone (buildUptimeHistory), and its timeline rows, read only
+   * for a reader that asks for them (buildMonitorStatusTimelines); and what
+   * both are built from. A pure function of the statusPageId, like the
+   * overview.
    */
   @CaptureSpan()
   public async buildOverviewBase(
@@ -6948,7 +7118,6 @@ export default class StatusPageAPI extends BaseAPI<
       statusPage,
       monitorsOnStatusPage,
       monitorsOnStatusPageForTimeline,
-      monitorStatusTimelines,
       statusPageGroups,
       monitorsInGroup,
       startDateForMonitorTimeline: startDate,
@@ -6956,6 +7125,12 @@ export default class StatusPageAPI extends BaseAPI<
     } = await this.getStatusPageResourcesAndTimelines({
       statusPageId: statusPageId,
       includeUptimeDailyAggregate: false,
+      /*
+       * Nor its timeline rows: up to 10,000 of them, which the page draws
+       * nothing from. A reader that asks for them has them read apart
+       * (buildMonitorStatusTimelines), once per overview.
+       */
+      includeMonitorStatusTimelines: false,
     });
 
     // How the page lists its incidents and episodes (IncidentGrouping).
@@ -7825,10 +8000,6 @@ export default class StatusPageAPI extends BaseAPI<
         IncidentEpisodeStateTimeline,
       ),
 
-      monitorStatusTimelines: BaseModel.toJSONArray(
-        monitorStatusTimelines,
-        MonitorStatusTimeline,
-      ),
       monitorGroupMergedDowntime: MonitorGroupMergedDowntimeUtil.toJSON(
         mergedDowntimeByMonitorGroupId,
       ),
@@ -8833,16 +9004,15 @@ export default class StatusPageAPI extends BaseAPI<
   public static async readSeo(
     statusPageId: ObjectID,
   ): Promise<JSONObject | null> {
-    const entry: { seo: JSONObject; isOpenToEveryone: boolean } | null =
+    const entry: StatusPageSeoEntry | null =
       await StatusPageAPI.readSeoEntry(statusPageId);
 
     return entry ? entry.seo : null;
   }
 
-  private static async readSeoEntry(statusPageId: ObjectID): Promise<{
-    seo: JSONObject;
-    isOpenToEveryone: boolean;
-  } | null> {
+  private static async readSeoEntry(
+    statusPageId: ObjectID,
+  ): Promise<StatusPageSeoEntry | null> {
     const statusPage: StatusPage | null = await StatusPageService.findOneBy({
       query: {
         _id: statusPageId,
@@ -8861,6 +9031,9 @@ export default class StatusPageAPI extends BaseAPI<
         enableMasterPassword: true,
         masterPassword: true,
         requireSsoForLogin: true,
+        headerHTML: true,
+        footerHTML: true,
+        customJavaScript: true,
       },
       props: {
         isRoot: true,
@@ -8873,6 +9046,17 @@ export default class StatusPageAPI extends BaseAPI<
     }
 
     return {
+      // Any the page has; whether the host serves it is the frontend's to ask.
+      hasCustomCode: Boolean(
+        statusPage.headerHTML ||
+          statusPage.footerHTML ||
+          statusPage.customJavaScript,
+      ),
+      customCodeClasses: getStatusPageCustomCodeClasses({
+        headerHTML: statusPage.headerHTML,
+        footerHTML: statusPage.footerHTML,
+        customJavaScript: statusPage.customJavaScript,
+      }),
       seo: {
         // Its Page Title, else its name: what its header and tab say (#7467).
         title: getStatusPagePublicName(statusPage),
@@ -8910,13 +9094,17 @@ export default class StatusPageAPI extends BaseAPI<
    * whether it signs in with single sign-on - its custom code only when
    * allowStatusPageCustomizations, which the host decides. The same for
    * every visitor of the page on that kind of host. Throws for no such page.
+   *
+   * Each image is named by its file and its route (logoUrl and the like),
+   * never sent as its bytes - only with includeImageFiles, for a tab still
+   * running the app from before #12390, whose header draws them from these.
    */
   public static async readMasterPage(data: {
     statusPageId: ObjectID;
     allowStatusPageCustomizations: boolean;
     includeImageFiles?: boolean | undefined;
   }): Promise<JSONObject> {
-    const includeImageFiles: boolean = data.includeImageFiles !== false;
+    const includeImageFiles: boolean = data.includeImageFiles === true;
     const imageSelect: Select<File> = includeImageFiles
       ? SERVED_IMAGE_SELECT
       : SERVED_IMAGE_OWNERSHIP_SELECT;

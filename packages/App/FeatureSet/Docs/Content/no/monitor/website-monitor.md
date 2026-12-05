@@ -14,7 +14,7 @@ En nettstedsmonitor sjekker at en nettside svarer. Ved hver sjekk ber en sonde o
 
 ## Slik fungerer det
 
-Ved hver sjekk ber en sonde om URL-en, følger omdirigeringer og registrerer det som kom tilbake: statuskoden, svartiden, hodene og, når et kriterium trenger den, brødteksten. En forespørsel som feiler, får tidsavbrudd, svarer med status `4xx` eller `5xx` eller tar lenger enn 10 sekunder, prøves på nytt, opptil antallet nye forsøk du tillater. Deretter kjører OneUptime resultatet gjennom monitorens kriterier.
+Ved hver sjekk ber en sonde om URL-en, følger omdirigeringer og registrerer det som kom tilbake: statuskoden, svartiden, hodene og, når et kriterium trenger den, brødteksten. En forespørsel som feiler, får tidsavbrudd, svarer med status `4xx` eller `5xx` eller tar lenger enn 10 sekunder, prøves på nytt, opptil antallet nye forsøk du tillater. Det skjer ikke når monitorens kriterier godtar svaret slik det er. Deretter kjører OneUptime resultatet gjennom monitorens kriterier.
 
 ```mermaid title="Én sjekk av et nettsted"
 flowchart TB
@@ -28,7 +28,7 @@ flowchart TB
     criteria -->|"2xx eller 3xx"| up["I drift"]
 ```
 
-Når ingen av monitorens kriterier leser svarets brødtekst (et filter **Svartekst** eller **JavaScript-uttrykk**), sender sonden en forespørsel `HEAD` i stedet for en `GET`, og gjentar den som `GET` hvis serveren avviser `HEAD`. Tilgangsloggene på serveren din kan vise begge.
+Når ingen av monitorens kriterier leser svarets brødtekst (et filter **Svartekst** eller **JavaScript-uttrykk**), sender sonden en forespørsel `HEAD` i stedet for en `GET`, og gjentar den som `GET` hvis serveren avviser `HEAD`. Tilgangsloggene på serveren din kan vise begge. Når en server har svart `HEAD` med `405` eller `501`, sender den monitoren `GET` med en gang den neste timen. En monitor der kriteriene bare regner en feilstatus som tilkoblet, som `401` fra en side bak en innlogging, sender alltid `GET`.
 
 Sonden sjekker nettstedets sertifikat slik en nettleser gjør, også om utstederen har tilbakekalt det. Et tilbakekalt sertifikat får sjekken til å mislykkes på samme måte som et utløpt: monitoren blir offline, og feilårsaken sier at sertifikatet ble tilbakekalt. **Tillat selvsignerte sertifikater** slår av disse sjekkene for monitorens eget vertsnavn.
 
@@ -137,9 +137,9 @@ Klientsertifikatet presenteres bare så lenge forespørselen blir på opprinnels
 
 #### Nye forsøk og tidsavbrudd
 
-**Nye forsøk ved feil** teller nye forsøk _etter_ det første forsøket, så `0` kjører sjekken én gang og `2` opptil tre ganger. Står feltet tomt, brukes sondens standard: 3, med mindre sondens `PROBE_MONITOR_RETRY_LIMIT` sier noe annet. Sonden venter ett sekund mellom forsøkene, og hvert forsøk får hele **Tidsavbrudd for forespørsel (sekunder)**.
+**Nye forsøk ved feil** teller nye forsøk _etter_ det første forsøket, så `0` kjører sjekken én gang og `2` opptil tre ganger. Står feltet tomt, brukes sondens standard: 3, med mindre sondens `PROBE_MONITOR_RETRY_LIMIT` sier noe annet. Sonden venter ett sekund mellom forsøkene. En sjekk må passe inn i 90 % av overvåkingsintervallet: hvert forsøk får hele **Tidsavbrudd for forespørsel (sekunder)**, eller tiden som er igjen når den er kortere, og et mislykket forsøk prøves bare på nytt når det er tid igjen til et like langt. En monitor som sjekkes hvert minutt, får med standardverdien på 60 sekunder ett forsøk på 54 sekunder når ingenting svarer.
 
-Disse feilene prøves på nytt: tilkoblingsfeil, tidsavbrudd, svar `4xx` og `5xx`, og svar som er tregere enn 10 sekunder. Disse gjør ikke det, fordi et nytt forsøk ikke kan endre dem: en ugyldig eller blokkert URL, mer enn 10 omdirigeringer og et svar større enn 512 KiB.
+Disse feilene prøves på nytt: tilkoblingsfeil, tidsavbrudd, svar `4xx` og `5xx`, og svar som er tregere enn 10 sekunder. Disse gjør ikke det, fordi et nytt forsøk ikke kan endre dem: en ugyldig eller blokkert URL, mer enn 10 omdirigeringer og et svar større enn 512 KiB. Det gjør heller ikke en status `4xx` eller `5xx` som kriteriene dine regner som tilkoblet, som `401` fra en side bak en innlogging eller `404` fra en adresse som skal forbli borte. Et svar som er tregere enn 10 sekunder, prøves bare på nytt når et kriterium leser svartiden.
 
 ## Overvåkingskriterier
 

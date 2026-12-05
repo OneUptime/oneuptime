@@ -77,7 +77,7 @@ Placera taggen på varje sida, med din nyckel och din applikations identifierare
 Öppna en av dina sidor och klicka runt i några sekunder. Inom ungefär en minut visas sessionen på applikationens sida **Sessionsuppspelning**, markerad som **Spelar in nu**. Gör den inte det säger applikationens sida **Hälsa** varför: se [Inspelningsstatus](#inspelningsstatus).
 :::
 
-Skriptet på `/v1/recorder.js` är en liten laddare. Den kontrollerar Do Not Track, hämtar din applikations policy och laddar först därefter `/latest/recorder.js`. Policyn och inspelaren levereras med `no-store`, så en ändring i någon av dem når nästa sidladdning utan att vänta på att en webbläsarcache ska gå ut.
+Skriptet på `/v1/recorder.js` är en liten laddare. Den kontrollerar Do Not Track, hämtar din applikations policy och laddar först därefter den version av inspelaren som policyn anger; varje version har en egen adress, som webbläsaren sparar. När din sida inte anger sin besökare (ingen `data-oneuptime-user-ref` eller `userRef`) sparar webbläsaren även policyn i upp till en minut, så en ändring i den når nya sidladdningar inom två minuter. En sida som anger sin besökare hämtar policyn vid varje laddning, och en sida som redan spelar in behåller den policy den startade med.
 
 ### Skripttaggens attribut
 

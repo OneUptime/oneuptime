@@ -19,6 +19,10 @@ import RunnerJobService, {
   Service as RunnerJobServiceClass,
 } from "Common/Server/Services/RunnerJobService";
 import AiCommandKillSwitch from "Common/Server/Utils/AI/AiCommandKillSwitch";
+import AgentClaimLongPoll, {
+  AgentClaimAnswer,
+  AgentClaimAttempt,
+} from "Common/Server/Utils/Runner/AgentClaimLongPoll";
 import ResourceAiAgent from "Common/Models/DatabaseModels/ResourceAiAgent";
 import RunnerJob from "Common/Models/DatabaseModels/RunnerJob";
 import StatusCode from "Common/Types/API/StatusCode";
@@ -65,7 +69,10 @@ import Response from "Common/Server/Utils/Response";
  *   /heartbeat             { status: "ok" }
  *   /claim-next-job        { job: null } | { job: { jobId, origin, stepId,
  *                          stepType, timeoutInMs, leaseExpiresAt, payload:
- *                          ResourceCommandJobPayload } }
+ *                          ResourceCommandJobPayload } }; with waitSeconds
+ *                          in the body, held until a job is enqueued or
+ *                          the wait is over, and then { job: null,
+ *                          pollAfterSeconds: 0 } (AgentClaimLongPoll)
  *   /job/:jobId/heartbeat  { status: "ok" } | { status: "ok", stop: true,
  *                          reason } (Enable AI was turned off since the
  *                          claim: stop the command) | 404 { message }
@@ -368,6 +375,8 @@ export default class ResourceAiAgentIngressAPI {
         throw new BadDataException("Agent not found on request");
       }
 
+      const projectId: ObjectID = agent.projectId;
+
       /*
        * Only jobs targeted at THIS agent, and only AI resource commands:
        * the authenticated agent's own id is the only thing trusted here, so
@@ -377,67 +386,109 @@ export default class ResourceAiAgentIngressAPI {
         kind: "resource-agent",
         agentId: agent.id!.toString(),
       };
-      const { isIdle, seqBefore } =
-        await RunnerJobServiceClass.checkIdleHint(hintScope);
 
-      if (isIdle) {
-        return Response.sendJsonObjectResponse(req, res, { job: null });
-      }
+      // An agent that asks to wait is held until a job comes (#12448).
+      const clientLeft: AbortSignal =
+        AgentClaimLongPoll.abortWhenClientLeaves(res);
 
-      const job: RunnerJob | null =
-        await ResourceAiAgentJobService.claimNextJob({
-          projectId: agent.projectId,
-          resourceAiAgentId: agent.id!,
+      const answer: AgentClaimAnswer<RunnerJob> =
+        await AgentClaimLongPoll.claim<RunnerJob>({
+          scope: hintScope,
+          waitSeconds: AgentClaimLongPoll.readWaitSeconds(req.body),
+          signal: clientLeft,
+          claimOnce: async (): Promise<AgentClaimAttempt<RunnerJob>> => {
+            return await ResourceAiAgentIngressAPI.claimOnce({
+              agent,
+              projectId,
+              hintScope,
+            });
+          },
         });
 
-      if (!job) {
-        await RunnerJobServiceClass.markIdleHintIfUnchanged(
-          hintScope,
-          seqBefore,
-        );
-        return Response.sendJsonObjectResponse(req, res, { job: null });
+      if (clientLeft.aborted) {
+        return;
       }
 
-      /*
-       * Enable AI, read as the job leaves OneUptime: a job enqueued before
-       * the project turned AI off is failed, never run (AiCommandKillSwitch).
-       */
-      const refusal: string | null =
-        ResourceAiAgentIngressAPI.getClaimRefusal({
-          job,
-          agent,
-        }) ||
-        (await AiCommandKillSwitch.getClaimRefusal({
-          job,
-          projectId: agent.projectId,
-        }));
+      AgentClaimLongPoll.closeConnectionWhenShuttingDown(res);
 
-      if (refusal) {
-        /*
-         * Failed, not left pending: a job this agent cannot run would
-         * otherwise be claimed again on every poll until its deadline, and
-         * the AI run waiting on it would learn nothing about why.
-         */
-        logger.warn(
-          `Resource AI agent ingress: failed job ${job.id?.toString()} at claim for agent ${agent.id?.toString()}: ${refusal}`,
-        );
-
-        await RunnerJobService.submitResult({
-          jobId: job.id!,
-          agentId: agent.id!,
-          success: false,
-          errorMessage: refusal,
-        });
-
-        return Response.sendJsonObjectResponse(req, res, { job: null });
-      }
-
-      return Response.sendJsonObjectResponse(req, res, {
-        job: ResourceAiAgentIngressAPI.toWireJob(job),
-      });
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        AgentClaimLongPoll.toResponseBody({
+          job: answer.job
+            ? ResourceAiAgentIngressAPI.toWireJob(answer.job)
+            : null,
+          waited: answer.waited,
+        }) as JSONObject,
+      );
     } catch (err) {
       next(err);
     }
+  }
+
+  /*
+   * One look for this agent's next job: nothing when the idle hint says so,
+   * else the claim from Postgres, and the claimed job failed instead of
+   * handed out when this agent may not run it.
+   */
+  private static async claimOnce(data: {
+    agent: ResourceAiAgent;
+    projectId: ObjectID;
+    hintScope: PendingJobHintScope;
+  }): Promise<AgentClaimAttempt<RunnerJob>> {
+    const { agent, projectId, hintScope } = data;
+    const { isIdle, seqBefore } =
+      await RunnerJobServiceClass.checkIdleHint(hintScope);
+
+    if (isIdle) {
+      return { job: null };
+    }
+
+    const job: RunnerJob | null = await ResourceAiAgentJobService.claimNextJob({
+      projectId,
+      resourceAiAgentId: agent.id!,
+    });
+
+    if (!job) {
+      await RunnerJobServiceClass.markIdleHintIfUnchanged(hintScope, seqBefore);
+      return { job: null };
+    }
+
+    /*
+     * Enable AI, read as the job leaves OneUptime: a job enqueued before
+     * the project turned AI off is failed, never run (AiCommandKillSwitch).
+     */
+    const refusal: string | null =
+      ResourceAiAgentIngressAPI.getClaimRefusal({
+        job,
+        agent,
+      }) ||
+      (await AiCommandKillSwitch.getClaimRefusal({
+        job,
+        projectId,
+      }));
+
+    if (refusal) {
+      /*
+       * Failed, not left pending: a job this agent cannot run would
+       * otherwise be claimed again on every poll until its deadline, and
+       * the AI run waiting on it would learn nothing about why.
+       */
+      logger.warn(
+        `Resource AI agent ingress: failed job ${job.id?.toString()} at claim for agent ${agent.id?.toString()}: ${refusal}`,
+      );
+
+      await RunnerJobService.submitResult({
+        jobId: job.id!,
+        agentId: agent.id!,
+        success: false,
+        errorMessage: refusal,
+      });
+
+      return { job: null, lookAgain: true };
+    }
+
+    return { job };
   }
 
   public async heartbeatJob(

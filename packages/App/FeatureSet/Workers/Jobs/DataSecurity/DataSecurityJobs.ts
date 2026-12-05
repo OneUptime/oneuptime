@@ -39,14 +39,15 @@ import {
   DATA_SECURITY_SCAN_TELEMETRY_JOB,
   DATA_SECURITY_SUGGEST_FIELD_TYPES_JOB,
   DATA_SECURITY_TUNE_SCANS_JOB,
-  queueDataSecurityConnectionRead,
-  queueDataSecurityDiscovery,
-  queueDataSecurityEvaluation,
-  queueDataSecurityRecordDrafts,
-  queueDataSecurityTelemetryScan,
-  queueDataStoreOwnerProposals,
-  queueDataStoreScan,
-  queueDataTypeDiscovery,
+  queueDataSecurityConnectionReadForEach,
+  queueDataSecurityDiscoveryForEach,
+  queueDataSecurityEvaluationForEach,
+  queueDataSecurityRecordDraftsForEach,
+  queueDataSecurityTelemetryScanForEach,
+  queueDataStoreOwnerProposalsForEach,
+  queueDataStoreScanForEach,
+  queueDataTypeDiscoveryForEach,
+  readConnectionReadAccountIds,
 } from "Common/Server/Utils/DataSecurity/DataSecurityJobs";
 import {
   EVERY_DAY,
@@ -56,19 +57,26 @@ import {
 } from "Common/Utils/CronTime";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import ProductKey from "Common/Types/Product/ProductKey";
+import ServerProducts from "Common/Server/Utils/ServerProducts/ServerProducts";
 
 /*
  * DATA SECURITY'S SCHEDULE.
  *
  *  - Every 15 minutes, discover each project's stores from inventory, the
- *    Database product and the service map.
+ *    Database product and the service map: each project with one of them,
+ *    a store they found, or Security Events or network devices, whose
+ *    stores OneUptime declares (listDiscoveryProjectIds, #12346).
  *  - Every hour, read the configuration of the cloud connections that are
  *    due (a day since the last read, or a cloud change since), and scan
- *    each project's telemetry.
+ *    the telemetry of each project that sent some in the hour the scan
+ *    reads and has not turned the scan off (listTelemetryScanProjectIds,
+ *    #12149).
  *  - Every 5 minutes, claim the stores whose content is due and sample
  *    them.
- *  - Every day, evaluate every project, so accepted risks expire and stale
- *    data ages into its check on time even when nothing was scanned.
+ *  - Every day, evaluate every project with a store and checks on
+ *    (listEvaluationProjectIds, #12149), so accepted risks expire and
+ *    stale data ages into its check on time even when nothing was scanned.
  *  - After a store's content scan that left fields no detector placed, ask
  *    OneUptime AI what they hold (queued by the scan, not by a schedule).
  *  - A little after a store's scan, have OneUptime AI give its verdict on
@@ -82,8 +90,9 @@ import ObjectID from "Common/Types/ObjectID";
  *    #10369).
  *  - Every day, and when a cloud connection is first read (queued by the
  *    read), have OneUptime AI propose owners for the stores that have
- *    none (#10374); a few minutes after a store's owners are proposed, the
- *    owner rules they share.
+ *    none (#10374), in each project with automatic Data Security AI on
+ *    (listAutomaticAiProjectIds, #12149); a few minutes after a store's
+ *    owners are proposed, the owner rules they share.
  *  - After each evaluation (queued by it, a little after), group the
  *    project's issues by what made them, so the issues one mistake made are
  *    one group, fixed once (#10370); and, while OneUptime AI works on its
@@ -97,8 +106,29 @@ import ObjectID from "Common/Types/ObjectID";
  * The crons only decide what is due; each piece of work - one project, one
  * store, one connection - is its own queue job, deduplicated by what it is
  * about (Utils/DataSecurity/DataSecurityJobs), so the work spreads over
- * every worker and a slow scan never holds the schedule.
+ * every worker and a slow scan never holds the schedule. A cron queues all
+ * of its jobs together, a thousand to a round trip to the queue (#12156).
+ *
+ * While Data Security is switched off on the server, its schedules queue
+ * nothing (#12149). Discovery and the cloud reads go on until Data
+ * Observability is off too: the stores they find are the databases Data
+ * Observability suggests (DataSourceSuggestions) and the buckets and
+ * datasets it watches.
  */
+
+// Whether Data Security is switched off on the server: its own schedules then have nothing to do.
+async function isDataSecurityOff(): Promise<boolean> {
+  return Boolean(
+    await ServerProducts.getOffReasonOfServerWork(ProductKey.DataSecurity),
+  );
+}
+
+// Whether every product a data store serves is switched off on the server: discovery's and the cloud reads' work is then nobody's.
+async function areDataStoresOff(): Promise<boolean> {
+  return Boolean(
+    await ServerProducts.getOffProductOfServerWorkTable("DataStore"),
+  );
+}
 
 // The most stores claimed for content scans per run.
 const STORES_CLAIMED_PER_RUN: number = 50;
@@ -120,9 +150,13 @@ RunCron(
     timeoutInMS: 14 * 60 * 1000,
   },
   async () => {
-    for (const projectId of await DataSecurityRunner.listProjectIds()) {
-      await queueDataSecurityDiscovery(projectId);
+    if (await areDataStoresOff()) {
+      return;
     }
+
+    await queueDataSecurityDiscoveryForEach(
+      await DataSecurityRunner.listDiscoveryProjectIds(),
+    );
   },
 );
 
@@ -134,9 +168,13 @@ RunCron(
     timeoutInMS: 10 * 60 * 1000,
   },
   async () => {
-    for (const due of await DataSecurityRunner.dueConnections()) {
-      await queueDataSecurityConnectionRead(due);
+    if (await areDataStoresOff()) {
+      return;
     }
+
+    await queueDataSecurityConnectionReadForEach(
+      await DataSecurityRunner.dueConnections(),
+    );
   },
 );
 
@@ -148,11 +186,13 @@ RunCron(
     timeoutInMS: 4 * 60 * 1000,
   },
   async () => {
-    for (const due of await DataSecurityRunner.claimDueStores(
-      STORES_CLAIMED_PER_RUN,
-    )) {
-      await queueDataStoreScan(due);
+    if (await isDataSecurityOff()) {
+      return;
     }
+
+    await queueDataStoreScanForEach(
+      await DataSecurityRunner.claimDueStores(STORES_CLAIMED_PER_RUN),
+    );
   },
 );
 
@@ -164,9 +204,13 @@ RunCron(
     timeoutInMS: 10 * 60 * 1000,
   },
   async () => {
-    for (const projectId of await DataSecurityRunner.listProjectIds()) {
-      await queueDataSecurityTelemetryScan(projectId);
+    if (await isDataSecurityOff()) {
+      return;
     }
+
+    await queueDataSecurityTelemetryScanForEach(
+      await DataSecurityRunner.listTelemetryScanProjectIds(),
+    );
   },
 );
 
@@ -178,9 +222,13 @@ RunCron(
     timeoutInMS: 10 * 60 * 1000,
   },
   async () => {
-    for (const projectId of await DataSecurityRunner.listProjectIds()) {
-      await queueDataSecurityEvaluation(projectId);
+    if (await isDataSecurityOff()) {
+      return;
     }
+
+    await queueDataSecurityEvaluationForEach(
+      await DataSecurityRunner.listEvaluationProjectIds(),
+    );
   },
 );
 
@@ -192,9 +240,13 @@ RunCron(
     timeoutInMS: 10 * 60 * 1000,
   },
   async () => {
-    for (const projectId of await DataTypeProving.listProvingProjectIds()) {
-      await queueDataTypeDiscovery(projectId);
+    if (await isDataSecurityOff()) {
+      return;
     }
+
+    await queueDataTypeDiscoveryForEach(
+      await DataTypeProving.listProvingProjectIds(),
+    );
   },
 );
 
@@ -206,13 +258,21 @@ RunCron(
     timeoutInMS: 10 * 60 * 1000,
   },
   async () => {
-    for (const projectId of await DataSecurityRunner.listProjectIds()) {
-      await queueDataStoreOwnerProposals({ projectId });
+    if (await isDataSecurityOff()) {
+      return;
     }
+
+    await queueDataStoreOwnerProposalsForEach(
+      await DataSecurityRunner.listAutomaticAiProjectIds(),
+    );
   },
 );
 
-// OneUptime AI's drafts of each project's record of processing (#10375).
+/*
+ * OneUptime AI's drafts of each project's record of processing (#10375), in
+ * each project with automatic Data Security AI on (listAutomaticAiProjectIds,
+ * #12149).
+ */
 RunCron(
   "DataSecurity:DraftRecordsOfProcessing",
   {
@@ -221,9 +281,13 @@ RunCron(
     timeoutInMS: 10 * 60 * 1000,
   },
   async () => {
-    for (const projectId of await DataSecurityRunner.listProjectIds()) {
-      await queueDataSecurityRecordDrafts(projectId);
+    if (await isDataSecurityOff()) {
+      return;
     }
+
+    await queueDataSecurityRecordDraftsForEach(
+      await DataSecurityRunner.listAutomaticAiProjectIds(),
+    );
   },
 );
 
@@ -293,10 +357,21 @@ JobDictionary.setJobFunction(
   async (job?: QueueJob): Promise<void> => {
     const projectId: ObjectID | null = readId(job, "projectId");
     const cloudConnectionId: ObjectID | null = readId(job, "cloudConnectionId");
+    // A read the accounts' changes made due names them (#12625); one of every account, none.
+    const accountIds: Array<string> = readConnectionReadAccountIds(job?.data);
 
-    if (projectId && cloudConnectionId) {
-      await DataSecurityRunner.readConnection(projectId, cloudConnectionId);
+    if (!projectId || !cloudConnectionId) {
+      return;
     }
+
+    if (accountIds.length > 0) {
+      await DataSecurityRunner.readConnection(projectId, cloudConnectionId, {
+        accountIds,
+      });
+      return;
+    }
+
+    await DataSecurityRunner.readConnection(projectId, cloudConnectionId);
   },
 );
 JobDictionary.setTimeoutInMs(

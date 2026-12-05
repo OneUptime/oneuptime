@@ -6,7 +6,7 @@ import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCom
 import BadDataException from "../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../Types/ObjectID";
-import { PermissionHelper } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 
 /*
  * WHO MAY TEST AN LLM PROVIDER, and the provider a test runs.
@@ -49,7 +49,11 @@ export const LLM_PROVIDER_TEST_SELECT: Select<LlmProvider> = {
   apiKey: true,
   baseUrl: true,
   modelName: true,
+  // OneUptime AI's short calls run on it, so the test asks it too (#12610).
+  fastModelName: true,
   additionalParams: true,
+  // How long the test waits for an answer: as long as AI features wait.
+  requestTimeoutInSeconds: true,
   // LlmProviderService.isUnownedGlobalProvider reads both.
   isGlobalLlm: true,
   projectId: true,

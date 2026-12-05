@@ -39,6 +39,10 @@ import lookupTable from "Common/Utils/LookupTable";
  * One row per matched device, in that device's project, under a telemetry
  * service named after the device — so traps and syslog for a device land
  * on the same service and the device's Logs page shows both.
+ *
+ * With telemetry ingestion switched off the trap ingest does not call it:
+ * no trap history is kept then, though the trap's monitors still evaluate
+ * it (processSnmpTrapFromQueue, issue #12637).
  */
 
 const DEFAULT_SERVICE_NAME: string = "network-devices";

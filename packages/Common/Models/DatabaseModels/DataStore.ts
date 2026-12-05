@@ -278,7 +278,6 @@ export default class DataStore extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -857,6 +856,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.BigNumber,
     required: false,
     computed: true,
@@ -875,6 +875,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.BigNumber,
     required: false,
     computed: true,
@@ -911,6 +912,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,
@@ -1005,7 +1007,6 @@ export default class DataStore extends BaseModel {
   public scanProbe?: Probe = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1081,6 +1082,20 @@ export default class DataStore extends BaseModel {
     nullable: true,
   })
   public watchedPaths?: string = undefined;
+
+  @ColumnAccessControl(editableColumnAccess)
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Watched Tables",
+    description:
+      "The tables of a Microsoft Dataverse environment Data Observability watches beside its core business tables and its own custom tables: logical names, such as msdyn_workorder.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public watchedTables?: Array<string> = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
   @TableColumn({
@@ -1234,6 +1249,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     required: false,
     computed: true,
@@ -1252,6 +1268,7 @@ export default class DataStore extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,
@@ -1341,6 +1358,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     required: false,
     computed: true,
@@ -1374,6 +1392,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     computed: true,
@@ -1558,6 +1577,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: true,
     computed: true,
@@ -1577,6 +1597,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: true,
     computed: true,
@@ -1670,6 +1691,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,
@@ -1727,8 +1749,7 @@ export default class DataStore extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

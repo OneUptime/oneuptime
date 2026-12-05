@@ -28,6 +28,29 @@ export interface PostmortemDocumentMembership {
   person: AwarenessPerson;
   // The awareness clients the page speaks for, with the last clock of each.
   awarenessClients: Map<number, number>;
+  /*
+   * What the server held of the document when the page joined, until the
+   * page's first edit since is kept: the edit a page that joins sends back.
+   */
+  known?: PostmortemDocumentKnownState | undefined;
+}
+
+/*
+ * What the server is known to hold of a postmortem's document: all of it,
+ * as it was read for a page that joined (#12174). A page that joins sends
+ * back what it holds that the server's state vector did not cover, with
+ * every deletion it knows. The document only ever grows, so when that
+ * brings nothing beyond this it is no edit, told without reading the
+ * stored document. When it may bring something - edits of others that
+ * reached the page as it joined, after the document was read for it - the
+ * document as it is now is asked, once. A page's later edits are what it
+ * made: each is kept as it comes.
+ */
+export interface PostmortemDocumentKnownState {
+  // The document's state vector, encoded.
+  stateVector: Uint8Array;
+  // Each writer's deleted ranges, merged and in order: start, end, start, end...
+  deleted: Map<number, Array<number>>;
 }
 
 export interface PostmortemDocumentAccess {
@@ -43,6 +66,8 @@ export interface PostmortemDocumentOpening {
   stateVector: Uint8Array;
   // What a note written elsewhere changed as the document was opened.
   mergedUpdate: Uint8Array | null;
+  // What the server held of the document, for the page's edits.
+  known: PostmortemDocumentKnownState;
 }
 
 // An event on its way to a room's pages.

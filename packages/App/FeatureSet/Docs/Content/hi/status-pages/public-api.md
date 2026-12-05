@@ -54,13 +54,13 @@ flowchart TB
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ संक्षेप में: उसकी समग्र स्थिति, हर संसाधन की स्थिति और क्या कोई जारी रखरखाव उसे प्रभावित करता है, सक्रिय घटनाएँ, और जारी और आने वाला रखरखाव। |
 | `/uptime/{statusPageId}` | `POST` | किसी तारीख-सीमा के लिए हर संसाधन और हर समूह का अपटाइम प्रतिशत। |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ पर सूचीबद्ध घटनाएं, उनके सार्वजनिक नोट और स्थिति बदलावों के साथ। |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | एक घटना। |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | पृष्ठ पर सूचीबद्ध घटना एपिसोड। |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | एक एपिसोड। |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | एक घटना। |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ पर सूचीबद्ध घटना एपिसोड। |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | एक एपिसोड। |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ पर सूचीबद्ध रखरखाव इवेंट, उनके सार्वजनिक नोट और स्थिति बदलावों के साथ। |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | एक रखरखाव इवेंट। |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | एक रखरखाव इवेंट। |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ पर सूचीबद्ध घोषणाएं। |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | एक घोषणा। |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | एक घोषणा। |
 
 एंडपॉइंट पृष्ठ की अपनी सेटिंग्स का पालन करते हैं, जो **आपका स्थिति पृष्ठ क्या दिखाता है** कार्ड में हैं (देखें [पेज पर क्या दिखेगा, यह चुनना](/docs/status-pages/index#पेज-पर-क्या-दिखेगा-यह-चुनना)):
 
@@ -77,6 +77,8 @@ flowchart TB
 अवलोकन पूरे पृष्ठ के लिए एक रिक्वेस्ट है। यह वही डेटा है जिसे स्थिति पृष्ठ बनाता है, और यह ज़्यादा से ज़्यादा 15 सेकंड पुराना होता है।
 
 अपटाइम बार के दिन UTC दिन होते हैं, जब तक आप कोई टाइम ज़ोन न बताएँ: किसी `GET` में `?timezone=Asia/Shanghai` जोड़ें, या किसी `POST` की बॉडी के रूप में `{"timezone": "Asia/Shanghai"}` भेजें, तो `uptimeDailyAggregate` और `monitorGroupUptimeDailyAggregate` उस ज़ोन के दिनों में बाँटे जाते हैं, जैसे स्थिति पृष्ठ हर आगंतुक के लिए माँगता है। जिस ज़ोन को सर्वर नहीं जानता वह UTC माना जाता है, और दोनों अपने `timezone` में बताते हैं कि उन्हें किस ज़ोन में बाँटा गया।
+
+`monitorStatusTimelines` में अपटाइम बार की अवधि के दौरान पृष्ठ के मॉनिटरों के स्थिति बदलाव होते हैं, सबसे नए पहले, ज़्यादा से ज़्यादा 10,000: जिस पृष्ठ के मॉनिटरों की स्थिति बार-बार बदलती है, उस पर यह जवाब का अधिकांश हिस्सा होता है। स्थिति पृष्ठ इनसे कुछ नहीं बनाता और इनके बिना अवलोकन माँगता है, और आप भी ऐसा कर सकते हैं: किसी `GET` में `?monitorStatusTimelines=false` जोड़ें, या किसी `POST` की बॉडी के रूप में `{"monitorStatusTimelines": false}` भेजें। बार और अपटाइम प्रतिशत `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` और `monitorGroupMergedDowntime` से पढ़े जाते हैं, जिन्हें सर्वर हर स्थिति बदलाव से मापता है।
 
 :::tabs
 @tab curl
@@ -139,7 +141,8 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | पृष्ठ पर हर मॉनिटर समूह की मौजूदा स्थिति, और उसमें शामिल मॉनिटर। |
 | `notMonitoredResourceIds` | उन संसाधनों की ID जिन्हें पृष्ठ **निगरानी नहीं** के रूप में दिखाता है: ऐसा मॉनिटर जिसकी निगरानी बंद है, या ऐसा मॉनिटर समूह जिसके सभी मॉनिटरों की निगरानी बंद है। इसमें `notMonitoredYetResourceIds` के संसाधन भी शामिल हैं। ये कोई स्थिति तय नहीं करते, और ऐसे समूह की `monitorGroupCurrentStatuses` में कोई प्रविष्टि नहीं होती। |
 | `notMonitoredYetResourceIds` | उन संसाधनों की ID जिन्हें पृष्ठ **अभी तक निगरानी नहीं** के रूप में दिखाता है: ऐसा मॉनिटर जिसकी अभी तक कोई जांच नहीं हुई और जो अब भी उसी चालू स्थिति में है जिसमें हर मॉनिटर शुरू होता है, या ऐसा मॉनिटर समूह जिसके किसी भी मॉनिटर की अभी तक जांच नहीं हुई। |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | वह डेटा जिससे अपटाइम बार बनते हैं, और पृष्ठ के बार रंग नियम। |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | वह डेटा जिससे अपटाइम बार बनते हैं, और पृष्ठ के बार रंग नियम। |
+| `monitorStatusTimelines` | अपटाइम बार की अवधि के दौरान पृष्ठ के मॉनिटरों के स्थिति बदलाव, सबसे नए पहले, ज़्यादा से ज़्यादा 10,000। इनके बिना अवलोकन माँगने पर ये नहीं आते। |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | पृष्ठ पर दिखने वाली अनसुलझी घटनाएं, उनके सार्वजनिक नोट और स्थिति बदलाव, और प्रोजेक्ट की घटना स्थितियां। |
 | `timelineIncidents` | अपटाइम बार की अवधि की घटनाएं, सुलझी हुई भी, बार के टूलटिप के लिए। |
 | `timelineEpisodes` | ऐसे पृष्ठ पर जो एपिसोड दिखाता है पर घटनाएँ नहीं, वह जो अपटाइम बार के टूलटिप और हर दिन के डायलॉग इसके बजाय दिखाते हैं: बार की अवधि में हर घटना के पीछे का एपिसोड, उसकी हर उस घटना के केवल `declaredAt` और पृष्ठ के `monitors` के साथ जिसे पृष्ठ अपने-आप में दिखाता। बाकी हर पृष्ठ पर खाली। |
@@ -343,7 +346,7 @@ for group in uptime["groupUptimes"]:
 
 ## घटनाएं, एपिसोड, रखरखाव और घोषणाएं
 
-सूची वाले एंडपॉइंट `POST` के साथ-साथ `GET` का भी जवाब देते हैं; एक आइटम वाले एंडपॉइंट और एपिसोड वाले एंडपॉइंट `POST` का जवाब देते हैं।
+इनमें से हर एंडपॉइंट, सूची वाले और एक आइटम वाले दोनों, `POST` के साथ-साथ `GET` का भी जवाब देता है।
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ for group in uptime["groupUptimes"]:
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

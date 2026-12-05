@@ -1807,6 +1807,91 @@ describe("the shared rules table, as the admin page wires it", () => {
     expect(values).not.toContain(TELEGRAM_METHOD_ID);
   });
 
+  /*
+   * A number an administrator added, not verified yet (#12627): readiness
+   * says whether this server pages it before it is verified (#11265), and
+   * the page offers it exactly then - saying under its name that it is
+   * unverified, in the words the member's Notification Methods use.
+   */
+  const ADMIN_CALL_METHOD_ID: string = "60000000-0000-4000-8000-000000000004";
+
+  const adminAddedCallMethod: (isUsableUnverified: boolean) => JSONObject = (
+    isUsableUnverified: boolean,
+  ): JSONObject => {
+    return {
+      ...methodJson({
+        methodId: ADMIN_CALL_METHOD_ID,
+        methodType: "Call",
+        maskedIdentifier: MASKED_PHONE,
+        isVerified: false,
+        leakedRawValue: RAW_PHONE,
+      }),
+      isAddedByAdmin: true,
+      isUsableUnverified: isUsableUnverified,
+    };
+  };
+
+  test("the dropdown offers a number an admin added that the server pages before it is verified, saying it is unverified, and a rule created on it points at it (#12627)", async () => {
+    respondWithReadiness(
+      readinessJson({
+        methods: [VERIFIED_EMAIL_METHOD, adminAddedCallMethod(true)],
+      }),
+    );
+
+    await renderAdminPage();
+
+    capturedTables.forEach((table: CapturedTableProps) => {
+      expect(methodOptionsFor(table)).toEqual([
+        {
+          label: `Email: ${MASKED_EMAIL}`,
+          value: EMAIL_METHOD_ID,
+          ...NotificationMethodUtil.TRANSLATED_LABEL_OPTION,
+        },
+        {
+          label: `Phone call: ${MASKED_PHONE}`,
+          value: ADMIN_CALL_METHOD_ID,
+          description: "Added by admin · Active (Unverified)",
+          ...NotificationMethodUtil.TRANSLATED_LABEL_OPTION,
+        },
+      ]);
+    });
+
+    const created: UserNotificationRule =
+      await capturedTables[0]!.onBeforeCreate(new UserNotificationRule(), {
+        notificationMethod: ADMIN_CALL_METHOD_ID,
+      });
+
+    expect(methodColumnsSet(created)).toEqual([
+      { column: "userCallId", value: ADMIN_CALL_METHOD_ID },
+    ]);
+    expect(created.userId?.toString()).toBe(TARGET_USER_ID_STRING);
+  });
+
+  test("the dropdown withholds that number where the server does not page it before it is verified (#12627)", async () => {
+    respondWithReadiness(
+      readinessJson({
+        methods: [VERIFIED_EMAIL_METHOD, adminAddedCallMethod(false)],
+      }),
+    );
+
+    await renderAdminPage();
+
+    const values: Array<string> = methodOptionsFor(capturedTables[0]!).map(
+      (option: { label: string; value: string }) => {
+        return option.value;
+      },
+    );
+
+    expect(values).toEqual([EMAIL_METHOD_ID]);
+
+    const created: UserNotificationRule =
+      await capturedTables[0]!.onBeforeCreate(new UserNotificationRule(), {
+        notificationMethod: ADMIN_CALL_METHOD_ID,
+      });
+
+    expect(methodColumnsSet(created)).toEqual([]);
+  });
+
   test("a rule created from that dropdown points at the method's own column", async () => {
     await renderAdminPage();
 

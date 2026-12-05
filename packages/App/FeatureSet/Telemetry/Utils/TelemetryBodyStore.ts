@@ -1,4 +1,5 @@
-import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
+import { ClientType } from "Common/Server/Infrastructure/Redis";
+import JobDataRedis from "Common/Server/Infrastructure/JobDataRedis";
 import logger from "Common/Server/Utils/Logger";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import ObjectID from "Common/Types/ObjectID";
@@ -31,6 +32,12 @@ import Sleep from "Common/Types/Sleep";
  *
  * Net effect: the HTTP path does a single binary `SET` per
  * request instead of a CPU-bound encode plus a larger `SET`.
+ *
+ * A body lives with its job: on the queue Valkey when that is separate
+ * (JobDataRedis), so a restart of the cache Valkey loses neither. A body
+ * stored on the cache Valkey before the queue Valkey was split off is still
+ * read from there, and deleted there, until the queue hand-over
+ * (QueueHandover) has moved it.
  */
 
 /*
@@ -91,6 +98,9 @@ export default class TelemetryBodyStore {
   // REDIS_READY_WAIT_MS; tests shorten it.
   public static redisReadyWaitMs: number = REDIS_READY_WAIT_MS;
 
+  // What the queue hand-over (QueueHandover) moves to the queue Valkey.
+  public static readonly KEY_PREFIXES: ReadonlyArray<string> = [KEY_PREFIX];
+
   /*
    * Persist a raw payload buffer and return the lookup key that
    * should be carried in the BullMQ job data. Throws if Redis is
@@ -101,8 +111,8 @@ export default class TelemetryBodyStore {
     const startNs: bigint = process.hrtime.bigint();
     let outcome: "success" | "error" = "error";
     try {
-      const client: ClientType | null = Redis.getClient();
-      if (!client || !Redis.isConnected()) {
+      const client: ClientType | null = JobDataRedis.getClient();
+      if (!client || !JobDataRedis.isConnected()) {
         throw new Error("Redis not connected; cannot store telemetry body");
       }
 
@@ -171,7 +181,20 @@ export default class TelemetryBodyStore {
         throw new Error("Redis not connected; cannot read telemetry body");
       }
 
-      const buffer: Buffer | null = await client.getBuffer(key);
+      let buffer: Buffer | null = await client.getBuffer(key);
+
+      /*
+       * Not on the queue Valkey: a body stored on the cache Valkey before
+       * the queue Valkey was split off, which the queue hand-over has not
+       * moved yet. A failed read there fails the attempt, as one here does.
+       */
+      if (!buffer) {
+        const leftover: ClientType | null = JobDataRedis.getLeftoverClient();
+
+        if (leftover) {
+          buffer = await leftover.getBuffer(key);
+        }
+      }
 
       if (!buffer) {
         outcome = "expired";
@@ -185,7 +208,7 @@ export default class TelemetryBodyStore {
           // Ignore metric errors.
         }
         logger.warn(
-          `TelemetryBodyStore: body key not found or expired (${key}). Its batch cannot be stored, and its job fails.`,
+          `TelemetryBodyStore: body key not found or expired (${key}). What its job stored under it is gone.`,
           { service: "telemetry" },
         );
         return null;
@@ -221,8 +244,10 @@ export default class TelemetryBodyStore {
   }
 
   /*
-   * The shared client once it is connected, or null if it is not within
-   * timeoutMs (see REDIS_READY_WAIT_MS). Returns at once when it already is.
+   * The client bodies are kept on (JobDataRedis: the queue Valkey's when it
+   * is separate, the shared one otherwise) once it is connected, or null if
+   * it is not within timeoutMs (see REDIS_READY_WAIT_MS). Returns at once
+   * when it already is.
    */
   public static async waitForRedis(
     timeoutMs: number,
@@ -230,8 +255,8 @@ export default class TelemetryBodyStore {
     const deadline: number = Date.now() + timeoutMs;
 
     for (;;) {
-      const client: ClientType | null = Redis.getClient();
-      if (client && Redis.isConnected()) {
+      const client: ClientType | null = JobDataRedis.getClient();
+      if (client && JobDataRedis.isConnected()) {
         return client;
       }
       if (Date.now() >= deadline) {
@@ -246,17 +271,16 @@ export default class TelemetryBodyStore {
    * running for a long time - held while ClickHouse refuses its rows - so
    * that if its worker stops, the body is still there for the worker that
    * tries the job next. Best effort and fire-and-forget, like deleteBody.
+   * On the cache Valkey too while the queue Valkey is separate: the body
+   * may not have been moved yet.
    */
   public static refreshTtl(key: string): void {
-    const client: ClientType | null = Redis.getClient();
-    if (!client || !Redis.isConnected()) {
-      return;
+    for (const client of TelemetryBodyStore.getClientsHoldingBodies()) {
+      client.expire(key, TTL_SECONDS).catch((err: Error) => {
+        logger.warn(`TelemetryBodyStore: EXPIRE failed for ${key}`);
+        logger.warn(err);
+      });
     }
-
-    client.expire(key, TTL_SECONDS).catch((err: Error) => {
-      logger.warn(`TelemetryBodyStore: EXPIRE failed for ${key}`);
-      logger.warn(err);
-    });
   }
 
   /*
@@ -265,17 +289,37 @@ export default class TelemetryBodyStore {
    * TTL. The DEL is
    * fire-and-forget — leaving an orphan until TTL_SECONDS is cheap, and a
    * delete must never block (or fail) an already-successful job. A missing
-   * key or a disconnected Redis is a no-op (the TTL reclaims it).
+   * key or a disconnected Redis is a no-op (the TTL reclaims it). On the
+   * cache Valkey too while the queue Valkey is separate, where a body read
+   * from there still is.
    */
   public static async deleteBody(key: string): Promise<void> {
-    const client: ClientType | null = Redis.getClient();
-    if (!client || !Redis.isConnected()) {
-      return;
+    for (const client of TelemetryBodyStore.getClientsHoldingBodies()) {
+      client.del(key).catch((err: Error) => {
+        logger.warn(`TelemetryBodyStore: DEL failed for ${key}`);
+        logger.warn(err);
+      });
+    }
+  }
+
+  /*
+   * Where a body may be: the client bodies are kept on, while it is
+   * connected, and the cache Valkey's while the queue Valkey is separate.
+   */
+  private static getClientsHoldingBodies(): Array<ClientType> {
+    const clients: Array<ClientType> = [];
+    const client: ClientType | null = JobDataRedis.getConnectedClient();
+
+    if (client) {
+      clients.push(client);
     }
 
-    client.del(key).catch((err: Error) => {
-      logger.warn(`TelemetryBodyStore: DEL failed for ${key}`);
-      logger.warn(err);
-    });
+    const leftover: ClientType | null = JobDataRedis.getLeftoverClient();
+
+    if (leftover && leftover !== client) {
+      clients.push(leftover);
+    }
+
+    return clients;
   }
 }

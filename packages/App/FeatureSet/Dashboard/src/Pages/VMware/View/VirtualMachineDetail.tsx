@@ -45,6 +45,11 @@ import { ResourcePartAttention } from "../../../Components/ResourcePart/Resource
 import { getVMwarePartAttention } from "../Utils/VMwarePartAttention";
 import { useVMwareHealthRuleBook } from "../Utils/VMwareHealthRulesStore";
 import { VMwareHealthRuleBook } from "Common/Types/VMware/VMwareHealthRuleOverrides";
+import {
+  DEVICE_DIRECTION_SERIES_KEYS,
+  DEVICE_SERIES_KEYS,
+  getSeriesNamedBy,
+} from "../../../Utils/MetricSeriesKeys";
 
 const MIB: number = 1024 * 1024;
 const KIB: number = 1024;
@@ -221,9 +226,6 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
     },
   };
 
@@ -244,9 +246,6 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
     },
   };
 
@@ -266,9 +265,6 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
         attributes: idAttributes,
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
-      },
-      groupBy: {
-        attributes: true,
       },
     },
     transformValue: (value: number): number => {
@@ -294,9 +290,6 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
         aggegationType: AggregationType.Max,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
     },
     transformValue: (value: number): number => {
       return value * MIB;
@@ -320,9 +313,6 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
         attributes: idAttributes,
         aggegationType: AggregationType.Max,
         aggregateBy: {},
-      },
-      groupBy: {
-        attributes: true,
       },
     },
     transformValue: (value: number): number => {
@@ -348,9 +338,6 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
     },
     yAxisValueFormatter: formatBytesForChart,
   };
@@ -371,9 +358,6 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
         attributes: idAttributes,
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
-      },
-      groupBy: {
-        attributes: true,
       },
     },
   };
@@ -400,10 +384,9 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: DEVICE_DIRECTION_SERIES_KEYS,
     },
+    getSeries: getSeriesNamedBy(DEVICE_DIRECTION_SERIES_KEYS, tx("Network")),
     yAxisValueFormatter: (value: number): string => {
       return ValueFormatter.formatValue(value, "By/s");
     },
@@ -426,10 +409,9 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: DEVICE_DIRECTION_SERIES_KEYS,
     },
+    getSeries: getSeriesNamedBy(DEVICE_DIRECTION_SERIES_KEYS, tx("Disk I/O")),
     transformValue: (value: number): number => {
       return value * KIB;
     },
@@ -455,10 +437,9 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
         aggegationType: AggregationType.Max,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: DEVICE_SERIES_KEYS,
     },
+    getSeries: getSeriesNamedBy(DEVICE_SERIES_KEYS, tx("Latency")),
   };
 
   /*

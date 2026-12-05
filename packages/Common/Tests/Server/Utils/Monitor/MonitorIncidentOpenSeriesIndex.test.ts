@@ -27,6 +27,7 @@ import NetworkDeviceOwnerUserService from "../../../../Server/Services/NetworkDe
 import ProjectScopedReferenceValidator from "../../../../Server/Utils/Database/ProjectScopedReferenceValidator";
 import MonitorIncident from "../../../../Server/Utils/Monitor/MonitorIncident";
 import MonitorResourceContextUtil from "../../../../Server/Utils/Monitor/MonitorResourceContext";
+import { MAX_SERIES_RECORDS_PER_EVALUATION } from "../../../../Server/Utils/Monitor/MonitorSeriesRollup";
 import OwnerRuleAssignment from "../../../../Server/Utils/Rules/OwnerRuleAssignment";
 import MonitorCriteriaInstance from "../../../../Types/Monitor/MonitorCriteriaInstance";
 import MonitorEvaluationSummary from "../../../../Types/Monitor/MonitorEvaluationSummary";
@@ -34,6 +35,7 @@ import MonitorType from "../../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../../Types/ObjectID";
 import { PerSeriesCriteriaMatch } from "../../../../Types/Probe/ProbeApiIngestResponse";
 import ProbeMonitorResponse from "../../../../Types/Probe/ProbeMonitorResponse";
+import MetricSeriesFingerprint from "../../../../Utils/Metrics/MetricSeriesFingerprint";
 import { mockProjectStates } from "../../TestingUtils/Services/ProjectStatesHelper";
 import { SeededRandom, seededRandom } from "../../../Helpers/SeededRandom";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
@@ -195,12 +197,25 @@ async function createPass(input: {
   });
 }
 
+// The series that opened an incident of their own.
 function createdFingerprints(): Array<string> {
   return created
+    .filter((incident: Incident): boolean => {
+      return !MetricSeriesFingerprint.isRollupFingerprint(
+        incident.seriesFingerprint,
+      );
+    })
     .map((incident: Incident): string => {
       return String(incident.seriesFingerprint);
     })
     .sort();
+}
+
+// Those the one incident past the limit stands for (MonitorSeriesRollup, #12327).
+function rolledUpFingerprints(): Array<string> {
+  return created.flatMap((incident: Incident): Array<string> => {
+    return incident.rolledUpSeriesFingerprints || [];
+  });
 }
 
 describe("the incident create pass, over a grouped criteria's series", () => {
@@ -313,8 +328,19 @@ describe("the incident create pass, over a grouped criteria's series", () => {
       }
     }
 
-    expect(createdFingerprints()).toEqual(expectedCreated.sort());
-    expect(expectedCreated.length).toBeGreaterThan(50);
+    /*
+     * The first of them open their own, and one more incident stands for
+     * the rest (#12327).
+     */
+    expect(expectedCreated.length).toBeGreaterThan(
+      MAX_SERIES_RECORDS_PER_EVALUATION,
+    );
+    expect(createdFingerprints()).toEqual(
+      expectedCreated.slice(0, MAX_SERIES_RECORDS_PER_EVALUATION).sort(),
+    );
+    expect(rolledUpFingerprints()).toEqual(
+      expectedCreated.slice(MAX_SERIES_RECORDS_PER_EVALUATION),
+    );
     expect(expectedSkippedFor.length).toBeGreaterThan(50);
 
     // Each skip names the incident the search met first.

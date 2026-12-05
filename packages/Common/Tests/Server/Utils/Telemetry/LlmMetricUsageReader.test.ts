@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import LlmMetricUsageReader, {
   LLM_METRIC_USAGE_MAX_ROWS,
+  LlmBudgetScopeMetricRow,
+  LlmBudgetScopesReadQuery,
   LlmMetricUsageReadQuery,
 } from "../../../../Server/Utils/Telemetry/LlmMetricUsageReader";
 import MetricService from "../../../../Server/Services/MetricService";
@@ -58,6 +60,11 @@ function query(
 
 function paramValues(statement: Statement): Array<unknown> {
   return Object.values(statement.query_params);
+}
+
+// A statement's text with its parameters' numbers left out: each statement numbers its own.
+function withoutParameterNumbers(sql: string): string {
+  return sql.replace(/\{p\d+:/g, "{p:");
 }
 
 describe("the statement", () => {
@@ -500,5 +507,197 @@ describe("read", () => {
     await expect(LlmMetricUsageReader.read(query())).rejects.toThrow(
       "Timeout exceeded",
     );
+  });
+});
+
+/*
+ * A project's GenAI metrics by metric, service, provider, model and token
+ * type: the rows every cost budget of the project folds its spend from
+ * (#12262). A budget keeps the rows of its scope, so each series must count
+ * as an unscoped read counts it, and a scope must be a whole series': the
+ * provider keys and the model are read off the attributes a series is told
+ * apart by.
+ */
+describe("a project's metrics by service, provider and model (#12262)", () => {
+  const scopes: LlmBudgetScopesReadQuery = {
+    projectId: PROJECT,
+    startTime: START,
+    endTime: END,
+  };
+  const statement: Statement =
+    LlmMetricUsageReader.buildBudgetScopesStatement(scopes);
+  const sql: string = statement.query;
+  const unscoped: Statement = LlmMetricUsageReader.buildStatement(query());
+
+  // What a read counts after its keys: each series' growth, from the points it reads.
+  function series(text: string): string {
+    return text.slice(
+      text.indexOf("arraySort(groupArrayIf("),
+      text.indexOf(" GROUP BY metric, serviceKey, "),
+    );
+  }
+
+  // Its parameters by value, the keys it groups by left out: they come first.
+  function seriesParameters(target: Statement): Array<unknown> {
+    const names: Array<string> = Array.from(
+      series(target.query).matchAll(/\{(p\d+):/g),
+      (match: RegExpMatchArray): string => {
+        return match[1] as string;
+      },
+    );
+
+    return names.map((name: string): unknown => {
+      return target.query_params[name];
+    });
+  }
+
+  test("adds up each series by metric, service, provider (both keys), model and token type", () => {
+    expect(sql).toContain(
+      "SELECT metric, serviceKey, systemKey, providerNameKey, modelKey, tokenType, sum(seriesIncrease) AS value FROM (SELECT name AS metric, toString(primaryEntityId) AS serviceKey, attributes['gen_ai.system'] AS systemKey, attributes['gen_ai.provider.name'] AS providerNameKey, coalesce(",
+    );
+    expect(sql).toContain(
+      " GROUP BY metric, serviceKey, systemKey, providerNameKey, modelKey, tokenType, aggregationTemporality, if(ifNull(aggregationTemporality, '') = 'Cumulative', cityHash64(mapKeys(attributes), mapValues(attributes)), 0), if(ifNull(aggregationTemporality, '') = 'Cumulative', ifNull(startTimeUnixNano, 0), 0)) GROUP BY metric, serviceKey, systemKey, providerNameKey, modelKey, tokenType ORDER BY ",
+    );
+  });
+
+  test("the model is the first model key a point carries, as a budget's model scope reads it", () => {
+    const modelScoped: Statement = LlmMetricUsageReader.buildStatement(
+      query({ llmModel: "gpt-4o" }),
+    );
+    const firstModelKey: (text: string) => string = (text: string): string => {
+      const at: number = text.indexOf(
+        "coalesce(",
+        text.indexOf(
+          text === sql ? "AS providerNameKey, " : "AND retentionDate",
+        ),
+      );
+
+      return text
+        .slice(at, text.indexOf(", '')", at) + 5)
+        .replace(/\{p\d+:String\}/g, "{p}");
+    };
+
+    expect(firstModelKey(sql)).toBe(firstModelKey(modelScoped.query));
+    for (const key of LlmMetricModelAttributeKeys) {
+      expect(paramValues(statement)).toContain(key);
+    }
+  });
+
+  test("each series counts as an unscoped read counts it, value for value", () => {
+    expect(series(sql)).toContain("AS seriesIncrease FROM MetricItemV3 WHERE ");
+    expect(withoutParameterNumbers(series(sql))).toBe(
+      withoutParameterNumbers(series(unscoped.query)),
+    );
+    expect(seriesParameters(statement)).toEqual(seriesParameters(unscoped));
+  });
+
+  test("narrows to no service, provider or model: every budget keeps its own rows", () => {
+    expect(sql).not.toContain("AND primaryEntityId = ");
+    expect(sql).not.toContain("AND primaryEntityId IN (");
+    expect(sql).not.toContain("AND (attributes['gen_ai.system'] IN (");
+    expect(sql).not.toMatch(/ AND coalesce\(/);
+  });
+
+  test("reads one row more than it returns, and a read cut short throws", () => {
+    expect(paramValues(statement)).toContain(LLM_METRIC_USAGE_MAX_ROWS + 1);
+    expect(sql).toContain("timeout_overflow_mode = 'throw'");
+  });
+
+  test("the rows: totals, every field read defensively", () => {
+    expect(
+      LlmMetricUsageReader.toBudgetScopeRows([
+        {
+          metric: "gen_ai.client.cost",
+          serviceKey: SERVICE_A.toString(),
+          systemKey: "az.ai.openai",
+          providerNameKey: "azure.ai.openai",
+          modelKey: "gpt-4o",
+          tokenType: "",
+          value: "1.5",
+        },
+        { metric: "claude_code.token.usage", systemKey: 3, value: null },
+      ]),
+    ).toEqual([
+      {
+        metric: "gen_ai.client.cost",
+        service: SERVICE_A.toString(),
+        group: "",
+        groupAttribute: "",
+        isTotal: true,
+        tokenType: "",
+        value: 1.5,
+        llmSystem: "az.ai.openai",
+        llmProviderName: "azure.ai.openai",
+        llmModel: "gpt-4o",
+      },
+      {
+        metric: "claude_code.token.usage",
+        service: "",
+        group: "",
+        groupAttribute: "",
+        isTotal: true,
+        tokenType: "",
+        value: 0,
+        llmSystem: "",
+        llmProviderName: "",
+        llmModel: "",
+      },
+    ]);
+  });
+
+  describe("readBudgetScopeRows", () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    function answerRows(count: number): void {
+      jest.spyOn(MetricService, "executeQuery").mockResolvedValue({
+        json: async () => {
+          return {
+            data: Array.from(
+              { length: count },
+              (_value: unknown, index: number): JSONObject => {
+                return {
+                  metric: "claude_code.cost.usage",
+                  serviceKey: SERVICE_A.toString(),
+                  modelKey: `model ${index}`,
+                  value: 1,
+                };
+              },
+            ),
+          };
+        },
+      } as never);
+    }
+
+    test("every row, when one read holds them", async () => {
+      answerRows(2);
+
+      const read: { rows: Array<LlmBudgetScopeMetricRow>; truncated: boolean } =
+        await LlmMetricUsageReader.readBudgetScopeRows(scopes);
+
+      expect(read.truncated).toBe(false);
+      expect(read.rows).toHaveLength(2);
+    });
+
+    test("more rows than one read returns: said, so each budget reads its own", async () => {
+      answerRows(LLM_METRIC_USAGE_MAX_ROWS + 1);
+
+      const read: { rows: Array<LlmBudgetScopeMetricRow>; truncated: boolean } =
+        await LlmMetricUsageReader.readBudgetScopeRows(scopes);
+
+      expect(read.truncated).toBe(true);
+      expect(read.rows).toHaveLength(LLM_METRIC_USAGE_MAX_ROWS);
+    });
+
+    test("a failed read throws", async () => {
+      jest
+        .spyOn(MetricService, "executeQuery")
+        .mockRejectedValue(new Error("metric timeout"));
+
+      await expect(
+        LlmMetricUsageReader.readBudgetScopeRows(scopes),
+      ).rejects.toThrow("metric timeout");
+    });
   });
 });

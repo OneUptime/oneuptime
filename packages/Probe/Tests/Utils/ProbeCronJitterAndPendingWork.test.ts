@@ -9,6 +9,7 @@ import ProbeCronJitter, {
 import ProbePendingWorkGate, {
   DEFAULT_PENDING_WORK_FALLBACK_INTERVAL_MS,
   INTERACTIVE_PENDING_WORK_FALLBACK_INTERVAL_MS,
+  PENDING_WORK_FALLBACK_TOLERANCE_MS,
   PENDING_WORK_HINT_STALE_AFTER_MS,
 } from "../../Utils/ProbePendingWorkGate";
 import {
@@ -151,6 +152,18 @@ describe("ProbePendingWorkGate (#11745)", () => {
       }),
     ).toBe(true);
 
+    // And the tick after it ends polls once more (#12300), then gating resumes.
+    expect(
+      ProbePendingWorkGate.shouldPoll(ProbePendingWorkFeature.VMware, {
+        nowMs: t0 + 70_000,
+      }),
+    ).toBe(true);
+    expect(
+      ProbePendingWorkGate.shouldPoll(ProbePendingWorkFeature.VMware, {
+        nowMs: t0 + 80_000,
+      }),
+    ).toBe(false);
+
     // Refresh hints before 3m staleness cutoff and check 5m fallback boundary.
     ProbePendingWorkGate.updateFromAliveResponse(
       {
@@ -160,12 +173,19 @@ describe("ProbePendingWorkGate (#11745)", () => {
     );
     expect(
       ProbePendingWorkGate.shouldPoll(ProbePendingWorkFeature.VMware, {
-        nowMs: t0 + DEFAULT_PENDING_WORK_FALLBACK_INTERVAL_MS - 1,
+        nowMs:
+          t0 +
+          DEFAULT_PENDING_WORK_FALLBACK_INTERVAL_MS -
+          PENDING_WORK_FALLBACK_TOLERANCE_MS -
+          1,
       }),
     ).toBe(false);
     expect(
       ProbePendingWorkGate.shouldPoll(ProbePendingWorkFeature.VMware, {
-        nowMs: t0 + DEFAULT_PENDING_WORK_FALLBACK_INTERVAL_MS,
+        nowMs:
+          t0 +
+          DEFAULT_PENDING_WORK_FALLBACK_INTERVAL_MS -
+          PENDING_WORK_FALLBACK_TOLERANCE_MS,
       }),
     ).toBe(true);
 
@@ -181,12 +201,19 @@ describe("ProbePendingWorkGate (#11745)", () => {
     ProbePendingWorkGate.markPolled(ProbePendingWorkFeature.MonitorTests, t0);
     expect(
       ProbePendingWorkGate.shouldPoll(ProbePendingWorkFeature.MonitorTests, {
-        nowMs: t0 + INTERACTIVE_PENDING_WORK_FALLBACK_INTERVAL_MS - 1,
+        nowMs:
+          t0 +
+          INTERACTIVE_PENDING_WORK_FALLBACK_INTERVAL_MS -
+          PENDING_WORK_FALLBACK_TOLERANCE_MS -
+          1,
       }),
     ).toBe(false);
     expect(
       ProbePendingWorkGate.shouldPoll(ProbePendingWorkFeature.MonitorTests, {
-        nowMs: t0 + INTERACTIVE_PENDING_WORK_FALLBACK_INTERVAL_MS,
+        nowMs:
+          t0 +
+          INTERACTIVE_PENDING_WORK_FALLBACK_INTERVAL_MS -
+          PENDING_WORK_FALLBACK_TOLERANCE_MS,
       }),
     ).toBe(true);
   });

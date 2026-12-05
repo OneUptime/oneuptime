@@ -50,11 +50,14 @@ import Queue, { QueueName } from "Common/Server/Infrastructure/Queue";
 import BillingService from "Common/Server/Services/BillingService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import BillingProvider from "Common/Server/Types/Billing/BillingProvider";
+import { ACTIVE_MONITOR_USAGE_REPORT_JOB } from "Common/Server/Utils/Billing/ActiveMonitorUsageReportJob";
+import { TEAM_MEMBER_SEAT_SYNC_JOB } from "Common/Server/Utils/Billing/TeamMemberSeatSyncJob";
 import Errors from "Common/Server/Utils/Errors";
 import logger from "Common/Server/Utils/Logger";
 import {
   EVERY_DAY,
   EVERY_FIFTEEN_MINUTE,
+  EVERY_HOUR,
   EVERY_WEEK,
 } from "Common/Utils/CronTime";
 import { setTestBillingEnabled } from "Common/Tests/Server/Enterprise/TestBillingFlag";
@@ -293,7 +296,11 @@ describe("the billing jobs", () => {
     await registerBillingWorkerJobs();
     await BillingArea.registerWorkerJobs?.();
 
-    for (const jobName of BILLING_JOB_NAMES) {
+    for (const jobName of [
+      ...BILLING_JOB_NAMES,
+      TEAM_MEMBER_SEAT_SYNC_JOB,
+      ACTIVE_MONITOR_USAGE_REPORT_JOB,
+    ]) {
       expect({
         jobName,
         registered: JobDictionary.has(jobName),
@@ -309,8 +316,13 @@ describe("the billing jobs", () => {
 
     // config.example.env is not a development environment.
     const schedules: Record<string, string> = {
-      "MeteredPlan:ReportTelemetryMeteredPlan": EVERY_DAY,
-      "PaymentProvider:CheckSubscriptionStatus": EVERY_DAY,
+      // Hourly: each run carries the day's pass over every project on (#12340).
+      "MeteredPlan:ReportTelemetryMeteredPlan": EVERY_HOUR,
+      /*
+       * Hourly too: each run carries the day's reconciliation of every
+       * subscription's status on (#12352).
+       */
+      "PaymentProvider:CheckSubscriptionStatus": EVERY_HOUR,
       "PaymentProvider:PopulatePlanNameInProject": EVERY_WEEK,
       "PaymentProvider:UpdateTeamMembersIfNull": EVERY_FIFTEEN_MINUTE,
       "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue":
@@ -336,6 +348,22 @@ describe("the billing jobs", () => {
     }
   });
 
+  test("with billing on the seat sync a membership change queues is registered too, and never scheduled (#12354)", () => {
+    expect(JobDictionary.has(TEAM_MEMBER_SEAT_SYNC_JOB)).toBe(true);
+    expect(schedulingCallsOf(TEAM_MEMBER_SEAT_SYNC_JOB)).toEqual([]);
+    expect(BILLING_JOB_NAMES).not.toContain(TEAM_MEMBER_SEAT_SYNC_JOB);
+    expect(ENTERPRISE_OWNED_JOB_NAMES).not.toContain(TEAM_MEMBER_SEAT_SYNC_JOB);
+  });
+
+  test("with billing on the usage report a monitor create or delete queues is registered too, and never scheduled (#12372)", () => {
+    expect(JobDictionary.has(ACTIVE_MONITOR_USAGE_REPORT_JOB)).toBe(true);
+    expect(schedulingCallsOf(ACTIVE_MONITOR_USAGE_REPORT_JOB)).toEqual([]);
+    expect(BILLING_JOB_NAMES).not.toContain(ACTIVE_MONITOR_USAGE_REPORT_JOB);
+    expect(ENTERPRISE_OWNED_JOB_NAMES).not.toContain(
+      ACTIVE_MONITOR_USAGE_REPORT_JOB,
+    );
+  });
+
   test("asking again schedules nothing twice", async () => {
     setTestBillingEnabled(true);
 
@@ -353,6 +381,11 @@ describe("the billing jobs", () => {
       .mockResolvedValue([] as never) as unknown as {
       mock: { calls: Array<unknown> };
     };
+    const findBy: { mock: { calls: Array<unknown> } } = jest
+      .spyOn(ProjectService, "findBy")
+      .mockResolvedValue([] as never) as unknown as {
+      mock: { calls: Array<unknown> };
+    };
 
     for (const jobName of BILLING_JOB_NAMES) {
       await expect(
@@ -361,5 +394,6 @@ describe("the billing jobs", () => {
     }
 
     expect(findAllBy.mock.calls).toEqual([]);
+    expect(findBy.mock.calls).toEqual([]);
   });
 });

@@ -185,6 +185,22 @@ export interface TableColumnMetadata {
    * next...At) that declares nothing.
    */
   serverOwned?: ServerOwned;
+  /*
+   * OneUptime rewrites the column's value as the record runs, all day, with
+   * nobody changing the record: when a check or a heartbeat last came, the
+   * latest request an Incoming Request monitor received, a count or a
+   * status an agent reports, when a poll runs next. Only for a column no
+   * write sets (no create or update permission, or ServerOwned.Always).
+   *
+   * The OpenAPI spec says so (x-oneuptime-volatile: ModelSchema), and the
+   * Terraform and OpenTofu provider leaves the column out of its resources,
+   * so a plan or a drift check never reports OneUptime's own activity as a
+   * change to the configuration (#12470); its data sources read it still.
+   * Tests/Types/Database/VolatileColumns holds each declaration to its
+   * column's permissions, and catches a new column named like a heartbeat
+   * (last...At, next...At, ...LastSeenAt) that declares nothing.
+   */
+  volatile?: boolean;
 }
 
 /*

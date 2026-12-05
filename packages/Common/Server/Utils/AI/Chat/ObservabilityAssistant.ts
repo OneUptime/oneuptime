@@ -187,6 +187,14 @@ export interface ObservabilityAssistantRequest {
    */
   getStopReason?: (() => string | null) | undefined;
   /*
+   * Asked before every model call but one that finishes a cut-off answer:
+   * text it returns is handed to the model with that call, after what it
+   * was handed last. An alert investigation says which alerts of other
+   * series joined it while it worked (CoveredSeriesBriefing, #12573).
+   * Null: nothing new. A handler that throws is logged and the loop goes on.
+   */
+  getNewContext?: (() => Promise<string | null>) | undefined;
+  /*
    * Run-scoped tools offered to the model IN ADDITION to the read-only
    * toolbox. The registered toolbox stays authoritative for its own names —
    * an extra tool can never shadow a registered one.
@@ -623,6 +631,34 @@ export default class ObservabilityAssistant {
         if (capReason) {
           stopReason = capReason;
           break;
+        }
+      }
+
+      /*
+       * What the run learned since the model's last call: in the user
+       * message the call ends with (the question, or a wrap-up instruction
+       * just added), else in a message of its own after the tool results.
+       */
+      if (!isContinuingAnswer && request.getNewContext) {
+        let newContext: string | null = null;
+
+        try {
+          newContext = await request.getNewContext();
+        } catch (err) {
+          logger.error(
+            `ObservabilityAssistant: reading what is new for the model failed: ${err}`,
+          );
+        }
+
+        if (newContext && newContext.trim()) {
+          const lastMessage: LLMMessage | undefined =
+            messages[messages.length - 1];
+
+          if (lastMessage?.role === "user") {
+            lastMessage.content = `${lastMessage.content}\n\n${newContext}`;
+          } else {
+            messages.push({ role: "user", content: newContext });
+          }
         }
       }
 

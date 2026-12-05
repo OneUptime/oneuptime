@@ -1,7 +1,13 @@
 import { AppVersion, QueueDashboardSecret } from "../EnvironmentConfig";
 import Dictionary from "../../Types/Dictionary";
 import { JSONObject } from "../../Types/JSON";
-import { Queue as BullQueue, Job, JobsOptions, RepeatableJob } from "bullmq";
+import {
+  Queue as BullQueue,
+  Job,
+  JobsOptions,
+  KeepJobs,
+  RepeatableJob,
+} from "bullmq";
 import { ExpressAdapter } from "@bull-board/express";
 import { createBullBoard } from "@bull-board/api";
 import { BullMQAdapter } from "@bull-board/api/bullMQAdapter";
@@ -66,6 +72,23 @@ export enum QueueName {
    * lost here is sent again by the queue's poller.
    */
   AIInvestigation = "AIInvestigation",
+  /*
+   * What a new incident or alert sets off after its first steps: its
+   * channels, "Created", SLA, reminders, AI and remediation
+   * (RecordCreatedFollowUp, #12323). One job per record, queued as it is
+   * created, which also takes over the record's first steps - its pages
+   * among them - when the server that made it stops before they are done.
+   * On its own queue and concurrency, so a storm's chat traffic is bounded
+   * per worker and never holds up another queue's jobs.
+   */
+  RecordCreatedFollowUp = "RecordCreatedFollowUp",
+  /*
+   * Audit log entries (AuditLogWriteQueue, #12230): each job carries the
+   * entries an audited change recorded, for a worker to store, so the change
+   * no longer waits for ClickHouse to write them. Data-carrying, and the only
+   * copy of its entries until a worker has stored them.
+   */
+  AuditLogWrite = "AuditLogWrite",
 }
 
 export type QueueJob = Job;
@@ -81,6 +104,15 @@ export type QueueStats = {
   total: number;
 };
 
+/*
+ * The most jobs one addBulk sends (#12156). BullMQ writes a bulk add's
+ * jobs to Valkey as one pipeline, on the connection every queue of the
+ * process shares, and holds each job until every reply is back: a fan-out
+ * over tens of thousands of projects goes a thousand at a time, so no other
+ * queue's call waits behind all of it.
+ */
+export const MAX_JOBS_PER_BULK_ADD: number = 1000;
+
 export interface QueueBulkJobInput {
   jobId: string;
   jobName: string;
@@ -94,6 +126,13 @@ export interface QueueBulkJobInput {
     deduplication?:
       | { id: string; keepLastIfActive?: boolean | undefined }
       | undefined;
+    /*
+     * Put at the head of the queue, to run before the jobs already waiting:
+     * for a job queued by one that waited its turn in the queue already (the
+     * owner notification jobs' dispatcher, #12153), which would otherwise
+     * wait a second time.
+     */
+    lifo?: boolean | undefined;
   };
 }
 
@@ -139,6 +178,27 @@ export default class Queue {
     isStillWanted: (jobName: string, cronPattern?: string) => Promise<boolean>,
   ): void {
     this.reconnectGuards[queueName] = isStillWanted;
+  }
+
+  /*
+   * A queue whose schedules belong to persisted state, not to the process
+   * that registered them, puts them back itself when Valkey comes back: the
+   * Workflow queue's owner reads them from the Workflow rows, in one process
+   * (WorkflowScheduleReconciler). Its handler runs on every reconnect in
+   * place of the registry below, which no process keeps for such a queue:
+   * with every process replaying what it registered, a Valkey restart re-added
+   * every schedule once per process.
+   */
+  private static reconnectHandlers: Dictionary<() => Promise<void>> = {};
+
+  public static setReconnectHandler(
+    queueName: QueueName,
+    handler: () => Promise<void>,
+  ): void {
+    this.reconnectHandlers[queueName] = handler;
+
+    // Whatever this process registered before is put back by the handler too.
+    delete this.repeatableJobs[queueName];
   }
 
   // A removed repeatable must also leave the reconnect registry.
@@ -387,7 +447,10 @@ export default class Queue {
    * nothing), or null and how many schedules were removed.
    *
    * Call it only for a name this process has no job for: a worker that can
-   * run the job keeps its schedule whoever claims it.
+   * run the job keeps its schedule whoever claims it. Or for a job this
+   * process runs only when a dispatcher queues it, with no schedule of its
+   * own (the Workers' JobDictionary.isDispatched): no process of this
+   * release schedules it, so the schedule is an earlier release's.
    */
   @CaptureSpan()
   public static async retireUnclaimedSchedule(
@@ -438,6 +501,23 @@ export default class Queue {
     for (const queueName of queueNames) {
       const queue: BullQueue | undefined = this.queueDict[queueName];
       if (!queue) {
+        continue;
+      }
+
+      const reconnectHandler: (() => Promise<void>) | undefined =
+        Queue.reconnectHandlers[queueName];
+
+      if (reconnectHandler) {
+        // Its owner puts its schedules back (setReconnectHandler).
+        try {
+          await reconnectHandler();
+        } catch (err: unknown) {
+          logger.error(
+            `Could not put the schedules of queue ${queueName} back after Valkey reconnected`,
+          );
+          logger.error(err);
+        }
+
         continue;
       }
 
@@ -531,17 +611,73 @@ export default class Queue {
     });
   }
 
+  /*
+   * How many finished jobs a queue keeps in Valkey, and for how long. BullMQ
+   * applies it as each job finishes, to the queue's whole completed or
+   * failed set.
+   *
+   *   - High-volume telemetry queues keep 50 of each.
+   *   - The Workflow queue keeps 100 completed runs for an hour, and 100
+   *     failed ones for a day (#12155). A run's job carries what its trigger
+   *     started with (a webhook's body, a record, an email), and its
+   *     WorkflowLog row is the record people read. 500 finished runs kept
+   *     with no age limit were up to 500 such payloads, in a Valkey that
+   *     refuses every write once it is full. A day of failures is what the
+   *     startup sweep keeps of every queue's
+   *     (FAILED_JOB_STARTUP_CLEANUP_GRACE_MS).
+   *   - The audit log's queue (AuditLogWrite, #12230) keeps no completed job:
+   *     its entries are in ClickHouse, and a copy of who changed what has no
+   *     business staying in Valkey. It keeps 10,000 failed jobs: one that
+   *     failed every try (AuditLogWriteQueue.JOB_ATTEMPTS, about a day)
+   *     holds entries ClickHouse never stored, and can be retried from the
+   *     queue dashboard.
+   *   - Every other queue keeps 500 completed and 100 failed.
+   *
+   * Read when the queue is made, so a test that renames a queue gets that
+   * queue's retention.
+   */
+  public static getFinishedJobRetention(queueName: QueueName): {
+    removeOnComplete: KeepJobs;
+    removeOnFail: KeepJobs;
+  } {
+    if (
+      queueName === QueueName.Telemetry ||
+      queueName === QueueName.MonitorIngest ||
+      queueName === QueueName.TelemetryMonitorEvaluation ||
+      queueName === QueueName.SessionReplay
+    ) {
+      return {
+        removeOnComplete: { count: 50 },
+        removeOnFail: { count: 50 },
+      };
+    }
+
+    if (queueName === QueueName.Workflow) {
+      return {
+        removeOnComplete: { age: 60 * 60, count: 100 },
+        removeOnFail: { age: 24 * 60 * 60, count: 100 },
+      };
+    }
+
+    if (queueName === QueueName.AuditLogWrite) {
+      return {
+        removeOnComplete: { count: 0 },
+        removeOnFail: { count: 10_000 },
+      };
+    }
+
+    return {
+      removeOnComplete: { count: 500 },
+      removeOnFail: { count: 100 },
+    };
+  }
+
   public static getQueue(queueName: QueueName): BullQueue {
     // check if the queue is already created
     if (this.queueDict[queueName]) {
       return this.queueDict[queueName] as BullQueue;
     }
 
-    const isHighVolumeTelemetryQueue: boolean =
-      queueName === QueueName.Telemetry ||
-      queueName === QueueName.MonitorIngest ||
-      queueName === QueueName.TelemetryMonitorEvaluation ||
-      queueName === QueueName.SessionReplay;
     const connection: ReturnType<typeof Redis.getBullMQConnection> =
       typeof Redis.getBullMQConnection === "function"
         ? Redis.getBullMQConnection()
@@ -552,9 +688,7 @@ export default class Queue {
       skipVersionCheck: true,
       // Keep BullMQ data under control to avoid Redis bloat
       defaultJobOptions: {
-        // High-volume Telemetry jobs retain fewer terminal hashes to save Valkey RAM
-        removeOnComplete: { count: isHighVolumeTelemetryQueue ? 50 : 500 },
-        removeOnFail: { count: isHighVolumeTelemetryQueue ? 50 : 100 },
+        ...this.getFinishedJobRetention(queueName),
       },
       /*
        * Cap the event stream tightly — no QueueEvents consumers listen to these
@@ -872,6 +1006,7 @@ export default class Queue {
       deduplication?:
         | { id: string; keepLastIfActive?: boolean | undefined }
         | undefined;
+      lifo?: boolean | undefined;
     },
   ): JobsOptions {
     const optionsObject: JobsOptions = {
@@ -915,6 +1050,10 @@ export default class Queue {
       };
     }
 
+    if (options?.lifo) {
+      optionsObject.lifo = true;
+    }
+
     return optionsObject;
   }
 
@@ -955,9 +1094,25 @@ export default class Queue {
        * the telemetry enqueue path which suffixes ids with a unix-nano
        * timestamp. Also what a caller wants when adding an id that is
        * still stored should do nothing: BullMQ then keeps the job it has
-       * (AIInvestigationQueue sends a queued run again this way).
+       * (AIInvestigationQueue sends a queued run again this way). A job
+       * with `deduplication` skips it unless it asks for replaceExisting.
        */
       skipExistenceCheck?: boolean | undefined;
+      /**
+       * Remove a stored job with this id - done, failed or waiting -
+       * before adding, even with `deduplication` set: for a caller that
+       * adds an id again that may still be stored, and whose work must
+       * then run again ("Read now" in the minute of a scheduled read).
+       * Without it a deduplicated job is added in one round trip, with no
+       * look for a stored job first (#12156): its deduplication id keeps
+       * a second job from waiting already, and its id is nearly always a
+       * fresh one, which nothing is stored under. An id that is still
+       * stored is left to BullMQ, which keeps its job and adds nothing.
+       * A job without `deduplication` replaces a stored one anyway, as
+       * before. skipExistenceCheck wins over it.
+       * QueueReplaceExistingGuard lists every caller that asks for it.
+       */
+      replaceExisting?: boolean | undefined;
       /**
        * BullMQ priority: 0 (the default) is the highest, and a worker
        * takes no job with a higher number while one with a lower number
@@ -985,8 +1140,29 @@ export default class Queue {
       deduplication?:
         | { id: string; keepLastIfActive?: boolean | undefined }
         | undefined;
+      /**
+       * Add the job only if no process added it under `key` within the last
+       * `ms` (#12151), for a job queued once (not with scheduleAt). The
+       * first process to ask adds it, after a SET NX PX of the key in the
+       * queue's Valkey; the others add nothing and get the job's id and
+       * name back. An add that fails lets the key go, so the next process
+       * to ask adds the job. RunCron's run at startup uses it, so the pods of
+       * a rollout queue a job's startup run once, not once each.
+       */
+      onceWithin?: { key: string; ms: number } | undefined;
     },
   ): Promise<Job> {
+    if (options?.onceWithin) {
+      return await this.addJobOnceWithin(
+        queueName,
+        jobId,
+        jobName,
+        data,
+        options.onceWithin,
+        { ...options, onceWithin: undefined },
+      );
+    }
+
     const sanitizedJobId: string = this.sanitizeJobId(jobId.toString());
     const optionsObject: JobsOptions = this.buildJobOptions(
       queueName,
@@ -1051,7 +1227,13 @@ export default class Queue {
       }
     }
 
-    if (!options?.skipExistenceCheck && !options?.scheduleAt) {
+    // A deduplicated job looks for none, unless it asks to replace it (#12156).
+    const replacesAStoredJob: boolean =
+      !options?.skipExistenceCheck &&
+      !options?.scheduleAt &&
+      (Boolean(options?.replaceExisting) || !options?.deduplication?.id);
+
+    if (replacesAStoredJob) {
       const job: Job | undefined = await queue.getJob(sanitizedJobId);
 
       if (job) {
@@ -1064,8 +1246,11 @@ export default class Queue {
       await queue.removeRepeatableByKey(options?.repeatableKey);
     }
 
-    // Store repeatable jobs for re-adding on reconnect
-    if (options && options.scheduleAt) {
+    /*
+     * Store repeatable jobs for re-adding on reconnect, unless the queue's
+     * owner puts its schedules back itself (setReconnectHandler).
+     */
+    if (options && options.scheduleAt && !this.reconnectHandlers[queueName]) {
       if (!this.repeatableJobs[queueName]) {
         this.repeatableJobs[queueName] = {};
       }
@@ -1107,9 +1292,115 @@ export default class Queue {
   }
 
   /*
+   * addJob's onceWithin: `queue:once:<queue>:<key>`, set if absent for the
+   * window, decides which process adds the job. The value names the release
+   * of the process that set it, as a schedule claim does.
+   */
+  private static async addJobOnceWithin(
+    queueName: QueueName,
+    jobId: string,
+    jobName: string,
+    data: JSONObject,
+    onceWithin: { key: string; ms: number },
+    addOptions: Parameters<(typeof Queue)["addJob"]>[4],
+  ): Promise<Job> {
+    const onceKey: string = `queue:once:${queueName}:${onceWithin.key}`;
+    const client: Awaited<BullQueue["client"]> =
+      await this.getQueue(queueName).client;
+
+    const setResult: string | null = await client.set(
+      onceKey,
+      AppVersion,
+      "PX",
+      Math.max(1, Math.round(onceWithin.ms)),
+      "NX",
+    );
+
+    if (setResult !== "OK") {
+      this.recordQueueEnqueueMetric(queueName, "deduplicated");
+      return {
+        id: this.sanitizeJobId(jobId.toString()),
+        name: jobName,
+        data,
+      } as unknown as Job;
+    }
+
+    try {
+      return await this.addJob(queueName, jobId, jobName, data, addOptions);
+    } catch (err) {
+      await client.del(onceKey).catch((delError: unknown) => {
+        logger.error(delError);
+      });
+      throw err;
+    }
+  }
+
+  /*
+   * Puts one schedule in place without reading the queue's whole repeat set
+   * first, as addJob does for every schedule it adds: for an owner that read
+   * the set once for all of its schedules (WorkflowScheduleReconciler) and so
+   * knows which entries this one replaces. Each of `replaceKeys` - repeat
+   * keys as getRepeatableJobs gives them - is removed first, with its pending
+   * next run; then the schedule is added, keyed by its name, id and pattern,
+   * as addJob keys it.
+   *
+   * Kept in no registry for reconnects: only a queue whose owner puts its
+   * schedules back itself (setReconnectHandler) uses this.
+   */
+  @CaptureSpan()
+  public static async putSchedule(
+    queueName: QueueName,
+    schedule: {
+      jobId: string;
+      jobName: string;
+      data: JSONObject;
+      scheduleAt: string;
+      replaceKeys?: Array<string> | undefined;
+    },
+  ): Promise<Job> {
+    const sanitizedJobId: string = this.sanitizeJobId(
+      schedule.jobId.toString(),
+    );
+
+    const optionsObject: JobsOptions = this.buildJobOptions(
+      queueName,
+      sanitizedJobId,
+    );
+
+    optionsObject.repeat = {
+      pattern: schedule.scheduleAt,
+      // As addJob: one schedule per id, whichever process adds it.
+      jobId: sanitizedJobId,
+    };
+
+    const queue: BullQueue = this.getQueue(queueName);
+
+    for (const key of new Set<string>(schedule.replaceKeys || [])) {
+      // Raw, never sanitized: see removeJob.
+      await queue.removeRepeatableByKey(key);
+    }
+
+    try {
+      const jobAdded: Job = await queue.add(
+        schedule.jobName,
+        schedule.data,
+        optionsObject,
+      );
+      this.recordQueueEnqueueMetric(queueName, "enqueued");
+      return jobAdded;
+    } catch (err) {
+      this.recordQueueEnqueueMetric(queueName, "error");
+      throw err;
+    }
+  }
+
+  /*
    * Enqueues a batch of one-off jobs in a single BullMQ Redis pipeline
    * (queue.addBulk), preserving deduplication and trace context propagation
-   * while reducing N Redis round trips to one (#11922).
+   * while reducing N Redis round trips to one (#11922): one for each
+   * MAX_JOBS_PER_BULK_ADD jobs, one after another (#12156). Like a
+   * deduplicated addJob, it never looks for a stored job with a job's id:
+   * BullMQ keeps a job that is still stored, and adds nothing for it.
    */
   @CaptureSpan()
   public static async addJobs(
@@ -1141,14 +1432,31 @@ export default class Queue {
       };
     });
 
-    try {
-      const addedJobs: Array<Job> = await queue.addBulk(bulkEntries);
-      this.recordQueueEnqueueMetric(queueName, "enqueued", addedJobs.length);
-      return addedJobs;
-    } catch (err) {
-      this.recordQueueEnqueueMetric(queueName, "error", jobs.length);
-      throw err;
+    const addedJobs: Array<Job> = [];
+
+    for (
+      let start: number = 0;
+      start < bulkEntries.length;
+      start += MAX_JOBS_PER_BULK_ADD
+    ) {
+      try {
+        const added: Array<Job> = await queue.addBulk(
+          bulkEntries.slice(start, start + MAX_JOBS_PER_BULK_ADD),
+        );
+        this.recordQueueEnqueueMetric(queueName, "enqueued", added.length);
+        addedJobs.push(...added);
+      } catch (err) {
+        // Counted as not queued: this pipeline's jobs, and every one after it.
+        this.recordQueueEnqueueMetric(
+          queueName,
+          "error",
+          bulkEntries.length - start,
+        );
+        throw err;
+      }
     }
+
+    return addedJobs;
   }
 
   private static recordQueueEnqueueMetric(

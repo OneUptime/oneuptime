@@ -139,7 +139,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

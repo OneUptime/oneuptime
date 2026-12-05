@@ -390,18 +390,36 @@ describe("Upgrading: the notes for each version", () => {
 describe("Upgrading from 12 → 13: the cache rename, held to the code", () => {
   const page: string = englishPage();
 
-  it("runs valkey/valkey:9.1-alpine on both deployment paths, holding nothing on disk", () => {
+  /*
+   * The new cache starts empty whatever it is set to keep on disk now
+   * (VALKEY_APPEND_ONLY on Compose, valkey.master.persistence and
+   * valkey.queue on Helm, since #12628): nothing of 12's cache is carried
+   * over, because the new one is another container with storage of its own.
+   * On Compose that is the valkey service, whose only volume is the valkey
+   * volume, with redis left as a network alias of it; on Helm the
+   * <release>-valkey StatefulSet, whose volume claims are its own.
+   */
+  it("runs valkey/valkey:9.1-alpine on both deployment paths, in a new container that starts empty", () => {
     expect(page).toContain(
       "| Engine | `redis:7.0.12` | `valkey/valkey:9.1-alpine` |",
     );
     expect(page).toContain(
-      'It holds nothing on disk (`appendonly no`, `save ""`), so it comes back cold',
+      "because the container is replaced, and it comes back empty: nothing the old one held is carried over.",
     );
+    expect(page).not.toContain("It holds nothing on disk");
 
     const compose: string = source("docker-compose.base.yml");
+    const services: Record<string, unknown> = objectAt(
+      yamlOf("docker-compose.base.yml"),
+      "services",
+    );
 
     expect(compose).toContain("image: valkey/valkey:9.1-alpine");
-    expect(compose.replace(/\s+/g, " ")).toContain('--save "" --appendonly no');
+    expect(services["redis"]).toBeUndefined();
+    expect(objectAt(services, "valkey")["volumes"]).toEqual(["valkey:/data"]);
+    expect(
+      objectAt(services, "valkey", "networks", "oneuptime")["aliases"],
+    ).toContain("redis");
 
     const valkey: Record<string, unknown> = objectAt(
       yamlOf(`${CHART}/values.yaml`),
@@ -413,20 +431,19 @@ describe("Upgrading from 12 → 13: the cache rename, held to the code", () => {
       "valkey/valkey:9.1-alpine",
     );
 
-    /*
-     * The chart writes these lines itself, from valkey.master.persistence
-     * (#11421): with persistence off, the default, no append-only file, and
-     * no RDB snapshots either way.
-     */
-    const [withoutPersistence, afterPersistence] = (
-      source(`${CHART}/templates/valkey-configmap.yaml`)
-        .split("{{- if (($valkey.master).persistence).enabled }}")[1]
-        ?.split("{{- else }}")[1] || ""
-    ).split("{{- end }}");
+    const statefulSet: string = source(
+      `${CHART}/templates/valkey-statefulset.yaml`,
+    );
 
-    expect(objectAt(valkey, "master", "persistence")["enabled"]).toBe(false);
-    expect(withoutPersistence).toMatch(/^\s*appendonly no$/m);
-    expect(afterPersistence).toMatch(/^\s*save ""$/m);
+    expect(statefulSet).toContain(
+      "kind: StatefulSet\nmetadata:\n  name: {{ $.ValkeyBase }}\n",
+    );
+    expect(statefulSet).toContain(
+      '"ValkeyBase" (printf "%s-valkey" .Release.Name)',
+    );
+    expect(statefulSet).toContain(
+      "  volumeClaimTemplates:\n  - metadata:\n      name: data\n",
+    );
   });
 
   it("names the ten settings the update merge knows as renames, and keeps your old values where they are", () => {

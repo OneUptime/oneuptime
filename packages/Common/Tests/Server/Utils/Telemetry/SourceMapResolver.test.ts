@@ -1,4 +1,5 @@
 import SourceMapResolver, {
+  ParsedBundle,
   SourceMapBundle,
 } from "../../../../Server/Utils/Telemetry/SourceMapResolver";
 import StackTraceParser, {
@@ -402,6 +403,88 @@ describe("SourceMapResolver.resolveFrames", () => {
     expect(frames[500]!.resolved).toBe(false);
     expect(frames[501]!.resolved).toBe(false);
     expect(frames[501]!.fileName).toBe("main.abc123.js");
+  });
+});
+
+/*
+ * #12288: resolveFramesForService resolves a frame through the one map
+ * picked for it, read and parsed once and kept (SourceMapCache). These are
+ * the pieces it does that with, and resolveFrames is made of.
+ */
+describe("SourceMapResolver, one map at a time (#12288)", () => {
+  test("pickBundle: the map sharing the most trailing segments with the frame's file, the first of equals", () => {
+    const frame: MinifiedStackFrame = makeFrame(
+      "https://cdn.example.com/v2/assets/main.abc123.js",
+      1,
+      46,
+    );
+    const first: { bundlePath: string } = {
+      bundlePath: "other/main.abc123.js",
+    };
+    const second: { bundlePath: string } = {
+      bundlePath: "elsewhere/main.abc123.js",
+    };
+    const best: { bundlePath: string } = {
+      bundlePath: "assets/main.abc123.js",
+    };
+
+    expect(SourceMapResolver.pickBundle(frame, [first, best, second])).toBe(
+      best,
+    );
+    expect(SourceMapResolver.pickBundle(frame, [first, second])).toBe(first);
+    expect(SourceMapResolver.pickBundle(frame, [second, first])).toBe(second);
+    expect(
+      SourceMapResolver.pickBundle(frame, [{ bundlePath: "vendor.js" }]),
+    ).toBe(null);
+  });
+
+  test("canResolve: a frame naming its file and a line from 1", () => {
+    expect(SourceMapResolver.canResolve(makeFrame("main.abc123.js", 1))).toBe(
+      true,
+    );
+    expect(SourceMapResolver.canResolve(makeFrame("", 1))).toBe(false);
+    expect(SourceMapResolver.canResolve(makeFrame("main.abc123.js", 0))).toBe(
+      false,
+    );
+    expect(
+      SourceMapResolver.canResolve(makeFrame("main.abc123.js", Number.NaN)),
+    ).toBe(false);
+  });
+
+  test("resolveFrameIn resolves a frame as resolveFrames does, and leaves it as it came without a map", () => {
+    const frame: MinifiedStackFrame = makeFrame("main.abc123.js", 1, 46);
+    const parsed: ParsedBundle | null =
+      SourceMapResolver.parseBundle(FIXTURE_BUNDLE);
+
+    expect(SourceMapResolver.resolveFrameIn(frame, parsed)).toEqual(
+      SourceMapResolver.resolveFrames([frame], [FIXTURE_BUNDLE])[0],
+    );
+    expect(SourceMapResolver.resolveFrameIn(frame, null)).toEqual({
+      ...frame,
+      resolved: false,
+    });
+    expect(
+      SourceMapResolver.resolveFrameIn(makeFrame("main.abc123.js", 0), parsed)
+        .resolved,
+    ).toBe(false);
+  });
+
+  test("parseBundle: a malformed map is none", () => {
+    expect(
+      SourceMapResolver.parseBundle({
+        bundlePath: "main.abc123.js",
+        content: "{not json",
+      }),
+    ).toBe(null);
+  });
+
+  test("heapBytesOf: the map's text, and 96 bytes for each decoded segment", () => {
+    const parsed: ParsedBundle = SourceMapResolver.parseBundle(FIXTURE_BUNDLE)!;
+
+    // The fixture's mappings are four segments on its one line.
+    expect(SourceMapResolver.heapBytesOf(parsed, FIXTURE_MAP.length)).toBe(
+      FIXTURE_MAP.length + 4 * 96,
+    );
   });
 });
 

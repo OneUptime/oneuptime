@@ -12,12 +12,16 @@ import MarketplaceSubscriptionStatus from "Common/Types/Marketplace/MarketplaceS
 import MarketplaceUsageReportStatus from "Common/Types/Marketplace/MarketplaceUsageReportStatus";
 import ObjectID from "Common/Types/ObjectID";
 import Semaphore from "Common/Server/Infrastructure/Semaphore";
-import MarketplaceChargeService from "Common/Server/Services/MarketplaceChargeService";
+import MarketplaceChargeService, {
+  ClaimedMarketplaceCharge,
+} from "Common/Server/Services/MarketplaceChargeService";
 import MarketplaceSubscriptionService from "Common/Server/Services/MarketplaceSubscriptionService";
 import MarketplaceUsageReportService from "Common/Server/Services/MarketplaceUsageReportService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import TeamMemberService from "Common/Server/Services/TeamMemberService";
-import TelemetryUsageBillingService from "Common/Server/Services/TelemetryUsageBillingService";
+import TelemetryUsageBillingService, {
+  ClaimedUsageBilling,
+} from "Common/Server/Services/TelemetryUsageBillingService";
 import MarketplaceAdapter, {
   MarketplaceUsageHour,
   MarketplaceUsageRecord,
@@ -29,6 +33,7 @@ import MarketplaceUsageReporter from "../../../Server/CloudMarketplace/Marketpla
 import logger from "Common/Server/Utils/Logger";
 import { SeededRandom, seededRandom } from "Common/Tests/Helpers/SeededRandom";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
+import { EntityManager } from "Common/Server/Services/DatabaseService";
 
 /*
  * A marketplace bills a project by the hour, after the hour. When the
@@ -75,7 +80,7 @@ jest.mock("Common/Server/Services/MarketplaceSubscriptionService", () => {
       findBy: jest.fn(),
       findPurchaseById: jest.fn(),
       findPurchaseForProject: jest.fn(),
-      updateOneById: jest.fn(),
+      moveUsageReportedUntil: jest.fn(),
       getPurchaseSelect: jest.fn().mockReturnValue({ _id: true }),
     },
   };
@@ -93,7 +98,7 @@ jest.mock("../../../Server/CloudMarketplace/MarketplacePurchases", () => {
 jest.mock("Common/Server/Services/MarketplaceChargeService", () => {
   return {
     __esModule: true,
-    default: { findUnbilled: jest.fn(), updateOneById: jest.fn() },
+    default: { findUnbilled: jest.fn(), claimUnbilled: jest.fn() },
   };
 });
 
@@ -103,7 +108,8 @@ jest.mock("Common/Server/Services/MarketplaceUsageReportService", () => {
     default: {
       findBy: jest.fn(),
       findOneBy: jest.fn(),
-      create: jest.fn(),
+      createMany: jest.fn(),
+      executeTransaction: jest.fn(),
       updateOneById: jest.fn(),
     },
   };
@@ -126,7 +132,7 @@ jest.mock("Common/Server/Services/TeamMemberService", () => {
 jest.mock("Common/Server/Services/TelemetryUsageBillingService", () => {
   return {
     __esModule: true,
-    default: { findBy: jest.fn(), updateOneById: jest.fn() },
+    default: { findBy: jest.fn(), claimUnreportedUsageBilling: jest.fn() },
   };
 });
 
@@ -159,6 +165,11 @@ const SEATS: number = 10;
 const SEAT_PRICE: number = 22;
 const MONITORS: number = 3;
 const MONITOR_PRICE: number = 1;
+
+// The transaction a report is claimed and written in.
+const TRANSACTION: EntityManager = {
+  name: "the report's transaction",
+} as unknown as EntityManager;
 
 type Row = Record<string, unknown>;
 
@@ -288,9 +299,22 @@ const wireStore: () => void = (): void => {
         : [];
     },
   );
-  mocked(MarketplaceSubscriptionService.updateOneById).mockImplementation(
-    async (data: { data: Row }): Promise<void> => {
-      Object.assign(store.purchase, data.data);
+  mocked(
+    MarketplaceSubscriptionService.moveUsageReportedUntil,
+  ).mockImplementation(
+    async (data: {
+      id: ObjectID;
+      usageReportedUntil: Date;
+      unreportedUsageInUSD: number;
+    }): Promise<void> => {
+      if (!sameId(store.purchase._id, data.id)) {
+        throw new Error(`Marketplace purchase ${data.id.toString()} is gone.`);
+      }
+
+      Object.assign(store.purchase, {
+        usageReportedUntil: data.usageReportedUntil,
+        unreportedUsageInUSD: new Decimal(data.unreportedUsageInUSD),
+      });
     },
   );
 
@@ -306,23 +330,69 @@ const wireStore: () => void = (): void => {
         .map(copyOf);
     },
   );
-  mocked(MarketplaceChargeService.updateOneById).mockImplementation(
-    async (data: { id: ObjectID; data: Row }): Promise<void> => {
-      const charge: MarketplaceCharge | undefined = store.charges.find(
-        (each: MarketplaceCharge): boolean => {
-          return sameId(each._id, data.id);
-        },
-      );
-      Object.assign(charge!, data.data);
+  // As the claim's one statement does: the named top-ups no report has yet.
+  mocked(MarketplaceChargeService.claimUnbilled).mockImplementation(
+    async (data: {
+      marketplaceSubscriptionId: ObjectID;
+      ids: Array<ObjectID>;
+      marketplaceUsageReportId: ObjectID;
+    }): Promise<Array<ClaimedMarketplaceCharge>> => {
+      const claimed: Array<ClaimedMarketplaceCharge> = [];
+
+      for (const charge of store.charges) {
+        const isNamed: boolean = data.ids.some((id: ObjectID): boolean => {
+          return sameId(id, charge._id);
+        });
+
+        if (
+          !isNamed ||
+          !sameId(
+            charge.marketplaceSubscriptionId,
+            data.marketplaceSubscriptionId,
+          ) ||
+          charge.marketplaceUsageReportId
+        ) {
+          continue;
+        }
+
+        charge.marketplaceUsageReportId = data.marketplaceUsageReportId;
+        claimed.push({
+          id: new ObjectID(charge._id!),
+          balanceType: charge.balanceType!,
+          amountInUSD: Number(charge.amountInUSD!.value),
+        });
+      }
+
+      return claimed;
     },
   );
 
-  mocked(MarketplaceUsageReportService.create).mockImplementation(
+  /*
+   * One transaction, as Postgres keeps it: whatever the report's claims and
+   * its period changed is put back when it fails.
+   */
+  mocked(MarketplaceUsageReportService.executeTransaction).mockImplementation(
+    async (
+      run: (manager: EntityManager) => Promise<unknown>,
+    ): Promise<unknown> => {
+      const undo: () => void = snapshotOfStore();
+
+      try {
+        return await run(TRANSACTION);
+      } catch (err) {
+        undo();
+        throw err;
+      }
+    },
+  );
+  mocked(MarketplaceUsageReportService.createMany).mockImplementation(
     async (data: {
-      data: MarketplaceUsageReport;
-    }): Promise<MarketplaceUsageReport> => {
-      store.reports.push(copyOf(data.data));
-      return data.data;
+      items: Array<MarketplaceUsageReport>;
+    }): Promise<Array<MarketplaceUsageReport>> => {
+      for (const item of data.items) {
+        store.reports.push(copyOf(item));
+      }
+      return data.items;
     },
   );
   // Pending reports: every one (the hourly job), or one purchase's, oldest first.
@@ -398,16 +468,89 @@ const wireStore: () => void = (): void => {
         .map(copyOf);
     },
   );
-  mocked(TelemetryUsageBillingService.updateOneById).mockImplementation(
-    async (data: { id: ObjectID; data: Row }): Promise<void> => {
-      const row: TelemetryUsageBilling | undefined = store.telemetry.find(
-        (each: TelemetryUsageBilling): boolean => {
-          return sameId(each._id, data.id);
-        },
-      );
-      Object.assign(row!, data.data);
+  // As the claim's one statement does: the named rows no report has yet.
+  mocked(
+    TelemetryUsageBillingService.claimUnreportedUsageBilling,
+  ).mockImplementation(
+    async (data: {
+      projectId: ObjectID;
+      ids: Array<ObjectID>;
+      billingReportId: ObjectID;
+    }): Promise<Array<ClaimedUsageBilling>> => {
+      const claimed: Array<ClaimedUsageBilling> = [];
+
+      for (const row of store.telemetry) {
+        const isNamed: boolean = data.ids.some((id: ObjectID): boolean => {
+          return sameId(id, row._id);
+        });
+        const cost: number = Number(row.totalCostInUSD?.value || 0);
+
+        if (
+          !isNamed ||
+          !sameId(row.projectId, data.projectId) ||
+          row.isReportedToBillingProvider ||
+          cost <= 0
+        ) {
+          continue;
+        }
+
+        Object.assign(row, {
+          isReportedToBillingProvider: true,
+          reportedToBillingProviderAt: clock,
+          billingReportId: data.billingReportId,
+        });
+        claimed.push({ id: new ObjectID(row._id!), totalCostInUSD: cost });
+      }
+
+      return claimed;
     },
   );
+};
+
+/*
+ * What a transaction can change in the store, taken before it runs; the
+ * function it answers puts it all back, as a rollback does.
+ */
+const snapshotOfStore: () => () => void = (): (() => void) => {
+  const purchase: MarketplaceSubscription = store.purchase;
+  const period: Row = {
+    usageReportedUntil: purchase.usageReportedUntil,
+    unreportedUsageInUSD: purchase.unreportedUsageInUSD,
+  };
+  const reportCount: number = store.reports.length;
+  const charges: Array<[MarketplaceCharge, ObjectID | undefined]> =
+    store.charges.map(
+      (
+        charge: MarketplaceCharge,
+      ): [MarketplaceCharge, ObjectID | undefined] => {
+        return [charge, charge.marketplaceUsageReportId];
+      },
+    );
+  const telemetry: Array<[TelemetryUsageBilling, Row]> = store.telemetry.map(
+    (row: TelemetryUsageBilling): [TelemetryUsageBilling, Row] => {
+      return [
+        row,
+        {
+          isReportedToBillingProvider: row.isReportedToBillingProvider,
+          reportedToBillingProviderAt: row.reportedToBillingProviderAt,
+          billingReportId: row.billingReportId,
+        },
+      ];
+    },
+  );
+
+  return (): void => {
+    Object.assign(purchase, period);
+    store.reports.splice(reportCount);
+
+    for (const [charge, reportId] of charges) {
+      Object.assign(charge, { marketplaceUsageReportId: reportId });
+    }
+
+    for (const [row, values] of telemetry) {
+      Object.assign(row, values);
+    }
+  };
 };
 
 /*
@@ -598,26 +741,32 @@ describe("MarketplaceUsageReporter.reportFinalUsageOfProject", () => {
       ]);
     });
 
-    it("claims everything it bills before it writes the report, and moves the purchase's period to the delete", async () => {
+    it("claims everything it bills for the report, and moves the purchase's period to the delete, in the transaction that writes it", async () => {
       store.charges.push(topUp(ProjectBalanceType.AI, 20));
 
       await MarketplaceUsageReporter.reportFinalUsageOfProject(PROJECT_ID);
 
-      const writtenAt: number = mocked(MarketplaceUsageReportService.create)
-        .mock.invocationCallOrder[0]!;
+      const report: MarketplaceUsageReport = store.reports[0]!;
 
-      for (const claim of [
-        ...mocked(TelemetryUsageBillingService.updateOneById).mock
-          .invocationCallOrder,
-        ...mocked(MarketplaceChargeService.updateOneById).mock
-          .invocationCallOrder,
-        ...mocked(MarketplaceSubscriptionService.updateOneById).mock
-          .invocationCallOrder,
+      for (const step of [
+        TelemetryUsageBillingService.claimUnreportedUsageBilling,
+        MarketplaceChargeService.claimUnbilled,
+        MarketplaceSubscriptionService.moveUsageReportedUntil,
+        MarketplaceUsageReportService.createMany,
       ]) {
-        expect(claim).toBeLessThan(writtenAt);
+        expect(mocked(step)).toHaveBeenCalledTimes(1);
+        expect(mocked(step).mock.calls[0]![0]).toMatchObject({
+          manager: TRANSACTION,
+        });
       }
 
       expect(store.purchase.usageReportedUntil).toEqual(DELETED_AT);
+      // Every row, claimed for the report that bills it.
+      expect(
+        store.telemetry.map((row: TelemetryUsageBilling): string => {
+          return String(row.billingReportId);
+        }),
+      ).toEqual([report.id!.toString(), report.id!.toString()]);
       expect(
         store.telemetry.every((row: TelemetryUsageBilling): boolean => {
           return Boolean(row.isReportedToBillingProvider);
@@ -638,7 +787,7 @@ describe("MarketplaceUsageReporter.reportFinalUsageOfProject", () => {
         }),
       );
       expect(mocked(Semaphore.lock).mock.invocationCallOrder[0]!).toBeLessThan(
-        mocked(MarketplaceUsageReportService.create).mock
+        mocked(MarketplaceUsageReportService.createMany).mock
           .invocationCallOrder[0]!,
       );
       expect(Semaphore.release).toHaveBeenCalled();
@@ -899,7 +1048,7 @@ describe("MarketplaceUsageReporter.reportFinalUsageOfProject", () => {
       await settle();
 
       expect(Semaphore.lock).not.toHaveBeenCalled();
-      expect(MarketplaceUsageReportService.create).not.toHaveBeenCalled();
+      expect(MarketplaceUsageReportService.createMany).not.toHaveBeenCalled();
       expect(adapter.reportUsage).not.toHaveBeenCalled();
     });
 
@@ -990,8 +1139,10 @@ describe("MarketplaceUsageReporter.reportFinalUsageOfProject", () => {
       ).resolves.toBeUndefined();
     });
 
-    it("says loudly when a report it claimed for could not be written", async () => {
-      mocked(MarketplaceUsageReportService.create).mockRejectedValue(
+    it("claims nothing for a report it could not write, says so loudly, and never stops the delete", async () => {
+      const sms: MarketplaceCharge = topUp(ProjectBalanceType.SmsOrCall, 20);
+      store.charges.push(sms);
+      mocked(MarketplaceUsageReportService.createMany).mockRejectedValue(
         new Error("connection lost"),
       );
 
@@ -1000,7 +1151,138 @@ describe("MarketplaceUsageReporter.reportFinalUsageOfProject", () => {
       ).resolves.toBeUndefined();
 
       expect(errorLogged("was NOT billed")).toBe(true);
+      expect(errorLogged("The purchase is ending")).toBe(true);
       expect(adapter.reportUsage).not.toHaveBeenCalled();
+
+      // Rolled back: the period, the top-up and the telemetry are as they were.
+      expect(store.reports).toHaveLength(0);
+      expect(store.purchase.usageReportedUntil).toEqual(LAST_REPORTED);
+      expect(Number(store.purchase.unreportedUsageInUSD?.value)).toBe(0.004);
+      expect(sms.marketplaceUsageReportId).toBeUndefined();
+      expect(
+        store.telemetry.map((row: TelemetryUsageBilling): Row => {
+          return {
+            isReportedToBillingProvider: row.isReportedToBillingProvider,
+            billingReportId: row.billingReportId,
+          };
+        }),
+      ).toEqual([
+        { isReportedToBillingProvider: false, billingReportId: undefined },
+        { isReportedToBillingProvider: false, billingReportId: undefined },
+      ]);
+    });
+  });
+
+  /*
+   * #12575: what a report bills is claimed for it in the transaction that
+   * writes it. One that cannot be written claimed nothing, so the next
+   * report bills it all, once.
+   */
+  describe("an hourly report that cannot be written", () => {
+    it("leaves its hour, its telemetry and its top-ups to the next report, which bills them once", async () => {
+      const sms: MarketplaceCharge = topUp(ProjectBalanceType.SmsOrCall, 20);
+      store.charges.push(sms);
+      mocked(MarketplaceUsageReportService.createMany).mockRejectedValueOnce(
+        new Error("connection lost"),
+      );
+
+      // 10:00 - 11:00: priced and claimed, and not written.
+      await runHourlyJobAt("2026-10-16T11:01:00.000Z");
+
+      expect(store.reports).toHaveLength(0);
+      expect(store.purchase.usageReportedUntil).toEqual(LAST_REPORTED);
+      expect(sms.marketplaceUsageReportId).toBeUndefined();
+      expect(errorLogged("The next report bills the period")).toBe(true);
+
+      // 10:00 - 12:00, in the next report.
+      await runHourlyJobAt("2026-10-16T12:01:00.000Z");
+
+      expect(store.reports).toHaveLength(1);
+      const report: MarketplaceUsageReport = store.reports[0]!;
+
+      expect(report).toMatchObject({
+        periodStart: LAST_REPORTED,
+        periodEnd: new Date("2026-10-16T12:00:00.000Z"),
+        quantity: MarketplaceUsageCalculator.calculate({
+          periodStart: LAST_REPORTED,
+          periodEnd: new Date("2026-10-16T12:00:00.000Z"),
+          seats: SEATS,
+          seatPricePerMonthInUSD: SEAT_PRICE,
+          trialEndsAt: null,
+          activeMonitors: MONITORS,
+          activeMonitorPricePerMonthInUSD: MONITOR_PRICE,
+          telemetryInUSD: 1.75,
+          chargesInUSD: 20,
+          carriedInUSD: 0.004,
+        }).quantity,
+        status: MarketplaceUsageReportStatus.Reported,
+      });
+      expect(report.breakdown).toMatchObject({
+        telemetryRows: 2,
+        charges: 1,
+        smsOrCallBalanceInUSD: 20,
+      });
+      expect(sms.marketplaceUsageReportId?.toString()).toBe(
+        report.id!.toString(),
+      );
+      expect(
+        store.telemetry.every((row: TelemetryUsageBilling): boolean => {
+          return String(row.billingReportId) === report.id!.toString();
+        }),
+      ).toBe(true);
+      expect(adapter.reportUsage).toHaveBeenCalledTimes(1);
+    });
+
+    it("writes nothing, and claims nothing, when the purchase is gone before its period moves on", async () => {
+      const sms: MarketplaceCharge = topUp(ProjectBalanceType.SmsOrCall, 20);
+      store.charges.push(sms);
+      mocked(
+        MarketplaceSubscriptionService.moveUsageReportedUntil,
+      ).mockRejectedValueOnce(new Error("Marketplace purchase is gone."));
+
+      await runHourlyJobAt("2026-10-16T11:01:00.000Z");
+
+      expect(store.reports).toHaveLength(0);
+      expect(MarketplaceUsageReportService.createMany).not.toHaveBeenCalled();
+      expect(sms.marketplaceUsageReportId).toBeUndefined();
+      expect(
+        store.telemetry.some((row: TelemetryUsageBilling): boolean => {
+          return Boolean(row.isReportedToBillingProvider);
+        }),
+      ).toBe(false);
+      expect(adapter.reportUsage).not.toHaveBeenCalled();
+    });
+
+    it("bills a row another report took meanwhile once, by that report", async () => {
+      const first: TelemetryUsageBilling = store.telemetry[0]!;
+      const second: TelemetryUsageBilling = store.telemetry[1]!;
+      const otherReport: ObjectID = ObjectID.generate();
+
+      // Read as owed, then claimed by another report before this one's claim.
+      const read: jest.Mock = mocked(TelemetryUsageBillingService.findBy);
+      const answer: ((...args: Array<unknown>) => unknown) | undefined =
+        read.getMockImplementation();
+      read.mockImplementationOnce(
+        async (...args: Array<unknown>): Promise<unknown> => {
+          const rows: unknown = await answer!(...args);
+          Object.assign(second, {
+            isReportedToBillingProvider: true,
+            billingReportId: otherReport,
+          });
+          return rows;
+        },
+      );
+
+      await runHourlyJobAt("2026-10-16T11:01:00.000Z");
+
+      const report: MarketplaceUsageReport = store.reports[0]!;
+
+      expect(report.breakdown).toMatchObject({
+        telemetryInUSD: 1.25,
+        telemetryRows: 1,
+      });
+      expect(String(first.billingReportId)).toBe(report.id!.toString());
+      expect(String(second.billingReportId)).toBe(otherReport.toString());
     });
   });
 
@@ -1397,6 +1679,56 @@ describe("MarketplaceUsageReporter.reportFinalUsageOfProject", () => {
 
         checkBilledOnce(scenario, billedUntil);
       }
+    });
+
+    /*
+     * #12575: a report that cannot be written claims nothing - its claims
+     * and its period are in the transaction that fails - so the report after
+     * it bills what it would have. Here a third of the reports written until
+     * an hour after the delete fail, the final one included.
+     */
+    it("when reports along the way cannot be written", async () => {
+      const random: SeededRandom = seededRandom(12575);
+      let failedWrites: number = 0;
+
+      // A third of the scenario's report writes until an hour after the delete fail.
+      const failSomeWrites: (scenario: Scenario) => void = (
+        scenario: Scenario,
+      ): void => {
+        const write: ((...args: Array<unknown>) => unknown) | undefined =
+          mocked(
+            MarketplaceUsageReportService.createMany,
+          ).getMockImplementation();
+
+        mocked(MarketplaceUsageReportService.createMany).mockImplementation(
+          async (...args: Array<unknown>): Promise<unknown> => {
+            if (
+              clock.getTime() < scenario.deletedAt + HOUR &&
+              random(3) === 0
+            ) {
+              failedWrites++;
+              throw new Error("connection lost");
+            }
+
+            return await write!(...args);
+          },
+        );
+      };
+
+      for (let draw: number = 0; draw < 30; draw++) {
+        jest.clearAllMocks();
+        wireStore();
+        mocked(Semaphore.lock).mockResolvedValue({ key: "lock" });
+
+        const scenario: Scenario = drawScenario(random, true);
+        failSomeWrites(scenario);
+
+        const billedUntil: number = await simulate(scenario);
+
+        checkBilledOnce(scenario, billedUntil);
+      }
+
+      expect(failedWrites).toBeGreaterThan(10);
     });
   });
 });

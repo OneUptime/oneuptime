@@ -9,10 +9,13 @@ import Dictionary from "Common/Types/Dictionary";
 import { JSONObject } from "Common/Types/JSON";
 import { RequestOptions } from "Common/Utils/API";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProxyConfig from "../../Utils/ProxyConfig";
+import { clearOutboundProxyEnvironmentForEachTest } from "Common/Tests/Server/TestingUtils/OutboundProxyFixture";
 import ProbeCapability from "Common/Types/Probe/ProbeCapability";
 import ProbeKeyHeaders from "Common/Types/Probe/ProbeKeyHeaders";
 import ProbeReportOpening from "Common/Server/Utils/Probe/ProbeReportOpening";
 import http from "http";
+import https from "https";
 
 /*
  * Every control-plane request the probe sends (alive heartbeat, list
@@ -216,6 +219,9 @@ describe("getProbeKeyHeaders", () => {
 });
 
 describe("getDefaultRequestOptions", () => {
+  // No proxy of the environment's own either, whatever this machine sets.
+  clearOutboundProxyEnvironmentForEachTest();
+
   test("carries the 45s default deadline", () => {
     const options: RequestOptions =
       ProbeAPIRequest.getDefaultRequestOptions(aliveUrl);
@@ -223,23 +229,33 @@ describe("getDefaultRequestOptions", () => {
     expect(options.timeout).toBe(45000);
   });
 
-  test("with no proxy configured, no agent keys leak into the options", () => {
+  test("with no proxy configured, goes directly on the control plane's own agents, which keep their connections open", () => {
     const options: RequestOptions =
       ProbeAPIRequest.getDefaultRequestOptions(aliveUrl);
 
     /*
-     * ProxyConfig.getRequestProxyAgents returns {} when no proxy is
-     * configured, so the request rides axios's default agents. Pinned as
-     * exact shape: an accidental httpAgent/httpsAgent key here would apply
-     * to every control-plane request the probe makes.
+     * Pinned as exact shape: these agents carry every control-plane request
+     * the probe makes. There used to be none, so a request rode Node's own
+     * agent, which closes a connection after five idle seconds: an idle
+     * probe shook hands again for nearly every request (#12312).
      */
     expect(Object.keys(options).sort()).toEqual([
+      "httpAgent",
+      "httpsAgent",
       "onRequestComplete",
       "sameServerRedirectsOnly",
       "timeout",
     ]);
-    expect("httpAgent" in options).toBe(false);
-    expect("httpsAgent" in options).toBe(false);
+    expect(options.httpsAgent).toBeInstanceOf(https.Agent);
+    expect(options.httpsAgent).toBe(
+      ProxyConfig.getControlPlaneAgents(aliveUrl).httpsAgent,
+    );
+    expect(options.httpAgent).toBe(
+      ProxyConfig.getControlPlaneAgents(aliveUrl).httpAgent,
+    );
+    for (const agent of [options.httpAgent, options.httpsAgent]) {
+      expect((agent as unknown as { keepAlive: boolean }).keepAlive).toBe(true);
+    }
   });
 
   test("keeps every request's redirects on the server it was sent to: each one carries the probe's key", () => {

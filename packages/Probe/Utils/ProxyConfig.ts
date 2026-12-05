@@ -1,7 +1,11 @@
 import { HTTP_PROXY_URL, HTTPS_PROXY_URL, NO_PROXY } from "../Config";
 import { HttpsProxyAgent } from "https-proxy-agent";
 import { HttpProxyAgent } from "http-proxy-agent";
+import ControlPlaneAgents, {
+  DirectControlPlaneAgents,
+} from "./ControlPlaneAgents";
 import logger from "Common/Server/Utils/Logger";
+import OutboundProxyAgents from "Common/Server/Utils/OutboundProxyAgents";
 import type OneUptimeURL from "Common/Types/API/URL";
 import Protocol from "Common/Types/API/Protocol";
 import type { Agent as HttpAgentType } from "http";
@@ -25,6 +29,17 @@ export default class ProxyConfig {
   private static isConfigured: boolean = false;
   private static httpProxyAgent: HttpProxyAgent<string> | null = null;
   private static httpsProxyAgent: HttpsProxyAgent<string> | null = null;
+
+  /*
+   * The agents the probe's requests to OneUptime go out on, which keep their
+   * connections open between requests (getControlPlaneAgents, #12312).
+   */
+  private static controlPlaneHttpProxyAgent: HttpProxyAgent<string> | null =
+    null;
+  private static controlPlaneHttpsProxyAgent: HttpsProxyAgent<string> | null =
+    null;
+  private static directControlPlaneAgents: DirectControlPlaneAgents | null =
+    null;
 
   public static configure(): void {
     if (this.isConfigured) {
@@ -51,10 +66,14 @@ export default class ProxyConfig {
       // Create proxy agents for HTTP and HTTPS
       if (HTTP_PROXY_URL) {
         this.httpProxyAgent = new HttpProxyAgent(HTTP_PROXY_URL);
+        this.controlPlaneHttpProxyAgent =
+          ControlPlaneAgents.createHttpProxyAgent(HTTP_PROXY_URL);
       }
 
       if (HTTPS_PROXY_URL) {
         this.httpsProxyAgent = new HttpsProxyAgent(HTTPS_PROXY_URL);
+        this.controlPlaneHttpsProxyAgent =
+          ControlPlaneAgents.createHttpsProxyAgent(HTTPS_PROXY_URL);
       }
 
       this.isConfigured = true;
@@ -172,6 +191,58 @@ export default class ProxyConfig {
       ...(this.httpProxyAgent ? { httpAgent: this.httpProxyAgent } : {}),
       ...(this.httpsProxyAgent ? { httpsAgent: this.httpsProxyAgent } : {}),
     } as const;
+  }
+
+  /*
+   * The agents a request to OneUptime goes out on (ProbeAPIRequest). They
+   * keep their connections open between requests (ControlPlaneAgents,
+   * #12312), and take the route the request took before:
+   *
+   *   - through the probe's proxy, where it has one for the URL's scheme
+   *     and NO_PROXY does not name the URL;
+   *   - or else directly, unless the environment names a proxy of its own
+   *     (HTTPS_PROXY, HTTP_PROXY, ALL_PROXY). Then the API client routes
+   *     the request, as it did before (OutboundProxyAgents).
+   *
+   * A monitor's requests do not go out on these: they open connections of
+   * their own (getRequestProxyAgents).
+   */
+  public static getControlPlaneAgents(
+    targetUrl: TargetUrl,
+  ): Readonly<ProxyAgents> {
+    const throughProxy: boolean =
+      this.isProxyConfigured() && !this.shouldBypassProxy(targetUrl);
+    const agents: ProxyAgents = {};
+
+    if (throughProxy && this.controlPlaneHttpProxyAgent) {
+      agents.httpAgent = this.controlPlaneHttpProxyAgent;
+    }
+
+    if (throughProxy && this.controlPlaneHttpsProxyAgent) {
+      agents.httpsAgent = this.controlPlaneHttpsProxyAgent;
+    }
+
+    if (OutboundProxyAgents.isProxyConfigured()) {
+      return agents;
+    }
+
+    if (!this.directControlPlaneAgents) {
+      this.directControlPlaneAgents = ControlPlaneAgents.createDirect();
+    }
+
+    return {
+      httpAgent: agents.httpAgent || this.directControlPlaneAgents.httpAgent,
+      httpsAgent: agents.httpsAgent || this.directControlPlaneAgents.httpsAgent,
+    };
+  }
+
+  // Closes the connections the control plane's agents keep open: for tests.
+  public static destroyControlPlaneAgents(): void {
+    this.controlPlaneHttpProxyAgent?.destroy();
+    this.controlPlaneHttpsProxyAgent?.destroy();
+    this.directControlPlaneAgents?.httpAgent.destroy();
+    this.directControlPlaneAgents?.httpsAgent.destroy();
+    this.directControlPlaneAgents = null;
   }
 
   private static shouldBypassProxy(targetUrl?: TargetUrl): boolean {

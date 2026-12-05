@@ -52,6 +52,7 @@ import { JSDOM } from "jsdom";
 import { AddressInfo } from "net";
 import os from "os";
 import path from "path";
+import zlib from "zlib";
 
 /*
  * How the marketing site gets its Tailwind CSS: built into one hashed file
@@ -322,6 +323,147 @@ describe("serving the stylesheet", () => {
   });
 });
 
+/*
+ * The image writes the stylesheet's brotli and gzip beside it
+ * (Common/UI/esbuild-precompress.js --write, Dockerfile.tpl), and a browser
+ * that takes one is sent it, with the stylesheet's own headers (#12519).
+ */
+describe("serving the stylesheet the image compressed", () => {
+  interface EsbuildPrecompressModule {
+    precompressFile: (filePath: string) => Promise<unknown>;
+  }
+
+  interface EncodedAnswer {
+    status: number;
+    headers: http.IncomingHttpHeaders;
+    body: Buffer;
+  }
+
+  // Long enough to compress, as the site's 196 KB is.
+  const CSS: string = `.flex{display:flex}${".home-a{color:red}".repeat(400)}`;
+  let directory: string;
+  let server: http.Server;
+  let port: number = 0;
+  let compressed: TailwindStylesheet;
+
+  const request: (
+    urlPath: string,
+    acceptEncoding?: string,
+  ) => Promise<EncodedAnswer> = (
+    urlPath: string,
+    acceptEncoding?: string,
+  ): Promise<EncodedAnswer> => {
+    return new Promise<EncodedAnswer>(
+      (
+        resolve: (answer: EncodedAnswer) => void,
+        reject: (error: Error) => void,
+      ) => {
+        http
+          .get(
+            {
+              host: "127.0.0.1",
+              port: port,
+              path: urlPath,
+              agent: false,
+              headers: acceptEncoding
+                ? { "accept-encoding": acceptEncoding }
+                : {},
+            },
+            (response: http.IncomingMessage) => {
+              const chunks: Array<Buffer> = [];
+              response.on("data", (chunk: Buffer) => {
+                chunks.push(chunk);
+              });
+              response.on("end", () => {
+                resolve({
+                  status: response.statusCode || 0,
+                  headers: response.headers,
+                  body: Buffer.concat(chunks),
+                });
+              });
+            },
+          )
+          .on("error", reject);
+      },
+    );
+  };
+
+  beforeAll(async () => {
+    directory = path.join(temporaryDirectory(), "tailwind");
+    compressed = writeTailwindStylesheet(CSS, directory);
+
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+    const precompress: EsbuildPrecompressModule = require(
+      path.join(HOME_ROOT, "..", "Common", "UI", "esbuild-precompress.js"),
+    ) as EsbuildPrecompressModule;
+
+    await precompress.precompressFile(compressed.filePath);
+
+    const app: ExpressApplication = createExpressApp();
+    app.get(
+      TailwindStylesheetRoutePattern,
+      serveTailwindStylesheet(compressed),
+    );
+    app.use((_req: ExpressRequest, res: ExpressResponse) => {
+      res.status(404).send("not found");
+    });
+
+    server = http.createServer(app);
+    await new Promise<void>((resolve: () => void) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    port = (server.address() as AddressInfo).port;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve: () => void) => {
+      server.close(() => {
+        resolve();
+      });
+    });
+    fs.rmSync(path.dirname(directory), { recursive: true, force: true });
+  });
+
+  test("goes to a browser that takes brotli as its .br, as CSS cached for a year", async () => {
+    const answer: EncodedAnswer = await request(compressed.href, "gzip, br");
+
+    expect(answer.status).toBe(200);
+    expect(answer.headers["content-encoding"]).toBe("br");
+    expect(zlib.brotliDecompressSync(answer.body).toString()).toBe(CSS);
+    expect(answer.headers["content-type"]).toMatch(/^text\/css/);
+    expect(answer.headers["cache-control"]).toBe(
+      "public, max-age=31536000, immutable",
+    );
+    expect(String(answer.headers["vary"]).toLowerCase()).toContain(
+      "accept-encoding",
+    );
+  });
+
+  test("goes as its gzip, never to be kept, to a page of another build", async () => {
+    const answer: EncodedAnswer = await request(
+      "/css/tailwind.ba9876543210.css",
+      "gzip",
+    );
+
+    expect(answer.status).toBe(200);
+    expect(answer.headers["content-encoding"]).toBe("gzip");
+    expect(zlib.gunzipSync(answer.body).toString()).toBe(CSS);
+    expect(answer.headers["cache-control"]).toBe("no-store");
+  });
+
+  test("goes as it is, with the same headers, to a client that takes neither", async () => {
+    const answer: EncodedAnswer = await request(compressed.href);
+
+    expect(answer.status).toBe(200);
+    expect(answer.headers["content-encoding"]).toBeUndefined();
+    expect(answer.body.toString()).toBe(CSS);
+    expect(answer.headers["content-type"]).toBe("text/css; charset=UTF-8");
+    expect(answer.headers["cache-control"]).toBe(
+      "public, max-age=31536000, immutable",
+    );
+  });
+});
+
 describe("Routes.ts", () => {
   const routes: string = fs.readFileSync(
     path.join(HOME_ROOT, "Routes.ts"),
@@ -343,7 +485,9 @@ describe("Routes.ts", () => {
 
     expect(route).toBeGreaterThan(0);
     expect(route).toBeLessThan(routes.indexOf('app.get("/*"'));
-    expect(route).toBeLessThan(routes.indexOf("ExpressStatic(StaticPath"));
+    expect(route).toBeLessThan(
+      routes.indexOf("PrecompressedFiles.getStaticFilesHandler({"),
+    );
   });
 });
 
@@ -833,14 +977,27 @@ describe("the image", () => {
   const endAt: number = template.indexOf("{{ end }}", elseAt);
   const development: string = template.slice(developmentAt, elseAt);
   const production: string = template.slice(elseAt, endAt);
-  // Production uses an isolated `blog` stage followed by the final runtime stage.
-  const finalStageAt: number = production.lastIndexOf("\nFROM ");
-  const blogStage: string = production.slice(0, finalStageAt);
-  const finalStage: string = production.slice(finalStageAt);
-  const BUILD: string = "RUN npm run build:css -- --require-blog";
-  // Scripts/CloneBlog.sh (Tests/Ops/HomeBlogClone.test.js).
-  const BLOG_COPY: string =
-    "COPY --from=blog --chown=1000:1000 /usr/src/blog /usr/src/blog";
+  /*
+   * Production clones the blog in a `blog` stage, builds Home in a `build`
+   * stage, and ships a last stage that copies the blog and /usr/src out of
+   * them.
+   */
+  const stageOf: (from: string) => string = (from: string): string => {
+    const at: number = production.indexOf(`\nFROM ${from}\n`);
+    const next: number = production.indexOf("\nFROM ", at + 1);
+
+    return at === -1
+      ? ""
+      : production.slice(at, next === -1 ? undefined : next);
+  };
+  const blogStage: string = stageOf("base AS blog");
+  const buildStage: string = stageOf("base AS build");
+  const finalStage: string = production.slice(
+    production.lastIndexOf("\nFROM "),
+  );
+  // Read from the blog the blog stage cloned, mounted outside /usr/src.
+  const BUILD: string =
+    "RUN --mount=from=blog,source=/usr/src/blog,target=/tmp/blog TAILWIND_BLOG_ROOT=/tmp/blog npm run build:css -- --require-blog";
 
   test("builds the stylesheet in production, once", () => {
     expect(developmentAt).toBeGreaterThan(0);
@@ -848,30 +1005,40 @@ describe("the image", () => {
     expect(template.split("build:css").length - 1).toBe(1);
   });
 
-  test("after the sources are in, and after the blog is cloned", () => {
-    const sources: number = finalStage.indexOf(
+  test("in the build stage, after the sources are in, from the blog the blog stage cloned", () => {
+    const sources: number = buildStage.indexOf(
       "COPY --chown=1000:1000 --exclude=Tests ./packages/Home /usr/src/app",
     );
-    const blogCopy: number = finalStage.indexOf(BLOG_COPY);
-    const build: number = finalStage.indexOf(BUILD);
 
-    expect(blogStage).toContain("FROM base AS blog");
+    // Scripts/CloneBlog.sh (Tests/Ops/HomeBlogClone.test.js).
     expect(blogStage).toContain("bash /tmp/CloneBlog.sh /usr/src/blog");
-    expect(blogCopy).toBeGreaterThan(0);
     expect(sources).toBeGreaterThan(0);
-    expect(build).toBeGreaterThan(blogCopy);
-    expect(build).toBeGreaterThan(sources);
+    expect(buildStage.indexOf(BUILD)).toBeGreaterThan(sources);
+    // The build reads the blog where it is mounted, not /usr/src/blog.
+    expect(
+      fs.readFileSync(
+        path.join(HOME_ROOT, "Scripts", "BuildTailwindCss.ts"),
+        "utf8",
+      ),
+    ).toContain(
+      'const blogRoot: string = process.env["TAILWIND_BLOG_ROOT"] || BlogRootPath;',
+    );
   });
 
-  test("as node, into a build directory node owns", () => {
-    const user: number = finalStage.indexOf("USER node");
-    const chown: number = finalStage.indexOf(
-      "RUN mkdir -p /usr/src/app/build && chown 1000:1000 /usr/src /usr/src/app/build",
+  test("and ships it: the prune leaves build/tailwind, and the image copies /usr/src out of the build stage", () => {
+    const prune: number = buildStage.indexOf(
+      "\nRUN node /tmp/PruneUnreachablePackages.js ",
     );
+    const removal: string = buildStage
+      .slice(buildStage.indexOf("&& rm -rf ", prune))
+      .split("\n")[0]!;
 
-    expect(chown).toBeGreaterThan(finalStage.indexOf("RUN npm run compile"));
-    expect(user).toBeGreaterThan(chown);
-    expect(finalStage.indexOf(BUILD)).toBeGreaterThan(user);
+    expect(prune).toBeGreaterThan(buildStage.indexOf(BUILD));
+    expect(removal).toBe(
+      "&& rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build/dist",
+    );
+    expect(finalStage).toContain("\nCOPY --from=build /usr/src /usr/src\n");
+    expect(finalStage).not.toContain("build:css");
   });
 
   test("and not in development, which loads the runtime", () => {

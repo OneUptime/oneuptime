@@ -51,7 +51,7 @@ Aprite le **Impostazioni utente**, a destra della barra sotto la barra superiore
 
 **Per iniziare** e **Avvisi e notifiche** sono aperte; le altre sezioni partono chiuse, e una sezione si apre da sola quando siete su una delle sue pagine. **Area di lavoro** compare solo se il progetto ha collegato Slack, Microsoft Teams o Mattermost.
 
-Anche i Proprietari del progetto e gli Amministratori del progetto possono vedere la vostra configurazione: in **Utenti** aprono la vostra riga e la sua sezione **Reperibilità**, con **Prontezza**, **Metodi di notifica** e **Come contattarmi**. Lì possono aggiungere un metodo per voi, ma il codice va al metodo stesso, quindi solo voi potete verificarlo.
+Anche i Proprietari del progetto e gli Amministratori del progetto possono vedere la vostra configurazione: in **Utenti** aprono la vostra riga e la sua sezione **Reperibilità**, con **Prontezza**, **Metodi di notifica** e **Come contattarmi**. Lì possono aggiungere un metodo per voi, ma il codice va al metodo stesso, quindi solo voi potete verificarlo. Su un server self-hosted il cui amministratore lo consente, a un numero per SMS o chiamate telefoniche che aggiungono non viene inviato alcun codice, e quel numero può chiamarvi prima che lo verifichiate, contrassegnato **Non verificato** in Come contattarmi: vedete [Le regole di un collega](/docs/notifications/on-call-rules#le-regole-di-un-collega).
 
 ## Con cosa partite
 

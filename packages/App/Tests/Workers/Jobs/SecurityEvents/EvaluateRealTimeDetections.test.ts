@@ -8,11 +8,13 @@ import { QueueJob } from "Common/Server/Infrastructure/Queue";
 import { describe, expect, jest, test } from "@jest/globals";
 
 /*
- * The Worker's handler for DetectionRules:EvaluateRealTime: a real-time
- * rule's confirmation, queued by every path that writes security events
- * when its screen let some of them through. It hands the job's project,
- * rule and events to RealTimeDetectionJob, and refuses a job that names
- * none of them.
+ * The Worker's handler for DetectionRules:EvaluateRealTime: the
+ * confirmation of a write's events, queued by every path that writes
+ * security events when a real-time rule's screen let some of them through,
+ * for every rule they may match (#12268). It hands the job's project,
+ * events and rules to RealTimeDetectionJob - a job queued before, for one
+ * rule, as one for that rule - and refuses a job that names no project, nor
+ * any rule.
  */
 
 jest.mock(
@@ -32,6 +34,7 @@ jest.mock(
 
 const PROJECT_ID: string = "71717171-7171-4717-8717-717171717171";
 const RULE_ID: string = "72727272-7272-4727-8727-727272727272";
+const OTHER_RULE_ID: string = "73737373-7373-4737-8737-737373737373";
 
 function job(data: Record<string, unknown>): QueueJob {
   return { name: REAL_TIME_DETECTION_JOB, data } as unknown as QueueJob;
@@ -46,7 +49,45 @@ describe("EvaluateRealTimeDetections", () => {
     expect(REAL_TIME_DETECTION_JOB).toBe("DetectionRules:EvaluateRealTime");
   });
 
-  test("hands the job's project, rule and events to the confirmation", async () => {
+  test("hands the job's project, events and rules to the confirmation, and when the write arrived", async () => {
+    await evaluateRealTimeDetection(
+      job({
+        projectId: PROJECT_ID,
+        events: [
+          { id: "row-1", time: "2026-10-30T09:00:00.000Z" },
+          { id: "row-2", time: "2026-10-30T09:00:01.000Z" },
+        ],
+        rules: [
+          { ruleId: RULE_ID, events: [0, 1] },
+          { ruleId: OTHER_RULE_ID, events: [1], countsInWindows: true },
+        ],
+        attempt: 2,
+        arrival: {
+          startTime: "2026-10-30T09:00:02.000Z",
+          endTime: "2026-10-30T09:00:03.000Z",
+        },
+      }),
+    );
+
+    expect(RealTimeDetectionJob.evaluate).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      events: [
+        { id: "row-1", time: "2026-10-30T09:00:00.000Z" },
+        { id: "row-2", time: "2026-10-30T09:00:01.000Z" },
+      ],
+      rules: [
+        { ruleId: RULE_ID, events: [0, 1] },
+        { ruleId: OTHER_RULE_ID, events: [1], countsInWindows: true },
+      ],
+      attempt: 2,
+      arrival: {
+        startTime: "2026-10-30T09:00:02.000Z",
+        endTime: "2026-10-30T09:00:03.000Z",
+      },
+    });
+  });
+
+  test("a job queued for one rule, before a write's rules shared one, is that rule's", async () => {
     await evaluateRealTimeDetection(
       job({
         projectId: PROJECT_ID,
@@ -58,17 +99,22 @@ describe("EvaluateRealTimeDetections", () => {
 
     expect(RealTimeDetectionJob.evaluate).toHaveBeenCalledWith({
       projectId: PROJECT_ID,
-      ruleId: RULE_ID,
       events: [{ id: "row-1", time: "2026-10-30T09:00:00.000Z" }],
+      rules: [{ ruleId: RULE_ID, events: [0] }],
       attempt: 2,
     });
   });
 
-  test("refuses a job that names no project or rule", async () => {
+  test("refuses a job that names no project, nor any rule", async () => {
     await expect(
       evaluateRealTimeDetection(job({ ruleId: RULE_ID, events: [] })),
     ).rejects.toThrow(
-      "A real-time detection job needs a project, a rule and its events.",
+      "A real-time detection job needs a project, and the rules its events are for.",
+    );
+    await expect(
+      evaluateRealTimeDetection(job({ projectId: PROJECT_ID, events: [] })),
+    ).rejects.toThrow(
+      "A real-time detection job needs a project, and the rules its events are for.",
     );
     await expect(evaluateRealTimeDetection(undefined)).rejects.toThrow();
   });

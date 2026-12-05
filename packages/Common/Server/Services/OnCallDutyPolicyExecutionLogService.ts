@@ -26,6 +26,7 @@ import UserService from "./UserService";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import PositiveNumber from "../../Types/PositiveNumber";
 import UserNotificationExecutionStatus from "../../Types/UserNotification/UserNotificationExecutionStatus";
+import Query from "../Types/Database/Query";
 import QueryHelper from "../Types/Database/QueryHelper";
 import { ON_CALL_POLICY_RUN_WENT_THROUGH_EVERY_RULE_MESSAGE } from "../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunEnding";
 import OnCallDutyPolicyStatus from "../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
@@ -47,6 +48,11 @@ import UserNotificationEventType from "../../Types/UserNotification/UserNotifica
 import OnCallDutyPolicyEscalationRule from "../../Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
 import Model from "../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
 import { IsBillingEnabled } from "../EnvironmentConfig";
+import { LogRetentionKind } from "../../Types/Retention/LogRetention";
+import {
+  ServerLogRetentionOfTable,
+  WorkflowEventOfRow,
+} from "./DatabaseService";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import IncidentFeedService from "./IncidentFeedService";
 import { IncidentFeedEventType } from "../../Models/DatabaseModels/IncidentFeed";
@@ -155,12 +161,46 @@ export const ON_CALL_DIRECT_PAGE_STATUSES_STILL_OUT: ReadonlyArray<UserNotificat
     UserNotificationExecutionStatus.AlreadyPaged,
   ];
 
+/*
+ * A policy's run still in flight: Waiting for the hour it starts paging
+ * (OnCallDutyPolicyRunWait), Scheduled, Started, or Executing - paging its
+ * escalation rules, again and again while nobody acknowledges. Its row is
+ * what pages next, so the purge by age leaves it however old it is.
+ */
+export const ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES: ReadonlyArray<OnCallDutyPolicyStatus> =
+  [
+    OnCallDutyPolicyStatus.Waiting,
+    OnCallDutyPolicyStatus.Scheduled,
+    OnCallDutyPolicyStatus.Started,
+    OnCallDutyPolicyStatus.Executing,
+  ];
+
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 30);
     }
+  }
+
+  // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
+  public override get serverLogRetention(): ServerLogRetentionOfTable {
+    return {
+      kind: LogRetentionKind.RunLogs,
+      columnName: "createdAt",
+    };
+  }
+
+  // A run still paging stays, however old (ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES).
+  public override getRowsPurgedByAge(): Query<Model> {
+    return {
+      status: QueryHelper.notInOrNull([
+        ...ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES,
+      ]),
+    };
   }
 
   /*
@@ -1021,12 +1061,23 @@ export class Service extends ProjectReferencesService<Model> {
     projectId: ObjectID,
     triggerType: DatabaseTriggerType,
     miscData?: JSONObject | undefined,
+    options?: Partial<WorkflowEventOfRow> | undefined,
   ): Promise<void> {
-    if (await this.isTestPageRun(id)) {
+    /*
+     * A run deleted is not there to read, so its On Delete is not held back
+     * for being a test's, and no read is made for it (#12195).
+     */
+    if (triggerType !== "on-delete" && (await this.isTestPageRun(id))) {
       return;
     }
 
-    return await super.onTriggerWorkflow(id, projectId, triggerType, miscData);
+    return await super.onTriggerWorkflow(
+      id,
+      projectId,
+      triggerType,
+      miscData,
+      options,
+    );
   }
 
   // Whether a run is a test page, read by its id as OneUptime.
@@ -1676,6 +1727,82 @@ export class Service extends ProjectReferencesService<Model> {
       },
       skipUpdateDateColumn: true,
     });
+  }
+
+  /*
+   * startAcknowledgementTimeoutClock for many runs at once, all at
+   * `startedAt`: one statement for them all - the clocks of the records
+   * OneUptime moves together (AlertStatesChange, #12329). The same plain
+   * write of the one column, with no hooks.
+   */
+  @CaptureSpan()
+  public async startAcknowledgementTimeoutClocks(data: {
+    executionLogIds: Array<ObjectID>;
+    startedAt: Date;
+  }): Promise<void> {
+    if (data.executionLogIds.length === 0) {
+      return;
+    }
+
+    await this.getRepository().manager.query(
+      `UPDATE "OnCallDutyPolicyExecutionLog"
+          SET "acknowledgementTimeoutStartedAt" = $1
+        WHERE "_id" = ANY($2::uuid[])`,
+      [
+        data.startedAt,
+        data.executionLogIds.map((id: ObjectID): string => {
+          return id.toString();
+        }),
+      ],
+    );
+  }
+
+  /*
+   * stopAcknowledgementTimeoutClock for many runs at once: each stops only
+   * if it still reads its own `expectedStartedAt`, in one statement for them
+   * all - the clocks of the records OneUptime moves together
+   * (AlertStatesChange, #12329). Says which it stopped, by their ids in
+   * lower case.
+   */
+  @CaptureSpan()
+  public async stopAcknowledgementTimeoutClocks(
+    clocks: Array<{ executionLogId: ObjectID; expectedStartedAt: Date }>,
+  ): Promise<Set<string>> {
+    const stopped: Set<string> = new Set<string>();
+
+    if (clocks.length === 0) {
+      return stopped;
+    }
+
+    const rows: unknown = await this.getRepository().manager.query(
+      `WITH "updated" AS (
+         UPDATE "OnCallDutyPolicyExecutionLog" AS "run"
+            SET "acknowledgementTimeoutStartedAt" = NULL
+           FROM unnest($1::uuid[], $2::timestamptz[]) AS "clock"("id", "startedAt")
+          WHERE "run"."_id" = "clock"."id"
+            AND "run"."acknowledgementTimeoutStartedAt" = "clock"."startedAt"
+         RETURNING "run"."_id"
+       )
+       SELECT "_id" FROM "updated"`,
+      [
+        clocks.map((clock: { executionLogId: ObjectID }): string => {
+          return clock.executionLogId.toString();
+        }),
+        clocks.map((clock: { expectedStartedAt: Date }): Date => {
+          return clock.expectedStartedAt;
+        }),
+      ],
+    );
+
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const id: unknown = (row as { _id?: unknown })._id;
+
+      if (id) {
+        stopped.add(String(id).toLowerCase());
+      }
+    }
+
+    return stopped;
   }
 
   /*

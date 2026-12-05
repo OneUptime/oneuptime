@@ -24,7 +24,16 @@ import {
   PROMQL_DEFAULT_MAX_ROWS,
   PROMQL_QUERY_TIMEOUT_SECONDS,
 } from "Common/Server/Utils/PromQL/PromQLMetricSeriesSource";
-import { COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE } from "Common/Server/Middleware/CompatibleQueryRateLimit";
+import {
+  COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE,
+  COMPATIBLE_QUERY_DEFAULT_REQUEST_LIMIT_PER_MINUTE,
+} from "Common/Server/Middleware/CompatibleQueryRateLimit";
+import CompatibleQueryAnswerCache, {
+  CompatibleQueryAnswerApi,
+  CompatibleQueryAnswerRoute,
+} from "Common/Server/Utils/Telemetry/CompatibleQueryAnswerCache";
+import SnappedWindowCache from "Common/Server/Utils/Telemetry/SnappedWindowCache";
+import ObjectID from "Common/Types/ObjectID";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -129,7 +138,11 @@ describe("PromQL docs: the limits are the engine's", () => {
       `${PROMQL_DEFAULT_SUBQUERY_STEP_MS / 60000} minute`,
     ],
     [
-      "Queries a project may send each minute",
+      "Requests a project may send each minute",
+      formatCount(COMPATIBLE_QUERY_DEFAULT_REQUEST_LIMIT_PER_MINUTE),
+    ],
+    [
+      "Requests each minute not answered from what was kept",
       formatCount(COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE),
     ],
   ])("%s: %s", (name: string, value: string) => {
@@ -177,6 +190,172 @@ describe("PromQL docs: the API is the one the server serves", () => {
       "any user name, with the API key as the password",
     );
   });
+});
+
+/*
+ * HOW LONG AN ANSWER IS KEPT (#12266): the paragraph after the API's,
+ * held to SnappedWindowCache's slots and CompatibleQueryAnswerCache's
+ * rule, in every language.
+ */
+const HOUR_MS: number = 60 * 60 * 1000;
+const DAY_MS: number = 24 * HOUR_MS;
+
+const keptSeconds: (lengthMs: number) => number = (
+  lengthMs: number,
+): number => {
+  return SnappedWindowCache.getBucketForWindow(0, lengthMs).ttlSeconds;
+};
+
+// The paragraph after the one naming /api/v1/status/buildinfo.
+const keptParagraph: (page: string) => string = (page: string): string => {
+  const lines: Array<string> = page.split("\n");
+  const index: number = lines.findIndex((line: string): boolean => {
+    return line.includes("`/api/v1/status/buildinfo`");
+  });
+
+  expect(index).toBeGreaterThan(-1);
+  expect(lines[index + 1]).toBe("");
+
+  return lines[index + 2] || "";
+};
+
+const PERSIAN_DIGITS: string = "۰۱۲۳۴۵۶۷۸۹";
+
+const writtenIn: (lang: string, value: number) => string = (
+  lang: string,
+  value: number,
+): string => {
+  return lang === "fa"
+    ? String(value).replace(/\d/g, (digit: string): string => {
+        return PERSIAN_DIGITS[Number(digit)]!;
+      })
+    : String(value);
+};
+
+describe("PromQL docs: how long an answer is kept is how long the API keeps it", () => {
+  test("query and query_range keep their answers in CompatibleQueryAnswerCache", () => {
+    expect(API_SOURCE).toContain("return CompatibleQueryAnswerCache.answer({");
+    expect(API_SOURCE).toContain("route: CompatibleQueryAnswerRoute.Query,");
+    expect(API_SOURCE).toContain(
+      "route: CompatibleQueryAnswerRoute.QueryRange,",
+    );
+  });
+
+  test("the seconds the page gives are SnappedWindowCache's", () => {
+    expect(keptSeconds(0)).toBe(15);
+    expect(keptSeconds(HOUR_MS)).toBe(15);
+    expect(keptSeconds(HOUR_MS + 1)).toBe(30);
+    expect(keptSeconds(DAY_MS)).toBe(30);
+    expect(keptSeconds(DAY_MS + 1)).toBe(45);
+    expect(keptSeconds(7 * DAY_MS - 1)).toBe(45);
+    expect(keptSeconds(7 * DAY_MS)).toBe(60);
+
+    expect(keptParagraph(ENGLISH)).toContain(
+      `A query whose time, or whose range's end, is now is worked out at most once every ${keptSeconds(HOUR_MS)} seconds and shared by everyone who asks it and may read the same services; a range of more than an hour is worked out at most every ${keptSeconds(HOUR_MS + 1)} seconds, of more than a day every ${keptSeconds(DAY_MS + 1)}, and of a week or more every ${keptSeconds(7 * DAY_MS)}.`,
+    );
+    expect(keptParagraph(ENGLISH)).toContain(
+      `A query answered from what was kept counts toward the ${formatCount(COMPATIBLE_QUERY_DEFAULT_REQUEST_LIMIT_PER_MINUTE)} requests a minute, not toward the ${formatCount(COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE)}.`,
+    );
+  });
+
+  test("a window that ends now is the one shared, and an earlier one is answered exactly", () => {
+    const nowMs: number = Date.UTC(2026, 11, 4, 12, 0, 7);
+    const isShared: (startMs: number, endMs: number) => boolean = (
+      startMs: number,
+      endMs: number,
+    ): boolean => {
+      return CompatibleQueryAnswerCache.getSlot({
+        api: CompatibleQueryAnswerApi.Prometheus,
+        route: CompatibleQueryAnswerRoute.QueryRange,
+        projectId: ObjectID.generate(),
+        serviceFilter: {},
+        nowMs,
+        startMs,
+        endMs,
+        parameters: {},
+      }).isSnapped;
+    };
+
+    expect(isShared(nowMs - HOUR_MS, nowMs)).toBe(true);
+    expect(isShared(nowMs - 2 * HOUR_MS, nowMs - HOUR_MS)).toBe(false);
+  });
+
+  test("the page says an earlier time or range is answered exactly", () => {
+    expect(keptParagraph(ENGLISH)).toContain(
+      "A query of an earlier time or range answers exactly the time it asks.",
+    );
+  });
+
+  test.each(["en", ...TRANSLATED_LANGUAGES])(
+    "%s says it after the API's paragraph, with the same seconds and rate",
+    (lang: string) => {
+      const paragraph: string = keptParagraph(readPage(lang, PAGE));
+
+      for (const seconds of [
+        keptSeconds(HOUR_MS),
+        keptSeconds(HOUR_MS + 1),
+        keptSeconds(DAY_MS + 1),
+        keptSeconds(7 * DAY_MS),
+      ]) {
+        expect(paragraph).toContain(writtenIn(lang, seconds));
+      }
+
+      expect(paragraph).toMatch(lang === "fa" ? /۱٬۲۰۰/ : /1[.,\s]?200/);
+      expect(paragraph).toMatch(lang === "fa" ? /۱۲٬۰۰۰/ : /12[.,\s]?000/);
+    },
+  );
+});
+
+/*
+ * WHAT THE RATE COUNTS (#12690): every request is one of the project's
+ * 12,000 a minute, and only a request not answered from what was kept is
+ * one of its 1,200, as the Limits table and the troubleshooting entry say.
+ */
+describe("PromQL docs: an answer kept is a request, not a query worked out", () => {
+  test("query and query_range count a query only when they work one out", () => {
+    expect(API_SOURCE).toContain("countsQueryInRoute: true,");
+    expect(API_SOURCE).toContain("await CompatibleQueryRateLimit.countQuery({");
+
+    for (const route of ["query", "query_range"]) {
+      for (const method of ["get", "post"]) {
+        expect(API_SOURCE).toMatch(
+          new RegExp(
+            `router\\.${method}\\(\\s*\`\\$\\{PROMETHEUS_API_PATH\\}/${route}\`,\\s*\\.\\.\\.requireMetricQueryAccess,`,
+          ),
+        );
+      }
+    }
+
+    // Every other route is a query each time.
+    expect(API_SOURCE).toMatch(
+      /router\.get\(`\$\{PROMETHEUS_API_PATH\}\/series`, \.\.\.requireMetricReadAccess, series\);/,
+    );
+  });
+
+  test("the troubleshooting entry gives both limits", () => {
+    expect(ENGLISH).toContain(
+      `sent more than ${formatCount(COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE)} requests this minute that were not answered from what was kept, or more than ${formatCount(COMPATIBLE_QUERY_DEFAULT_REQUEST_LIMIT_PER_MINUTE)} in all.`,
+    );
+  });
+
+  test.each(["en", ...TRANSLATED_LANGUAGES])(
+    "%s gives both limits in its troubleshooting entry",
+    (lang: string) => {
+      const page: string = readPage(lang, PAGE);
+      const lines: Array<string> = page.split("\n");
+      const entry: number = lines.findIndex((line: string): boolean => {
+        return line.includes(
+          '"This project sent more queries this minute than OneUptime answers."',
+        );
+      });
+
+      expect(entry).toBeGreaterThan(-1);
+      expect(lines[entry + 1]).toMatch(lang === "fa" ? /۱٬۲۰۰/ : /1[.,\s]?200/);
+      expect(lines[entry + 1]).toMatch(
+        lang === "fa" ? /۱۲٬۰۰۰/ : /12[.,\s]?000/,
+      );
+    },
+  );
 });
 
 describe("PromQL docs: the words on the PromQL tab", () => {

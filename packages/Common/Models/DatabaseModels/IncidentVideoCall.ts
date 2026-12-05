@@ -202,7 +202,6 @@ export default class IncidentVideoCall extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -524,8 +523,7 @@ export default class IncidentVideoCall extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "transcriptAddedByUserId" })
@@ -693,8 +691,7 @@ export default class IncidentVideoCall extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "rootCauseSuggestionReviewedByUserId" })
@@ -772,6 +769,7 @@ export default class IncidentVideoCall extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     computed: true,
@@ -793,6 +791,7 @@ export default class IncidentVideoCall extends BaseModel {
   // The Workers job finds the calls it is due to ask about by it.
   @Index()
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     computed: true,
@@ -907,8 +906,7 @@ export default class IncidentVideoCall extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

@@ -48,18 +48,20 @@ Druk je op een toets die het gesprek niet aanbood, zoals 3, # of *, dan zegt het
 
 Het gesprek noemt je project. Een gesprek dat niet bij een project hoort, zoals een verificatiecode, noemt OneUptime of de naam waaronder je zelf gehoste installatie bekendstaat. Een titel van meer dan ongeveer 100 tekens wordt na een heel woord afgekapt, en OneUptime bewaart de volledige titel. De letters van een nummer als `INC-42` worden één voor één uitgesproken, zodat de stem ze nooit als een woord leest.
 
+Een Projecteigenaar of Projectbeheerder kan kiezen wat telefoongesprekken zeggen in plaats van de titel, bij **Bericht voor oproepen**, ingeklapt onder **Meer instellingen** op **Projectinstellingen → Meldingen → Meldingskanalen**. Een bericht kan `{{title}}`, `{{severity}}`, `{{resourcesAffected}}`, `{{state}}`, `{{number}}` en `{{description}}` van het incident of de waarschuwing zeggen: met `{{severity}} on {{resourcesAffected}}. {{title}}.` zegt het gesprek hierboven "Critical Incident on Checkout API, payments-db. Checkout API is down for customers in Europe." na de toetsen, en nog een keer samen met de toetsen. De rest van het gesprek, van wie het komt tot de toetsen en het afscheid, blijft die van OneUptime, in de taal van het gesprek; het bericht wordt uitgesproken zoals je het schrijft. Een zin die iets noemt wat het incident of de waarschuwing niet heeft, zoals een beschrijving, wordt overgeslagen, en blijft er niets te zeggen over, dan zegt het gesprek de titel. Een gesprek zegt maximaal 150 tekens van het bericht en 100 van één waarde, afgekapt na een heel woord, en laat webadressen weg. De kaart laat terwijl je typt het gesprek voor een voorbeeldincident zien. Via de API is het bericht het veld `callMessageTemplate` van het project.
+
 Een gesprek is in de taal waarin je OneUptime gebruikt wanneer het Twilio-account waarlangs het gaat met een van de stemmen van OneUptime spreekt: alles wat het zegt, de antwoorden op je toetsen inbegrepen, met een stem van jouw taal, een vrouwenstem als de stem van het account een vrouwenstem is en een mannenstem als het een mannenstem is. De toetsen blijven hetzelfde: 1 om te bevestigen, 2 om te escaleren. Een gesprek via een account dat zijn standaardstem houdt, is in het Engels, net als een gesprek met iemand die OneUptime in het Perzisch gebruikt, dat geen enkele stem spreekt: zie [De stem waarmee oproepen spreken](/docs/self-hosted/twilio-integration#de-stem-waarmee-oproepen-spreken).
 
 Ook het gesprek dat je telefoonnummer verifieert, is in jouw taal: het zegt zijn code cijfer voor cijfer, met een pauze tussen de cijfers, drie keer. Dat geldt ook voor de sms met je verificatiecode: de code staat aan het eind als gewone cijfers, en hij past in één sms, welke taal je ook gebruikt. Een gesprek via de eigen [Sms- en belgateway](/docs/self-hosted/sms-and-call-gateway) van je installatie krijgt zijn woorden in jouw taal, en de gateway kiest de stem.
 
 ## Eén reeks voor alles
 
-**Gebruikersinstellingen → Hoe ik bereikbaar ben** opent met uw reeks: genummerde stappen die elke oproep op volgorde probeert, voor incidenten, waarschuwingen en episodes van elk ernstniveau. Elke stap is een moment, zoals meteen of na 5 minuten, met de geverifieerde methoden die dan samen uitgaan. Een latere stap gaat alleen uit als niemand de oproep tegen die tijd heeft bevestigd.
+**Gebruikersinstellingen → Hoe ik bereikbaar ben** opent met uw reeks: genummerde stappen die elke oproep op volgorde probeert, voor incidenten, waarschuwingen en episodes van elk ernstniveau. Elke stap is een moment, zoals meteen of na 5 minuten, met de methoden die dan samen uitgaan. Een latere stap gaat alleen uit als niemand de oproep tegen die tijd heeft bevestigd.
 
 :::steps
 ### Een manier toevoegen om u te bereiken
 
-Klik bij een stap op **Toevoegen** om een van uw geverifieerde methoden op het moment van die stap te sturen, of op **Stap toevoegen** om na de laatste stap een nieuwe te beginnen. Een nummer of adres dat nog op zijn code wacht, staat onder **Nog niet geverifieerd**, met **Verifiëren**. Zonder de pagina te verlaten stuurt **Je telefoon toevoegen** onder de stappen een code naar uw nummer, en zodra het geverifieerd is, roept het nummer u op per sms en per telefoongesprek; **Deze browser gebruiken** en **Download de app** voegen push op dezelfde manier toe.
+Klik bij een stap op **Toevoegen** om een van uw geverifieerde methoden op het moment van die stap te sturen, of op **Stap toevoegen** om na de laatste stap een nieuwe te beginnen. Een nummer of adres dat nog op zijn code wacht, staat onder **Nog niet geverifieerd**, met **Verifiëren**. Een nummer voor sms of telefoongesprekken dat een beheerder voor u heeft toegevoegd, kan al vóór uw verificatie op een stap staan, gemarkeerd als **Niet geverifieerd**, als uw server dat toestaat: zie [Regels van een teamgenoot](#regels-van-een-teamgenoot). Zonder de pagina te verlaten stuurt **Je telefoon toevoegen** onder de stappen een code naar uw nummer, en zodra het geverifieerd is, roept het nummer u op per sms en per telefoongesprek; **Deze browser gebruiken** en **Download de app** voegen push op dezelfde manier toe.
 
 ### Kiezen wanneer die wordt gebruikt
 
@@ -115,9 +117,9 @@ Met een standaardreeks krijgt een methode die je verifieert een regel bij elke s
 
 Om hem te geven aan leden die al regels hebben, gebruikt een beheerder **Standaardreeks toepassen** op de pagina Gereedheid: zie [De standaardreeks toepassen](/docs/on-call/readiness#de-standaardreeks-toepassen). Ieder van hen krijgt één e-mail.
 
-Om hem zelf te volgen, klik je op **Beginnen met de standaardreeks**, naast **Anders voor sommige ernstniveaus**. Je stappen worden die van de reeks, met je eigen geverifieerde methoden: een manier die je niet hebt geverifieerd, wordt weggelaten en genoemd, en je houdt in plaats daarvan je eigen stappen. Er verandert niets tot je op **Wijzigingen opslaan** klikt.
+Om hem zelf te volgen, klik je op **Beginnen met de standaardreeks**, naast **Anders voor sommige ernstniveaus**. Je stappen worden die van de reeks, met je eigen geverifieerde methoden, of een nummer gemarkeerd als **Niet geverifieerd** als je server dat toestaat: een manier die je nog niet kan bereiken, wordt weggelaten en genoemd, en je houdt in plaats daarvan je eigen stappen. Er verandert niets tot je op **Wijzigingen opslaan** klikt.
 
-**Telefoon voor mensen met dienst**, ernaast, vraagt iedereen met dienst om een geverifieerd nummer voor sms, telefoongesprekken of WhatsApp. Zolang je er geen hebt, zegt deze pagina dat boven **Je telefoon toevoegen**, en Gereedheid en Inrichtingsstatus noemen je. Niemand wordt buitengesloten.
+**Telefoon voor mensen met dienst**, ernaast, vraagt iedereen met dienst om een geverifieerd nummer voor sms, telefoongesprekken of WhatsApp, of een nummer voor sms of telefoongesprekken gemarkeerd als **Niet geverifieerd** als je server dat toestaat. Zolang je er geen hebt, zegt deze pagina dat boven **Je telefoon toevoegen**, en Gereedheid en Inrichtingsstatus noemen je. Niemand wordt buitengesloten.
 
 ## Een regel toevoegen
 
@@ -128,7 +130,7 @@ Ga naar **Gebruikersinstellingen → Hoe ik bereikbaar ben**, open het tabblad v
 
 ### De methode kiezen
 
-Klik op **Meldingsregel toevoegen**. Kies bij **Meldingsmethode** een van je geverifieerde methoden; een methode die je niet hebt geverifieerd, wordt niet aangeboden.
+Klik op **Meldingsregel toevoegen**. Kies bij **Meldingsmethode** een van je geverifieerde methoden; een methode die je niet hebt geverifieerd, wordt niet aangeboden, behalve een nummer voor sms of telefoongesprekken dat een beheerder heeft toegevoegd, als je server dat toestaat: onder de naam ervan staat **Toegevoegd door beheerder · Actief (Niet geverifieerd)**.
 
 ### Kiezen hoe een push klinkt
 
@@ -175,6 +177,8 @@ Een Projecteigenaar, of iemand met **Manage Billing**, kan via de API `disableOn
 ## Regels van een teamgenoot
 
 Projecteigenaren en Projectbeheerders kunnen dezelfde pagina voor iedereen in het project bekijken en wijzigen: onder **Gebruikers** openen ze de persoon, en dan **Hoe ik bereikbaar ben** in de sectie **Bereikbaarheid**. **Gereedheid**, ernaast, toont of elke ernst die persoon bereikt. Wanneer iemand anders je regels toevoegt, wijzigt of verwijdert, krijg je daarover een e-mail, en elke wijziging staat in het auditlogboek van het project.
+
+Ze kunnen ook een nummer voor sms of telefoongesprekken voor iemand toevoegen, onder **Meldingsmethoden** ernaast. Alleen de eigenaar kan het verifiëren, maar de beheerder van een zelfgehoste server kan een oproep het nummer al eerder laten bereiken: zie [Telefoonnummers van teamleden verifiëren](/docs/self-hosted/twilio-integration#5-telefoonnummers-van-teamleden-verifiëren). Het nummer kan dan zonder wachten op een stap staan, gemarkeerd als **Niet geverifieerd** waar het wordt gekozen en in zijn stap, en zodra de eigenaar het verifieert, verdwijnt de markering en blijven de stappen die het noemen zoals ze zijn. Met die instelling uit, zoals altijd op OneUptime Cloud, bereikt een oproep een nummer pas als het geverifieerd is, en een stap die nog een niet-geverifieerd nummer noemt, is ook gemarkeerd als **Niet geverifieerd**, met de reden waarom hij niet wordt verstuurd.
 
 ## Probleemoplossing
 

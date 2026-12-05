@@ -75,8 +75,28 @@ function dynamicImportSpecifiers(source: string): Array<string> {
   return specifiers;
 }
 
+/*
+ * The two pieces of always-on chrome App.tsx downloads on first use rather
+ * than with the shell: the Ask AI panel and the command palette. Each is a
+ * LazyLibrary loaded inside withLocaleArea, so its words come with its code
+ * rather than in every language's core (#12651; LocaleAreasWiring). They are
+ * the only import() calls that are not a route group's or a page's lazy().
+ */
+const SHELL_SURFACES: Array<string> = [
+  "./Components/AIChat/AskAiPanel",
+  "./Components/CommandPalette/DashboardCommandPalette",
+];
+
+// A route group's module or a standalone page's.
+const ROUTE_OR_PAGE: RegExp = /^\.\/(Routes|Pages)\//;
+
 describe("route splitting: each route group owns its chunk", () => {
   const specifiers: Array<string> = dynamicImportSpecifiers(APP_SOURCE);
+  const routeSpecifiers: Array<string> = specifiers.filter(
+    (specifier: string): boolean => {
+      return !SHELL_SURFACES.includes(specifier);
+    },
+  );
 
   test("counts runtime imports without counting a page's imported props type", () => {
     expect(
@@ -99,22 +119,35 @@ describe("route splitting: each route group owns its chunk", () => {
   });
 
   test("every lazily-imported module is a route group or standalone page", () => {
-    for (const specifier of specifiers) {
-      expect(specifier).toMatch(/^\.\/(Routes|Pages)\//);
+    expect(routeSpecifiers.length).toBeGreaterThanOrEqual(30);
+
+    for (const specifier of routeSpecifiers) {
+      expect(specifier).toMatch(ROUTE_OR_PAGE);
     }
+  });
+
+  test("besides those, App.tsx imports only the Ask AI panel and the command palette, each once", () => {
+    const others: Array<string> = specifiers.filter(
+      (specifier: string): boolean => {
+        return !ROUTE_OR_PAGE.test(specifier);
+      },
+    );
+
+    expect([...others].sort()).toEqual([...SHELL_SURFACES].sort());
   });
 
   test("each lazy() call imports its own distinct module", () => {
     /*
      * The regression this exists to stop: 41 lazy() calls all funnelling into
      * ONE shared import. Distinct-specifier count must equal lazy-call count.
+     * The two shell surfaces are not lazy() calls (SHELL_SURFACES above).
      */
     const lazyCallCount: number = (APP_SOURCE.match(/\blazy\(/g) || []).length;
-    const distinctSpecifiers: Set<string> = new Set(specifiers);
+    const distinctSpecifiers: Set<string> = new Set(routeSpecifiers);
 
     expect(lazyCallCount).toBeGreaterThanOrEqual(30);
     expect(distinctSpecifiers.size).toBe(lazyCallCount);
-    expect(specifiers.length).toBe(lazyCallCount);
+    expect(routeSpecifiers.length).toBe(lazyCallCount);
   });
 
   test("every imported specifier resolves to a real module file", () => {
@@ -166,15 +199,26 @@ describe("payment gate: the count fetch no longer blanks the app", () => {
 });
 
 describe("command palette: mounted with the always-on chrome", () => {
-  test("App.tsx imports the Dashboard palette wrapper", () => {
+  /*
+   * What stands in for the palette until it is fetched (#12412): the palette
+   * itself is a file of its own, which App.tsx loads only lazily, as an area
+   * of its own, and hands to the stand-in (#12651; LocaleAreasWiring).
+   */
+  test("App.tsx imports what stands in for the Dashboard palette, not the palette", () => {
     expect(APP_SOURCE).toMatch(
-      /import\s+DashboardCommandPalette\s+from\s+["'][^"']*CommandPalette\/DashboardCommandPalette["']/,
+      /import\s+LazyDashboardCommandPalette\s+from\s+["'][^"']*CommandPalette\/LazyDashboardCommandPalette["']/,
     );
+    expect(APP_SOURCE).not.toMatch(
+      /from\s+["'][^"']*CommandPalette\/DashboardCommandPalette["']/,
+    );
+    expect(APP_SOURCE).not.toMatch(/from\s+["'][^"']*AIChat\/AskAiPanel["']/);
   });
 
   test("the palette renders beside Ask AI, ahead of the routed pages", () => {
-    const aiChatIndex: number = APP_SOURCE.indexOf("<AskAiPanel");
-    const paletteIndex: number = APP_SOURCE.indexOf("<DashboardCommandPalette");
+    const aiChatIndex: number = APP_SOURCE.indexOf("<LazyAskAiPanel");
+    const paletteIndex: number = APP_SOURCE.indexOf(
+      "<LazyDashboardCommandPalette",
+    );
     const routedTreeIndex: number = APP_SOURCE.indexOf("<ErrorBoundary");
 
     expect(aiChatIndex).toBeGreaterThan(-1);

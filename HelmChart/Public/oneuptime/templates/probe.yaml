@@ -178,6 +178,14 @@ spec:
             - name: OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
               value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.metricsTemporality }}
             {{- end }}
+            {{- if not (kindIs "invalid" $.Values.openTelemetryExporter.tracesSampleRatio) }}
+            - name: OPENTELEMETRY_TRACES_SAMPLE_RATIO
+              value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.tracesSampleRatio }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $.Values.openTelemetryExporter.ingestTracesSampleRatio) }}
+            - name: OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO
+              value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.ingestTracesSampleRatio }}
+            {{- end }}
             {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name (printf "probe-%s" $key))) | nindent 12 }}
             - name: ONEUPTIME_URL
               {{- if $ingestEnabled }}
@@ -202,10 +210,16 @@ spec:
             # syntheticMonitorScriptTimeoutInMs
             - name: PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS
               value: {{ $val.syntheticMonitorScriptTimeoutInMs | squote }}
+            # Unset, the probe fits how many synthetic checks run at once,
+            # and the memory each may hold, to its memory limit (#12132).
+            {{- if $val.syntheticMonitorMaxConcurrency }}
             - name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
-              value: {{ default 4 $val.syntheticMonitorMaxConcurrency | squote }}
+              value: {{ $val.syntheticMonitorMaxConcurrency | squote }}
+            {{- end }}
+            {{- if $val.syntheticMonitorMaxProcessTreeRssBytes }}
             - name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
-              value: {{ printf "%.0f" (float64 (default 1610612736 $val.syntheticMonitorMaxProcessTreeRssBytes)) | squote }}
+              value: {{ printf "%.0f" (float64 $val.syntheticMonitorMaxProcessTreeRssBytes) | squote }}
+            {{- end }}
             - name: PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES
               value: {{ printf "%.0f" (float64 (default 268435456 $val.syntheticMonitorMaxDiskBytes)) | squote }}
             - name: PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED

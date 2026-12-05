@@ -203,7 +203,7 @@ Het **Overzicht** van een incident heeft een kaart **Wie bericht kreeg**. Die la
 - De eerste woorden tellen de personen en kanalen die bericht kregen, zeggen wie het incident heeft bevestigd en hoe lang na de eerste oproep, en hoeveel meldingen zijn mislukt.
 - Elke persoon krijgt één regel: hoe de oproep diegene bereikte (het bereikbaarheidsbeleid, het niveau, het team of het rooster), waarmee, en waar diegene staat: **Bevestigd**, **Gemeld**, **Bezig met verzenden**, **Mislukt** of **Niet opgeroepen**. **Details tonen** zet elke oproep en elke melding op tijdsvolgorde, met waarom er een mislukte of waarom iemand niet is opgeroepen.
 - Een team of rooster dat niemand bereikte, een beleid dat nog niet heeft opgeroepen (bijvoorbeeld een dat op werktijd wacht), de kanalen waarin is gepost en de abonnees van de statuspagina krijgen ook elk een regel. Een druk incident toont de eerste personen, de rest staat een klik verder.
-- Zolang het incident open is, leest de kaart zich om de paar seconden opnieuw in.
+- Zolang het incident open is, leest de kaart zich in de eerste vijf minuten van het incident om de paar seconden opnieuw in, daarna eens per minuut.
 - Ze toont alleen wat u al kunt lezen: de kaart van een privé-incident is voor wie het incident kan openen, en meldingen of uitvoeringen van bereikbaarheidsbeleid die u niet kunt openen, worden onder de lijst geteld, nooit genoemd. De **Meldingslogboeken** bevatten elk bericht volledig.
 
 ## Hoe incidenten in de rest van OneUptime passen

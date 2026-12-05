@@ -87,7 +87,7 @@ Ett projekts första policy kan göra det redan när den skapas: låt **Utlös d
 | Avsnitt | Sidor |
 | --- | --- |
 | **Policyer** | **Jourpolicyer**, **Beredskap**: vem dina policyer faktiskt kan nå, och **Inkommande samtalspolicyer**: ett telefonnummer som ringer till den som har jour |
-| **Scheman** | **Jourscheman**, **Tidslinje för jourscheman**, **Användaråsidosättningar**: vem som täcker upp för någon medan hen är borta, och **Kalenderflöden** |
+| **Scheman** | **Jourscheman**, **Tidslinje för jourscheman**, **Användaråsidosättningar**: vem som täcker upp för någon medan hen är borta, **Helgdagskalendrar**: helgdagar inlagda en gång för de lager och arbetstider som hoppar över dem, och **Kalenderflöden** |
 | **Avancerad** | **Exekveringsloggar** och **Arkiverade policyer** |
 | **Rapporter** | **Användarens jourtid**: hur länge varje person hade jour |
 | **Arbetsyta** | **Slack**, **Microsoft Teams** och **Mattermost**: regler som publicerar jourhändelser i en kanal |

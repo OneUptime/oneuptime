@@ -1,13 +1,17 @@
 import { StaticPath, ViewsPath } from "../Utils/Config";
 import NotFoundUtil from "../Utils/NotFound";
 import {
+  STATIC_FILE_CACHE_CONTROL,
+  getStaticCacheControl,
+} from "../Utils/StaticAssets";
+import {
   ExpressApplication,
   ExpressRequest,
   ExpressResponse,
-  ExpressStatic,
   NextFunction,
   createExpressApp,
 } from "Common/Server/Utils/Express";
+import PrecompressedFiles from "Common/Server/Utils/PrecompressedFiles";
 import fs from "fs";
 import http from "http";
 import { AddressInfo } from "net";
@@ -368,7 +372,10 @@ describe("how Home answers a request under /js/", () => {
     path.join(HOME_FOLDER, "Routes.ts"),
     "utf8",
   );
-  const staticMount: number = routesSource.indexOf("ExpressStatic(StaticPath");
+  // Static/'s files, each sent as the image compressed it where it did (#12519).
+  const staticMount: number = routesSource.indexOf(
+    "PrecompressedFiles.getStaticFilesHandler({",
+  );
 
   test("the image puts the package's Static folder where Config says the site's files are", () => {
     const dockerfile: string = fs.readFileSync(
@@ -385,7 +392,11 @@ describe("how Home answers a request under /js/", () => {
   });
 
   test("Routes.ts serves Static at the site root, once, cached for a year", () => {
-    expect(routesSource.split("ExpressStatic(").length - 1).toBe(1);
+    expect(
+      routesSource.split("PrecompressedFiles.getStaticFilesHandler(").length -
+        1,
+    ).toBe(1);
+    expect(routesSource).not.toContain("ExpressStatic(");
     expect(staticMount).toBeGreaterThan(0);
     expect(
       routesSource.slice(0, staticMount).trimEnd().endsWith("app.use("),
@@ -396,9 +407,15 @@ describe("how Home answers a request under /js/", () => {
       routesSource.indexOf("app.get(", staticMount),
     );
 
+    expect(mount).toContain("root: StaticPath,");
+    /*
+     * A year, unless the address names content the file no longer has
+     * (Utils/StaticAssets.ts; CachedPageScripts.test.ts holds that).
+     */
     expect(mount).toContain(
-      `res.setHeader("Cache-Control", "${YEAR_LONG_CACHE}");`,
+      'getStaticCacheControl({\n              filePath: filePath,\n              version: res.req?.query?.["v"],\n            }),',
     );
+    expect(STATIC_FILE_CACHE_CONTROL).toBe(YEAR_LONG_CACHE);
   });
 
   test("and answers what Static does not have with the not-found page, as its last route", () => {
@@ -459,9 +476,16 @@ describe("a request for a script", () => {
       },
     );
     app.use(
-      ExpressStatic(StaticPath, {
-        setHeaders(res: ExpressResponse) {
-          res.setHeader("Cache-Control", YEAR_LONG_CACHE);
+      PrecompressedFiles.getStaticFilesHandler({
+        root: StaticPath,
+        setHeaders: (res: ExpressResponse, filePath: string): void => {
+          res.setHeader(
+            "Cache-Control",
+            getStaticCacheControl({
+              filePath: filePath,
+              version: res.req?.query?.["v"],
+            }),
+          );
         },
       }),
     );

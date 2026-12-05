@@ -374,6 +374,48 @@ describe("telemetry facet endpoints (list first)", () => {
     return recorded;
   }
 
+  /*
+   * Stubs the one read the listed resource facets share (Exceptions #12274,
+   * Logs #12698) and records each call's request. `outcome` "stopped"
+   * rejects the way a read stopped at the time limit does, "failed" as any
+   * other failure.
+   */
+  function stubSharedResourceCounts(
+    service: { getResourceFacetValues: unknown },
+    values: Record<string, Array<{ value: string; count: number }>>,
+    outcome?: "stopped" | "failed" | undefined,
+  ): Array<JSONObject> {
+    const requests: Array<JSONObject> = [];
+
+    spyOn(service, "getResourceFacetValues").mockImplementation(
+      async (
+        request: JSONObject,
+      ): Promise<Record<string, Array<{ value: string; count: number }>>> => {
+        requests.push(request);
+
+        if (outcome === "stopped") {
+          throw stoppedAtLimit();
+        }
+
+        if (outcome === "failed") {
+          throw new Error("ClickHouse went away");
+        }
+
+        return Object.fromEntries(
+          (request["facetKeys"] as Array<string>).map(
+            (
+              facetKey: string,
+            ): [string, Array<{ value: string; count: number }>] => {
+              return [facetKey, values[facetKey] || []];
+            },
+          ),
+        );
+      },
+    );
+
+    return requests;
+  }
+
   describe("POST /telemetry/logs/facets", () => {
     test("counts only the resource types that have rows; the rest answer [] with no ClickHouse query", async () => {
       listedRows = {
@@ -385,8 +427,11 @@ describe("telemetry facet endpoints (list first)", () => {
       };
       const counts: { counted: Array<string> } = stubPerFacetCounts(
         LogAggregationService,
+        { severityText: [{ value: "Error", count: 4 }] },
+      );
+      const shared: Array<JSONObject> = stubSharedResourceCounts(
+        LogAggregationService,
         {
-          severityText: [{ value: "Error", count: 4 }],
           primaryEntityId: [{ value: "svc-1", count: 40 }],
           kubernetesClusterId: [{ value: "k8s-2", count: 9 }],
         },
@@ -405,9 +450,13 @@ describe("telemetry facet endpoints (list first)", () => {
       });
 
       expect(result.thrownToNext).toBeUndefined();
-      expect(counts.counted.sort()).toEqual(
-        ["kubernetesClusterId", "primaryEntityId", "severityText"].sort(),
-      );
+      // The plain facet has a read; the two listed resource facets share one.
+      expect(counts.counted).toEqual(["severityText"]);
+      expect(
+        shared.map((request: JSONObject): unknown => {
+          return request["facetKeys"];
+        }),
+      ).toEqual([["primaryEntityId", "kubernetesClusterId"]]);
 
       expect(Object.keys(result.facets!).sort()).toEqual(
         ["severityText", "primaryEntityId", ...RESOURCE_FACET_CATALOG_KEYS]
@@ -581,6 +630,227 @@ describe("telemetry facet endpoints (list first)", () => {
       });
       expect(counts.requests[0]!["resourceScopes"]).toEqual([fleetScope]);
     });
+
+    test("Services and three resource types with logs are counted by ONE read, merged into each facet (#12698)", async () => {
+      listedRows = {
+        primaryEntityId: [
+          { id: "svc-1", displayName: "checkout" },
+          { id: "svc-2", displayName: "billing" },
+        ],
+        hostId: [{ id: "host-1", displayName: "web-01" }],
+        dockerHostId: [{ id: "dh-1", displayName: "build-box" }],
+        kubernetesClusterId: [{ id: "k8s-1", displayName: "prod" }],
+      };
+      const counts: { counted: Array<string> } = stubPerFacetCounts(
+        LogAggregationService,
+        { severityText: [{ value: "Error", count: 12 }] },
+      );
+      const shared: Array<JSONObject> = stubSharedResourceCounts(
+        LogAggregationService,
+        {
+          primaryEntityId: [
+            { value: "svc-2", count: 4000 },
+            { value: "svc-1", count: 900 },
+          ],
+          hostId: [{ value: "host-1", count: 50 }],
+          kubernetesClusterId: [{ value: "k8s-1", count: 7 }],
+        },
+      );
+
+      const result: CallResult = await callRoute({
+        uri: LOGS_ROUTE,
+        request: viewerRequest,
+        body: {
+          facetKeys: [
+            "severityText",
+            "primaryEntityId",
+            ...RESOURCE_FACET_CATALOG_KEYS,
+          ],
+        },
+      });
+
+      expect(shared).toHaveLength(1);
+      // The facets that listed rows, in the catalog's order.
+      expect(shared[0]!["facetKeys"]).toEqual([
+        "primaryEntityId",
+        "hostId",
+        "dockerHostId",
+        "kubernetesClusterId",
+      ]);
+      expect(counts.counted).toEqual(["severityText"]);
+      expect(result.facets!["primaryEntityId"]).toEqual([
+        { value: "svc-2", count: 4000, displayName: "billing" },
+        { value: "svc-1", count: 900, displayName: "checkout" },
+      ]);
+      expect(result.facets!["hostId"]).toEqual([
+        { value: "host-1", count: 50, displayName: "web-01" },
+      ]);
+      // Listed, and no lines in the window.
+      expect(result.facets!["dockerHostId"]).toEqual([
+        { value: "dh-1", count: 0, displayName: "build-box" },
+      ]);
+      expect(result.facets!["kubernetesClusterId"]).toEqual([
+        { value: "k8s-1", count: 7, displayName: "prod" },
+      ]);
+      expect(result.facets!["severityText"]).toEqual([
+        { value: "Error", count: 12 },
+      ]);
+      expect(result.timedOutFacets).toEqual([]);
+    });
+
+    test("Services alone is counted by its own read: the shared read never runs (#12698)", async () => {
+      listedRows = {
+        primaryEntityId: [{ id: "svc-1", displayName: "checkout" }],
+      };
+      const counts: { counted: Array<string> } = stubPerFacetCounts(
+        LogAggregationService,
+        { primaryEntityId: [{ value: "svc-1", count: 31 }] },
+      );
+      const shared: Array<JSONObject> = stubSharedResourceCounts(
+        LogAggregationService,
+        {},
+      );
+
+      const result: CallResult = await callRoute({
+        uri: LOGS_ROUTE,
+        request: viewerRequest,
+        body: {
+          facetKeys: [
+            "severityText",
+            "primaryEntityId",
+            ...RESOURCE_FACET_CATALOG_KEYS,
+          ],
+        },
+      });
+
+      expect(shared).toEqual([]);
+      expect(counts.counted.sort()).toEqual([
+        "primaryEntityId",
+        "severityText",
+      ]);
+      expect(result.facets!["primaryEntityId"]).toEqual([
+        { value: "svc-1", count: 31, displayName: "checkout" },
+      ]);
+    });
+
+    test("the shared read gets the window, the caller's scope and every filter a facet's own read gets", async () => {
+      listedRows = {
+        primaryEntityId: [{ id: "svc-1", displayName: "checkout" }],
+        hostId: [{ id: "host-1", displayName: "web-01" }],
+      };
+      const counts: { requests: Array<JSONObject> } = stubPerFacetCounts(
+        LogAggregationService,
+        {},
+      );
+      const shared: Array<JSONObject> = stubSharedResourceCounts(
+        LogAggregationService,
+        {},
+      );
+      const billing: string = ObjectID.generate().toString();
+      const checkout: string = ObjectID.generate().toString();
+
+      await callRoute({
+        uri: LOGS_ROUTE,
+        request: viewerRequest,
+        body: {
+          facetKeys: ["primaryEntityId", "hostId", "severityText"],
+          startTime: "2026-09-01T00:00:00.000Z",
+          endTime: "2026-09-01T06:00:00.000Z",
+          limit: 40,
+          serviceIds: [checkout],
+          excludedServiceIds: [billing],
+          entityKeys: ["k8s:cluster:prod"],
+          severityTexts: ["Error"],
+          excludedSeverityTexts: ["Debug"],
+          bodySearchText: "timed out",
+          traceIds: ["4bf92f3577b34da6a3ce929d0e0e4736"],
+          spanIds: ["00f067aa0ba902b7"],
+          sessionIds: ["session-1"],
+          attributes: { "http.method": "GET" },
+        },
+      });
+
+      expect(shared).toHaveLength(1);
+      expect(counts.requests).toHaveLength(1);
+
+      const { facetKeys, ...sharedRequest } = shared[0]!;
+      const { facetKey, ...ownRequest } = counts.requests[0]!;
+
+      expect(facetKeys).toEqual(["primaryEntityId", "hostId"]);
+      expect(facetKey).toBe("severityText");
+      expect(sharedRequest).toEqual(ownRequest);
+      expect(sharedRequest["limit"]).toBe(40);
+      expect(sharedRequest["bodySearchText"]).toBe("timed out");
+      expect(sharedRequest["attributes"]).toEqual({ "http.method": "GET" });
+      expect(String(sharedRequest["serviceIds"])).toBe(checkout);
+      expect(String(sharedRequest["excludedServiceIds"])).toBe(billing);
+      expect((sharedRequest["startTime"] as Date).toISOString()).toBe(
+        "2026-09-01T00:00:00.000Z",
+      );
+    });
+
+    test("a shared read stopped at the time limit names every facet it counts, and each keeps its rows", async () => {
+      listedRows = {
+        primaryEntityId: [{ id: "svc-1", displayName: "checkout" }],
+        hostId: [{ id: "host-1", displayName: "web-01" }],
+      };
+      stubPerFacetCounts(LogAggregationService, {
+        severityText: [{ value: "Error", count: 1 }],
+      });
+      const requests: Array<JSONObject> = stubSharedResourceCounts(
+        LogAggregationService,
+        {},
+        "stopped",
+      );
+
+      const result: CallResult = await callRoute({
+        uri: LOGS_ROUTE,
+        request: viewerRequest,
+        body: {
+          facetKeys: [
+            "primaryEntityId",
+            "hostId",
+            "kubernetesClusterId",
+            "severityText",
+          ],
+        },
+      });
+
+      expect(requests).toHaveLength(1);
+      expect(result.thrownToNext).toBeUndefined();
+      expect(result.facets).toEqual({
+        primaryEntityId: [
+          { value: "svc-1", count: 0, displayName: "checkout" },
+        ],
+        hostId: [{ value: "host-1", count: 0, displayName: "web-01" }],
+        kubernetesClusterId: [],
+        severityText: [{ value: "Error", count: 1 }],
+      });
+      expect(result.timedOutFacets).toEqual(["primaryEntityId", "hostId"]);
+    });
+
+    test("a shared read that fails otherwise names no facet", async () => {
+      listedRows = {
+        primaryEntityId: [{ id: "svc-1", displayName: "checkout" }],
+        hostId: [{ id: "host-1", displayName: "web-01" }],
+      };
+      stubPerFacetCounts(LogAggregationService, {});
+      stubSharedResourceCounts(LogAggregationService, {}, "failed");
+
+      const result: CallResult = await callRoute({
+        uri: LOGS_ROUTE,
+        request: viewerRequest,
+        body: { facetKeys: ["primaryEntityId", "hostId"] },
+      });
+
+      expect(result.facets).toEqual({
+        primaryEntityId: [
+          { value: "svc-1", count: 0, displayName: "checkout" },
+        ],
+        hostId: [{ value: "host-1", count: 0, displayName: "web-01" }],
+      });
+      expect(result.timedOutFacets).toEqual([]);
+    });
   });
 
   describe("POST /telemetry/exceptions/facets", () => {
@@ -591,9 +861,12 @@ describe("telemetry facet endpoints (list first)", () => {
       };
       const counts: { counted: Array<string> } = stubPerFacetCounts(
         ExceptionAggregationService,
+        { exceptionType: [{ value: "TypeError", count: 3 }] },
+      );
+      const shared: Array<JSONObject> = stubSharedResourceCounts(
+        ExceptionAggregationService,
         {
           serverlessFunctionId: [{ value: "fn-1", count: 3 }],
-          exceptionType: [{ value: "TypeError", count: 3 }],
         },
       );
 
@@ -613,22 +886,258 @@ describe("telemetry facet endpoints (list first)", () => {
         "exceptionType",
         "environment",
       ]);
-      expect(counts.counted.sort()).toEqual(
-        [
-          "environment",
-          "exceptionType",
-          "primaryEntityId",
-          "serverlessFunctionId",
-        ].sort(),
-      );
+      // The plain facets each have a read; the listed resource facets share one.
+      expect(counts.counted.sort()).toEqual(["environment", "exceptionType"]);
+      expect(
+        shared.map((request: JSONObject): unknown => {
+          return request["facetKeys"];
+        }),
+      ).toEqual([["primaryEntityId", "serverlessFunctionId"]]);
       expect(result.facets!["serverlessFunctionId"]).toEqual([
         { value: "fn-1", count: 3, displayName: "resize-image" },
       ]);
+      expect(result.facets!["primaryEntityId"]).toEqual([
+        { value: "svc-1", count: 0, displayName: "checkout" },
+      ]);
       expect(result.facets!["dockerSwarmClusterId"]).toEqual([]);
+      expect(result.timedOutFacets).toEqual([]);
+    });
+
+    test("Services and three resource types with exceptions are counted by ONE read, merged into each facet (#12274)", async () => {
+      listedRows = {
+        primaryEntityId: [
+          { id: "svc-1", displayName: "checkout" },
+          { id: "svc-2", displayName: "billing" },
+        ],
+        hostId: [{ id: "host-1", displayName: "web-01" }],
+        rumApplicationId: [{ id: "rum-1", displayName: "storefront" }],
+        kubernetesClusterId: [{ id: "k8s-1", displayName: "prod" }],
+      };
+      const counts: { counted: Array<string> } = stubPerFacetCounts(
+        ExceptionAggregationService,
+        {},
+      );
+      const shared: Array<JSONObject> = stubSharedResourceCounts(
+        ExceptionAggregationService,
+        {
+          primaryEntityId: [
+            { value: "svc-2", count: 40 },
+            { value: "svc-1", count: 9 },
+          ],
+          hostId: [{ value: "host-1", count: 5 }],
+          rumApplicationId: [{ value: "rum-1", count: 17 }],
+          kubernetesClusterId: [{ value: "k8s-1", count: 2 }],
+        },
+      );
+
+      const result: CallResult = await callRoute({
+        uri: EXCEPTIONS_ROUTE,
+        request: viewerRequest,
+        body: {
+          facetKeys: [
+            "primaryEntityId",
+            ...RESOURCE_FACET_CATALOG_KEYS,
+            "exceptionType",
+          ],
+        },
+      });
+
+      expect(shared).toHaveLength(1);
+      expect(shared[0]!["facetKeys"]).toEqual([
+        "primaryEntityId",
+        "hostId",
+        "kubernetesClusterId",
+        "rumApplicationId",
+      ]);
+      expect(counts.counted).toEqual(["exceptionType"]);
+      expect(result.facets!["primaryEntityId"]).toEqual([
+        { value: "svc-2", count: 40, displayName: "billing" },
+        { value: "svc-1", count: 9, displayName: "checkout" },
+      ]);
+      expect(result.facets!["hostId"]).toEqual([
+        { value: "host-1", count: 5, displayName: "web-01" },
+      ]);
+      expect(result.facets!["rumApplicationId"]).toEqual([
+        { value: "rum-1", count: 17, displayName: "storefront" },
+      ]);
+      expect(result.facets!["kubernetesClusterId"]).toEqual([
+        { value: "k8s-1", count: 2, displayName: "prod" },
+      ]);
+    });
+
+    test("one resource facet that listed rows is counted by its own read: the shared read never runs (#12698)", async () => {
+      listedRows = {
+        rumApplicationId: [{ id: "rum-1", displayName: "storefront" }],
+      };
+      const counts: { counted: Array<string> } = stubPerFacetCounts(
+        ExceptionAggregationService,
+        { rumApplicationId: [{ value: "rum-1", count: 6 }] },
+      );
+      const shared: Array<JSONObject> = stubSharedResourceCounts(
+        ExceptionAggregationService,
+        {},
+      );
+
+      const result: CallResult = await callRoute({
+        uri: EXCEPTIONS_ROUTE,
+        request: viewerRequest,
+        body: {},
+      });
+
+      expect(shared).toEqual([]);
+      expect(counts.counted.sort()).toEqual([
+        "environment",
+        "exceptionType",
+        "rumApplicationId",
+      ]);
+      expect(result.facets!["rumApplicationId"]).toEqual([
+        { value: "rum-1", count: 6, displayName: "storefront" },
+      ]);
+    });
+
+    test("no resource facet listed rows: the shared read never runs", async () => {
+      stubPerFacetCounts(ExceptionAggregationService, {});
+      const shared: Array<JSONObject> = stubSharedResourceCounts(
+        ExceptionAggregationService,
+        {},
+      );
+
+      const result: CallResult = await callRoute({
+        uri: EXCEPTIONS_ROUTE,
+        request: viewerRequest,
+        body: {},
+      });
+
+      expect(shared).toEqual([]);
+      for (const facetKey of [
+        "primaryEntityId",
+        ...RESOURCE_FACET_CATALOG_KEYS,
+      ]) {
+        expect(result.facets![facetKey]).toEqual([]);
+      }
+    });
+
+    test("the shared read gets the window, the caller's scope and every filter a facet's own read gets", async () => {
+      listedRows = {
+        hostId: [{ id: "host-1", displayName: "web-01" }],
+        primaryEntityId: [{ id: "svc-1", displayName: "checkout" }],
+      };
+      const counts: { requests: Array<JSONObject> } = stubPerFacetCounts(
+        ExceptionAggregationService,
+        {},
+      );
+      const shared: Array<JSONObject> = stubSharedResourceCounts(
+        ExceptionAggregationService,
+        {},
+      );
+      const billing: string = ObjectID.generate().toString();
+      const checkout: string = ObjectID.generate().toString();
+
+      await callRoute({
+        uri: EXCEPTIONS_ROUTE,
+        request: viewerRequest,
+        body: {
+          facetKeys: ["hostId", "primaryEntityId", "environment"],
+          startTime: "2026-09-01T00:00:00.000Z",
+          endTime: "2026-09-01T06:00:00.000Z",
+          limit: 40,
+          serviceIds: [checkout],
+          excludedServiceIds: [billing],
+          exceptionTypes: ["TypeError"],
+          environments: ["production"],
+          excludedExceptionTypes: ["ANR"],
+          excludedEnvironments: ["staging"],
+          fingerprints: ["f1"],
+          traceIds: ["4bf92f3577b34da6a3ce929d0e0e4736"],
+          escaped: true,
+          messageSearchText: "timed out",
+        },
+      });
+
+      expect(shared).toHaveLength(1);
+      expect(counts.requests).toHaveLength(1);
+
+      const { facetKeys, ...sharedRequest } = shared[0]!;
+      const { facetKey, ...ownRequest } = counts.requests[0]!;
+
+      expect(facetKeys).toEqual(["hostId", "primaryEntityId"]);
+      expect(facetKey).toBe("environment");
+      expect(sharedRequest).toEqual(ownRequest);
+      expect(sharedRequest["limit"]).toBe(40);
+      expect(sharedRequest["messageSearchText"]).toBe("timed out");
+      expect(String(sharedRequest["serviceIds"])).toBe(checkout);
+      expect(String(sharedRequest["excludedServiceIds"])).toBe(billing);
     });
   });
 
   describe("timedOutFacets on the exception and metric facets", () => {
+    function stubSharedResourceRead(
+      outcome: "stopped" | "failed",
+    ): Array<JSONObject> {
+      return stubSharedResourceCounts(ExceptionAggregationService, {}, outcome);
+    }
+
+    test("POST /telemetry/exceptions/facets: a shared resource read stopped at the time limit names every facet it counts, and no facet that listed nothing", async () => {
+      listedRows = {
+        primaryEntityId: [{ id: "svc-1", displayName: "checkout" }],
+        hostId: [{ id: "host-1", displayName: "web-01" }],
+      };
+      stubPerFacetCounts(ExceptionAggregationService, {
+        environment: [{ value: "prod", count: 1 }],
+      });
+      const requests: Array<JSONObject> = stubSharedResourceRead("stopped");
+
+      const result: CallResult = await callRoute({
+        uri: EXCEPTIONS_ROUTE,
+        request: viewerRequest,
+        body: {
+          facetKeys: [
+            "primaryEntityId",
+            "hostId",
+            "kubernetesClusterId",
+            "environment",
+          ],
+        },
+      });
+
+      expect(requests).toHaveLength(1);
+      expect(result.thrownToNext).toBeUndefined();
+      // Each listed facet still lists its rows, uncounted.
+      expect(result.facets).toEqual({
+        primaryEntityId: [
+          { value: "svc-1", count: 0, displayName: "checkout" },
+        ],
+        hostId: [{ value: "host-1", count: 0, displayName: "web-01" }],
+        kubernetesClusterId: [],
+        environment: [{ value: "prod", count: 1 }],
+      });
+      expect(result.timedOutFacets).toEqual(["primaryEntityId", "hostId"]);
+    });
+
+    test("POST /telemetry/exceptions/facets: a shared resource read that fails otherwise names no facet", async () => {
+      listedRows = {
+        hostId: [{ id: "host-1", displayName: "web-01" }],
+        primaryEntityId: [{ id: "svc-1", displayName: "checkout" }],
+      };
+      stubPerFacetCounts(ExceptionAggregationService, {});
+      const requests: Array<JSONObject> = stubSharedResourceRead("failed");
+
+      const result: CallResult = await callRoute({
+        uri: EXCEPTIONS_ROUTE,
+        request: viewerRequest,
+        body: { facetKeys: ["hostId", "primaryEntityId"] },
+      });
+
+      expect(requests).toHaveLength(1);
+      expect(result.facets).toEqual({
+        hostId: [{ value: "host-1", count: 0, displayName: "web-01" }],
+        primaryEntityId: [
+          { value: "svc-1", count: 0, displayName: "checkout" },
+        ],
+      });
+      expect(result.timedOutFacets).toEqual([]);
+    });
+
     test("POST /telemetry/exceptions/facets names a count stopped at the time limit", async () => {
       stubPerFacetCounts(
         ExceptionAggregationService,

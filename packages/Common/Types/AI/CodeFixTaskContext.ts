@@ -195,6 +195,16 @@ export interface GitHubTaskContext {
    * than posted by whoever finalized the run.
    */
   reportedToGitHubAt?: string | undefined;
+  /*
+   * How many times GitHub could not take the run's outcome, and when the
+   * sweep may next try (an ISO time, toISOString's). Written after a failure
+   * GitHub may get over - an outage, a rate limit - so the sweep tries again
+   * 2, 5 and then every 15 minutes, not every minute for a day (#12613). A
+   * refusal for good (a deleted thread, an archived repository) is not
+   * retried at all: it is marked like a reported run.
+   */
+  outcomeReportAttempts?: number | undefined;
+  nextOutcomeReportAt?: string | undefined;
 }
 
 /*

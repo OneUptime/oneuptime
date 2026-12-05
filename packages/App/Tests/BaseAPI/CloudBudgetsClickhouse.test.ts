@@ -4,6 +4,7 @@ import Alert from "Common/Models/DatabaseModels/Alert";
 import CloudAccount from "Common/Models/DatabaseModels/CloudAccount";
 import CloudBudget from "Common/Models/DatabaseModels/CloudBudget";
 import CloudCostGroup from "Common/Models/DatabaseModels/CloudCostGroup";
+import CloudCostSetting from "Common/Models/DatabaseModels/CloudCostSetting";
 import CloudCostView from "Common/Models/DatabaseModels/CloudCostView";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import { OwnerNotificationDelivery } from "Common/Server/Utils/Notification/OwnerNotificationDeliveries";
@@ -41,11 +42,13 @@ import CloudBudgetSpendReader, {
 } from "Common/Server/Utils/CloudCost/CloudBudgetSpendReader";
 import CloudCostAllocation from "Common/Server/Utils/CloudCost/CloudCostAllocation";
 import CloudCostAllocationFacts from "Common/Server/Utils/CloudCost/CloudCostAllocationFacts";
+import CloudCostViewSync from "Common/Server/Utils/CloudCost/CloudCostViewSync";
 import {
   CloudBudgetCheckWindow,
   CloudBudgetPeriod,
   CloudBudgetPlanSplit,
   CloudBudgetScope,
+  CloudBudgetUnusualDayUnit,
   getCloudBudgetCheckWindow,
 } from "Common/Types/Cloud/CloudBudget";
 import {
@@ -78,6 +81,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * ------------------------------------------------------------------
@@ -1495,6 +1499,245 @@ integration("cloud budgets and forecasts against ClickHouse", () => {
 
       expect(written).toEqual([]);
       expect(created).toEqual([]);
+    });
+
+    /*
+     * THE HOURLY RUN, WITH NOTHING CHANGED SINCE A BUDGET'S CHECK (#12271).
+     *
+     * A yearly budget for every account, and a quarterly one for one account
+     * with an unusual-day rule of its own, are checked from these costs at
+     * noon. Then they are handed to the hourly run as Postgres would hand
+     * them after that check: checked an hour ago, with the figures and alert
+     * state it wrote. With nothing changed since, the run makes no statement
+     * for either and writes nothing to them. What they keep is exactly what
+     * checking them again on the same costs writes. A cost group's budget
+     * beside them is checked as before.
+     */
+    describe("the hourly run, with nothing changed since a budget's check (#12271)", () => {
+      const HOUR_MS: number = 60 * 60 * 1000;
+      const MINUTE_MS: number = 60 * 1000;
+      const CHECKED_AT: Date = new Date(NOW.getTime() - HOUR_MS);
+      let reads: SpyInstance<typeof CloudCostService.executeQuery>;
+      let budgets: Array<CloudBudget>;
+      let costsReadAt: Date;
+      let settingsWrittenAt: Date | null;
+
+      function yearly(): CloudBudget {
+        return budget({
+          name: "Every account this year",
+          scope: CloudBudgetScope.AllAccounts,
+          cloudCostGroupId: undefined as never,
+          period: CloudBudgetPeriod.Year,
+          fiscalYearStartMonth: 4,
+          monthlyAmount: 12000,
+          alertOnProjection: true,
+          notifyCostGroupTeam: false,
+        });
+      }
+
+      function quarterlyProd(): CloudBudget {
+        return budget({
+          name: "Production this quarter",
+          scope: CloudBudgetScope.Account,
+          cloudAccountId: new ObjectID(PROD),
+          cloudCostGroupId: undefined as never,
+          monthlyAmount: 5000,
+          costBasis: CloudCostBasis.Amortized,
+          alertOnAnomaly: true,
+          unusualDayThreshold: 100,
+          unusualDayThresholdUnit: CloudBudgetUnusualDayUnit.Amount,
+          notifyCostGroupTeam: false,
+        });
+      }
+
+      // A budget as Postgres hands it to the hourly run after its check.
+      function asChecked(made: CloudBudget, wrote: JSONObject): CloudBudget {
+        return Object.assign(new CloudBudget(), made, {
+          spentThisMonth: wrote["spentThisMonth"],
+          projectedThisMonth: wrote["projectedThisMonth"],
+          spentThisPeriod: wrote["spentThisPeriod"],
+          projectedThisPeriod: wrote["projectedThisPeriod"],
+          alertState: wrote["alertState"],
+          lastCheckedAt: CHECKED_AT,
+          // Last changed by a person the day before.
+          lastModifiedAt: new Date(NOW.getTime() - 24 * HOUR_MS),
+        });
+      }
+
+      // What a check writes, but the time it was made.
+      function figuresOf(wrote: JSONObject): JSONObject {
+        const figures: JSONObject = { ...wrote };
+        delete figures["lastCheckedAt"];
+        return figures;
+      }
+
+      beforeEach((): void => {
+        budgets = [];
+        // The costs were read at six this morning, the settings in October.
+        costsReadAt = new Date("2026-11-20T06:00:00.000Z");
+        settingsWrittenAt = new Date("2026-10-01T00:00:00.000Z");
+
+        // Every statement the costs are read with, made as it is.
+        reads = jest.spyOn(CloudCostService, "executeQuery");
+        jest
+          .spyOn(CloudBudgetNotices, "resume")
+          .mockResolvedValue(undefined as never);
+        jest
+          .spyOn(CloudBudgetService, "findBy")
+          .mockImplementation(async () => {
+            return budgets;
+          });
+        jest
+          .spyOn(CloudCostViewSync, "readCostsReadAt")
+          .mockImplementation(async () => {
+            return new Map([[PROJECT.toString(), costsReadAt]]);
+          });
+        jest
+          .spyOn(CloudCostSettingService, "findBy")
+          .mockImplementation(async () => {
+            if (!settingsWrittenAt) {
+              return [];
+            }
+
+            const setting: CloudCostSetting = new CloudCostSetting();
+            setting.projectId = PROJECT;
+            setting.createdAt = new Date("2026-01-01T00:00:00.000Z");
+            setting.updatedAt = settingsWrittenAt;
+            return [setting];
+          });
+        jest
+          .spyOn(CloudAccountService, "findOneBy")
+          .mockImplementation(async () => {
+            const account: CloudAccount = new CloudAccount();
+            account.id = new ObjectID(PROD);
+            account.name = "prod";
+            account.provider = "aws" as never;
+            account.accountId = AWS_ACCOUNT[PROD]!;
+            return account;
+          });
+      });
+
+      // Each budget checked at noon, then as Postgres hands it to the run.
+      async function checkedAtNoon(): Promise<{
+        year: CloudBudget;
+        quarter: CloudBudget;
+        wroteYear: JSONObject;
+        wroteQuarter: JSONObject;
+      }> {
+        const wroteYear: JSONObject = await check(yearly());
+        const year: CloudBudget = asChecked(current, wroteYear);
+        written = [];
+        const wroteQuarter: JSONObject = await check(quarterlyProd());
+        const quarter: CloudBudget = asChecked(current, wroteQuarter);
+        written = [];
+        created = [];
+        planned = [];
+        reads.mockClear();
+
+        return { year, quarter, wroteYear, wroteQuarter };
+      }
+
+      test("makes no statement for the two and writes nothing to them; a cost group's budget beside them is checked as before; and what they keep is what checking them again writes", async () => {
+        const { year, quarter, wroteYear, wroteQuarter } =
+          await checkedAtNoon();
+
+        // At noon, the quarter's spike on 17 November alerted...
+        expect(
+          (wroteQuarter["alertState"] as unknown as CloudBudgetAlertState)
+            .anomalies,
+        ).toEqual([`scope|${SPIKE_DAY}`]);
+        // ...and the year was read from ClickHouse, its months and forecast.
+        expect(Number(wroteYear["spentThisPeriod"])).toBeGreaterThan(0);
+        expect(Number(wroteYear["projectedThisPeriod"])).toBeGreaterThan(
+          Number(wroteYear["spentThisPeriod"]),
+        );
+
+        // The run, an hour later: no statement, nothing written.
+        budgets = [year, quarter];
+        const reached: number = await CloudBudgetEvaluator.evaluateAll();
+
+        expect(reached).toBe(2);
+        expect(reads.mock.calls).toHaveLength(0);
+        expect(written).toEqual([]);
+
+        // A cost group's budget beside them is checked, from its costs.
+        const group: CloudBudget = asChecked(budget(), {});
+        budgets = [year, quarter, group];
+        await CloudBudgetEvaluator.evaluateAll();
+
+        expect(reads.mock.calls.length).toBeGreaterThan(0);
+        expect(written).toHaveLength(1);
+        // The group's own figures: 990 of its 1,200 this quarter.
+        expect(cents(Number(written[0]!["spentThisPeriod"]))).toBe(990);
+
+        // Checked again on the same costs, as every hour did: what they keep.
+        written = [];
+        created = [];
+        planned = [];
+        reads.mockClear();
+        const againYear: JSONObject = await check(year);
+        written = [];
+        const againQuarter: JSONObject = await check(quarter);
+
+        expect(reads.mock.calls.length).toBeGreaterThan(0);
+        expect(figuresOf(againYear)).toEqual(figuresOf(wroteYear));
+        expect(figuresOf(againQuarter)).toEqual(figuresOf(wroteQuarter));
+        expect(created).toEqual([]);
+        expect(planned).toEqual([]);
+      });
+
+      test.each<[string, (year: CloudBudget) => void]>([
+        [
+          "a read of the project's costs since",
+          (): void => {
+            costsReadAt = new Date(NOW.getTime() - 20 * MINUTE_MS);
+          },
+        ],
+        [
+          "a new UTC day",
+          (): void => {
+            jest
+              .spyOn(OneUptimeDate, "getCurrentDate")
+              .mockReturnValue(new Date("2026-11-21T00:10:00.000Z"));
+          },
+        ],
+        [
+          "a change to the budget",
+          (year: CloudBudget): void => {
+            year.lastModifiedAt = new Date(
+              CHECKED_AT.getTime() - 10 * MINUTE_MS,
+            );
+          },
+        ],
+        [
+          "the project's cost settings written",
+          (): void => {
+            settingsWrittenAt = new Date(CHECKED_AT.getTime() - 5 * MINUTE_MS);
+          },
+        ],
+        [
+          "the project's cost settings deleted",
+          (): void => {
+            settingsWrittenAt = null;
+          },
+        ],
+      ])(
+        "after %s, the yearly budget is checked again from ClickHouse",
+        async (_name: string, change: (year: CloudBudget) => void) => {
+          const { year } = await checkedAtNoon();
+          budgets = [year];
+
+          await CloudBudgetEvaluator.evaluateAll();
+          expect(reads.mock.calls).toHaveLength(0);
+          expect(written).toEqual([]);
+
+          change(year);
+          await CloudBudgetEvaluator.evaluateAll();
+
+          expect(reads.mock.calls.length).toBeGreaterThan(0);
+          expect(written).toHaveLength(1);
+        },
+      );
     });
   });
 });

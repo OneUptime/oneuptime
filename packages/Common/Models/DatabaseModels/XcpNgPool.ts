@@ -214,7 +214,6 @@ export default class XcpNgPool extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -610,6 +609,7 @@ export default class XcpNgPool extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
@@ -690,6 +690,7 @@ export default class XcpNgPool extends BaseModel {
    * the stale-inventory prune, anchored here, stops with it.
    */
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -727,6 +728,7 @@ export default class XcpNgPool extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -759,6 +761,7 @@ export default class XcpNgPool extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     title: "Host Count",
@@ -794,6 +797,7 @@ export default class XcpNgPool extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     title: "Running Host Count",
@@ -829,6 +833,7 @@ export default class XcpNgPool extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     title: "Disabled Host Count",
@@ -864,6 +869,7 @@ export default class XcpNgPool extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     title: "VM Count",
@@ -899,6 +905,7 @@ export default class XcpNgPool extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     title: "Running VM Count",
@@ -933,6 +940,7 @@ export default class XcpNgPool extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     title: "Storage Repository Count",
@@ -968,6 +976,7 @@ export default class XcpNgPool extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     title: "Virtual Disk Count",
@@ -1003,6 +1012,7 @@ export default class XcpNgPool extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.BigPositiveNumber,
     title: "Storage Capacity Bytes",
@@ -1050,6 +1060,7 @@ export default class XcpNgPool extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.BigPositiveNumber,
     title: "Storage Used Bytes",
@@ -1299,6 +1310,7 @@ export default class XcpNgPool extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Patches Checked At",
@@ -1327,6 +1339,7 @@ export default class XcpNgPool extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.JSON,
     title: "Event Read Status",
@@ -1429,8 +1442,7 @@ export default class XcpNgPool extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -1569,8 +1581,7 @@ export default class XcpNgPool extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "archivedByUserId" })
@@ -1894,6 +1905,7 @@ export default class XcpNgPool extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "AI Access Last Verified At",
@@ -1921,6 +1933,7 @@ export default class XcpNgPool extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.LongText,
     title: "AI Access Last Error",

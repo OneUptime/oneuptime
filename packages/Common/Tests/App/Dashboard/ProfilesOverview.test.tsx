@@ -162,6 +162,8 @@ interface Scenario {
   failRoutes: Array<string>;
   // The functions the function list answers with.
   functions: Array<Record<string, any>>;
+  // Services the hot spots read leaves out, as it does one the reader may not read.
+  hotSpotsLeftOut: Array<string>;
 }
 
 let scenario: Scenario;
@@ -219,6 +221,30 @@ const FUNCTIONS: Array<Record<string, any>> = [
   },
 ];
 
+// search's functions: its own ranking code takes the most.
+const SEARCH_FUNCTIONS: Array<Record<string, any>> = [
+  {
+    functionName: "rankResults",
+    fileName: "src/search/rank.ts",
+    lineNumber: 12,
+    frameType: "",
+    selfValue: 100,
+    totalValue: 300,
+    sampleCount: 3000,
+    ownValue: 300,
+  },
+  {
+    functionName: "Array.prototype.sort",
+    fileName: "node:internal/array",
+    lineNumber: 1,
+    frameType: "",
+    selfValue: 60,
+    totalValue: 60,
+    sampleCount: 600,
+    ownValue: 0,
+  },
+];
+
 function share(selfShare: number, ownShare: number): Record<string, number> {
   return {
     selfValue: selfShare * 10,
@@ -271,6 +297,30 @@ function answer(url: string, body: Record<string, any>): Record<string, any> {
       windowTotal: 1000,
       windowSampleCount: 10000,
       truncated: false,
+    };
+  }
+
+  /*
+   * Each service's function list, every service in one answer (#12259):
+   * checkout's is the function list's; search's own ranking code leads it
+   * outright. A service the server leaves out has no hot spot.
+   */
+  if (url.includes("/telemetry/profiles/service-hot-spots")) {
+    return {
+      services: (body["serviceIds"] as Array<string>)
+        .filter((serviceId: string): boolean => {
+          return !scenario.hotSpotsLeftOut.includes(serviceId);
+        })
+        .map((serviceId: string) => {
+          return {
+            serviceId,
+            functions:
+              serviceId === SEARCH_ID ? SEARCH_FUNCTIONS : scenario.functions,
+            windowTotal: serviceId === SEARCH_ID ? 400 : 1000,
+            windowSampleCount: 10000,
+            truncated: false,
+          };
+        }),
     };
   }
 
@@ -477,6 +527,7 @@ beforeEach(() => {
     fixRepositories: [],
     failRoutes: [],
     functions: FUNCTIONS,
+    hotSpotsLeftOut: [],
   };
 
   postMock.mockReset();
@@ -923,20 +974,73 @@ describe("what is profiled", () => {
     });
     expect(
       within(card).getAllByTestId("profiles-service-hot-spot")[0],
-    ).toHaveTextContent(/^Your code: parseOrder · \d/);
+    ).toHaveTextContent(/^Your code: parseOrder · 42%$/);
+    expect(
+      within(card).getAllByTestId("profiles-service-hot-spot")[1],
+    ).toHaveTextContent(/^Your code: rankResults · 25%$/);
 
-    const perService: Array<Posted> = requests("/function-list").filter(
-      (request: Posted): boolean => {
-        return request.body["limit"] === 1;
-      },
+    /*
+     * #12259: one read for every service on the card, of the window and
+     * kind shown - never a function list read per service.
+     */
+    const hotSpots: Array<Posted> = requests(
+      "/telemetry/profiles/service-hot-spots",
+    );
+    expect(hotSpots).toHaveLength(1);
+    expect([...hotSpots[0]!.body["serviceIds"]].sort()).toEqual(
+      [SERVICE_ID, SEARCH_ID].sort(),
+    );
+    expect(hotSpots[0]!.body["profileTypes"]).toEqual(
+      requests("/function-list")[0]!.body["profileTypes"],
+    );
+    expect(hotSpots[0]!.body["startTime"]).toBe(
+      requests("/function-list")[0]!.body["startTime"],
+    );
+    expect(hotSpots[0]!.body["endTime"]).toBe(
+      requests("/function-list")[0]!.body["endTime"],
     );
     expect(
-      perService
-        .map((request: Posted): string => {
-          return (request.body["serviceIds"] as Array<string>).join(",");
-        })
-        .sort(),
-    ).toEqual([SERVICE_ID, SEARCH_ID].sort());
+      requests("/function-list").some((request: Posted): boolean => {
+        return request.body["limit"] === 1;
+      }),
+    ).toBe(false);
+  });
+
+  test("a service the hot spots read leaves out has no line, the others keep theirs", async () => {
+    scenario.hotSpotsLeftOut = [SEARCH_ID];
+
+    await renderOverview();
+
+    const card: HTMLElement = await screen.findByTestId("profiles-services");
+
+    await waitFor(() => {
+      expect(
+        within(card).getAllByTestId("profiles-service-hot-spot"),
+      ).toHaveLength(1);
+    });
+    expect(
+      within(card).getByTestId("profiles-service-hot-spot"),
+    ).toHaveTextContent(/^Your code: parseOrder/);
+    expect(card).toHaveTextContent("search");
+  });
+
+  test("the hot spots read failing leaves the lines out; the services are still there to pick", async () => {
+    scenario.failRoutes = ["/telemetry/profiles/service-hot-spots"];
+
+    await renderOverview();
+
+    const card: HTMLElement = await screen.findByTestId("profiles-services");
+
+    await waitFor(() => {
+      expect(requests("/telemetry/profiles/service-hot-spots")).toHaveLength(1);
+    });
+    await screen.findByTestId("profiles-headline-text");
+    expect(within(card).queryAllByTestId("profiles-service-hot-spot")).toEqual(
+      [],
+    );
+    expect(card).toHaveTextContent("checkout");
+    expect(card).toHaveTextContent("search");
+    expect(screen.queryByText("The profile store is unavailable.")).toBeNull();
   });
 
   test("a service picked: no services card, and no read per service", async () => {
@@ -945,6 +1049,7 @@ describe("what is profiled", () => {
     await screen.findByTestId("profiles-headline-text");
 
     expect(screen.queryByTestId("profiles-services")).toBeNull();
+    expect(requests("/telemetry/profiles/service-hot-spots")).toEqual([]);
     expect(
       requests("/function-list").some((request: Posted): boolean => {
         return request.body["limit"] === 1;

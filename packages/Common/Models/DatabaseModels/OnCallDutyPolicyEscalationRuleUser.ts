@@ -94,6 +94,14 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
     where: '"deletedAt" IS NULL',
   },
 )
+/*
+ * Deleting a user deletes the rows that name them (ON DELETE CASCADE), and
+ * the database finds them by this: without an index it read every rule's
+ * people, inside the delete (#12212).
+ */
+@Index(["userId"], {
+  where: '"userId" IS NOT NULL',
+})
 export default class OnCallDutyPolicyEscalationRuleUser extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -444,8 +452,7 @@ export default class OnCallDutyPolicyEscalationRuleUser extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

@@ -230,6 +230,8 @@ const EXTERNAL_CONSOLE_LABELS: Record<string, Array<string>> = {
     "Webhook secret",
     "Permissions & events",
     "Repository permissions",
+    "Check suite",
+    "Checks",
     "Issue comment",
     "Issues",
     "Pull request",
@@ -315,6 +317,13 @@ const ADMIN_KEYS: Record<string, string> = {
   "Project Call Voices": "Project Call Voices",
   "Let projects choose their call voice":
     "Let projects choose their call voice",
+  /*
+   * Settings > Call and SMS > More settings: whether a page reaches a number
+   * an admin added before it is verified (#11265, #12627).
+   */
+  "Admin-Added Phone Verification": "Admin-Added Phone Verification",
+  "Allow paging admin-added phone numbers before verification":
+    "Allow paging admin-added phone numbers before verification",
 };
 
 // The bold words of a page that name the Admin Dashboard, paths included.
@@ -335,6 +344,8 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
     "Admin Dashboard > Settings > Call and SMS",
     "Project Call Voices",
     "Let projects choose their call voice",
+    "Admin-Added Phone Verification",
+    "Allow paging admin-added phone numbers before verification",
   ],
   [SIZING]: [
     "Keep for at most",
@@ -481,7 +492,7 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Large telemetry volumes (native `BACKUP DATABASE`)",
   ],
   [SIZING]: [
-    "no CPU or memory requests or limits",
+    "little CPU and memory",
     "25 Gi",
     "ingest rate × retention",
     "Entity count and history",
@@ -499,7 +510,7 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "PgBouncer",
     "memory-bound",
     "off by default",
-    "no resource requests or limits",
+    "small requests and a memory limit",
     "KEDA",
     "Small / PoC",
     "Medium / Production fleet",
@@ -668,6 +679,12 @@ const NUMBERS: Record<string, Array<string>> = {
     "75",
     "256",
     "8096",
+    /*
+     * A stock install's requests, about 2 CPUs and 4 GiB in all, and the
+     * memory limits of its Node.js services: 4, 3 and 2 Gi (#12133).
+     */
+    "4",
+    "3",
     /*
      * Running many monitors (#10819): the install measured, how much slower
      * its database was, and what each setting gave.

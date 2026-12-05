@@ -54,13 +54,13 @@ Wherever a path below says `{statusPageIdOrDomain}`, you can send the page's ID 
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | The page in brief: its overall status, each resource's status and whether maintenance in progress affects it, the active incidents, and the maintenance in progress and to come. |
 | `/uptime/{statusPageId}` | `POST` | Uptime percentages per resource and per group, for a date range. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | The incidents the page lists, with their public notes and state changes. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | One incident. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | The incident episodes the page lists. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | One episode. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | One incident. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | The incident episodes the page lists. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | One episode. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | The maintenance events the page lists, with their public notes and state changes. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | One maintenance event. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | One maintenance event. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | The announcements the page lists. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | One announcement. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | One announcement. |
 
 The endpoints follow the page's own settings, in the **What your status page shows** card (see [Choosing what shows on the page](/docs/status-pages/index#choosing-what-shows-on-the-page)):
 
@@ -77,6 +77,8 @@ The endpoints follow the page's own settings, in the **What your status page sho
 The overview is one request for the whole page. It is the same data the status page draws, and it is at most 15 seconds old.
 
 The uptime bars' days are UTC days unless you name a time zone: add `?timezone=Asia/Shanghai` to a `GET`, or send `{"timezone": "Asia/Shanghai"}` as the body of a `POST`, and `uptimeDailyAggregate` and `monitorGroupUptimeDailyAggregate` are cut into that zone's days, as the status page asks for each visitor's. A zone the server does not know is UTC, and both say which zone they were cut in, in their `timezone`.
+
+`monitorStatusTimelines` holds the status changes of the page's monitors over the uptime bars' window, newest first, at most 10,000 of them: on a page whose monitors flap, most of the response. The status page draws nothing from them and asks for the overview without them, and so can you: add `?monitorStatusTimelines=false` to a `GET`, or send `{"monitorStatusTimelines": false}` as the body of a `POST`. The bars and uptime percentages are read from `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` and `monitorGroupMergedDowntime`, which the server measures from every status change.
 
 :::tabs
 @tab curl
@@ -139,7 +141,8 @@ The overall status is the worst current status of the monitors and monitor group
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | The current status of each monitor group on the page, and the monitors in it. |
 | `notMonitoredResourceIds` | The IDs of the resources the page shows as **Not monitored**: a monitor whose monitoring is off, or a monitor group whose monitors all have it off. It lists the resources in `notMonitoredYetResourceIds` too. They decide no status, and such a group has no entry in `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | The IDs of the resources the page shows as **Not monitored yet**: a monitor nothing has checked yet, still in the operational status every monitor starts in, or a monitor group none of whose monitors has been checked yet. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | What the uptime bars are drawn from, and the page's bar color rules. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | What the uptime bars are drawn from, and the page's bar color rules. |
+| `monitorStatusTimelines` | The status changes of the page's monitors over the uptime bars' window, newest first, at most 10,000. Left out when you ask for the overview without them. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | The unresolved incidents the page shows, their public notes and state changes, and the project's incident states. |
 | `timelineIncidents` | The incidents in the uptime bars' window, resolved ones included, for the bars' tooltips. |
 | `timelineEpisodes` | On a page that shows episodes but not incidents, what the uptime bars' tooltips and day dialogs list instead: each episode behind an incident in the bars' window, with only the `declaredAt` and the page's `monitors` of each of its incidents the page would show on its own. Empty on every other page. |
@@ -343,7 +346,7 @@ Time counts as downtime when its monitor status is one of the page's **Counts as
 
 ## Incidents, episodes, maintenance and announcements
 
-The list endpoints answer `GET` as well as `POST`; the single-item endpoints and the episode endpoints answer `POST`.
+Each of these endpoints, the lists and the single items alike, answers `GET` as well as `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ The list endpoints answer `GET` as well as `POST`; the single-item endpoints and
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

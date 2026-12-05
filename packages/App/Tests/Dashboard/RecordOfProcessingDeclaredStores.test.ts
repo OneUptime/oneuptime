@@ -11,7 +11,8 @@ import {
   DeclaredStoreReaders,
   DeclaredStoreRetentionBasis,
 } from "Common/Types/DataSecurity/DeclaredDataStore";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 import { Translator, createTranslator } from "Common/Types/Translator";
 import * as DownloadFile from "Common/UI/Utils/DownloadFile";

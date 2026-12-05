@@ -127,8 +127,26 @@ import JobDeadline, {
   JOB_DEADLINE_GRACE_MS,
 } from "Common/Server/Utils/JobDeadline";
 import TimeoutException from "Common/Types/Exception/TimeoutException";
+import { AppVersion } from "Common/Server/EnvironmentConfig";
+import {
+  EVERY_DAY,
+  EVERY_FIFTEEN_MINUTE,
+  EVERY_FIVE_MINUTE,
+  EVERY_HOUR,
+  EVERY_MINUTE,
+  EVERY_TEN_SECONDS,
+  EVERY_THIRTY_MINUTES,
+  EVERY_THREE_HOURS,
+  EVERY_WEEK,
+} from "Common/Utils/CronTime";
+import logger from "Common/Server/Utils/Logger";
 import RunCron, {
+  CronDispatcher,
+  STARTUP_RUN_MAX_WINDOW_MS,
+  STARTUP_RUN_MIN_WINDOW_MS,
   buildCronJobFunction,
+  startupRunOptions,
+  startupRunWindowInMs,
 } from "../../../FeatureSet/Workers/Utils/Cron";
 import {
   CRON_LOCK_GRACE_MS,
@@ -548,13 +566,21 @@ describe("RunCron", () => {
       {},
       { scheduleAt: "* * * * *" },
     );
-    // Run on startup: once now, as well as on its schedule.
+    /*
+     * Run on startup: once now, as well as on its schedule - once per
+     * rollout, by the first process of the release to start (#12151).
+     */
     expect(Queue.addJob).toHaveBeenCalledWith(
       "Worker",
       "Registered:Job",
       "Registered:Job",
       {},
-      {},
+      {
+        onceWithin: {
+          key: `startup:Registered:Job:${AppVersion}`,
+          ms: STARTUP_RUN_MIN_WINDOW_MS,
+        },
+      },
     );
 
     // What the queue runs is the locked run, not the bare function.
@@ -566,6 +592,209 @@ describe("RunCron", () => {
     expect(runFunction).toHaveBeenCalledTimes(1);
     expect(Semaphore.lock).toHaveBeenCalledWith(
       expect.objectContaining({ key: "Registered:Job" }),
+    );
+  });
+
+  test("queues no run at startup for a job that does not ask for one", () => {
+    RunCron(
+      "Registered:NotAtStartup",
+      { schedule: EVERY_DAY, runOnStartup: false },
+      async (): Promise<void> => {},
+    );
+
+    expect(Queue.addJob).toHaveBeenCalledTimes(1);
+    expect(Queue.addJob).toHaveBeenCalledWith(
+      "Worker",
+      "Registered:NotAtStartup",
+      "Registered:NotAtStartup",
+      {},
+      { scheduleAt: EVERY_DAY },
+    );
+  });
+});
+
+/*
+ * #12153: a job with a dispatcher - each owner notification job - has no
+ * schedule of its own. Its dispatcher queues it under its name when it has
+ * work (OwnerNotificationDispatch), and each such run is a scheduled run:
+ * the job's lock, its time limit.
+ */
+describe("a job with a dispatcher", () => {
+  type DispatchedJob = { jobName: string; queueName: string; schedule: string };
+
+  function dispatcherTaking(added: Array<DispatchedJob>): CronDispatcher {
+    return {
+      jobName: "Test:Dispatcher",
+      add: (job: DispatchedJob): void => {
+        added.push(job);
+      },
+    };
+  }
+
+  test("has no schedule of its own and no run at startup: its dispatcher takes it on, with the queue its schedule used", async () => {
+    const added: Array<DispatchedJob> = [];
+    const runFunction: jest.Mock = jest.fn(async () => {});
+
+    RunCron(
+      "Dispatched:Job",
+      {
+        schedule: EVERY_MINUTE,
+        runOnStartup: true,
+        timeoutInMS: 90 * 1000,
+        dispatchedBy: dispatcherTaking(added),
+      },
+      runFunction,
+    );
+
+    expect(Queue.addJob).not.toHaveBeenCalled();
+    expect(added).toEqual([
+      {
+        jobName: "Dispatched:Job",
+        queueName: "Worker",
+        schedule: EVERY_MINUTE,
+      },
+    ]);
+    expect(JobDictionary.isDispatched("Dispatched:Job")).toBe(true);
+    expect(JobDictionary.getTimeoutInMs("Dispatched:Job")).toBe(90 * 1000);
+
+    // What a run its dispatcher queues runs: the locked run.
+    const registered: WorkerJobFunction =
+      JobDictionary.getJobFunction("Dispatched:Job");
+    expect(registered).not.toBe(runFunction);
+
+    await runAsQueueJob(registered);
+    expect(runFunction).toHaveBeenCalledTimes(1);
+    expect(Semaphore.lock).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "Dispatched:Job" }),
+    );
+    expect(mockLeases.size).toBe(0);
+  });
+
+  test("a run queued while one of the job is still going is skipped, as a scheduled run is", async () => {
+    const firstRun: Gate = gate();
+    const runFunction: jest.Mock = jest.fn(async (): Promise<void> => {
+      if (runFunction.mock.calls.length === 1) {
+        await firstRun.promise;
+      }
+    });
+
+    RunCron(
+      "Dispatched:Slow",
+      {
+        schedule: EVERY_MINUTE,
+        runOnStartup: false,
+        dispatchedBy: dispatcherTaking([]),
+      },
+      runFunction,
+    );
+
+    const job: WorkerJobFunction =
+      JobDictionary.getJobFunction("Dispatched:Slow");
+
+    const minuteOne: Promise<void> = runAsQueueJob(job);
+    await settle();
+    await runAsQueueJob(job);
+    expect(runFunction).toHaveBeenCalledTimes(1);
+
+    firstRun.open();
+    await minuteOne;
+
+    await runAsQueueJob(job);
+    expect(runFunction).toHaveBeenCalledTimes(2);
+  });
+
+  test("is scheduled as any other job when its dispatcher cannot take it on: a job nothing runs would tell nobody", () => {
+    (logger.error as unknown as AnyMock).mockClear();
+
+    RunCron(
+      "Dispatched:Refused",
+      {
+        schedule: EVERY_MINUTE,
+        runOnStartup: false,
+        dispatchedBy: {
+          jobName: "Test:Dispatcher",
+          add: (): void => {
+            throw new Error("refused");
+          },
+        },
+      },
+      async (): Promise<void> => {},
+    );
+
+    expect(Queue.addJob).toHaveBeenCalledTimes(1);
+    expect(Queue.addJob).toHaveBeenCalledWith(
+      "Worker",
+      "Dispatched:Refused",
+      "Dispatched:Refused",
+      {},
+      { scheduleAt: EVERY_MINUTE },
+    );
+    expect(JobDictionary.isDispatched("Dispatched:Refused")).toBe(false);
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  test("a job without one is not taken for a dispatched job", () => {
+    RunCron(
+      "Scheduled:Itself",
+      { schedule: EVERY_MINUTE, runOnStartup: false },
+      async (): Promise<void> => {},
+    );
+
+    expect(JobDictionary.isDispatched("Scheduled:Itself")).toBe(false);
+    expect(Queue.addJob).toHaveBeenCalledTimes(1);
+  });
+});
+
+/*
+ * #12151: a job's run at startup is queued by the first process of a release
+ * to start, and by no other within the job's window (Queue.addJob's
+ * onceWithin; StartupRunsOnceValkey.test.ts runs it on a real Valkey).
+ */
+describe("a job's run at startup", () => {
+  test("is keyed by the job and the release, so a new release runs it at once", () => {
+    expect(
+      startupRunOptions("Monitor:KeepCurrentStateConsistent", EVERY_DAY),
+    ).toEqual({
+      onceWithin: {
+        key: `startup:Monitor:KeepCurrentStateConsistent:${AppVersion}`,
+        ms: 24 * 60 * 60 * 1000,
+      },
+    });
+  });
+
+  test("waits the job's period, at least 15 minutes and at most a day", () => {
+    const minute: number = 60 * 1000;
+
+    expect(STARTUP_RUN_MIN_WINDOW_MS).toBe(15 * minute);
+    expect(STARTUP_RUN_MAX_WINDOW_MS).toBe(24 * 60 * minute);
+
+    // A rollout of a job that runs every few minutes is one window.
+    expect(startupRunWindowInMs(EVERY_TEN_SECONDS)).toBe(15 * minute);
+    expect(startupRunWindowInMs(EVERY_MINUTE)).toBe(15 * minute);
+    expect(startupRunWindowInMs(EVERY_FIVE_MINUTE)).toBe(15 * minute);
+    expect(startupRunWindowInMs(EVERY_FIFTEEN_MINUTE)).toBe(15 * minute);
+
+    // Then the job's period: its schedule runs it within that anyway.
+    expect(startupRunWindowInMs(EVERY_THIRTY_MINUTES)).toBe(30 * minute);
+    expect(startupRunWindowInMs(EVERY_HOUR)).toBe(60 * minute);
+    expect(startupRunWindowInMs("15 * * * *")).toBe(60 * minute);
+    expect(startupRunWindowInMs(EVERY_THREE_HOURS)).toBe(3 * 60 * minute);
+    expect(startupRunWindowInMs(EVERY_DAY)).toBe(24 * 60 * minute);
+
+    // At most a day: a restart a day later runs a weekly job again.
+    expect(startupRunWindowInMs(EVERY_WEEK)).toBe(24 * 60 * minute);
+
+    // A schedule that cannot be read: the shortest window.
+    expect(startupRunWindowInMs("not a schedule")).toBe(15 * minute);
+  });
+
+  test("the window of a staggered schedule is the window of the schedule it came from", () => {
+    // RunCron registers "S M * * * *" for an hourly job: a minute and a second of its own.
+    expect(startupRunWindowInMs("38 16 * * * *")).toBe(
+      startupRunWindowInMs(EVERY_HOUR),
+    );
+    expect(startupRunWindowInMs("38 16 8 * * *")).toBe(
+      startupRunWindowInMs(EVERY_DAY),
     );
   });
 });

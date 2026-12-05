@@ -1,4 +1,26 @@
 import MonitorCriteriaElement from "./MonitorCriteria";
+/*
+ * The forms that are each loaded when a step of their type is first
+ * drawn (#12633). The others, imported below, stay in the page: each of
+ * them on its own would make the files every page loads more
+ * (LazyMonitorStepForms).
+ */
+import {
+  CephMonitorStepForm,
+  DockerMonitorStepForm,
+  DockerSwarmMonitorStepForm,
+  HostMonitorStepForm,
+  IoTMonitorStepForm,
+  KubernetesMonitorStepForm,
+  MetricMonitorStepForm,
+  NetworkDeviceMonitorStepForm,
+  OpenStackMonitorStepForm,
+  PodmanMonitorStepForm,
+  ProxmoxMonitorStepForm,
+  StorageArrayMonitorStepForm,
+  VMwareMonitorStepForm,
+  XcpNgMonitorStepForm,
+} from "./LazyMonitorStepForms";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import LearnMoreLink from "Common/UI/Components/Link/LearnMoreLink";
@@ -105,56 +127,43 @@ import InsertMonitorSecretPicker, {
 import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import ObjectID from "Common/Types/ObjectID";
 import Probe from "Common/Models/DatabaseModels/Probe";
-import MetricMonitorStepForm from "./MetricMonitor/MetricMonitorStepForm";
 import MonitorStepMetricMonitor, {
   MonitorStepMetricMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepMetricMonitor";
 import { INFRASTRUCTURE_MONITOR_CONFIGURATION_DESCRIPTION } from "./AlertTemplatePicker/AlertTemplateGroups";
-import KubernetesMonitorStepForm from "./KubernetesMonitor/KubernetesMonitorStepForm";
 import MonitorStepKubernetesMonitor, {
   MonitorStepKubernetesMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepKubernetesMonitor";
-import DockerMonitorStepForm from "./DockerMonitor/DockerMonitorStepForm";
 import MonitorStepDockerMonitor, {
   MonitorStepDockerMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepDockerMonitor";
-import HostMonitorStepForm from "./HostMonitor/HostMonitorStepForm";
 import MonitorStepHostMonitor, {
   MonitorStepHostMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepHostMonitor";
-import PodmanMonitorStepForm from "./PodmanMonitor/PodmanMonitorStepForm";
 import MonitorStepPodmanMonitor, {
   MonitorStepPodmanMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepPodmanMonitor";
-import ProxmoxMonitorStepForm from "./ProxmoxMonitor/ProxmoxMonitorStepForm";
-import OpenStackMonitorStepForm from "./OpenStackMonitor/OpenStackMonitorStepForm";
 import MonitorStepProxmoxMonitor, {
   MonitorStepProxmoxMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepProxmoxMonitor";
 import MonitorStepOpenStackMonitor, {
   MonitorStepOpenStackMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepOpenStackMonitor";
-import VMwareMonitorStepForm from "./VMwareMonitor/VMwareMonitorStepForm";
 import MonitorStepVMwareMonitor, {
   MonitorStepVMwareMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepVMwareMonitor";
-import XcpNgMonitorStepForm from "./XcpNgMonitor/XcpNgMonitorStepForm";
 import MonitorStepXcpNgMonitor, {
   MonitorStepXcpNgMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepXcpNgMonitor";
-import IoTMonitorStepForm from "./IoTMonitor/IoTMonitorStepForm";
 import MonitorStepIoTMonitor, {
   MonitorStepIoTMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepIoTMonitor";
-import DockerSwarmMonitorStepForm from "./DockerSwarmMonitor/DockerSwarmMonitorStepForm";
 import MonitorStepDockerSwarmMonitor, {
   MonitorStepDockerSwarmMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepDockerSwarmMonitor";
-import CephMonitorStepForm from "./CephMonitor/CephMonitorStepForm";
 import MonitorStepCephMonitor, {
   MonitorStepCephMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepCephMonitor";
-import StorageArrayMonitorStepForm from "./StorageArrayMonitor/StorageArrayMonitorStepForm";
 import MonitorStepStorageArrayMonitor, {
   MonitorStepStorageArrayMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepStorageArrayMonitor";
@@ -168,7 +177,6 @@ import MonitorStepProfileMonitor, {
 import MonitorStepExceptionMonitor, {
   MonitorStepExceptionMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepExceptionMonitor";
-import NetworkDeviceMonitorStepForm from "./NetworkDeviceMonitor/NetworkDeviceMonitorStepForm";
 import MonitorStepNetworkDeviceMonitor, {
   MonitorStepNetworkDeviceMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepNetworkDeviceMonitor";
@@ -925,7 +933,8 @@ return {
 
   /*
    * The timeout field starts on the default the probe really uses for this
-   * type: 5 seconds for NTP, 60 for the TCP and HTTP checks. Both fields say
+   * type: 5 seconds for NTP, Ping and IP, 60 for the TCP and HTTP checks.
+   * Both fields say
    * what they are in one line; the exact rule waits in the (i) by the title.
    */
   const requestTimeoutField: MonitorStepFieldHelp & {

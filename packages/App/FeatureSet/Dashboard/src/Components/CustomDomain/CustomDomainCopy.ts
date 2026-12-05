@@ -377,14 +377,19 @@ export const CustomDomainCopy: {
   dnsSetupRootDomain: translationKey(
     "This is a root domain. If your DNS provider does not allow a CNAME record on it, add an ALIAS, ANAME or flattened CNAME record with the same value instead.",
   ),
+  /*
+   * How often the sweeps look for a missing record: less often the longer
+   * it is missing (Common/Server/Utils/CustomDomain/CnameCheckSchedule,
+   * #12165). GuidesDocsFacts holds these sentences to its constants.
+   */
   dnsSetupWhatHappensNext: translationKey(
-    "We check for this record every 15 minutes, and once it is live we issue a free SSL certificate for this domain. Added it already? Click Check now.",
+    "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we issue a free SSL certificate for this domain. Added it already? Click Check now.",
   ),
   dnsSetupWhatHappensNextUploaded: translationKey(
-    "We check for this record every 15 minutes, and once it is live we serve this domain with the certificate you uploaded. Added it already? Click Check now.",
+    "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we serve this domain with the certificate you uploaded. Added it already? Click Check now.",
   ),
   dnsSetupWhatHappensNextWithoutFreeCertificate: translationKey(
-    "We check for this record every 15 minutes. Added it already? Click Check now.",
+    "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Added it already? Click Check now.",
   ),
   dnsSetupVerifiedWithoutFreeCertificate: translationKey(
     "This installation issues no free certificates: serve HTTPS for this domain at your own proxy, or upload a certificate.",
@@ -417,7 +422,7 @@ export const CustomDomainCopy: {
   dnsSetupCnamePurpose: translationKey("Points {{domain}} to OneUptime."),
   dnsSetupCheckedAt: translationKey("Checked at {{time}}."),
   dnsSetupWhatHappensNextTwoRecords: translationKey(
-    "Add both records, then click Check now. As soon as the TXT record is found, we add this domain and check its CNAME record, and after that we keep checking every 15 minutes.",
+    "Add both records, then click Check now. As soon as the TXT record is found, we add this domain and check its CNAME record. After that we keep checking it every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that.",
   ),
   verifyDomainIntro: translationKey(
     "Add this record at your DNS provider, then click Verify Domain.",

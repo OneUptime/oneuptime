@@ -143,6 +143,7 @@ import ScrubSessionReplayAddresses from "./ScrubSessionReplayAddresses";
 import EncryptUploadedCertificateKeys from "./EncryptUploadedCertificateKeys";
 import EncryptLetsEncryptKeys from "./EncryptLetsEncryptKeys";
 import AddAuditLogMcpClientColumns from "./AddAuditLogMcpClientColumns";
+import MaterializeAttributeMapKeysIndex from "./MaterializeAttributeMapKeysIndex";
 import BackfillIncidentCallTranscriptSignInAccount from "./BackfillIncidentCallTranscriptSignInAccount";
 import BackfillSecurityCaseNextStepCheckAt from "./BackfillSecurityCaseNextStepCheckAt";
 import AddSecurityCaseStepRegressedNotificationSettingsForUsers from "./AddSecurityCaseStepRegressedNotificationSettingsForUsers";
@@ -240,6 +241,18 @@ import AddMonitorStepIdToMetricTable from "./AddMonitorStepIdToMetricTable";
 import LeaveStaleMarkersOutOfMetricRollups from "./LeaveStaleMarkersOutOfMetricRollups";
 import ClearServiceOnProviderLlmCostBudgets from "./ClearServiceOnProviderLlmCostBudgets";
 import SwitchNextOnCallTo24HourShiftReminder from "./SwitchNextOnCallTo24HourShiftReminder";
+import UnpinDayPartitionsFromLongestRetention from "./UnpinDayPartitionsFromLongestRetention";
+import UnpinMonthPartitionsFromLongestRetention from "./UnpinMonthPartitionsFromLongestRetention";
+import DropReplacedHistogramProjections from "./DropReplacedHistogramProjections";
+import RoundTtlToDayOnNetworkTrafficTables from "./RoundTtlToDayOnNetworkTrafficTables";
+import MaterializeSecurityScanArrivalIndexes from "./MaterializeSecurityScanArrivalIndexes";
+import DefaultAttributeKeysToMapKeys from "./DefaultAttributeKeysToMapKeys";
+import AddIconsToNetworkDeviceRoles from "./AddIconsToNetworkDeviceRoles";
+import DropTraceByIdAndExceptionGroupProjections from "./DropTraceByIdAndExceptionGroupProjections";
+import TightenRumSessionIdBloomFilter from "./TightenRumSessionIdBloomFilter";
+import LetLightweightDeletesRebuildProjections from "./LetLightweightDeletesRebuildProjections";
+import SetMeasuredCodecsOnTelemetryColumns from "./SetMeasuredCodecsOnTelemetryColumns";
+import BackfillInventoryCoarseLastSeenAt from "./BackfillInventoryCoarseLastSeenAt";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1884,6 +1897,121 @@ const DataMigrations: Array<DataMigrationBase> = [
    * idempotent; before the two slots kept last.
    */
   new SwitchNextOnCallTo24HourShiftReminder(),
+  /*
+   * Lets the day partitions of spans, exceptions, profiles and their
+   * samples, security events, change events, session replay headers and
+   * Kubernetes cost allocations expire a retention at a time, instead of
+   * all together with their longest-lived row (#12219): MODIFY TTL to the
+   * models' rounded TTL, without materializing it, then ttl_only_drop_parts
+   * = 0. Metadata-only (no part rewritten when it runs) and idempotent;
+   * ClickHouse only, cluster-aware; after RoundTtlToDayOnMixedRetentionTables,
+   * whose options it reuses; before the two slots kept last.
+   */
+  new UnpinDayPartitionsFromLongestRetention(),
+  /*
+   * The same for the month partitions of the audit log and of the
+   * per-service, -host, -Kubernetes-cluster and -container minute rollups
+   * of metrics (#12222): a project's or a service's retention expires a day
+   * at a time, instead of with the longest-lived row of its month. MODIFY
+   * TTL without materializing it, then ttl_only_drop_parts = 0.
+   * Metadata-only and idempotent; ClickHouse only, cluster-aware; after
+   * UnpinDayPartitionsFromLongestRetention, whose statements it reuses;
+   * before the two slots kept last.
+   */
+  new UnpinMonthPartitionsFromLongestRetention(),
+  /*
+   * Drops the log and span minute histogram projections that the _v2 ones
+   * replaced (#12223): boot added the _v2 ones beside them, so an install
+   * created before 4e6e3e60e6a built both on every insert and merge of its
+   * two largest tables. Only where the old one is there and its replacement
+   * too; returns without waiting for the mutation that takes its files out
+   * of each part (hard links, no data rewritten). ClickHouse only,
+   * cluster-aware, idempotent; before the two slots kept last.
+   */
+  new DropReplacedHistogramProjections(),
+  /*
+   * Rounds the fixed TTL of the network flow table and of the traffic
+   * controllers report up to the first midnight after (#12224), so a day of
+   * them is dropped whole instead of being rewritten six times while it
+   * expires. Metadata only (materialize_ttl_after_modify = 0); ClickHouse
+   * only, cluster-aware, idempotent; before the two slots kept last.
+   */
+  new RoundTtlToDayOnNetworkTrafficTables(),
+  /*
+   * Builds the indexes of when rows arrived that the security scans read
+   * by (#12358) - idx_created_at on the logs and spans tables,
+   * idx_ingested_at on network flows - for the parts of the days the scans
+   * read, in the background. ClickHouse only, cluster-aware, idempotent;
+   * before the two slots kept last.
+   */
+  new MaterializeSecurityScanArrivalIndexes(),
+  /*
+   * Lets ClickHouse fill attributeKeys (labelKeys on the Kubernetes cost
+   * allocations) from the map it keeps the keys of, when a row leaves it
+   * out (#12226): DEFAULT mapKeys(<map>) on the local table and its
+   * Distributed wrapper, for every table with such a column, so writers can
+   * stop sending every key twice. Metadata only: no part rewritten, the
+   * codec, skip index and stored values kept. ClickHouse only,
+   * cluster-aware, idempotent; before the two slots kept last.
+   */
+  new DefaultAttributeKeysToMapKeys(),
+  /*
+   * Gives each network device role that predates role icons (#12555) the
+   * icon its name suggests, or its built-in role's; a role neither names
+   * keeps none. After the schema migration that adds the column; held to
+   * roles still without an icon, so it never replaces one somebody picked,
+   * and idempotent. Before the two slots kept last.
+   */
+  new AddIconsToNetworkDeviceRoles(),
+  /*
+   * Builds idx_session_id_v2, the session headers' bloom filter of sessionId
+   * at 0.1% (#12537), for the parts an install already has, in the
+   * background, and leaves idx_session_id beside it. Boot schema-sync adds
+   * the definition first; idempotent. Before the two slots kept last.
+   */
+  new TightenRumSessionIdBloomFilter(),
+  /*
+   * Drops proj_trace_by_id from SpanItemV3Local and proj_exception_group
+   * from ExceptionItemV3Local (#12231): no read can use either, and every
+   * insert, merge and delete built them. Metadata at once; ClickHouse
+   * takes their files out of each part in the background, rewriting no
+   * data. Idempotent. Before the two slots kept last.
+   */
+  new DropTraceByIdAndExceptionGroupProjections(),
+  /*
+   * Lets a lightweight DELETE delete rows from the tables with projections
+   * (#12235): lightweight_mutation_projection_mode = 'rebuild' on the log,
+   * span, product analytics event and security event tables, ON CLUSTER,
+   * where the server has the setting (24.8 has not). Metadata only;
+   * idempotent. Before the two slots kept last.
+   */
+  new LetLightweightDeletesRebuildProjections(),
+  /*
+   * Gives the columns #12232 measured the codec their model declares now:
+   * createdAt on every table, DoubleDelta then ZSTD(1), and the exception,
+   * audit log, network flow and Kubernetes cost tables' ids, names,
+   * counters and fingerprints, ZSTD(1) (T64 first for a flow's counters).
+   * MODIFY COLUMN ... CODEC on each local table, ON CLUSTER: metadata
+   * only, no part rewritten; merges write the new codecs. Idempotent.
+   * Before the two slots kept last.
+   */
+  new SetMeasuredCodecsOnTelemetryColumns(),
+  /*
+   * InventoryItem.coarseLastSeenAt and InventoryItemRelationship.coarseLastSeenAt
+   * (#12217): lastSeenAt copied in for the discovered rows that were seen, so
+   * the prune of what telemetry stopped reporting, which now finds its
+   * candidates by that column, finds the ones telemetry no longer reports.
+   * After the schema migration AddInventoryCoarseLastSeenAt; Postgres only,
+   * paged, and idempotent. Before the two slots kept last.
+   */
+  new BackfillInventoryCoarseLastSeenAt(),
+  /*
+   * Builds idx_attribute_map_keys - the bloom filter over the attribute
+   * map's own keys - on the log, span, metric and exception tables for the
+   * rows already on disk (#12623, step 1), as a background mutation.
+   * The reads move to it in step 2. Idempotent.
+   */
+  new MaterializeAttributeMapKeysIndex(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

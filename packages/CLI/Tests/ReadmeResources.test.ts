@@ -364,10 +364,10 @@ describe("the CLI README's resource operations", () => {
     expect(README).not.toMatch(SCHEDULED_MAINTENANCE_EVENT);
   });
 
-  it("say what the subcommands are for, that most take all six, and which are read only", () => {
+  it("say what the subcommands are for, that most take all seven, and which are read only", () => {
     const sentence: string =
       blocksOf(section("### Resource Operations"))[1] || "";
-    const allSix: number = resources.filter(
+    const allSeven: number = resources.filter(
       (resource: ResourceInfo): boolean => {
         return resource.operations.length === CLI_OPERATIONS.length;
       },
@@ -382,13 +382,15 @@ describe("the CLI README's resource operations", () => {
       CliOperation.List,
       CliOperation.Get,
       CliOperation.Count,
+      CliOperation.CountByGroup,
       CliOperation.Create,
       CliOperation.Update,
       CliOperation.Delete,
       "oneuptime <resource> --help",
     ]);
-    expect(sentence).toContain("Most resources take all six.");
-    expect(allSix).toBeGreaterThan(resources.length / 2);
+    expect(CLI_OPERATIONS).toHaveLength(7);
+    expect(sentence).toContain("Most resources take all seven.");
+    expect(allSeven).toBeGreaterThan(resources.length / 2);
     expect(sentence).toContain("such as an email log, are read only");
     expect(emailLog?.operations).toEqual([
       CliOperation.List,

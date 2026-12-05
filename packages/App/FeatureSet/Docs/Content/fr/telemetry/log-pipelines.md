@@ -30,7 +30,7 @@ flowchart TB
 
 - **Les pipelines s'exécutent dans l'ordre** : celui de la liste, que vous modifiez en faisant glisser les lignes. Un pipeline ne touche que les journaux auxquels son filtre correspond, et chaque pipeline dont le filtre correspond s'exécute, pas seulement le premier.
 - **Les processeurs s'exécutent aussi dans l'ordre**, et chacun voit ce que le précédent a produit : un parseur doit donc précéder un processeur qui lit les champs qu'il extrait. Le filtre d'un pipeline ultérieur voit aussi ce que les pipelines précédents ont modifié.
-- **Le traitement a lieu à l'ingestion.** Modifier un pipeline affecte les journaux qui arrivent ensuite, en une minute environ ; les journaux déjà stockés ne sont pas retraités.
+- **Le traitement a lieu à l'ingestion.** Modifier un pipeline affecte les journaux qui arrivent ensuite, en quelques secondes ; les journaux déjà stockés ne sont pas retraités.
 - **Un processeur ne supprime ni ne vide jamais un journal.** Une ligne qu'un parseur ne sait pas lire passe sans changement. Pour écarter des journaux, utilisez **Journaux → Paramètres → Filtres de suppression**.
 - **Seuls les pipelines et processeurs activés s'exécutent.** Désactivez-en un sur sa page pour le mettre en pause sans perdre sa configuration.
 
@@ -66,7 +66,7 @@ Sous **Processeurs**, cliquez sur **Ajouter un processeur**, saisissez un **Nom 
 
 ### Les mettre dans l'ordre
 
-Faites glisser les processeurs pour changer leur ordre d'exécution, et faites glisser les pipelines de la liste **Pipelines** de la même façon. Les nouveaux journaux sont traités en une minute environ.
+Faites glisser les processeurs pour changer leur ordre d'exécution, et faites glisser les pipelines de la liste **Pipelines** de la même façon. Les nouveaux journaux sont traités en quelques secondes.
 :::
 
 ### Conditions de filtre

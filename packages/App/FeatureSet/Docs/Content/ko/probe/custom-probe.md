@@ -353,6 +353,7 @@ Docker Engine 27 이상은 네트워크에 쓸 IPv6 서브넷을 고르고, 프�
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Custom Code 모니터 스크립트의 제한 시간(밀리초). |
 | `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | `true`로 설정하면 이 프로브의 Website, API, 외부 상태 페이지, Custom Code 모니터가 사설 주소에 닿을 수 있습니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참조하세요. |
 | `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` | `true` | 이 프로브의 SSL 인증서, Website, API 모니터는 브라우저처럼 인증서 발급 기관에 인증서를 취소했는지 묻습니다. `false`로 설정하면 묻지 않습니다. 인터넷에 접근할 수 없는 프로브 등에 쓰세요. 프로브가 닿을 수 없는 발급 기관은 절대 취소로 간주되지 않습니다. 프로브는 닿을 수 없는 응답자마다 몇 초씩 기다리며, 이는 대략 5분에 한 번입니다. [SSL 인증서 모니터](/docs/monitor/ssl-certificate-monitor)를 참조하세요. |
+| `PROBE_CRL_CACHE_MAX_MB` | `64` | 이 프로브가 인증서 폐기 목록(CRL)을 보관하는 메모리(메가바이트), 최소 1. 각 CRL은 발급 기관의 다음 업데이트까지, 최대 1시간 동안 보관되며, 그 후에는 변경된 경우에만 다시 다운로드됩니다. 모니터가 사용하는 CRL이 다 들어가지 않으면 프로브는 그중 일부를 기한 전에 다운로드하고, 한 시간에 최대 한 번 경고를 로그에 남깁니다. |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | 프로브가 한 번에 폴링하는 네트워크 장치의 수. 많은 장치를 폴링하는 프로브라면 값을 높이세요. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | 실패한 네트워크 모니터 확인 후 프로브가 동시에 실행하는 트레이스루트의 최대 수, 1에서 64까지. |
 
@@ -458,21 +459,24 @@ OneUptime 서버 쪽에서도 느리게 응답한 프로브 요청이나, 응답
 
 ### 프로브가 지연됨
 
-프로브의 모니터가 확인 시각을 1분 넘게 기다려 설정보다 덜 자주 확인되면 프로브는 **지연됨** 상태입니다. 이때 **사용자 지정 프로브** 테이블의 프로브 **상태**에 얼마나 지연되었는지가 15분처럼 표시됩니다. 가장 오래 기다린 모니터가 확인 시각이 지나고 기다린 시간입니다. 프로브 페이지의 **모니터 확인**에도 같은 내용과 언제부터인지 표시됩니다. 자체 호스팅 OneUptime이 직접 실행하는 프로브는 관리자 대시보드의 OneUptime 상태에도 얼마나 지연되었는지, 언제부터인지와 함께 표시됩니다. 프로브가 폴링하는 네트워크 디바이스도 마찬가지입니다. 디바이스가 폴링 시각을 1분 넘게 기다리면 프로브 **상태**도 **지연됨**으로 표시되고, 프로브 페이지에 **네트워크 디바이스 폴링**이 얼마나 지연되었는지, 언제부터인지와 함께 표시됩니다. 글로벌 프로브가 지연되면 마스터 관리자에게 알리며, [프로브 상태 모니터](/docs/monitor/probe-status-monitor)는 사용자의 프로브가 지연되면 경고를 만들 수 있습니다.
+프로브의 모니터가 확인 시각을 1분 넘게 기다려 설정보다 덜 자주 확인되면 프로브는 **지연됨** 상태입니다. 이때 **사용자 지정 프로브** 테이블의 프로브 **상태**에 얼마나 지연되었는지가 15분처럼 표시됩니다. 가장 오래 기다린 모니터가 확인 시각이 지나고 기다린 시간입니다. 프로브 페이지의 **모니터 확인**에도 같은 내용과 언제부터인지 표시됩니다. 자체 호스팅 OneUptime이 직접 실행하는 프로브는 관리자 대시보드의 OneUptime 상태에도 얼마나 지연되었는지, 언제부터인지와 함께 표시됩니다. 프로브가 폴링하는 네트워크 디바이스도 마찬가지입니다. 디바이스가 폴링 시각을 1분 넘게 기다리면 프로브 **상태**도 **지연됨**으로 표시되고, 프로브 페이지에 **네트워크 디바이스 폴링**이 얼마나 지연되었는지, 언제부터인지와 함께 표시됩니다. 이때 차례를 기다리는 디바이스는 오프라인이 되지 않고 모니터의 상태를 유지하며, 프로브 소유자에게는 한 번 알립니다. [네트워크 장치 모니터](/docs/monitor/network-device-monitor#디바이스-하나씩)를 참고하세요. 글로벌 프로브가 지연되면 마스터 관리자에게 알리며, [프로브 상태 모니터](/docs/monitor/probe-status-monitor)는 사용자의 프로브가 지연되면 경고를 만들 수 있습니다.
 
 OneUptime이 프로브에 작업을 넘기지 않아 프로브가 지연될 수도 있습니다. OneUptime의 App 레플리카가 프로브의 작업 요청 대부분에 사용 중이라고 응답하면 모든 프로브가 한꺼번에 지연됩니다. 이때 프로브 페이지에는 프로브에서 바꿀 것 대신 그 사실과 언제부터인지가 표시됩니다. 프로브에서 바꿀 것은 없으며, OneUptime이 다시 작업을 나눠 주면 곧 따라잡습니다. 자체 호스팅 OneUptime에서는 관리자 대시보드의 OneUptime 상태가 그 App 레플리카들의 이름을 보여 주고, 먼저 다시 시작하는 것부터 무엇을 해야 하는지 알려 줍니다. 마스터 관리자는 [중단 알림](/docs/emails/email-providers#이메일이나-프로브가-멈추면-알림-받기)으로 알림을 받으며, 그 레플리카들은 각각 로그에 `Probe alarm:` 줄을 남깁니다.
 
 프로브는 한 번에 최대 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT`개(기본값으로 10개)의 모니터를 확인하고, 자리가 나는 대로 더 요청합니다. 프로브는 매분 같은 시점에 모니터를 요청하며, 차례가 된 것을 처리하는 데 다음 1분까지 걸리면 그때부터 1분 중 더 이른 시점에 요청하므로 모니터는 계속 매분 확인됩니다. 확인할 수 있는 것보다 많은 모니터의 확인 시각이 되면, 예를 들어 많은 확인이 시간 초과까지 걸리면 지연됩니다. 따라잡게 하려면:
 
 - 프로브를 업데이트하세요. 이전 버전의 프로브는 1분에 한 번만 모니터를 요청하므로 1분에 최대 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT`개만 확인합니다.
-- 한 번에 더 많은 모니터를 확인하게 하세요. `PROBE_MONITORING_WORKERS` 값을 높인 다음 프로브를 다시 시작하세요. 자체 호스팅 OneUptime이 실행하는 프로브라면 Docker Compose에서는 `config.env`의 `GLOBAL_PROBE_1_MONITORING_WORKERS`, Helm 차트에서는 값의 프로브 `monitoringWorkers`입니다.
+- 한 번에 더 많은 모니터를 확인하게 하세요. `PROBE_MONITORING_WORKERS` 값을 높인 다음 프로브를 다시 시작하세요. 자체 호스팅 OneUptime이 실행하는 프로브라면 Docker Compose에서는 `config.env`의 `GLOBAL_PROBE_1_MONITORING_WORKERS`(`GLOBAL_PROBE_2_NAME`으로 이름을 정한 프로브는 `GLOBAL_PROBE_2_MONITORING_WORKERS`), Helm 차트에서는 값의 프로브 `monitoringWorkers`입니다.
 - CPU와 메모리를 더 주거나, 같은 `PROBE_ID`와 `PROBE_KEY`로 프로브를 하나 더 실행하세요. 복사본끼리 모니터를 나눠 맡습니다.
 
 프로브는 한 번에 최대 `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`개(기본값으로 25개)의 네트워크 디바이스를 폴링하고, 자리가 나는 대로 더 요청합니다. 폴링할 수 있는 것보다 많은 디바이스의 폴링 시각이 되면, 예를 들어 많은 디바이스가 응답하지 않아 폴링이 시간 초과까지 걸리면 지연됩니다. 따라잡게 하려면:
 
 - 프로브를 업데이트하세요. 이전 프로브는 1분에 한 번만 디바이스를 요청하므로 1분에 최대 `NETWORK_DEVICE_POLL_FETCH_LIMIT`개(기본값 250개)만 폴링합니다.
-- 한 번에 더 많은 디바이스를 폴링하게 하세요. `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` 값을 높인 다음 프로브를 다시 시작합니다. 자체 호스팅 OneUptime이 실행하는 프로브의 경우 Docker Compose에서는 `config.env`의 `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY`, Helm 차트에서는 프로브의 `networkDevicePollConcurrency` 값입니다.
+- 한 번에 더 많은 디바이스를 폴링하게 하세요. `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` 값을 높인 다음 프로브를 다시 시작합니다. 자체 호스팅 OneUptime이 실행하는 프로브의 경우 Docker Compose에서는 `config.env`의 `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY`(`GLOBAL_PROBE_2_NAME`으로 이름을 정한 프로브는 `GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY`), Helm 차트에서는 프로브의 `networkDevicePollConcurrency` 값입니다.
+- CPU와 메모리를 더 주거나, 같은 `PROBE_ID`와 `PROBE_KEY`로 프로브를 하나 더 실행하세요. 복사본끼리 디바이스를 나눠 맡습니다.
 - 디바이스 일부를 다른 프로브로 옮기세요.
+
+디바이스 폴링이 지연되는 동안 프로브 페이지에는 1분에 폴링하는 디바이스 수, 각 디바이스를 설정한 빈도로 폴링하는 데 필요한 수, 그리고 밀리지 않으려면 `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` 값을 얼마로 설정하고 복사본을 몇 개 실행해야 하는지가 표시됩니다. 소유자에게 가는 알림에도 같은 내용이 적혀 있습니다. 자체 호스팅 OneUptime이 직접 실행하는 프로브는 관리자 대시보드의 OneUptime 상태에 무엇을 설정해야 하는지가 표시됩니다.
 
 ### 그 밖의 문제
 

@@ -561,7 +561,8 @@ describe("systemd receiver documentation", () => {
      * The systemd receiver attaches only `systemd.unit.name` to each unit's
      * resource. Without resourcedetection in the same pipeline there is no
      * host.name, the samples never attach to a Host, and the tab is empty
-     * forever — as are the Metrics, Processes and Logs tabs.
+     * forever — as are the Metrics, Processes and Logs tabs. Only the
+     * memory limit may come before it (#12487).
      */
     const configs: Array<string> = completeExampleConfigs(
       hostCollectorDoc("en"),
@@ -575,7 +576,9 @@ describe("systemd receiver documentation", () => {
       const pipelines: number = (config.match(/^ {6}receivers:/gm) || [])
         .length;
       const detections: number = (
-        config.match(/^ {6}processors: \[resourcedetection/gm) || []
+        config.match(
+          /^ {6}processors: \[(?:memory_limiter, )?resourcedetection/gm,
+        ) || []
       ).length;
       if (pipelines === 0 || detections !== pipelines) {
         withoutDetection.push(index);
@@ -623,7 +626,9 @@ describe("systemd receiver documentation", () => {
         const pipelines: number = (config.match(/^ {6}receivers:/gm) || [])
           .length;
         const detections: number = (
-          config.match(/^ {6}processors: \[resourcedetection/gm) || []
+          config.match(
+            /^ {6}processors: \[(?:memory_limiter, )?resourcedetection/gm,
+          ) || []
         ).length;
         if (pipelines === 0 || detections !== pipelines) {
           missing.push(`${language}: resourcedetection in every pipeline`);

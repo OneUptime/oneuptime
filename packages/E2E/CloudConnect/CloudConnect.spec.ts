@@ -141,6 +141,69 @@ function submit(page: Page): Locator {
   return dialog(page).getByTestId("modal-footer-submit-button");
 }
 
+interface ConnectedWords {
+  title: string;
+  metrics: string;
+  logs: string;
+}
+
+/*
+ * What a new connection collects, as connecting ends on it since #12615:
+ * its metrics, read from then on, and its logs, one more step in its cloud,
+ * which the cloud bills.
+ */
+const CONNECTED: Record<"aws" | "azure" | "gcp", ConnectedWords> = {
+  aws: {
+    title: "Amazon Web Services is connected",
+    metrics: "Every 10 minutes",
+    logs: "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.",
+  },
+  azure: {
+    title: "Microsoft Azure is connected",
+    metrics: "Every 5 minutes",
+    logs: "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.",
+  },
+  gcp: {
+    title: "Google Cloud is connected",
+    metrics: "Every 5 minutes",
+    logs: "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.",
+  },
+};
+
+/*
+ * Connect closes the form on what the new connection collects, with Set up
+ * logs beside Not now; Not now leaves the logs for later, and closes it.
+ */
+async function leaveLogsForLater(
+  page: Page,
+  cloud: keyof typeof CONNECTED,
+): Promise<void> {
+  const words: ConnectedWords = CONNECTED[cloud];
+  const collects: Locator = dialog(page).getByTestId("cloud-connected");
+
+  await expect(
+    dialog(page).getByRole("heading", { name: words.title }),
+  ).toBeVisible();
+  await expect(
+    collects.getByTestId("cloud-connected-metrics-value"),
+  ).toHaveText(words.metrics);
+  await expect(collects.getByTestId("cloud-connected-metrics")).toContainText(
+    "The first read starts within a minute",
+  );
+  await expect(collects.getByTestId("cloud-connected-logs-value")).toHaveText(
+    "Not collected",
+  );
+  await expect(collects.getByTestId("cloud-connected-logs")).toContainText(
+    words.logs,
+  );
+  await expect(submit(page)).toContainText("Set up logs");
+
+  const notNow: Locator = dialog(page).getByTestId("modal-footer-close-button");
+  await expect(notNow).toContainText("Not now");
+  await notNow.click();
+  await expect(dialog(page)).toHaveCount(0);
+}
+
 /*
  * The whole page, or - with a dialog open - what the screen shows, since a
  * dialog stays put while the page under it scrolls.
@@ -302,10 +365,7 @@ test.describe("connecting Azure", () => {
     });
 
     await submit(page).click();
-    await expect(dialog(page)).toHaveCount(0);
-    await expect(page.getByTestId("cloud-connect-saved")).toContainText(
-      "Connected. The first read starts within a minute",
-    );
+    await leaveLogsForLater(page, "azure");
 
     state = await fixture(page);
     expect(state.creates).toHaveLength(1);
@@ -388,7 +448,7 @@ test.describe("one paste, whatever the cloud", () => {
     await shoot(page, "gcp-test-pass");
 
     await submit(page).click();
-    await expect(dialog(page)).toHaveCount(0);
+    await leaveLogsForLater(page, "gcp");
 
     const state: FixtureState = await fixture(page);
     expect(state.tests[0]!.body["provider"]).toBe("gcp");
@@ -580,7 +640,7 @@ test.describe("connecting AWS", () => {
     });
 
     await submit(page).click();
-    await expect(dialog(page)).toHaveCount(0);
+    await leaveLogsForLater(page, "aws");
 
     state = await fixture(page);
     expect(state.creates[0]!.config).toMatchObject({
@@ -750,7 +810,7 @@ test.describe("Data Security's settings, under the command", () => {
     });
 
     await submit(page).click();
-    await expect(dialog(page)).toHaveCount(0);
+    await leaveLogsForLater(page, "aws");
 
     state = await fixture(page);
     expect(state.creates[0]!.config).toMatchObject({
@@ -5762,9 +5822,15 @@ const ORDERS_DB_ARN: string = "arn:aws:rds:eu-west-1:123456789012:db:orders-db";
 const NIGHTLY_EXPORT_ARN: string =
   "arn:aws:lambda:us-east-1:123456789012:function:nightly-export";
 const STORED_RESOURCE_ID: string = "resource.cloud.resource_id";
-// What an empty list says before the account streams, and once it does.
+/*
+ * What an empty list says before the account streams - beside Set up logs,
+ * which says the way there since #12615 - and once it does.
+ */
 const NO_STREAMED_LOGS: string =
-  "Logs appear here once this resource's AWS account streams its log group: in Cloud > Connect, choose Stream metrics and logs in the account's row.";
+  "Logs appear here once this resource's AWS account streams its log group.";
+// The AWS connection that reads nightly-export, and so streams its logs.
+const NIGHTLY_EXPORT_CONNECTION: string =
+  "20000000-0000-4000-8000-000000000001";
 const NO_LOGS_IN_RANGE: string =
   "Nothing arrived from this resource's log group in this time range. Choose a longer range, or check that its account streams this log group: in Cloud > Connect, open Stream metrics and logs in the account's row.";
 
@@ -6125,9 +6191,16 @@ test.describe("a cloud resource's streamed Logs", () => {
   }) => {
     await openLogs(page, NIGHTLY_EXPORT, "state=connected");
 
-    const empty: Locator = page.getByTestId("logs-table-empty");
+    // Set up logs opens its connection's streaming on its logs (#12615).
+    const empty: Locator = page.getByTestId("cloud-resource-logs-set-up");
     await expect(empty).toContainText(NO_STREAMED_LOGS);
     await expect(empty).not.toContainText(NO_LOGS_IN_RANGE);
+    await expect(
+      empty.getByTestId("cloud-resource-logs-set-up-action"),
+    ).toHaveAttribute(
+      "href",
+      `/dashboard/${PROJECT_ID}/cloud/connect?logs=${NIGHTLY_EXPORT_CONNECTION}`,
+    );
     expect((await logsState(page)).unhandled).toEqual([]);
   });
 

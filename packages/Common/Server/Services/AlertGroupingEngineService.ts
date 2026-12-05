@@ -1,11 +1,13 @@
 import ObjectID from "../../Types/ObjectID";
+import HandedOverOwners from "../Utils/RecordCreatedFollowUp/HandedOverOwners";
+import GroupingRuleEpisodeAdditionsUtil, {
+  GroupingRuleEpisodeCreatedEntry,
+} from "../Utils/Episode/GroupingRuleEpisodeAdditions";
+import { OwnersToAssign } from "../Utils/Rules/OwnerRuleAssignment";
 import AlertGroupingRule from "../../Models/DatabaseModels/AlertGroupingRule";
 import Alert from "../../Models/DatabaseModels/Alert";
 import AlertEpisode from "../../Models/DatabaseModels/AlertEpisode";
 import CreateBy from "../Types/Database/CreateBy";
-import CreatedNotificationHold, {
-  OwnersAddedBy,
-} from "../Utils/Notification/CreatedNotificationHold";
 import AlertEpisodeMember, {
   AlertEpisodeMemberAddedBy,
 } from "../../Models/DatabaseModels/AlertEpisodeMember";
@@ -26,13 +28,16 @@ import AlertGroupingRuleService from "./AlertGroupingRuleService";
 import AlertService from "./AlertService";
 import AlertEpisodeService from "./AlertEpisodeService";
 import AlertEpisodeMemberService from "./AlertEpisodeMemberService";
-import AlertEpisodeOwnerUserService from "./AlertEpisodeOwnerUserService";
-import AlertEpisodeOwnerTeamService from "./AlertEpisodeOwnerTeamService";
+import EpisodeMembersBatch from "../Utils/Episode/EpisodeMembersBatch";
+import EpisodeMembersAddedPost from "../Utils/Episode/EpisodeMembersAddedPost";
+import { CreatedRecordType } from "../Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
+import FeedPostLater from "../Utils/Feed/FeedPostLater";
 import MonitorService from "./MonitorService";
 import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
-import AlertEpisodeFeedService from "./AlertEpisodeFeedService";
-import { AlertEpisodeFeedEventType } from "../../Models/DatabaseModels/AlertEpisodeFeed";
-import { Green500 } from "../../Types/BrandColors";
+import { Red500 } from "../../Types/BrandColors";
+import AlertFeedService from "./AlertFeedService";
+import { AlertFeedEventType } from "../../Models/DatabaseModels/AlertFeed";
+import { getEpisodeNotOpenedFeedMarkdown } from "../Utils/Rules/GroupingRuleEpisodeNotOpened";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
 import RuleSetCache from "../Utils/Rules/RuleSetCache";
 import Select from "../Types/Database/Select";
@@ -44,6 +49,7 @@ import EpisodeGroupingKey from "../Utils/Rules/EpisodeGroupingKey";
 import {
   clearPlaceholders,
   clearPlaceholdersExcept,
+  fitEpisodeTitle,
   replaceAllLiterally,
 } from "../Utils/Rules/GroupingRuleEpisodeTemplate";
 import { mdText } from "../../Utils/Markdown/FeedMarkdown";
@@ -82,6 +88,14 @@ export interface GroupingResult {
  * on with none saved.
  */
 const FALLBACK_TIME_WINDOW_MINUTES: number = 60;
+
+/*
+ * How often an alert waiting for its group's lock asks Valkey for it
+ * again (#12325). redis-semaphore asks every 10 ms by default: a storm's
+ * thousand alerts of one group, waiting together, sent Valkey about
+ * 100,000 commands a second.
+ */
+const GROUPING_LOCK_RETRY_INTERVAL_MS: number = 100;
 
 /*
  * What an episode's {{alertTitle}} and {{alertDescription}} read when the
@@ -597,6 +611,18 @@ class AlertGroupingEngineServiceClass {
 
     let mutex: SemaphoreMutex | null = null;
 
+    /*
+     * The Slack and Microsoft Teams posts of the "alert added" entries
+     * written while the lock is held, sent once it is given back
+     * (FeedPostLater).
+     */
+    const postsAfterRelease: Array<() => Promise<void>> = [];
+    const postAfterRelease: FeedPostLater = (
+      post: () => Promise<void>,
+    ): void => {
+      postsAfterRelease.push(post);
+    };
+
     try {
       /*
        * Acquire mutex to prevent concurrent episode creation for the same grouping key
@@ -611,6 +637,7 @@ class AlertGroupingEngineServiceClass {
         namespace: "AlertGroupingEngine.groupAlertWithRule",
         lockTimeout: 30000, // 30 seconds - enough time to complete episode creation
         acquireTimeout: 60000, // Wait up to 60 seconds to acquire the lock
+        retryInterval: GROUPING_LOCK_RETRY_INTERVAL_MS,
       });
       logger.debug(
         `Acquired mutex for grouping key: ${mutexKey} for alert ${alert.id}`,
@@ -665,6 +692,7 @@ class AlertGroupingEngineServiceClass {
           existingEpisode.id,
           AlertEpisodeMemberAddedBy.Rule,
           rule.id!,
+          postAfterRelease,
         );
 
         // Update episode severity if alert has higher severity
@@ -744,6 +772,7 @@ class AlertGroupingEngineServiceClass {
               recentlyResolvedEpisode.id,
               AlertEpisodeMemberAddedBy.Rule,
               rule.id!,
+              postAfterRelease,
             );
 
             // Update episode severity if alert has higher severity
@@ -810,6 +839,7 @@ class AlertGroupingEngineServiceClass {
             alertsWaiting: alertsWaiting,
             episodeId: newEpisode.id,
             rule: rule,
+            postWorkspaceNotificationLater: postAfterRelease,
           });
         } else {
           // Add alert to new episode
@@ -818,6 +848,7 @@ class AlertGroupingEngineServiceClass {
             newEpisode.id,
             AlertEpisodeMemberAddedBy.Rule,
             rule.id!,
+            postAfterRelease,
           );
         }
 
@@ -854,6 +885,11 @@ class AlertGroupingEngineServiceClass {
             { projectId: alert.projectId?.toString() } as LogAttributes,
           );
         }
+      }
+
+      // Each logs its own failure, and never throws.
+      for (const post of postsAfterRelease) {
+        await post();
       }
     }
   }
@@ -1332,6 +1368,8 @@ class AlertGroupingEngineServiceClass {
     alertsWaiting: Array<Alert>;
     episodeId: ObjectID;
     rule: AlertGroupingRule;
+    // The feed entry's post, sent once the group's lock is given back.
+    postWorkspaceNotificationLater?: FeedPostLater | undefined;
   }): Promise<void> {
     const alertsWaitingOldestFirst: Array<Alert> = [
       ...data.alertsWaiting,
@@ -1348,6 +1386,7 @@ class AlertGroupingEngineServiceClass {
           data.alert.id!,
         ],
         matchedRuleId: data.rule.id!,
+        postWorkspaceNotificationLater: data.postWorkspaceNotificationLater,
       });
 
     const added: Set<string> = new Set<string>(
@@ -1372,6 +1411,55 @@ class AlertGroupingEngineServiceClass {
     }
   }
 
+  /*
+   * THE EPISODE A RULE OPENS FOR AN ALERT, AS IT IS CREATED - READ ONLY
+   * (#12124): its title and description from the rule's templates, with the
+   * alert's count of 1 - the title held to the length a title holds - and
+   * the alert's severity. What createNewEpisode starts from, and what
+   * "When this goes down" and Setup health (WhoIsToldService) match the
+   * episode's on-call rules on, as its create's chain matches them. The
+   * rule's episode labels and on-call policies are the episode's too, kept
+   * to the project's own as createNewEpisode copies them. Nothing is
+   * created.
+   */
+  public planNewEpisode(data: {
+    alert: Alert;
+    rule: AlertGroupingRule;
+  }): AlertEpisode {
+    const templateValues: EpisodeTemplateValues = this.getEpisodeTemplateValues(
+      data.alert,
+    );
+
+    const episode: AlertEpisode = new AlertEpisode();
+    episode.projectId = data.alert.projectId!;
+    // Held to the length a title holds (fitEpisodeTitle).
+    episode.title = fitEpisodeTitle(
+      this.generateEpisodeTitle(
+        data.alert,
+        data.rule,
+        templateValues,
+        1, // Initial alert count
+      ),
+    );
+
+    const description: string | undefined = this.generateEpisodeDescription(
+      templateValues,
+      data.rule.episodeDescriptionTemplate,
+      1, // Initial alert count
+    );
+
+    if (description) {
+      episode.description = description;
+    }
+
+    // Its severity is the alert's.
+    if (data.alert.alertSeverityId) {
+      episode.alertSeverityId = data.alert.alertSeverityId;
+    }
+
+    return episode;
+  }
+
   @CaptureSpan()
   private async createNewEpisode(
     alert: Alert,
@@ -1381,27 +1469,12 @@ class AlertGroupingEngineServiceClass {
     const templateValues: EpisodeTemplateValues =
       this.getEpisodeTemplateValues(alert);
 
-    // Generate episode title from template (with initial alertCount of 1)
-    const title: string = this.generateEpisodeTitle(
-      alert,
-      rule,
-      templateValues,
-      1, // Initial alert count
-    );
+    // Its title, description and severity, as planNewEpisode works them out.
+    const newEpisode: AlertEpisode = this.planNewEpisode({
+      alert: alert,
+      rule: rule,
+    });
 
-    // Generate episode description from template (with initial alertCount of 1)
-    const description: string | undefined = this.generateEpisodeDescription(
-      templateValues,
-      rule.episodeDescriptionTemplate,
-      1, // Initial alert count
-    );
-
-    const newEpisode: AlertEpisode = new AlertEpisode();
-    newEpisode.projectId = alert.projectId!;
-    newEpisode.title = title;
-    if (description) {
-      newEpisode.description = description;
-    }
     /*
      * Store preprocessed templates for dynamic variable updates
      * Static variables are replaced, dynamic ones (like {{alertCount}}) remain as placeholders
@@ -1426,11 +1499,6 @@ class AlertGroupingEngineServiceClass {
     );
     newEpisode.isManuallyCreated = false;
     newEpisode.lastAlertAddedAt = OneUptimeDate.getCurrentDate();
-
-    // Set severity from alert
-    if (alert.alertSeverityId) {
-      newEpisode.alertSeverityId = alert.alertSeverityId;
-    }
 
     /*
      * The rule's default assignee, from before the rule asked for episode
@@ -1492,138 +1560,162 @@ class AlertGroupingEngineServiceClass {
       newEpisode.labels = episodeLabels;
     }
 
+    /*
+     * What the rule gives the episode beyond its row - its Episode Owners
+     * and the "Episode Created by grouping rule" entry - is handed over with
+     * its create (#12693). The episode's own first steps add them, in this
+     * server or in its follow-up job when this server stops right after the
+     * create (RecordCreatedFollowUp). Added once the create had returned, a
+     * stop then lost them for good. The owners, told they were added as any
+     * owner is, are in before its owner and notification rules run
+     * (GroupingRuleEpisodeOwners).
+     */
+    const owners: OwnersToAssign =
+      await GroupingRuleEpisodeOwners.getOwnersToHandOver({
+        projectId: alert.projectId!,
+        users: rule.episodeOwnerUsers,
+        teams: rule.episodeOwnerTeams,
+        ruleName: rule.name || rule.id?.toString(),
+      });
+
     const createBy: CreateBy<AlertEpisode> = {
       data: newEpisode,
+      miscDataProps: {
+        ...HandedOverOwners.toMiscDataProps({
+          userIds: owners.userIds,
+          teamIds: owners.teamIds,
+        }),
+        ...GroupingRuleEpisodeAdditionsUtil.toMiscDataProps({
+          createdEntry: this.getCreatedByRuleEntry(alert, rule, groupingKey),
+        }),
+      },
       props: {
         isRoot: true,
       },
     };
 
-    /*
-     * The rule's Episode Owners are added once the episode exists, right
-     * after its create returns: its notification rules wait a moment for
-     * them before they are matched, so a rule that asks who owns an alert
-     * episode posts its "Episode Created" (WorkspaceRuleOwnersOnCreate,
-     * #11188). Told once they are in - also when the create fails.
-     */
-    CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
-
     try {
-      let createdEpisode: AlertEpisode;
-
-      try {
-        createdEpisode = await AlertEpisodeService.create(createBy);
-
-        /*
-         * The rule's Episode Owners become owners of the episode - only the
-         * project's own teams and members, as when owners are added by hand
-         * (see GroupingRuleEpisodeOwners). Each one added is notified like
-         * any owner.
-         */
-        if (createdEpisode.id) {
-          try {
-            await GroupingRuleEpisodeOwners.addOwnersToEpisode({
-              projectId: alert.projectId!,
-              episodeId: createdEpisode.id,
-              episodeIdColumn: "alertEpisodeId",
-              ownerUserService: AlertEpisodeOwnerUserService,
-              ownerTeamService: AlertEpisodeOwnerTeamService,
-              users: rule.episodeOwnerUsers,
-              teams: rule.episodeOwnerTeams,
-              ruleName: rule.name || rule.id?.toString(),
-            });
-          } catch (ownerError) {
-            logger.error(
-              `Error adding the grouping rule's owners to episode ${createdEpisode.id.toString()}: ${ownerError}`,
-              { projectId: alert.projectId?.toString() } as LogAttributes,
-            );
-          }
-        }
-      } finally {
-        await CreatedNotificationHold.ownersAreIn(
-          createBy,
-          OwnersAddedBy.Caller,
-        );
-      }
-
-      // Add episode feed entry for episode creation
-      if (createdEpisode.id) {
-        const groupByParts: Array<string> = [];
-
-        if (rule.groupByMonitor) {
-          groupByParts.push("Monitor");
-        }
-        if (rule.groupBySeverity) {
-          groupByParts.push("Severity");
-        }
-        if (rule.groupByAlertTitle) {
-          groupByParts.push("Alert Title");
-        }
-        if (rule.groupByAlertLabels) {
-          groupByParts.push("Alert Labels");
-        }
-        if (rule.groupByMonitorLabels) {
-          groupByParts.push("Monitor Labels");
-        }
-        if (rule.groupByConnectedServices) {
-          groupByParts.push("Connected Services");
-        }
-
-        const groupByDescription: string =
-          groupByParts.length > 0
-            ? `Grouping by: ${groupByParts.join(", ")}`
-            : "Grouping all matching alerts together";
-        /*
-         * The rule's name is plain text, and so is the grouping key: it can
-         * hold the title the rule groups by. Both are placed as text
-         * (mdText). The key is not put in a code span: a "`" in the title
-         * would end the span early, a backslash cannot escape one there, and
-         * chat tools pass a code span's text on as it is. A sentence leaves
-         * a bare web address in it whole, so the link renderers make of an
-         * address in a title still opens it.
-         */
-        let moreInfo: string =
-          mdText`**Rule:** ${rule.name || "Unnamed Rule"}\n\n`.toString();
-        moreInfo += mdText`**Grouping Key:** ${this.getGroupingKeyToShow(alert, rule, groupingKey)}\n\n`;
-        moreInfo += mdText`**${groupByDescription}**`;
-
-        if (rule.enableTimeWindow && rule.timeWindowMinutes) {
-          moreInfo += mdText`\n\n**Time Window:** ${rule.timeWindowMinutes} minutes`;
-        }
-
-        const alertsToOpenEpisode: number = getRecordsToOpenEpisode({
-          enabled: rule.enableMinimumAlertCount,
-          count: rule.minimumAlertCount,
-        });
-
-        if (alertsToOpenEpisode > 1) {
-          moreInfo += mdText`\n\n**Opened once:** ${alertsToOpenEpisode} matching alerts were ongoing`;
-        }
-
-        try {
-          await AlertEpisodeFeedService.createAlertEpisodeFeedItem({
-            alertEpisodeId: createdEpisode.id,
-            projectId: alert.projectId!,
-            alertEpisodeFeedEventType: AlertEpisodeFeedEventType.EpisodeCreated,
-            displayColor: Green500,
-            feedInfoInMarkdown:
-              mdText`🔔 **Episode Created** by grouping rule **${rule.name || "Unnamed Rule"}**`.toString(),
-            moreInformationInMarkdown: moreInfo,
-          });
-        } catch (feedError) {
-          logger.error(
-            `Error creating episode feed for episode creation: ${feedError}`,
-            { projectId: alert.projectId?.toString() } as LogAttributes,
-          );
-        }
-      }
-
-      return createdEpisode;
+      return await AlertEpisodeService.create(createBy);
     } catch (error) {
-      logger.error(`Error creating new episode: ${error}`, {
-        projectId: alert.projectId?.toString(),
-      } as LogAttributes);
+      logger.error(
+        `Error creating new episode for alert ${alert.id?.toString()} by grouping rule ${rule.id?.toString()}: ${error}`,
+        {
+          projectId: alert.projectId?.toString(),
+        } as LogAttributes,
+      );
+
+      await this.announceEpisodeNotOpened({
+        alert: alert,
+        rule: rule,
+        error: error,
+      });
+
       return null;
+    }
+  }
+
+  /*
+   * The episode's "Episode Created by grouping rule" entry: the rule, its
+   * grouping key, how it groups and its window. Built before the create and
+   * handed over with it (GroupingRuleEpisodeAdditions), so the episode's own
+   * first steps write it, wherever they run.
+   */
+  private getCreatedByRuleEntry(
+    alert: Alert,
+    rule: AlertGroupingRule,
+    groupingKey: string,
+  ): GroupingRuleEpisodeCreatedEntry {
+    const groupByParts: Array<string> = [];
+
+    if (rule.groupByMonitor) {
+      groupByParts.push("Monitor");
+    }
+    if (rule.groupBySeverity) {
+      groupByParts.push("Severity");
+    }
+    if (rule.groupByAlertTitle) {
+      groupByParts.push("Alert Title");
+    }
+    if (rule.groupByAlertLabels) {
+      groupByParts.push("Alert Labels");
+    }
+    if (rule.groupByMonitorLabels) {
+      groupByParts.push("Monitor Labels");
+    }
+    if (rule.groupByConnectedServices) {
+      groupByParts.push("Connected Services");
+    }
+
+    const groupByDescription: string =
+      groupByParts.length > 0
+        ? `Grouping by: ${groupByParts.join(", ")}`
+        : "Grouping all matching alerts together";
+    /*
+     * The rule's name is plain text, and so is the grouping key: it can
+     * hold the title the rule groups by. Both are placed as text
+     * (mdText). The key is not put in a code span: a "`" in the title
+     * would end the span early, a backslash cannot escape one there, and
+     * chat tools pass a code span's text on as it is. A sentence leaves
+     * a bare web address in it whole, so the link renderers make of an
+     * address in a title still opens it.
+     */
+    let moreInfo: string =
+      mdText`**Rule:** ${rule.name || "Unnamed Rule"}\n\n`.toString();
+    moreInfo += mdText`**Grouping Key:** ${this.getGroupingKeyToShow(alert, rule, groupingKey)}\n\n`;
+    moreInfo += mdText`**${groupByDescription}**`;
+
+    if (rule.enableTimeWindow && rule.timeWindowMinutes) {
+      moreInfo += mdText`\n\n**Time Window:** ${rule.timeWindowMinutes} minutes`;
+    }
+
+    const alertsToOpenEpisode: number = getRecordsToOpenEpisode({
+      enabled: rule.enableMinimumAlertCount,
+      count: rule.minimumAlertCount,
+    });
+
+    if (alertsToOpenEpisode > 1) {
+      moreInfo += mdText`\n\n**Opened once:** ${alertsToOpenEpisode} matching alerts were ongoing`;
+    }
+
+    return {
+      feedInfoInMarkdown:
+        mdText`🔔 **Episode Created** by grouping rule **${rule.name || "Unnamed Rule"}**`.toString(),
+      moreInformationInMarkdown: moreInfo,
+    };
+  }
+
+  /*
+   * The alert's feed says its rule could not open an episode for it, and
+   * why (GroupingRuleEpisodeNotOpened): a failure here was only logged,
+   * and a rule that opened no episode looked like one that worked (#12125).
+   * Never throws: the alert is grouped, or left alone, as before.
+   */
+  private async announceEpisodeNotOpened(data: {
+    alert: Alert;
+    rule: AlertGroupingRule;
+    error: unknown;
+  }): Promise<void> {
+    try {
+      if (!data.alert.id || !data.alert.projectId) {
+        return;
+      }
+
+      await AlertFeedService.createAlertFeedItem({
+        alertId: data.alert.id,
+        projectId: data.alert.projectId,
+        alertFeedEventType: AlertFeedEventType.EpisodeNotOpened,
+        displayColor: Red500,
+        feedInfoInMarkdown: getEpisodeNotOpenedFeedMarkdown({
+          recordNoun: "alert",
+          ruleName: data.rule.name,
+          error: data.error,
+        }),
+      });
+    } catch (feedError) {
+      logger.error(
+        `Error recording that grouping rule ${data.rule.id?.toString()} opened no episode for alert ${data.alert.id?.toString()}: ${feedError}`,
+        { projectId: data.alert.projectId?.toString() } as LogAttributes,
+      );
     }
   }
 
@@ -1689,6 +1781,9 @@ class AlertGroupingEngineServiceClass {
    * episode's to show (getEpisodeTemplateValues); the alerts that come later
    * find the episode by that form too (getGroupingKeysToMatch). Any other
    * alert's key is stored as built, as before.
+   * Either is fitted to the key's column (EpisodeGroupingKey.fitToColumn),
+   * as every key the alerts that come later match it by is: a key that
+   * fits is stored as it is.
    */
   private getGroupingKeyToStore(
     alert: Alert,
@@ -1696,10 +1791,12 @@ class AlertGroupingEngineServiceClass {
     groupingKey: string,
   ): string {
     if (alert.isPrivate !== true) {
-      return groupingKey;
+      return EpisodeGroupingKey.fitToColumn(groupingKey);
     }
 
-    return this.getGroupingKeyWithTitleHashed(alert, rule, groupingKey);
+    return EpisodeGroupingKey.fitToColumn(
+      this.getGroupingKeyWithTitleHashed(alert, rule, groupingKey),
+    );
   }
 
   /*
@@ -1721,11 +1818,18 @@ class AlertGroupingEngineServiceClass {
       groupingKey,
     );
 
+    /*
+     * Each fitted to the key's column, as the episode's own key was stored
+     * (getGroupingKeyToStore).
+     */
     if (keyWithTitleHashed === groupingKey) {
-      return [groupingKey];
+      return [EpisodeGroupingKey.fitToColumn(groupingKey)];
     }
 
-    return [groupingKey, keyWithTitleHashed];
+    return [
+      EpisodeGroupingKey.fitToColumn(groupingKey),
+      EpisodeGroupingKey.fitToColumn(keyWithTitleHashed),
+    ];
   }
 
   // The key as built, with the alert's title in it hashed.
@@ -1800,9 +1904,9 @@ class AlertGroupingEngineServiceClass {
   ): string {
     /*
      * The template as the episode stores it, with the count filled in - just
-     * as AlertEpisodeService.updateAlertCount writes the title and
-     * description again as alerts join or leave. So they only ever change by
-     * their count.
+     * as AlertEpisodeService writes the title and description again as
+     * alerts join (countAlertsAdded) or leave (updateAlertCount). So they
+     * only ever change by their count.
      */
     let result: string = this.preprocessTemplate(values, template);
 
@@ -1883,6 +1987,7 @@ class AlertGroupingEngineServiceClass {
     episodeId: ObjectID,
     addedBy: AlertEpisodeMemberAddedBy,
     ruleId?: ObjectID,
+    postWorkspaceNotificationLater?: FeedPostLater | undefined,
   ): Promise<void> {
     const member: AlertEpisodeMember = new AlertEpisodeMember();
     member.projectId = alert.projectId!;
@@ -1895,14 +2000,18 @@ class AlertGroupingEngineServiceClass {
     }
 
     try {
+      /*
+       * The member's hook writes the alert's side - its episode, its
+       * "added to episode" entry - and leaves the episode's side to this
+       * add, as it does for alerts added together (EpisodeMembersBatch).
+       */
       await AlertEpisodeMemberService.create({
         data: member,
         props: {
           isRoot: true,
         },
+        miscDataProps: EpisodeMembersBatch.getMiscDataProps(),
       });
-
-      // Feed entries are created by AlertEpisodeMemberService.onCreateSuccess
     } catch (error) {
       // Check if it's a duplicate error (alert already in episode)
       if (
@@ -1929,6 +2038,36 @@ class AlertGroupingEngineServiceClass {
 
       throw error;
     }
+
+    /*
+     * Its "alert added" entry waits in the episode's line, with the others
+     * the rule adds this window: one entry names them all, posted once
+     * (EpisodeMembersAddedPost, #12325). False when it is to be written
+     * here instead.
+     */
+    const isNamedLater: boolean = await EpisodeMembersAddedPost.queue({
+      memberType: CreatedRecordType.Alert,
+      projectId: alert.projectId!,
+      episodeId: episodeId,
+      recordIds: [alert.id!],
+    });
+
+    /*
+     * The episode's side, as the member's hook wrote it for one alert
+     * added alone: its count, its last-added time and - when it is not
+     * named later - its "alert added" entry, in that order, the entry's
+     * Slack and Microsoft Teams post handed to the caller, which sends it
+     * once the group's lock is given back (FeedPostLater). Never throws.
+     */
+    await AlertEpisodeMemberService.updateEpisodeAfterAddingTogether({
+      projectId: alert.projectId!,
+      alertEpisodeId: episodeId,
+      addedAlertIds: [alert.id!],
+      addedByUserId: undefined,
+      raiseSeverity: false,
+      writeFeedItem: !isNamedLater,
+      postWorkspaceNotificationLater: postWorkspaceNotificationLater,
+    });
   }
 
   @CaptureSpan()

@@ -9,6 +9,7 @@ Een bereikbaarheidsschema bepaalt wie er op elk moment dienst heeft. Mensen wiss
 - [Wie elkaar afwisselen](#wie-elkaar-afwisselen): Maak een schema met zijn eerste rotatie.
 - [Lagen](#lagen): Stapel rotaties, beperk de diensturen en voeg een vangnet toe.
 - [Als iemand afwezig is](#als-iemand-afwezig-is): Iemand in de rotatie overslaan tot die terug is.
+- [Feestdagen](#feestdagen): Leg de feestdagen van uw team één keer vast en geef een laag op die dagen vrij.
 - [API en Terraform](#schemas-maken-met-de-api-of-terraform): Maak schema's en hun rotaties als code.
 :::
 
@@ -70,8 +71,9 @@ flowchart TB
 | **Wissel elke** | Hoe vaak de dienst overgaat naar de volgende persoon in de laag. |
 | **Tijd van eerste overdracht** | De eerste overdracht aan de volgende persoon, bij of na het begin. Latere overdrachten volgen elk rotatie-interval. |
 | **Beperkingen** | De uren waarop de laag dienst heeft (**Actieve uren**): **Geen beperkingen**, **Specifieke tijdstippen van de dag** of **Specifieke tijdstippen van de week**, in de tijdzone van het schema. Daarbuiten nemen lagere lagen het over. |
+| **Feestdagen** | Een feestdagenagenda op de feestdagen waarvan de laag vrij is, of **Geen: ook op feestdagen van dienst**. Zie [Feestdagen](#feestdagen). |
 
-Een venster van **Specifieke tijdstippen van de week** loopt van de dag en tijd onder **Van:** tot de dag en tijd onder **Tot:**, en de dagen die het toont, zijn de dagen waarop het dienst heeft. Een venster waarvan de tijden op andere dagen vallen dan waarmee het is opgeslagen, zoals een venster dat via de API is geschreven met tijden die op andere dagen zijn gedateerd, of een venster dat is opgeslagen voordat de tijdzone van zijn schema veranderde, is op zijn laag gemarkeerd met **Actieve uren te controleren** en zegt eronder als welke dagen het is opgeslagen. Het blijft dienst hebben op de getoonde dagen, en **Laag opslaan** houdt het daar: kies de dagen die u bedoelt voordat u opslaat.
+Een venster van **Specifieke tijdstippen van de week** loopt van de dag en tijd onder **Van:** tot de dag en tijd onder **Tot:**, en de dagen die het toont, zijn de dagen waarop het dienst heeft. Een venster waarvan de tijden op andere dagen vallen dan waarmee het is opgeslagen, zoals een venster dat via de API is geschreven met tijden die op andere dagen zijn gedateerd, of een venster dat is opgeslagen voordat de tijdzone van zijn schema veranderde, is op zijn laag gemarkeerd met **Actieve uren te controleren** en zegt eronder als welke dagen het is opgeslagen. Het blijft dienst hebben op de getoonde dagen, en **Wijzigingen opslaan** houdt het daar: kies de dagen die u bedoelt voordat u opslaat.
 
 Met actieve uren is elk venster een eigen dienst. Van 17:00 tot 07:00 is één dienst, die de volgende ochtend om 07:00 eindigt: in de **Tijdlijn van bereikbaarheidsschema's**, in de e-mails, in de mobiele app en in Slack en Microsoft Teams op dezelfde manier, in de tijdzone van het schema en ook in de nachten waarin de klok verzet wordt. De beurt van iemand omvat al diens vensters tot de volgende overdracht, en diegene krijgt het één keer in elke richting te horen: "You are now on-call" wanneer het eerste venster van de beurt begint, met wanneer dat venster en wanneer de beurt eindigt, en "You are no longer on-call" wanneer het laatste venster eindigt, niet bij elk venster. Wil je vóór elk venster een herinnering, kies dan een tijd bij **Herinner mij vóór diensten**, zoals [Agendafeeds](/docs/on-call/calendar-feeds#herinneringen-en-meldingen-over-hertoewijzing) beschrijft. Heeft iemand anders tussen twee vensters dienst, via een overschrijving of een lagere laag, of geeft een wijziging van de lagen het volgende venster aan iemand anders, dan is dat een overdracht en wordt het als zodanig gemeld. De diensttijd wordt nog steeds venster voor venster vastgelegd, en de kanalen en de feed van het bereikbaarheidsbeleid zeggen nog steeds telkens wie er dienst heeft.
 
@@ -86,7 +88,7 @@ Wijzigingen in wie elkaar afwisselt, wachten tot u ze opslaat, zodat u er meerde
 
 **Wijzigingen opslaan** slaat alle wijzigingen in één keer op. Wie er bereikbaar is, wordt daarna één keer bepaald, voor de lagen zoals ze zijn opgeslagen: wie bereikbaar wordt, dat niet meer is of de volgende is, hoort het één keer, niet één keer per wijziging. **Negeren** zet de lagen terug zoals ze het laatst zijn opgeslagen. Als u de pagina verlaat voordat u opslaat, wordt eerst gevraagd: **Wijzigingen opslaan** slaat op en verlaat de pagina dan, **Doorgaan met bewerken** blijft op de pagina, en **Wijzigingen verwerpen** verlaat de pagina zonder op te slaan.
 
-Als iemand anders de lagen heeft gewijzigd nadat u de pagina opende, worden uw wijzigingen niet over die van hen heen opgeslagen. De balk meldt dat, en **Lagen opnieuw laden** toont de lagen zoals ze nu zijn, zodat u uw wijzigingen opnieuw kunt aanbrengen. **Laag toevoegen** voegt de laag meteen toe, en de instellingen van een laag worden opgeslagen met de eigen knop **Laag opslaan**.
+Als iemand anders de lagen heeft gewijzigd nadat u de pagina opende, worden uw wijzigingen niet over die van hen heen opgeslagen. De balk meldt dat, en **Lagen opnieuw laden** toont de lagen zoals ze nu zijn, zodat u uw wijzigingen opnieuw kunt aanbrengen. Een laag die u met **Laag toevoegen** toevoegt, en een wijziging in de instellingen van een laag, wachten ook op **Wijzigingen opslaan**.
 
 Elke persoon houdt overal één kleur, zodat u hem of haar in één oogopslag kunt volgen: in elke laag, in het uiteindelijke schema en de overrides ervan, en op de **Tijdlijn van bereikbaarheidsschema's**.
 
@@ -109,6 +111,27 @@ Via de API slaat een gebruikersoverride (`/api/on-call-duty-policy-user-override
 
 Het **Overzicht** van een schema heeft een kaart **Gebruikt door**: de bereikbaarheidsbeleidsregels waarvan de escalatieregels oproepen wie er bereikbaar is, met de regels die dat doen. Doet geen enkel dat, dan zegt de kaart het en linkt naar het bereikbaarheidsbeleid. Het schema verwijderen, op zijn pagina of vanuit de lijst, zegt eerst welk beleid via het schema oproept. Beleid dat u niet mag openen, wordt geteld maar niet genoemd. Een schema met dezelfde naam als een ander schema, uit de tijd dat namen nog niet hoefden te verschillen, is in de lijst **Bereikbaarheidsschema's** gemarkeerd met **Zelfde naam als een ander schema**, en die lijst zegt hoeveel het er zijn: vergelijk hun lagen en hernoem er dan één met **Hernoemen** in de rij ervan.
 
+## Feestdagen
+
+Feestdagen worden één keer bijgehouden, in een feestdagenagenda, in plaats van als override voor elke persoon op elke feestdag:
+
+:::steps
+1. Ga naar **Bereikbaarheid** > **Feestdagenagenda's** en klik op **Feestdagenagenda aanmaken**. Vul een **Naam** in, zoals "Denemarken".
+2. Klik op de pagina van de agenda voor elke feestdag op **Feestdag toevoegen**, met de **Naam** en **Eerste dag** ervan, en bij een feestdag van meer dan één dag ook **Laatste dag**.
+3. Klap op de pagina **Lagen** van een schema een laag uit, kies de agenda onder **Feestdagen** en klik op **Wijzigingen opslaan**.
+:::
+
+In plaats van de feestdagen in te voeren, kan een agenda een openbare feestdagenagenda volgen: klik op de pagina ervan onder **Agendalink** op **Link toevoegen** en plak de iCal-link (.ics) van die agenda. OneUptime leest hem meteen en daarna elke dag, en neemt de gebeurtenissen van een hele dag over als feestdagen, zodat die van volgend jaar er al staan zonder dat iemand ze invoert. De link wordt versleuteld opgeslagen en nooit meer getoond: de kaart toont de site waarvan hij wordt gelezen, wanneer hij voor het laatst is gelezen en wat er misging als een leesactie mislukte.
+
+Op elke feestdag heeft niemand in de laag dienst, van het begin van de dag tot het einde ervan op de klok van het schema:
+
+- De lagen eronder nemen het over, zoals ze dat buiten de actieve uren van de laag doen. Zonder laag eronder wordt niemand opgeroepen.
+- De beurten gaan gewoon door: een feestdag verschuift niemands beurt.
+- Wie later bij de laag komt, is meteen vrij op de feestdagen, zonder dat er iets voor diegene hoeft te worden toegevoegd.
+- De kaart van de laag noemt de agenda, en de laag, het uiteindelijke schema, de **Tijdlijn van bereikbaarheidsschema's** en de agendafeeds laten de feestdagen weg.
+
+Een voorbeeld: een laag die van maandag tot en met vrijdag van 08:00 tot 16:00 in Europe/Copenhagen dienst heeft en vrij is op de feestdagen van een agenda met 25 december erin, heeft op vrijdag 25 december 2026 niemand van dienst en heeft vanaf 08:00 op maandag 28 december weer dienst. Een bereikbaarheidsregel die alleen tijdens werktijden oproept, kan dezelfde feestdagen weglaten: zie [Waarschuwingsregels en instellingen](/docs/alerts/settings) en [Incidentinstellingen en automatisering](/docs/incidents/settings).
+
 ## Schema's maken met de API of Terraform
 
 Bereikbaarheidsschema's zijn de resource `/api/on-call-duty-policy-schedule`; hun lagen en de mensen daarin zijn de resources `/api/on-call-duty-schedule-layer` en `/api/on-call-duty-schedule-layer-user`.
@@ -116,6 +139,7 @@ Bereikbaarheidsschema's zijn de resource `/api/on-call-duty-policy-schedule`; hu
 - Een schema maken met `firstLayerUsers` (een lijst met gebruikers-id's, in de volgorde waarin ze elkaar afwisselen) in de `miscDataProps` geeft het zijn eerste laag, net als in het dashboard: **Layer 1**, van dienst vanaf nu, de klok rond. `firstLayerRotation` zegt hoe lang elke beurt duurt, als een rotatie zoals `{"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}`; zonder deze waarde een week. Elke gebruiker moet lid van het project zijn en de aanroeper moet lagen mogen maken; anders wordt het schema niet gemaakt.
 - Een schema dat zonder deze waarden wordt gemaakt, heeft zoals voorheen geen lagen; de Terraform-resource voor schema's stuurt ze niet mee.
 - Een laag die zonder `rotation` wordt gemaakt, draagt elke week over, en een laag zonder `restrictionTimes` heeft de klok rond dienst, zoals een nieuwe laag in het dashboard begint.
+- Feestdagenagenda's zijn de resource `/api/holiday-calendar`, en hun feestdagen de resource `/api/holiday`: de `startsOn` en `endsOn` van een feestdag zijn datums zoals `2026-12-25`, en de `calendarUrl` van een agenda, de iCal-link ervan, kan worden geschreven maar wordt nooit teruggelezen. De `holidayCalendarId` van een laag is de agenda op de feestdagen waarvan de laag vrij is; `null` geeft de laag ook op feestdagen weer dienst.
 - De `restrictionTimes` van een laag, haar actieve uren, noemen het type onder `restrictionType`: `None` (de klok rond dienst), `Daily` of `Weekly`. `restictionType`, de oudere spelling zonder de tweede "r", wordt ook gelezen, en elk antwoord bevat het type onder beide, zodat een client of een Terraform-configuratie die met een van beide is geschreven blijft werken; de laag wordt opgeslagen met `restrictionType`. `restictionType` in antwoorden is verouderd: antwoorden bevatten het tot de eerste hoofdversie die op of na 1 juni 2027 uitkomt, en schrijfacties zullen het altijd lezen. Schrijf `restrictionType`.
 - Een `Weekly`-venster, `{"startDay", "startTime", "endDay", "endTime"}`, heeft dienst op de dagen die het noemt: zijn `startTime` en `endTime` moeten in de tijdzone van het schema op zijn `startDay` en `endDay` vallen. Een venster waarvan de tijd op een andere dag valt, wordt geweigerd met een `400` die het venster noemt, de dag waarop de tijd valt en een tijd op de genoemde dag om in plaats daarvan te sturen. Een weggelaten dag is de dag waarop de tijd valt. Een venster dat precies wordt teruggestuurd zoals de laag het bevat, wordt niet opnieuw beoordeeld, zodat een client die een laag leest en terugschrijft daarom niet wordt geweigerd. In een schema zonder tijdzone, waarvan de tijden in die van de server worden gelezen, wordt een tijd alleen geweigerd als hij in geen enkele tijdzone op zijn dag valt.
 - Bij een upgrade van OneUptime wordt elk opgeslagen venster waarvan de tijden op andere dagen vallen dan het noemt, en in geen enkele tijdzone op die dagen, op hetzelfde tijdstip van de dag naar de dagen verplaatst die het noemt, en wordt opnieuw bepaald wie er dienst heeft. Een venster waarvan de tijden in een andere tijdzone op zijn dagen vallen, wat kan gebeuren bij een venster dat in een andere zone is ingesteld of is opgeslagen voordat de tijdzone van zijn schema veranderde, blijft zoals het is, zodat het oproept zoals voorheen, en wordt gemarkeerd met **Actieve uren te controleren**.

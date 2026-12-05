@@ -212,6 +212,8 @@ describe("the page the sign-in pages are drawn in", () => {
     );
 
     expect(theme).toBeGreaterThan(-1);
+    // The app's environment, written into the page (#12396) or its env.js.
+    expect(theme).toBeLessThan(template.indexOf("frontendEnvironmentScript"));
     expect(theme).toBeLessThan(template.indexOf("/accounts/env.js"));
     expect(theme).toBeLessThan(template.indexOf("tailwind-3.4.5.js"));
     expect(template.slice(theme, template.indexOf("-%>", theme))).toContain(

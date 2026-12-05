@@ -1,4 +1,6 @@
 import OpenStackCloudService from "./OpenStackCloudService";
+import ProbePendingWorkHints from "../Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "../../Types/Probe/ProbePendingWork";
 import ProjectReferencesService, {
   ProjectReferenceWrite,
 } from "./ProjectReferencesService";
@@ -86,6 +88,23 @@ export class Service extends ProjectReferencesService<Model> {
     });
 
     return { createBy, carryForward: null };
+  }
+
+  /*
+   * The probe hears of a connection test within seconds, not at its next
+   * fallback poll: its pending-work hints say there is work (#12300).
+   */
+  @CaptureSpan()
+  protected override async onCreateSuccess(
+    onCreate: OnCreate<Model>,
+    createdItem: Model,
+  ): Promise<Model> {
+    ProbePendingWorkHints.markPendingWithoutWaiting(
+      createdItem.probeId,
+      ProbePendingWorkFeature.OpenStackWork,
+    );
+
+    return await super.onCreateSuccess(onCreate, createdItem);
   }
 
   /*

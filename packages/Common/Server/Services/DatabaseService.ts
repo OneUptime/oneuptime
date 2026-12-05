@@ -2,12 +2,26 @@ import { EncryptionSecret, WorkflowHostname } from "../EnvironmentConfig";
 import PostgresAppInstance from "../Infrastructure/PostgresDatabase";
 import PagedFind from "../Infrastructure/Postgres/PagedFind";
 import CappedCount from "../Infrastructure/Postgres/CappedCount";
+import ReadReplicaRouting from "../Infrastructure/Postgres/ReadReplicaRouting";
+import RelatedIdsRead, {
+  RelatedIdsPlan,
+  RelatedIdsPlanned,
+} from "../Infrastructure/Postgres/RelatedIdsRead";
 import ClusterKeyAuthorization from "../Middleware/ClusterKeyAuthorization";
 import AggregateBy, {
   AggregateColumn,
   AggregateRow,
 } from "../Types/Database/AggregateBy";
+import AggregateResultUtil from "../Types/Database/AggregateResultUtil";
 import CountBy from "../Types/Database/CountBy";
+import {
+  COUNT_BY_GROUP_MAX_GROUPS,
+  CountByGroupResult,
+  CountByGroupRow,
+  CountByGroupValue,
+  isCountByGroupColumn,
+  parseCountByGroupColumns,
+} from "../../Types/Database/CountByGroup";
 import FindAllBy from "../Types/Database/FindAllBy";
 import CreateBy from "../Types/Database/CreateBy";
 import CreateLimit from "../Types/Database/CreateLimit";
@@ -47,7 +61,10 @@ import RelatedRecordReach, {
 } from "../Types/Database/Permissions/RelatedRecordReach";
 import SortValidator from "../Types/Database/Permissions/SortValidator";
 import RuleOwningTeams from "../Utils/Rules/RuleOwningTeams";
-import RuleSetCache, { RULE_SET_MODELS } from "../Utils/Rules/RuleSetCache";
+import RuleSetCache, {
+  RULE_SET_MODELS,
+  RulesChangedByDelete,
+} from "../Utils/Rules/RuleSetCache";
 import RuleEmptiedLimits, {
   EmptiedLimitsOfDelete,
 } from "../Utils/Rules/RuleEmptiedLimits";
@@ -224,6 +241,7 @@ import {
 import ModelEventType from "../../Types/Realtime/ModelEventType";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import type AuditLogServiceType from "./AuditLogService";
+import type AuditLogWriteQueueType from "../Utils/AuditLog/AuditLogWriteQueue";
 import EnableAuditLogOn from "../../Types/BaseDatabase/EnableAuditLogOn";
 import RelationValueUtil from "../Utils/Database/RelationValueUtil";
 import ColumnValueChange from "../Utils/Database/ColumnValueChange";
@@ -292,6 +310,7 @@ import AttachedFiles, { hasAttachedFiles } from "../Utils/File/AttachedFiles";
 import StatusPageOverviewCache from "../Utils/StatusPage/StatusPageOverviewCache";
 import DiscoveredResourceIdCache from "../Utils/Telemetry/DiscoveredResourceIdCache";
 import ProjectUsageCache from "../Utils/ProjectProducts/ProjectUsageCache";
+import TelemetryConfigVersions from "../Utils/Telemetry/TelemetryConfigVersions";
 import WorkflowListeners from "../Utils/Workflow/WorkflowListeners";
 import WorkspaceCreatedMessageFirst from "../Utils/Workspace/WorkspaceCreatedMessageFirst";
 // A type only: WorkspaceRecordPeople reads through services that extend this one.
@@ -302,6 +321,7 @@ import {
   BoundRowsKept,
   RowsKeptOnDeleteRule,
 } from "../Utils/Database/StateTimelineRowsKept";
+import { LogRetentionKind } from "../../Types/Retention/LogRetention";
 
 // A rule criteria field that holds a pattern: monitorNamePattern, nameRegexPattern.
 const RULE_PATTERN_FIELD_NAME: RegExp = /pattern|regex/i;
@@ -439,6 +459,24 @@ interface ColumnsByIdUpdateStatement {
   params: Array<unknown>;
 }
 
+// A row of updateManyByIdWithoutHooks: its id, and the values it stores.
+interface ManyByIdUpdateRow {
+  id: string;
+  values: ObjectLiteral;
+}
+
+// A column updateManyByIdWithoutHooks writes, and the type its values are cast to.
+interface ManyByIdUpdateColumn {
+  column: ColumnMetadata;
+  type: string;
+}
+
+// One statement of updateManyByIdWithoutHooks (see buildManyByIdUpdateStatements).
+interface ManyByIdUpdateStatement {
+  sql: string;
+  params: Array<unknown>;
+}
+
 export interface CreateManyBy<TBaseModel extends BaseModel> {
   items: Array<TBaseModel>;
   props: DatabaseCommonInteractionProps;
@@ -447,6 +485,12 @@ export interface CreateManyBy<TBaseModel extends BaseModel> {
    * models stay comfortably under Postgres's 65,535 bound-parameter ceiling.
    */
   chunkSize?: number | undefined;
+  /*
+   * The transaction to insert in, when the caller holds one: a check made
+   * under its lock (ProjectLimitLock) and the INSERT then commit together.
+   * Without it, each chunk is a statement of its own on the pool.
+   */
+  manager?: EntityManager | undefined;
 }
 
 export interface ForEachBatchByKeyset<TBaseModel extends BaseModel> {
@@ -535,6 +579,26 @@ export interface PendingRecord {
   id: ObjectID;
   labelIds: Array<string>;
   ownedByCreator: boolean;
+}
+
+/*
+ * The kind of log a table holds, and the column its age is read from, for a
+ * self-hosted server's log retention (DatabaseService.serverLogRetention).
+ */
+export interface ServerLogRetentionOfTable {
+  kind: LogRetentionKind;
+  columnName: string;
+}
+
+/*
+ * What an update or a delete asked once for all its rows about one row's
+ * workflow event (DatabaseService.getWorkflowEventsOfRows, #12195): whether
+ * a workflow of its project listens and, when one does, whether the row is a
+ * private record or part of one - or why that could not be read.
+ */
+export interface WorkflowEventOfRow {
+  isListenedTo: boolean;
+  precomputedPrivacy?: { isPrivate: boolean } | { error: unknown } | undefined;
 }
 
 // What an update names that checkUpdateNamedRecords asks about.
@@ -731,6 +795,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * `onBeforeFind`, and `false` when it overrides `onBeforeFind` unless the
    * service explicitly opts in with `public override supportsParallelListCount = true`
    * after ensuring `countBy` applies identical query/privacy filters.
+   * ParallelListCountReadHooksGuard keeps the two in step (#12193): a
+   * service whose `onBeforeFind` and `countBy` rewrite the query alike opts
+   * in, and one that opts in beside a read hook of its own rewrites alike.
    */
   public supportsParallelListCount: boolean;
 
@@ -781,6 +848,44 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
   ): void {
     this.hardDeleteItemByColumnName = columnName;
     this.hardDeleteItemsOlderThanDays = olderThan;
+  }
+
+  /*
+   * The kind of log the table holds, when a self-hosted server keeps its
+   * rows as long as its master admin sets for their kind
+   * (Types/Retention/LogRetention, issue #12202): notification logs or run
+   * logs, by the column their age is read from. The daily purge by age
+   * (OlderRowsPurge) deletes the older ones where billing is off; a window of
+   * the service's own (hardDeleteItemsOlderThanInDays, OneUptime Cloud's) is
+   * used instead wherever it has one. None here: a log table's service
+   * overrides it.
+   *
+   * An override, not a call from the constructor, as getRowsPurgedByAge is.
+   * A suite that replaces DatabaseService with a fake of its own builds every
+   * service it imports over that fake, and a constructor that calls a method
+   * the fake lacks fails the whole suite before it runs a test: these two
+   * did, as calls, in 2026-12. A constructor calls only the hooks every fake
+   * answers (Tests/Server/Services/DatabaseServiceFakesGuard).
+   */
+  public get serverLogRetention(): ServerLogRetentionOfTable | null {
+    return null;
+  }
+
+  /*
+   * The rows the purge by age (OlderRowsPurge) may take, or null when it may
+   * take every row due. Overridden by a service whose table holds rows the
+   * purge must leave however old they are - a workflow run still waiting on
+   * a Sleep, an on-call run still paging - to name those no longer in
+   * flight. Read for each batch, so every statement has operators of its
+   * own. Only the purge by age is narrowed: a delete somebody asks for takes
+   * what it names.
+   *
+   * `cutoff` is the batch's: a row is due when its column is older. A table
+   * whose rows go together reads it to leave a row whose companions are not
+   * due yet - an old turn of a Code task with a newer one (AIRunService).
+   */
+  public getRowsPurgedByAge(_cutoff?: Date): Query<TBaseModel> | null {
+    return null;
   }
 
   // The rows a delete by query leaves, when the table keeps some. See below.
@@ -839,6 +944,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * releases the slave runner, logs a warning, records the fallback for Admin
    * Health, and transparently retries on the primary repository. Caller/logic
    * errors (e.g. BadDataException, SQL syntax errors) are rethrown untouched.
+   *
+   * The replica serves the read only while it is close behind the primary,
+   * asked on the very connection that would serve it
+   * (ReadReplicaRouting.isCaughtUp, #12186): one further behind, or that
+   * cannot say, leaves the read to the primary.
    */
   private async withReadRepository<TResult>(
     useReadReplica: boolean | undefined,
@@ -860,9 +970,18 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
     try {
       queryRunner = dataSource.createQueryRunner("slave");
-      const repository: Repository<TBaseModel> =
-        queryRunner.manager.getRepository<TBaseModel>(this.modelType.name);
-      return await run(repository);
+
+      if (await ReadReplicaRouting.isCaughtUp(queryRunner)) {
+        const repository: Repository<TBaseModel> =
+          queryRunner.manager.getRepository<TBaseModel>(this.modelType.name);
+        const result: TResult = await run(repository);
+
+        ReadReplicaRouting.recordServedByReplica();
+
+        return result;
+      }
+
+      ReadReplicaRouting.recordKeptOnPrimaryForLag();
     } catch (err) {
       if (!PostgresAppInstance.isReadReplicaFailoverError(err)) {
         throw err;
@@ -893,6 +1012,74 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     }
 
     return await run(this.getRepository());
+  }
+
+  /*
+   * Marks a write for the read replica's routing (ReadReplicaRouting
+   * .markWrite, #12186): the writer's next reads, and the reads of this
+   * table in the projects it writes in (the caller's, and getTenantIds'),
+   * are the primary's for a few seconds. A write marks as it starts - for
+   * the reads made while it runs - and again once it is done, so the marks
+   * outlast it. Nothing, not even getTenantIds, without a read replica; and
+   * it never fails the write.
+   */
+  private async markWriteForReadReplica(
+    props: DatabaseCommonInteractionProps | undefined,
+    getTenantIds?: () => Array<ObjectID | null | undefined>,
+  ): Promise<void> {
+    if (!ReadReplicaRouting.hasReadReplica()) {
+      return;
+    }
+
+    try {
+      if (!this.model.tableName) {
+        return;
+      }
+
+      const tenantIds: Array<ObjectID> = (
+        getTenantIds ? getTenantIds() : []
+      ).filter(
+        (tenantId: ObjectID | null | undefined): tenantId is ObjectID => {
+          return Boolean(tenantId);
+        },
+      );
+
+      await ReadReplicaRouting.markWrite({
+        props: props,
+        tableName: this.model.tableName,
+        tenantIds: tenantIds,
+      });
+    } catch (err) {
+      logger.debug(
+        `Could not mark a write to ${this.model.tableName} for the read replica's routing: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
+  // The projects of these rows, by the tenant column they were read with.
+  private getTenantIdsOfRows(
+    rows: Array<TBaseModel>,
+  ): Array<ObjectID | null | undefined> {
+    const tenantColumn: string | null = this.getModel().getTenantColumn();
+
+    if (!tenantColumn) {
+      return [];
+    }
+
+    const tenantIds: Map<string, ObjectID> = new Map<string, ObjectID>();
+
+    for (const row of rows) {
+      const tenantId: ObjectID | undefined =
+        row.getValue<ObjectID>(tenantColumn);
+
+      if (tenantId) {
+        tenantIds.set(tenantId.toString(), tenantId);
+      }
+    }
+
+    return [...tenantIds.values()];
   }
 
   /*
@@ -1966,6 +2153,28 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
   }
 
   /*
+   * Whose rules the DELETE of `items` (read with their project) changes:
+   * read while the rules' lists and columns still name them, so the delete
+   * starts a new generation of those projects' rules alone, not of every
+   * project's (RuleSetCache.beforeDelete, #12188). Null for a table no rule
+   * names. Never throws.
+   */
+  private async readRulesChangedByDelete(
+    items: Array<TBaseModel>,
+  ): Promise<RulesChangedByDelete | null> {
+    return await RuleSetCache.beforeDelete({
+      tableName: this.model.tableName,
+      rows: items,
+      query: async (
+        sql: string,
+        parameters: Array<unknown>,
+      ): Promise<unknown> => {
+        return await this.getRepository().manager.query(sql, parameters);
+      },
+    });
+  }
+
+  /*
    * The update's half of assertFileReferencesOwnedOnCreate, on the rows the
    * update reads before it writes them - each row's project (the tenant
    * column) and the files it points at now (the written columns, read as
@@ -2754,10 +2963,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         record: await this.findOneBy({
           query: {
             ...query,
-            [data.column]:
-              metadata.type === TableColumnType.ObjectID
-                ? new ObjectID(presentedKey)
-                : presentedKey,
+            /*
+             * Saying it is no ciphertext, which a key as written never is:
+             * the index such keys are found by holds only them (#12210).
+             */
+            [data.column]: QueryHelper.equalsStoredAsWritten(presentedKey),
           } as Query<TBaseModel>,
           select: select,
           props: data.props,
@@ -7192,6 +7402,23 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       projectId: projectId?.toString(),
     } as LogAttributes);
 
+    /*
+     * The table's reads in the project are the primary's for a few seconds,
+     * marked before a page open on it hears of the change and reads it
+     * again (ReadReplicaRouting.markTableWrite, #12186). Nothing without a
+     * read replica.
+     */
+    if (
+      projectId &&
+      this.model.tableName &&
+      ReadReplicaRouting.hasReadReplica()
+    ) {
+      await ReadReplicaRouting.markTableWrite({
+        tenantId: projectId,
+        tableName: this.model.tableName,
+      });
+    }
+
     if (Realtime.isInitialized() && this.model.enableRealtimeEventsOn) {
       logger.debug("Emitting realtime event", {
         projectId: projectId?.toString(),
@@ -7262,12 +7489,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     projectId: ObjectID,
     triggerType: DatabaseTriggerType,
     miscData?: JSONObject | undefined, // miscData is used for passing data to workflow.
-    options?: {
-      precomputedPrivacy?:
-        | { isPrivate: boolean }
-        | { error: unknown }
-        | undefined;
-    },
+    // What an update or a delete asked once for all its rows (getWorkflowEventsOfRows).
+    options?: Partial<WorkflowEventOfRow> | undefined,
   ): Promise<void> {
     if (this.getModel().enableWorkflowOn) {
       /*
@@ -7277,16 +7500,19 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
        * handler reads them: most projects have no workflow on most models,
        * and each post cost the workflow service a request and a read of the
        * project's workflows. Posted whenever that cannot be told (#8861,
-       * WorkflowListeners).
+       * WorkflowListeners). An update or a delete has asked once for all
+       * its rows (getWorkflowEventsOfRows).
        */
-      const isListenedTo: boolean = await WorkflowListeners.isAnyListening({
-        projectId: projectId,
-        triggerIds: WorkflowListeners.triggerIdsOf({
-          tableName: this.getModel().tableName!,
-          triggerType: triggerType,
-          enableWorkflowOn: this.getModel().enableWorkflowOn,
-        }),
-      });
+      const isListenedTo: boolean =
+        options?.isListenedTo ??
+        (await WorkflowListeners.isAnyListening({
+          projectId: projectId,
+          triggerIds: WorkflowListeners.triggerIdsOf({
+            tableName: this.getModel().tableName!,
+            triggerType: triggerType,
+            enableWorkflowOn: this.getModel().enableWorkflowOn,
+          }),
+        }));
 
       if (!isListenedTo) {
         return;
@@ -7395,10 +7621,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     projectId: ObjectID;
     triggerType: DatabaseTriggerType;
     getMiscData?: (() => JSONObject) | undefined;
-    precomputedPrivacy?:
-      | { isPrivate: boolean }
-      | { error: unknown }
-      | undefined;
+    // What the write asked once for all its rows (getWorkflowEventsOfRows).
+    event?: WorkflowEventOfRow | undefined;
   }): Promise<void> {
     try {
       await this.onTriggerWorkflow(
@@ -7406,9 +7630,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         data.projectId,
         data.triggerType,
         data.getMiscData?.(),
-        data.precomputedPrivacy
-          ? { precomputedPrivacy: data.precomputedPrivacy }
-          : undefined,
+        data.event,
       );
     } catch (err) {
       logger.error(
@@ -7418,6 +7640,85 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         } as LogAttributes,
       );
     }
+  }
+
+  /*
+   * THE WORKFLOW EVENTS OF AN UPDATE OR A DELETE, ASKED ONCE FOR ALL ITS
+   * ROWS (#12195): whether a workflow of each row's project listens - one
+   * lookup of the project's listeners (WorkflowListeners), not one a row -
+   * and, of the rows one listens to, which are private records or part of
+   * one - one read (getPrivateRecordIds), not one a row. onTriggerWorkflow,
+   * handed a row's, asks nothing more of it. A delete asks before its
+   * DELETE, while its rows are there to read: read once they are gone, a
+   * private incident or a note of one said nothing of whose it was, and its
+   * On Delete went to the project's workflows. An update asks once its rows
+   * are written: what they are now decides. A privacy read that fails keeps
+   * the rows it was about from workflows, and onTriggerWorkflow logs why,
+   * row by row (#9209); the lookup of listeners does not fail (an event is
+   * posted whenever it cannot tell).
+   */
+  protected async getWorkflowEventsOfRows(data: {
+    rows: Array<{ id: ObjectID; projectId: ObjectID }>;
+    triggerType: DatabaseTriggerType;
+  }): Promise<Map<string, WorkflowEventOfRow>> {
+    const events: Map<string, WorkflowEventOfRow> = new Map<
+      string,
+      WorkflowEventOfRow
+    >();
+    const triggerIds: Array<string> = WorkflowListeners.triggerIdsOf({
+      tableName: this.getModel().tableName!,
+      triggerType: data.triggerType,
+      enableWorkflowOn: this.getModel().enableWorkflowOn,
+    });
+    const listeningByProject: Map<string, boolean> = new Map<string, boolean>();
+    const listenedTo: Array<ObjectID> = [];
+
+    for (const row of data.rows) {
+      const project: string = row.projectId.toString().toLowerCase();
+      let isListenedTo: boolean | undefined = listeningByProject.get(project);
+
+      if (isListenedTo === undefined) {
+        isListenedTo = await WorkflowListeners.isAnyListening({
+          projectId: row.projectId,
+          triggerIds: triggerIds,
+        });
+        listeningByProject.set(project, isListenedTo);
+      }
+
+      events.set(row.id.toString().toLowerCase(), {
+        isListenedTo: isListenedTo,
+      });
+
+      if (isListenedTo) {
+        listenedTo.push(row.id);
+      }
+    }
+
+    if (listenedTo.length === 0) {
+      return events;
+    }
+
+    let privacy: { privateIds: Set<string> } | { error: unknown };
+
+    try {
+      privacy = { privateIds: await this.getPrivateRecordIds(listenedTo) };
+    } catch (error) {
+      privacy = { error: error };
+    }
+
+    for (const id of listenedTo) {
+      const key: string = id.toString().toLowerCase();
+
+      events.set(key, {
+        isListenedTo: true,
+        precomputedPrivacy:
+          "error" in privacy
+            ? { error: privacy.error }
+            : { isPrivate: privacy.privateIds.has(key) },
+      });
+    }
+
+    return events;
   }
 
   /*
@@ -7825,6 +8126,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       progress: new WriteProgress(),
     };
 
+    /*
+     * Marked for the read replica as it starts (markWriteForReadReplica):
+     * before the try, as nothing is held yet and the mark cannot throw.
+     */
+    await this.markWriteForReadReplica(createBy.props, () => {
+      return [this.getTenantIdOfCreate(createBy)];
+    });
+
     try {
       return await this._create(createBy, handedBack);
     } catch (error) {
@@ -7846,6 +8155,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
        * (_create), so it has none left to give.
        */
       await this.giveBackUniqueNameOfCreate(handedBack, createBy.props);
+
+      // Marked again once it is done (markWriteForReadReplica).
+      await this.markWriteForReadReplica(createBy.props, () => {
+        return [this.getTenantIdOfCreate(createBy)];
+      });
     }
   }
 
@@ -7860,6 +8174,15 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * _updateBy().
    */
   public static readonly SET_UPDATE_CHUNK_SIZE: number = 5_000;
+
+  /*
+   * Rows per statement of updateManyByIdWithoutHooks, unless Postgres'
+   * limit of bound parameters cuts a chunk of wide rows shorter.
+   */
+  public static readonly UPDATE_MANY_DEFAULT_CHUNK_SIZE: number = 1_000;
+
+  // The most bound parameters one Postgres statement takes.
+  public static readonly POSTGRES_MAX_BIND_PARAMETERS: number = 65_535;
 
   /*
    * Default batch size for keyset-paginated streaming reads
@@ -7939,33 +8262,56 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         createManyBy.props,
       )) as TBaseModel;
 
+      // Time-ordered where the table has such ids (@TimeOrderedIds).
       if (!item._id) {
-        item._id = ObjectID.generate().toString();
+        item._id = item.generateIdForNewRow().toString();
       }
 
       preparedItems.push(item);
     }
 
+    // Marked for the read replica's routing in each project of its rows.
+    const getTenantIdsOfItems: () => Array<
+      ObjectID | null | undefined
+    > = (): Array<ObjectID | null | undefined> => {
+      return this.getTenantIdsOfRows(preparedItems);
+    };
+
+    await this.markWriteForReadReplica(createManyBy.props, getTenantIdsOfItems);
+
     const requestedChunkSize: number =
       createManyBy.chunkSize ?? DatabaseService.CREATE_MANY_DEFAULT_CHUNK_SIZE;
     const chunkSize: number = Math.max(1, Math.floor(requestedChunkSize));
 
-    for (
-      let start: number = 0;
-      start < preparedItems.length;
-      start += chunkSize
-    ) {
-      const chunk: Array<TBaseModel> = preparedItems.slice(
-        start,
-        start + chunkSize,
-      );
+    // The caller's transaction, when it is in one (CreateManyBy.manager).
+    const repository: Repository<TBaseModel> = createManyBy.manager
+      ? createManyBy.manager.getRepository<TBaseModel>(this.modelType.name)
+      : this.getRepository();
 
-      await this.getRepository()
-        .createQueryBuilder()
-        .insert()
-        .into(this.modelType)
-        .values(chunk as unknown as Array<QueryDeepPartialEntity<TBaseModel>>)
-        .execute();
+    try {
+      for (
+        let start: number = 0;
+        start < preparedItems.length;
+        start += chunkSize
+      ) {
+        const chunk: Array<TBaseModel> = preparedItems.slice(
+          start,
+          start + chunkSize,
+        );
+
+        await repository
+          .createQueryBuilder()
+          .insert()
+          .into(this.modelType)
+          .values(chunk as unknown as Array<QueryDeepPartialEntity<TBaseModel>>)
+          .execute();
+      }
+    } finally {
+      // Marked again once it is done (markWriteForReadReplica).
+      await this.markWriteForReadReplica(
+        createManyBy.props,
+        getTenantIdsOfItems,
+      );
     }
 
     return preparedItems;
@@ -8852,6 +9198,16 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
        */
       if (isRowWritten) {
         await RuleSetCache.afterCreate({
+          tableName: this.model.tableName,
+          row: createBy.data,
+        });
+
+        /*
+         * A telemetry pipeline, processor, drop filter, scrub rule, metric
+         * pipeline rule or model price: every server reads its project's
+         * again within seconds (TelemetryConfigVersions, #12534).
+         */
+        await TelemetryConfigVersions.afterCreate({
           tableName: this.model.tableName,
           row: createBy.data,
         });
@@ -10645,7 +11001,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         await ModelPermission.checkReadQueryPermission(
           this.modelType,
           this.getRuleCriteriaEffectiveEnabledQuery(aggregateBy.query),
-          null,
+          // The columns it answers with, checked as a list's select is.
+          aggregateBy.readColumns || null,
           aggregateBy.props,
         );
 
@@ -10705,6 +11062,225 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       await this.onCountError(error as Exception);
       throw this.getException(error as Exception);
     }
+  }
+
+  // The reads a service may narrow with methods of its own (canCountByGroup).
+  private static readonly readHooks: ReadonlyArray<string> = [
+    "onBeforeFind",
+    "findBy",
+    "countBy",
+    "onCountSuccess",
+  ];
+
+  /*
+   * Whether a grouped count (countByGroup) may count this service's
+   * records. Yes when it reads them as DatabaseService does. A service
+   * with a read hook of its own (onBeforeFind), or a find or a count of its
+   * own, may keep some records from some readers - a private incident kept
+   * to its owners - and a grouped count runs none of them (#12436). Such a
+   * service answers one only where it narrows a grouped count's query as
+   * its count does (narrowGroupedCountQuery, #12442), in the class that
+   * declares those hooks: a class that adds a read hook of its own below it
+   * is refused again. The spec and the API reference, which load no
+   * service, name the models whose services refuse
+   * (DeveloperDocs/CountByGroupFacts, held to this by
+   * Tests/Server/Services/CountByGroupFacts).
+   */
+  public canCountByGroup(): boolean {
+    const narrowedIn: unknown = DatabaseService.getDeclaringPrototype(
+      this,
+      "narrowGroupedCountQuery",
+    );
+
+    return DatabaseService.readHooks.every((hook: string): boolean => {
+      const declaredIn: unknown = DatabaseService.getDeclaringPrototype(
+        this,
+        hook,
+      );
+
+      return (
+        declaredIn === DatabaseService.prototype ||
+        (narrowedIn !== DatabaseService.prototype && declaredIn === narrowedIn)
+      );
+    });
+  }
+
+  /*
+   * Where a method of a service is declared: the service itself (a function
+   * set on it), or the first class up from its own that declares it.
+   */
+  private static getDeclaringPrototype(
+    service: unknown,
+    method: string,
+  ): unknown {
+    let owner: unknown = service;
+
+    while (owner && !Object.prototype.hasOwnProperty.call(owner, method)) {
+      owner = Object.getPrototypeOf(owner);
+    }
+
+    return owner;
+  }
+
+  /*
+   * A grouped count's query, narrowed as this service's own count narrows
+   * a reader's (#12442): the private incidents a reader does not own left
+   * out, say. A service whose reads narrow by hooks of its own overrides
+   * it with the very narrowing those hooks apply, in the same class, and
+   * so may answer a grouped count (canCountByGroup). As DatabaseService
+   * reads, there is nothing to narrow.
+   */
+  protected async narrowGroupedCountQuery(
+    query: Query<TBaseModel>,
+    _props: DatabaseCommonInteractionProps,
+  ): Promise<Query<TBaseModel>> {
+    return query;
+  }
+
+  /*
+   * A column a grouped count may group on, or why not: one the model has,
+   * of a kind with few values, that holds nothing secret, and is not the
+   * record's own id or a column unique to it - each would be a group a
+   * record (isCountByGroupColumn).
+   */
+  private assertGroupableColumn(column: string): void {
+    const metadata: TableColumnMetadata | undefined =
+      this.model.getTableColumnMetadata(column);
+    const name: string = this.model.singularName || this.modelName;
+
+    if (!metadata) {
+      throw new BadDataException(
+        `Can't group by "${column}": ${name} has no such column.`,
+      );
+    }
+
+    if (!isCountByGroupColumn(column, metadata)) {
+      throw new BadDataException(
+        `Can't group by "${column}": group by a column with few values, such as a status, a kind, a flag or the id of another record.`,
+      );
+    }
+  }
+
+  /**
+   * How many of the records a query matches there are of each value of a
+   * few columns, in one read (#12436): what a strip of tiles over a list
+   * asks - its monitors by status and by whether they are paused - where
+   * it asked one COUNT a tile.
+   *
+   * Read as a count is, through aggregateBy: the reader's own records
+   * (checkReadQueryPermission, tenant scope and label rules), and only by
+   * columns the reader may read (its readColumns), as a list read
+   * selecting them would be refused. A service that keeps records from
+   * readers by hooks of its own is refused (canCountByGroup), unless it
+   * narrows the query here as its count does (narrowGroupedCountQuery).
+   * The expressions are written here from the model's own columns, never
+   * from the request: a name it sends is only looked up.
+   *
+   * The largest COUNT_BY_GROUP_MAX_GROUPS groups are answered; hasMore says
+   * there were more.
+   */
+  @CaptureSpan()
+  public async countByGroup(data: {
+    query: Query<TBaseModel>;
+    groupBy: Array<string>;
+    props: DatabaseCommonInteractionProps;
+    useReadReplica?: boolean | undefined;
+  }): Promise<CountByGroupResult> {
+    if (!this.canCountByGroup()) {
+      throw new BadDataException(
+        `${this.model.pluralName || this.modelName} can't be counted by group. Count them with /count, one value at a time.`,
+      );
+    }
+
+    const columns: Array<string> = parseCountByGroupColumns(data.groupBy);
+    const readColumns: Select<TBaseModel> = {};
+    const groupBy: Array<AggregateColumn> = [];
+
+    columns.forEach((column: string, index: number): void => {
+      this.assertGroupableColumn(column);
+
+      (readColumns as Record<string, boolean>)[column] = true;
+      groupBy.push({
+        expression: `"${this.modelName}"."${column}"`,
+        alias: `group${index}`,
+      });
+    });
+
+    /*
+     * Nor by a column the caller reads only on the records they or their
+     * teams own (OwnedScopePermission.getColumnsKeptToOwners): its groups
+     * would say what it holds on every other record, where a list leaves it
+     * out of them and an order by it is refused. A column read on fewer
+     * records by labels narrows the count to those records instead
+     * (aggregateBy's readColumns), as it narrows a count filtered by it.
+     */
+    const keptToOwners: Array<string> =
+      OwnedScopePermission.getColumnsKeptToOwners(this.modelType, data.props);
+
+    for (const column of columns) {
+      if (keptToOwners.includes(column)) {
+        throw new NotAuthorizedException(
+          OwnedScopePermission.getColumnKeptToOwnersGroupRefusal(
+            this.modelType,
+            column,
+          ),
+        );
+      }
+    }
+
+    // The records the service's own count would count, and no others.
+    const query: Query<TBaseModel> = await this.narrowGroupedCountQuery(
+      data.query,
+      data.props,
+    );
+
+    // A column the model no longer has, read as empty, as countBy reads it.
+    const retired: RetiredColumnsQuery<Query<TBaseModel>> =
+      RetiredColumns.readQuery(this.model, query);
+
+    if (retired.matchesNothing) {
+      return { groups: [], hasMore: false };
+    }
+
+    const rows: Array<AggregateRow> = await this.aggregateBy({
+      query: retired.query,
+      props: data.props,
+      select: [{ expression: "COUNT(*)", alias: "recordCount" }],
+      groupBy: groupBy,
+      // The largest groups first, by the count's alias.
+      orderBy: [
+        { expression: '"recordCount"', sortOrder: SortOrder.Descending },
+      ],
+      limit: COUNT_BY_GROUP_MAX_GROUPS + 1,
+      readColumns: readColumns,
+      useReadReplica: data.useReadReplica,
+    });
+
+    return {
+      groups: rows
+        .slice(0, COUNT_BY_GROUP_MAX_GROUPS)
+        .map((row: AggregateRow): CountByGroupRow => {
+          const values: Record<string, CountByGroupValue> = {};
+
+          columns.forEach((column: string, index: number): void => {
+            const value: AggregateRow[string] | undefined =
+              row[`group${index}`];
+
+            values[column] =
+              value instanceof Date
+                ? value.toISOString()
+                : value === undefined
+                  ? null
+                  : value;
+          });
+
+          return {
+            values: values,
+            count: AggregateResultUtil.toNumber(row, "recordCount"),
+          };
+        }),
+      hasMore: rows.length > COUNT_BY_GROUP_MAX_GROUPS,
+    };
   }
 
   /**
@@ -10903,11 +11479,15 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
     // The rows the delete removes, once read (see RuleSetCache below).
     let rowsOfDelete: Array<TBaseModel> = [];
+    // Whose rules the DELETE changes, read before it (see RuleSetCache below).
+    let rulesChangedByDelete: RulesChangedByDelete | null = null;
 
     // A hook's read of the rows it removes reads rows deleted before too.
     hardDeletes.add(deleteBy);
 
     try {
+      await this.markWriteForReadReplica(deleteBy.props);
+
       // A query on a column the model no longer has (RetiredColumns).
       if (this.takeOutRetiredColumnsOfDelete(deleteBy).matchesNothing) {
         return 0;
@@ -10966,9 +11546,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
        * Fast path for root unordered batch purges (e.g. OlderRowsPurge,
        * SoftDeletedRowsPurge) on tables with no delete hooks, cascades, files,
        * rule limits, or cache invalidations requiring pre-fetched rows (#11747):
-       * issues one `DELETE FROM "Table" WHERE "_id" IN (SELECT "_id" FROM
-       * "Table" WHERE ... LIMIT $limit)` with no ORDER BY instead of a sorted
-       * pre-fetch SELECT plus a 1000-UUID DELETE.
+       * issues one `DELETE FROM "Table" WHERE "_id" = ANY(ARRAY(SELECT "_id"
+       * FROM "Table" WHERE ... LIMIT $limit))` with no ORDER BY instead of a
+       * sorted pre-fetch SELECT plus a 1000-UUID DELETE.
        */
       const directDeleteResult: number | null =
         await this.tryDirectHardDeleteFastPath({
@@ -11050,6 +11630,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
           string,
           Set<string>
         > = await this.readAttachedFilesOfRowsDeleted(items);
+
+        // Whose rules the DELETE changes, while they still name the rows.
+        rulesChangedByDelete = await this.readRulesChangedByDelete(items);
 
         /*
          * The DELETE itself, committed on its own - a rule limited to these
@@ -11143,12 +11726,25 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     } finally {
       /*
        * A rule deleted, or a record a rule names (the database takes it out
-       * of the rule's lists): every process reads the rules again
-       * (RuleSetCache) - last, and also when the delete failed part way.
+       * of the rule's lists): every process reads those projects' rules
+       * again (RuleSetCache) - last, and also when the delete failed part
+       * way.
        */
       await RuleSetCache.afterDelete({
         tableName: this.model.tableName,
         rows: rowsOfDelete,
+        changed: rulesChangedByDelete,
+      });
+
+      // And their projects' telemetry configuration (TelemetryConfigVersions).
+      await TelemetryConfigVersions.afterDelete({
+        tableName: this.model.tableName,
+        rows: rowsOfDelete,
+      });
+
+      // Marked again once it is done, in its rows' projects too.
+      await this.markWriteForReadReplica(deleteBy.props, () => {
+        return this.getTenantIdsOfRows(rowsOfDelete);
       });
     }
   }
@@ -11220,7 +11816,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       DiscoveredResourceIdCache.getColumnsToRead(tableName).length > 0 ||
       DiscoveredResourceIdCache.getKindsOfTable(tableName).length > 0 ||
       ProjectUsageCache.getProductsOfTable(tableName).length > 0 ||
-      DatabaseService.getRuleSetModelTableNames().has(tableName)
+      DatabaseService.getRuleSetModelTableNames().has(tableName) ||
+      TelemetryConfigVersions.getKindOfTable(tableName) !== null
     ) {
       return null;
     }
@@ -11278,6 +11875,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       .setFindOptions({ where: serializedQuery as any })
       .limit(limit);
 
+    /*
+     * = ANY(ARRAY(...)), not IN (...): the batch's keys are read once, by
+     * the subquery's own plan, and each row is then found by its primary key.
+     * Given IN, Postgres may hash the keys and scan the whole table for them,
+     * as it does whenever it expects the batch to be large beside the table:
+     * the prune of stale inventory relationships read every row of the table
+     * on each batch (#12217).
+     */
     const deleteQueryBuilder: ReturnType<
       ReturnType<Repository<TBaseModel>["createQueryBuilder"]>["delete"]
     > = repository
@@ -11285,7 +11890,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       .delete()
       .from(this.modelType)
       .where(
-        `"${primaryColumn.databaseName}" IN (${subQueryBuilder.getQuery()})`,
+        `"${primaryColumn.databaseName}" = ANY(ARRAY(${subQueryBuilder.getQuery()}))`,
       )
       .setParameters(subQueryBuilder.getParameters());
 
@@ -11465,9 +12070,12 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
     // The rows the delete removes, once read (see RuleSetCache below).
     let rowsOfDelete: Array<TBaseModel> = [];
+    // Whose rules the DELETE changes, read before it (see RuleSetCache below).
+    let rulesChangedByDelete: RulesChangedByDelete | null = null;
 
     try {
       this.setTelemetryContextFromProps(deleteBy.props);
+      await this.markWriteForReadReplica(deleteBy.props);
 
       // A query on a column the model no longer has (RetiredColumns).
       if (this.takeOutRetiredColumnsOfDelete(deleteBy).matchesNothing) {
@@ -11549,16 +12157,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       );
 
       /*
-       * If audit logging on delete is enabled, fetch all scalar columns so we
-       * can record a full snapshot of the record before it is deleted.
+       * If audit logging on delete is enabled, every column of the rows, for
+       * a full snapshot of each in the audit log before it is deleted - the
+       * rows they relate to read by id, without joins. See the helper.
        */
-      if (this.getModel().enableAuditLogOn?.delete) {
-        const allColumns: Array<string> =
-          this.getModel().getTableColumns().columns;
-        for (const columnName of allColumns) {
-          (select as any)[columnName] = true;
-        }
-      }
+      const relatedIdsOfSnapshot: RelatedIdsPlan | null = this.getModel()
+        .enableAuditLogOn?.delete
+        ? this.addAuditSnapshotColumnsToDeleteSelect(select)
+        : null;
 
       const items: Array<TBaseModel> = await this._findBy({
         query: beforeDeleteBy.query,
@@ -11570,6 +12176,10 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
           ignoreHooks: true,
         },
       });
+
+      if (relatedIdsOfSnapshot) {
+        await this.readRelatedIdsOfAuditSnapshot(items, relatedIdsOfSnapshot);
+      }
 
       rowsOfDelete = items;
 
@@ -11586,6 +12196,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       let realtimeDeleteAccess: Map<string, RealtimeReadAccess> = new Map<
         string,
         RealtimeReadAccess
+      >();
+
+      // The rows whose On Delete is posted, each to its project, and what was asked of them.
+      const workflowRowsOfDelete: Array<{ id: ObjectID; projectId: ObjectID }> =
+        [];
+      let workflowEventsOfDelete: Map<string, WorkflowEventOfRow> = new Map<
+        string,
+        WorkflowEventOfRow
       >();
 
       if (items.length > 0) {
@@ -11615,6 +12233,38 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
           string,
           Set<string>
         > = await this.readAttachedFilesOfRowsDeleted(items);
+
+        // Whose rules the DELETE changes, while they still name the rows.
+        rulesChangedByDelete = await this.readRulesChangedByDelete(items);
+
+        /*
+         * Whether a workflow hears each row go, and which are private
+         * records or part of one, while the rows are there to read: asked
+         * once for all of them. See getWorkflowEventsOfRows.
+         */
+        if (
+          this.getModel().enableWorkflowOn?.delete &&
+          (deleteBy.props.tenantId || this.getModel().getTenantColumn())
+        ) {
+          for (const item of items) {
+            let tenantId: ObjectID | undefined = deleteBy.props.tenantId;
+
+            if (!tenantId && this.getModel().getTenantColumn()) {
+              tenantId = item.getValue<ObjectID>(
+                this.getModel().getTenantColumn()!,
+              );
+            }
+
+            if (tenantId) {
+              workflowRowsOfDelete.push({ id: item.id!, projectId: tenantId });
+            }
+          }
+
+          workflowEventsOfDelete = await this.getWorkflowEventsOfRows({
+            rows: workflowRowsOfDelete,
+            triggerType: "on-delete",
+          });
+        }
 
         /*
          * The DELETE itself, committed on its own - a rule limited to these
@@ -11690,29 +12340,15 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         );
       }
 
-      // hit workflow.
-      if (
-        this.getModel().enableWorkflowOn?.delete &&
-        (deleteBy.props.tenantId || this.getModel().getTenantColumn())
-      ) {
-        for (const item of items) {
-          let tenantId: ObjectID | undefined = deleteBy.props.tenantId;
-
-          if (!tenantId && this.getModel().getTenantColumn()) {
-            tenantId = item.getValue<ObjectID>(
-              this.getModel().getTenantColumn()!,
-            );
-          }
-
-          if (tenantId) {
-            // Never failing the delete, whose rows are gone. See the helper.
-            await this.triggerWorkflowAfterWrite({
-              id: item.id!,
-              projectId: tenantId,
-              triggerType: "on-delete",
-            });
-          }
-        }
+      // hit workflow, as asked before the DELETE (above).
+      for (const row of workflowRowsOfDelete) {
+        // Never failing the delete, whose rows are gone. See the helper.
+        await this.triggerWorkflowAfterWrite({
+          id: row.id,
+          projectId: row.projectId,
+          triggerType: "on-delete",
+          event: workflowEventsOfDelete.get(row.id.toString().toLowerCase()),
+        });
       }
 
       /*
@@ -11771,12 +12407,124 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       );
       throw this.getException(error as Exception);
     } finally {
-      // As in hardDeleteBy: every process reads the rules again (RuleSetCache).
+      // As in hardDeleteBy: every process reads those rules again (RuleSetCache).
       await RuleSetCache.afterDelete({
         tableName: this.model.tableName,
         rows: rowsOfDelete,
+        changed: rulesChangedByDelete,
+      });
+
+      // And their projects' telemetry configuration (TelemetryConfigVersions).
+      await TelemetryConfigVersions.afterDelete({
+        tableName: this.model.tableName,
+        rows: rowsOfDelete,
+      });
+
+      // Marked again once it is done, in its rows' projects too.
+      await this.markWriteForReadReplica(deleteBy.props, () => {
+        return this.getTenantIdsOfRows(rowsOfDelete);
       });
     }
+  }
+
+  /*
+   * What an audited delete reads of its rows for their snapshot in the
+   * audit log (recordDeleteInAuditLog): every column. The rows' own
+   * columns, their foreign keys among them, in the read; the rows they
+   * relate to, by id, right after it without joining them (RelatedIdsRead,
+   * #12187), as the joins gave them - joined, a Monitor's 8 to-one
+   * relations and 18 lists took 10-20 ms of its delete, Postgres planning
+   * the joins. A relation RelatedIdsRead cannot read is selected in the
+   * read, as every relation was, and so is every relation when the
+   * repository has no TypeORM metadata to plan by (a test's). Returns what
+   * RelatedIdsRead reads after the read, or null for nothing.
+   */
+  private addAuditSnapshotColumnsToDeleteSelect(
+    select: Select<TBaseModel>,
+  ): RelatedIdsPlan | null {
+    const model: TBaseModel = this.getModel();
+    const selectRecord: Dictionary<unknown> =
+      select as unknown as Dictionary<unknown>;
+    const relations: Array<string> = [];
+
+    for (const column of model.getTableColumns().columns) {
+      if (model.isEntityColumn(column)) {
+        relations.push(column);
+      } else {
+        selectRecord[column] = true;
+      }
+    }
+
+    let metadata: EntityMetadata | undefined = undefined;
+
+    try {
+      metadata = this.getRepository().metadata;
+    } catch {
+      metadata = undefined;
+    }
+
+    if (
+      relations.length === 0 ||
+      !metadata ||
+      typeof metadata.findRelationWithPropertyPath !== "function"
+    ) {
+      for (const column of relations) {
+        selectRecord[column] = true;
+      }
+
+      return null;
+    }
+
+    const planned: RelatedIdsPlanned = RelatedIdsRead.plan({
+      metadata: metadata,
+      relations: relations,
+      isSelectable: (propertyName: string): boolean => {
+        return (
+          model.isTableColumn(propertyName) &&
+          !model.isEntityColumn(propertyName)
+        );
+      },
+    });
+
+    for (const column of planned.notReadById) {
+      selectRecord[column] = true;
+    }
+
+    // Read by id instead of joined, whatever else selected it.
+    for (const column of planned.readById) {
+      delete selectRecord[column];
+    }
+
+    for (const column of planned.foreignKeys) {
+      selectRecord[column] = true;
+    }
+
+    return planned.readById.length > 0 ? planned.plan : null;
+  }
+
+  /*
+   * The rows an audited delete's rows relate to, read by id right after the
+   * rows themselves (addAuditSnapshotColumnsToDeleteSelect), and given to
+   * each row as the joins gave them (RelatedIdsRead). Reads only, sent
+   * where the rows' read went.
+   */
+  private async readRelatedIdsOfAuditSnapshot(
+    items: Array<TBaseModel>,
+    plan: RelatedIdsPlan,
+  ): Promise<void> {
+    if (items.length === 0) {
+      return;
+    }
+
+    const repository: Repository<TBaseModel> = this.getRepository();
+
+    await RelatedIdsRead.read({
+      manager: repository.manager,
+      metadata: repository.metadata,
+      records: items,
+      plan: plan,
+      withDeleted: false,
+    });
   }
 
   /*
@@ -11801,18 +12549,53 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
       require("./AuditLogService").default;
 
-    for (const item of items) {
-      if (item.id) {
-        await auditLogService.recordDelete({
-          model: this.getModel(),
-          deletedItem: item,
-          itemId: item.id,
-          props: props,
-        });
+    await this.recordInAuditLogTogether(async (): Promise<void> => {
+      for (const item of items) {
+        if (item.id) {
+          await auditLogService.recordDelete({
+            model: this.getModel(),
+            deletedItem: item,
+            itemId: item.id,
+            props: props,
+          });
+        }
       }
-    }
+    });
   }
 
+  /*
+   * Runs the records of a change of many rows - one per row - with their
+   * audit log entries queued together, in jobs of up to 100, not a job
+   * each (#12652). See AuditLogWriteQueue.addTogether: what the change
+   * recorded before it failed partway is still queued. Lazily required, as
+   * AuditLogService is: the queue's module loads it.
+   */
+  private async recordInAuditLogTogether(
+    work: () => Promise<void>,
+  ): Promise<void> {
+    const auditLogWriteQueue: typeof AuditLogWriteQueueType =
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+      require("../Utils/AuditLog/AuditLogWriteQueue").default;
+
+    await auditLogWriteQueue.addTogether(work);
+  }
+
+  /*
+   * Every row `findAllBy` matches, read LIMIT_MAX at a time, in the order
+   * it asks for.
+   *
+   * A read in the order of the primary key alone (`sort: { _id }`) reads
+   * each page after the first past the last id of the one before - keyset
+   * paging, an index range scan of the primary key - so N rows cost N row
+   * visits (#12192). Any other order goes on by OFFSET, as before: each
+   * page reads again, and drops, every row before it, so N rows past
+   * LIMIT_MAX cost N^2 / (2 * LIMIT_MAX). A keyset for those would need the
+   * order's own columns, at the precision Postgres keeps (createdAt is to
+   * the microsecond, a JavaScript Date to the millisecond), and the order
+   * a service reads in may not be the one asked for (getReadSort). A scan
+   * whose order does not matter sorts by `_id`; one that need not hold
+   * every row at once streams them (forEachBatchByKeyset).
+   */
   @CaptureSpan()
   public async findAllBy(
     findAllBy: FindAllBy<TBaseModel>,
@@ -11820,7 +12603,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     const { limit, skip, ...rest } = findAllBy;
 
     let remaining: number | undefined = this.normalizePositiveNumber(limit);
-    let currentSkip: number = this.normalizePositiveNumber(skip) || 0;
+    const firstSkip: number = this.normalizePositiveNumber(skip) || 0;
+
+    // The order of the primary key, while the pages read are in it.
+    let idOrder: SortOrder | null = this.getPrimaryKeyOrder(rest.sort);
+    let lastId: string | null = null;
 
     const results: Array<TBaseModel> = [];
 
@@ -11834,9 +12621,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         break;
       }
 
+      const isPastLastId: boolean = idOrder !== null && lastId !== null;
+
       const page: Array<TBaseModel> = await this.findBy({
         ...rest,
-        skip: currentSkip,
+        query: isPastLastId
+          ? this.getQueryPastId(rest.query, lastId!, idOrder!)
+          : rest.query,
+        skip: isPastLastId ? 0 : firstSkip + results.length,
         limit: currentBatchSize,
       });
 
@@ -11844,9 +12636,25 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         break;
       }
 
-      results.push(...page);
+      /*
+       * A page out of the key's order - a read the service orders its own
+       * way - goes on by OFFSET from here, as any other order does. A page
+       * read past the last id is read again by OFFSET first: past an id is
+       * not where the next page starts in another order.
+       */
+      if (idOrder !== null) {
+        lastId = this.getLastIdInOrder(page, idOrder, lastId);
 
-      currentSkip += page.length;
+        if (lastId === null) {
+          idOrder = null;
+
+          if (isPastLastId) {
+            continue;
+          }
+        }
+      }
+
+      results.push(...page);
 
       if (remaining !== undefined) {
         remaining -= page.length;
@@ -11865,10 +12673,125 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
   }
 
   /*
+   * The direction of `sort` when it orders by the primary key alone, as
+   * this service reads it (getReadSort); null for any other order, and for
+   * none.
+   */
+  private getPrimaryKeyOrder(
+    sort: Sort<TBaseModel> | undefined,
+  ): SortOrder | null {
+    if (!sort) {
+      return null;
+    }
+
+    const entries: Array<[string, unknown]> = Object.entries(
+      this.getReadSort(sort) || {},
+    ).filter((entry: [string, unknown]): boolean => {
+      return entry[1] !== undefined && entry[1] !== null;
+    });
+
+    if (entries.length !== 1 || entries[0]![0] !== "_id") {
+      return null;
+    }
+
+    const order: unknown = entries[0]![1];
+
+    return order === SortOrder.Ascending || order === SortOrder.Descending
+      ? order
+      : null;
+  }
+
+  /*
+   * `query`, kept to the rows past `lastId` in `order` (keyset paging):
+   * beside its own condition on `_id`, if it has one.
+   */
+  private getQueryPastId(
+    query: Query<TBaseModel>,
+    lastId: string,
+    order: SortOrder,
+  ): Query<TBaseModel> {
+    const pastLastId: FindOperator<unknown> = (order === SortOrder.Ascending
+      ? QueryHelper.greaterThan(new ObjectID(lastId))
+      : QueryHelper.lessThan(
+          new ObjectID(lastId),
+        )) as unknown as FindOperator<unknown>;
+
+    const idCondition: unknown = (query as Dictionary<unknown>)["_id"];
+
+    if (idCondition === undefined) {
+      return { ...query, _id: pastLastId } as Query<TBaseModel>;
+    }
+
+    /*
+     * The query's own condition as a read runs it (QueryUtil.serializeQuery):
+     * a list of ids (Includes) or one ObjectID is no FindOperator until
+     * then, and AND-ed as it is would compare the id with the object.
+     */
+    const ownCondition: unknown = (
+      QueryUtil.serializeQuery(this.modelType, {
+        _id: idCondition,
+      } as Query<TBaseModel>) as Dictionary<unknown>
+    )["_id"];
+
+    return {
+      ...query,
+      _id: And(
+        ownCondition instanceof FindOperator
+          ? ownCondition
+          : Equal(
+              ownCondition instanceof ObjectID
+                ? ownCondition.toString()
+                : ownCondition,
+            ),
+        pastLastId,
+      ),
+    } as Query<TBaseModel>;
+  }
+
+  /*
+   * The id of the last row of `page`, read past `lastId` in `order`, when
+   * every row of it has an id and comes in that order; null when one does
+   * not.
+   */
+  private getLastIdInOrder(
+    page: Array<TBaseModel>,
+    order: SortOrder,
+    lastId: string | null,
+  ): string | null {
+    let previous: string | null = lastId;
+
+    for (const row of page) {
+      const id: string | undefined = (row._id || row.id)
+        ?.toString()
+        .toLowerCase();
+
+      if (!id) {
+        return null;
+      }
+
+      /*
+       * Postgres orders uuids by their bytes: as their lower-case text
+       * compares.
+       */
+      if (
+        previous !== null &&
+        (order === SortOrder.Ascending ? id <= previous : id >= previous)
+      ) {
+        return null;
+      }
+
+      previous = id;
+    }
+
+    return previous;
+  }
+
+  /*
    * Streams matching rows in bounded batches using keyset pagination
    * (`_id > lastId ORDER BY _id ASC LIMIT batchSize`, `skip: 0`): O(N) total
-   * database work and O(batchSize) memory, unlike `findAllBy`'s O(N^2) OFFSET
-   * scan that accumulates the whole table in Node RAM.
+   * database work and O(batchSize) memory, unlike `findAllBy`, which holds
+   * every row in Node RAM (and, in any order but the primary key's, pages
+   * by OFFSET: O(N^2)).
    *
    * Returns the total number of rows yielded across all batches.
    */
@@ -11893,35 +12816,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         } as Select<TBaseModel>)
       : undefined;
 
-    const existingIdCondition: unknown = (options.query as Dictionary<unknown>)[
-      "_id"
-    ];
-
     let lastId: string | null = null;
     let totalProcessed: number = 0;
 
     while (true) {
-      const batchQuery: Query<TBaseModel> = { ...options.query };
-
-      if (lastId !== null) {
-        const greaterThanCursor: FindOperator<unknown> =
-          QueryHelper.greaterThan(
-            new ObjectID(lastId),
-          ) as unknown as FindOperator<unknown>;
-
-        if (existingIdCondition !== undefined) {
-          const baseOperator: FindOperator<unknown> =
-            existingIdCondition instanceof FindOperator
-              ? existingIdCondition
-              : Equal(existingIdCondition);
-          (batchQuery as Dictionary<unknown>)["_id"] = And(
-            baseOperator,
-            greaterThanCursor,
-          );
-        } else {
-          (batchQuery as Dictionary<unknown>)["_id"] = greaterThanCursor;
-        }
-      }
+      const batchQuery: Query<TBaseModel> =
+        lastId === null
+          ? { ...options.query }
+          : this.getQueryPastId(options.query, lastId, SortOrder.Ascending);
 
       const batch: Array<TBaseModel> = await this.findBy({
         query: batchQuery,
@@ -13829,6 +14731,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
     try {
       this.setTelemetryContextFromProps(updateBy.props);
+      await this.markWriteForReadReplica(updateBy.props);
 
       /*
        * A column the model no longer has (RetiredColumns): a value for it is
@@ -14883,131 +15786,93 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       }
 
       /*
-       * Batch private-record checks across all changed rows whose project has
-       * a listening on-update workflow (one IN (...) query instead of N+1
-       * sequential isAboutPrivateRecord SELECTs).
+       * Whether a workflow hears each changed row, and which are private
+       * records or part of one - what the rows are now they are written -
+       * asked once for all of them. See getWorkflowEventsOfRows.
        */
-      let precomputedPrivateIds: Set<string> | null = null;
-      let hasPrecomputedPrivacyError: boolean = false;
-      let precomputedPrivacyError: unknown = undefined;
-      const batchedPrivacyRowIds: Set<string> = new Set<string>();
+      const workflowEventsOfUpdate: Map<string, WorkflowEventOfRow> =
+        workflowEnabledOnUpdate
+          ? await this.getWorkflowEventsOfRows({
+              rows: postWriteContexts.flatMap(
+                (
+                  ctx: PostWriteRowContext,
+                ): Array<{ id: ObjectID; projectId: ObjectID }> => {
+                  return ctx.isRowChanged &&
+                    ctx.tenantId &&
+                    ctx.rowWrite.item.id
+                    ? [{ id: ctx.rowWrite.item.id, projectId: ctx.tenantId }]
+                    : [];
+                },
+              ),
+              triggerType: "on-update",
+            })
+          : new Map<string, WorkflowEventOfRow>();
 
-      if (
-        workflowEnabledOnUpdate &&
-        postWriteContexts.length > 1 &&
-        this.getPrivateRecordColumns().length > 0
-      ) {
-        const triggerIds: Array<string> = WorkflowListeners.triggerIdsOf({
-          tableName: this.getModel().tableName!,
-          triggerType: "on-update",
-          enableWorkflowOn: this.getModel().enableWorkflowOn,
-        });
-        const listeningByProject: Map<string, boolean> = new Map<
-          string,
-          boolean
-        >();
-        const idsToCheck: Array<ObjectID> = [];
-
+      /*
+       * Each changed row's workflow, live update and audit log entry, row
+       * by row. Their audit log entries are queued together, in jobs of up
+       * to 100, not one job per row (#12652): see recordInAuditLogTogether.
+       */
+      const afterRowWrites: () => Promise<void> = async (): Promise<void> => {
         for (const ctx of postWriteContexts) {
-          if (!ctx.isRowChanged || !ctx.tenantId || !ctx.rowWrite.item.id) {
-            continue;
-          }
+          const { rowWrite, changedColumns, isRowChanged, tenantId } = ctx;
+          const item: TBaseModel = rowWrite.item;
+          const writtenData: PartialEntity<TBaseModel> = rowWrite.written;
 
-          const projectKey: string = ctx.tenantId.toString().toLowerCase();
-          let isListening: boolean | undefined =
-            listeningByProject.get(projectKey);
-
-          if (isListening === undefined) {
-            isListening = await WorkflowListeners.isAnyListening({
-              projectId: ctx.tenantId,
-              triggerIds,
+          // hit workflow.
+          if (workflowEnabledOnUpdate && isRowChanged && tenantId) {
+            /*
+             * The fields the update changed, not every field it sent: a
+             * workflow's Fields to watch hear a field that changed, never
+             * one written back as it was. Never failing the update, whose
+             * row is written, nor keeping it from the rows after it. See
+             * the helper.
+             */
+            await this.triggerWorkflowAfterWrite({
+              id: item.id!,
+              projectId: tenantId,
+              triggerType: "on-update",
+              getMiscData: (): JSONObject => {
+                return {
+                  updatedFields: JSONFunctions.serialize(changedColumns),
+                  ...this.getChangedCustomFields(rowWrite, changedColumns),
+                };
+              },
+              event: item.id
+                ? workflowEventsOfUpdate.get(item.id.toString().toLowerCase())
+                : undefined,
             });
-            listeningByProject.set(projectKey, isListening);
-          }
 
-          if (isListening) {
-            idsToCheck.push(ctx.rowWrite.item.id);
-            batchedPrivacyRowIds.add(
-              ctx.rowWrite.item.id.toString().toLowerCase(),
+            await this.onTriggerRealtime(
+              item.id!,
+              tenantId,
+              ModelEventType.Update,
+              {
+                access: realtimeUpdateAccess.get(tenantId.toString()),
+              },
             );
           }
-        }
 
-        if (idsToCheck.length > 1) {
-          try {
-            precomputedPrivateIds = await this.getPrivateRecordIds(idsToCheck);
-          } catch (err) {
-            hasPrecomputedPrivacyError = true;
-            precomputedPrivacyError = err;
+          if (auditEnabledOnUpdate && isRowChanged && item.id) {
+            const auditLogService: typeof AuditLogServiceType =
+              // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+              require("./AuditLogService").default;
+            await auditLogService.recordUpdate({
+              model: this.getModel(),
+              before: item,
+              updatedFields: writtenData as JSONObject,
+              itemId: item.id,
+              props: updateBy.props,
+              includeColumns: updateBy.auditLogIncludeColumns,
+            });
           }
-        } else {
-          batchedPrivacyRowIds.clear();
         }
-      }
+      };
 
-      for (const ctx of postWriteContexts) {
-        const { rowWrite, changedColumns, isRowChanged, tenantId } = ctx;
-        const item: TBaseModel = rowWrite.item;
-        const writtenData: PartialEntity<TBaseModel> = rowWrite.written;
-
-        // hit workflow.
-        if (workflowEnabledOnUpdate && isRowChanged && tenantId) {
-          const itemIdKey: string | undefined = item.id
-            ?.toString()
-            .toLowerCase();
-          const precomputedPrivacy:
-            | { isPrivate: boolean }
-            | { error: unknown }
-            | undefined =
-            itemIdKey && batchedPrivacyRowIds.has(itemIdKey)
-              ? hasPrecomputedPrivacyError
-                ? { error: precomputedPrivacyError }
-                : { isPrivate: precomputedPrivateIds!.has(itemIdKey) }
-              : undefined;
-
-          /*
-           * The fields the update changed, not every field it sent: a
-           * workflow's Fields to watch hear a field that changed, never
-           * one written back as it was. Never failing the update, whose
-           * row is written, nor keeping it from the rows after it. See
-           * the helper.
-           */
-          await this.triggerWorkflowAfterWrite({
-            id: item.id!,
-            projectId: tenantId,
-            triggerType: "on-update",
-            getMiscData: (): JSONObject => {
-              return {
-                updatedFields: JSONFunctions.serialize(changedColumns),
-                ...this.getChangedCustomFields(rowWrite, changedColumns),
-              };
-            },
-            precomputedPrivacy,
-          });
-
-          await this.onTriggerRealtime(
-            item.id!,
-            tenantId,
-            ModelEventType.Update,
-            {
-              access: realtimeUpdateAccess.get(tenantId.toString()),
-            },
-          );
-        }
-
-        if (auditEnabledOnUpdate && isRowChanged && item.id) {
-          const auditLogService: typeof AuditLogServiceType =
-            // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
-            require("./AuditLogService").default;
-          await auditLogService.recordUpdate({
-            model: this.getModel(),
-            before: item,
-            updatedFields: writtenData as JSONObject,
-            itemId: item.id,
-            props: updateBy.props,
-            includeColumns: updateBy.auditLogIncludeColumns,
-          });
-        }
+      if (auditEnabledOnUpdate) {
+        await this.recordInAuditLogTogether(afterRowWrites);
+      } else {
+        await afterRowWrites();
       }
 
       // The renamed row is written: its name is the row's now.
@@ -15187,6 +16052,18 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         tableName: this.model.tableName,
         rows: rowsOfWrite,
         written: writtenData,
+      });
+
+      // And their projects' telemetry configuration (TelemetryConfigVersions).
+      await TelemetryConfigVersions.afterUpdate({
+        tableName: this.model.tableName,
+        rows: rowsOfWrite,
+        written: writtenData,
+      });
+
+      // Marked again once it is done, in its rows' projects too.
+      await this.markWriteForReadReplica(updateBy.props, () => {
+        return this.getTenantIdsOfRows(rowsOfWrite);
       });
     }
   }
@@ -16292,6 +17169,362 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
   }
 
   /*
+   * MANY ROWS BY ID, EACH WITH VALUES OF ITS OWN, IN ONE STATEMENT (#12296).
+   *
+   * updateColumnsByIdWithoutHooks writes one row a statement. A thousand
+   * rows written with it - a dbt upload's node on every table it matched,
+   * the last sighting of every lineage edge a run kept - were a thousand
+   * round trips, one after another, while the caller waited. This writes
+   * them in one:
+   *
+   *   UPDATE "Table" AS "target" SET "column" = "rows"."value0", ...
+   *   FROM (VALUES ($1::uuid, $2::jsonb, ...), ...) AS "rows" (...)
+   *   WHERE "target"."_id" = "rows"."id"
+   *
+   * Each row is written as updateColumnsByIdWithoutHooks writes one: its
+   * presented keys kept as they are kept (withPresentedKeysProtected), its
+   * strings clamped to their columns and its encrypted columns encrypted
+   * (getHookFreeWriteValues), each value through the driver's persist path
+   * and cast to its column's own type, `updatedAt` refreshed unless
+   * skipUpdateDateColumn says not to - and, as there, no hooks, no version
+   * bump and no access checks: for trusted, internal writes only. Then
+   * afterWriteWithoutHooks, with every column a row wrote.
+   *
+   * A column some rows write and others do not is left as it is in the
+   * others, and a row given no values is not written at all. A row named
+   * twice ends as its writes, one after the other, would leave it. A row
+   * that is not there is skipped, as an UPDATE of its id would skip it.
+   *
+   * One statement a chunk of `chunkSize` rows (UPDATE_MANY_DEFAULT_CHUNK_SIZE),
+   * fewer when the rows' values would pass Postgres' limit of bound
+   * parameters, the rows in the order of their ids - so two writers of the
+   * same rows take their locks in one order. A statement that fails writes
+   * none of its rows, and its error is thrown: a caller that must still
+   * write the others writes that chunk's rows one at a time.
+   */
+  @CaptureSpan()
+  public async updateManyByIdWithoutHooks(input: {
+    rows: Array<{ id: ObjectID; data: PartialEntity<TBaseModel> }>;
+    skipUpdateDateColumn?: boolean | undefined;
+    chunkSize?: number | undefined;
+  }): Promise<void> {
+    const methodName: string = "updateManyByIdWithoutHooks";
+
+    // A row named twice: its writes merged in order, the later value of a column kept.
+    const dataById: Map<string, Record<string, unknown>> = new Map<
+      string,
+      Record<string, unknown>
+    >();
+
+    for (const row of input.rows) {
+      if (!row.id) {
+        throw new BadDataException(
+          `${methodName}: a row has no id. Give every row the id of the record it writes.`,
+        );
+      }
+
+      const id: string = row.id.toString();
+
+      dataById.set(id, {
+        ...(dataById.get(id) || {}),
+        ...((row.data || {}) as Record<string, unknown>),
+      });
+    }
+
+    // Every column a row writes, for the caches (afterWriteWithoutHooks).
+    const written: Record<string, unknown> = {};
+    const rows: Array<ManyByIdUpdateRow> = [];
+
+    for (const id of Array.from(dataById.keys()).sort()) {
+      const data: Record<string, unknown> = dataById.get(id)!;
+
+      // As updateColumnsByIdWithoutHooks: nothing to set, nothing written.
+      if (Object.keys(data).length === 0) {
+        continue;
+      }
+
+      for (const [column, value] of Object.entries(data)) {
+        if (value !== undefined) {
+          written[column] = value;
+        }
+      }
+
+      const protectedRow: { data: PartialEntity<TBaseModel> } =
+        await this.withPresentedKeysProtected(
+          { data: data as PartialEntity<TBaseModel> },
+          methodName,
+        );
+
+      rows.push({
+        id: id,
+        values: await this.getHookFreeWriteValues(protectedRow.data),
+      });
+    }
+
+    const statements: Array<ManyByIdUpdateStatement> =
+      this.buildManyByIdUpdateStatements({
+        rows: rows,
+        skipUpdateDateColumn: input.skipUpdateDateColumn,
+        chunkSize: input.chunkSize,
+        methodName: methodName,
+      });
+
+    let hasWritten: boolean = false;
+
+    try {
+      for (const statement of statements) {
+        await this.getRepository().manager.query(
+          statement.sql,
+          statement.params,
+        );
+        hasWritten = true;
+      }
+    } finally {
+      // The chunks written before one that failed are written all the same.
+      if (hasWritten) {
+        await this.afterWriteWithoutHooks(written);
+      }
+    }
+  }
+
+  /*
+   * The statements of updateManyByIdWithoutHooks: an UPDATE ... FROM
+   * (VALUES ...) a chunk of rows, every value a parameter cast to its
+   * column's type - Postgres does not take a VALUES list's types from the
+   * table it is joined to. Column and table names come from the entity
+   * metadata, never from the caller.
+   */
+  private buildManyByIdUpdateStatements(input: {
+    rows: Array<ManyByIdUpdateRow>;
+    skipUpdateDateColumn?: boolean | undefined;
+    chunkSize?: number | undefined;
+    methodName: string;
+  }): Array<ManyByIdUpdateStatement> {
+    const repository: Repository<TBaseModel> = this.getRepository();
+    const metadata: EntityMetadata = repository.metadata;
+    const driver: Driver = repository.manager.connection.driver;
+
+    // Every column written, in the order a row first writes it.
+    const columns: Map<string, ManyByIdUpdateColumn> = new Map<
+      string,
+      ManyByIdUpdateColumn
+    >();
+
+    for (const row of input.rows) {
+      for (const [propertyName, value] of Object.entries(row.values)) {
+        // As updateColumnsByIdWithoutHooks: literals only, each bound as a parameter.
+        if (typeof value === "function") {
+          throw new BadDataException(
+            `${input.methodName}: SQL-expression values are not supported (column "${propertyName}"); pass a literal value.`,
+          );
+        }
+
+        if (columns.has(propertyName)) {
+          continue;
+        }
+
+        const column: ColumnMetadata | undefined =
+          metadata.findColumnWithPropertyName(propertyName);
+
+        if (!column) {
+          throw new BadDataException(
+            `${input.methodName}: unknown column "${propertyName}" on "${metadata.tableName}". Write only the columns of its model.`,
+          );
+        }
+
+        columns.set(propertyName, {
+          column: column,
+          type: this.getParameterTypeOf(column, driver, input.methodName),
+        });
+      }
+    }
+
+    if (columns.size === 0) {
+      return [];
+    }
+
+    const primaryColumn: ColumnMetadata | undefined =
+      metadata.primaryColumns[0];
+    const primaryColumnName: string = primaryColumn?.databaseName || "_id";
+    const primaryType: string = primaryColumn
+      ? this.getParameterTypeOf(primaryColumn, driver, input.methodName)
+      : "uuid";
+
+    // At most, a row binds its id, and a value and a flag for each column.
+    const parametersPerRow: number = 1 + 2 * columns.size;
+    const rowsPerStatement: number = Math.max(
+      1,
+      Math.min(
+        Math.floor(
+          input.chunkSize ?? DatabaseService.UPDATE_MANY_DEFAULT_CHUNK_SIZE,
+        ),
+        Math.floor(
+          DatabaseService.POSTGRES_MAX_BIND_PARAMETERS / parametersPerRow,
+        ),
+      ),
+    );
+    const updateDateColumnName: string | null =
+      metadata.updateDateColumn && !input.skipUpdateDateColumn
+        ? metadata.updateDateColumn.databaseName
+        : null;
+    const statements: Array<ManyByIdUpdateStatement> = [];
+
+    for (
+      let start: number = 0;
+      start < input.rows.length;
+      start += rowsPerStatement
+    ) {
+      statements.push(
+        this.buildManyByIdUpdateStatement({
+          chunk: input.rows.slice(start, start + rowsPerStatement),
+          columns: columns,
+          tableName: metadata.tableName,
+          primaryColumnName: primaryColumnName,
+          primaryType: primaryType,
+          updateDateColumnName: updateDateColumnName,
+          driver: driver,
+        }),
+      );
+    }
+
+    return statements;
+  }
+
+  // One chunk's UPDATE (see buildManyByIdUpdateStatements).
+  private buildManyByIdUpdateStatement(input: {
+    chunk: Array<ManyByIdUpdateRow>;
+    columns: Map<string, ManyByIdUpdateColumn>;
+    tableName: string;
+    primaryColumnName: string;
+    primaryType: string;
+    updateDateColumnName: string | null;
+    driver: Driver;
+  }): ManyByIdUpdateStatement {
+    const writes: (row: ManyByIdUpdateRow, propertyName: string) => boolean = (
+      row: ManyByIdUpdateRow,
+      propertyName: string,
+    ): boolean => {
+      return Object.prototype.hasOwnProperty.call(row.values, propertyName);
+    };
+
+    /*
+     * The chunk's columns: one every row of it writes is set from the rows;
+     * one only some write is set where a row's flag says so, and kept as
+     * it is where not.
+     */
+    const chunkColumns: Array<
+      ManyByIdUpdateColumn & { propertyName: string; isEveryRow: boolean }
+    > = [];
+
+    for (const [propertyName, entry] of input.columns) {
+      const writers: number = input.chunk.filter(
+        (row: ManyByIdUpdateRow): boolean => {
+          return writes(row, propertyName);
+        },
+      ).length;
+
+      if (writers > 0) {
+        chunkColumns.push({
+          ...entry,
+          propertyName: propertyName,
+          isEveryRow: writers === input.chunk.length,
+        });
+      }
+    }
+
+    const aliases: Array<string> = [`"id"`];
+    const setClauses: Array<string> = [];
+
+    chunkColumns.forEach(
+      (
+        entry: ManyByIdUpdateColumn & { isEveryRow: boolean },
+        index: number,
+      ): void => {
+        const columnName: string = entry.column.databaseName;
+
+        aliases.push(`"value${index}"`);
+
+        if (entry.isEveryRow) {
+          setClauses.push(`"${columnName}" = "rows"."value${index}"`);
+          return;
+        }
+
+        aliases.push(`"set${index}"`);
+        setClauses.push(
+          `"${columnName}" = CASE WHEN "rows"."set${index}" THEN "rows"."value${index}" ELSE "target"."${columnName}" END`,
+        );
+      },
+    );
+
+    // The raw path has no entity machinery to touch updateDate - do it here.
+    if (input.updateDateColumnName) {
+      setClauses.push(`"${input.updateDateColumnName}" = CURRENT_TIMESTAMP`);
+    }
+
+    const params: Array<unknown> = [];
+    const tuples: Array<string> = [];
+
+    for (const row of input.chunk) {
+      params.push(row.id);
+
+      const tuple: Array<string> = [`$${params.length}::${input.primaryType}`];
+
+      for (const entry of chunkColumns) {
+        const isWritten: boolean = writes(row, entry.propertyName);
+
+        /*
+         * Through the driver's persist path, as updateColumnsByIdWithoutHooks
+         * binds a value: column transformers, JSON, dates and switches as
+         * save() would write them.
+         */
+        params.push(
+          isWritten
+            ? input.driver.preparePersistentValue(
+                row.values[entry.propertyName],
+                entry.column,
+              )
+            : null,
+        );
+        tuple.push(`$${params.length}::${entry.type}`);
+
+        if (!entry.isEveryRow) {
+          params.push(isWritten);
+          tuple.push(`$${params.length}::boolean`);
+        }
+      }
+
+      tuples.push(`(${tuple.join(", ")})`);
+    }
+
+    return {
+      sql: `UPDATE "${input.tableName}" AS "target" SET ${setClauses.join(", ")} FROM (VALUES ${tuples.join(", ")}) AS "rows" (${aliases.join(", ")}) WHERE "target"."${input.primaryColumnName}" = "rows"."id"`,
+      params: params,
+    };
+  }
+
+  /*
+   * The type a value of `column` is cast to in a VALUES list: the column's
+   * type as TypeORM names it to Postgres, an array's with [] after it. An
+   * enum's type has a name of its own, which this does not read: such a
+   * column is written by updateColumnsByIdWithoutHooks.
+   */
+  private getParameterTypeOf(
+    column: ColumnMetadata,
+    driver: Driver,
+    methodName: string,
+  ): string {
+    const type: string = driver.normalizeType(column);
+
+    if (!type || type === "enum" || type === "simple-enum") {
+      throw new BadDataException(
+        `${methodName}: column "${column.propertyName}" is of a type it cannot write (${type || "none"}); use updateColumnsByIdWithoutHooks.`,
+      );
+    }
+
+    return column.isArray ? `${type}[]` : type;
+  }
+
+  /*
    * What a hook-free write stores, on a copy of what it was given: each
    * string clamped to its column's width (truncateStringColumnsToMaxLength),
    * then each encrypted column encrypted, as a write through the service
@@ -16325,6 +17558,12 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    */
   private async afterWriteWithoutHooks(written: unknown): Promise<void> {
     await RuleSetCache.afterWriteWithoutHooks({
+      tableName: this.model.tableName,
+      written: written,
+    });
+
+    // It does not say whose: every project's (TelemetryConfigVersions).
+    await TelemetryConfigVersions.afterWriteWithoutHooks({
       tableName: this.model.tableName,
       written: written,
     });

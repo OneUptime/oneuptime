@@ -24,6 +24,7 @@ import MonitorCriteria from "Common/Types/Monitor/MonitorCriteria";
 import MonitorCriteriaInstance from "Common/Types/Monitor/MonitorCriteriaInstance";
 import MonitorStep, {
   DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS,
+  DEFAULT_PING_REQUEST_TIMEOUT_IN_MS,
   MAX_MONITOR_REQUEST_TIMEOUT_IN_MS,
   MAX_MONITOR_RETRY_COUNT,
 } from "Common/Types/Monitor/MonitorStep";
@@ -32,7 +33,7 @@ import MonitorType, {
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
-import { PermissionHelper } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import Port from "Common/Types/Port";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import { FoldedSectionItem } from "Common/UI/Components/FoldedSection/FoldedSectionItem";
@@ -68,6 +69,14 @@ const PACKAGES_DIR: string = path.resolve(__dirname, "../../../..");
 const PROBE_CONFIG_FILE: string = "Probe/Config.ts";
 const PROBE_MONITOR_FILE: string = "Probe/Utils/Monitors/Monitor.ts";
 const PROBE_RETRY_FILE: string = "Probe/Utils/Monitors/MonitorRetry.ts";
+const PROBE_HEAD_REFUSALS_FILE: string =
+  "Probe/Utils/Monitors/HeadRequestRefusals.ts";
+const CLAIMED_MONITOR_FILE: string =
+  "Common/Server/Utils/Probe/ClaimedMonitor.ts";
+const RETRY_HINTS_FILE: string =
+  "Common/Utils/Monitor/MonitorStepRetryHints.ts";
+const PROBE_CHECK_BUDGET_FILE: string =
+  "Probe/Utils/Monitors/MonitorCheckBudget.ts";
 const PROBE_HTTP_REQUEST_FILE: string =
   "Probe/Utils/Monitors/HttpMonitorRequest.ts";
 const PROBE_WEBSITE_FILE: string =
@@ -407,10 +416,13 @@ describe.each(PROBE_PAGES)("$page", (probePage: ProbePage) => {
       "Request Timeout (seconds)",
     );
 
+    // Ping and IP wait 5 seconds by default (#12301), the others 60.
+    const defaultInMs: number = ICMP_PAGES.includes(probePage)
+      ? DEFAULT_PING_REQUEST_TIMEOUT_IN_MS
+      : DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS;
+
     expect(timeout).toBeDefined();
-    expect(timeout![1]).toBe(
-      `\`${DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS / 1000}\``,
-    );
+    expect(timeout![1]).toBe(`\`${defaultInMs / 1000}\``);
     expect(timeout![2]).toContain(
       `The maximum is ${MAX_MONITOR_REQUEST_TIMEOUT_IN_MS / 1000} seconds.`,
     );
@@ -773,18 +785,71 @@ describe.each(PROBE_PAGES)("$page", (probePage: ProbePage) => {
 });
 
 describe("the probe's retry rules, as every probe check page quotes them", () => {
-  const PROBE_FILES: Array<[ProbePage, string]> = [
-    [WEBSITE, PROBE_WEBSITE_FILE],
-    [API, PROBE_API_FILE],
-    [PING, PROBE_PING_FILE],
-    [IP_PAGE, PROBE_PING_FILE],
-    [PORT, PROBE_PORT_FILE],
+  /*
+   * What in each check's source rechecks an answer slower than ten seconds:
+   * a Website or API check asks MonitorRetry, which leaves it alone when no
+   * criteria reads the response time (#12305); the others compare it in
+   * place.
+   */
+  const SLOW_RECHECK_BY_MONITOR_RETRY: string =
+    "MonitorRetry.isRetriedSlowResponse({";
+  const SLOW_RECHECK_IN_PLACE: string = "> 10000";
+
+  const PROBE_FILES: Array<[ProbePage, string, string]> = [
+    [WEBSITE, PROBE_WEBSITE_FILE, SLOW_RECHECK_BY_MONITOR_RETRY],
+    [API, PROBE_API_FILE, SLOW_RECHECK_BY_MONITOR_RETRY],
+    [PING, PROBE_PING_FILE, SLOW_RECHECK_IN_PLACE],
+    [IP_PAGE, PROBE_PING_FILE, SLOW_RECHECK_IN_PLACE],
+    [PORT, PROBE_PORT_FILE, SLOW_RECHECK_IN_PLACE],
   ];
 
   it("a retry value counts retries after the first attempt", () => {
     expect(readRepoFile(PROBE_RETRY_FILE)).toContain(
-      "return attemptNumber <= MonitorRetry.resolveRetries(data);",
+      "attemptNumber <= MonitorRetry.resolveRetries(data) &&",
     );
+  });
+
+  /*
+   * A check fits in a share of its monitor's interval (#12298): an attempt
+   * gets what is left of it when its timeout is longer, and a retry runs
+   * only when another as long still fits.
+   */
+  it("the probe's share of the interval for a check is the one the pages quote", () => {
+    const budget: string = readRepoFile(PROBE_CHECK_BUDGET_FILE);
+    const share: RegExpMatchArray | null = budget.match(
+      /MONITOR_CHECK_BUDGET_SHARE_OF_INTERVAL: number = (0\.\d+);/,
+    );
+
+    expect(share).not.toBeNull();
+
+    const percent: number = Math.round(Number(share![1]) * 100);
+    const minuteBudgetInSeconds: number = Math.round(60 * Number(share![1]));
+
+    expect(readRepoFile(PROBE_RETRY_FILE)).toContain(
+      "MonitorCheckBudget.hasTimeForRetry()",
+    );
+    expect(readPage("en", "monitor/create-monitor")).toContain(
+      `A probe gives each check ${percent}% of the interval: a failed attempt is retried only when there is time left for another as long`,
+    );
+
+    /*
+     * The pages' example - one attempt for a silent target on a 1-minute
+     * monitor - holds while the default timeout fills the minute's budget.
+     */
+    expect(DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS / 1000).toBeGreaterThanOrEqual(
+      minuteBudgetInSeconds,
+    );
+
+    for (const probePage of HTTP_PAGES) {
+      const page: string = englishPage(probePage);
+
+      expect(page).toContain(
+        `A check fits in ${percent}% of the monitoring interval: every attempt gets the full **Request Timeout (seconds)**, or what is left of that time when it is less`,
+      );
+      expect(page).toContain(
+        `A monitor checked every minute, with the ${DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS / 1000}-second default, gets one attempt of ${minuteBudgetInSeconds} seconds when nothing answers.`,
+      );
+    }
   });
 
   it("a step left blank takes the probe's PROBE_MONITOR_RETRY_LIMIT", () => {
@@ -802,18 +867,64 @@ describe("the probe's retry rules, as every probe check page quotes them", () =>
 
   it.each(PROBE_FILES)(
     "%s: the probe pauses a second between attempts and rechecks answers slower than ten seconds",
-    (probePage: ProbePage, file: string) => {
+    (probePage: ProbePage, file: string, slowRecheck: string) => {
       const source: string = readRepoFile(file);
       const page: string = englishPage(probePage);
 
       expect(source).toContain("await Sleep.sleep(1000);");
-      expect(source).toContain("> 10000");
+      expect(source).toContain(slowRecheck);
 
       expect(
         page.includes("waits one second between attempts") ||
           page.includes("with a one-second pause between attempts"),
       ).toBe(true);
       expect(page).toContain("10 seconds");
+    },
+  );
+
+  /*
+   * A Website or API check is not retried when trying again cannot change
+   * what its criteria make of the answer (#12305): an error status they
+   * count as online, a slow answer when none of them reads the response
+   * time. The server works both out from the criteria (MonitorStepRetryHints,
+   * ClaimedMonitor) and the probe asks MonitorRetry.
+   */
+  it("MonitorRetry rechecks a slow answer after ten seconds, unless the step says no criteria reads the response time", () => {
+    const retry: string = readRepoFile(PROBE_RETRY_FILE);
+
+    expect(retry).toContain(
+      "export const SLOW_RESPONSE_RETRY_AFTER_MS: number = 10000;",
+    );
+    expect(retry).toContain(
+      "data.responseTimeInMs > SLOW_RESPONSE_RETRY_AFTER_MS &&\n      data.retrySlowResponses !== false",
+    );
+    expect(retry).toContain("!MonitorRetry.isHealthyErrorStatusCode(data)");
+  });
+
+  it.each(HTTP_PAGES)(
+    "$page: an error status the criteria count as online is not retried, and a slow answer only when a criteria reads the response time",
+    (probePage: ProbePage) => {
+      const source: string = readRepoFile(
+        probePage === WEBSITE ? PROBE_WEBSITE_FILE : PROBE_API_FILE,
+      );
+      const page: string = englishPage(probePage);
+      const retries: string = section(page, "#### Retries and timeouts");
+
+      expect(source).toContain("MonitorRetry.isRetriedStatusCode({");
+      expect(source).toContain("MonitorRetry.isRetriedSlowResponse({");
+      expect(readRepoFile(CLAIMED_MONITOR_FILE)).toContain(
+        "MonitorStepRetryHints.of(",
+      );
+
+      expect(page).toContain(
+        "is tried again, up to the number of retries you allow, unless the monitor's criteria accept that answer as it is.",
+      );
+      expect(retries).toContain(
+        "Nor is a `4xx` or `5xx` status your criteria count as online, such as the `401` of a page behind a sign-in or the `404` of an address that must stay gone.",
+      );
+      expect(retries).toContain(
+        "A response slower than 10 seconds is retried only when a criteria reads the response time.",
+      );
     },
   );
 });
@@ -965,8 +1076,54 @@ describe("website and API checks", () => {
     expect(sentence).toContain(
       "the probe sends a `HEAD` request instead of a `GET`, and repeats it as a `GET` if the server rejects `HEAD`",
     );
-    expect(readRepoFile(PROBE_WEBSITE_FILE)).toContain(
-      "if (currentMethod === HTTPMethod.HEAD) {\n              currentMethod = HTTPMethod.GET;",
+    expect(
+      sourceBetween(
+        readRepoFile(PROBE_WEBSITE_FILE),
+        "if (currentMethod === HTTPMethod.HEAD) {",
+        "throw error;",
+      ),
+    ).toContain("currentMethod = HTTPMethod.GET;\n              continue;");
+  });
+
+  /*
+   * A server that refuses HEAD is asked with GET alone for an hour, and a
+   * Website monitor whose criteria take only an error status as online
+   * asks with GET from the start (#12305).
+   */
+  it.each(HTTP_PAGES)(
+    "$page says a server that answers HEAD with 405 or 501 is asked with GET straight away for the next hour",
+    (probePage: ProbePage) => {
+      const refusals: string = readRepoFile(PROBE_HEAD_REFUSALS_FILE);
+      const source: string = readRepoFile(
+        probePage === WEBSITE ? PROBE_WEBSITE_FILE : PROBE_API_FILE,
+      );
+
+      expect(refusals).toContain(
+        "return statusCode === 405 || statusCode === 501;",
+      );
+      expect(refusals).toContain(
+        "export const HEAD_REFUSAL_REMEMBERED_FOR_MS: number = 60 * 60 * 1000;",
+      );
+      expect(source).toContain("HeadRequestRefusals.isRefused({");
+      expect(source).toContain("HeadRequestRefusals.note({");
+      expect(englishPage(probePage)).toContain(
+        "After a server answers `HEAD` with `405` or `501`, that monitor sends `GET` straight away for the next hour.",
+      );
+    },
+  );
+
+  it("the website page says a monitor whose criteria count only an error status as online always sends GET", () => {
+    expect(readRepoFile(RETRY_HINTS_FILE)).toContain(
+      "hints.healthyErrorStatusCodes.length > 0 && !hints.successCanBeHealthy",
+    );
+    expect(readRepoFile(CLAIMED_MONITOR_FILE)).toContain(
+      "return !MonitorStepRetryHints.expectsErrorStatus(",
+    );
+    expect(readRepoFile(PROBE_MONITOR_FILE)).toContain(
+      "return !MonitorStepRetryHints.expectsErrorStatus(",
+    );
+    expect(englishPage(WEBSITE)).toContain(
+      "A monitor whose criteria count only an error status as online, such as the `401` of a page behind a sign-in, always sends `GET`.",
     );
   });
 
@@ -1200,6 +1357,43 @@ describe("ping and IP checks", () => {
       );
     },
   );
+
+  it.each(ICMP_PAGES)(
+    "$page says its echo requests go a fifth of a second apart, and the wait starts after the last (#12301)",
+    (probePage: ProbePage) => {
+      const page: string = englishPage(probePage);
+      const timeout: Array<string> | undefined = rowFor(
+        tableRows(section(page, "## Configuration options")),
+        "Request Timeout (seconds)",
+      );
+
+      expect(numericConstant(ping, "PING_PACKET_SPACING_IN_MS")).toBe(200);
+      expect(page).toContain(
+        "sends five echo requests to the " +
+          (probePage === PING ? "host" : "address") +
+          ", a fifth of a second apart.",
+      );
+      expect(ping).toContain(
+        'config.extra = ["-i", String(PING_PACKET_SPACING_IN_MS / 1000)];',
+      );
+      expect(timeout![2]).toContain(
+        "How long to wait for a reply on each attempt, after its last echo request.",
+      );
+    },
+  );
+
+  it("the probe waits the documented default when a Ping or IP step sets no timeout", () => {
+    const pingAndIp: string = sourceBetween(
+      readRepoFile(PROBE_MONITOR_FILE),
+      "if (monitorType === MonitorType.Ping || monitorType === MonitorType.IP) {",
+      "if (ProbeCapabilityCheck.isIcmpFallbackActive()) {",
+    );
+
+    expect(pingAndIp).toContain(
+      "defaultTimeoutInMs: DEFAULT_PING_REQUEST_TIMEOUT_IN_MS,",
+    );
+    expect(DEFAULT_PING_REQUEST_TIMEOUT_IN_MS).toBe(5000);
+  });
 
   it.each(ICMP_PAGES)(
     "$page says a probe that cannot ping checks TCP port 80 instead",

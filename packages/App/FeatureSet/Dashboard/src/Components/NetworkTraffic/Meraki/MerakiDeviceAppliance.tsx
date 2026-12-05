@@ -32,6 +32,7 @@ import PermissionGate, {
 } from "Common/UI/Utils/PermissionGate";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import React, {
   Fragment,
   FunctionComponent,
@@ -262,33 +263,33 @@ export const MerakiDeviceLinkState: FunctionComponent<LinkStateProps> = (
    * Linked, its traffic still to come: read again every half minute, so
    * "shows here within a few minutes" comes true without a reload - and
    * stop after ten, or once the traffic shows (this state is gone then).
+   * Paused while the tab is hidden, once on coming back (#12692). The ten
+   * minutes are the clock's, from when it began to wait, hidden or not: a
+   * tab shown again after them reads once more, and stops.
    */
-  const readAgainRef: React.MutableRefObject<(() => void) | undefined> = useRef<
-    (() => void) | undefined
-  >(props.onReadAgain);
-  readAgainRef.current = props.onReadAgain;
+  const waitingSince: React.MutableRefObject<number> = useRef<number>(
+    Date.now(),
+  );
+  const [hasWaitedLongEnough, setHasWaitedLongEnough] =
+    useState<boolean>(false);
 
   useEffect(() => {
-    if (!isWaiting) {
-      return undefined;
+    if (isWaiting) {
+      waitingSince.current = Date.now();
+      setHasWaitedLongEnough(false);
     }
-
-    let waited: number = 0;
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      waited += LINKED_WAITING_REREAD_MS;
-
-      if (waited > LINKED_WAITING_REREAD_FOR_MS) {
-        clearInterval(timer);
-        return;
-      }
-
-      readAgainRef.current?.();
-    }, LINKED_WAITING_REREAD_MS);
-
-    return () => {
-      clearInterval(timer);
-    };
   }, [isWaiting]);
+
+  useVisibilityAwareInterval(
+    (): void => {
+      props.onReadAgain?.();
+
+      if (Date.now() - waitingSince.current >= LINKED_WAITING_REREAD_FOR_MS) {
+        setHasWaitedLongEnough(true);
+      }
+    },
+    isWaiting && !hasWaitedLongEnough ? LINKED_WAITING_REREAD_MS : null,
+  );
 
   if (isWaiting) {
     return (

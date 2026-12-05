@@ -93,7 +93,9 @@ Et felt i en post som ressursen nevner, filtreres under relasjonen: `"user": { "
 
 En ressurs med eiere - en monitor, en hendelse, en vaktpolicy og enhver annen med bruker- og teameiere - filtreres også etter hvem som eier den, under `owners`: `"owners": { "_type": "OwnedBy", "userIds": ["..."], "teamIds": ["..."] }` finner postene som én eller flere av de personene og teamene eier. `match` er `AnyOf` med mindre du setter den: `NoneOf` finner postene som ingen av dem eier, også poster uten eiere, og `AnyOwner` og `NoOwner` finner postene med en eier eller uten, uten å nevne noen. Medlemmene i et team er ikke eiere av det teamet eier. Ett filter nevner høyst 1 000 personer og team til sammen, en ressurs uten eiere avviser det med en `400`, og å filtrere etter eiere uten tillatelse til å lese dem avvises med en `422`.
 
-`select` nevner feltene som skal returneres, og `_id` kommer alltid med. `sort` ordner dem, `ASC` eller `DESC`; uten sortering kommer de nyeste først. En liste returnerer 10 poster med mindre du setter `limit`, opptil 10 000, og `skip` hopper først over så mange: fortsett å øke `skip` med `limit` til du har `count` av dem. På en lang liste tar det tid å telle hvert treff: legg til `countUpTo`, for eksempel `10000`, så stopper tellingen der, eller ved slutten av siden hvis den ligger lenger ut. Når flere poster treffer, er `count` der tellingen stoppet, og svaret har også `"isCountCapped": true`: med `"countUpTo": 1` sier det om det kommer flere poster etter siden. Legg til `?output-type=csv` i en listeforespørsel for å få CSV i stedet for JSON.
+Et filter kan også nevne personen som sender det, og teamene til vedkommende, i stedet for ID-er: `"me": true` står for deg, og `"myTeams": true` for teamene du er medlem av i prosjektet, så `"owners": { "_type": "OwnedBy", "me": true, "myTeams": true }` finner postene som du eller et av teamene dine eier. De leses hver gang forespørselen sendes, så en lagret spørring som en annen sender på nytt, finner vedkommendes poster, og `myTeams` følger deg når du blir med i og forlater team. De brukes sammen med `userIds`, `teamIds` og `NoneOf` slik ID-er gjør. En API-nøkkel er ingen person og har ingen team: et filter med en av dem, sendt med en API-nøkkel, avvises med en `400`.
+
+`select` nevner feltene som skal returneres, og `_id` kommer alltid med. `sort` ordner dem, `ASC` eller `DESC`; uten sortering kommer de nyeste først. En liste returnerer 10 poster med mindre du setter `limit`, opptil 10 000, og `skip` hopper først over så mange: fortsett å øke `skip` med `limit` til du har `count` av dem. På en lang liste tar det tid å telle hvert treff: legg til `countUpTo`, for eksempel `10000`, så stopper tellingen der, eller ved slutten av siden hvis den ligger lenger ut. Når flere poster treffer, er `count` der tellingen stoppet, og svaret har også `"isCountCapped": true`: med `"countUpTo": 1` sier det om det kommer flere poster etter siden. Legg til `?output-type=csv` i en listeforespørsel for å få CSV i stedet for JSON. Et `select` som nevner et felt tillatelsene dine ikke lar deg lese, avvises med en `422` som nevner feltet; legg `"readableColumnsOnly": true` til en liste- eller `get-item`-forespørsel, så utelates de feltene fra svaret i stedet.
 
 Rekkefølgen til et felt kan også si hvor postene uten en verdi i det havner: `{ "declaredAt": { "direction": "DESC", "nulls": "LAST" } }` setter de nyeste først og dem uten verdi sist, og `FIRST` setter dem først. En relasjon til én post sorterer etter et felt i posten den nevner: `{ "incidentSeverity": { "order": "ASC" } }` viser hendelser i rekkefølgen til alvorlighetsgradene deres. En relasjon som bare får en retning, som i `{ "incidentSeverity": "DESC" }`, avvises med en `400` som i stedet nevner et felt å sortere etter, og det samme gjør en relasjon til mange poster, som `labels` for en hendelse: hver hendelse har en liste av dem, og en liste har ikke én verdi å sette hendelser i rekkefølge etter. Å sortere etter et felt krever også tillatelse til å lese det, gjennom en relasjon som på selve ressursen: en sortering etter et felt du ikke har lov til å lese, avvises med en `422`.
 
@@ -121,6 +123,21 @@ Hver ID en forespørsel filtrerer etter eller skriver - `_id`, et felt som `moni
 ```text
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
+
+### Telling etter gruppe
+
+`POST /api/<resource>/count-by-group` forteller i én forespørsel hvor mange av postene en `query` matcher, som har hver verdi av ett til tre felt: monitorene med hver status, for eksempel, og hvor mange av dem som er satt på pause. Angi feltene i `groupBy`, hvert én gang:
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+Svaret er `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`: hver gruppes verdi av hvert felt, og hvor mange poster som har dem. En verdi er JSON: en ID som tekst, en dato som ISO-tekst, `null` for ingen. De største gruppene kommer først, høyst 1 000 av dem, og `hasMore` er `true` når det var flere.
+
+Et felt med få verdier kan grupperes: ID-en til en annen post, en bryter, kort tekst som en status eller en type, eller et tall. Postens egen `_id`, et felt som er unikt for hver post, en hemmelighet og en dato kan ikke det, og en `groupBy` som nevner ett av dem, avvises med en `400`, det samme gjør en som ikke nevner noe felt, flere enn tre eller ett felt to ganger. Et felt du ikke har lov til å lese, avvises med en `422`, slik en liste som velger det ville blitt. Som `/count` teller den bare postene du har lov til å lese: en privat hendelse bare for dem som har lov til å se den. Noen ressurser avviser en telling etter gruppe med en `400`, blant dem varsler: lesingene deres holder poster skjult for noen lesere på måter en telling etter gruppe ikke kan følge. Tell dem med `/count`, én verdi om gangen. Den [fullstendige API-referansen](/reference) viser feltene hver ressurs kan grupperes etter.
 
 ### Statuskoder
 

@@ -243,6 +243,9 @@ jest.mock("Common/Server/Services/IncidentEpisodeStateTimelineService", () => {
 jest.mock("Common/Server/Services/IncidentEpisodeInternalNoteService", () => {
   return mockAnyService();
 });
+jest.mock("Common/Server/Services/IncidentEpisodePublicNoteService", () => {
+  return mockAnyService();
+});
 jest.mock("Common/Server/Services/IncidentEpisodeMemberService", () => {
   return mockAnyService();
 });
@@ -876,6 +879,7 @@ import OwnerNotificationDeliveries from "Common/Server/Utils/Notification/OwnerN
 import IncidentEpisodeService from "Common/Server/Services/IncidentEpisodeService";
 import IncidentEpisodeStateTimelineService from "Common/Server/Services/IncidentEpisodeStateTimelineService";
 import IncidentEpisodeInternalNoteService from "Common/Server/Services/IncidentEpisodeInternalNoteService";
+import IncidentEpisodePublicNoteService from "Common/Server/Services/IncidentEpisodePublicNoteService";
 import IncidentEpisodeMemberService from "Common/Server/Services/IncidentEpisodeMemberService";
 import IncidentEpisodeOwnerTeamService from "Common/Server/Services/IncidentEpisodeOwnerTeamService";
 import IncidentEpisodeOwnerUserService from "Common/Server/Services/IncidentEpisodeOwnerUserService";
@@ -1703,6 +1707,7 @@ const EVERY_RESOURCE_SERVICES: Array<unknown> = [
   IncidentEpisodeService,
   IncidentEpisodeStateTimelineService,
   IncidentEpisodeInternalNoteService,
+  IncidentEpisodePublicNoteService,
   IncidentEpisodeMemberService,
   IncidentEpisodeOwnerTeamService,
   IncidentEpisodeOwnerUserService,
@@ -2248,6 +2253,60 @@ function scheduledMaintenanceNote(): PlainRecord {
   });
 }
 
+const incidentEpisodeFeed: () => Array<{
+  moreInformationInMarkdown: string;
+}> = feedOfService(
+  IncidentEpisodeFeedService,
+  "createIncidentEpisodeFeedItem",
+  "incidentEpisodeId",
+);
+
+function incidentEpisodePublicNote(): PlainRecord {
+  return plain({
+    id: EVENT_ID,
+    projectId: PROJECT_ID,
+    incidentEpisodeId: RESOURCE_ID,
+    note: "Payments are back",
+  });
+}
+
+// An episode's owners are told of its public notes too (#12667).
+const INCIDENT_EPISODE_PUBLIC_NOTE_CASE: JobCase = {
+  title: "a public note posted on an incident episode",
+  jobName: "IncidentEpisodeOwner:SendsNotePostedEmail",
+  kind: OwnerNotificationKind.IncidentEpisodePublicNotePosted,
+  resourceId: RESOURCE_ID,
+  eventId: EVENT_ID,
+  occurrence: 1,
+  namesWhomItReached: true,
+  feedItems: incidentEpisodeFeed,
+  feedService: IncidentEpisodeFeedService.createIncidentEpisodeFeedItem,
+  arrange: (): void => {
+    arrangeRecord(IncidentEpisodeService, incidentEpisode);
+    // The page's episodes, read with it.
+    asMock(IncidentEpisodeService.findBy).mockImplementation(
+      readWhileThere(incidentEpisode),
+    );
+    // Read a page at a time, and taken by one compare-and-set (#8862).
+    asMock(IncidentEpisodePublicNoteService.findBy).mockImplementation(
+      dueWhileNotTaken(incidentEpisodePublicNote),
+    );
+    // Read again only while it is published, as the job asks.
+    asMock(IncidentEpisodePublicNoteService.findOneBy).mockImplementation(
+      async (data: { query: JSONObject }) => {
+        return world.exists &&
+          world.isPublished &&
+          data.query["isPublished"] === true
+          ? incidentEpisodePublicNote()
+          : null;
+      },
+    );
+    asMock(
+      IncidentEpisodePublicNoteService.compareAndSetColumnsByIdWithoutHooks,
+    ).mockImplementation(compareAndSetTake);
+  },
+};
+
 const EVERY_RESOURCE_CASES: Array<JobCase> = [
   ...episodeCases({
     noun: "incident",
@@ -2272,6 +2331,7 @@ const EVERY_RESOURCE_CASES: Array<JobCase> = [
     memberAddedJob: "IncidentEpisodeOwner:SendIncidentAddedEmail",
     memberMark: "isOwnerNotifiedOfIncidentAdded",
   }),
+  INCIDENT_EPISODE_PUBLIC_NOTE_CASE,
   ...episodeCases({
     noun: "alert",
     jobPrefix: "AlertEpisodeOwner",
@@ -3846,15 +3906,23 @@ describe.each([...CASES, ...EVERY_RESOURCE_CASES])(
     if (
       jobCase.kind === OwnerNotificationKind.IncidentPublicNotePosted ||
       jobCase.kind ===
-        OwnerNotificationKind.ScheduledMaintenancePublicNotePosted
+        OwnerNotificationKind.ScheduledMaintenancePublicNotePosted ||
+      jobCase.kind === OwnerNotificationKind.IncidentEpisodePublicNotePosted
     ) {
       test("a public note is taken only while it is published: the take matches it, as the read does (#8862)", async () => {
         await runJob();
 
-        const service: unknown =
-          jobCase.kind === OwnerNotificationKind.IncidentPublicNotePosted
-            ? IncidentPublicNoteService
-            : ScheduledMaintenancePublicNoteService;
+        const publicNoteServices: Partial<
+          Record<OwnerNotificationKind, unknown>
+        > = {
+          [OwnerNotificationKind.IncidentPublicNotePosted]:
+            IncidentPublicNoteService,
+          [OwnerNotificationKind.ScheduledMaintenancePublicNotePosted]:
+            ScheduledMaintenancePublicNoteService,
+          [OwnerNotificationKind.IncidentEpisodePublicNotePosted]:
+            IncidentEpisodePublicNoteService,
+        };
+        const service: unknown = publicNoteServices[jobCase.kind];
         const takesOf: Array<Array<unknown>> = asMock(
           serviceOf(service)["compareAndSetColumnsByIdWithoutHooks"],
         ).mock.calls;

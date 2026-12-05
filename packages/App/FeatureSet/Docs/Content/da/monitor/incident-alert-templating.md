@@ -23,7 +23,7 @@ flowchart TB
     body --> record
 ```
 
-- **Titlen er ren tekst.** Uanset hvor den vises, læses den præcis, som skabelonen gengav den.
+- **Titlen er ren tekst.** Uanset hvor den vises, læses den præcis, som skabelonen gengav den. En titel på over 500 tegn afkortes til 500 og ender på `...`.
 - **Beskrivelsen og afhjælpningsnoterne er Markdown.** Den Markdown, du skriver, gengives, og hver værdi, som det overvågede system sendte, indsættes som tekst, så intet i den kan tilføje et link, et billede eller en omtale. Se [Værdier i beskrivelser og afhjælpningsnoter](#værdier-i-beskrivelser-og-afhjælpningsnoter).
 - **En grupperet monitor udfylder hver hændelse for sin egen serie.** En monitor, der åbner én hændelse pr. vært, pod eller enhed, udfylder hver skabelon med den series værdier, og føjer seriens navn til titlen, når din skabelon ikke allerede nævner det.
 
@@ -465,9 +465,29 @@ Metrics-, Kubernetes-, Docker-, Host-, Podman-, Docker Swarm-, Proxmox-, OpenSta
 
 Grupperede har de også værdien af hver attribut i **Gruppér efter** samt `seriesLabels`: se [Værdier fra en grupperet monitor](#værdier-fra-en-grupperet-monitor). IoT-enhed-monitorens skabeloner grupperer efter enhed, så en monitor, der er lavet ud fra en af dem, har også `{{device.id}}`.
 
+### Undtagelse-monitorer
+
+En hændelse eller advarsel fra en [undtagelse-monitor](/docs/monitor/exceptions-monitor) kan nævne de undtagelser, den handler om. `exceptions` oplister højst 5 af dem, dem med flest forekomster i monitorens vindue først. Når det kriterium, der åbnede hændelsen eller advarslen, tjekker for nye eller genopståede undtagelser, er det dem, der oplistes; ellers de undtagelser, monitoren talte. Læs én efter dens position, som i `{{exceptions[0].message}}`, eller hver enkelt med `{{#each exceptions}}`.
+
+| Variabel | Hvad den indeholder | Type |
+| --- | --- | --- |
+| `exceptionCount` | Hvor mange undtagelser monitoren talte i sit vindue. | `number` |
+| `exceptions` | De undtagelser, hændelsen eller advarslen handler om, højst 5, dem med flest forekomster først. | `Array<Object>` |
+| `exceptions[].type` | Undtagelsens type, som `TypeError`. | `string` |
+| `exceptions[].message` | Undtagelsens meddelelse, op til 1.000 tegn. | `string` |
+| `exceptions[].stackTrace` | Undtagelsens stack trace, op til 2.000 tegn: dens første og sidste linjer, når den er længere. | `string` |
+| `exceptions[].serviceName` | Den tjeneste, der rapporterede undtagelsen. | `string` |
+| `exceptions[].environment` | Miljøet for dens seneste forekomst i vinduet, som `production`, når et blev rapporteret. | `string` |
+| `exceptions[].occurrenceCount` | Hvor mange gange undtagelsen opstod i vinduet. | `number` |
+| `exceptions[].url` | Linket til undtagelsens side i OneUptime. | `string` |
+
+I en titel afkortes hver af dem til én linje på højst 150 tegn, undtagen `url`. Beskrivelser og afhjælpningsnoter får hele værdien: sæt en stack trace i en kodeblok der, med en linje med tre backticks over `{{exceptions[0].stackTrace}}` og en under den, så dens linjer forbliver, som de er.
+
+Undtagelserne læses, når hændelsen eller advarslen oprettes, og kun når dens titel, beskrivelse eller afhjælpningsnoter bruger `exceptions`. Meddelelser og stack traces er, som de er gemt, efter dine [scrub-regler](/docs/telemetry/drop-filters-and-scrub-rules). Når der ingen undtagelse er at opliste, skriver en løkke over `exceptions` intet, og en pladsholder som `{{exceptions[0].message}}` bliver stående, som den er skrevet.
+
 ### Andre monitortyper
 
-Logs-, Traces-, Exceptions-, Sikkerhedshændelser-, AI / LLM- og SQL-forespørgsel-monitorer har ingen variabler for sig selv. Brug [variablerne, som alle monitorer har](#variabler-som-alle-monitorer-har), og på en grupperet Logs-monitor [gruppeværdierne](#værdier-fra-en-grupperet-monitor).
+Logs-, Traces-, Sikkerhedshændelser-, AI / LLM- og SQL-forespørgsel-monitorer har ingen variabler for sig selv. Brug [variablerne, som alle monitorer har](#variabler-som-alle-monitorer-har), og på en grupperet Logs-monitor [gruppeværdierne](#værdier-fra-en-grupperet-monitor).
 
 ## Eksempler
 
@@ -549,6 +569,19 @@ SNMP walk: {{responseTimeInMs}} ms
 
 {{#each downInterfaces}}
 - {{name}} ({{alias}}) is down
+{{/each}}
+```
+
+### Undtagelser i en tjeneste
+
+```text title="Title"
+{{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
+```
+
+```text title="Description"
+{{exceptionCount}} exceptions in the window. The most frequent:
+{{#each exceptions}}
+- {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
 {{/each}}
 ```
 

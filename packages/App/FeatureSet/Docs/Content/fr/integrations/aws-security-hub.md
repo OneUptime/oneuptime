@@ -5,7 +5,7 @@ Importez les constats d'[AWS Security Hub](https://aws.amazon.com/security-hub/)
 :::cards
 - [Configurer la connexion](#configurer-la-connexion): Une politique IAM, une clé d'accès et le formulaire de la connexion.
 - [Ce qui est importé](#ce-qui-est-importé): Comment chaque constat devient un événement de sécurité.
-- [Fonctionnement des interrogations](#fonctionnement-des-interrogations): La fenêtre que lit chaque interrogation, et pourquoi elle chevauche la précédente de 30 minutes.
+- [Fonctionnement des interrogations](#fonctionnement-des-interrogations): La fenêtre que lit chaque interrogation, et pourquoi elle chevauche la précédente de 10 minutes.
 - [Dépannage](#dépannage): Ce que signifie chaque erreur, et ce qu'il faut changer.
 :::
 
@@ -113,7 +113,7 @@ POST https://securityhub.{region}.amazonaws.com/findings
 
 - **L'heure de création est le curseur.** Les constats sont listés par `CreatedAt`, jamais par `FirstObservedAt`. GuardDuty crée un constat une fois qu'il a vu assez d'activité, et une vérification de contrôle quand Security Hub vérifie la ressource pour la première fois, des heures ou des jours après le début de l'activité. Un curseur sur l'heure d'observation les sauterait.
 - **La première interrogation remonte 24 heures en arrière**, si bien qu'une nouvelle connexion montre tout de suite ses constats récents.
-- **Chaque interrogation suivante commence 30 minutes avant le curseur enregistré.** `CreatedAt` est fixé par le service qui a trouvé le problème, et le constat atteint Security Hub plus tard : GuardDuty envoie les nouveaux constats en moins de cinq minutes, et une livraison échouée via EventBridge est réessayée pendant 24 heures au plus. Le chevauchement lit ces constats à l'interrogation suivante. Un constat qui arrive plus de 30 minutes après son `CreatedAt` peut passer derrière le curseur : importez sa plage de temps pour le récupérer.
+- **Chaque interrogation suivante commence 10 minutes avant le curseur enregistré.** `CreatedAt` est fixé par le service qui a trouvé le problème, et le constat atteint Security Hub plus tard : GuardDuty envoie les nouveaux constats en moins de cinq minutes, et une livraison échouée via EventBridge est réessayée pendant 24 heures au plus. Le chevauchement lit ces constats à l'interrogation suivante. Une fois par heure, une interrogation relit aussi les 3 heures précédant le curseur, et sa vérification **Read late records** indique ce qu'elle a trouvé, si bien qu'un constat qui atteint Security Hub jusqu'à 2 heures en retard est lu en une heure environ. Un constat qui arrive plus de 2 heures après son `CreatedAt` peut passer derrière le curseur : importez sa plage de temps pour le récupérer.
 - **Une interrogation lit au plus 24 heures au-delà du curseur.** Une connexion dont le curseur a pris du retard le rattrape en une suite de fenêtres de 24 heures, et sa **Santé** indique **Rattrapage en cours**.
 - **Les doublons sont écartés par l'`Id` du constat** au sein du projet, si bien que le chevauchement, une fenêtre relue et un import ne stockent jamais un constat deux fois.
 
@@ -125,9 +125,9 @@ Une interrogation envoie au plus 20 requêtes de 100 constats : 2 000 constats. 
 Stopped after 20 findings requests (the per-run request limit) before the window was fully read. The last finding read was created at 2026-09-14T08:12:44.000Z.
 ```
 
-Les constats sont lus les plus anciens d'abord, OneUptime déplace donc le curseur à l'heure de création du dernier constat lu, et l'interrogation suivante commence là, sans le chevauchement de 30 minutes, avec la même longueur de fenêtre. Un compte chargé rattrape environ 2 000 constats par interrogation, au lieu de relire les mêmes. Le chevauchement revient une fois que le curseur a avancé de 30 minutes au-delà de ce point.
+Les constats sont lus les plus anciens d'abord, OneUptime déplace donc le curseur à l'heure de création du dernier constat lu, et l'interrogation suivante commence là, sans le chevauchement de 10 minutes, avec la même longueur de fenêtre. Un compte chargé rattrape environ 2 000 constats par interrogation, au lieu de relire les mêmes. Le chevauchement revient une fois que le curseur a avancé de 10 minutes au-delà de ce point.
 
-Quand une exécution ne parvient pas du tout à dépasser le curseur enregistré, par exemple parce que les 30 minutes de chevauchement contiennent à elles seules plus de 2 000 constats, OneUptime raccourcit plutôt la fenêtre :
+Quand une exécution ne parvient pas du tout à dépasser le curseur enregistré, par exemple parce que les 10 minutes de chevauchement contiennent à elles seules plus de 2 000 constats, OneUptime raccourcit plutôt la fenêtre :
 
 1. **Réduire.** L'interrogation suivante lit une fenêtre deux fois plus courte, depuis le même point de départ, et continue de la diviser par deux jusqu'à ce qu'une fenêtre soit lue entièrement, jusqu'à une minute. L'avertissement de l'exécution le dit : `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Revenir à la taille normale.** Une fois une fenêtre lue entièrement, la suivante est de nouveau deux fois plus longue, jusqu'à 24 heures.
@@ -201,7 +201,7 @@ Lisez **Findings available to import** dans le rapport du test. `0` sur les 7 de
 :::
 
 :::details Un constat de la console Security Hub n'est jamais arrivé
-Comparez son `CreatedAt` avec son `ProcessedAt`, quand Security Hub l'a reçu. Un constat arrivé plus de 30 minutes après son `CreatedAt` peut passer derrière le curseur : importez son `CreatedAt` avec **Importer cette plage de temps**.
+Comparez son `CreatedAt` avec son `ProcessedAt`, quand Security Hub l'a reçu. Un constat arrivé plus de 2 heures après son `CreatedAt` peut passer derrière le curseur : importez son `CreatedAt` avec **Importer cette plage de temps**.
 :::
 
 ## Ce que vous obtenez

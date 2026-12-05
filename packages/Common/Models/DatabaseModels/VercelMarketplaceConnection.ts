@@ -56,7 +56,6 @@ export default class VercelMarketplaceConnection extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ObjectID,

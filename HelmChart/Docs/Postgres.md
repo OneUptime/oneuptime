@@ -165,52 +165,67 @@ echo $(kubectl get secret --namespace "default" oneuptime-postgresql-cnpg-superu
 > first. If you already run CloudNativePG cluster-wide, do not use the bundled
 > mode.
 
-#### First install with the operator enabled (CRDs must exist first)
+#### First install with the operator enabled: one pass
 
-The CloudNativePG CRDs ship as **templates** in the bundled subchart, not in a
-`crds/` directory. Helm renders and validates _every_ manifest against the API
-server **before** applying anything, so on a cluster that does not yet have the
-CRDs the very first `helm install`/`helm upgrade` with
-`postgresOperator.cnpg.enabled: true` aborts with:
-
-```
-Error: ... resource mapping not found for name: "<release>-postgresql-cnpg" ...
-no matches for kind "Cluster" in version "postgresql.cnpg.io/v1"
-ensure CRDs are installed first
-```
-
-Nothing is applied (not even the CRDs), so re-running Helm alone does **not**
-help. `--disable-openapi-validation` does not fix it either (the failure is a
-resource-mapping check, not schema validation). Install the CRDs **once** before
-the first Helm run, then proceed normally. They are cluster-scoped, so this is a
-one-time step per cluster:
+Turn the operator on and install once:
 
 ```bash
-# 1) Render the chart and apply ONLY the CloudNativePG CRDs first.
-helm template oneuptime ./HelmChart/Public/oneuptime \
-  -f ./HelmChart/Public/oneuptime/values.yaml \
-  -f ./HelmChart/Values/<your>.values.yaml \
+helm upgrade --install oneuptime oneuptime/oneuptime -f values.yaml \
+  --set postgresql.enabled=false \
+  --set postgresOperator.cnpg.enabled=true
+```
+
+How, since it used to take a step by hand first: the CloudNativePG CRDs ship as
+**templates** in the bundled subchart, not in a `crds/` directory, and Helm maps
+every object of a release against the API server **before** it applies any. So
+on a cluster without CloudNativePG, the chart's own `Cluster` cannot be mapped in
+the install that brings its CRD, and that install used to abort with
+`no matches for kind "Cluster" in version "postgresql.cnpg.io/v1"`. Now, in
+exactly that install, the chart renders the `Cluster` (and its `ScheduledBackup`)
+into a **post-install hook** instead of the release: a Job that applies them as
+soon as the operator serves them and its admission webhook answers, which Helm
+waits for and then deletes (`templates/postgresql-cnpg-cluster.yaml`). They carry
+Helm's ownership label and annotations, so the next `helm upgrade` takes them
+into the release like any other object.
+
+What decides it, all three at once:
+
+- `postgresOperator.cnpg.enabled: true`, which installs the bundled operator;
+- the API server does not serve `postgresql.cnpg.io/v1` yet;
+- Helm renders against the cluster (it can read `kube-system`). Under
+  `helm template` (Argo CD, Flux's templating, a pipe into kubectl) nothing
+  changes: the `Cluster` stays in the manifest, and those tools apply CRDs
+  first themselves.
+
+Helm waits for the Job for as long as `--timeout` allows, five minutes by
+default. On a new cluster the Job waits for the operator's pod and for its own
+image, which kubelet pulls after every other image of the install, so on a slow
+network give the first install more time (`--timeout 15m`), above all with
+`--atomic`. Without `--atomic`, a first install that timed out is finished by
+running the same command again: the CRDs are served by then, so the `Cluster`
+goes straight into the release.
+
+The previous way still works: apply the CRDs yourself first, and the install
+renders the `Cluster` in the release.
+
+```bash
+helm template oneuptime oneuptime/oneuptime --set postgresOperator.cnpg.enabled=true \
 | python3 -c 'import sys,re; d=sys.stdin.read().split("\n---\n"); print("\n---\n".join(x for x in d if re.search(r"^kind: CustomResourceDefinition$",x,re.M) and "cnpg.io" in x))' \
 | kubectl apply --server-side -f -
 
-# 2) Hand the CRDs to Helm so the upgrade can adopt them (crds.create stays true).
+# Hand the CRDs to Helm so the install can adopt them (crds.create stays true).
 for c in $(kubectl get crd -o name | grep '\.postgresql\.cnpg\.io' | sed 's#.*/##'); do
   kubectl label  crd "$c" app.kubernetes.io/managed-by=Helm --overwrite
   kubectl annotate crd "$c" \
     meta.helm.sh/release-name=oneuptime \
     meta.helm.sh/release-namespace=default --overwrite
 done
-
-# 3) Now the normal install/upgrade (e.g. npm run deploy-test) succeeds.
-helm upgrade --install oneuptime ./HelmChart/Public/oneuptime \
-  -f ./HelmChart/Public/oneuptime/values.yaml -f ./HelmChart/Values/<your>.values.yaml
 ```
 
-Step 2 is only needed if you keep the default `cloudnative-pg.crds.create: true`
-(Helm then manages CRD upgrades for you). Alternatively, set
-`cloudnative-pg.crds.create: false` so Helm never templates or owns the CRDs —
-then skip step 2, but you must apply CRD upgrades out of band yourself. Once the
-CRDs exist, all subsequent upgrades work in a single pass.
+The labelling step is only needed if you keep the default
+`cloudnative-pg.crds.create: true` (Helm then manages CRD upgrades for you).
+With `cloudnative-pg.crds.create: false`, Helm never templates or owns the
+CRDs, and you apply CRD upgrades out of band yourself.
 
 ### Replication, failover, and scaling (CloudNativePG)
 
@@ -379,8 +394,15 @@ from. What probes report back - results, collections, captures - is never
 held to the bound. A pending count the server cannot make in time is
 the last count made for that probe in the last 15 minutes, never 0, so KEDA
 does not scale probes down for a busy server. A queue job past its bound waits
-without a connection, and fails after `DATABASE_CONNECTION_TIMEOUT_MS` as a
-checkout from a full pool does, to be retried.
+without a connection, in arrival order, and fails after
+`DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS` (30 seconds by default; set it
+through `extraEnv`) as a checkout from a full pool does. That is longer than
+a request waits for a connection (`DATABASE_CONNECTION_TIMEOUT_MS`, 5
+seconds): a pod runs far more jobs at once than it has connections for them,
+365 job slots for 28 connections by default, and a slow database makes them
+wait their turn rather than fail. Held to 5 seconds, 17% of a burst of 1,000
+jobs failed while queries took half a second, and 59% while they took a
+second.
 
 How full the probe scheduling lanes are, on every `app` pod together - the
 requests waiting for a slot, how long they waited, how many were answered
@@ -390,7 +412,8 @@ many monitors" in
 [the production checklist](../Public/oneuptime/docs/production-checklist.md#running-many-monitors).
 
 Worker pods (`worker.enabled: true`) set `RECEIVES_INGRESS_TRAFFIC=false`:
-they serve no requests and no probes, so their jobs keep the whole pool. That
+they serve no requests and no probes, so their jobs keep the whole pool, and
+wait as long for it. That
 split is the answer for a large install; the shares are what keep a single
 `app` deployment usable when its database is slow.
 
@@ -568,9 +591,12 @@ Notes on the migration Job:
   `helm template` the Job and `kubectl apply` it, or a CI stage) and keep the
   app deploy itself migration-free.
 - Set `migrate.enabled: false` to restore the legacy "every pod migrates on
-  boot" model. Nothing serializes those runners any more, so every replica that
-  boots at the same time runs the migration loop at the same time. This is the
-  same path docker-compose uses.
+  boot" model, the same path docker-compose uses. Replicas that boot together
+  take turns: the schema step, the startup migrations and the data migrations
+  each hold a Postgres advisory lock (`Postgres/SchemaMigrationRunner.ts`,
+  `Workers/Utils/StartupMigration.ts`, `Workers/Utils/DataMigration.ts`). What
+  the Job adds is one runner per release, with its DDL off the pooled runtime
+  connections.
 - Through the pooler the server-side `statement_timeout` GUC is dropped (as in
   session mode); the app's client-side `query_timeout` still applies, and the
   app cancels a statement it stops waiting for - but a cancel cannot reach a

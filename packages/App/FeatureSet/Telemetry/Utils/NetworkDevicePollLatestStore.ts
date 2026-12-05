@@ -1,4 +1,5 @@
-import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
+import { ClientType } from "Common/Server/Infrastructure/Redis";
+import JobDataRedis from "Common/Server/Infrastructure/JobDataRedis";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
 import { ProbeIngestJobData } from "../Services/Queue/TelemetryQueueService";
@@ -58,6 +59,10 @@ import { ProbeIngestJobData } from "../Services/Queue/TelemetryQueueService";
  * reporting probe polls the device (the worker does), so a probe reporting a
  * device it does not poll must not be able to replace the polls of the
  * probe that does.
+ *
+ * The slot lives with its device's job: on the queue Valkey when that is
+ * separate (JobDataRedis). The queue hand-over (QueueHandover) moves what
+ * was kept on the cache Valkey before the split.
  */
 
 export interface LatestNetworkDevicePoll {
@@ -96,6 +101,9 @@ const CLEAR_IF_UNCHANGED_SCRIPT: string =
 
 export default class NetworkDevicePollLatestStore {
   public static readonly TTL_SECONDS: number = TTL_SECONDS;
+
+  // What the queue hand-over (QueueHandover) moves to the queue Valkey.
+  public static readonly KEY_PREFIXES: ReadonlyArray<string> = [KEY_PREFIX];
 
   public static getKey(probeId: string, networkDeviceId: string): string {
     return `${KEY_PREFIX}${probeId}:${networkDeviceId}`;
@@ -249,9 +257,9 @@ export default class NetworkDevicePollLatestStore {
   }
 
   private static getConnectedClient(): ClientType {
-    const client: ClientType | null = Redis.getClient();
+    const client: ClientType | null = JobDataRedis.getClient();
 
-    if (!client || !Redis.isConnected()) {
+    if (!client || !JobDataRedis.isConnected()) {
       throw new Error(
         "Redis is not connected, so the newest network device poll cannot be stored or read.",
       );

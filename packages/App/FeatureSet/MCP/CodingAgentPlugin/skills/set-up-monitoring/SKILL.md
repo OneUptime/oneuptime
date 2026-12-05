@@ -201,7 +201,7 @@ Someone who is not in the project yet is invited first, with `invite_people`: On
 }
 ```
 
-How pages reach the person themselves is their How to Reach Me: `set_how_to_reach_me` sets it from what they said, such as "text me, then call me after five minutes". It replaces how pages reach them now, and reaches only the methods they have verified.
+How pages reach the person themselves is their How to Reach Me: `set_how_to_reach_me` sets it from what they said, such as "text me, then call me after five minutes". It replaces how pages reach them now. It reaches the methods they have verified and, only on a self-hosted server set to page them before they are verified, an SMS or call number an admin added for them: the result names any way that goes to such a number, so never say every step goes to a verified one.
 
 ```json set_how_to_reach_me
 {

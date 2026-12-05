@@ -7,6 +7,7 @@ import { FindOperator } from "typeorm";
 import DatabaseBaseModel, {
   DatabaseBaseModelType,
 } from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import Alert from "../../../Models/DatabaseModels/Alert";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import Label from "../../../Models/DatabaseModels/Label";
 import Models from "../../../Models/DatabaseModels/Index";
@@ -28,6 +29,8 @@ import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import UserType from "../../../Types/UserType";
 import { ALWAYS_READABLE_COLUMNS } from "../../../Utils/Schema/BaseSchema";
+import { getCountByGroupColumns } from "../../../Utils/DeveloperDocs/CountByGroupFacts";
+import Monitor from "../../../Models/DatabaseModels/Monitor";
 import { ModelSchema } from "../../../Utils/Schema/ModelSchema";
 import { ZodSchema } from "../../../Utils/Schema/Zod";
 import "../../Server/TestingUtils/Init";
@@ -52,8 +55,13 @@ const SCHEMA_KINDS: Array<string> = [
   "QuerySchema",
   "SortSchema",
   "SelectSchema",
-  "GroupBySchema",
 ];
+
+/*
+ * What a grouped count groups by (#12670): a list of names, not an object
+ * of fields, and only for a model the spec documents a grouped count of.
+ */
+const GROUP_BY_SCHEMA: string = "GroupBySchema";
 
 // The names OpenAPIUtil registers for a model (registerModelSchemas).
 const MODEL_SCHEMA_SUFFIXES: Array<string> = [
@@ -63,6 +71,7 @@ const MODEL_SCHEMA_SUFFIXES: Array<string> = [
   "UpdateSchema",
   "DeleteSchema",
   ...SCHEMA_KINDS,
+  GROUP_BY_SCHEMA,
 ];
 
 const A_UUID: string = "5f0e8e3a-1f24-4a2f-9e4c-2b1d3c4e5f60";
@@ -474,10 +483,13 @@ beforeAll(() => {
       `${table}SelectSchema`,
       ModelSchema.getSelectModelSchema({ modelType }),
     );
-    registry.register(
-      `${table}GroupBySchema`,
-      ModelSchema.getGroupByModelSchema({ modelType }),
-    );
+
+    const groupBy: ReturnType<typeof ModelSchema.getGroupByModelSchema> =
+      ModelSchema.getGroupByModelSchema({ modelType });
+
+    if (groupBy) {
+      registry.register(`${table}${GROUP_BY_SCHEMA}`, groupBy);
+    }
   }
 
   SCHEMAS = (new OpenApiGeneratorV3(registry.definitions).generateComponents()
@@ -614,8 +626,8 @@ describe("every documented model's query, sort and select", () => {
    * owners, as the API reference describes, so it does not refuse other
    * keys; the API refuses a column a model does not have.
    */
-  test("allows no other field in a sort, select or group by, and leaves a query open to relations and owners", () => {
-    for (const kind of ["SortSchema", "SelectSchema", "GroupBySchema"]) {
+  test("allows no other field in a sort or a select, and leaves a query open to relations and owners", () => {
+    for (const kind of ["SortSchema", "SelectSchema"]) {
       expect(schemaOf(Incident, kind)["additionalProperties"]).toBe(false);
     }
 
@@ -858,16 +870,54 @@ describe("a select field", () => {
 });
 
 describe("a group by", () => {
-  test("names no field of a database model: findBy refuses any groupBy", () => {
-    for (const modelType of DOCUMENTED_MODELS) {
-      const groupBy: JSONObject = schemaOf(modelType, "GroupBySchema");
+  /*
+   * A list takes no groupBy (findBy refuses one); a grouped count does
+   * (#12670): one to three of the fields the model groups by, each once.
+   */
+  test("is a grouped count's: one to three of the fields the model groups by, each once", () => {
+    let documented: number = 0;
 
-      expect([tableOf(modelType), propertiesOf(groupBy)]).toEqual([
+    for (const modelType of DOCUMENTED_MODELS) {
+      const columns: Array<string> = getCountByGroupColumns(new modelType());
+      const groupBy: JSONObject | undefined = schemaOf(
+        modelType,
+        GROUP_BY_SCHEMA,
+      );
+
+      if (columns.length === 0) {
+        expect([tableOf(modelType), groupBy]).toEqual([
+          tableOf(modelType),
+          undefined,
+        ]);
+        continue;
+      }
+
+      documented++;
+      expect([tableOf(modelType), groupBy]).toEqual([
         tableOf(modelType),
-        {},
+        {
+          type: "array",
+          items: { type: "string", enum: columns },
+          minItems: 1,
+          maxItems: 3,
+          uniqueItems: true,
+        },
       ]);
-      expect(groupBy["additionalProperties"]).toBe(false);
     }
+
+    expect(documented).toBeGreaterThan(400);
+    expect(
+      (schemaOf(Monitor, GROUP_BY_SCHEMA)["items"] as JSONObject)["enum"],
+    ).toEqual(
+      expect.arrayContaining([
+        "currentMonitorStatusId",
+        "disableActiveMonitoring",
+      ]),
+    );
+    // Alerts are kept from some readers by their service's own reads.
+    expect(schemaOf(Alert, GROUP_BY_SCHEMA)).toBeUndefined();
+    // Incidents too, and their service narrows a grouped count (#12442).
+    expect(schemaOf(Incident, GROUP_BY_SCHEMA)).toBeDefined();
   });
 });
 
@@ -880,7 +930,6 @@ describe("each schema's example", () => {
         ["QuerySchema", ModelSchema.getQueryModelSchema({ modelType })],
         ["SortSchema", ModelSchema.getSortModelSchema({ modelType })],
         ["SelectSchema", ModelSchema.getSelectModelSchema({ modelType })],
-        ["GroupBySchema", ModelSchema.getGroupByModelSchema({ modelType })],
       ];
 
       for (const [kind, schema] of schemas) {
@@ -954,9 +1003,11 @@ describe("the schemas the spec publishes once", () => {
       (name: string): boolean => {
         return !DOCUMENTED_MODELS.some(
           (modelType: DatabaseBaseModelType): boolean => {
-            return SCHEMA_KINDS.some((kind: string): boolean => {
-              return name === `${tableOf(modelType)}${kind}`;
-            });
+            return [...SCHEMA_KINDS, GROUP_BY_SCHEMA].some(
+              (kind: string): boolean => {
+                return name === `${tableOf(modelType)}${kind}`;
+              },
+            );
           },
         );
       },

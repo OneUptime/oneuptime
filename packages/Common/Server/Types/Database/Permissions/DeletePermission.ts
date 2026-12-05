@@ -1,4 +1,5 @@
 import DatabaseRequestType from "../../BaseDatabase/DatabaseRequestType";
+import OwnedByFilter from "../OwnedByFilter";
 import Query from "../Query";
 import AccessControlUtil from "./AccessControlPermission";
 import BasePermission from "./BasePermission";
@@ -7,10 +8,8 @@ import TablePermission from "./TablePermission";
 import TenantPermission from "./TenantPermission";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 
 export default class DeletePermission {
-  @CaptureSpan()
   public static async checkDeletePermissionByModel<
     TBaseModel extends BaseModel,
   >(data: {
@@ -26,13 +25,15 @@ export default class DeletePermission {
     });
   }
 
-  @CaptureSpan()
   public static async checkDeletePermission<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,
     props: DatabaseCommonInteractionProps,
   ): Promise<Query<TBaseModel>> {
     query = { ...query };
+
+    // Me and My teams name this caller, as a read's do (BasePermission).
+    query = OwnedByFilter.readForCaller(query, props);
 
     if (props.isRoot || props.isMasterAdmin) {
       query = await PermissionUtil.addTenantScopeToQueryAsRoot(

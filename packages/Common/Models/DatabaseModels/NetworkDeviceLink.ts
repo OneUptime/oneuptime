@@ -70,6 +70,15 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @Entity({
   name: "NetworkDeviceLink",
 })
+/*
+ * Deleting a monitor clears it from the links whose status it shows on the
+ * topology map (ON DELETE SET NULL), and monitors are deleted often.
+ * Without an index the database reads the whole table to find them, inside
+ * the delete (#12206). Partial, so a link with no monitor costs no entry.
+ */
+@Index(["monitorId"], {
+  where: '"monitorId" IS NOT NULL',
+})
 export default class NetworkDeviceLink extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -134,7 +143,6 @@ export default class NetworkDeviceLink extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -708,8 +716,7 @@ export default class NetworkDeviceLink extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

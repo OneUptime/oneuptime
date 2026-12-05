@@ -144,6 +144,8 @@ tests:
     set:
       autoscaling.enabled: true
       app.autoscaling.targetCPUUtilizationPercentage: 90
+      app.resources:
+        requests: {}
     asserts:
       - template: templates/NOTES.txt
         notMatchRegexRaw:

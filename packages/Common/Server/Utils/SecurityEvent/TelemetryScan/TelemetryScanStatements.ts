@@ -21,6 +21,11 @@ import {
 import { getClickhouseDatabaseName } from "../../AnalyticsDatabase/ClusterConfig";
 import { getQuerySettings } from "../../AnalyticsDatabase/QuerySettingsHelper";
 import { SQL, Statement, keptOutList } from "../../AnalyticsDatabase/Statement";
+import {
+  ArrivalPlace,
+  appendAfterArrivalPlace,
+  appendArrivalOrder,
+} from "../ArrivalPaging";
 
 /*
  * THE READS OF "YOUR ONEUPTIME DATA", as statements.
@@ -49,8 +54,67 @@ export interface TelemetryScanWindow {
   happenedAfter: Date;
 }
 
+/*
+ * One page of a paged read: its rows after `after`, the last row of the
+ * page before, in the read's order (#12358) - never at an offset into the
+ * window, which made ClickHouse read and sort the window up to it again.
+ * `offset` only goes on from where a scan from before then stopped, which
+ * kept a count of rows and not the last of them.
+ */
+export interface TelemetryScanPage {
+  limit: number;
+  after?: ArrivalPlace | null | undefined;
+  offset?: number | undefined;
+}
+
+// The columns after createdAt the trace read reads a window in: a span's ids.
+export const TRACE_SCAN_ORDER_COLUMNS: ReadonlyArray<string> = [
+  "traceId",
+  "spanId",
+];
+
+// The columns after createdAt the audit read reads a window in: a record's id.
+export const AUDIT_SCAN_ORDER_COLUMNS: ReadonlyArray<string> = ["_id"];
+
 function tableOf(tableName: AnalyticsTableName): string {
   return `${getClickhouseDatabaseName()}.${tableName}`;
+}
+
+// " AND" the rows after the page before's last, when the page has one.
+function pageAfter(
+  statement: Statement,
+  page: TelemetryScanPage,
+  columns: ReadonlyArray<string>,
+): void {
+  if (page.after) {
+    appendAfterArrivalPlace(statement, { columns, after: page.after });
+  }
+}
+
+// The page's order and size, and an offset only where a scan from before #12358 left one.
+function pageOrderAndLimit(
+  statement: Statement,
+  page: TelemetryScanPage,
+  columns: ReadonlyArray<string>,
+): void {
+  appendArrivalOrder(statement, columns);
+  statement.append(
+    SQL` LIMIT ${{
+      type: TableColumnType.Number,
+      value: Math.max(1, Math.trunc(page.limit)),
+    }}`,
+  );
+
+  const offset: number = Math.max(0, Math.trunc(page.offset || 0));
+
+  if (offset > 0) {
+    statement.append(
+      SQL` OFFSET ${{
+        type: TableColumnType.Number,
+        value: offset,
+      }}`,
+    );
+  }
 }
 
 function settings(): string {
@@ -184,13 +248,17 @@ export function appendTraceScanCandidateCondition(statement: Statement): void {
 
 /*
  * A page of the spans that arrived in a window and may hold an attack
- * (appendTraceScanCandidateCondition). Read in a fixed order, so the same
- * window pages the same way again.
+ * (appendTraceScanCandidateCondition). Read in a fixed order - by when
+ * each arrived, then by its ids - so the same window pages the same way
+ * again, and each page starts after the span the page before ended at
+ * (TelemetryScanPage). The bounds on createdAt are what the table's index
+ * of arrival seconds (idx_created_at) reads: the read covers the granules
+ * of the page's own seconds, not the hour before the window.
  */
 export function buildTraceCandidatesStatement(
-  data: TelemetryScanWindow & { limit: number; offset: number },
+  data: TelemetryScanWindow & TelemetryScanPage,
 ): Statement {
-  const statement: Statement = SQL`SELECT traceId, spanId, parentSpanId, sessionId, name, kind, durationUnixNano, startTime, primaryEntityId, primaryEntityType, isLlmSpan, llmUserMessagePreview, llmUserId, llmSystem, llmRequestModel, llmOperation, mapFilter((key, value) -> has(${{
+  const statement: Statement = SQL`SELECT traceId, spanId, parentSpanId, sessionId, name, kind, durationUnixNano, startTime, createdAt, primaryEntityId, primaryEntityType, isLlmSpan, llmUserMessagePreview, llmUserId, llmSystem, llmRequestModel, llmOperation, mapFilter((key, value) -> has(${{
     type: TableColumnType.ArrayText,
     value: [...TRACE_SCAN_ATTRIBUTES_READ],
   }}, key), attributes) AS attributes FROM `;
@@ -208,18 +276,12 @@ export function buildTraceCandidatesStatement(
     }} AND createdAt <= ${{
       type: TableColumnType.Date,
       value: data.arrivedUntil,
-    }} AND retentionDate >= now() AND `,
-  );
-  appendTraceScanCandidateCondition(statement);
-  statement.append(
-    SQL` ORDER BY createdAt ASC, traceId ASC, spanId ASC LIMIT ${{
-      type: TableColumnType.Number,
-      value: Math.max(1, Math.trunc(data.limit)),
-    }} OFFSET ${{
-      type: TableColumnType.Number,
-      value: Math.max(0, Math.trunc(data.offset)),
     }}`,
   );
+  pageAfter(statement, data, TRACE_SCAN_ORDER_COLUMNS);
+  statement.append(" AND retentionDate >= now() AND ");
+  appendTraceScanCandidateCondition(statement);
+  pageOrderAndLimit(statement, data, TRACE_SCAN_ORDER_COLUMNS);
   statement.append(settings());
 
   return statement;
@@ -249,24 +311,29 @@ const SERVICE_PORT_CONDITION: string = `dstPort > 0 AND dstPort < ${Math.trunc(
 )}`;
 
 /*
- * The sources a scan or sweep read is held to (#10429): OneUptime's own
- * probes' addresses, read apart from everyone's, so a probe's polls never
- * take the places of another source's sweep in a read's rows, and are held
- * to what the probe is set to do (ProbeOwnTraffic). `only` reads those
- * sources alone; otherwise every source but them. One parameter however
- * many addresses there are.
+ * The sources a window's scan and sweep reads mark as OneUptime's own
+ * probes' (#10429): their addresses, so each row says whether it is from
+ * one of them. A probe's rows are kept apart from everyone's in the same
+ * read (#12245) - its polls never take the places of another source's
+ * sweep in a read's rows - and are held to what the probe is set to do
+ * (ProbeOwnTraffic). One parameter however many addresses there are.
  */
-export interface FlowSourceFilter {
+export interface FlowProbeSources {
   addresses: Array<string>;
-  only: boolean;
 }
 
-function flowSources(statement: Statement, sources?: FlowSourceFilter): void {
+// Whether a row's source is one of the probes' addresses: never, with none.
+function appendIsProbeSource(
+  statement: Statement,
+  sources: FlowProbeSources | undefined,
+): void {
   if (!sources || sources.addresses.length === 0) {
+    statement.append("0");
+
     return;
   }
 
-  statement.append(sources.only ? " AND srcIp IN (" : " AND srcIp NOT IN (");
+  statement.append("srcIp IN (");
   statement.append(
     SQL`${{
       type: TableColumnType.Text,
@@ -275,36 +342,63 @@ function flowSources(statement: Statement, sources?: FlowSourceFilter): void {
   );
 }
 
+// What a pair of a window's flows - a source and a destination - is, as its read names it.
+export enum FlowPairSignal {
+  // At least the threshold of the destination's service ports, from anyone.
+  PortScan = "portScan",
+  // The same, from one of OneUptime's own probes' addresses (#10429).
+  ProbePortScan = "probePortScan",
+  // At least the threshold of bytes, from any source.
+  LargeTransfer = "largeTransfer",
+}
+
 /*
- * One row per source and destination pair that reached at least `minPorts`
- * service ports of the destination in the window.
+ * The window's pairs - a source and a destination - that are a port scan
+ * or a large transfer, summed in one read of the window (#12245), where
+ * each kind was a read of its own: a row for each kind a pair is, its
+ * `signal` saying which, and the `limit` largest of each kind - scans by
+ * service ports, everyone's and the probes' apart, and transfers by bytes.
+ *
+ * A port scan counts the service ports of the destination the source
+ * reached. A pair's flows, bytes and packets, and the port and protocol
+ * that carried the most of its bytes, are of all its traffic.
  */
-export function buildPortScanStatement(
+export function buildFlowPairsStatement(
   data: TelemetryScanWindow & {
     minPorts: number;
+    minBytes: number;
     limit: number;
-    sources?: FlowSourceFilter | undefined;
+    probes?: FlowProbeSources | undefined;
   },
 ): Statement {
-  // The condition is this file's own constant, so it is appended as text.
-  const statement: Statement = SQL`SELECT srcIp, dstIp, `;
+  // The conditions and the kinds are this file's own constants, so they are appended as text.
+  const statement: Statement = SQL`SELECT srcIp, dstIp, signal, ports, samplePorts, flows, bytes, packets, topPort, topProtocol, firstSeen, lastSeen, deviceId FROM (SELECT srcIp, dstIp, `;
+  appendIsProbeSource(statement, data.probes);
   statement.append(
-    `uniqExactIf(dstPort, ${SERVICE_PORT_CONDITION}) AS ports, groupUniqArrayIf(10)(dstPort, ${SERVICE_PORT_CONDITION}) AS samplePorts, `,
+    ` AS isProbe, uniqExactIf(dstPort, ${SERVICE_PORT_CONDITION}) AS ports, groupUniqArrayIf(10)(dstPort, ${SERVICE_PORT_CONDITION}) AS samplePorts, `,
   );
   statement.append(
-    "count() AS flows, sum(octets) AS bytes, sum(packets) AS packets, min(flowStartAt) AS firstSeen, max(flowEndAt) AS lastSeen, any(toString(networkDeviceId)) AS deviceId FROM ",
+    "count() AS flows, sum(octets) AS bytes, sum(packets) AS packets, argMax(dstPort, octets) AS topPort, argMax(protocol, octets) AS topProtocol, min(flowStartAt) AS firstSeen, max(flowEndAt) AS lastSeen, any(toString(networkDeviceId)) AS deviceId, ",
+  );
+  statement.append(
+    SQL`ports >= ${{
+      type: TableColumnType.Number,
+      value: Math.max(1, Math.trunc(data.minPorts)),
+    }} AS isPortScan, bytes >= ${{
+      type: TableColumnType.BigNumber,
+      value: Math.max(1, Math.trunc(data.minBytes)),
+    }} AS isLargeTransfer FROM `,
   );
   statement.append(tableOf(AnalyticsTableName.NetworkFlow));
   flowWhere(statement, data);
-  flowSources(statement, data.sources);
   statement.append(
-    SQL` GROUP BY srcIp, dstIp HAVING ports >= ${{
-      type: TableColumnType.Number,
-      value: Math.max(1, Math.trunc(data.minPorts)),
-    }} ORDER BY ports DESC, srcIp ASC, dstIp ASC LIMIT ${{
+    ` GROUP BY srcIp, dstIp HAVING isPortScan OR isLargeTransfer) ARRAY JOIN arrayConcat(if(isPortScan, [if(isProbe, '${FlowPairSignal.ProbePortScan}', '${FlowPairSignal.PortScan}')], []), if(isLargeTransfer, ['${FlowPairSignal.LargeTransfer}'], [])) AS signal ORDER BY signal ASC, if(signal = '${FlowPairSignal.LargeTransfer}', bytes, ports) DESC, srcIp ASC, dstIp ASC`,
+  );
+  statement.append(
+    SQL` LIMIT ${{
       type: TableColumnType.Number,
       value: Math.max(1, Math.trunc(data.limit)),
-    }}`,
+    }} BY signal`,
   );
   statement.append(settings());
 
@@ -312,122 +406,186 @@ export function buildPortScanStatement(
 }
 
 /*
- * One row per source and service port that reached at least `minHosts`
- * hosts on it in the window - the ports clients reach many hosts on every
- * day left out.
+ * The window's sweeps: a row per source and service port that reached at
+ * least `minHosts` hosts on it - the ports clients reach many hosts on
+ * every day left out - in one read of the window (#12245): the `limit`
+ * widest of everyone's, and of the probes' (`isProbe`), apart.
  */
-export function buildNetworkSweepStatement(
+export function buildNetworkSweepsStatement(
   data: TelemetryScanWindow & {
     minHosts: number;
     limit: number;
-    sources?: FlowSourceFilter | undefined;
+    probes?: FlowProbeSources | undefined;
   },
 ): Statement {
   const ignoredPorts: string = SWEEP_IGNORED_PORTS.map((port: number) => {
     return String(Math.trunc(port));
   }).join(", ");
 
-  const statement: Statement = SQL`SELECT srcIp, dstPort, uniqExact(dstIp) AS hosts, groupUniqArray(10)(dstIp) AS sampleHosts, count() AS flows, sum(octets) AS bytes, sum(packets) AS packets, min(flowStartAt) AS firstSeen, max(flowEndAt) AS lastSeen, any(toString(networkDeviceId)) AS deviceId FROM `;
+  const statement: Statement = SQL`SELECT srcIp, dstPort, `;
+  appendIsProbeSource(statement, data.probes);
+  statement.append(
+    " AS isProbe, uniqExact(dstIp) AS hosts, groupUniqArray(10)(dstIp) AS sampleHosts, count() AS flows, sum(octets) AS bytes, sum(packets) AS packets, min(flowStartAt) AS firstSeen, max(flowEndAt) AS lastSeen, any(toString(networkDeviceId)) AS deviceId FROM ",
+  );
   statement.append(tableOf(AnalyticsTableName.NetworkFlow));
   flowWhere(statement, data);
   statement.append(
     ` AND ${SERVICE_PORT_CONDITION} AND dstPort NOT IN (${ignoredPorts})`,
   );
-  flowSources(statement, data.sources);
   statement.append(
     SQL` GROUP BY srcIp, dstPort HAVING hosts >= ${{
       type: TableColumnType.Number,
       value: Math.max(1, Math.trunc(data.minHosts)),
-    }} ORDER BY hosts DESC, srcIp ASC, dstPort ASC LIMIT ${{
+    }} ORDER BY isProbe ASC, hosts DESC, srcIp ASC, dstPort ASC LIMIT ${{
       type: TableColumnType.Number,
       value: Math.max(1, Math.trunc(data.limit)),
-    }}`,
+    }} BY isProbe`,
   );
   statement.append(settings());
 
   return statement;
 }
 
-/*
- * The hosts one source reached on one port in the window, a row per host
- * and protocol, with the name the collecting probe looked the host up by:
- * what a network sweep from one of OneUptime's own probes is read again
- * for, host by host (ProbeOwnTraffic, #10429). In address order, so a read
- * cut at its limit stops at a whole host but the last.
- */
-export function buildProbeSweepDestinationsStatement(
-  data: TelemetryScanWindow & { srcIp: string; dstPort: number; limit: number },
-): Statement {
-  const statement: Statement = SQL`SELECT dstIp, protocol, any(dstName) AS dstName, count() AS flows FROM `;
-  statement.append(tableOf(AnalyticsTableName.NetworkFlow));
-  flowWhere(statement, data);
-  statement.append(
-    SQL` AND srcIp = ${{
-      type: TableColumnType.Text,
-      value: data.srcIp,
-    }} AND dstPort = ${{
-      type: TableColumnType.Number,
-      value: Math.max(0, Math.trunc(data.dstPort)),
-    }} GROUP BY dstIp, protocol ORDER BY dstIp ASC, protocol ASC LIMIT ${{
-      type: TableColumnType.Number,
-      value: Math.max(1, Math.trunc(data.limit)),
-    }}`,
-  );
-  statement.append(settings());
+// A sweep from one of OneUptime's own probes' addresses: its source, and the port it swept.
+export interface ProbeSweepKey {
+  srcIp: string;
+  dstPort: number;
+}
 
-  return statement;
+// A port scan from one of them: its source, and the host it scanned.
+export interface ProbeScanKey {
+  srcIp: string;
+  dstIp: string;
+}
+
+// How a sweep's rows of destinations name it: its source and port.
+export function getProbeSweepKey(key: ProbeSweepKey): string {
+  return `${key.srcIp} ${Math.trunc(key.dstPort)}`;
+}
+
+// How a port scan's rows of destinations name it: its source and host.
+export function getProbeScanKey(key: ProbeScanKey): string {
+  return `${key.srcIp} ${key.dstIp}`;
+}
+
+// What a row of probe destinations is of: a sweep's host, or a port scan's port.
+export enum ProbeDestinationKind {
+  Sweep = "sweep",
+  Scan = "scan",
+}
+
+function uniqueTexts(values: Array<string>): Array<string> {
+  return Array.from(new Set(values));
 }
 
 /*
- * The service ports one source reached on one host in the window, a row per
- * port and protocol: what a port scan from one of OneUptime's own probes is
- * read again for, port by port (ProbeOwnTraffic, #10429).
+ * The destinations of sweeps and port scans from OneUptime's own probes'
+ * addresses, read again to hold each to what the probe is set to do
+ * (ProbeOwnTraffic, #10429): many in one read (#12245), where each was a
+ * read of the window of its own.
+ *
+ *   sweep  the hosts the source reached on the port, a row per host and
+ *          protocol;
+ *   scan   the service ports the source reached on the host, a row per
+ *          port and protocol.
+ *
+ * Each row names the host as the collecting probe looked it up, and says
+ * which it is of (`examined`, and its source and port, or source and
+ * host). At most `limit` rows of each, in host or port order, so a read
+ * cut at its limit stops at a whole host or port but the last. The
+ * sources and hosts are kept out of ClickHouse's records (#11623), as sets
+ * the bloom filters over srcIp and dstIp prune by. Null with nothing to
+ * read.
  */
-export function buildProbeScanDestinationsStatement(
-  data: TelemetryScanWindow & { srcIp: string; dstIp: string; limit: number },
-): Statement {
-  const statement: Statement = SQL`SELECT dstPort, protocol, any(dstName) AS dstName, count() AS flows FROM `;
-  statement.append(tableOf(AnalyticsTableName.NetworkFlow));
-  flowWhere(statement, data);
-  statement.append(
-    SQL` AND srcIp = ${{
-      type: TableColumnType.Text,
-      value: data.srcIp,
-    }} AND dstIp = ${{
-      type: TableColumnType.Text,
-      value: data.dstIp,
-    }}`,
-  );
-  statement.append(` AND ${SERVICE_PORT_CONDITION}`);
-  statement.append(
-    SQL` GROUP BY dstPort, protocol ORDER BY dstPort ASC, protocol ASC LIMIT ${{
-      type: TableColumnType.Number,
-      value: Math.max(1, Math.trunc(data.limit)),
-    }}`,
-  );
-  statement.append(settings());
+export function buildProbeDestinationsStatement(
+  data: TelemetryScanWindow & {
+    sweeps: Array<ProbeSweepKey>;
+    scans: Array<ProbeScanKey>;
+    limit: number;
+  },
+): Statement | null {
+  const reads: Array<Statement> = [];
 
-  return statement;
-}
+  if (data.sweeps.length > 0) {
+    const read: Statement = SQL`(SELECT `;
+    read.append(`'${ProbeDestinationKind.Sweep}'`);
+    read.append(
+      " AS examined, srcIp, dstPort, dstIp, protocol, any(dstName) AS dstName, count() AS flows FROM ",
+    );
+    read.append(tableOf(AnalyticsTableName.NetworkFlow));
+    flowWhere(read, data);
+    read.append(
+      SQL` AND srcIp IN ${keptOutList(
+        uniqueTexts(
+          data.sweeps.map((key: ProbeSweepKey): string => {
+            return key.srcIp;
+          }),
+        ),
+      )} AND concat(srcIp, ' ', toString(dstPort)) IN ${keptOutList(
+        uniqueTexts(data.sweeps.map(getProbeSweepKey)),
+      )} GROUP BY srcIp, dstPort, dstIp, protocol ORDER BY srcIp ASC, dstPort ASC, dstIp ASC, protocol ASC LIMIT ${{
+        type: TableColumnType.Number,
+        value: Math.max(1, Math.trunc(data.limit)),
+      }} BY srcIp, dstPort)`,
+    );
+    reads.push(read);
+  }
 
-/*
- * One row per source and destination pair that moved at least `minBytes`
- * in the window, with the port and protocol that carried the most of it.
- */
-export function buildLargeTransferStatement(
-  data: TelemetryScanWindow & { minBytes: number; limit: number },
-): Statement {
-  const statement: Statement = SQL`SELECT srcIp, dstIp, sum(octets) AS bytes, sum(packets) AS packets, count() AS flows, argMax(dstPort, octets) AS topPort, argMax(protocol, octets) AS topProtocol, min(flowStartAt) AS firstSeen, max(flowEndAt) AS lastSeen, any(toString(networkDeviceId)) AS deviceId FROM `;
-  statement.append(tableOf(AnalyticsTableName.NetworkFlow));
-  flowWhere(statement, data);
+  if (data.scans.length > 0) {
+    const read: Statement = SQL`(SELECT `;
+    read.append(`'${ProbeDestinationKind.Scan}'`);
+    read.append(
+      " AS examined, srcIp, dstPort, dstIp, protocol, any(dstName) AS dstName, count() AS flows FROM ",
+    );
+    read.append(tableOf(AnalyticsTableName.NetworkFlow));
+    flowWhere(read, data);
+    read.append(
+      SQL` AND srcIp IN ${keptOutList(
+        uniqueTexts(
+          data.scans.map((key: ProbeScanKey): string => {
+            return key.srcIp;
+          }),
+        ),
+      )} AND dstIp IN ${keptOutList(
+        uniqueTexts(
+          data.scans.map((key: ProbeScanKey): string => {
+            return key.dstIp;
+          }),
+        ),
+      )} AND concat(srcIp, ' ', dstIp) IN ${keptOutList(
+        uniqueTexts(data.scans.map(getProbeScanKey)),
+      )}`,
+    );
+    read.append(` AND ${SERVICE_PORT_CONDITION}`);
+    read.append(
+      SQL` GROUP BY srcIp, dstIp, dstPort, protocol ORDER BY srcIp ASC, dstIp ASC, dstPort ASC, protocol ASC LIMIT ${{
+        type: TableColumnType.Number,
+        value: Math.max(1, Math.trunc(data.limit)),
+      }} BY srcIp, dstIp)`,
+    );
+    reads.push(read);
+  }
+
+  if (reads.length === 0) {
+    return null;
+  }
+
+  /*
+   * In one order for both: a sweep's rows by host, then protocol, and a
+   * scan's by port, then protocol, as each read cut them.
+   */
+  const statement: Statement = SQL`SELECT examined, srcIp, dstPort, dstIp, protocol, dstName, flows FROM (`;
+
+  reads.forEach((read: Statement, index: number): void => {
+    if (index > 0) {
+      statement.append(" UNION ALL ");
+    }
+
+    statement.append(read);
+  });
+
   statement.append(
-    SQL` GROUP BY srcIp, dstIp HAVING bytes >= ${{
-      type: TableColumnType.BigNumber,
-      value: Math.max(1, Math.trunc(data.minBytes)),
-    }} ORDER BY bytes DESC, srcIp ASC, dstIp ASC LIMIT ${{
-      type: TableColumnType.Number,
-      value: Math.max(1, Math.trunc(data.limit)),
-    }}`,
+    ") ORDER BY examined ASC, srcIp ASC, dstIp ASC, dstPort ASC, protocol ASC",
   );
   statement.append(settings());
 
@@ -480,13 +638,11 @@ export function buildFlowsOfAddressesStatement(
 /*
  * A page of the audit records that arrived in a window and are about
  * something security cares for (AUDIT_SECURITY_RESOURCE_TYPES), in a fixed
- * order.
+ * order, each page from the record after the page before's last
+ * (TelemetryScanPage).
  */
 export function buildAuditRecordsStatement(
-  data: Omit<TelemetryScanWindow, "happenedAfter"> & {
-    limit: number;
-    offset: number;
-  },
+  data: Omit<TelemetryScanWindow, "happenedAfter"> & TelemetryScanPage,
 ): Statement {
   const statement: Statement = SQL`SELECT _id, createdAt, resourceType, resourceId, resourceName, action, userId, userName, userEmail, userType, apiKeyId, apiKeyName, mcpClientName, workflowId, workflowName, workflowRunAs, workflowRunAsCustomRoleName, workflowRunAsGiverApiKeyId, workflowRunAsGiverName FROM `;
   statement.append(tableOf(AnalyticsTableName.AuditLog));
@@ -500,17 +656,16 @@ export function buildAuditRecordsStatement(
     }} AND createdAt <= ${{
       type: TableColumnType.Date,
       value: data.arrivedUntil,
-    }} AND resourceType IN (${{
-      type: TableColumnType.Text,
-      value: new Includes([...AUDIT_SECURITY_RESOURCE_TYPES]),
-    }}) AND retentionDate >= now() ORDER BY createdAt ASC, _id ASC LIMIT ${{
-      type: TableColumnType.Number,
-      value: Math.max(1, Math.trunc(data.limit)),
-    }} OFFSET ${{
-      type: TableColumnType.Number,
-      value: Math.max(0, Math.trunc(data.offset)),
     }}`,
   );
+  pageAfter(statement, data, AUDIT_SCAN_ORDER_COLUMNS);
+  statement.append(
+    SQL` AND resourceType IN (${{
+      type: TableColumnType.Text,
+      value: new Includes([...AUDIT_SECURITY_RESOURCE_TYPES]),
+    }}) AND retentionDate >= now()`,
+  );
+  pageOrderAndLimit(statement, data, AUDIT_SCAN_ORDER_COLUMNS);
   statement.append(settings());
 
   return statement;

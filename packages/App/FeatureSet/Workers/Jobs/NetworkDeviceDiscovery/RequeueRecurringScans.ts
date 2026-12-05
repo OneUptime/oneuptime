@@ -17,6 +17,8 @@ import {
   buildUnclaimedScanDiagnosis,
 } from "Common/Utils/NetworkDiscovery/UnclaimedScanDiagnosis";
 import logger from "Common/Server/Utils/Logger";
+import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 
 /*
  * The server's half of keeping a subnet discovery scan honest. Three passes,
@@ -184,6 +186,7 @@ RunCron(
           _id: true,
           name: true,
           cidr: true,
+          probeId: true,
         },
         props: {
           isRoot: true,
@@ -220,6 +223,12 @@ RunCron(
           isRoot: true,
         },
       });
+
+      // Its probe hears of the run within seconds, not at its fallback poll (#12300).
+      ProbePendingWorkHints.markPendingWithoutWaiting(
+        scan.probeId,
+        ProbePendingWorkFeature.DiscoveryScans,
+      );
     }
 
     if (dueScans.length > 0) {

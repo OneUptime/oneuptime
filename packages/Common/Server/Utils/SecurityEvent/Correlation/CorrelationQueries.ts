@@ -10,6 +10,7 @@ import {
   SigmaCorrelationStep,
 } from "../../../../Types/SecurityEvent/SigmaCorrelation";
 import SecurityEventService, {
+  DETECTION_GROUP_SET_SETTINGS,
   DetectionArrivalRead,
   detectionArrivedBefore,
   detectionArrivedBy,
@@ -407,7 +408,9 @@ function isArrivalCandidate(arrival: DetectionArrivalRead): Statement {
 /*
  * " AND (g0, g1) IN (...)": only the groups the events judged name, read
  * where they happened - so a read aggregates the groups it can fire, and
- * the bloom indexes of the typed columns can skip the rest.
+ * the bloom indexes of the typed columns can skip the rest. An IN of the
+ * table itself, which a sharded install reads as a GLOBAL IN
+ * (DETECTION_GROUP_SET_SETTINGS, in settings()).
  */
 function appendArrivalGroups(data: {
   statement: Statement;
@@ -529,6 +532,12 @@ export default class CorrelationQueries {
     return getQuerySettings({
       maxExecutionTimeInSeconds: CORRELATION_READ_TIME_LIMIT_IN_SECONDS,
       timeoutOverflowMode: "throw",
+      /*
+       * The IN of the table itself a read keeps to its groups with - the
+       * groups a real-time write names, a First seen rule's run's - read
+       * once and handed to every shard of a sharded install (#12528).
+       */
+      additionalSettings: DETECTION_GROUP_SET_SETTINGS,
     });
   }
 
@@ -997,9 +1006,25 @@ export default class CorrelationQueries {
    * new_value: per group, the values of the condition's field(s) that this
    * run's events show and the history before startTime never did, for the
    * groups the history did hold. The history read is narrowed to this run's
-   * groups, which the bloom indexes of the typed columns can skip by. In
-   * real time, only the pairs the write brought: an event of the write is
-   * the pair's, and none of the pair's in this run came in before it.
+   * groups, so only their events reach the join. The bloom indexes of the
+   * typed columns do not skip by it: the groups are compared as
+   * toString(ifNull(...)), and EXPLAIN shows the read keeping every
+   * granule of the project's range (#12244). In real time, only the pairs
+   * the write brought: an event of the write is the pair's, and none of
+   * the pair's in this run came in before it.
+   *
+   * The history is read once (#12244). Each of its events is taken twice:
+   * as its group with its value(s), and as its group alone, its values ''.
+   * Each of this run's pairs asks the same two questions - its group with
+   * its value(s), and its group with '' - and a RIGHT SEMI JOIN keeps the
+   * questions the history answers. A pair is new when only "its group
+   * alone" was answered: its group was seen, the pair never was (a run's
+   * pair never has an empty value, so the two cannot be confused). The
+   * run's pairs are the join's hash table and the history streams past
+   * them, so a long history is a read, not a set of all its pairs held in
+   * memory. It was read twice before - once for its groups, once for its
+   * pairs, each an IN set of the whole history's - and four times under
+   * the older analyzer.
    */
   public static buildNewValueStatement(data: {
     window: CorrelationReadWindow;
@@ -1035,11 +1060,19 @@ export default class CorrelationQueries {
       },
     );
 
-    // The expressions, as text, in the order the IN tuples compare them.
+    /*
+     * The expressions, as text, in the order the IN tuples compare them -
+     * each named, when names are given.
+     */
     const appendExpressions: (
       target: Statement,
       expressions: Array<Statement>,
-    ) => void = (target: Statement, expressions: Array<Statement>): void => {
+      names?: Array<string>,
+    ) => void = (
+      target: Statement,
+      expressions: Array<Statement>,
+      names?: Array<string>,
+    ): void => {
       expressions.forEach((expression: Statement, index: number): void => {
         if (index > 0) {
           target.append(", ");
@@ -1047,57 +1080,104 @@ export default class CorrelationQueries {
 
         target.append("toString(ifNull(");
         target.append(expression);
-        target.append(", ''))");
+        target.append(names ? `, '')) AS ${names[index]}` : ", ''))");
       });
     };
 
-    // The history of this run's groups, as an IN set: the group's columns, and its values.
-    const history: (withValues: boolean) => Statement = (
-      withValues: boolean,
-    ): Statement => {
-      const statement: Statement = SQL`SELECT `;
-      appendExpressions(
-        statement,
-        withValues ? [...groups, ...values] : groups,
-      );
-      statement.append(` FROM ${data.tableName} WHERE `);
-      statement.append(
-        baseWhere({
-          projectId: data.window.projectId,
-          from: data.historyFrom,
-          until: data.window.startTime,
-          restrictTo: data.window.restrictTo,
-          arrival: data.window.arrival,
-          keptAt: data.window.keptAt,
+    // The history's side of the join: each of its events as its pair, and as its group alone.
+    const historyGroupNames: Array<string> = groups.map(
+      (_group: Statement, index: number): string => {
+        return `__h${index}`;
+      },
+    );
+    const historyValueNames: Array<string> = values.map(
+      (_value: Statement, index: number): string => {
+        return `__hv${index}`;
+      },
+    );
+    const historyAnswerNames: Array<string> = values.map(
+      (_value: Statement, index: number): string => {
+        return `__ha${index}`;
+      },
+    );
+    const history: Statement = SQL`SELECT `;
+    history.append(
+      [
+        ...historyGroupNames,
+        ...historyValueNames.map((name: string, index: number): string => {
+          return `if(__historyGroupAlone = 1, '', ${name}) AS ${historyAnswerNames[index]}`;
         }),
-      );
-      statement.append(" AND (");
-      statement.append(condition);
-      statement.append(") AND (");
-      appendExpressions(statement, groups);
-      statement.append(`) IN (SELECT ${groupNames.join(", ")} FROM __recent)`);
-      return statement;
-    };
+      ].join(", "),
+    );
+    history.append(" FROM (SELECT ");
+    appendExpressions(
+      history,
+      [...groups, ...values],
+      [...historyGroupNames, ...historyValueNames],
+    );
+    history.append(` FROM ${data.tableName} WHERE `);
+    history.append(
+      baseWhere({
+        projectId: data.window.projectId,
+        from: data.historyFrom,
+        until: data.window.startTime,
+        restrictTo: data.window.restrictTo,
+        arrival: data.window.arrival,
+        keptAt: data.window.keptAt,
+      }),
+    );
+    history.append(" AND (");
+    history.append(condition);
+    history.append(") AND (");
+    appendExpressions(history, groups);
+    history.append(
+      `) IN (SELECT ${groupNames.join(", ")} FROM __recent)) ARRAY JOIN [0, 1] AS __historyGroupAlone`,
+    );
 
-    // The CTE's select list, each expression named: the outer read and the IN sets compare them by name.
-    const recentSelect: Statement = new Statement();
-    [...groups, ...values].forEach(
-      (expression: Statement, index: number): void => {
-        if (index > 0) {
-          recentSelect.append(", ");
-        }
-
-        recentSelect.append("toString(ifNull(");
-        recentSelect.append(expression);
-        recentSelect.append(
-          `, '')) AS ${index < groups.length ? groupNames[index] : valueNames[index - groups.length]}`,
-        );
+    /*
+     * The run's side: each pair twice, as its pair and as its group alone.
+     * Only the second can say the pair is new, so only it carries the
+     * pair's wide sample columns into the join's hash table.
+     */
+    const questionNames: Array<string> = values.map(
+      (_value: Statement, index: number): string => {
+        return `__q${index}`;
+      },
+    );
+    const run: string = `SELECT ${[
+      ...groupNames,
+      ...valueNames,
+      "__groupAlone",
+      ...valueNames.map((name: string, index: number): string => {
+        return `if(__groupAlone = 1, '', ${name}) AS ${questionNames[index]}`;
+      }),
+      "__firstSeenAt",
+      "__matchCount",
+      "if(__groupAlone = 1, __sampleMessage, '') AS __askedSampleMessage",
+      "if(__groupAlone = 1, __sampleObservables, []) AS __askedSampleObservables",
+    ].join(", ")} FROM __recent ARRAY JOIN [0, 1] AS __groupAlone`;
+    const joinedOn: string = [
+      ...historyGroupNames.map((name: string, index: number): string => {
+        return `__history.${name} = __run.${groupNames[index]}`;
+      }),
+      ...historyAnswerNames.map((name: string, index: number): string => {
+        return `__history.${name} = __run.${questionNames[index]}`;
+      }),
+    ].join(" AND ");
+    const runPair: Array<string> = [...groupNames, ...valueNames].map(
+      (name: string): string => {
+        return `__run.${name}`;
       },
     );
 
+    // The CTE's select list, each expression named: the join and the history's IN set read them by name.
     const arrival: DetectionArrivalRead | undefined = data.window.arrival;
     const query: Statement = SQL`WITH __recent AS (SELECT `;
-    query.append(recentSelect);
+    appendExpressions(
+      query,
+      [...groups, ...values],
+      [...groupNames, ...valueNames],
+    );
     query.append(
       `, min(time) AS __firstSeenAt, count() AS __matchCount, any(message) AS __sampleMessage, groupArray(5)(observables) AS __sampleObservables`,
     );
@@ -1168,17 +1248,18 @@ export default class CorrelationQueries {
         valueNames.length === 1
           ? valueNames[0]
           : `arrayStringConcat([${valueNames.join(", ")}], ' / ')`
-      }) AS newValues, count() AS newValueCount, sum(__matchCount) AS matchCount, min(__firstSeenAt) AS firstSeenAt, any(__sampleMessage) AS sampleMessage, arrayDistinct(arrayFlatten(groupArray(4)(arrayFlatten(__sampleObservables)))) AS sampleObservables FROM __recent WHERE (`,
+      }) AS newValues, count() AS newValueCount, sum(__pairMatchCount) AS matchCount, min(__pairFirstSeenAt) AS firstSeenAt, any(__pairSampleMessage) AS sampleMessage, arrayDistinct(arrayFlatten(groupArray(4)(arrayFlatten(__pairSampleObservables)))) AS sampleObservables FROM (SELECT ${runPair
+        .map((name: string, index: number): string => {
+          return `${name} AS ${[...groupNames, ...valueNames][index]}`;
+        })
+        .join(
+          ", ",
+        )}, min(__run.__firstSeenAt) AS __pairFirstSeenAt, any(__run.__matchCount) AS __pairMatchCount, any(__run.__askedSampleMessage) AS __pairSampleMessage, any(__run.__askedSampleObservables) AS __pairSampleObservables FROM (`,
     );
-    query.append(groupNames.join(", "));
-    query.append(") IN (");
-    query.append(history(false));
-    query.append(") AND (");
-    query.append([...groupNames, ...valueNames].join(", "));
-    query.append(") NOT IN (");
-    query.append(history(true));
+    query.append(history);
+    // Each pair once, with the questions the history answered: new when only "its group alone" was.
     query.append(
-      `) GROUP BY ${groupNames.join(", ")} ORDER BY firstSeenAt DESC LIMIT `,
+      `) AS __history RIGHT SEMI JOIN (${run}) AS __run ON ${joinedOn} GROUP BY ${runPair.join(", ")} HAVING min(__run.__groupAlone) = 1) GROUP BY ${groupNames.join(", ")} ORDER BY firstSeenAt DESC LIMIT `,
     );
     query.append(numberParam(Math.max(1, Math.trunc(data.limit))));
     query.append(this.settings());

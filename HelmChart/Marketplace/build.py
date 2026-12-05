@@ -788,6 +788,82 @@ def remove_openshift_notes(chart: Path) -> None:
     notes.write_text(text, encoding="utf-8")
 
 
+# The agent chart's notes tell an upgrade that took the chart's defaults how to
+# keep the cAdvisor scrape and the nodes' OS metrics the defaults stopped
+# (.Release.IsUpgrade), with a `helm upgrade` command. Amazon EKS renders an
+# add-on with `helm template`, where nothing is an upgrade, shows no notes, and
+# refuses a chart that names any Release object but .Release.Name and
+# .Release.Namespace; a buyer changes an add-on through its configuration, not
+# `helm upgrade`. So the add-on's notes go without that block (its comment, the
+# `if` and everything up to its `end`), and the rest stays as the chart has it.
+UPGRADE_NOTES_START: "re.Pattern[str]" = re.compile(
+    r"(?:\{\{- /\*\n(?:(?!\*/).)*\*/\}\}\n)?"
+    r"\{\{- if and \.Release\.IsUpgrade [^\n]*\}\}\n",
+    re.DOTALL,
+)
+# A template action that opens a block an `end` closes, or that `end`: the
+# upgrade block holds blocks of its own, so its `end` is found by counting.
+TEMPLATE_BLOCK_ACTION: "re.Pattern[str]" = re.compile(
+    r"\{\{-?\s*(if|range|with|define|block|end)\b(?:(?!\}\}).)*\}\}"
+)
+
+
+def upgrade_notes_block(text: str) -> Optional[Tuple[int, int]]:
+    """Where the notes' upgrade-only block is: its comment through the newline after its `end`."""
+    start: Optional["re.Match[str]"] = UPGRADE_NOTES_START.search(text)
+    if start is None:
+        return None
+    depth: int = 1
+    for action in TEMPLATE_BLOCK_ACTION.finditer(text, start.end()):
+        depth += -1 if action.group(1) == "end" else 1
+        if depth == 0:
+            end: int = action.end()
+            if text.startswith("\n", end):
+                end += 1
+            return start.start(), end
+    return None
+
+
+def remove_upgrade_notes(chart: Path) -> None:
+    """The chart's notes without what they tell an upgrade, which Amazon EKS never renders an add-on as."""
+    notes: Path = chart / "templates" / "NOTES.txt"
+    text: str = notes.read_text(encoding="utf-8")
+    # A release's chart from before the block (the Marketplace Release workflow
+    # builds released charts too) tells an upgrade nothing.
+    if ".Release.IsUpgrade" not in text:
+        return
+    block: Optional[Tuple[int, int]] = upgrade_notes_block(text)
+    if block is None:
+        raise ValueError(
+            f"{notes}: no upgrade block to take out of the add-on's notes. "
+            "Update UPGRADE_NOTES_START in build.py with the chart."
+        )
+    notes.write_text(text[: block[0]] + text[block[1] :], encoding="utf-8")
+
+
+# The Release objects Amazon EKS fills in when it renders an add-on. The rest
+# (IsInstall, IsUpgrade, Revision, Service, ...) would say nothing true of an
+# add-on, and EKS refuses a chart that names one.
+EKS_RELEASE_OBJECT: "re.Pattern[str]" = re.compile(
+    r"\.Release\.(?!(?:Name|Namespace)\b)[A-Za-z]+"
+)
+
+
+def refuse_release_objects(chart: Path) -> None:
+    """Amazon EKS fills in .Release.Name and .Release.Namespace only: no template may name another Release object."""
+    for template in sorted((chart / "templates").rglob("*")):
+        if not template.is_file():
+            continue
+        named: Optional["re.Match[str]"] = EKS_RELEASE_OBJECT.search(
+            template.read_text(encoding="utf-8")
+        )
+        if named:
+            raise ValueError(
+                f"{template.relative_to(chart)} names {named.group(0)}, and an EKS add-on may "
+                "name no Release object but .Release.Name and .Release.Namespace."
+            )
+
+
 def refuse_api_version_reads(chart: Path) -> None:
     """Amazon EKS renders an add-on with no cluster to ask: no template may read an API version off one."""
     for template in sorted((chart / "templates").rglob("*")):
@@ -856,6 +932,8 @@ def build_aws_eks_addon(
     refuse_api_version_reads(chart)
     remove_cluster_lookups(chart)
     refuse_lookup_calls(chart)
+    remove_upgrade_notes(chart)
+    refuse_release_objects(chart)
 
     values_path: Path = chart / "values.yaml"
     editor: ValuesEditor = ValuesEditor(values_path.read_text(encoding="utf-8"))

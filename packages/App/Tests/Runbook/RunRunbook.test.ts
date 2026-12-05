@@ -5,6 +5,11 @@ import RunbookStepExecutionStatus from "Common/Types/Runbook/RunbookStepExecutio
 import RunbookStepType from "Common/Types/Runbook/RunbookStepType";
 import { RunbookStep } from "Common/Types/Runbook/RunbookStep";
 import { RunbookStepExecutionState } from "Common/Types/Runbook/RunbookStepExecution";
+import {
+  STUCK_EXECUTION_GRACE_IN_MS,
+  getRunningExecutionStuckAfter,
+  getStepMaxRuntimeInMs,
+} from "Common/Types/Runbook/RunbookExecutionDeadline";
 import RunbookExecutionService from "Common/Server/Services/RunbookExecutionService";
 import RunbookExecution from "Common/Models/DatabaseModels/RunbookExecution";
 import logger from "Common/Server/Utils/Logger";
@@ -1628,5 +1633,246 @@ describe("RunRunbook: runs started before approvals moved, and runbooks still sa
     await runStored();
 
     expect(row.status).toBe(RunbookExecutionStatus.Completed);
+  });
+});
+
+/*
+ * WHEN THE STUCK-EXECUTION SWEEP LOOKS AT A RUN (#12157).
+ *
+ * Runbook:TimeoutStuckExecutions reads only the Running executions whose
+ * deadline has passed, by stuckAfter: so every write that leaves a run
+ * Running gives it its deadline - its running step's window and the grace
+ * period, or the grace period alone between steps - and a write that leaves
+ * it waiting on a person takes it away. Each write is kept as it was made
+ * (a copy), since the run's step list is the same array throughout.
+ */
+describe("RunRunbook: when the stuck-execution sweep looks at a run", () => {
+  interface Write {
+    status?: RunbookExecutionStatus | undefined;
+    stepExecutions?: Array<RunbookStepExecutionState> | undefined;
+    stuckAfter?: Date | null | undefined;
+    hasStuckAfter: boolean;
+    madeAfter: number;
+    madeBefore: number;
+  }
+
+  let writes: Array<Write> = [];
+
+  async function runRecording(
+    execution: RunbookExecution,
+  ): Promise<Array<Write>> {
+    writes = [];
+
+    jest
+      .spyOn(RunbookExecutionService, "findOneById")
+      .mockResolvedValue(execution);
+
+    let lastWriteAt: number = Date.now();
+
+    const record: (args: { data: JSONObject }) => Promise<void> = async (args: {
+      data: JSONObject;
+    }): Promise<void> => {
+      const data: Record<string, unknown> = args.data as Record<
+        string,
+        unknown
+      >;
+      const madeBefore: number = Date.now();
+
+      writes.push({
+        status: data["status"] as RunbookExecutionStatus | undefined,
+        stepExecutions: data["stepExecutions"]
+          ? (JSON.parse(
+              JSON.stringify(data["stepExecutions"]),
+            ) as Array<RunbookStepExecutionState>)
+          : undefined,
+        stuckAfter: data["stuckAfter"] as Date | null | undefined,
+        hasStuckAfter: "stuckAfter" in data,
+        madeAfter: lastWriteAt,
+        madeBefore,
+      });
+      lastWriteAt = madeBefore;
+    };
+
+    jest
+      .spyOn(RunbookExecutionService, "updateOneById")
+      .mockImplementation(record as never);
+    jest
+      .spyOn(RunbookExecutionService, "updateColumnsByIdWithoutHooks")
+      .mockImplementation(record as never);
+
+    await new RunRunbook().runExecution({
+      runbookExecutionId: new ObjectID("exec1"),
+    });
+
+    return writes;
+  }
+
+  function runningWrites(): Array<Write> {
+    return writes.filter((write: Write): boolean => {
+      return write.status === RunbookExecutionStatus.Running;
+    });
+  }
+
+  beforeEach(() => {
+    jest.spyOn(logger, "warn").mockImplementation((): void => {
+      return undefined;
+    });
+    jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+    runHttpStepMock.mockReset();
+    runBashStepMock.mockReset();
+    runAiStepMock.mockReset();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("every write that leaves the run Running gives it its deadline, worked out from the steps it writes", async () => {
+    runHttpStepMock.mockResolvedValue({ success: true, output: "ok" });
+    runBashStepMock.mockResolvedValue({ success: true, output: "ok" });
+
+    await runRecording(
+      makeExecution([
+        pending(
+          makeStep(RunbookStepType.HttpRequest, {
+            config: { timeoutInMs: 20_000 } as never,
+          }),
+        ),
+        pending(
+          makeStep(RunbookStepType.Bash, {
+            config: {
+              timeoutInMs: 45 * 60_000,
+              claimTimeoutInMs: 60_000,
+            } as never,
+          }),
+        ),
+      ]),
+    );
+
+    const running: Array<Write> = runningWrites();
+
+    // Started, each step marked Running, each step done.
+    expect(running).toHaveLength(5);
+
+    for (const write of running) {
+      expect(write.stuckAfter).toBeInstanceOf(Date);
+
+      const steps: Array<RunbookStepExecutionState> =
+        write.stepExecutions || [];
+      const latest: Date = getRunningExecutionStuckAfter({
+        stepExecutions: steps,
+        executionUpdatedAt: new Date(write.madeBefore),
+      });
+      const earliest: Date = getRunningExecutionStuckAfter({
+        stepExecutions: steps,
+        executionUpdatedAt: new Date(write.madeAfter),
+      });
+
+      expect(write.stuckAfter!.getTime()).toBeGreaterThanOrEqual(
+        earliest.getTime(),
+      );
+      expect(write.stuckAfter!.getTime()).toBeLessThanOrEqual(latest.getTime());
+    }
+  });
+
+  test("a step marked Running gives the run that step's window and the grace period, from when it started", async () => {
+    runBashStepMock.mockResolvedValue({ success: true, output: "ok" });
+
+    const restore: RunbookStep = makeStep(RunbookStepType.Bash, {
+      config: { timeoutInMs: 60 * 60_000, claimTimeoutInMs: 60_000 } as never,
+    });
+
+    await runRecording(makeExecution([pending(restore)]));
+
+    const marked: Write = runningWrites().find((write: Write): boolean => {
+      return (write.stepExecutions || []).some(
+        (step: RunbookStepExecutionState): boolean => {
+          return step.status === RunbookStepExecutionStatus.Running;
+        },
+      );
+    })!;
+    const startedAt: number = new Date(
+      marked.stepExecutions![0]!.startedAt!,
+    ).getTime();
+
+    expect(marked.stuckAfter!.getTime()).toBe(
+      startedAt + getStepMaxRuntimeInMs(restore) + STUCK_EXECUTION_GRACE_IN_MS,
+    );
+    // An hour-long restore is not stuck after five minutes.
+    expect(marked.stuckAfter!.getTime() - startedAt).toBe(
+      61 * 60_000 + STUCK_EXECUTION_GRACE_IN_MS,
+    );
+  });
+
+  test("the first write, before any step runs, gives the run the grace period alone", async () => {
+    runHttpStepMock.mockResolvedValue({ success: true, output: "ok" });
+
+    await runRecording(
+      makeExecution([pending(makeStep(RunbookStepType.HttpRequest))]),
+    );
+
+    const first: Write = writes[0]!;
+
+    expect(first.status).toBe(RunbookExecutionStatus.Running);
+    expect(first.stuckAfter!.getTime()).toBeGreaterThanOrEqual(
+      first.madeAfter + STUCK_EXECUTION_GRACE_IN_MS,
+    );
+    expect(first.stuckAfter!.getTime()).toBeLessThanOrEqual(
+      first.madeBefore + STUCK_EXECUTION_GRACE_IN_MS,
+    );
+  });
+
+  test("a run resumed from Scheduled is given its deadline again", async () => {
+    runHttpStepMock.mockResolvedValue({ success: true, output: "ok" });
+
+    await runRecording(
+      makeExecution(
+        [
+          {
+            step: makeStep(RunbookStepType.Manual),
+            status: RunbookStepExecutionStatus.Completed,
+          },
+          pending(makeStep(RunbookStepType.HttpRequest)),
+        ],
+        { startedAt: new Date(Date.now() - 60 * 60_000) },
+      ),
+    );
+
+    expect(writes[0]!.status).toBe(RunbookExecutionStatus.Running);
+    expect(writes[0]!.stuckAfter).toBeInstanceOf(Date);
+  });
+
+  test("a run that stops for a person - a Manual step, an approval - has none: only a Running run is swept", async () => {
+    runHttpStepMock.mockResolvedValue({ success: true, output: "ok" });
+
+    await runRecording(
+      makeExecution([
+        pending(makeStep(RunbookStepType.HttpRequest)),
+        pending(makeStep(RunbookStepType.Manual)),
+      ]),
+    );
+
+    const waiting: Array<Write> = writes.filter((write: Write): boolean => {
+      return write.status === RunbookExecutionStatus.WaitingForManualStep;
+    });
+
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0]!.hasStuckAfter).toBe(true);
+    expect(waiting[0]!.stuckAfter).toBeNull();
+  });
+
+  test("the run's end leaves it be: a finished run is never swept, and its last write says only how it ended", async () => {
+    runHttpStepMock.mockResolvedValue({ success: true, output: "ok" });
+
+    await runRecording(
+      makeExecution([pending(makeStep(RunbookStepType.HttpRequest))]),
+    );
+
+    const last: Write = writes[writes.length - 1]!;
+
+    expect(last.status).toBe(RunbookExecutionStatus.Completed);
+    expect(last.hasStuckAfter).toBe(false);
   });
 });

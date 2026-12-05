@@ -24,6 +24,12 @@ import express from "express";
  * first segment, or a request URL Express would read otherwise (not starting
  * with "/", or holding a space, a tab or a "#") is handed to Express as
  * before. The router's routes are read again whenever their number changes.
+ *
+ * A router it mounts at "/" - router.use(other) or router.use("/", other),
+ * as AcmeChallengeAPI mounts its /.well-known router - is read as its own
+ * routes (#12196): Express hands it every request with the URL as it is, so
+ * it can match only what its routes can. Every router read so is watched
+ * for routes added to it as the router itself is.
  */
 
 type HandleFunction = (
@@ -34,6 +40,12 @@ type HandleFunction = (
 
 interface RouterLayer {
   route?: { path?: unknown } | undefined;
+  /*
+   * A middleware's: fast_slash when it is mounted at "/" (Express's Layer
+   * then matches every path and cuts nothing off it).
+   */
+  regexp?: { fast_slash?: boolean } | undefined;
+  handle?: unknown;
 }
 
 interface GatableRouter {
@@ -41,10 +53,17 @@ interface GatableRouter {
   handle: HandleFunction;
 }
 
-interface GateState {
+// A router read, and how many layers it had: the reading holds while it has as many.
+interface WatchedRouter {
+  router: { stack: Array<RouterLayer> };
   layers: number;
+}
+
+export interface RouterReading {
   // The first segments its routes can match, or null: it cannot say.
   firstSegments: Set<string> | null;
+  // The router, and each router it mounts at "/" that was read with it.
+  watched: Array<WatchedRouter>;
 }
 
 const GATED: unique symbol = Symbol("oneuptime.expressRouterGate");
@@ -54,7 +73,13 @@ const PLAIN_SEGMENT: RegExp = /^[A-Za-z0-9_.~-]+$/;
 // Characters that send Express's URL parser (parseurl) off its fast path.
 const UNUSUAL_URL_CHARACTER: RegExp = /[\t\n\f\r #\u00a0\ufeff]/;
 
-const states: WeakMap<GatableRouter, GateState> = new WeakMap();
+/*
+ * How many routers deep, each mounted at "/" in the one before, it reads:
+ * past that - a router mounted in itself - the router cannot say.
+ */
+const MOST_NESTED: number = 8;
+
+const states: WeakMap<GatableRouter, RouterReading> = new WeakMap();
 
 interface CachedRequestSegment {
   url: unknown;
@@ -113,36 +138,65 @@ export default class ExpressRouterGate {
   public static getFirstSegments(
     stack: Array<RouterLayer>,
   ): Set<string> | null {
-    const firstSegments: Set<string> = new Set();
+    return ExpressRouterGate.readFirstSegments(stack, [], 0);
+  }
 
-    for (const layer of stack) {
-      if (!layer.route) {
-        return null;
+  /*
+   * What a router's routes can match, read now, and what the reading was
+   * read from (isCurrent).
+   */
+  public static read(router: { stack: Array<RouterLayer> }): RouterReading {
+    const watched: Array<WatchedRouter> = [
+      { router: router, layers: router.stack.length },
+    ];
+
+    return {
+      firstSegments: ExpressRouterGate.readFirstSegments(
+        router.stack,
+        watched,
+        0,
+      ),
+      watched: watched,
+    };
+  }
+
+  // Whether no router a reading was read from has gained or lost a layer since.
+  public static isCurrent(reading: RouterReading): boolean {
+    for (const watched of reading.watched) {
+      if (watched.router.stack.length !== watched.layers) {
+        return false;
       }
-
-      const segment: string | null = ExpressRouterGate.getRouteFirstSegment(
-        layer.route.path,
-      );
-
-      if (segment === null) {
-        return null;
-      }
-
-      firstSegments.add(segment);
     }
 
-    return firstSegments;
+    return true;
+  }
+
+  /*
+   * The first segment of a request's URL, as getRequestFirstSegment reads
+   * it, remembered for the request while its URL stays the same.
+   */
+  public static getFirstSegmentOfRequest(req: express.Request): string | null {
+    const cachedSegment: CachedRequestSegment | undefined =
+      requestSegmentCache.get(req);
+
+    if (cachedSegment && cachedSegment.url === req.url) {
+      return cachedSegment.segment;
+    }
+
+    const segment: string | null = ExpressRouterGate.getRequestFirstSegment(
+      req.url,
+    );
+    requestSegmentCache.set(req, { url: req.url, segment });
+
+    return segment;
   }
 
   // Whether the router would hand `req` straight on, as no route matches it.
   public static passesBy(router: GatableRouter, req: express.Request): boolean {
-    let state: GateState | undefined = states.get(router);
+    let state: RouterReading | undefined = states.get(router);
 
-    if (!state || state.layers !== router.stack.length) {
-      state = {
-        layers: router.stack.length,
-        firstSegments: ExpressRouterGate.getFirstSegments(router.stack),
-      };
+    if (!state || !ExpressRouterGate.isCurrent(state)) {
+      state = ExpressRouterGate.read(router);
       states.set(router, state);
     }
 
@@ -150,18 +204,81 @@ export default class ExpressRouterGate {
       return false;
     }
 
-    const cachedSegment: CachedRequestSegment | undefined =
-      requestSegmentCache.get(req);
-    let segment: string | null;
-
-    if (cachedSegment && cachedSegment.url === req.url) {
-      segment = cachedSegment.segment;
-    } else {
-      segment = ExpressRouterGate.getRequestFirstSegment(req.url);
-      requestSegmentCache.set(req, { url: req.url, segment });
-    }
+    const segment: string | null =
+      ExpressRouterGate.getFirstSegmentOfRequest(req);
 
     return segment !== null && !state.firstSegments.has(segment);
+  }
+
+  /*
+   * The first segments the routes in `stack` can match, each router it
+   * mounts at "/" read as its own routes and added to `watched`, or null.
+   */
+  private static readFirstSegments(
+    stack: Array<RouterLayer>,
+    watched: Array<WatchedRouter>,
+    depth: number,
+  ): Set<string> | null {
+    const firstSegments: Set<string> = new Set();
+
+    for (const layer of stack) {
+      if (layer.route) {
+        const segment: string | null = ExpressRouterGate.getRouteFirstSegment(
+          layer.route.path,
+        );
+
+        if (segment === null) {
+          return null;
+        }
+
+        firstSegments.add(segment);
+        continue;
+      }
+
+      const mounted: { stack: Array<RouterLayer> } | null =
+        ExpressRouterGate.getRouterMountedAtRoot(layer);
+
+      if (!mounted || depth >= MOST_NESTED) {
+        return null;
+      }
+
+      watched.push({ router: mounted, layers: mounted.stack.length });
+
+      const mountedSegments: Set<string> | null =
+        ExpressRouterGate.readFirstSegments(mounted.stack, watched, depth + 1);
+
+      if (mountedSegments === null) {
+        return null;
+      }
+
+      for (const segment of mountedSegments) {
+        firstSegments.add(segment);
+      }
+    }
+
+    return firstSegments;
+  }
+
+  /*
+   * The router a middleware layer mounts at "/", or null: a middleware
+   * function, a router mounted on a path, an app.
+   */
+  private static getRouterMountedAtRoot(
+    layer: RouterLayer,
+  ): { stack: Array<RouterLayer> } | null {
+    const handle: unknown = layer.handle;
+
+    if (
+      layer.regexp?.fast_slash !== true ||
+      typeof handle !== "function" ||
+      !Array.isArray((handle as { stack?: unknown }).stack) ||
+      typeof (handle as { handle?: unknown }).handle !== "function" ||
+      typeof (handle as { set?: unknown }).set === "function"
+    ) {
+      return null;
+    }
+
+    return handle as unknown as { stack: Array<RouterLayer> };
   }
 
   // Gate a router made by express.Router(). Returns the router.

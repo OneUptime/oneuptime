@@ -34,10 +34,8 @@ import { isOnCallPersonPage } from "Common/Types/OnCallDutyPolicy/OnCallPersonPa
 import DatabaseCommonInteractionProps from "Common/Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import fs from "fs";

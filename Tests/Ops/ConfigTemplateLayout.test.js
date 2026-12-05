@@ -352,6 +352,19 @@ describe("a config.env made from an older copy keeps working", () => {
         "18.x: default false for self-hosted Compose to protect single-node ClickHouse storage",
       TELEMETRY_WAIT_FOR_ASYNC_INSERT:
         "18.x: default true so ClickHouse acknowledges telemetry and analytics creates once flushed to disk",
+      /*
+       * Empty, the probe fits them to its container's memory limit (#12132).
+       * Without one it runs 4 checks of up to 1610612736 bytes, as these
+       * values did, so a config.env that keeps them works as before.
+       */
+      GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY:
+        "18.x: empty, fitted to the probe's memory limit, 4 without one (#12132)",
+      GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:
+        "18.x: empty, fitted to the probe's memory limit, 1610612736 without one (#12132)",
+      GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY:
+        "18.x: empty, fitted to the probe's memory limit, 4 without one (#12132)",
+      GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:
+        "18.x: empty, fitted to the probe's memory limit, 1610612736 without one (#12132)",
     };
     const changed = before.filter((assignment) => {
       return (

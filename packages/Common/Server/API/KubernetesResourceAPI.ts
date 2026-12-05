@@ -281,6 +281,11 @@ export default class KubernetesResourceAPI extends BaseAPI<
         },
         props: { isRoot: true },
       });
+    // Read before the answer, so a change made while it is worked out stays due.
+    const changeMark: string | null =
+      await KubernetesClusterComplianceSummary.readChangeMark(
+        kubernetesClusterId,
+      );
 
     const compliance: KubernetesComplianceResponse =
       await KubernetesClusterCompliance.readCompliance({
@@ -298,12 +303,14 @@ export default class KubernetesResourceAPI extends BaseAPI<
     /*
      * The answer just worked out is the cluster's summary now (#9876), so
      * Kubernetes' Compliance page shows a switch just flipped, or a finding
-     * just accepted, here, without waiting for the next refresh.
+     * just accepted, here, without waiting for the next refresh; and the
+     * job need not score the cluster again until something changes (#12345).
      */
     await KubernetesClusterComplianceSummary.storeQuietly({
       clusterId: kubernetesClusterId,
       compliance,
       refreshedAt: OneUptimeDate.getCurrentDate(),
+      changeMark,
     });
 
     return Response.sendJsonObjectResponse(

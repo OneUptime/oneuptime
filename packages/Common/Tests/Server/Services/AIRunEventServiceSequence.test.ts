@@ -1,5 +1,6 @@
 import AIRunEventService, {
   LatestRunEvents,
+  RunEventsAfterSequence,
 } from "../../../Server/Services/AIRunEventService";
 import AIRunEvent from "../../../Models/DatabaseModels/AIRunEvent";
 import AIRunEventType from "../../../Types/AI/AIRunEventType";
@@ -217,5 +218,115 @@ describe("AIRunEventService.findLatestEventsOfRun", () => {
         limit: 5,
       }),
     ).resolves.toEqual({ events: [], hasEarlierEvents: false });
+  });
+});
+
+/*
+ * #12430: what the AI investigation card reads of a run it holds - the
+ * events after its newest, in the order they happened - instead of the
+ * run's latest again. One read: one event past the limit is asked for, and
+ * says more came.
+ */
+describe("AIRunEventService.findEventsOfRunAfterSequence", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function eventsFrom(firstSequence: number, count: number): Array<AIRunEvent> {
+    return Array.from({ length: count }, (_: unknown, index: number) => {
+      return { sequence: firstSequence + index } as unknown as AIRunEvent;
+    });
+  }
+
+  interface SequenceFilter {
+    getSql?: ((alias: string) => string) | undefined;
+    objectLiteralParameters?: Record<string, unknown> | undefined;
+  }
+
+  test("reads the events after the given one, oldest first, one past the limit, as root, pinned to the project", async () => {
+    const findBy: jest.SpyInstance = jest
+      .spyOn(AIRunEventService, "findBy")
+      .mockResolvedValue([]);
+
+    await AIRunEventService.findEventsOfRunAfterSequence({
+      aiRunId,
+      projectId,
+      afterSequence: 1000004,
+      select: { _id: true, sequence: true },
+      limit: 500,
+    });
+
+    expect(findBy).toHaveBeenCalledWith({
+      query: {
+        aiRunId,
+        projectId,
+        sequence: expect.anything(),
+      },
+      select: { _id: true, sequence: true },
+      sort: { sequence: SortOrder.Ascending },
+      limit: 501,
+      skip: 0,
+      props: { isRoot: true },
+    });
+
+    const sequence: SequenceFilter = (
+      findBy.mock.calls[0]![0] as { query: { sequence: SequenceFilter } }
+    ).query.sequence;
+    // Strictly after it: the one the reader holds is not read again.
+    expect(sequence.getSql!('"sequence"')).toMatch(/^\("sequence" > :\w+\)$/);
+    expect(Object.values(sequence.objectLiteralParameters || {})).toEqual([
+      1000004,
+    ]);
+  });
+
+  test("no more than the limit came: all of them, in order, and no more", async () => {
+    jest.spyOn(AIRunEventService, "findBy").mockResolvedValue(eventsFrom(8, 3));
+
+    const since: RunEventsAfterSequence =
+      await AIRunEventService.findEventsOfRunAfterSequence({
+        aiRunId,
+        afterSequence: 7,
+        select: { sequence: true },
+        limit: 5,
+      });
+
+    expect(
+      since.events.map((event: AIRunEvent): number | undefined => {
+        return event.sequence;
+      }),
+    ).toEqual([8, 9, 10]);
+    expect(since.hasMoreEvents).toBe(false);
+  });
+
+  test("one more than the limit came: the first ones, and more came", async () => {
+    jest.spyOn(AIRunEventService, "findBy").mockResolvedValue(eventsFrom(8, 6));
+
+    const since: RunEventsAfterSequence =
+      await AIRunEventService.findEventsOfRunAfterSequence({
+        aiRunId,
+        afterSequence: 7,
+        select: { sequence: true },
+        limit: 5,
+      });
+
+    expect(
+      since.events.map((event: AIRunEvent): number | undefined => {
+        return event.sequence;
+      }),
+    ).toEqual([8, 9, 10, 11, 12]);
+    expect(since.hasMoreEvents).toBe(true);
+  });
+
+  test("nothing new: none", async () => {
+    jest.spyOn(AIRunEventService, "findBy").mockResolvedValue([]);
+
+    await expect(
+      AIRunEventService.findEventsOfRunAfterSequence({
+        aiRunId,
+        afterSequence: 7,
+        select: { sequence: true },
+        limit: 5,
+      }),
+    ).resolves.toEqual({ events: [], hasMoreEvents: false });
   });
 });

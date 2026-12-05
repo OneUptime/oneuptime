@@ -300,6 +300,174 @@ describe("a project's daily costs from its billing export", () => {
   });
 });
 
+describe("a billing account billed in another currency, in US dollars at its export's own rate (#12585)", () => {
+  test("the query converts each row at its own currency_conversion_rate, and says whether every row of a group had one", () => {
+    const query: string = buildGcpBillingExportQuery(STANDARD);
+
+    expect(query).toContain(
+      "SUM(SAFE_DIVIDE(cost, currency_conversion_rate)) AS billed_cost_usd,",
+    );
+    expect(query).toMatch(
+      /SUM\(SAFE_DIVIDE\(cost \+ IFNULL\(\(SELECT SUM\(credit\.amount\) FROM UNNEST\(credits\) AS credit WHERE credit\.type IN \([^)]*\)\), 0\), currency_conversion_rate\)\) AS amortized_cost_usd,/,
+    );
+    expect(query).toContain(
+      "SUM(SAFE_DIVIDE(cost + IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit), 0), currency_conversion_rate)) AS net_cost_usd,",
+    );
+    expect(query).toContain(
+      "LOGICAL_AND(IFNULL(currency_conversion_rate, 0) > 0) AS has_usd",
+    );
+    // The billing currency's figures come first, where they always were.
+    expect(query.indexOf("AS net_cost,")).toBeLessThan(
+      query.indexOf("AS billed_cost_usd"),
+    );
+  });
+
+  test("each group keeps its dollars on every basis, only when every row had a rate; a cost billed in dollars is its own", async () => {
+    const api: FakeProviderApi = createFakeProviderApi([
+      tokenRoute(),
+      {
+        host: "bigquery.googleapis.com",
+        path: "/bigquery/v2/projects/acme-prod/queries",
+        method: "POST",
+        respond: (): FakeResponse => {
+          return json({
+            jobReference: { jobId: "job-1", location: "EU" },
+            jobComplete: true,
+            rows: [
+              // Billed in euros, at the export's rate of each row.
+              row([
+                "2026-11-18",
+                "acme-prod",
+                "Compute Engine",
+                "europe-west1",
+                VM,
+                "EUR",
+                "92",
+                "[]",
+                "80",
+                "75",
+                "100",
+                "86.96",
+                "81.52",
+                "true",
+              ]),
+              // A row of the group had no rate: its dollars are not whole.
+              row([
+                "2026-11-18",
+                "acme-prod",
+                "Cloud Storage",
+                "europe-west1",
+                "",
+                "EUR",
+                "4.6",
+                "[]",
+                "4.6",
+                "4.6",
+                "3",
+                "3",
+                "3",
+                "false",
+              ]),
+              // Said to have rates, but a figure the query did not give.
+              row([
+                "2026-11-19",
+                "acme-prod",
+                "Networking",
+                "",
+                "",
+                "EUR",
+                "1.84",
+                "[]",
+                "1.84",
+                "1.84",
+                "2",
+                null,
+                "2",
+                "true",
+              ]),
+              // Billed in dollars: a rate of 1, its own figures again.
+              row([
+                "2026-11-19",
+                "acme-prod",
+                "BigQuery",
+                "",
+                "",
+                "USD",
+                "5",
+                "[]",
+                "5",
+                "4",
+                "5",
+                "5",
+                "4",
+                "true",
+              ]),
+            ],
+          });
+        },
+      },
+    ]);
+
+    const read: { records: Array<CloudCostRecord>; complete: boolean } =
+      await client(api).readBillingExport({
+        queryProject: "acme-prod",
+        table: STANDARD,
+        start: new Date("2026-11-13T00:00:00.000Z"),
+        end: new Date("2026-11-21T00:00:00.000Z"),
+      });
+
+    expect(read.records).toEqual([
+      {
+        day: "2026-11-18",
+        accountId: "acme-prod",
+        service: "Compute Engine",
+        region: "europe-west1",
+        resourceId: "",
+        currency: "EUR",
+        amount: 92,
+        amortizedAmount: 80,
+        netAmount: 75,
+        amountInUsd: 100,
+        amortizedAmountInUsd: 86.96,
+        netAmountInUsd: 81.52,
+      },
+      {
+        day: "2026-11-18",
+        accountId: "acme-prod",
+        service: "Cloud Storage",
+        region: "europe-west1",
+        resourceId: "",
+        currency: "EUR",
+        amount: 4.6,
+        amortizedAmount: 4.6,
+        netAmount: 4.6,
+      },
+      {
+        day: "2026-11-19",
+        accountId: "acme-prod",
+        service: "Networking",
+        region: "",
+        resourceId: "",
+        currency: "EUR",
+        amount: 1.84,
+        amortizedAmount: 1.84,
+        netAmount: 1.84,
+      },
+      {
+        day: "2026-11-19",
+        accountId: "acme-prod",
+        service: "BigQuery",
+        region: "",
+        resourceId: "",
+        currency: "USD",
+        amount: 5,
+        amortizedAmount: 5,
+        netAmount: 4,
+      },
+    ]);
+  });
+});
+
 describe("the ways to spend less, from the Recommender", () => {
   function recommendation(overrides: JSONObject = {}): JSONObject {
     return {

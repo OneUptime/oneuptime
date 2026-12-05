@@ -31,6 +31,7 @@ import DataStoreOwnerTeamService from "../../../Services/DataStoreOwnerTeamServi
 import DataStoreOwnerUserService from "../../../Services/DataStoreOwnerUserService";
 import DataStoreOwnerEvidenceReader, {
   CodeOwnersFileCache,
+  StoreChangesCache,
 } from "./Owners/DataStoreOwnerEvidenceReader";
 import { DataStoreForOwnerPlan } from "./Owners/DataStoreOwnerSelects";
 import logger from "../../Logger";
@@ -211,6 +212,8 @@ export default class DataStoreOwnerPlanner {
     // The Data Security AI rule's pick of LLM provider, when one picks one.
     llmProviderId?: string | undefined;
     codeOwnersCache?: CodeOwnersFileCache | undefined;
+    // Who changed the store, when the run read it for many stores at once (#12269).
+    changesCache?: StoreChangesCache | undefined;
   }): Promise<DataSecurityAiPlanOutcome> {
     const storeId: string = (
       data.store.id?.toString() || String(data.store._id || "")
@@ -235,6 +238,7 @@ export default class DataStoreOwnerPlanner {
         store: data.store,
         directory: data.directory,
         codeOwnersCache: data.codeOwnersCache,
+        changesCache: data.changesCache,
       });
 
     if (found.candidates.length === 0) {

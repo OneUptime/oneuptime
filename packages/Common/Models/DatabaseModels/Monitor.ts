@@ -64,6 +64,7 @@ import {
   ManyToOne,
 } from "typeorm";
 import NotificationRuleWorkspaceChannel from "../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
+import { getNotEncryptedSql } from "../../Types/Database/EncryptedValue";
 
 @OperationalResource()
 @EnableDocumentation()
@@ -224,6 +225,15 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
   ["projectId", "name"],
   UNSYNCHRONIZED_INDEX,
 )
+/*
+ * The rows not yet told of, oldest first, as the job that tells of them
+ * reads them: only those - the index stays a few pages however many rows
+ * were told of before - in the job's order, so its page needs no sort
+ * (#12215).
+ */
+@Index(["createdAt", "_id"], {
+  where: '"isOwnerNotifiedOfResourceCreation" = false AND "deletedAt" IS NULL',
+})
 @Entity({
   name: "Monitor",
 })
@@ -488,8 +498,7 @@ export default class Monitor extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -653,8 +662,7 @@ export default class Monitor extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "archivedByUserId" })
@@ -2402,6 +2410,87 @@ export default class Monitor extends BaseModel {
   })
   public monitorSteps?: MonitorSteps = undefined;
 
+  /*
+   * THE STEPS A PROBE IS HANDED, KEPT READY (OneUptime issue #12302).
+   *
+   * A probe is handed each monitor it claims with its steps as a probe
+   * checks them: the criteria taken out (the server judges every result
+   * from Postgres; a probe never reads them) and the flags a probe reads in
+   * their place worked out from them first - `useHeadRequest` for a
+   * Website, `checkDnssec` for DNS, and the retry hints for a Website or an
+   * API (`healthyErrorStatusCodes`, `retrySlowResponses`, #12305)
+   * (ClaimedMonitor.stripCriteriaForProbe).
+   * The claim used to read every claimed monitor's whole steps for that, on
+   * every check: the criteria with their incident and alert templates,
+   * usually TOASTed, five to eight times what the probe is handed - read
+   * into classes only to be thrown away.
+   *
+   * These are those steps (ClaimedMonitor.deriveProbeMonitorSteps), and the
+   * claim reads them in their place (MonitorProbeService
+   * .attachMonitorStepsToClaimedRows). Only the claim writes them, from the
+   * steps it read, when it finds them missing or made by an older release,
+   * and only onto the version of the row it read them from. Postgres empties
+   * them on every insert and whenever a write changes the monitor's steps or
+   * type - through the service, hook-free, a data migration's, or a
+   * server's still running the previous release (the triggers of migration
+   * AddProbeMonitorSteps) - so they are never made from older steps than the
+   * monitor holds.
+   *
+   * Written as JSON, not through the steps' own transformer: that writes a
+   * step without what only travels to a probe (MonitorStep.toDatabaseJSON),
+   * the two flags among them.
+   *
+   * Nobody else reads or writes them: no role, no relation, no API document.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Probe Monitor Steps",
+    description:
+      "The monitor's steps as a probe is handed them: without their criteria, with the flags a probe reads in their place. Kept by OneUptime from Monitor Steps and emptied whenever those change. Never exposed via the API.",
+    canReadOnRelationQuery: false,
+    hideColumnInDocumentation: true,
+    serverOwned: ServerOwned.Always,
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public probeMonitorSteps?: JSONObject = undefined;
+
+  /*
+   * Which way of making Probe Monitor Steps made them
+   * (PROBE_MONITOR_STEPS_VERSION): a release that hands a probe something
+   * more, or less, counts up, and reads none made the older way - it makes
+   * them again, and a server still on the older release never writes over
+   * the newer ones.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    required: false,
+    title: "Probe Monitor Steps Version",
+    description:
+      "Which version of OneUptime's probe steps Probe Monitor Steps were made by. Kept by OneUptime. Never exposed via the API.",
+    canReadOnRelationQuery: false,
+    hideColumnInDocumentation: true,
+    serverOwned: ServerOwned.Always,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public probeMonitorStepsVersion?: number = undefined;
+
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -2500,7 +2589,6 @@ export default class Monitor extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,
@@ -2649,6 +2737,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -2686,6 +2775,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -2723,6 +2813,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -2813,6 +2904,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Boolean,
     required: true,
     isDefaultValueColumn: true,
@@ -2849,6 +2941,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Boolean,
     required: true,
     isDefaultValueColumn: true,
@@ -2951,6 +3044,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -2996,7 +3090,13 @@ export default class Monitor extends BaseModel {
       Permission.EditProjectMonitor,
     ],
   })
-  @Index()
+  /*
+   * Only the keys stored as written, before the column was kept encrypted
+   * (#12210): DatabaseService finds such a key by its value while one may be
+   * stored so, and nothing finds a ciphertext by its value. Empty once every
+   * key is protected at rest.
+   */
+  @Index({ where: getNotEncryptedSql('"serverMonitorSecretKey"') })
   @TableColumn({
     secret: true,
     encrypted: true,
@@ -3078,7 +3178,13 @@ export default class Monitor extends BaseModel {
       Permission.EditProjectMonitor,
     ],
   })
-  @Index()
+  /*
+   * Only the keys stored as written, before the column was kept encrypted
+   * (#12210): DatabaseService finds such a key by its value while one may be
+   * stored so, and nothing finds a ciphertext by its value. Empty once every
+   * key is protected at rest.
+   */
+  @Index({ where: getNotEncryptedSql('"incomingRequestSecretKey"') })
   @TableColumn({
     secret: true,
     encrypted: true,
@@ -3159,6 +3265,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     required: false,
     title: "Incoming Monitor Request",
@@ -3233,6 +3340,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Request With Secret At",
@@ -3261,6 +3369,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Request Without Secret At",
@@ -3289,6 +3398,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     required: false,
     title: "Last Request Without Secret Reason",
@@ -3338,7 +3448,13 @@ export default class Monitor extends BaseModel {
       Permission.EditProjectMonitor,
     ],
   })
-  @Index()
+  /*
+   * Only the keys stored as written, before the column was kept encrypted
+   * (#12210): DatabaseService finds such a key by its value while one may be
+   * stored so, and nothing finds a ciphertext by its value. Empty once every
+   * key is protected at rest.
+   */
+  @Index({ where: getNotEncryptedSql('"incomingEmailSecretKey"') })
   @TableColumn({
     secret: true,
     encrypted: true,
@@ -3452,6 +3568,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -3480,6 +3597,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     required: false,
     title: "Incoming Email Monitor Request",
@@ -3507,6 +3625,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -3543,6 +3662,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     required: false,
     title: "Server Monitor Response",
@@ -3570,6 +3690,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Boolean,
     required: false,
     title: "All Probes Disconnected From This Monitor",
@@ -3599,6 +3720,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Boolean,
     required: false,
     title: "No Probe Enabled On This Monitor",

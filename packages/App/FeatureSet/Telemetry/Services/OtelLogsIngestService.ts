@@ -98,13 +98,13 @@ import LogDropFilterService, {
   LoadedLogDropFilter,
 } from "./LogDropFilterService";
 import LogScrubRuleService from "./LogScrubRuleService";
+import { loadProjectConfigOrNone } from "../Utils/ProjectConfigLoad";
+import { isScrubRulesUnreadable } from "../Utils/ScrubRulesUnreadable";
 import LogScrubRule from "Common/Models/DatabaseModels/LogScrubRule";
 import {
   CompiledScrubRule,
   withOwnPhoneAndSsnPatterns,
 } from "Common/Server/Utils/Telemetry/ScrubEngine/CompiledScrubRule";
-import KubernetesResourceService from "Common/Server/Services/KubernetesResourceService";
-import KubernetesContainerService from "Common/Server/Services/KubernetesContainerService";
 import DockerResourceService, {
   ParsedDockerResource,
 } from "Common/Server/Services/DockerResourceService";
@@ -119,9 +119,13 @@ import {
   extractInventoryResource,
   ExtractedInventoryRecord,
   INVENTORIED_RESOURCE_TYPES,
-  ParsedKubernetesResource,
-  ParsedKubernetesContainerRow,
 } from "Common/Types/Kubernetes/KubernetesInventoryExtractor";
+import KubernetesInventoryBatch from "../Utils/KubernetesInventoryBatch";
+import { getKubernetesObjectRefreshIntervalAttribute } from "Common/Types/Kubernetes/KubernetesObjectRefresh";
+import {
+  isKubernetesObjectLogRecord,
+  trimKubernetesObjectLogBody,
+} from "Common/Types/Kubernetes/KubernetesObjectTrim";
 import {
   extractDockerInventoryResource,
   ExtractedDockerInventoryRecord,
@@ -452,24 +456,14 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
       let totalLogsProcessed: number = 0;
 
       /*
-       * Buffer for k8s object snapshots flushed to the KubernetesResource
-       * inventory table once per batch, keyed by clusterId. Populated only
-       * when a log record carries the k8sobjects attribute set; otherwise
-       * zero cost.
+       * The k8s object snapshots of the batch, by cluster: written to the
+       * KubernetesResource and KubernetesContainer inventory once per batch,
+       * and the Log rows of those that may be unchanged, held until the
+       * batch knows (#12488). Populated only when a log record carries the
+       * k8sobjects attribute set; otherwise zero cost.
        */
-      const k8sInventoryBuffer: Map<
-        string,
-        Array<ParsedKubernetesResource>
-      > = new Map();
-
-      /*
-       * Parallel buffer for the per-container snapshot rows expanded
-       * out of each Pod record. Empty for non-Pod kinds.
-       */
-      const k8sContainerBuffer: Map<
-        string,
-        Array<ParsedKubernetesContainerRow>
-      > = new Map();
+      const k8sInventory: KubernetesInventoryBatch =
+        new KubernetesInventoryBatch();
 
       /*
        * Docker inventory buffer keyed by docker host ID. Populated only
@@ -528,22 +522,46 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
        * pure repeated work.
        */
       const projectIdString: string = projectId.toString();
-      let loadedPipelines: Array<LoadedPipeline> = [];
-      let loadedDropFilters: Array<LoadedLogDropFilter> = [];
-      let loadedScrubRules: Awaited<
-        ReturnType<typeof LogScrubRuleService.loadScrubRules>
-      > = [];
-      try {
-        [loadedPipelines, loadedDropFilters, loadedScrubRules] =
-          await Promise.all([
-            LogPipelineService.loadPipelines(projectId),
-            LogDropFilterService.loadDropFilters(projectId),
-            LogScrubRuleService.loadScrubRules(projectId),
-          ]);
-      } catch (loadError) {
-        logger.error("Error loading pipelines/drop filters/scrub rules:");
-        logger.error(loadError);
-      }
+      /*
+       * Each on its own: one that cannot be read is skipped (#12281) - but
+       * for scrub rules the project is known to have, which fail the batch,
+       * to be tried again (#12550).
+       */
+      const [loadedPipelines, loadedDropFilters, loadedScrubRules]: [
+        Array<LoadedPipeline>,
+        Array<LoadedLogDropFilter>,
+        Awaited<ReturnType<typeof LogScrubRuleService.loadScrubRules>>,
+      ] = await Promise.all([
+        loadProjectConfigOrNone({
+          surface: "OTLP logs",
+          what: "log pipelines",
+          projectId: projectId,
+          load: (): Promise<Array<LoadedPipeline>> => {
+            return LogPipelineService.loadPipelines(projectId);
+          },
+          none: [],
+        }),
+        loadProjectConfigOrNone({
+          surface: "OTLP logs",
+          what: "log drop filters",
+          projectId: projectId,
+          load: (): Promise<Array<LoadedLogDropFilter>> => {
+            return LogDropFilterService.loadDropFilters(projectId);
+          },
+          none: [],
+        }),
+        loadProjectConfigOrNone({
+          surface: "OTLP logs",
+          what: "log scrub rules",
+          projectId: projectId,
+          load: (): Promise<
+            Awaited<ReturnType<typeof LogScrubRuleService.loadScrubRules>>
+          > => {
+            return LogScrubRuleService.loadScrubRules(projectId);
+          },
+          none: [],
+        }),
+      ]);
 
       /*
        * The addresses and users this batch's Hash rules hide, kept for
@@ -1055,6 +1073,21 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                     );
                   }
 
+                  /*
+                   * A Kubernetes object's record from an agent not yet
+                   * upgraded: stored, and read into the inventory, without
+                   * its managedFields and kubectl's last-applied copy, as
+                   * an upgraded agent sends it (#12489). Any other log
+                   * costs one attribute lookup.
+                   */
+                  if (isKubernetesObjectLogRecord(attributesObject)) {
+                    try {
+                      trimKubernetesObjectLogBody(log["body"]);
+                    } catch {
+                      // A body the trim cannot read is stored as it came.
+                    }
+                  }
+
                   let body: string = "";
                   try {
                     const logBody: JSONObject = log["body"] as JSONObject;
@@ -1213,6 +1246,12 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                       : timeDate;
 
                   /*
+                   * A live k8s object's record whose Log row waits until
+                   * the batch knows whether the object changed (#12488).
+                   */
+                  let heldK8sRecord: ExtractedInventoryRecord | null = null;
+
+                  /*
                    * Kubernetes inventory hook: convert the k8sobjects log
                    * body into a row for the inventory upsert. Buffered per
                    * cluster and flushed once per request batch below. The
@@ -1240,29 +1279,31 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                             resourceType: recordK8sResourceType,
                             logBody: body,
                             lastSeenAt: inventorySeenAt,
+                            refreshInterval:
+                              getKubernetesObjectRefreshIntervalAttribute(
+                                attributesObject,
+                              ),
                           });
                         if (parsed) {
-                          const key: string = kubernetesClusterId.toString();
-                          let bucket:
-                            | Array<ParsedKubernetesResource>
-                            | undefined = k8sInventoryBuffer.get(key);
-                          if (!bucket) {
-                            bucket = [];
-                            k8sInventoryBuffer.set(key, bucket);
-                          }
-                          bucket.push(parsed.resource);
+                          k8sInventory.add({
+                            kubernetesClusterId: kubernetesClusterId,
+                            record: parsed,
+                          });
 
-                          if (parsed.containers.length > 0) {
-                            let cbucket:
-                              | Array<ParsedKubernetesContainerRow>
-                              | undefined = k8sContainerBuffer.get(key);
-                            if (!cbucket) {
-                              cbucket = [];
-                              k8sContainerBuffer.set(key, cbucket);
-                            }
-                            for (const c of parsed.containers) {
-                              cbucket.push(c);
-                            }
+                          /*
+                           * Nearly every object a pull sends is the one
+                           * the last pull sent: its Log row is kept only
+                           * if the object changed since its row was last
+                           * written in full, or that was about an hour
+                           * ago. A ClusterOperator's or ClusterVersion's
+                           * is kept every time: the OpenShift alert
+                           * templates count them.
+                           */
+                          if (
+                            KubernetesInventoryBatch.canHoldLogRow(parsed) &&
+                            !isOpenShiftStatusLogRecord(attributesObject)
+                          ) {
+                            heldK8sRecord = parsed;
                           }
                         }
                       } catch (invErr) {
@@ -1656,7 +1697,15 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                     }
                   }
 
-                  dbLogs.push(logRow);
+                  if (heldK8sRecord && kubernetesClusterId) {
+                    k8sInventory.holdLogRow({
+                      kubernetesClusterId: kubernetesClusterId,
+                      record: heldK8sRecord,
+                      row: logRow,
+                    });
+                  } else {
+                    dbLogs.push(logRow);
+                  }
                   totalLogsProcessed++;
 
                   if (dbLogs.length >= TELEMETRY_LOG_FLUSH_BATCH_SIZE) {
@@ -1710,6 +1759,17 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
 
       // The batch's attribution, counted in one round trip (#6355, #6386).
       await attribution?.settle();
+
+      /*
+       * The k8s objects unchanged since their rows were last written in
+       * full are only seen again: their rows say so, and their held Log
+       * rows go. Every other held row is stored with the rest (#12488).
+       */
+      if (!k8sInventory.isEmpty()) {
+        for (const row of await k8sInventory.releaseLogRows({ projectId })) {
+          dbLogs.push(row);
+        }
+      }
 
       await this.submitLogsBuffer(dbLogs, pendingAcks, true);
 
@@ -1768,62 +1828,26 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
       }
 
       /*
-       * Flush the k8s inventory buffer — one upsert per cluster. Failures
-       * must not affect log ingest; they're logged and swallowed.
-       */
-      if (k8sInventoryBuffer.size > 0) {
-        for (const [clusterIdStr, resources] of k8sInventoryBuffer.entries()) {
-          if (resources.length === 0) {
-            continue;
-          }
-          try {
-            await this.writeForDiscoveredResource({
-              kind: DiscoveredResourceKinds.KubernetesCluster,
-              id: clusterIdStr,
-              write: async (kubernetesClusterId: ObjectID): Promise<void> => {
-                await KubernetesResourceService.bulkUpsert({
-                  projectId,
-                  kubernetesClusterId,
-                  resources,
-                });
-              },
-            });
-          } catch (invErr) {
-            logger.error(
-              `Error upserting KubernetesResource inventory for cluster ${clusterIdStr}: ${invErr instanceof Error ? invErr.message : String(invErr)}`,
-            );
-          }
-        }
-      }
-
-      /*
-       * Flush container rows after the parent KubernetesResource flush
-       * so the cleanup worker's foreign-key-style invariant ("a
+       * Write the k8s inventory, cluster by cluster: the objects, then
+       * what was deleted, then the containers of the pods - after their
+       * pods, so the cleanup worker's foreign-key-style invariant ("a
        * container row's parent Pod row exists") holds at any moment.
+       * Failures must not affect log ingest; they're logged and swallowed.
        */
-      if (k8sContainerBuffer.size > 0) {
-        for (const [clusterIdStr, containers] of k8sContainerBuffer.entries()) {
-          if (containers.length === 0) {
-            continue;
-          }
-          try {
-            await this.writeForDiscoveredResource({
+      if (!k8sInventory.isEmpty()) {
+        await k8sInventory.flush({
+          projectId,
+          write: (
+            clusterIdStr: string,
+            write: (kubernetesClusterId: ObjectID) => Promise<void>,
+          ): Promise<string> => {
+            return this.writeForDiscoveredResource({
               kind: DiscoveredResourceKinds.KubernetesCluster,
               id: clusterIdStr,
-              write: async (kubernetesClusterId: ObjectID): Promise<void> => {
-                await KubernetesContainerService.bulkUpsert({
-                  projectId,
-                  kubernetesClusterId,
-                  containers,
-                });
-              },
+              write,
             });
-          } catch (invErr) {
-            logger.error(
-              `Error upserting KubernetesContainer inventory for cluster ${clusterIdStr}: ${invErr instanceof Error ? invErr.message : String(invErr)}`,
-            );
-          }
-        }
+          },
+        });
       }
 
       if (dockerInventoryBuffer.size > 0) {
@@ -2007,8 +2031,11 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
        */
       await Promise.allSettled(pendingAcks);
 
-      logger.error("Critical error in processLogsAsync:");
-      logger.error(error);
+      // Logged where its scrub rules failed to load, once a minute (#12550).
+      if (!isScrubRulesUnreadable(error)) {
+        logger.error("Critical error in processLogsAsync:");
+        logger.error(error);
+      }
       throw error;
     }
   }

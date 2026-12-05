@@ -37,9 +37,14 @@ describe("scoped OpenAPI specs (?group=<category>)", () => {
     expect(categorizeApiResource("CloudBudget")).toBe("cloud-costs");
   });
 
+  /*
+   * Built as the App's thread builds them (OpenAPISpecThread runs
+   * buildOpenAPISpecResponse); OpenAPISpecKeptAfterThread.test.ts holds
+   * what the App keeps of them.
+   */
   test("builds a compact, valid OpenAPI 3.0 spec for ?group=core and ?group=telemetry", () => {
     const coreResponse: OpenAPISpecResponse =
-      OpenAPIUtil.getScopedOpenAPISpecResponse(["core"]);
+      OpenAPIUtil.buildOpenAPISpecResponse(["core"]);
     const coreSpec: JSONObject = JSON.parse(
       zlib.gunzipSync(coreResponse.gzip).toString("utf8"),
     ) as JSONObject;
@@ -57,13 +62,8 @@ describe("scoped OpenAPI specs (?group=<category>)", () => {
       "/data-security-issue/get-list",
     );
 
-    // Caching: requesting the same group returns the exact memoized object.
-    expect(OpenAPIUtil.getScopedOpenAPISpecResponse(["core"])).toBe(
-      coreResponse,
-    );
-
     const telemetryResponse: OpenAPISpecResponse =
-      OpenAPIUtil.getScopedOpenAPISpecResponse(["telemetry"]);
+      OpenAPIUtil.buildOpenAPISpecResponse(["telemetry"]);
     const telemetrySpec: JSONObject = JSON.parse(
       zlib.gunzipSync(telemetryResponse.gzip).toString("utf8"),
     ) as JSONObject;

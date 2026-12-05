@@ -43,6 +43,11 @@ import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
 import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
 import ProjectUtil from "../../../UI/Utils/Project";
+import {
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentUpgradeModal",
@@ -158,6 +163,7 @@ describe("Fleet Console accuracy, sorting, Probe upgrade, Broken+Outdated priori
     cleanup();
     jest.useRealTimers();
     jest.restoreAllMocks();
+    resetTabVisibility();
   });
 
   test("prioritizes Troubleshoot over Upgrade for agents that are BOTH Broken and Outdated, while exposing an Upgrade tab", async () => {
@@ -277,6 +283,8 @@ describe("Fleet Console accuracy, sorting, Probe upgrade, Broken+Outdated priori
 
   test("formats Last Heartbeat as relative time, supports sortable columns, and runs visibility-aware 30s auto-refresh", async () => {
     jest.useFakeTimers();
+    // Auto-refresh spreads each read by up to 10%; pinned, it is every 30 s.
+    tickOnTheInterval();
 
     const itemAlpha: FleetItem = {
       id: "host:alpha",
@@ -359,20 +367,13 @@ describe("Fleet Console accuracy, sorting, Probe upgrade, Broken+Outdated priori
     );
 
     // Visible tab triggers refresh after 30s.
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "visible",
-    });
     await act(async () => {
       jest.advanceTimersByTime(FLEET_AUTO_REFRESH_INTERVAL_MS);
     });
     expect(loadSpy).toHaveBeenCalledTimes(2);
 
     // Hidden tab skips background polling.
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "hidden",
-    });
+    await setTabVisibility("hidden");
     await act(async () => {
       jest.advanceTimersByTime(FLEET_AUTO_REFRESH_INTERVAL_MS);
     });

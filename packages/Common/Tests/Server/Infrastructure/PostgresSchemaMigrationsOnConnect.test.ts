@@ -1,4 +1,6 @@
 import Database from "../../../Server/Infrastructure/PostgresDatabase";
+import DatabaseDataSourceOptions from "../../../Server/Infrastructure/Postgres/DataSourceOptions";
+import SchemaMigrationList from "../../../Server/Infrastructure/Postgres/SchemaMigrationList";
 import SchemaMigrationRunner, {
   SchemaMigrationLockTimeoutError,
 } from "../../../Server/Infrastructure/Postgres/SchemaMigrationRunner";
@@ -49,6 +51,8 @@ import {
  *    was processed until AddArchiveToMoreResources committed;
  *  - a wait that runs out fails the boot at once, like a lock timeout, and
  *    the pod is restarted to wait again rather than started;
+ *  - a runtime pod waits on the migrations' names, and loads none of the
+ *    migrations themselves: the app's options list none (#12145);
  *  - a migration that could not get its locks fails the boot at once - the
  *    runner has already spent its retry window, and three more rounds of it
  *    would only hold the deploy longer - and is recorded for the admin page;
@@ -253,19 +257,35 @@ describe("PostgresDatabase.connect() and the schema migrations", () => {
     const archive: Migration = {
       name: "AddArchiveToMoreResources1797200000000",
     } as Migration;
-    const pending: SpyInstance<() => Promise<Array<Migration>>> = jest
-      .spyOn(MigrationExecutor.prototype, "getPendingMigrations")
-      .mockResolvedValueOnce([archive])
-      .mockResolvedValueOnce([archive])
-      .mockResolvedValue([]);
+    const initial: Migration = {
+      name: "InitialMigration1717678334852",
+    } as Migration;
+    // This code's migrations, by name: the pod loads none of them.
+    jest
+      .spyOn(SchemaMigrationList, "getNames")
+      .mockResolvedValue([initial.name, archive.name]);
+    const load: SpyInstance<typeof SchemaMigrationList.loadClasses> =
+      jest.spyOn(SchemaMigrationList, "loadClasses");
+    const recorded: SpyInstance<() => Promise<Array<Migration>>> = jest
+      .spyOn(MigrationExecutor.prototype, "getExecutedMigrations")
+      .mockResolvedValueOnce([initial])
+      .mockResolvedValueOnce([initial])
+      .mockResolvedValue([archive, initial]);
 
     const dataSource: DataSource = await Database.connect();
 
     // Read three times, five seconds apart (the pauses are stubbed).
-    expect(pending).toHaveBeenCalledTimes(3);
+    expect(recorded).toHaveBeenCalledTimes(3);
     expect(sleep.mock.calls).toEqual([[5000], [5000]]);
     expect(events).toEqual(["initialize"]);
     expect(Database.getDataSource()).toBe(dataSource);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  test("the app's own options list no migrations: only the runner loads them, where they are applied", () => {
+    expect(SchemaMigrationList.listsMigrations(DatabaseDataSourceOptions)).toBe(
+      false,
+    );
   });
 
   test("a migration that could not get its locks fails the boot at once, recorded", async () => {

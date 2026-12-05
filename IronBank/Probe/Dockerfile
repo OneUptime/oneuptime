@@ -34,7 +34,7 @@ ARG BASE_TAG=12-slim
 
 # The release, a resource of hardening_manifest.yaml: Iron Bank's pipeline
 # pulls it by digest and gives it this name before it builds.
-FROM oneuptime/probe:16.0.0 AS release
+FROM oneuptime/probe:18.3.0 AS release
 
 # The release without its tests, which no image runs: one of Common's test
 # fixtures (an SVG data URI with a script in it) is what ClamAV calls
@@ -87,7 +87,7 @@ COPY --from=release /usr/lib/oneuptime-probe /usr/lib/oneuptime-probe
 RUN apt-get update \
     && apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libatomic1 \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash iputils-ping net-tools dnsutils traceroute tcpdump tini ca-certificates krb5-user libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libgtk-3-0 libpango-1.0-0 libcairo2 libgdk-pixbuf2.0-0 libasound2 libatspi2.0-0 \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash iputils-ping fping net-tools dnsutils traceroute tcpdump tini ca-certificates krb5-user libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libgtk-3-0 libpango-1.0-0 libcairo2 libgdk-pixbuf2.0-0 libasound2 libatspi2.0-0 \
     && ACCEPT_EULA=Y DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/msodbcsql18.deb \
     && node /usr/src/app/node_modules/playwright/cli.js install-deps chromium firefox \
     && apt-get purge -y --auto-remove libavcodec59 xvfb xserver-common \
@@ -111,10 +111,10 @@ SHELL ["/bin/bash", "-c"]
 # hardening_manifest.yaml carry.
 LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
 LABEL org.opencontainers.image.documentation="https://oneuptime.com/docs/probe/custom-probe"
-LABEL org.opencontainers.image.revision="dec5b8392bb8cb875251584a5d1b27774c3bf5a4"
+LABEL org.opencontainers.image.revision="cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c"
 
-ENV APP_VERSION=16.0.0
-ENV GIT_SHA=dec5b8392bb8cb875251584a5d1b27774c3bf5a4
+ENV APP_VERSION=18.3.0
+ENV GIT_SHA=cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c
 ENV NODE_OPTIONS="--use-openssl-ca"
 ENV PRODUCTION=true
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright-browsers

@@ -456,3 +456,87 @@ describe("the pills explain the verdict they actually reached", () => {
     expect(source).toContain("item.currentMonitorStatus.name");
   });
 });
+
+/*
+ * A device waiting its turn on a probe that is behind (#12619). Since
+ * #12606 such a device keeps its monitors' status until its poll comes, and
+ * the Stale pill beside it says so: which probe it waits for, how far
+ * behind that probe is, and that its monitors wait with it
+ * (getStaleQualifierTooltip, decided by the stale check's own rule). A
+ * surface that drew the pill with getStaleTooltip, or did not read the
+ * device's probe for it, would send the device's owner to check a probe
+ * the page could have named - with no failing render, since the pill
+ * still draws.
+ */
+describe("a device's Stale pill says which probe it waits for", () => {
+  function sourcesUnder(directory: string): Array<string> {
+    const found: Array<string> = [];
+
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const entryPath: string = path.join(directory, entry.name);
+
+      if (entry.isDirectory()) {
+        found.push(...sourcesUnder(entryPath));
+      } else if (entry.name.endsWith(".tsx")) {
+        found.push(entryPath);
+      }
+    }
+
+    return found;
+  }
+
+  // An import of DeviceStatusUtil, from its own folder or any other.
+  const IMPORTS_DEVICE_STATUS_UTIL: RegExp = /from "[./\w]*\/DeviceStatusUtil"/;
+  // The shared reachability rule's verdict, read for whether it is stale.
+  const READS_IS_STALE: RegExp =
+    /\b(?:reachability|reachabilityResult)\.isStale\b/;
+
+  /*
+   * Every page or component that draws a device's Stale pill: it reads the
+   * shared reachability rule's verdict (DeviceStatusUtil) and draws a pill
+   * whose text is "Stale" when that verdict says so.
+   */
+  const STALE_PILL_SOURCES: Array<string> = sourcesUnder(DASHBOARD_SRC)
+    .filter((file: string): boolean => {
+      const source: string = squash(fs.readFileSync(file, "utf8"));
+
+      return (
+        IMPORTS_DEVICE_STATUS_UTIL.test(source) &&
+        READS_IS_STALE.test(source) &&
+        source.includes('text="Stale"')
+      );
+    })
+    .map((file: string): string => {
+      return path.relative(DASHBOARD_SRC, file).split(path.sep).join("/");
+    })
+    .sort();
+
+  test("the device list, the device Overview and a site's Devices tab are the surfaces that draw it", () => {
+    expect(STALE_PILL_SOURCES).toEqual(
+      [
+        "Components/NetworkDevice/DeviceStatusHero.tsx",
+        "Pages/NetworkDevice/Devices.tsx",
+        "Pages/NetworkSite/View/Devices.tsx",
+      ].sort(),
+    );
+  });
+
+  test.each(STALE_PILL_SOURCES)(
+    "%s reads what says the device's probe is behind, in its device select",
+    (file: string) => {
+      const select: string = deviceSelectLiteral(...file.split("/"));
+
+      expect(select).toContain("...DEVICE_PROBE_WAIT_SELECT");
+    },
+  );
+
+  test.each(STALE_PILL_SOURCES)(
+    "%s draws the pill's tooltip from the device it draws, never the tooltip alone",
+    (file: string) => {
+      const source: string = readSource(...file.split("/"));
+
+      expect(source).toContain("getStaleQualifierTooltip(");
+      expect(source).not.toMatch(/\bgetStaleTooltip\(/);
+    },
+  );
+});

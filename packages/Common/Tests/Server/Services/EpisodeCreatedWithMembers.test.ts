@@ -448,12 +448,14 @@ describe.each(KINDS)(
       step(kind.ownerEngine, "applyRulesToEpisode", "owners");
       step(kind.labelEngine, "applyRulesToEpisode", "labels");
       step(kind.onCallEngine, "applyRulesToEpisode", "on-call");
-      step(
-        kind.service,
-        "executeEpisodeOnCallDutyPoliciesAsync",
-        "paging",
-        end,
-      );
+      step(kind.service, "executeEpisodeOnCallDutyPoliciesAsync", "paging");
+      // The note under Episode Created: the chain's last step stood in.
+      jest
+        .spyOn(ChannelMembersNotAddedNotice, "noteMembersNotAdded")
+        .mockImplementation((async (): Promise<void> => {
+          steps.push("note");
+          end();
+        }) as never);
 
       jest
         .spyOn(kind.memberService, kind.addNewMethod)
@@ -550,9 +552,10 @@ describe.each(KINDS)(
 
       /*
        * The chain's own steps, in order: the entry right after the first
-       * state, before the owners and labels its rules match on. Its message
-       * is held until Episode Created and the note are out
-       * (WorkspaceCreatedMessageFirst), and follows them in the channels.
+       * state, before the owners and labels its rules match on, and its
+       * pages before its channels (#12324). Its message is held until
+       * Episode Created and the note are out (WorkspaceCreatedMessageFirst),
+       * and follows them in the channels.
        */
       expect(
         steps.filter((name: string): boolean => {
@@ -564,11 +567,11 @@ describe.each(KINDS)(
         "one entry",
         "owners",
         "labels",
+        "on-call",
+        "paging",
         "workspace",
         "Episode Created",
         "note",
-        "on-call",
-        "paging",
       ]);
       // And it waits for them to be in the episode.
       expect(steps.indexOf("added")).toBeLessThan(steps.indexOf("one entry"));

@@ -3,7 +3,7 @@
 為使用 [Helm Chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime) 在 Kubernetes 上自行託管的 OneUptime 規劃 CPU、記憶體和磁碟。分別為三個資料儲存（**ClickHouse**、**PostgreSQL** 和 **Valkey**）以及應用程式決定規模，從下面的某個級別開始，取得真實數據後再調整。
 
 > [!IMPORTANT]
-> Chart 的預設值不是正式環境的規模。除 Valkey 外，它預設執行的服務 **沒有設定任何 CPU 或記憶體的要求與限制**，PostgreSQL 和 ClickHouse 只有 **25 Gi** 的小磁碟區，這樣 Chart 才能安裝到任何叢集上。只要不是試用，就請依照本頁的數字自行設定資源和儲存空間。
+> Chart 的預設值不是正式環境的規模。沒有 `scale` 設定檔時，它執行的服務只 **要求少量 CPU 和記憶體**，總共約 2 個 CPU 和 4 GiB，PostgreSQL 和 ClickHouse 沒有記憶體限制，只有 **25 Gi** 的小磁碟區，這樣 Chart 才能安裝到任何叢集上。只要不是試用，就請依照本頁的數字自行設定資源和儲存空間。
 
 如果您改用單台伺服器上的 Docker Compose 安裝，決定規模會更簡單：請參閱[需求](/docs/installation/docker-compose#需求)（建議 16 GB 記憶體、8 核心和 400 GB 磁碟）。
 
@@ -88,11 +88,11 @@ PostgreSQL 儲存的是您的設定和運作狀態，而不是遙測資料，因
 
 ## Valkey：快取、佇列與工作階段
 
-快取層執行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 授權分支），用作快取、工作佇列和工作階段儲存。任何支援 Redis 通訊協定的伺服器都可以取代它，下面的規模建議同樣適用。它 **受記憶體限制**，持久化 **預設關閉**：它不是權威資料來源，可以重建。請依佇列深度和同時工作階段數決定規模；大多數部署有 2–8 GB 記憶體就夠了。Chart 為它設定 4 Gi 的記憶體限制，並把它的資料上限定為其中的 75%，即 3 GiB（`valkey.maxmemory`），達到上限後它會拒絕寫入。它的逐出原則是 `noeviction`，因此在持續負載下佇列積壓時要留意它的記憶體。
+快取層執行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 授權分支），用作快取、工作佇列和工作階段儲存。任何支援 Redis 通訊協定的伺服器都可以取代它，下面的規模建議同樣適用。它 **受記憶體限制**，持久化 **預設關閉**：它不是權威資料來源，可以重建。請依佇列深度和同時工作階段數決定規模；大多數部署有 2–8 GB 記憶體就夠了。Chart 為它設定 4 Gi 的記憶體限制，並把它的資料上限定為其中的 75%，即 3 GiB（`valkey.maxmemory`），達到上限後它會拒絕寫入。它的逐出原則是 `noeviction`，因此在持續負載下佇列積壓時要留意它的記憶體。`scale` 設定檔為 `medium` 或更大時，新安裝還會執行第二個只用於佇列的 Valkey（`valkey.queue`），它保存在磁碟區上，因此重新啟動後佇列中的工作仍在。除非您為它另外設定資源，它使用與快取相同的資源；是否執行由 `valkey.queue.enabled` 決定。
 
 ## 應用程式的運算資源
 
-除了資料儲存，還要為無狀態工作負載決定規模。在您設定之前，每個工作負載都 **沒有資源要求或限制**，且只有一個複本，只有遙測寫入器有兩個。
+除了資料儲存，還要為無狀態工作負載決定規模。在您設定它們的 `resources` 之前，每個工作負載都以 **少量要求和一個記憶體限制** 執行：應用程式和每個探測器 4 Gi，Worker 和遙測寫入器 3 Gi，輸入閘道 2 Gi，沒有 CPU 限制。您在工作負載的 `resources` 中設定的內容會取代這一切，所以請同時設定它的要求和限制。每個工作負載只有一個複本，只有遙測寫入器有兩個。
 
 | 工作負載 | values 鍵 | 隨什麼成長 |
 | --- | --- | --- |
@@ -104,7 +104,9 @@ PostgreSQL 儲存的是您的設定和運作狀態，而不是遙測資料，因
 
 它們都執行 Node.js，Node.js 依容器的記憶體上限（`resources.limits.memory`）決定堆積的大小：上限的 75%，最少 256 MB，最多 8096 MB。沒有上限時，堆積最多可成長到 8096 MB。上限的其餘部分留給 Node.js 在堆積之外使用的記憶體。若要自行選擇堆積的大小，請將 `NODE_OPTIONS` 設為 `--max-old-space-size=` 加上以 MB 為單位的大小，寫在服務的 `extraEnv` 中（使用 Docker Compose 時，寫在覆寫檔案裡服務的 `environment` 中）。它優先於由上限得出的大小。
 
-Chart 內建 **KEDA**，因此應用程式、worker、探測器和全域 Runner 可以依佇列積壓自動調整規模。請同時開啟 `keda.enabled` 和每個服務自己的 `keda.enabled`（例如 `app.keda.enabled`）。在尚未安裝 KEDA 的叢集上，第一次安裝需要額外執行一輪：請參閱 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)。KEDA 不管理的服務可以改用以 CPU 或記憶體為依據的自動調整器（`autoscaling`）。
+Chart 內建 **KEDA**，因此應用程式、worker、探測器和全域 Runner 可以依佇列積壓自動調整規模。請同時開啟 `keda.enabled` 和每個服務自己的 `keda.enabled`（例如 `app.keda.enabled`）。使用 `scale` 設定檔時，對於該設定檔執行的 worker、遙測寫入器和擷取層，只開啟 `keda.enabled` 就夠了：它們自己的 `keda.enabled` 預設不設定，設為 `false` 可讓其中任何一個不使用 KEDA。在尚未安裝 KEDA 的叢集上，同一次安裝會把 KEDA 一起裝好：請參閱 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)。KEDA 不管理的服務可以改用以 CPU 或記憶體為依據的自動調整器（`autoscaling`）。
+
+您不需要為應用程式的複本設定黏性工作階段（sticky sessions）。頁面透過一個 WebSocket 開啟即時更新：只需要一次請求，之後連線會一直留在回應它的應用程式 Pod 上。在封鎖 WebSocket 的網路中，瀏覽器會改用 HTTP 長輪詢，長輪詢的所有請求都必須到達同一個應用程式 Pod，而輸入閘道會把它們留在同一個 Pod 上：閘道對第一個請求的回應會設定 `oneuptime_realtime_route` Cookie，指出回應的應用程式 Pod，之後頁面的請求只要該 Pod 仍在執行，就會送往該 Pod。閘道透過它到應用程式的連線池做到這一點：設定 `nginx.upstreamKeepalive.enabled: false` 時，閘道會把每個請求送往任意一個應用程式 Pod，長輪詢只有在應用程式只有一個複本時才能運作。如果由您自己的 Ingress 控制器代替閘道把請求送往應用程式（`nginx.enabled: false`），請在那裡為 `/realtime` 設定以 Cookie 為基礎的親和性。
 
 ## 執行大量監控
 
@@ -186,7 +188,7 @@ Chart 內建的資料儲存預設以 **單一執行個體** 執行。要在正�
 
 遙測保留期是 **以天計算的 ClickHouse TTL**。每個版本都有專案的預設值，位於 **專案設定 > 遙測與 APM > 資料保留**（**預設保留期（天）**）；未設定時為 15 天。[Enterprise Edition](/docs/self-hosted/enterprise) 增加了覆寫設定：依訊號（記錄、追蹤、指標、效能分析）、依記錄嚴重性和追蹤狀態，以及依服務或資源。
 
-記錄和指標在保留期結束後的第一個午夜（ClickHouse 伺服器時間）按天刪除，這樣 ClickHouse 不必在資料到期期間每隔幾小時重寫每一天的資料。在午夜之前，磁碟上最多還會多保留一天的資料：請按 **保留天數 + 1** 為記錄和指標決定規模。
+記錄、指標、追蹤、例外和效能分析資料在保留期結束後的第一個午夜（ClickHouse 伺服器時間）按天刪除，這樣 ClickHouse 不必在資料到期期間每隔幾小時重寫每一天的資料。每種保留期各自到期：保留 90 天的錯誤追蹤不會讓同一天的其餘追蹤繼續留在磁碟上。在午夜之前，磁碟上最多還會多保留一天的資料：請按 **保留天數 + 1** 為記錄、指標、追蹤、例外和效能分析資料決定規模。
 
 由於保留期會讓 ClickHouse 的儲存空間成倍成長，請在決定磁碟規模之前先決定保留期。OneUptime **不會** 封存舊的遙測資料，也不會把它們移到物件儲存。如果出於合規需要保留多年，請延長保留時間範圍並相應地決定 ClickHouse 儲存規模，或匯出到您選擇的外部封存。
 

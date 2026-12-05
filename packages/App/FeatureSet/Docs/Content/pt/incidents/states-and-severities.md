@@ -146,7 +146,7 @@ A ordem é aplicada quando uma mudança de estado é gravada, não só quando a 
 
 Então, quando adicionar um estado, coloque-o onde um incidente realmente passaria por ele. Ordená-lo errado não só parece estranho — torna transições impossíveis. Mover um estado para mais adiante muda como contam os incidentes que já estão nele, no momento em que você o solta.
 
-Um episódio só move seus incidentes para onde eles podem ir. Quando um episódio muda de estado, cada um dos seus incidentes só é movido junto se a ordem do próprio incidente permitir a mudança: um incidente que já está nesse estado, ou além dele — resolvido por conta própria, ou em um estado personalizado depois do estado resolvido — fica onde está.
+Um episódio só move seus incidentes para onde eles podem ir. Quando um episódio muda de estado, cada um dos seus incidentes só é movido junto se a ordem do próprio incidente permitir a mudança: um incidente que já está nesse estado, ou além dele — resolvido por conta própria, ou em um estado personalizado depois do estado resolvido — fica onde está. A mudança de cada incidente fica na linha do tempo e no feed do próprio incidente. No Slack e no Microsoft Teams, a mudança de estado do próprio episódio diz quantos dos seus incidentes se moveram com ele: uma mensagem, não uma por incidente. Um incidente com um canal próprio também fica sabendo da sua mudança ali, como quando se move sozinho. Um canal em que suas regras de incidentes publicam e que não fica sabendo do episódio fica sabendo uma vez dos incidentes que ele moveu, em uma única mensagem que os nomeia.
 
 Uma única mudança volta a subir na lista: a reabertura por uma regra de agrupamento. Uma regra configurada para reabrir episódios resolvidos recentemente reabre um episódio resolvido quando um incidente correspondente chega dentro da sua janela, levando o episódio de volta ao seu estado de criação. É uma mudança feita pelo próprio OneUptime — nada do que você envia pode pedi-la — e ela não reabre os incidentes do episódio.
 
@@ -248,7 +248,7 @@ A página **Linha do tempo de estado** no menu lateral do incidente é a trilha 
 Cada alteração tem duas ações:
 
 - **Ver causa** — abre uma caixa de diálogo **Causa raiz** que mostra o Markdown registrado com aquela mudança de estado.
-- **Ver registros** — abre uma caixa de diálogo explicando por que o status mudou, com um visualizador **Registro de Estado do Incidente**.
+- **Ver registros** — abre uma caixa de diálogo explicando por que o status mudou, com um visualizador **Registro de Estado do Incidente**. Quando a mudança tem mais de 90 dias, o visualizador mostra apenas o resumo da verificação por trás dela, a menos que um servidor auto-hospedado mantenha as verificações completas por mais tempo: veja [Retenção de dados](/docs/telemetry/data-retention).
 
 **Linha do tempo** e **Tabela**, no cabeçalho do cartão, alternam entre a linha do tempo e a tabela que a página era antes: uma linha por alteração com **Começa em**, **Termina em** e **Duração**, filtros, visualizações salvas e ações em massa. A sua escolha fica guardada no navegador, para todas as linhas do tempo de status. Alertas, episódios e eventos de manutenção desenham as suas linhas do tempo de estado da mesma forma. A **Linha do tempo de status** de um monitor e de um local de rede abre, em vez disso, no último mês, escolhido como qualquer outro intervalo de tempo, com o período anterior e o seguinte a um clique.
 
@@ -264,6 +264,8 @@ No painel, as linhas da linha do tempo podem ser adicionadas e excluídas, mas n
 O item do menu lateral leva um selo vermelho com uma contagem que usa a mesma consulta, então o selo e a lista sempre concordam. Quando não há nada para ver, a página diz isso.
 
 A consequência prática: um estado personalizado que você adiciona acima do estado resolvido mantém os incidentes nesta lista — «Mitigated» não é «concluído» — e um que você coloca depois os tira dela, como faz o estado resolvido. Alertas e episódios seguem a mesma regra com seus próprios estados, e as contagens do menu lateral, os lembretes, as páginas de status e o aplicativo móvel leem todos essa regra.
+
+**Todos os projetos**, no topo desta lista quando você faz parte de mais de um projeto, a abre para todos os projetos de que você faz parte de uma vez, com o projeto de cada incidente ao lado. O sino de notificações e **Incidentes ativos** na paleta de comandos também a abrem. Os incidentes de cada projeto seguem os estados desse projeto, cada incidente abre no próprio projeto e você vê o que poderia ver naquele projeto: nada de um projeto em que seu papel não pode ler incidentes, ou que exige login único até você entrar com ele, e um incidente privado só se ele for seu ou de uma das suas equipes. **Não confirmado** restringe a lista aos incidentes que ainda estão no estado de criação do projeto deles. São esses que o sino conta, e ele abre a lista mostrando-os.
 
 ## Avisar os assinantes da página de status sobre uma mudança de estado
 

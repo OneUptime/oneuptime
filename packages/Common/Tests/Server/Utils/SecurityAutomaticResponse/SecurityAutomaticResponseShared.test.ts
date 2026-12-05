@@ -3,7 +3,9 @@ import SecurityAutomaticResponsePolicy from "../../../../Models/DatabaseModels/S
 import SecurityBlock from "../../../../Models/DatabaseModels/SecurityBlock";
 import SecurityCase from "../../../../Models/DatabaseModels/SecurityCase";
 import User from "../../../../Models/DatabaseModels/User";
-import Queue from "../../../../Server/Infrastructure/Queue";
+import Queue, {
+  QueueBulkJobInput,
+} from "../../../../Server/Infrastructure/Queue";
 import DetectionRuleService from "../../../../Server/Services/DetectionRuleService";
 import OnCallPageService from "../../../../Server/Services/OnCallPageService";
 import ProjectService from "../../../../Server/Services/ProjectService";
@@ -49,6 +51,10 @@ import {
   SecurityBlockState,
 } from "../../../../Types/SecurityBlocklist/SecurityBlock";
 import SecurityDetectionSource from "../../../../Types/SecurityCase/SecurityDetectionSource";
+import OneUptimeDate from "../../../../Types/Date";
+import StoredJobsQueueInMemory, {
+  StoredJobInMemory,
+} from "../../TestingUtils/StoredJobsQueueInMemory";
 import {
   DETECTION_RULE_LIBRARY,
   DetectionRuleLibraryEntry,
@@ -125,11 +131,15 @@ function switchSecurityEventsOff(): void {
 
 describe("the screen, as detections are recorded", () => {
   let queued: Array<{ jobId: string; name: string; data: JSONObject }>;
+  // How many jobs each call to the queue held.
+  let batches: Array<number>;
+  let addJob: ReturnType<typeof jest.spyOn>;
   let policyReads: number;
   let policies: Array<SecurityAutomaticResponsePolicy>;
 
   beforeEach(() => {
     queued = [];
+    batches = [];
     policyReads = 0;
     policies = [
       policy(SecurityAutomaticResponsePolicyKind.Scanners, 1),
@@ -141,14 +151,19 @@ describe("the screen, as detections are recorded", () => {
         policyReads++;
         return policies;
       });
-    jest.spyOn(Queue, "addJob").mockImplementation((async (
+    jest.spyOn(Queue, "addJobs").mockImplementation((async (
       _queue: unknown,
-      jobId: string,
-      name: string,
-      data: JSONObject,
+      jobs: Array<QueueBulkJobInput>,
     ) => {
-      queued.push({ jobId, name, data });
+      batches.push(jobs.length);
+
+      for (const job of jobs) {
+        queued.push({ jobId: job.jobId, name: job.jobName, data: job.data });
+      }
+
+      return [];
     }) as never);
+    addJob = jest.spyOn(Queue, "addJob").mockResolvedValue({} as never);
   });
 
   test("queues a decision for each policy a detection may be for, at once", async () => {
@@ -171,6 +186,83 @@ describe("the screen, as detections are recorded", () => {
         `^security-automatic-response-${policies[0]!.id!.toString()}-35\\.205\\.11\\.131-\\d+$`,
       ),
     );
+  });
+
+  test("a batch's decisions go to the queue together: one call however many detections, none on its own (#12586)", async () => {
+    const addresses: Array<string> = [
+      "35.205.11.131",
+      "35.205.11.132",
+      "35.205.11.133",
+      "35.205.11.134",
+      "35.205.11.135",
+    ];
+
+    const count: number = await SecurityAutomaticResponse.screen({
+      projectId: PROJECT_ID,
+      detections: addresses.map(
+        (
+          address: string,
+          index: number,
+        ): SecurityAutomaticResponseRecordedDetection => {
+          return recorded({
+            groupValue: address,
+            securityDetectionId: new ObjectID(
+              `44444444-4444-4444-8444-${String(index).padStart(12, "0")}`,
+            ),
+          });
+        },
+      ),
+    });
+
+    expect(count).toBe(addresses.length);
+    expect(batches).toEqual([addresses.length]);
+    expect(addJob).not.toHaveBeenCalled();
+    expect(
+      queued.map((job: { data: JSONObject }): unknown => {
+        return job.data["address"];
+      }),
+    ).toEqual(addresses);
+  });
+
+  test("two detections of one address in one minute queue one decision, the first's; a later batch in the minute names the same job (#12586)", async () => {
+    const now: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(OneUptimeDate, "getCurrentDate")
+      .mockReturnValue(new Date("2026-12-03T10:00:20.000Z"));
+    const first: SecurityAutomaticResponseRecordedDetection = recorded({
+      securityDetectionId: new ObjectID("44444444-4444-4444-8444-000000000001"),
+    });
+    const second: SecurityAutomaticResponseRecordedDetection = recorded({
+      securityDetectionId: new ObjectID("44444444-4444-4444-8444-000000000002"),
+    });
+
+    expect(
+      await SecurityAutomaticResponse.screen({
+        projectId: PROJECT_ID,
+        detections: [first, second],
+      }),
+    ).toBe(1);
+    expect(queued).toHaveLength(1);
+    expect(queued[0]!.data["securityDetectionId"]).toBe(
+      first.securityDetectionId.toString(),
+    );
+
+    // The same minute: the same job, which the queue keeps as it is stored.
+    now.mockReturnValue(new Date("2026-12-03T10:00:50.000Z"));
+    await SecurityAutomaticResponse.screen({
+      projectId: PROJECT_ID,
+      detections: [second],
+    });
+
+    // The next minute: a decision of its own.
+    now.mockReturnValue(new Date("2026-12-03T10:01:00.000Z"));
+    await SecurityAutomaticResponse.screen({
+      projectId: PROJECT_ID,
+      detections: [second],
+    });
+
+    expect(queued).toHaveLength(3);
+    expect(queued[1]!.jobId).toBe(queued[0]!.jobId);
+    expect(queued[2]!.jobId).not.toBe(queued[0]!.jobId);
   });
 
   test("queues nothing while Security Events is switched off, nor reads a policy", async () => {
@@ -285,6 +377,93 @@ describe("the screen, as detections are recorded", () => {
       groupValue: ADDRESS,
       isSetupTest: false,
     });
+  });
+});
+
+describe("the screen's decisions, on the queue as BullMQ keeps them (#12586)", () => {
+  const NOW: Date = new Date("2026-12-03T10:00:20.000Z");
+  const OTHER_ADDRESS: string = "35.205.11.140";
+  let queue: StoredJobsQueueInMemory;
+  let scanners: SecurityAutomaticResponsePolicy;
+
+  // The job of the policy's decision about an address in NOW's minute.
+  function jobIdOf(address: string): string {
+    return `security-automatic-response-${scanners.id!.toString()}-${address}-${Math.floor(NOW.getTime() / 60000)}`;
+  }
+
+  function earlierDecision(
+    state: StoredJobInMemory["state"],
+  ): StoredJobInMemory {
+    return {
+      id: jobIdOf(ADDRESS),
+      name: SECURITY_AUTOMATIC_RESPONSE_DECIDE_JOB,
+      data: { securityDetectionId: "an-earlier-detection", address: ADDRESS },
+      state,
+    };
+  }
+
+  function twoAddresses(): Array<SecurityAutomaticResponseRecordedDetection> {
+    return [
+      recorded(),
+      recorded({
+        groupValue: OTHER_ADDRESS,
+        securityDetectionId: new ObjectID(
+          "44444444-4444-4444-8444-000000000009",
+        ),
+      }),
+    ];
+  }
+
+  function useQueue(stored?: StoredJobInMemory): void {
+    queue = new StoredJobsQueueInMemory();
+
+    if (stored) {
+      queue.store(stored);
+    }
+
+    jest.spyOn(Queue, "getQueue").mockReturnValue(queue as never);
+  }
+
+  beforeEach(() => {
+    scanners = policy(SecurityAutomaticResponsePolicyKind.Scanners, 1);
+    jest
+      .spyOn(SecurityAutomaticResponsePolicyService, "findActivePolicies")
+      .mockResolvedValue([scanners]);
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(new Date(NOW));
+  });
+
+  test("a decision running for an address stops none of the batch: the other address is decided, the running one kept", async () => {
+    useQueue(earlierDecision("active"));
+
+    expect(
+      await SecurityAutomaticResponse.screen({
+        projectId: PROJECT_ID,
+        detections: twoAddresses(),
+      }),
+    ).toBe(2);
+
+    // One pipeline, and no look for a stored job: nothing tries to remove the one a worker holds.
+    expect(queue.pipelines).toEqual([
+      [jobIdOf(ADDRESS), jobIdOf(OTHER_ADDRESS)],
+    ]);
+    expect(queue.looks).toEqual([]);
+    expect(queue.adds).toEqual([]);
+    expect(queue.jobs.get(jobIdOf(ADDRESS))).toEqual(earlierDecision("active"));
+    expect(queue.jobs.get(jobIdOf(OTHER_ADDRESS))!.state).toBe("waiting");
+  });
+
+  test("a decision done in its minute is not run again, nor one waiting replaced", async () => {
+    for (const state of ["completed", "waiting"] as const) {
+      useQueue(earlierDecision(state));
+
+      await SecurityAutomaticResponse.screen({
+        projectId: PROJECT_ID,
+        detections: [recorded()],
+      });
+
+      expect(queue.jobs.get(jobIdOf(ADDRESS))).toEqual(earlierDecision(state));
+      expect(queue.jobs.size).toBe(1);
+    }
   });
 });
 

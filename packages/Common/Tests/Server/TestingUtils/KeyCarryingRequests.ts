@@ -16,7 +16,9 @@ import ts from "typescript";
  *     helpers below - with no spread of anything else after it that could
  *     take it back;
  *   - a call of one of the helpers below;
- *   - a constant of the same file holding either.
+ *   - a constant of the same file holding either;
+ *   - a call of a function or method of the same file whose whole body
+ *     returns either - read as if what it returns were written at the call.
  *
  * Not a test file itself (jest only collects *.test.ts).
  */
@@ -110,6 +112,75 @@ function constantInitializer(
   return found.length === 1 ? found[0]! : null;
 }
 
+/*
+ * What a call of a function or method of this file returns, when the file
+ * declares exactly one of that name and its whole body is one return:
+ * name(...), this.name(...) or Class.name(...) for a class of this file.
+ * Anything more in the body, a name declared twice, or one the file does not
+ * declare, and nothing is read.
+ */
+function returnedByFunctionOfFile(
+  call: ts.CallExpression,
+  sourceFile: ts.SourceFile,
+): ts.Expression | null {
+  const callee: ts.Expression = call.expression;
+  let name: string | null = null;
+  let className: string | null = null;
+
+  if (ts.isIdentifier(callee)) {
+    name = callee.text;
+  } else if (ts.isPropertyAccessExpression(callee)) {
+    name = callee.name.text;
+
+    if (ts.isIdentifier(callee.expression)) {
+      className = callee.expression.text;
+    } else if (callee.expression.kind !== ts.SyntaxKind.ThisKeyword) {
+      return null;
+    }
+  }
+
+  if (!name) {
+    return null;
+  }
+
+  const bodies: Array<ts.Block | undefined> = [];
+
+  const visit: (node: ts.Node) => void = (node: ts.Node): void => {
+    if (
+      ts.isFunctionDeclaration(node) &&
+      !className &&
+      ts.isIdentifier(callee) &&
+      node.name?.text === name
+    ) {
+      bodies.push(node.body);
+    }
+
+    if (
+      ts.isMethodDeclaration(node) &&
+      ts.isPropertyAccessExpression(callee) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === name &&
+      ts.isClassDeclaration(node.parent) &&
+      (!className || node.parent.name?.text === className)
+    ) {
+      bodies.push(node.body);
+    }
+
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sourceFile);
+
+  const body: ts.Block | undefined =
+    bodies.length === 1 ? bodies[0] : undefined;
+  const only: ts.Statement | undefined =
+    body && body.statements.length === 1 ? body.statements[0] : undefined;
+
+  return only && ts.isReturnStatement(only) && only.expression
+    ? only.expression
+    : null;
+}
+
 // Whether these options keep a request's redirects on its server (see above).
 export function keepsRedirectsOnServer(
   options: ts.Expression | undefined,
@@ -126,6 +197,17 @@ export function keepsRedirectsOnServer(
 
   if (isHelperCall(options, sourceFile)) {
     return true;
+  }
+
+  if (ts.isCallExpression(options)) {
+    const returned: ts.Expression | null = returnedByFunctionOfFile(
+      options,
+      sourceFile,
+    );
+
+    return returned
+      ? keepsRedirectsOnServer(returned, sourceFile, depth + 1)
+      : false;
   }
 
   if (ts.isIdentifier(options)) {
@@ -147,8 +229,11 @@ export function keepsRedirectsOnServer(
 
   for (const property of options.properties) {
     if (ts.isSpreadAssignment(property)) {
-      // Anything spread but a helper could say otherwise.
-      keeps = isHelperCall(property.expression, sourceFile);
+      // Anything spread but a helper, or what keeps them, could say otherwise.
+      keeps =
+        isHelperCall(property.expression, sourceFile) ||
+        (ts.isCallExpression(property.expression) &&
+          keepsRedirectsOnServer(property.expression, sourceFile, depth + 1));
       continue;
     }
 

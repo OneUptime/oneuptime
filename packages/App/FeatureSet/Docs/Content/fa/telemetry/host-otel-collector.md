@@ -40,7 +40,7 @@ flowchart TB
 | ماشین مجازی ابری‌ای که هست | پردازنده `resourcedetection/cloud`: روی یک نمونهٔ EC2، یک ماشین مجازی Compute Engine یا یک ماشین مجازی Azure، اینکه کدام ابر، حساب، منطقه و نمونه است. نگاه کنید به [روی یک ماشین مجازی ابری](#روی-یک-ماشین-مجازی-ابری). |
 | **نسخه عامل** | `oneuptime.agent.version` در پردازنده `resource`. |
 
-میزبان زمانی ثبت می‌شود که دسته‌ای که `host.name` دارد، متریک‌های `hostmetrics` یا `process` یا ویژگی `os.type` هم داشته باشد. پردازنده `resourcedetection` همه این‌ها را تنظیم می‌کند و برای همین هر پیکربندی آن را در جای نخست نگه می‌دارد. `host.id` یا `host.arch` به‌تنهایی میزبانی ثبت نمی‌کنند، و تله‌متری‌ای که هویت Kubernetes دارد (`k8s.cluster.name`، `k8s.node.name`، `k8s.pod.name`) به‌جای آن زیر خوشه‌اش ثبت می‌شود: گره‌های Kubernetes را با [عامل Kubernetes](/docs/telemetry/kubernetes-agent) پایش کنید.
+میزبان زمانی ثبت می‌شود که دسته‌ای که `host.name` دارد، متریک‌های `hostmetrics` یا `process` یا ویژگی `os.type` هم داشته باشد. پردازنده `resourcedetection` همه این‌ها را تنظیم می‌کند و برای همین هر پیکربندی آن را در جای نخست، تنها پس از `memory_limiter`، نگه می‌دارد. `host.id` یا `host.arch` به‌تنهایی میزبانی ثبت نمی‌کنند، و تله‌متری‌ای که هویت Kubernetes دارد (`k8s.cluster.name`، `k8s.node.name`، `k8s.pod.name`) به‌جای آن زیر خوشه‌اش ثبت می‌شود: گره‌های Kubernetes را با [عامل Kubernetes](/docs/telemetry/kubernetes-agent) پایش کنید.
 
 ## پیش از شروع
 
@@ -74,6 +74,11 @@ receivers:
           system.memory.utilization:
             enabled: true
       disk:
+        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: ["^(loop|ram|zram)[0-9]+$"]
+          match_type: regexp
       filesystem:
         # Leave out file systems that are full by design (snap packages and
         # other read-only images, CDs and DVDs, macOS's /dev) or hold no data
@@ -86,6 +91,14 @@ receivers:
             enabled: true
       load:
       network:
+        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+            - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+            - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
+          match_type: regexp
       paging:
       # How long the host has been up (system.uptime): when it last started.
       system:
@@ -97,8 +110,16 @@ receivers:
         metrics:
           process.cpu.utilization:
             enabled: true
-          process.memory.utilization:
-            enabled: true
+          # OneUptime reads the share above, not the seconds.
+          process.cpu.time:
+            enabled: false
+        # Every reading of a process would carry them; OneUptime shows its
+        # name and command.
+        resource_attributes:
+          process.command_line:
+            enabled: false
+          process.executable.path:
+            enabled: false
 
   # The systemd journal: every unit's logs, info and above. Each line is sent
   # as its message, at its level, with the unit it is about and - for a unit
@@ -173,6 +194,13 @@ receivers:
         enabled: false
 
 processors:
+  # Refuses new data while the collector's memory is near its limit, so an
+  # unreachable OneUptime costs this host a bounded amount of memory. Keep
+  # it first in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
   # Stamps host.name, host.id and os.type: this is how OneUptime attaches
   # telemetry to the host. Without it the host's pages stay empty.
   resourcedetection:
@@ -219,23 +247,40 @@ processors:
       - key: oneuptime.agent.version
         value: "0.165.0"
         action: upsert
+  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+  # lines wait. No maximum: a scrape is never split across requests.
   batch:
+    timeout: 5s
+    send_batch_size: 1024
 
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    # While OneUptime cannot be reached, retry each request for up to two
+    # minutes and hold at most 32 MiB of them per signal: what arrives
+    # while that is full is dropped, rather than kept in this host's memory.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: 33554432
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 @tab macOS
@@ -255,6 +300,11 @@ receivers:
           system.memory.utilization:
             enabled: true
       disk:
+        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: ["^(loop|ram|zram)[0-9]+$"]
+          match_type: regexp
       filesystem:
         # Leave out file systems that are full by design (snap packages and
         # other read-only images, CDs and DVDs, macOS's /dev) or hold no data
@@ -267,6 +317,14 @@ receivers:
             enabled: true
       load:
       network:
+        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+            - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+            - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
+          match_type: regexp
       paging:
       # How long the host has been up (system.uptime): when it last started.
       system:
@@ -278,8 +336,16 @@ receivers:
         metrics:
           process.cpu.utilization:
             enabled: true
-          process.memory.utilization:
-            enabled: true
+          # OneUptime reads the share above, not the seconds.
+          process.cpu.time:
+            enabled: false
+        # Every reading of a process would carry them; OneUptime shows its
+        # name and command.
+        resource_attributes:
+          process.command_line:
+            enabled: false
+          process.executable.path:
+            enabled: false
 
   filelog/system:
     include:
@@ -288,6 +354,13 @@ receivers:
     start_at: end
 
 processors:
+  # Refuses new data while the collector's memory is near its limit, so an
+  # unreachable OneUptime costs this host a bounded amount of memory. Keep
+  # it first in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
   # Stamps host.name, host.id and os.type: this is how OneUptime attaches
   # telemetry to the host. Without it the host's pages stay empty.
   resourcedetection:
@@ -334,23 +407,40 @@ processors:
       - key: oneuptime.agent.version
         value: "0.165.0"
         action: upsert
+  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+  # lines wait. No maximum: a scrape is never split across requests.
   batch:
+    timeout: 5s
+    send_batch_size: 1024
 
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    # While OneUptime cannot be reached, retry each request for up to two
+    # minutes and hold at most 32 MiB of them per signal: what arrives
+    # while that is full is dropped, rather than kept in this host's memory.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: 33554432
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [filelog/system]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 @tab Windows
@@ -370,6 +460,11 @@ receivers:
           system.memory.utilization:
             enabled: true
       disk:
+        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: ["^(loop|ram|zram)[0-9]+$"]
+          match_type: regexp
       filesystem:
         # Leave out file systems that are full by design (snap packages and
         # other read-only images, CDs and DVDs, macOS's /dev) or hold no data
@@ -382,6 +477,14 @@ receivers:
             enabled: true
       load:
       network:
+        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+            - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+            - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
+          match_type: regexp
       paging:
       # How long the host has been up (system.uptime): when it last started.
       system:
@@ -393,8 +496,16 @@ receivers:
         metrics:
           process.cpu.utilization:
             enabled: true
-          process.memory.utilization:
-            enabled: true
+          # OneUptime reads the share above, not the seconds.
+          process.cpu.time:
+            enabled: false
+        # Every reading of a process would carry them; OneUptime shows its
+        # name and command.
+        resource_attributes:
+          process.command_line:
+            enabled: false
+          process.executable.path:
+            enabled: false
 
   windowseventlog/system:
     channel: System
@@ -405,7 +516,21 @@ receivers:
     start_at: end
 
   windowseventlog/security:
-    channel: Security
+    # Not the whole Security log: only the events Security Events reads.
+    # To read every event, put "channel: Security" in place of the query:
+    # the receiver takes one or the other, never both.
+    query: |
+      <QueryList>
+        <Query Id="0" Path="Security">
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='2' or Data[@Name='LogonType']='8' or Data[@Name='LogonType']='9' or Data[@Name='LogonType']='10']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='11' or Data[@Name='LogonType']='12' or Data[@Name='LogonType']='13']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4625 or EventID=4648 or EventID=4688 or EventID=4697 or EventID=4698 or EventID=4699 or EventID=4700 or EventID=4701)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4702 or EventID=4719 or EventID=4720 or EventID=4722 or EventID=4723 or EventID=4724 or EventID=4725 or EventID=4726)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4728 or EventID=4729 or EventID=4732 or EventID=4733 or EventID=4740 or EventID=4756 or EventID=4757 or EventID=4767)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4771 or EventID=4781)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Eventlog'] and (EventID=1102)]]</Select>
+        </Query>
+      </QueryList>
     start_at: end
 
   # Powers the Services tab (otelcol-contrib v0.155.0+).
@@ -413,6 +538,13 @@ receivers:
     collection_interval: 30s
 
 processors:
+  # Refuses new data while the collector's memory is near its limit, so an
+  # unreachable OneUptime costs this host a bounded amount of memory. Keep
+  # it first in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
   # Stamps host.name, host.id and os.type: this is how OneUptime attaches
   # telemetry to the host. Without it the host's pages stay empty.
   resourcedetection:
@@ -459,31 +591,48 @@ processors:
       - key: oneuptime.agent.version
         value: "0.165.0"
         action: upsert
+  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+  # lines wait. No maximum: a scrape is never split across requests.
   batch:
+    timeout: 5s
+    send_batch_size: 1024
 
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    # While OneUptime cannot be reached, retry each request for up to two
+    # minutes and hold at most 32 MiB of them per signal: what arrives
+    # while that is full is dropped, rather than kept in this host's memory.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: 33554432
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics, windows_service]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers:
         - windowseventlog/system
         - windowseventlog/application
         - windowseventlog/security
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 :::
 
-هر پیکربندی همانی است که داشبورد زیر **محصولات** > **زیرساخت** > **میزبان‌ها** > **مستندات** می‌نویسد، به‌علاوه یک خط لوله لاگ: پردازنده‌هایش `resourcedetection`، `resourcedetection/cloud`، `resource` و `batch` هستند و صادرکننده‌اش `otlphttp/oneuptime`. هیچ `service.name` تنظیم نمی‌کند، پس تله‌متری میزبان به خود میزبان تعلق دارد و با نام `host/<hostname>` ثبت می‌شود. فقط اگر می‌خواهید زیر یک سرویس تله‌متری با آن نام ثبت شود، یک `service.name` به پردازنده `resource` بیفزایید.
+هر پیکربندی همانی است که داشبورد زیر **محصولات** > **زیرساخت** > **میزبان‌ها** > **مستندات** می‌نویسد، به‌علاوه یک خط لوله لاگ: پردازنده‌هایش `memory_limiter`، `resourcedetection`، `resourcedetection/cloud`، `resource` و `batch` هستند و صادرکننده‌اش `otlphttp/oneuptime`. هیچ `service.name` تنظیم نمی‌کند، پس تله‌متری میزبان به خود میزبان تعلق دارد و با نام `host/<hostname>` ثبت می‌شود. فقط اگر می‌خواهید زیر یک سرویس تله‌متری با آن نام ثبت شود، یک `service.name` به پردازنده `resource` بیفزایید.
 
 ### کالکتور را نصب و اجرا کنید
 
@@ -620,7 +769,7 @@ Get-WinEvent -LogName Application -MaxEvents 20 | Where-Object ProviderName -eq 
 
 ## برگزیدن آنچه گردآوری شود
 
-همه پیکربندی‌ها یک شکل دارند: گیرنده‌ها برای آنچه خوانده شود، پردازنده‌های `resourcedetection`، `resource` و `batch`، و صادرکننده `otlphttp/oneuptime`. گیرنده‌های زیر را به `receivers:` و به خط لوله‌شان بیفزایید و سپس کالکتور را دوباره راه‌اندازی کنید (`sudo systemctl restart otelcol-contrib`، `launchctl unload` و `load` روی Mac، و `Restart-Service otelcol-contrib` روی Windows). هر تکه را در بخش‌هایی که پیکربندی‌تان دارد ادغام کنید: کلید دوم `processors:` یا `service:` جای اولی را می‌گیرد.
+همه پیکربندی‌ها یک شکل دارند: گیرنده‌ها برای آنچه خوانده شود، پردازنده‌های `memory_limiter`، `resourcedetection`، `resource` و `batch`، و صادرکننده `otlphttp/oneuptime`. گیرنده‌های زیر را به `receivers:` و به خط لوله‌شان بیفزایید و سپس کالکتور را دوباره راه‌اندازی کنید (`sudo systemctl restart otelcol-contrib`، `launchctl unload` و `load` روی Mac، و `Restart-Service otelcol-contrib` روی Windows). هر تکه را در بخش‌هایی که پیکربندی‌تان دارد ادغام کنید: کلید دوم `processors:` یا `service:` جای اولی را می‌گیرد.
 
 ### متریک‌های میزبان
 
@@ -629,6 +778,8 @@ Get-WinEvent -LogName Application -MaxEvents 20 | Where-Object ProviderName -eq 
 روی Linux کالکتور `/proc` و `/sys` را می‌خواند. کالکتوری که در کانتینر است باید این‌ها را از میزبان سوار کند و `HOST_PROC` و `HOST_SYS` را تنظیم کند (ببینید [در یک کانتینر Docker](#در-یک-کانتینر-docker))؛ نصب بومی به چیزی نیاز ندارد.
 
 پیکربندی‌های بالا سامانه‌های فایلی را که طبق طراحی پرند یا داده‌ای ندارند از خراشگر `filesystem` کنار می‌گذارند (`exclude_fs_types`): بسته‌های snap (`squashfs`) و دیگر ایمیج‌های فقط‌خواندنی، CD و DVDها، `/dev` در macOS (`devfs`) و نقشه‌های automounter (`autofs`). پرها تا وقتی سوار باشند ۱۰۰٪ استفاده‌شده خوانده می‌شوند، پس الگوی High Filesystem Usage برایشان فعال می‌شد و هرگز بهبود نمی‌یافت: این کنارگذاری را در پیکربندی خودتان هم نگه دارید. ایمیج فقط‌خواندنی با یک سامانه فایل معمولی، مانند یک `.dmg` سوارشده، هم پر خوانده می‌شود؛ نقطه سوارکردن آن را با `exclude_mount_points` کنار بگذارید.
+
+همچنین loopback و رابط‌های کانتینرها، پادها و ماشین‌های مجازی را، همراه با پل‌ها، تونل‌ها و overlayهایی که به آن‌ها وصل‌اند، از خراشگر `network` کنار می‌گذارند (`exclude.interfaces`): برای هر کانتینر یکی هست که با هر راه‌اندازی دوباره‌اش نام تازه‌ای می‌گیرد، و رابط‌های خود ماشین ترافیکش را دوباره می‌شمارند، پس مجموع شبکهٔ میزبان آن را بیش از یک بار می‌شمرد. و دستگاه‌های loop (در Ubuntu یکی برای هر بستهٔ snap)، دیسک‌های RAM و zram را که دیسک نیستند از خراشگر `disk` کنار می‌گذارند (`exclude.devices`).
 
 ### لاگ‌های فایل
 
@@ -700,7 +851,7 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
 ```
 
 این گیرنده نخستین بار در `otelcol-contrib` v0.142.0 آمد و v0.143.0 نخستین انتشاری است که ارزش اجرا دارد. روی هر نسخه قدیمی‌تر، افزودن `systemd` هنگام شروع با `'receivers' unknown type: "systemd"` شکست می‌خورد؛ فقط v0.142.0 متریک CPU خود را `systemd.unit.cpu.time` می‌نامد و برای هر واحد دنبال آمار cgroup می‌گردد، که برای هر واحدی که `.service` نیست یک خطای برداشت در لاگ می‌نویسد.
@@ -742,13 +893,12 @@ receivers:
 
 ### لاگ‌های رویداد Windows
 
-پیکربندی Windows بالا در کانال‌های `System`، `Application` و `Security` مشترک می‌شود. برای محدود کردن کانال پرحجم `Security` به چند شناسه رویداد:
+پیکربندی Windows بالا در کانال‌های `System` و `Application` مشترک می‌شود. از کانال `Security` با یک `query` فقط رویدادهایی را می‌خواند که [رویدادهای امنیتی](/docs/telemetry/security-events) می‌خواند: ورودها، فرایندهای آغازشده، تغییر حساب‌ها، گروه‌ها، سرویس‌ها، کارهای زمان‌بندی‌شده و سیاست ممیزی، و پاک شدن لاگ. به این ترتیب ورودهای شبکه‌ای و سرویسی، خروج‌ها و بلیت‌های Kerberos بیرون می‌مانند، که بیشتر لاگ یک کنترل‌کننده دامنه یا یک سرور فایل‌اند. برای خواندن کل کانال، `channel: Security` را به جای `query` بگذارید: گیرنده یکی از این دو را می‌پذیرد، نه هر دو را.
 
 ```yaml
 windowseventlog/security:
   channel: Security
   start_at: end
-  query: "*[System[(EventID=4625 or EventID=4740)]]"
 ```
 
 برای خواندن کانالی دیگر (هر چیزی زیر *Event Viewer → Applications and Services Logs*)، نام دقیقش را به کار ببرید:
@@ -802,7 +952,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels, batch]
 ```
 
 برچسب‌ها بدون حساسیت به بزرگی و کوچکی حروف مقایسه می‌شوند، پس برچسب موجود `Production` دوباره به کار می‌رود و تکراری ساخته نمی‌شود، و کالکتور هرگز برچسب‌هایی را که در OneUptime افزوده شده‌اند حذف نمی‌کند.
@@ -849,10 +999,10 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-hardware, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-hardware, batch]
 ```
 
-`resource/oneuptime-hardware` را به فهرست پردازنده‌هایی که دارید بیفزایید و این خط را روی آن جای‌گذاری نکنید: اگر `resource` را بردارید، میزبان **نسخه عامل** خود را از دست می‌دهد. در هر حال `resourcedetection` را در جای نخست نگه دارید: همان است که دسته را به میزبان وصل می‌کند.
+`resource/oneuptime-hardware` را به فهرست پردازنده‌هایی که دارید بیفزایید و این خط را روی آن جای‌گذاری نکنید: اگر `resource` را بردارید، میزبان **نسخه عامل** خود را از دست می‌دهد. در هر حال `resourcedetection` را در جای نخست، تنها پس از `memory_limiter`، نگه دارید: همان است که دسته را به میزبان وصل می‌کند.
 
 `host.manufacturer`، `host.model.name`، `host.firmware.version` و `host.bios.version` به‌عنوان نگارش‌های جایگزین پذیرفته و زیر کلیدهای `device.*` بالا ذخیره می‌شوند، پس پیکربندی‌ای که به هر یک از دو شکل نوشته شود در یک جا می‌نشیند؛ وقتی هر دو باشند، مقدار `device.*` برنده است. شماره سریال برعکس است: `device.serial_number` پذیرفته و به‌صورت `host.serial_number` ذخیره می‌شود.
 
@@ -1072,6 +1222,11 @@ receivers:
       cpu:
       memory:
       disk:
+        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: ["^(loop|ram|zram)[0-9]+$"]
+          match_type: regexp
       filesystem:
         # Leave out file systems that are full by design (snap packages and
         # other read-only images, CDs and DVDs, macOS's /dev) or hold no data
@@ -1080,6 +1235,14 @@ receivers:
           fs_types: [autofs, cd9660, CDFS, devfs, erofs, iso9660, squashfs, udf, UDF]
           match_type: strict
       network:
+        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+            - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+            - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
+          match_type: regexp
       load:
       paging:
       # How long the host has been up (system.uptime): when it last started.
@@ -1195,11 +1358,11 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [filter/drop-low-severity, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, filter/drop-low-severity, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -1225,6 +1388,11 @@ receivers:
           system.memory.utilization:
             enabled: true
       disk:
+        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: ["^(loop|ram|zram)[0-9]+$"]
+          match_type: regexp
       filesystem:
         # Leave out file systems that are full by design (snap packages and
         # other read-only images, CDs and DVDs, macOS's /dev) or hold no data
@@ -1237,12 +1405,27 @@ receivers:
             enabled: true
       load:
       network:
+        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+            - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+            - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
+          match_type: regexp
       paging:
       # How long the host has been up (system.uptime): when it last started.
       system:
       processes:
 
 processors:
+  # Refuses new data while the collector's memory is near its limit, so an
+  # unreachable OneUptime costs this host a bounded amount of memory. Keep
+  # it first in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
   # Stamps host.name, host.id and os.type: this is how OneUptime attaches
   # telemetry to the host. Without it the host's pages stay empty.
   resourcedetection:
@@ -1289,19 +1472,36 @@ processors:
       - key: oneuptime.agent.version
         value: "0.165.0"
         action: upsert
+  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+  # lines wait. No maximum: a scrape is never split across requests.
   batch:
+    timeout: 5s
+    send_batch_size: 1024
 
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    # While OneUptime cannot be reached, retry each request for up to two
+    # minutes and hold at most 32 MiB of them per signal: what arrives
+    # while that is full is dropped, rather than kept in this host's memory.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: 33554432
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 

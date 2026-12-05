@@ -228,7 +228,7 @@ Was Ihre Clouds kosten, neben den Diensten, die es ausgeben, für den Zeitbereic
 - **Aufschlüsseln nach**: Dienste, Regionen, Konten oder Ressourcen. Die Aufschlüsselung einer Kostenansicht listet ihre Gruppen und was keine Gruppe übernimmt.
 - **Kostenbasis**: abgerechnet, amortisiert oder netto. Leer ist es die des Projekts, mit der Kosten öffnet.
 
-Die Zahlen sind in der Währung, in der die meisten Ihrer Konten abgerechnet werden. Es zu sehen erfordert dasselbe wie Kosten zu sehen: Jeder Betrachter sieht, was er lesen darf. Ein öffentliches Dashboard zeigt nur seinen Titel. Siehe [Cloud-Kosten und Einsparungen](/docs/telemetry/cloud-costs#berichte-und-exporte) für Berichte und Exporte derselben Zahlen.
+Die Zahlen sind in der Währung, in der Kosten sie zeigt: der, in der die meisten Ihrer Konten abgerechnet werden, oder US-Dollar, wo ihre Clouds genug von ihnen umrechnen. Es zu sehen erfordert dasselbe wie Kosten zu sehen: Jeder Betrachter sieht, was er lesen darf. Ein öffentliches Dashboard zeigt nur seinen Titel. Siehe [Cloud-Kosten und Einsparungen](/docs/telemetry/cloud-costs#berichte-und-exporte) für Berichte und Exporte derselben Zahlen.
 
 ## Externe Datenquellen
 

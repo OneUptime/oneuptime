@@ -9,6 +9,9 @@ import React, {
 } from "react";
 import DashboardResourceScopeNotice from "./DashboardResourceScopeNotice";
 import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
+import useDashboardRefresh, {
+  DashboardRefresh,
+} from "Common/UI/Utils/UseDashboardRefresh";
 import DashboardToolbar, {
   DASHBOARD_EXIT_FULL_SCREEN_BUTTON_TEST_ID,
   DASHBOARD_FULL_SCREEN_BUTTON_TEST_ID,
@@ -466,7 +469,23 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     Array<DashboardVariable>
   >([]);
 
-  const [refreshTick, setRefreshTick] = useState<number>(0);
+  /*
+   * The board's refresh count, and its refreshes: each one settles once the
+   * reads it sent have all answered, and the auto-refresh sends nothing
+   * while the last one's are still on their way back (UseDashboardRefresh,
+   * #12438). Each refresh shows a brief indicator.
+   */
+  const showRefreshing: () => void = useCallback((): void => {
+    setIsRefreshing(true);
+    setTimeout(() => {
+      setIsRefreshing(false);
+    }, 500);
+  }, []);
+
+  const dashboardRefresh: DashboardRefresh = useDashboardRefresh({
+    onRefresh: showRefreshing,
+  });
+  const refreshTick: number = dashboardRefresh.refreshTick;
 
   // ref for dashboard div.
 
@@ -1023,24 +1042,21 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     });
   }, []);
 
-  // Auto-refresh timer management
-  const triggerRefresh: () => void = useCallback(() => {
-    setIsRefreshing(true);
-    setRefreshTick((prev: number) => {
-      return prev + 1;
-    });
-    // Brief indicator
-    setTimeout(() => {
-      setIsRefreshing(false);
-    }, 500);
-  }, []);
-
+  /*
+   * Auto-refresh timer management. The interval starts no new refresh while
+   * the promise of its last one is pending: a board whose reads take longer
+   * than its interval skips a refresh instead of sending them all again on
+   * top (#12438).
+   */
   const autoRefreshIntervalMs: number | null =
     dashboardMode === DashboardMode.Edit
       ? null
       : getAutoRefreshIntervalInMs(autoRefreshInterval);
 
-  useVisibilityAwareInterval(triggerRefresh, autoRefreshIntervalMs);
+  useVisibilityAwareInterval(
+    dashboardRefresh.autoRefresh,
+    autoRefreshIntervalMs,
+  );
 
   /*
    * `canEditDashboard` is ANDed in here rather than only at the point the
@@ -1963,7 +1979,7 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
           });
         }}
         isRefreshing={isRefreshing}
-        onRefreshClick={triggerRefresh}
+        onRefreshClick={dashboardRefresh.refresh}
         variables={dashboardVariables}
         telemetryAttributeOptions={telemetryAttributes}
         onVariableValueChange={(
@@ -1995,9 +2011,7 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
           setDashboardVariables(updatedVariables);
           DashboardVariableUrlState.writeToBrowserUrl(updatedVariables);
           // Trigger refresh when variable changes
-          setRefreshTick((prev: number) => {
-            return prev + 1;
-          });
+          dashboardRefresh.refresh();
         }}
         onVariablesDefinitionChange={(updated: Array<DashboardVariable>) => {
           /*

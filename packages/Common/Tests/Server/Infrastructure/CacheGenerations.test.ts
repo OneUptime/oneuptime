@@ -530,6 +530,33 @@ describe("CacheGenerations.bump when Redis does not take it", () => {
     expect(await here.get(KEY)).not.toBe(before);
   });
 
+  test("hasUnsentChange says so until a read while Redis answers writes it, and only of that key", async () => {
+    const here: CacheGenerations = process();
+
+    // A change Redis takes leaves nothing unsent.
+    await here.bump([KEY]);
+    expect(here.hasUnsentChange(KEY)).toBe(false);
+
+    writesFail = true;
+    await here.bump([KEY]);
+
+    expect(here.hasUnsentChange(KEY)).toBe(true);
+    expect(here.hasUnsentChange(OTHER_KEY)).toBe(false);
+
+    // Still unsent while Redis takes no write.
+    afterSharedReadTtl();
+    await here.get(KEY);
+    expect(here.hasUnsentChange(KEY)).toBe(true);
+
+    // Redis takes writes again: the next read writes it.
+    writesFail = false;
+    afterSharedReadTtl();
+    await here.get(KEY);
+
+    expect(here.hasUnsentChange(KEY)).toBe(false);
+    expect(storedGeneration()).toBeDefined();
+  });
+
   test("nothing is written again while Redis cannot be reached", async () => {
     const here: CacheGenerations = process();
 

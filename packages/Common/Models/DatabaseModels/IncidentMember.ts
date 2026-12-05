@@ -76,6 +76,15 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription: "Assign users with specific roles to incidents.",
 })
 @OwnedThrough("incidentId", Incident)
+/*
+ * The rows not yet told of, oldest first, as the job that tells of them
+ * reads them: only those - the index stays a few pages however many rows
+ * were told of before - in the job's order, so its page needs no sort
+ * (#12215).
+ */
+@Index(["createdAt", "_id"], {
+  where: '"isMemberNotified" = false AND "deletedAt" IS NULL',
+})
 @Entity({
   name: "IncidentMember",
 })
@@ -328,7 +337,6 @@ export default class IncidentMember extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -517,8 +525,7 @@ export default class IncidentMember extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -572,7 +579,6 @@ export default class IncidentMember extends BaseModel {
    * pattern used by the sibling `isOwnerNotified` flag on state
    * timeline tables.
    */
-  @Index()
   @TableColumn({
     isDefaultValueColumn: true,
     type: TableColumnType.Boolean,

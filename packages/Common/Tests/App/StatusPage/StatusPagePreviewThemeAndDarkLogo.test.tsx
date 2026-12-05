@@ -22,8 +22,6 @@ import StatusPageTheme, {
   STATUS_PAGE_THEME_ATTRIBUTE,
   STATUS_PAGE_VISITOR_THEME_STORAGE_KEY,
 } from "../../../Types/StatusPage/StatusPageTheme";
-import File from "../../../Models/DatabaseModels/File";
-import MimeType from "../../../Types/File/MimeType";
 import ObjectID from "../../../Types/ObjectID";
 import StatusPageThemeUtil from "../../../../App/FeatureSet/StatusPage/src/Utils/StatusPageTheme";
 import StatusPageUtil from "../../../../App/FeatureSet/StatusPage/src/Utils/StatusPage";
@@ -34,9 +32,8 @@ import LogoPlate, {
   LOGO_PLATE_ATTRIBUTE,
   LOGO_VARIANT_ATTRIBUTE,
 } from "../../../../App/FeatureSet/StatusPage/src/Components/Logo/LogoPlate";
-import PageLogo, {
-  getStatusPageLogoUrl,
-} from "../../../../App/FeatureSet/StatusPage/src/Components/Logo/PageLogo";
+import PageLogo from "../../../../App/FeatureSet/StatusPage/src/Components/Logo/PageLogo";
+import { getStatusPageImageUrl } from "../../../../App/FeatureSet/StatusPage/src/Utils/StatusPageImages";
 import StatusPageHeader from "../../../../App/FeatureSet/StatusPage/src/Components/Header/Header";
 import englishLocale from "../../../../App/FeatureSet/StatusPage/src/Locales/en.json";
 import { getJestSpyOn } from "../../Spy";
@@ -357,28 +354,8 @@ describe("what the logo sits on, and which logo it is", () => {
 });
 
 describe("the header's logo for the dark theme", () => {
-  const imageFile: (bytes: Array<number>) => File = (
-    bytes: Array<number>,
-  ): File => {
-    const file: File = new File();
-    file.file = new Uint8Array(bytes) as unknown as Buffer;
-    file.fileType = MimeType.svg;
-    return file;
-  };
-
-  beforeEach(() => {
-    let created: number = 0;
-
-    // jsdom has no object URLs; the header draws the logo from one.
-    Object.defineProperty(URL, "createObjectURL", {
-      configurable: true,
-      writable: true,
-      value: (): string => {
-        created++;
-        return `blob:logo-${created}`;
-      },
-    });
-  });
+  const LOGO_URL: string = `/status-page-api/logo/${PAGE_ID}`;
+  const DARK_LOGO_URL: string = `/status-page-api/dark-theme-logo/${PAGE_ID}`;
 
   test("a Dark page's header shows its dark theme logo, with no backdrop, named as the logo is", () => {
     setTheme(StatusPageTheme.Dark);
@@ -386,8 +363,8 @@ describe("the header's logo for the dark theme", () => {
     render(
       <StatusPageHeader
         links={[]}
-        logo={imageFile([60, 115, 118, 103, 47, 62])}
-        darkLogo={imageFile([60, 115, 118, 103, 32, 47, 62])}
+        logoUrl={LOGO_URL}
+        darkLogoUrl={DARK_LOGO_URL}
         logoAltText="Acme"
         onLogoClicked={() => {}}
       />,
@@ -399,6 +376,32 @@ describe("the header's logo for the dark theme", () => {
     expect(logo.hasAttribute(LOGO_PLATE_ATTRIBUTE)).toBe(false);
     expect(logo.querySelectorAll("img")).toHaveLength(1);
     expect(logo.querySelector("img")).toHaveAttribute("alt", "Acme");
+    // Only the logo the page shows is asked for.
+    expect(logo.querySelector("img")).toHaveAttribute("src", DARK_LOGO_URL);
+  });
+
+  test("a Light page's header shows its logo, and never asks for the dark theme one", () => {
+    setTheme(StatusPageTheme.Light);
+
+    render(
+      <StatusPageHeader
+        links={[]}
+        logoUrl={LOGO_URL}
+        darkLogoUrl={DARK_LOGO_URL}
+        logoAltText="Acme"
+        onLogoClicked={() => {}}
+      />,
+    );
+
+    const images: Array<HTMLImageElement> = Array.from(
+      document.querySelectorAll("img"),
+    );
+
+    expect(
+      images.map((image: HTMLImageElement): string | null => {
+        return image.getAttribute("src");
+      }),
+    ).toEqual([LOGO_URL]);
   });
 
   test("a header with only a dark theme logo is still drawn", () => {
@@ -407,7 +410,7 @@ describe("the header's logo for the dark theme", () => {
     render(
       <StatusPageHeader
         links={[]}
-        darkLogo={imageFile([60, 115, 118, 103, 47, 62])}
+        darkLogoUrl={DARK_LOGO_URL}
         logoAltText="Acme"
         onLogoClicked={() => {}}
       />,
@@ -427,22 +430,26 @@ describe("the logo of a page shown on its own (sign-in, password, unsubscribe)",
     );
   });
 
+  const LOGO_FILE_ID: string = "3f3f3f3f-0000-4000-8000-00000000f11e";
+  const DARK_THEME_LOGO_FILE_ID: string =
+    "3f3f3f3f-0000-4000-8000-0000000da7c0";
+
   const renderPageLogo: (data: {
     logo: boolean;
     darkThemeLogo: boolean;
   }) => void = (data: { logo: boolean; darkThemeLogo: boolean }): void => {
     render(
       <PageLogo
-        logoFileId={data.logo ? ObjectID.generate() : new ObjectID("")}
+        logoFileId={new ObjectID(data.logo ? LOGO_FILE_ID : "")}
         darkThemeLogoFileId={
-          data.darkThemeLogo ? ObjectID.generate() : new ObjectID("")
+          new ObjectID(data.darkThemeLogo ? DARK_THEME_LOGO_FILE_ID : "")
         }
         altText="Acme Status"
       />,
     );
   };
 
-  test("reads the logo from the page's /logo route, named by the page", () => {
+  test("reads the logo from the page's /logo route, named by the page, at its file's address", () => {
     setTheme(StatusPageTheme.Light);
     renderPageLogo({ logo: true, darkThemeLogo: true });
 
@@ -452,9 +459,15 @@ describe("the logo of a page shown on its own (sign-in, password, unsubscribe)",
 
     expect(image).toHaveAttribute(
       "src",
-      getStatusPageLogoUrl({ route: "logo", statusPageId: PAGE_ID }),
+      getStatusPageImageUrl({
+        route: "logo",
+        statusPageId: PAGE_ID,
+        fileId: LOGO_FILE_ID,
+      }),
     );
-    expect(image.getAttribute("src")).toContain(`/logo/${PAGE_ID}`);
+    expect(image.getAttribute("src")).toContain(
+      `/status-page-api/logo/${PAGE_ID}?v=${LOGO_FILE_ID}`,
+    );
   });
 
   test("while the page is dark, the dark theme logo from /dark-theme-logo", () => {
@@ -463,9 +476,10 @@ describe("the logo of a page shown on its own (sign-in, password, unsubscribe)",
 
     expect(screen.getByRole("img", { name: "Acme Status" })).toHaveAttribute(
       "src",
-      getStatusPageLogoUrl({
+      getStatusPageImageUrl({
         route: "dark-theme-logo",
         statusPageId: PAGE_ID,
+        fileId: DARK_THEME_LOGO_FILE_ID,
       }),
     );
   });

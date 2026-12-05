@@ -1,5 +1,9 @@
 import { buildNotificationSms } from "Common/Utils/Sms/NotificationSms";
 import RunCron from "../../Utils/Cron";
+import OwnerNotificationJobs, {
+  OwnerNotificationRows,
+  rowsOf,
+} from "../../Utils/OwnerNotificationJobs";
 import OwnerNotificationBacklog, {
   OwnerNotificationPage,
 } from "../../Utils/OwnerNotificationBacklog";
@@ -16,6 +20,7 @@ import { SMSMessage } from "Common/Types/SMS/SMS";
 import PushNotificationMessage from "Common/Types/PushNotification/PushNotificationMessage";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import IncidentEpisodeInternalNoteService from "Common/Server/Services/IncidentEpisodeInternalNoteService";
+import IncidentEpisodePublicNoteService from "Common/Server/Services/IncidentEpisodePublicNoteService";
 import IncidentEpisodeService from "Common/Server/Services/IncidentEpisodeService";
 import UserNotificationSettingService from "Common/Server/Services/UserNotificationSettingService";
 import PushNotificationUtil from "Common/Server/Utils/PushNotificationUtil";
@@ -24,6 +29,7 @@ import Markdown, { MarkdownContentType } from "Common/Server/Types/Markdown";
 import EmailColorUtil from "Common/Utils/Email/EmailColorUtil";
 import IncidentEpisode from "Common/Models/DatabaseModels/IncidentEpisode";
 import IncidentEpisodeInternalNote from "Common/Models/DatabaseModels/IncidentEpisodeInternalNote";
+import IncidentEpisodePublicNote from "Common/Models/DatabaseModels/IncidentEpisodePublicNote";
 import User from "Common/Models/DatabaseModels/User";
 import IncidentEpisodeFeedService from "Common/Server/Services/IncidentEpisodeFeedService";
 import { IncidentEpisodeFeedEventType } from "Common/Models/DatabaseModels/IncidentEpisodeFeed";
@@ -37,8 +43,23 @@ import OwnerNotificationDeliveries, {
 } from "Common/Server/Utils/Notification/OwnerNotificationDeliveries";
 import { OwnerNotificationKind } from "Common/Types/Notification/OwnerNotificationDelivery";
 
-// What a note is read with.
-const NOTE_SELECT: Select<IncidentEpisodeInternalNote> = {
+/*
+ * An episode's owners are told of each note posted on it, as an incident's
+ * owners are: a private note at once, a public one once it is published -
+ * one waiting for approval was not posted, and its owners hear of it when
+ * it is (#12667).
+ */
+type EpisodeNote = IncidentEpisodePublicNote | IncidentEpisodeInternalNote;
+
+// What each note is read with: a public one, and a private one.
+const PUBLIC_NOTE_SELECT: Select<IncidentEpisodePublicNote> = {
+  _id: true,
+  note: true,
+  incidentEpisodeId: true,
+  projectId: true,
+};
+
+const PRIVATE_NOTE_SELECT: Select<IncidentEpisodeInternalNote> = {
   _id: true,
   note: true,
   incidentEpisodeId: true,
@@ -68,7 +89,28 @@ const EPISODE_SELECT: Select<IncidentEpisode> = {
 
 RunCron(
   "IncidentEpisodeOwner:SendsNotePostedEmail",
-  { schedule: EVERY_MINUTE, runOnStartup: false },
+  {
+    schedule: EVERY_MINUTE,
+    runOnStartup: false,
+    // Run in a minute only when a note was posted (OwnerNotificationJobs).
+    dispatchedBy: OwnerNotificationJobs.whenThereIsWork({
+      kinds: [
+        OwnerNotificationKind.IncidentEpisodePublicNotePosted,
+        OwnerNotificationKind.IncidentEpisodeInternalNotePosted,
+      ],
+      rows: (): Array<OwnerNotificationRows> => {
+        return [
+          rowsOf(IncidentEpisodePublicNoteService, {
+            isOwnerNotified: false,
+            isPublished: true,
+          }),
+          rowsOf(IncidentEpisodeInternalNoteService, {
+            isOwnerNotified: false,
+          }),
+        ];
+      },
+    }),
+  },
   async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     /*
      * The owners a run that stopped part way left untold - a worker killed
@@ -77,28 +119,55 @@ RunCron(
      * (#8510) (OwnerNotificationDeliveries).
      */
     await OwnerNotificationDeliveries.resume({
-      kinds: [OwnerNotificationKind.IncidentEpisodeInternalNotePosted],
+      kinds: [
+        OwnerNotificationKind.IncidentEpisodePublicNotePosted,
+        OwnerNotificationKind.IncidentEpisodeInternalNotePosted,
+      ],
       notify: async (delivery: OwnerNotificationDelivery): Promise<void> => {
-        const note: IncidentEpisodeInternalNote | null =
-          await IncidentEpisodeInternalNoteService.findOneById({
-            id: delivery.notification.eventId,
-            select: NOTE_SELECT,
-            props: {
-              isRoot: true,
-            },
-          });
+        const isPrivateNote: boolean =
+          delivery.notification.kind ===
+          OwnerNotificationKind.IncidentEpisodeInternalNotePosted;
+
+        const note: EpisodeNote | null = isPrivateNote
+          ? await IncidentEpisodeInternalNoteService.findOneById({
+              id: delivery.notification.eventId,
+              select: PRIVATE_NOTE_SELECT,
+              props: {
+                isRoot: true,
+              },
+            })
+          : await IncidentEpisodePublicNoteService.findOneBy({
+              query: {
+                _id: delivery.notification.eventId,
+                /*
+                 * Published notes only, as the job's own read
+                 * (PublicNotePublishedGateGuard): owners are never told of
+                 * a note that is not published.
+                 */
+                isPublished: true,
+              },
+              select: PUBLIC_NOTE_SELECT,
+              props: {
+                isRoot: true,
+              },
+            });
 
         const episode: IncidentEpisode | null = note
           ? await readEpisode(delivery.notification.resourceId)
           : null;
 
         if (!note || !episode) {
-          await delivery.giveUp("the incident episode or its note is gone");
+          await delivery.giveUp(
+            isPrivateNote
+              ? "the incident episode or its note is gone"
+              : "the incident episode or its note is gone, or the note is no longer published",
+          );
           return;
         }
 
         await notifyOwnersOfNote({
           note: note,
+          isPrivateNote: isPrivateNote,
           episode: episode,
           delivery: delivery,
         });
@@ -106,11 +175,44 @@ RunCron(
     });
 
     /*
-     * Every note posted on an incident episode and not told of yet, a page at
-     * a time, oldest first, each taken by one run alone and told by the run
-     * that took it; the run stops at its deadline and the next carries on
+     * Every note posted on an incident episode and not told of yet - the
+     * published public ones, then the private ones - a page at a time,
+     * oldest first, each taken by one run alone and told by the run that
+     * took it; the run stops at its deadline and the next carries on
      * (OwnerNotificationBacklog, issue #8862).
      */
+    await OwnerNotificationBacklog.forEachToNotify<IncidentEpisodePublicNote>({
+      jobName: "IncidentEpisodeOwner:SendsNotePostedEmail",
+      service: IncidentEpisodePublicNoteService,
+      notYetNotified: {
+        isOwnerNotified: false,
+        /*
+         * Published notes only: a note waiting for approval was not
+         * posted, so its owners hear of it once it is published. Taken only
+         * while it is published, too: the take matches this as well.
+         */
+        isPublished: true,
+      },
+      notified: {
+        isOwnerNotified: true,
+      },
+      select: PUBLIC_NOTE_SELECT,
+      deadline: deadline,
+      readPage: readEpisodesOfPage,
+      notify: async (input: {
+        record: IncidentEpisodePublicNote;
+        page: OwnerNotificationPage;
+        take: () => Promise<boolean>;
+      }): Promise<void> => {
+        await notifyOfNote({
+          note: input.record,
+          isPrivateNote: false,
+          page: input.page,
+          take: input.take,
+        });
+      },
+    });
+
     await OwnerNotificationBacklog.forEachToNotify<IncidentEpisodeInternalNote>(
       {
         jobName: "IncidentEpisodeOwner:SendsNotePostedEmail",
@@ -121,7 +223,7 @@ RunCron(
         notified: {
           isOwnerNotified: true,
         },
-        select: NOTE_SELECT,
+        select: PRIVATE_NOTE_SELECT,
         deadline: deadline,
         readPage: readEpisodesOfPage,
         notify: async (input: {
@@ -131,6 +233,7 @@ RunCron(
         }): Promise<void> => {
           await notifyOfNote({
             note: input.record,
+            isPrivateNote: true,
             page: input.page,
             take: input.take,
           });
@@ -145,11 +248,12 @@ RunCron(
  * when this run took it - its owners told.
  */
 async function notifyOfNote(data: {
-  note: IncidentEpisodeInternalNote;
+  note: EpisodeNote;
+  isPrivateNote: boolean;
   page: OwnerNotificationPage;
   take: () => Promise<boolean>;
 }): Promise<void> {
-  const note: IncidentEpisodeInternalNote = data.note;
+  const note: EpisodeNote = data.note;
   const episodeId: ObjectID | undefined = note.incidentEpisodeId;
 
   // Read with the page's episodes.
@@ -171,7 +275,9 @@ async function notifyOfNote(data: {
   const delivery: OwnerNotificationDelivery | null = episode
     ? await OwnerNotificationDeliveries.planForOwnersOf({
         notification: {
-          kind: OwnerNotificationKind.IncidentEpisodeInternalNotePosted,
+          kind: data.isPrivateNote
+            ? OwnerNotificationKind.IncidentEpisodeInternalNotePosted
+            : OwnerNotificationKind.IncidentEpisodePublicNotePosted,
           projectId: episode.projectId!,
           resourceId: episode.id!,
           eventId: note.id!,
@@ -197,8 +303,8 @@ async function notifyOfNote(data: {
   /*
    * Marked as notified before its owners are told, so a note whose
    * notification keeps failing is never read again on every run - one
-   * whose episode is gone too. Taken by another run first: that run tells
-   * them.
+   * whose episode is gone too. Taken by another run first (or a public
+   * note no longer published): not this run's to tell.
    */
   if (!(await data.take())) {
     return;
@@ -211,6 +317,7 @@ async function notifyOfNote(data: {
   try {
     await notifyOwnersOfNote({
       note: note,
+      isPrivateNote: data.isPrivateNote,
       episode: episode,
       delivery: delivery,
     });
@@ -235,7 +342,7 @@ function episodeKey(episodeId: ObjectID): string {
  * many of its notes the page has.
  */
 async function readEpisodesOfPage(
-  notes: Array<IncidentEpisodeInternalNote>,
+  notes: Array<EpisodeNote>,
   page: OwnerNotificationPage,
 ): Promise<void> {
   const episodeIds: Map<string, ObjectID> = new Map<string, ObjectID>();
@@ -298,11 +405,13 @@ function feedLineMarkdown(user: User): string {
  * it reached - those a stopped run told first among them.
  */
 async function notifyOwnersOfNote(data: {
-  note: IncidentEpisodeInternalNote;
+  note: EpisodeNote;
+  isPrivateNote: boolean;
   episode: IncidentEpisode;
   delivery: OwnerNotificationDelivery;
 }): Promise<void> {
-  const note: IncidentEpisodeInternalNote = data.note;
+  const note: EpisodeNote = data.note;
+  const isPrivateNote: boolean = data.isPrivateNote;
   const episode: IncidentEpisode = data.episode;
   const delivery: OwnerNotificationDelivery = data.delivery;
 
@@ -351,8 +460,10 @@ async function notifyOwnersOfNote(data: {
     vars["isOwner"] = "true";
   }
 
-  // Only private notes are posted on an episode.
-  vars["isPrivateNote"] = "true";
+  // The email names a private note as such, and a public one as public.
+  if (isPrivateNote) {
+    vars["isPrivateNote"] = "true";
+  }
 
   // Whom a run that stopped part way told already.
   let moreEpisodeFeedInformationInMarkdown: string = delivery.toldEarlier
@@ -446,7 +557,7 @@ async function notifyOwnersOfNote(data: {
   const episodeFeedText: string = OwnerNotificationFeedText.notePosted({
     recordNoun: "incident episode",
     isProjectOwners: !doesResourceHasOwners,
-    isPrivateNote: true,
+    isPrivateNote: isPrivateNote,
   });
 
   await IncidentEpisodeFeedService.createIncidentEpisodeFeedItem({

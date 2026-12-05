@@ -8,6 +8,9 @@ import React, {
 } from "react";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
+import useDashboardRefresh, {
+  DashboardRefresh,
+} from "Common/UI/Utils/UseDashboardRefresh";
 import DashboardCanvas from "../../Components/DashboardCanvas";
 import DashboardViewConfig, {
   AutoRefreshInterval,
@@ -19,6 +22,11 @@ import { JSONObject, ObjectType } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import API from "../../Utils/API";
 import { PUBLIC_DASHBOARD_API_URL } from "../../Utils/Config";
+import { getDashboardImageUrl } from "../../Utils/DashboardImages";
+import {
+  PUBLIC_DASHBOARD_IMAGES_BY_ROUTE,
+  PUBLIC_DASHBOARD_IMAGES_FIELD,
+} from "Common/Types/Dashboard/PublicDashboardImages";
 import PublicDashboardWidgetContext from "../../Utils/WidgetContext";
 import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -98,33 +106,6 @@ export interface ComponentProps {
    */
   signedIn?: DashboardSignedInVisitor | null | undefined;
 }
-
-/*
- * An image the public dashboard API sends ({ file: base64, fileType }) as a
- * data: URL, or null when there is none - the API sends null for an image
- * the dashboard does not have, or that is not a file of its own project.
- */
-export const getImageDataUrl: (value: unknown) => string | null = (
-  value: unknown,
-): string | null => {
-  if (!value || typeof value !== "object") {
-    return null;
-  }
-
-  const image: JSONObject = value as JSONObject;
-  const file: unknown = image["file"];
-
-  if (typeof file !== "string" || !file) {
-    return null;
-  }
-
-  const fileType: string =
-    typeof image["fileType"] === "string" && image["fileType"]
-      ? (image["fileType"] as string)
-      : "image/png";
-
-  return `data:${fileType};base64,${file}`;
-};
 
 interface DashboardLoadError {
   kind: "not-found" | "forbidden" | "load-failed";
@@ -219,7 +200,30 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
   const [dashboardVariables, setDashboardVariables] = useState<
     Array<DashboardVariable>
   >([]);
-  const [refreshTick, setRefreshTick] = useState<number>(0);
+
+  /*
+   * The board's refresh count, and its refreshes: each one settles once the
+   * reads it sent have all answered, and the auto-refresh sends nothing
+   * while the last one's are still on their way back (UseDashboardRefresh,
+   * #12438). Each refresh shows a brief indicator, and the time the board
+   * was updated.
+   */
+  const showRefreshing: () => void = useCallback((): void => {
+    if (refreshTimeoutRef.current) {
+      clearTimeout(refreshTimeoutRef.current);
+    }
+    setIsRefreshing(true);
+    setLastUpdatedAt(OneUptimeDate.getCurrentDate());
+    refreshTimeoutRef.current = setTimeout(() => {
+      setIsRefreshing(false);
+      refreshTimeoutRef.current = null;
+    }, 500);
+  }, []);
+
+  const dashboardRefresh: DashboardRefresh = useDashboardRefresh({
+    onRefresh: showRefreshing,
+  });
+  const refreshTick: number = dashboardRefresh.refreshTick;
 
   // The board itself: as wide as the page.
   const boardRef: React.RefObject<HTMLDivElement> =
@@ -288,7 +292,10 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
           url: URL.fromString(PUBLIC_DASHBOARD_API_URL.toString()).addRoute(
             `/view-config/${props.dashboardId.toString()}`,
           ),
-          data: {},
+          // The logos named by their files, each drawn from its own route.
+          data: {
+            [PUBLIC_DASHBOARD_IMAGES_FIELD]: PUBLIC_DASHBOARD_IMAGES_BY_ROUTE,
+          },
         });
 
       if (response instanceof HTTPErrorResponse || response.isFailure()) {
@@ -321,9 +328,24 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
       );
       setPageDescription((response.data["pageDescription"] as string) || "");
 
-      // The logos, as data: URLs.
-      setLogoUrl(getImageDataUrl(response.data["logoFile"]));
-      setDarkThemeLogoUrl(getImageDataUrl(response.data["darkThemeLogoFile"]));
+      /*
+       * The logos, from their own routes (#12479): the browser keeps each,
+       * and the board no longer waits for their bytes inside this answer.
+       */
+      setLogoUrl(
+        getDashboardImageUrl({
+          route: "logo",
+          dashboardId: props.dashboardId.toString(),
+          fileId: response.data["logoFileId"],
+        }),
+      );
+      setDarkThemeLogoUrl(
+        getDashboardImageUrl({
+          route: "dark-theme-logo",
+          dashboardId: props.dashboardId.toString(),
+          fileId: response.data["darkThemeLogoFileId"],
+        }),
+      );
 
       /*
        * The dashboard's own default time range and auto-refresh, for a
@@ -400,24 +422,14 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
     };
   }, []);
 
-  // Manual and auto-refresh
-  const triggerRefresh: () => void = useCallback(() => {
-    if (refreshTimeoutRef.current) {
-      clearTimeout(refreshTimeoutRef.current);
-    }
-    setIsRefreshing(true);
-    setRefreshTick((prev: number) => {
-      return prev + 1;
-    });
-    setLastUpdatedAt(OneUptimeDate.getCurrentDate());
-    refreshTimeoutRef.current = setTimeout(() => {
-      setIsRefreshing(false);
-      refreshTimeoutRef.current = null;
-    }, 500);
-  }, []);
-
+  /*
+   * Auto-refresh. The interval starts no new refresh while the promise of
+   * its last one is pending: a board whose reads take longer than its
+   * interval skips a refresh instead of sending them all again on top
+   * (#12438).
+   */
   useVisibilityAwareInterval(
-    triggerRefresh,
+    dashboardRefresh.autoRefresh,
     getAutoRefreshIntervalInMs(autoRefreshInterval),
   );
 
@@ -664,7 +676,7 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
                   icon={IconProp.Refresh}
                   buttonStyle={ButtonStyleType.ICON}
                   dataTestId={PUBLIC_REFRESH_BUTTON_TEST_ID}
-                  onClick={triggerRefresh}
+                  onClick={dashboardRefresh.refresh}
                   tooltip="Refresh now"
                   ariaLabel="Refresh"
                   disabled={isRefreshing}
@@ -828,10 +840,7 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
                       setDashboardVariables(updated);
                       DashboardVariableUrlState.writeToBrowserUrl(updated);
                       // Trigger refresh when variable changes
-                      setRefreshTick((prev: number) => {
-                        return prev + 1;
-                      });
-                      setLastUpdatedAt(OneUptimeDate.getCurrentDate());
+                      dashboardRefresh.refresh();
                     }}
                   />
                 </>

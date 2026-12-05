@@ -22,7 +22,9 @@ import CloudCostViewService from "Common/Server/Services/CloudCostViewService";
 import KubernetesCostAllocationService from "Common/Server/Services/KubernetesCostAllocationService";
 import StatementGenerator from "Common/Server/Utils/AnalyticsDatabase/StatementGenerator";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
-import CloudCostAllocation from "Common/Server/Utils/CloudCost/CloudCostAllocation";
+import CloudCostAllocation, {
+  CLOUD_COST_ALLOCATION_ALL_EXTRAS,
+} from "Common/Server/Utils/CloudCost/CloudCostAllocation";
 import CloudCostAllocationFacts from "Common/Server/Utils/CloudCost/CloudCostAllocationFacts";
 import {
   CloudCostBreakdownAnswer,
@@ -66,6 +68,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * ------------------------------------------------------------------
@@ -1143,6 +1146,100 @@ integration("cost reports, breakdowns and FOCUS against ClickHouse", () => {
       expect(content.section.name).toBe("Payments");
       expect(content.section.total).toBe(490);
       expect(content.section.previousTotal).toBe(201.5);
+    });
+
+    /*
+     * #12255: the section compares the group's services and finds its
+     * unusual days; it reads those, never the view's unallocated tops (a
+     * tag ARRAY JOIN among them) or the group's resources and accounts,
+     * and says what it said when it read all of it.
+     */
+    test("a group's own section reads its services alone, and says what it said before", async () => {
+      const report: CloudCostReport = reportOf({
+        scope: CloudCostReportScope.CostView,
+        cloudCostViewId: VIEW,
+      });
+      const queriesOf: (
+        spy: SpyInstance<typeof CloudCostService.executeQuery>,
+      ) => Array<string> = (
+        spy: SpyInstance<typeof CloudCostService.executeQuery>,
+      ): Array<string> => {
+        return spy.mock.calls.map(
+          (call: Parameters<typeof CloudCostService.executeQuery>): string => {
+            return typeof call[0] === "string" ? call[0] : call[0].query;
+          },
+        );
+      };
+      const tops: (queries: Array<string>) => number = (
+        queries: Array<string>,
+      ): number => {
+        return queries.filter((query: string): boolean => {
+          return query.startsWith("SELECT key, sum(spend * weight) AS amount");
+        }).length;
+      };
+      const tagValues: (queries: Array<string>) => number = (
+        queries: Array<string>,
+      ): number => {
+        return queries.filter((query: string): boolean => {
+          return query.includes("ARRAY JOIN mapKeys(tags)");
+        }).length;
+      };
+
+      const executeQuery: SpyInstance<typeof CloudCostService.executeQuery> =
+        jest.spyOn(CloudCostService, "executeQuery");
+      const content: CloudCostReportContent = await build(report, {
+        groupId: new ObjectID(PAYMENTS),
+      });
+      const queries: Array<string> = queriesOf(executeQuery);
+
+      // The group's services this period and last: no other top, no tags.
+      expect(tops(queries)).toBe(2);
+      expect(tagValues(queries)).toBe(0);
+      expect(
+        queries.filter((query: string): boolean => {
+          return query.includes("AS wouldMatch1");
+        }),
+      ).toEqual([]);
+
+      // The same section read as before #12255: every extra worked out.
+      const actual: typeof CloudCostAllocation.read =
+        CloudCostAllocation.read.bind(CloudCostAllocation);
+      jest
+        .spyOn(CloudCostAllocation, "read")
+        .mockImplementation(
+          (
+            request: Parameters<typeof CloudCostAllocation.read>[0],
+          ): ReturnType<typeof CloudCostAllocation.read> => {
+            return actual({
+              ...request,
+              extras: CLOUD_COST_ALLOCATION_ALL_EXTRAS,
+            });
+          },
+        );
+      executeQuery.mockClear();
+
+      const before: CloudCostReportContent = await build(report, {
+        groupId: new ObjectID(PAYMENTS),
+      });
+      const queriesBefore: Array<string> = queriesOf(executeQuery);
+
+      expect(content).toEqual(before);
+      // Three reads of the view: each its group's three tops and the unallocated's two.
+      expect(tops(queriesBefore)).toBe(3 * (3 + 2));
+      expect(tagValues(queriesBefore)).toBe(3);
+      /*
+       * Each read now leaves out the rules' overlap, the unallocated
+       * services, accounts and tags, and the group's resources and
+       * accounts (7); the baseline read its services too.
+       */
+      expect(queriesBefore.length - queries.length).toBe(3 * 7 - 2);
+      // What the section says: EC2's unusual day, and what rose.
+      expect(
+        content.section.unusualDays.map((day: { day: string }): string => {
+          return day.day;
+        }),
+      ).toContain("2026-11-18");
+      expect(content.section.rises.length).toBeGreaterThan(0);
     });
 
     test("one account's report reads that account alone", async () => {

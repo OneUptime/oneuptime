@@ -250,7 +250,7 @@ describe("Atomic TLS certificate and key writes with 0600 key permissions", () =
       .spyOn(DashboardDomainService, "findAllBy")
       .mockResolvedValue([] as never);
     jest.spyOn(FormDomainService, "findAllBy").mockResolvedValue([] as never);
-    jest.spyOn(AcmeCertificateService, "findAllBy").mockResolvedValue([
+    jest.spyOn(AcmeCertificateService, "findBy").mockResolvedValue([
       {
         domain: AcmeCertificate.ACME_ACCOUNT_KEY_RECORD_DOMAIN,
         certificate: "ACME_ACCOUNT_KEY",

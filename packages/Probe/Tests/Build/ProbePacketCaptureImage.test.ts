@@ -5,8 +5,8 @@ import { resolve } from "path";
 /*
  * Packet captures run tcpdump, so every probe image carries it - the
  * operator turns captures on with PROBE_PACKET_CAPTURE_ENABLED, without
- * installing anything. It is a runtime package: the production image's
- * purge of the build toolchain must leave it, and it is given no setuid
+ * installing anything. It is a runtime package: the base stage both images
+ * start from installs it, no purge may take it, and it is given no setuid
  * bit or file capability of its own - the container's NET_RAW is the only
  * privilege a capture has, and the docs say how to grant it.
  */
@@ -50,13 +50,17 @@ describe("the probe image and packet capture", () => {
     expect(install).toBeDefined();
     expect(install!.split(" ")).toContain("tcpdump");
 
-    // Before the development/production split, so both images have it.
-    expect(dockerfile.indexOf("tcpdump")).toBeLessThan(
-      dockerfile.indexOf('{{ if eq .Env.ENVIRONMENT "development" }}'),
-    );
+    /*
+     * In the base stage, which the development image (the build stage) and
+     * the image that ships both start from.
+     */
+    const buildStage: number = dockerfile.indexOf("\nFROM base AS build\n");
+    expect(buildStage).toBeGreaterThan(0);
+    expect(dockerfile.indexOf(" tcpdump ")).toBeGreaterThan(0);
+    expect(dockerfile.lastIndexOf(" tcpdump ")).toBeLessThan(buildStage);
   });
 
-  test("the production image's toolchain purge leaves it", () => {
+  test("no purge removes it, the browsers' included", () => {
     for (const line of runs) {
       if (!line.includes("apt-get purge")) {
         continue;

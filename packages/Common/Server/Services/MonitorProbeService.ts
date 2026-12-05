@@ -19,7 +19,9 @@ import QueryHelper from "../Types/Database/QueryHelper";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import MonitorService from "./MonitorService";
 import ProbeService from "./ProbeService";
-import { MonitorTypeHelper } from "../../Types/Monitor/MonitorType";
+import MonitorType, {
+  MonitorTypeHelper,
+} from "../../Types/Monitor/MonitorType";
 import CronTab from "../Utils/CronTab";
 import logger, { EXTERNAL_FAULT, LogAttributes } from "../Utils/Logger";
 import { SubscriptionStatusUtil } from "../../Types/Billing/SubscriptionStatus";
@@ -40,7 +42,16 @@ import ProbeSchedulingMetrics, {
 } from "../Utils/Probe/ProbeSchedulingMetrics";
 import ClaimedMonitor, {
   ClaimedMonitorRow,
+  PROBE_MONITOR_STEPS_VERSION,
 } from "../Utils/Probe/ClaimedMonitor";
+import ProbeMonitorStepsPace from "../Utils/Probe/ProbeMonitorStepsPace";
+import {
+  getClaimNextDueParameters,
+  getClaimNextDueStatement,
+  readClaimNextDue,
+} from "../Utils/Probe/ClaimNextDue";
+import ProbePendingWorkHints from "../Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "../../Types/Probe/ProbePendingWork";
 
 /*
  * The most monitor probes one claim hands out (claimMonitorProbesForProbing),
@@ -77,6 +88,34 @@ interface ClaimedMonitorProbeRow extends ClaimedMonitorRow {
 }
 
 /*
+ * What the read of the claimed monitors' steps answers for each
+ * (attachMonitorStepsToClaimedRows): its steps as a probe is handed them,
+ * where it has them made this release's way; otherwise its own steps, its
+ * type, the version of the row they were read from (xmin) and the version
+ * of the probe steps it has, if any.
+ */
+interface ClaimedMonitorStepsRow {
+  monitorId?: string | null;
+  probeMonitorSteps?: unknown;
+  monitorSteps?: unknown;
+  monitorType?: string | null;
+  rowVersion?: string | null;
+  probeMonitorStepsVersion?: number | null;
+}
+
+/*
+ * A monitor's steps as a probe is handed them, made by a claim from the
+ * steps it read (ClaimedMonitor.deriveProbeMonitorSteps), to keep on the
+ * monitor (keepProbeMonitorSteps).
+ */
+export interface ProbeMonitorStepsToKeep {
+  monitorId: string;
+  // The row's xmin when its steps were read: they are kept on that version only.
+  rowVersion: string;
+  probeMonitorSteps: JSONObject;
+}
+
+/*
  * A monitor probe a claim handed out, with its monitor as the probe is
  * handed it (ClaimedMonitor): read by the claim's own statement, so a
  * probe's request for monitors is one round trip (#11120).
@@ -105,6 +144,25 @@ export const PENDING_MONITOR_PROBE_COUNT_CAP: number = 10000;
  */
 export const PROBES_PER_LATE_CHECK_READ: number = 500;
 
+/*
+ * What the answer to a probe's claim says of the monitors it left
+ * (getMonitorsDueAfterClaim, #12311).
+ */
+export interface MonitorsDueAfterClaim {
+  /*
+   * Whether the claim handed out every monitor that was due for the probe:
+   * false for a full batch, or one with as many synthetic monitors as the
+   * probe had room for - either may have left some due.
+   */
+  handedOutEverythingDue: boolean;
+  /*
+   * When the probe's next monitor that may be handed out comes due: null
+   * when none does; undefined when the claim may have left some due, or
+   * the read of it failed - the answer then says nothing of it.
+   */
+  nextDueAt: Date | null | undefined;
+}
+
 export class Service extends ProjectReferencesService<MonitorProbe> {
   /*
    * The schedules this process has handed monitors out on, so a claim
@@ -119,6 +177,14 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
       return Service.resolveNextPingAt(data);
     },
   );
+
+  /*
+   * How many monitors' probe steps this process makes and keeps a second
+   * (#12302): every monitor's first keep is a write of its row, and they
+   * all come at once with the release that brings them.
+   */
+  private readonly probeStepsPace: ProbeMonitorStepsPace =
+    new ProbeMonitorStepsPace();
 
   public constructor() {
     super(MonitorProbe);
@@ -223,6 +289,12 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
         id: monitorProbe.id,
         data: {
           lastMonitoringLog: prunedLog as any,
+          /*
+           * The steps' check times go with the log (MonitorProbeLastCheckTimes):
+           * cleared, the Monitors list reads them from the pruned log until
+           * the row's next result starts the column again.
+           */
+          lastCheckTimes: null,
         },
         props: {
           isRoot: true,
@@ -292,6 +364,16 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
         });
       }
     }
+
+    /*
+     * The new interval's next run can come before the time its probes
+     * were told their next monitor comes due (#12311).
+     */
+    Service.markProbesPending(
+      monitorProbes.map((monitorProbe: MonitorProbe): unknown => {
+        return monitorProbe.probeId;
+      }),
+    );
   }
 
   /*
@@ -403,6 +485,18 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
    * primary key after the claim: a second round trip for every request,
    * holding the request's probe scheduling slot. With every statement 50 ms
    * slower, as on a busy database, that read was 52 of a request's 124 ms.
+   * The steps are the one column read after it, without its locks, and as
+   * the probe is handed them: without their criteria (OneUptime issue
+   * #12302, attachMonitorStepsToClaimedRows).
+   *
+   * A probe whose synthetic lane has room for fewer synthetic monitors than
+   * it asks for sends that room as `syntheticLimit` (OneUptime issue
+   * #12299): the claim then hands out at most that many synthetic monitors
+   * and fills the rest of the batch with other monitors, in the same order
+   * (getClaimableSql). The synthetic monitors it does not hand out stay
+   * due, for this probe's next claim. They used to be handed out anyway -
+   * each moved to its next check - and the probe, with no room to run them,
+   * skipped them: no check and no result for that interval.
    *
    * Returns the MonitorProbe rows it claimed in the order it took them -
    * oldest due first, then longest ago handed out - each with its monitor.
@@ -410,6 +504,8 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
   public async claimMonitorProbesForProbing(data: {
     probeId: ObjectID;
     limit: number;
+    // The most synthetic monitors to hand out; undefined for no such limit.
+    syntheticLimit?: number | undefined;
   }): Promise<Array<ClaimedMonitorProbe>> {
     const currentDate: Date = OneUptimeDate.getCurrentDate();
     const fallbackNextPing: Date = OneUptimeDate.addRemoveMinutes(
@@ -418,6 +514,11 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
     );
     const known: KnownSchedules =
       this.schedules.knownSchedules(fallbackNextPing);
+    const claimLimitValue: number = Service.claimLimit(data.limit);
+    const syntheticLimitValue: number | null = Service.syntheticClaimLimit({
+      syntheticLimit: data.syntheticLimit,
+      claimLimit: claimLimitValue,
+    });
 
     /*
      * Claim only lightweight scalar columns under FOR NO KEY UPDATE OF mp SKIP
@@ -427,21 +528,9 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
      * requested batch ((SELECT count(*) FROM "claimable") < $3) (#11746).
      */
     const claimQuery: string = `
-        WITH "claimable" AS (
-          SELECT mp."_id", mp."nextPingAt" AS "dueAt",
-            mp."lastPingAt" AS "lastHandedOutAt", m."monitoringInterval",
-            ${CLAIMABLE_MONITOR_COLUMNS.join(", ")}
-          FROM "MonitorProbe" mp
-          INNER JOIN "Monitor" m ON mp."monitorId" = m."_id"
-          INNER JOIN "Project" p ON mp."projectId" = p."_id"
-          WHERE mp."probeId" = $1
-            AND mp."isEnabled" = true
-            AND mp."nextPingAt" <= $2
-            AND ${Service.getProbeableSql("$4")}
-          ORDER BY mp."nextPingAt" ASC, mp."lastPingAt" ASC
-          LIMIT $3
-          FOR NO KEY UPDATE OF mp SKIP LOCKED
-        ),
+        WITH ${Service.getClaimableSql({
+          limitsSynthetic: syntheticLimitValue !== null,
+        })},
         "schedule" AS (
           SELECT * FROM unnest($5::text[], $6::timestamptz[])
             AS s("monitoringInterval", "nextPingAt")
@@ -516,19 +605,24 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
      * [rows, rowCount] instead. One row with no _id when nothing was
      * claimed, for the flag.
      */
-    const claimLimitValue: number = Service.claimLimit(data.limit);
+    const parameters: Array<unknown> = [
+      data.probeId.toString(),
+      currentDate,
+      claimLimitValue,
+      SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+      known.intervals,
+      known.nextPingAts,
+      fallbackNextPing,
+      SET_ASIDE_PER_CLAIM,
+    ];
+
+    if (syntheticLimitValue !== null) {
+      parameters.push(syntheticLimitValue, MonitorType.SyntheticMonitor);
+    }
+
     const answer: unknown = await this.getRepository().manager.query(
       claimQuery,
-      [
-        data.probeId.toString(),
-        currentDate,
-        claimLimitValue,
-        SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
-        known.intervals,
-        known.nextPingAts,
-        fallbackNextPing,
-        SET_ASIDE_PER_CLAIM,
-      ],
+      parameters,
     );
 
     const rows: Array<ClaimedMonitorProbeRow> = Array.isArray(answer)
@@ -541,9 +635,10 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
     );
 
     /*
-     * Fetch TOASTed m."monitorSteps" in a separate lock-free read after the
-     * claim UPDATE has committed and released FOR NO KEY UPDATE locks on
-     * MonitorProbe (#11746).
+     * The steps, in a separate lock-free read after the claim UPDATE has
+     * committed and released FOR NO KEY UPDATE locks on MonitorProbe
+     * (#11746): each monitor's as a probe is handed them, kept on the
+     * monitor and made there when they are not (#12302).
      */
     await this.attachMonitorStepsToClaimedRows(claimed);
 
@@ -597,8 +692,34 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
   }
 
   /*
-   * Lock-free batched fetch of TOASTed m."monitorSteps" for claimed monitors
-   * after the FOR NO KEY UPDATE claim statement has already committed (#11746).
+   * The steps of the monitors a claim took, read in one statement after the
+   * claim's has committed and let go of its locks, so none is held while
+   * TOASTed steps are read (#11746) - and read as a probe is handed them
+   * (#12302).
+   *
+   * Each monitor keeps its steps as a probe is handed them beside its own
+   * (Monitor.probeMonitorSteps): the criteria out - the server judges every
+   * result, a probe never reads them - and the flags a probe reads in their
+   * place worked out from them. The read takes those where they are ready,
+   * made this release's way (PROBE_MONITOR_STEPS_VERSION), and the monitor's
+   * own steps only where they are not: each CASE leaves out the column that
+   * is not needed, so a monitor whose probe steps are ready has none of its
+   * own TOASTed steps read. The claim used to read every claimed monitor's
+   * whole steps on every check - criteria, incident and alert templates and
+   * all, five to eight times what a probe is handed - for the route to take
+   * most of it out again.
+   *
+   * Where they are not ready - steps changed since (Postgres empties them,
+   * migration AddProbeMonitorSteps), never made, or made the older way - it
+   * makes them from the steps it read (ClaimedMonitor
+   * .deriveProbeMonitorSteps), hands those out, and keeps them for the next
+   * claim (keepProbeMonitorSteps), as many as this process keeps a second
+   * (ProbeMonitorStepsPace: once a release brings them, every monitor's
+   * first keep would land at its first check). Those past the pace, steps
+   * that cannot be made so, and a monitor whose probe steps a newer release
+   * made (it leaves those for that release), are handed out whole, as they
+   * always were: the route strips them (ClaimedMonitor
+   * .stripCriteriaForProbe).
    */
   private async attachMonitorStepsToClaimedRows(
     claimed: Array<ClaimedMonitorProbeRow>,
@@ -619,9 +740,18 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
       return;
     }
 
+    const ready: string = `(m."probeMonitorSteps" IS NOT NULL AND m."probeMonitorStepsVersion" = $2)`;
+
     const answer: unknown = await this.getRepository().manager.query(
-      `SELECT m."_id" AS "monitorId", m."monitorSteps" FROM "Monitor" m WHERE m."_id" = ANY($1::uuid[])`,
-      [monitorIdsNeedingSteps],
+      `SELECT m."_id" AS "monitorId",
+         CASE WHEN ${ready} THEN m."probeMonitorSteps" END AS "probeMonitorSteps",
+         CASE WHEN ${ready} THEN NULL ELSE m."monitorSteps" END AS "monitorSteps",
+         CASE WHEN ${ready} THEN NULL ELSE m."monitorType" END AS "monitorType",
+         CASE WHEN ${ready} THEN NULL ELSE m.xmin::text END AS "rowVersion",
+         CASE WHEN ${ready} THEN NULL ELSE m."probeMonitorStepsVersion" END AS "probeMonitorStepsVersion"
+       FROM "Monitor" m
+       WHERE m."_id" = ANY($1::uuid[])`,
+      [monitorIdsNeedingSteps, PROBE_MONITOR_STEPS_VERSION],
     );
 
     if (!Array.isArray(answer)) {
@@ -629,16 +759,71 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
     }
 
     const stepsByMonitorId: Map<string, unknown> = new Map<string, unknown>();
+    // Monitors whose probe steps this release can make and keep.
+    const toMake: Array<{
+      monitorId: string;
+      rowVersion: string;
+      monitorSteps: unknown;
+      monitorType: string | null | undefined;
+    }> = [];
 
-    for (const row of answer as Array<{
-      monitorId?: string | null;
-      monitorSteps?: unknown;
-    }>) {
-      if (row.monitorId) {
-        stepsByMonitorId.set(
-          String(row.monitorId).toLowerCase(),
-          row.monitorSteps,
-        );
+    for (const row of answer as Array<ClaimedMonitorStepsRow>) {
+      if (!row.monitorId) {
+        continue;
+      }
+
+      const monitorId: string = String(row.monitorId).toLowerCase();
+
+      if (
+        row.probeMonitorSteps !== null &&
+        row.probeMonitorSteps !== undefined
+      ) {
+        stepsByMonitorId.set(monitorId, row.probeMonitorSteps);
+        continue;
+      }
+
+      // Until they are made, the whole steps, as before.
+      stepsByMonitorId.set(monitorId, row.monitorSteps);
+
+      const madeByNewerRelease: boolean =
+        typeof row.probeMonitorStepsVersion === "number" &&
+        row.probeMonitorStepsVersion > PROBE_MONITOR_STEPS_VERSION;
+
+      if (
+        !madeByNewerRelease &&
+        row.rowVersion &&
+        row.monitorSteps !== null &&
+        row.monitorSteps !== undefined
+      ) {
+        toMake.push({
+          monitorId: monitorId,
+          rowVersion: row.rowVersion,
+          monitorSteps: row.monitorSteps,
+          monitorType: row.monitorType,
+        });
+      }
+    }
+
+    // As many as this process keeps now (ProbeMonitorStepsPace): the rest at a later claim.
+    const toKeep: Array<ProbeMonitorStepsToKeep> = [];
+
+    for (const row of toMake.slice(
+      0,
+      this.probeStepsPace.take(toMake.length),
+    )) {
+      const probeMonitorSteps: JSONObject | null =
+        ClaimedMonitor.deriveProbeMonitorSteps({
+          monitorSteps: row.monitorSteps,
+          monitorType: row.monitorType,
+        });
+
+      if (probeMonitorSteps) {
+        stepsByMonitorId.set(row.monitorId, probeMonitorSteps);
+        toKeep.push({
+          monitorId: row.monitorId,
+          rowVersion: row.rowVersion,
+          probeMonitorSteps: probeMonitorSteps,
+        });
       }
     }
 
@@ -652,6 +837,93 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
           row.monitorSteps = steps;
         }
       }
+    }
+
+    await this.keepProbeMonitorStepsSafely(toKeep);
+  }
+
+  /*
+   * Keeps probe steps a claim made (attachMonitorStepsToClaimedRows) on
+   * their monitors, in one statement, and returns how many it kept.
+   *
+   * Each is kept only on the version of the monitor's row its steps were
+   * read from (xmin), under the row's lock: a write that changed the row
+   * since - its steps, or anything else - wins, and the next claim makes
+   * them again. Only where the monitor has none made this release's way or
+   * a newer one: another claim that kept them first wins too, and a server
+   * on an older release never writes over a newer release's. A row another
+   * transaction holds is passed over (SKIP LOCKED), never waited for, so a
+   * probe's request never waits on a monitor being saved.
+   *
+   * It writes only these two columns - never the monitor's steps or type -
+   * so the triggers that empty them do not fire, nor any other trigger on a
+   * monitor's steps (the network devices it names, migration
+   * AddMonitorNetworkDevice).
+   */
+  public async keepProbeMonitorSteps(
+    toKeep: Array<ProbeMonitorStepsToKeep>,
+  ): Promise<number> {
+    if (toKeep.length === 0) {
+      return 0;
+    }
+
+    const answer: unknown = await this.getRepository().manager.query(
+      `WITH "candidate" AS (
+         SELECT * FROM unnest($1::uuid[], $2::text[], $3::text[])
+           AS c("monitorId", "rowVersion", "probeMonitorSteps")
+       ),
+       "locked" AS (
+         SELECT m."_id", c."probeMonitorSteps"
+         FROM "candidate" c
+         JOIN "Monitor" m ON m."_id" = c."monitorId"
+         WHERE m.xmin::text = c."rowVersion"
+           AND (
+             m."probeMonitorSteps" IS NULL
+             OR m."probeMonitorStepsVersion" IS NULL
+             OR m."probeMonitorStepsVersion" < $4
+           )
+         FOR NO KEY UPDATE OF m SKIP LOCKED
+       )
+       UPDATE "Monitor" AS m
+       SET "probeMonitorSteps" = l."probeMonitorSteps"::jsonb,
+         "probeMonitorStepsVersion" = $4
+       FROM "locked" l
+       WHERE m."_id" = l."_id"`,
+      [
+        toKeep.map((kept: ProbeMonitorStepsToKeep): string => {
+          return kept.monitorId;
+        }),
+        toKeep.map((kept: ProbeMonitorStepsToKeep): string => {
+          return kept.rowVersion;
+        }),
+        toKeep.map((kept: ProbeMonitorStepsToKeep): string => {
+          return JSON.stringify(kept.probeMonitorSteps);
+        }),
+        PROBE_MONITOR_STEPS_VERSION,
+      ],
+    );
+
+    // An UPDATE comes back from TypeORM as [rows, rowCount].
+    const kept: unknown = Array.isArray(answer) ? answer[1] : undefined;
+
+    return typeof kept === "number" ? kept : 0;
+  }
+
+  /*
+   * keepProbeMonitorSteps, never failing the claim: the probe is handed its
+   * monitors either way, and a monitor whose probe steps were not kept has
+   * them made again by its next claim.
+   */
+  private async keepProbeMonitorStepsSafely(
+    toKeep: Array<ProbeMonitorStepsToKeep>,
+  ): Promise<void> {
+    try {
+      await this.keepProbeMonitorSteps(toKeep);
+    } catch (err) {
+      logger.error(
+        `claimMonitorProbesForProbing: could not keep the probe steps made for ${toKeep.length} claimed monitor(s); the next claim of each makes them again.`,
+      );
+      logger.error(err);
     }
   }
 
@@ -669,6 +941,199 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
     }
 
     return Math.min(asked, MAX_MONITOR_PROBES_PER_CLAIM);
+  }
+
+  /*
+   * How many synthetic monitors one claim may hand out (#12299): what the
+   * probe sent, as a whole number, at least 0 - or null, for no limit of
+   * its own, when it sent none (an older probe), sent something that is no
+   * count, or has room for as many as the whole claim may hand out. Only a
+   * limit below the claim's own changes what the claim hands out, so only
+   * then does the claim read the probe's due rows by type.
+   */
+  public static syntheticClaimLimit(data: {
+    syntheticLimit: unknown;
+    claimLimit: number;
+  }): number | null {
+    if (data.syntheticLimit === undefined || data.syntheticLimit === null) {
+      return null;
+    }
+
+    const asked: number = Math.floor(Number(data.syntheticLimit));
+
+    if (!Number.isFinite(asked)) {
+      return null;
+    }
+
+    const limit: number = Math.max(0, asked);
+
+    return limit < data.claimLimit ? limit : null;
+  }
+
+  /*
+   * Whether a claim handed out every monitor that was due for its probe
+   * (#12311): fewer than it could hand out (claimLimit), and - held to a
+   * synthetic limit (syntheticClaimLimit) - fewer synthetic monitors than
+   * that. Its read took every due row it could lock then, so only rows
+   * another claim of the probe held at that moment were left, and that
+   * claim hands them out. A full batch may have left more due, and so may
+   * a claim with as many synthetic monitors as the probe had room for: the
+   * synthetic ones past it stay due.
+   */
+  public static handedOutEverythingDue(data: {
+    claimed: Array<ClaimedMonitorProbe>;
+    limit: unknown;
+    syntheticLimit: unknown;
+  }): boolean {
+    const claimLimitValue: number = Service.claimLimit(data.limit);
+
+    if (data.claimed.length >= claimLimitValue) {
+      return false;
+    }
+
+    const syntheticLimitValue: number | null = Service.syntheticClaimLimit({
+      syntheticLimit: data.syntheticLimit,
+      claimLimit: claimLimitValue,
+    });
+
+    if (syntheticLimitValue === null) {
+      return true;
+    }
+
+    const syntheticClaimed: number = data.claimed.filter(
+      (claimedMonitorProbe: ClaimedMonitorProbe): boolean => {
+        return (
+          claimedMonitorProbe.monitor?.monitorType ===
+          MonitorType.SyntheticMonitor
+        );
+      },
+    ).length;
+
+    return syntheticClaimed < syntheticLimitValue;
+  }
+
+  /*
+   * What the answer to a probe's claim says of the monitors it left
+   * (#12311): when the claim handed out every monitor that was due for the
+   * probe (handedOutEverythingDue), when its next one comes due
+   * (getNextProbeDueAt), so the probe asks again then rather than at every
+   * moment of every minute. A read that fails is logged and says nothing:
+   * the claim has moved the monitors it handed out already, and the answer
+   * must reach the probe whatever this read does.
+   */
+  public async getMonitorsDueAfterClaim(data: {
+    probeId: ObjectID;
+    // When the poll started, before its claim read anything.
+    pollStartedAt: Date;
+    claimed: Array<ClaimedMonitorProbe>;
+    limit: unknown;
+    syntheticLimit: unknown;
+  }): Promise<MonitorsDueAfterClaim> {
+    if (
+      !Service.handedOutEverythingDue({
+        claimed: data.claimed,
+        limit: data.limit,
+        syntheticLimit: data.syntheticLimit,
+      })
+    ) {
+      return { handedOutEverythingDue: false, nextDueAt: undefined };
+    }
+
+    try {
+      return {
+        handedOutEverythingDue: true,
+        nextDueAt: await this.getNextProbeDueAt({
+          probeId: data.probeId,
+          after: data.pollStartedAt,
+        }),
+      };
+    } catch (err) {
+      // It fails open: the probe asks again at its next moment, as before.
+      logger.debug(
+        `Could not read when the next monitor of probe ${data.probeId.toString()} comes due: its answer does not say, and it asks again at its next moment. ${err instanceof Error ? err.message : String(err)}`,
+      );
+
+      return { handedOutEverythingDue: true, nextDueAt: undefined };
+    }
+  }
+
+  /*
+   * The claim's "claimable" rows: the probe's due rows it may hand out,
+   * oldest due first, then longest ago handed out, up to the claim's limit
+   * ($3), locked for the claim (FOR NO KEY UPDATE OF mp SKIP LOCKED).
+   *
+   * With a synthetic limit ($9, the type's name $10; syntheticClaimLimit),
+   * they are the first $3 of those rows once every synthetic row after the
+   * first $9 is left out: two reads, each locking its own rows, merged and
+   * cut to $3 in the same order. One read cannot say it - Postgres refuses
+   * a locking clause beside the window function that would number the
+   * synthetic rows.
+   *
+   *   - "claimableOther": the first $3 rows that are not synthetic.
+   *   - "claimableSynthetic": the synthetic rows among the first $3 rows of
+   *     any type, at most $9 of them. A synthetic row further on can never
+   *     make the answer: every row before it in the answer would have to be
+   *     handed out first, and there are $3 of them already. So the read of
+   *     synthetic rows stops after $3 rows whatever their type, and a probe
+   *     with thousands of due monitors and no synthetic ones reads $3 rows
+   *     for it, not all of them. With $9 = 0 it reads none (LIMIT 0).
+   *
+   * Every row of the answer is one of those two reads' rows, so the answer
+   * is exactly the first $3 rows of the merged order. A row a read locked
+   * that the cut leaves out stays due, untouched, and the lock goes when the
+   * statement ends. The read of other rows steps over due synthetic rows to
+   * reach them: while a probe's synthetic lane is full, its synthetic
+   * monitors wait, due, and its other monitors are handed out as before.
+   */
+  public static getClaimableSql(data: { limitsSynthetic: boolean }): string {
+    const columns: string = `mp."_id", mp."nextPingAt" AS "dueAt",
+            mp."lastPingAt" AS "lastHandedOutAt", m."monitoringInterval",
+            ${CLAIMABLE_MONITOR_COLUMNS.join(", ")}`;
+    const dueRows: string = `FROM "MonitorProbe" mp
+          INNER JOIN "Monitor" m ON mp."monitorId" = m."_id"
+          INNER JOIN "Project" p ON mp."projectId" = p."_id"
+          WHERE mp."probeId" = $1
+            AND mp."isEnabled" = true
+            AND mp."nextPingAt" <= $2
+            AND ${Service.getProbeableSql("$4")}`;
+    const inClaimOrder: string = `ORDER BY mp."nextPingAt" ASC, mp."lastPingAt" ASC
+          LIMIT $3
+          FOR NO KEY UPDATE OF mp SKIP LOCKED`;
+
+    if (!data.limitsSynthetic) {
+      return `"claimable" AS (
+          SELECT ${columns}
+          ${dueRows}
+          ${inClaimOrder}
+        )`;
+    }
+
+    return `"claimableOther" AS (
+          SELECT ${columns}
+          ${dueRows}
+            AND m."monitorType" <> $10
+          ${inClaimOrder}
+        ),
+        "firstDue" AS (
+          SELECT ${columns}
+          ${dueRows}
+          ${inClaimOrder}
+        ),
+        "claimableSynthetic" AS (
+          SELECT f.* FROM "firstDue" f
+          WHERE f."monitorType" = $10
+          ORDER BY f."dueAt" ASC, f."lastHandedOutAt" ASC
+          LIMIT $9
+        ),
+        "claimable" AS (
+          SELECT u.* FROM (
+            SELECT * FROM "claimableOther"
+            UNION ALL
+            SELECT * FROM "claimableSynthetic"
+          ) u
+          ORDER BY u."dueAt" ASC, u."lastHandedOutAt" ASC
+          LIMIT $3
+        )`;
   }
 
   /*
@@ -1060,6 +1525,146 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
   }
 
   /*
+   * When the probe's next monitor that a claim may hand out comes due, from
+   * after `after` - when the poll that asks started, before its claim read
+   * anything - or null when none does (#12311). What the answer to a claim
+   * that handed out everything due tells the probe (ProbeMonitorsDue).
+   *
+   * The claim's own range of the (probeId, isEnabled, nextPingAt) index,
+   * read on from where the claim stopped, each row judged by the claim's
+   * own rule (getProbeableSql) and the first that passes kept: a probe's
+   * next monitor is one row read, and the claimed ones are read with the
+   * next run the claim gave them. Rows nothing may probe - a paused
+   * monitor, a blocked project - are passed over, up to NEXT_DUE_ROWS_READ
+   * of them; past that many, the last one read is the answer, and the
+   * probe asks then (ClaimNextDue). Lock-free.
+   */
+  public async getNextProbeDueAt(data: {
+    probeId: ObjectID;
+    after: Date;
+  }): Promise<Date | null> {
+    const rows: unknown = await this.getRepository().manager.query(
+      getClaimNextDueStatement({
+        due: `mp."nextPingAt"`,
+        sources: [
+          {
+            from: `"MonitorProbe" mp
+            INNER JOIN "Monitor" m ON mp."monitorId" = m."_id"
+            INNER JOIN "Project" p ON mp."projectId" = p."_id"`,
+            where: `mp."probeId" = $1
+              AND mp."isEnabled" = true`,
+          },
+        ],
+        claimable: Service.getProbeableSql("$4"),
+      }),
+      getClaimNextDueParameters({
+        probeId: data.probeId,
+        after: data.after,
+        ruleParameters: [
+          SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+        ],
+      }),
+    );
+
+    return readClaimNextDue(rows);
+  }
+
+  /*
+   * For each probe, how many monitor probes the claim would hand it
+   * (getProbeableSql) and how many of them were due at or before
+   * `lateBefore`: what OneUptime Health > Capacity reads to say a global
+   * probe is falling behind its monitors (Types/InstanceCapacity), every
+   * five minutes and on each look at the page.
+   *
+   * One pass of the probe's range of the (probeId, isEnabled, nextPingAt)
+   * index a probe, both counts at once; the monitors' half of the rule is
+   * read from the Monitor model's partial index, as the pending count's
+   * is. PROBES_PER_LATE_CHECK_READ probes a statement.
+   */
+  public async countMonitorProbesLate(data: {
+    probeIds: Array<ObjectID>;
+    lateBefore: Date;
+  }): Promise<Map<string, { monitors: number; late: number }>> {
+    const counts: Map<string, { monitors: number; late: number }> = new Map<
+      string,
+      { monitors: number; late: number }
+    >();
+    const probeIds: Array<string> = Array.from(
+      new Set(
+        data.probeIds
+          .map((id: ObjectID): string => {
+            return id.toString();
+          })
+          .filter((id: string): boolean => {
+            return ObjectID.isValidUUID(id);
+          }),
+      ),
+    );
+
+    for (
+      let start: number = 0;
+      start < probeIds.length;
+      start += PROBES_PER_LATE_CHECK_READ
+    ) {
+      const chunk: Array<string> = probeIds.slice(
+        start,
+        start + PROBES_PER_LATE_CHECK_READ,
+      );
+
+      const rows: unknown = await this.getRepository().manager.query(
+        `
+          SELECT pr."probeId"::text AS "probeId",
+            c."monitors",
+            c."late"
+          FROM unnest($1::uuid[]) AS pr("probeId")
+          CROSS JOIN LATERAL (
+            SELECT COUNT(*)::int AS "monitors",
+              (COUNT(*) FILTER (WHERE mp."nextPingAt" <= $2))::int AS "late"
+            FROM "MonitorProbe" mp
+            INNER JOIN "Monitor" m ON mp."monitorId" = m."_id"
+            INNER JOIN "Project" p ON mp."projectId" = p."_id"
+            WHERE mp."probeId" = pr."probeId"
+              AND mp."isEnabled" = true
+              AND ${Service.getProbeableSql("$3")}
+          ) AS c
+        `,
+        [
+          chunk,
+          data.lateBefore,
+          SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+        ],
+      );
+
+      for (const row of Array.isArray(rows) ? rows : []) {
+        const probeRow: {
+          probeId?: string;
+          monitors?: number | string | null;
+          late?: number | string | null;
+        } = row as {
+          probeId?: string;
+          monitors?: number | string | null;
+          late?: number | string | null;
+        };
+
+        if (probeRow.probeId) {
+          counts.set(probeRow.probeId, {
+            monitors: Number(probeRow.monitors) || 0,
+            late: Number(probeRow.late) || 0,
+          });
+        }
+      }
+    }
+
+    for (const probeId of probeIds) {
+      if (!counts.has(probeId)) {
+        counts.set(probeId, { monitors: 0, late: 0 });
+      }
+    }
+
+    return counts;
+  }
+
+  /*
    * Makes every probe of these monitors due now, unless it is due already.
    * For a monitor that may be probed again - turned back on, unarchived,
    * out of its maintenance window, its manual incident resolved - whose
@@ -1091,6 +1696,10 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
    * and moved back as that claim left it. Filtered on the future instead,
    * it would be read before the claim's write, left alone, and stay set
    * aside.
+   *
+   * Each probe with a row switched on among them is marked pending for its
+   * monitors (#12311): a probe told when its next monitor comes due asks
+   * only then, so one made due now would wait for it.
    */
   private async makeDueNow(data: {
     column: "monitorId" | "_id";
@@ -1108,15 +1717,59 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
       return;
     }
 
-    await this.getRepository().manager.query(
+    const rows: unknown = await this.getRepository().manager.query(
       `
-        UPDATE "MonitorProbe"
-        SET "nextPingAt" = LEAST(COALESCE("nextPingAt", $2::timestamptz), $2::timestamptz)
-        WHERE "${data.column}" = ANY($1::uuid[])
-          AND "deletedAt" IS NULL
+        WITH "madeDue" AS (
+          UPDATE "MonitorProbe"
+          SET "nextPingAt" = LEAST(COALESCE("nextPingAt", $2::timestamptz), $2::timestamptz)
+          WHERE "${data.column}" = ANY($1::uuid[])
+            AND "deletedAt" IS NULL
+          RETURNING "probeId", "isEnabled"
+        )
+        SELECT DISTINCT "probeId"::text AS "probeId"
+        FROM "madeDue"
+        WHERE "probeId" IS NOT NULL
+          AND "isEnabled" = true
       `,
       [ids, OneUptimeDate.getCurrentDate()],
     );
+
+    Service.markProbesPending(
+      (Array.isArray(rows) ? rows : []).map((row: unknown): unknown => {
+        return (row as { probeId?: unknown } | null)?.probeId;
+      }),
+    );
+  }
+
+  /*
+   * Tells each probe, through its pending-work hints, that monitors of its
+   * may be due before the time it was last told (#12311): a probe asks for
+   * its monitors when the next one comes due, as the answer to its last
+   * ask said, so one added, switched back on or made due early would wait
+   * for that, up to its five-minute fallback. Without waiting for Redis,
+   * and never throws: the write that made them due is saved already.
+   */
+  public static markProbesPending(probeIds: Array<unknown>): void {
+    const marked: Set<string> = new Set<string>();
+
+    for (const probeId of probeIds) {
+      const id: string =
+        probeId instanceof ObjectID
+          ? probeId.toString()
+          : typeof probeId === "string"
+            ? probeId
+            : "";
+
+      if (!ObjectID.isValidUUID(id) || marked.has(id)) {
+        continue;
+      }
+
+      marked.add(id);
+      ProbePendingWorkHints.markPendingWithoutWaiting(
+        new ObjectID(id),
+        ProbePendingWorkFeature.Monitors,
+      );
+    }
   }
 
   /*
@@ -1439,6 +2092,16 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
       await MonitorTieOnProbeChange.followProbesOf([createdItem.monitorId]);
     }
 
+    /*
+     * Due now (onBeforeCreate): its probe asks for it within seconds, not
+     * when the answer to its last ask said its next monitor comes due
+     * (#12311).
+     */
+    ProbePendingWorkHints.markPendingWithoutWaiting(
+      createdItem.probeId,
+      ProbePendingWorkFeature.Monitors,
+    );
+
     return Promise.resolve(createdItem);
   }
 
@@ -1569,6 +2232,7 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
       carryForward: {
         probeChangedRowIds: changedRowIds,
         probeChangedMonitorIds: changedMonitorIds,
+        probeChangedTo: newProbeId,
       },
     };
   }
@@ -1608,6 +2272,8 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
             id: rowId,
             data: {
               lastMonitoringLog: {} as any,
+              // No step's check left, so none of their times (MonitorProbeLastCheckTimes).
+              lastCheckTimes: {} as any,
               lastPingAt: now,
               nextPingAt: now,
             },
@@ -1620,6 +2286,9 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
       } catch (err) {
         logger.error(err);
       }
+
+      // Due now on the new probe, which hears of it within seconds (#12311).
+      Service.markProbesPending([onUpdate.carryForward?.probeChangedTo]);
     }
 
     /*

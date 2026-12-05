@@ -12,8 +12,8 @@ import FeedMarkdown, {
  * Each is added through its member service's own create, so it is the same
  * row, with the same follow-ons on the incident or alert, as one added on
  * its own. The episode's side is written once for all of them: one feed
- * entry and one Slack / Microsoft Teams post that name them all, one
- * recount. A member created with EPISODE_MEMBER_ADDED_TOGETHER_KEY leaves
+ * entry and one Slack / Microsoft Teams post that name them all, and the
+ * count up by as many. A member created with EPISODE_MEMBER_ADDED_TOGETHER_KEY leaves
  * that side to whoever is adding them.
  */
 

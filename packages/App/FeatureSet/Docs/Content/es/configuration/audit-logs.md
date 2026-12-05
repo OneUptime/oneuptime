@@ -133,7 +133,7 @@ Los inicios de sesión y las sesiones se registran guarde o no el proyecto los e
 
 ## Cuánto tiempo se conservan las entradas
 
-Cada entrada se conserva durante la **Retención (días)** que tenía el proyecto cuando se registró, y después se elimina. Una retención nueva se aplica a las entradas nuevas: las ya registradas conservan sus fechas. También a través de la API, una retención es un número entero de días de 7 a 180: cualquier otro valor se rechaza.
+Cada entrada se conserva durante la **Retención (días)** que tenía el proyecto cuando se registró, y después se elimina. Deja de mostrarse en cuanto termina su retención, y se elimina del disco en la primera medianoche (hora del servidor de ClickHouse) siguiente. Una retención nueva se aplica a las entradas nuevas: las ya registradas conservan sus fechas. También a través de la API, una retención es un número entero de días de 7 a 180: cualquier otro valor se rechaza.
 
 Para conservar entradas más de 180 días, envíelas a su propio almacenamiento o SIEM a medida que se registran: consulte [Exportación del registro de auditoría](/docs/configuration/audit-log-export). También puede leerlas a través de la API con una clave de API que tenga **Read Audit Log**, y guardarlas donde las necesite. Consulte [Referencia de la API de OneUptime](/docs/api-reference/api-reference).
 

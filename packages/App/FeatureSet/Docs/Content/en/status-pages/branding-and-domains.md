@@ -255,14 +255,14 @@ OneUptime follows the whole CNAME chain, so a record that points at a name of yo
 
 Once the CNAME record is found, the dialog says "Your CNAME record is verified." and what happens to the certificate next. The free certificate is ordered at that moment. If requests to the address still do not reach OneUptime, for example because a proxy in front of a self-hosted server does not pass the address on, the dialog says so: the certificate cannot be issued until they do.
 
-OneUptime checks the CNAME record of every unverified domain every 15 minutes and verifies yours as soon as it is live, whether or not you come back. Until a domain is verified and its certificate is in place, its row has a **DNS Setup** action that opens the same dialog. On a verified domain whose certificate order keeps failing, or whose certificate has expired, **Check now** there orders again and shows why the last order failed. It orders at most once per domain every 15 minutes; in between, OneUptime keeps retrying on its own.
+OneUptime checks the CNAME record of every unverified domain and verifies yours as soon as it is live, whether or not you come back: every 15 minutes for the first hour after the domain is added, hourly for the first day, daily for the first 30 days and weekly after that. Editing the domain, or a **Check now** that finds no record, starts this over. Until a domain is verified and its certificate is in place, its row has a **DNS Setup** action that opens the same dialog. On a verified domain whose certificate order keeps failing, or whose certificate has expired, **Check now** there orders again and shows why the last order failed. It orders at most once per domain every 15 minutes; in between, OneUptime keeps retrying on its own.
 
 ### SSL certificates
 
 Every custom domain gets a free certificate from Let's Encrypt, issued and renewed automatically. There is nothing to click:
 
 - **Check now** orders the certificate the moment the record is found. The dialog then says the certificate is usually live within 15 minutes.
-- When the 15-minute check verifies a domain, it orders the domain's certificate in the same check.
+- When a scheduled check verifies a domain, it orders the domain's certificate in the same check.
 - Renewal is automatic, well before the certificate expires. If your DNS does not answer for a moment while a certificate is being renewed, the certificate keeps serving and is renewed on a later attempt. A failed DNS check never removes a certificate that is still valid.
 
 A new certificate is served within 15 minutes of being issued, because that is how often certificates are written out to the servers that answer for your domain. The Status column says _usually_ within 15 minutes: when many domains are waiting at once, they are worked through a few at a time.
@@ -294,7 +294,7 @@ The **Status** column says where each domain is on its way to HTTPS, in one of e
 
 | What the Status column says | What it means |
 | --------------------------- | ------------- |
-| Waiting for DNS: add the CNAME record. | The CNAME record is not found yet. Open **DNS Setup** for the record, add it at your DNS provider, then click **Check now** or wait for the 15-minute check. |
+| Waiting for DNS: add the CNAME record. | The CNAME record is not found yet. Open **DNS Setup** for the record, add it at your DNS provider, then click **Check now** or wait for the next scheduled check. |
 | Issuing a free certificate, usually within 15 minutes. | The record is verified, and the certificate is being ordered or written out. Nothing to do. |
 | Could not issue a free certificate yet. We keep trying. | The record is verified, but ordering its certificate failed, for the reason on the line below. Fix the cause, then open **DNS Setup** and click **Check now** to order again now. |
 | Certificate expired. We keep trying to renew it. | The domain's certificate has expired because its renewals failed. Open **DNS Setup** and click **Check now** to renew it now and see why. |

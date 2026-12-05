@@ -249,4 +249,96 @@ describe("StatusPageLivePreview", () => {
     expect(dispatchResult).toBe(false);
     expect(clickEvent.defaultPrevented).toBe(true);
   });
+
+  /*
+   * The Dashboard's stylesheet is built for the classes its code writes; a
+   * status page's own HTML may carry any class, which only Tailwind's
+   * runtime styles. The page's stylesheet partial gives the page a loader
+   * for it (TailwindStylesheet.ejs), and the preview asks for it when the
+   * HTML it draws carries a class - as the page itself loads it (#12407).
+   */
+  describe("Tailwind's runtime, for the page's own HTML", () => {
+    interface RuntimeLoaderWindow {
+      oneUptimeLoadTailwindRuntime?: unknown;
+    }
+
+    const runtimeWindow: RuntimeLoaderWindow =
+      window as unknown as RuntimeLoaderWindow;
+    let loadRuntime: MockFunction;
+
+    beforeEach(() => {
+      loadRuntime = getJestMockFunction();
+      runtimeWindow.oneUptimeLoadTailwindRuntime = loadRuntime;
+      getListMock.mockResolvedValue({
+        data: [],
+        count: 0,
+        skip: 0,
+        limit: 100,
+      });
+    });
+
+    afterEach(() => {
+      delete runtimeWindow.oneUptimeLoadTailwindRuntime;
+    });
+
+    const renderPreviewOf: (html: {
+      header?: string;
+      footer?: string;
+    }) => Promise<void> = async (html: {
+      header?: string;
+      footer?: string;
+    }): Promise<void> => {
+      const statusPage: StatusPage = new StatusPage();
+      statusPage._id = STATUS_PAGE_ID.toString();
+      statusPage.name = "Custom Status";
+
+      if (html.header !== undefined) {
+        statusPage.headerHTML = html.header;
+      }
+
+      if (html.footer !== undefined) {
+        statusPage.footerHTML = html.footer;
+      }
+
+      getItemMock.mockResolvedValue(statusPage);
+
+      render(
+        <StatusPageLivePreview
+          statusPageId={STATUS_PAGE_ID}
+          refreshToken={0}
+        />,
+      );
+
+      // The canvas is drawn once the page's settings are read.
+      await waitFor(() => {
+        expect(
+          screen.getByTestId(STATUS_PAGE_LIVE_PREVIEW_CANVAS_TEST_ID),
+        ).toBeInTheDocument();
+      });
+    };
+
+    /*
+     * The preview asks from an effect, which React may run just after the
+     * canvas is drawn. Taking the preview away runs every effect it has not
+     * run yet first: after cleanup(), the preview has asked for whatever it
+     * would.
+     */
+    test("is asked for when the page's header or footer HTML carries a class", async () => {
+      await renderPreviewOf({
+        footer: '<div class="mx-auto max-w-5xl py-6">Custom Footer</div>',
+      });
+      cleanup();
+
+      expect(loadRuntime).toHaveBeenCalledTimes(1);
+    });
+
+    test("is not asked for when the page has no HTML of its own, or none with a class", async () => {
+      await renderPreviewOf({ header: "<p>Only words</p>" });
+      cleanup();
+      await renderPreviewOf({});
+      cleanup();
+
+      expect(loadRuntime).not.toHaveBeenCalled();
+    });
+  });
 });

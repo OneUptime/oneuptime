@@ -177,13 +177,16 @@ describePostgres("an escalation step's writes, against Postgres", () => {
     );
 
     /*
-     * Twelve, with the key: four went (DropOnCallExecutionLogStepIndexes
+     * Thirteen, with the key: four went (DropOnCallExecutionLogStepIndexes
      * 1809182000000), a monitor's fire drills' came
-     * (AddOnCallFireDrillResultsIndexAndKey1809183110000), and the BRIN
-     * createdAt retention index came
-     * (AddShortRetentionLogBrinIndexes1809188131748).
+     * (AddOnCallFireDrillResultsIndexAndKey1809183110000), the createdAt
+     * retention index came (AddShortRetentionLogBrinIndexes1809188131748, a
+     * B-tree since ReplacePurgeBrinIndexesWithBTrees1809189500000), and so
+     * did the acknowledging team's (#12206,
+     * AddTwoFactorAndForeignKeyIndexes1809188550000), as
+     * DropOnCallExecutionLogStepIndexesMigration counts them.
      */
-    expect(indexes).toHaveLength(12);
+    expect(indexes).toHaveLength(13);
 
     for (const index of indexes) {
       for (const column of STEP_WRITTEN_COLUMNS) {

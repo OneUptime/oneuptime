@@ -30,6 +30,8 @@ import ListResult from "Common/Types/BaseDatabase/ListResult";
 import useFeedItems, {
   UseFeedItemsResult,
 } from "Common/UI/Components/Feed/useFeedItems";
+import getFeedChangeMarker from "Common/UI/Components/Feed/FeedChangeMarker";
+import Query from "Common/Types/BaseDatabase/Query";
 import useFeedOptions, {
   UseFeedOptionsResult,
 } from "Common/UI/Components/Feed/useFeedOptions";
@@ -185,23 +187,33 @@ const IncidentEpisodeFeedElement: FunctionComponent<ComponentProps> = (
     props.standing && props.standing !== EventStanding.Resolved,
   );
 
+  // The episode's feed, as the reader filters it.
+  const feedQuery: Query<IncidentEpisodeFeed> = {
+    incidentEpisodeId: props.incidentEpisodeId!,
+    ...getFeedEventTypeQuery<IncidentEpisodeFeed>(
+      "incidentEpisodeFeedEventType",
+      feedOptions.options,
+    ),
+  };
+
   const feed: UseFeedItemsResult = useFeedItems<IncidentEpisodeFeed>({
     resourceKey: props.incidentEpisodeId.toString(),
     viewKey: feedOptions.optionsKey,
     refreshToken: props.refreshToken,
     isLive: isLiveFeed,
+    // A live poll reads the feed again only once it has changed (#12431).
+    getChangeMarker: (): Promise<string> => {
+      return getFeedChangeMarker<IncidentEpisodeFeed>({
+        modelType: IncidentEpisodeFeed,
+        query: feedQuery,
+      });
+    },
     getItems: async (
       limit: number,
     ): Promise<ListResult<IncidentEpisodeFeed>> => {
       return await ModelAPI.getList<IncidentEpisodeFeed>({
         modelType: IncidentEpisodeFeed,
-        query: {
-          incidentEpisodeId: props.incidentEpisodeId!,
-          ...getFeedEventTypeQuery<IncidentEpisodeFeed>(
-            "incidentEpisodeFeedEventType",
-            feedOptions.options,
-          ),
-        },
+        query: feedQuery,
         select: {
           moreInformationInMarkdown: true,
           feedInfoInMarkdown: true,

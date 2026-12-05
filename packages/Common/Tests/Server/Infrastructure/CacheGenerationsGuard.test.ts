@@ -55,6 +55,14 @@ const GENERATION_CACHES: ReadonlyArray<string> = [
   "Server/Utils/Monitor/MonitorMaintenanceSuppression.ts",
   // Cached GlobalConfig notification provider credentials (SMTP, SendGrid, SES, Mailgun, Postmark, Resend, Twilio, Meta WhatsApp, Telegram) (#12031).
   "Server/Utils/Notification/NotificationGlobalConfigCacheGeneration.ts",
+  // The lengths of the address ranges each threat intel feed holds, by project, for the feed's checks (#12239).
+  "Server/Services/ThreatIntelIndicatorService.ts",
+  // Each project's Data Observability catalog, for OpenLineage events and sync webhooks (#12282).
+  "Server/Utils/DataObservability/ProjectCatalogCache.ts",
+  // What each probe's SNMPv3 trap receiver users are read from, for the receiver's asks (#12308).
+  "Server/Utils/Monitor/SnmpTrapReceiverUsersGeneration.ts",
+  // Whose telemetry pipelines, drop filters, scrub rules, metric rules and LLM prices changed, for every ingest server (#12534).
+  "Server/Utils/Telemetry/TelemetryConfigVersions.ts",
 ];
 
 /*

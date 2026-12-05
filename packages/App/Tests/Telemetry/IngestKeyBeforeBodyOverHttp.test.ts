@@ -6,6 +6,9 @@ import HostCollectorOpAmpAPI from "../../FeatureSet/Telemetry/API/HostCollectorO
 import KubernetesCostIngestAPI from "../../FeatureSet/Telemetry/API/KubernetesCostIngest";
 import OpenLineageIngestAPI from "../../FeatureSet/Telemetry/API/OpenLineageIngest";
 import PyroscopeAPI from "../../FeatureSet/Telemetry/API/Pyroscope";
+import CompatibleTranslator, {
+  CompatibleTranslationPool,
+} from "../../FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationPool";
 import SyncWebhooksIngestAPI from "../../FeatureSet/Telemetry/API/SyncWebhooksIngest";
 import SyslogAPI from "../../FeatureSet/Telemetry/API/Syslog";
 import FluentLogsQueueService from "../../FeatureSet/Telemetry/Services/Queue/FluentLogsQueueService";
@@ -1076,6 +1079,7 @@ const budgetOf: (gb: number) => TelemetryIngestionBudgetStoredSettings = (
 };
 
 let server: BodyServer;
+let previousPool: CompatibleTranslationPool;
 
 beforeAll(async () => {
   for (const level of ["error", "warn", "info", "debug"] as const) {
@@ -1307,11 +1311,22 @@ beforeAll(async () => {
 
   app.use(expressErrorHandler);
 
+  /*
+   * Pyroscope's profiles are translated on the request thread here, as a
+   * pool of no threads does (#12286): the translation a thread runs
+   * (PyroscopeTranslationThreads.test.ts holds the two to the same answers
+   * and jobs).
+   */
+  previousPool = CompatibleTranslator.usePool(
+    new CompatibleTranslationPool({ threads: 0 }),
+  );
+
   server = await startBodyServer(app);
 });
 
 afterAll(async () => {
   await server.close();
+  CompatibleTranslator.usePool(previousPool);
   jest.restoreAllMocks();
 });
 

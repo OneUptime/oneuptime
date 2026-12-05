@@ -171,11 +171,15 @@ export const DOCKER_SWARM_AGENT_COLLECTOR_VERSION: string = "0.165.0";
  * level stored as OneUptime's ingest stores its word, the levels of more
  * programs read, and log operators of your own, checked before the agent
  * starts (#11228, #11226, #11225); 0.165.2, memory_limiter check_interval
- * 1s, send_batch_max_size 4096, and bounded exporter compression/retry/queue.
+ * 1s, send_batch_max_size 4096, and bounded exporter compression/retry/queue;
+ * 0.165.3, each container's log looked at for new lines once a second, not
+ * five times (#12455); 0.165.4, the collector's container memory limit and
+ * GOMEMLIMIT (#12456); 0.165.5, each log line's level read with less CPU,
+ * the readers that search the whole line run once each (#12463).
  * AgentKind.test.ts and AgentFilesVersion.test.ts fail when the agent's
  * files move on without this.
  */
-export const DOCKER_SWARM_AGENT_VERSION: string = "0.165.2";
+export const DOCKER_SWARM_AGENT_VERSION: string = "0.165.5";
 
 /*
  * The version the Database agent reports: the oneuptime.agent.version every
@@ -188,12 +192,13 @@ export const DOCKER_SWARM_AGENT_VERSION: string = "0.165.2";
  * the files changed on it once more - 0.165.1, the compose file passing
  * Data Observability's seven settings to the AI agent (#11251); 0.165.2,
  * memory_limiter check_interval 1s, send_batch_max_size 4096, and bounded
- * exporter compression/retry/queue. So an agent
+ * exporter compression/retry/queue; 0.165.3, the collector's container memory
+ * limit and GOMEMLIMIT (#12456). So an agent
  * still running the old files reports its older number and is told to
  * upgrade. AgentKind.test.ts and AgentFilesVersion.test.ts fail when the
  * agent's files move on without this.
  */
-export const DATABASE_AGENT_VERSION: string = "0.165.2";
+export const DATABASE_AGENT_VERSION: string = "0.165.3";
 
 // The collector the Database agent runs: the image its docker-compose.yml pins.
 export const DATABASE_AGENT_COLLECTOR_VERSION: string = "0.165.0";
@@ -205,10 +210,16 @@ export const DATABASE_AGENT_COLLECTOR_VERSION: string = "0.165.0";
  * Array agent's configs does), and the Dashboard's embedded copy of that
  * config. The collector image its docker-compose.yml pins, until the files
  * change on that collector (PROXMOX_AGENT_COLLECTOR_VERSION,
- * STORAGE_ARRAY_AGENT_COLLECTOR_VERSION). AgentKind.test.ts fails when an
- * agent's files move on without its constant.
+ * CEPH_AGENT_COLLECTOR_VERSION, VMWARE_AGENT_COLLECTOR_VERSION,
+ * STORAGE_ARRAY_AGENT_COLLECTOR_VERSION, XCP_NG_AGENT_COLLECTOR_VERSION).
+ * AgentKind.test.ts fails when an
+ * agent's files move on without its constant. The Proxmox, Ceph and XCP-ng
+ * agents' 0.165.1, the Storage Array agent's 0.165.3 and the VMware agent's
+ * 0.165.2: the memory limiter looking once a second, the exporter's bounded
+ * retries and queue, and the collector's container memory limit and
+ * GOMEMLIMIT (#12456).
  */
-export const PROXMOX_AGENT_VERSION: string = "0.165.0";
+export const PROXMOX_AGENT_VERSION: string = "0.165.1";
 
 /*
  * The collector the Proxmox agent runs: the image its docker-compose.yml
@@ -227,12 +238,21 @@ export const PROXMOX_AGENT_COLLECTOR_VERSION: string = "0.165.0";
  * and Gnocchi read where a cloud runs them; 0.161.3, what says Open vSwitch and
  * ovn-controller are running, each RabbitMQ queue, and Geneve's interfaces and no others -
  * so an agent still running the old files reports what it reported and is told to upgrade.
+ * Then collector 0.165.0 started it again at the collector's, and the files changed on it
+ * once more - 0.165.1, memory_limiter check_interval 1s, send_batch_max_size 4096, and
+ * bounded exporter compression/retry/queue; 0.165.2, each Kolla service's log looked at
+ * for new lines once a second, not five times (#12455); 0.165.3, GOMEMLIMIT on every
+ * collector, and a container memory limit on the logs and traces collectors (#12456);
+ * 0.165.4, the main collector the first thing the kernel stops should it outgrow the
+ * machine (#12617).
  */
-export const OPENSTACK_AGENT_VERSION: string = "0.165.1";
+export const OPENSTACK_AGENT_VERSION: string = "0.165.4";
 // The collector the OpenStack agent runs: the image its docker-compose.yml pins.
 export const OPENSTACK_AGENT_COLLECTOR_VERSION: string = "0.165.0";
-export const CEPH_AGENT_VERSION: string = "0.165.0";
-export const VMWARE_AGENT_VERSION: string = "0.165.1";
+export const CEPH_AGENT_VERSION: string = "0.165.1";
+// The collector the Ceph agent runs: the image its docker-compose.yml pins.
+export const CEPH_AGENT_COLLECTOR_VERSION: string = "0.165.0";
+export const VMWARE_AGENT_VERSION: string = "0.165.2";
 // The collector the VMware agent runs: the image its docker-compose.yml pins.
 export const VMWARE_AGENT_COLLECTOR_VERSION: string = "0.165.0";
 /*
@@ -240,18 +260,24 @@ export const VMWARE_AGENT_COLLECTOR_VERSION: string = "0.165.0";
  * collector 0.165.0 - 0.165.1, NetApp ONTAP read through Harvest (#11189),
  * Dell PowerStore through Dell's exporter and its syslog (#11227) and Dell
  * PowerScale over SNMP (#11233); 0.165.2, updated PowerStore exporter
- * busybox base image digest - so an agent still running older files is told
- * to upgrade.
+ * busybox base image digest; 0.165.3, the memory limiter looking once a
+ * second, the exporter's bounded retries and queue, and the collectors'
+ * container memory limits and GOMEMLIMIT (#12456) - so an agent still
+ * running older files is told to upgrade.
  */
-export const STORAGE_ARRAY_AGENT_VERSION: string = "0.165.2";
+export const STORAGE_ARRAY_AGENT_VERSION: string = "0.165.3";
 // The collector the Storage Array agent runs: the image its docker-compose.yml pins.
 export const STORAGE_ARRAY_AGENT_COLLECTOR_VERSION: string = "0.165.0";
 /*
  * The version the XCP-ng agent reports, on every pool it reads: the
  * collector its docker-compose.yml pins, until its files change on that
- * collector.
+ * collector - 0.165.1, the memory limiter looking once a second, the
+ * exporter's bounded retries and queue, and the collector's container
+ * memory limit and GOMEMLIMIT (#12456).
  */
-export const XCP_NG_AGENT_VERSION: string = "0.165.0";
+export const XCP_NG_AGENT_VERSION: string = "0.165.1";
+// The collector the XCP-ng agent runs: the image its docker-compose.yml pins.
+export const XCP_NG_AGENT_COLLECTOR_VERSION: string = "0.165.0";
 
 /*
  * The otelcol-contrib release the host guide installs (every install method:
@@ -329,7 +355,7 @@ export const AGENT_KINDS: Record<AgentKind, AgentKindDefinition> = {
     name: "OneUptime Ceph Agent",
     latestVersionSource: AgentLatestVersionSource.PinnedCollector,
     pinnedVersion: CEPH_AGENT_VERSION,
-    collectorVersion: CEPH_AGENT_VERSION,
+    collectorVersion: CEPH_AGENT_COLLECTOR_VERSION,
   },
   [AgentKind.VMwareAgent]: {
     name: "OneUptime VMware Agent",
@@ -345,13 +371,14 @@ export const AGENT_KINDS: Record<AgentKind, AgentKindDefinition> = {
   },
   /*
    * The XCP-ng agent, too: the collector its compose file pins, with a
-   * config that stamps the pin on every pool of its Xen Orchestra.
+   * config that stamps the version of its files on every pool of its Xen
+   * Orchestra.
    */
   [AgentKind.XcpNgAgent]: {
     name: "OneUptime XCP-ng Agent",
     latestVersionSource: AgentLatestVersionSource.PinnedCollector,
     pinnedVersion: XCP_NG_AGENT_VERSION,
-    collectorVersion: XCP_NG_AGENT_VERSION,
+    collectorVersion: XCP_NG_AGENT_COLLECTOR_VERSION,
   },
   /*
    * IoT, serverless and RUM versions come from the customer's own

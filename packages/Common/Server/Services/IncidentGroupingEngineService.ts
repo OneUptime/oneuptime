@@ -1,15 +1,16 @@
 import ObjectID from "../../Types/ObjectID";
+import HandedOverOwners from "../Utils/RecordCreatedFollowUp/HandedOverOwners";
+import GroupingRuleEpisodeAdditionsUtil, {
+  GroupingRuleEpisodeCreatedEntry,
+} from "../Utils/Episode/GroupingRuleEpisodeAdditions";
+import { OwnersToAssign } from "../Utils/Rules/OwnerRuleAssignment";
 import IncidentGroupingRule from "../../Models/DatabaseModels/IncidentGroupingRule";
 import Incident from "../../Models/DatabaseModels/Incident";
 import IncidentEpisode from "../../Models/DatabaseModels/IncidentEpisode";
 import CreateBy from "../Types/Database/CreateBy";
-import CreatedNotificationHold, {
-  OwnersAddedBy,
-} from "../Utils/Notification/CreatedNotificationHold";
 import IncidentEpisodeMember, {
   IncidentEpisodeMemberAddedBy,
 } from "../../Models/DatabaseModels/IncidentEpisodeMember";
-import IncidentEpisodeRoleMember from "../../Models/DatabaseModels/IncidentEpisodeRoleMember";
 import Label from "../../Models/DatabaseModels/Label";
 import OnCallDutyPolicy from "../../Models/DatabaseModels/OnCallDutyPolicy";
 import RuleRecordScope from "../Utils/Rules/RuleRecordScope";
@@ -27,15 +28,16 @@ import IncidentGroupingRuleService from "./IncidentGroupingRuleService";
 import IncidentService from "./IncidentService";
 import IncidentEpisodeService from "./IncidentEpisodeService";
 import IncidentEpisodeMemberService from "./IncidentEpisodeMemberService";
-import IncidentEpisodeOwnerUserService from "./IncidentEpisodeOwnerUserService";
-import IncidentEpisodeOwnerTeamService from "./IncidentEpisodeOwnerTeamService";
-import IncidentEpisodeRoleMemberService from "./IncidentEpisodeRoleMemberService";
-import TeamMemberService from "./TeamMemberService";
+import EpisodeMembersBatch from "../Utils/Episode/EpisodeMembersBatch";
+import EpisodeMembersAddedPost from "../Utils/Episode/EpisodeMembersAddedPost";
+import { CreatedRecordType } from "../Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
+import FeedPostLater from "../Utils/Feed/FeedPostLater";
 import MonitorService from "./MonitorService";
 import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
-import IncidentEpisodeFeedService from "./IncidentEpisodeFeedService";
-import { IncidentEpisodeFeedEventType } from "../../Models/DatabaseModels/IncidentEpisodeFeed";
-import { Green500 } from "../../Types/BrandColors";
+import { Red500 } from "../../Types/BrandColors";
+import IncidentFeedService from "./IncidentFeedService";
+import { IncidentFeedEventType } from "../../Models/DatabaseModels/IncidentFeed";
+import { getEpisodeNotOpenedFeedMarkdown } from "../Utils/Rules/GroupingRuleEpisodeNotOpened";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
 import RuleSetCache from "../Utils/Rules/RuleSetCache";
 import Select from "../Types/Database/Select";
@@ -47,6 +49,7 @@ import EpisodeGroupingKey from "../Utils/Rules/EpisodeGroupingKey";
 import {
   clearPlaceholders,
   clearPlaceholdersExcept,
+  fitEpisodeTitle,
   replaceAllLiterally,
 } from "../Utils/Rules/GroupingRuleEpisodeTemplate";
 import { mdText } from "../../Utils/Markdown/FeedMarkdown";
@@ -85,6 +88,14 @@ export interface GroupingResult {
  * on with none saved.
  */
 const FALLBACK_TIME_WINDOW_MINUTES: number = 60;
+
+/*
+ * How often an incident waiting for its group's lock asks Valkey for it
+ * again (#12325). redis-semaphore asks every 10 ms by default: a storm's
+ * thousand incidents of one group, waiting together, sent Valkey about
+ * 100,000 commands a second.
+ */
+const GROUPING_LOCK_RETRY_INTERVAL_MS: number = 100;
 
 /*
  * What an episode's {{incidentTitle}} and {{incidentDescription}} read when
@@ -664,6 +675,18 @@ class IncidentGroupingEngineServiceClass {
 
     let mutex: SemaphoreMutex | null = null;
 
+    /*
+     * The Slack and Microsoft Teams posts of the "incident added" entries
+     * written while the lock is held, sent once it is given back
+     * (FeedPostLater).
+     */
+    const postsAfterRelease: Array<() => Promise<void>> = [];
+    const postAfterRelease: FeedPostLater = (
+      post: () => Promise<void>,
+    ): void => {
+      postsAfterRelease.push(post);
+    };
+
     try {
       /*
        * Acquire mutex to prevent concurrent episode creation for the same grouping key
@@ -678,6 +701,7 @@ class IncidentGroupingEngineServiceClass {
         namespace: "IncidentGroupingEngine.groupIncidentWithRule",
         lockTimeout: 30000, // 30 seconds - enough time to complete episode creation
         acquireTimeout: 60000, // Wait up to 60 seconds to acquire the lock
+        retryInterval: GROUPING_LOCK_RETRY_INTERVAL_MS,
       });
       logger.debug(
         `Acquired mutex for grouping key: ${mutexKey} for incident ${incident.id}`,
@@ -733,6 +757,7 @@ class IncidentGroupingEngineServiceClass {
           existingEpisode.id,
           IncidentEpisodeMemberAddedBy.Rule,
           rule.id!,
+          postAfterRelease,
         );
 
         // Update episode severity if incident has higher severity
@@ -813,6 +838,7 @@ class IncidentGroupingEngineServiceClass {
               recentlyResolvedEpisode.id,
               IncidentEpisodeMemberAddedBy.Rule,
               rule.id!,
+              postAfterRelease,
             );
 
             // Update episode severity if incident has higher severity
@@ -879,6 +905,7 @@ class IncidentGroupingEngineServiceClass {
             incidentsWaiting: incidentsWaiting,
             episodeId: newEpisode.id,
             rule: rule,
+            postWorkspaceNotificationLater: postAfterRelease,
           });
         } else {
           // Add incident to new episode
@@ -887,6 +914,7 @@ class IncidentGroupingEngineServiceClass {
             newEpisode.id,
             IncidentEpisodeMemberAddedBy.Rule,
             rule.id!,
+            postAfterRelease,
           );
         }
 
@@ -923,6 +951,11 @@ class IncidentGroupingEngineServiceClass {
             { projectId: incident.projectId?.toString() } as LogAttributes,
           );
         }
+      }
+
+      // Each logs its own failure, and never throws.
+      for (const post of postsAfterRelease) {
+        await post();
       }
     }
   }
@@ -1430,6 +1463,8 @@ class IncidentGroupingEngineServiceClass {
     incidentsWaiting: Array<Incident>;
     episodeId: ObjectID;
     rule: IncidentGroupingRule;
+    // The feed entry's post, sent once the group's lock is given back.
+    postWorkspaceNotificationLater?: FeedPostLater | undefined;
   }): Promise<void> {
     const incidentsWaitingOldestFirst: Array<Incident> = [
       ...data.incidentsWaiting,
@@ -1446,6 +1481,7 @@ class IncidentGroupingEngineServiceClass {
           data.incident.id!,
         ],
         matchedRuleId: data.rule.id!,
+        postWorkspaceNotificationLater: data.postWorkspaceNotificationLater,
       });
 
     const added: Set<string> = new Set<string>(
@@ -1470,6 +1506,55 @@ class IncidentGroupingEngineServiceClass {
     }
   }
 
+  /*
+   * THE EPISODE A RULE OPENS FOR AN INCIDENT, AS IT IS CREATED - READ ONLY
+   * (#12124): its title and description from the rule's templates, with the
+   * incident's count of 1 - the title held to the length a title holds - and
+   * the incident's severity. What createNewEpisode starts from, and what
+   * "When this goes down" and Setup health (WhoIsToldService) match the
+   * episode's on-call rules on, as its create's chain matches them. The
+   * rule's episode labels and on-call policies are the episode's too, kept
+   * to the project's own as createNewEpisode copies them. Nothing is
+   * created.
+   */
+  public planNewEpisode(data: {
+    incident: Incident;
+    rule: IncidentGroupingRule;
+  }): IncidentEpisode {
+    const templateValues: EpisodeTemplateValues = this.getEpisodeTemplateValues(
+      data.incident,
+    );
+
+    const episode: IncidentEpisode = new IncidentEpisode();
+    episode.projectId = data.incident.projectId!;
+    // Held to the length a title holds (fitEpisodeTitle).
+    episode.title = fitEpisodeTitle(
+      this.generateEpisodeTitle(
+        data.incident,
+        data.rule,
+        templateValues,
+        1, // Initial incident count
+      ),
+    );
+
+    const description: string | undefined = this.generateEpisodeDescription(
+      templateValues,
+      data.rule.episodeDescriptionTemplate,
+      1, // Initial incident count
+    );
+
+    if (description) {
+      episode.description = description;
+    }
+
+    // Its severity is the incident's.
+    if (data.incident.incidentSeverityId) {
+      episode.incidentSeverityId = data.incident.incidentSeverityId;
+    }
+
+    return episode;
+  }
+
   @CaptureSpan()
   private async createNewEpisode(
     incident: Incident,
@@ -1479,27 +1564,12 @@ class IncidentGroupingEngineServiceClass {
     const templateValues: EpisodeTemplateValues =
       this.getEpisodeTemplateValues(incident);
 
-    // Generate episode title from template (with initial incidentCount of 1)
-    const title: string = this.generateEpisodeTitle(
-      incident,
-      rule,
-      templateValues,
-      1, // Initial incident count
-    );
+    // Its title, description and severity, as planNewEpisode works them out.
+    const newEpisode: IncidentEpisode = this.planNewEpisode({
+      incident: incident,
+      rule: rule,
+    });
 
-    // Generate episode description from template (with initial incidentCount of 1)
-    const description: string | undefined = this.generateEpisodeDescription(
-      templateValues,
-      rule.episodeDescriptionTemplate,
-      1, // Initial incident count
-    );
-
-    const newEpisode: IncidentEpisode = new IncidentEpisode();
-    newEpisode.projectId = incident.projectId!;
-    newEpisode.title = title;
-    if (description) {
-      newEpisode.description = description;
-    }
     /*
      * Store preprocessed templates for dynamic variable updates
      * Static variables are replaced, dynamic ones (like {{incidentCount}}) remain as placeholders
@@ -1524,11 +1594,6 @@ class IncidentGroupingEngineServiceClass {
     );
     newEpisode.isManuallyCreated = false;
     newEpisode.lastIncidentAddedAt = OneUptimeDate.getCurrentDate();
-
-    // Set severity from incident
-    if (incident.incidentSeverityId) {
-      newEpisode.incidentSeverityId = incident.incidentSeverityId;
-    }
 
     /*
      * The rule's default assignee, from before the rule asked for episode
@@ -1590,182 +1655,165 @@ class IncidentGroupingEngineServiceClass {
       newEpisode.labels = episodeLabels;
     }
 
+    /*
+     * What the rule gives the episode beyond its row - its Episode Owners,
+     * its member role assignments and the "Episode Created by grouping
+     * rule" entry - is handed over with its create (#12693). The episode's
+     * own first steps add them, in this server or in its follow-up job when
+     * this server stops right after the create (RecordCreatedFollowUp).
+     * Added once the create had returned, a stop then lost them for good.
+     * The owners, told they were added as any owner is, are in before its
+     * owner and notification rules run (GroupingRuleEpisodeOwners).
+     */
+    const owners: OwnersToAssign =
+      await GroupingRuleEpisodeOwners.getOwnersToHandOver({
+        projectId: incident.projectId!,
+        users: rule.episodeOwnerUsers,
+        teams: rule.episodeOwnerTeams,
+        ruleName: rule.name || rule.id?.toString(),
+      });
+
     const createBy: CreateBy<IncidentEpisode> = {
       data: newEpisode,
+      miscDataProps: {
+        ...HandedOverOwners.toMiscDataProps({
+          userIds: owners.userIds,
+          teamIds: owners.teamIds,
+        }),
+        ...GroupingRuleEpisodeAdditionsUtil.toMiscDataProps({
+          memberRoles: GroupingRuleEpisodeAdditionsUtil.memberRolesOf(
+            rule.episodeMemberRoleAssignments,
+          ),
+          createdEntry: this.getCreatedByRuleEntry(incident, rule, groupingKey),
+        }),
+      },
       props: {
         isRoot: true,
       },
     };
 
-    /*
-     * The rule's Episode Owners are added once the episode exists, right
-     * after its create returns: its notification rules wait a moment for
-     * them before they are matched, so a rule that asks who owns an
-     * incident episode posts its "Episode Created"
-     * (WorkspaceRuleOwnersOnCreate, #11188). Told once they are in - also
-     * when the create fails.
-     */
-    CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
-
     try {
-      let createdEpisode: IncidentEpisode;
-
-      try {
-        createdEpisode = await IncidentEpisodeService.create(createBy);
-
-        /*
-         * The rule's Episode Owners become owners of the episode - only the
-         * project's own teams and members, as when owners are added by hand
-         * (see GroupingRuleEpisodeOwners). Each one added is notified like
-         * any owner.
-         */
-        if (createdEpisode.id) {
-          try {
-            await GroupingRuleEpisodeOwners.addOwnersToEpisode({
-              projectId: incident.projectId!,
-              episodeId: createdEpisode.id,
-              episodeIdColumn: "incidentEpisodeId",
-              ownerUserService: IncidentEpisodeOwnerUserService,
-              ownerTeamService: IncidentEpisodeOwnerTeamService,
-              users: rule.episodeOwnerUsers,
-              teams: rule.episodeOwnerTeams,
-              ruleName: rule.name || rule.id?.toString(),
-            });
-          } catch (ownerError) {
-            logger.error(
-              `Error adding the grouping rule's owners to episode ${createdEpisode.id.toString()}: ${ownerError}`,
-              { projectId: incident.projectId?.toString() } as LogAttributes,
-            );
-          }
-        }
-      } finally {
-        await CreatedNotificationHold.ownersAreIn(
-          createBy,
-          OwnersAddedBy.Caller,
-        );
-      }
-
-      // Add episode member role assignments from rule
-      if (
-        rule.episodeMemberRoleAssignments &&
-        rule.episodeMemberRoleAssignments.length > 0 &&
-        createdEpisode.id
-      ) {
-        for (const assignment of rule.episodeMemberRoleAssignments) {
-          if (!assignment.userId || !assignment.incidentRoleId) {
-            continue;
-          }
-          try {
-            // The rule can name a user who has since left the project.
-            if (
-              !(await TeamMemberService.isUserMemberOfProject({
-                projectId: incident.projectId!,
-                userId: new ObjectID(assignment.userId),
-              }))
-            ) {
-              continue;
-            }
-
-            const roleMember: IncidentEpisodeRoleMember =
-              new IncidentEpisodeRoleMember();
-            roleMember.projectId = incident.projectId!;
-            roleMember.incidentEpisodeId = createdEpisode.id;
-            roleMember.userId = new ObjectID(assignment.userId);
-            roleMember.incidentRoleId = new ObjectID(assignment.incidentRoleId);
-            await IncidentEpisodeRoleMemberService.create({
-              data: roleMember,
-              props: {
-                isRoot: true,
-              },
-            });
-          } catch (memberError) {
-            logger.error(
-              `Error adding member role assignment to episode: ${memberError}`,
-              { projectId: incident.projectId?.toString() } as LogAttributes,
-            );
-          }
-        }
-      }
-
-      // Add episode feed entry for episode creation
-      if (createdEpisode.id) {
-        const groupByParts: Array<string> = [];
-
-        if (rule.groupByMonitor) {
-          groupByParts.push("Monitor");
-        }
-        if (rule.groupBySeverity) {
-          groupByParts.push("Severity");
-        }
-        if (rule.groupByIncidentTitle) {
-          groupByParts.push("Incident Title");
-        }
-        if (rule.groupByIncidentLabels) {
-          groupByParts.push("Incident Labels");
-        }
-        if (rule.groupByMonitorLabels) {
-          groupByParts.push("Monitor Labels");
-        }
-        if (rule.groupByConnectedServices) {
-          groupByParts.push("Connected Services");
-        }
-
-        const groupByDescription: string =
-          groupByParts.length > 0
-            ? `Grouping by: ${groupByParts.join(", ")}`
-            : "Grouping all matching incidents together";
-        /*
-         * The rule's name is plain text, and so is the grouping key: it can
-         * hold the title the rule groups by. Both are placed as text
-         * (mdText). The key is not put in a code span: a "`" in the title
-         * would end the span early, a backslash cannot escape one there, and
-         * chat tools pass a code span's text on as it is. A sentence leaves
-         * a bare web address in it whole, so the link renderers make of an
-         * address in a title still opens it.
-         */
-        let moreInfo: string =
-          mdText`**Rule:** ${rule.name || "Unnamed Rule"}\n\n`.toString();
-        moreInfo += mdText`**Grouping Key:** ${this.getGroupingKeyToShow(incident, rule, groupingKey)}\n\n`;
-        moreInfo += mdText`**${groupByDescription}**`;
-
-        if (rule.enableTimeWindow && rule.timeWindowMinutes) {
-          moreInfo += mdText`\n\n**Time Window:** ${rule.timeWindowMinutes} minutes`;
-        }
-
-        const incidentsToOpenEpisode: number = getRecordsToOpenEpisode({
-          enabled: rule.enableMinimumIncidentCount,
-          count: rule.minimumIncidentCount,
-        });
-
-        if (incidentsToOpenEpisode > 1) {
-          moreInfo += mdText`\n\n**Opened once:** ${incidentsToOpenEpisode} matching incidents were ongoing`;
-        }
-
-        try {
-          await IncidentEpisodeFeedService.createIncidentEpisodeFeedItem({
-            incidentEpisodeId: createdEpisode.id,
-            projectId: incident.projectId!,
-            incidentEpisodeFeedEventType:
-              IncidentEpisodeFeedEventType.EpisodeCreated,
-            displayColor: Green500,
-            feedInfoInMarkdown:
-              mdText`**Episode Created** by grouping rule **${rule.name || "Unnamed Rule"}**`.toString(),
-            moreInformationInMarkdown: moreInfo,
-          });
-        } catch (feedError) {
-          logger.error(
-            `Error creating episode feed for episode creation: ${feedError}`,
-            { projectId: incident.projectId?.toString() } as LogAttributes,
-          );
-        }
-      }
-
-      return createdEpisode;
+      return await IncidentEpisodeService.create(createBy);
     } catch (error) {
-      logger.error(`Error creating new episode: ${error}`, {
-        projectId: incident.projectId?.toString(),
-      } as LogAttributes);
+      logger.error(
+        `Error creating new episode for incident ${incident.id?.toString()} by grouping rule ${rule.id?.toString()}: ${error}`,
+        {
+          projectId: incident.projectId?.toString(),
+        } as LogAttributes,
+      );
+
+      await this.announceEpisodeNotOpened({
+        incident: incident,
+        rule: rule,
+        error: error,
+      });
+
       return null;
+    }
+  }
+
+  /*
+   * The episode's "Episode Created by grouping rule" entry: the rule, its
+   * grouping key, how it groups and its window. Built before the create and
+   * handed over with it (GroupingRuleEpisodeAdditions), so the episode's own
+   * first steps write it, wherever they run.
+   */
+  private getCreatedByRuleEntry(
+    incident: Incident,
+    rule: IncidentGroupingRule,
+    groupingKey: string,
+  ): GroupingRuleEpisodeCreatedEntry {
+    const groupByParts: Array<string> = [];
+
+    if (rule.groupByMonitor) {
+      groupByParts.push("Monitor");
+    }
+    if (rule.groupBySeverity) {
+      groupByParts.push("Severity");
+    }
+    if (rule.groupByIncidentTitle) {
+      groupByParts.push("Incident Title");
+    }
+    if (rule.groupByIncidentLabels) {
+      groupByParts.push("Incident Labels");
+    }
+    if (rule.groupByMonitorLabels) {
+      groupByParts.push("Monitor Labels");
+    }
+    if (rule.groupByConnectedServices) {
+      groupByParts.push("Connected Services");
+    }
+
+    const groupByDescription: string =
+      groupByParts.length > 0
+        ? `Grouping by: ${groupByParts.join(", ")}`
+        : "Grouping all matching incidents together";
+    /*
+     * The rule's name is plain text, and so is the grouping key: it can
+     * hold the title the rule groups by. Both are placed as text
+     * (mdText). The key is not put in a code span: a "`" in the title
+     * would end the span early, a backslash cannot escape one there, and
+     * chat tools pass a code span's text on as it is. A sentence leaves
+     * a bare web address in it whole, so the link renderers make of an
+     * address in a title still opens it.
+     */
+    let moreInfo: string =
+      mdText`**Rule:** ${rule.name || "Unnamed Rule"}\n\n`.toString();
+    moreInfo += mdText`**Grouping Key:** ${this.getGroupingKeyToShow(incident, rule, groupingKey)}\n\n`;
+    moreInfo += mdText`**${groupByDescription}**`;
+
+    if (rule.enableTimeWindow && rule.timeWindowMinutes) {
+      moreInfo += mdText`\n\n**Time Window:** ${rule.timeWindowMinutes} minutes`;
+    }
+
+    const incidentsToOpenEpisode: number = getRecordsToOpenEpisode({
+      enabled: rule.enableMinimumIncidentCount,
+      count: rule.minimumIncidentCount,
+    });
+
+    if (incidentsToOpenEpisode > 1) {
+      moreInfo += mdText`\n\n**Opened once:** ${incidentsToOpenEpisode} matching incidents were ongoing`;
+    }
+
+    return {
+      feedInfoInMarkdown:
+        mdText`**Episode Created** by grouping rule **${rule.name || "Unnamed Rule"}**`.toString(),
+      moreInformationInMarkdown: moreInfo,
+    };
+  }
+
+  /*
+   * The incident's feed says its rule could not open an episode for it, and
+   * why (GroupingRuleEpisodeNotOpened): a failure here was only logged,
+   * and a rule that opened no episode looked like one that worked (#12125).
+   * Never throws: the incident is grouped, or left alone, as before.
+   */
+  private async announceEpisodeNotOpened(data: {
+    incident: Incident;
+    rule: IncidentGroupingRule;
+    error: unknown;
+  }): Promise<void> {
+    try {
+      if (!data.incident.id || !data.incident.projectId) {
+        return;
+      }
+
+      await IncidentFeedService.createIncidentFeedItem({
+        incidentId: data.incident.id,
+        projectId: data.incident.projectId,
+        incidentFeedEventType: IncidentFeedEventType.EpisodeNotOpened,
+        displayColor: Red500,
+        feedInfoInMarkdown: getEpisodeNotOpenedFeedMarkdown({
+          recordNoun: "incident",
+          ruleName: data.rule.name,
+          error: data.error,
+        }),
+      });
+    } catch (feedError) {
+      logger.error(
+        `Error recording that grouping rule ${data.rule.id?.toString()} opened no episode for incident ${data.incident.id?.toString()}: ${feedError}`,
+        { projectId: data.incident.projectId?.toString() } as LogAttributes,
+      );
     }
   }
 
@@ -1837,6 +1885,9 @@ class IncidentGroupingEngineServiceClass {
    * the episode's to show (getEpisodeTemplateValues); the incidents that
    * come later find the episode by that form too (getGroupingKeysToMatch).
    * Any other incident's key is stored as built, as before.
+   * Either is fitted to the key's column (EpisodeGroupingKey.fitToColumn),
+   * as every key the incidents that come later match it by is: a key that
+   * fits is stored as it is.
    */
   private getGroupingKeyToStore(
     incident: Incident,
@@ -1844,10 +1895,12 @@ class IncidentGroupingEngineServiceClass {
     groupingKey: string,
   ): string {
     if (incident.isPrivate !== true) {
-      return groupingKey;
+      return EpisodeGroupingKey.fitToColumn(groupingKey);
     }
 
-    return this.getGroupingKeyWithTitleHashed(incident, rule, groupingKey);
+    return EpisodeGroupingKey.fitToColumn(
+      this.getGroupingKeyWithTitleHashed(incident, rule, groupingKey),
+    );
   }
 
   /*
@@ -1869,11 +1922,18 @@ class IncidentGroupingEngineServiceClass {
       groupingKey,
     );
 
+    /*
+     * Each fitted to the key's column, as the episode's own key was stored
+     * (getGroupingKeyToStore).
+     */
     if (keyWithTitleHashed === groupingKey) {
-      return [groupingKey];
+      return [EpisodeGroupingKey.fitToColumn(groupingKey)];
     }
 
-    return [groupingKey, keyWithTitleHashed];
+    return [
+      EpisodeGroupingKey.fitToColumn(groupingKey),
+      EpisodeGroupingKey.fitToColumn(keyWithTitleHashed),
+    ];
   }
 
   // The key as built, with the incident's title in it hashed.
@@ -1948,9 +2008,9 @@ class IncidentGroupingEngineServiceClass {
   ): string {
     /*
      * The template as the episode stores it, with the count filled in - just
-     * as IncidentEpisodeService.updateIncidentCount writes the title and
-     * description again as incidents join or leave. So they only ever change
-     * by their count.
+     * as IncidentEpisodeService writes the title and description again as
+     * incidents join (countIncidentsAdded) or leave (updateIncidentCount). So
+     * they only ever change by their count.
      */
     let result: string = this.preprocessTemplate(values, template);
 
@@ -2031,6 +2091,7 @@ class IncidentGroupingEngineServiceClass {
     episodeId: ObjectID,
     addedBy: IncidentEpisodeMemberAddedBy,
     ruleId?: ObjectID,
+    postWorkspaceNotificationLater?: FeedPostLater | undefined,
   ): Promise<void> {
     const member: IncidentEpisodeMember = new IncidentEpisodeMember();
     member.projectId = incident.projectId!;
@@ -2043,14 +2104,18 @@ class IncidentGroupingEngineServiceClass {
     }
 
     try {
+      /*
+       * The member's hook writes the incident's side - its episode, its
+       * "added to episode" entry - and leaves the episode's side to this
+       * add, as it does for incidents added together (EpisodeMembersBatch).
+       */
       await IncidentEpisodeMemberService.create({
         data: member,
         props: {
           isRoot: true,
         },
+        miscDataProps: EpisodeMembersBatch.getMiscDataProps(),
       });
-
-      // Feed entries are created by IncidentEpisodeMemberService.onCreateSuccess
     } catch (error) {
       // Check if it's a duplicate error (incident already in episode)
       if (
@@ -2078,6 +2143,37 @@ class IncidentGroupingEngineServiceClass {
 
       throw error;
     }
+
+    /*
+     * Its "incident added" entry waits in the episode's line, with the
+     * others the rule adds this window: one entry names them all, posted
+     * once (EpisodeMembersAddedPost, #12325). Filed when the first of them
+     * was added, so the feed still reads "added", then the severity it
+     * raised. False when it is to be written here instead.
+     */
+    const isNamedLater: boolean = await EpisodeMembersAddedPost.queue({
+      memberType: CreatedRecordType.Incident,
+      projectId: incident.projectId!,
+      episodeId: episodeId,
+      recordIds: [incident.id!],
+    });
+
+    /*
+     * The episode's side, as the member's hook wrote it for one incident
+     * added alone: its count, its last-added time and - when it is not
+     * named later - its "incident added" entry, in that order, the entry's
+     * Slack and Microsoft Teams post handed to the caller, which sends it
+     * once the group's lock is given back (FeedPostLater). Never throws.
+     */
+    await IncidentEpisodeMemberService.updateEpisodeAfterAddingTogether({
+      projectId: incident.projectId!,
+      incidentEpisodeId: episodeId,
+      addedIncidentIds: [incident.id!],
+      addedByUserId: undefined,
+      raiseSeverity: false,
+      writeFeedItem: !isNamedLater,
+      postWorkspaceNotificationLater: postWorkspaceNotificationLater,
+    });
   }
 
   @CaptureSpan()

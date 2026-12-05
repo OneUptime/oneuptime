@@ -487,6 +487,23 @@ describe("scanAppUseMounts", () => {
     expect(result.mounts[0]?.mountPaths).toEqual(["/docs/static"]);
   });
 
+  test("so are those that send a file as its build compressed it, and the rest as serve-static does", () => {
+    const result: ReturnType<typeof scanAppUseMounts> = scan(
+      'app.use("/docs/static", PrecompressedFiles.getStaticFilesHandler({ root: StaticPath, setHeaders: setDocsStaticHeaders }));',
+    );
+
+    expect(result.unreadable).toEqual([]);
+    expect(result.mounts[0]?.isStaticFileMount).toBe(true);
+    expect(result.mounts[0]?.mountPaths).toEqual(["/docs/static"]);
+
+    // Any other call on it is not one: it falls through on what it does not send.
+    expect(
+      scan(
+        'app.use("/x", PrecompressedFiles.getHandler({ root: StaticPath }));',
+      ).unreadable,
+    ).toHaveLength(1);
+  });
+
   test("router.use on the app is not confused with a mount of an imported router", () => {
     const result: ReturnType<typeof scanAppUseMounts> = scan(
       "someRouter.use(mw);",

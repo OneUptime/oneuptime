@@ -294,10 +294,39 @@ describe("the Terraform provider generated from the spec", () => {
     }
   }, 180000);
 
-  test("reads when each record was created and updated, as a computed timestamp in the base model's words", () => {
+  /*
+   * A resource reads when its record was created; when it was last written
+   * moves with every write, OneUptime's own included, so no resource keeps
+   * it in state and a refresh never reports it as drift (#12470). The data
+   * source reads both.
+   */
+  test("reads when each record was created and updated, as a computed timestamp in the base model's words: a resource the creation, a data source both", () => {
     const columns: Record<string, TableColumnMetadata> = baseColumns();
     const wrong: Array<string> = [];
     let read: number = 0;
+
+    const check: (
+      name: string,
+      attribute: TerraformAttribute,
+      column: string,
+    ) => void = (
+      name: string,
+      attribute: TerraformAttribute,
+      column: string,
+    ): void => {
+      if (
+        !attribute.computed ||
+        attribute.optional ||
+        attribute.required ||
+        attribute.forceNew ||
+        !attribute.isDateTime ||
+        attribute.description !== columns[column]!.description
+      ) {
+        wrong.push(name);
+      } else {
+        read++;
+      }
+    };
 
     for (const model of documented()) {
       const typeName: string | null = getTerraformTypeName(
@@ -311,41 +340,38 @@ describe("the Terraform provider generated from the spec", () => {
         continue;
       }
 
-      for (const [column, attributeName] of [
-        ["createdAt", "created_at"],
-        ["updatedAt", "updated_at"],
-      ] as Array<[string, string]>) {
-        const attribute: TerraformAttribute | undefined =
-          resource.schema[attributeName];
+      const createdAt: TerraformAttribute | undefined =
+        resource.schema["created_at"];
+      if (createdAt) {
+        check(`${typeName}.created_at`, createdAt, "createdAt");
+      }
 
-        if (!attribute) {
-          continue;
-        }
+      if (resource.schema["updated_at"]) {
+        wrong.push(`${typeName}.updated_at is in the resource`);
+      }
 
-        if (
-          !attribute.computed ||
-          attribute.optional ||
-          attribute.required ||
-          attribute.forceNew ||
-          !attribute.isDateTime ||
-          attribute.description !== columns[column]!.description
-        ) {
-          wrong.push(`${typeName}.${attributeName}`);
-        } else {
-          read++;
-        }
+      const dataSource: TerraformDataSource | undefined = dataSources.get(
+        typeName!,
+      );
+      const updatedAt: TerraformAttribute | undefined =
+        dataSource?.schema["updated_at"];
+      if (updatedAt) {
+        check(`data.${typeName}.updated_at`, updatedAt, "updatedAt");
       }
     }
 
     expect(wrong).toEqual([]);
     expect(read).toBeGreaterThan(400 * 2);
 
-    for (const attributeName of ["created_at", "updated_at"]) {
-      expect([
-        attributeName,
-        Boolean(resources.get("oneuptime_monitor")!.schema[attributeName]),
-      ]).toEqual([attributeName, true]);
-    }
+    expect(
+      Boolean(resources.get("oneuptime_monitor")!.schema["created_at"]),
+    ).toBe(true);
+    expect(
+      Boolean(resources.get("oneuptime_monitor")!.schema["updated_at"]),
+    ).toBe(false);
+    expect(
+      Boolean(dataSources.get("oneuptime_monitor")!.schema["updated_at"]),
+    ).toBe(true);
   });
 
   test("a data source reads them too", () => {

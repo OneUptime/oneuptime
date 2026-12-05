@@ -19,10 +19,12 @@ import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
  *      failure is logged and the prune still runs;
  *   2. the prune scans only environments still marked "connected"
  *      (disconnected ones keep their last-known inventory on purpose);
- *   3. the cutoff handed to deleteStaleForResource is the environment's
+ *   3. the cutoff handed to deleteStaleForResources is the environment's
  *      OWN lastSeenAt minus the threshold — anchored, not wall-clock —
  *      and an environment with no lastSeenAt yet falls back to the clock;
- *   4. one environment's prune failure is logged and the loop continues;
+ *   4. a page of up to 10,000 environments is pruned in one statement
+ *      (#12362), and a page's prune failure is logged and the next page
+ *      is still pruned;
  *   5. the handler never throws, whatever fails underneath it;
  *   6. the worker Index actually imports the job — a job file that is not
  *      imported never registers, which is the exact latent bug this fixes;
@@ -110,7 +112,7 @@ jest.mock("Common/Server/Services/CloudResourceInstanceService", () => {
     __esModule: true,
     default: {
       getStaleThresholdDate: jest.fn(),
-      deleteStaleForResource: jest.fn(),
+      deleteStaleForResources: jest.fn(),
     },
   };
 });
@@ -169,7 +171,7 @@ interface ResourceServiceMock {
 
 interface InstanceServiceMock {
   getStaleThresholdDate: jest.Mock;
-  deleteStaleForResource: jest.Mock;
+  deleteStaleForResources: jest.Mock;
 }
 
 interface AppServiceMock {
@@ -237,12 +239,19 @@ function makeResource(data: {
   return resource;
 }
 
+// Every environment handed to a prune, in order, across its statements.
 function deleteCalls(): Array<DeleteStaleArgs> {
-  return instanceService.deleteStaleForResource.mock.calls.map(
-    (call: Array<unknown>): DeleteStaleArgs => {
-      return call[0] as DeleteStaleArgs;
+  return instanceService.deleteStaleForResources.mock.calls.flatMap(
+    (call: Array<unknown>): Array<DeleteStaleArgs> => {
+      return call[0] as Array<DeleteStaleArgs>;
     },
   );
+}
+
+function environments(count: number): Array<CloudResource> {
+  return Array.from({ length: count }, (): CloudResource => {
+    return makeResource({ id: ObjectID.generate(), lastSeenAt: NOW });
+  });
 }
 
 async function runTick(): Promise<void> {
@@ -267,7 +276,7 @@ beforeEach(() => {
   resourceService.archiveUnseenMonitoredResources.mockResolvedValue(0);
   resourceService.findBy.mockResolvedValue([]);
   instanceService.getStaleThresholdDate.mockImplementation(thresholdFor);
-  instanceService.deleteStaleForResource.mockResolvedValue(0);
+  instanceService.deleteStaleForResources.mockResolvedValue(0);
   appService.getUnseenThresholdDate.mockImplementation((anchor: Date): Date => {
     return new Date(anchor.getTime() - APP_RETENTION_MS);
   });
@@ -361,7 +370,6 @@ describe("step 2: which environments are pruned", () => {
     expect(args.skip).toBe(0);
     expect(args.select).toEqual({
       _id: true,
-      projectId: true,
       lastSeenAt: true,
     });
   });
@@ -369,11 +377,11 @@ describe("step 2: which environments are pruned", () => {
   test("prunes nothing when no environment is connected", async () => {
     await runTick();
 
-    expect(instanceService.deleteStaleForResource).not.toHaveBeenCalled();
+    expect(instanceService.deleteStaleForResources).not.toHaveBeenCalled();
     expect(mockedLogger.error).not.toHaveBeenCalled();
   });
 
-  test("prunes every connected environment it was handed, by id", async () => {
+  test("prunes every connected environment it was handed, by id, in one statement", async () => {
     resourceService.findBy.mockResolvedValue([
       makeResource({ id: RESOURCE_A_ID, lastSeenAt: NOW }),
       makeResource({ id: RESOURCE_B_ID, lastSeenAt: NOW }),
@@ -381,11 +389,29 @@ describe("step 2: which environments are pruned", () => {
 
     await runTick();
 
+    expect(instanceService.deleteStaleForResources).toHaveBeenCalledTimes(1);
     expect(
       deleteCalls().map((call: DeleteStaleArgs): string => {
         return call.cloudResourceId.toString();
       }),
     ).toEqual([RESOURCE_A_ID.toString(), RESOURCE_B_ID.toString()]);
+  });
+
+  test("10,001 connected environments are two statements, not 10,001", async () => {
+    resourceService.findBy
+      .mockResolvedValueOnce(environments(LIMIT_MAX))
+      .mockResolvedValueOnce(environments(1));
+
+    await runTick();
+
+    expect(resourceService.findBy).toHaveBeenCalledTimes(2);
+    expect(
+      instanceService.deleteStaleForResources.mock.calls.map(
+        (call: Array<unknown>): number => {
+          return (call[0] as Array<DeleteStaleArgs>).length;
+        },
+      ),
+    ).toEqual([LIMIT_MAX, 1]);
   });
 
   test("skips a row that came back without an id", async () => {
@@ -395,7 +421,7 @@ describe("step 2: which environments are pruned", () => {
 
     await runTick();
 
-    expect(instanceService.deleteStaleForResource).not.toHaveBeenCalled();
+    expect(deleteCalls()).toEqual([]);
     expect(mockedLogger.error).not.toHaveBeenCalled();
   });
 });
@@ -445,29 +471,26 @@ describe("the prune cutoff", () => {
 });
 
 describe("resilience", () => {
-  test("one environment's prune failure is logged and the loop continues to the next", async () => {
-    resourceService.findBy.mockResolvedValue([
-      makeResource({ id: RESOURCE_A_ID, lastSeenAt: NOW }),
-      makeResource({ id: RESOURCE_B_ID, lastSeenAt: NOW }),
-    ]);
-    instanceService.deleteStaleForResource.mockImplementation(
-      (args: DeleteStaleArgs): Promise<number> => {
-        if (args.cloudResourceId.toString() === RESOURCE_A_ID.toString()) {
-          return Promise.reject(new Error("db connection reset"));
-        }
-        return Promise.resolve(1);
-      },
-    );
+  test("a page's prune failure is logged and the next page is still pruned", async () => {
+    resourceService.findBy
+      .mockResolvedValueOnce(environments(LIMIT_MAX))
+      .mockResolvedValueOnce(environments(1));
+    instanceService.deleteStaleForResources
+      .mockRejectedValueOnce(new Error("db connection reset"))
+      .mockResolvedValueOnce(1);
 
     await expect(runTick()).resolves.toBeUndefined();
 
-    expect(deleteCalls()).toHaveLength(2);
+    expect(instanceService.deleteStaleForResources).toHaveBeenCalledTimes(2);
     expect(mockedLogger.error).toHaveBeenCalledTimes(1);
     expect(mockedLogger.error).toHaveBeenCalledWith(
-      expect.stringContaining(RESOURCE_A_ID.toString()),
+      expect.stringContaining(`failed for ${LIMIT_MAX} cloud environment(s)`),
     );
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining("db connection reset"),
+    );
+    expect(mockedLogger.debug).toHaveBeenCalledWith(
+      expect.stringContaining("pruned 1 "),
     );
   });
 
@@ -482,7 +505,7 @@ describe("resilience", () => {
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining("postgres down"),
     );
-    expect(instanceService.deleteStaleForResource).not.toHaveBeenCalled();
+    expect(instanceService.deleteStaleForResources).not.toHaveBeenCalled();
   });
 
   test("a failing disconnect sweep AND a failing prune together still never throw", async () => {
@@ -492,7 +515,7 @@ describe("resilience", () => {
     resourceService.findBy.mockResolvedValue([
       makeResource({ id: RESOURCE_A_ID, lastSeenAt: NOW }),
     ]);
-    instanceService.deleteStaleForResource.mockRejectedValue(
+    instanceService.deleteStaleForResources.mockRejectedValue(
       new Error("db connection reset"),
     );
 
@@ -508,9 +531,7 @@ describe("reporting", () => {
       makeResource({ id: RESOURCE_A_ID, lastSeenAt: NOW }),
       makeResource({ id: RESOURCE_B_ID, lastSeenAt: NOW }),
     ]);
-    instanceService.deleteStaleForResource
-      .mockResolvedValueOnce(2)
-      .mockResolvedValueOnce(3);
+    instanceService.deleteStaleForResources.mockResolvedValueOnce(5);
 
     await runTick();
 

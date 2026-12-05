@@ -1,6 +1,5 @@
 import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
 import Redis from "../../../Server/Infrastructure/Redis";
-import OneUptimeDate from "../../../Types/Date";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import DatabaseNotConnectedException from "../../../Types/Exception/DatabaseNotConnectedException";
 
@@ -58,25 +57,12 @@ describe("GlobalCache.setString", () => {
     expect(client.expire).not.toHaveBeenCalled();
   });
 
-  test("defaults the TTL to 30 days when no option is passed", async () => {
-    await GlobalCache.setString("ns", "key", "value");
-
-    expect(client.set).toHaveBeenCalledTimes(1);
-    expect(client.set).toHaveBeenCalledWith(
-      "ns-key",
-      "value",
-      "EX",
-      OneUptimeDate.getSecondsInDays(30),
-    );
-    expect(client.expire).not.toHaveBeenCalled();
-  });
-
   test("throws when the cache is not connected", async () => {
     (Redis.isConnected as jest.Mock).mockReturnValue(false);
 
-    await expect(GlobalCache.setString("ns", "key", "value")).rejects.toThrow(
-      DatabaseNotConnectedException,
-    );
+    await expect(
+      GlobalCache.setString("ns", "key", "value", { expiresInSeconds: 60 }),
+    ).rejects.toThrow(DatabaseNotConnectedException);
     expect(client.set).not.toHaveBeenCalled();
   });
 
@@ -436,7 +422,9 @@ describe("GlobalCache.setStringIfNotExists", () => {
     client.set.mockResolvedValue("QUEUED");
 
     await expect(
-      GlobalCache.setStringIfNotExists("ns", "key", "1"),
+      GlobalCache.setStringIfNotExists("ns", "key", "1", {
+        expiresInSeconds: 60,
+      }),
     ).resolves.toBe(false);
   });
 
@@ -444,21 +432,11 @@ describe("GlobalCache.setStringIfNotExists", () => {
     (Redis.isConnected as jest.Mock).mockReturnValue(false);
 
     await expect(
-      GlobalCache.setStringIfNotExists("ns", "key", "1"),
+      GlobalCache.setStringIfNotExists("ns", "key", "1", {
+        expiresInSeconds: 60,
+      }),
     ).rejects.toThrow(DatabaseNotConnectedException);
     expect(client.set).not.toHaveBeenCalled();
-  });
-
-  test("defaults the TTL to 30 days when no option is passed", async () => {
-    await GlobalCache.setStringIfNotExists("ns", "key", "1");
-
-    expect(client.set).toHaveBeenCalledWith(
-      "ns-key",
-      "1",
-      "EX",
-      OneUptimeDate.getSecondsInDays(30),
-      "NX",
-    );
   });
 });
 
@@ -505,7 +483,9 @@ describe("GlobalCache.setStringIfChanged", () => {
     client.eval.mockResolvedValue(0);
 
     await expect(
-      GlobalCache.setStringIfChanged("ns", "key", "fingerprint"),
+      GlobalCache.setStringIfChanged("ns", "key", "fingerprint", {
+        expiresInSeconds: 300,
+      }),
     ).resolves.toBe(false);
   });
 
@@ -534,7 +514,9 @@ describe("GlobalCache.setStringIfChanged", () => {
     (Redis.isConnected as jest.Mock).mockReturnValue(false);
 
     await expect(
-      GlobalCache.setStringIfChanged("ns", "key", "fingerprint"),
+      GlobalCache.setStringIfChanged("ns", "key", "fingerprint", {
+        expiresInSeconds: 300,
+      }),
     ).rejects.toThrow(DatabaseNotConnectedException);
     expect(client.eval).not.toHaveBeenCalled();
   });
@@ -1195,29 +1177,21 @@ describe("GlobalCache.swapString", () => {
     expect(ttl).toBe("90");
   });
 
-  test("defaults the TTL to 30 days", async () => {
-    await GlobalCache.swapString("ns", "key", "v");
-
-    expect(client.eval.mock.calls[0]![4]).toBe(
-      String(OneUptimeDate.getSecondsInDays(30)),
-    );
-  });
-
   test("a key that held nothing answers null", async () => {
     for (const reply of [null, undefined, "", false, 0]) {
       client.eval.mockResolvedValueOnce(reply);
-      await expect(GlobalCache.swapString("ns", "key", "v")).resolves.toBe(
-        null,
-      );
+      await expect(
+        GlobalCache.swapString("ns", "key", "v", { expiresInSeconds: 90 }),
+      ).resolves.toBe(null);
     }
   });
 
   test("throws when the cache is not connected", async () => {
     (Redis.isConnected as jest.Mock).mockReturnValue(false);
 
-    await expect(GlobalCache.swapString("ns", "key", "v")).rejects.toThrow(
-      DatabaseNotConnectedException,
-    );
+    await expect(
+      GlobalCache.swapString("ns", "key", "v", { expiresInSeconds: 90 }),
+    ).rejects.toThrow(DatabaseNotConnectedException);
     expect(client.eval).not.toHaveBeenCalled();
   });
 });
@@ -1282,7 +1256,9 @@ describe("GlobalCache.setStringIfNotExistsOrExtend", () => {
     client.eval.mockResolvedValueOnce(0);
 
     await expect(
-      GlobalCache.setStringIfNotExistsOrExtend("ns", "key", "1"),
+      GlobalCache.setStringIfNotExistsOrExtend("ns", "key", "1", {
+        expiresInSeconds: 90,
+      }),
     ).resolves.toBe(false);
   });
 
@@ -1290,24 +1266,20 @@ describe("GlobalCache.setStringIfNotExistsOrExtend", () => {
     for (const reply of [null, undefined, "1", "OK", true, 2]) {
       client.eval.mockResolvedValueOnce(reply);
       await expect(
-        GlobalCache.setStringIfNotExistsOrExtend("ns", "key", "1"),
+        GlobalCache.setStringIfNotExistsOrExtend("ns", "key", "1", {
+          expiresInSeconds: 90,
+        }),
       ).resolves.toBe(false);
     }
-  });
-
-  test("defaults the TTL to 30 days", async () => {
-    await GlobalCache.setStringIfNotExistsOrExtend("ns", "key", "1");
-
-    expect(client.eval.mock.calls[0]![4]).toBe(
-      String(OneUptimeDate.getSecondsInDays(30)),
-    );
   });
 
   test("throws when the cache is not connected", async () => {
     (Redis.isConnected as jest.Mock).mockReturnValue(false);
 
     await expect(
-      GlobalCache.setStringIfNotExistsOrExtend("ns", "key", "1"),
+      GlobalCache.setStringIfNotExistsOrExtend("ns", "key", "1", {
+        expiresInSeconds: 90,
+      }),
     ).rejects.toThrow(DatabaseNotConnectedException);
     expect(client.eval).not.toHaveBeenCalled();
   });
@@ -1409,7 +1381,7 @@ describe("GlobalCache pipelined batch primitives", () => {
 
   describe("setStrings", () => {
     test("short-circuits on empty input without touching Redis", async () => {
-      await GlobalCache.setStrings("ns", []);
+      await GlobalCache.setStrings("ns", [], { expiresInSeconds: 60 });
 
       expect(client.pipeline).not.toHaveBeenCalled();
       expect(client.set).not.toHaveBeenCalled();
@@ -1485,10 +1457,14 @@ describe("GlobalCache pipelined batch primitives", () => {
     test("throws when disconnected or when a pipelined command errors", async () => {
       (Redis.isConnected as jest.Mock).mockReturnValue(false);
       await expect(
-        GlobalCache.setStrings("ns", [
-          { key: "k1", value: "v1" },
-          { key: "k2", value: "v2" },
-        ]),
+        GlobalCache.setStrings(
+          "ns",
+          [
+            { key: "k1", value: "v1" },
+            { key: "k2", value: "v2" },
+          ],
+          { expiresInSeconds: 60 },
+        ),
       ).rejects.toThrow(DatabaseNotConnectedException);
 
       (Redis.isConnected as jest.Mock).mockReturnValue(true);
@@ -1497,19 +1473,23 @@ describe("GlobalCache pipelined batch primitives", () => {
         [new Error("OOM command not allowed"), null],
       ]);
       await expect(
-        GlobalCache.setStrings("ns", [
-          { key: "k1", value: "v1" },
-          { key: "k2", value: "v2" },
-        ]),
+        GlobalCache.setStrings(
+          "ns",
+          [
+            { key: "k1", value: "v1" },
+            { key: "k2", value: "v2" },
+          ],
+          { expiresInSeconds: 60 },
+        ),
       ).rejects.toThrow("OOM command not allowed");
     });
   });
 
   describe("setStringsIfChanged", () => {
     test("returns empty array without touching Redis on empty input", async () => {
-      await expect(GlobalCache.setStringsIfChanged("ns", [])).resolves.toEqual(
-        [],
-      );
+      await expect(
+        GlobalCache.setStringsIfChanged("ns", [], { expiresInSeconds: 300 }),
+      ).resolves.toEqual([]);
       expect(client.pipeline).not.toHaveBeenCalled();
       expect(client.eval).not.toHaveBeenCalled();
     });
@@ -1518,9 +1498,11 @@ describe("GlobalCache pipelined batch primitives", () => {
       client.eval.mockResolvedValue(1);
 
       await expect(
-        GlobalCache.setStringsIfChanged("ns", [
-          { key: "k1", value: "fp1", expiresInSeconds: 300 },
-        ]),
+        GlobalCache.setStringsIfChanged(
+          "ns",
+          [{ key: "k1", value: "fp1", expiresInSeconds: 300 }],
+          { expiresInSeconds: 60 },
+        ),
       ).resolves.toEqual([true]);
 
       expect(client.pipeline).not.toHaveBeenCalled();
@@ -1577,19 +1559,27 @@ describe("GlobalCache pipelined batch primitives", () => {
     test("throws when disconnected or when pipeline returns null", async () => {
       (Redis.isConnected as jest.Mock).mockReturnValue(false);
       await expect(
-        GlobalCache.setStringsIfChanged("ns", [
-          { key: "a", value: "1" },
-          { key: "b", value: "2" },
-        ]),
+        GlobalCache.setStringsIfChanged(
+          "ns",
+          [
+            { key: "a", value: "1" },
+            { key: "b", value: "2" },
+          ],
+          { expiresInSeconds: 300 },
+        ),
       ).rejects.toThrow(DatabaseNotConnectedException);
 
       (Redis.isConnected as jest.Mock).mockReturnValue(true);
       pipeline.exec.mockResolvedValue(null);
       await expect(
-        GlobalCache.setStringsIfChanged("ns", [
-          { key: "a", value: "1" },
-          { key: "b", value: "2" },
-        ]),
+        GlobalCache.setStringsIfChanged(
+          "ns",
+          [
+            { key: "a", value: "1" },
+            { key: "b", value: "2" },
+          ],
+          { expiresInSeconds: 300 },
+        ),
       ).rejects.toThrow(DatabaseNotConnectedException);
     });
   });
@@ -1683,4 +1673,138 @@ describe("GlobalCache pipelined batch primitives", () => {
       );
     });
   });
+});
+
+/*
+ * Every write says when its key runs out (#12180). One that left it out
+ * kept its key 30 days, GlobalCache's default then: every member's
+ * permission set in every project, a key for each member and project
+ * anyone had touched in a month. There is no default now. compile-tests
+ * type-checks this file, so each @ts-expect-error below fails it if the
+ * expiry is ever optional again; and a write made past the compiler writes
+ * nothing, rather than a key that stays a month.
+ */
+describe("every write says when its key runs out (#12180)", () => {
+  type Write = (...args: Array<unknown>) => Promise<unknown>;
+
+  let client: MockClient & { pipeline: jest.Mock };
+  let pipeline: { set: jest.Mock; eval: jest.Mock; exec: jest.Mock };
+
+  beforeEach(() => {
+    pipeline = {
+      set: jest.fn(),
+      eval: jest.fn(),
+      exec: jest.fn().mockResolvedValue([]),
+    };
+    pipeline.set.mockReturnValue(pipeline);
+    pipeline.eval.mockReturnValue(pipeline);
+
+    client = {
+      set: jest.fn().mockResolvedValue("OK"),
+      expire: jest.fn().mockResolvedValue(1),
+      get: jest.fn(),
+      del: jest.fn().mockResolvedValue(1),
+      eval: jest.fn().mockResolvedValue(1),
+      pipeline: jest.fn().mockReturnValue(pipeline),
+    };
+    (Redis.getClient as jest.Mock).mockReturnValue(client);
+    (Redis.isConnected as jest.Mock).mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test("a write that names no expiry does not compile", () => {
+    // Made, never called: what each checks is that it does not compile.
+    const writes: Array<() => Promise<unknown>> = [
+      (): Promise<unknown> => {
+        // @ts-expect-error - a write says when its key runs out
+        return GlobalCache.setString("ns", "key", "value");
+      },
+      (): Promise<unknown> => {
+        // @ts-expect-error - a write says when its key runs out
+        return GlobalCache.setStringArray("ns", "key", ["value"]);
+      },
+      (): Promise<unknown> => {
+        // @ts-expect-error - a write says when its key runs out
+        return GlobalCache.setJSON("ns", "key", { value: 1 });
+      },
+      (): Promise<unknown> => {
+        // @ts-expect-error - a write says when its key runs out
+        return GlobalCache.setStringIfNotExists("ns", "key", "value");
+      },
+      (): Promise<unknown> => {
+        // @ts-expect-error - a write says when its key runs out
+        return GlobalCache.setStringIfChanged("ns", "key", "value");
+      },
+      (): Promise<unknown> => {
+        // @ts-expect-error - a write says when its key runs out
+        return GlobalCache.swapString("ns", "key", "value");
+      },
+      (): Promise<unknown> => {
+        // @ts-expect-error - a write says when its key runs out
+        return GlobalCache.setStringIfNotExistsOrExtend("ns", "key", "value");
+      },
+      (): Promise<unknown> => {
+        // @ts-expect-error - a write says when its key runs out
+        return GlobalCache.setStrings("ns", [{ key: "key", value: "value" }]);
+      },
+      (): Promise<unknown> => {
+        // @ts-expect-error - a write says when its key runs out, even when each entry does
+        return GlobalCache.setStringsIfChanged("ns", [
+          { key: "key", value: "value", expiresInSeconds: 60 },
+        ]);
+      },
+    ];
+
+    expect(writes).toHaveLength(9);
+  });
+
+  test.each([
+    ["setString", "value"],
+    ["setStringArray", ["value"]],
+    ["setJSON", { value: 1 }],
+    ["setStringIfNotExists", "value"],
+    ["setStringIfChanged", "value"],
+    ["swapString", "value"],
+    ["setStringIfNotExistsOrExtend", "value"],
+  ])(
+    "%s made without one, past the compiler, writes nothing",
+    async (name: string, value: unknown) => {
+      const write: Write = (GlobalCache as unknown as Record<string, Write>)[
+        name
+      ]!;
+
+      await expect(
+        write.call(GlobalCache, "ns", "key", value),
+      ).rejects.toThrow();
+
+      expect(client.set).not.toHaveBeenCalled();
+      expect(client.eval).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each([["setStrings"], ["setStringsIfChanged"]])(
+    "%s made without one, past the compiler, writes nothing",
+    async (name: string) => {
+      const write: Write = (GlobalCache as unknown as Record<string, Write>)[
+        name
+      ]!;
+
+      for (const entries of [
+        [{ key: "a", value: "1" }],
+        [
+          { key: "a", value: "1" },
+          { key: "b", value: "2" },
+        ],
+      ]) {
+        await expect(write.call(GlobalCache, "ns", entries)).rejects.toThrow();
+      }
+
+      expect(client.set).not.toHaveBeenCalled();
+      expect(client.eval).not.toHaveBeenCalled();
+      expect(client.pipeline).not.toHaveBeenCalled();
+    },
+  );
 });

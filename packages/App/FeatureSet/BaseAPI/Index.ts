@@ -113,6 +113,7 @@ import WorkspaceNotificationSummaryAPI from "Common/Server/API/WorkspaceNotifica
 import DashboardAPI from "Common/Server/API/DashboardAPI";
 import DashboardDomainAPI from "Common/Server/API/DashboardDomainAPI";
 import DashboardHeaderCountsAPI from "Common/Server/API/DashboardHeaderCountsAPI";
+import DashboardHomeOverviewAPI from "Common/Server/API/DashboardHomeOverviewAPI";
 import StatusPageDomainAPI from "Common/Server/API/StatusPageDomainAPI";
 import DomainAPI from "Common/Server/API/DomainAPI";
 import ApiKeyAPI from "Common/Server/API/ApiKeyAPI";
@@ -690,6 +691,7 @@ import DetectionRuleExceptionService, {
 import SecurityEventConnectionAPI from "Common/Server/API/SecurityEventConnectionAPI";
 import LlmObservabilityConnectionAPI from "Common/Server/API/LlmObservabilityConnectionAPI";
 import CloudAccountAPI from "Common/Server/API/CloudAccountAPI";
+import CloudResourceAPI from "Common/Server/API/CloudResourceAPI";
 import CloudConnectionAPI from "Common/Server/API/CloudConnectionAPI";
 import CloudBudgetAPI from "Common/Server/API/CloudBudgetAPI";
 import CloudCostGroupAPI from "Common/Server/API/CloudCostGroupAPI";
@@ -1013,9 +1015,6 @@ import ServerlessFunctionLabelRuleService, {
 import ServerlessFunctionOwnerRuleService, {
   Service as ServerlessFunctionOwnerRuleServiceType,
 } from "Common/Server/Services/ServerlessFunctionOwnerRuleService";
-import CloudResourceService, {
-  Service as CloudResourceServiceType,
-} from "Common/Server/Services/CloudResourceService";
 import CloudResourceOwnerTeamService, {
   Service as CloudResourceOwnerTeamServiceType,
 } from "Common/Server/Services/CloudResourceOwnerTeamService";
@@ -1386,6 +1385,9 @@ import ScheduledMaintenanceCalendarFeedService, {
 import ScheduledMaintenanceExternalCalendarEventService, {
   Service as ScheduledMaintenanceExternalCalendarEventServiceType,
 } from "Common/Server/Services/ScheduledMaintenanceExternalCalendarEventService";
+import HolidayService, {
+  Service as HolidayServiceType,
+} from "Common/Server/Services/HolidayService";
 import UserOnCallShiftReminderService, {
   Service as UserOnCallShiftReminderServiceType,
 } from "Common/Server/Services/UserOnCallShiftReminderService";
@@ -1839,7 +1841,6 @@ import ServerlessFunctionOwnerTeam from "Common/Models/DatabaseModels/Serverless
 import ServerlessFunctionOwnerUser from "Common/Models/DatabaseModels/ServerlessFunctionOwnerUser";
 import ServerlessFunctionLabelRule from "Common/Models/DatabaseModels/ServerlessFunctionLabelRule";
 import ServerlessFunctionOwnerRule from "Common/Models/DatabaseModels/ServerlessFunctionOwnerRule";
-import CloudResource from "Common/Models/DatabaseModels/CloudResource";
 import CloudResourceOwnerTeam from "Common/Models/DatabaseModels/CloudResourceOwnerTeam";
 import CloudResourceOwnerUser from "Common/Models/DatabaseModels/CloudResourceOwnerUser";
 import CloudResourceLabelRule from "Common/Models/DatabaseModels/CloudResourceLabelRule";
@@ -1954,6 +1955,7 @@ import OnCallDutyPolicyScheduleCalendarFeed from "Common/Models/DatabaseModels/O
 import ProjectOnCallCalendarFeed from "Common/Models/DatabaseModels/ProjectOnCallCalendarFeed";
 import ScheduledMaintenanceCalendarFeed from "Common/Models/DatabaseModels/ScheduledMaintenanceCalendarFeed";
 import ScheduledMaintenanceExternalCalendarEvent from "Common/Models/DatabaseModels/ScheduledMaintenanceExternalCalendarEvent";
+import Holiday from "Common/Models/DatabaseModels/Holiday";
 import UserOnCallShiftReminder from "Common/Models/DatabaseModels/UserOnCallShiftReminder";
 import UserOnCallShiftReminderLog from "Common/Models/DatabaseModels/UserOnCallShiftReminderLog";
 import UserNotificationEmailRollupItem from "Common/Models/DatabaseModels/UserNotificationEmailRollupItem";
@@ -2313,6 +2315,7 @@ import NetworkDeviceUntiedMonitorsAPI from "Common/Server/API/NetworkDeviceUntie
 import OnCallCalendarAPI from "Common/Server/API/OnCallCalendarAPI";
 import ScheduledMaintenanceCalendarAPI from "Common/Server/API/ScheduledMaintenanceCalendarAPI";
 import ScheduledMaintenanceExternalCalendarAPI from "Common/Server/API/ScheduledMaintenanceExternalCalendarAPI";
+import HolidayCalendarAPI from "Common/Server/API/HolidayCalendarAPI";
 import OnCallScheduleTimelineAPI from "Common/Server/API/OnCallScheduleTimelineAPI";
 import WorkspaceChannelLinkAPI from "Common/Server/API/WorkspaceChannelLinkAPI";
 import WorkspaceChannelMembersAPI from "Common/Server/API/WorkspaceChannelMembersAPI";
@@ -2390,11 +2393,8 @@ import MonitorLogService, {
   Service as MonitorLogServiceType,
 } from "Common/Server/Services/MonitorLogService";
 
-//OnCallDutyPolicyTimeLog
-import OnCallDutyPolicyTimeLog from "Common/Models/DatabaseModels/OnCallDutyPolicyTimeLog";
-import OnCallDutyPolicyTimeLogService, {
-  Service as OnCallDutyPolicyTimeLogServiceType,
-} from "Common/Server/Services/OnCallDutyPolicyTimeLogService";
+//OnCallDutyPolicyTimeLog: its table's routes, and User On-Call Time's (#12444).
+import OnCallDutyPolicyTimeLogAPI from "Common/Server/API/OnCallDutyPolicyTimeLogAPI";
 
 // statu spage announcement templates
 import StatusPageAnnouncementTemplate from "Common/Models/DatabaseModels/StatusPageAnnouncementTemplate";
@@ -2770,13 +2770,10 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
-    // OnCallDutyPolicyTimeLogService
+    // OnCallDutyPolicyTimeLogAPI: the CRUD routes, and minutes on call by person (#12444).
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAPI<OnCallDutyPolicyTimeLog, OnCallDutyPolicyTimeLogServiceType>(
-        OnCallDutyPolicyTimeLog,
-        OnCallDutyPolicyTimeLogService,
-      ).getRouter(),
+      new OnCallDutyPolicyTimeLogAPI().getRouter(),
     );
 
     // on-call policy owner user.
@@ -6453,10 +6450,8 @@ const BaseAPIFeatureSet: FeatureSet = {
 
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAPI<CloudResource, CloudResourceServiceType>(
-        CloudResource,
-        CloudResourceService,
-      ).getRouter(),
+      // The CRUD routes, and App Platforms' summary (#12437).
+      new CloudResourceAPI().getRouter(),
     );
 
     app.use(
@@ -7716,6 +7711,25 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
+    /*
+     * Holiday calendars (#12639): the days a schedule layer can be off on,
+     * and an on-call rule can leave out of its working hours - their CRUD
+     * routes and Read now (/holiday-calendar/:id/read-now) - and their
+     * holidays. The calendar's link is write-only (read [] on the column).
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new HolidayCalendarAPI().getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<Holiday, HolidayServiceType>(
+        Holiday,
+        HolidayService,
+      ).getRouter(),
+    );
+
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new BaseAPI<UserOnCallShiftReminder, UserOnCallShiftReminderServiceType>(
@@ -8807,6 +8821,12 @@ const BaseAPIFeatureSet: FeatureSet = {
      * in a single HTTP request.
      */
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, DashboardHeaderCountsAPI);
+    /*
+     * Home's open work in one request (#12710): POST
+     * /api/dashboard/home-overview reads the parts and totals it names, each
+     * as its list reads it, with the reader's own permissions.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, DashboardHomeOverviewAPI);
   },
 };
 

@@ -1,6 +1,8 @@
 import ProjectReferencesService, {
   ProjectReferenceWrite,
 } from "./ProjectReferencesService";
+import ProbePendingWorkHints from "../Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "../../Types/Probe/ProbePendingWork";
 import VMwareVCenterLabelRuleEngineService from "./VMwareVCenterLabelRuleEngineService";
 import VMwareVCenterOwnerRuleEngineService from "./VMwareVCenterOwnerRuleEngineService";
 import Model from "../../Models/DatabaseModels/VMwareVCenter";
@@ -123,6 +125,14 @@ export class Service extends ProjectReferencesService<Model> {
     limit: number;
   }): Promise<Array<VMwareCollectionJob>> {
     return await VMwareProbeCollectionStore.claimDueVCenters(this, data);
+  }
+
+  // When this probe's next vCenter comes due, after a claim found none (#12300).
+  public async getNextCollectionDueAt(data: {
+    probeId: ObjectID;
+    after: Date;
+  }): Promise<Date | null> {
+    return await VMwareProbeCollectionStore.getNextCollectionDueAt(this, data);
   }
 
   // Record what a probe found for a vCenter it collected.
@@ -262,6 +272,15 @@ export class Service extends ProjectReferencesService<Model> {
         userId: onCreate.createBy.props.userId,
       });
     }
+
+    /*
+     * Once its columns are written: its probe polls for it within seconds,
+     * not at its next fallback poll (#12300).
+     */
+    ProbePendingWorkHints.markPendingWithoutWaiting(
+      createdItem.collectionProbeId,
+      ProbePendingWorkFeature.VMware,
+    );
 
     return createdItem;
   }
@@ -829,17 +848,36 @@ export class Service extends ProjectReferencesService<Model> {
         }),
       );
 
-      await this.afterConnectionWrites({
-        changes: connectionCarryForward.vmwareConnectionChanges.filter(
+      const changes: Array<VMwareConnectionChange> =
+        connectionCarryForward.vmwareConnectionChanges.filter(
           (change: VMwareConnectionChange): boolean => {
             return (
               Boolean(change.vmwareVCenterId) &&
               updatedIds.has(change.vmwareVCenterId!.toString())
             );
           },
-        ),
+        );
+
+      await this.afterConnectionWrites({
+        changes: changes,
         userId: onUpdate.updateBy.props.userId,
       });
+
+      /*
+       * A vCenter the write made due at once (VMwareVCenterConnection.
+       * afterWrite) waits on the probe that collects it now, and that probe
+       * is told within seconds, not at its fallback poll: one it was moved
+       * to may hold no hint of it at all (#12511).
+       */
+      await this.markProbesPendingOf(
+        changes
+          .filter((change: VMwareConnectionChange): boolean => {
+            return change.isConnectionChanged && !change.isSwitchedToAgent;
+          })
+          .map((change: VMwareConnectionChange): ObjectID => {
+            return change.vmwareVCenterId!;
+          }),
+      );
     }
 
     /*
@@ -960,6 +998,38 @@ export class Service extends ProjectReferencesService<Model> {
         });
       }
     }
+  }
+
+  // Marks the vCenter work of the probes these vCenters are on now pending.
+  private async markProbesPendingOf(
+    vmwareVCenterIds: Array<ObjectID>,
+  ): Promise<void> {
+    if (vmwareVCenterIds.length === 0) {
+      return;
+    }
+
+    await ProbePendingWorkHints.markProbesPending({
+      features: [ProbePendingWorkFeature.VMware],
+      readProbeIds: async (): Promise<Array<ObjectID | undefined>> => {
+        const vCenters: Array<Model> = await this.findBy({
+          query: {
+            _id: QueryHelper.any(vmwareVCenterIds),
+          },
+          select: {
+            collectionProbeId: true,
+          },
+          limit: vmwareVCenterIds.length,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+
+        return vCenters.map((vCenter: Model): ObjectID | undefined => {
+          return vCenter.collectionProbeId;
+        });
+      },
+    });
   }
 }
 

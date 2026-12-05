@@ -24,7 +24,11 @@ import {
   ProfileFixSuggestion,
   parseProfileFixSuggestion,
 } from "Common/Utils/Suggestions/ProfileFixSuggestion";
-import { ProfileFunctionRow } from "../../Utils/ProfilesView";
+import {
+  ProfileFunctionRow,
+  ProfileServiceHotSpot,
+  getProfileServiceHotSpot,
+} from "../../Utils/ProfilesView";
 
 /*
  * The Profiler's reads and writes, each one request to the server and its
@@ -192,6 +196,63 @@ export async function fetchFunctionList(data: {
     windowSampleCount: num(answer["windowSampleCount"]),
     truncated: answer["truncated"] === true,
   };
+}
+
+/*
+ * Each service's hot spot for the services card (getProfileServiceHotSpot),
+ * every service in one read (#12259): the server answers each with what
+ * the function list answers for that service alone, limited to one
+ * function. A service the answer leaves out - one the reader may not read -
+ * has none, as one with no samples.
+ */
+export async function fetchServiceHotSpots(data: {
+  window: ProfileWindowRequest;
+  serviceIds: Array<string>;
+  profileTypes?: Array<string> | undefined;
+}): Promise<Record<string, ProfileServiceHotSpot | null>> {
+  const hotSpots: Record<string, ProfileServiceHotSpot | null> = {};
+  const asked: Set<string> = new Set(data.serviceIds);
+
+  for (const id of asked) {
+    hotSpots[id] = null;
+  }
+
+  if (asked.size === 0) {
+    return hotSpots;
+  }
+
+  const answer: JSONObject = await post(
+    "/telemetry/profiles/service-hot-spots",
+    {
+      startTime: data.window.startTime.toISOString(),
+      endTime: data.window.endTime.toISOString(),
+      serviceIds: Array.from(asked),
+      ...(data.profileTypes ? { profileTypes: data.profileTypes } : {}),
+    },
+  );
+
+  const services: Array<unknown> = Array.isArray(answer["services"])
+    ? (answer["services"] as Array<unknown>)
+    : [];
+
+  for (const service of services) {
+    const record: JSONObject = (service || {}) as JSONObject;
+    const id: string = text(record["serviceId"]);
+
+    if (!asked.has(id)) {
+      continue;
+    }
+
+    hotSpots[id] = getProfileServiceHotSpot(
+      (Array.isArray(record["functions"])
+        ? (record["functions"] as Array<unknown>)
+        : []
+      ).map(readFunctionRow),
+      num(record["windowTotal"]),
+    );
+  }
+
+  return hotSpots;
 }
 
 export interface ProfileComparisonAnswer {

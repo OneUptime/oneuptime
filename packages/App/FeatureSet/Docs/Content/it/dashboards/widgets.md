@@ -228,7 +228,7 @@ Quanto costano i tuoi cloud, accanto ai servizi che spendono, per l'intervallo d
 - **Dettaglia per**: servizi, regioni, account o risorse. Il dettaglio di una vista dei costi elenca i suoi gruppi, e ciò che nessun gruppo prende.
 - **Base di costo**: fatturato, ammortizzato o netto. Se vuota, è quella del progetto, con cui si apre Costi.
 
-Le cifre sono nella valuta in cui è fatturata la maggior parte dei tuoi account. Vederlo richiede ciò che richiede vedere Costi: ogni utente vede ciò che può leggere. Una dashboard pubblica mostra solo il titolo. Vedi [Costi e risparmi del cloud](/docs/telemetry/cloud-costs#report-ed-esportazioni) per i report e le esportazioni delle stesse cifre.
+Le cifre sono nella valuta in cui le mostra Costi: quella in cui è fatturata la maggior parte dei tuoi account, o dollari statunitensi quando i loro cloud ne convertono abbastanza. Vederlo richiede ciò che richiede vedere Costi: ogni utente vede ciò che può leggere. Una dashboard pubblica mostra solo il titolo. Vedi [Costi e risparmi del cloud](/docs/telemetry/cloud-costs#report-ed-esportazioni) per i report e le esportazioni delle stesse cifre.
 
 ## Fonti di dati esterne
 

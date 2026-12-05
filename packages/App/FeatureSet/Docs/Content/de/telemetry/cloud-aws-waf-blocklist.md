@@ -12,14 +12,14 @@ Die Sperrliste Ihres Projekts kann in den Web-ACLs von AWS WAF durchgesetzt werd
 
 ```mermaid title="Von einer Sperre zu AWS WAF"
 flowchart TB
-    Block["Eine Sperre in der<br/>Sperrliste"] --> Pass["Durchlauf von OneUptime,<br/>jede Minute"]
+    Block["Eine Sperre in der<br/>Sperrliste"] --> Pass["Durchlauf von OneUptime,<br/>bei Änderung einer Sperre"]
     Pass --> Sets["IP-Sets von OneUptime<br/>in der Region der Web-ACL"]
     Sets --> Rule["Regel von OneUptime<br/>in der Web-ACL"]
     Rule --> Requests["Anfragen der Adresse<br/>werden blockiert"]
     Pass -->|liest die Sets zurück| Enforced["Durchgesetzt bei:<br/>AWS WAF (prod-alb)"]
 ```
 
-OneUptime pflegt eigene IP-Sets in jeder Region, in der eine gewählte Web-ACL liegt, und in jeder Web-ACL eine Regel, die die Adressen darin blockiert. Jede Minute schreibt es jedes Set einmal mit dem, was die Sperrliste enthält, und liest die Sets danach zurück. Auf der Seite **Sperrliste** nennt **Durchgesetzt bei** für eine Sperre AWS WAF (prod-alb) erst, wenn AWS WAF die Sperre enthält und die Regel der Web-ACL ihr Set blockiert; bis dahin ist sie nicht durchgesetzt.
+OneUptime pflegt eigene IP-Sets in jeder Region, in der eine gewählte Web-ACL liegt, und in jeder Web-ACL eine Regel, die die Adressen darin blockiert. Innerhalb einer Minute nach dem Erstellen, Aufheben oder Ändern einer Sperre schreibt es jedes Set einmal mit dem, was die Sperrliste enthält, und liest die Sets danach zurück. Außerdem liest es sie alle paar Minuten zurück, sodass eine Sperre, die in AWS aus einem Set herausgenommen wurde, wieder eingetragen wird. Auf der Seite **Sperrliste** nennt **Durchgesetzt bei** für eine Sperre AWS WAF (prod-alb) erst, wenn AWS WAF die Sperre enthält und die Regel der Web-ACL ihr Set blockiert; bis dahin ist sie nicht durchgesetzt.
 
 ## Bevor Sie beginnen
 

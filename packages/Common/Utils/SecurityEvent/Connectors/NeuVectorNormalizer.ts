@@ -18,6 +18,7 @@ import {
   readString,
   readStringArray,
   readValue,
+  sourceTimeOrNow,
 } from "../NormalizerHelpers";
 
 /*
@@ -371,20 +372,14 @@ function inferThreatMitre(name: string, sensor: string): NeuVectorMitreMapping {
   return { tactics: [], techniques: [] };
 }
 
-function readEventTime(payload: JSONObject): Date {
-  const fromIso: Date | null = parseEventTime(
-    readValue(payload, "reported_at"),
+// When NeuVector reported it, or when OneUptime read it if it does not say (sourceTimeOrNow).
+function readEventTime(
+  payload: JSONObject,
+): Pick<NormalizedSecurityEvent, "time" | "storedTimeRange"> {
+  return sourceTimeOrNow(
+    parseEventTime(readValue(payload, "reported_at")) ||
+      parseEventTime(readValue(payload, "reported_timestamp")),
   );
-
-  if (fromIso) {
-    return fromIso;
-  }
-
-  const fromTimestamp: Date | null = parseEventTime(
-    readValue(payload, "reported_timestamp"),
-  );
-
-  return fromTimestamp || new Date();
 }
 
 function readClusterName(payload: JSONObject): string {
@@ -720,7 +715,9 @@ export default class NeuVectorNormalizer {
   }
 
   private static normalizeThreat(payload: JSONObject): NormalizedSecurityEvent {
-    const time: Date = readEventTime(payload);
+    const stamped: Pick<NormalizedSecurityEvent, "time" | "storedTimeRange"> =
+      readEventTime(payload);
+    const time: Date = stamped.time;
     const cluster: string = readClusterName(payload);
     const hostName: string = readString(payload, "host_name").trim();
     const name: string = readString(payload, "name").trim() || "Threat";
@@ -821,7 +818,7 @@ export default class NeuVectorNormalizer {
         : `NeuVector threat ${name}`);
 
     return {
-      time,
+      ...stamped,
       eventUid,
       categoryUid: category.categoryUid,
       categoryName: category.categoryName,
@@ -870,7 +867,9 @@ export default class NeuVectorNormalizer {
   private static normalizeViolation(
     payload: JSONObject,
   ): NormalizedSecurityEvent {
-    const time: Date = readEventTime(payload);
+    const stamped: Pick<NormalizedSecurityEvent, "time" | "storedTimeRange"> =
+      readEventTime(payload);
+    const time: Date = stamped.time;
     const cluster: string = readClusterName(payload);
     const hostName: string = readString(payload, "host_name").trim();
     const policyAction: string = readString(payload, "policy_action").trim();
@@ -974,7 +973,7 @@ export default class NeuVectorNormalizer {
       : ["TA0008"];
 
     return {
-      time,
+      ...stamped,
       eventUid,
       categoryUid: category.categoryUid,
       categoryName: category.categoryName,
@@ -1028,7 +1027,9 @@ export default class NeuVectorNormalizer {
     payload: JSONObject,
     kind: NeuVectorEventKind.Incident | NeuVectorEventKind.Containment,
   ): NormalizedSecurityEvent {
-    const time: Date = readEventTime(payload);
+    const stamped: Pick<NormalizedSecurityEvent, "time" | "storedTimeRange"> =
+      readEventTime(payload);
+    const time: Date = stamped.time;
     const cluster: string = readClusterName(payload);
     const hostName: string = readString(payload, "host_name").trim();
     const name: string =
@@ -1137,7 +1138,7 @@ export default class NeuVectorNormalizer {
           : name);
 
     return {
-      time,
+      ...stamped,
       eventUid,
       categoryUid: category.categoryUid,
       categoryName: category.categoryName,
@@ -1185,7 +1186,9 @@ export default class NeuVectorNormalizer {
   private static normalizeVulnerabilityReport(
     payload: JSONObject,
   ): NormalizedSecurityEvent {
-    const time: Date = readEventTime(payload);
+    const stamped: Pick<NormalizedSecurityEvent, "time" | "storedTimeRange"> =
+      readEventTime(payload);
+    const time: Date = stamped.time;
     const cluster: string = readClusterName(payload);
     const hostName: string = readString(payload, "host_name").trim();
     const name: string =
@@ -1314,7 +1317,7 @@ export default class NeuVectorNormalizer {
     );
 
     return {
-      time,
+      ...stamped,
       eventUid,
       categoryUid: category.categoryUid,
       categoryName: category.categoryName,
@@ -1361,7 +1364,9 @@ export default class NeuVectorNormalizer {
   private static normalizeCompliance(
     payload: JSONObject,
   ): NormalizedSecurityEvent {
-    const time: Date = readEventTime(payload);
+    const stamped: Pick<NormalizedSecurityEvent, "time" | "storedTimeRange"> =
+      readEventTime(payload);
+    const time: Date = stamped.time;
     const cluster: string = readClusterName(payload);
     const hostName: string = readString(payload, "host_name").trim();
     const name: string =
@@ -1404,7 +1409,7 @@ export default class NeuVectorNormalizer {
     );
 
     return {
-      time,
+      ...stamped,
       eventUid,
       categoryUid: category.categoryUid,
       categoryName: category.categoryName,
@@ -1449,7 +1454,9 @@ export default class NeuVectorNormalizer {
   private static normalizeAdmissionControl(
     payload: JSONObject,
   ): NormalizedSecurityEvent {
-    const time: Date = readEventTime(payload);
+    const stamped: Pick<NormalizedSecurityEvent, "time" | "storedTimeRange"> =
+      readEventTime(payload);
+    const time: Date = stamped.time;
     const cluster: string = readClusterName(payload);
     const hostName: string = readString(payload, "host_name").trim();
     const name: string =
@@ -1489,7 +1496,7 @@ export default class NeuVectorNormalizer {
     );
 
     return {
-      time,
+      ...stamped,
       eventUid,
       categoryUid: category.categoryUid,
       categoryName: category.categoryName,
@@ -1529,7 +1536,9 @@ export default class NeuVectorNormalizer {
   private static normalizeExposureReport(
     payload: JSONObject,
   ): NormalizedSecurityEvent {
-    const time: Date = readEventTime(payload);
+    const stamped: Pick<NormalizedSecurityEvent, "time" | "storedTimeRange"> =
+      readEventTime(payload);
+    const time: Date = stamped.time;
     const cluster: string = readClusterName(payload);
     const hostName: string = readString(payload, "host_name").trim();
     const rawEntries: JSONValue = readValue(payload, "entries");
@@ -1634,7 +1643,7 @@ export default class NeuVectorNormalizer {
     );
 
     return {
-      time,
+      ...stamped,
       eventUid,
       categoryUid: category.categoryUid,
       categoryName: category.categoryName,
@@ -1678,7 +1687,9 @@ export default class NeuVectorNormalizer {
   private static normalizeOperationalEvent(
     payload: JSONObject,
   ): NormalizedSecurityEvent {
-    const time: Date = readEventTime(payload);
+    const stamped: Pick<NormalizedSecurityEvent, "time" | "storedTimeRange"> =
+      readEventTime(payload);
+    const time: Date = stamped.time;
     const cluster: string = readClusterName(payload);
     const hostName: string = readString(payload, "host_name").trim();
     const name: string = readString(payload, "name").trim() || "Event";
@@ -1727,7 +1738,7 @@ export default class NeuVectorNormalizer {
     );
 
     return {
-      time,
+      ...stamped,
       eventUid,
       categoryUid: category.categoryUid,
       categoryName: category.categoryName,

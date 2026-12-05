@@ -21,6 +21,7 @@ import DataSecurityIssueResolutions, {
   getResolutionFixOf,
 } from "../../DataSecurity/DataSecurityIssueResolutions";
 import {
+  getStoreReadAccountIds,
   queueDataSecurityConnectionRead,
   queueDataSecurityEvaluation,
 } from "../../DataSecurity/DataSecurityJobs";
@@ -407,6 +408,9 @@ export default class StoreConfigurationFixWatch {
         _id: true,
         cloudConnectionId: true,
         configurationReadAt: true,
+        // The accounts their connections' reads are of (askForRead).
+        provider: true,
+        cloudAccountNumber: true,
       },
       skip: 0,
       limit: LIMIT_MAX,
@@ -420,24 +424,39 @@ export default class StoreConfigurationFixWatch {
     );
   }
 
-  // Reads the stores again at once, as Check Now does: their connections, then the project.
+  /*
+   * Reads the stores again at once, as Check Now does: their connections,
+   * then the project. A connection's read is of its stores' own accounts,
+   * of an AWS organization, and of every account when one of its stores
+   * names none (getStoreReadAccountIds, #12694).
+   */
   public static async askForRead(data: {
     projectId: ObjectID;
     stores: ReadonlyArray<DataStore>;
   }): Promise<void> {
-    const connections: Set<string> = new Set<string>();
+    const storesByConnection: Map<string, Array<DataStore>> = new Map<
+      string,
+      Array<DataStore>
+    >();
 
     for (const store of data.stores) {
       const connectionId: string = store.cloudConnectionId?.toString() || "";
 
-      if (!connectionId || connections.has(connectionId)) {
+      if (!connectionId) {
         continue;
       }
 
-      connections.add(connectionId);
+      storesByConnection.set(connectionId, [
+        ...(storesByConnection.get(connectionId) || []),
+        store,
+      ]);
+    }
+
+    for (const [connectionId, stores] of storesByConnection) {
       await queueDataSecurityConnectionRead({
         projectId: data.projectId,
         cloudConnectionId: new ObjectID(connectionId),
+        accountIds: getStoreReadAccountIds(stores),
       });
     }
 

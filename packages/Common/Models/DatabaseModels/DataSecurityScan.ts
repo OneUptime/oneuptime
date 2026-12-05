@@ -159,7 +159,6 @@ export default class DataSecurityScan extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -197,7 +196,6 @@ export default class DataSecurityScan extends BaseModel {
   public dataStore?: DataStore = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -396,6 +394,51 @@ export default class DataSecurityScan extends BaseModel {
     default: 0,
   })
   public storesRead?: number = undefined;
+
+  /*
+   * How many requests a configuration read sent the cloud's APIs, whether
+   * it finished or not: what a connection's reads cost its account a day,
+   * summed over its scans (#12357). Null on a scan of any other kind, and
+   * on reads from before it was counted.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Number,
+    required: false,
+    computed: true,
+    canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
+    title: "Requests Made",
+    description:
+      "How many requests a configuration read sent to the cloud's APIs, whether it finished or not.",
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public requestsMade?: number = undefined;
+
+  /*
+   * The accounts a configuration read of an AWS organization connection
+   * covered, when a change in them made it due and it read those alone
+   * (#12625). Null when the read covered every account of its connection,
+   * and on a scan of any other kind: only such a read counts as the daily
+   * one (DataSecurityRunner.dueConnections).
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    computed: true,
+    title: "Accounts Read",
+    description:
+      "The only accounts a configuration read covered, when a change in them made it due. Not set when it read every account.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public accountScope?: Array<string> = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({

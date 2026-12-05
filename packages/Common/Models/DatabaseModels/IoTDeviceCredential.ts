@@ -130,7 +130,6 @@ export default class IoTDeviceCredential extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -319,6 +318,7 @@ export default class IoTDeviceCredential extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Connected At",
@@ -360,8 +360,7 @@ export default class IoTDeviceCredential extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -404,7 +403,6 @@ export default class IoTDeviceCredential extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     secret: true,
     encrypted: true,

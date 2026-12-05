@@ -1112,3 +1112,111 @@ describe("the dialog", () => {
     );
   });
 });
+
+/*
+ * WHERE THE DIALOG STARTS (#12549): on logs when Set up logs opened it -
+ * with the metrics reading may bring already - and from the row, on what
+ * the event hubs bring, else on metrics. A connection not read yet, handed
+ * the subscriptions its test found, asks for none.
+ */
+describe("where the dialog starts (#12549)", () => {
+  function reading(data: {
+    metrics?: boolean;
+    logs?: boolean;
+  }): Partial<CloudConnection> {
+    return {
+      streamKeyCreatedAt: new Date(minutesAgo(24 * 60)),
+      streamSummary: {
+        metricSources: data.metrics
+          ? [
+              {
+                accountId: SUB_A,
+                region: "eastus",
+                namespaces: ["Microsoft.Web/sites"],
+                lastAt: minutesAgo(2),
+              },
+            ]
+          : [],
+        logSources: data.logs
+          ? [
+              {
+                accountId: SUB_A,
+                region: "eastus",
+                logGroups: ["AppServiceHTTPLogs"],
+                lastAt: minutesAgo(2),
+              },
+            ]
+          : [],
+      },
+    };
+  }
+
+  function open(item: CloudConnection, forLogs?: boolean): void {
+    render(
+      <CloudStreamAzureDialog
+        connection={item}
+        forLogs={forLogs}
+        onClose={getJestMockFunction()}
+        onChanged={getJestMockFunction()}
+      />,
+    );
+  }
+
+  function chosen(): string {
+    return within(part("question"))
+      .getAllByRole("radio")
+      .filter((option: HTMLElement): boolean => {
+        return option.getAttribute("aria-checked") === "true";
+      })
+      .map((option: HTMLElement): string => {
+        return option.getAttribute("data-testid") || "";
+      })
+      .join(", ");
+  }
+
+  test("Set up logs opens it on logs; with reading on, on metrics and logs - logs alone only while logs alone come", () => {
+    for (const [fields, expected] of [
+      [{}, "setup-guide-option-logs"],
+      [reading({}), "setup-guide-option-metrics-and-logs"],
+      [reading({ metrics: true }), "setup-guide-option-metrics-and-logs"],
+      [reading({ logs: true }), "setup-guide-option-logs"],
+    ] as Array<[Partial<CloudConnection>, string]>) {
+      open(connection(fields), true);
+
+      expect(chosen()).toBe(expected);
+      cleanup();
+    }
+  });
+
+  test("from the row it starts on what the event hubs bring, else on metrics", () => {
+    for (const [fields, expected] of [
+      [{}, "setup-guide-option-metrics"],
+      [reading({ metrics: true }), "setup-guide-option-metrics"],
+      [reading({ logs: true }), "setup-guide-option-logs"],
+      [
+        reading({ metrics: true, logs: true }),
+        "setup-guide-option-metrics-and-logs",
+      ],
+    ] as Array<[Partial<CloudConnection>, string]>) {
+      open(connection(fields));
+
+      expect(chosen()).toBe(expected);
+      cleanup();
+    }
+  });
+
+  test("a connection not read yet, handed the subscription its test found, asks for none: the command is for it", () => {
+    open(
+      connection({
+        lastPullResult: {
+          accounts: [SUB_B],
+          regions: [{ region: "westeurope", count: 2 }],
+        },
+      }),
+      true,
+    );
+
+    expect(command()).toContain(`local HOST='${SUB_B}'`);
+    expect(queryPart("subscriptions-asked")).not.toBeInTheDocument();
+  });
+});

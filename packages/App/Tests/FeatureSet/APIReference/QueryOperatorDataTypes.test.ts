@@ -13,6 +13,8 @@ import OwnedBy, {
   OWNED_BY_QUERY_KEY,
   OwnedByMatch,
 } from "Common/Types/BaseDatabase/OwnedBy";
+import BadDataException from "Common/Types/Exception/BadDataException";
+import ExceptionCode from "Common/Types/Exception/ExceptionCode";
 import { JSONObject } from "Common/Types/JSON";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import SerializableObjectDictionary from "Common/Types/SerializableObjectDictionary";
@@ -198,14 +200,14 @@ describe("OwnedBy", () => {
     ).not.toContain(ownedBy.path);
   });
 
-  it("names its three keys, none of which every filter needs", async () => {
+  it("names its five keys, none of which every filter needs", async () => {
     const page: DataTypePage = await dataTypePage("owned-by");
 
     expect(
       page.properties.map((property: { name: string }) => {
         return property.name;
       }),
-    ).toEqual(["userIds", "teamIds", "match"]);
+    ).toEqual(["userIds", "teamIds", "me", "myTeams", "match"]);
     expect(
       page.properties.every((property: { required: boolean }) => {
         return !property.required;
@@ -272,6 +274,88 @@ describe("OwnedBy", () => {
     expect(ownedBy.match).toBe(OwnedByMatch.AnyOf);
     expect(ownedBy.userIds).toEqual(["550e8400-e29b-41d4-a716-446655440000"]);
     expect(ownedBy.teamIds).toEqual(["7c9e6679-7425-40de-944b-e07fc1f90ae7"]);
+  });
+
+  /*
+   * me and myTeams (#12702): the person who sends the request and their
+   * teams, read for each request - so what the page says of them is what
+   * OwnedBy does with them.
+   */
+  it("says me and myTeams are read for whoever sends the request, as OwnedBy reads them", async () => {
+    const page: DataTypePage = await dataTypePage("owned-by");
+    const descriptionOf: (name: string) => string = (name: string): string => {
+      return (
+        (
+          page.properties.find((property: { name: string }) => {
+            return property.name === name;
+          }) as unknown as { description: string }
+        ).description || ""
+      );
+    };
+    const me: string = descriptionOf("me");
+    const myTeams: string = descriptionOf("myTeams");
+    const userId: string = "550e8400-e29b-41d4-a716-446655440000";
+    const teamId: string = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+    expect(
+      page.properties
+        .filter((property: { name: string }) => {
+          return property.name === "me" || property.name === "myTeams";
+        })
+        .map((property: { type: string }) => {
+          return property.type;
+        }),
+    ).toEqual(["boolean", "boolean"]);
+
+    // Sent as words, they stand for the sender's ID and team IDs.
+    const sent: OwnedBy = JSONFunctions.deserializeValue({
+      _type: "OwnedBy",
+      me: true,
+      myTeams: true,
+    }) as OwnedBy;
+    const read: OwnedBy = sent.withReader({ userId, teamIds: [teamId] });
+
+    expect(read.getOwnerUserIds()).toEqual([userId]);
+    expect(read.getOwnerTeamIds()).toEqual([teamId]);
+    expect(me).toContain("as if their user ID were in userIds");
+    expect(myTeams).toContain("as if their team IDs were in teamIds");
+
+    // Never as whom they were read: kept and sent again, they are read again.
+    expect(JSON.stringify(read.toJSON())).not.toContain(userId);
+    expect(JSON.stringify(read.toJSON())).not.toContain(teamId);
+    expect(me).toContain("It is read each time the request is made");
+
+    // None while the sender is in no team.
+    expect(
+      new OwnedBy({ myTeams: true })
+        .withReader({ userId, teamIds: [] })
+        .getOwnerTeamIds(),
+    ).toEqual([]);
+    expect(myTeams).toContain("none while they are in no team");
+
+    // An API key is no person and has no teams: a 400.
+    expect(() => {
+      return new OwnedBy({ me: true }).withReader({});
+    }).toThrow(BadDataException);
+    expect(() => {
+      return new OwnedBy({ myTeams: true }).withReader({ userId });
+    }).toThrow(BadDataException);
+    expect(ExceptionCode.BadDataException).toBe(400);
+    expect(me).toContain("refused with a 400");
+    expect(myTeams).toContain("refused with a 400");
+
+    // One of them is someone named, under AnyOf and NoneOf.
+    const userIds: string = descriptionOf("userIds");
+
+    expect(userIds).toContain(
+      "With AnyOf or NoneOf, userIds, teamIds, me and myTeams together name at least one",
+    );
+    expect(new OwnedBy({ match: OwnedByMatch.NoneOf, me: true }).match).toBe(
+      OwnedByMatch.NoneOf,
+    );
+    expect(() => {
+      return new OwnedBy({ match: OwnedByMatch.AnyOwner, me: true });
+    }).toThrow(BadDataException);
   });
 
   it("draws its page with its own JSON format", async () => {

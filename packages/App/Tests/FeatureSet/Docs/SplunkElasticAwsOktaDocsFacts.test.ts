@@ -1595,7 +1595,7 @@ describe("AWS Security Hub", () => {
     expect(AwsSecurityHubClient.classifyFailure(403, "")).toBe("other");
   });
 
-  it("starts the next poll at the resume point without the 30 minute overlap, and brings the overlap back once past it", () => {
+  it("starts the next poll at the resume point without the 10 minute overlap, and brings the overlap back once past it", () => {
     const resumeAt: string = "2026-09-20T11:00:00.000Z";
     const now: Date = new Date("2026-09-20T12:00:00.000Z");
     const atResume: { startTime: Date } =
@@ -1608,7 +1608,7 @@ describe("AWS Security Hub", () => {
         now,
       );
     const later: string = new Date(
-      new Date(resumeAt).getTime() + 31 * MINUTE_IN_MS,
+      new Date(resumeAt).getTime() + 11 * MINUTE_IN_MS,
     ).toISOString();
     const pastIt: { startTime: Date } = SecurityEventConnectionPoller.getWindow(
       connectionAt(SecurityEventConnectorProvider.AwsSecurityHub, later, {
@@ -1622,16 +1622,16 @@ describe("AWS Security Hub", () => {
     expect(
       definitionOf(SecurityEventConnectorProvider.AwsSecurityHub)
         .cursorOverlapInMinutes,
-    ).toBe(30);
+    ).toBe(10);
     expect(atResume.startTime.toISOString()).toBe(resumeAt);
     expect(pastIt.startTime.getTime()).toBe(
-      new Date(later).getTime() - 30 * MINUTE_IN_MS,
+      new Date(later).getTime() - 10 * MINUTE_IN_MS,
     );
     expect(englishPage(AWS_SECURITY_HUB)).toContain(
-      "the next poll starts there, without the 30 minute overlap, with the same window length.",
+      "the next poll starts there, without the 10 minute overlap, with the same window length.",
     );
     expect(englishPage(AWS_SECURITY_HUB)).toContain(
-      "The overlap comes back once the cursor has moved 30 minutes past that point.",
+      "The overlap comes back once the cursor has moved 10 minutes past that point.",
     );
   });
 
@@ -1993,7 +1993,7 @@ describe("Okta System Log", () => {
     );
   });
 
-  it("starts the next poll at the resume point without the 15 minute overlap, and brings the overlap back once past it", () => {
+  it("starts the next poll at the resume point without the 5 minute overlap, and brings the overlap back once past it", () => {
     const resumeAt: string = "2026-09-20T11:00:00.000Z";
     const now: Date = new Date("2026-09-20T12:00:00.000Z");
     const atResume: { startTime: Date } =
@@ -2006,7 +2006,7 @@ describe("Okta System Log", () => {
         now,
       );
     const later: string = new Date(
-      new Date(resumeAt).getTime() + 16 * MINUTE_IN_MS,
+      new Date(resumeAt).getTime() + 6 * MINUTE_IN_MS,
     ).toISOString();
     const pastIt: { startTime: Date } = SecurityEventConnectionPoller.getWindow(
       connectionAt(SecurityEventConnectorProvider.OktaSystemLog, later, {
@@ -2020,16 +2020,16 @@ describe("Okta System Log", () => {
     expect(
       definitionOf(SecurityEventConnectorProvider.OktaSystemLog)
         .cursorOverlapInMinutes,
-    ).toBe(15);
+    ).toBe(5);
     expect(atResume.startTime.toISOString()).toBe(resumeAt);
     expect(pastIt.startTime.getTime()).toBe(
-      new Date(later).getTime() - 15 * MINUTE_IN_MS,
+      new Date(later).getTime() - 5 * MINUTE_IN_MS,
     );
     expect(englishPage(OKTA)).toContain(
-      "the next poll starts there, without the 15 minute overlap, with the same window length.",
+      "the next poll starts there, without the 5 minute overlap, with the same window length.",
     );
     expect(englishPage(OKTA)).toContain(
-      "The overlap comes back once the cursor has moved 15 minutes past that point.",
+      "The overlap comes back once the cursor has moved 5 minutes past that point.",
     );
   });
 

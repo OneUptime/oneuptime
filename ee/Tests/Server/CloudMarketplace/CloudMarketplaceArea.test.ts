@@ -53,11 +53,7 @@ import Queue, { QueueName } from "Common/Server/Infrastructure/Queue";
 import { ExpressRouter } from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
-import {
-  EVERY_DAY,
-  EVERY_FIVE_MINUTE,
-  EVERY_HOUR,
-} from "Common/Utils/CronTime";
+import { EVERY_DAY, EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import { setTestBillingEnabled } from "Common/Tests/Server/Enterprise/TestBillingFlag";
 
 type Route = [method: string, path: string];
@@ -311,10 +307,15 @@ describe("with billing on (OneUptime Cloud)", () => {
     };
 
     // config.example.env is not a development environment.
-    expect(scheduleOf("Marketplace:ReportUsage")).toBe(EVERY_HOUR);
+    /*
+     * A minute past the hour, and the Vercel bill a quarter past it: minutes
+     * written out, which the workers keep (EVERY_HOUR leaves the minute to
+     * them).
+     */
+    expect(scheduleOf("Marketplace:ReportUsage")).toBe("1 * * * *");
     expect(scheduleOf("Marketplace:SyncPurchases")).toBe(EVERY_DAY);
     expect(scheduleOf("Marketplace:VercelBilling")).toBe("15 * * * *");
-    expect([EVERY_HOUR, EVERY_DAY, "15 * * * *"]).not.toContain(
+    expect(["1 * * * *", EVERY_DAY, "15 * * * *"]).not.toContain(
       EVERY_FIVE_MINUTE,
     );
   });

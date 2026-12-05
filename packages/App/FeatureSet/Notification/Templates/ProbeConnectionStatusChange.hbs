@@ -14,6 +14,9 @@
 {{> DetailBoxField title="Project Name: " text=projectName  }}
 {{> DetailBoxEnd this }}
 
+{{#if statusDetails}}
+{{> InfoBlock plainInfo=statusDetails}}
+{{/if}}
 
 {{> InfoBlock info="You can view this probe by going to Monitors > Settings > Probes "}}
 
@@ -21,7 +24,9 @@
 
 {{> LinkBlock linkUrl=viewProbesLink linkLabel="You can also copy and paste this link:"}}
 
+{{#unless statusDetails}}
 {{> InfoBlock info="You will be notified when the status of this probe changes."}}
+{{/unless}}
 
 {{> OwnerInfo this }}
 {{> UnsubscribeOwnerEmail this }}

@@ -5,6 +5,9 @@ import PostgresAppInstance, {
   PostgresReadReplicaStatus,
   PostgresSessionDiagnostics,
 } from "Common/Server/Infrastructure/PostgresDatabase";
+import ReadReplicaRouting, {
+  ReadReplicaRoutingStats,
+} from "Common/Server/Infrastructure/Postgres/ReadReplicaRouting";
 import {
   AppVersion,
   ClickhouseDatabase as ClickhouseDatabaseName,
@@ -21,7 +24,7 @@ import {
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
 import { EnterpriseLicenseSnapshot } from "Common/Server/Enterprise/EnterpriseLicenseSnapshot";
-import PostgresSchemaMigrations from "Common/Server/Infrastructure/Postgres/SchemaMigrations/Index";
+import SchemaMigrationList from "Common/Server/Infrastructure/Postgres/SchemaMigrationList";
 import {
   getSharedVisitorAddresses,
   SharedVisitorAddress,
@@ -46,6 +49,8 @@ import Probe, {
   ProbeConnectionStatus,
 } from "Common/Models/DatabaseModels/Probe";
 import DataMigrationsList from "../FeatureSet/Workers/DataMigrations/Index";
+import { getInstanceCapacityAnswer } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
+import { InstanceCapacityAnswer } from "Common/Types/InstanceCapacity/InstanceCapacity";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import Express, {
   ExpressRequest,
@@ -309,14 +314,12 @@ async function getPostgresMigrationStatus(): Promise<JSONObject> {
   };
 
   try {
-    // Source-of-truth list of schema migrations compiled into this build.
-    const definedNames: Array<string> = distinctNames(
-      (PostgresSchemaMigrations as Array<new () => { name: string }>).map(
-        (MigrationClass: new () => { name: string }): string => {
-          return new MigrationClass().name;
-        },
-      ),
-    );
+    /*
+     * Source-of-truth list of schema migrations compiled into this build, by
+     * name: this process never loads the migrations themselves
+     * (SchemaMigrationList).
+     */
+    const definedNames: Array<string> = await SchemaMigrationList.getNames();
 
     result["totalDefined"] = definedNames.length;
 
@@ -705,9 +708,12 @@ export const SUPPORT_CONFIG_ALLOW_LIST: Array<string> = [
    * while jobs or probes are busy, or when probes are answered busy (issue
    * #7920), and the Test Monitor lane's own (#10819), the first thing to
    * check when Test Monitor runs time out. Small integers, set only when the
-   * defaults were overridden.
+   * defaults were overridden. And how long a queue job waits for one of its
+   * connections (#12158), the first thing to check when jobs fail with
+   * "timeout exceeded when trying to connect".
    */
   "DATABASE_MAX_QUEUE_JOB_CONNECTIONS",
+  "DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS",
   "PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS",
   "PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS",
   "CLICKHOUSE_HOST",
@@ -868,9 +874,10 @@ async function getSupportBundleLicense(): Promise<JSONObject | null> {
  * Editions
  *
  * The routes below that do real work answer on every edition:
- * /clickhouse-capacity and /instance-health-logs (ClickHouse capacity alerts
- * and automatic pruning are Community features, and the instance log is their
- * audit trail), /migrations and /support-bundle.
+ * /clickhouse-capacity, /capacity and /instance-health-logs (ClickHouse
+ * capacity alerts, automatic pruning and the capacity checks are Community
+ * features, and the instance log is their audit trail), /migrations and
+ * /support-bundle.
  *
  * The live OneUptime Health dashboards and the query console are part of the
  * OneUptime Enterprise Edition and live in the enterprise module
@@ -899,6 +906,41 @@ router.get(
         req,
         res,
         await getClickhouseStats(),
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * What this server is about to run out of (Common/Types/InstanceCapacity):
+ * Valkey memory, the background jobs, PostgreSQL connections and the global
+ * probes, each against its limit, with the setting that gives it more room -
+ * evaluated now, with the hysteresis the Workers' capacity job emails the
+ * master admins by, so OneUptime Health > Capacity and the email agree.
+ * Every edition: a server running out of room stops whatever it runs.
+ *
+ * A master admin's session only, as /visitor-addresses: the routes the
+ * master API key opens are each documented in the API reference
+ * (APIReference/Service/MasterAdminApis), and the page is this route's
+ * reader.
+ */
+router.get(
+  "/capacity",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const answer: InstanceCapacityAnswer = await getInstanceCapacityAnswer();
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(JSON.stringify(answer)) as JSONObject,
       );
     } catch (err) {
       return next(err);
@@ -1275,6 +1317,7 @@ function getRedactedPostgresSessionDiagnostics(): JSONObject | null {
 async function getRedactedPostgresReadReplicaDiagnostics(): Promise<JSONObject> {
   const fallbacks: PostgresReadReplicaFallbackStats =
     PostgresAppInstance.getReadReplicaFallbackStats();
+  const routing: ReadReplicaRoutingStats = ReadReplicaRouting.getStats();
   let status: PostgresReadReplicaStatus;
 
   try {
@@ -1302,6 +1345,17 @@ async function getRedactedPostgresReadReplicaDiagnostics(): Promise<JSONObject> 
         : null,
       lastFallbackAt: fallbacks.lastFallbackAt,
     },
+    /*
+     * The API's reads the replica could serve, since this process started:
+     * how many it served, and how many the primary did instead and why
+     * (ReadReplicaRouting, #12186).
+     */
+    routing: {
+      servedByReplica: routing.servedByReplica,
+      keptOnPrimaryForWrites: routing.keptOnPrimaryForWrites,
+      keptOnPrimaryForLag: routing.keptOnPrimaryForLag,
+      keptOnPrimaryForMarks: routing.keptOnPrimaryForMarks,
+    },
   };
 }
 
@@ -1310,11 +1364,18 @@ async function getRedactedPostgresReadReplicaDiagnostics(): Promise<JSONObject> 
  * their network devices polled, later than their interval (#9488, #9499) -
  * by what Probe:UpdateBehind keeps on each (Types/Probe/ProbeBehind). The
  * master admins' notifications read the same (Common's GlobalProbesBehind).
+ * One behind on its network devices comes with what it needs to keep up,
+ * when OneUptime can tell, so its finding says what to set (#11880); and
+ * each with whose settings in config.env it is set by, when Docker Compose
+ * runs it, so the finding names that probe's own: probe-2's, not probe-1's.
  */
 export async function readGlobalProbesBehind(): Promise<
   Array<InstallationHealthProbeBehind>
 > {
-  return await GlobalProbesBehind.read();
+  return await GlobalProbesBehind.read({
+    withDevicePollCapacity: true,
+    withConfigEnvPrefix: true,
+  });
 }
 
 /*

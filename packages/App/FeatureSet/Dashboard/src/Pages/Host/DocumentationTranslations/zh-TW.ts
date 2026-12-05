@@ -154,8 +154,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "這份組態已經把機器的 IP 位址、MAC 位址、架構、機器 ID、作業系統描述與作業系統版本填入它在 **資產清單** 中的項目，CMDB 匯出讀取的正是這個項目。序號、製造商、型號與韌體（BIOS / UEFI）版本則不同：**任何資源偵測器都無法取得它們**。它們透過 WMI 來自機器的韌體。",
   "Run this from an elevated PowerShell prompt on the machine — it queries WMI and prints the exact YAML for *this* machine:":
     "在這台機器上以系統管理員身分執行的 PowerShell 提示字元中執行以下指令——它會查詢 WMI，並印出*這台*機器的確切 YAML：",
-  "It prints one processor entry, already indented. Add it inside the `processors:` block your `config.yaml` already has — alongside `resourcedetection:`, `resource:` and `batch:`, not as a second `processors:` key — then name it in the metrics pipeline:":
-    "它會印出一個已縮排好的處理器項目。把它加入你的 `config.yaml` 已有的 `processors:` 區塊中——與 `resourcedetection:`、`resource:` 與 `batch:` 並列，而不是作為第二個 `processors:` 鍵——然後在指標管線中引用它：",
+  "It prints one processor entry, already indented. Add it inside the `processors:` block your `config.yaml` already has — alongside `memory_limiter:`, `resourcedetection:`, `resourcedetection/cloud:`, `resource:` and `batch:`, not as a second `processors:` key — then name it in the metrics pipeline:":
+    "它會印出一個已縮排好的處理器項目。把它加入你的 `config.yaml` 已有的 `processors:` 區塊中——與 `memory_limiter:`、`resourcedetection:`、`resourcedetection/cloud:`、`resource:` 與 `batch:` 並列，而不是作為第二個 `processors:` 鍵——然後在指標管線中引用它：",
   "Use `Get-CimInstance`, not the deprecated `Get-WmiObject` — it is absent from PowerShell 7 and later. Values are emitted in single quotes with any embedded quote doubled, so a serial or model containing punctuation stays valid YAML. A field the firmware leaves empty prints as `''`; drop that attribute rather than shipping a blank one.":
     "請使用 `Get-CimInstance`，不要使用已淘汰的 `Get-WmiObject`——後者在 PowerShell 7 及更新版本中已不存在。值會以單引號括住輸出，內部的引號會加倍，因此含標點的序號或型號仍是有效的 YAML。韌體留空的欄位會輸出為 `''`；請移除該屬性，不要傳送空值。",
   "Within a few minutes the machine's **Inventory** item shows `host.serial_number`, `device.manufacturer`, `device.model.name` and `device.firmware.version` under **Details**, alongside the IP and MAC addresses and machine id the detector already supplies. Run this again after a motherboard swap or a BIOS update — the values are stamped, not detected, so they do not update themselves.":
@@ -182,13 +182,13 @@ const TRANSLATION: SetupGuideTranslation = {
     "叢集不對？用 `kubectl config use-context <context-name>` 切換。",
   "Replace `my-cluster` with a name for this cluster, such as `prod-us-east-1`. It is how the cluster appears in OneUptime, so keep it stable: a new name registers a new cluster.":
     "將 `my-cluster` 換成此叢集的名稱，例如 `prod-us-east-1`。叢集在 OneUptime 中就以此名稱顯示，所以請保持不變：新名稱會註冊一個新叢集。",
-  "`--set aiAgent.enabled=true` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.":
-    "`--set aiAgent.enabled=true` 會開啟 **AI 調查**，與 chart 的預設相同：OneUptime AI 會透過 Kubernetes AI 代理程式，使用唯讀 kubectl 調查此叢集上的事件與警示。",
+  "`--set aiAgent.enabled=true` turns **AI investigations** on: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent, which the chart leaves off without it.":
+    "`--set aiAgent.enabled=true` 會開啟 **AI 調查**：OneUptime AI 會透過 Kubernetes AI 代理程式，使用唯讀 kubectl 調查此叢集上的事件與警示；沒有這項設定時，chart 會讓該代理程式保持關閉。",
   "You should see:": "你應該會看到：",
-  "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
-    "收集器與 Kubernetes AI 代理程式，以及每個節點上各一個 `-logs` 和 `-ebpf` Pod。它們變成 `Running` 後，叢集會自動出現在 **Kubernetes** 區段，通常在一兩分鐘內。",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**Kubernetes AI 代理程式（預設開啟，唯讀）。** `kubernetes-agent-ai-agent` Pod 讓 OneUptime AI 使用相同的擷取金鑰，以唯讀 kubectl（`get`、`describe`、`logs`、`events`、`top`）調查此叢集上的事件與警示；除非你之後授予它寫入權限，否則它無法變更任何內容。開啟叢集並前往 **人工智慧 → 代理程式** 即可看到它。不需要它？安裝時以 `--set aiAgent.enabled=false` 取代 `--set aiAgent.enabled=true`。",
+  "The collector and the Kubernetes AI agent, plus one `-logs` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
+    "收集器與 Kubernetes AI 代理程式，以及每個節點上一個 `-logs` Pod。它們變成 `Running` 後，叢集會自動出現在 **Kubernetes** 區段，通常在一兩分鐘內。",
+  "**Kubernetes AI agent (read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**Kubernetes AI 代理程式（唯讀）。** `kubernetes-agent-ai-agent` Pod 讓 OneUptime AI 使用相同的擷取金鑰，以唯讀 kubectl（`get`、`describe`、`logs`、`events`、`top`）調查此叢集上的事件與警示；除非你之後授予它寫入權限，否則它無法變更任何內容。開啟叢集並前往 **人工智慧 → 代理程式** 即可看到它。不需要它？安裝時以 `--set aiAgent.enabled=false` 取代 `--set aiAgent.enabled=true`。",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "命名空間規則決定代理程式從每個命名空間收集什麼。若只從 `default`、`production` 和 `staging` 收集 Pod 日誌與 eBPF 資料：",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":
@@ -207,8 +207,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**只傳送重要的日誌行。** 在 Pod 日誌行離開叢集之前，捨棄低於某個嚴重性的行：",
   'Accepts `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` and `FATAL`: `WARN` keeps warnings, errors and fatal lines. The severity is read from the log line itself (`[ERROR]`, `level=warn`, `"level":"info"`). Kubernetes events are never dropped by this.':
     '接受 `TRACE`、`DEBUG`、`INFO`、`WARN`、`ERROR` 和 `FATAL`：`WARN` 會保留警告、錯誤與嚴重錯誤的行。嚴重性從日誌行本身讀取（`[ERROR]`、`level=warn`、`"level":"info"`）。Kubernetes 事件永遠不會因此被捨棄。',
-  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet and cAdvisor metrics, it just stops reading pod logs:":
-    "**關閉 Pod 日誌。** 指標不受影響：節點收集器會繼續執行以收集 kubelet 和 cAdvisor 指標，只是不再讀取 Pod 日誌：",
+  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet metrics, it just stops reading pod logs:":
+    "**關閉 Pod 日誌。** 指標不受影響：節點收集器會繼續執行以收集 kubelet 指標，只是不再讀取 Pod 日誌：",
   "**Change how logs are read.** The preset picks this for you; an explicit `logs.mode` always wins over it:":
     "**變更日誌的讀取方式。** 預設集會替你選擇；明確指定的 `logs.mode` 一律優先：",
   "- `logs.mode=daemonset` — reads `/var/log/pods` on every node through hostPath (lowest overhead; needs hostPath).":
@@ -225,24 +225,22 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **etcd** 如上所述，在 kubeadm 的 `--listen-metrics-urls`（連接埠 2381，在你加入節點位址之前繫結到 `127.0.0.1`）以純 HTTP 提供指標。也可以用它要求的用戶端憑證抓取它的 HTTPS 用戶端連接埠 2379：把 `ca.crt`、`tls.crt` 和 `tls.key` 放進 `oneuptime-agent` 中的一個 Secret，並在 `controlPlane.etcd.clientCertSecret` 中指定它。",
   "Only for self-managed clusters: managed services (EKS, GKE, AKS) do not expose their control plane metrics.":
     "僅適用於自行管理的叢集：受控服務（EKS、GKE、AKS）不會公開其控制平面指標。",
-  "Cost monitoring is on by default: the agent bundles the open-source OpenCost engine (plus the small Prometheus it needs), prices your nodes and volumes from your cloud provider's public list prices — no credentials required — and sends what each namespace and workload costs. The first data appears on the cluster's overview and Costs page after the first full hour.":
-    "成本監控預設為開啟：代理程式內建開放原始碼的 OpenCost 引擎（以及它需要的小型 Prometheus），依雲端供應商公開的牌價為你的節點與磁碟區定價，不需要憑證，並傳送每個命名空間與工作負載的成本。第一個完整小時過後，叢集的概覽與「成本」頁面會出現第一批資料。",
-  "On an agent installed before it was on by default, upgrade it:":
-    "對於在預設開啟之前安裝的代理程式，請升級它：",
-  "- **Turn it off:** add `--set cost.enabled=false` to the same upgrade.":
-    "- **關閉它：** 在同一次升級中加入 `--set cost.enabled=false`。",
+  "Cost monitoring is off by default. Turn it on with one upgrade:":
+    "成本監控預設為關閉。用一次升級開啟它：",
+  "That alone is a complete install: the chart bundles the open-source OpenCost engine (plus the small Prometheus it needs) and prices your nodes and volumes from your cloud provider's public list prices — no credentials required. It adds three small pods; the first data appears after the first full hour.":
+    "光是這樣就是完整的安裝：chart 內建開放原始碼的 OpenCost 引擎（以及它需要的小型 Prometheus），並依雲端供應商公開的牌價為你的節點與磁碟區定價，不需要憑證。它會加入三個小型 Pod；第一個完整小時過後會出現第一批資料。",
   "- **Already running Kubecost or OpenCost?** The agent finds it and reads it instead of the bundled engine, and the cluster's overview says so: add `--set cost.engine.url=auto` to stop bundling a second one.":
     "- **已經在執行 Kubecost 或 OpenCost？** 代理程式會找到它並讀取它，而不是內建的引擎，叢集的概覽也會說明這一點：加入 `--set cost.engine.url=auto`，即可不再內建第二個引擎。",
   "- **On-prem or bare metal?** Set a rate card with `--set cost.opencost.customPricing.enabled=true` (USD per resource-hour — see the chart's `values.yaml`).":
     "- **地端或裸機？** 用 `--set cost.opencost.customPricing.enabled=true` 設定費率表（每資源小時的美元價格；請參閱 chart 的 `values.yaml`）。",
   "Full guide: [Kubernetes Cost Observability](/docs/telemetry/kubernetes-cost).":
     "完整指南：[Kubernetes 成本可觀測性](/docs/telemetry/kubernetes-cost)。",
-  "The agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
-    "代理程式在每個節點上執行 [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/)。它不需要 SDK 或 sidecar，就能擷取 Go、.NET、Java、Node.js、Python、Ruby 和 Rust 服務的 HTTP/HTTPS、gRPC 與 SQL/Redis 流量，並透過收集器傳送追蹤、要求（RED）指標與服務圖資料。",
+  "With eBPF on, the agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
+    "開啟 eBPF 後，代理程式在每個節點上執行 [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/)。它不需要 SDK 或 sidecar，就能擷取 Go、.NET、Java、Node.js、Python、Ruby 和 Rust 服務的 HTTP/HTTPS、gRPC 與 SQL/Redis 流量，並透過收集器傳送追蹤、要求（RED）指標與服務圖資料。",
   "**Requirements:** Linux kernel **5.8+** with BTF (the default on Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL 9+). The eBPF pods run **privileged**, which they need to load eBPF programs.":
     "**要求：** 具備 BTF 的 Linux 核心 **5.8+**（Debian 11+、Ubuntu 20.10+、Fedora 34+、RHEL 9+ 的預設）。eBPF Pod 以 **特權** 模式執行，這是載入 eBPF 程式所必需的。",
-  "**Turn it off** if your nodes run an older kernel, if privileged pods are not allowed, or if your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
-    "如果你的節點執行較舊的核心、不允許特權 Pod，或是你的服務已經用 OpenTelemetry SDK 傳送追蹤而你不想要重複資料，請 **關閉它**：",
+  "**Turn it on** unless your nodes run an older kernel, privileged pods are not allowed, or your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
+    "除非你的節點執行較舊的核心、不允許特權 Pod，或是你的服務已經用 OpenTelemetry SDK 傳送追蹤而你不想要重複資料，否則請 **開啟它**：",
   "**Choose the signals.** Each family is switched with `--set ebpf.features.<name>=false` (or `=true`):":
     "**選擇訊號。** 每個系列都用 `--set ebpf.features.<name>=false`（或 `=true`）切換：",
   "| `ebpf.features.*` | Default | What it adds |":
@@ -282,14 +280,14 @@ const TRANSLATION: SetupGuideTranslation = {
     "| **Kubernetes 事件** | 警告、錯誤與排程事件 |",
   "| **Pod logs** | stdout/stderr of every container, read from each node |":
     "| **Pod 日誌** | 每個容器的 stdout/stderr，在各個節點上讀取 |",
-  "| **Application traces** *(eBPF)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
-    "| **應用程式追蹤** *(eBPF)* | 來自每個 Pod 的 HTTP、gRPC 與 SQL/Redis span，不需要 SDK 或程式碼變更 |",
-  "| **Request metrics and service graph** *(eBPF)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
-    "| **要求指標與服務圖** *(eBPF)* | 每個服務的要求速率、錯誤與延遲，以及服務地圖所用的呼叫端 → 被呼叫端的邊 |",
-  "| **Network flows** *(eBPF)* | Pod-to-pod TCP/UDP byte and packet counters |":
-    "| **網路流量** *(eBPF)* | Pod 之間的 TCP/UDP 位元組與封包計數器 |",
-  "| **Workload costs** *(on by default)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
-    "| **工作負載成本** *(預設開啟)* | 每個命名空間、工作負載與 Pod 的支出，以及閒置容量與效率，也以可設定警示的指標形式提供 |",
+  "| **Application traces** *(opt-in, `ebpf.enabled=true`)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
+    "| **應用程式追蹤** *(選用，`ebpf.enabled=true`)* | 來自每個 Pod 的 HTTP、gRPC 與 SQL/Redis span，不需要 SDK 或程式碼變更 |",
+  "| **Request metrics and service graph** *(opt-in, `ebpf.enabled=true`)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
+    "| **要求指標與服務圖** *(選用，`ebpf.enabled=true`)* | 每個服務的要求速率、錯誤與延遲，以及服務地圖所用的呼叫端 → 被呼叫端的邊 |",
+  "| **Network flows** *(opt-in, `ebpf.enabled=true`)* | Pod-to-pod TCP/UDP byte and packet counters |":
+    "| **網路流量** *(選用，`ebpf.enabled=true`)* | Pod 之間的 TCP/UDP 位元組與封包計數器 |",
+  "| **Workload costs** *(opt-in, `cost.enabled=true`)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
+    "| **工作負載成本** *(選用，`cost.enabled=true`)* | 每個命名空間、工作負載與 Pod 的支出，以及閒置容量與效率，也以可設定警示的指標形式提供 |",
   "Your cluster blocks `hostPath` volumes or privileged pods. That is normal on **GKE Autopilot** and **EKS Fargate** — pick that platform at the top of this guide and follow its steps. On **OpenShift** the install succeeds instead, but the agent's node pods never start: pick **Red Hat OpenShift**.":
     "你的叢集封鎖了 `hostPath` 磁碟區或特權 Pod。這在 **GKE Autopilot** 和 **EKS Fargate** 上很正常：請在本指南頂端選擇該平台，並依照它的步驟操作。而在 **OpenShift** 上，安裝會成功，但代理程式的節點 Pod 永遠不會啟動：請選擇 **Red Hat OpenShift**。",
   "On any other cluster with a restrictive Pod Security policy, remove the failed release:":

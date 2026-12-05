@@ -216,12 +216,46 @@ you are still on 16, do 16 → 17 first.
 
 ### Other changes in 18
 
-These change how OneUptime behaves after the upgrade. Read them if a
+These change how OneUptime behaves after the upgrade. Read them if your
+self-hosted server must keep notification or run logs longer than 30 or 90
+days, or the whole checks behind incidents and alerts longer than 90 days, a
 synthetic monitor checks a private address, people sign in with OpenID
 Connect or paste images into records, or API keys, Terraform or workflows
 write runbooks, code repositories, Runners or the project's secrets.
 
 :::details Read the other changes in 18
+- **A self-hosted server deletes notification logs after 30 days and run logs
+  after 90 days, unless its admin keeps them longer.** Before 18, a
+  self-hosted server kept for good every log of what its projects sent and
+  ran, and PostgreSQL grew with each one. Notification logs are the emails,
+  SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and
+  workspace messages; run logs are the workflow runs, on-call policy runs and
+  the pages they sent, data pipeline runs and AI Logs. Now the daily purge
+  deletes notification logs older than 30 days and run logs older than 90
+  days, working through a large backlog over the following days; a workflow
+  run or an on-call policy run still in progress is kept however old it is.
+  To keep them longer, or forever, pick a longer length or Forever under
+  **Admin Dashboard > Settings > Data Retention** right after the upgrade.
+  OneUptime Cloud keeps its own lengths, as before. See
+  [Data Retention](/docs/telemetry/data-retention).
+- **Incidents, alerts and monitor status changes keep the whole check behind
+  them for 90 days, then its summary, unless a self-hosted server's admin
+  keeps it longer.** Before 18, each kept the whole check, response body and
+  all, for as long as the record was kept: tens of kilobytes of PostgreSQL
+  for each check of a Website monitor. Now an hourly job trims a check older
+  than 90 days to its summary: the status code, response time and the
+  criteria it matched. A check that is already small, as most API checks
+  are, is left as it is, and a large backlog is worked through over the
+  first days. **View Logs** then shows the summary, with a note that says
+  why; **View Cause** reads as before. To keep checks whole longer, or
+  forever, pick a longer length or Forever under
+  **Admin Dashboard > Settings > Data Retention** right after the upgrade.
+  PostgreSQL reuses the space a trimmed check frees, but does not give it
+  back to the disk: for that, run pg_repack, or `VACUUM FULL`, which locks
+  each table while it runs, on `MonitorStatusTimeline`,
+  `IncidentStateTimeline`, `AlertStateTimeline`, `Incident` and `Alert`.
+  OneUptime Cloud keeps checks whole for 90 days. See
+  [Data Retention](/docs/telemetry/data-retention).
 - **A synthetic monitor's browser reaches a private address only on a probe
   that allows it, and never loopback, link-local or cloud metadata
   addresses.** Before 18, a synthetic monitor's browser loaded any address
@@ -2091,7 +2125,7 @@ working mail server.
   `GLOBAL_RUNNER_KEY`, which `npm start` and `npm run update` give a random
   value and the chart generates, and nothing else of the server's. Steps that
   pick a Runner keep it, and an existing runbook secret reaches it only once
-  you turn its **Global Runners can use this secret** switch on. To turn it
+  you turn its **Global Runners can use it** switch on. To turn it
   off, set `GLOBAL_RUNNER_REPLICAS=0` in `config.env`, or `globalRunner.enabled`
   to `false` in the chart. See
   [Global Runners](/docs/runbooks/agents#global-runners).
@@ -2793,11 +2827,11 @@ wins over the new default, so a values file you never touched keeps behaving
 exactly as it did.
 
 **The cache restarts once**, on both deployment paths, because the container is
-replaced. It holds nothing on disk (`appendonly no`, `save ""`), so it comes
-back cold: cached values are gone, and BullMQ jobs that were waiting, delayed or
-backing off are lost. Repeatable and cron jobs re-register themselves on
-reconnect. Upgrade at a quiet moment if in-flight telemetry or workflow retries
-matter to you.
+replaced, and it comes back empty: nothing the old one held is carried over.
+Cached values are gone, and BullMQ jobs that were waiting, delayed or backing
+off are lost. Repeatable and cron jobs re-register themselves on reconnect.
+Upgrade at a quiet moment if in-flight telemetry or workflow retries matter to
+you.
 
 ### Docker Compose upgrades
 

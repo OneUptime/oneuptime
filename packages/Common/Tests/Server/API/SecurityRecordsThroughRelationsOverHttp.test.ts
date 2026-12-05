@@ -200,6 +200,11 @@ const SCAN: StoredRow = {
   objectsRead: 40,
   rowsRead: 12000,
   bytesRead: 1048576,
+  /*
+   * The requests a configuration read sent the cloud (#12357), held to the
+   * scan's own read as the other counts are: a number stands in for it here.
+   */
+  requestsMade: 25,
   findingsFound: 3,
   errorMessage: "Access denied to s3://customer-exports/raw/2026/",
 };

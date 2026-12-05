@@ -2,7 +2,9 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
 import logger from "Common/Server/Utils/Logger";
 import ServerlessFunctionService from "Common/Server/Services/ServerlessFunctionService";
-import ServerlessFunctionInstanceService from "Common/Server/Services/ServerlessFunctionInstanceService";
+import ServerlessFunctionInstanceService, {
+  ServerlessFunctionStaleCutoff,
+} from "Common/Server/Services/ServerlessFunctionInstanceService";
 import ServerlessFunction from "Common/Models/DatabaseModels/ServerlessFunction";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
@@ -32,9 +34,11 @@ import JobDeadline from "Common/Server/Utils/JobDeadline";
  *      recycle environments constantly — every cold start mints a new
  *      one and nothing ever reports the old one as retired; it just
  *      stops sending — so without this the Instances tab counts every
- *      environment that ever ran the function. Threshold and delete
- *      both live in ServerlessFunctionInstanceService
- *      (getStaleThresholdDate / deleteStaleForFunction — default 15
+ *      environment that ever ran the function. One statement prunes a
+ *      whole page of up to 10,000 functions, each against its own
+ *      cutoff (#12362). Threshold and delete both live in
+ *      ServerlessFunctionInstanceService
+ *      (getStaleThresholdDate / deleteStaleForFunctions — default 15
  *      minutes = 3x the ingest fence; override with
  *      SERVERLESS_INSTANCE_STALE_MINUTES, minimum 10) so this cron
  *      carries no duplicate policy. The cutoff is anchored to each
@@ -103,34 +107,33 @@ RunCron(
 
         totalFunctions += connectedFunctions.length;
 
-        for (const serverlessFunction of connectedFunctions) {
-          if (deadline.hasPassed()) {
-            break;
-          }
+        // One statement for the whole page, not one per function (#12362).
+        const cutoffs: Array<ServerlessFunctionStaleCutoff> = [];
 
+        for (const serverlessFunction of connectedFunctions) {
           if (!serverlessFunction._id) {
             continue;
           }
 
-          const cutoff: Date =
-            ServerlessFunctionInstanceService.getStaleThresholdDate(
+          cutoffs.push({
+            serverlessFunctionId: new ObjectID(
+              serverlessFunction._id.toString(),
+            ),
+            olderThan: ServerlessFunctionInstanceService.getStaleThresholdDate(
               serverlessFunction.lastSeenAt || undefined,
-            );
+            ),
+          });
+        }
 
-          try {
-            const deleted: number =
-              await ServerlessFunctionInstanceService.deleteStaleForFunction({
-                serverlessFunctionId: new ObjectID(
-                  serverlessFunction._id.toString(),
-                ),
-                olderThan: cutoff,
-              });
-            totalDeleted += deleted;
-          } catch (err) {
-            logger.error(
-              `${JOB_NAME}: deleteStaleForFunction failed for serverless function ${serverlessFunction._id.toString()} (project ${serverlessFunction.projectId?.toString() || "unknown"}): ${err instanceof Error ? err.message : String(err)}`,
+        try {
+          totalDeleted +=
+            await ServerlessFunctionInstanceService.deleteStaleForFunctions(
+              cutoffs,
             );
-          }
+        } catch (err) {
+          logger.error(
+            `${JOB_NAME}: deleteStaleForFunctions failed for ${cutoffs.length} serverless function(s): ${err instanceof Error ? err.message : String(err)}`,
+          );
         }
 
         const lastId: string | undefined =

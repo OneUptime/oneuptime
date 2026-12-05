@@ -328,6 +328,49 @@ export default class LlmProvider extends BaseModel {
   })
   public modelName?: string = undefined;
 
+  /*
+   * A smaller model of the same provider for OneUptime AI's short, bounded
+   * calls (#12383): what asks for it sets AILogRequest.useFastModel - the
+   * confidence classification and the grade after an investigation, a
+   * postmortem template pick, an Ask AI title, Data Security's group
+   * names, owner proposals and field suggestions. Everything else - the
+   * investigations, Ask AI's answers, drafts, code - keeps the Model Name,
+   * and so do those calls while this is empty. Read and written by whoever
+   * reads and writes the Model Name.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.CreateProjectLlm,
+    ],
+    read: PROVIDER_READERS,
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.EditProjectLlm,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Fast Model Name",
+    description:
+      "A smaller, cheaper model of the same provider for short calls, such as classifying an investigation or titling a conversation (e.g., gpt-5.1-mini, claude-haiku-5-5). Optional: left empty, those calls use the Model Name.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public fastModelName?: string = undefined;
+
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -506,8 +549,7 @@ export default class LlmProvider extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -617,6 +659,31 @@ export default class LlmProvider extends BaseModel {
     default: 0,
   })
   public costPerMillionTokensInUSDCents?: number = undefined;
+
+  /*
+   * What a call on the Fast Model Name costs per million tokens (#12611),
+   * set by the server like the price above: a vendor's small model usually
+   * costs a fraction of its large one. A global provider's call that ran on
+   * the fast model is charged this, and every other call, and a fast one
+   * while this is empty, the price above (getCostPerMillionTokensForCall).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: PROVIDER_READERS,
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Fast Model Cost Per Million Tokens (USD Cents)",
+    description:
+      "Cost per million tokens of calls on the Fast Model Name, in USD cents. Used for billing on global providers. Empty: the Cost Per Million Tokens.",
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public fastModelCostPerMillionTokensInUSDCents?: number = undefined;
 
   /*
    * How long OneUptime waits for the provider to answer one request

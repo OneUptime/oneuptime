@@ -34,6 +34,8 @@ export enum OnCallShiftChangeReason {
   ScheduleChanged = "ScheduleChanged",
   ScheduleDeleted = "ScheduleDeleted",
   MemberLeftProject = "MemberLeftProject",
+  // The holidays of a calendar a layer is off on changed (#12639).
+  HolidaysChanged = "HolidaysChanged",
 }
 
 export interface OnCallShiftChangeEvent {

@@ -228,8 +228,8 @@ export const AuditLogExportCopy: {
    * entries waiting to be sent start to be deleted - or, once that moment
    * has passed, that they are being deleted since then, as the failing
    * export's email says (AuditLogExportNotifications). "About": the audit
-   * log deletes a part of its entries only once every entry in it is past
-   * its date.
+   * log deletes an entry in a background merge at the first midnight after
+   * its date (#12222), not on the second.
    */
   entriesLostFrom: translationKey(
     "Entries waiting to be sent start to be deleted from about {{time}}.",

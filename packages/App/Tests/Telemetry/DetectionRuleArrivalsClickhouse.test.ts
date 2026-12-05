@@ -691,6 +691,15 @@ function installWorld(): void {
       return rules;
     }) as never);
 
+  // A turn's read of its due rules (#12382): the project's enabled scheduled rules, read as above.
+  jest
+    .spyOn(DetectionRuleEvaluator, "readDueRulesOfProject")
+    .mockImplementation((async (projectId: ObjectID) => {
+      return DetectionRuleService.findAllBy({
+        query: { projectId, isEnabled: true, isRealTime: false },
+      } as never);
+    }) as never);
+
   jest
     .spyOn(DetectionRuleService, "findOneById")
     .mockImplementation((async (args: { id: ObjectID }) => {

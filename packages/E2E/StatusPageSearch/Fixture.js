@@ -168,7 +168,17 @@ window.__statusPageSearchFixture = {
   refreshOffline: false,
   maintenanceIds: maintenanceEvents.map((event) => event._id),
 };
+/*
+ * The overview, as the app reads it: with GET (#12391), its zone and that it
+ * wants no timeline rows in the address (#12393). Answered as a server from
+ * before both would: with the rows and no day buckets, which the page still
+ * draws its 90 days from - the expensive rollup path this regression keeps.
+ * Anything else the page asks for, a POST included, is unexpected.
+ */
 API.post = async ({ url }) => {
+  throw new Error(`Unexpected fixture request: POST ${url}`);
+};
+API.get = async ({ url }) => {
   if (!url.toString().endsWith(`/overview/${pageId}`)) {
     throw new Error(`Unexpected fixture request: ${url}`);
   }

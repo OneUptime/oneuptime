@@ -79,7 +79,6 @@ export default class ServerlessFunctionInstance extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

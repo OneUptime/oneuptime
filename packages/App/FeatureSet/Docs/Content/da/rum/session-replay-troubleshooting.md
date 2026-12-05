@@ -192,7 +192,7 @@ Hver linje bærer en stabil `code`. Slå din op her.
 | code | hvad det betyder |
 | --- | --- |
 | `artifact-requested` | Den nyeste optagerpakke bliver indsat. `url` er den præcise. |
-| `artifact-load-failed` | Den blev ikke indlæst. I rækkefølge efter sandsynlighed: en `script-src` i CSP'en, der ikke tillader din OneUptime-oprindelse, en SRI-uoverensstemmelse (en proxy, der omskriver pakken) eller en 404, fordi dette deployment ikke byggede optageren. |
+| `artifact-load-failed` | Den blev ikke indlæst. I rækkefølge efter sandsynlighed: en `script-src` i CSP'en, der ikke tillader din OneUptime-oprindelse, en SRI-uoverensstemmelse (en proxy, der omskriver pakken) eller en 404, fordi dette deployment ikke byggede optageren. Lige efter en opgradering af OneUptime kan det også være den forrige version af optageren, angivet af en politik, som browseren har gemt: loaderen henter så politikken én gang til og indlæser den version, den angiver, så der følger endnu en `artifact-requested`. |
 | `artifact-url-invalid` | Politikken nævnte ikke præcis `latest` med små bogstaver, så der blev ikke bygget nogen URL. Et manipuleret eller proxy-ændret konfigurationssvar. |
 | `artifact-api-missing` | Pakken blev indlæst, men publicerede ikke `window.OneUptimeReplay` — et andet script på siden overskrev den. |
 | `bootstrap` | Optagerens artefakt starter op. |
@@ -272,7 +272,7 @@ Det, indtagelsesendpointet svarer på en chunks `POST`, som du ville se det på 
 | `401` | Indtagelsesnøglen er forkert, tilbagekaldt, udløbet eller fra et andet projekt. |
 | `403` | Sidens oprindelse er ikke på indtagelsesnøglens eller applikationens liste over tilladte oprindelser. Endeligt — optageren prøver ikke igen. En 403, hvis body er en HTML-side eller er tom, kom ikke fra OneUptime: en webapplikationsfirewall afviste forespørgslen — se [En firewall foran OneUptime afviser chunks](#en-firewall-foran-oneuptime-afviser-chunks). |
 | `413` | Bodyen var over grænsen pr. forespørgsel. Optageren deler chunks et godt stykke under den, så det er en proxy, der har pakket en komprimeret body ud igen. Den chunk smides væk; sessionen fortsætter. |
-| `422` | `snapshot-too-large`: en frame angav en payload over grænsen — et udeleligt snapshot af en hel side, der ikke kan være der. Pr. chunk, ikke endeligt: sessionen overlever med en troværdighedsmeddelelse om, at det snapshot mangler, og afspilningen fortsætter ved det næste. Gør DOM'et lettere, eller forvent et hul ved den sideindlæsning. |
+| `422` | `snapshot-too-large`: en frame angav en payload over grænsen — et udeleligt snapshot af en hel side, der ikke kan være der. Pr. chunk, ikke endeligt: sessionen overlever med en troværdighedsmeddelelse om, at det snapshot mangler, og afspilningen fortsætter ved det næste. Gør DOM'et lettere, eller forvent et hul ved den sideindlæsning. `chunk-offset-out-of-bounds`, også pr. chunk: chunken siger, at den starter eller slutter mere end 3 dage og 4 timer efter, at dens session begyndte, længere end nogen session varer — som regel et enhedsur, der sprang, mens siden var åben. Havde den samme anmodning andre chunks med, besvares den i stedet med `202`: de gemmes, og denne vises på siden **Sundhed** som en bortkastet chunk med årsagen `chunk-offset-out-of-bounds`. |
 | `429` | Hastighedsbegrænset. `Retry-After` siger hvor længe; uploads holder pause og genoptages af sig selv. |
 | `503` | Chunk-lageret kunne ikke nås. Optageren prøver igen. |
 

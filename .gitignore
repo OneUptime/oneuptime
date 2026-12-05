@@ -16,15 +16,27 @@ node_modules
 **/public/assets/monaco/
 
 # Tailwind, copied from Common/Server/Static/Vendor at build time, and the
-# reading direction config (Common/UI/Styles/TailwindReadingDirection.js)
+# reading direction config (Common/UI/Styles/TailwindReadingDirection.js),
+# each with the brotli and gzip a production build writes beside it
+# (Common/UI/esbuild-precompress.js)
 **/public/assets/js/tailwind-3.4.5.js
+**/public/assets/js/tailwind-3.4.5.js.br
+**/public/assets/js/tailwind-3.4.5.js.gz
 **/public/assets/js/tailwind-reading-direction.js
+**/public/assets/js/tailwind-reading-direction.js.br
+**/public/assets/js/tailwind-reading-direction.js.gz
 
 # mermaid for the docs and the blog, built by Common/Scripts/build-mermaid-browser.js
 packages/Common/build/mermaid-browser*/
 
 # What npm publishes as @oneuptime/common, built by Common/Scripts/NpmPackage/BuildNpmPackage.js
 packages/Common/build/npm/
+
+# The OpenAPI spec the App image builds (Common/Server/Utils/OpenAPISpecPrebuild.ts)
+packages/Common/build/openapi-spec/
+
+# The schema migrations' names the App and ingress images write (Common/Server/Infrastructure/Postgres/SchemaMigrationNamesPrebuild.ts)
+packages/Common/build/schema-migrations/
 
 .idea
 # testing
@@ -247,6 +259,7 @@ eval-corpus.json
 eval-replays.json
 ai-benchmark-results.json
 ai-data-security-eval-results.json
+ai-fast-model-eval-results.json
 ask-ai-eval-results.json
 code-agent-benchmark-results.json
 

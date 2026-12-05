@@ -1,229 +1,68 @@
-import ObjectID from "Common/Types/ObjectID";
 import RunCron from "App/FeatureSet/Workers/Utils/Cron";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import SubscriptionStatus, {
-  SubscriptionStatusUtil,
-} from "Common/Types/Billing/SubscriptionStatus";
-import Sleep from "Common/Types/Sleep";
-import { EVERY_DAY, EVERY_MINUTE } from "Common/Utils/CronTime";
+import { EVERY_FIVE_MINUTE, EVERY_HOUR } from "Common/Utils/CronTime";
 import {
   IsBillingEnabled,
   IsDevelopment,
 } from "Common/Server/EnvironmentConfig";
-import BillingService, { Invoice } from "Common/Server/Services/BillingService";
-import ProjectService from "Common/Server/Services/ProjectService";
-import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
-import Project from "Common/Models/DatabaseModels/Project";
-import { InvoiceStatus } from "Common/Models/DatabaseModels/BillingInvoice";
+import { getStripeBillingProvider } from "../Index";
+import type StripeBillingProvider from "../StripeBillingProvider";
+import SubscriptionStatusReconciliation, {
+  SUBSCRIPTION_STATUS_JOB_NAME,
+  SUBSCRIPTION_STATUS_JOB_TIMEOUT_MS,
+  SubscriptionStatusPassRunSummary,
+  ValkeySubscriptionStatusPassStore,
+} from "../SubscriptionStatusReconciliation";
 
-const PROJECT_BATCH_SIZE: number = 500;
-const DEFAULT_PROJECT_CONCURRENCY: number = 5;
-const DEFAULT_STRIPE_PACING_MS: number = 100;
-
-function getProjectConcurrency(): number {
-  const configured: string | undefined =
-    process.env["BILLING_SUBSCRIPTION_CHECK_CONCURRENCY"];
-
-  if (configured !== undefined && configured.trim() !== "") {
-    const parsed: number = Number.parseInt(configured, 10);
-
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return parsed;
-    }
-  }
-
-  if (process.env["NODE_ENV"] === "test") {
-    return 1;
-  }
-
-  return DEFAULT_PROJECT_CONCURRENCY;
-}
-
-function getStripePacingIntervalMs(): number {
-  const configured: string | undefined =
-    process.env["BILLING_STRIPE_MIN_INTERVAL_MS"];
-
-  if (configured !== undefined && configured.trim() !== "") {
-    const parsed: number = Number.parseInt(configured, 10);
-
-    if (Number.isFinite(parsed) && parsed >= 0) {
-      return parsed;
-    }
-  }
-
-  if (process.env["NODE_ENV"] === "test") {
-    return 0;
-  }
-
-  return DEFAULT_STRIPE_PACING_MS;
-}
-
+/*
+ * Reconciles every project's subscription statuses with Stripe: a daily pass
+ * over every subscription of the account, a hundred to a page, which this
+ * job's hourly runs carry on until it is done. Stripe's webhook brings the
+ * changes as they happen (SubscriptionStatusSync); the pass writes what it
+ * missed, and nothing else (SubscriptionStatusReconciliation says how).
+ *
+ * RunCron runs one at a time (CronLock), and the run's deadline passes at
+ * its time limit or when that lock is lost: the pass stops before its next
+ * page, and the next run carries on from it.
+ */
 RunCron(
-  "PaymentProvider:CheckSubscriptionStatus",
-  { schedule: IsDevelopment ? EVERY_MINUTE : EVERY_DAY, runOnStartup: false },
-  async (deadline: JobDeadline = JobDeadline.none()) => {
+  SUBSCRIPTION_STATUS_JOB_NAME,
+  {
+    schedule: IsDevelopment ? EVERY_FIVE_MINUTE : EVERY_HOUR,
+    runOnStartup: false,
+    timeoutInMS: SUBSCRIPTION_STATUS_JOB_TIMEOUT_MS,
+  },
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     if (!IsBillingEnabled) {
       return;
     }
 
-    const concurrency: number = getProjectConcurrency();
-    const pacingMs: number = getStripePacingIntervalMs();
-    let afterId: string | null = null;
+    const provider: StripeBillingProvider | null = getStripeBillingProvider();
 
-    while (!deadline.hasPassed()) {
-      const projects: Array<Project> = await ProjectService.findAllBy({
-        query: afterId
-          ? { _id: QueryHelper.greaterThan(new ObjectID(afterId)) }
-          : {},
-        select: {
-          _id: true,
-          paymentProviderSubscriptionId: true,
-          paymentProviderMeteredSubscriptionId: true,
-          paymentProviderCustomerId: true,
-        },
-        sort: {
-          _id: SortOrder.Ascending,
-        },
-        limit: PROJECT_BATCH_SIZE,
-        skip: 0,
-        props: {
-          isRoot: true,
-          ignoreHooks: true,
-        },
-      });
+    if (!provider) {
+      return;
+    }
 
-      if (projects.length === 0) {
-        break;
-      }
+    try {
+      const summary: SubscriptionStatusPassRunSummary =
+        await SubscriptionStatusReconciliation.run({
+          source: provider,
+          store: ValkeySubscriptionStatusPassStore,
+          mustStop: (): boolean => {
+            return deadline.hasPassed();
+          },
+          startPassWhenDone: IsDevelopment,
+        });
 
-      const batchState: { nextIndex: number } = { nextIndex: 0 };
-
-      const runWorker: () => Promise<void> = async (): Promise<void> => {
-        while (batchState.nextIndex < projects.length) {
-          if (deadline.hasPassed()) {
-            return;
-          }
-
-          const project: Project = projects[batchState.nextIndex++]!;
-
-          try {
-            let cachedHasUnpaidInvoices: boolean | null = null;
-
-            const hasUnpaidInvoices: () => Promise<boolean> =
-              async (): Promise<boolean> => {
-                if (cachedHasUnpaidInvoices !== null) {
-                  return cachedHasUnpaidInvoices;
-                }
-                if (!project.paymentProviderCustomerId) {
-                  cachedHasUnpaidInvoices = false;
-                  return cachedHasUnpaidInvoices;
-                }
-                const invoices: Array<Invoice> =
-                  await BillingService.getInvoices(
-                    project.paymentProviderCustomerId,
-                  );
-                cachedHasUnpaidInvoices = invoices.some((invoice: Invoice) => {
-                  return (
-                    invoice.status === InvoiceStatus.Open ||
-                    invoice.status === InvoiceStatus.Uncollectible
-                  );
-                });
-                return cachedHasUnpaidInvoices;
-              };
-
-            if (project.paymentProviderSubscriptionId) {
-              let subscriptionState: SubscriptionStatus =
-                await BillingService.getSubscriptionStatus(
-                  project.paymentProviderSubscriptionId as string,
-                );
-
-              /*
-               * If Stripe reports an inactive state but no Open/Uncollectible
-               * invoices exist, treat as Active to avoid false unpaid banners.
-               */
-              if (
-                SubscriptionStatusUtil.isSubscriptionInactive(
-                  subscriptionState,
-                ) &&
-                !(await hasUnpaidInvoices())
-              ) {
-                subscriptionState = SubscriptionStatus.Active;
-              }
-
-              await ProjectService.updateOneById({
-                id: project.id!,
-                data: {
-                  paymentProviderSubscriptionStatus: subscriptionState,
-                },
-                props: {
-                  isRoot: true,
-                  ignoreHooks: true,
-                },
-              });
-
-              if (pacingMs > 0) {
-                await Sleep.sleep(pacingMs);
-              }
-            }
-
-            if (deadline.hasPassed()) {
-              return;
-            }
-
-            if (project.paymentProviderMeteredSubscriptionId) {
-              let subscriptionState: SubscriptionStatus =
-                await BillingService.getSubscriptionStatus(
-                  project.paymentProviderMeteredSubscriptionId as string,
-                );
-
-              if (
-                SubscriptionStatusUtil.isSubscriptionInactive(
-                  subscriptionState,
-                ) &&
-                !(await hasUnpaidInvoices())
-              ) {
-                subscriptionState = SubscriptionStatus.Active;
-              }
-
-              await ProjectService.updateOneById({
-                id: project.id!,
-                data: {
-                  paymentProviderMeteredSubscriptionStatus: subscriptionState,
-                },
-                props: {
-                  isRoot: true,
-                  ignoreHooks: true,
-                },
-              });
-
-              if (pacingMs > 0) {
-                await Sleep.sleep(pacingMs);
-              }
-            }
-          } catch (err) {
-            logger.error(err);
-          }
-        }
-      };
-
-      const workerCount: number = Math.min(concurrency, projects.length);
-      await Promise.all(
-        Array.from({ length: workerCount }, (): Promise<void> => {
-          return runWorker();
-        }),
+      logger.debug(
+        `${SUBSCRIPTION_STATUS_JOB_NAME}: ${summary.outcome}, ${summary.subscriptionsRead} subscription(s) read, ${summary.statusesWritten} status(es) written, ${summary.failed} failed.`,
       );
-
-      const lastId: string | undefined =
-        projects[projects.length - 1]?.id?.toString() ||
-        projects[projects.length - 1]?._id?.toString();
-
-      if (projects.length < PROJECT_BATCH_SIZE || !lastId) {
-        break;
-      }
-
-      afterId = lastId;
+    } catch (err) {
+      logger.error(
+        `${SUBSCRIPTION_STATUS_JOB_NAME}: the run failed; the next run carries the pass on from its last page.`,
+      );
+      logger.error(err);
     }
   },
 );

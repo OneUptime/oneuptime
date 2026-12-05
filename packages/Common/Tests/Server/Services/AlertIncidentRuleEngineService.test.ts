@@ -10,10 +10,13 @@ import Service from "../../../Models/DatabaseModels/Service";
 import { AlertFeedEventType } from "../../../Models/DatabaseModels/AlertFeed";
 import AlertFeedService from "../../../Server/Services/AlertFeedService";
 import AlertIncidentRuleEngineService, {
+  ALERT_INCIDENT_RULE_CHECK_LEASE_IN_MINUTES,
   ALERT_INCIDENT_RULE_CHECKS_PER_RUN,
   AlertIncidentRuleOutcome,
   AlertIncidentRuleResult,
+  doesAlertIncidentRuleOutcomeEndCheck,
   getAlertIncidentRuleAlertSelect,
+  getAlertIncidentRuleCheckLeaseEndsAt,
   getAlertIncidentRuleDeclaredSentence,
   getAlertIncidentRuleResourceColumns,
 } from "../../../Server/Services/AlertIncidentRuleEngineService";
@@ -27,6 +30,7 @@ import IncidentSeverityService from "../../../Server/Services/IncidentSeveritySe
 import MonitorService from "../../../Server/Services/MonitorService";
 import logger from "../../../Server/Utils/Logger";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
+import OneUptimeDate from "../../../Types/Date";
 import FilterCondition from "../../../Types/Filter/FilterCondition";
 import {
   INCIDENT_ALERT_IDS_TO_LINK_KEY,
@@ -692,6 +696,85 @@ describe("a new alert and the project's alert incident rules", () => {
   });
 });
 
+/*
+ * What the create chain has the engine wait for before matching: the
+ * owners the alert's creator and caller add. The incident takes them
+ * (#12324). The rules now run right after the alert's pages, no longer
+ * after its channels.
+ */
+describe("what runs before a new alert's rules are matched", () => {
+  // A few turns of the event loop.
+  async function turns(): Promise<void> {
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 20);
+    });
+  }
+
+  test("REGRESSION (#12324): in a project with a rule, the alert is read and its incident declared only once it is done", async () => {
+    const stubs: Stubs = stubAll({ rules: [newRule({})] });
+
+    let finish: () => void = () => {};
+    let runs: number = 0;
+    const beforeMatching: () => Promise<void> = (): Promise<void> => {
+      runs++;
+      return new Promise<void>((resolve: () => void) => {
+        finish = resolve;
+      });
+    };
+
+    const applying: Promise<AlertIncidentRuleResult> =
+      AlertIncidentRuleEngineService.applyRulesToAlert(newAlert(), {
+        beforeMatching: beforeMatching,
+      });
+    await turns();
+
+    expect(runs).toBe(1);
+    expect(stubs.readAlert).not.toHaveBeenCalled();
+    expect(stubs.createIncident).not.toHaveBeenCalled();
+
+    finish();
+
+    expect((await applying).outcome).toBe(AlertIncidentRuleOutcome.Declared);
+    expect(stubs.readAlert).toHaveBeenCalledTimes(1);
+    expect(stubs.createIncident).toHaveBeenCalledTimes(1);
+  });
+
+  test("a project without an enabled rule never runs it", async () => {
+    const stubs: Stubs = stubAll({ rules: [] });
+    let runs: number = 0;
+    const beforeMatching: () => Promise<void> = async (): Promise<void> => {
+      runs++;
+    };
+
+    const result: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.applyRulesToAlert(newAlert(), {
+        beforeMatching: beforeMatching,
+      });
+
+    expect(result.outcome).toBe(AlertIncidentRuleOutcome.NoRuleMatched);
+    expect(runs).toBe(0);
+    expect(stubs.readAlert).not.toHaveBeenCalled();
+  });
+
+  test("one that fails is logged, and the rules are matched anyway", async () => {
+    const stubs: Stubs = stubAll({ rules: [newRule({})] });
+
+    const result: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.applyRulesToAlert(newAlert(), {
+        beforeMatching: async (): Promise<void> => {
+          throw new Error("the hold is gone");
+        },
+      });
+
+    expect(result.outcome).toBe(AlertIncidentRuleOutcome.Declared);
+    expect(stubs.createIncident).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("the hold is gone"),
+      expect.anything(),
+    );
+  });
+});
+
 describe("the incident an alert incident rule declares", () => {
   test("is what Declare Incident on the alert's page fills in, created as OneUptime with the alert to link", async () => {
     const rule: AlertIncidentRule = newRule({
@@ -1043,10 +1126,149 @@ describe("a rule that waits for the alert to stay unresolved", () => {
   });
 });
 
+/*
+ * A rule that declares right away declares from the alert's create chain.
+ * A failure there used to be logged and nothing more: the alert never
+ * became an incident. It is handed to the worker instead - the alert's
+ * check is scheduled a lease from now - which matches the alert again then
+ * and declares, as for a rule that waited.
+ */
+describe("a declaration the alert's create could not make", () => {
+  const NOW: Date = new Date();
+
+  const RETRY: RepositoryUpdate = {
+    set: {
+      nextIncidentRuleCheckAt: new Date(
+        NOW.getTime() + ALERT_INCIDENT_RULE_CHECK_LEASE_IN_MINUTES * MINUTE,
+      ),
+    },
+    where: [['"_id" = :id', { id: ALERT_ID.toString() }]],
+  };
+
+  beforeEach(() => {
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
+  });
+
+  test("REGRESSION: is tried again by the worker a lease from now, not only logged", async () => {
+    const stubs: Stubs = stubAll({ rules: [newRule({})] });
+    stubs.createIncident.mockRejectedValue(
+      new Error("database went away") as never,
+    );
+
+    const result: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.applyRulesToAlert(newAlert());
+
+    expect(result.outcome).toBe(AlertIncidentRuleOutcome.Failed);
+    expect(stubs.updates).toEqual([RETRY]);
+  });
+
+  test("rules that could not be read are tried again the same way", async () => {
+    const stubs: Stubs = stubAll({ rules: [newRule({})] });
+    stubs.findRules.mockRejectedValue(new Error("pool exhausted") as never);
+
+    const result: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.applyRulesToAlert(newAlert());
+
+    expect(result.outcome).toBe(AlertIncidentRuleOutcome.Failed);
+    expect(stubs.updates).toEqual([RETRY]);
+  });
+
+  test("a project with no incident severity yet is tried again, so its incident is declared once it has one", async () => {
+    const stubs: Stubs = stubAll({ rules: [newRule({})] });
+    stubs.readIncidentSeverities.mockResolvedValue([] as never);
+
+    await AlertIncidentRuleEngineService.applyRulesToAlert(newAlert());
+
+    expect(stubs.updates).toEqual([RETRY]);
+  });
+
+  test("a declaration that went through schedules nothing", async () => {
+    const stubs: Stubs = stubAll({ rules: [newRule({})] });
+
+    const result: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.applyRulesToAlert(newAlert());
+
+    expect(result.outcome).toBe(AlertIncidentRuleOutcome.Declared);
+    expect(stubs.updates).toEqual([]);
+  });
+
+  test("an alert no rule matches schedules nothing", async () => {
+    const stubs: Stubs = stubAll({
+      rules: [newRule({ alertSeverities: [ALERT_WARNING] })],
+    });
+
+    const result: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.applyRulesToAlert(newAlert());
+
+    expect(result.outcome).toBe(AlertIncidentRuleOutcome.NoRuleMatched);
+    expect(stubs.updates).toEqual([]);
+  });
+
+  test("an alert gone by the time it is read is not tried again", async () => {
+    const stubs: Stubs = stubAll({ rules: [newRule({})], alert: null });
+
+    const result: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.applyRulesToAlert(newAlert());
+
+    expect(result.outcome).toBe(AlertIncidentRuleOutcome.NotFound);
+    expect(stubs.updates).toEqual([]);
+  });
+
+  test("a retry that cannot be scheduled is logged, and never thrown into the alert's create chain", async () => {
+    const stubs: Stubs = stubAll({ rules: [newRule({})] });
+    stubs.createIncident.mockRejectedValue(
+      new Error("database went away") as never,
+    );
+    jest.spyOn(AlertService, "getRepository").mockImplementation((() => {
+      throw new Error("too many clients");
+    }) as never);
+
+    const result: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.applyRulesToAlert(newAlert());
+
+    expect(result.outcome).toBe(AlertIncidentRuleOutcome.Failed);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("could not be scheduled to run again"),
+      expect.anything(),
+    );
+  });
+});
+
 describe("checking an alert whose wait is up", () => {
   const NOW: Date = new Date();
 
-  test("claims the check only while it is still due, in one statement", async () => {
+  // The lease a check claimed at NOW takes.
+  const LEASE_ENDS_AT: Date = new Date(
+    NOW.getTime() + ALERT_INCIDENT_RULE_CHECK_LEASE_IN_MINUTES * MINUTE,
+  );
+
+  // The claim: the check leased, but only while it is still due.
+  const CLAIM: RepositoryUpdate = {
+    set: { nextIncidentRuleCheckAt: LEASE_ENDS_AT },
+    where: [
+      ['"_id" = :id', { id: ALERT_ID.toString() }],
+      ['"nextIncidentRuleCheckAt" <= :now', { now: NOW }],
+    ],
+  };
+
+  // The end of a check that settled: cleared, while it is still that lease.
+  const END: RepositoryUpdate = {
+    set: { nextIncidentRuleCheckAt: null },
+    where: [
+      ['"_id" = :id', { id: ALERT_ID.toString() }],
+      [
+        '"nextIncidentRuleCheckAt" <= :leaseEndsAt',
+        { leaseEndsAt: LEASE_ENDS_AT },
+      ],
+    ],
+  };
+
+  beforeEach(() => {
+    // The clock reads NOW as the check is claimed.
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
+  });
+
+  test("claims the check only while it is still due, in one statement: it leases it, a few minutes on, rather than clearing it", async () => {
     const stubs: Stubs = stubAll({
       rules: [newRule({ declareAfterInMinutes: 15 })],
       alert: newAlert({ createdAt: new Date(NOW.getTime() - 16 * MINUTE) }),
@@ -1057,13 +1279,214 @@ describe("checking an alert whose wait is up", () => {
       now: NOW,
     });
 
-    expect(stubs.updates[0]).toEqual({
-      set: { nextIncidentRuleCheckAt: null },
-      where: [
-        ['"_id" = :id', { id: ALERT_ID.toString() }],
-        ['"nextIncidentRuleCheckAt" <= :now', { now: NOW }],
-      ],
+    expect(stubs.updates[0]).toEqual(CLAIM);
+    expect(ALERT_INCIDENT_RULE_CHECK_LEASE_IN_MINUTES).toBe(5);
+    expect(getAlertIncidentRuleCheckLeaseEndsAt(NOW)).toEqual(LEASE_ENDS_AT);
+  });
+
+  test("the lease runs from the moment the check is claimed, not from the start of the run", async () => {
+    const claimedAt: Date = new Date(NOW.getTime() + 3 * MINUTE);
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(claimedAt);
+
+    const stubs: Stubs = stubAll({
+      rules: [newRule({ declareAfterInMinutes: 15 })],
+      alert: newAlert({ createdAt: new Date(NOW.getTime() - 16 * MINUTE) }),
     });
+
+    await AlertIncidentRuleEngineService.checkAlertWhenWaitIsUp({
+      alertId: ALERT_ID,
+      now: NOW,
+    });
+
+    expect(stubs.updates[0]!.set).toEqual({
+      nextIncidentRuleCheckAt: new Date(
+        claimedAt.getTime() +
+          ALERT_INCIDENT_RULE_CHECK_LEASE_IN_MINUTES * MINUTE,
+      ),
+    });
+  });
+
+  test("REGRESSION: a declaration that fails keeps the lease, so the check is run again once it runs out", async () => {
+    const stubs: Stubs = stubAll({
+      rules: [newRule({ declareAfterInMinutes: 15 })],
+      alert: newAlert({ createdAt: new Date(NOW.getTime() - 16 * MINUTE) }),
+    });
+    stubs.createIncident.mockRejectedValue(
+      new Error("database went away") as never,
+    );
+
+    const result: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.checkAlertWhenWaitIsUp({
+        alertId: ALERT_ID,
+        now: NOW,
+      });
+
+    expect(result.outcome).toBe(AlertIncidentRuleOutcome.Failed);
+    // The claim, and nothing after it: the check is due again at LEASE_ENDS_AT.
+    expect(stubs.updates).toEqual([CLAIM]);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("database went away"),
+      expect.anything(),
+    );
+
+    // Once the lease has run out, the next run claims it again and declares.
+    const later: Date = new Date(LEASE_ENDS_AT.getTime() + MINUTE);
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(later);
+    stubs.createIncident.mockImplementation((async (createBy: {
+      data: Incident;
+    }): Promise<Incident> => {
+      createBy.data.id = INCIDENT_ID;
+      return createBy.data;
+    }) as never);
+
+    const retried: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.checkAlertWhenWaitIsUp({
+        alertId: ALERT_ID,
+        now: later,
+      });
+
+    expect(retried.outcome).toBe(AlertIncidentRuleOutcome.Declared);
+    expect(stubs.createIncident).toHaveBeenCalledTimes(2);
+    expect(stubs.updates[1]!.where[1]).toEqual([
+      '"nextIncidentRuleCheckAt" <= :now',
+      { now: later },
+    ]);
+  });
+
+  test("a check that throws before it decides keeps the lease too", async () => {
+    const stubs: Stubs = stubAll({ rules: [newRule({})] });
+    stubs.isResolved.mockRejectedValue(new Error("statement timeout") as never);
+
+    const result: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.checkAlertWhenWaitIsUp({
+        alertId: ALERT_ID,
+        now: NOW,
+      });
+
+    expect(result.outcome).toBe(AlertIncidentRuleOutcome.Failed);
+    expect(stubs.updates).toEqual([CLAIM]);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("checked again once its lease runs out"),
+      expect.anything(),
+    );
+  });
+
+  test("a claim that cannot be written leaves the check as it was, due for the next run", async () => {
+    const stubs: Stubs = stubAll({ rules: [newRule({})] });
+    jest.spyOn(AlertService, "getRepository").mockImplementation((() => {
+      throw new Error("too many clients");
+    }) as never);
+
+    const result: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.checkAlertWhenWaitIsUp({
+        alertId: ALERT_ID,
+        now: NOW,
+      });
+
+    expect(result.outcome).toBe(AlertIncidentRuleOutcome.Failed);
+    expect(stubs.readAlert).not.toHaveBeenCalled();
+    expect(stubs.createIncident).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    {
+      outcome: AlertIncidentRuleOutcome.Declared,
+      arrange: (): void => {},
+    },
+    {
+      outcome: AlertIncidentRuleOutcome.Resolved,
+      arrange: (stubs: Stubs): void => {
+        stubs.isResolved.mockResolvedValue(true as never);
+      },
+    },
+    {
+      outcome: AlertIncidentRuleOutcome.AlreadyLinked,
+      arrange: (stubs: Stubs): void => {
+        stubs.countLinks.mockResolvedValue(new PositiveNumber(1) as never);
+      },
+    },
+    {
+      outcome: AlertIncidentRuleOutcome.NoRuleMatched,
+      arrange: (stubs: Stubs): void => {
+        stubs.findRules.mockResolvedValue([] as never);
+      },
+    },
+    {
+      outcome: AlertIncidentRuleOutcome.NotFound,
+      arrange: (stubs: Stubs): void => {
+        stubs.readAlert.mockResolvedValue(null as never);
+      },
+    },
+  ])(
+    "a check that settled ($outcome) ends its lease, and only its lease",
+    async (data: {
+      outcome: AlertIncidentRuleOutcome;
+      arrange: (stubs: Stubs) => void;
+    }) => {
+      const stubs: Stubs = stubAll({
+        rules: [newRule({ declareAfterInMinutes: 15 })],
+        alert: newAlert({ createdAt: new Date(NOW.getTime() - 16 * MINUTE) }),
+      });
+      data.arrange(stubs);
+
+      const result: AlertIncidentRuleResult =
+        await AlertIncidentRuleEngineService.checkAlertWhenWaitIsUp({
+          alertId: ALERT_ID,
+          now: NOW,
+        });
+
+      expect(result.outcome).toBe(data.outcome);
+      expect(doesAlertIncidentRuleOutcomeEndCheck(data.outcome)).toBe(true);
+      expect(stubs.updates).toEqual([CLAIM, END]);
+    },
+  );
+
+  test("a check that failed, or that waits longer, does not end it", () => {
+    expect(
+      doesAlertIncidentRuleOutcomeEndCheck(AlertIncidentRuleOutcome.Failed),
+    ).toBe(false);
+    expect(
+      doesAlertIncidentRuleOutcomeEndCheck(AlertIncidentRuleOutcome.Waiting),
+    ).toBe(false);
+    expect(
+      doesAlertIncidentRuleOutcomeEndCheck(AlertIncidentRuleOutcome.NotDue),
+    ).toBe(false);
+  });
+
+  test("a check that settled but could not be ended is logged: it settles the same way once its lease runs out", async () => {
+    const stubs: Stubs = stubAll({
+      rules: [newRule({ declareAfterInMinutes: 15 })],
+      alert: newAlert({ createdAt: new Date(NOW.getTime() - 16 * MINUTE) }),
+      links: 1,
+    });
+
+    // The claim goes through; the end does not.
+    const realRepository: unknown = (
+      AlertService.getRepository as unknown as jest.Mock
+    ).getMockImplementation();
+    let writes: number = 0;
+    jest.spyOn(AlertService, "getRepository").mockImplementation((() => {
+      writes++;
+
+      if (writes > 1) {
+        throw new Error("connection reset");
+      }
+
+      return (realRepository as () => unknown)();
+    }) as never);
+
+    const result: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.checkAlertWhenWaitIsUp({
+        alertId: ALERT_ID,
+        now: NOW,
+      });
+
+    expect(result.outcome).toBe(AlertIncidentRuleOutcome.AlreadyLinked);
+    expect(stubs.updates).toEqual([CLAIM]);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("could not be ended"),
+      expect.anything(),
+    );
   });
 
   test("a check another run claimed, or that is no longer due, does nothing", async () => {
@@ -1115,8 +1538,8 @@ describe("checking an alert whose wait is up", () => {
     expect(declaredWith(stubs).incident.incidentSeverityId?.toString()).toBe(
       SEV2,
     );
-    // The claim, and nothing scheduled again.
-    expect(stubs.updates).toHaveLength(1);
+    // The claim, then its end once declared: nothing scheduled again.
+    expect(stubs.updates).toEqual([CLAIM, END]);
   });
 
   test("is matched again as the alert is now: a rule that waits longer schedules the next check", async () => {
@@ -1145,6 +1568,8 @@ describe("checking an alert whose wait is up", () => {
     expect(result.checkAt).toEqual(checkAt);
     expect(stubs.createIncident).not.toHaveBeenCalled();
     expect(stubs.updates[1]!.set).toEqual({ nextIncidentRuleCheckAt: checkAt });
+    // Moved to when the longer wait is up: never ended after it.
+    expect(stubs.updates).toHaveLength(2);
   });
 
   test("an alert no rule matches any more stays an alert", async () => {
@@ -1177,7 +1602,7 @@ describe("checking an alert whose wait is up", () => {
     expect(stubs.createIncident).not.toHaveBeenCalled();
   });
 
-  test("an alert deleted since is skipped", async () => {
+  test("an alert deleted since is skipped, and its check ended: there is nothing left to check", async () => {
     const stubs: Stubs = stubAll({ rules: [newRule({})], alert: null });
 
     const result: AlertIncidentRuleResult =
@@ -1186,11 +1611,12 @@ describe("checking an alert whose wait is up", () => {
         now: NOW,
       });
 
-    expect(result.outcome).toBe(AlertIncidentRuleOutcome.Failed);
+    expect(result.outcome).toBe(AlertIncidentRuleOutcome.NotFound);
     expect(stubs.createIncident).not.toHaveBeenCalled();
+    expect(stubs.updates).toEqual([CLAIM, END]);
   });
 
-  test("a failure is logged, never thrown", async () => {
+  test("a failure is logged, never thrown, and the lease is kept for the next try", async () => {
     const stubs: Stubs = stubAll({ rules: [newRule({})] });
     stubs.readAlert.mockRejectedValue(new Error("connection reset") as never);
 
@@ -1205,6 +1631,7 @@ describe("checking an alert whose wait is up", () => {
       expect.stringContaining("connection reset"),
       expect.anything(),
     );
+    expect(stubs.updates).toEqual([CLAIM]);
   });
 });
 

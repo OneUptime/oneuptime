@@ -34,9 +34,9 @@ import ObjectID from "../../../Types/ObjectID";
  *
  * Making a row claimable again does not wait for this: turning a monitor
  * back on (MonitorService) or a device's polling back on, its address or
- * its probe (NetworkDeviceService) makes it due at once. A project that is
- * served again - paid, unblocked - has its rows picked up the next time
- * they come due, within SET_ASIDE_FOR_MINUTES plus the spread.
+ * its probe (NetworkDeviceService) makes it due at once, and so does a
+ * project served again - paid, unblocked - for every row of its that a
+ * set-aside may have moved (ProjectsServedAgain, #12697).
  */
 export const SET_ASIDE_FOR_MINUTES: number = 15;
 export const SET_ASIDE_SPREAD_IN_MINUTES: number = 5;
@@ -300,8 +300,10 @@ export async function setAsideAfterClaim(data: {
  * claim left it (MonitorProbeService.makeDueNow).
  *
  * `where` narrows the rows by more than their ids, with the ids bound as $1
- * and now as $2. Returns the SQL; the caller runs it with
- * getMakeDueNowParameters.
+ * and now as $2. With `probeColumn`, the statement answers the probes the
+ * rows it matched are on, each once, as "probeId": so each is told of its
+ * work at once (ProbePendingWorkHints.markProbesPending, #12511). Returns
+ * the SQL; the caller runs it with getMakeDueNowParameters.
  */
 export function getMakeDueNowStatement(data: {
   table: string;
@@ -309,6 +311,7 @@ export function getMakeDueNowStatement(data: {
   // The column the ids are of: "_id", or a parent's id column.
   idColumn: string;
   where?: string | undefined;
+  probeColumn?: string | undefined;
 }): string {
   const assignments: string = data.dueColumns
     .map((column: string): string => {
@@ -316,12 +319,39 @@ export function getMakeDueNowStatement(data: {
     })
     .join(",\n          ");
 
-  return `
-        UPDATE "${data.table}"
+  const update: string = `UPDATE "${data.table}"
         SET ${assignments}
         WHERE "${data.idColumn}" = ANY($1::uuid[])
-          AND "deletedAt" IS NULL${data.where ? `\n          AND ${data.where}` : ""}
+          AND "deletedAt" IS NULL${data.where ? `\n          AND ${data.where}` : ""}`;
+
+  if (!data.probeColumn) {
+    return `
+        ${update}
       `;
+  }
+
+  return `
+        WITH "madeDue" AS (
+        ${update}
+        RETURNING "${data.probeColumn}"
+        )
+        SELECT DISTINCT "${data.probeColumn}"::text AS "probeId"
+        FROM "madeDue"
+        WHERE "${data.probeColumn}" IS NOT NULL
+      `;
+}
+
+// The probes a getMakeDueNowStatement with `probeColumn` answered.
+export function readMadeDueProbeIds(rows: unknown): Array<string> {
+  return (Array.isArray(rows) ? rows : [])
+    .map((row: unknown): string => {
+      const probeId: unknown = (row as { probeId?: unknown } | null)?.probeId;
+
+      return typeof probeId === "string" ? probeId : "";
+    })
+    .filter((probeId: string): boolean => {
+      return ObjectID.isValidUUID(probeId);
+    });
 }
 
 // The ids that are ids, as text, and now: what getMakeDueNowStatement binds.

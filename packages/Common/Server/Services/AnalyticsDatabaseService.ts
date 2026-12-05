@@ -19,6 +19,7 @@ import SpanUtil from "../Utils/Telemetry/SpanUtil";
 import TelemetryUsageIngestTracker, {
   TelemetryUsageRowSummary,
 } from "../Utils/TelemetryUsage/TelemetryUsageIngestTracker";
+import SecurityDataArrivals from "../Utils/SecurityEvent/SecurityDataArrivals";
 import { EventLoopBudget } from "../Utils/EventLoop";
 import {
   DatabaseTriggerType,
@@ -32,6 +33,10 @@ import ModelPermission, {
 } from "../Types/AnalyticsDatabase/ModelPermission";
 import Select from "../Types/AnalyticsDatabase/Select";
 import UpdateBy from "../Types/AnalyticsDatabase/UpdateBy";
+import RowDeletion, {
+  RowDeletionKind,
+  RowDeletionStatements,
+} from "../Utils/AnalyticsDatabase/RowDeletion";
 import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
 import StatementGenerator from "../Utils/AnalyticsDatabase/StatementGenerator";
 import {
@@ -41,6 +46,7 @@ import {
   TimeoutOverflowMode,
 } from "../Utils/AnalyticsDatabase/QuerySettingsHelper";
 import ClickhouseReadResult, {
+  ClickhouseReadLimits,
   ClickhouseRowsRead,
 } from "../Utils/AnalyticsDatabase/ClickhouseReadResult";
 import {
@@ -62,7 +68,21 @@ import Query from "../Types/AnalyticsDatabase/Query";
 import { OwnedThroughMetadata } from "../../Types/Database/AccessControl/OwnedThrough";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import StreamUtil from "../Utils/Stream";
-import JsonEachRowBody from "../Utils/AnalyticsDatabase/JsonEachRowBody";
+import JsonEachRowBody, {
+  JsonEachRowLines,
+} from "../Utils/AnalyticsDatabase/JsonEachRowBody";
+import JsonCompactEachRowBody, {
+  JSON_COMPACT_EACH_ROW_INSERT_SETTINGS,
+  JSON_COMPACT_EACH_ROW_WITH_NAMES,
+  JsonCompactEachRowLines,
+  isJsonCompactInsertEnabled,
+} from "../Utils/AnalyticsDatabase/JsonCompactEachRowBody";
+import {
+  InsertBodyCompression,
+  compressInsertBody,
+  getContentEncoding,
+  readInsertBodyCompression,
+} from "../Utils/AnalyticsDatabase/InsertBodyCompression";
 import BaseService from "./BaseService";
 import {
   ClickHouseSettings,
@@ -112,12 +132,37 @@ import PlanGates from "../Types/Database/Permissions/PlanGates";
 
 export type Results = ResultSet<"JSON">;
 
+// One window of a countPerWindow.
+export interface WindowCount {
+  // Where the window starts.
+  time: Date;
+  count: number;
+  /*
+   * Asked for with withVisibleUntil: the earliest retentionDate of the rows
+   * counted, from which a read of the same rows counts fewer.
+   */
+  visibleUntil?: Date | undefined;
+}
+
+// One window's count of the rows with one value (countPerWindowAndValue).
+export interface WindowValueCount extends WindowCount {
+  value: string;
+}
+
+// A count per window: its statement, and how one of its rows reads.
+interface CountPerWindowRead {
+  statement: Statement;
+  toWindowCount: (row: JSONObject) => WindowCount;
+}
+
 // How a read is sent (AnalyticsDatabaseService.toReadRequest).
 interface ClickhouseReadRequest {
   client: ClickhouseClient;
   query: string;
   queryParams: Record<string, unknown> | undefined;
   timeLimitInSeconds: number | undefined;
+  // The rows and bytes it may read, named when it is refused for its size.
+  readLimits: ClickhouseReadLimits;
   clickhouseSettings: ClickHouseSettings | undefined;
 }
 export type DbJSONResponse = ResponseJSON<{
@@ -209,6 +254,26 @@ export const MigrationExecuteOptions: ClickhouseExecuteOptions = {
     distributed_ddl_task_timeout: String(getDistributedDdlTaskTimeoutSeconds()),
   },
 };
+
+// How insertJsonRows and insertJsonEachRowLines send an insert.
+export interface InsertJsonRowsOptions {
+  /**
+   * Explicit deduplication token for this insert, which makes it
+   * synchronous (getInsertJsonRowsSettings, #11536) - unless the
+   * caller asks for an async insert, which is then sent without it.
+   * Callers must guarantee the token is stable across retries of the
+   * same logical insert and unique otherwise.
+   */
+  dedupToken?: string | undefined;
+  /** Extra per-insert ClickHouse settings, merged last. */
+  clickhouseSettings?: ClickHouseSettings | undefined;
+}
+
+// An insert's body, in pieces, and the format ClickHouse is to read it as.
+interface InsertBody {
+  format: string;
+  chunks: Array<Buffer>;
+}
 
 /*
  * The settings an insertJsonRows sends (#11536). A dedup token rides only a
@@ -391,24 +456,196 @@ export default class AnalyticsDatabaseService<
   @CaptureSpan()
   public async insertJsonRows(
     rows: Array<JSONObject>,
-    options?: {
-      /**
-       * Explicit deduplication token for this insert, which makes it
-       * synchronous (getInsertJsonRowsSettings, #11536) - unless the
-       * caller asks for an async insert, which is then sent without it.
-       * Callers must guarantee the token is stable across retries of the
-       * same logical insert and unique otherwise.
-       */
-      dedupToken?: string | undefined;
-      /** Extra per-insert ClickHouse settings, merged last. */
-      clickhouseSettings?: ClickHouseSettings | undefined;
-    },
+    options?: InsertJsonRowsOptions,
   ): Promise<void> {
     if (!rows || rows.length === 0) {
       return;
     }
 
-    const client: ClickhouseClient = this.getIngestClient();
+    /*
+     * The rows as JSONCompactEachRowWithNames: the columns named once, on
+     * the body's first line, and each row an array of its values. That is a
+     * quarter to a half fewer bytes to write, gzip and parse, and ClickHouse
+     * stores the same rows (#12225, JsonCompactEachRowBody). Rows that
+     * cannot go that way, and every insert while
+     * CLICKHOUSE_INSERT_JSON_COMPACT=false, go as JSONEachRow, as before:
+     * what client.insert({ table, values: rows, format: "JSONEachRow" })
+     * sends. Either way the body is written in pieces rather than as one
+     * string of every row, and a row that cannot be written throws before
+     * a request is made, as it did in the client's encoder.
+     */
+    await this.insertBody(
+      rows.length,
+      (): InsertBody => {
+        const compact: Array<Buffer> | null = isJsonCompactInsertEnabled()
+          ? JsonCompactEachRowBody.encode(rows, (column: string): boolean => {
+              return this.isNullSameAsLeftOut(column);
+            })
+          : null;
+
+        if (compact) {
+          return { format: JSON_COMPACT_EACH_ROW_WITH_NAMES, chunks: compact };
+        }
+
+        return { format: "JSONEachRow", chunks: JsonEachRowBody.encode(rows) };
+      },
+      options,
+    );
+
+    // Stored: the security pipeline's crons line their projects up (#12148).
+    SecurityDataArrivals.recordRows(this.model.tableName, rows);
+  }
+
+  /*
+   * Whether a row may write null in `column` where it has no value, in an
+   * insert that names its columns once (StatementGenerator
+   * .isNullSameAsLeftOut). Only the model's own columns count: a key the
+   * model does not declare could be a column the table has, with a DEFAULT.
+   */
+  private nullSameAsLeftOutColumns: Set<string> | null = null;
+
+  private isNullSameAsLeftOut(column: string): boolean {
+    if (!this.nullSameAsLeftOutColumns) {
+      const columns: Set<string> = new Set();
+
+      for (const tableColumn of this.model.tableColumns) {
+        if (StatementGenerator.isNullSameAsLeftOut(tableColumn)) {
+          columns.add(tableColumn.key);
+        }
+      }
+
+      this.nullSameAsLeftOutColumns = columns;
+    }
+
+    return this.nullSameAsLeftOutColumns.has(column);
+  }
+
+  // Every column of the model, in the model's order.
+  private modelColumnKeys: Array<string> | null = null;
+
+  /*
+   * The rows as a worker posts them to the telemetry-writer tier, with their
+   * columns named once (#12225). The names line lists every column of the
+   * model, in the model's order, whichever keys the rows write. So the
+   * batches of every worker on this release get the same line, and the
+   * writer inserts them together. Returns null when the rows go as
+   * JSONEachRow lines: a row writes a key the model does not declare, or
+   * CLICKHOUSE_INSERT_JSON_COMPACT=false.
+   */
+  public encodeJsonCompactLines(
+    rows: ReadonlyArray<JSONObject>,
+  ): JsonCompactEachRowLines | null {
+    if (!isJsonCompactInsertEnabled()) {
+      return null;
+    }
+
+    if (!this.modelColumnKeys) {
+      this.modelColumnKeys = this.model.tableColumns.map(
+        (column: AnalyticsTableColumn): string => {
+          return column.key;
+        },
+      );
+    }
+
+    return JsonCompactEachRowBody.encodeUnderNames(
+      rows,
+      this.modelColumnKeys,
+      (column: string): boolean => {
+        return this.isNullSameAsLeftOut(column);
+      },
+    );
+  }
+
+  /*
+   * Rows already written as JSONEachRow lines - a worker's, posted to the
+   * telemetry-writer tier as NDJSON (#12220) - inserted as they are: the
+   * request insertJsonRows sends for the rows they were written from as
+   * JSONEachRow, with no row parsed or written again.
+   */
+  @CaptureSpan()
+  public async insertJsonEachRowLines(
+    lines: JsonEachRowLines,
+    options?: InsertJsonRowsOptions,
+  ): Promise<void> {
+    if (!lines || lines.rowCount === 0) {
+      return;
+    }
+
+    await this.insertBody(
+      lines.rowCount,
+      (): InsertBody => {
+        return { format: "JSONEachRow", chunks: lines.chunks };
+      },
+      options,
+    );
+  }
+
+  /*
+   * Rows already written as JSONCompactEachRowWithNames lines, inserted as
+   * they are, under the names line they came with (#12225). These are the
+   * rows of workers' compact posts to the telemetry-writer tier. No row is
+   * parsed or written again, and ClickHouse reads them with the settings
+   * insertJsonRows sends for its own compact inserts.
+   */
+  @CaptureSpan()
+  public async insertJsonCompactLines(
+    lines: JsonCompactEachRowLines,
+    options?: InsertJsonRowsOptions,
+  ): Promise<void> {
+    if (!lines || lines.rowCount === 0) {
+      return;
+    }
+
+    await this.insertBody(
+      lines.rowCount,
+      (): InsertBody => {
+        return {
+          format: JSON_COMPACT_EACH_ROW_WITH_NAMES,
+          chunks: [lines.names, ...lines.chunks],
+        };
+      },
+      options,
+    );
+  }
+
+  /*
+   * The client an insert's body goes through, and how the body is
+   * compressed for it (#12228). Normally that is the ingest pool's insert
+   * body client, with the compression InsertBodyCompression reads from the
+   * environment: zstd by default, and none wherever request compression is
+   * off. A client that is not the pool's own, such as a stand-in a test
+   * wires in, gets the body as it is and sends it the way it is set up to.
+   */
+  private getInsertBodyTarget(): {
+    client: ClickhouseClient;
+    compression: InsertBodyCompression;
+  } {
+    const ingestClient: ClickhouseClient = this.getIngestClient();
+
+    if (typeof this.ingestDatabase?.getInsertBodyClient !== "function") {
+      return { client: ingestClient, compression: "none" };
+    }
+
+    const compression: InsertBodyCompression = readInsertBodyCompression();
+    const insertBodyClient: ClickhouseClient | null =
+      this.ingestDatabase.getInsertBodyClient(
+        ingestClient,
+        getContentEncoding(compression),
+      );
+
+    if (!insertBodyClient) {
+      return { client: ingestClient, compression: "none" };
+    }
+
+    return { client: insertBodyClient, compression: compression };
+  }
+
+  private async insertBody(
+    rowCount: number,
+    getBody: () => InsertBody,
+    options?: InsertJsonRowsOptions,
+  ): Promise<void> {
+    const { client, compression } = this.getInsertBodyTarget();
 
     const tableName: string = this.model.tableName;
 
@@ -426,29 +663,32 @@ export default class AnalyticsDatabaseService<
     });
 
     try {
-      /*
-       * What client.insert({ table, values: rows, format: "JSONEachRow" })
-       * sends - the statement, the settings, the same body bytes - but with
-       * the body written in pieces rather than as one string of every row
-       * (JsonEachRowBody). Rows that cannot be written throw here, before
-       * a request is made, as they did in the client's encoder.
-       */
-      const body: Array<Buffer> = JsonEachRowBody.encode(rows);
+      const body: InsertBody = getBody();
       let encodedBytes: number = 0;
-      for (const chunk of body) {
+      for (const chunk of body.chunks) {
         encodedBytes += chunk.byteLength;
       }
 
       SpanUtil.addAttributesToCurrentSpan({
         "db.collection.name": tableName,
-        "db.clickhouse.rows": rows.length,
+        "db.clickhouse.rows": rowCount,
         "db.clickhouse.bytes": encodedBytes,
+        "db.clickhouse.body_compression": compression,
       });
 
       const result: ExecResult<Stream> = (await client.exec({
-        query: `INSERT INTO ${tableName} FORMAT JSONEachRow`,
-        values: JsonEachRowBody.toStream(body),
-        clickhouse_settings: clickhouseSettings,
+        query: `INSERT INTO ${tableName} FORMAT ${body.format}`,
+        values: compressInsertBody(
+          JsonEachRowBody.toStream(body.chunks),
+          compression,
+        ),
+        clickhouse_settings:
+          body.format === JSON_COMPACT_EACH_ROW_WITH_NAMES
+            ? {
+                ...clickhouseSettings,
+                ...JSON_COMPACT_EACH_ROW_INSERT_SETTINGS,
+              }
+            : clickhouseSettings,
       })) as ExecResult<Stream>;
 
       // Read to its end, so the connection goes back to the pool.
@@ -459,7 +699,7 @@ export default class AnalyticsDatabaseService<
           "db.collection.name": tableName,
         };
         AppMetrics.getIngestPersistedRowsCounter().add(
-          rows.length,
+          rowCount,
           persistedAttributes,
         );
         if (encodedBytes > 0) {
@@ -473,8 +713,8 @@ export default class AnalyticsDatabaseService<
       }
 
       logger.debug(
-        `ClickHouse insert succeeded for table ${tableName} (${rows.length} rows, ${encodedBytes} bytes) at ${OneUptimeDate.toString(OneUptimeDate.getCurrentDate())}`,
-        { tableName, rows: rows.length, bytes: encodedBytes } as LogAttributes,
+        `ClickHouse insert succeeded for table ${tableName} (${rowCount} rows, ${encodedBytes} bytes) at ${OneUptimeDate.toString(OneUptimeDate.getCurrentDate())}`,
+        { tableName, rows: rowCount, bytes: encodedBytes } as LogAttributes,
       );
     } catch (error) {
       logger.error(
@@ -683,6 +923,13 @@ export default class AnalyticsDatabaseService<
    * or, with `windowsStartAt`, every `windowInSeconds` from that whole
    * second: a rule's preview starts them so the newest ends at now, as the
    * monitor's own check counts (TelemetryRulePreviewUtil.getRange, #7470).
+   *
+   * With `withVisibleUntil`, each window also says how long its count
+   * holds: every read leaves out the rows past their retentionDate
+   * (getRetentionReadFilter), so a later read of the same rows counts fewer
+   * from the earliest retentionDate among them. A count kept to answer
+   * later reads with is good until then (ExceptionIncreaseBaseline, #12242).
+   * Nothing for a model without a retentionDate column.
    */
   @CaptureSpan()
   public async countPerWindow(data: {
@@ -690,117 +937,199 @@ export default class AnalyticsDatabaseService<
     timeColumnName: string;
     windowInSeconds: number;
     windowsStartAt?: Date | undefined;
+    withVisibleUntil?: boolean | undefined;
     props: DatabaseCommonInteractionProps;
-  }): Promise<Array<{ time: Date; count: number }>> {
+  }): Promise<Array<WindowCount>> {
     try {
-      if (!this.model.getTableColumn(data.timeColumnName)) {
-        throw new BadDataException(
-          `Invalid time column: ${data.timeColumnName}`,
-        );
-      }
+      const read: CountPerWindowRead = await this.toCountPerWindowRead(data);
 
-      if (
-        !Number.isInteger(data.windowInSeconds) ||
-        data.windowInSeconds <= 0
-      ) {
-        throw new BadDataException(
-          "windowInSeconds must be a whole number of seconds",
-        );
-      }
-
-      const windowsStartAtMs: number | undefined = data.windowsStartAt
-        ? data.windowsStartAt.getTime()
-        : undefined;
-
-      if (
-        windowsStartAtMs !== undefined &&
-        (!Number.isFinite(windowsStartAtMs) || windowsStartAtMs % 1000 !== 0)
-      ) {
-        throw new BadDataException(
-          "The time the windows start at (windowsStartAt) is not on a whole second. Round it to the second and ask again.",
-        );
-      }
-
-      const checkReadPermissionType: CheckReadPermissionType<TBaseModel> =
-        await ModelPermission.checkReadPermission(
-          this.modelType,
-          await this.bindReadQueryOf(data.query, data.props),
-          null,
-          data.props,
-        );
-
-      if (!this.database) {
-        this.useDefaultDatabase();
-      }
-
-      const databaseName: string =
-        this.database.getDatasourceOptions().database!;
-
-      /*
-       * A window from an instant of the caller's is counted in whole seconds
-       * from it: the row's second, less the start's, rounded down to the
-       * window, read back as the second its window starts on. Plain integer
-       * arithmetic, so it reads the same on every ClickHouse version.
-       */
-      const statement: Statement =
-        windowsStartAtMs !== undefined
-          ? SQL`
-            SELECT
-                intDiv(toUnixTimestamp(${data.timeColumnName}) - ${{
-                  type: TableColumnType.BigNumber,
-                  value: windowsStartAtMs / 1000,
-                }}, ${{
-                  type: TableColumnType.Number,
-                  value: data.windowInSeconds,
-                }}) * ${{
-                  type: TableColumnType.Number,
-                  value: data.windowInSeconds,
-                }} + ${{
-                  type: TableColumnType.BigNumber,
-                  value: windowsStartAtMs / 1000,
-                }} AS windowStart,
-                count() AS windowCount
-            FROM ${databaseName}.${this.model.tableName}
-            WHERE TRUE `
-          : SQL`
-            SELECT
-                toStartOfInterval(${data.timeColumnName}, INTERVAL ${{
-                  type: TableColumnType.Number,
-                  value: data.windowInSeconds,
-                }} SECOND) AS windowStart,
-                count() AS windowCount
-            FROM ${databaseName}.${this.model.tableName}
-            WHERE TRUE `;
-
-      statement
-        .append(
-          this.statementGenerator.toWhereStatement(
-            checkReadPermissionType.query,
-          ),
-        )
-        .append(this.getReadFilter())
-        .append(" GROUP BY windowStart ORDER BY windowStart ASC")
-        .append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
-
-      const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
+      const dbResult: ResultSet<"JSON"> = await this.executeQuery(
+        read.statement,
+      );
       const resultInJSON: ResponseJSON<JSONObject> =
         await dbResult.json<JSONObject>();
 
-      return (resultInJSON.data || []).map(
-        (row: JSONObject): { time: Date; count: number } => {
-          return {
-            // Seconds since the epoch, or ClickHouse's DateTime text.
-            time:
-              windowsStartAtMs !== undefined
-                ? new Date(Number(row["windowStart"]) * 1000)
-                : OneUptimeDate.fromString(row["windowStart"] as string),
-            count: Number(row["windowCount"] || 0),
-          };
-        },
-      );
+      return (resultInJSON.data || []).map(read.toWindowCount);
     } catch (error) {
       throw this.getException(error as Exception);
     }
+  }
+
+  /**
+   * countPerWindow with each window's rows counted per value of a column
+   * too: one count per window and value, handed to onRow as it arrives, in
+   * no order. The same read in every other way - the same windows, filters,
+   * permission check, retention filter and time limit - so the counts of a
+   * window's values add up to its countPerWindow count. An Exceptions
+   * monitor reads its occurrences per fingerprint this way, and leaves out
+   * those of the exceptions it does not count as it adds them up (#12264).
+   */
+  @CaptureSpan()
+  public async countPerWindowAndValue(data: {
+    query: Query<TBaseModel>;
+    timeColumnName: string;
+    valueColumnName: string;
+    windowInSeconds: number;
+    windowsStartAt?: Date | undefined;
+    withVisibleUntil?: boolean | undefined;
+    props: DatabaseCommonInteractionProps;
+    onRow: (count: WindowValueCount) => void;
+  }): Promise<void> {
+    try {
+      if (!this.model.getTableColumn(data.valueColumnName)) {
+        throw new BadDataException(
+          `This table has no column named ${data.valueColumnName}. Name one of its columns.`,
+        );
+      }
+
+      const read: CountPerWindowRead = await this.toCountPerWindowRead(data);
+
+      await this.readRowsAsTheyArrive({
+        statement: read.statement,
+        onRow: (row: JSONObject): void => {
+          data.onRow({
+            ...read.toWindowCount(row),
+            value: String(row["countedValue"] ?? ""),
+          });
+        },
+      });
+    } catch (error) {
+      throw this.getException(error as Exception);
+    }
+  }
+
+  /*
+   * The statement of a count per window - per window and value, with
+   * `valueColumnName` - and how one of its rows reads as a WindowCount.
+   */
+  private async toCountPerWindowRead(data: {
+    query: Query<TBaseModel>;
+    timeColumnName: string;
+    valueColumnName?: string | undefined;
+    windowInSeconds: number;
+    windowsStartAt?: Date | undefined;
+    withVisibleUntil?: boolean | undefined;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<CountPerWindowRead> {
+    if (!this.model.getTableColumn(data.timeColumnName)) {
+      throw new BadDataException(`Invalid time column: ${data.timeColumnName}`);
+    }
+
+    if (!Number.isInteger(data.windowInSeconds) || data.windowInSeconds <= 0) {
+      throw new BadDataException(
+        "windowInSeconds must be a whole number of seconds",
+      );
+    }
+
+    const windowsStartAtMs: number | undefined = data.windowsStartAt
+      ? data.windowsStartAt.getTime()
+      : undefined;
+
+    if (
+      windowsStartAtMs !== undefined &&
+      (!Number.isFinite(windowsStartAtMs) || windowsStartAtMs % 1000 !== 0)
+    ) {
+      throw new BadDataException(
+        "The time the windows start at (windowsStartAt) is not on a whole second. Round it to the second and ask again.",
+      );
+    }
+
+    const checkReadPermissionType: CheckReadPermissionType<TBaseModel> =
+      await ModelPermission.checkReadPermission(
+        this.modelType,
+        await this.bindReadQueryOf(data.query, data.props),
+        null,
+        data.props,
+      );
+
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+
+    const databaseName: string = this.database.getDatasourceOptions().database!;
+
+    /*
+     * A window from an instant of the caller's is counted in whole seconds
+     * from it: the row's second, less the start's, rounded down to the
+     * window, read back as the second its window starts on. Plain integer
+     * arithmetic, so it reads the same on every ClickHouse version.
+     */
+    const statement: Statement =
+      windowsStartAtMs !== undefined
+        ? SQL`
+          SELECT
+              intDiv(toUnixTimestamp(${data.timeColumnName}) - ${{
+                type: TableColumnType.BigNumber,
+                value: windowsStartAtMs / 1000,
+              }}, ${{
+                type: TableColumnType.Number,
+                value: data.windowInSeconds,
+              }}) * ${{
+                type: TableColumnType.Number,
+                value: data.windowInSeconds,
+              }} + ${{
+                type: TableColumnType.BigNumber,
+                value: windowsStartAtMs / 1000,
+              }} AS windowStart,
+              count() AS windowCount`
+        : SQL`
+          SELECT
+              toStartOfInterval(${data.timeColumnName}, INTERVAL ${{
+                type: TableColumnType.Number,
+                value: data.windowInSeconds,
+              }} SECOND) AS windowStart,
+              count() AS windowCount`;
+
+    // In whole seconds since the epoch, whatever the server's time zone.
+    if (data.withVisibleUntil && this.model.getTableColumn("retentionDate")) {
+      statement.append(
+        ",\n                toUnixTimestamp(min(retentionDate)) AS windowVisibleUntil",
+      );
+    }
+
+    if (data.valueColumnName) {
+      statement.append(SQL`,
+              ${data.valueColumnName} AS countedValue`);
+    }
+
+    statement
+      .append(
+        SQL`
+          FROM ${databaseName}.${this.model.tableName}
+          WHERE TRUE `,
+      )
+      .append(
+        this.statementGenerator.toWhereStatement(checkReadPermissionType.query),
+      )
+      .append(this.getReadFilter())
+      .append(
+        data.valueColumnName
+          ? " GROUP BY windowStart, countedValue"
+          : " GROUP BY windowStart ORDER BY windowStart ASC",
+      )
+      .append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+
+    return {
+      statement,
+      toWindowCount: (row: JSONObject): WindowCount => {
+        const window: WindowCount = {
+          // Seconds since the epoch, or ClickHouse's DateTime text.
+          time:
+            windowsStartAtMs !== undefined
+              ? new Date(Number(row["windowStart"]) * 1000)
+              : OneUptimeDate.fromString(row["windowStart"] as string),
+          count: Number(row["windowCount"] || 0),
+        };
+
+        const visibleUntil: unknown = row["windowVisibleUntil"];
+
+        if (visibleUntil !== undefined && visibleUntil !== null) {
+          window.visibleUntil = new Date(Number(visibleUntil) * 1000);
+        }
+
+        return window;
+      },
+    };
   }
 
   /**
@@ -1008,11 +1337,13 @@ export default class AnalyticsDatabaseService<
      */
     await this.execute(statement, MigrationExecuteOptions);
 
-    // Add skip index separately (ClickHouse requires ADD INDEX as a separate ALTER statement)
-    const indexStatement: Statement | null =
-      this.statementGenerator.toAddSkipIndexStatement(column);
-    if (indexStatement) {
-      await this.execute(indexStatement, MigrationExecuteOptions);
+    // Add skip indexes separately (ClickHouse requires ADD INDEX as a separate ALTER statement)
+    for (const index of column.getSkipIndexes()) {
+      const indexStatement: Statement | null =
+        this.statementGenerator.toAddSkipIndexStatement(column, index);
+      if (indexStatement) {
+        await this.execute(indexStatement, MigrationExecuteOptions);
+      }
     }
   }
 
@@ -1027,9 +1358,9 @@ export default class AnalyticsDatabaseService<
         return col.key === columnName;
       });
 
-    if (column?.skipIndex) {
+    for (const index of column ? column.getSkipIndexes() : []) {
       await this.execute(
-        this.statementGenerator.toDropSkipIndexStatement(column.skipIndex.name),
+        this.statementGenerator.toDropSkipIndexStatement(index.name),
         MigrationExecuteOptions,
       );
     }
@@ -1426,6 +1757,118 @@ export default class AnalyticsDatabaseService<
     }
 
     return days;
+  }
+
+  /**
+   * Which of `projectIds` have at least one row in this table in a window,
+   * as their ids in lower case. The daily usage report asks it which of a
+   * page of projects have telemetry it has yet to stage, so that a project
+   * with none is not visited at all (MeteredReportVisits, #12340).
+   *
+   * One read for all of the projects: the project ids of the granules the
+   * primary key keeps for them in the window, every granule read once
+   * however many of the projects it holds. Cheap for projects with little
+   * or no telemetry, and the report hands it only those with no usage
+   * staged in the window. A project with telemetry every day has its usage
+   * staged, and is never read here: for one with a lot of it, this read
+   * would cost what staging its whole window costs.
+   */
+  @CaptureSpan()
+  public async getProjectIdsWithRows(data: {
+    projectIds: Array<ObjectID>;
+    timestampColumnName: keyof TBaseModel | string;
+    startDate: Date;
+    endDate: Date;
+    // Rows never billed, left out as getDaysWithRows leaves them out.
+    excludeNames?: Array<string> | undefined;
+  }): Promise<Set<string>> {
+    const timestampColumnName: string = data.timestampColumnName.toString();
+
+    if (!this.model.getTableColumn(timestampColumnName)) {
+      throw new BadDataException(
+        `${this.model.tableName} has no column ${timestampColumnName} to tell when a row was written, so which projects have rows cannot be read by it.`,
+      );
+    }
+
+    const excludeNames: Array<string> = data.excludeNames || [];
+
+    // Same refusal, for the same reason, as getDaysWithRows.
+    if (
+      excludeNames.length > 0 &&
+      !this.model.getTableColumn("name")?.required
+    ) {
+      throw new BadDataException(
+        `${this.model.tableName} has no required name column, so rows cannot be left out by their names.`,
+      );
+    }
+
+    const projectIds: Array<string> = Array.from(
+      new Set(
+        data.projectIds.map((projectId: ObjectID): string => {
+          return projectId.toString().toLowerCase();
+        }),
+      ),
+    );
+
+    if (projectIds.length === 0) {
+      return new Set<string>();
+    }
+
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+    const databaseName: string =
+      this.database!.getDatasourceOptions().database!;
+
+    const statement: Statement = SQL`SELECT DISTINCT projectId AS projectId FROM ${databaseName}.${this.model.tableName} WHERE projectId IN ${{
+      type: TableColumnType.ArrayText,
+      value: projectIds,
+    }} AND ${timestampColumnName} >= ${{
+      type: TableColumnType.DateTime64,
+      value: data.startDate,
+    }} AND ${timestampColumnName} <= ${{
+      type: TableColumnType.DateTime64,
+      value: data.endDate,
+    }}`;
+
+    if (excludeNames.length > 0) {
+      statement.append(
+        SQL` AND name NOT IN ${{
+          type: TableColumnType.ArrayText,
+          value: excludeNames,
+        }}`,
+      );
+    }
+
+    /*
+     * No timeout_overflow_mode='break', as on getDaysWithRows: a partial
+     * answer would pass over a project with usage still to bill.
+     */
+    statement.append(getQuerySettings({ maxExecutionTimeInSeconds: 120 }));
+
+    const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
+    const responseJSON: ResponseJSON<JSONObject> =
+      await dbResult.json<JSONObject>();
+    const items: Array<JSONObject> = responseJSON.data ? responseJSON.data : [];
+
+    const asked: Set<string> = new Set(projectIds);
+    const found: Set<string> = new Set<string>();
+
+    for (const item of items) {
+      const projectId: unknown = item["projectId"];
+
+      if (typeof projectId !== "string") {
+        continue;
+      }
+
+      const lowerCased: string = projectId.toLowerCase();
+
+      if (asked.has(lowerCased)) {
+        found.add(lowerCased);
+      }
+    }
+
+    return found;
   }
 
   /*
@@ -2165,10 +2608,10 @@ export default class AnalyticsDatabaseService<
    * Read-side retention filter. TTL deletes rows by `retentionDate`, and
    * ClickHouse applies it only when it merges: on a table with
    * ttl_only_drop_parts=1 a part survives until EVERY row in it has
-   * expired, and on the metric and log tables, whose TTL is rounded up
-   * to the midnight after retentionDate (RetentionTtl), an expired row
-   * survives until that midnight - up to a day. Either way rows past
-   * their retention stay on disk (and were queryable) for a while. For
+   * expired, and on the telemetry tables, whose TTL is rounded up to the
+   * midnight after retentionDate (RetentionTtl), an expired row survives
+   * until that midnight - up to a day. Either way rows past their
+   * retention stay on disk (and were queryable) for a while. For
    * models that carry a retentionDate column, every centrally generated
    * read appends this predicate so expired rows become invisible the
    * moment they expire rather than when they are finally removed.
@@ -2925,7 +3368,9 @@ export default class AnalyticsDatabaseService<
     return { statement, columns: select.columns };
   }
 
-  public toDeleteStatement(deleteBy: DeleteBy<TBaseModel>): Statement {
+  public toDeleteStatement(
+    deleteBy: DeleteBy<TBaseModel>,
+  ): RowDeletionStatements {
     if (!this.database) {
       this.useDefaultDatabase();
     }
@@ -2936,32 +3381,26 @@ export default class AnalyticsDatabaseService<
     );
 
     /*
-     * Lightweight `DELETE FROM` cannot target a Distributed table and does not
-     * accept `ON CLUSTER`, so deletes are an `ALTER TABLE <local> ON CLUSTER …
-     * DELETE` mutation dispatched to every shard (and replicated within each
-     * shard via Keeper). ALTER ... DELETE mutations are bounded by
-     * `number_of_mutations_to_throw` (default 1000) — but deletes are rare here
-     * (retention is handled by TTL), so the queue does not accumulate.
+     * Both statements that delete the rows, on the local storage table, ON
+     * CLUSTER: a lightweight DELETE, which marks them, and the ALTER ...
+     * DELETE mutation, which rewrites their parts - for a table that refuses
+     * the first (RowDeletion, #12235). Deletes are rare here (retention is
+     * TTL's), so neither fills the mutation queue (number_of_mutations_to_throw).
      */
-    /* eslint-disable prettier/prettier */
-    const localTableName: string = getStorageTableName(this.model.tableName);
-    const statement: Statement = SQL`
-            ALTER TABLE ${databaseName}.${localTableName}`
-      .append(onClusterClause())
-      .append(
-        SQL`
-            DELETE WHERE TRUE `,
-      )
-      .append(whereStatement);
+    const statements: RowDeletionStatements = RowDeletion.toStatements({
+      databaseName: databaseName,
+      tableName: this.model.tableName,
+      where: SQL`TRUE `.append(whereStatement),
+    });
 
     logger.debug(`${this.model.tableName} Delete Statement`, {
       tableName: this.model.tableName,
     } as LogAttributes);
-    logger.debug(statement, {
+    logger.debug(statements.lightweight, {
       tableName: this.model.tableName,
     } as LogAttributes);
 
-    return statement;
+    return statements;
   }
 
   @CaptureSpan()
@@ -3019,14 +3458,21 @@ export default class AnalyticsDatabaseService<
         (select as any)[tenantColumnName] = true;
       }
 
-      const deleteStatement: Statement = this.toDeleteStatement(beforeDeleteBy);
+      const deleteStatements: RowDeletionStatements =
+        this.toDeleteStatement(beforeDeleteBy);
 
-      await this.execute(deleteStatement);
+      const deletedBy: RowDeletionKind = await RowDeletion.run({
+        executor: this,
+        statements: deleteStatements,
+      });
 
-      logger.debug(`${this.model.tableName} Delete Statement executed`, {
-        tableName: this.model.tableName,
-      } as LogAttributes);
-      logger.debug(deleteStatement, {
+      logger.debug(
+        `${this.model.tableName} Delete Statement executed (${deletedBy})`,
+        {
+          tableName: this.model.tableName,
+        } as LogAttributes,
+      );
+      logger.debug(deleteStatements[deletedBy], {
         tableName: this.model.tableName,
       } as LogAttributes);
     } catch (error) {
@@ -3439,11 +3885,13 @@ export default class AnalyticsDatabaseService<
     } catch (error) {
       throw ClickhouseReadResult.toReadError(error, {
         timeLimitInSeconds: read.timeLimitInSeconds,
+        readLimits: read.readLimits,
       });
     }
 
     return ClickhouseReadResult.guard(resultSet, {
       timeLimitInSeconds: read.timeLimitInSeconds,
+      readLimits: read.readLimits,
     });
   }
 
@@ -3483,6 +3931,7 @@ export default class AnalyticsDatabaseService<
     } catch (error) {
       throw ClickhouseReadResult.toReadError(error, {
         timeLimitInSeconds: read.timeLimitInSeconds,
+        readLimits: read.readLimits,
       });
     }
 
@@ -3494,6 +3943,7 @@ export default class AnalyticsDatabaseService<
       data.onRow,
       {
         timeLimitInSeconds: read.timeLimitInSeconds,
+        readLimits: read.readLimits,
         exceptionTag: Array.isArray(exceptionTag)
           ? String(exceptionTag[0] || "") || undefined
           : typeof exceptionTag === "string"
@@ -3528,16 +3978,20 @@ export default class AnalyticsDatabaseService<
         options?.clickhouseSettings,
       );
 
+    const clickhouseSettings: ClickHouseSettings | undefined =
+      AnalyticsDatabaseService.getReadSettings({
+        clickhouseSettings: options?.clickhouseSettings,
+        hasTimeLimit: timeLimitInSeconds !== undefined,
+        useMigrationConnection: Boolean(options?.useMigrationConnection),
+      });
+
     return {
       client: client,
       query: query,
       queryParams: queryParams,
       timeLimitInSeconds: timeLimitInSeconds,
-      clickhouseSettings: AnalyticsDatabaseService.getReadSettings({
-        clickhouseSettings: options?.clickhouseSettings,
-        hasTimeLimit: timeLimitInSeconds !== undefined,
-        useMigrationConnection: Boolean(options?.useMigrationConnection),
-      }),
+      readLimits: ClickhouseReadResult.getReadLimits(query, clickhouseSettings),
+      clickhouseSettings: clickhouseSettings,
     };
   }
 
@@ -3878,6 +4332,19 @@ export default class AnalyticsDatabaseService<
       );
 
       await this.execute(insertStatement);
+
+      // Stored: the security pipeline's crons line their projects up (#12148).
+      const tenantColumn: string | undefined =
+        this.getModel().getTenantColumn()?.key;
+
+      if (tenantColumn && SecurityDataArrivals.isStamped(this.model.tableName)) {
+        SecurityDataArrivals.recordProjects(
+          this.model.tableName,
+          items.map((item: TBaseModel): string | undefined => {
+            return item?.getColumnValue<ObjectID>(tenantColumn)?.toString();
+          }),
+        );
+      }
 
       logger.debug(`${this.model.tableName} Create Statement executed`, {
         tableName: this.model.tableName,

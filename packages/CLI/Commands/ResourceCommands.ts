@@ -1,5 +1,9 @@
 import { Command, Option } from "commander";
-import { ResourceInfo, ResolvedCredentials } from "../Types/CLITypes";
+import {
+  OutputFormat,
+  ResourceInfo,
+  ResolvedCredentials,
+} from "../Types/CLITypes";
 import { executeApiRequest, ApiOperation } from "../Core/ApiClient";
 import FieldsLeftOut from "Common/Types/API/FieldsLeftOut";
 import Headers from "Common/Types/API/Headers";
@@ -50,7 +54,15 @@ import {
   getCliResource,
   getCliResources,
 } from "Common/Utils/DeveloperDocs/CliResources";
+import { getCountByGroupColumns } from "Common/Utils/DeveloperDocs/CountByGroupFacts";
 import { withIndefiniteArticle } from "Common/Utils/DeveloperDocs/ExampleValues";
+import {
+  COUNT_BY_GROUP_MAX_COLUMNS,
+  COUNT_BY_GROUP_MAX_GROUPS,
+  CountByGroupResult,
+  CountByGroupRow,
+  readCountByGroupResult,
+} from "Common/Types/Database/CountByGroup";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
 import * as fs from "fs";
 
@@ -59,8 +71,9 @@ import * as fs from "fs";
  *
  * One command for every resource of the OneUptime REST API, and under it a
  * subcommand for every request the API takes for it - list, get, create,
- * update, delete, count - then `fields`, and the dashboard's buttons on it
- * (acknowledge, resolve, add-note: ActionCommands.ts). Which resources and
+ * update, delete, count, count-by-group - then `fields`, and the
+ * dashboard's buttons on it (acknowledge, resolve, add-note:
+ * ActionCommands.ts). Which resources and
  * which subcommands come from the models, by the API's own rule
  * (Common/Utils/DeveloperDocs/CliCommands and CliResources), so a model the
  * API gains is a command here with nothing written for it, and
@@ -75,7 +88,13 @@ function toResourceInfo(resource: CliResource): ResourceInfo {
     apiPath: resource.apiPath,
     tableName: resource.tableName,
     modelType: resource.modelType,
-    operations: resource.operations,
+    /*
+     * Read when asked, as CliResources works them out: a start reads the
+     * operations of the one resource it runs, not of every one (#12709).
+     */
+    get operations(): ResourceInfo["operations"] {
+      return resource.operations;
+    },
     actions: resource.actions,
   };
 }
@@ -431,7 +450,7 @@ function readDataOptions(options: {
   return {};
 }
 
-// The record's model, for its people named by email address.
+// The record's model: for its people named by email address, and the fields it counts by.
 function databaseModelOf(resource: ResourceInfo): DatabaseBaseModelType | null {
   const found: CliResource | null = getCliResource(resource.name);
 
@@ -756,6 +775,161 @@ function registerCountCommand(
 }
 
 /*
+ * The fields `count-by-group` groups by, from --group-by: one to
+ * COUNT_BY_GROUP_MAX_COLUMNS of the resource's fields the API documents
+ * a grouped count by (CountByGroupFacts), each once. Refused here, naming
+ * the fields that group, rather than by the server one field at a time.
+ */
+export function parseGroupByFlag(data: {
+  value: string;
+  resourceName: string;
+  groupableFields: ReadonlyArray<string>;
+}): Array<string> {
+  const fields: Array<string> = data.value
+    .split(",")
+    .map((field: string): string => {
+      return field.trim();
+    })
+    .filter((field: string): boolean => {
+      return field.length > 0;
+    });
+  const groupable: string = data.groupableFields.join(", ");
+
+  if (fields.length === 0 || fields.length > COUNT_BY_GROUP_MAX_COLUMNS) {
+    throw new Error(
+      `--group-by takes from 1 to ${COUNT_BY_GROUP_MAX_COLUMNS} fields, separated by commas, of these: ${groupable}.`,
+    );
+  }
+
+  for (const field of fields) {
+    if (!data.groupableFields.includes(field)) {
+      throw new Error(
+        `${data.resourceName} can't be counted by "${field}". Group by one of these: ${groupable}.`,
+      );
+    }
+  }
+
+  if (new Set(fields).size !== fields.length) {
+    throw new Error("--group-by names each field once.");
+  }
+
+  return fields;
+}
+
+/*
+ * A grouped count's answer as rows: a group's values under their fields'
+ * names, and its count.
+ */
+export function toCountByGroupRows(data: {
+  groups: ReadonlyArray<CountByGroupRow>;
+  groupBy: ReadonlyArray<string>;
+}): Array<JSONObject> {
+  return data.groups.map((group: CountByGroupRow): JSONObject => {
+    const row: JSONObject = {};
+
+    for (const field of data.groupBy) {
+      row[field] = group.values[field] ?? null;
+    }
+
+    row["count"] = group.count;
+
+    return row;
+  });
+}
+
+/*
+ * `count-by-group`: how many records the query matches have each value of
+ * one to three fields, in one request (POST <path>/count-by-group, #12709)
+ * - an incident count by state, a monitor count by status. A table of the
+ * groups, the largest first; JSON and YAML, asked for or piped, print the
+ * API's answer whole.
+ */
+function registerCountByGroupCommand(
+  resourceCmd: Command,
+  resource: ResourceInfo,
+): void {
+  const modelType: DatabaseBaseModelType | null = databaseModelOf(resource);
+  const groupableFields: Array<string> = modelType
+    ? getCountByGroupColumns(new modelType())
+    : [];
+
+  resourceCmd
+    .command("count-by-group")
+    .description(
+      `Count ${resource.pluralName} by the values of one to ${COUNT_BY_GROUP_MAX_COLUMNS} fields`,
+    )
+    .requiredOption(
+      "--group-by <fields>",
+      `The fields to group by, separated by commas, from 1 to ${COUNT_BY_GROUP_MAX_COLUMNS} of: ${groupableFields.join(", ")}`,
+    )
+    .option("--query <json>", "Filter query as JSON")
+    .addOption(createOutputOption())
+    .addOption(createJsonOption())
+    .action(
+      async (options: { groupBy: string; query?: string }, cmd: Command) => {
+        try {
+          const groupBy: Array<string> = parseGroupByFlag({
+            value: options.groupBy,
+            resourceName: resource.name,
+            groupableFields,
+          });
+          const parentOpts: CLIOptions = getParentOptions(resourceCmd);
+          const creds: ResolvedCredentials = getResolvedCredentials(parentOpts);
+
+          const result: JSONValue = await executeApiRequest({
+            apiUrl: creds.apiUrl,
+            apiKey: creds.apiKey,
+            apiPath: resource.apiPath,
+            operation: "count-by-group",
+            query: options.query ? parseJsonArg(options.query) : undefined,
+            groupBy,
+          });
+
+          const format: OutputFormat = resolveOutputFormat(cmd);
+
+          /*
+           * JSON and YAML, asked for or given to a pipe, are the API's
+           * answer whole: a script reads hasMore there, not on stderr.
+           */
+          if (format === OutputFormat.JSON || format === OutputFormat.YAML) {
+            // eslint-disable-next-line no-console
+            console.log(formatOutput(result, format));
+            return;
+          }
+
+          const answer: CountByGroupResult | null =
+            readCountByGroupResult(result);
+
+          if (!answer) {
+            throw new Error(
+              "OneUptime's answer to the grouped count held no groups.",
+            );
+          }
+
+          // eslint-disable-next-line no-console
+          console.log(
+            formatOutput(
+              toCountByGroupRows({ groups: answer.groups, groupBy }),
+              format,
+            ),
+          );
+
+          if (answer.hasMore) {
+            printWarning(
+              `More than ${COUNT_BY_GROUP_MAX_GROUPS} groups: these are the largest ${COUNT_BY_GROUP_MAX_GROUPS}. Narrow --query, or group by fewer fields.`,
+            );
+          }
+        } catch (error) {
+          handleError(error, {
+            resource: resource.name,
+            operation: CliOperation.CountByGroup,
+          });
+        }
+      },
+    );
+}
+
+/*
  * `fields`: what the resource's fields are, from the models - no key, no
  * request. What an agent reads before it writes a create.
  */
@@ -785,6 +959,7 @@ const OPERATION_COMMANDS: Readonly<
   [CliOperation.Update]: registerUpdateCommand,
   [CliOperation.Delete]: registerDeleteCommand,
   [CliOperation.Count]: registerCountCommand,
+  [CliOperation.CountByGroup]: registerCountByGroupCommand,
 };
 
 /*

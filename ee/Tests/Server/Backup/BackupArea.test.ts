@@ -29,6 +29,7 @@ import { backupScheduler } from "../../../Server/Backup/BackupScheduler";
 import { ENTERPRISE_AREAS } from "../../../Server/Index";
 import EnterpriseArea from "../../../Server/Types/EnterpriseArea";
 import JobDictionary from "App/FeatureSet/Workers/Utils/JobDictionary";
+import { startupRunOptions } from "App/FeatureSet/Workers/Utils/Cron";
 import EnterpriseLoader, {
   ENTERPRISE_OWNED_JOB_NAMES,
 } from "App/Utils/EnterpriseLoader";
@@ -127,9 +128,20 @@ describe("the Backup area", () => {
       },
     );
 
+    /*
+     * The run at startup is queued once per rollout (#12151): a process of
+     * the same release that starts within the window leaves the stopped run
+     * to the next tick, within a minute.
+     */
     expect(calls).toEqual([
       [QueueName.Worker, JOB_NAME, JOB_NAME, {}, { scheduleAt: EVERY_MINUTE }],
-      [QueueName.Worker, JOB_NAME, JOB_NAME, {}, {}],
+      [
+        QueueName.Worker,
+        JOB_NAME,
+        JOB_NAME,
+        {},
+        startupRunOptions(JOB_NAME, EVERY_MINUTE),
+      ],
     ]);
   });
 

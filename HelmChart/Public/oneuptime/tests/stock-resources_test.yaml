@@ -1,0 +1,454 @@
+# With no scale profile and nothing set in a service's resources, every pod
+# was BestEffort (#12133): scheduled with nothing reserved, evicted first
+# under node memory pressure, never a reason for the cluster autoscaler to
+# add a node, unmeasurable by a CPU HPA, and each Node.js heap sized to
+# 8096 MB whatever the node had. Each service now gets requests, and each
+# Node.js service a memory limit its heap is sized to
+# (oneuptime.stockResources). The databases get requests only: a memory limit
+# new to a running database is an outage when it is too low.
+#
+# A scale profile, or anything set in a service's resources, replaces them
+# whole. Tests/Ops/HelmStockResources.test.js renders the whole chart and holds
+# every container to the same rules.
+#
+# No suite-wide templates list: the whole chart renders, since the PostgreSQL
+# StatefulSet includes its configmaps for their checksums.
+suite: stock requests and limits without a scale profile
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: gives the app a request and a 4Gi memory limit, and no CPU limit
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              memory: 4Gi
+
+  - it: gives nginx a request and a 2Gi memory limit, room for a worker per core of a large node
+    template: templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 2Gi
+
+  - it: gives the probe 4Gi, two synthetic checks of up to 1.5 GiB at a time (#12132)
+    template: templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 4Gi
+
+  - it: gives the global runner a request and a 1Gi memory limit
+    template: templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+
+  - it: gives the migrate Job a request and a 2Gi memory limit, beside its waits' own
+    template: templates/migrate-job.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+      - equal:
+          path: spec.template.spec.initContainers[0].resources.requests
+          value:
+            cpu: 50m
+            memory: 64Mi
+
+  - it: gives the worker, the telemetry writer, ingest and PgBouncer theirs once they are turned on
+    set:
+      worker.enabled: true
+      telemetryWriter.enabled: true
+      ingest.enabled: true
+      pgbouncer.enabled: true
+    asserts:
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 3Gi
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 3Gi
+      - template: templates/ingest.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 3Gi
+      - template: templates/pgbouncer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+
+  # clamd held 952 MiB of signatures, and 1.9 GiB while it reloaded them; the
+  # test server 50 to 86 MiB (#12530).
+  - it: gives ClamAV and the test server theirs once they are turned on, with ClamAV's limit twice its signatures while it reloads them
+    set:
+      clamav.enabled: true
+      testServer.enabled: true
+    asserts:
+      - template: templates/clamav.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 100m
+              memory: 1536Mi
+            limits:
+              memory: 4Gi
+      - template: templates/test-server.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 1Gi
+
+  - it: keeps ClamAV's and the test server's under a scale profile, which sizes neither
+    set:
+      scale: small
+      clamav.enabled: true
+      testServer.enabled: true
+    asserts:
+      - template: templates/clamav.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 100m
+              memory: 1536Mi
+            limits:
+              memory: 4Gi
+      - template: templates/test-server.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 1Gi
+
+  - it: replaces ClamAV's and the test server's whole with what is set, without a profile
+    set:
+      clamav.enabled: true
+      clamav.resources:
+        requests:
+          memory: 3Gi
+      testServer.enabled: true
+      testServer.resources:
+        requests: {}
+    asserts:
+      - template: templates/clamav.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              memory: 3Gi
+      - template: templates/test-server.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests: {}
+
+  - it: gives PostgreSQL requests and no limit, so its tuning stays as it was
+    asserts:
+      - template: templates/postgresql-statefulset.yaml
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+      - template: templates/postgresql-primary-configmap.yaml
+        matchRegex:
+          path: data["postgresql.conf"]
+          pattern: "(?m)^shared_buffers = 256MB$"
+
+  - it: gives ClickHouse requests and no limit, and its config init container its own
+    template: templates/clickhouse-statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+      - equal:
+          path: spec.template.spec.initContainers[0].resources
+          value:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+
+  - it: leaves Valkey's own defaults as they were
+    template: templates/valkey-statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 4Gi
+
+  - it: gives each wait-for-postgres container the migrate Job's wait resources, which set them all
+    set:
+      migrate.waitForPostgres.resources:
+        requests:
+          cpu: 20m
+          memory: 32Mi
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.initContainers[0].name
+          value: wait-for-postgres
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.initContainers[0].resources.requests
+          value:
+            cpu: 20m
+            memory: 32Mi
+      - template: templates/nginx.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.initContainers[0].resources.requests
+          value:
+            cpu: 20m
+            memory: 32Mi
+
+  - it: replaces the defaults whole with anything set, a request alone included
+    set:
+      app.resources:
+        requests:
+          cpu: "2"
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: "2"
+
+  - it: "renders no requests and no limits for `requests: {}`, as before #12133"
+    set:
+      app.resources:
+        requests: {}
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests: {}
+
+  - it: leaves an empty or null resources to the defaults, as Helm merges both into them
+    set:
+      nginx.resources: {}
+      app.resources: null
+    asserts:
+      - template: templates/nginx.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 2Gi
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 4Gi
+
+  - it: takes a scale profile's resources instead, CPU limits and all
+    set:
+      scale: small
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+      - template: templates/postgresql-statefulset.yaml
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 2Gi
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "run without a memory limit"
+
+  - it: gives PostgreSQL's tuning a limit to follow once one is set
+    set:
+      postgresql.primary.resources:
+        requests:
+          cpu: 250m
+          memory: 512Mi
+        limits:
+          memory: 4Gi
+    template: templates/postgresql-primary-configmap.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["postgresql.conf"]
+          pattern: "(?m)^shared_buffers = 256MB$"
+
+  - it: warns of no Node.js service at the stock defaults
+    template: templates/NOTES.txt
+    set:
+      worker.enabled: true
+      telemetryWriter.enabled: true
+      ingest.enabled: true
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "run without a memory limit"
+
+  - it: names each Node.js service whose resources were set without a memory limit
+    template: templates/NOTES.txt
+    set:
+      app.resources:
+        requests:
+          cpu: 500m
+          memory: 1Gi
+      probes.one.resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+    asserts:
+      - matchRegexRaw:
+          pattern: "\\nWARNING: some Node\\.js services run without a memory limit:\\n  - app: set app\\.resources\\.limits\\.memory\\n  - probes\\.one: set probes\\.one\\.resources\\.limits\\.memory\\n"
+      - notMatchRegexRaw:
+          pattern: "  - nginx: set nginx\\.resources\\.limits\\.memory"
+
+  - it: says nothing of a service that is not running
+    template: templates/NOTES.txt
+    set:
+      worker.resources:
+        requests:
+          cpu: 250m
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "run without a memory limit"
+
+  - it: says nothing under a scale profile, which limits every Node.js service
+    template: templates/NOTES.txt
+    set:
+      scale: medium
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "run without a memory limit"

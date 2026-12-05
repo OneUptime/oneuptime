@@ -13,10 +13,10 @@ import PermissionScope from "../../../Types/Database/AccessControl/PermissionSco
 import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   PermissionProps,
   UserPermission,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import UserType from "../../../Types/UserType";
 import { getJestSpyOn } from "../../Spy";
 import { ON_HIGHEST_PLAN } from "../TestingUtils/RequestPlan";
@@ -738,8 +738,16 @@ const relativeName: (file: string) => string = (file: string): string => {
  *     is one statement under an advisory lock, so two workers never restore a
  *     monitor twice, and it runs no hooks: no status changed, so it notifies
  *     nobody and writes no feed item.
+ *   - a table usage run writing the usage rows it found (TableUsageDiscovery's
+ *     USAGE_UPSERT_SQL, #12364): a batch of one project's rows in a statement,
+ *     inserted or updated on their asset's own (dataAssetId, usageKey). The
+ *     run is OneUptime's worker, as root, and no caller names a row: each
+ *     row's asset, store and service are the project's own, read by the run
+ *     from the project's catalog, and the statement takes the project as its
+ *     first parameter. DataAssetUsageService has no hooks to skip.
  */
 const RAW_INSERTS_BY_ONEUPTIME: Array<string> = [
+  "packages/Common/Server/Utils/DataObservability/TableUsageDiscovery.ts: DataAssetUsage",
   "packages/Common/Server/Utils/Monitor/MonitorStatusTimelineReconciler.ts: MonitorStatusTimeline",
   "packages/Common/Server/Utils/Slo/SloLegacyMonitorLabelAdoption.ts: ServiceLevelObjectiveMonitorRule",
 ];

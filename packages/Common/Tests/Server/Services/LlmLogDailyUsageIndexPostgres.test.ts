@@ -28,7 +28,12 @@ import { DataSource, QueryRunner } from "typeorm";
  * LlmLog (its indexes included) seeded with a long history, and reads the
  * plan Postgres executes: the sum must be bounded by the index on both the
  * project and the time, reading today's rows only. On a schema without the
- * index it reads the whole history, which is what these tests catch.
+ * index it reads the whole history, which is what these tests catch. Since
+ * #12736 LlmLog also has the daily purge's B-tree on "createdAt" alone, and
+ * for a project that owns most of the table Postgres may bound the sum by
+ * the time alone through it: today's rows of every project, which it reads
+ * in the order they were written, never the history. A project that owns
+ * less of the table is bounded by both.
  *
  * The second half runs the migration itself against a clone stripped of the
  * index: through TypeORM's own migration runner (outside a transaction, as
@@ -65,6 +70,9 @@ const INDEX_DDL: RegExp = /^(CREATE|DROP) INDEX/;
 const USAGE_INDEX_DEFINITION: RegExp =
   /USING btree \("projectId", "createdAt"\)$/;
 
+/* The daily purge's B-tree on "createdAt" alone (#12736), the same way. */
+const PURGE_INDEX_DEFINITION: RegExp = /USING btree \("createdAt"\)$/;
+
 const HISTORY_DAYS: number = 200;
 const BUSY_PROJECT_ROWS_PER_DAY: number = 100;
 const QUIET_PROJECTS: number = 30;
@@ -72,6 +80,11 @@ const QUIET_PROJECT_ROWS: number = 500;
 
 /* Today's calls of the busy project, at least one second after midnight UTC. */
 const TODAY_ROWS: number = 12;
+
+/* Today's calls of the quiet project, and so every project's. */
+const QUIET_PROJECT_TODAY_ROWS: number = 3;
+const TODAY_ROWS_OF_EVERY_PROJECT: number =
+  TODAY_ROWS + QUIET_PROJECT_TODAY_ROWS;
 
 interface PlanNode {
   "Node Type": string;
@@ -186,8 +199,8 @@ describePostgres("LlmLog daily usage index against Postgres", () => {
     );
   }
 
-  /* The indexes on exactly ("projectId", "createdAt") of the clone. */
-  async function usageIndexes(): Promise<Array<IndexState>> {
+  /* The clone's indexes whose definition ends as <definition> says. */
+  async function indexesLike(definition: RegExp): Promise<Array<IndexState>> {
     const rows: Array<IndexState> = await database.query(
       `SELECT c.relname AS "name", x.indisvalid AS "isValid",
               pg_get_indexdef(x.indexrelid) AS "definition"
@@ -199,12 +212,23 @@ describePostgres("LlmLog daily usage index against Postgres", () => {
       [schema],
     );
     return rows.filter((index: IndexState): boolean => {
-      return USAGE_INDEX_DEFINITION.test(index.definition);
+      return definition.test(index.definition);
     });
+  }
+
+  /* The indexes on exactly ("projectId", "createdAt") of the clone. */
+  async function usageIndexes(): Promise<Array<IndexState>> {
+    return await indexesLike(USAGE_INDEX_DEFINITION);
   }
 
   async function dropUsageIndexes(): Promise<void> {
     for (const index of await usageIndexes()) {
+      await database.query(`DROP INDEX "${schema}"."${index.name}"`);
+    }
+  }
+
+  async function dropPurgeIndexes(): Promise<void> {
+    for (const index of await indexesLike(PURGE_INDEX_DEFINITION)) {
       await database.query(`DROP INDEX "${schema}"."${index.name}"`);
     }
   }
@@ -277,8 +301,8 @@ describePostgres("LlmLog daily usage index against Postgres", () => {
           "feature", "totalTokens", "costInUSDCents", "wasBilled")
        SELECT gen_random_uuid(), $2::timestamptz + make_interval(secs => g),
               now(), 1, $1::uuid, 'Success', 'AI Chat', 50, 1, true
-       FROM generate_series(1, 3) AS g`,
-      [quietProjectId.toString(), dayStart],
+       FROM generate_series(1, $3::int) AS g`,
+      [quietProjectId.toString(), dayStart, QUIET_PROJECT_TODAY_ROWS],
     );
 
     await database.query(`ANALYZE "LlmLog"`);
@@ -326,11 +350,15 @@ describePostgres("LlmLog daily usage index against Postgres", () => {
 
   /*
    * The statement reads LlmLog through an index bounded on the project AND
-   * the time, and visits no more rows than today's.
+   * the time, and visits no more rows than today's. Given every project's
+   * rows of today - for a project that owns most of the table - an index
+   * bounded on the time alone is taken too, the daily purge's (#12736), if
+   * the statement visits no more rows than those.
    */
   async function expectReadsTodayThroughTheIndex(
     query: CapturedQuery,
     todayRows: number,
+    todayRowsOfEveryProject?: number,
   ): Promise<void> {
     const plan: PlanNode = await executedPlan(query);
     const scans: Array<PlanNode> = llmLogScans(plan);
@@ -351,12 +379,36 @@ describePostgres("LlmLog daily usage index against Postgres", () => {
 
       for (const node of boundedBy) {
         expect(node["Node Type"]).toMatch(/Index/);
-        expect(node["Index Cond"]).toContain(`"projectId" = `);
         expect(node["Index Cond"]).toContain(`"createdAt" >= `);
+
+        if (todayRowsOfEveryProject === undefined) {
+          expect(node["Index Cond"]).toContain(`"projectId" = `);
+        }
       }
 
-      expect(rowsVisited(scan)).toBeLessThanOrEqual(todayRows);
+      const boundedByTheProject: boolean = boundedBy.every(
+        (node: PlanNode): boolean => {
+          return (node["Index Cond"] || "").includes(`"projectId" = `);
+        },
+      );
+
+      expect(rowsVisited(scan)).toBeLessThanOrEqual(
+        boundedByTheProject ? todayRows : todayRowsOfEveryProject!,
+      );
     }
+  }
+
+  /*
+   * How many LlmLog rows the plan Postgres executes for a captured
+   * statement visits, over every scan of it.
+   */
+  async function rowsVisitedBy(query: CapturedQuery): Promise<number> {
+    return llmLogScans(await executedPlan(query)).reduce(
+      (total: number, scan: PlanNode): number => {
+        return total + rowsVisited(scan);
+      },
+      0,
+    );
   }
 
   describe("the migrated LlmLog", () => {
@@ -371,7 +423,7 @@ describePostgres("LlmLog daily usage index against Postgres", () => {
       ]);
     });
 
-    test("a project's AI usage today is summed from today's rows only, through it", async () => {
+    test("a project's AI usage today is summed from today's rows only, through it or the purge's index on the time", async () => {
       const captured: Array<CapturedQuery> = captureServiceQueries();
 
       await LlmLogService.getProjectUsageSince({
@@ -380,7 +432,12 @@ describePostgres("LlmLog daily usage index against Postgres", () => {
       });
 
       expect(captured).toHaveLength(1);
-      await expectReadsTodayThroughTheIndex(captured[0]!, TODAY_ROWS);
+      // The busy project owns most of the table (#12736).
+      await expectReadsTodayThroughTheIndex(
+        captured[0]!,
+        TODAY_ROWS,
+        TODAY_ROWS_OF_EVERY_PROJECT,
+      );
     });
 
     test("so is a quiet project's, which never reads its own history either", async () => {
@@ -391,10 +448,13 @@ describePostgres("LlmLog daily usage index against Postgres", () => {
         since: midnightUtc(),
       });
 
-      await expectReadsTodayThroughTheIndex(captured[0]!, 3);
+      await expectReadsTodayThroughTheIndex(
+        captured[0]!,
+        QUIET_PROJECT_TODAY_ROWS,
+      );
     });
 
-    test("every lane of the incident and alert daily token limits reads through it too", async () => {
+    test("every lane of the incident and alert daily token limits reads today's rows only too", async () => {
       const captured: Array<CapturedQuery> = captureServiceQueries();
       const lane: {
         projectId: ObjectID;
@@ -427,7 +487,11 @@ describePostgres("LlmLog daily usage index against Postgres", () => {
       expect(captured).toHaveLength(3);
 
       for (const query of captured) {
-        await expectReadsTodayThroughTheIndex(query, TODAY_ROWS);
+        await expectReadsTodayThroughTheIndex(
+          query,
+          TODAY_ROWS,
+          TODAY_ROWS_OF_EVERY_PROJECT,
+        );
       }
     });
 
@@ -582,12 +646,15 @@ describePostgres("LlmLog daily usage index against Postgres", () => {
       );
     });
 
-    test("without the index the same sum reads the project's whole history", async () => {
+    test("without an index on the time the same sum reads the project's whole history", async () => {
       /*
-       * What every install read before migration 1798300000000. Proves the
-       * seed is large enough for the assertions above to mean something:
-       * once the index is gone, Postgres reads every row the project ever
-       * logged (or the whole table) to sum today's.
+       * What every install read before migration 1798300000000, which had
+       * no index on the time. Proves the seed is large enough for the
+       * assertions above to mean something: once the indexes are gone,
+       * Postgres reads every row the project ever logged (or the whole
+       * table) to sum today's. Without the index on both, the daily purge's
+       * B-tree on "createdAt" (#12736) still bounds it to today's rows of
+       * every project, so that one goes too.
        */
       await dropUsageIndexes();
       await database.query(`ANALYZE "LlmLog"`);
@@ -600,17 +667,25 @@ describePostgres("LlmLog daily usage index against Postgres", () => {
           since: midnightUtc(),
         });
 
-        const scans: Array<PlanNode> = llmLogScans(
-          await executedPlan(captured[0]!),
-        );
-        const visited: number = scans.reduce(
-          (total: number, scan: PlanNode): number => {
-            return total + rowsVisited(scan);
-          },
-          0,
+        // Every project's rows of today: the seed's, and the calls written since.
+        const todayRows: Array<{ count: number }> = await database.query(
+          `SELECT count(*)::int AS "count" FROM "LlmLog" WHERE "createdAt" >= $1`,
+          [midnightUtc()],
         );
 
-        expect(visited).toBeGreaterThanOrEqual(
+        expect(await rowsVisitedBy(captured[0]!)).toBeLessThanOrEqual(
+          todayRows[0]!.count,
+        );
+
+        await dropPurgeIndexes();
+        await database.query(`ANALYZE "LlmLog"`);
+
+        await LlmLogService.getProjectUsageSince({
+          projectId: busyProjectId,
+          since: midnightUtc(),
+        });
+
+        expect(await rowsVisitedBy(captured[1]!)).toBeGreaterThanOrEqual(
           HISTORY_DAYS * BUSY_PROJECT_ROWS_PER_DAY,
         );
       } finally {

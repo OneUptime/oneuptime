@@ -174,6 +174,12 @@ export const ADMIN_DASHBOARD_CATALOGS: ReadonlyArray<string> = [
    * other data, nothing - on the Feedback page's Ask AI card (#7365).
    */
   "packages/Common/Types/AI/AskAiRatings.ts",
+  /*
+   * What OneUptime Health > Capacity says of each limit: its state, what
+   * was measured, where its limit is and the setting that gives it more
+   * room, which the page looks up as the check's result says.
+   */
+  "packages/Common/Types/InstanceCapacity/InstanceCapacity.ts",
 ];
 
 export function readAdminCatalogStrings(): OwnStrings {

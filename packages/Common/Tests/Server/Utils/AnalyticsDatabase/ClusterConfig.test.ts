@@ -13,8 +13,11 @@ import {
   getDistributedDdlTaskTimeoutSeconds,
   getDistributedEngine,
   getStorageEngine,
+  getClusterHostsQuery,
+  getNamesOnEveryHostQuery,
   getStorageTableName,
   onClusterClause,
+  toStringLiteral,
 } from "../../../../Server/Utils/AnalyticsDatabase/ClusterConfig";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
@@ -137,6 +140,64 @@ describe("onClusterClause", () => {
     process.env["CLICKHOUSE_CLUSTER_NAME"] = "analytics-eu";
 
     expect(onClusterClause()).toBe(" ON CLUSTER 'analytics-eu'");
+  });
+});
+
+describe("the reads that let boot leave out a CREATE every host already has (#12138)", () => {
+  test("a string literal doubles a quote and escapes a backslash, so no name ends the literal early", () => {
+    expect(toStringLiteral("oneuptime")).toBe("'oneuptime'");
+    expect(toStringLiteral("it's")).toBe("'it''s'");
+    expect(toStringLiteral("a\\' OR 1 = 1 --")).toBe("'a\\\\'' OR 1 = 1 --'");
+  });
+
+  test("the hosts of the configured cluster are counted by endpoint, with whether one is this server", () => {
+    expect(getClusterHostsQuery()).toBe(
+      "SELECT uniqExact(host_name, port) AS hosts, max(is_local) AS isLocal FROM system.clusters WHERE cluster = 'oneuptime'",
+    );
+
+    process.env["CLICKHOUSE_CLUSTER_NAME"] = "analytics-eu";
+
+    expect(getClusterHostsQuery()).toBe(
+      "SELECT uniqExact(host_name, port) AS hosts, max(is_local) AS isLocal FROM system.clusters WHERE cluster = 'analytics-eu'",
+    );
+  });
+
+  test("a cluster of one host that is this server reads its own system table, and no other host", () => {
+    expect(
+      getNamesOnEveryHostQuery({
+        hosts: 1,
+        isLocal: true,
+        systemTable: "databases",
+        condition: "name = 'oneuptime'",
+      }),
+    ).toBe("SELECT name FROM system.databases WHERE name = 'oneuptime'");
+  });
+
+  test("any other cluster reads every host, and keeps a name only when every host has it", () => {
+    process.env["CLICKHOUSE_CLUSTER_NAME"] = "analytics-eu";
+
+    expect(
+      getNamesOnEveryHostQuery({
+        hosts: 4,
+        isLocal: true,
+        systemTable: "tables",
+        condition: "database = 'oneuptime'",
+      }),
+    ).toBe(
+      "SELECT name FROM clusterAllReplicas('analytics-eu', system.tables) WHERE database = 'oneuptime' GROUP BY name HAVING count() >= 4",
+    );
+
+    // One host that is not this server: read it, not this server's own tables.
+    expect(
+      getNamesOnEveryHostQuery({
+        hosts: 1,
+        isLocal: false,
+        systemTable: "databases",
+        condition: "name = 'oneuptime'",
+      }),
+    ).toBe(
+      "SELECT name FROM clusterAllReplicas('analytics-eu', system.databases) WHERE name = 'oneuptime' GROUP BY name HAVING count() >= 1",
+    );
   });
 });
 

@@ -935,6 +935,78 @@ describePostgres(
       });
     });
 
+    /*
+     * How many people a project has (getUniqueTeamMemberCountInProject):
+     * what its seats are billed for and its people limits count. One
+     * aggregate, the statement the seat limit counts with in the INSERT's
+     * own transaction (#12354).
+     */
+    describe("how many people a project has", () => {
+      test("each person with any membership of THAT project once - a pending invitation included, a deleted membership not", async () => {
+        const findBy: jest.SpyInstance = jest.spyOn(
+          TeamMemberService,
+          "findBy",
+        );
+
+        /*
+         * PROJECT_A: MEMBER, TWO_TEAMS (in two of its teams), PENDING (not
+         * accepted yet) and LEAVING; SOFT_DELETED's membership is deleted,
+         * and LEAVER is only in PROJECT_B now.
+         */
+        await expect(
+          TeamMemberService.getUniqueTeamMemberCountInProject(PROJECT_A),
+        ).resolves.toBe(4);
+        await expect(
+          TeamMemberService.getUniqueTeamMemberCountInProject(PROJECT_B),
+        ).resolves.toBe(2);
+        await expect(
+          TeamMemberService.getUniqueTeamMemberCountInProject(
+            ObjectID.generate(),
+          ),
+        ).resolves.toBe(0);
+
+        expect(findBy).not.toHaveBeenCalled();
+      });
+
+      test("past 10,000 memberships: 10,500 people in 11,000 memberships are 10,500 seats", async () => {
+        /*
+         * The count used to read up to 10,000 memberships and count the
+         * people among them: this project's seats were billed as 10,000 at
+         * most, whatever it had.
+         */
+        const project: ObjectID = new ObjectID(
+          "c0000000-0000-4000-8000-00000000000c",
+        );
+
+        await database.query(
+          `INSERT INTO "${schema}"."TeamMember" ("_id", "version", "userId", "teamId", "projectId", "hasAcceptedInvitation", "deletedAt")
+             SELECT uuid_generate_v4(), 1, md5('person-' || person)::uuid, $1::uuid, $2::uuid, person % 3 <> 0, NULL
+               FROM generate_series(1, 10500) AS person`,
+          [TEAM_A1.toString(), project.toString()],
+        );
+
+        // 500 of them in a second team too, and 200 removed people.
+        await database.query(
+          `INSERT INTO "${schema}"."TeamMember" ("_id", "version", "userId", "teamId", "projectId", "hasAcceptedInvitation", "deletedAt")
+             SELECT uuid_generate_v4(), 1, md5('person-' || person)::uuid, $1::uuid, $2::uuid, true, NULL
+               FROM generate_series(1, 500) AS person
+           UNION ALL
+             SELECT uuid_generate_v4(), 1, md5('removed-' || person)::uuid, $1::uuid, $2::uuid, true, now()
+               FROM generate_series(1, 200) AS person`,
+          [TEAM_A2.toString(), project.toString()],
+        );
+
+        await expect(
+          TeamMemberService.getUniqueTeamMemberCountInProject(project),
+        ).resolves.toBe(10_500);
+
+        // The other projects' people are their own.
+        await expect(
+          TeamMemberService.getUniqueTeamMemberCountInProject(PROJECT_A),
+        ).resolves.toBe(4);
+      });
+    });
+
     describe("delivery", () => {
       test("a member's setting is acted on; a setting row of somebody who is not a member is not", async () => {
         // Member of the project: the email channel is looked up.

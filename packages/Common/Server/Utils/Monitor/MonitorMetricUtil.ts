@@ -331,6 +331,30 @@ export default class MonitorMetricUtil {
     this.metricBuffer.reset();
   }
 
+  /*
+   * How many processes a server's agent found: the count its host facts
+   * carry, or, from an agent that does not report one, the length of its
+   * process list. Undefined when the report has neither.
+   */
+  public static reportedProcessCount(
+    response: ServerMonitorResponse,
+  ): number | undefined {
+    const counted: unknown =
+      response.basicInfrastructureMetrics?.hostMetrics?.numProcesses;
+
+    if (
+      typeof counted === "number" &&
+      Number.isFinite(counted) &&
+      counted > 0
+    ) {
+      return counted;
+    }
+
+    return Array.isArray(response.processes)
+      ? response.processes.length
+      : undefined;
+  }
+
   public static getPendingMetricRowCount(): number {
     return this.metricBuffer.getPendingCount();
   }
@@ -1243,18 +1267,25 @@ export default class MonitorMetricUtil {
         });
       }
 
-      // Process count — simple scalar derived from the processes array.
-      const serverProcesses: Array<unknown> | undefined = (
-        data.dataToProcess as ServerMonitorResponse
-      ).processes;
-      if (serverProcesses && serverProcesses.length >= 0) {
+      /*
+       * Process count: how many processes the agent found, which its host
+       * facts say. Not the length of the process list, which holds at most
+       * the 100 the agent details (and any its monitor's filters name):
+       * on a busy host that read 100, whatever ran (#12655). An agent that
+       * does not say has its list's length, as before.
+       */
+      const processCount: number | undefined =
+        MonitorMetricUtil.reportedProcessCount(
+          data.dataToProcess as ServerMonitorResponse,
+        );
+      if (processCount !== undefined) {
         await this.pushMonitorMetric({
           projectId: data.projectId,
           monitorId: data.monitorId,
           monitorName: data.monitorName,
           probeName: data.probeName,
           metricName: MonitorMetricType.ProcessCountTotal,
-          value: serverProcesses.length,
+          value: processCount,
           description: translationKey("Total running processes on the server"),
           unit: "processes",
           metricRows,

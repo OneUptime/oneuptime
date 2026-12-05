@@ -256,9 +256,9 @@ const logReads: Array<ScopedRead> = [
     },
   ],
   [
-    "error pattern timeline",
+    "error pattern occurrences",
     () => {
-      return LogAggregationService.getErrorPatternTimeline({
+      return LogAggregationService.getErrorPatternOccurrences({
         projectId,
         startTime,
         endTime,
@@ -277,42 +277,6 @@ const logReads: Array<ScopedRead> = [
         endTime,
         pattern: "timeout <*>",
         bucketSizeInMinutes: 5,
-        ...scoped,
-      });
-    },
-  ],
-  [
-    "error pattern attributes",
-    () => {
-      return LogAggregationService.getErrorPatternAttributes({
-        projectId,
-        startTime,
-        endTime,
-        pattern: "timeout <*>",
-        ...scoped,
-      });
-    },
-  ],
-  [
-    "error pattern resources",
-    () => {
-      return LogAggregationService.getErrorPatternResources({
-        projectId,
-        startTime,
-        endTime,
-        pattern: "timeout <*>",
-        ...scoped,
-      });
-    },
-  ],
-  [
-    "error pattern traces",
-    () => {
-      return LogAggregationService.getErrorPatternTraces({
-        projectId,
-        startTime,
-        endTime,
-        pattern: "timeout <*>",
         ...scoped,
       });
     },

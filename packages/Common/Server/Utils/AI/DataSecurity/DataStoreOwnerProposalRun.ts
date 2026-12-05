@@ -23,7 +23,10 @@ import DataSecurityIssueStatus from "../../../../Types/DataSecurity/DataSecurity
 import DataTypeNamer from "../../../../Types/DataSecurity/DataTypeNamer";
 import ObjectID from "../../../../Types/ObjectID";
 import { DataSecurityAiRuleIssue } from "../../../../Utils/DataSecurity/DataSecurityAiRuleMatch";
-import { DataStoreOwnerDirectory } from "../../../../Utils/DataSecurity/DataStoreOwnerEvidence";
+import {
+  DataStoreOwnerChangeFact,
+  DataStoreOwnerDirectory,
+} from "../../../../Utils/DataSecurity/DataStoreOwnerEvidence";
 import DataSecurityAiProposalService from "../../../Services/DataSecurityAiProposalService";
 import DataSecurityIssueService from "../../../Services/DataSecurityIssueService";
 import DataStoreOwnerRuleEngineService from "../../../Services/DataStoreOwnerRuleEngineService";
@@ -33,6 +36,8 @@ import QueryHelper from "../../../Types/Database/QueryHelper";
 import { queueDataSecurityAiEvaluation } from "../../DataSecurity/DataSecurityJobs";
 import DataStoreOwnerEvidenceReader, {
   CodeOwnersFileCache,
+  MAX_STORES_PER_CHANGES_READ,
+  StoreChangesCache,
 } from "./Owners/DataStoreOwnerEvidenceReader";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
@@ -381,9 +386,11 @@ export default class DataStoreOwnerProposalRun {
       categoryOf: Map<string, string>;
     } = await DataSecurityAiEngine.readDataTypes(data.projectId);
     const codeOwnersCache: CodeOwnersFileCache = new Map();
+    // Who changed the stores, read MAX_STORES_PER_CHANGES_READ at a time as the run reaches them (#12269).
+    const changesCache: StoreChangesCache = new Map();
     let proposed: number = 0;
 
-    for (const store of candidates) {
+    for (const [at, store] of candidates.entries()) {
       if (proposed >= data.budget) {
         break;
       }
@@ -406,6 +413,14 @@ export default class DataStoreOwnerProposalRun {
         continue;
       }
 
+      DataStoreOwnerProposalRun.readChangesAhead({
+        projectId: data.projectId,
+        candidates,
+        from: at,
+        owned,
+        cache: changesCache,
+      });
+
       const outcome: DataSecurityAiPlanOutcome =
         await DataStoreOwnerPlanner.plan({
           projectId: data.projectId,
@@ -415,6 +430,7 @@ export default class DataStoreOwnerProposalRun {
           dataTypeNamer: dataTypes.namer,
           llmProviderId: decided.llmProviderId,
           codeOwnersCache,
+          changesCache,
         });
 
       if (outcome.kind === "nothing") {
@@ -450,5 +466,69 @@ export default class DataStoreOwnerProposalRun {
     }
 
     return proposed;
+  }
+
+  /*
+   * Who changed the stores the run is about to plan for, read ahead
+   * (#12269): unless the store at `from` was read already, the next
+   * MAX_STORES_PER_CHANGES_READ candidates from it that have no owners and
+   * were not read, in one read of the change log. A run read the change log
+   * once for every store it planned for - up to 2,000 reads of the
+   * project's last 90 days of changes, the stores that came to nothing
+   * included; now it reads it at most four times.
+   */
+  private static readChangesAhead(data: {
+    projectId: ObjectID;
+    candidates: ReadonlyArray<DataStore>;
+    from: number;
+    owned: Set<string>;
+    cache: StoreChangesCache;
+  }): void {
+    if (data.cache.has(idOf(data.candidates[data.from] || null))) {
+      return;
+    }
+
+    const stores: Array<DataStore> = [];
+
+    for (
+      let at: number = data.from;
+      at < data.candidates.length &&
+      stores.length < MAX_STORES_PER_CHANGES_READ;
+      at++
+    ) {
+      const storeId: string = idOf(data.candidates[at]!);
+
+      if (storeId && !data.owned.has(storeId) && !data.cache.has(storeId)) {
+        stores.push(data.candidates[at]!);
+      }
+    }
+
+    const reading: Promise<Map<string, Array<DataStoreOwnerChangeFact>>> =
+      DataStoreOwnerEvidenceReader.readChangesOfStores({
+        projectId: data.projectId,
+        stores,
+      }).catch(
+        (error: unknown): Map<string, Array<DataStoreOwnerChangeFact>> => {
+          logger.error(
+            `DataSecurity owners: could not read who changed the stores of project ${data.projectId.toString()}: ${error}`,
+          );
+          return new Map();
+        },
+      );
+
+    for (const store of stores) {
+      const storeId: string = idOf(store);
+
+      data.cache.set(
+        storeId,
+        reading.then(
+          (
+            changes: Map<string, Array<DataStoreOwnerChangeFact>>,
+          ): Array<DataStoreOwnerChangeFact> => {
+            return changes.get(storeId) || [];
+          },
+        ),
+      );
+    }
   }
 }

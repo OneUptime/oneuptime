@@ -34,7 +34,12 @@ import ArrayUtil from "../../../Utils/Array";
  *     and per project, with a bounded queue. A read that finds the queue
  *     full or waits too long is not made, and that person does not hear
  *     about the batch: nobody hears about a record nobody checked. An
- *     access that answers from what it already knows takes no slot.
+ *     access that answers from what it already knows takes no slot;
+ *   - a caller that asks about the same records again and again - a
+ *     postmortem's room asks about its incident at every delivery (#12169)
+ *     - has each person's answer kept with them (`rememberAs`): read once
+ *     while their reader lives, 30 seconds or until their permissions
+ *     change (RealtimeReaders), and taking no slot when it is kept.
  */
 export default class RealtimeAudience {
   // People of one batch worked out at the same time.
@@ -69,6 +74,13 @@ export default class RealtimeAudience {
    * reads none of them, no read starts after it, and a read still waiting
    * for a slot gives its place up at once. `ownerIds` is handed to the
    * access with the records (RealtimeReadAccess.getReadableIds).
+   *
+   * `rememberAs`, when given, names the answer each person's read gives
+   * for these records, kept with their reader (RealtimeReader.remember)
+   * for as long as it lives: the next ask about the same records reads
+   * nothing. Only an answer a read gave is kept - one that was refused,
+   * failed, or not made in time is asked again - so the name must say
+   * which access answered: "postmortem-document-read" for an incident's.
    */
   public static async getReadableIds(data: {
     tenantId: string;
@@ -78,6 +90,7 @@ export default class RealtimeAudience {
     ownerIds?: ReadonlyMap<string, string> | undefined;
     onlyFor?: ((reader: RealtimeReader) => Promise<boolean>) | undefined;
     deadlineMs?: number | undefined;
+    rememberAs?: string | undefined;
   }): Promise<Map<string, Set<string>>> {
     const readable: Map<string, Set<string>> = new Map<string, Set<string>>();
     const distinctIds: Array<string> = Array.from(
@@ -129,6 +142,7 @@ export default class RealtimeAudience {
               onlyFor: data.onlyFor,
               deadlineMs: data.deadlineMs,
               signal: deadline?.signal,
+              rememberAs: data.rememberAs,
             }),
           );
         },
@@ -155,6 +169,7 @@ export default class RealtimeAudience {
     onlyFor?: ((reader: RealtimeReader) => Promise<boolean>) | undefined;
     deadlineMs?: number | undefined;
     signal?: AbortSignal | undefined;
+    rememberAs?: string | undefined;
   }): Promise<Set<string>> {
     const logAttributes: LogAttributes = {
       projectId: data.tenantId,
@@ -215,9 +230,12 @@ export default class RealtimeAudience {
     const readerOfBatch: RealtimeReader = reader;
 
     const read: () => Promise<Array<string>> = (): Promise<Array<string>> => {
-      // Not wanted any more: no read starts past the deadline.
+      /*
+       * Not wanted any more: no read starts past the deadline, and the
+       * answer it did not give is not kept (rememberAs).
+       */
       if (RealtimeAudience.isPast(data.deadlineMs)) {
-        return Promise.resolve([]);
+        return Promise.reject(new TopologyRequestAbandonedError());
       }
 
       return data.access.getReadableIds(
@@ -229,11 +247,23 @@ export default class RealtimeAudience {
       );
     };
 
+    // An answer from what the access already knows needs no read slot.
+    const readInTurn: () => Promise<Array<string>> = (): Promise<
+      Array<string>
+    > => {
+      return data.access.answersWithoutReading
+        ? read()
+        : RealtimeAudience.limiter.run(data.tenantId, read, data.signal);
+    };
+
     try {
-      // An answer from what the access already knows needs no read slot.
-      const ids: Array<string> = data.access.answersWithoutReading
-        ? await read()
-        : await RealtimeAudience.limiter.run(data.tenantId, read, data.signal);
+      // A kept answer takes no slot either; a read that throws is not kept.
+      const ids: Array<string> = data.rememberAs
+        ? await readerOfBatch.remember(
+            `${data.rememberAs}:${[...data.modelIds].sort().join(",")}`,
+            readInTurn,
+          )
+        : await readInTurn();
 
       const asked: Set<string> = new Set<string>(data.modelIds);
 

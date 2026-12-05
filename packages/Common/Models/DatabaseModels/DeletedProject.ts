@@ -186,8 +186,7 @@ export default class DeletedProject extends BaseModel {
       cascade: false,
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "projectDeletedByUserId" })
@@ -276,8 +275,7 @@ export default class DeletedProject extends BaseModel {
       cascade: false,
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "projectCreatedByUserId" })

@@ -28,6 +28,14 @@ import {
 export const PODMAN_AGENT_IMAGE: string = "oneuptime/podman-agent:release";
 export const PODMAN_AGENT_CONTAINER_NAME: string = "oneuptime-podman-agent";
 
+/*
+ * The collector container's memory limit, as the agent's docker-compose.yml
+ * and install.sh give it (#12456): a quarter above the memory limiter's
+ * limit_mib, so the limiter sheds load first and this stops a collector that
+ * cannot keep up before it takes the host's memory (#12618).
+ */
+export const PODMAN_AGENT_MEMORY_LIMIT: string = "640m";
+
 // The OneUptime AI agent, which runs beside the collector.
 export const PODMAN_AI_AGENT_IMAGE: string =
   "oneuptime/resource-ai-agent:release";
@@ -141,6 +149,7 @@ export function getPodmanRunCommand(data: {
     `  --name ${PODMAN_AGENT_CONTAINER_NAME}`,
     "  --user 0:0",
     "  --restart unless-stopped",
+    `  --memory ${PODMAN_AGENT_MEMORY_LIMIT}`,
     `  -v ${PODMAN_SOCKET_PATH}:${PODMAN_SOCKET_PATH}:ro`,
     `  -v ${PODMAN_STORAGE_PATH}:${PODMAN_STORAGE_PATH}:ro`,
     `  -e ONEUPTIME_URL="${data.oneuptimeUrl}"`,
@@ -165,6 +174,7 @@ export function getPodmanComposeFile(data: {
     image: ${PODMAN_AGENT_IMAGE}
     container_name: ${PODMAN_AGENT_CONTAINER_NAME}
     user: "0:0"
+    mem_limit: ${PODMAN_AGENT_MEMORY_LIMIT}
     restart: unless-stopped
     volumes:
       - ${PODMAN_SOCKET_PATH}:${PODMAN_SOCKET_PATH}:ro

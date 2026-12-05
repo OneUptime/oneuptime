@@ -202,6 +202,12 @@ function routesUnderTest(modelTriggerPath: string): Array<RouteUnderTest> {
       '"/backup-run"',
       "/api/admin/health/backup-run",
     ),
+    // The ingress's certificates (#12140): no guessing the key to read the TLS private keys.
+    route(
+      "packages/App/API/IngressCertificates.ts",
+      '"/certificates"',
+      "/api/ingress/certificates",
+    ),
   ];
 }
 
@@ -314,6 +320,12 @@ async function startInstallation(): Promise<RunningInstallation> {
 
       // The OneUptime Health router, where App/Index.ts mounts it: the doctor's POST.
       app.use("/api/admin/health", require_("../../API/AdminHealth").default);
+
+      // The ingress's certificates, where App/Index.ts mounts them.
+      app.use(
+        "/api/ingress",
+        require_("../../API/IngressCertificates").default,
+      );
 
       app.use(require_("Common/Server/Utils/StartServer").expressErrorHandler);
 
@@ -512,6 +524,7 @@ describe("on each route, one client's different wrong keys", () => {
     "/workflow/incoming-email/deliver",
     "/api/admin/health/doctor",
     "/api/admin/health/backup-run",
+    "/api/ingress/certificates",
   ])(
     "%s: ten are answered as wrong, the next is refused with Retry-After, and so is the right key after it",
     async (name: string) => {

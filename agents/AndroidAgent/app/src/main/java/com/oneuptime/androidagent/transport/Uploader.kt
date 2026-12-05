@@ -68,11 +68,16 @@ class Uploader(
         status = status.copy(consecutiveFailures = 0, nextAttemptAtElapsedMillis = null)
     }
 
+    /** Whether it is still waiting after a failure before it tries OneUptime again. */
+    fun isWaiting(): Boolean {
+        val waitUntil: Long = status.nextAttemptAtElapsedMillis ?: return false
+        return clock.elapsedRealtimeMillis() < waitUntil
+    }
+
     /** Sends what is waiting. Returns false when it stopped at a failure or is still waiting after one. */
     @Synchronized
     fun drain(endpoint: OtlpEndpoint, token: String): Boolean {
-        val waitUntil: Long? = status.nextAttemptAtElapsedMillis
-        if (waitUntil != null && clock.elapsedRealtimeMillis() < waitUntil) {
+        if (isWaiting()) {
             return false
         }
 

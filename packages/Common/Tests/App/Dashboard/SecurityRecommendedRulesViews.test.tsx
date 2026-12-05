@@ -78,7 +78,7 @@ const RULE_ID: string = "11037000-0000-4000-8000-0000000000a1";
 const ADDED_AT: string = "2026-11-24T09:30:00.000Z";
 
 jest.mock(
-  "../../../../App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi",
+  "../../../../App/FeatureSet/Dashboard/src/Components/SecurityOverview/SecuritySetupApi",
   () => {
     return {
       __esModule: true,

@@ -7,7 +7,7 @@ import PageMap from "../../FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteParams from "../../FeatureSet/Dashboard/src/Utils/RouteParams";
 import { TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES } from "Common/Server/Services/TelemetryUsageBillingService";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
-import { TELEMETRY_USAGE_RESOURCE_NAME_SOURCES } from "Common/Server/Utils/TelemetryUsage/TelemetryUsageResourceNames";
+import { getTelemetryUsageResourceNameSources } from "Common/Server/Utils/TelemetryUsage/TelemetryUsageResourceNames";
 import Route from "Common/Types/API/Route";
 import { beforeAll, describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -262,7 +262,7 @@ describe("a resource's page", () => {
       // The server names the same kinds the page links.
       expect({
         type,
-        isNamed: Boolean(TELEMETRY_USAGE_RESOURCE_NAME_SOURCES[type]),
+        isNamed: Boolean(getTelemetryUsageResourceNameSources()[type]),
       }).toEqual({ type, isNamed: isCounted });
     }
   });

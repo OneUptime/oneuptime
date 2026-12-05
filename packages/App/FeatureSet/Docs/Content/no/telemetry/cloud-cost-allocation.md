@@ -159,7 +159,7 @@ OneUptime oppretter de manglende gruppene hver time: én for hver taggverdi i ko
 :::
 
 :::details Tallene utelater en konto
-Tallene i en visning er i valutaen de fleste kontoene dine faktureres i. En konto som faktureres i en annen, er utelatt fra dem, og det samme er en post i en annen valuta.
+Tallene i en visning er i valutaen de fleste kontoene dine faktureres i, eller i amerikanske dollar der skyene deres regner om nok av dem. En konto som ikke kan telles i den, er utelatt fra dem, og det samme er en post i en annen valuta.
 :::
 
 ## Neste steg

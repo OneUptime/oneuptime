@@ -61,7 +61,7 @@ describe("LogAggregationService", () => {
      * throws ILLEGAL_TYPE_OF_ARGUMENT (Code 43) against Map columns.
      */
     expect(statement.query).toBe(
-      "SELECT attributes[{p0:String}] AS val, count() AS cnt FROM {p1:Identifier} WHERE projectId = {p2:String} AND time >= {p3:DateTime} AND time <= {p4:DateTime} AND has(attributeKeys, {p5:String}) AND mapContains(attributes, {p6:String}) AND retentionDate >= now() GROUP BY val ORDER BY cnt DESC LIMIT {p7:Int32} SETTINGS max_execution_time = 45, timeout_overflow_mode = 'throw', max_memory_usage = 3221225472, max_bytes_before_external_group_by = 1610612736, max_bytes_before_external_sort = 1610612736, max_block_size = 8192, preferred_block_size_bytes = 1048576, max_threads = 4",
+      "SELECT attributes[{p0:String}] AS val, count() AS cnt FROM {p1:Identifier} WHERE projectId = {p2:String} AND time >= {p3:DateTime} AND time <= {p4:DateTime} AND indexHint(hasAny(attributeKeys, {p5:Array(String)})) AND mapContains(attributes, {p6:String}) AND retentionDate >= now() GROUP BY val ORDER BY cnt DESC LIMIT {p7:Int32} SETTINGS max_execution_time = 45, timeout_overflow_mode = 'throw', max_memory_usage = 3221225472, max_bytes_before_external_group_by = 1610612736, max_bytes_before_external_sort = 1610612736, max_block_size = 8192, preferred_block_size_bytes = 1048576, max_threads = 4",
     );
 
     expect(statement.query_params).toStrictEqual({
@@ -70,7 +70,8 @@ describe("LogAggregationService", () => {
       p2: defaultRequest.projectId.toString(),
       p3: OneUptimeDate.toClickhouseDateTime(defaultRequest.startTime),
       p4: OneUptimeDate.toClickhouseDateTime(defaultRequest.endTime),
-      p5: facetKey,
+      // The key's granules by the index alone (#12510), then its rows.
+      p5: [facetKey],
       p6: facetKey,
       p7: 15,
     });

@@ -26,7 +26,10 @@ import {
 } from "./Cloud/Gcp/GcpDataSecurityResponse";
 import { DataSecurityResponseOutcome } from "./Cloud/DataSecurityCloudTypes";
 import { getResponseActionStoreFeedMarkdown } from "./DataSecurityResponseFeed";
-import { queueDataSecurityConnectionRead } from "./DataSecurityJobs";
+import {
+  getStoreReadAccountIds,
+  queueDataSecurityConnectionRead,
+} from "./DataSecurityJobs";
 import DataSecurityRunner from "./DataSecurityRunner";
 import { Gray500, Green500 } from "../../../Types/BrandColors";
 import Color from "../../../Types/Color";
@@ -175,10 +178,12 @@ export default class DataSecurityResponse {
       });
     }
 
+    // Of the store's own account, of an AWS organization (#12694).
     if (outcome.changed && target.connection.id) {
       await queueDataSecurityConnectionRead({
         projectId: data.projectId,
         cloudConnectionId: target.connection.id,
+        accountIds: getStoreReadAccountIds([target.store]),
       });
     }
 
@@ -332,6 +337,7 @@ export default class DataSecurityResponse {
         name: true,
         kind: true,
         region: true,
+        provider: true,
         cloudAccountNumber: true,
         cloudConnectionId: true,
         providerResourceId: true,

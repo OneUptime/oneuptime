@@ -1,13 +1,16 @@
 import BillingService from "../../../Services/BillingService";
 import ProjectService from "../../../Services/ProjectService";
-import TelemetryUsageBillingService from "../../../Services/TelemetryUsageBillingService";
+import TelemetryUsageBillingService, {
+  ClaimedUsageBilling,
+} from "../../../Services/TelemetryUsageBillingService";
 import ServerMeteredPlan from "./ServerMeteredPlan";
-import OneUptimeDate from "../../../../Types/Date";
+import UsageWriteOutcomeUnknownException from "../../../../Types/Exception/UsageWriteOutcomeUnknownException";
 import ProductType from "../../../../Types/MeteredPlan/ProductType";
 import ObjectID from "../../../../Types/ObjectID";
 import Project from "../../../../Models/DatabaseModels/Project";
 import TelemetryUsageBilling from "../../../../Models/DatabaseModels/TelemetryUsageBilling";
 import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
+import logger from "../../../Utils/Logger";
 import {
   SESSION_REPLAY_PRICE_IN_USD_PER_GB,
   TELEMETRY_MINIMUM_BILLABLE_RETENTION_IN_DAYS,
@@ -17,6 +20,8 @@ import {
 import PayAsYouGoBillingService, {
   LiveUsageAuthorization,
 } from "../../../Services/PayAsYouGoBillingService";
+import type { MeteredPlanReportOptions } from "../BillingProvider";
+import type { MeteredReportAuthorization } from "../MeteredReportAuthorization";
 
 export default class TelemetryMeteredPlan extends ServerMeteredPlan {
   private _productType!: ProductType;
@@ -86,18 +91,23 @@ export default class TelemetryMeteredPlan extends ServerMeteredPlan {
   @CaptureSpan()
   public override async reportQuantityToBillingProvider(
     projectId: ObjectID,
-    options?: {
-      meteredPlanSubscriptionId?: string | undefined;
-    },
+    options?: MeteredPlanReportOptions,
   ): Promise<void> {
     /*
-     * One live read of the payment setup for the whole report. Staging and the
-     * usage write each used to repeat it seconds later, for every product type
-     * of every project in the billing pass; they are handed this one instead,
-     * and still check live when it is not for this project or has aged out.
+     * One live read of the payment setup, and of the billing cutoff, for the
+     * whole report. The daily report reads them once for all of a project's
+     * plans and hands them to each (MeteredReportAuthorization); handed none,
+     * or one that no longer answers for this project, the plan reads its
+     * own. Staging and the usage write are handed the same answer, and still
+     * check live once it is not for this project or has aged out.
      */
+    const authorization: MeteredReportAuthorization =
+      await PayAsYouGoBillingService.authorizeMeteredReport(
+        projectId,
+        options?.authorization,
+      );
     const liveAuthorization: LiveUsageAuthorization | null =
-      await PayAsYouGoBillingService.authorizeUsageNow(projectId);
+      authorization.liveAuthorization;
 
     if (!liveAuthorization) {
       await TelemetryUsageBillingService.waiveUnreportedUsageBilling({
@@ -108,7 +118,7 @@ export default class TelemetryMeteredPlan extends ServerMeteredPlan {
     }
 
     const billingStartsAt: Date | undefined =
-      await PayAsYouGoBillingService.getTelemetryBillingStartDate(projectId);
+      authorization.telemetryBillingStartsAt;
     if (billingStartsAt) {
       await TelemetryUsageBillingService.waiveUnreportedUsageBilling({
         projectId: projectId,
@@ -128,8 +138,7 @@ export default class TelemetryMeteredPlan extends ServerMeteredPlan {
       await TelemetryUsageBillingService.stageUnstagedTelemetryUsageForProject({
         projectId: projectId,
         productType: this.productType,
-        liveAuthorization: liveAuthorization,
-        billingStartsAt: billingStartsAt,
+        authorization: authorization,
       });
     } catch (error) {
       stagingError = error;
@@ -142,13 +151,34 @@ export default class TelemetryMeteredPlan extends ServerMeteredPlan {
     }
   }
 
+  /*
+   * Charges the project's unreported usage of this product, once it comes
+   * to a dollar or more: the rows are claimed first (one statement, under a
+   * new report id), and only then is the usage record written to the
+   * payment provider, with that id as its idempotency key. A crash after
+   * the write leaves the rows claimed, so the next report never charges
+   * them again (#12373).
+   *
+   * A write the provider refused gives the rows back, to be charged by the
+   * next report. One whose outcome is not known
+   * (UsageWriteOutcomeUnknownException) keeps them claimed: they are
+   * charged at most once, and the report id finds the record at the
+   * provider.
+   */
   private async reportUnreportedUsage(
     projectId: ObjectID,
     liveAuthorization: LiveUsageAuthorization,
-    options?: {
-      meteredPlanSubscriptionId?: string | undefined;
-    },
+    options?: MeteredPlanReportOptions,
   ): Promise<void> {
+    /*
+     * A product without a price yet is never written to the provider
+     * (addOrUpdateMeteredPricingOnSubscription skips it): its usage waits,
+     * unreported, for the price - it is not marked reported uncharged.
+     */
+    if (!this.hasPriceId()) {
+      return;
+    }
+
     const usageBillings: Array<TelemetryUsageBilling> =
       await TelemetryUsageBillingService.getUnreportedUsageBilling({
         projectId: projectId,
@@ -159,32 +189,16 @@ export default class TelemetryMeteredPlan extends ServerMeteredPlan {
       return;
     }
 
-    // calculate all the total usage count and report it to billing provider.
+    const unreportedCostInUSD: number = TelemetryMeteredPlan.sumCostInUSD(
+      usageBillings.map((usageBilling: TelemetryUsageBilling): number => {
+        return usageBilling?.totalCostInUSD?.value || 0;
+      }),
+    );
 
-    let totalCostInUSD: number = 0;
-
-    for (const usageBilling of usageBillings) {
-      if (
-        usageBilling?.totalCostInUSD?.value &&
-        usageBilling?.totalCostInUSD.value > 0
-      ) {
-        totalCostInUSD += usageBilling.totalCostInUSD.value;
-      }
-    }
-
-    if (totalCostInUSD < 1) {
+    if (unreportedCostInUSD < 1) {
       return; // too low to report.
     }
 
-    // convert USD to cents.
-
-    let totalCostInCents: number = totalCostInUSD * 100;
-
-    // convert this to integer.
-
-    totalCostInCents = Math.ceil(totalCostInCents);
-
-    // update this count in project as well.
     const project: Project | null = await ProjectService.findOneById({
       id: projectId,
       select: {
@@ -196,37 +210,119 @@ export default class TelemetryMeteredPlan extends ServerMeteredPlan {
       },
     });
 
-    if (
-      project &&
-      (options?.meteredPlanSubscriptionId ||
-        project.paymentProviderMeteredSubscriptionId) &&
-      project.paymentProviderPlanId
-    ) {
+    const subscriptionId: string | undefined =
+      options?.meteredPlanSubscriptionId ||
+      project?.paymentProviderMeteredSubscriptionId ||
+      undefined;
+
+    if (!project || !subscriptionId || !project.paymentProviderPlanId) {
+      return;
+    }
+
+    const billingReportId: ObjectID = ObjectID.generate();
+
+    const claimed: Array<ClaimedUsageBilling> =
+      await TelemetryUsageBillingService.claimUnreportedUsageBilling({
+        projectId: projectId,
+        ids: usageBillings
+          .map((usageBilling: TelemetryUsageBilling): ObjectID | null => {
+            return usageBilling.id || null;
+          })
+          .filter((id: ObjectID | null): id is ObjectID => {
+            return Boolean(id);
+          }),
+        billingReportId: billingReportId,
+      });
+
+    if (claimed.length === 0) {
+      return; // another report has them.
+    }
+
+    const claimedIds: Array<ObjectID> = claimed.map(
+      (row: ClaimedUsageBilling): ObjectID => {
+        return row.id;
+      },
+    );
+
+    // What this report holds: another may have claimed some rows meanwhile.
+    const totalCostInUSD: number = TelemetryMeteredPlan.sumCostInUSD(
+      claimed.map((row: ClaimedUsageBilling): number => {
+        return row.totalCostInUSD;
+      }),
+    );
+
+    if (totalCostInUSD < 1) {
+      await TelemetryUsageBillingService.releaseClaimedUsageBilling({
+        projectId: projectId,
+        ids: claimedIds,
+        billingReportId: billingReportId,
+      });
+      return; // too low to report.
+    }
+
+    // In cents, rounded up to a whole one.
+    const totalCostInCents: number = Math.ceil(totalCostInUSD * 100);
+
+    try {
       await BillingService.addOrUpdateMeteredPricingOnSubscription(
-        (options?.meteredPlanSubscriptionId as string) ||
-          (project.paymentProviderMeteredSubscriptionId as string),
+        subscriptionId,
         this,
         totalCostInCents,
-        { liveAuthorization: liveAuthorization },
+        {
+          liveAuthorization: liveAuthorization,
+          beforeUsageWrite: options?.beforeUsageWrite,
+          idempotencyKey: billingReportId.toString(),
+        },
       );
+    } catch (error) {
+      if (UsageWriteOutcomeUnknownException.isOutcomeUnknown(error)) {
+        logger.error(
+          `${this.productType} usage of project ${projectId.toString()} worth ${totalCostInCents} cents may or may not have been counted by the payment provider. Its ${claimed.length} usage row(s) stay claimed under report ${billingReportId.toString()}, the usage record's idempotency key, and are not charged again: check the record there.`,
+        );
+        throw error;
+      }
 
-      for (const usageBilling of usageBillings) {
-        if (usageBilling.id) {
-          // now mark it as reported.
+      await this.releaseClaim({
+        projectId: projectId,
+        ids: claimedIds,
+        billingReportId: billingReportId,
+      });
+      throw error;
+    }
+  }
 
-          await TelemetryUsageBillingService.updateOneById({
-            id: usageBilling.id,
-            data: {
-              isReportedToBillingProvider: true,
-              reportedToBillingProviderAt: OneUptimeDate.getCurrentDate(),
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        }
+  /*
+   * Gives back the rows of a report the provider refused. A release that
+   * fails leaves them claimed - never charged, rather than charged twice -
+   * and is logged with the report id; the provider's refusal is what the
+   * caller is told.
+   */
+  private async releaseClaim(data: {
+    projectId: ObjectID;
+    ids: Array<ObjectID>;
+    billingReportId: ObjectID;
+  }): Promise<void> {
+    try {
+      await TelemetryUsageBillingService.releaseClaimedUsageBilling(data);
+    } catch (releaseError) {
+      logger.error(
+        `Could not give back the ${data.ids.length} ${this.productType} usage row(s) of project ${data.projectId.toString()} claimed under report ${data.billingReportId.toString()}, which the payment provider refused: they stay claimed, uncharged, until they are given back by hand.`,
+      );
+      logger.error(releaseError);
+    }
+  }
+
+  // A sum of costs in USD, counting only what is a positive number.
+  private static sumCostInUSD(costs: Array<number>): number {
+    let total: number = 0;
+
+    for (const cost of costs) {
+      if (Number.isFinite(cost) && cost > 0) {
+        total += cost;
       }
     }
+
+    return total;
   }
 }
 

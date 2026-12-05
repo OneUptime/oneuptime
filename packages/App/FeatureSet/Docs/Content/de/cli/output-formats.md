@@ -149,6 +149,7 @@ Datensätze und Anzahlen gehen in die Standardausgabe, Fehler und Warnungen in d
 | Ein `list`, das nichts findet | `No results found.` | `[]` |
 | Ein `get` oder ein `create` | Eine Zeile je Feld | Der Datensatz |
 | Ein `count` | Die Zahl | Die Zahl |
+| Ein `count-by-group` | Eine Zeile je Gruppe, mit ihrer Anzahl | `groups` und `hasMore` |
 | Ein `update` | Eine leere Zeile | `{}` |
 | Ein `delete` | `Monitor <id> deleted successfully.` | Die `_id` des Datensatzes und `"deleted": true` |
 | Ein `acknowledge`, `resolve`, `start` oder `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | Die `_id` des Datensatzes, die `action`, ob er sich geändert hat (`changed`), und sein `state` |

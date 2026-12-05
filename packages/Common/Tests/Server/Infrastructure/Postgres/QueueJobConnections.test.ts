@@ -20,7 +20,8 @@ import { DataSource } from "typeorm";
  *
  *   - work outside every queue job is never counted and never waits, even
  *     while the jobs hold every connection they may: a request's checkout
- *     goes straight to the pool;
+ *     goes straight to the pool - and so does the work a job runs outside
+ *     itself (runOutsideQueueJob: a route it calls in process, #12335);
  *   - jobs hold at most the cap; one more waits WITHOUT asking the pool, and
  *     gets its turn, in arrival order, when a job gives a connection back;
  *   - a job that waits past the pool's acquire timeout fails as a checkout
@@ -145,6 +146,51 @@ describe("QueueJobConnections", () => {
     ).toEqual([2, 1]);
   });
 
+  test("work a job runs outside itself is no job's, through its awaits, and never waits while jobs hold every connection they may", async () => {
+    const limiter: KeyedConcurrencyLimiter = QueueJobConnections.install(
+      dataSource,
+      { maxConnections: 1, maxWaitMs: 60_000 },
+    );
+
+    await QueueJobConnections.runAsQueueJob(
+      "worker",
+      async (): Promise<void> => {
+        // The job holds the one connection jobs may.
+        const held: Checkout = await checkOut(driver);
+        expect(limiter.runningCount()).toBe(1);
+
+        // What it hands to work that was a request's: as a request's.
+        const outside: { queue: string | undefined; checkout: Checkout } =
+          await QueueJobConnections.runOutsideQueueJob(
+            async (): Promise<{
+              queue: string | undefined;
+              checkout: Checkout;
+            }> => {
+              await settle();
+              return {
+                queue: QueueJobConnections.currentQueue(),
+                checkout: await checkOut(driver),
+              };
+            },
+          );
+
+        expect(outside.queue).toBeUndefined();
+        expect(driver.checkouts).toBe(2);
+        expect(limiter.runningCount()).toBe(1);
+        expect(limiter.waitingCount()).toBe(0);
+
+        // The job is still the job afterwards, and still counted.
+        expect(QueueJobConnections.currentQueue()).toBe("worker");
+
+        outside.checkout[1]();
+        expect(limiter.runningCount()).toBe(1);
+        held[1]();
+      },
+    );
+
+    expect(limiter.runningCount()).toBe(0);
+  });
+
   test("jobs hold at most the cap; one more waits without asking the pool, and gets the next connection given back", async () => {
     const limiter: KeyedConcurrencyLimiter = QueueJobConnections.install(
       dataSource,
@@ -195,7 +241,7 @@ describe("QueueJobConnections", () => {
     expect(limiter.runningCount()).toBe(0);
   });
 
-  test("a job that waits past the pool's acquire timeout fails as a checkout from a full pool does, and the pool is never asked", async () => {
+  test("a job that waits past its wait fails as a checkout from a full pool does, and the pool is never asked", async () => {
     jest.useFakeTimers({ doNotFake: ["nextTick"] });
     QueueJobConnections.install(dataSource, {
       maxConnections: 1,
@@ -232,6 +278,10 @@ describe("QueueJobConnections", () => {
     );
     expect((error as Error).message).toContain(
       "DATABASE_MAX_QUEUE_JOB_CONNECTIONS",
+    );
+    // And which wait ran out, and the setting that changes it (#12158).
+    expect((error as Error).message).toContain(
+      "none came free within 5000\u00A0ms (DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS)",
     );
     expect(driver.checkouts).toBe(1);
 
@@ -344,32 +394,48 @@ describe("QueueJobConnections", () => {
   });
 
   describe("limitsFor", () => {
-    test("caps the jobs of a process that runs queue workers, at its share, waiting as long as a checkout does", () => {
+    test("caps the jobs of a process that runs queue workers, at its share, waiting as long as a job waits", () => {
       expect(
         QueueJobConnections.limitsFor({
           runsQueueWorkers: true,
           poolSize: 50,
           maxQueueJobConnections: 30,
-          acquireTimeoutMs: 5000,
+          maxWaitMs: 30000,
         }),
-      ).toEqual({ maxConnections: 30, maxWaitMs: 5000 });
+      ).toEqual({ maxConnections: 30, maxWaitMs: 30000 });
     });
 
-    test("no cap where no queue workers run, or where the share is the whole pool", () => {
-      expect(
-        QueueJobConnections.limitsFor({
-          runsQueueWorkers: false,
-          poolSize: 50,
-          maxQueueJobConnections: 30,
-          acquireTimeoutMs: 5000,
-        }),
-      ).toBeNull();
+    /*
+     * #12158: such a process - the Helm chart's worker pods - had no cap, so
+     * its jobs waited in the pool's own queue and failed after a request's
+     * acquire timeout, while they were only waiting their turn.
+     */
+    test("a share as large as the pool is the whole pool, and its jobs still wait as long", () => {
       expect(
         QueueJobConnections.limitsFor({
           runsQueueWorkers: true,
           poolSize: 50,
           maxQueueJobConnections: 50,
-          acquireTimeoutMs: 5000,
+          maxWaitMs: 30000,
+        }),
+      ).toEqual({ maxConnections: 50, maxWaitMs: 30000 });
+      expect(
+        QueueJobConnections.limitsFor({
+          runsQueueWorkers: true,
+          poolSize: 50,
+          maxQueueJobConnections: 80,
+          maxWaitMs: 30000,
+        }),
+      ).toEqual({ maxConnections: 50, maxWaitMs: 30000 });
+    });
+
+    test("no cap where no queue workers run", () => {
+      expect(
+        QueueJobConnections.limitsFor({
+          runsQueueWorkers: false,
+          poolSize: 50,
+          maxQueueJobConnections: 30,
+          maxWaitMs: 30000,
         }),
       ).toBeNull();
     });

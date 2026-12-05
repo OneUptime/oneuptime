@@ -30,7 +30,6 @@ import RelationIdUtil from "../../../Utils/Database/RelationIdUtil";
 import RelationNames from "../../../Utils/Database/RelationNames";
 import WorkflowPrincipal from "../../../Utils/Workflow/WorkflowPrincipal";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 
 /*
  * A list of records a create or an update may name, or one record it names
@@ -606,7 +605,6 @@ export default class RelationListPermission {
    * whose read of the named model is narrowed by nothing is not looked up.
    * `namedIds` is getNamedIds of the write, when the caller has it already.
    */
-  @CaptureSpan()
   public static async checkNamedLists(data: {
     modelType: DatabaseBaseModelType;
     data: unknown;

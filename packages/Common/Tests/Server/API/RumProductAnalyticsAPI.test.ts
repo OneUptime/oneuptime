@@ -5,6 +5,7 @@ import RumApplicationOwnerUserService from "../../../Server/Services/RumApplicat
 import RumApplicationOwnerTeamService from "../../../Server/Services/RumApplicationOwnerTeamService";
 import RumProductAnalyticsSessionService from "../../../Server/Services/RumProductAnalyticsSessionService";
 import RumProductAnalyticsReadService from "../../../Server/Utils/RumProductAnalytics/RumProductAnalyticsReadService";
+import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
 import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
 import RumApplication from "../../../Models/DatabaseModels/RumApplication";
 import Label from "../../../Models/DatabaseModels/Label";
@@ -25,10 +26,10 @@ import Exception from "../../../Types/Exception/Exception";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   UserPermission,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import UserType from "../../../Types/UserType";
 import SubscriptionPlan, {
   PlanType,
@@ -1726,6 +1727,392 @@ describe("Product analytics API", () => {
         expect(Object.values(statement.query_params)).toContain(
           applicationAId.toString(),
         );
+      }
+    });
+  });
+
+  /*
+   * #12251: every load of the Sessions page, by every viewer, folded the
+   * same range again: the summary, the trend and the breakdown. They are
+   * kept in the snapped-window cache the log, trace and metric charts use.
+   * People and person, which name signed-in users for some readers only,
+   * are not.
+   */
+  describe("kept in the snapped-window cache", () => {
+    let store: Map<string, JSONObject>;
+
+    const WEEK: JSONObject = {
+      startTime: "2026-03-01T00:00:00.000Z",
+      endTime: "2026-03-08T00:00:00.000Z",
+    };
+
+    const KEPT_ROUTES: Array<string> = [
+      PRODUCT_ANALYTICS_SUMMARY_ROUTE,
+      PRODUCT_ANALYTICS_TREND_ROUTE,
+      PRODUCT_ANALYTICS_BREAKDOWN_ROUTE,
+    ];
+
+    beforeEach(() => {
+      store = new Map<string, JSONObject>();
+
+      jest
+        .spyOn(GlobalCache, "getJSONObject")
+        .mockImplementation(
+          async (
+            namespace: string,
+            key: string,
+          ): Promise<JSONObject | null> => {
+            return store.get(`${namespace}|${key}`) || null;
+          },
+        );
+      jest
+        .spyOn(GlobalCache, "setJSON")
+        .mockImplementation(
+          async (
+            namespace: string,
+            key: string,
+            value: JSONObject,
+          ): Promise<void> => {
+            store.set(`${namespace}|${key}`, value);
+          },
+        );
+    });
+
+    /* The namespaces of what the cache holds. */
+    function keptNamespaces(): Array<string> {
+      return Array.from(store.keys())
+        .map((key: string): string => {
+          return key.split("|")[0]!;
+        })
+        .sort();
+    }
+
+    test.each(KEPT_ROUTES)(
+      "%s: a reload of the same page reads nothing from ClickHouse, and answers the same",
+      async (uri: string) => {
+        const first: CallResult = await callAsOwner(uri, {
+          ...minimalBody(uri),
+          ...WEEK,
+        });
+
+        expect(first.thrownToNext).toBeUndefined();
+        expect(querySpy).toHaveBeenCalled();
+        expect(first.jsonBody).toBeDefined();
+
+        jest.clearAllMocks();
+
+        const second: CallResult = await callAsOwner(uri, {
+          ...minimalBody(uri),
+          ...WEEK,
+        });
+
+        expect(second.thrownToNext).toBeUndefined();
+        expect(querySpy).not.toHaveBeenCalled();
+        expect(second.jsonBody).toEqual(first.jsonBody);
+      },
+    );
+
+    test("each read is kept under its own name, for this project", async () => {
+      for (const uri of KEPT_ROUTES) {
+        await callAsOwner(uri, { ...minimalBody(uri), ...WEEK });
+      }
+
+      /*
+       * The history inside the summary is kept per application as well;
+       * when data started is not, as the application has none yet.
+       */
+      expect(keptNamespaces()).toEqual([
+        "rum-product-analytics-breakdown",
+        "rum-product-analytics-history",
+        "rum-product-analytics-summary",
+        "rum-product-analytics-trend",
+      ]);
+
+      for (const key of store.keys()) {
+        expect(key.split("|")[1]!.startsWith(`${projectId.toString()}:`)).toBe(
+          true,
+        );
+      }
+    });
+
+    test("a reload a minute later in the same five-minute slot is the same answer; one past it reads again", async () => {
+      const at: (minute: string) => JSONObject = (
+        minute: string,
+      ): JSONObject => {
+        return {
+          startTime: `2026-03-01T00:${minute}:00.000Z`,
+          endTime: `2026-03-08T00:${minute}:00.000Z`,
+        };
+      };
+
+      await callAsOwner(PRODUCT_ANALYTICS_SUMMARY_ROUTE, at("01"));
+      expect(querySpy).toHaveBeenCalled();
+
+      jest.clearAllMocks();
+      await callAsOwner(PRODUCT_ANALYTICS_SUMMARY_ROUTE, at("03"));
+      expect(querySpy).not.toHaveBeenCalled();
+
+      await callAsOwner(PRODUCT_ANALYTICS_SUMMARY_ROUTE, at("06"));
+      expect(querySpy).toHaveBeenCalled();
+    });
+
+    test("another value of the read is read again: dormant window, zone, dimension, range, application", async () => {
+      const readsFor: (
+        uri: string,
+        body: JSONObject,
+      ) => Promise<number> = async (
+        uri: string,
+        body: JSONObject,
+      ): Promise<number> => {
+        jest.clearAllMocks();
+        await callAsOwner(uri, body);
+        return querySpy.mock.calls.length;
+      };
+
+      expect(
+        await readsFor(PRODUCT_ANALYTICS_SUMMARY_ROUTE, {
+          ...WEEK,
+          dormantAfterDays: 30,
+        }),
+      ).toBeGreaterThan(0);
+      expect(
+        await readsFor(PRODUCT_ANALYTICS_SUMMARY_ROUTE, {
+          ...WEEK,
+          dormantAfterDays: 7,
+        }),
+      ).toBeGreaterThan(0);
+      expect(
+        await readsFor(PRODUCT_ANALYTICS_SUMMARY_ROUTE, {
+          ...WEEK,
+          dormantAfterDays: 7,
+        }),
+      ).toBe(0);
+
+      expect(
+        await readsFor(PRODUCT_ANALYTICS_TREND_ROUTE, {
+          ...WEEK,
+          timeZone: "UTC",
+        }),
+      ).toBeGreaterThan(0);
+      expect(
+        await readsFor(PRODUCT_ANALYTICS_TREND_ROUTE, {
+          ...WEEK,
+          timeZone: "Europe/Berlin",
+        }),
+      ).toBeGreaterThan(0);
+
+      expect(
+        await readsFor(PRODUCT_ANALYTICS_BREAKDOWN_ROUTE, {
+          ...WEEK,
+          dimension: ProductAnalyticsDimension.DeviceType,
+        }),
+      ).toBeGreaterThan(0);
+      expect(
+        await readsFor(PRODUCT_ANALYTICS_BREAKDOWN_ROUTE, {
+          ...WEEK,
+          dimension: ProductAnalyticsDimension.Browser,
+        }),
+      ).toBeGreaterThan(0);
+      expect(
+        await readsFor(PRODUCT_ANALYTICS_BREAKDOWN_ROUTE, {
+          startTime: "2026-02-01T00:00:00.000Z",
+          endTime: "2026-02-08T00:00:00.000Z",
+          dimension: ProductAnalyticsDimension.Browser,
+        }),
+      ).toBeGreaterThan(0);
+
+      /* The same page of another application. */
+      jest.clearAllMocks();
+
+      const principal: Principal = principalWith([Permission.ProjectOwner]);
+
+      mockApplication({ id: applicationBId, labelIds: [] });
+
+      await callRoute({
+        uri: PRODUCT_ANALYTICS_BREAKDOWN_ROUTE,
+        request: principal.request,
+        body: {
+          rumApplicationId: applicationBId.toString(),
+          ...WEEK,
+          dimension: ProductAnalyticsDimension.Browser,
+        },
+      });
+
+      expect(querySpy).toHaveBeenCalled();
+
+      for (const statement of queriesOf(querySpy)) {
+        expect(Object.values(statement.query_params)).toContain(
+          applicationBId.toString(),
+        );
+      }
+    });
+
+    test.each(KEPT_ROUTES)(
+      "%s: a reader the application refuses is refused, though its answer is kept",
+      async (uri: string) => {
+        await callAsOwner(uri, { ...minimalBody(uri), ...WEEK });
+        expect(store.size).toBeGreaterThan(0);
+
+        /* A lister whose labels do not reach the application. */
+        jest.clearAllMocks();
+
+        const outsider: Principal = buildPrincipal({
+          projectId: projectId,
+          userId: userId,
+          permissions: [Permission.ReadRumSessionReplay],
+          labelIds: [labelBId],
+        });
+
+        mockProps(outsider.databaseProps);
+        mockApplication({ id: applicationAId, labelIds: [labelAId] });
+
+        const refused: CallResult = await callRoute({
+          uri: uri,
+          request: outsider.request,
+          body: {
+            rumApplicationId: applicationAId.toString(),
+            ...minimalBody(uri),
+            ...WEEK,
+          },
+        });
+
+        expect(refused.thrownToNext).toBeInstanceOf(NotAuthorizedException);
+        expect(refused.jsonBody).toBeUndefined();
+
+        /* A Viewer, who may not list sessions at all. */
+        jest.clearAllMocks();
+
+        const viewer: Principal = principalWith([Permission.Viewer]);
+
+        const denied: CallResult = await callRoute({
+          uri: uri,
+          request: viewer.request,
+          body: {
+            rumApplicationId: applicationAId.toString(),
+            ...minimalBody(uri),
+            ...WEEK,
+          },
+        });
+
+        expect(denied.deniedWith).toBeInstanceOf(NotAuthorizedException);
+        expect(denied.jsonBody).toBeUndefined();
+      },
+    );
+
+    test.each(KEPT_ROUTES)(
+      "%s: a body value the route refuses is refused, though an answer is kept",
+      async (uri: string) => {
+        await callAsOwner(uri, { ...minimalBody(uri), ...WEEK });
+
+        jest.clearAllMocks();
+
+        const bad: JSONObject =
+          uri === PRODUCT_ANALYTICS_SUMMARY_ROUTE
+            ? { dormantAfterDays: 45 }
+            : uri === PRODUCT_ANALYTICS_TREND_ROUTE
+              ? { timeZone: "Mars/Olympus_Mons" }
+              : { dimension: "identifiedUserLabel" };
+
+        const result: CallResult = await callAsOwner(uri, {
+          ...minimalBody(uri),
+          ...WEEK,
+          ...bad,
+        });
+
+        expect(result.thrownToNext).toBeInstanceOf(BadDataException);
+        expect(result.jsonBody).toBeUndefined();
+      },
+    );
+
+    test("people and a person are read every time, and never kept", async () => {
+      for (const uri of [
+        PRODUCT_ANALYTICS_PEOPLE_ROUTE,
+        PRODUCT_ANALYTICS_PERSON_ROUTE,
+      ]) {
+        for (let attempt: number = 0; attempt < 2; attempt++) {
+          jest.clearAllMocks();
+
+          const result: CallResult = await callAsOwner(uri, {
+            ...minimalBody(uri),
+            ...WEEK,
+          });
+
+          expect(result.thrownToNext).toBeUndefined();
+          expect(querySpy).toHaveBeenCalled();
+        }
+      }
+
+      expect(store.size).toBe(0);
+    });
+
+    test("the summary says how many months the application keeps now, not when the answer was kept", async () => {
+      const first: CallResult = await callAsOwner(
+        PRODUCT_ANALYTICS_SUMMARY_ROUTE,
+        WEEK,
+      );
+
+      expect(first.jsonBody?.["retentionMonths"]).toBe(13);
+
+      jest.clearAllMocks();
+      applicationRetentionMonths = 25;
+
+      const second: CallResult = await callAsOwner(
+        PRODUCT_ANALYTICS_SUMMARY_ROUTE,
+        WEEK,
+      );
+
+      expect(querySpy).not.toHaveBeenCalled();
+      expect(second.jsonBody?.["retentionMonths"]).toBe(25);
+
+      for (const value of store.values()) {
+        expect(value["retentionMonths"]).toBeUndefined();
+      }
+    });
+
+    test("a read that failed is not kept: the next load reads again", async () => {
+      querySpy.mockRejectedValueOnce(new Error("ClickHouse is unavailable"));
+
+      const failed: CallResult = await callAsOwner(
+        PRODUCT_ANALYTICS_BREAKDOWN_ROUTE,
+        { ...minimalBody(PRODUCT_ANALYTICS_BREAKDOWN_ROUTE), ...WEEK },
+      );
+
+      expect(String(failed.thrownToNext)).toContain(
+        "ClickHouse is unavailable",
+      );
+      expect(store.size).toBe(0);
+
+      jest.clearAllMocks();
+
+      const retried: CallResult = await callAsOwner(
+        PRODUCT_ANALYTICS_BREAKDOWN_ROUTE,
+        { ...minimalBody(PRODUCT_ANALYTICS_BREAKDOWN_ROUTE), ...WEEK },
+      );
+
+      expect(retried.thrownToNext).toBeUndefined();
+      expect(querySpy).toHaveBeenCalled();
+      expect(store.size).toBe(1);
+    });
+
+    test("with Redis away, every load reads, and answers", async () => {
+      jest
+        .spyOn(GlobalCache, "getJSONObject")
+        .mockRejectedValue(new Error("Cache is not connected"));
+      jest
+        .spyOn(GlobalCache, "setJSON")
+        .mockRejectedValue(new Error("Cache is not connected"));
+
+      for (let attempt: number = 0; attempt < 2; attempt++) {
+        jest.clearAllMocks();
+
+        const result: CallResult = await callAsOwner(
+          PRODUCT_ANALYTICS_SUMMARY_ROUTE,
+          WEEK,
+        );
+
+        expect(result.thrownToNext).toBeUndefined();
+        expect(result.jsonBody).toBeDefined();
+        expect(querySpy).toHaveBeenCalled();
       }
     });
   });

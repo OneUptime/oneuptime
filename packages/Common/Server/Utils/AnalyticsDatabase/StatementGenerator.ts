@@ -47,6 +47,7 @@ import CommonModel, {
 import AnalyticsTableColumn, {
   ColumnCodecConfig,
   ColumnCodecValue,
+  SkipIndex,
   SkipIndexExpression,
   SkipIndexType,
 } from "../../../Types/AnalyticsDatabase/TableColumn";
@@ -526,6 +527,85 @@ const CREATE_VALUE_WRITERS: Record<TableColumnType, CreateValueWriter> = {
  */
 export const WATCHLIST_NOT_READ_MESSAGE: string =
   "A watchlist is matched only in a search of security events.";
+
+/*
+ * POSTGRES'S QUERY OPERATORS NEVER REACH A CLICKHOUSE READ (#12542).
+ *
+ * Postgres's QueryHelper (Server/Types/Database/QueryHelper) and typeorm's
+ * In, Raw, Not, ... build TypeORM operators, which mean nothing to
+ * ClickHouse. Its compiler had no branch for one, so a read that held one
+ * failed far from its cause, or quietly read nothing: as a column's value
+ * it was bound as the operator object, and the ClickHouse client failed
+ * writing the request ("TypeError: Cannot convert a Symbol value to a
+ * string" - a security case's Impact never read its changes); in a map or
+ * JSON column, its fields read as keys nobody wrote. The compiler refuses
+ * one now, naming its column, before anything is sent. ClickHouse's own
+ * are Includes, InBetween and the rest of Types/BaseDatabase, or
+ * Server/Types/AnalyticsDatabase/QueryHelper.
+ *
+ * Postgres's QueryHelper types what it returns as any, so the compiler
+ * cannot tell either apart; Tests/Server/Utils/AnalyticsDatabase/
+ * PostgresOperatorsStayOutOfClickhouseGuard reads the code for one.
+ */
+export function getPostgresQueryOperatorMessage(column: string): string {
+  return `The filter on ${column} uses a Postgres (TypeORM) query operator, which ClickHouse cannot read. Use ClickHouse's: Includes, InBetween and the others in Types/BaseDatabase, or Server/Types/AnalyticsDatabase/QueryHelper.`;
+}
+
+/*
+ * The marks TypeORM puts on its operators - FindOperator, and EqualOperator
+ * beneath it - which TypeORM reads them by itself (InstanceChecker) rather
+ * than instanceof: two copies of typeorm in one process have two classes.
+ */
+const TYPEORM_OPERATOR_MARKS: ReadonlyArray<symbol> = [
+  Symbol.for("FindOperator"),
+  Symbol.for("EqualOperator"),
+];
+
+// How deep a filter's lists and maps are looked through: a JSON column's filter nests.
+const MAX_FILTER_DEPTH_SEARCHED: number = 8;
+
+export function isPostgresQueryOperator(value: unknown): boolean {
+  if (value === null || typeof value !== "object") {
+    return false;
+  }
+
+  const mark: unknown = (value as { "@instanceof"?: unknown })["@instanceof"];
+
+  return typeof mark === "symbol" && TYPEORM_OPERATOR_MARKS.includes(mark);
+}
+
+/*
+ * Whether a column's filter is a Postgres operator or holds one: in a list
+ * of operators, in a map column's keys, in a JSON column's object, or in
+ * the values of a ClickHouse operator (an Includes of one would be sent as
+ * '[object Object]').
+ */
+export function holdsPostgresQueryOperator(
+  value: unknown,
+  depth: number = 0,
+): boolean {
+  if (isPostgresQueryOperator(value)) {
+    return true;
+  }
+
+  if (depth >= MAX_FILTER_DEPTH_SEARCHED) {
+    return false;
+  }
+
+  if (Array.isArray(value)) {
+    return value.some((element: unknown): boolean => {
+      return holdsPostgresQueryOperator(element, depth + 1);
+    });
+  }
+
+  if (!isPlainObject(value) && !(value instanceof QueryOperator)) {
+    return false;
+  }
+
+  return Object.values(value).some((entry: unknown): boolean => {
+    return holdsPostgresQueryOperator(entry, depth + 1);
+  });
+}
 
 export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
   public static readonly EXCEPTION_SCOPE_MAX_OCCURRENCES: number = 10000;
@@ -1084,6 +1164,11 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
     let first: boolean = true;
     for (const key in query) {
       const value: any = query[key];
+
+      // A Postgres (TypeORM) operator, refused before anything is compiled (#12542, above the class).
+      if (holdsPostgresQueryOperator(value)) {
+        throw new BadDataException(getPostgresQueryOperatorMessage(key));
+      }
 
       /*
        * MultiSearch is a synthetic operator that fans out into an ILIKE OR
@@ -2923,17 +3008,13 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
       }
     }
 
-    // Append skip indexes after column definitions
-    const skipIndexColumns: Array<AnalyticsTableColumn> = tableColumns.filter(
-      (col: AnalyticsTableColumn) => {
-        return col.skipIndex !== undefined;
-      },
-    );
-
-    for (const col of skipIndexColumns) {
-      columns.append(
-        `, INDEX ${StatementGenerator.toSkipIndexDefinition(col)}`,
-      );
+    // Append skip indexes after column definitions, every one of each column.
+    for (const col of tableColumns) {
+      for (const index of col.getSkipIndexes()) {
+        columns.append(
+          `, INDEX ${StatementGenerator.toSkipIndexDefinition(col, index)}`,
+        );
+      }
     }
 
     // Append projections after indexes
@@ -3052,6 +3133,38 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
     return scalarStatement;
   }
 
+  private static isAggregateFunctionColumn(
+    column: AnalyticsTableColumn,
+  ): boolean {
+    return (
+      column.type === TableColumnType.AggregateFunction ||
+      Boolean(column.simpleAggregateFunction)
+    );
+  }
+
+  // Whether toFullColumnType wraps the column in Nullable(...).
+  public static isNullableColumn(column: AnalyticsTableColumn): boolean {
+    return !(
+      column.required || StatementGenerator.isAggregateFunctionColumn(column)
+    );
+  }
+
+  /*
+   * Whether ClickHouse stores the same for a row that writes null in the
+   * column as for one that leaves the column out, which an insert that
+   * names its columns once relies on (JsonCompactEachRowBody): true for
+   * every column except a Nullable one with a DEFAULT, where a null is NULL
+   * and a column left out is its DEFAULT. A null in a column that is not
+   * Nullable is its DEFAULT (input_format_null_as_default), even an
+   * expression that reads other columns.
+   */
+  public static isNullSameAsLeftOut(column: AnalyticsTableColumn): boolean {
+    return !(
+      StatementGenerator.isNullableColumn(column) &&
+      column.defaultExpression !== undefined
+    );
+  }
+
   /**
    * Full ClickHouse type for a column, including the Nullable and
    * LowCardinality wrappers. Wrapping order matters:
@@ -3062,12 +3175,11 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
    */
   public toFullColumnType(column: AnalyticsTableColumn): Statement {
     const isAggregateFunction: boolean =
-      column.type === TableColumnType.AggregateFunction ||
-      Boolean(column.simpleAggregateFunction);
+      StatementGenerator.isAggregateFunctionColumn(column);
 
     let typeStatement: Statement = this.toColumnType(column);
 
-    if (!(column.required || isAggregateFunction)) {
+    if (StatementGenerator.isNullableColumn(column)) {
       typeStatement = SQL`Nullable(`.append(typeStatement).append(SQL`)`);
     }
 
@@ -3189,23 +3301,30 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
    * under assumeNotNull() for the index types that refuse a Nullable column,
    * or the expression the index declares (see SkipIndexExpression). Shared by
    * CREATE TABLE and ADD INDEX, so a table created fresh and a table that
-   * gained the index on a later boot carry the same definition.
+   * gained the index on a later boot carry the same definition. `index` is
+   * one of the column's indexes (getSkipIndexes); absent, its skipIndex.
    */
-  public static toSkipIndexExpression(column: AnalyticsTableColumn): string {
-    const idx: AnalyticsTableColumn["skipIndex"] = column.skipIndex;
+  public static toSkipIndexExpression(
+    column: AnalyticsTableColumn,
+    index?: SkipIndex | undefined,
+  ): string {
+    const idx: SkipIndex | undefined = index || column.skipIndex;
 
     if (!idx) {
       throw new BadDataException(`Column ${column.key} has no skip index.`);
     }
 
-    if (idx.expression === SkipIndexExpression.MapValues) {
+    if (
+      idx.expression === SkipIndexExpression.MapValues ||
+      idx.expression === SkipIndexExpression.MapKeys
+    ) {
       if (column.type !== TableColumnType.MapStringString) {
         throw new BadDataException(
-          `Skip index ${idx.name} is built over mapValues(), but column ${column.key} is not a Map(String, String).`,
+          `Skip index ${idx.name} is built over ${idx.expression}(), but column ${column.key} is not a Map(String, String).`,
         );
       }
 
-      return `mapValues(${column.key})`;
+      return `${idx.expression}(${column.key})`;
     }
 
     if (idx.expression !== undefined) {
@@ -3231,8 +3350,11 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
    * `<name> <expression> TYPE <type>(<params>) GRANULARITY <n>` - what
    * follows `INDEX` in CREATE TABLE and `ADD INDEX IF NOT EXISTS` in ALTER.
    */
-  public static toSkipIndexDefinition(column: AnalyticsTableColumn): string {
-    const idx: AnalyticsTableColumn["skipIndex"] = column.skipIndex;
+  public static toSkipIndexDefinition(
+    column: AnalyticsTableColumn,
+    index?: SkipIndex | undefined,
+  ): string {
+    const idx: SkipIndex | undefined = index || column.skipIndex;
 
     if (!idx) {
       throw new BadDataException(`Column ${column.key} has no skip index.`);
@@ -3241,18 +3363,24 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
     const paramsStr: string =
       idx.params && idx.params.length > 0 ? `(${idx.params.join(", ")})` : "";
 
-    return `${idx.name} ${StatementGenerator.toSkipIndexExpression(column)} TYPE ${idx.type}${paramsStr} GRANULARITY ${idx.granularity}`;
+    return `${idx.name} ${StatementGenerator.toSkipIndexExpression(column, idx)} TYPE ${idx.type}${paramsStr} GRANULARITY ${idx.granularity}`;
   }
 
+  // ADD INDEX for one of the column's indexes; absent, its skipIndex.
   public toAddSkipIndexStatement(
     column: AnalyticsTableColumn,
+    index?: SkipIndex | undefined,
   ): Statement | null {
-    if (!column.skipIndex) {
+    const idx: SkipIndex | undefined = index || column.skipIndex;
+
+    if (!idx) {
       return null;
     }
 
-    const indexDefinition: string =
-      StatementGenerator.toSkipIndexDefinition(column);
+    const indexDefinition: string = StatementGenerator.toSkipIndexDefinition(
+      column,
+      idx,
+    );
 
     const databaseName: string = this.database.getDatasourceOptions().database!;
     const statement: Statement = new Statement();
@@ -3401,8 +3529,15 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
    * the local table (the Distributed table holds no data, so the replace is cheap
    * and lossless). The Distributed engine routes writes by the model's sharding
    * key and scatter-gathers reads across all shards.
+   *
+   * ifNotExists: `CREATE TABLE IF NOT EXISTS` instead, for a host of the cluster
+   * that lacks the table (#12657). It makes the table there and does nothing on
+   * the hosts that have it, where `CREATE OR REPLACE` would give each of their
+   * copies a new UUID under its in-flight async inserts.
    */
-  public toDistributedTableCreateStatement(): Statement {
+  public toDistributedTableCreateStatement(data?: {
+    ifNotExists?: boolean | undefined;
+  }): Statement {
     const databaseName: string = this.database.getDatasourceOptions().database!;
     const distributedTableName: string = this.model.tableName;
     const localTableName: string = getStorageTableName(this.model.tableName);
@@ -3411,10 +3546,13 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
       localTableName,
       this.model.shardingKey,
     );
+    const create: string = data?.ifNotExists
+      ? "CREATE TABLE IF NOT EXISTS"
+      : "CREATE OR REPLACE TABLE";
 
     const statement: Statement = new Statement();
     statement.append(
-      `CREATE OR REPLACE TABLE ${databaseName}.${distributedTableName}${onCluster} AS ${databaseName}.${localTableName} ENGINE = ${distributedEngine}`,
+      `${create} ${databaseName}.${distributedTableName}${onCluster} AS ${databaseName}.${localTableName} ENGINE = ${distributedEngine}`,
     );
 
     logger.debug(`${this.model.tableName} Distributed Table Create Statement`);

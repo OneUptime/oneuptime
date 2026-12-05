@@ -1,4 +1,4 @@
-import AskAiPanel from "./Components/AIChat/AskAiPanel";
+import LazyAskAiPanel from "./Components/AIChat/LazyAskAiPanel";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ServerProductGate from "./Components/ServerProducts/ServerProductGate";
 import {
@@ -7,7 +7,8 @@ import {
 } from "./Utils/ProjectProducts/UseProjectProducts";
 import ProductKey from "Common/Types/Product/ProductKey";
 import { parseProjectProductSettings } from "Common/Types/Product/ProjectProducts";
-import DashboardCommandPalette from "./Components/CommandPalette/DashboardCommandPalette";
+import LazyDashboardCommandPalette from "./Components/CommandPalette/LazyDashboardCommandPalette";
+import { whenShellSettled } from "./Components/Shell/ShellSurface";
 import DashboardKeyboardShortcuts from "./Components/KeyboardShortcuts/DashboardKeyboardShortcuts";
 import HowOneUptimeWorksDialog from "./Components/Home/HowOneUptimeWorksDialog";
 import GiveFeedbackDialog from "./Components/Feedback/GiveFeedbackDialog";
@@ -18,6 +19,7 @@ import DashboardRecording from "./Components/DashboardRecording/DashboardRecordi
 import MasterPage from "./Components/MasterPage/MasterPage";
 import UseTimezoneInitElement from "./Components/UserTimezone/UserTimezoneInit";
 import UserLanguageInit from "./Components/UserLanguage/UserLanguageInit";
+import { withLocaleArea } from "./Utils/LocaleAreas";
 import UserClockInit from "./Components/UserClock/UserClockInit";
 import EventName from "./Utils/EventName";
 import { resumePendingMcpAuthorization } from "./Utils/McpAuthorizationResume";
@@ -51,6 +53,7 @@ import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import { APP_API_URL, BILLING_ENABLED } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
+import { LazyLibrary } from "Common/UI/Utils/LazyLibrary";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -105,6 +108,11 @@ import PageNotFound from "./Pages/PageNotFound/PageNotFound";
  * service worker's cache-first policy for /dist/ stays correct), and the
  * ErrorBoundary below already catches a lazy chunk that 404s after a deploy,
  * so per-section chunks are safe.
+ *
+ * Each section's words come with it: withLocaleArea loads the translations
+ * only that section uses, named as it is imported here, beside its code
+ * (Utils/LocaleAreas.ts, #12408). One imported without it, or named
+ * otherwise, gets its words with what every page loads first.
  */
 type LazyRoutes = React.LazyExoticComponent<
   React.FunctionComponent<PageComponentProps>
@@ -117,238 +125,460 @@ type CrossProjectLazyRoutes = React.LazyExoticComponent<
 
 // Secondary pages download only when their route is opened.
 const AICopilot: LazyRoutes = lazy(() => {
-  return import("./Pages/AICopilot/AICopilot");
+  return withLocaleArea("./Pages/AICopilot/AICopilot", () => {
+    return import("./Pages/AICopilot/AICopilot");
+  });
 });
 const SetupHealth: LazyRoutes = lazy(() => {
-  return import("./Pages/Home/SetupHealth");
+  return withLocaleArea("./Pages/Home/SetupHealth", () => {
+    return import("./Pages/Home/SetupHealth");
+  });
 });
 const ConnectHub: LazyRoutes = lazy(() => {
-  return import("./Pages/Home/Connect");
+  return withLocaleArea("./Pages/Home/Connect", () => {
+    return import("./Pages/Home/Connect");
+  });
 });
 const InfrastructureGuidedSetup: LazyRoutes = lazy(() => {
-  return import("./Pages/Infrastructure/GuidedSetup");
+  return withLocaleArea("./Pages/Infrastructure/GuidedSetup", () => {
+    return import("./Pages/Infrastructure/GuidedSetup");
+  });
 });
 const Sso: LazyRoutes = lazy(() => {
-  return import("./Pages/Onboarding/SSO");
+  return withLocaleArea("./Pages/Onboarding/SSO", () => {
+    return import("./Pages/Onboarding/SSO");
+  });
 });
 const UserProfilePicture: LazyRoutes = lazy(() => {
-  return import("./Pages/Global/UserProfile/Picture");
+  return withLocaleArea("./Pages/Global/UserProfile/Picture", () => {
+    return import("./Pages/Global/UserProfile/Picture");
+  });
 });
 const UserProfileOverview: LazyRoutes = lazy(() => {
-  return import("./Pages/Global/UserProfile/Index");
+  return withLocaleArea("./Pages/Global/UserProfile/Index", () => {
+    return import("./Pages/Global/UserProfile/Index");
+  });
 });
 const UserProfilePassword: LazyRoutes = lazy(() => {
-  return import("./Pages/Global/UserProfile/Password");
+  return withLocaleArea("./Pages/Global/UserProfile/Password", () => {
+    return import("./Pages/Global/UserProfile/Password");
+  });
 });
 const UserPasskeys: LazyRoutes = lazy(() => {
-  return import("./Pages/Global/UserProfile/Passkeys");
+  return withLocaleArea("./Pages/Global/UserProfile/Passkeys", () => {
+    return import("./Pages/Global/UserProfile/Passkeys");
+  });
 });
 const UserTwoFactorAuth: LazyRoutes = lazy(() => {
-  return import("./Pages/Global/UserProfile/TwoFactorAuth");
+  return withLocaleArea("./Pages/Global/UserProfile/TwoFactorAuth", () => {
+    return import("./Pages/Global/UserProfile/TwoFactorAuth");
+  });
 });
 const UserActiveSessions: LazyRoutes = lazy(() => {
-  return import("./Pages/Global/UserProfile/ActiveSessions");
+  return withLocaleArea("./Pages/Global/UserProfile/ActiveSessions", () => {
+    return import("./Pages/Global/UserProfile/ActiveSessions");
+  });
 });
 const UserProfileDelete: LazyRoutes = lazy(() => {
-  return import("./Pages/Global/UserProfile/DeleteAccount");
+  return withLocaleArea("./Pages/Global/UserProfile/DeleteAccount", () => {
+    return import("./Pages/Global/UserProfile/DeleteAccount");
+  });
 });
 const ProjectInvitations: LazyRoutes = lazy(() => {
-  return import("./Pages/Global/ProjectInvitations");
+  return withLocaleArea("./Pages/Global/ProjectInvitations", () => {
+    return import("./Pages/Global/ProjectInvitations");
+  });
 });
 const ActiveIncidents: CrossProjectLazyRoutes = lazy(() => {
-  return import("./Pages/Global/ActiveIncidents");
+  return withLocaleArea("./Pages/Global/ActiveIncidents", () => {
+    return import("./Pages/Global/ActiveIncidents");
+  });
 });
 const ActiveAlerts: CrossProjectLazyRoutes = lazy(() => {
-  return import("./Pages/Global/ActiveAlerts");
+  return withLocaleArea("./Pages/Global/ActiveAlerts", () => {
+    return import("./Pages/Global/ActiveAlerts");
+  });
 });
 const ActiveAlertEpisodes: CrossProjectLazyRoutes = lazy(() => {
-  return import("./Pages/Global/ActiveAlertEpisodes");
+  return withLocaleArea("./Pages/Global/ActiveAlertEpisodes", () => {
+    return import("./Pages/Global/ActiveAlertEpisodes");
+  });
 });
 const ActiveIncidentEpisodes: CrossProjectLazyRoutes = lazy(() => {
-  return import("./Pages/Global/ActiveIncidentEpisodes");
+  return withLocaleArea("./Pages/Global/ActiveIncidentEpisodes", () => {
+    return import("./Pages/Global/ActiveIncidentEpisodes");
+  });
 });
 const MyOnCallPolicies: LazyRoutes = lazy(() => {
-  return import("./Pages/Global/MyOnCallPolicies");
+  return withLocaleArea("./Pages/Global/MyOnCallPolicies", () => {
+    return import("./Pages/Global/MyOnCallPolicies");
+  });
 });
 
 const InitRoutes: React.LazyExoticComponent<
   React.FunctionComponent<RoutesProps>
 > = lazy(() => {
-  return import("./Routes/InitRoutes");
+  return withLocaleArea("./Routes/InitRoutes", () => {
+    return import("./Routes/InitRoutes");
+  });
 });
 
 const ConnectReturn: React.LazyExoticComponent<
   React.FunctionComponent<RoutesProps>
 > = lazy(() => {
-  return import("./Pages/ConnectReturn/ConnectReturn");
+  return withLocaleArea("./Pages/ConnectReturn/ConnectReturn", () => {
+    return import("./Pages/ConnectReturn/ConnectReturn");
+  });
 });
 
 const OpenStatusPageResources: React.LazyExoticComponent<
   React.FunctionComponent<PageComponentProps>
 > = lazy(() => {
-  return import("./Pages/StatusPages/OpenStatusPageResources");
+  return withLocaleArea("./Pages/StatusPages/OpenStatusPageResources", () => {
+    return import("./Pages/StatusPages/OpenStatusPageResources");
+  });
 });
 
 const LogsRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/LogsRoutes");
+  return withLocaleArea("./Routes/LogsRoutes", () => {
+    return import("./Routes/LogsRoutes");
+  });
 });
 const SecurityEventsRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/SecurityEventsRoutes");
+  return withLocaleArea("./Routes/SecurityEventsRoutes", () => {
+    return import("./Routes/SecurityEventsRoutes");
+  });
 });
 const DataSecurityRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/DataSecurityRoutes");
+  return withLocaleArea("./Routes/DataSecurityRoutes", () => {
+    return import("./Routes/DataSecurityRoutes");
+  });
 });
 const DataObservabilityRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/DataObservabilityRoutes");
+  return withLocaleArea("./Routes/DataObservabilityRoutes", () => {
+    return import("./Routes/DataObservabilityRoutes");
+  });
 });
 const MetricsRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/MetricsRoutes");
+  return withLocaleArea("./Routes/MetricsRoutes", () => {
+    return import("./Routes/MetricsRoutes");
+  });
 });
 const TracesRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/TracesRoutes");
+  return withLocaleArea("./Routes/TracesRoutes", () => {
+    return import("./Routes/TracesRoutes");
+  });
 });
 const ExceptionsRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/ExceptionsRoutes");
+  return withLocaleArea("./Routes/ExceptionsRoutes", () => {
+    return import("./Routes/ExceptionsRoutes");
+  });
 });
 const LlmRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/LlmRoutes");
+  return withLocaleArea("./Routes/LlmRoutes", () => {
+    return import("./Routes/LlmRoutes");
+  });
 });
 const InventoryRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/InventoryRoutes");
+  return withLocaleArea("./Routes/InventoryRoutes", () => {
+    return import("./Routes/InventoryRoutes");
+  });
 });
 const TopologyRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/TopologyRoutes");
+  return withLocaleArea("./Routes/TopologyRoutes", () => {
+    return import("./Routes/TopologyRoutes");
+  });
 });
 const ProfilesRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/ProfilesRoutes");
+  return withLocaleArea("./Routes/ProfilesRoutes", () => {
+    return import("./Routes/ProfilesRoutes");
+  });
 });
 const IncidentsRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/IncidentsRoutes");
+  return withLocaleArea("./Routes/IncidentsRoutes", () => {
+    return import("./Routes/IncidentsRoutes");
+  });
 });
 // The next two module file names differ from their component names.
 const AlertsRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/AlertRoutes");
+  return withLocaleArea("./Routes/AlertRoutes", () => {
+    return import("./Routes/AlertRoutes");
+  });
 });
 const ScheduledMaintenanceEventsRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/ScheduleMaintenanceEventsRoutes");
+  return withLocaleArea("./Routes/ScheduleMaintenanceEventsRoutes", () => {
+    return import("./Routes/ScheduleMaintenanceEventsRoutes");
+  });
 });
 const OnCallDutyRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/OnCallDutyRoutes");
+  return withLocaleArea("./Routes/OnCallDutyRoutes", () => {
+    return import("./Routes/OnCallDutyRoutes");
+  });
 });
-const MonitorsRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/MonitorsRoutes");
+/*
+ * The monitors' routes: a monitor's frame, and every monitor page but the
+ * list, each loaded when it is first opened (#12616). The list, which a
+ * project's monitors open on, is an area of its own (MonitorsList): while
+ * the routes brought it, a new monitor's page and a monitor's tabs, opened
+ * from a link, loaded the list's table, bulk actions, template change and
+ * filters - 91 to 96 KB of brotli - before their own code (#12722). The
+ * list fetches the routes once it has settled, as a page fetches the
+ * command palette (whenShellSettled), so a monitor opened from the list
+ * waits for its tab's code alone.
+ */
+const loadMonitorsRoutes: () => Promise<{
+  default: React.FunctionComponent<PageComponentProps>;
+}> = () => {
+  return withLocaleArea("./Routes/MonitorsRoutes", () => {
+    return import("./Routes/MonitorsRoutes");
+  });
+};
+const MonitorsRoutes: LazyRoutes = lazy(loadMonitorsRoutes);
+const MonitorsList: LazyRoutes = lazy(() => {
+  return withLocaleArea("./Pages/Monitor/Monitors", () => {
+    return import("./Pages/Monitor/Monitors");
+  });
 });
+
+// The list, and the monitors' routes fetched once it has settled.
+const MonitorsListPage: React.FunctionComponent<PageComponentProps> = (
+  props: PageComponentProps,
+): React.ReactElement => {
+  useEffect(() => {
+    return whenShellSettled(() => {
+      loadMonitorsRoutes().catch(() => {
+        // Fetched again when a monitor's page is opened.
+      });
+    });
+  }, []);
+
+  return <MonitorsList {...props} />;
+};
 const MonitorGroupRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/MonitorGroupRoutes");
+  return withLocaleArea("./Routes/MonitorGroupRoutes", () => {
+    return import("./Routes/MonitorGroupRoutes");
+  });
 });
 const WorkflowRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/WorkflowRoutes");
+  return withLocaleArea("./Routes/WorkflowRoutes", () => {
+    return import("./Routes/WorkflowRoutes");
+  });
 });
 const RunbookRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/RunbookRoutes");
+  return withLocaleArea("./Routes/RunbookRoutes", () => {
+    return import("./Routes/RunbookRoutes");
+  });
 });
 const FormsRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/FormsRoutes");
+  return withLocaleArea("./Routes/FormsRoutes", () => {
+    return import("./Routes/FormsRoutes");
+  });
 });
 const StatusPagesRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/StatusPagesRoutes");
+  return withLocaleArea("./Routes/StatusPagesRoutes", () => {
+    return import("./Routes/StatusPagesRoutes");
+  });
 });
 const DashboardRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/DashboardRoutes");
+  return withLocaleArea("./Routes/DashboardRoutes", () => {
+    return import("./Routes/DashboardRoutes");
+  });
 });
 const ServiceRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/ServiceRoutes");
+  return withLocaleArea("./Routes/ServiceRoutes", () => {
+    return import("./Routes/ServiceRoutes");
+  });
 });
 const KubernetesRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/KubernetesRoutes");
+  return withLocaleArea("./Routes/KubernetesRoutes", () => {
+    return import("./Routes/KubernetesRoutes");
+  });
 });
 const DockerRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/DockerRoutes");
+  return withLocaleArea("./Routes/DockerRoutes", () => {
+    return import("./Routes/DockerRoutes");
+  });
 });
 const NetworkDeviceRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/NetworkDeviceRoutes");
+  return withLocaleArea("./Routes/NetworkDeviceRoutes", () => {
+    return import("./Routes/NetworkDeviceRoutes");
+  });
 });
 const NetworkSiteRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/NetworkSiteRoutes");
+  return withLocaleArea("./Routes/NetworkSiteRoutes", () => {
+    return import("./Routes/NetworkSiteRoutes");
+  });
 });
 const SloRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/SloRoutes");
+  return withLocaleArea("./Routes/SloRoutes", () => {
+    return import("./Routes/SloRoutes");
+  });
 });
 const PodmanRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/PodmanRoutes");
+  return withLocaleArea("./Routes/PodmanRoutes", () => {
+    return import("./Routes/PodmanRoutes");
+  });
 });
 const ProxmoxRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/ProxmoxRoutes");
+  return withLocaleArea("./Routes/ProxmoxRoutes", () => {
+    return import("./Routes/ProxmoxRoutes");
+  });
 });
 const OpenStackRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/OpenStackRoutes");
+  return withLocaleArea("./Routes/OpenStackRoutes", () => {
+    return import("./Routes/OpenStackRoutes");
+  });
 });
 const VMwareRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/VMwareRoutes");
+  return withLocaleArea("./Routes/VMwareRoutes", () => {
+    return import("./Routes/VMwareRoutes");
+  });
 });
 const XcpNgRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/XcpNgRoutes");
+  return withLocaleArea("./Routes/XcpNgRoutes", () => {
+    return import("./Routes/XcpNgRoutes");
+  });
 });
 const IoTRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/IoTRoutes");
+  return withLocaleArea("./Routes/IoTRoutes", () => {
+    return import("./Routes/IoTRoutes");
+  });
 });
 const DockerSwarmRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/DockerSwarmRoutes");
+  return withLocaleArea("./Routes/DockerSwarmRoutes", () => {
+    return import("./Routes/DockerSwarmRoutes");
+  });
 });
 const CephRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/CephRoutes");
+  return withLocaleArea("./Routes/CephRoutes", () => {
+    return import("./Routes/CephRoutes");
+  });
 });
 const StorageArrayRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/StorageArrayRoutes");
+  return withLocaleArea("./Routes/StorageArrayRoutes", () => {
+    return import("./Routes/StorageArrayRoutes");
+  });
 });
 const HostRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/HostRoutes");
+  return withLocaleArea("./Routes/HostRoutes", () => {
+    return import("./Routes/HostRoutes");
+  });
 });
 const ServerlessRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/ServerlessRoutes");
+  return withLocaleArea("./Routes/ServerlessRoutes", () => {
+    return import("./Routes/ServerlessRoutes");
+  });
 });
 const AppPlatformsRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/AppPlatformsRoutes");
+  return withLocaleArea("./Routes/AppPlatformsRoutes", () => {
+    return import("./Routes/AppPlatformsRoutes");
+  });
 });
 const CloudResourceRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/CloudResourceRoutes");
+  return withLocaleArea("./Routes/CloudResourceRoutes", () => {
+    return import("./Routes/CloudResourceRoutes");
+  });
 });
 const DatabaseRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/DatabaseRoutes");
+  return withLocaleArea("./Routes/DatabaseRoutes", () => {
+    return import("./Routes/DatabaseRoutes");
+  });
 });
 const MessageQueueRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/MessageQueueRoutes");
+  return withLocaleArea("./Routes/MessageQueueRoutes", () => {
+    return import("./Routes/MessageQueueRoutes");
+  });
 });
 const RumApplicationRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/RumApplicationRoutes");
+  return withLocaleArea("./Routes/RumApplicationRoutes", () => {
+    return import("./Routes/RumApplicationRoutes");
+  });
 });
 const CodeRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/CodeRoutes");
+  return withLocaleArea("./Routes/CodeRoutes", () => {
+    return import("./Routes/CodeRoutes");
+  });
 });
 // Tasks and Code Repositories became Code: their addresses forward there.
 const MovedTaskRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/MovedTaskRoutes");
+  return withLocaleArea("./Routes/MovedTaskRoutes", () => {
+    return import("./Routes/MovedTaskRoutes");
+  });
 });
 const MovedRepositoryRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/MovedRepositoryRoutes");
+  return withLocaleArea("./Routes/MovedRepositoryRoutes", () => {
+    return import("./Routes/MovedRepositoryRoutes");
+  });
 });
 const AIInsightsRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/AIInsightsRoutes");
+  return withLocaleArea("./Routes/AIInsightsRoutes", () => {
+    return import("./Routes/AIInsightsRoutes");
+  });
 });
 const SettingsRoutes: React.LazyExoticComponent<
   typeof import("./Routes/SettingsRoutes").default
 > = lazy(() => {
-  return import("./Routes/SettingsRoutes");
+  return withLocaleArea("./Routes/SettingsRoutes", () => {
+    return import("./Routes/SettingsRoutes");
+  });
 });
 const UserSettingsRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/UserSettingsRoutes");
+  return withLocaleArea("./Routes/UserSettingsRoutes", () => {
+    return import("./Routes/UserSettingsRoutes");
+  });
 });
 const UsersRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/UsersRoutes");
+  return withLocaleArea("./Routes/UsersRoutes", () => {
+    return import("./Routes/UsersRoutes");
+  });
 });
 const TeamsRoutes: LazyRoutes = lazy(() => {
-  return import("./Routes/TeamsRoutes");
+  return withLocaleArea("./Routes/TeamsRoutes", () => {
+    return import("./Routes/TeamsRoutes");
+  });
 });
+
+/*
+ * The command palette and Ask AI, which every page mounts and which draw
+ * nothing until they are opened: each is a file of its own, which a page
+ * fetches once it has settled, or at once when one is opened before then
+ * (#12412). Each is an area, as a section is, so its words come with its
+ * code, not with every language's core before every page's first render
+ * (#12651). What stands in for each (LazyDashboardCommandPalette,
+ * LazyAskAiPanel) is handed it, and imports neither: an import() of one
+ * anywhere else in the first load would make it no area, and its words
+ * would go back to the core (Common/UI/esbuild-locale-areas.js).
+ */
+type AskAiPanel = typeof import("./Components/AIChat/AskAiPanel").default;
+type DashboardCommandPalette =
+  typeof import("./Components/CommandPalette/DashboardCommandPalette").default;
+
+const askAiPanel: LazyLibrary<AskAiPanel> = new LazyLibrary<AskAiPanel>(
+  async (): Promise<AskAiPanel> => {
+    const loaded: { default: AskAiPanel } = await withLocaleArea(
+      "./Components/AIChat/AskAiPanel",
+      () => {
+        return import("./Components/AIChat/AskAiPanel");
+      },
+    );
+
+    return loaded.default;
+  },
+);
+
+const commandPalette: LazyLibrary<DashboardCommandPalette> =
+  new LazyLibrary<DashboardCommandPalette>(
+    async (): Promise<DashboardCommandPalette> => {
+      const loaded: { default: DashboardCommandPalette } = await withLocaleArea(
+        "./Components/CommandPalette/DashboardCommandPalette",
+        () => {
+          return import("./Components/CommandPalette/DashboardCommandPalette");
+        },
+      );
+
+      return loaded.default;
+    },
+  );
 
 const App: () => JSX.Element = () => {
   const location: ReturnType<typeof useLocation> = useLocation();
@@ -801,8 +1031,14 @@ const App: () => JSX.Element = () => {
       <DashboardRecording
         projectId={effectiveSelectedProject?._id?.toString() || null}
       />
-      {isAskAiOffOnServer ? <></> : <AskAiPanel />}
-      <DashboardCommandPalette
+      {/*
+       * Ask AI and the command palette draw nothing until they are
+       * opened: each is fetched once the page has settled, or at once by a
+       * way in used before then (#12412).
+       */}
+      {isAskAiOffOnServer ? <></> : <LazyAskAiPanel panel={askAiPanel} />}
+      <LazyDashboardCommandPalette
+        palette={commandPalette}
         projects={projects}
         onProjectSelected={onProjectSelected}
         onCreateProject={() => {
@@ -1011,6 +1247,16 @@ const App: () => JSX.Element = () => {
 
               {/* Monitors and Monitor Groups share one persistent side menu. */}
               <PageRoute element={<MonitorLayout {...commonPageProps} />}>
+                {/* The list, an area of its own: the routes do not bring it (#12722). */}
+                <PageRoute
+                  path={RouteMap[PageMap.MONITORS]?.toString() || ""}
+                  element={
+                    <MonitorsListPage
+                      {...commonPageProps}
+                      pageRoute={RouteMap[PageMap.MONITORS] as Route}
+                    />
+                  }
+                />
                 <PageRoute
                   path={RouteMap[PageMap.MONITORS_ROOT]?.toString() || ""}
                   element={<MonitorsRoutes {...commonPageProps} />}

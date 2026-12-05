@@ -13,6 +13,7 @@ import {
   parseEventTime,
   readString,
   readValue,
+  sourceTimeOrNow,
 } from "./NormalizerHelpers";
 
 /*
@@ -432,7 +433,7 @@ export default class GoogleSecOpsAlertNormalizer {
       "Google SecOps detection";
 
     return {
-      time: time || new Date(),
+      ...sourceTimeOrNow(time),
       eventUid: readString(payload, "id") || contentHashEventUid(payload),
       categoryUid,
       categoryName,

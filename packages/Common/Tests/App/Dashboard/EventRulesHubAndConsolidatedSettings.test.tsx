@@ -7,7 +7,13 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import React, { ReactElement } from "react";
 import Project from "../../../Models/DatabaseModels/Project";
 import Route from "../../../Types/API/Route";
@@ -168,10 +174,11 @@ afterEach(() => {
 });
 
 describe("EventRulesHub (#11674)", () => {
-  test("displays all 8 incident rule stages in order and simulates cascading rules", () => {
+  test("displays all 8 incident rule stages in order and simulates cascading rules", async () => {
     const navigateSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(Navigation, "navigate")
       .mockImplementation((): void => {});
+    let severityReads: number = 0;
 
     render(
       <EventRulesHub
@@ -204,9 +211,10 @@ describe("EventRulesHub (#11674)", () => {
         auditLogsRoute={
           new Route("/dashboard/p/incidents/settings/rules-audit-logs")
         }
-        severities={[{ id: "sev-1", name: "Critical" }]}
-        monitors={[]}
-        labels={[{ id: "lbl-tier0", name: "tier-0" }]}
+        loadSimulatorSeverities={() => {
+          severityReads++;
+          return Promise.resolve([{ id: "sev-1", name: "Critical" }]);
+        }}
       />,
     );
 
@@ -221,8 +229,14 @@ describe("EventRulesHub (#11674)", () => {
       screen.queryByRole("tab", { name: "Suppression & Silencing" }),
     ).toBeNull();
 
+    // The simulator's severities are not read with the hub (#12434).
+    expect(severityReads).toBe(0);
+
     // Switch to Rule Simulator tab and dry-run
-    fireEvent.click(screen.getByRole("tab", { name: "Rule Simulator" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: "Rule Simulator" }));
+    });
+    expect(severityReads).toBe(1);
 
     const titleInput: HTMLElement = screen.getByTestId("rule-sim-title");
     fireEvent.change(titleInput, {
@@ -251,9 +265,9 @@ describe("EventRulesHub (#11674)", () => {
         auditLogsRoute={
           new Route("/dashboard/p/alerts/settings/rules-audit-logs")
         }
-        severities={[]}
-        monitors={[]}
-        labels={[]}
+        loadSimulatorSeverities={() => {
+          return Promise.resolve([]);
+        }}
         suppression={{
           activeMaintenanceCount: 2,
           activeGroupingRulesCount: 4,

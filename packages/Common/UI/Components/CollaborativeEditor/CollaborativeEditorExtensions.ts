@@ -19,7 +19,7 @@ import { TaskItem, TaskList } from "@tiptap/extension-list";
 import Mention from "@tiptap/extension-mention";
 import { TableKit } from "@tiptap/extension-table";
 import { Placeholder } from "@tiptap/extensions";
-import { PluginKey } from "@tiptap/pm/state";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import Suggestion, {
   SuggestionKeyDownProps,
@@ -274,6 +274,57 @@ export const SlashCommands: Extension<SlashCommandsOptions> =
     },
   });
 
+interface PageEscapeOptions {
+  onEscape: (event: KeyboardEvent) => boolean;
+}
+
+/*
+ * An Escape pressed in the editor with nothing of the editor's own open, for
+ * the page around it (#12705): a postmortem written full screen leaves it.
+ *
+ * ProseMirror marks every Escape pressed in an editable editor as handled
+ * (preventDefault), whether anything used it or not, so a page listening for
+ * an Escape no one used cannot tell this one from the Escape that closed the
+ * "/" or "@" list. So the editor hands it over itself: last of its keys, after
+ * those lists, which take an Escape while they are open, and true only when
+ * the page used it - one Escape never does two things. The menu over
+ * selected words takes its Escape before the editor hears it (SelectionMenu).
+ */
+export const PageEscape: Extension<PageEscapeOptions> =
+  Extension.create<PageEscapeOptions>({
+    name: "pageEscape",
+
+    // After every other extension's keys: theirs are heard first.
+    priority: 1,
+
+    addOptions() {
+      return {
+        onEscape: (): boolean => {
+          return false;
+        },
+      };
+    },
+
+    addProseMirrorPlugins() {
+      const options: PageEscapeOptions = this.options;
+
+      return [
+        new Plugin({
+          key: new PluginKey("pageEscape"),
+          props: {
+            handleKeyDown: (_view: unknown, event: KeyboardEvent): boolean => {
+              if (event.key !== "Escape" && event.key !== "Esc") {
+                return false;
+              }
+
+              return options.onEscape(event);
+            },
+          },
+        }),
+      ];
+    },
+  });
+
 export interface CollaborativeEditorExtensionOptions {
   document: Y.Doc;
   awareness?: Awareness | undefined;
@@ -285,6 +336,8 @@ export interface CollaborativeEditorExtensionOptions {
     | undefined;
   slashStore?: SuggestionMenuStore<SlashCommandItem> | undefined;
   getSlashItems?: (() => Array<SlashCommandItem>) | undefined;
+  // An Escape no part of the editor used, for the page: true when the page used it.
+  onEscape?: ((event: KeyboardEvent) => boolean) | undefined;
 }
 
 export const buildCollaborativeEditorExtensions: (
@@ -398,6 +451,10 @@ export const buildCollaborativeEditorExtensions: (
         user: options.user,
       }),
     );
+  }
+
+  if (options.onEscape) {
+    extensions.push(PageEscape.configure({ onEscape: options.onEscape }));
   }
 
   return extensions;

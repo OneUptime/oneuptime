@@ -10,23 +10,24 @@ import { JSONObject } from "Common/Types/JSON";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import { drainCloudStreamBody } from "../Utils/CloudStreamBody";
-import CompatibleIngestBody from "../Utils/Compatible/CompatibleIngestBody";
+import CompatibleIngestBody, {
+  CompatibleUndecodedBody,
+} from "../Utils/Compatible/CompatibleIngestBody";
 import CompatibleIngestFailureMapper, {
   CompatibleIngestFailure,
 } from "../Utils/Compatible/CompatibleIngestFailure";
-import DatadogIntake, {
+import {
+  CompatibleTranslationKind,
+  CompatibleTranslationResult,
+  CompatibleTranslationRoute,
+} from "../Utils/Compatible/CompatibleTranslation";
+import CompatibleTranslator from "../Utils/Compatible/CompatibleTranslationPool";
+import {
   DatadogIntakeError,
   DatadogLogQuery,
-  DatadogLogsTranslation,
-  DatadogMetricsTranslation,
 } from "../Utils/Compatible/DatadogIntake";
-import DatadogTraces, {
-  DatadogTracerProtocol,
-  DatadogTracesTranslation,
-} from "../Utils/Compatible/DatadogTraces";
-import CompatibleIngestService, {
-  CompatibleOtlpBatch,
-} from "./CompatibleIngestService";
+import { DatadogTracerProtocol } from "../Utils/Compatible/DatadogTraces";
+import CompatibleIngestService from "./CompatibleIngestService";
 
 /*
  * The Datadog Agent's and Datadog HTTP API's intake, under /datadog (the
@@ -43,12 +44,18 @@ import CompatibleIngestService, {
  * for /v0.3. A body it cannot read is a 400 with {"errors": ["<why>"]},
  * and one over the limits (DatadogIntake, DatadogTraces) a 413 - the Agent
  * and the tracers drop either payload and log why - and a queue that cannot
- * take it a 503 (they retry).
+ * take it a 503 (they retry). While OneUptime catches up, a payload is a
+ * 429 with a Retry-After, which they retry after it: before its body is
+ * read, as each route carries one signal (TelemetryIngestRouteOptions,
+ * #12291).
  *
  * Logs, metrics and traces are counted against their own signals'
  * ingestion budgets as they are queued (CompatibleIngestService), never
  * refused at the door: the Agent reports a 403 as an invalid API key. Each
  * is counted at the size of its body decompressed, as an OTLP export is.
+ *
+ * A body is read here, and decoded and translated in a translation thread
+ * (CompatibleTranslation).
  */
 export default class DatadogIngestService {
   public static setProductType(
@@ -127,19 +134,13 @@ export default class DatadogIngestService {
     next: NextFunction,
   ): Promise<void> {
     try {
-      const body: Buffer = await CompatibleIngestBody.read(req);
-      const translation: DatadogTracesTranslation =
-        DatadogTraces.agentPayloadToOtlp(body, {
-          serviceName: DatadogIngestService.serviceNameOf(req),
-        });
-
-      await DatadogIngestService.enqueue(req, body, {
-        traces: translation.traces,
+      await DatadogIngestService.translateAndQueue(req, {
+        kind: CompatibleTranslationKind.DatadogAgentTraces,
       });
 
       res.status(202).json({});
     } catch (error) {
-      DatadogIngestService.fail(error, res, next);
+      DatadogIngestService.fail(error, req, res, next);
     }
   }
 
@@ -160,28 +161,22 @@ export default class DatadogIngestService {
       next: NextFunction,
     ): Promise<void> => {
       try {
-        const body: Buffer = await CompatibleIngestBody.read(req);
-        const translation: DatadogTracesTranslation =
-          DatadogTraces.tracerTracesToOtlp(body, {
-            protocol: protocol,
-            isJson: protocol !== "v0.5" && DatadogIngestService.isJson(req),
-            serviceName: DatadogIngestService.serviceNameOf(req),
-            tracer: {
-              language: headerValueToString(req.headers["datadog-meta-lang"]),
-              languageVersion: headerValueToString(
-                req.headers["datadog-meta-lang-version"],
-              ),
-              tracerVersion: headerValueToString(
-                req.headers["datadog-meta-tracer-version"],
-              ),
-              containerId: headerValueToString(
-                req.headers["datadog-container-id"],
-              ),
-            },
-          });
-
-        await DatadogIngestService.enqueue(req, body, {
-          traces: translation.traces,
+        await DatadogIngestService.translateAndQueue(req, {
+          kind: CompatibleTranslationKind.DatadogTracerTraces,
+          protocol: protocol,
+          isJson: protocol !== "v0.5" && DatadogIngestService.isJson(req),
+          tracer: {
+            language: headerValueToString(req.headers["datadog-meta-lang"]),
+            languageVersion: headerValueToString(
+              req.headers["datadog-meta-lang-version"],
+            ),
+            tracerVersion: headerValueToString(
+              req.headers["datadog-meta-tracer-version"],
+            ),
+            containerId: headerValueToString(
+              req.headers["datadog-container-id"],
+            ),
+          },
         });
 
         if (protocol === "v0.3") {
@@ -191,7 +186,7 @@ export default class DatadogIngestService {
 
         res.status(200).json({ rate_by_service: {} });
       } catch (error) {
-        DatadogIngestService.fail(error, res, next);
+        DatadogIngestService.fail(error, req, res, next);
       }
     };
   }
@@ -203,23 +198,14 @@ export default class DatadogIngestService {
     next: NextFunction,
   ): Promise<void> {
     try {
-      const body: Buffer = await CompatibleIngestBody.read(req);
-
-      const translation: DatadogLogsTranslation = DatadogIntake.logsToOtlp(
-        body,
-        {
-          serviceName: DatadogIngestService.serviceNameOf(req),
-          query: DatadogIngestService.logQueryOf(req),
-        },
-      );
-
-      await DatadogIngestService.enqueue(req, body, {
-        logs: translation.logs,
+      await DatadogIngestService.translateAndQueue(req, {
+        kind: CompatibleTranslationKind.DatadogLogs,
+        query: DatadogIngestService.logQueryOf(req),
       });
 
       res.status(202).json({});
     } catch (error) {
-      DatadogIngestService.fail(error, res, next);
+      DatadogIngestService.fail(error, req, res, next);
     }
   }
 
@@ -230,19 +216,13 @@ export default class DatadogIngestService {
     next: NextFunction,
   ): Promise<void> {
     try {
-      const body: Buffer = await CompatibleIngestBody.read(req);
-      const translation: DatadogMetricsTranslation =
-        DatadogIntake.seriesV1ToOtlp(DatadogIntake.parseJson(body), {
-          serviceName: DatadogIngestService.serviceNameOf(req),
-        });
-
-      await DatadogIngestService.enqueue(req, body, {
-        metrics: translation.metrics,
+      await DatadogIngestService.translateAndQueue(req, {
+        kind: CompatibleTranslationKind.DatadogSeriesV1,
       });
 
       res.status(202).json({ status: "ok" });
     } catch (error) {
-      DatadogIngestService.fail(error, res, next);
+      DatadogIngestService.fail(error, req, res, next);
     }
   }
 
@@ -253,27 +233,15 @@ export default class DatadogIngestService {
     next: NextFunction,
   ): Promise<void> {
     try {
-      const body: Buffer = await CompatibleIngestBody.read(req);
-      const serviceName: string | undefined =
-        DatadogIngestService.serviceNameOf(req);
-
       // The Agent sends a protobuf MetricPayload; Datadog's API also takes JSON.
-      const translation: DatadogMetricsTranslation =
-        DatadogIngestService.isJson(req)
-          ? DatadogIntake.seriesV2ToOtlp(DatadogIntake.parseJson(body), {
-              serviceName: serviceName,
-            })
-          : DatadogIntake.seriesV2ProtobufToOtlp(body, {
-              serviceName: serviceName,
-            });
-
-      await DatadogIngestService.enqueue(req, body, {
-        metrics: translation.metrics,
+      await DatadogIngestService.translateAndQueue(req, {
+        kind: CompatibleTranslationKind.DatadogSeriesV2,
+        isJson: DatadogIngestService.isJson(req),
       });
 
       res.status(202).json({ errors: [] });
     } catch (error) {
-      DatadogIngestService.fail(error, res, next);
+      DatadogIngestService.fail(error, req, res, next);
     }
   }
 
@@ -284,19 +252,13 @@ export default class DatadogIngestService {
     next: NextFunction,
   ): Promise<void> {
     try {
-      const body: Buffer = await CompatibleIngestBody.read(req);
-      const translation: DatadogMetricsTranslation =
-        DatadogIntake.sketchesToOtlp(body, {
-          serviceName: DatadogIngestService.serviceNameOf(req),
-        });
-
-      await DatadogIngestService.enqueue(req, body, {
-        metrics: translation.metrics,
+      await DatadogIngestService.translateAndQueue(req, {
+        kind: CompatibleTranslationKind.DatadogSketches,
       });
 
       res.status(202).json({});
     } catch (error) {
-      DatadogIngestService.fail(error, res, next);
+      DatadogIngestService.fail(error, req, res, next);
     }
   }
 
@@ -307,36 +269,43 @@ export default class DatadogIngestService {
     next: NextFunction,
   ): Promise<void> {
     try {
-      const body: Buffer = await CompatibleIngestBody.read(req);
-      const translation: DatadogMetricsTranslation =
-        DatadogIntake.checkRunsToOtlp(DatadogIntake.parseJson(body), {
-          serviceName: DatadogIngestService.serviceNameOf(req),
-        });
-
-      await DatadogIngestService.enqueue(req, body, {
-        metrics: translation.metrics,
+      await DatadogIngestService.translateAndQueue(req, {
+        kind: CompatibleTranslationKind.DatadogCheckRuns,
       });
 
       res.status(202).json({ status: "ok" });
     } catch (error) {
-      DatadogIngestService.fail(error, res, next);
+      DatadogIngestService.fail(error, req, res, next);
     }
   }
 
   /*
-   * Counted at the body decompressed, as an OTLP export is: each route
-   * carries one signal, so its job is counted at all of it.
+   * The body read, translated as its route says (in a translation thread)
+   * and queued. Counted at the body decompressed, as an OTLP export is:
+   * each route carries one signal, so its job is counted at all of it.
    */
-  private static async enqueue(
+  private static async translateAndQueue(
     req: ExpressRequest,
-    body: Buffer,
-    batch: CompatibleOtlpBatch,
+    route: CompatibleTranslationRoute,
   ): Promise<void> {
-    await CompatibleIngestService.enqueue({
+    const body: CompatibleUndecodedBody =
+      await CompatibleIngestBody.readUndecoded(req);
+
+    const translation: CompatibleTranslationResult =
+      await CompatibleTranslator.translate(
+        {
+          ...route,
+          encoding: body.encoding,
+          serviceName: DatadogIngestService.serviceNameOf(req),
+        },
+        body.raw,
+      );
+
+    await CompatibleIngestService.enqueueStaged({
       req: req as TelemetryRequest,
       surface: TelemetryIngestSurface.Datadog,
-      batch: batch,
-      ingestBytes: body.length,
+      signals: translation.signals,
+      ingestBytes: translation.ingestBytes,
     });
   }
 
@@ -383,9 +352,21 @@ export default class DatadogIngestService {
 
   private static fail(
     error: unknown,
+    req: ExpressRequest,
     res: ExpressResponse,
     next: NextFunction,
   ): void {
+    if (
+      CompatibleIngestFailureMapper.answerShed({
+        error: error,
+        req: req,
+        res: res,
+        surface: TelemetryIngestSurface.Datadog,
+      })
+    ) {
+      return;
+    }
+
     const failure: CompatibleIngestFailure | null =
       CompatibleIngestFailureMapper.fromError(error, [DatadogIntakeError]);
 

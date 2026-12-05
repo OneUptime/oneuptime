@@ -30,7 +30,8 @@ import {
  * the migration, the row deleted as the migration deletes it, and the
  * member's next request, answered from the rows rather than the set Valkey
  * kept. PermissionRowsVersionCache.test.ts holds the same with a store in
- * memory; here Valkey keeps it.
+ * memory; here Valkey keeps it. And how long Valkey keeps a set (#12180):
+ * under a day, and one that ran out is read again from the rows.
  *
  * It needs Valkey: CI's test-setup.sh starts one on localhost:6310. Locally,
  * a disposable one:
@@ -183,10 +184,13 @@ import {
 import AccessTokenService from "../../../../Server/Services/AccessTokenService";
 import UserPermissionUtil, {
   PERMISSION_ROWS_VERSION_FIELD,
+  PERMISSION_SET_TTL_SECONDS,
 } from "../../../../Server/Utils/UserPermission/UserPermission";
 
 let client: TestRedisClient;
 const writtenKeys: Array<string> = [];
+
+const SECONDS_IN_A_DAY: number = 24 * 60 * 60;
 
 const PREVIOUS_VERSION: number = getMigrationNumber(
   PERMISSION_ROW_MIGRATIONS[PERMISSION_ROW_MIGRATIONS.length - 2]!,
@@ -327,7 +331,7 @@ afterEach(async () => {
 });
 
 describe("a member's set, as Valkey keeps it", () => {
-  test("is written with the version of the rows it was built from, for 30 days", async () => {
+  test("is written with the version of the rows it was built from, to run out within a day", async () => {
     const world: World = newWorld();
     grant(world, Permission.ReadProjectIncident);
 
@@ -347,8 +351,9 @@ describe("a member's set, as Valkey keeps it", () => {
       tenantKey(world.member, world.project),
     );
 
-    expect(ttl).toBeGreaterThan(29 * 24 * 60 * 60);
-    expect(ttl).toBeLessThanOrEqual(30 * 24 * 60 * 60);
+    // PERMISSION_SET_TTL_SECONDS, lengthened by a quarter at most (#12180).
+    expect(ttl).toBeGreaterThanOrEqual(PERMISSION_SET_TTL_SECONDS - 5);
+    expect(ttl).toBeLessThanOrEqual(SECONDS_IN_A_DAY);
   });
 
   test("is read back as it was built, without the version", async () => {
@@ -535,5 +540,123 @@ describe("a member's next request after a migration took their team's row away",
     expect(JSON.stringify(stored)).not.toContain(
       Permission.CreateOnCallDutyPolicyScheduleLayerUser,
     );
+  });
+});
+
+/*
+ * A member's sets run out within a day (#12180). They were kept 30 days,
+ * GlobalCache's default then: a key for each member and project anyone had
+ * touched in a month. They are kept PERMISSION_SET_TTL_SECONDS now,
+ * lengthened by a quarter at most so sets built together do not all run
+ * out together. Nothing waits on that to see a change - a change deletes
+ * or rewrites the sets it touches - so a set that runs out is only read
+ * again from the rows, as one just deleted is. That also bounds how long a
+ * set Valkey kept by mistake - a delete that failed, a row a migration
+ * changed - is served.
+ */
+describe("a member's sets run out within a day (#12180)", () => {
+  function globalKey(world: World): string {
+    return `user-${world.member.toString()}`;
+  }
+
+  async function expiriesOf(world: World): Promise<Array<number>> {
+    return [
+      await client.ttl(tenantKey(world.member, world.project)),
+      await client.ttl(globalKey(world)),
+    ];
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("both, built as a sign-in builds them, run out within a day", async () => {
+    const world: World = newWorld();
+    grant(world, Permission.ReadProjectIncident);
+
+    await AccessTokenService.refreshUserAllPermissions(world.member);
+
+    for (const ttl of await expiriesOf(world)) {
+      expect(ttl).toBeGreaterThanOrEqual(PERMISSION_SET_TTL_SECONDS - 5);
+      expect(ttl).toBeLessThanOrEqual(SECONDS_IN_A_DAY);
+    }
+  });
+
+  test("with the most jitter there can be, still within a day", async () => {
+    const world: World = newWorld();
+    grant(world, Permission.ReadProjectIncident);
+
+    // Math.random is below 1: this is the jitter at its largest.
+    jest.spyOn(Math, "random").mockReturnValue(0.999_999);
+    await AccessTokenService.refreshUserAllPermissions(world.member);
+    jest.restoreAllMocks();
+
+    for (const ttl of await expiriesOf(world)) {
+      expect(ttl).toBeGreaterThan(PERMISSION_SET_TTL_SECONDS + 60 * 60);
+      expect(ttl).toBeLessThanOrEqual(SECONDS_IN_A_DAY);
+    }
+  });
+
+  test("a set built again starts its time again", async () => {
+    const world: World = newWorld();
+    grant(world, Permission.ReadProjectIncident);
+    await AccessTokenService.refreshUserAllPermissions(world.member);
+
+    // As if most of its time had passed.
+    await client.expire(tenantKey(world.member, world.project), 60);
+    await client.expire(globalKey(world), 60);
+
+    await AccessTokenService.refreshUserAllPermissions(world.member);
+
+    for (const ttl of await expiriesOf(world)) {
+      expect(ttl).toBeGreaterThanOrEqual(PERMISSION_SET_TTL_SECONDS - 5);
+    }
+  });
+
+  test("a set that ran out is read again from the rows, in two statements: a row taken away while Valkey kept it is gone", async () => {
+    const world: World = newWorld();
+    grant(world, Permission.ReadProjectIncident);
+    grant(world, Permission.EditIncidentFeed);
+    await AccessTokenService.refreshUserAllPermissions(world.member);
+
+    /*
+     * The row goes, and the set is not deleted - as when the delete that
+     * should have followed failed. Valkey's set still holds the row.
+     */
+    deleteRowsAsAMigrationDoes(Permission.EditIncidentFeed);
+    UserPermissionUtil.clearL1Cache();
+
+    expect(
+      namesOf(
+        await AccessTokenService.getUserTenantAccessPermission(
+          world.member,
+          world.project,
+        ),
+      ),
+    ).toContain(Permission.EditIncidentFeed);
+
+    // It runs out, for real.
+    await client.pexpire(tenantKey(world.member, world.project), 1);
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 20);
+    });
+    expect(await client.exists(tenantKey(world.member, world.project))).toBe(0);
+    UserPermissionUtil.clearL1Cache();
+    mockDatabaseReads.length = 0;
+
+    const served: UserTenantAccessPermission | null =
+      await AccessTokenService.getUserTenantAccessPermission(
+        world.member,
+        world.project,
+      );
+
+    expect(namesOf(served)).toContain(Permission.ReadProjectIncident);
+    expect(namesOf(served)).not.toContain(Permission.EditIncidentFeed);
+    expect(mockDatabaseReads).toEqual(["TeamMember", "TeamPermission"]);
+
+    // Kept again, for the same time again.
+    expect(
+      await client.ttl(tenantKey(world.member, world.project)),
+    ).toBeGreaterThanOrEqual(PERMISSION_SET_TTL_SECONDS - 5);
   });
 });

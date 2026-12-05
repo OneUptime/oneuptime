@@ -3,7 +3,8 @@ import fs from "fs";
 import path from "path";
 import {
   isLazyLoadableLanguageCode,
-  loadLocaleResource,
+  LoadedLocale,
+  loadLocale,
   LocaleResource,
 } from "../../FeatureSet/Dashboard/src/Utils/I18nLocaleLoader";
 import {
@@ -172,8 +173,13 @@ describe("dashboard locale bundling contract (source-pinned)", () => {
     ).replace(/\s+/g, " ");
 
     expect(buildConfig).toContain('require("Common/UI/esbuild-locales")');
+    /*
+     * A production build ships each language in parts, by the areas
+     * src/App.tsx loads lazily (#12408; LocaleAreasWiring.test.ts), and
+     * every build ships its words set as it sets a line (#12409).
+     */
     expect(buildConfig).toMatch(
-      /additionalPlugins: \[ createRuntimeLocalesPlugin\(\{ localesDirectory: path\.join\(__dirname, "src", "Locales"\), fallbackLanguage: "en", sameAsEnglishFile: path\.join\(__dirname, "i18n", "SameAsEnglish\.json"\), progressDirectory: path\.join\(__dirname, "i18n", "Progress"\), \}\), \]/,
+      /additionalPlugins: \[ createRuntimeLocalesPlugin\(\{ localesDirectory: path\.join\(__dirname, "src", "Locales"\), fallbackLanguage: "en", sameAsEnglishFile: path\.join\(__dirname, "i18n", "SameAsEnglish\.json"\), progressDirectory: path\.join\(__dirname, "i18n", "Progress"\), areas: \{ importer: path\.join\(__dirname, "src", "App\.tsx"\), dataSources: dataSources, \}, setsNoBreakSpaces: true, \}\), \]/,
     );
     // The directory the plugin is pointed at is the one the loader imports.
     expect(fs.existsSync(path.join(DASHBOARD_SRC, "Locales", "en.json"))).toBe(
@@ -304,8 +310,15 @@ describe("I18nLocaleLoader", () => {
     const enKeys: Array<string> = Object.keys(enResource);
 
     for (const code of LAZY_LOCALE_CODES) {
-      const resource: LocaleResource = await loadLocaleResource(code);
+      const loaded: LoadedLocale = await loadLocale(code);
+      const resource: LocaleResource = loaded.resource;
       const keys: Array<string> = Object.keys(resource);
+
+      /*
+       * The file itself, as a test imports it: no build set its words, so
+       * the page sets them (#12409).
+       */
+      expect([code, loaded.noBreakSpacesSet]).toEqual([code, false]);
 
       // A non-empty bundle...
       expect([code, keys.length > 0]).toEqual([code, true]);
@@ -324,10 +337,10 @@ describe("I18nLocaleLoader", () => {
   });
 
   test("refuses to load English or unknown codes", async () => {
-    await expect(
-      loadLocaleResource(DEFAULT_DASHBOARD_LANGUAGE),
-    ).rejects.toThrow(DEFAULT_DASHBOARD_LANGUAGE);
-    await expect(loadLocaleResource("xx")).rejects.toThrow("xx");
-    await expect(loadLocaleResource("../Locales/en")).rejects.toThrow();
+    await expect(loadLocale(DEFAULT_DASHBOARD_LANGUAGE)).rejects.toThrow(
+      DEFAULT_DASHBOARD_LANGUAGE,
+    );
+    await expect(loadLocale("xx")).rejects.toThrow("xx");
+    await expect(loadLocale("../Locales/en")).rejects.toThrow();
   });
 });

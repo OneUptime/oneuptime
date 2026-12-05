@@ -81,8 +81,8 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @CrudApiEndpoint(new Route("/network-device-diagnostic"))
 /*
- * Reserved for a per-device run history (nothing lists runs yet; every
- * consumer reads one row by id).
+ * A device's runs, newest first: the device Overview's latest check reads
+ * the newest ping or traceroute of the past hour (issue #12546).
  */
 @Index(["projectId", "networkDeviceId", "createdAt"])
 // The probe's claim query: this probe's Pending rows, oldest first.
@@ -162,7 +162,6 @@ export default class NetworkDeviceDiagnostic extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -338,7 +337,6 @@ export default class NetworkDeviceDiagnostic extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -747,8 +745,7 @@ export default class NetworkDeviceDiagnostic extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

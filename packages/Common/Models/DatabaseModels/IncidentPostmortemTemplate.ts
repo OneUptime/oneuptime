@@ -202,7 +202,6 @@ export default class IncidentPostmortemTemplate extends BaseModel {
       Permission.EditIncidentNoteTemplate,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Markdown,
     title: "Postmortem Note",
@@ -337,8 +336,7 @@ export default class IncidentPostmortemTemplate extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

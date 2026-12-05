@@ -78,6 +78,7 @@ const ALL_REASON_CODES: Array<InvestigationNotStartedCode> = [
   "monitor_cooldown",
   "created_resolved",
   "resolved_before_investigation",
+  "covered_by_investigation",
   "daily_budget_exhausted",
   "budget_check_failed",
   "enqueue_failed",

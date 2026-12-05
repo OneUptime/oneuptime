@@ -24,6 +24,12 @@
 #       Set DATABASE_HOST=pgbouncer and DATABASE_PORT=6432 so `app`, `worker`,
 #       `telemetry-writer`, and `ingress` multiplex connections through
 #       PgBouncer (transaction pooling) onto PostgreSQL.
+#   - The `worker` containers start the queues' consumers alone
+#       (APP_ROLE=worker), and the `telemetry-writer` containers the telemetry
+#       endpoints alone (APP_ROLE=telemetry-writer): no API, UI or docs, and no
+#       gRPC or MQTT listener. Set WORKER_APP_ROLE=all or
+#       TELEMETRY_WRITER_APP_ROLE=all to have one start everything, as it did
+#       up to 18.3.0 (#12135).
 
 x-scale-app-depends-on: &scale-app-depends-on
   postgres:
@@ -128,6 +134,12 @@ services:
       replicas: ${WORKER_REPLICAS:-2}
     environment:
       PORT: ${WORKER_PORT:-3002}
+      # Its own heap ceiling, in MB, rather than the app's
+      # (APP_NODE_MAX_HEAP_MB), which it would take from the app it extends.
+      # Empty: three quarters of a container limit, or 8096 MB.
+      NODE_MAX_HEAP_MB: ${WORKER_NODE_MAX_HEAP_MB:-}
+      # The queues' consumers alone; "all" starts every feature set (#12135).
+      APP_ROLE: ${WORKER_APP_ROLE:-worker}
       DISABLE_QUEUE_WORKERS: "false"
       RECEIVES_INGRESS_TRAFFIC: "false"
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
@@ -157,6 +169,11 @@ services:
       replicas: ${TELEMETRY_WRITER_REPLICAS:-2}
     environment:
       PORT: ${TELEMETRY_WRITER_PORT:-3002}
+      # Its own heap ceiling, in MB, as the worker's above.
+      NODE_MAX_HEAP_MB: ${TELEMETRY_WRITER_NODE_MAX_HEAP_MB:-}
+      # The Telemetry feature set alone, which mounts the insert endpoint;
+      # "all" starts every feature set (#12135).
+      APP_ROLE: ${TELEMETRY_WRITER_APP_ROLE:-telemetry-writer}
       DISABLE_QUEUE_WORKERS: "true"
       RECEIVES_INGRESS_TRAFFIC: "false"
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"

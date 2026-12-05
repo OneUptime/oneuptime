@@ -3343,9 +3343,15 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
    * idempotent, so a monitor the transition has reached as well - the event
    * started just after the write - is left as it is.
    *
-   * One monitor at a time, as the release is: one that fails must not leave
-   * the rest of what the edit attached probed and alerting through the
-   * window.
+   * The flag is written for every attached monitor in one write
+   * (ScheduledMaintenanceStateTimelineService
+   * .disableActiveMonitoringForMonitors, #12190), so all of them stop being
+   * probed together. Should that write fail, each monitor's flag is written
+   * on its own below, as before.
+   *
+   * The status and what the time counts as follow one monitor at a time,
+   * as the release does: one that fails must not leave the rest of what the
+   * edit attached probed and alerting through the window.
    */
   private async holdMonitorsAttachedToEvent(data: {
     scheduledMaintenanceId: ObjectID;
@@ -3353,17 +3359,40 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
     monitorIds: Array<ObjectID>;
     changeMonitorStatusToId: ObjectID | undefined;
   }): Promise<void> {
+    let isEveryMonitorPaused: boolean = false;
+
+    try {
+      await ScheduledMaintenanceStateTimelineService.disableActiveMonitoringForMonitors(
+        data.monitorIds,
+      );
+
+      isEveryMonitorPaused = true;
+    } catch (err) {
+      const logAttributes: LogAttributes = {
+        projectId: data.projectId.toString(),
+        scheduledMaintenanceId: data.scheduledMaintenanceId.toString(),
+      } as LogAttributes;
+
+      logger.error(
+        `ScheduledMaintenanceService.holdMonitorsAttachedToEvent: could not put the attached monitors into maintenance in one write; putting each in on its own.`,
+        logAttributes,
+      );
+      logger.error(err, logAttributes);
+    }
+
     for (const monitorId of data.monitorIds) {
       try {
-        await MonitorService.updateOneById({
-          id: monitorId,
-          data: {
-            disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: true, /// This will stop active monitoring.
-          },
-          props: {
-            isRoot: true,
-          },
-        });
+        if (!isEveryMonitorPaused) {
+          await MonitorService.updateOneById({
+            id: monitorId,
+            data: {
+              disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: true, /// This will stop active monitoring.
+            },
+            props: {
+              isRoot: true,
+            },
+          });
+        }
 
         const eventWithAddedMonitor: Model = new Model(
           data.scheduledMaintenanceId,

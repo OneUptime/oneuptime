@@ -49,7 +49,8 @@ import {
 } from "Common/Types/Telemetry/TelemetryIngestionBudget";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import { EVERY_DAY } from "Common/Utils/CronTime";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import {
   PROJECT_TELEMETRY_USAGE_READ_PERMISSIONS,
@@ -673,7 +674,38 @@ describe("usage as a metric", () => {
 
       expect({ type, found: at > 0 }).toEqual({ type, found: true });
 
-      return PROCESS_TELEMETRY.slice(at, next);
+      const block: string = PROCESS_TELEMETRY.slice(at, next);
+
+      /*
+       * A syslog or Fluent case hands its batch - staged, or carried in
+       * the job by an earlier release (#12279) - to process<Kind>Batch.
+       */
+      const handedTo: Array<string> = Array.from(
+        new Set(
+          Array.from(
+            block.matchAll(/await (process\w+Batch)\(/g),
+            (match: RegExpMatchArray): string => {
+              return match[1]!;
+            },
+          ),
+        ),
+      );
+
+      return [
+        block,
+        ...handedTo.map((name: string): string => {
+          const start: number = PROCESS_TELEMETRY.indexOf(
+            `async function ${name}(`,
+          );
+
+          expect({ name, found: start > 0 }).toEqual({ name, found: true });
+
+          return PROCESS_TELEMETRY.slice(
+            start,
+            PROCESS_TELEMETRY.indexOf("\n}\n", start),
+          );
+        }),
+      ].join("\n");
     };
 
     for (const [type, attributedBy] of [

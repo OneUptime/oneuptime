@@ -291,8 +291,22 @@ describe("agents/StorageArrayAgent/otel-collector-config.powerscale.yaml", () =>
       "batch",
     ]);
     expect(CONFIG.service.pipelines.metrics.exporters).toEqual(["otlphttp"]);
+    // Bounded, a queue of 64 polls, as every Storage Array config (#12456).
     expect(CONFIG.exporters.otlphttp).toEqual({
       endpoint: "${env:ONEUPTIME_URL}/otlp",
+      compression: "gzip",
+      timeout: "30s",
+      retry_on_failure: {
+        enabled: true,
+        initial_interval: "5s",
+        max_interval: "30s",
+        max_elapsed_time: "120s",
+      },
+      sending_queue: {
+        enabled: true,
+        num_consumers: 4,
+        queue_size: 64,
+      },
       headers: {
         "x-oneuptime-token": "${env:ONEUPTIME_INGESTION_KEY}",
       },

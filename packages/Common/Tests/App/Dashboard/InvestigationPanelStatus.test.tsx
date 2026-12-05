@@ -106,11 +106,14 @@ beforeEach(() => {
   postMock.mockReset();
   getCommonHeadersMock.mockReset();
   getCommonHeadersMock.mockReturnValue({ tenantid: "project-id" });
+  // Each look of the card comes exactly on its interval (InvestigationPolling).
+  jest.spyOn(Math, "random").mockReturnValue(0.5);
 });
 
 afterEach(() => {
   cleanup();
   jest.useRealTimers();
+  (Math.random as unknown as jest.Mock).mockRestore();
 });
 
 describe("InvestigationPanel status reporting", () => {
@@ -235,8 +238,11 @@ describe("InvestigationPanel status reporting", () => {
       await Promise.resolve();
     }
 
-    expect(jest.getTimerCount()).toBe(0);
-    advance();
+    // However long the page stays open, it looks no more.
+    act(() => {
+      jest.advanceTimersByTime(POLL_INTERVAL_MS * 40);
+    });
+    await Promise.resolve();
     expect(postMock).toHaveBeenCalledTimes(5);
   });
 
@@ -479,7 +485,8 @@ describe("InvestigationPanel status reporting", () => {
       .mockResolvedValueOnce(investigationResponse(AIRunStatus.Running))
       .mockResolvedValueOnce(
         new HTTPErrorResponse(503, { message: "try again" }, {}),
-      );
+      )
+      .mockResolvedValueOnce(investigationResponse(AIRunStatus.Running));
 
     render(
       <InvestigationPanel
@@ -496,12 +503,16 @@ describe("InvestigationPanel status reporting", () => {
     await waitFor(() => {
       expect(postMock).toHaveBeenCalledTimes(2);
     });
-    // The next poll is set once the failed one has been handled, a few ticks on.
-    await waitFor(() => {
-      expect(jest.getTimerCount()).toBe(1);
-    });
 
     expect(onStatusChange).toHaveBeenLastCalledWith(AIRunStatus.Running);
+    expect(onStatusChange).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Investigating…")).toBeInTheDocument();
+
+    // The failed poll does not stop the watch: the next comes on time.
+    advance();
+    await waitFor(() => {
+      expect(postMock).toHaveBeenCalledTimes(3);
+    });
     expect(onStatusChange).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Investigating…")).toBeInTheDocument();
   });
@@ -616,7 +627,7 @@ describe("InvestigationPanel status reporting", () => {
     expect(onStatusChange).toHaveBeenLastCalledWith(AIRunStatus.Completed);
   });
 
-  test("waits for an in-flight poll before scheduling another one", async () => {
+  test("waits for an in-flight poll before polling again", async () => {
     jest.useFakeTimers();
     const onStatusChange: MockFunction = getJestMockFunction();
     let resolvePoll: ((response: HTTPResponse<JSONObject>) => void) | null =
@@ -646,9 +657,12 @@ describe("InvestigationPanel status reporting", () => {
     await waitFor(() => {
       expect(postMock).toHaveBeenCalledTimes(2);
     });
-    expect(jest.getTimerCount()).toBe(0);
 
-    advance();
+    // However long that poll takes, no other starts beside it.
+    for (let index: number = 0; index < 4; index++) {
+      advance();
+      await Promise.resolve();
+    }
     expect(postMock).toHaveBeenCalledTimes(2);
 
     resolvePoll!(investigationResponse(AIRunStatus.Completed));
@@ -657,6 +671,13 @@ describe("InvestigationPanel status reporting", () => {
     });
 
     expect(screen.getByText("Completed")).toBeInTheDocument();
-    expect(jest.getTimerCount()).toBe(0);
+    /*
+     * A completed run, from a server that answers no settled watch: no more
+     * looks.
+     */
+    act(() => {
+      jest.advanceTimersByTime(POLL_INTERVAL_MS * 40);
+    });
+    expect(postMock).toHaveBeenCalledTimes(2);
   });
 });

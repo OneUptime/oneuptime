@@ -293,6 +293,8 @@ describe("GitHubWebhookEvents contract", () => {
         return a.localeCompare(b);
       }),
     ).toEqual([
+      // A fix pull request's CI finishing (#12612).
+      "check_suite",
       "installation",
       "installation_repositories",
       "issue_comment",

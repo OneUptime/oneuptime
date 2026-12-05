@@ -4,7 +4,8 @@ import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBa
 import DatabaseModels from "Common/Models/DatabaseModels/Index";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
-import { PermissionHelper } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
+import { RUN_LOG_RETENTION } from "Common/Types/Retention/LogRetention";
 import ComponentMetadata, {
   Argument,
   ComponentType,
@@ -1444,16 +1445,50 @@ describe("the runs page", () => {
       'if (IsBillingEnabled) {\n      this.hardDeleteItemsOlderThanInDays("createdAt", 30);',
     );
 
-    for (const list of [
-      "Pages/Workflow/Logs.tsx",
-      "Pages/Workflow/View/Logs.tsx",
-    ]) {
-      expect(readDashboard(list)).toContain("from the last 30 days.");
-    }
+    // Both lists take their words from one place, by whether billing is on (#12500).
+    const listCopy: string = readDashboard(
+      "Pages/Workflow/WorkflowRunListCopy.ts",
+    );
+
+    expect(listCopy).toContain(
+      '"Every run of every workflow in this project, from the last 30 days."',
+    );
+    expect(listCopy).toContain(
+      '"Every run of this workflow, from the last 30 days."',
+    );
+    expect(readDashboard("Pages/Workflow/Logs.tsx")).toContain(
+      "getProjectWorkflowRunListCopy(BILLING_ENABLED)",
+    );
+    expect(readDashboard("Pages/Workflow/View/Logs.tsx")).toContain(
+      "getWorkflowRunListCopy(BILLING_ENABLED)",
+    );
 
     expect(section(RUNS, "## How long are runs kept?")).toContain(
       "On OneUptime Cloud, runs are kept for **30 days** and then deleted",
     );
+  });
+
+  it("keeps runs on a self-hosted server as long as it keeps run logs, and never deletes a run in flight (#12202)", () => {
+    expect(WORKFLOW_LOG_SERVICE).toContain(
+      "public override get serverLogRetention(): ServerLogRetentionOfTable {\n    return {\n      kind: LogRetentionKind.RunLogs,",
+    );
+    expect(RUN_LOG_RETENTION.defaultInDays).toBe(90);
+
+    // Scheduled, running or waiting: the statuses the page names.
+    expect(WORKFLOW_LOG_SERVICE).toContain(
+      "export const WORKFLOW_RUN_IN_FLIGHT_STATUSES: ReadonlyArray<WorkflowStatus> = [\n  WorkflowStatus.Scheduled,\n  WorkflowStatus.Running,\n  WorkflowStatus.Waiting,\n];",
+    );
+    expect(WORKFLOW_LOG_SERVICE).toContain(
+      "public override getRowsPurgedByAge(): Query<Model> {\n    return {\n      workflowStatus: QueryHelper.notInOrNull([\n        ...WORKFLOW_RUN_IN_FLIGHT_STATUSES,\n      ]),",
+    );
+
+    const kept: string = section(RUNS, "## How long are runs kept?");
+
+    expect(kept).toContain(
+      `A self-hosted installation keeps runs for ${RUN_LOG_RETENTION.defaultInDays} days, or as long as its admin sets for run logs in the Admin Dashboard, and a run still scheduled, running or waiting is kept however old it is.`,
+    );
+    // What it said when a self-hosted installation kept every run.
+    expect(kept).not.toContain("keep runs until you delete them");
   });
 });
 
@@ -1469,6 +1504,26 @@ describe("the configuration and safety page", () => {
     );
     expect(WorkflowPlan.Enterprise).toBeGreaterThan(1_000_000);
     expect(tableRow(limits, "Enterprise")[1]).toBe("No practical limit");
+  });
+
+  /*
+   * A schedule's firing asks the plan, as every other run does, before its
+   * row is written (#12521): refused, it is recorded with the refusal and
+   * does not run, and nothing takes its schedule off the queue
+   * (ScheduledFiringPlanLimit, WorkflowRunQuotaValkey).
+   */
+  it("says a scheduled workflow keeps its schedule at the limit, and runs again once it may", () => {
+    const runner: string = readSource(
+      "App/FeatureSet/Workflow/Services/RunWorkflow.ts",
+    );
+
+    expect(runner).toContain("await QueueWorkflow.checkPlan(");
+    expect(runner).toContain(
+      "runLog.workflowStatus = WorkflowStatus.WorkflowCountExceeded;",
+    );
+    expect(section(CONFIGURATION, "## Plan limits")).toContain(
+      "A scheduled workflow keeps its schedule: each run that comes due is recorded the same way, and it runs again once the project is back under its limit or its subscription is paid.",
+    );
   });
 
   /*

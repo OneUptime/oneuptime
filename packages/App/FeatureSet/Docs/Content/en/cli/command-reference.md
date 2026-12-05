@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident, monitor<br/>and every resource"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -104,7 +104,7 @@ oneuptime context delete <name>
 
 ## Resource commands
 
-`<resource>` is the command of a kind of record, from the [Resources](#resources) table, such as `incident` or `monitor`. A resource has the operations the API takes for it, most of them all six, and `oneuptime <resource> --help` lists its own. See [Resource Operations](/docs/cli/resource-operations) for examples.
+`<resource>` is the command of a kind of record, from the [Resources](#resources) table, such as `incident` or `monitor`. A resource has the operations the API takes for it, most of them all seven, and `oneuptime <resource> --help` lists its own. See [Resource Operations](/docs/cli/resource-operations) for examples.
 
 ### `oneuptime <resource> list`
 
@@ -193,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | Option | Required | What it is |
 | --- | --- | --- |
+| `--query <json>` | No | A filter, as JSON. Without one, every record the key may read |
+
+### `oneuptime <resource> count-by-group`
+
+Counts records by the values of one to three fields, and prints a row for each value with its count, the largest first, up to 1,000 rows.
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| Option | Required | What it is |
+| --- | --- | --- |
+| `--group-by <fields>` | Yes | One to three fields, separated by commas, such as `currentIncidentStateId`. `oneuptime <resource> count-by-group --help` lists the fields a resource groups by |
 | `--query <json>` | No | A filter, as JSON. Without one, every record the key may read |
 
 ### `oneuptime <resource> fields`
@@ -323,6 +336,7 @@ Each operation is one request to the API, with the key in the `APIKey` header. `
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | None, or `miscDataProps` with `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query` and `groupBy` |
 
 An action reads your project's states and the record, then creates a row of the record's state timeline, as the dashboard's button does: `acknowledge` on an incident creates an `incident-state-timeline`. `add-note` creates an `incident-internal-note`, or with `--public` an `incident-public-note`. An email flag first lists the project's team members with that address. When OneUptime refuses a field the key may not read, a list or a get asks again without it.
 
@@ -371,7 +385,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-Sends an iOS app's dSYMs after a build, from CI or an Xcode build phase, so the frames of its crashes and hangs in **Exceptions** are named by their functions and grouped by them from one release to the next. It reads each dSYM on your machine: a `.dSYM` bundle, a folder of them such as an archive's `dSYMs` folder, a zip of them as App Store Connect gives them, or a dSYM's DWARF file. It sends only each binary's UUID, architecture and function names, and writes with a telemetry ingestion key, not an API key. A binary stripped of its functions is left out with a warning. See [Upload your dSYMs](/docs/rum/mobile-setup#upload-your-dsyms).
+Sends an iOS app's dSYMs after a build, from CI or an Xcode build phase, so the frames of its crashes and hangs in **Exceptions** are named by their functions and grouped by them from one release to the next. It reads each dSYM on your machine: a `.dSYM` bundle, a folder of them such as an archive's `dSYMs` folder, a zip of them as App Store Connect gives them, or a dSYM's DWARF file. It sends only each binary's UUID, architecture and function names, and writes with a telemetry ingestion key, not an API key. A binary stripped of its functions is left out with a warning. When OneUptime is busy and asks it to wait, it waits as long as asked, a minute at most, and sends them again; after the fifth try, it fails. See [Upload your dSYMs](/docs/rum/mobile-setup#upload-your-dsyms).
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
@@ -444,7 +458,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | No | Filter log bodies matching this text | |
 | `--limit <n>` | No | Maximum number of log entries per query | `50` |
 | `-f, --follow` | No | Keep polling for new logs until interrupted | |
-| `--interval <seconds>` | No | Poll interval in seconds when `--follow` is enabled | `2` |
+| `--interval <seconds>` | No | Poll interval in seconds when `--follow` is enabled. The wait doubles after each poll that finds no new logs, up to 30 seconds, and goes back to this interval when new logs arrive | `2` |
 
 ### `oneuptime completion`
 

@@ -1,7 +1,13 @@
 import { PostgresMigrationWaitTimeoutMs } from "../../EnvironmentConfig";
 import logger from "../../Utils/Logger";
 import Sleep from "../../../Types/Sleep";
-import { DataSource, Migration, MigrationExecutor } from "typeorm";
+import SchemaMigrationList from "./SchemaMigrationList";
+import {
+  DataSource,
+  Migration,
+  MigrationExecutor,
+  MigrationInterface,
+} from "typeorm";
 
 /*
  * Keeps a process that does not apply the schema migrations itself from
@@ -32,13 +38,16 @@ import { DataSource, Migration, MigrationExecutor } from "typeorm";
  * ready, and the old pods keep serving. Migrations the database has and this
  * code does not know (after a rollback to an older release) do not matter.
  *
- * The list is TypeORM's own (MigrationExecutor.getPendingMigrations), which
- * only reads: it looks the migrations table up and selects from it.
- * DataSource.showMigrations() answers the same question but creates that
- * table when it does not exist yet - on a new install, a CREATE TABLE from
- * every waiting pod, racing the migrate Job's own (TypeORM checks for the
- * table, then creates it) - and it answers only yes or no, where the log has
- * to say which migrations are missing.
+ * What the database has recorded is read as TypeORM reads it
+ * (MigrationExecutor.getExecutedMigrations), which only reads: it looks the
+ * migrations table up and selects from it. DataSource.showMigrations()
+ * answers the same question but creates that table when it does not exist
+ * yet - on a new install, a CREATE TABLE from every waiting pod, racing the
+ * migrate Job's own (TypeORM checks for the table, then creates it) - and it
+ * answers only yes or no, where the log has to say which migrations are
+ * missing. What this code has is read as the migrations' names, in the
+ * order they run (SchemaMigrationList): such a process never loads the
+ * migrations themselves (#12145).
  *
  * BOUNDED
  *
@@ -189,7 +198,9 @@ export default class SchemaMigrationWait {
           loggedAt = now;
         }
       } else if (!explained) {
-        logger.info(this.getWaitExplanation(dataSource, pending!, policy));
+        logger.info(
+          await this.getWaitExplanation(dataSource, pending!, policy),
+        );
         explained = true;
         loggedAt = now;
       } else if (due) {
@@ -212,13 +223,35 @@ export default class SchemaMigrationWait {
   public static async getPendingMigrationNames(
     dataSource: DataSource,
   ): Promise<Array<string>> {
-    const pending: Array<Migration> = await new MigrationExecutor(
+    const known: Array<string> = await this.getKnownMigrationNames(dataSource);
+    const recorded: Array<Migration> = await new MigrationExecutor(
       dataSource,
-    ).getPendingMigrations();
+    ).getExecutedMigrations();
+    const applied: Set<string> = new Set(
+      recorded.map((migration: Migration): string => {
+        return migration.name;
+      }),
+    );
 
-    return pending.map((migration: Migration): string => {
-      return migration.name;
+    return known.filter((name: string): boolean => {
+      return !applied.has(name);
     });
+  }
+
+  /*
+   * The migrations of `dataSource`, by name, in the order they run: those
+   * its options list, or - for the app's own pool, whose options list none,
+   * so that only a process applying them loads them - every one this code
+   * has (SchemaMigrationList).
+   */
+  public static async getKnownMigrationNames(
+    dataSource: DataSource,
+  ): Promise<Array<string>> {
+    const listed: Array<MigrationInterface> = dataSource.migrations || [];
+
+    return listed.length > 0
+      ? SchemaMigrationList.namesOf(listed)
+      : await SchemaMigrationList.getNames();
   }
 
   /* The first few names, and how many more there are. */
@@ -234,12 +267,13 @@ export default class SchemaMigrationWait {
     return error instanceof Error ? error.message : String(error);
   }
 
-  private static getWaitExplanation(
+  private static async getWaitExplanation(
     dataSource: DataSource,
     pending: Array<string>,
     policy: SchemaMigrationWaitPolicy,
-  ): string {
-    const known: number = (dataSource.migrations || []).length;
+  ): Promise<string> {
+    const known: number = (await this.getKnownMigrationNames(dataSource))
+      .length;
 
     return `${
       pending.length === known

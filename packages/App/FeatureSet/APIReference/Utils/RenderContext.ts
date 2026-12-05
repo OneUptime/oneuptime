@@ -167,7 +167,13 @@ export function buildRenderContext(
     dir: getDocsLanguageDirection(lang),
     t: makeT(lang),
     supportedLanguages: SUPPORTED_DOCS_LANGUAGES,
-    currentPath: req.originalUrl,
+    /*
+     * A page's own address, whatever query this request named it with: the
+     * page is kept for every one of them (Utils/ReferencePageCache.ts).
+     */
+    currentPath: currentPage
+      ? `/reference/${lang}/${currentPage}`
+      : req.originalUrl,
     showMasterAdminApis: !IsBillingEnabled,
     currentPage: currentPage,
     navSections: navSections,

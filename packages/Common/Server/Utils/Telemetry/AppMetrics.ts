@@ -157,6 +157,7 @@ export default class AppMetrics {
   // -- Probe monitor checks ---------------------------------------------
 
   private static probeCheckCounter: TelemetryCounter | null = null;
+  private static probeCheckOverlapCounter: TelemetryCounter | null = null;
   private static probeCheckDuration: TelemetryHistogram | null = null;
   private static probeNetworkDevicePollCounter: TelemetryCounter | null = null;
   private static probeNetworkDevicePollDuration: TelemetryHistogram | null =
@@ -177,6 +178,25 @@ export default class AppMetrics {
     }
 
     return this.probeCheckCounter;
+  }
+
+  /*
+   * Monitors handed out to the probe while a check of them was still
+   * running (#12298), by monitor type and outcome: "deferred" - it waited
+   * for that check to end - and "superseded" - a newer hand-out of it came
+   * while it waited, and ran in its place.
+   */
+  public static getProbeCheckOverlapCounter(): TelemetryCounter {
+    if (!this.probeCheckOverlapCounter) {
+      this.probeCheckOverlapCounter = Telemetry.getCounter({
+        name: "probe.monitor.check.overlap.count",
+        description:
+          "Number of monitors handed out to the probe while a check of them was still running, partitioned by monitor type and outcome (deferred, superseded).",
+        unit: "1",
+      });
+    }
+
+    return this.probeCheckOverlapCounter;
   }
 
   public static getProbeCheckDuration(): TelemetryHistogram {
@@ -257,6 +277,65 @@ export default class AppMetrics {
       unit: "1",
       callback: (result: TelemetryObservableResult): void => {
         result.observe(read().waiting);
+      },
+    });
+  }
+
+  // -- Probe certificate revocation caches (#12306) ----------------------
+
+  private static probeCertificateRevocationCacheCounter: TelemetryCounter | null =
+    null;
+  private static probeCrlCacheGaugesRegistered: boolean = false;
+
+  /*
+   * How each lookup of the probe's certificate revocation caches went, by
+   * `cache` (ocsp, crl) and `result`: hit (answered from the cache), miss
+   * (asked the issuer), not_modified (a CRL past its time that its server
+   * said had not changed, kept without downloading it again) and joined
+   * (waited for a lookup already under way). CRL misses that keep pace
+   * with checks rather than with the CRLs the monitors use mean the CRLs do
+   * not fit in PROBE_CRL_CACHE_MAX_MB.
+   */
+  public static getProbeCertificateRevocationCacheCounter(): TelemetryCounter {
+    if (!this.probeCertificateRevocationCacheCounter) {
+      this.probeCertificateRevocationCacheCounter = Telemetry.getCounter({
+        name: "probe.certificate_revocation.cache.lookup.count",
+        description:
+          "Lookups of the probe's certificate revocation caches, partitioned by cache (ocsp, crl) and result (hit, miss, not_modified, joined).",
+        unit: "1",
+      });
+    }
+
+    return this.probeCertificateRevocationCacheCounter;
+  }
+
+  // The CRLs the probe keeps now, and the memory they take of PROBE_CRL_CACHE_MAX_MB.
+  public static registerProbeCrlCacheGauges(
+    read: () => { entries: number; bytes: number },
+  ): void {
+    if (this.probeCrlCacheGaugesRegistered || !Telemetry.isMetricsEnabled()) {
+      return;
+    }
+
+    this.probeCrlCacheGaugesRegistered = true;
+
+    Telemetry.getObservableGauge({
+      name: "probe.certificate_revocation.crl_cache.size",
+      description:
+        "Number of certificate revocation lists the probe keeps now, current or past their time.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().entries);
+      },
+    });
+
+    Telemetry.getObservableGauge({
+      name: "probe.certificate_revocation.crl_cache.bytes",
+      description:
+        "Memory the certificate revocation lists the probe keeps now take, counted against PROBE_CRL_CACHE_MAX_MB.",
+      unit: "By",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().bytes);
       },
     });
   }
@@ -449,6 +528,90 @@ export default class AppMetrics {
     }
 
     return this.notificationDeliveryDuration;
+  }
+
+  // -- On-call pages that never started -----------------------------------
+
+  /*
+   * A new incident, alert or episode pages each of its on-call policies by
+   * starting a run of it (OnCallDutyPolicyService.executePolicy), and the
+   * run's execution log is the one lasting record that it paged. A start
+   * that fails - the database timing out, the policy deleted a moment
+   * before - writes no log, so nothing else shows that nobody was paged by
+   * that policy. Recorded through OnCallPolicyStartFailures, once per
+   * policy, with bounded attributes only: the kind of record and whether
+   * the policy paged as responders or observers. The record's and the
+   * policy's ids are in the log line beside it.
+   */
+
+  private static onCallPolicyStartFailureCounter: TelemetryCounter | null =
+    null;
+
+  public static getOnCallPolicyStartFailureCounter(): TelemetryCounter {
+    if (!this.onCallPolicyStartFailureCounter) {
+      this.onCallPolicyStartFailureCounter = Telemetry.getCounter({
+        name: "oneuptime.on_call.policy_start.failure.count",
+        description:
+          "Number of on-call policies a new incident, alert or episode was to page whose run could not be started, so the policy paged nobody about it. Partitioned by the kind of record and by whether the policy pages as responders or observers.",
+        unit: "1",
+      });
+    }
+
+    return this.onCallPolicyStartFailureCounter;
+  }
+
+  // -- Create chains a shutdown stopped -----------------------------------
+
+  /*
+   * What an incident's, alert's or episode's create sets off - its rules,
+   * its pages, its channels - runs after the create has returned
+   * (CreateChainsInFlight). A server shutting down waits for those still
+   * running, for a bounded time; the ones still running when it gives up
+   * are counted here, once each, and logged with their ids: their pages may
+   * never have been sent.
+   */
+
+  private static createChainsUnfinishedAtShutdownCounter: TelemetryCounter | null =
+    null;
+
+  public static getCreateChainsUnfinishedAtShutdownCounter(): TelemetryCounter {
+    if (!this.createChainsUnfinishedAtShutdownCounter) {
+      this.createChainsUnfinishedAtShutdownCounter = Telemetry.getCounter({
+        name: "oneuptime.create_chain.unfinished_at_shutdown.count",
+        description:
+          "Number of incident, alert and episode create chains (rules, on-call pages, workspace channels) still running when a shutting-down server stopped waiting for them, partitioned by the kind of record.",
+        unit: "1",
+      });
+    }
+
+    return this.createChainsUnfinishedAtShutdownCounter;
+  }
+
+  // -- Scheduled maintenance events the worker could not move -------------
+
+  /*
+   * Every minute the worker starts the scheduled maintenance events whose
+   * start time has passed and ends those whose end time has. One event the
+   * move fails for is logged with its id and project, counted here, and
+   * tried again on the next run: the events after it are still moved.
+   */
+
+  private static scheduledMaintenanceStateChangeFailureCounter: TelemetryCounter | null =
+    null;
+
+  public static getScheduledMaintenanceStateChangeFailureCounter(): TelemetryCounter {
+    if (!this.scheduledMaintenanceStateChangeFailureCounter) {
+      this.scheduledMaintenanceStateChangeFailureCounter = Telemetry.getCounter(
+        {
+          name: "oneuptime.scheduled_maintenance.state_change.failure.count",
+          description:
+            "Number of scheduled maintenance events the worker could not move into their ongoing or ended state when their time came, partitioned by the state it was moving them to. Each is tried again on the next run.",
+          unit: "1",
+        },
+      );
+    }
+
+    return this.scheduledMaintenanceStateChangeFailureCounter;
   }
 
   // -- Probe scheduling (issue #10819) ------------------------------------
@@ -782,6 +945,8 @@ export default class AppMetrics {
   private static fanInBatchRows: TelemetryHistogram | null = null;
   private static fanInBatchBytes: TelemetryHistogram | null = null;
   private static fanInRetryCounter: TelemetryCounter | null = null;
+  private static fanInTooManyPartitionsRowsCounter: TelemetryCounter | null =
+    null;
   private static fanInGaugesRegistered: boolean = false;
 
   private static telemetryWriterShedCounter: TelemetryCounter | null = null;
@@ -871,6 +1036,24 @@ export default class AppMetrics {
     }
 
     return this.fanInRetryCounter;
+  }
+
+  /*
+   * Rows of inserts ClickHouse refused for their flush's rows falling in too
+   * many partitions - days of event time, as a back-fill's do - and that the
+   * fan-in writer inserted again on their own, synchronously (#12221).
+   */
+  public static getFanInTooManyPartitionsRowsCounter(): TelemetryCounter {
+    if (!this.fanInTooManyPartitionsRowsCounter) {
+      this.fanInTooManyPartitionsRowsCounter = Telemetry.getCounter({
+        name: "oneuptime.telemetry.fanin.too_many_partitions.rows",
+        description:
+          "Rows of inserts ClickHouse refused for falling in too many partitions, inserted again synchronously by TelemetryFanInWriter, partitioned by table.",
+        unit: "1",
+      });
+    }
+
+    return this.fanInTooManyPartitionsRowsCounter;
   }
 
   public static registerFanInGauges(
@@ -1061,7 +1244,7 @@ export default class AppMetrics {
       this.telemetryBodyStoreBytesCounter = Telemetry.getCounter({
         name: "oneuptime.telemetry.body_store.bytes",
         description:
-          "Total payload bytes stored in or read from TelemetryBodyStore, partitioned by operation.",
+          "Total payload bytes stored in or read from TelemetryBodyStore, partitioned by operation (store, read). compress_in and compress_out are an uncompressed body's bytes before and after the queue zstd-codes it for the store.",
         unit: "By",
       });
     }
@@ -1347,6 +1530,7 @@ export default class AppMetrics {
   private static dbSlowQueryCounter: TelemetryCounter | null = null;
   private static dbLockContentionCounter: TelemetryCounter | null = null;
   private static dbTimeoutCounter: TelemetryCounter | null = null;
+  private static dbReadReplicaRoutingCounter: TelemetryCounter | null = null;
   private static postgresPoolGaugesRegistered: boolean = false;
   private static queueJobConnectionGaugesRegistered: boolean = false;
 
@@ -1434,6 +1618,27 @@ export default class AppMetrics {
     return this.dbTimeoutCounter;
   }
 
+  /*
+   * The API's reads the Postgres read replica could serve, by where each
+   * went (ReadReplicaRouting, #12186): `outcome` is `replica`, or why the
+   * primary served it - a write in the read-your-writes window
+   * (`primary_recent_write`), a replica too far behind or cut off
+   * (`primary_replica_behind`), or marks Valkey could not answer for
+   * (`primary_marks_unavailable`). Only installs with a read replica count.
+   */
+  public static getDbReadReplicaRoutingCounter(): TelemetryCounter {
+    if (!this.dbReadReplicaRoutingCounter) {
+      this.dbReadReplicaRoutingCounter = Telemetry.getCounter({
+        name: "oneuptime.db.read_replica.read.count",
+        description:
+          "Number of API reads the Postgres read replica could serve, partitioned by outcome: served by the replica, or kept on the primary by a recent write, a lagging replica or unavailable marks.",
+        unit: "1",
+      });
+    }
+
+    return this.dbReadReplicaRoutingCounter;
+  }
+
   public static registerPostgresPoolGauges(
     read: () => Array<{
       role: "primary" | "replica";
@@ -1515,6 +1720,7 @@ export default class AppMetrics {
   private static redisConnectionGaugeRegistered: boolean = false;
   private static cacheRequestCounter: TelemetryCounter | null = null;
   private static cacheEvictionCounter: TelemetryCounter | null = null;
+  private static ruleSetCacheGenerationCounter: TelemetryCounter | null = null;
 
   public static getRedisReconnectCounter(): TelemetryCounter {
     if (!this.redisReconnectCounter) {
@@ -1575,6 +1781,27 @@ export default class AppMetrics {
     }
 
     return this.cacheEvictionCounter;
+  }
+
+  /*
+   * New generations of the projects' rules kept between creates
+   * (RuleSetCache, #12188): after each, the rules are read from Postgres
+   * again. `scope` is `project` (some projects' rules) or `every_project`
+   * (every process reads every project's rules again); `cause` is `rule` (a
+   * rule written), `named_record_deleted` or `named_record_written` (a
+   * record the rules name), or `unknown` (a hook that could not tell).
+   */
+  public static getRuleSetCacheGenerationCounter(): TelemetryCounter {
+    if (!this.ruleSetCacheGenerationCounter) {
+      this.ruleSetCacheGenerationCounter = Telemetry.getCounter({
+        name: "oneuptime.cache.rule_set.generation.count",
+        description:
+          "Number of new generations of the projects' kept rules, partitioned by scope (project, every_project) and cause (rule, named_record_deleted, named_record_written, unknown). An every_project generation makes every process read every project's rules again.",
+        unit: "1",
+      });
+    }
+
+    return this.ruleSetCacheGenerationCounter;
   }
 
   // -- BullMQ queue enqueue & worker health -----------------------------
@@ -2511,6 +2738,82 @@ export default class AppMetrics {
     return this.billingMeteredReportCounter;
   }
 
+  /*
+   * The daily metered usage report is a pass over every project that its
+   * hourly runs carry on until it is done (ee: MeteredReportPass). Whether
+   * it finishes every day is what these show: passes started and finished,
+   * how long each took, and how many projects the one under way has left.
+   */
+  private static billingMeteredReportPassCounter: TelemetryCounter | null =
+    null;
+  private static billingMeteredReportPassDuration: TelemetryHistogram | null =
+    null;
+  private static billingMeteredReportPassGaugeRegistered: boolean = false;
+
+  // From ten minutes to four days: a pass may take longer than a day.
+  public static readonly BILLING_METERED_REPORT_PASS_DURATION_BUCKETS_IN_SECONDS: ReadonlyArray<number> =
+    [600, 1800, 3600, 7200, 14400, 28800, 43200, 86400, 172800, 345600];
+
+  public static getBillingMeteredReportPassCounter(): TelemetryCounter {
+    if (!this.billingMeteredReportPassCounter) {
+      this.billingMeteredReportPassCounter = Telemetry.getCounter({
+        name: "oneuptime.billing.metered_report.pass.count",
+        description:
+          "Passes of the daily metered usage report over every project, partitioned by event (started, finished).",
+        unit: "1",
+      });
+    }
+
+    return this.billingMeteredReportPassCounter;
+  }
+
+  public static getBillingMeteredReportPassDuration(): TelemetryHistogram {
+    if (!this.billingMeteredReportPassDuration) {
+      this.billingMeteredReportPassDuration = Telemetry.getHistogram({
+        name: "oneuptime.billing.metered_report.pass.duration",
+        description:
+          "How long a pass of the daily metered usage report took, from its start to its last project, over all of its runs.",
+        unit: "s",
+        explicitBucketBoundaries: [
+          ...this.BILLING_METERED_REPORT_PASS_DURATION_BUCKETS_IN_SECONDS,
+        ],
+      });
+    }
+
+    return this.billingMeteredReportPassDuration;
+  }
+
+  /*
+   * `read` answers null when this server has no recent count - another
+   * server ran the report last - so nothing stale is observed.
+   */
+  public static registerBillingMeteredReportPassGauge(
+    read: () => number | null,
+  ): void {
+    if (
+      this.billingMeteredReportPassGaugeRegistered ||
+      !Telemetry.isMetricsEnabled()
+    ) {
+      return;
+    }
+
+    this.billingMeteredReportPassGaugeRegistered = true;
+
+    Telemetry.getObservableGauge({
+      name: "oneuptime.billing.metered_report.pass.projects_left",
+      description:
+        "Projects the daily metered usage report's pass under way has still to report, as its last run on this server left it.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        const projectsLeft: number | null = read();
+
+        if (projectsLeft !== null) {
+          result.observe(projectsLeft);
+        }
+      },
+    });
+  }
+
   public static getMarketplaceUsageReportCounter(): TelemetryCounter {
     if (!this.marketplaceUsageReportCounter) {
       this.marketplaceUsageReportCounter = Telemetry.getCounter({
@@ -2535,5 +2838,28 @@ export default class AppMetrics {
     }
 
     return this.licenseSyncCounter;
+  }
+
+  // -- Scheduled connection reads (cloud, AI, network controller, MDM) ---
+
+  private static connectionReadsLeftDue: TelemetryHistogram | null = null;
+
+  /*
+   * How many connections due for a read each scheduler tick left for the
+   * next minute (DueConnectionReads, #12343), by kind of connection and why
+   * the tick stopped: 0 when it claimed every due one, more when it stopped
+   * at the Worker queue's backlog or its deadline - those reads are late.
+   */
+  public static getConnectionReadsLeftDue(): TelemetryHistogram {
+    if (!this.connectionReadsLeftDue) {
+      this.connectionReadsLeftDue = Telemetry.getHistogram({
+        name: "oneuptime.connection_read.due_unclaimed",
+        description:
+          "Number of connections due for a scheduled read that a scheduler tick left for the next minute, partitioned by connection kind and the reason the tick stopped.",
+        unit: "1",
+      });
+    }
+
+    return this.connectionReadsLeftDue;
   }
 }

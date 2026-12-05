@@ -380,8 +380,10 @@ describePostgres("Forms against a migrated Postgres", () => {
             ];
           }),
       ).toEqual([
-        // confdeltype: c = CASCADE, n = SET NULL
-        ["createdByUserId", "User", "n"],
+        /*
+         * confdeltype: c = CASCADE, n = SET NULL. Who created it keeps no
+         * key: the form keeps naming them (#12212).
+         */
         // A deleted logo or favicon only leaves the form without it.
         ["faviconFileId", "File", "n"],
         ["logoFileId", "File", "n"],

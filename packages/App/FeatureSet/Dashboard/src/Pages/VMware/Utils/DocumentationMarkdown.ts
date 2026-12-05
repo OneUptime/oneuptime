@@ -158,8 +158,10 @@ export const VMWARE_AGENT_COMPOSE_FILE: string = `services:
     # install.sh downloads next to this file. The native \`vcenter\`
     # receiver talks to vCenter directly, so no exporter sidecar is
     # needed. This is the version Tests/Ops/validate-collector-configs.sh
-    # validates the config against, and the one the config reports as the
-    # agent's version (oneuptime.agent.version); bump the three together.
+    # validates the config against. The config reports the agent's version
+    # (oneuptime.agent.version): this pin, its last number raised each time
+    # the agent's files change on it - this file too - or an installed agent
+    # is never told to upgrade; a new pin starts again at its own version.
     image: otel/opentelemetry-collector-contrib:0.165.0
     # The container's name, from .env: a second vCenter's agent on this
     # machine, in a directory of its own, has names of its own, which
@@ -195,6 +197,15 @@ export const VMWARE_AGENT_COMPOSE_FILE: string = `services:
       # Full-inventory poll interval. Raise to 5m/10m for very large
       # vCenters (thousands of VMs).
       - VCENTER_COLLECTION_INTERVAL=\${VCENTER_COLLECTION_INTERVAL:-2m}
+      # The Go runtime's soft memory limit, the memory limiter's limit_mib:
+      # the collector collects garbage harder as it nears it (mem_limit).
+      - GOMEMLIMIT=512MiB
+    # A quarter above the memory limiter's limit_mib (512) in
+    # otel-collector-config.yaml, as the Kubernetes agent's chart sizes its
+    # collectors: the limiter sheds load first, and this stops a collector
+    # that cannot keep up before it takes the host's memory. GOMEMLIMIT is the
+    # limiter's. Raise the three together.
+    mem_limit: 640m
     restart: unless-stopped
     logging:
       driver: json-file
@@ -375,10 +386,10 @@ processors:
         value: "\${env:VMWARE_VCENTER_NAME}"
         action: upsert
       # Shown as the agent version on the vCenter's page, with a sign when
-      # a newer one is out. Keep it in step with the collector image
-      # docker-compose.yml pins.
+      # a newer one is out. The collector image docker-compose.yml pins, its
+      # last number raised each time these files change on that collector.
       - key: oneuptime.agent.version
-        value: "0.165.1"
+        value: "0.165.2"
         action: upsert
       # Defensive: the native vcenter receiver does not synthesize
       # service.name / service.instance.id, but OTEL_RESOURCE_ATTRIBUTES
@@ -473,6 +484,14 @@ ExecStart=/opt/oneuptime-vmware-agent/otelcol-contrib --config=/opt/oneuptime-vm
 Restart=always
 RestartSec=10
 TimeoutStopSec=30
+# The memory the Docker install gives the collector (docker-compose.yml).
+# GOMEMLIMIT, the Go runtime's soft limit, is the memory limiter's limit_mib
+# (512) in otel-collector-config.yaml, so the collector collects garbage
+# harder as it nears it. MemoryMax is a quarter above it: the limiter sheds
+# load first, and this stops a collector that cannot keep up before it takes
+# the machine's memory. Raise the three together.
+Environment=GOMEMLIMIT=512MiB
+MemoryMax=640M
 # The collector only talks to vCenter and to OneUptime, so it runs as a
 # throwaway unprivileged user that can write nowhere and holds no
 # capabilities. The optional syslog listener needs none either: port 5514

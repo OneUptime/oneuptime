@@ -6,7 +6,7 @@ import DatabaseRequestType from "../Types/BaseDatabase/DatabaseRequestType";
 import ColumnPermissions from "../Types/Database/Permissions/ColumnPermission";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
-import { PermissionHelper } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import { OnCreate, OnUpdate } from "../Types/Database/Hooks";
 import ObjectID from "../../Types/ObjectID";
 import QueryHelper from "../Types/Database/QueryHelper";
@@ -125,12 +125,14 @@ export class Service extends DatabaseService<Model> {
         apiKey: true,
         baseUrl: true,
         modelName: true,
+        fastModelName: true,
         requestTimeoutInSeconds: true,
         additionalParams: true,
         isGlobalLlm: true,
         // isUnownedGlobalProvider reads it.
         projectId: true,
         costPerMillionTokensInUSDCents: true,
+        fastModelCostPerMillionTokensInUSDCents: true,
       },
       props: {
         isRoot: true,
@@ -154,11 +156,13 @@ export class Service extends DatabaseService<Model> {
         apiKey: true,
         baseUrl: true,
         modelName: true,
+        fastModelName: true,
         requestTimeoutInSeconds: true,
         additionalParams: true,
         isGlobalLlm: true,
         projectId: true,
         costPerMillionTokensInUSDCents: true,
+        fastModelCostPerMillionTokensInUSDCents: true,
       },
       props: {
         isRoot: true,
@@ -206,10 +210,12 @@ export class Service extends DatabaseService<Model> {
       apiKey: boolean;
       baseUrl: boolean;
       modelName: boolean;
+      fastModelName: boolean;
       requestTimeoutInSeconds: boolean;
       additionalParams: boolean;
       isGlobalLlm: boolean;
       costPerMillionTokensInUSDCents: boolean;
+      fastModelCostPerMillionTokensInUSDCents: boolean;
     } = {
       _id: true,
       name: true,
@@ -217,10 +223,12 @@ export class Service extends DatabaseService<Model> {
       apiKey: true,
       baseUrl: true,
       modelName: true,
+      fastModelName: true,
       requestTimeoutInSeconds: true,
       additionalParams: true,
       isGlobalLlm: true,
       costPerMillionTokensInUSDCents: true,
+      fastModelCostPerMillionTokensInUSDCents: true,
     };
 
     const defaultProvider: Model | null = await this.findOneBy({
@@ -289,10 +297,12 @@ export class Service extends DatabaseService<Model> {
         apiKey: true,
         baseUrl: true,
         modelName: true,
+        fastModelName: true,
         requestTimeoutInSeconds: true,
         additionalParams: true,
         isGlobalLlm: true,
         costPerMillionTokensInUSDCents: true,
+        fastModelCostPerMillionTokensInUSDCents: true,
       },
       props: {
         isRoot: true,
@@ -391,11 +401,13 @@ export class Service extends DatabaseService<Model> {
           apiKey: true,
           baseUrl: true,
           modelName: true,
+          fastModelName: true,
           requestTimeoutInSeconds: true,
           additionalParams: true,
           isGlobalLlm: true,
           projectId: true,
           costPerMillionTokensInUSDCents: true,
+          fastModelCostPerMillionTokensInUSDCents: true,
         },
         props: {
           isRoot: true,

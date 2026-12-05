@@ -211,7 +211,6 @@ function getApiQueries(
           aggegationType: AggregationType.Min,
           aggregateBy: {},
         },
-        groupBy: { attributes: true },
       },
     });
   }
@@ -235,7 +234,6 @@ function getApiQueries(
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: { attributes: true },
     },
   });
 
@@ -276,7 +274,6 @@ function getWorkerQueries(
           aggegationType: AggregationType.Min,
           aggregateBy: {},
         },
-        groupBy: { attributes: true },
       },
     },
   ];

@@ -23,7 +23,7 @@ flowchart TB
     pipelines --> stored["Stored, ready<br/>to search"]
 ```
 
-- **They act on new records only.** A rule you create or change applies to records that arrive about a minute later. Records already stored are not changed.
+- **They act on new records only.** A rule you create or change applies to records that arrive a few seconds later. Records already stored are not changed.
 - **A dropped record is gone.** No search, chart, monitor or recording rule ever sees it, and no exception is made from it. On OneUptime Cloud, it is not billed either.
 - **Each list runs in order.** Drag the rows of a list to change the order. Only enabled filters and rules run.
 
@@ -50,7 +50,7 @@ Click **Create Log Drop Filter**, or **Create Trace Drop Filter** for spans. On 
 On **Action**, keep **Drop** to discard every matching record, or pick **Sample** and enter the **Sample Percentage** to keep, from 1 to 99. Then create the filter.
 :::
 
-The filter starts dropping within a minute. To save it without dropping anything yet, turn **Enabled** off under **Advanced** before you create it.
+The filter starts dropping within a few seconds. To save it without dropping anything yet, turn **Enabled** off under **Advanced** before you create it.
 
 > [!WARNING]
 > A dropped record cannot be brought back. Keep a filter's query narrow, and watch its **Dropped** count after you create it.

@@ -183,7 +183,8 @@ describe("Prometheus remote write - POST /prometheus/api/v1/write", () => {
       signal: "metrics",
       productType: "Metrics",
       contentType: "application/json",
-      contentEncoding: undefined,
+      // The request's snappy is gone: the OTLP JSON is queued zstd-coded.
+      contentEncoding: "zstd",
       budgetCharge: PENDING_CHARGE,
       projectId: PROJECT_ID,
     });

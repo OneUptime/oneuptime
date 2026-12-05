@@ -721,76 +721,78 @@ const toTemplateVariables: (
   return Object.keys(result).length > 0 ? result : undefined;
 };
 
+/*
+ * What /send does with the WhatsApp message it is posted. Where this process
+ * serves the route, Common's WhatsAppService hands it here without a request
+ * (InProcessNotificationApi, served from Notification/Index.ts, #12335).
+ */
+export const sendWhatsAppOfRequestBody: (
+  body: JSONObject,
+) => Promise<void> = async (body: JSONObject): Promise<void> => {
+  if (!body["to"]) {
+    throw new BadDataException("`to` phone number is required");
+  }
+
+  const toPhone: Phone = new Phone(body["to"] as string);
+
+  const message: WhatsAppMessage = {
+    to: toPhone,
+    body: (body["body"] as string) || "",
+    templateKey: (body["templateKey"] as string) || undefined,
+    templateVariables: toTemplateVariables(
+      body["templateVariables"] as JSONObject | undefined,
+    ),
+    templateLanguageCode: (body["templateLanguageCode"] as string) || undefined,
+  };
+
+  await WhatsAppService.sendWhatsApp(message, {
+    projectId: body["projectId"]
+      ? new ObjectID(body["projectId"] as string)
+      : undefined,
+    isSensitive: (body["isSensitive"] as boolean) || false,
+    userOnCallLogTimelineId: body["userOnCallLogTimelineId"]
+      ? new ObjectID(body["userOnCallLogTimelineId"] as string)
+      : undefined,
+    incidentId: body["incidentId"]
+      ? new ObjectID(body["incidentId"] as string)
+      : undefined,
+    alertId: body["alertId"]
+      ? new ObjectID(body["alertId"] as string)
+      : undefined,
+    scheduledMaintenanceId: body["scheduledMaintenanceId"]
+      ? new ObjectID(body["scheduledMaintenanceId"] as string)
+      : undefined,
+    statusPageId: body["statusPageId"]
+      ? new ObjectID(body["statusPageId"] as string)
+      : undefined,
+    statusPageAnnouncementId: body["statusPageAnnouncementId"]
+      ? new ObjectID(body["statusPageAnnouncementId"] as string)
+      : undefined,
+    userId: body["userId"] ? new ObjectID(body["userId"] as string) : undefined,
+    onCallPolicyId: body["onCallPolicyId"]
+      ? new ObjectID(body["onCallPolicyId"] as string)
+      : undefined,
+    onCallPolicyEscalationRuleId: body["onCallPolicyEscalationRuleId"]
+      ? new ObjectID(body["onCallPolicyEscalationRuleId"] as string)
+      : undefined,
+    onCallDutyPolicyExecutionLogTimelineId: body[
+      "onCallDutyPolicyExecutionLogTimelineId"
+    ]
+      ? new ObjectID(body["onCallDutyPolicyExecutionLogTimelineId"] as string)
+      : undefined,
+    onCallScheduleId: body["onCallScheduleId"]
+      ? new ObjectID(body["onCallScheduleId"] as string)
+      : undefined,
+    teamId: body["teamId"] ? new ObjectID(body["teamId"] as string) : undefined,
+  });
+};
+
 router.post(
   "/send",
   ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
   async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
-    const body: JSONObject = req.body as JSONObject;
-
-    if (!body["to"]) {
-      throw new BadDataException("`to` phone number is required");
-    }
-
-    const toPhone: Phone = new Phone(body["to"] as string);
-
-    const message: WhatsAppMessage = {
-      to: toPhone,
-      body: (body["body"] as string) || "",
-      templateKey: (body["templateKey"] as string) || undefined,
-      templateVariables: toTemplateVariables(
-        body["templateVariables"] as JSONObject | undefined,
-      ),
-      templateLanguageCode:
-        (body["templateLanguageCode"] as string) || undefined,
-    };
-
     try {
-      await WhatsAppService.sendWhatsApp(message, {
-        projectId: body["projectId"]
-          ? new ObjectID(body["projectId"] as string)
-          : undefined,
-        isSensitive: (body["isSensitive"] as boolean) || false,
-        userOnCallLogTimelineId: body["userOnCallLogTimelineId"]
-          ? new ObjectID(body["userOnCallLogTimelineId"] as string)
-          : undefined,
-        incidentId: body["incidentId"]
-          ? new ObjectID(body["incidentId"] as string)
-          : undefined,
-        alertId: body["alertId"]
-          ? new ObjectID(body["alertId"] as string)
-          : undefined,
-        scheduledMaintenanceId: body["scheduledMaintenanceId"]
-          ? new ObjectID(body["scheduledMaintenanceId"] as string)
-          : undefined,
-        statusPageId: body["statusPageId"]
-          ? new ObjectID(body["statusPageId"] as string)
-          : undefined,
-        statusPageAnnouncementId: body["statusPageAnnouncementId"]
-          ? new ObjectID(body["statusPageAnnouncementId"] as string)
-          : undefined,
-        userId: body["userId"]
-          ? new ObjectID(body["userId"] as string)
-          : undefined,
-        onCallPolicyId: body["onCallPolicyId"]
-          ? new ObjectID(body["onCallPolicyId"] as string)
-          : undefined,
-        onCallPolicyEscalationRuleId: body["onCallPolicyEscalationRuleId"]
-          ? new ObjectID(body["onCallPolicyEscalationRuleId"] as string)
-          : undefined,
-        onCallDutyPolicyExecutionLogTimelineId: body[
-          "onCallDutyPolicyExecutionLogTimelineId"
-        ]
-          ? new ObjectID(
-              body["onCallDutyPolicyExecutionLogTimelineId"] as string,
-            )
-          : undefined,
-        onCallScheduleId: body["onCallScheduleId"]
-          ? new ObjectID(body["onCallScheduleId"] as string)
-          : undefined,
-        teamId: body["teamId"]
-          ? new ObjectID(body["teamId"] as string)
-          : undefined,
-      });
+      await sendWhatsAppOfRequestBody(req.body);
 
       return Response.sendEmptySuccessResponse(req, res);
     } catch (err) {

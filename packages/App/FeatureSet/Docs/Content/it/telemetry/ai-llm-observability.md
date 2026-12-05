@@ -280,7 +280,7 @@ Ogni modello ha il proprio prezzo, qualunque forma abbia il suo id: `gpt-4o-2024
 
 I token che uno span indica come letti dalla cache dei prompt del fornitore o scritti in essa hanno le tariffe di cache del fornitore, le scritture la tariffa di 5 minuti, e un modello che fa pagare di più un prompt lungo, come Claude Haiku 5.5 oltre 100.000 token, ha il prezzo secondo la lunghezza del suo prompt. Le stime sono prezzi di listino: sconti batch, modalità veloci e sovrapprezzi regionali non vengono applicati.
 
-Per dare tu un prezzo a un modello (una tariffa negoziata, un modello con fine-tuning o un modello che ospiti tu), aggiungilo nella scheda **Prezzi**, in **Prezzi LLM personalizzati**: un **Prefisso del modello**, un **Prezzo input (USD per 1M di token)** e un **Prezzo output (USD per 1M di token)**. Vince il prefisso corrispondente più lungo tra i tuoi prezzi e il listino integrato; a parità, vince il tuo prezzo. Il tuo prezzo vale per ogni token di input, in cache o no. Un prezzo si applica alle chiamate che arrivano circa un minuto dopo il salvataggio; le chiamate già salvate mantengono il loro costo.
+Per dare tu un prezzo a un modello (una tariffa negoziata, un modello con fine-tuning o un modello che ospiti tu), aggiungilo nella scheda **Prezzi**, in **Prezzi LLM personalizzati**: un **Prefisso del modello**, un **Prezzo input (USD per 1M di token)** e un **Prezzo output (USD per 1M di token)**. Vince il prefisso corrispondente più lungo tra i tuoi prezzi e il listino integrato; a parità, vince il tuo prezzo. Il tuo prezzo vale per ogni token di input, in cache o no. Un prezzo si applica alle chiamate che arrivano pochi secondi dopo il salvataggio; le chiamate già salvate mantengono il loro costo.
 
 ## Budget di costo giornalieri
 

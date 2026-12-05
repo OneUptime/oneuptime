@@ -7,26 +7,28 @@ import {
 } from "Common/Server/Utils/Express";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import TelemetryIngestionKeyLastUsed from "Common/Server/Utils/Telemetry/TelemetryIngestionKeyLastUsed";
+import { TelemetryIngestShedError } from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
-import { PROMETHEUS_REMOTE_WRITE_MAX_BYTES } from "Common/Types/Telemetry/CompatibleIngest";
+import { TelemetryIngestionBudgetRefusal } from "Common/Types/Telemetry/TelemetryIngestionBudget";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import { drainCloudStreamBody } from "../Utils/CloudStreamBody";
 import CompatibleIngestBody, {
-  CompatibleBodyEncoding,
-  CompatibleBodyLimits,
+  CompatibleUndecodedBody,
 } from "../Utils/Compatible/CompatibleIngestBody";
 import CompatibleIngestFailureMapper, {
   CompatibleIngestFailure,
 } from "../Utils/Compatible/CompatibleIngestFailure";
+import {
+  CompatibleTranslationKind,
+  CompatibleTranslationResult,
+  PROMETHEUS_REMOTE_WRITE_LIMITS,
+  PrometheusRemoteWriteOutcome,
+} from "../Utils/Compatible/CompatibleTranslation";
+import CompatibleTranslator from "../Utils/Compatible/CompatibleTranslationPool";
 import PrometheusRemoteWrite, {
   PrometheusRemoteWriteError,
   PrometheusRemoteWriteVersion,
-  PrometheusTranslation,
-  PrometheusWriteRequest,
 } from "../Utils/Compatible/PrometheusRemoteWrite";
-import SnappyBlock, {
-  SnappyTooLargeError,
-} from "../Utils/Compatible/SnappyBlock";
 import CompatibleIngestService from "./CompatibleIngestService";
 
 /*
@@ -46,16 +48,24 @@ import CompatibleIngestService from "./CompatibleIngestService";
  *     PROMETHEUS_REMOTE_WRITE_MAX_ELEMENTS series, labels and samples;
  *   - 415 for a proto or a content coding this endpoint does not read, with
  *     Accept and Accept-Encoding saying what it does (2.0);
- *   - 503 when the queue cannot take it (a sender retries).
+ *   - 503 when the queue cannot take it (a sender retries), and with a
+ *     Retry-After when it was refused while OneUptime catches up
+ *     (TelemetryIngestShedding, answerShed) - not a 429, which Prometheus
+ *     drops unless queue_config's retry_on_http_429 is set.
  *
  * The key's own refusals come from the TelemetryIngest guard before the
  * body is read: 401 for a missing or unknown key, 403 for a used-up daily
  * budget (retrying cannot help until it resets), 429 with Retry-After for
- * a rate. A 2.0 request is told how many samples, histograms and exemplars
- * were written, in the X-Prometheus-Remote-Write-*-Written headers.
+ * a rate - and, while OneUptime catches up, the 503 with a Retry-After
+ * above (#12659). A 2.0 request is told how many samples, histograms and
+ * exemplars were written, in the X-Prometheus-Remote-Write-*-Written
+ * headers.
  *
  * The key travels as remote write's own `authorization` (Bearer) or
  * `basic_auth` settings, or as an x-oneuptime-token header.
+ *
+ * The body is read here, and decoded and translated in a translation
+ * thread (CompatibleTranslation), which says what was written and refused.
  *
  * INGESTION BUDGETS
  *
@@ -65,11 +75,6 @@ import CompatibleIngestService from "./CompatibleIngestService";
  * OTLP export is - and that same number is what the worker shares out
  * over the services, teams and labels of the batch.
  */
-
-const REMOTE_WRITE_LIMITS: CompatibleBodyLimits = {
-  maxBodyBytes: PROMETHEUS_REMOTE_WRITE_MAX_BYTES,
-  maxDecompressedBytes: PROMETHEUS_REMOTE_WRITE_MAX_BYTES,
-};
 
 // What a 415 says this endpoint reads (remote write 2.0's Accept headers).
 export const PROMETHEUS_REMOTE_WRITE_ACCEPT: string =
@@ -83,6 +88,34 @@ export default class PrometheusRemoteWriteIngestService {
   ): void {
     (req as TelemetryRequest).productType = ProductType.Metrics;
     next();
+  }
+
+  /*
+   * A request refused while OneUptime catches up (TelemetryIngestShedding):
+   * 503 with a Retry-After and the refusal's words, as text like every
+   * answer here. The ingest guard answers so before the body is read (the
+   * route's answerShed, #12659), and the enqueue before any of it is
+   * queued (TelemetryIngestShedError, #12291). Not a 429: Prometheus
+   * retries a 5xx, and drops a batch answered 429 unless queue_config's
+   * retry_on_http_429 is set.
+   */
+  public static answerShed(data: {
+    res: ExpressResponse;
+    refusal: TelemetryIngestionBudgetRefusal;
+  }): void {
+    if (data.res.headersSent) {
+      return;
+    }
+
+    if (data.refusal.retryAfterSeconds) {
+      data.res.setHeader("Retry-After", String(data.refusal.retryAfterSeconds));
+    }
+
+    PrometheusRemoteWriteIngestService.answer(
+      data.res,
+      503,
+      data.refusal.message,
+    );
   }
 
   @CaptureSpan()
@@ -106,51 +139,43 @@ export default class PrometheusRemoteWriteIngestService {
         return;
       }
 
-      const encoding: CompatibleBodyEncoding | null =
-        CompatibleIngestBody.encodingOf(req.headers["content-encoding"]);
+      const body: CompatibleUndecodedBody =
+        await CompatibleIngestBody.readUndecoded(req, {
+          limits: PROMETHEUS_REMOTE_WRITE_LIMITS,
+        });
 
-      let body: Buffer = await CompatibleIngestBody.read(req, {
-        limits: REMOTE_WRITE_LIMITS,
-      });
+      const translation: CompatibleTranslationResult =
+        await CompatibleTranslator.translate(
+          {
+            kind: CompatibleTranslationKind.PrometheusRemoteWrite,
+            encoding: body.encoding,
+            version: version,
+            serviceName: headerValueToString(
+              req.headers["x-oneuptime-service-name"],
+            ),
+          },
+          body.raw,
+        );
 
-      /*
-       * Remote write is always snappy. A sender that leaves out the
-       * Content-Encoding still sends snappy; one that sent the protobuf
-       * as it is (no sender does, but nothing forbids it) is read as that.
-       */
-      if (encoding === "none") {
-        body = PrometheusRemoteWriteIngestService.snappyOrAsIs(body);
+      const outcome: PrometheusRemoteWriteOutcome | undefined =
+        translation.prometheus;
+
+      if (!outcome) {
+        throw new Error("A remote write translation said nothing it wrote.");
       }
 
-      const request: PrometheusWriteRequest = PrometheusRemoteWrite.decode(
-        body,
-        version,
-      );
-
-      const translation: PrometheusTranslation = PrometheusRemoteWrite.toOtlp(
-        request,
-        {
-          serviceName: headerValueToString(
-            req.headers["x-oneuptime-service-name"],
-          ),
-        },
-      );
-
-      await CompatibleIngestService.enqueue({
+      await CompatibleIngestService.enqueueStaged({
         req: req as TelemetryRequest,
         surface: TelemetryIngestSurface.PrometheusRemoteWrite,
-        batch: { metrics: translation.metrics },
-        ingestBytes: body.length,
+        signals: translation.signals,
+        ingestBytes: translation.ingestBytes,
       });
 
       if (version === PrometheusRemoteWriteVersion.V2) {
-        PrometheusRemoteWriteIngestService.setWrittenHeaders(res, translation);
+        PrometheusRemoteWriteIngestService.setWrittenHeaders(res, outcome);
       }
 
-      const refused: string | null =
-        PrometheusRemoteWrite.describeRefusals(translation);
-
-      if (refused) {
+      if (outcome.refused) {
         /*
          * What was accepted is queued, so the key was used: stamped here,
          * as the guard stamps it only on a success.
@@ -159,16 +184,24 @@ export default class PrometheusRemoteWriteIngestService {
           req as Partial<TelemetryRequest>
         ).ingestionKeyPolicy;
 
-        if (policy && translation.metrics) {
+        if (policy && outcome.hasMetrics) {
           TelemetryIngestionKeyLastUsed.stamp(policy);
         }
 
-        PrometheusRemoteWriteIngestService.answer(res, 400, refused);
+        PrometheusRemoteWriteIngestService.answer(res, 400, outcome.refused);
         return;
       }
 
       res.status(204).end();
     } catch (error) {
+      if (error instanceof TelemetryIngestShedError) {
+        PrometheusRemoteWriteIngestService.answerShed({
+          res: res,
+          refusal: error.refusal,
+        });
+        return;
+      }
+
       const failure: CompatibleIngestFailure | null =
         CompatibleIngestFailureMapper.fromError(error, [
           PrometheusRemoteWriteError,
@@ -195,7 +228,7 @@ export default class PrometheusRemoteWriteIngestService {
   // Remote write 2.0's count of what was written, on any answer to it.
   private static setWrittenHeaders(
     res: ExpressResponse,
-    translation: PrometheusTranslation,
+    translation: PrometheusRemoteWriteOutcome,
   ): void {
     res.setHeader(
       "X-Prometheus-Remote-Write-Samples-Written",
@@ -209,26 +242,6 @@ export default class PrometheusRemoteWriteIngestService {
       "X-Prometheus-Remote-Write-Exemplars-Written",
       String(translation.exemplarsWritten),
     );
-  }
-
-  /*
-   * A body sent with no Content-Encoding: snappy if it is, else the
-   * protobuf as it is. A snappy body that would decompress past the limit
-   * is refused, not read as protobuf.
-   */
-  private static snappyOrAsIs(body: Buffer): Buffer {
-    const maxBytes: number =
-      CompatibleIngestBody.maxDecompressedBytes(REMOTE_WRITE_LIMITS);
-
-    try {
-      return SnappyBlock.decompress(body, maxBytes);
-    } catch (error) {
-      if (error instanceof SnappyTooLargeError) {
-        throw CompatibleIngestBody.decompressesTooLarge(maxBytes);
-      }
-
-      return body;
-    }
   }
 
   // A 415, with what this endpoint reads (remote write 2.0 asks for both).

@@ -14,7 +14,12 @@ const {
   isValidLetsEncryptAccountKey,
   readSettings,
 } = require("./ReplacePlaceholderSecrets");
-const { HEADING, ok, warn, stop, listed } = require("./StartOutput");
+const { HEADING, ok, warn, stop, listed, gigabytes } = require("./StartOutput");
+const {
+  LOW_RAM_OVERRIDE,
+  applyMemoryBudget,
+  usesLowRamOverride,
+} = require("./MemoryBudget");
 
 /*
  * WHY
@@ -31,7 +36,10 @@ const { HEADING, ok, warn, stop, listed } = require("./StartOutput");
  *     fresh clone starts with `npm start` alone.
  *   - Docker: installed, running and usable by this user, with the Compose v2
  *     plugin (the `docker compose` command).
- *   - Memory and disk: what Docker has, against what OneUptime needs.
+ *   - Memory and disk: what Docker has, against what OneUptime needs. On a
+ *     server with less than 16 GB, each service's memory limit is sized to
+ *     it and written into config.env where config.env has none
+ *     (Scripts/Install/MemoryBudget.js says why and how).
  *   - Ports: every port the stack publishes, as Compose renders it (overrides
  *     and --services included), is free or held by this install's own
  *     containers, and the ingress's are not left to Docker to pick
@@ -72,6 +80,16 @@ const COMPOSE_INSTALL_URL = "https://docs.docker.com/compose/install/linux/";
  */
 const MINIMUM_MEMORY_GB = 8;
 const MINIMUM_MEMORY_BYTES = 7 * 1000 * 1000 * 1000;
+
+/*
+ * Below the minimum, the docker-compose.low-ram.yml override runs
+ * OneUptime's monitoring, status pages, incidents and on-call in 4 to 8 GB:
+ * it caps every container's memory and leaves out telemetry ingestion and
+ * the global Runner. Named in COMPOSE_FILE in config.env, it stays on for
+ * npm start, npm run update and every other npm script that runs Compose
+ * through WithConfig.sh, which exports config.env.
+ */
+const LOW_RAM_COMPOSE_FILE = `docker-compose.yml:${LOW_RAM_OVERRIDE}`;
 
 /*
  * OneUptime's images take about 15 GB where Docker keeps its data
@@ -163,15 +181,6 @@ const isTruthy = (value) => {
  */
 const provisionsSsl = (settings) => {
   return String(settings.get("PROVISION_SSL") || "").trim() === "true";
-};
-
-const GIGABYTE = 1000 * 1000 * 1000;
-
-// Bytes as people read a server's size: "16 GB", "7.8 GB", "120 GB".
-const gigabytes = (bytes) => {
-  const value = bytes / GIGABYTE;
-
-  return `${value >= 10 ? Math.round(value) : Math.round(value * 10) / 10} GB`;
 };
 
 const versionNumbers = (text) => {
@@ -1016,15 +1025,25 @@ const freeDiskBytes = (runCommand, directory) => {
     : null;
 };
 
-// Pure: what to say about Docker's memory and free disk space.
-const resourceFindings = (memoryBytes, freeBytes, rootDirectory) => {
+/*
+ * Pure: what to say about Docker's memory and free disk space. `compose` is
+ * { file, separator }, COMPOSE_FILE and COMPOSE_PATH_SEPARATOR as Compose
+ * gets them: below the minimum, the low-RAM override is offered unless they
+ * name it already.
+ */
+const resourceFindings = (memoryBytes, freeBytes, rootDirectory, compose) => {
   const findings = [];
+  const given = compose || {};
 
   if (memoryBytes > 0) {
     if (memoryBytes < MINIMUM_MEMORY_BYTES) {
+      const lowRam = usesLowRamOverride(given.file, given.separator)
+        ? `COMPOSE_FILE names ${LOW_RAM_OVERRIDE}, so OneUptime runs monitoring, status pages, incidents and on-call within it, without telemetry.`
+        : `To run monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry, add COMPOSE_FILE=${LOW_RAM_COMPOSE_FILE} to config.env, then run npm start again.`;
+
       findings.push({
         level: "warn",
-        message: `Docker has ${gigabytes(memoryBytes)} of memory. OneUptime needs at least ${MINIMUM_MEMORY_GB} GB, and without it may run slowly or stop.`,
+        message: `Docker has ${gigabytes(memoryBytes)} of memory. OneUptime needs at least ${MINIMUM_MEMORY_GB} GB, and without it may run slowly or stop. ${lowRam}`,
       });
     } else {
       findings.push({
@@ -1569,7 +1588,29 @@ const run = async (options) => {
         docker.docker.memoryBytes,
         freeDiskBytes(runInCwd, docker.docker.rootDirectory),
         docker.docker.rootDirectory,
+        {
+          file: composeEnv.COMPOSE_FILE,
+          separator: composeEnv.COMPOSE_PATH_SEPARATOR,
+        },
       ),
+    );
+  }
+
+  /*
+   * Each service's memory limit, sized to the memory Docker has where
+   * config.env sets none, before Compose reads config.env to start them.
+   * Below the minimum the line above already says the server is too small
+   * for the stack, so what the limits come to is not said.
+   */
+  if (docker.docker && settings.size > 0) {
+    report(
+      applyMemoryBudget({
+        path: path.join(cwd, CONFIG_FILE),
+        memoryBytes: docker.docker.memoryBytes,
+        composeFile: composeEnv.COMPOSE_FILE,
+        composePathSeparator: composeEnv.COMPOSE_PATH_SEPARATOR,
+        reportTotal: docker.docker.memoryBytes >= MINIMUM_MEMORY_BYTES,
+      }).findings,
     );
   }
 
@@ -1634,6 +1675,7 @@ module.exports = {
   DOCS_URL,
   HOST_PLACEHOLDER,
   MINIMUM_MEMORY_BYTES,
+  LOW_RAM_COMPOSE_FILE,
   MINIMUM_FREE_DISK_BYTES,
   MINIMUM_DOCKER_VERSION,
   PUBLISHED_PORTS,

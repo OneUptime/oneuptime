@@ -27,6 +27,9 @@ import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
  *
  *   - The Owner and Labels chips sit over the list, and an Owners column
  *     shows who owns each schedule.
+ *   - The Owner chip offers Me first (#12735), then the project's people
+ *     and teams, apart. The member signed in is in no team, so it offers
+ *     no My teams.
  *   - A team lists the schedules the team owns - never the ones a member of
  *     the team owns - a person the ones they own, both the ones either owns.
  *   - "is not", "is empty" and "is not empty" list the rest, the unowned and
@@ -50,6 +53,12 @@ const TABLE_ID: string = "on-call-schedules-table";
 
 const SRE_TEAM_ID: string = "40000000-0000-4000-8000-000000000001";
 const ADA_ID: string = "30000000-0000-4000-8000-000000000001";
+
+/*
+ * What the Owner chip offers, once read: Me (#12735), then the project's
+ * three people and two teams.
+ */
+const OWNER_CHOICES: number = 6;
 
 const SCHEDULES: Array<string> = [
   "Payments Primary",
@@ -388,7 +397,12 @@ test.describe("On-Call Schedules, filtered by its owners", () => {
 
     const popover: Locator = await openChip(page, "Owner");
 
-    await expect(offered(popover)).toHaveCount(5);
+    // Me first, above the groups; no My teams for someone in no team.
+    await expect(offered(popover)).toHaveCount(OWNER_CHOICES);
+    await expect(offered(popover).first()).toHaveAccessibleName("Me");
+    await expect(offered(popover).filter({ hasText: "My teams" })).toHaveCount(
+      0,
+    );
     await expect(popover.getByTestId("filter-chip-group-heading")).toHaveText([
       "People",
       "Teams",
@@ -476,7 +490,7 @@ test.describe("On-Call Schedules, filtered by its owners", () => {
     await expect(popover.getByText("Nothing to show")).toHaveCount(0);
     await expect(popover.getByText("No options available")).toHaveCount(0);
 
-    await expect(offered(popover)).toHaveCount(5);
+    await expect(offered(popover)).toHaveCount(OWNER_CHOICES);
     await expect(popover.getByText("Loading...")).toHaveCount(0);
   });
 
@@ -654,7 +668,7 @@ test.describe("On-Call Schedules, filtered by its owners", () => {
     expect(popoverBox!.x + popoverBox!.width).toBeLessThanOrEqual(390);
 
     // The people and teams, once read: never "Nothing to show" first.
-    await expect(offered(popover)).toHaveCount(5);
+    await expect(offered(popover)).toHaveCount(OWNER_CHOICES);
 
     await screenshot(page, "owner-chip-open-390");
 
@@ -869,7 +883,7 @@ test.describe("On-Call Schedules, filtered by its owners", () => {
 
     const popover: Locator = await openChip(page, "Owner");
 
-    await expect(offered(popover)).toHaveCount(5);
+    await expect(offered(popover)).toHaveCount(OWNER_CHOICES);
 
     const adaInChip: Locator = offered(popover)
       .filter({ hasText: "Ada Lovelace" })
@@ -968,7 +982,7 @@ test.describe("On-Call Schedules, filtered by its owners", () => {
 
     await popover.getByRole("button", { name: "Try again" }).click();
 
-    await expect(offered(popover)).toHaveCount(5);
+    await expect(offered(popover)).toHaveCount(OWNER_CHOICES);
     await expect(popover.getByText("Couldn't load this list.")).toHaveCount(0);
 
     // And it filters as ever.

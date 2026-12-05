@@ -1,7 +1,9 @@
 import Entities from "../../../../Models/DatabaseModels/Index";
 import Incident from "../../../../Models/DatabaseModels/Incident";
+import Label from "../../../../Models/DatabaseModels/Label";
 import Monitor from "../../../../Models/DatabaseModels/Monitor";
 import MonitorProbe from "../../../../Models/DatabaseModels/MonitorProbe";
+import Service from "../../../../Models/DatabaseModels/Service";
 import PagedFind from "../../../../Server/Infrastructure/Postgres/PagedFind";
 import QueryHelper from "../../../../Server/Types/Database/QueryHelper";
 import ObjectID from "../../../../Types/ObjectID";
@@ -13,6 +15,7 @@ import {
   FindManyOptions,
   In,
   ObjectLiteral,
+  QueryRunner,
   Raw,
   Repository,
 } from "typeorm";
@@ -49,6 +52,18 @@ import {
  * ids from the table, gives TypeORM's pages and the records the relation's
  * filter kept, and read by its id is one query.
  *
+ * A read that selects two or more to-many relations reads them apart
+ * (#12185): the records in one query, which lists have entries in one, then
+ * a read of each that has. Its pages are held to TypeORM's for a big
+ * outage's incidents - 25 monitors, 6 labels and 6 services on one, deleted
+ * related records among them, a list with no entry at all - for every
+ * order, with deleted rows and without, by id, with every column, with a
+ * list joined but not selected and a relation under a list, and kept to
+ * labels by a condition on the id; the rows Postgres returns are held to
+ * the page's records plus each list's entries, where one joined statement
+ * returns their product; and a read in a transaction sees the
+ * transaction's own entries in its lists.
+ *
  * Opt in with RUN_POSTGRES_PAGED_FIND_TESTS=true against a database the
  * registered migrations have run on: the table definitions are copied from
  * public into a schema of the test's own, every row is synthetic, and the
@@ -74,14 +89,29 @@ describePostgres("PagedFind against TypeORM's own pages, on Postgres", () => {
   const incidentIds: Array<string> = [];
   const labelIds: Array<string> = [];
 
+  /*
+   * A project in a big outage (#12185): incidents on up to 25 monitors, 6
+   * labels and 6 services - one of each kind deleted - and none on a host,
+   * one incident deleted. Joined in one statement, its first incident is 25
+   * x 6 x 6 = 900 rows. Each incident's entries in each list's join table,
+   * deleted related records' too, by list.
+   */
+  const outageProjectId: string = ObjectID.generate().toString();
+  const outageIncidentIds: Array<string> = [];
+  const outageLabelIds: Array<string> = [];
+  const outageServiceIds: Array<string> = [];
+  const outageEntries: Map<string, Record<string, number>> = new Map();
+
   // The SQL sent while recording (PagedFind's own reads, below).
   const recordedQueries: Array<string> = [];
+  const recordedParameters: Array<Array<unknown>> = [];
   let isRecordingQueries: boolean = false;
 
   async function recordQueries(
     read: () => Promise<unknown>,
   ): Promise<Array<string>> {
     recordedQueries.length = 0;
+    recordedParameters.length = 0;
     isRecordingQueries = true;
 
     try {
@@ -91,6 +121,22 @@ describePostgres("PagedFind against TypeORM's own pages, on Postgres", () => {
     }
 
     return [...recordedQueries];
+  }
+
+  // The rows each statement recorded last returns, sent again as it was.
+  async function rowsOfRecordedQueries(): Promise<Array<number>> {
+    const rows: Array<number> = [];
+
+    for (let index: number = 0; index < recordedQueries.length; index++) {
+      const counted: Array<{ count: string }> = await database.query(
+        `SELECT count(*) AS count FROM (${recordedQueries[index]}) AS sent`,
+        recordedParameters[index],
+      );
+
+      rows.push(Number(counted[0]!.count));
+    }
+
+    return rows;
   }
 
   // An id that sorts after every id made before it, for stable ties.
@@ -268,9 +314,10 @@ describePostgres("PagedFind against TypeORM's own pages, on Postgres", () => {
       synchronize: false,
       extra: { options: `-c search_path=${schema},public` },
       logger: {
-        logQuery: (query: string): void => {
+        logQuery: (query: string, parameters?: Array<unknown>): void => {
           if (isRecordingQueries) {
             recordedQueries.push(query);
+            recordedParameters.push(parameters || []);
           }
         },
         logQueryError: (): void => {},
@@ -292,11 +339,16 @@ describePostgres("PagedFind against TypeORM's own pages, on Postgres", () => {
       "Label",
       "MonitorLabel",
       "MonitorDependency",
+      "MonitorDependencySuppressionStatus",
       "IncidentState",
       "IncidentSeverity",
       "Incident",
       "IncidentLabel",
       "IncidentMonitor",
+      "Service",
+      "IncidentService",
+      "Host",
+      "IncidentHost",
     ]) {
       await database.query(
         `CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING ALL)`,
@@ -452,6 +504,119 @@ describePostgres("PagedFind against TypeORM's own pages, on Postgres", () => {
           "IncidentMonitor",
           ["incidentId", id],
           ["monitorId", monitorIds[(index + monitor) % monitorIds.length]!],
+        );
+      }
+    }
+
+    // The big outage (#12185).
+    await insert("Project", {
+      _id: outageProjectId,
+      name: "Outage project",
+      slug: outageProjectId,
+    });
+
+    const outageMonitorIds: Array<string> = [];
+
+    for (let index: number = 0; index < 30; index++) {
+      outageMonitorIds.push(
+        await insert("Monitor", {
+          projectId: outageProjectId,
+          name: `Outage monitor ${index}`,
+          slug: `outage-monitor-${index}`,
+          monitorType: "Manual",
+          createdAt: at(index),
+          currentMonitorStatusId: statuses[index % 2],
+          ...(index % 10 === 9 ? { deletedAt: at(-1) } : {}),
+        }),
+      );
+    }
+
+    for (let index: number = 0; index < 6; index++) {
+      outageLabelIds.push(
+        await insert("Label", {
+          projectId: outageProjectId,
+          name: `Outage label ${index}`,
+          slug: `outage-label-${index}`,
+          color: "#000000",
+          ...(index === 5 ? { deletedAt: at(-1) } : {}),
+        }),
+      );
+      outageServiceIds.push(
+        await insert("Service", {
+          projectId: outageProjectId,
+          name: `Outage service ${index}`,
+          slug: `outage-service-${index}`,
+          ...(index === 5 ? { deletedAt: at(-1) } : {}),
+        }),
+      );
+    }
+
+    for (let index: number = 0; index < 3; index++) {
+      await insert("Host", {
+        projectId: outageProjectId,
+        name: `Outage host ${index}`,
+        slug: `outage-host-${index}`,
+        hostIdentifier: `outage-host-${index}`,
+      });
+    }
+
+    // Each incident's monitors, labels and services; the fourth is deleted.
+    const outageShapes: Array<[number, number, number]> = [
+      [25, 6, 6],
+      [12, 0, 3],
+      [0, 0, 0],
+      [5, 2, 2],
+      [1, 1, 0],
+      [0, 4, 1],
+    ];
+
+    for (let index: number = 0; index < outageShapes.length; index++) {
+      const [monitors, labels, services] = outageShapes[index]!;
+      const id: string = await insert("Incident", {
+        projectId: outageProjectId,
+        title: `Outage incident ${index}`,
+        slug: `outage-incident-${index}`,
+        createdAt: at(100 - index),
+        declaredAt: at(100 - index),
+        currentIncidentStateId: states[index % 3],
+        incidentSeverityId: severities[index % 2],
+        incidentNumber: 100 + index,
+        ...(index === 3 ? { deletedAt: at(-1) } : {}),
+      });
+
+      outageIncidentIds.push(id);
+      outageEntries.set(id, {
+        labels: labels,
+        monitors: monitors,
+        services: services,
+        hosts: 0,
+      });
+
+      for (let monitor: number = 0; monitor < monitors; monitor++) {
+        await link(
+          "IncidentMonitor",
+          ["incidentId", id],
+          ["monitorId", outageMonitorIds[monitor]!],
+        );
+      }
+
+      // The last first: an incident with two labels or more has the deleted one.
+      for (let label: number = 0; label < labels; label++) {
+        await link(
+          "IncidentLabel",
+          ["incidentId", id],
+          ["labelId", outageLabelIds[outageLabelIds.length - 1 - label]!],
+        );
+      }
+
+      for (let service: number = 0; service < services; service++) {
+        await link(
+          "IncidentService",
+          ["incidentId", id],
+          [
+            "serviceId",
+            outageServiceIds[outageServiceIds.length - 1 - service]!,
+          ],
         );
       }
     }
@@ -1140,6 +1305,54 @@ describePostgres("PagedFind against TypeORM's own pages, on Postgres", () => {
     expect(found).toBeGreaterThan(5);
   });
 
+  /*
+   * The read a monitor's result makes (MonitorResource), its three lists
+   * selected: one statement with them joined, as TypeORM's own read - not
+   * the record, a probe of its lists and a read of each (#12185), which
+   * would cost every result a statement or more.
+   */
+  test("a monitor read by its id with three lists: one query, TypeORM's record", async () => {
+    const repository: Repository<Monitor> = database.getRepository(Monitor);
+    let withLists: number = 0;
+
+    for (const monitorId of [...monitorIds, ObjectID.generate().toString()]) {
+      const options: FindManyOptions<Monitor> = {
+        where: { _id: monitorId } as never,
+        select: {
+          _id: true,
+          name: true,
+          labels: { _id: true, name: true },
+          dependsOnMonitors: { _id: true },
+          suppressAlertsWhenParentMonitorStatuses: { _id: true },
+        } as never,
+        relations: {
+          labels: true,
+          dependsOnMonitors: true,
+          suppressAlertsWhenParentMonitorStatuses: true,
+        } as never,
+        skip: 0,
+        take: 1,
+      };
+
+      let paged: Array<Monitor> = [];
+      const queries: Array<string> = await recordQueries(async () => {
+        paged = await PagedFind.find(repository, options);
+      });
+
+      expect(normalized(paged)).toBe(
+        normalized(await repository.find(options)),
+      );
+      expect(queries).toHaveLength(1);
+
+      if ((paged[0]?.labels || []).length > 0) {
+        withLists++;
+      }
+    }
+
+    // Monitors whose labels the one statement read.
+    expect(withLists).toBeGreaterThan(0);
+  });
+
   test("a list ordered through a to-many relation: TypeORM's two queries, and its pages", async () => {
     const options: FindManyOptions<Incident> = incidentsList({
       select: {
@@ -1165,7 +1378,41 @@ describePostgres("PagedFind against TypeORM's own pages, on Postgres", () => {
     ).toBeNull();
   });
 
-  test("the queries a list of incidents with labels and monitors sends: its ids from the table, then their rows", async () => {
+  // The join tables of these lists a statement names.
+  function joinTablesIn(sql: string, tables: Array<string>): Array<string> {
+    return tables.filter((table: string): boolean => {
+      return sql.includes(`."${table}"`);
+    });
+  }
+
+  // The lists, of these, with an entry in its join table for one of the ids.
+  async function joinTablesWithEntries(
+    tables: Array<string>,
+    ids: Array<string>,
+  ): Promise<Array<string>> {
+    const withEntries: Array<string> = [];
+
+    for (const table of tables) {
+      const entries: Array<Row> = await database.query(
+        `SELECT 1 FROM "${schema}"."${table}" WHERE "incidentId" = ANY($1)`,
+        [ids],
+      );
+
+      if (entries.length > 0) {
+        withEntries.push(table);
+      }
+    }
+
+    return withEntries;
+  }
+
+  /*
+   * #12185: a list of incidents with their labels and monitors reads them
+   * apart - the records with their state and severity, one page in one
+   * query; which lists have an entry for one of them, in one statement;
+   * then each list that has, read for all of them at once.
+   */
+  test("the queries a list of incidents with labels and monitors sends: the records in one query, which lists have entries, then each that has", async () => {
     const repository: Repository<Incident> = database.getRepository(Incident);
     const options: FindManyOptions<Incident> = {
       ...incidentsList({}),
@@ -1191,12 +1438,36 @@ describePostgres("PagedFind against TypeORM's own pages, on Postgres", () => {
     expect(typeOrmQueries[0]).toContain("SELECT DISTINCT");
     expect(typeOrmQueries[0]).toContain('"IncidentLabel"');
 
-    // PagedFind: the ids from the table, then the very same rows query.
-    expect(pagedQueries).toHaveLength(2);
+    const lists: Array<string> = ["IncidentLabel", "IncidentMonitor"];
+
+    // The records: one page, in one query, joining no list.
     expect(pagedQueries[0]).not.toContain("DISTINCT");
-    expect(pagedQueries[0]).not.toContain("JOIN");
+    expect(joinTablesIn(pagedQueries[0]!, lists)).toEqual([]);
     expect(pagedQueries[0]).toContain("LIMIT 3 OFFSET 2");
-    expect(pagedQueries[1]).toBe(typeOrmQueries[1]);
+
+    // Which lists have an entry for one of them: one statement.
+    expect(pagedQueries[1]).toContain("UNION ALL");
+    expect(joinTablesIn(pagedQueries[1]!, lists)).toEqual(lists);
+
+    // Then each list that has, one list a read.
+    const withEntries: Array<string> = await joinTablesWithEntries(
+      lists,
+      paged.map((incident: Incident): string => {
+        return incident._id!;
+      }),
+    );
+
+    expect(withEntries.length).toBeGreaterThan(0);
+    expect(pagedQueries).toHaveLength(2 + withEntries.length);
+    expect(
+      pagedQueries.slice(2).map((sql: string): Array<string> => {
+        return joinTablesIn(sql, lists);
+      }),
+    ).toEqual(
+      withEntries.map((table: string): Array<string> => {
+        return [table];
+      }),
+    );
   });
 
   test("a page past the last: one query, and nothing", async () => {
@@ -1215,5 +1486,459 @@ describePostgres("PagedFind against TypeORM's own pages, on Postgres", () => {
     expect(paged).toEqual([]);
     expect(await repository.find(options)).toEqual([]);
     expect(queries).toHaveLength(1);
+  });
+
+  /*
+   * #12185: an incident list in a big outage - three lists with entries,
+   * deleted related records among them, and a fourth list with none - as
+   * the dashboard reads it. Its lists are read apart, and each page is
+   * still TypeORM's own: the same records in the same order, each list with
+   * the same related records.
+   */
+  const OUTAGE_LISTS: Array<string> = [
+    "IncidentLabel",
+    "IncidentMonitor",
+    "IncidentService",
+    "IncidentHost",
+  ];
+
+  function outageList(
+    overrides: Record<string, unknown>,
+  ): FindManyOptions<Incident> {
+    return {
+      where: { projectId: outageProjectId },
+      select: {
+        _id: true,
+        createdAt: true,
+        title: true,
+        deletedAt: true,
+        labels: { _id: true, name: true, color: true },
+        monitors: { _id: true, name: true, projectId: true },
+        services: { _id: true, name: true },
+        hosts: { _id: true, name: true },
+        currentIncidentState: { _id: true, name: true, order: true },
+        incidentSeverity: { _id: true, name: true },
+      },
+      relations: {
+        labels: true,
+        monitors: true,
+        services: true,
+        hosts: true,
+        currentIncidentState: true,
+        incidentSeverity: true,
+      },
+      order: { createdAt: "DESC", _id: "ASC" },
+      ...overrides,
+    } as never;
+  }
+
+  test(
+    "a big outage's incident list, its lists read apart: TypeORM's pages, for every order, with deleted incidents and without",
+    async () => {
+      const repository: Repository<Incident> = database.getRepository(Incident);
+      let compared: number = 0;
+
+      for (const order of [
+        { createdAt: "DESC", _id: "ASC" },
+        { title: "ASC", _id: "DESC" },
+        { currentIncidentState: { order: "DESC" }, _id: "ASC" },
+        // No primary key: the records' read breaks ties by it, as TypeORM's page.
+        { incidentSeverity: { name: "ASC" } },
+        { createdAt: "ASC" },
+      ]) {
+        for (const withDeleted of [false, true]) {
+          const select: Record<string, unknown> = {
+            ...(outageList({}).select as Record<string, unknown>),
+            incidentSeverity: { _id: true, name: true },
+          };
+          const options: FindManyOptions<Incident> = outageList({
+            order: order,
+            select: select,
+            withDeleted: withDeleted,
+          });
+
+          expect(
+            PagedFind.planToManyReadApart(repository, {
+              ...options,
+              skip: 0,
+              take: 10,
+            }),
+          ).not.toBeNull();
+
+          compared += await expectSamePages({
+            target: Incident,
+            options: options,
+            pageSizes: [1, 2, 4, 100],
+            total: 6,
+          });
+        }
+      }
+
+      expect(compared).toBeGreaterThan(100);
+    },
+    MANY_PAGES_TIMEOUT_MS,
+  );
+
+  test("a big outage's first page: the records in one query, which lists have entries in one, a read of each that has - and rows that add up", async () => {
+    const repository: Repository<Incident> = database.getRepository(Incident);
+    const options: FindManyOptions<Incident> = {
+      ...outageList({}),
+      skip: 0,
+      take: 3,
+    };
+
+    let paged: Array<Incident> = [];
+    const queries: Array<string> = await recordQueries(async () => {
+      paged = await PagedFind.find(repository, options);
+    });
+    const rows: Array<number> = await rowsOfRecordedQueries();
+
+    expect(normalized(paged)).toBe(normalized(await repository.find(options)));
+
+    // The newest three: the 25-monitor incident, the 12-monitor one, the empty one.
+    const pageIds: Array<string> = paged.map((incident: Incident): string => {
+      return incident._id!;
+    });
+
+    expect(pageIds).toEqual(outageIncidentIds.slice(0, 3));
+
+    // Labels, monitors and services have entries on the page; hosts none.
+    expect(queries).toHaveLength(5);
+    expect(joinTablesIn(queries[0]!, OUTAGE_LISTS)).toEqual([]);
+    expect(queries[0]).toContain("LIMIT 3");
+    expect(joinTablesIn(queries[1]!, OUTAGE_LISTS)).toEqual(OUTAGE_LISTS);
+    expect(
+      queries.slice(2).map((sql: string): Array<string> => {
+        return joinTablesIn(sql, OUTAGE_LISTS);
+      }),
+    ).toEqual([["IncidentLabel"], ["IncidentMonitor"], ["IncidentService"]]);
+
+    /*
+     * The rows: the page's records, a row for each list with entries, and
+     * each list's entries - a row for an incident with none in it - where
+     * one statement returns a row for each combination of them.
+     */
+    const entriesOf: (list: string) => number = (list: string): number => {
+      return pageIds.reduce((sum: number, id: string): number => {
+        return sum + Math.max(1, outageEntries.get(id)![list]!);
+      }, 0);
+    };
+
+    expect(rows).toEqual([
+      3,
+      3,
+      entriesOf("labels"),
+      entriesOf("monitors"),
+      entriesOf("services"),
+    ]);
+    expect(rows).toEqual([3, 3, 8, 38, 10]);
+
+    const joinedQueries: Array<string> = await recordQueries(async () => {
+      await PagedFind.findPage(repository, options);
+    });
+    const joinedRows: Array<number> = await rowsOfRecordedQueries();
+
+    // Joined in one statement: 25 x 6 x 6 + 12 x 3 + 1 rows.
+    expect(joinedQueries).toHaveLength(2);
+    expect(joinedRows).toEqual([3, 25 * 6 * 6 + 12 * 3 + 1]);
+
+    // The lists themselves: every entry not deleted, on each incident.
+    const big: Incident = paged[0]!;
+
+    expect(big.monitors).toHaveLength(23);
+    expect(big.labels).toHaveLength(5);
+    expect(big.services).toHaveLength(5);
+    expect(big.hosts).toEqual([]);
+    expect(
+      big.labels!.map((label: Label): string => {
+        return label._id!;
+      }),
+    ).not.toContain(outageLabelIds[5]);
+    // Its 12 monitors and 3 services, one of each deleted.
+    expect(paged[1]!.monitors).toHaveLength(11);
+    expect(paged[1]!.labels).toEqual([]);
+    expect(paged[1]!.services).toHaveLength(2);
+    expect(paged[2]!.monitors).toEqual([]);
+    expect(paged[2]!.labels).toEqual([]);
+    expect(paged[2]!.services).toEqual([]);
+  });
+
+  test("a page whose incidents have no entry in any list: two statements, and every list empty", async () => {
+    const repository: Repository<Incident> = database.getRepository(Incident);
+    const options: FindManyOptions<Incident> = {
+      ...outageList({ where: { _id: outageIncidentIds[2] } }),
+      skip: 0,
+      take: 1,
+    };
+
+    let paged: Array<Incident> = [];
+    const queries: Array<string> = await recordQueries(async () => {
+      paged = await PagedFind.find(repository, options);
+    });
+
+    expect(normalized(paged)).toBe(normalized(await repository.find(options)));
+    expect(queries).toHaveLength(2);
+    expect(paged).toHaveLength(1);
+    expect(paged[0]!.labels).toEqual([]);
+    expect(paged[0]!.monitors).toEqual([]);
+    expect(paged[0]!.services).toEqual([]);
+    expect(paged[0]!.hosts).toEqual([]);
+  });
+
+  test("an outage incident by its id, every list read apart: TypeORM's record, deleted ones only with deleted rows", async () => {
+    const repository: Repository<Incident> = database.getRepository(Incident);
+    let found: number = 0;
+
+    for (const withDeleted of [false, true]) {
+      for (const id of [...outageIncidentIds, ObjectID.generate().toString()]) {
+        found += await expectSamePages({
+          target: Incident,
+          options: outageList({
+            where: { _id: id },
+            withDeleted: withDeleted,
+          }),
+          pageSizes: [1],
+          total: 0,
+        });
+      }
+    }
+
+    // Every incident with deleted rows, all but the deleted one without.
+    expect(found).toBe(5 + 6);
+
+    // The 25-monitor incident: itself, which lists have entries, and three lists.
+    const queries: Array<string> = await recordQueries(async () => {
+      await PagedFind.find(repository, {
+        ...outageList({ where: { _id: outageIncidentIds[0] } }),
+        skip: 0,
+        take: 1,
+      });
+    });
+
+    expect(queries).toHaveLength(5);
+    expect(joinTablesIn(queries[0]!, OUTAGE_LISTS)).toEqual([]);
+  });
+
+  test("with deleted rows, a list keeps its deleted related records, as its join does", async () => {
+    const repository: Repository<Incident> = database.getRepository(Incident);
+    const options: FindManyOptions<Incident> = {
+      ...outageList({
+        where: { _id: outageIncidentIds[0] },
+        withDeleted: true,
+      }),
+      skip: 0,
+      take: 1,
+    };
+
+    const paged: Array<Incident> = await PagedFind.find(repository, options);
+
+    expect(normalized(paged)).toBe(normalized(await repository.find(options)));
+    expect(paged[0]!.monitors).toHaveLength(25);
+    expect(paged[0]!.labels).toHaveLength(6);
+    expect(paged[0]!.services).toHaveLength(6);
+  });
+
+  test("the lists' shapes: every column, a list joined but not selected, a list with a relation under it", async () => {
+    let compared: number = 0;
+
+    // Every column of the incident and of each list.
+    compared += await expectSamePages({
+      target: Incident,
+      options: outageList({
+        select: undefined,
+        relations: { labels: true, monitors: true, services: true },
+      }),
+      pageSizes: [2, 100],
+      total: 6,
+    });
+
+    // Monitors and services joined, not selected: every column of theirs.
+    compared += await expectSamePages({
+      target: Incident,
+      options: outageList({
+        select: {
+          _id: true,
+          createdAt: true,
+          labels: { _id: true, name: true },
+        },
+        relations: { labels: true, monitors: true, services: true },
+      }),
+      pageSizes: [1, 100],
+      total: 6,
+    });
+
+    // A list's monitors with their status: joined in that list's read.
+    compared += await expectSamePages({
+      target: Incident,
+      options: outageList({
+        select: {
+          _id: true,
+          createdAt: true,
+          labels: { _id: true, name: true },
+          monitors: {
+            _id: true,
+            name: true,
+            currentMonitorStatus: { _id: true, name: true },
+          },
+        },
+        relations: {
+          labels: true,
+          monitors: { currentMonitorStatus: true },
+        },
+      }),
+      pageSizes: [1, 3, 100],
+      total: 6,
+    });
+
+    expect(compared).toBeGreaterThan(20);
+
+    // Each monitor with its status, as the join gives it.
+    const paged: Array<Incident> = await PagedFind.find(
+      database.getRepository(Incident),
+      {
+        ...outageList({
+          where: { _id: outageIncidentIds[0] },
+          select: {
+            _id: true,
+            monitors: {
+              _id: true,
+              currentMonitorStatus: { _id: true, name: true },
+            },
+            labels: { _id: true },
+          },
+          relations: {
+            labels: true,
+            monitors: { currentMonitorStatus: true },
+          },
+        }),
+        skip: 0,
+        take: 1,
+      },
+    );
+
+    expect(paged[0]!.monitors).toHaveLength(23);
+
+    for (const monitor of paged[0]!.monitors!) {
+      expect(monitor.currentMonitorStatus?.name).toMatch(/^Status [01]$/);
+    }
+  });
+
+  test("an outage list kept to labels by a condition on the incident's id (#8113), its lists read apart: TypeORM's pages", async () => {
+    let compared: number = 0;
+
+    for (const labels of [
+      outageLabelIds.slice(0, 1),
+      outageLabelIds.slice(3, 5),
+      [outageLabelIds[5]!],
+    ]) {
+      compared += await expectSamePages({
+        target: Incident,
+        options: outageList({
+          where: {
+            projectId: outageProjectId,
+            _id: QueryHelper.anyOfEntitiesInManyToMany({
+              values: labels,
+              joinTableName: "IncidentLabel",
+              ownerColumnName: "incidentId",
+              relationColumnName: "labelId",
+              relatedTable: {
+                tableName: "Label",
+                columnName: "_id",
+                deleteDateColumnName: "deletedAt",
+              },
+            }),
+          },
+        }),
+        pageSizes: [1, 2, 100],
+        total: 6,
+      });
+    }
+
+    expect(compared).toBeGreaterThan(5);
+  });
+
+  test("a list filtered through a list it shows keeps its lists joined: the filtered list holds the rows the filter matched, as before", async () => {
+    const repository: Repository<Incident> = database.getRepository(Incident);
+    const options: FindManyOptions<Incident> = {
+      ...outageList({
+        where: {
+          projectId: outageProjectId,
+          labels: { _id: In(outageLabelIds.slice(4, 5)) },
+        },
+      }),
+      skip: 0,
+      take: 10,
+    };
+
+    expect(PagedFind.planToManyReadApart(repository, options)).toBeNull();
+
+    const paged: Array<Incident> = await PagedFind.find(repository, options);
+
+    expect(normalized(paged)).toBe(normalized(await repository.find(options)));
+    expect(paged.length).toBeGreaterThan(0);
+
+    for (const incident of paged) {
+      expect(
+        incident.labels!.map((label: Label): string => {
+          return label._id!;
+        }),
+      ).toEqual([outageLabelIds[4]]);
+    }
+  });
+
+  /*
+   * Every statement of a read goes through the read's own repository: in a
+   * transaction, the lists read apart see what the transaction wrote, as
+   * the one joined read did; outside it, not until it commits.
+   */
+  test("a read in a transaction sees the transaction's own entries in every list it reads apart", async () => {
+    const options: FindManyOptions<Incident> = {
+      ...outageList({ where: { _id: outageIncidentIds[2] } }),
+      skip: 0,
+      take: 1,
+    };
+    const queryRunner: QueryRunner = database.createQueryRunner();
+
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+
+    try {
+      await queryRunner.query(
+        `INSERT INTO "${schema}"."IncidentLabel" ("incidentId", "labelId") VALUES ($1, $2)`,
+        [outageIncidentIds[2], outageLabelIds[0]],
+      );
+      await queryRunner.query(
+        `INSERT INTO "${schema}"."IncidentService" ("incidentId", "serviceId") VALUES ($1, $2)`,
+        [outageIncidentIds[2], outageServiceIds[1]],
+      );
+
+      const inTransaction: Array<Incident> = await PagedFind.find(
+        queryRunner.manager.getRepository(Incident),
+        options,
+      );
+
+      expect(
+        inTransaction[0]!.labels!.map((label: Label): string => {
+          return label._id!;
+        }),
+      ).toEqual([outageLabelIds[0]]);
+      expect(
+        inTransaction[0]!.services!.map((service: Service): string => {
+          return service._id!;
+        }),
+      ).toEqual([outageServiceIds[1]]);
+      expect(inTransaction[0]!.monitors).toEqual([]);
+
+      const outside: Array<Incident> = await PagedFind.find(
+        database.getRepository(Incident),
+        options,
+      );
+
+      expect(outside[0]!.labels).toEqual([]);
+      expect(outside[0]!.services).toEqual([]);
+    } finally {
+      await queryRunner.rollbackTransaction();
+      await queryRunner.release();
+    }
   });
 });

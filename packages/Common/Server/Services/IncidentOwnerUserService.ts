@@ -22,6 +22,9 @@ import { mdText, MarkdownText } from "../../Utils/Markdown/FeedMarkdown";
 import FeedApiKeyActorUtil from "../Utils/Feed/FeedApiKeyActor";
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
   }
@@ -35,6 +38,14 @@ export class Service extends ProjectReferencesService<Model> {
       findBy.props,
     );
     return { findBy, carryForward: null };
+  }
+
+  /*
+   * The read hook keeps an owner of a private incident to that incident's
+   * owners, by the incident it names. See DatabaseService.
+   */
+  public override getColumnsReadHooksNarrowBy(): Array<string> {
+    return ["incidentId"];
   }
 
   @CaptureSpan()

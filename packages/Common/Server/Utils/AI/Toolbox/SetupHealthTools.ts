@@ -89,6 +89,12 @@ export const SETUP_HEALTH_FIX_PAGES: Readonly<Record<SetupHealthFix, string>> =
     [SetupHealthFix.SecurityEventConnections]: "Security > Connections",
     [SetupHealthFix.DataBiConnections]: "Data & BI > Connections",
     [SetupHealthFix.Fleet]: "Inventory > Fleet",
+    [SetupHealthFix.HostRecommendations]:
+      "Hosts (the host's Recommendations page)",
+    [SetupHealthFix.KubernetesClusterRecommendations]:
+      "Kubernetes (the cluster's Recommendations page)",
+    [SetupHealthFix.DockerHostRecommendations]:
+      "Docker (the Docker host's Recommendations page)",
   };
 
 function findingForLlm(finding: SetupHealthFinding): JSONObject {

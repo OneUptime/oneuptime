@@ -1,6 +1,8 @@
 import { mockRouter } from "Common/Tests/Server/API/Helpers";
+import SnmpTrapReceiverReplicaReports from "Common/Server/Utils/Monitor/SnmpTrapReceiverReplicaReports";
 import SnmpTrapReceiverReports from "Common/Server/Utils/Monitor/SnmpTrapReceiverReports";
 import SnmpTrapReceiverUsers from "Common/Server/Utils/Monitor/SnmpTrapReceiverUsers";
+import SnmpTrapReceiverUsersGeneration from "Common/Server/Utils/Monitor/SnmpTrapReceiverUsersGeneration";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import Response from "Common/Server/Utils/Response";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -67,7 +69,25 @@ jest.mock("Common/Server/Utils/Monitor/SnmpTrapReceiverReports", () => {
   return {
     __esModule: true,
     default: {
-      record: jest.fn(),
+      recordUnlessUnchanged: jest.fn(),
+    },
+  };
+});
+
+jest.mock("Common/Server/Utils/Monitor/SnmpTrapReceiverUsersGeneration", () => {
+  return {
+    __esModule: true,
+    default: {
+      get: jest.fn(),
+    },
+  };
+});
+
+jest.mock("Common/Server/Utils/Monitor/SnmpTrapReceiverReplicaReports", () => {
+  return {
+    __esModule: true,
+    default: {
+      combine: jest.fn(),
     },
   };
 });
@@ -106,11 +126,16 @@ jest.mock("../../FeatureSet/Telemetry/Middleware/ProbeAuthorization", () => {
 
 import { INVALID_REPORT_MESSAGE } from "../../FeatureSet/Telemetry/API/ProbeIngest/SnmpTrapReceiver";
 
-const recordReport: Mock = SnmpTrapReceiverReports.record as unknown as Mock;
+const recordReport: Mock =
+  SnmpTrapReceiverReports.recordUnlessUnchanged as unknown as Mock;
+const combineReports: Mock =
+  SnmpTrapReceiverReplicaReports.combine as unknown as Mock;
 const getUsers: Mock =
   SnmpTrapReceiverUsers.getSharedUsersForProbe as unknown as Mock;
 const readUsersAfresh: Mock =
   SnmpTrapReceiverUsers.getUsersForProbe as unknown as Mock;
+const usersGenerationOf: Mock =
+  SnmpTrapReceiverUsersGeneration.get as unknown as Mock;
 const responseUtil: {
   sendErrorResponse: Mock;
   sendJsonObjectResponse: Mock;
@@ -124,6 +149,9 @@ const PROBE_ID: ObjectID = new ObjectID("11050000-0000-4000-8000-00000000aaaa");
 const OTHER_PROBE_ID: ObjectID = new ObjectID(
   "11050000-0000-4000-8000-00000000bbbb",
 );
+
+// The generation of the probe's users each report is read against (#12308).
+const GENERATION: string = "every-probe-token.0/probe-token.3";
 
 const REPORT: SnmpTrapReceiverReport = {
   isEnabled: true,
@@ -196,6 +224,13 @@ function sentBody(): JSONObject {
 beforeEach(() => {
   recordReport.mockResolvedValue(true as never);
   getUsers.mockResolvedValue(USERS as never);
+  usersGenerationOf.mockResolvedValue(GENERATION as never);
+  // A probe with one replica: its report is the probe's.
+  combineReports.mockImplementation((async (data: {
+    report: SnmpTrapReceiverReport;
+  }) => {
+    return data.report;
+  }) as never);
 });
 
 afterEach(() => {
@@ -221,6 +256,7 @@ describe("a report", () => {
       probeId: PROBE_ID,
       report: REPORT,
       users: USERS,
+      usersGeneration: GENERATION,
     });
     expect(getUsers).toHaveBeenCalledWith(PROBE_ID);
     expect(sentBody()).toEqual({ users: USERS, isReportKept: true });
@@ -258,6 +294,60 @@ describe("a report", () => {
 
     expect(recordReport.mock.calls[0]![0]).toMatchObject({ probeId: PROBE_ID });
     expect(getUsers).toHaveBeenCalledWith(PROBE_ID);
+    expect(usersGenerationOf).toHaveBeenCalledWith(PROBE_ID);
+    expect(usersGenerationOf).not.toHaveBeenCalledWith(OTHER_PROBE_ID);
+  });
+
+  /*
+   * The report is recorded against the generation of the users read for it
+   * (#12308): one that says what the last did, against the same users, is
+   * written once. The generation is read BEFORE the users, so a change made
+   * between the two can only make the report be written again.
+   */
+  test("is recorded against the generation of the probe's users, read before them", async () => {
+    const order: Array<string> = [];
+    usersGenerationOf.mockImplementation((async () => {
+      order.push("generation");
+      return GENERATION;
+    }) as never);
+    getUsers.mockImplementation((async () => {
+      order.push("users");
+      return USERS;
+    }) as never);
+    recordReport.mockImplementation((async () => {
+      order.push("report");
+      return true;
+    }) as never);
+
+    await call(request({ body: { snmpTrapReceiver: REPORT } }));
+
+    expect(order).toEqual(["generation", "users", "report"]);
+    expect(usersGenerationOf).toHaveBeenCalledTimes(1);
+    expect(recordReport.mock.calls[0]![0]).toMatchObject({
+      usersGeneration: GENERATION,
+    });
+  });
+
+  test("with no generation to trust - Valkey unreachable - it is recorded as before, against none", async () => {
+    usersGenerationOf.mockResolvedValue(null as never);
+
+    await call(request({ body: { snmpTrapReceiver: REPORT } }));
+
+    expect(recordReport).toHaveBeenCalledWith({
+      probeId: PROBE_ID,
+      report: REPORT,
+      users: USERS,
+      usersGeneration: null,
+    });
+    expect(sentBody()).toEqual({ users: USERS, isReportKept: true });
+  });
+
+  test("a report that said what the last one did is answered with whether it was kept then", async () => {
+    recordReport.mockResolvedValue(false as never);
+
+    await call(request({ body: { snmpTrapReceiver: REPORT } }));
+
+    expect(sentBody()).toEqual({ users: USERS, isReportKept: false });
   });
 
   test("is kept only as what it can be", async () => {
@@ -312,8 +402,173 @@ describe("a report", () => {
       probeId: PROBE_ID,
       report: { isEnabled: false, refusals: [] },
       users: [],
+      usersGeneration: GENERATION,
     });
     expect(sentBody()).toEqual({ users: [], isReportKept: true });
+  });
+});
+
+describe("a probe's replicas", () => {
+  const COMBINED: SnmpTrapReceiverReport = {
+    ...REPORT,
+    lastReceivedAt: "2026-11-24T11:59:00.000Z",
+    refusals: [
+      ...REPORT.refusals,
+      {
+        sourceAddress: "10.20.0.9",
+        reason: SnmpTrapRefusalReason.WrongDigest,
+        userName: "core-switch",
+        count: 3,
+        firstSeenAt: "2026-11-24T10:30:00.000Z",
+        lastSeenAt: "2026-11-24T10:40:00.000Z",
+      },
+    ],
+  };
+
+  test("the report kept is this replica's with the probe's other replicas', under the authenticated probe", async () => {
+    combineReports.mockResolvedValue(COMBINED as never);
+
+    await call(
+      request({
+        body: {
+          probeId: OTHER_PROBE_ID.toString(),
+          probeInstanceId: "6f1c2a64-5d1e-4f0a-9a43-1f1d3c2b5e77",
+          snmpTrapReceiver: REPORT,
+        },
+      }),
+    );
+
+    expect(combineReports).toHaveBeenCalledTimes(1);
+    expect(combineReports).toHaveBeenCalledWith({
+      probeId: PROBE_ID,
+      instanceId: "6f1c2a64-5d1e-4f0a-9a43-1f1d3c2b5e77",
+      report: REPORT,
+    });
+    expect(recordReport).toHaveBeenCalledWith({
+      probeId: PROBE_ID,
+      report: COMBINED,
+      users: USERS,
+      usersGeneration: GENERATION,
+    });
+    expect(sentBody()).toEqual({ users: USERS, isReportKept: true });
+  });
+
+  test("a probe that says no replica - one older than this - keeps its own report as the probe's", async () => {
+    await call(request({ body: { snmpTrapReceiver: REPORT } }));
+
+    expect(combineReports).toHaveBeenCalledWith({
+      probeId: PROBE_ID,
+      instanceId: null,
+      report: REPORT,
+    });
+    expect(recordReport.mock.calls[0]![0]).toMatchObject({ report: REPORT });
+  });
+
+  test("an ID that is not one is no ID", async () => {
+    for (const probeInstanceId of [
+      "replica a",
+      "replica/a",
+      "x".repeat(65),
+      42,
+      { id: "replica-a" },
+      "",
+    ]) {
+      jest.clearAllMocks();
+
+      await call(
+        request({ body: { probeInstanceId, snmpTrapReceiver: REPORT } }),
+      );
+
+      expect(combineReports.mock.calls[0]![0]).toMatchObject({
+        instanceId: null,
+      });
+    }
+  });
+
+  test("the reports are put together before the users are read, and kept after", async () => {
+    const order: Array<string> = [];
+    combineReports.mockImplementation((async (data: {
+      report: SnmpTrapReceiverReport;
+    }) => {
+      order.push("combine");
+      return data.report;
+    }) as never);
+    getUsers.mockImplementation((async () => {
+      order.push("users");
+      return USERS;
+    }) as never);
+    recordReport.mockImplementation((async () => {
+      order.push("report");
+      return true;
+    }) as never);
+
+    await call(
+      request({
+        body: { probeInstanceId: "replica-a", snmpTrapReceiver: REPORT },
+      }),
+    );
+
+    expect(order).toEqual(["combine", "users", "report"]);
+  });
+
+  test("a replica whose own receiver is off is handed no users, though they are read to split the probe's refusals", async () => {
+    combineReports.mockResolvedValue(COMBINED as never);
+
+    await call(
+      request({
+        body: {
+          probeInstanceId: "replica-off",
+          snmpTrapReceiver: { isEnabled: false, refusals: [] },
+        },
+      }),
+    );
+
+    expect(combineReports.mock.calls[0]![0]).toMatchObject({
+      instanceId: "replica-off",
+      report: { isEnabled: false, refusals: [] },
+    });
+    expect(getUsers).toHaveBeenCalledWith(PROBE_ID);
+    expect(recordReport).toHaveBeenCalledWith({
+      probeId: PROBE_ID,
+      report: COMBINED,
+      users: USERS,
+      usersGeneration: GENERATION,
+    });
+    expect(sentBody()).toEqual({ users: [], isReportKept: true });
+  });
+
+  test("every receiver of the probe off: no users read, and the probe's report says off", async () => {
+    await call(
+      request({
+        body: {
+          probeInstanceId: "replica-off",
+          snmpTrapReceiver: { isEnabled: false, refusals: [] },
+        },
+      }),
+    );
+
+    expect(getUsers).not.toHaveBeenCalled();
+    expect(recordReport).toHaveBeenCalledWith({
+      probeId: PROBE_ID,
+      report: { isEnabled: false, refusals: [] },
+      users: [],
+      usersGeneration: GENERATION,
+    });
+  });
+
+  test("reports that cannot be put together fail the request, and nothing is kept", async () => {
+    const failure: Error = new Error("could not put the reports together");
+    combineReports.mockRejectedValue(failure as never);
+
+    const { next } = await call(
+      request({
+        body: { probeInstanceId: "replica-a", snmpTrapReceiver: REPORT },
+      }),
+    );
+
+    expect(next).toHaveBeenCalledWith(failure);
+    expect(recordReport).not.toHaveBeenCalled();
+    expect(responseUtil.sendJsonObjectResponse).not.toHaveBeenCalled();
   });
 });
 

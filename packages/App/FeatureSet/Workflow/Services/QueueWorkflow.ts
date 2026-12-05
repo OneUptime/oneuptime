@@ -11,7 +11,9 @@ import WorkflowPlan, {
   doesPlanRunWorkflows,
   getWorkflowPlanRefusalMessage,
 } from "Common/Types/Workflow/WorkflowPlan";
-import WorkflowStatus from "Common/Types/Workflow/WorkflowStatus";
+import WorkflowStatus, {
+  WORKFLOW_STATUSES_THAT_ARE_NOT_RUNS,
+} from "Common/Types/Workflow/WorkflowStatus";
 import { WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE } from "Common/Types/Workflow/WorkflowArchive";
 import {
   RunAgainColumns,
@@ -45,9 +47,19 @@ import {
   redactSecretsFromString,
 } from "../Utils/SecretRedaction";
 import { buildWorkflowRunJobData } from "../Utils/WorkflowRunJob";
+import WorkflowRunArguments, {
+  RunArgumentsForJob,
+} from "../Utils/WorkflowRunArguments";
 
-const WORKFLOW_ID_PATTERN: RegExp =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/*
+ * What a project's plan says about one more workflow run now: `refusal` is
+ * the line its run log gives when the run is refused, null when it may go
+ * ahead. `plan` is the project's plan, null with billing off.
+ */
+export interface WorkflowPlanCheck {
+  plan: PlanType | null;
+  refusal: string | null;
+}
 
 /*
  * Short-lived Redis counter caching each project's rolling 30-day workflow
@@ -177,47 +189,6 @@ export default class QueueWorkflow {
     if (!(await QueueWorkflow.isScheduleCurrent(workflowId))) {
       await QueueWorkflow.removeWorkflow(workflowId);
     }
-  }
-
-  /*
-   * Startup fallback: drops repeatables left behind by deletes and trigger
-   * changes that predate reconcileSchedule (or whose notify failed). Only
-   * UUID-named repeatables - a workflow id is the job name of a schedule - are
-   * considered, and each is re-checked against the database right before it is
-   * removed, so a workflow created while this runs is not removed.
-   */
-  public static async reconcileAllSchedules(): Promise<number> {
-    const repeatables: Array<{ name: string }> = await Queue.getQueue(
-      QueueName.Workflow,
-    ).getRepeatableJobs();
-
-    const names: Set<string> = new Set<string>(
-      repeatables
-        .map((r: { name: string }) => {
-          return r.name;
-        })
-        .filter((name: string) => {
-          return WORKFLOW_ID_PATTERN.test(name);
-        }),
-    );
-
-    let removed: number = 0;
-
-    for (const name of names) {
-      try {
-        const id: ObjectID = new ObjectID(name);
-
-        if (!(await QueueWorkflow.isScheduleCurrent(id))) {
-          await QueueWorkflow.removeWorkflow(id);
-          removed++;
-        }
-      } catch (err) {
-        logger.error(`Failed to reconcile the schedule of workflow ${name}`);
-        logger.error(err);
-      }
-    }
-
-    return removed;
   }
 
   public static async addWorkflowToQueue(
@@ -392,10 +363,14 @@ export default class QueueWorkflow {
         );
 
       if (resolution.error) {
+        /*
+         * Said in the run log as Not Scheduled: nothing was queued, so the
+         * row is not a run and does not count towards the plan (#12482).
+         */
         const runLog: WorkflowLog = new WorkflowLog();
         runLog.workflowId = workflowId;
         runLog.projectId = workflow.projectId;
-        runLog.workflowStatus = WorkflowStatus.Error;
+        runLog.workflowStatus = WorkflowStatus.NotScheduled;
         runLog.logs =
           OneUptimeDate.getCurrentDateAsFormattedString({
             showSeconds: true,
@@ -421,17 +396,14 @@ export default class QueueWorkflow {
     }
 
     //check project and plan
-    const projectPlan: {
-      plan: PlanType | null;
-      isSubscriptionUnpaid: boolean;
-    } = await ProjectService.getCurrentPlan(workflow.projectId);
+    const planCheck: WorkflowPlanCheck = await QueueWorkflow.checkPlan(
+      workflow.projectId,
+    );
 
-    if (projectPlan.isSubscriptionUnpaid) {
+    if (planCheck.refusal) {
       // Add Workflow Run Log.
 
-      const runLog: WorkflowLog = newRunLog([
-        "Workflow cannot run because subscription is unpaid.",
-      ]);
+      const runLog: WorkflowLog = newRunLog([planCheck.refusal]);
       runLog.workflowStatus = WorkflowStatus.WorkflowCountExceeded;
 
       await WorkflowLogService.create({
@@ -444,56 +416,17 @@ export default class QueueWorkflow {
       return;
     }
 
-    if (projectPlan.plan) {
-      /*
-       * A plan allows so many runs in any 30 days (WorkflowPlan), and the
-       * runs already recorded in that window are counted before this one:
-       * at the limit, this one is refused. (It used to be refused only past
-       * the limit, so a plan of 500 ran 501, and the Free plan - which runs
-       * no workflows - ran one every 30 days.) A plan that runs none is not
-       * counted at all: its refusal says so, and which plan runs them.
-       */
-      const runsAllowed: number = WorkflowPlan[projectPlan.plan];
-
-      const workflowCount: PositiveNumber = doesPlanRunWorkflows(
-        projectPlan.plan,
-      )
-        ? await QueueWorkflow.getMonthlyWorkflowRunCount(workflow.projectId)
-        : new PositiveNumber(0);
-
-      if (
-        !doesPlanRunWorkflows(projectPlan.plan) ||
-        workflowCount.toNumber() >= runsAllowed
-      ) {
-        // Add Workflow Run Log.
-
-        const runLog: WorkflowLog = newRunLog([
-          getWorkflowPlanRefusalMessage({
-            plan: projectPlan.plan,
-            runsInLast30Days: workflowCount.toNumber(),
-          }),
-        ]);
-        runLog.workflowStatus = WorkflowStatus.WorkflowCountExceeded;
-
-        await WorkflowLogService.create({
-          data: runLog,
-          props: {
-            isRoot: true,
-          },
-        });
-
-        return;
-      }
-    }
-
     // Add Workflow Run Log.
     let workflowLog: WorkflowLog | null = null;
+    // What the run's log row kept of its values, so it can be run again.
+    let keptOnRunLog: string | undefined = undefined;
     if (!scheduleAt) {
       // if the workflow is to be run immediately.
       const runLog: WorkflowLog = newRunLog([
         `Workflow ${workflowId.toString()} Scheduled.`,
       ]);
       runLog.workflowStatus = WorkflowStatus.Scheduled;
+      keptOnRunLog = runLog.triggerValues;
 
       workflowLog = await WorkflowLogService.create({
         data: runLog,
@@ -502,40 +435,71 @@ export default class QueueWorkflow {
         },
       });
 
-      if (projectPlan.plan && doesPlanRunWorkflows(projectPlan.plan)) {
+      if (planCheck.plan && doesPlanRunWorkflows(planCheck.plan)) {
         await QueueWorkflow.incrementMonthlyWorkflowRunCount(
           workflow.projectId,
         );
       }
     }
 
-    const job: any = await Queue.addJob(
-      QueueName.Workflow,
-      workflowLog
-        ? (workflowLog._id?.toString() as string)
-        : (workflow._id?.toString() as string),
-      workflowLog
-        ? (workflowLog._id?.toString() as string)
-        : (workflow._id?.toString() as string),
-      buildWorkflowRunJobData({
-        workflowId: workflowId,
-        workflowLogId: workflowLog?._id?.toString() || null,
-        returnValues: executeWorkflow.returnValues,
-        callChain: executeWorkflow.callChain,
-        runOnlyComponentId: executeWorkflow.runOnlyComponentId,
-        isTestRun: isTestRun,
-        testRunStartedBy: testRunStartedBy,
-        isDryRun: executeWorkflow.isDryRun,
-        pinnedStepOutputs: executeWorkflow.pinnedStepOutputs,
-        failOnUnresolvedReferences: executeWorkflow.failOnUnresolvedReferences,
-      }),
-      {
-        scheduleAt: resolvedScheduleAt,
-        repeatableKey: workflow.repeatableJobKey || undefined,
-        // One-off runs use a freshly minted WorkflowLog UUID as jobId, so a pre-add getJob existence lookup is redundant.
-        ...(resolvedScheduleAt ? {} : { skipExistenceCheck: true }),
-      },
-    );
+    /*
+     * A run's job carries its values up to 256 KB; above that it says where
+     * they are (Utils/WorkflowRunArguments, #12155). A schedule's job is
+     * the same at every firing, has no run log yet, and carries what it
+     * always carried.
+     */
+    const runLogId: ObjectID | null = workflowLog?._id
+      ? new ObjectID(workflowLog._id.toString())
+      : null;
+
+    const runArguments: RunArgumentsForJob = runLogId
+      ? await WorkflowRunArguments.keepForJob({
+          workflowLogId: runLogId,
+          returnValues: executeWorkflow.returnValues,
+          keptOnRunLog: keptOnRunLog,
+        })
+      : { returnValues: executeWorkflow.returnValues };
+
+    let job: any;
+
+    try {
+      job = await Queue.addJob(
+        QueueName.Workflow,
+        workflowLog
+          ? (workflowLog._id?.toString() as string)
+          : (workflow._id?.toString() as string),
+        workflowLog
+          ? (workflowLog._id?.toString() as string)
+          : (workflow._id?.toString() as string),
+        buildWorkflowRunJobData({
+          workflowId: workflowId,
+          workflowLogId: workflowLog?._id?.toString() || null,
+          returnValues: runArguments.returnValues,
+          argumentsKeptOn: runArguments.keptOn,
+          callChain: executeWorkflow.callChain,
+          runOnlyComponentId: executeWorkflow.runOnlyComponentId,
+          isTestRun: isTestRun,
+          testRunStartedBy: testRunStartedBy,
+          isDryRun: executeWorkflow.isDryRun,
+          pinnedStepOutputs: executeWorkflow.pinnedStepOutputs,
+          failOnUnresolvedReferences:
+            executeWorkflow.failOnUnresolvedReferences,
+        }),
+        {
+          scheduleAt: resolvedScheduleAt,
+          repeatableKey: workflow.repeatableJobKey || undefined,
+          // One-off runs use a freshly minted WorkflowLog UUID as jobId, so a pre-add getJob existence lookup is redundant.
+          ...(resolvedScheduleAt ? {} : { skipExistenceCheck: true }),
+        },
+      );
+    } catch (err) {
+      // No run will read the values kept for it.
+      await WorkflowRunArguments.forget({
+        workflowLogId: runLogId,
+        argumentsKeptOn: runArguments.keptOn,
+      });
+      throw err;
+    }
 
     // update workflow with repeatable key.
 
@@ -820,6 +784,12 @@ export default class QueueWorkflow {
       }
     }
 
+    /*
+     * The runs, not every row: a refusal and a schedule that could not be
+     * set queued nothing (WORKFLOW_STATUSES_THAT_ARE_NOT_RUNS), and are not
+     * counted in Valkey either (incrementMonthlyWorkflowRunCount), so a
+     * count read here agrees with one kept there (#12482).
+     */
     const count: PositiveNumber = await WorkflowLogService.countBy({
       query: {
         projectId: projectId,
@@ -827,6 +797,9 @@ export default class QueueWorkflow {
           OneUptimeDate.getSomeDaysAgo(30),
           OneUptimeDate.getCurrentDate(),
         ),
+        workflowStatus: QueryHelper.notIn([
+          ...WORKFLOW_STATUSES_THAT_ARE_NOT_RUNS,
+        ]),
       },
       props: {
         isRoot: true,
@@ -854,6 +827,67 @@ export default class QueueWorkflow {
     return count;
   }
 
+  /*
+   * Whether the project's plan lets one more workflow run start now. Asked
+   * by every run before it is queued (addWorkflowToQueue), by each firing
+   * of a schedule before it runs (RunWorkflow, #12521), and by the schedule
+   * reconciler before it registers a schedule.
+   */
+  public static async checkPlan(
+    projectId: ObjectID,
+  ): Promise<WorkflowPlanCheck> {
+    const projectPlan: {
+      plan: PlanType | null;
+      isSubscriptionUnpaid: boolean;
+    } = await ProjectService.getCurrentPlan(projectId);
+
+    if (projectPlan.isSubscriptionUnpaid) {
+      return {
+        plan: projectPlan.plan,
+        refusal: "Workflow cannot run because subscription is unpaid.",
+      };
+    }
+
+    if (projectPlan.plan) {
+      /*
+       * A plan allows so many runs in any 30 days (WorkflowPlan), and the
+       * runs already recorded in that window are counted before this one:
+       * at the limit, this one is refused. (It used to be refused only past
+       * the limit, so a plan of 500 ran 501, and the Free plan - which runs
+       * no workflows - ran one every 30 days.) A plan that runs none is not
+       * counted at all: its refusal says so, and which plan runs them.
+       */
+      const runsAllowed: number = WorkflowPlan[projectPlan.plan];
+
+      const workflowCount: PositiveNumber = doesPlanRunWorkflows(
+        projectPlan.plan,
+      )
+        ? await QueueWorkflow.getMonthlyWorkflowRunCount(projectId)
+        : new PositiveNumber(0);
+
+      if (
+        !doesPlanRunWorkflows(projectPlan.plan) ||
+        workflowCount.toNumber() >= runsAllowed
+      ) {
+        return {
+          plan: projectPlan.plan,
+          refusal: getWorkflowPlanRefusalMessage({
+            plan: projectPlan.plan,
+            runsInLast30Days: workflowCount.toNumber(),
+          }),
+        };
+      }
+    }
+
+    return { plan: projectPlan.plan, refusal: null };
+  }
+
+  /*
+   * One more run in the count kept in Valkey, when one is kept: for each run
+   * queued here, and each firing of a schedule, whose row the runner writes
+   * (RunWorkflow). What is refused or not scheduled is not a run, and is
+   * left out here as it is left out of the count read from Postgres.
+   */
   public static async incrementMonthlyWorkflowRunCount(
     projectId: ObjectID,
   ): Promise<void> {

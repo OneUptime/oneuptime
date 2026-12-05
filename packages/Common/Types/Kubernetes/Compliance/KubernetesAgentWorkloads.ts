@@ -5,8 +5,8 @@ import { isOneUptimeAgentObject } from "./KubernetesRbac";
  *
  * The kubernetes-agent chart runs a few workloads that need what the Pod
  * Security Standards and the CIS benchmark fail on purpose: the node
- * collector mounts the node's /var/log/pods, /proc and /sys (and takes root
- * where those node files belong to root); the eBPF
+ * collector mounts the node's /var/log/pods, and with host metrics its /proc
+ * and /sys (and takes root where those node files belong to root); the eBPF
  * instrumentation and the profiler run privileged in the node's process
  * namespace; kube-bench (#9873) runs as root there with read-only mounts of
  * the node's Kubernetes files. A person reading the Restricted score saw them
@@ -98,19 +98,88 @@ export const ONEUPTIME_AGENT_OWN_WORKLOAD: string = translationKey(
   "This workload is the OneUptime Kubernetes agent's own.",
 );
 
+/*
+ * What the node collector reads from its node (#12522), by the hostPath
+ * volumes its pods mount: pod logs from /var/log/pods (logs.mode=daemonset,
+ * the default), and host metrics from /proc and /sys, with the node's root
+ * (/) for its filesystems (hostMetrics.enabled). The chart has left host
+ * metrics off since #12452, so a default install's node collector mounts
+ * /var/log/pods alone, and one with logs.mode=api mounts no log directory:
+ * the page names only what the pods it scored mount, and offers only the
+ * values that remove those.
+ */
+export enum OneUptimeAgentNodeRead {
+  PodLogs = "pod-logs",
+  HostMetrics = "host-metrics",
+}
+
+const POD_LOG_PATHS: ReadonlyArray<string> = ["/var/log/pods"];
+const HOST_METRICS_PATHS: ReadonlyArray<string> = ["/", "/proc", "/sys"];
+
+// A node path as a hostPath volume may spell it: "/proc/" is "/proc".
+function toNodePath(path: string): string {
+  return path.trim().replace(/(.)\/+$/, "$1");
+}
+
+// What the node collector reads from its node, by the paths its pods mount from it.
+export function getNodeCollectorReads(
+  hostPaths: ReadonlyArray<string | null | undefined>,
+): Array<OneUptimeAgentNodeRead> {
+  const mounted: Set<string> = new Set<string>(
+    hostPaths
+      .filter((path: string | null | undefined): path is string => {
+        return Boolean(path);
+      })
+      .map(toNodePath),
+  );
+  const isMounted: (path: string) => boolean = (path: string): boolean => {
+    return mounted.has(path);
+  };
+  const reads: Array<OneUptimeAgentNodeRead> = [];
+
+  if (POD_LOG_PATHS.some(isMounted)) {
+    reads.push(OneUptimeAgentNodeRead.PodLogs);
+  }
+
+  if (HOST_METRICS_PATHS.some(isMounted)) {
+    reads.push(OneUptimeAgentNodeRead.HostMetrics);
+  }
+
+  return reads;
+}
+
+// The node collector reading pod logs alone: a default install since #12452.
+const NODE_COLLECTOR_POD_LOGS_WORDS: OneUptimeAgentComponentWords = {
+  why: translationKey(
+    "The OneUptime Kubernetes agent's node collector reads pod logs from each node's /var/log/pods through a read-only hostPath mount, which takes root where those node files belong to root.",
+  ),
+  turnOff: translationKey(
+    "{{setting}} reads pod logs through the Kubernetes API instead.",
+  ),
+  setting: "--set logs.mode=api",
+};
+
+// The node collector reading host metrics alone: logs.mode=api with hostMetrics.enabled.
+const NODE_COLLECTOR_HOST_METRICS_WORDS: OneUptimeAgentComponentWords = {
+  why: translationKey(
+    "The OneUptime Kubernetes agent's node collector reads host metrics from each node's /proc and /sys through read-only hostPath mounts, which takes root where those node files belong to root.",
+  ),
+  turnOff: translationKey("{{setting}} leaves out /proc and /sys."),
+  setting: "--set hostMetrics.enabled=false",
+};
+
 export const ONEUPTIME_AGENT_COMPONENT_WORDS: Readonly<
   Partial<Record<OneUptimeAgentComponent, OneUptimeAgentComponentWords>>
 > = {
+  // The node collector reading both, as getOneUptimeAgentWords picks it.
   [OneUptimeAgentComponent.NodeCollector]: {
     why: translationKey(
       "The OneUptime Kubernetes agent's node collector reads pod logs from each node's /var/log/pods, and host metrics from its /proc and /sys, through read-only hostPath mounts, which takes root where those node files belong to root.",
     ),
-    turnOff: translationKey(
-      "{{setting}} reads pod logs through the Kubernetes API instead.",
-    ),
-    setting: "--set logs.mode=api",
-    secondTurnOff: translationKey("{{setting}} leaves out /proc and /sys."),
-    secondSetting: "--set hostMetrics.enabled=false",
+    turnOff: NODE_COLLECTOR_POD_LOGS_WORDS.turnOff,
+    setting: NODE_COLLECTOR_POD_LOGS_WORDS.setting,
+    secondTurnOff: NODE_COLLECTOR_HOST_METRICS_WORDS.turnOff,
+    secondSetting: NODE_COLLECTOR_HOST_METRICS_WORDS.setting,
   },
   [OneUptimeAgentComponent.Ebpf]: {
     why: translationKey(
@@ -140,4 +209,48 @@ export function hasOneUptimeAgentReason(
   component: OneUptimeAgentComponent | null | undefined,
 ): boolean {
   return Boolean(component && ONEUPTIME_AGENT_COMPONENT_WORDS[component]);
+}
+
+/*
+ * What the page says of one of the agent's workloads: its component's words,
+ * and for the node collector, the words of what its pods read from the node
+ * (#12522). With no word of that, from a server before it, the node
+ * collector says both, as it did. One that reads neither needs nothing a
+ * control fails for them, so it says only that it is the agent's own.
+ */
+export function getOneUptimeAgentWords(agent: {
+  component?: OneUptimeAgentComponent | null | undefined;
+  nodeReads?: ReadonlyArray<OneUptimeAgentNodeRead> | undefined;
+}): OneUptimeAgentComponentWords | undefined {
+  if (!agent.component) {
+    return undefined;
+  }
+
+  if (
+    agent.component !== OneUptimeAgentComponent.NodeCollector ||
+    !agent.nodeReads
+  ) {
+    return ONEUPTIME_AGENT_COMPONENT_WORDS[agent.component];
+  }
+
+  const readsPodLogs: boolean = agent.nodeReads.includes(
+    OneUptimeAgentNodeRead.PodLogs,
+  );
+  const readsHostMetrics: boolean = agent.nodeReads.includes(
+    OneUptimeAgentNodeRead.HostMetrics,
+  );
+
+  if (readsPodLogs && readsHostMetrics) {
+    return ONEUPTIME_AGENT_COMPONENT_WORDS[agent.component];
+  }
+
+  if (readsPodLogs) {
+    return NODE_COLLECTOR_POD_LOGS_WORDS;
+  }
+
+  if (readsHostMetrics) {
+    return NODE_COLLECTOR_HOST_METRICS_WORDS;
+  }
+
+  return undefined;
 }

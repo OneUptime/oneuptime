@@ -214,6 +214,10 @@ describe("2. Parameterized Postgres & ClickHouse tuning", () => {
     expect(xml).toContain(
       '<max_server_memory_usage_to_ram_ratio from_env="CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO" replace="1">0.8</max_server_memory_usage_to_ram_ratio>',
     );
+    // An absolute cap beside the ratio, 0 (none) unless npm start sets one (#12131).
+    expect(xml).toContain(
+      '<max_server_memory_usage from_env="CLICKHOUSE_MAX_SERVER_MEMORY_USAGE" replace="1">0</max_server_memory_usage>',
+    );
     expect(xml).toContain(
       '<mark_cache_size from_env="CLICKHOUSE_MARK_CACHE_SIZE" replace="1">536870912</mark_cache_size>',
     );
@@ -229,6 +233,9 @@ describe("2. Parameterized Postgres & ClickHouse tuning", () => {
     );
     expect(env.CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO).toBe(
       "${CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO:-0.8}",
+    );
+    expect(env.CLICKHOUSE_MAX_SERVER_MEMORY_USAGE).toBe(
+      "${CLICKHOUSE_MAX_SERVER_MEMORY_USAGE:-0}",
     );
     expect(env.CLICKHOUSE_MARK_CACHE_SIZE).toBe(
       "${CLICKHOUSE_MARK_CACHE_SIZE:-536870912}",
@@ -250,6 +257,7 @@ describe("2. Parameterized Postgres & ClickHouse tuning", () => {
       "POSTGRES_AUTOVACUUM_MAX_WORKERS",
       "CLICKHOUSE_MAX_CONCURRENT_QUERIES",
       "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO",
+      "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE",
       "CLICKHOUSE_MARK_CACHE_SIZE",
       "CLICKHOUSE_INDEX_MARK_CACHE_SIZE",
       "CLICKHOUSE_BACKUP_DESTINATION",

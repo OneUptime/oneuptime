@@ -3,13 +3,16 @@ import {
   SqlText,
   countSelects,
   findAliasShadows,
+  findAliasesNamingColumns,
   findAliasesSpellingColumns,
+  findRepeatedAliases,
   isAggregateFunction,
   isPostgresSql,
   listServerSourceFiles,
   sqlTextsOf,
 } from "../../../Helpers/ClickhouseAliasScan";
 import { REPOSITORY_DIRECTORY } from "../../../Helpers/TagStripScan";
+import AnalyticsBaseModel from "../../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -35,9 +38,18 @@ import path from "path";
  * and fails on an alias that spells a column (its own expression reads the
  * name) when another expression reads that name inside an aggregate, or a
  * WHERE or PREWHERE reads it - the query fails, or quietly reads the
- * expression instead of the column. Name such an alias for what it holds
- * (confidenceLatest, versionLatest), or qualify the column (t.time), as
- * StatementGenerator does for the aggregate statements (QualifiedColumn).
+ * expression instead of the column. It fails, too, on a value named after a
+ * column of an analytics model that its own WHERE or PREWHERE reads,
+ * whatever its expression: the pin job's `true AS isPinnedCopy` beside
+ * `WHERE isPinnedCopy = false` copied no chunk (#12559). Name such an alias
+ * for what it holds (confidenceLatest, versionLatest, pinnedCopy), or
+ * qualify the column (t.time), as StatementGenerator does for the aggregate
+ * statements (QualifiedColumn).
+ *
+ * A statement whose WHERE keyword a helper of another function appends is
+ * read with the conditions its own function appends after the FROM as its
+ * WHERE, and a literal that is a bare name (a result row's key) is not read
+ * as SQL (#12580).
  *
  * The detector is pinned on SQL written here first - the very statements
  * issue #5157 quotes among them - then run over the real tree with checks
@@ -61,6 +73,16 @@ const ISSUE_5157_VERSIONS_STATEMENT: string = `SELECT
 FROM oneuptime.ThreatIntelIndicatorItemV1
 WHERE projectId = {p0:String} AND feedId = {p1:String} AND stixId IN {p2:Array(String)}
 GROUP BY stixId, indicatorValue`;
+
+/*
+ * The trace analytics' chart of the error count split by status, as issue
+ * #12543 quotes it: the split's alias spelled the column the error count
+ * reads, and ClickHouse failed it with NO_COMMON_TYPE (String = UInt8).
+ * Statements that take an alias from their request are built and read in
+ * Services/AnalyticsGroupByAliases.test.ts; the scan below cannot see them.
+ */
+const ISSUE_12543_CHART_STATEMENT: string =
+  "SELECT toStartOfInterval(startTime, INTERVAL 3600 SECOND) AS bucket, countIf(statusCode = 2) AS val, toString(statusCode) AS statusCode FROM SpanItemV3 WHERE projectId = {p0:String} AND startTime >= {p1:DateTime} AND startTime <= {p2:DateTime} GROUP BY bucket, statusCode ORDER BY bucket ASC LIMIT 50000";
 
 function aliasesOf(shadows: Array<AliasShadow>): Array<string> {
   return Array.from(
@@ -178,6 +200,146 @@ describe("the detector", () => {
     }
   });
 
+  test("names the alias issue #12543's statements failed on", () => {
+    // The trace chart of the error count split by status, as the issue quotes it.
+    expect(aliasesOf(findAliasShadows(ISSUE_12543_CHART_STATEMENT))).toEqual([
+      "statusCode (reads-the-alias, SELECT)",
+    ]);
+    // A split by root span beside "root spans only".
+    expect(
+      aliasesOf(
+        findAliasShadows(
+          "SELECT count() AS val, toString(isRootSpan) AS isRootSpan FROM SpanItemV3 WHERE projectId = {p0:String} AND isRootSpan = 1 GROUP BY isRootSpan",
+        ),
+      ),
+    ).toEqual(["isRootSpan (reads-the-alias, WHERE)"]);
+  });
+
+  test("names each alias that is a column of the table read, but a column under its own name", () => {
+    const spanColumns: ReadonlySet<string> = new Set<string>([
+      "statusCode",
+      "name",
+      "isRootSpan",
+    ]);
+
+    expect(
+      findAliasesNamingColumns(ISSUE_12543_CHART_STATEMENT, spanColumns),
+    ).toEqual([{ alias: "statusCode", expression: "toString ( statusCode )" }]);
+    // Nothing reads it there, and still it may not: the next filter would.
+    expect(
+      findAliasesNamingColumns(
+        "SELECT count() AS val, toString(name) AS name FROM SpanItemV3 GROUP BY name",
+        spanColumns,
+      ),
+    ).toEqual([{ alias: "name", expression: "toString ( name )" }]);
+    expect(
+      findAliasesNamingColumns(
+        "SELECT name AS name, toString(statusCode) AS dim_0_statusCode, countIf(statusCode = 2) AS val FROM SpanItemV3 WHERE isRootSpan = 1 GROUP BY name, dim_0_statusCode",
+        spanColumns,
+      ),
+    ).toEqual([]);
+    // A subquery's aliases are read too.
+    expect(
+      findAliasesNamingColumns(
+        "SELECT x FROM (SELECT toString(statusCode) AS statusCode FROM SpanItemV3) AS t",
+        spanColumns,
+      ).map((found: { alias: string }): string => {
+        return found.alias;
+      }),
+    ).toEqual(["statusCode"]);
+  });
+
+  test("names an alias one SELECT gives two different expressions", () => {
+    // The log table split by http.route and http_route, before #12543.
+    expect(
+      findRepeatedAliases(
+        "SELECT count() AS cnt, attributes['http.route'] AS attr_http_route, attributes['http_route'] AS attr_http_route FROM LogItemV3 GROUP BY attr_http_route, attr_http_route",
+      ),
+    ).toEqual(["attr_http_route"]);
+    expect(
+      findRepeatedAliases(
+        "SELECT count() AS cnt, attributes['http.route'] AS dim_0_http_route, attributes['http_route'] AS dim_1_http_route FROM LogItemV3 GROUP BY dim_0_http_route, dim_1_http_route",
+      ),
+    ).toEqual([]);
+    // The same expression twice under one alias is one column to ClickHouse.
+    expect(
+      findRepeatedAliases("SELECT count() AS c, count() AS c FROM t"),
+    ).toEqual([]);
+    // Each SELECT names its own.
+    expect(
+      findRepeatedAliases(
+        "SELECT max(v) AS m FROM (SELECT toString(x) AS m, y AS v FROM t)",
+      ),
+    ).toEqual([]);
+  });
+
+  /*
+   * #12580: the pin job's read of the retention a session has without its
+   * pin failed every time with Code 184 (#12559), and this guard passed it:
+   * the WHERE keyword was in a helper of another function, so the
+   * statement's own literals joined into a FROM that went on with AND.
+   */
+  test("reads the conditions after a FROM as its WHERE when a helper wrote the keyword", () => {
+    expect(
+      aliasesOf(
+        findAliasShadows(
+          "SELECT count() AS chunkCount, toString(max(retentionDate)) AS retentionDate FROM __SQL_PLACEHOLDER__ . __SQL_PLACEHOLDER__ AND retentionDate >= now() AND isPinnedCopy = false",
+        ),
+      ),
+    ).toEqual(["retentionDate (aggregate-in-where, WHERE)"]);
+    expect(
+      aliasesOf(
+        findAliasShadows(
+          "SELECT toStartOfHour(time) AS time FROM t FINAL AND time > now() - INTERVAL 1 DAY",
+        ),
+      ),
+    ).toEqual(["time (reads-the-alias, WHERE)"]);
+
+    // A JOIN's ON keeps its AND, and a subquery's AND is the subquery's.
+    for (const sql of [
+      "SELECT toString(x) AS x FROM t JOIN u ON t.k = u.k AND x > 1",
+      "SELECT toString(x) AS x FROM (SELECT x FROM t WHERE k = 1 AND x > 0)",
+      "SELECT toString(x) AS x FROM t WHERE k = 1 AND y > 0",
+    ]) {
+      expect(findAliasShadows(sql)).toEqual([]);
+    }
+  });
+
+  test("names a value named after a model's column that its own WHERE reads, whatever its expression", () => {
+    const columns: ReadonlySet<string> = new Set<string>([
+      "version",
+      "retentionDate",
+      "isPinnedCopy",
+      "chunkCount",
+    ]);
+    // #12559's chunk copy: its WHERE read the values it writes, and it copied no chunk.
+    const chunkCopy: string =
+      "SELECT tabId, {p0:UInt64} AS version, {p1:DateTime64(9)} AS retentionDate, true AS isPinnedCopy FROM t WHERE sessionId = {p2:String} AND retentionDate >= now() AND isPinnedCopy = false ORDER BY tabId ASC, version DESC LIMIT 1 BY tabId";
+
+    expect(aliasesOf(findAliasShadows(chunkCopy, columns))).toEqual([
+      "isPinnedCopy (reads-the-alias, WHERE)",
+      "retentionDate (reads-the-alias, WHERE)",
+    ]);
+    // Without the columns' names, such a value is like any other.
+    expect(findAliasShadows(chunkCopy)).toEqual([]);
+    // An aggregate so named fails there.
+    expect(
+      aliasesOf(
+        findAliasShadows(
+          "SELECT sessionId, count() AS chunkCount FROM t PREWHERE chunkCount > 0 GROUP BY sessionId",
+          columns,
+        ),
+      ),
+    ).toEqual(["chunkCount (aggregate-in-where, PREWHERE)"]);
+    // Other expressions, HAVING and ORDER BY read such aliases on purpose.
+    expect(
+      findAliasShadows(
+        "SELECT sessionId, {p0:UInt64} AS version, count() AS chunkCount, chunkCount * 2 AS doubled FROM t WHERE projectId = {p1:String} GROUP BY sessionId HAVING chunkCount > 0 ORDER BY version DESC",
+        columns,
+      ),
+    ).toEqual([]);
+  });
+
   test("the strict form names every alias its SELECT reads, its own expression included", () => {
     expect(
       findAliasesSpellingColumns(ISSUE_5157_VERSIONS_STATEMENT)
@@ -266,7 +428,151 @@ describe("reading SQL out of source", () => {
       }),
     ).toEqual(["bytes (aggregate-in-where, WHERE)"]);
   });
+
+  // The pin job before #12559, as its source read: every read of its own values is named (#12580).
+  test("names what #12559's pin job read wrong, its WHERE keyword in a helper", () => {
+    const texts: Array<SqlText> = sqlTextsOf(
+      "MaterializePinnedSessions.ts",
+      [
+        "function appendSessionScope(statement: Statement, data: SessionScope): void {",
+        "  statement.append(SQL`",
+        "    WHERE projectId = ${{ type: TableColumnType.ObjectID, value: data.projectId }}",
+        "      AND sessionId = ${{ type: TableColumnType.Text, value: data.sessionId }}`);",
+        "}",
+        "export function buildChunkCopyStatement(data: ChunkCopy, columnList: string): Statement {",
+        "  const statement: Statement = SQL`",
+        "    INSERT INTO ${data.databaseName}.${AnalyticsTableName.RumSessionChunk} `;",
+        "  statement.append(`(${columnList}, version, retentionDate, isPinnedCopy)",
+        "    SELECT ${columnList}, `);",
+        "  statement.append(SQL`${{ type: TableColumnType.UInt64, value: data.versionUnixMs }} AS version, ${{",
+        "    type: TableColumnType.DateTime64, value: data.retentionDate }} AS retentionDate, true AS isPinnedCopy",
+        "    FROM ${data.databaseName}.${AnalyticsTableName.RumSessionChunk}`);",
+        "  appendSessionScope(statement, data);",
+        "  statement.append(SQL`",
+        "      AND retentionDate >= now()",
+        "      AND isPinnedCopy = false",
+        "      AND (tabId, chunkIndex) NOT IN (",
+        "        SELECT tabId, chunkIndex",
+        "        FROM ${data.databaseName}.${AnalyticsTableName.RumSessionChunk}`);",
+        "  appendSessionScope(statement, data);",
+        "  statement.append(SQL`",
+        "          AND isPinnedCopy = true",
+        "      )",
+        "    ORDER BY tabId ASC, chunkIndex ASC, version DESC",
+        "    LIMIT 1 BY tabId, chunkIndex`);",
+        "  return statement;",
+        "}",
+        "export function buildOrdinaryRetentionStatement(data: SessionScope): Statement {",
+        "  const statement: Statement = SQL`",
+        "    SELECT count() AS chunkCount, toString(max(retentionDate)) AS retentionDate",
+        "    FROM ${data.databaseName}.${AnalyticsTableName.RumSessionChunk}`;",
+        "  appendSessionScope(statement, data);",
+        "  statement.append(SQL`",
+        "      AND retentionDate >= now()",
+        "      AND isPinnedCopy = false`);",
+        "  return statement;",
+        "}",
+      ].join("\n"),
+    );
+    const columns: ReadonlySet<string> = new Set<string>([
+      "version",
+      "retentionDate",
+      "isPinnedCopy",
+    ]);
+
+    expect(
+      texts.flatMap((text: SqlText): Array<string> => {
+        return aliasesOf(findAliasShadows(text.text, columns)).map(
+          (alias: string): string => {
+            return `${text.line}: ${alias}`;
+          },
+        );
+      }),
+    ).toEqual([
+      // The chunk copy: its WHERE read the values it writes, and it copied no chunk.
+      "7: isPinnedCopy (reads-the-alias, WHERE)",
+      "7: retentionDate (reads-the-alias, WHERE)",
+      // The read of the retention a session has without its pin: Code 184, every time.
+      "30: retentionDate (aggregate-in-where, WHERE)",
+    ]);
+  });
+
+  test("leaves a literal that is a bare name out of the join, and keeps a SQL word", () => {
+    const columns: ReadonlySet<string> = new Set<string>([
+      "chunkCount",
+      "retentionDate",
+    ]);
+
+    // The key of the result row is not a read of its WHERE.
+    expect(
+      sqlTextsOf(
+        "Job.ts",
+        [
+          "async function readChunkCount(statement: Statement): Promise<number> {",
+          "  statement.append(SQL`SELECT count() AS chunkCount FROM t WHERE sessionId = ${{ type: TableColumnType.Text, value: id }}`);",
+          "  const row: JSONObject = await read(statement);",
+          '  return Number(row["chunkCount"]);',
+          "}",
+        ].join("\n"),
+      ).flatMap((text: SqlText): Array<AliasShadow> => {
+        return findAliasShadows(text.text, columns);
+      }),
+    ).toEqual([]);
+
+    // A WHERE keyword written alone is SQL.
+    expect(
+      sqlTextsOf(
+        "Job.ts",
+        [
+          "function build(statement: Statement): void {",
+          "  statement.append(`SELECT toString(max(retentionDate)) AS retentionDate FROM t`);",
+          '  statement.append("WHERE");',
+          "  statement.append(` retentionDate >= now()`);",
+          "}",
+        ].join("\n"),
+      ).flatMap((text: SqlText): Array<string> => {
+        return aliasesOf(findAliasShadows(text.text, columns));
+      }),
+    ).toEqual(["retentionDate (aggregate-in-where, WHERE)"]);
+  });
 });
+
+// A file of Models/AnalyticsModels that declares a model.
+const MODEL_CLASS: RegExp = /\bextends AnalyticsBaseModel\b/;
+
+/*
+ * The name of every column of an analytics model, each file of
+ * Models/AnalyticsModels that declares one built as the server builds it: a
+ * value so named that its own WHERE reads stands in for the column (#12580).
+ */
+async function analyticsColumnNames(): Promise<Set<string>> {
+  const directory: string = path.join(
+    REPOSITORY_DIRECTORY,
+    "packages/Common/Models/AnalyticsModels",
+  );
+  const names: Set<string> = new Set<string>();
+
+  for (const file of fs.readdirSync(directory).sort()) {
+    const fullPath: string = path.join(directory, file);
+
+    if (
+      !file.endsWith(".ts") ||
+      !MODEL_CLASS.test(fs.readFileSync(fullPath, "utf8"))
+    ) {
+      continue;
+    }
+
+    const modelFile: { default: { new (): AnalyticsBaseModel } } = await import(
+      fullPath
+    );
+
+    for (const column of new modelFile.default().tableColumns) {
+      names.add(column.key);
+    }
+  }
+
+  return names;
+}
 
 // The server code that builds SQL; the frontends build none.
 const SCANNED_ROOTS: ReadonlyArray<string> = [
@@ -328,11 +634,23 @@ describe("the server code", () => {
     ).toBe(true);
   });
 
-  test("names no alias that spells a column another part of its SELECT reads", () => {
+  test("names no alias that spells a column another part of its SELECT reads, nor a value named after a column its WHERE reads", async () => {
+    const columns: Set<string> = await analyticsColumnNames();
+
+    // Read from the models, the pin job's among them (#12559).
+    expect(columns.size).toBeGreaterThan(300);
+    expect(
+      ["isPinnedCopy", "retentionDate", "version", "chunkCount"].filter(
+        (name: string): boolean => {
+          return !columns.has(name);
+        },
+      ),
+    ).toEqual([]);
+
     const found: Array<string> = Array.from(
       new Set(
         texts.flatMap((text: SqlText): Array<string> => {
-          return findAliasShadows(text.text).map(
+          return findAliasShadows(text.text, columns).map(
             (shadow: AliasShadow): string => {
               return `${text.file}:${text.line}: ${shadow.alias} (${shadow.kind}, read in ${shadow.readIn}) = ${shadow.expression}`;
             },

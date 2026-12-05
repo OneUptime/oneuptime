@@ -231,9 +231,11 @@ describe("a monitor's status row an incident writes as the person", () => {
   function captureCreates(): Array<CreateBy<MonitorStatusTimeline>> {
     const creates: Array<CreateBy<MonitorStatusTimeline>> = [];
 
-    getJestSpyOn(MonitorStatusTimelineService, "findOneBy").mockResolvedValue(
-      null as never,
-    );
+    // The monitor's current status, as changeMonitorStatus reads it first: none.
+    getJestSpyOn(
+      MonitorStatusTimelineService,
+      "getCurrentStatusIdsOfMonitors",
+    ).mockResolvedValue(new Map<string, string>() as never);
     getJestSpyOn(MonitorStatusTimelineService, "create").mockImplementation(
       (async (
         createBy: CreateBy<MonitorStatusTimeline>,

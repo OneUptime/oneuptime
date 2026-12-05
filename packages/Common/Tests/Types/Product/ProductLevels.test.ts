@@ -6,11 +6,13 @@ import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
 import Dictionary from "../../../Types/Dictionary";
 import Permission, {
   PermissionGroup,
-  PermissionHelper,
-  PermissionProps,
   PRODUCT_LEVEL_PERMISSIONS,
   ProductLevelPermissions,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 import { PRODUCT_TITLES } from "../../../Types/Product/ProductCatalog";
 import ProductKey, { PRODUCT_KEYS } from "../../../Types/Product/ProductKey";
 import {
@@ -280,8 +282,8 @@ describe("every product of the menu has levels, or why it has none", () => {
 });
 
 describe("each level's permission", () => {
-  const PROPS: Dictionary<PermissionProps> =
-    PermissionHelper.getAllPermissionPropsAsDictionary();
+  const PROPS: Dictionary<DescribedPermissionProps> =
+    PermissionDescriptions.getAllPermissionPropsAsDictionary();
 
   test.each(
     PRODUCT_LEVEL_PERMISSION_VALUES.map((permission: Permission) => {
@@ -290,7 +292,7 @@ describe("each level's permission", () => {
   )(
     "%s is a permission a team, a custom role and an API key may be given",
     (permission: Permission) => {
-      const props: PermissionProps | undefined = PROPS[permission];
+      const props: DescribedPermissionProps | undefined = PROPS[permission];
 
       expect(props).toBeDefined();
       expect(Object.values(Permission)).toContain(permission);
@@ -349,11 +351,11 @@ describe("each level's permission", () => {
       },
     );
     const everyOtherTitle: Set<string> = new Set<string>(
-      PermissionHelper.getAllPermissionProps()
-        .filter((props: PermissionProps): boolean => {
+      PermissionDescriptions.getAllPermissionProps()
+        .filter((props: DescribedPermissionProps): boolean => {
           return !isProductLevelPermission(props.permission);
         })
-        .map((props: PermissionProps): string => {
+        .map((props: DescribedPermissionProps): string => {
           return props.title.toLowerCase();
         }),
     );

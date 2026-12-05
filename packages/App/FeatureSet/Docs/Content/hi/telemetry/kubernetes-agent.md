@@ -29,7 +29,7 @@ flowchart TB
 | वर्कलोड | प्रकार | यह क्या करता है | कब चलता है |
 | --- | --- | --- | --- |
 | क्लस्टर कलेक्टर | Deployment | Kubernetes API से क्लस्टर मेट्रिक्स, Kubernetes इवेंट और पॉड, नोड और वर्कलोड के स्पेसिफ़िकेशन। | हमेशा |
-| नोड कलेक्टर | DaemonSet | `/var/log/pods` से पॉड लॉग, kubelet और cAdvisor मेट्रिक्स, और नोड के OS मेट्रिक्स। | EKS Fargate को छोड़कर हर जगह |
+| नोड कलेक्टर | DaemonSet | `/var/log/pods` से पॉड लॉग, kubelet मेट्रिक्स, और चालू करने पर cAdvisor मेट्रिक्स और नोड के OS मेट्रिक्स। | EKS Fargate को छोड़कर हर जगह |
 | eBPF इंस्ट्रुमेंटेशन (OBI) | DaemonSet | हर पॉड से HTTP, gRPC, SQL और Redis ट्रेस और अनुरोध मेट्रिक्स, और सेवा मैप। | डिफ़ॉल्ट रूप से, GKE Autopilot और EKS Fargate को छोड़कर |
 | Kubernetes AI एजेंट | Deployment | किसी घटना या अलर्ट की जाँच करते समय OneUptime AI के लिए केवल-पढ़ने वाला `kubectl`। | डिफ़ॉल्ट रूप से |
 | लॉग टेलर | Deployment | Kubernetes API के ज़रिए पॉड लॉग, जहाँ नोड कलेक्टर उन्हें नहीं पढ़ सकता। | `gke-autopilot`, `eks-fargate` और `openshift-restricted` प्रीसेट के साथ |
@@ -107,7 +107,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 :::
 
-**AI जाँच डिफ़ॉल्ट रूप से चालू है।** `aiAgent.enabled=true` कलेक्टर के बगल में [Kubernetes AI एजेंट](#kubernetes-ai-एजेंट) चलाता है: जब इस क्लस्टर पर कोई घटना या अलर्ट उठता है, तो OneUptime AI केवल-पढ़ने वाले `kubectl` (`get`, `describe`, `logs`, `events`, `top`) से उसकी जाँच करता है और कुछ नहीं बदलता। जब तक आप अनुमति न दें, सुधार बंद रहते हैं। इसके बिना इंस्टॉल करने के लिए इसके बजाय `--set aiAgent.enabled=false` का उपयोग करें।
+**हर कमांड AI जाँच चालू करती है।** `aiAgent.enabled=true` कलेक्टर के बगल में [Kubernetes AI एजेंट](#kubernetes-ai-एजेंट) चलाता है: जब इस क्लस्टर पर कोई घटना या अलर्ट उठता है, तो OneUptime AI केवल-पढ़ने वाले `kubectl` (`get`, `describe`, `logs`, `events`, `top`) से उसकी जाँच करता है और कुछ नहीं बदलता। जब तक आप अनुमति न दें, सुधार बंद रहते हैं। जब तक `aiAgent.enabled` सेट न हो, चार्ट AI एजेंट को बंद रखता है: इसके बिना इंस्टॉल करने के लिए इसके बजाय `--set aiAgent.enabled=false` का उपयोग करें।
 
 ### जाँचें कि पॉड चल रहे हैं
 
@@ -129,7 +129,7 @@ kubernetes-agent-ebpf-xxxxx                   1/1     Running   0          1m
 kubernetes-agent-logs-xxxxx                   1/1     Running   0          1m
 ```
 @tab GKE Autopilot
-नोड कलेक्टर अब भी चलता है और `hostPath` के बिना kubelet और cAdvisor मेट्रिक्स पढ़ता है, और एक लॉग टेलर Deployment Kubernetes API के ज़रिए पॉड लॉग पढ़ता है:
+नोड कलेक्टर अब भी चलता है और `hostPath` के बिना kubelet मेट्रिक्स पढ़ता है, और एक लॉग टेलर Deployment Kubernetes API के ज़रिए पॉड लॉग पढ़ता है:
 
 ```text
 NAME                                          READY   STATUS    RESTARTS   AGE
@@ -217,11 +217,11 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 
 | `preset` | किसके लिए | पॉड लॉग | नोड मेट्रिक्स |
 | --- | --- | --- | --- |
-| `standard` (डिफ़ॉल्ट) | स्व-प्रबंधित क्लस्टर, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | नोड कलेक्टर `hostPath` के ज़रिए `/var/log/pods` पढ़ता है (सबसे कम ओवरहेड) | Kubelet, cAdvisor और नोड के OS मेट्रिक्स |
-| `gke-autopilot` | **GKE Autopilot** | लॉग टेलर उन्हें Kubernetes API के ज़रिए पढ़ता है (कोई `hostPath` नहीं, होस्ट तक कोई पहुँच नहीं) | Kubelet और cAdvisor, `hostPath` के बिना |
+| `standard` (डिफ़ॉल्ट) | स्व-प्रबंधित क्लस्टर, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | नोड कलेक्टर `hostPath` के ज़रिए `/var/log/pods` पढ़ता है (सबसे कम ओवरहेड) | Kubelet मेट्रिक्स, और चालू करने पर cAdvisor और नोड के OS मेट्रिक्स |
+| `gke-autopilot` | **GKE Autopilot** | लॉग टेलर उन्हें Kubernetes API के ज़रिए पढ़ता है (कोई `hostPath` नहीं, होस्ट तक कोई पहुँच नहीं) | Kubelet मेट्रिक्स, और चालू करने पर cAdvisor, `hostPath` के बिना |
 | `eks-fargate` | **EKS Fargate** | लॉग टेलर उन्हें Kubernetes API के ज़रिए पढ़ता है (कोई `hostPath` नहीं, होस्ट तक कोई पहुँच नहीं) | कोई नहीं: Fargate कोई DaemonSet नहीं चलाता |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | नोड कलेक्टर `hostPath` के ज़रिए `/var/log/pods` पढ़ता है, उस सिक्योरिटी कॉन्टेक्स्ट कंस्ट्रेंट के तहत जिसे चार्ट उसके लिए बनाता है | Kubelet, cAdvisor और नोड के OS मेट्रिक्स |
-| `openshift-restricted` | **OpenShift**, जहाँ कोई एडमिन SCC नहीं जोड़ना चाहता | लॉग टेलर उन्हें Kubernetes API के ज़रिए पढ़ता है (कोई `hostPath` नहीं, होस्ट तक कोई पहुँच नहीं) | Kubelet और cAdvisor, `hostPath` के बिना |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | नोड कलेक्टर `hostPath` के ज़रिए `/var/log/pods` पढ़ता है, उस सिक्योरिटी कॉन्टेक्स्ट कंस्ट्रेंट के तहत जिसे चार्ट उसके लिए बनाता है | Kubelet मेट्रिक्स, और चालू करने पर cAdvisor और नोड के OS मेट्रिक्स |
+| `openshift-restricted` | **OpenShift**, जहाँ कोई एडमिन SCC नहीं जोड़ना चाहता | लॉग टेलर उन्हें Kubernetes API के ज़रिए पढ़ता है (कोई `hostPath` नहीं, होस्ट तक कोई पहुँच नहीं) | Kubelet मेट्रिक्स, और चालू करने पर cAdvisor, `hostPath` के बिना |
 
 अगर आप निश्चित नहीं हैं, तो `standard` से शुरू करें। अगर इंस्टॉल ऐसी Pod Security त्रुटि के साथ विफल हो जिसमें `hostPath` का नाम हो, तो `preset=gke-autopilot` (या Fargate पर `eks-fargate`) के साथ फिर से इंस्टॉल करें। GKE Autopilot और EKS Fargate विशेषाधिकार वाले पॉड भी अस्वीकार करते हैं, जिनकी eBPF और प्रोफ़ाइलर को ज़रूरत है, इसलिए वे दोनों प्रीसेट दोनों को छोड़ देते हैं। OpenShift पर `openshift` का उपयोग करें, या अगर कोई एडमिन SCC नहीं जोड़ना चाहता तो `openshift-restricted` का: [OpenShift](#openshift) देखें।
 
@@ -240,7 +240,7 @@ SCC बनाने के लिए cluster-admin अधिकार चाह�
 **अगर कोई एडमिन SCC नहीं जोड़ना चाहता,** तो इसके बजाय `--set preset=openshift-restricted` के साथ इंस्टॉल करें। तब चार्ट कोई SCC नहीं बनाता और हर पॉड `gke-autopilot` की तरह `restricted-v2` के तहत चलता है। क्लस्टर फिर भी OpenShift के रूप में दिखता है। बदले में ये चीज़ें नहीं मिलतीं:
 
 - नोड से पॉड लॉग: लॉग टेलर उन्हें Kubernetes API के ज़रिए पढ़ता है, हर कंटेनर के लिए एक लंबे समय तक चलने वाले कनेक्शन के साथ।
-- नोड के OS मेट्रिक्स। नोड, पॉड और कंटेनर मेट्रिक्स बने रहते हैं: नोड कलेक्टर kubelet और cAdvisor को नेटवर्क पर पढ़ता है।
+- नोड के OS मेट्रिक्स। नोड, पॉड और कंटेनर मेट्रिक्स बने रहते हैं: नोड कलेक्टर kubelet को नेटवर्क पर पढ़ता है।
 - eBPF ट्रेस और प्रोफ़ाइलर, चाहे `ebpf.enabled` और `profiling.enabled` कुछ भी कहें। अपनी सेवाओं को ट्रेस करने के लिए उनसे OpenTelemetry SDK के साथ ट्रेस भेजें।
 - ऑडिट लॉग, जो नोड से पढ़े जाते हैं।
 
@@ -269,13 +269,13 @@ SCC बनाने के लिए cluster-admin अधिकार चाह�
 | Kubernetes इवेंट | हर नेमस्पेस और हर तरह के ऑब्जेक्ट का हर इवेंट, Warning और Normal दोनों: देखें [Kubernetes इवेंट](#kubernetes-इवेंट) |
 | पॉड लॉग | हर कंटेनर का stdout और stderr (मानक क्लस्टर पर `hostPath` के ज़रिए, Autopilot और Fargate पर Kubernetes API के ज़रिए) |
 | OpenShift ऑब्जेक्ट (OpenShift प्रीसेट) | ClusterOperators, ClusterVersion, Routes, DeploymentConfigs और Services: देखें [OpenShift](#openshift) |
-| RBAC, सेवा खाते और NetworkPolicies | Roles, ClusterRoles और उनकी बाइंडिंग, ServiceAccounts और NetworkPolicies, केवल-पढ़ने वाली पहुँच से, हर `resourceSpecs.interval` पर, क्लस्टर की हार्डनिंग स्कोर करने के लिए: देखें [क्लस्टर हार्डनिंग](#क्लस्टर-हार्डनिंग)। कोई Secret कभी नहीं पढ़ा जाता |
-| एप्लिकेशन ट्रेस (eBPF, डिफ़ॉल्ट रूप से चालू) | हर पॉड से HTTP, gRPC, SQL और Redis स्पैन, बिना SDK या कोड बदलाव के |
+| RBAC, सेवा खाते और NetworkPolicies | Roles, ClusterRoles और उनकी बाइंडिंग, ServiceAccounts और NetworkPolicies, केवल-पढ़ने वाली पहुँच से, हर बदलाव होते ही और सभी को फिर से हर `resourceSpecs.watchResyncInterval` पर, क्लस्टर की हार्डनिंग स्कोर करने के लिए: देखें [क्लस्टर हार्डनिंग](#क्लस्टर-हार्डनिंग)। कोई Secret कभी नहीं पढ़ा जाता |
+| एप्लिकेशन ट्रेस (eBPF, डिफ़ॉल्ट रूप से बंद) | हर पॉड से HTTP, gRPC, SQL और Redis स्पैन, बिना SDK या कोड बदलाव के |
 | HTTP RED मेट्रिक्स (eBPF) | `http.server.request.duration`, और हर सेवा के अनुरोध और प्रतिक्रिया बॉडी के आकार |
 | सेवा ग्राफ़ (eBPF) | कॉल करने वाले से कॉल पाने वाले तक अनुरोध दर, लेटेंसी और त्रुटि वाले किनारे, जो सेवा मैप बनाते हैं |
 | नेटवर्क फ़्लो मेट्रिक्स (eBPF) | पॉड से पॉड तक TCP और UDP बाइट और पैकेट काउंटर, Kubernetes मेटाडेटा के साथ |
 | TCP आँकड़े (eBPF) | नोड स्तर पर राउंड-ट्रिप समय, विफल कनेक्शन और रीट्रांसमिट काउंटर |
-| वर्कलोड लागत (डिफ़ॉल्ट रूप से चालू, GKE Autopilot और EKS Fargate को छोड़कर) | हर नेमस्पेस, वर्कलोड और पॉड का खर्च, निष्क्रिय क्षमता और दक्षता के साथ, अलर्ट करने लायक मेट्रिक्स के रूप में भी, और नोड और वॉल्यूम की प्रति घंटा लागत: [Kubernetes लागत ऑब्ज़र्वेबिलिटी](/docs/telemetry/kubernetes-cost) देखें |
+| वर्कलोड लागत (डिफ़ॉल्ट रूप से बंद) | हर नेमस्पेस, वर्कलोड और पॉड का खर्च, निष्क्रिय क्षमता और दक्षता के साथ, अलर्ट करने लायक मेट्रिक्स के रूप में भी, और नोड और वॉल्यूम की प्रति घंटा लागत: [Kubernetes लागत ऑब्ज़र्वेबिलिटी](/docs/telemetry/kubernetes-cost) देखें |
 
 ## Kubernetes इवेंट
 
@@ -379,7 +379,7 @@ kube-bench क्लस्टर के प्लेटफ़ॉर्म का
 
 ### एजेंट इसके लिए क्या पढ़ता है
 
-`resourceSpecs.compliance` (डिफ़ॉल्ट रूप से चालू) हर `resourceSpecs.interval` पर Roles, ClusterRoles और उनकी बाइंडिंग, ServiceAccounts और NetworkPolicies पढ़ता है, उन पर केवल `get`, `list` और `watch` के साथ, इससे ज़्यादा कुछ नहीं। कोई Secret कभी नहीं पढ़ा जाता: ServiceAccount अपने टोकन वाले Secrets का सिर्फ़ नाम बताता है, और OneUptime वे नाम भी हटा देता है। इसके बंद होने पर (`--set resourceSpecs.compliance=false`), बेंचमार्क के RBAC, सेवा खाते और NetworkPolicy नियंत्रणों का *मूल्यांकन नहीं होता*, और पॉड सुरक्षा मानक फिर भी पॉड के आधार पर स्कोर किए जाते हैं।
+`resourceSpecs.compliance` (डिफ़ॉल्ट रूप से चालू) Roles, ClusterRoles और उनकी बाइंडिंग, ServiceAccounts और NetworkPolicies पढ़ता है, उन पर केवल `get`, `list` और `watch` के साथ, इससे ज़्यादा कुछ नहीं। एजेंट उन पर नज़र रखता है, इसलिए हर बदलाव होते ही OneUptime तक पहुँचता है, और वह हर `resourceSpecs.watchResyncInterval` पर उन सभी को फिर से पढ़ता है; `resourceSpecs.watch=false` होने पर वह उन्हें इसके बजाय हर `resourceSpecs.interval` पर पढ़ता है। कोई Secret कभी नहीं पढ़ा जाता: ServiceAccount अपने टोकन वाले Secrets का सिर्फ़ नाम बताता है, और OneUptime वे नाम भी हटा देता है। इसके बंद होने पर (`--set resourceSpecs.compliance=false`), बेंचमार्क के RBAC, सेवा खाते और NetworkPolicy नियंत्रणों का *मूल्यांकन नहीं होता*, और पॉड सुरक्षा मानक फिर भी पॉड के आधार पर स्कोर किए जाते हैं।
 
 ### एजेंट की अपनी अनुमतियाँ
 
@@ -633,7 +633,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --set logs.enabled=false
 ```
 
-आपके मेट्रिक्स पर असर नहीं पड़ता: नोड कलेक्टर kubelet, cAdvisor और होस्ट मेट्रिक्स के लिए चलता रहता है, और सिर्फ़ पॉड लॉग पढ़ना बंद करता है। लॉग-आधारित अलर्ट बंद हो जाते हैं, और कुछ नहीं।
+आपके मेट्रिक्स पर असर नहीं पड़ता: नोड कलेक्टर उनके लिए चलता रहता है, और सिर्फ़ पॉड लॉग पढ़ना बंद करता है। लॉग-आधारित अलर्ट बंद हो जाते हैं, और कुछ नहीं।
 
 ### कोई खास लॉग संग्रह मोड लागू करें
 
@@ -643,7 +643,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 - `logs.mode=api`: Kubernetes API लॉग टेलर Deployment (किसी भी क्लस्टर पर काम करता है)।
 - `logs.mode=disabled`: कोई पॉड लॉग नहीं।
 
-मोड सिर्फ़ यह तय करता है कि पॉड लॉग कहाँ से आएँ: नोड मेट्रिक्स दोनों ही तरह इकट्ठा होते हैं, इसलिए `api` और `disabled` आपके kubelet, cAdvisor और होस्ट मेट्रिक्स रखते हैं। अपवाद प्लेटफ़ॉर्म है: EKS Fargate DaemonSet शेड्यूल ही नहीं कर सकता, इसलिए उसमें कोई नोड कलेक्टर नहीं होता और कोई नोड, पॉड या कंटेनर मेट्रिक्स नहीं। GKE Autopilot नोड कलेक्टर चलाता है पर `hostPath` रोकता है, इसलिए वह kubelet और cAdvisor मेट्रिक्स इकट्ठा करता है, पर वे `hostmetrics` मेट्रिक्स (डिस्क I/O, inode, NIC त्रुटियाँ) नहीं जो होस्ट के `/proc` और `/sys` पढ़ते हैं।
+मोड सिर्फ़ यह तय करता है कि पॉड लॉग कहाँ से आएँ: नोड मेट्रिक्स दोनों ही तरह इकट्ठा होते हैं, इसलिए `api` और `disabled` आपके kubelet, cAdvisor और होस्ट मेट्रिक्स रखते हैं। अपवाद प्लेटफ़ॉर्म है: EKS Fargate DaemonSet शेड्यूल ही नहीं कर सकता, इसलिए उसमें कोई नोड कलेक्टर नहीं होता और कोई नोड, पॉड या कंटेनर मेट्रिक्स नहीं। GKE Autopilot नोड कलेक्टर चलाता है पर `hostPath` रोकता है, इसलिए वह kubelet मेट्रिक्स इकट्ठा करता है, पर वे `hostmetrics` मेट्रिक्स (डिस्क I/O, inode, NIC त्रुटियाँ) नहीं जो होस्ट के `/proc` और `/sys` पढ़ते हैं।
 
 Windows नोड पूल वाले क्लस्टर पर `daemonset` मोड सिर्फ़ Linux नोड को कवर करता है, क्योंकि हर एजेंट इमेज सिर्फ़ Linux के लिए है। सिर्फ़ Windows नोड के पॉड के लिए API लॉग टेलर को इसके बगल में चलाने के लिए `--set logs.windowsPods.enabled=true` जोड़ें: Linux पॉड नोड-लोकल फ़ाइल टेलिंग रखते हैं, और दोनों कभी एक ही लाइन दो बार नहीं भेजते। इसके लिए कम से कम चार्ट जितनी नई `kubernetes-log-tailer` इमेज चाहिए: पुरानी इमेज यह प्रतिबंध अनदेखा करती है और Linux लॉग दो बार भेजती है।
 
@@ -732,7 +732,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --set serviceMesh.provider=istio
 ```
 
-Istio के लिए यह हर `istio-proxy` साइडकार (पोर्ट `15090`) के Envoy आँकड़े पढ़ता है; Linkerd के लिए, हर `linkerd-proxy` का एडमिन पोर्ट। किसी भी मेश का कंट्रोल प्लेन स्क्रैप नहीं होता: istiod (**Pilot** कार्ड) और Linkerd के identity, destination और proxy-injector घटक (**कंट्रोल प्लेन** कार्ड) अपने मेट्रिक्स अपने एडमिन पोर्ट पर परोसते हैं, इसलिए वे कार्ड अपने चार्ट की जगह यही बताते हैं।
+Istio के लिए यह हर `istio-proxy` साइडकार (पोर्ट `15090`) के Envoy आँकड़े पढ़ता है; Linkerd के लिए, हर `linkerd-proxy` का एडमिन पोर्ट। किसी भी मेश का कंट्रोल प्लेन स्क्रैप नहीं होता: istiod (**Pilot** कार्ड) और Linkerd के identity, destination और proxy-injector घटक (**कंट्रोल प्लेन** कार्ड) अपने मेट्रिक्स अपने एडमिन पोर्ट पर परोसते हैं, इसलिए वे कार्ड अपने चार्ट की जगह यही बताते हैं। हर साइडकार से यह केवल वे मेट्रिक्स रखता है जिनके चार्ट वह पेज दिखाता है, और पर्सेंटाइल के लिए अनुरोध विलंब के बकेट, हर 30 सेकंड में: एक साइडकार सैकड़ों सीरीज़ देता है, और मेश के हर पॉड में एक होता है। और रखने के लिए, उनके नाम `serviceMesh.istio.metricsAllowlist` या `serviceMesh.linkerd.metricsAllowlist` में जोड़ें, या सभी रखने के लिए सूची को `[]` पर सेट करें।
 
 ### वे मेट्रिक्स जिन्हें एजेंट इकट्ठा नहीं करता
 
@@ -740,7 +740,7 @@ Istio के लिए यह हर `istio-proxy` साइडकार (पो
 
 ### लागत ऑब्ज़र्वेबिलिटी चालू करें
 
-लागत ऑब्ज़र्वेबिलिटी डिफ़ॉल्ट रूप से चालू है: क्लस्टर का अवलोकन और उसका **लागत** पेज दिखाते हैं कि हर नेमस्पेस, वर्कलोड और पॉड की लागत कितनी है, निष्क्रिय क्षमता और हर request का कितना हिस्सा उपयोग होता है, इसके साथ, और लागत मेट्रिक्स को चार्ट किया जा सकता है और उन पर अलर्ट किया जा सकता है। यह `gke-autopilot` और `eks-fargate` प्रीसेट पर डिफ़ॉल्ट रूप से बंद है, जो हर पॉड का बिल उसके request के हिसाब से बनाते हैं, और उस एजेंट पर भी जो इसके डिफ़ॉल्ट रूप से चालू होने से पहले इंस्टॉल हुआ था। वहाँ इसे चालू करें:
+लागत ऑब्ज़र्वेबिलिटी डिफ़ॉल्ट रूप से बंद है। इसके चालू होने पर, क्लस्टर का अवलोकन और उसका **लागत** पेज दिखाते हैं कि हर नेमस्पेस, वर्कलोड और पॉड की लागत कितनी है, निष्क्रिय क्षमता और हर request का कितना हिस्सा उपयोग होता है, इसके साथ, और लागत मेट्रिक्स को चार्ट किया जा सकता है और उन पर अलर्ट किया जा सकता है। `cost.enabled=auto` और `profile=full` भी इसे चालू करते हैं, सिवाय `gke-autopilot` और `eks-fargate` प्रीसेट के, जो हर पॉड का बिल उसके request के हिसाब से बनाते हैं। इसे एक अपग्रेड से चालू करें:
 
 ```bash
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
@@ -782,9 +782,9 @@ clusterName: prod
 
 लेबल केस-असंवेदी रूप से मिलाए जाते हैं, इसलिए हाथ से बनाया गया मौजूदा `Production` लेबल दोबारा उपयोग होता है, उसकी नकल नहीं बनती, और OneUptime में जोड़े गए लेबल एजेंट कभी नहीं हटाता।
 
-## eBPF के ज़रिए एप्लिकेशन ट्रेस और HTTP मेट्रिक्स (डिफ़ॉल्ट रूप से चालू)
+## eBPF के ज़रिए एप्लिकेशन ट्रेस और HTTP मेट्रिक्स (डिफ़ॉल्ट रूप से बंद)
 
-चार्ट हर नोड पर [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) के साथ एक DaemonSet चलाता है। यह कर्नेल में eBPF प्रोग्राम लोड करता है और हर समर्थित रनटाइम (Go, .NET, Java, Node.js, Python, Ruby, Rust) का HTTP और HTTPS, gRPC, SQL और Redis ट्रैफ़िक पकड़ता है, बिना SDK और बिना साइडकार के। फिर ट्रेस और अनुरोध मेट्रिक्स क्लस्टर के भीतर के कलेक्टर से होते हुए OneUptime तक जाते हैं।
+`ebpf.enabled=true` (या `profile=full`) के साथ, चार्ट हर नोड पर [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) के साथ एक DaemonSet चलाता है। यह कर्नेल में eBPF प्रोग्राम लोड करता है और हर समर्थित रनटाइम (Go, .NET, Java, Node.js, Python, Ruby, Rust) का HTTP और HTTPS, gRPC, SQL और Redis ट्रैफ़िक पकड़ता है, बिना SDK और बिना साइडकार के। फिर ट्रेस और अनुरोध मेट्रिक्स क्लस्टर के भीतर के कलेक्टर से होते हुए OneUptime तक जाते हैं।
 
 इसके लिए BTF के साथ Linux कर्नेल 5.8 या उसके बाद का संस्करण चाहिए (Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL और Stream 9+ पर डिफ़ॉल्ट), और इसका DaemonSet विशेषाधिकार के साथ चलता है, क्योंकि eBPF प्रोग्राम लोड करने के लिए यही चाहिए।
 
@@ -813,22 +813,19 @@ eBPF नेटवर्क कॉल देखता है, आपका को
 
 अगर कोई ऐप पहले से OpenTelemetry SDK से ट्रेस एक्सपोर्ट करता है, तो OBI यह देखकर उसके लिए eBPF ट्रेस भेजना बंद कर देता है, ताकि वह दो बार ट्रेस न हो (`ebpf.excludeOtelInstrumentedServices=true`, OBI का डिफ़ॉल्ट)। अगर वह SDK किसी दूसरे प्रोजेक्ट को रिपोर्ट करता है और आपको इस प्रोजेक्ट में भी ऐप के eBPF ट्रेस चाहिए, तो इसे `false` पर सेट करें।
 
-### eBPF ऑटो-इंस्ट्रुमेंटेशन बंद करें
+### eBPF ऑटो-इंस्ट्रुमेंटेशन चालू करें
 
-eBPF तब बंद करें जब:
+eBPF डिफ़ॉल्ट रूप से बंद है। इसे नीचे दिए अपग्रेड से चालू करें, सिवाय तब जब:
 
 - आप **GKE Autopilot** या **EKS Fargate** पर इंस्टॉल करते हैं: वे प्लेटफ़ॉर्म विशेषाधिकार वाले पॉड अस्वीकार करते हैं, इसलिए `preset=gke-autopilot` और `preset=eks-fargate` पहले ही आपके लिए eBPF छोड़ देते हैं, और उसके साथ प्रोफ़ाइलर भी। `preset=openshift-restricted` OpenShift पर यही करता है।
 - नोड BTF बैकपोर्ट के बिना 5.8 से पुराना कर्नेल चलाते हैं।
 - आप पहले से हर ऐप में OpenTelemetry SDK से ट्रेस भेजते हैं और eBPF मेट्रिक्स भी नहीं चाहते। (सिर्फ़ ट्रेस के लिए ज़रूरत नहीं: जिस ऐप को OBI अपने ट्रेस खुद एक्सपोर्ट करते देखता है, उसके लिए वह eBPF ट्रेस भेजना बंद कर देता है, जैसा ऊपर बताया।)
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
-  --create-namespace \
-  --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
-  --set clusterName="my-cluster" \
-  --set ebpf.enabled=false
+  --reset-then-reuse-values \
+  --set ebpf.enabled=true
 ```
 
 ### अलग-अलग सिग्नल परिवार चालू या बंद करें
@@ -852,7 +849,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 
 जब इस क्लस्टर पर कोई घटना या अलर्ट उठता है, तो OneUptime AI उसकी जाँच करता है। चार्ट का **Kubernetes AI एजेंट** उसे एक टर्मिनल देता है: यह केवल-पढ़ने वाला `kubectl` वैसे ही चलाता है जैसे कोई ऑन-कॉल इंजीनियर चलाता (विफल पॉड का वर्णन करता है, उसके इवेंट पढ़ता है, क्रैश हो रहे कंटेनर के लॉग देखता है, नोड की क्षमता जाँचता है) और घटना पेज पर हर कमांड का हवाला देता है।
 
-एजेंट **डिफ़ॉल्ट रूप से चालू** और **केवल-पढ़ने वाला** है: एक छोटा Deployment (`kubernetes-agent-ai-agent`, पॉड लेबल `component=ai-agent`, इमेज `oneuptime/kubernetes-ai-agent`) जिसका ServiceAccount सिर्फ़ पढ़ सकता है। यह खुद को उसी `oneuptime.ingestionKey` (या पुराना `oneuptime.apiKey`) और `clusterName` से रजिस्टर करता है जिनका कलेक्टर उपयोग करता है, इसलिए डैशबोर्ड में कुछ सेट नहीं करना पड़ता: क्लस्टर का **AI एजेंट** पेज (Kubernetes → क्लस्टर → एआई → एजेंट) एक मिनट में उसे कनेक्टेड दिखाता है, और उस स्थिति के बगल के **⋯** मेनू में **कनेक्शन का परीक्षण करें** उसके ज़रिए `kubectl version` और `kubectl auth can-i --list` चलाता है। AI ने इसके साथ जो कुछ किया वह क्लस्टर के **AI लॉग** पेज (एआई → लॉग) पर है, और क्लस्टर के बारे में जानने लायक बातें — बार-बार लौटने वाली समस्याएँ और उनका कारण, उनमें से ज़्यादातर के पीछे का नोड या वर्कलोड, AI ने क्या ठीक किया — **एआई इनसाइट्स** पेज (एआई → Insights) पर हैं। एजेंट एक पिन किया गया kubectl (v1.36.7) साथ लाता है। यह Runner नहीं है और कभी Runbooks → Runners के अंतर्गत नहीं दिखता: OneUptime इसे कभी क्रेडेंशियल नहीं देता, इस पर कभी रनबुक नहीं चलाता, और यह किसी AI नियम के कमांड Runner के रूप में कभी स्वीकार नहीं होता।
+एजेंट **डिफ़ॉल्ट रूप से बंद** और **केवल-पढ़ने वाला** है: ऊपर का हर इंस्टॉल कमांड इसे चालू करता है (`--set aiAgent.enabled=true`), और `profile=full` भी। यह एक छोटा Deployment (`kubernetes-agent-ai-agent`, पॉड लेबल `component=ai-agent`, इमेज `oneuptime/kubernetes-ai-agent`) जिसका ServiceAccount सिर्फ़ पढ़ सकता है। यह खुद को उसी `oneuptime.ingestionKey` (या पुराना `oneuptime.apiKey`) और `clusterName` से रजिस्टर करता है जिनका कलेक्टर उपयोग करता है, इसलिए डैशबोर्ड में कुछ सेट नहीं करना पड़ता: क्लस्टर का **AI एजेंट** पेज (Kubernetes → क्लस्टर → एआई → एजेंट) एक मिनट में उसे कनेक्टेड दिखाता है, और उस स्थिति के बगल के **⋯** मेनू में **कनेक्शन का परीक्षण करें** उसके ज़रिए `kubectl version` और `kubectl auth can-i --list` चलाता है। AI ने इसके साथ जो कुछ किया वह क्लस्टर के **AI लॉग** पेज (एआई → लॉग) पर है, और क्लस्टर के बारे में जानने लायक बातें — बार-बार लौटने वाली समस्याएँ और उनका कारण, उनमें से ज़्यादातर के पीछे का नोड या वर्कलोड, AI ने क्या ठीक किया — **एआई इनसाइट्स** पेज (एआई → Insights) पर हैं। एजेंट एक पिन किया गया kubectl (v1.36.7) साथ लाता है। यह Runner नहीं है और कभी Runbooks → Runners के अंतर्गत नहीं दिखता: OneUptime इसे कभी क्रेडेंशियल नहीं देता, इस पर कभी रनबुक नहीं चलाता, और यह किसी AI नियम के कमांड Runner के रूप में कभी स्वीकार नहीं होता।
 
 AI एजेंट आने से पहले इंस्टॉल किए गए एजेंट पर, पहले अपना चार्ट इंडेक्स रीफ़्रेश करें, फिर अपग्रेड करें (सेल्फ़-होस्टेड OneUptime पर पहले OneUptime अपग्रेड करें — [एजेंट अपग्रेड करना](#एजेंट-अपग्रेड-करना) देखें):
 
@@ -970,13 +967,15 @@ helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.ya
 
 अगर अपग्रेड `namespaces "<name>" not found` के साथ विफल हो, तो `aiAgent.remediation.namespaces` (या पुराना `aiAccess.remediation.namespaces`) ऐसा नेमस्पेस सूचीबद्ध करता है जो मौजूद नहीं है (या अब नहीं है): चार्ट हर सूचीबद्ध नेमस्पेस में एक RoleBinding रखता है और कभी नेमस्पेस नहीं बनाता। नेमस्पेस बनाएँ, या उस नेमस्पेस के बिना वाली सूची के साथ अपग्रेड करें (`--set "aiAgent.remediation.namespaces={web}"`), या पूरे क्लस्टर वाली बाइंडिंग पर लौटने के लिए `--set-json 'aiAgent.remediation.namespaces=[]'` के साथ। `--set aiAgent.remediation.namespaces=null` `--reuse-values` के अंतर्गत सहेजी गई सूची रीसेट नहीं करता, इसलिए वही त्रुटि देता है।
 
+> **Kubernetes AI एजेंट, eBPF ऑटो-इंस्ट्रुमेंटेशन और लागत निगरानी अब तभी चलते हैं जब आप उन्हें चालू करें।** पुराने चार्ट तीनों को डिफ़ॉल्ट रूप से चलाते थे (`aiAgent.enabled` और `ebpf.enabled` `true` थे, और `cost.enabled` `auto` था), और ऊपर का अपग्रेड हर उस मान के लिए नए चार्ट के डिफ़ॉल्ट लेता है जिसे आपने सेट नहीं किया, इसलिए यह उनमें से हर उस को बंद कर देता है जिसे आपके एजेंट ने उसके पुराने डिफ़ॉल्ट पर छोड़ा था। जो क्लस्टर AI एजेंट के लिए पुराने डिफ़ॉल्ट पर निर्भर था, उसे `aiAgent.enabled: true` सेट करना होगा, वरना OneUptime AI क्लस्टर पर अपना `kubectl` खो देता है; eBPF ट्रेस के लिए `ebpf.enabled: true` और लागत निगरानी के लिए `cost.enabled: auto` के साथ भी ऐसा ही करें। उन्हें अपग्रेड में जोड़ें (`--set aiAgent.enabled=true`), या `profile=full` सेट करें, जो तीनों को चालू करता है।
+
 > **CIS Benchmark के RBAC नियंत्रणों के लिए अपग्रेड किया गया एजेंट चाहिए।** जिस एजेंट में अभी `resourceSpecs.compliance` नहीं है, वह कोई RBAC, सेवा खाते या NetworkPolicies नहीं भेजता, इसलिए क्लस्टर का **अनुपालन** पेज बताता है कि बेंचमार्क के RBAC, सेवा खाते और NetworkPolicy नियंत्रणों का *मूल्यांकन नहीं होता*, और इसे कैसे ठीक करें। एजेंट को `resourceSpecs.compliance` चालू रखकर अपग्रेड करें, जैसा वह डिफ़ॉल्ट रूप से रहता है: इसके लिए कलेक्टर 0.125.0 या उसके बाद का संस्करण चाहिए। अपग्रेड उन जगहों पर `nodes/proxy` देना भी बंद कर देता है जहाँ किसी नोड को उसकी ज़रूरत नहीं: देखें [एजेंट की अपनी अनुमतियाँ](#एजेंट-की-अपनी-अनुमतियाँ)।
 
 > **eBPF स्पैन मेट्रिक्स के नाम बदल गए हैं।** `ebpf.features.spanMetrics` अब `traces_spanmetrics_calls_total` और `traces_spanmetrics_latency` के बजाय `traces.span.metrics.calls` और `traces.span.metrics.duration` (सेकंड) भेजता है: वही सीरीज़, उन नामों से जिन्हें OBI रखता है (उसने पुराने नाम अप्रचलित कर दिए)। किसी पुराने नाम पर बना डैशबोर्ड, चार्ट या मेट्रिक मॉनिटर अपग्रेड के बाद कोई नया डेटा नहीं पाता, बिना किसी त्रुटि के — उसे नए नाम पर ले जाएँ, और पुराने नाम वाली हर `filters.metrics` प्रविष्टि अपडेट करें।
 
 ### Kubernetes AI एजेंट पर अपग्रेड करना
 
-चार्ट अब डिफ़ॉल्ट रूप से [Kubernetes AI एजेंट](#kubernetes-ai-एजेंट) चलाता है। यह क्लस्टर के भीतर के उस Runner (`component=ai-runner`) की जगह लेता है जिसे पुराने संस्करणों में `aiAccess.enabled=true` इंस्टॉल करता था। अपग्रेड करने से पहले:
+चार्ट [Kubernetes AI एजेंट](#kubernetes-ai-एजेंट) तब चलाता है जब `aiAgent.enabled` true हो, या `profile=full` के साथ: अपग्रेड में `--set aiAgent.enabled=true` जोड़ें। यह क्लस्टर के भीतर के उस Runner (`component=ai-runner`) की जगह लेता है जिसे पुराने संस्करणों में `aiAccess.enabled=true` इंस्टॉल करता था। अपग्रेड करने से पहले:
 
 - **सेल्फ़-होस्टेड OneUptime: पहले OneUptime सर्वर अपग्रेड करें।** AI एजेंट को एक ऐसा API चाहिए जो पुराने सर्वर में नहीं है। ऐसे सर्वर के सामने यह "This OneUptime server does not have the Kubernetes AI agent API" लॉग करता है और हर 5 मिनट में फिर से कोशिश करता है — और अपग्रेड पहले ही क्लस्टर के भीतर का पुराना Runner हटा चुका होता है, इसलिए सर्वर अपग्रेड होने तक OneUptime AI के पास कोई kubectl पहुँच नहीं होती। अगर आप अभी सर्वर अपग्रेड नहीं कर सकते, तो उससे मेल खाने वाला चार्ट संस्करण इंस्टॉल करें (`--version <your OneUptime version>`)।
 - **अपग्रेड एक ऐसा पॉड जोड़ता है जो `docker.io/oneuptime/kubernetes-ai-agent` पुल करता है।** अगर आपके नोड किसी मिरर या इमेज अलाउलिस्ट से पुल करते हैं, और आप `--wait` या `--atomic` के साथ, Terraform से या Flux से (दोनों डिफ़ॉल्ट रूप से इंतज़ार करते हैं) अपग्रेड करते हैं, तो पहले इमेज मिरर करें और `aiAgent.image.repository` सेट करें (और निजी रजिस्ट्री के लिए `aiAgent.imagePullSecrets`) — या `--set aiAgent.enabled=false` दें। वरना पॉड कभी तैयार नहीं होता, अपग्रेड का समय खत्म हो जाता है, और `--atomic` पूरी रिलीज़ को, कलेक्टर सहित, वापस ले लेता है।
@@ -1098,15 +1097,16 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```
 
 - `collectionInterval` (डिफ़ॉल्ट `30s`) नोड, पॉड और कंटेनर मेट्रिक्स (`kubeletstats`) और क्लस्टर स्थिति मेट्रिक्स (`k8s_cluster`) को चलाता है: मेट्रिक मात्रा का ज़्यादातर हिस्सा।
-- `hostMetrics.collectionInterval` और `cadvisor.scrapeInterval` नोड के OS मेट्रिक्स और थ्रॉटलिंग और OOM काउंटर को कवर करते हैं।
-- `resourceSpecs.interval` (डिफ़ॉल्ट `300s`) तय करता है कि पूरे संसाधन स्पेसिफ़िकेशन (लेबल, एनोटेशन, स्थिति) कितनी बार पढ़े जाएँ: अगर स्पेसिफ़िकेशन बदलाव जल्दी दिखने ज़रूरी नहीं हैं तो इसे बढ़ाएँ।
+- `hostMetrics.collectionInterval` और `cadvisor.scrapeInterval` नोड के OS मेट्रिक्स और थ्रॉटलिंग और OOM काउंटर को कवर करते हैं, जो डिफ़ॉल्ट रूप से बंद हैं।
+- `resourceSpecs.interval` (डिफ़ॉल्ट `300s`) तय करता है कि पूरे संसाधन स्पेसिफ़िकेशन (लेबल, एनोटेशन, स्थिति) कितनी बार पढ़े जाएँ: अगर स्पेसिफ़िकेशन बदलाव जल्दी दिखने ज़रूरी नहीं हैं तो इसे बढ़ाएँ। जो ऑब्जेक्ट पिछली बार पढ़े जाने के बाद से नहीं बदला, वह घंटे में अधिक से अधिक एक बार लॉग रिकॉर्ड के रूप में सहेजा जाता है, इसलिए लंबा अंतराल लॉग स्टोरेज से ज़्यादा एजेंट का काम और बाहर जाने वाला ट्रैफ़िक बचाता है। OpenShift के ClusterOperators और ClusterVersion उनके अलर्ट के लिए हर बार पढ़े जाने पर सहेजे जाते हैं।
+- `resourceSpecs.watch` (डिफ़ॉल्ट `true`) एजेंट से इसके बजाय Roles, ClusterRoles और उनकी बाइंडिंग, ServiceAccounts, NetworkPolicies और PersistentVolumes पर नज़र रखवाता है: हर बदलाव होते ही भेजा जाता है, हटाया गया ऑब्जेक्ट उसके हटने की सूचना पहुँचते ही क्लस्टर के पेजों से हट जाता है, और हर `resourceSpecs.watchResyncInterval` (डिफ़ॉल्ट `1h`) पर सभी फिर से पढ़े जाते हैं। बाकी प्रकार `resourceSpecs.interval` पर ही रहते हैं, क्योंकि उनका स्वास्थ्य इस आधार पर आँका जाता है कि कोई स्थिति कितनी देर से बनी हुई है, जैसे पाँच मिनट से पेंडिंग पॉड। सेल्फ़-होस्टेड OneUptime पर एजेंट से पहले सर्वर अपग्रेड करें, या `resourceSpecs.watch=false` सेट करें: पुराना सर्वर ऐसी दो रीड के बीच नज़र रखे गए ऑब्जेक्ट को क्लस्टर के पेजों से हटा देता है।
 - वैकल्पिक स्क्रैपर के अपने अंतराल हैं: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`।
 
 ### मेट्रिक कार्डिनैलिटी सीमित रखें
 
 कार्डिनैलिटी, यानी अलग-अलग सीरीज़ की संख्या, आवृत्ति जितनी ही मायने रखती है, क्योंकि हर सीरीज़ अलग से सहेजी और बिल की जाती है।
 
-- cAdvisor जानबूझकर अलाउलिस्टेड है। cAdvisor रिसीवर (डिफ़ॉल्ट रूप से चालू) सैकड़ों मेट्रिक्स भेज सकता है; चार्ट सिर्फ़ `cadvisor.metricsAllowlist` में दिए CPU थ्रॉटलिंग और OOM kill काउंटर आगे भेजता है, आपके अपने चार्ट और मेट्रिक मॉनिटर के लिए: कोई बिल्ट-इन टेम्पलेट इन्हें नहीं पढ़ता। सूची छोटी रखें: हर प्रविष्टि हर कंटेनर के लिए रखी जाती है, इसलिए एक और मेट्रिक क्लस्टर के कंटेनरों की संख्या से गुणा होता है। kube-state-metrics डिफ़ॉल्ट रूप से बंद है; अगर आप इसे चालू करते हैं (`kubeStateMetrics.enabled=true`), तो इसकी `kubeStateMetrics.metricsAllowlist` उसी तरह काम करती है, और हर प्रविष्टि को किसी मेट्रिक के पूरे नाम से मेल खाना चाहिए।
+- cAdvisor जानबूझकर अलाउलिस्टेड है। cAdvisor रिसीवर (डिफ़ॉल्ट रूप से बंद) सैकड़ों मेट्रिक्स भेज सकता है; चार्ट सिर्फ़ `cadvisor.metricsAllowlist` में दिए CPU थ्रॉटलिंग और OOM kill काउंटर आगे भेजता है, आपके अपने चार्ट और मेट्रिक मॉनिटर के लिए: कोई बिल्ट-इन टेम्पलेट इन्हें नहीं पढ़ता। सूची छोटी रखें: हर प्रविष्टि हर कंटेनर के लिए रखी जाती है, इसलिए एक और मेट्रिक क्लस्टर के कंटेनरों की संख्या से गुणा होता है। kube-state-metrics डिफ़ॉल्ट रूप से बंद है; अगर आप इसे चालू करते हैं (`kubeStateMetrics.enabled=true`), तो इसकी `kubeStateMetrics.metricsAllowlist` उसी तरह काम करती है, और हर प्रविष्टि को किसी मेट्रिक के पूरे नाम से मेल खाना चाहिए।
 - वॉल्यूम मेट्रिक्स (`kubeletstats.volumeMetrics.enabled`, डिफ़ॉल्ट रूप से चालू) हर पॉड के डेटा रखने वाले हर वॉल्यूम (क्लेम, emptyDir, hostPath) की पाँच सीरीज़ भेजते हैं, और Persistent Volume Claims पेजों पर उपयोग, खाली जगह और क्षमता, क्लस्टर के **ध्यान देने की ज़रूरत** में लगभग भरे हुए क्लेम तथा PVC Almost Full टेम्पलेट इन्हीं से चलते हैं। पॉड के configMap, secret, downwardAPI और service account token वॉल्यूम, जिनसे इनमें से ज़्यादातर सीरीज़ आती थीं, नोड पर ही छोड़ दिए जाते हैं। हज़ारों PVC वाले स्टेटफ़ुल वर्कलोड (Kafka, डेटाबेस) पर यह अब भी बहुत ज़्यादा है: अगर आप PVC डिस्क स्पेस नहीं देखते, तो वहाँ उन्हें `--set kubeletstats.volumeMetrics.enabled=false` से बंद करें।
 - सैचुरेशन मेट्रिक्स (`kubeletstats.utilizationMetrics.enabled`, डिफ़ॉल्ट रूप से चालू) "request या limit का %" वाले 8 व्युत्पन्न परिवार जोड़ते हैं। इनके लिए कोई अतिरिक्त स्क्रैप नहीं चाहिए, पर अगर आप limit के मुकाबले CPU और मेमोरी वाले मॉनिटर उपयोग नहीं करते, तो इन्हें `--set kubeletstats.utilizationMetrics.enabled=false` से हटाएँ।
 - नाम के आधार पर मेट्रिक्स `filters.metrics.exclude` से हटाएँ, जो हर रिसीवर पर लागू होता है, उन सबके लिए जिन्हें रिसीवर अलाउलिस्ट नहीं कह सकतीं ([नाम के आधार पर मेट्रिक्स शामिल करना या बाहर रखना](#नाम-के-आधार-पर-मेट्रिक्स-शामिल-करना-या-बाहर-रखना) देखें):

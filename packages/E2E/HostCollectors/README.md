@@ -43,8 +43,10 @@ Picked with query parameters:
 
 `window.__hostCollectorsFixture.register(name, osType)` is the one command running on a host:
 its collector registers, as a new host or, for a host of that name, handing that host over.
+`report(name)` is that host's first data arriving (its `lastSeenAt` now, its config started), and
+`failConfig(name)` the config OneUptime sent it not starting.
 The spec installs Playwright's clock before the page loads and moves it on by the last step's
-5 seconds to see the page look again.
+5 seconds to see the page look again, or by minutes to see what the step says when a stage is late.
 
 What the pages send is recorded on `window.__hostCollectorsFixture` (`creates`, `updates`,
 `deletes`) with every read and `unhandled` for anything the fixture does not model; the spec

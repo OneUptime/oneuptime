@@ -1,4 +1,6 @@
 import {
+  KubernetesCostIngestJobData,
+  ProbeIngestJobData,
   TelemetryIngestJobData,
   TelemetryType,
   getTelemetryIngestionBudgetSignalForTelemetryType,
@@ -59,16 +61,24 @@ import {
 } from "../../Config";
 import OtelPayloadDecoder, {
   OtelDecodedPayload,
+  TelemetryBodyLargerThanDeclaredError,
   isTelemetryBodyMissing,
 } from "../../Utils/OtelPayloadDecoder";
+import {
+  ScrubRulesUnreadableError,
+  isScrubRulesUnreadable,
+} from "../../Utils/ScrubRulesUnreadable";
 import defaultDecodeByteBudget, {
+  DEFAULT_COMPRESSED_DECODE_ESTIMATE_BYTES,
   DecodeByteLease,
   TelemetryDecodeByteBudget,
   estimateDecodedPayloadBytes,
   estimateInitialDecodeBytes,
+  getDeclaredDecodeLimit,
 } from "../../Utils/TelemetryDecodeByteBudget";
 import TelemetryIngestionBudget from "Common/Server/Utils/Telemetry/TelemetryIngestionBudget";
 import TelemetryBodyStore from "../../Utils/TelemetryBodyStore";
+import ProbeIngestScreenshots from "../../Utils/ProbeIngestScreenshots";
 import SessionReplayChunkStore from "../../Utils/SessionReplayChunkStore";
 import SessionReplayIngestService from "../../Services/SessionReplayIngestService";
 import ProductAnalyticsEventIngestService from "../../Services/ProductAnalyticsEventIngestService";
@@ -225,19 +235,62 @@ export function setTelemetryDecodeByteBudgetForTesting(
   otelDecodeByteBudget = budget;
 }
 
+/*
+ * Runs `fn` - the job's decode and ingest - under a decode byte lease sized
+ * from what its body declared (estimateInitialDecodeBytes). `fn` is handed
+ * how far the body may inflate under that lease (`maxDecodedBytes`,
+ * undefined for the ceiling), which it passes to the decode (#12284).
+ *
+ * A coded body that inflates past the size it declared stops there, before
+ * anything of the batch is ingested, and its lease goes back. It is then
+ * read again from the start under a lease of the ceiling, waiting its turn
+ * for it as a body with no size of its own does, and decodes - or fails -
+ * exactly as it did before bodies declared a size. So a gzip body of
+ * several members loses nothing, and one whose ISIZE lies is never inflated
+ * past the bytes it holds a lease for.
+ */
 async function withOtelDecodeByteBudget(
   jobData: TelemetryIngestJobData,
-  fn: (adjustDecodedBytes: (decodedBytes: number) => void) => Promise<void>,
+  fn: (
+    adjustDecodedBytes: (decodedBytes: number) => void,
+    maxDecodedBytes: number | undefined,
+  ) => Promise<void>,
 ): Promise<void> {
-  const initialBytes: number = estimateInitialDecodeBytes(jobData);
-  await otelDecodeByteBudget.run(
-    initialBytes,
-    async (lease: DecodeByteLease): Promise<void> => {
-      await fn((decodedBytes: number): void => {
-        lease.adjust(decodedBytes);
-      });
-    },
-  );
+  const runUnderLease: (
+    initialBytes: number,
+    maxDecodedBytes: number | undefined,
+  ) => Promise<void> = async (
+    initialBytes: number,
+    maxDecodedBytes: number | undefined,
+  ): Promise<void> => {
+    await otelDecodeByteBudget.run(
+      initialBytes,
+      async (lease: DecodeByteLease): Promise<void> => {
+        await fn((decodedBytes: number): void => {
+          lease.adjust(decodedBytes);
+        }, maxDecodedBytes);
+      },
+    );
+  };
+
+  const declaredLimit: number | undefined = getDeclaredDecodeLimit(jobData);
+
+  try {
+    await runUnderLease(estimateInitialDecodeBytes(jobData), declaredLimit);
+  } catch (error) {
+    if (
+      declaredLimit === undefined ||
+      !(error instanceof TelemetryBodyLargerThanDeclaredError)
+    ) {
+      throw error;
+    }
+
+    logger.debug(
+      `ProcessTelemetry: a ${jobData.type} body for project ${jobData.projectId} inflates past the ${declaredLimit} bytes it declared; reading it again under the decode ceiling.`,
+    );
+
+    await runUnderLease(DEFAULT_COMPRESSED_DECODE_ESTIMATE_BYTES, undefined);
+  }
 }
 
 async function resolveOtelBody(
@@ -248,6 +301,8 @@ async function resolveOtelBody(
     isMeasured: boolean;
     // Adjusts the held decode-byte lease once the payload is inflated.
     onDecodedBytes?: ((decodedBytes: number) => void) | undefined;
+    // How far the body may inflate under that lease (withOtelDecodeByteBudget).
+    maxDecodedBytes?: number | undefined;
   },
 ): Promise<ResolvedOtelBody> {
   if (!jobData.bodyKey || !jobData.bodyFormat || !jobData.productType) {
@@ -262,6 +317,10 @@ async function resolveOtelBody(
       format: jobData.bodyFormat,
       encoding: jobData.bodyEncoding ?? "none",
       bodyKey: jobData.bodyKey,
+      // Only when the body declared a size under the ceiling (#12284).
+      ...(options.maxDecodedBytes !== undefined
+        ? { maxDecodedBytes: options.maxDecodedBytes }
+        : {}),
     };
 
   /*
@@ -369,14 +428,18 @@ export function getAttributedBatchBytes(data: {
  * An OTel job's body, and its attribution to the teams, labels and usage of
  * the resources it is filed under (null when its project needs none). A
  * retry drops what a used-up budget drops, but counts nothing: the first
- * attempt counted the batch.
+ * attempt counted the batch - or the attempt after one that failed before
+ * it counted anything (countsAttribution, #12550).
  *
  * Exported for tests.
  */
 export async function resolveAttributedOtelRequest(data: {
   jobData: TelemetryIngestJobData;
   isFirstAttempt: boolean;
+  // Whether this run counts the batch (countsAttributionOn): isFirstAttempt unless given.
+  countsAttribution?: boolean | undefined;
   onDecodedBytes?: ((decodedBytes: number) => void) | undefined;
+  maxDecodedBytes?: number | undefined;
 }): Promise<{
   body: JSONObject;
   attribution: TelemetryIngestAttribution | null;
@@ -397,6 +460,7 @@ export async function resolveAttributedOtelRequest(data: {
     isFirstAttempt: data.isFirstAttempt,
     isMeasured: isAttributed,
     onDecodedBytes: data.onDecodedBytes,
+    maxDecodedBytes: data.maxDecodedBytes,
   });
 
   const attribution: TelemetryIngestAttribution | null =
@@ -413,7 +477,7 @@ export async function resolveAttributedOtelRequest(data: {
             : undefined,
           gateCharge: data.jobData.ingestionBudgetCharge ?? null,
           // A retry drops what is used up, but counts nothing again.
-          isRetry: !data.isFirstAttempt,
+          isRetry: !(data.countsAttribution ?? data.isFirstAttempt),
         })
       : null;
 
@@ -431,6 +495,8 @@ export async function resolveAttributedOtelRequest(data: {
  */
 export function getAttributedRequestBodyBytes(
   jobData: TelemetryIngestJobData,
+  // The batch: a staged job's body as read back, else its job's own.
+  body: unknown = jobData.requestBody,
 ): number | null {
   if (
     typeof jobData.ingestBytes === "number" &&
@@ -447,14 +513,24 @@ export function getAttributedRequestBodyBytes(
     return counted;
   }
 
-  if (!jobData.requestBody) {
+  if (!body) {
     return null;
   }
 
-  return (
-    measureParsedTelemetryIngestBody({ body: jobData.requestBody }).bytes ||
-    null
-  );
+  /*
+   * A staged body was measured as it was staged (#12279): the JSON it was
+   * stored as is the JSON measuring it here would make, so it is not made
+   * a second time.
+   */
+  if (
+    typeof jobData.stagedBodyBytes === "number" &&
+    Number.isFinite(jobData.stagedBodyBytes) &&
+    jobData.stagedBodyBytes > 0
+  ) {
+    return jobData.stagedBodyBytes;
+  }
+
+  return measureParsedTelemetryIngestBody({ body: body }).bytes || null;
 }
 
 /*
@@ -462,13 +538,19 @@ export function getAttributedRequestBodyBytes(
  * the services its lines are filed under (#10102), as an OTel job's is
  * (resolveAttributedOtelRequest): null when its project needs none - two
  * in-process set lookups. A retry drops what a used-up budget drops, but
- * counts nothing: the first attempt counted the batch.
+ * counts nothing: the first attempt counted the batch - or the attempt
+ * after one that failed before it counted anything (countsAttribution,
+ * #12550).
  *
  * Exported for tests.
  */
 export async function resolveAttributedRequestBody(data: {
   jobData: TelemetryIngestJobData;
   isFirstAttempt: boolean;
+  // Whether this run counts the batch (countsAttributionOn): isFirstAttempt unless given.
+  countsAttribution?: boolean | undefined;
+  // The batch: a staged job's body as read back, else its job's own.
+  body?: unknown;
 }): Promise<TelemetryIngestAttribution | null> {
   const signal: TelemetryIngestionBudgetSignal | null =
     getTelemetryIngestionBudgetSignalForTelemetryType(data.jobData.type);
@@ -486,14 +568,118 @@ export async function resolveAttributedRequestBody(data: {
   return TelemetryIngestAttribution.forBatch({
     projectId: data.jobData.projectId.toString(),
     signal: signal,
-    bytes: getAttributedRequestBodyBytes(data.jobData),
+    bytes: getAttributedRequestBodyBytes(
+      data.jobData,
+      "body" in data ? data.body : data.jobData.requestBody,
+    ),
     receivedAt: data.jobData.ingestionTimestamp
       ? new Date(data.jobData.ingestionTimestamp)
       : undefined,
     gateCharge: data.jobData.ingestionBudgetCharge ?? null,
     // A retry drops what is used up, but counts nothing again.
-    isRetry: !data.isFirstAttempt,
+    isRetry: !(data.countsAttribution ?? data.isFirstAttempt),
   });
+}
+
+/*
+ * A staged syslog, Fluent, security events or Kubernetes cost job's batch
+ * (#12279), read back from TelemetryBodyStore and handed to `process`, all
+ * under the decode byte budget an OTLP job runs under: held to the size the
+ * body was staged at before it is read, then to what it inflated to, until
+ * it is processed. A body that is gone (its TTL elapsed) throws
+ * TelemetryBodyMissingError: the batch is lost, recorded as lost and failed
+ * for good, as an OTLP job's is.
+ *
+ * Exported for tests.
+ */
+export async function withStagedRequestBody(
+  jobData: TelemetryIngestJobData,
+  process: (body: unknown) => Promise<void>,
+): Promise<void> {
+  const bodyKey: string | undefined = jobData.bodyKey;
+
+  if (!bodyKey) {
+    throw new Error(
+      `ProcessTelemetry: staged job is missing bodyKey (type=${jobData.type})`,
+    );
+  }
+
+  await withOtelDecodeByteBudget(
+    jobData,
+    async (
+      adjustDecodedBytes: (decodedBytes: number) => void,
+    ): Promise<void> => {
+      const staged: { body: unknown; decodedBytes: number } =
+        await OtelPayloadDecoder.decodeJsonFromQueue({
+          bodyKey: bodyKey,
+          encoding: jobData.bodyEncoding ?? "none",
+        });
+
+      adjustDecodedBytes(staged.decodedBytes);
+
+      await process(staged.body);
+    },
+  );
+}
+
+/*
+ * A syslog, Fluent or security events batch, and a Kubernetes cost report,
+ * processed as its worker case always did: `body` is the batch, staged
+ * (withStagedRequestBody) or carried in the job by an earlier release.
+ */
+async function processSyslogBatch(data: {
+  jobData: TelemetryIngestJobData;
+  body: unknown;
+  isFirstAttempt: boolean;
+  countsAttribution: boolean;
+}): Promise<void> {
+  const mockRequest: TelemetryRequest = {
+    projectId: new ObjectID(data.jobData.projectId!.toString()),
+    body: data.body,
+    headers: data.jobData.requestHeaders!,
+    telemetryIngestAttribution: await resolveAttributedRequestBody({
+      jobData: data.jobData,
+      isFirstAttempt: data.isFirstAttempt,
+      countsAttribution: data.countsAttribution,
+      body: data.body,
+    }),
+  } as TelemetryRequest;
+
+  await SyslogIngestService.processSyslogFromQueue(mockRequest);
+}
+
+async function processFluentLogsBatch(data: {
+  jobData: TelemetryIngestJobData;
+  body: unknown;
+  isFirstAttempt: boolean;
+  countsAttribution: boolean;
+}): Promise<void> {
+  const mockRequest: TelemetryRequest = {
+    projectId: new ObjectID(data.jobData.projectId!.toString()),
+    body: data.body,
+    headers: data.jobData.requestHeaders!,
+    telemetryIngestAttribution: await resolveAttributedRequestBody({
+      jobData: data.jobData,
+      isFirstAttempt: data.isFirstAttempt,
+      countsAttribution: data.countsAttribution,
+      body: data.body,
+    }),
+  } as TelemetryRequest;
+
+  await FluentLogsIngestService.processFluentLogsFromQueue(mockRequest);
+}
+
+async function processSecurityEventsBatch(data: {
+  jobData: TelemetryIngestJobData;
+  body: unknown;
+}): Promise<void> {
+  const mockRequest: TelemetryRequest = {
+    projectId: new ObjectID(data.jobData.projectId!.toString()),
+    body: data.body,
+    headers: data.jobData.requestHeaders!,
+  } as TelemetryRequest;
+
+  await SecurityEventsIngestService.processSecurityEventsFromQueue(mockRequest);
 }
 
 /*
@@ -580,6 +766,27 @@ export function isFinalAttemptOf(job: QueueJob): boolean {
   const failedBefore: number = Number(job.attemptsMade) || 0;
 
   return failedBefore + 1 >= attempts;
+}
+
+/*
+ * Whether this run of the job counts its batch against its resources'
+ * teams, labels and usage (TelemetryIngestAttribution): its first run - or,
+ * when an attempt failed before it counted anything, the one after it
+ * (attributionCountsOnAttempt, #12550). Never a run after a hand-back: the
+ * run handed back counted it.
+ */
+export function countsAttributionOn(
+  job: QueueJob,
+  jobData: TelemetryIngestJobData | undefined,
+): boolean {
+  if (jobData?.wasHandedBack) {
+    return false;
+  }
+
+  const countingAttempt: number =
+    Number(jobData?.attributionCountsOnAttempt) || 0;
+
+  return (Number(job.attemptsMade) || 0) === countingAttempt;
 }
 
 /*
@@ -708,8 +915,12 @@ function keepBodyWhileJobRuns(jobData: TelemetryIngestJobData): () => void {
  *     cannot bring the body back.
  *   - It fails for good (its last attempt, or an unrecoverable error): its
  *     body is deleted rather than left in Valkey for the TTL, and when it
- *     failed because ClickHouse kept refusing its rows, the loss is recorded.
- *   - Anything else fails this attempt, to be tried again.
+ *     failed because ClickHouse kept refusing its rows, or because its
+ *     project's scrub rules could not be read on any try (#12550), the
+ *     loss is recorded.
+ *   - Anything else fails this attempt, to be tried again. One that failed
+ *     because its project's scrub rules could not be read failed before it
+ *     counted the batch against its resources: the next attempt counts it.
  */
 export async function settleFailedTelemetryJob(data: {
   job: QueueJob;
@@ -759,10 +970,101 @@ export async function settleFailedTelemetryJob(data: {
       });
     }
 
+    // Not stored without the scrub rules its project has (#12550).
+    if (isScrubRulesUnreadable(error)) {
+      TelemetryIngestLoss.record({
+        receivedAt: receivedAt,
+        reason: TelemetryIngestLossReason.ScrubRulesUnreadable,
+      });
+      reportScrubRulesUnreadableLoss(job, jobData, error);
+    }
+
     await reclaimBody(jobData);
+
+    return error;
+  }
+
+  /*
+   * Failed before it counted the batch against its resources: the next
+   * attempt counts it - unless this run was not the one to count it.
+   */
+  if (isScrubRulesUnreadable(error) && countsAttributionOn(job, jobData)) {
+    try {
+      await job.updateData({
+        ...jobData,
+        attributionCountsOnAttempt: (Number(job.attemptsMade) || 0) + 1,
+      });
+    } catch (updateError) {
+      logger.warn(
+        `ProcessTelemetry: could not mark job ${job.id ?? "unknown"} to count its batch on its next attempt; that attempt counts nothing against the batch's teams, labels and usage.`,
+      );
+      logger.warn(updateError);
+    }
   }
 
   return error;
+}
+
+/*
+ * A batch not stored for scrub rules no try could read (#12550): counted,
+ * and logged once a minute at most, with how many more since - in an
+ * outage, every batch of such a project runs out of tries.
+ */
+export const SCRUB_RULES_LOSS_LOG_INTERVAL_MS: number = 60 * 1000;
+
+const scrubRulesLossLog: { loggedAt: number; notLogged: number } = {
+  loggedAt: Number.NEGATIVE_INFINITY,
+  notLogged: 0,
+};
+
+// Forget when the last loss was logged: for tests.
+export function forgetLoggedScrubRulesLosses(): void {
+  scrubRulesLossLog.loggedAt = Number.NEGATIVE_INFINITY;
+  scrubRulesLossLog.notLogged = 0;
+}
+
+function reportScrubRulesUnreadableLoss(
+  job: QueueJob,
+  jobData: TelemetryIngestJobData,
+  error: ScrubRulesUnreadableError,
+): void {
+  try {
+    AppMetrics.getIngestRejectedCounter().add(1, {
+      "telemetry.signal":
+        jobData?.type === TelemetryType.Traces
+          ? "traces"
+          : jobData?.type === TelemetryType.SessionReplay
+            ? "session-replay"
+            : "logs",
+      "telemetry.surface": "queue",
+      reason: "scrub_rules_unreadable",
+    });
+
+    const now: number = Date.now();
+
+    if (
+      now >= scrubRulesLossLog.loggedAt &&
+      now - scrubRulesLossLog.loggedAt < SCRUB_RULES_LOSS_LOG_INTERVAL_MS
+    ) {
+      scrubRulesLossLog.notLogged++;
+      return;
+    }
+
+    const notLogged: number = scrubRulesLossLog.notLogged;
+
+    scrubRulesLossLog.loggedAt = now;
+    scrubRulesLossLog.notLogged = 0;
+
+    logger.error(
+      `ProcessTelemetry: a batch of project ${error.projectId} was not stored: its ${error.what} could not be read on any of its ${Number(job.opts?.attempts) || 1} tries, and it is never stored without them. Its body is deleted, and the loss recorded${
+        notLogged > 0
+          ? ` (${notLogged} more batches were not stored for their scrub rules since the last report)`
+          : ""
+      }.`,
+    );
+  } catch {
+    // Reporting must never change how the job settles.
+  }
 }
 
 /*
@@ -820,6 +1122,9 @@ export function createTelemetryJobHandler(
     const isFirstAttempt: boolean =
       !job.attemptsMade && !jobData?.wasHandedBack;
 
+    // Whether this run counts the batch against its resources (#12550).
+    const countsAttribution: boolean = countsAttributionOn(job, jobData);
+
     /*
      * The job itself. Every type's fan-in submissions are merged with
      * other jobs' into one INSERT a batch (see INSERTS MERGE ACROSS JOBS
@@ -835,6 +1140,7 @@ export function createTelemetryJobHandler(
               jobData,
               async (
                 adjustDecodedBytes: (decodedBytes: number) => void,
+                maxDecodedBytes: number | undefined,
               ): Promise<void> => {
                 const otel: {
                   body: JSONObject;
@@ -842,7 +1148,9 @@ export function createTelemetryJobHandler(
                 } = await resolveAttributedOtelRequest({
                   jobData: jobData,
                   isFirstAttempt: isFirstAttempt,
+                  countsAttribution: countsAttribution,
                   onDecodedBytes: adjustDecodedBytes,
+                  maxDecodedBytes: maxDecodedBytes,
                 });
                 const mockRequest: TelemetryRequest = {
                   projectId: new ObjectID(jobData.projectId!.toString()),
@@ -865,6 +1173,7 @@ export function createTelemetryJobHandler(
               jobData,
               async (
                 adjustDecodedBytes: (decodedBytes: number) => void,
+                maxDecodedBytes: number | undefined,
               ): Promise<void> => {
                 const otel: {
                   body: JSONObject;
@@ -872,7 +1181,9 @@ export function createTelemetryJobHandler(
                 } = await resolveAttributedOtelRequest({
                   jobData: jobData,
                   isFirstAttempt: isFirstAttempt,
+                  countsAttribution: countsAttribution,
                   onDecodedBytes: adjustDecodedBytes,
+                  maxDecodedBytes: maxDecodedBytes,
                 });
                 const mockRequest: TelemetryRequest = {
                   projectId: new ObjectID(jobData.projectId!.toString()),
@@ -897,6 +1208,7 @@ export function createTelemetryJobHandler(
               jobData,
               async (
                 adjustDecodedBytes: (decodedBytes: number) => void,
+                maxDecodedBytes: number | undefined,
               ): Promise<void> => {
                 const otel: {
                   body: JSONObject;
@@ -904,7 +1216,9 @@ export function createTelemetryJobHandler(
                 } = await resolveAttributedOtelRequest({
                   jobData: jobData,
                   isFirstAttempt: isFirstAttempt,
+                  countsAttribution: countsAttribution,
                   onDecodedBytes: adjustDecodedBytes,
+                  maxDecodedBytes: maxDecodedBytes,
                 });
                 const mockRequest: TelemetryRequest = {
                   projectId: new ObjectID(jobData.projectId!.toString()),
@@ -931,6 +1245,7 @@ export function createTelemetryJobHandler(
               jobData,
               async (
                 adjustDecodedBytes: (decodedBytes: number) => void,
+                maxDecodedBytes: number | undefined,
               ): Promise<void> => {
                 const otel: {
                   body: JSONObject;
@@ -938,7 +1253,9 @@ export function createTelemetryJobHandler(
                 } = await resolveAttributedOtelRequest({
                   jobData: jobData,
                   isFirstAttempt: isFirstAttempt,
+                  countsAttribution: countsAttribution,
                   onDecodedBytes: adjustDecodedBytes,
+                  maxDecodedBytes: maxDecodedBytes,
                 });
                 const mockRequest: TelemetryRequest = {
                   projectId: new ObjectID(jobData.projectId!.toString()),
@@ -958,54 +1275,84 @@ export function createTelemetryJobHandler(
             break;
           }
 
+          /*
+           * Syslog, security events and Fluent: staged out of the job by
+           * this release (#12279), or in the job's data by an earlier one.
+           */
+          case TelemetryType.SyslogStaged:
           case TelemetryType.Syslog: {
-            const mockRequest: TelemetryRequest = {
-              projectId: new ObjectID(jobData.projectId!.toString()),
-              body: jobData.requestBody!,
-              headers: jobData.requestHeaders!,
-              telemetryIngestAttribution: await resolveAttributedRequestBody({
+            if (jobData.type === TelemetryType.SyslogStaged) {
+              await withStagedRequestBody(
+                jobData,
+                async (body: unknown): Promise<void> => {
+                  await processSyslogBatch({
+                    jobData: jobData,
+                    body: body,
+                    isFirstAttempt: isFirstAttempt,
+                    countsAttribution: countsAttribution,
+                  });
+                },
+              );
+            } else {
+              await processSyslogBatch({
                 jobData: jobData,
+                body: jobData.requestBody!,
                 isFirstAttempt: isFirstAttempt,
-              }),
-            } as TelemetryRequest;
-
-            await SyslogIngestService.processSyslogFromQueue(mockRequest);
+                countsAttribution: countsAttribution,
+              });
+            }
             logger.debug(
               `Successfully processed syslog payload for project: ${jobData.projectId}`,
             );
             break;
           }
 
+          case TelemetryType.SecurityEventsStaged:
           case TelemetryType.SecurityEvents: {
-            const mockRequest: TelemetryRequest = {
-              projectId: new ObjectID(jobData.projectId!.toString()),
-              body: jobData.requestBody!,
-              headers: jobData.requestHeaders!,
-            } as TelemetryRequest;
-
-            await SecurityEventsIngestService.processSecurityEventsFromQueue(
-              mockRequest,
-            );
+            if (jobData.type === TelemetryType.SecurityEventsStaged) {
+              await withStagedRequestBody(
+                jobData,
+                async (body: unknown): Promise<void> => {
+                  await processSecurityEventsBatch({
+                    jobData: jobData,
+                    body: body,
+                  });
+                },
+              );
+            } else {
+              await processSecurityEventsBatch({
+                jobData: jobData,
+                body: jobData.requestBody!,
+              });
+            }
             logger.debug(
               `Successfully processed security events for project: ${jobData.projectId}`,
             );
             break;
           }
 
+          case TelemetryType.FluentLogsStaged:
           case TelemetryType.FluentLogs: {
-            const mockRequest: TelemetryRequest = {
-              projectId: new ObjectID(jobData.projectId!.toString()),
-              body: jobData.requestBody!,
-              headers: jobData.requestHeaders!,
-              telemetryIngestAttribution: await resolveAttributedRequestBody({
+            if (jobData.type === TelemetryType.FluentLogsStaged) {
+              await withStagedRequestBody(
+                jobData,
+                async (body: unknown): Promise<void> => {
+                  await processFluentLogsBatch({
+                    jobData: jobData,
+                    body: body,
+                    isFirstAttempt: isFirstAttempt,
+                    countsAttribution: countsAttribution,
+                  });
+                },
+              );
+            } else {
+              await processFluentLogsBatch({
                 jobData: jobData,
+                body: jobData.requestBody!,
                 isFirstAttempt: isFirstAttempt,
-              }),
-            } as TelemetryRequest;
-
-            await FluentLogsIngestService.processFluentLogsFromQueue(
-              mockRequest,
-            );
+                countsAttribution: countsAttribution,
+              });
+            }
             logger.debug(
               `Successfully processed fluent logs for project: ${jobData.projectId}`,
             );
@@ -1014,36 +1361,39 @@ export function createTelemetryJobHandler(
 
           case TelemetryType.ProbeIngest:
             if (jobData.probeIngest) {
-              if (jobData.probeIngest.jobType === "incoming-email") {
-                await processIncomingEmailFromQueue(jobData.probeIngest);
-              } else if (jobData.probeIngest.jobType === "snmp-trap") {
-                await processSnmpTrapFromQueue(jobData.probeIngest);
-              } else if (
-                jobData.probeIngest.jobType === "network-device-walk"
-              ) {
-                await processNetworkDeviceWalkFromQueue(jobData.probeIngest);
-              } else if (
-                jobData.probeIngest.jobType === "network-device-poll"
-              ) {
+              /*
+               * A check's screenshots wait in the job-body store, not in its
+               * job: they are put back before anything reads the check
+               * (ProbeIngestScreenshots, #12681).
+               */
+              const probeIngest: ProbeIngestJobData =
+                await ProbeIngestScreenshots.putBackInJob({
+                  probeIngest: jobData.probeIngest,
+                  bodyKey: jobData.bodyKey,
+                });
+
+              if (probeIngest.jobType === "incoming-email") {
+                await processIncomingEmailFromQueue(probeIngest);
+              } else if (probeIngest.jobType === "snmp-trap") {
+                await processSnmpTrapFromQueue(probeIngest);
+              } else if (probeIngest.jobType === "network-device-walk") {
+                await processNetworkDeviceWalkFromQueue(probeIngest);
+              } else if (probeIngest.jobType === "network-device-poll") {
                 // A device's newest poll (NetworkDevicePollLatestStore).
-                await processNetworkDevicePollFromQueue(jobData.probeIngest);
-              } else if (jobData.probeIngest.jobType === "snmp-trap-batch") {
+                await processNetworkDevicePollFromQueue(probeIngest);
+              } else if (probeIngest.jobType === "snmp-trap-batch") {
                 // A sender's waiting traps (SnmpTrapPendingStore).
-                await processSnmpTrapBatchFromQueue(jobData.probeIngest);
-              } else if (
-                jobData.probeIngest.jobType === "probe-response-batch"
-              ) {
-                await processProbeBatchFromQueue(jobData.probeIngest);
-              } else if (
-                jobData.probeIngest.jobType === "monitor-sweep-evaluation"
-              ) {
-                if (jobData.probeIngest.monitorSweepEvaluation) {
+                await processSnmpTrapBatchFromQueue(probeIngest);
+              } else if (probeIngest.jobType === "probe-response-batch") {
+                await processProbeBatchFromQueue(probeIngest);
+              } else if (probeIngest.jobType === "monitor-sweep-evaluation") {
+                if (probeIngest.monitorSweepEvaluation) {
                   await processMonitorSweepEvaluationFromQueue(
-                    jobData.probeIngest.monitorSweepEvaluation,
+                    probeIngest.monitorSweepEvaluation,
                   );
                 }
               } else {
-                await processProbeFromQueue(jobData.probeIngest);
+                await processProbeFromQueue(probeIngest);
               }
             }
             logger.debug(`Successfully processed probe ingest job`);
@@ -1096,6 +1446,27 @@ export function createTelemetryJobHandler(
             logger.debug(`Successfully processed kubernetes cost ingest job`);
             break;
 
+          // A report staged out of its job (#12279).
+          case TelemetryType.KubernetesCostIngestStaged: {
+            const kubernetesCostIngest:
+              | KubernetesCostIngestJobData
+              | undefined = jobData.kubernetesCostIngest;
+
+            if (kubernetesCostIngest) {
+              await withStagedRequestBody(
+                jobData,
+                async (body: unknown): Promise<void> => {
+                  await KubernetesCostIngestService.processFromQueue({
+                    ...kubernetesCostIngest,
+                    costPayload: body as JSONObject,
+                  });
+                },
+              );
+            }
+            logger.debug(`Successfully processed kubernetes cost ingest job`);
+            break;
+          }
+
           case TelemetryType.SessionReplay:
             if (jobData.sessionReplayIngest) {
               /*
@@ -1139,10 +1510,15 @@ export function createTelemetryJobHandler(
 
         /*
          * Said where it is settled (settleFailedTelemetryJob): a hand-back
-         * on shutdown is no error, and a lost body is logged where it is
-         * read.
+         * on shutdown is no error, a lost body is logged where it is read,
+         * and scrub rules that could not be read where they failed to load
+         * (#12550).
          */
-        if (isFanInHoldInterrupted(error) || isTelemetryBodyMissing(error)) {
+        if (
+          isFanInHoldInterrupted(error) ||
+          isTelemetryBodyMissing(error) ||
+          isScrubRulesUnreadable(error)
+        ) {
           throw error;
         }
 
@@ -1178,9 +1554,12 @@ export function createTelemetryJobHandler(
      * out-of-band OTLP body is now fully consumed, so reclaim it — it is
      * deliberately NOT deleted at read time (see TelemetryBodyStore.readBody)
      * so a transient-failure retry can re-read it. Best-effort; the TTL
-     * backstops a missed delete. Only OTel-type and session-replay jobs
-     * carry a bodyKey — and session replay stages into its own keyspace
-     * with its own TTL, so it must be reclaimed through its own store.
+     * backstops a missed delete. Only OTel-type jobs, the syslog, Fluent,
+     * security events and Kubernetes cost jobs staged as they are (#12279),
+     * probe ingest jobs whose checks' screenshots are staged (#12681) and
+     * session-replay jobs carry a bodyKey — and session replay stages
+     * into its own keyspace with its own TTL, so it must be reclaimed
+     * through its own store.
      */
     await reclaimBody(jobData);
   };

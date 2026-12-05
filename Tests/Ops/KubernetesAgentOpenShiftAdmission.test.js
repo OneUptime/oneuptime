@@ -240,6 +240,7 @@ const EVERY_OPTION = {
   aiAgent: { enabled: true },
   profiling: { enabled: true },
   hostMetrics: { enabled: true },
+  cadvisor: { enabled: true },
   auditLogs: { enabled: true },
   csi: { enabled: true },
   coreDns: { enabled: true },

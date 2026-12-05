@@ -1,5 +1,6 @@
 import Workflow from "Common/Models/DatabaseModels/Workflow";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import {
   WORKFLOW_EDIT_PERMISSIONS,
   WORKFLOW_RUN_PERMISSIONS,

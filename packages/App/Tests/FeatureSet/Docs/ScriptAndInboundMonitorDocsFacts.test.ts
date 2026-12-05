@@ -130,10 +130,14 @@ const PROBE_STATUS_PAGE_FILE: string =
   "Probe/Utils/Monitors/MonitorTypes/ExternalStatusPageMonitor.ts";
 const SYNTHETIC_BOOTSTRAP_FILE: string =
   "Probe/Utils/Monitors/SyntheticRuntime/WorkerBootstrap.ts";
+const SYNTHETIC_LIMITS_FILE: string =
+  "Probe/Utils/Monitors/SyntheticRuntime/Limits.ts";
 const SYNTHETIC_BROKER_FILE: string =
   "Probe/Utils/Monitors/SyntheticRuntime/PlaywrightCapabilityBroker.ts";
 const SYNTHETIC_RPC_FILE: string =
   "Probe/Utils/Monitors/SyntheticRuntime/RpcProtocol.ts";
+const SYNTHETIC_MEMORY_BUDGET_FILE: string =
+  "Probe/Utils/Monitors/SyntheticRuntime/SyntheticMemoryBudget.ts";
 const VM_RUNNER_FILE: string = "Common/Server/Utils/VM/VMRunner.ts";
 // The sandbox's HTTP, as the host makes it: VMRunner runs one per run.
 const VM_HTTP_BRIDGE_FILE: string = "Common/Server/Utils/VM/VMHttpBridge.ts";
@@ -1060,6 +1064,8 @@ describe("Synthetic Monitor", () => {
   const bootstrap: string = readRepoFile(SYNTHETIC_BOOTSTRAP_FILE);
   const broker: string = readRepoFile(SYNTHETIC_BROKER_FILE);
   const rpc: string = readRepoFile(SYNTHETIC_RPC_FILE);
+  const memoryBudget: string = readRepoFile(SYNTHETIC_MEMORY_BUDGET_FILE);
+  const syntheticLimits: string = readRepoFile(SYNTHETIC_LIMITS_FILE);
 
   it("lists the browsers and the screen sizes, with their viewports", () => {
     expect(Object.values(BrowserType)).toEqual(["Chromium", "Firefox"]);
@@ -1134,13 +1140,44 @@ describe("Synthetic Monitor", () => {
     expect(probeDefault("PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS")).toBe(
       60000,
     );
+    /*
+     * Without a memory limit; with one, the probe fits these two to it
+     * (#12132), which the page says below the table.
+     */
     expect(
-      probeDefault("PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES"),
+      numberConstant(
+        memoryBudget,
+        "DEFAULT_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
+      ),
     ).toBe(1.5 * 1024 * 1024 * 1024);
     expect(probeDefault("PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES")).toBe(
       256 * 1024 * 1024,
     );
-    expect(probeDefault("PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY")).toBe(4);
+    // A check's screenshots, over all its runs (#12310).
+    expect(
+      probeDefault("PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK"),
+    ).toBe(8 * 1024 * 1024);
+    expect(
+      numberConstant(
+        syntheticLimits,
+        "MAX_SYNTHETIC_MONITOR_SCREENSHOT_BYTES_PER_CHECK",
+      ),
+    ).toBe(24 * 1024 * 1024);
+    expect(
+      numberConstant(memoryBudget, "DEFAULT_SYNTHETIC_MONITOR_MAX_CONCURRENCY"),
+    ).toBe(4);
+    expect(numberConstant(memoryBudget, "PROBE_OWN_MEMORY_BYTES")).toBe(
+      384 * 1024 * 1024,
+    );
+    expect(numberConstant(memoryBudget, "ORDINARY_CHECK_BYTES")).toBe(
+      1024 * 1024 * 1024,
+    );
+    expect(page).toContain(
+      "On a probe with a memory limit, such as a container's, the probe fits the memory for a run and the runs at the same time to that limit, each when its setting is empty: it keeps 384 MiB for itself, a run may take the rest up to 1.5 GiB, and as many runs go at once as fit, up to 4. A probe with a 2 GiB limit runs one at a time, and one with 7 GiB runs four.",
+    );
+    expect(page).toContain(
+      "warns when a run gets less than 1 GiB, since a browser usually takes 600 to 900 MiB, or when the values you set need more memory than the limit leaves.",
+    );
     expect(numberConstant(bootstrap, "MAX_CONTEXT_PAGES")).toBe(8);
 
     expect(
@@ -1151,6 +1188,7 @@ describe("Synthetic Monitor", () => {
       "Script timeout | 60 seconds | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS`",
       "Memory for a run's whole process tree | 1 | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`",
       "Writable browser storage | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES`",
+      "Screenshots a check keeps, across its browsers and screen sizes | 8 MiB, at most 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK`",
       "Runs at the same time on one probe | 4 | `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY`",
       "Pages per execution | 8 | —",
     ]);
@@ -1170,6 +1208,10 @@ describe("Synthetic Monitor", () => {
     expect(numberConstant(rpc, "MAX_TOTAL_SCREENSHOT_BYTES")).toBe(50_000_000);
     expect(page).toContain(
       "A run keeps up to 20 screenshots, each up to 10 MB and 50 MB in all.",
+    );
+    // The check's budget, as CheckScreenshotBudget and the worker share it.
+    expect(page).toContain(
+      "A check keeps at most 8 MiB of screenshots across all its runs, so that its result reaches OneUptime: each run gets an equal share of what the runs before it left, and keeps the latest of its screenshots that fit. A run that leaves screenshots out names them in its log.",
     );
 
     expect(numberConstant(bootstrap, "MAX_RESULT_BYTES")).toBe(5_000_000);

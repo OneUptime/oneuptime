@@ -1,0 +1,175 @@
+# Which feature sets each App tier starts (APP_ROLE, #12135).
+#
+# Every tier runs the App image. The worker pods start the queues' consumers
+# alone (APP_ROLE=worker): before, with no role, they started all twelve
+# feature sets - the API, MCP's tools for every model, the frontends, the
+# docs, and gRPC and MQTT listeners nothing connects to on them. The
+# telemetry writer pods start the Telemetry feature set alone, which mounts
+# their insert endpoint (APP_ROLE=telemetry-writer, a role the App has had
+# since the tier was added, and which no template set). worker.role and
+# telemetryWriter.role set another role ("all" starts everything again), and
+# <tier>.enabledFeatures names the feature sets instead, as app and ingest
+# already let you.
+suite: App roles of the worker and telemetry writer tiers
+release:
+  name: ou
+  namespace: oneuptime
+templates:
+  - templates/app.yaml
+  - templates/worker.yaml
+  - templates/telemetry-writer.yaml
+set:
+  worker:
+    enabled: true
+  telemetryWriter:
+    enabled: true
+tests:
+  - it: worker pods start the worker role
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APP_ROLE
+            value: worker
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENABLED_FEATURES
+          any: true
+
+  - it: telemetry writer pods start the telemetry-writer role
+    template: templates/telemetry-writer.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APP_ROLE
+            value: telemetry-writer
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENABLED_FEATURES
+          any: true
+
+  - it: app pods keep starting everything, with no role set
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APP_ROLE
+          any: true
+
+  - it: each pod sets APP_ROLE once
+    templates:
+      - templates/worker.yaml
+      - templates/telemetry-writer.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - template: templates/worker.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APP_ROLE
+          any: true
+          count: 1
+      - template: templates/telemetry-writer.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APP_ROLE
+          any: true
+          count: 1
+
+  - it: worker.role all starts every feature set on the worker pods again
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.role: all
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APP_ROLE
+            value: all
+
+  - it: an empty worker.role falls back to the worker role
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.role: ""
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APP_ROLE
+            value: worker
+
+  - it: worker.enabledFeatures names the feature sets the worker pods start
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabledFeatures: workers,workflow,runbook,docs
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENABLED_FEATURES
+            value: workers,workflow,runbook,docs
+
+  - it: telemetryWriter.role all starts every feature set on the telemetry writer pods again
+    template: templates/telemetry-writer.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      telemetryWriter.role: all
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APP_ROLE
+            value: all
+
+  - it: telemetryWriter.enabledFeatures names the feature sets the telemetry writer pods start
+    template: templates/telemetry-writer.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      telemetryWriter.enabledFeatures: telemetry
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENABLED_FEATURES
+            value: telemetry
+
+  - it: a role the App does not know is refused
+    template: templates/worker.yaml
+    set:
+      worker.role: workers
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/worker/role': value must be one of '', 'all', 'ingest', 'telemetry-writer', 'status-page', 'worker', <nil>

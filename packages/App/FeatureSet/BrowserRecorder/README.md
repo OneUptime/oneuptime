@@ -238,54 +238,74 @@ does not put OneUptime's own output into the customer's session.
 
 ## Two-stage load
 
-`/telemetry/session-replay/v1/recorder.js` is a **~1.9 KB gzip loader stub**
-served with `Cache-Control: max-age=300`. It fetches the policy, honours
-`enabled` / consent / DNT / GPC, and only then injects the mutable artifact at
-`/telemetry/session-replay/latest/recorder.js`. The recorder response is
-`Cache-Control: no-store` and carries the SRI hash returned by config.
+`/telemetry/session-replay/v1/recorder.js` is a **~6 KB gzip loader stub**
+served with `Cache-Control: public, max-age=300`. It fetches the policy,
+honours `enabled` / consent / DNT / GPC and the sample percentage, and only
+then injects the recorder build the policy names:
+`/telemetry/session-replay/latest/recorder.<hash>.js`, where `<hash>` is the
+config's `recorderArtifactHash` (16 base64url characters of the bundle's
+SHA-384). That URL serves exactly those bytes or a `no-store` 404, so it is
+`Cache-Control: public, max-age=31536000, immutable`, and the script tag
+carries the SRI hash returned by config. A config without a hash makes the
+loader fall back to the mutable `/telemetry/session-replay/latest/recorder.js`.
 
 This split is the whole reason a bad masking release is recoverable. Without
 it, a regression is live in every customer's browser for the full cache TTL
 with no remedy — they are third parties, and we cannot reach their end users.
-With it, deploying replacement bytes changes what `latest` serves immediately,
-and the kill switch stops **recording** rather than merely stopping ingest.
+With it, deploying replacement bytes changes the build the policy names, and
+the kill switch stops **recording** rather than merely stopping ingest.
 
 `public/dist/manifest.json` carries the literal recorder label `latest`, the
 gzip sizes and the SHA-384 integrity hashes. It is the **single source of
-truth** for whether the artifact was built and which integrity value config
-must return: read it through `Manifest.ts` (`getRecorderVersion()`,
-`getRecorderIntegrity()`, `getLatestRecorderPath()`), never from an
-independently-defaulted env var.
+truth** for whether the artifact was built and which integrity value and
+content hash config must return: read it through `Manifest.ts`
+(`getRecorderVersion()`, `getRecorderIntegrity()`, `getRecorderContentHash()`,
+`getImmutableRecorderPath()`), never from an independently-defaulted env var.
 
-`src/Config.ts` accepts only exact lowercase `latest` and builds the fixed URL
-above. Any other value is rejected before it can become a script URL.
+`src/Config.ts` accepts only exact lowercase `latest` and a hash matching
+`IMMUTABLE_RECORDER_HASH_PATTERN`, and builds the URLs above from them. Any
+other value is rejected before it can become a script URL.
 
-The transition from the former versioned contract has one bounded compatibility
-window: the v1 loader itself is cached for five minutes, so a browser still
-running that older loader will reject `latest` until its loader cache expires.
-Subsequent recorder replacements keep the same contract and do not repeat this
-transition.
+`no-store` on the mutable `latest/recorder.js` is intentional. Reusing old
+bytes at that URL while config advertises a new SRI value would make the
+browser reject the recorder — the original failure mode.
 
-`no-store` is intentional. Reusing old bytes at this mutable URL while config
-advertises a new SRI value would make the browser reject the recorder — the
-original failure mode. The trade-off is that `recorder.js` is downloaded on
-each page load rather than held in a long-lived browser cache.
+### The policy a browser keeps
+
+`GET /telemetry/session-replay/v1/config` is `no-store`, with one exception:
+a live answer to a web page that names no visitor (no user-ref header) and
+names its build by hash is `private, max-age=60` with a weak `ETag`, and a
+revalidation of an unchanged policy is a `304`. A multi-page site asks for
+the same policy on every page load; this keeps a visitor's next pages from
+asking again within the minute. `getSessionReplayConfigCacheControl` in
+`Common/Types/Rum/SessionReplayConfigCaching.ts` holds the rule and why each
+other answer stays `no-store`: a targeting answer is one-shot, a stop must
+not outlive its cause, and a policy without a hash would pin the mutable
+URL's SRI.
+
+After an upgrade within that minute a kept policy names a build the server no
+longer has, and its URL is a 404. The loader then asks for the policy once
+more with `cache: "no-cache"`, which revalidates and replaces the kept copy,
+and loads the build that answer names (`loadWithPolicy` in `src/Loader.ts`).
+`Tests/RealBrowserPolicyCache.test.ts` shows both in a real Chromium.
 
 ### The route the artifacts need
 
 Not mounted by this package — it has no server. Whatever mounts it must serve:
 
-| path                                           | file                      | headers                              |
-| ---------------------------------------------- | ------------------------- | ------------------------------------ |
-| `/telemetry/session-replay/v1/recorder.js`     | `public/dist/loader.js`   | `Cache-Control: public, max-age=300` |
-| `/telemetry/session-replay/latest/recorder.js` | `public/dist/recorder.js` | `Cache-Control: no-store`            |
+| path                                                  | file                      | headers                                                                   |
+| ----------------------------------------------------- | ------------------------- | ------------------------------------------------------------------------- |
+| `/telemetry/session-replay/v1/recorder.js`            | `public/dist/loader.js`   | `Cache-Control: public, max-age=300`                                      |
+| `/telemetry/session-replay/latest/recorder.<hash>.js` | `public/dist/recorder.js` | `Cache-Control: public, max-age=31536000, immutable`; any other hash: 404 |
+| `/telemetry/session-replay/latest/recorder.js`        | `public/dist/recorder.js` | `Cache-Control: no-store`                                                 |
 
-Both need `Content-Type: application/javascript; charset=utf-8`,
+All need `Content-Type: application/javascript; charset=utf-8`,
 `Access-Control-Allow-Origin: *` (the artifact is loaded cross-origin with
 `crossorigin="anonymous"`, which SRI requires), and no cookies. The config
 endpoint must return the manifest's `recorder.js` integrity hash as
-`recorderIntegrity`, or the loader injects a script tag with no integrity
-attribute and the SRI pin is inert.
+`recorderIntegrity` and its content hash as `recorderArtifactHash`, or the
+loader injects a script tag with no integrity attribute and the SRI pin is
+inert, or falls back to the mutable URL.
 
 ## Privacy model
 

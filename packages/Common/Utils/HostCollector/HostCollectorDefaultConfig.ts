@@ -88,6 +88,152 @@ export const HOST_COLLECTOR_FILESYSTEM_EXCLUSION: string = `        # Leave out 
           match_type: strict`;
 
 /*
+ * THE INTERFACES A HOST'S NETWORK METRICS LEAVE OUT (#12453): loopback, and
+ * the interfaces the host gives its containers, pods and VMs, and the
+ * bridges, tunnels and overlays they hang off. A Docker host with 100
+ * containers carries 100 veths, a Kubernetes node one a pod, each renamed
+ * when its container restarts: 8 data points a scrape each, new series at
+ * every restart, and traffic the host's own interface counts again, so the
+ * host's summed network throughput counted it twice or more.
+ *
+ * Whole names:
+ *   - lo, and lo0 on macOS and the BSDs;
+ *   - cbr0, kubenet's bridge;
+ *   - 15 hex digits, OVN-Kubernetes' pod veths (OpenShift's default), named
+ *     after the pod's sandbox.
+ * Starts of names:
+ *   - veth: the veths of Docker, Podman, containerd and the bridge CNIs;
+ *   - docker, br-, podman, cni: Docker's bridges (docker0, br-<network>),
+ *     Podman's (podman0, cni-podman0) and the bridge CNI's (cni0);
+ *   - cali, tunl, vxlan, flannel: Calico's pod veths, IP-in-IP and VXLAN
+ *     tunnels, and flannel's;
+ *   - eni, azv, gke: the pod veths of the AWS VPC CNI (EKS), Azure CNI (AKS)
+ *     and GKE's kubenet;
+ *   - lxc, cilium_: Cilium's pod veths and its own devices (GKE Dataplane V2
+ *     too), and LXC's containers;
+ *   - genev_sys, ovs-, ovn-: Geneve tunnels, Open vSwitch and OVN-Kubernetes;
+ *   - kube-ipvs, kube-bridge, weave: kube-proxy's IPVS device, kube-router's
+ *     bridge, Weave Net's;
+ *   - virbr, vnet, tap: libvirt's bridges and the taps of its and KVM's VMs.
+ *
+ * The InfrastructureAgent leaves out the same interfaces
+ * (agents/InfrastructureAgent/utils/network.go), and so does the Kubernetes
+ * agent's node collector (templates/configmap-daemonset.yaml); the tests
+ * hold all three to this list.
+ */
+const VIRTUAL_INTERFACE_NAMES: ReadonlyArray<string> = [
+  "lo[0-9]*",
+  "cbr0",
+  "[0-9a-f]{15}",
+];
+
+const VIRTUAL_INTERFACE_PREFIXES: ReadonlyArray<string> = [
+  "veth",
+  "docker",
+  "br-",
+  "podman",
+  "cni",
+  "cali",
+  "tunl",
+  "vxlan",
+  "flannel",
+  "eni",
+  "azv",
+  "gke",
+  "lxc",
+  "cilium_",
+  "genev_sys",
+  "ovs-",
+  "ovn-",
+  "kube-ipvs",
+  "kube-bridge",
+  "weave",
+  "virbr",
+  "vnet",
+  "tap",
+];
+
+// The network scraper's `exclude.interfaces`, as regular expressions (RE2, as Go reads them).
+export const HOST_COLLECTOR_EXCLUDED_INTERFACES: ReadonlyArray<string> = [
+  `^(${VIRTUAL_INTERFACE_NAMES.join("|")})$`,
+  `^(${VIRTUAL_INTERFACE_PREFIXES.join("|")})`,
+];
+
+/*
+ * The network scraper's exclusion as every host collector config OneUptime
+ * writes or hands out carries it, indented to sit under `network:` in
+ * `scrapers:`.
+ */
+export const HOST_COLLECTOR_NETWORK_EXCLUSION: string = `        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+${HOST_COLLECTOR_EXCLUDED_INTERFACES.map((pattern: string): string => {
+  return `            - "${pattern}"`;
+}).join("\n")}
+          match_type: regexp`;
+
+/*
+ * The disks the disk scraper leaves out: loop devices (on Ubuntu, one for
+ * each snap package, 5 to 20 a host), RAM disks and zram, swap compressed in
+ * memory. None is a disk; each would be 11 data points a scrape.
+ */
+export const HOST_COLLECTOR_EXCLUDED_DISK_DEVICES: ReadonlyArray<string> = [
+  "^(loop|ram|zram)[0-9]+$",
+];
+
+/*
+ * The disk scraper's exclusion as every host collector config OneUptime
+ * writes or hands out carries it, indented to sit under `disk:` in
+ * `scrapers:`.
+ */
+export const HOST_COLLECTOR_DISK_EXCLUSION: string = `        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: [${HOST_COLLECTOR_EXCLUDED_DISK_DEVICES.map(
+            (pattern: string): string => {
+              return `"${pattern}"`;
+            },
+          ).join(", ")}]
+          match_type: regexp`;
+
+/*
+ * WHAT IS SENT OF EACH PROCESS (#12447), as every host collector config
+ * OneUptime writes or hands out sets it, indented to sit under `process:` in
+ * `scrapers:` (the Hosts guide's config.yaml and the docs' configs too).
+ *
+ * Each process is a resource of its own, and each of its readings is a row
+ * that carries the resource's attributes. The Processes list and a process's
+ * page read its CPU as a share of every core (process.cpu.utilization, off
+ * unless turned on), its resident and virtual memory and its disk I/O, and
+ * the process's pid, executable name, command and owner. Nothing reads:
+ *   - process.cpu.time, the same CPU in seconds: three readings a process on
+ *     Linux, two elsewhere;
+ *   - process.memory.utilization, its share of the host's memory, which the
+ *     list works out from resident memory instead (Windows sends the share
+ *     in percent, Linux as a fraction). It is off unless turned on, as the
+ *     default used to;
+ *   - process.command_line, the whole command line (often kilobytes for a
+ *     JVM or Node process), and process.executable.path, on every row.
+ * They were four of a Linux process's nine readings a scrape, and most of
+ * the bytes of each one.
+ */
+export const HOST_COLLECTOR_PROCESS_SERIES: string = `        metrics:
+          process.cpu.utilization:
+            enabled: true
+          # OneUptime reads the share above, not the seconds.
+          process.cpu.time:
+            enabled: false
+        # Every reading of a process would carry them; OneUptime shows its
+        # name and command.
+        resource_attributes:
+          process.command_line:
+            enabled: false
+          process.executable.path:
+            enabled: false`;
+
+/*
  * The receivers every system shares: CPU, memory, disks, network, processes,
  * and how long the host has been up.
  */
@@ -105,6 +251,7 @@ const HOST_METRICS_RECEIVER: string = `  host_metrics:
           system.memory.utilization:
             enabled: true
       disk:
+${HOST_COLLECTOR_DISK_EXCLUSION}
       filesystem:
 ${HOST_COLLECTOR_FILESYSTEM_EXCLUSION}
         metrics:
@@ -112,6 +259,7 @@ ${HOST_COLLECTOR_FILESYSTEM_EXCLUSION}
             enabled: true
       load:
       network:
+${HOST_COLLECTOR_NETWORK_EXCLUSION}
       paging:
       # How long the host has been up (system.uptime): when it last started.
       system:
@@ -121,11 +269,7 @@ ${HOST_COLLECTOR_FILESYSTEM_EXCLUSION}
         mute_process_exe_error: true
         mute_process_io_error: true
         mute_process_user_error: true
-        metrics:
-          process.cpu.utilization:
-            enabled: true
-          process.memory.utilization:
-            enabled: true`;
+${HOST_COLLECTOR_PROCESS_SERIES}`;
 
 /*
  * The journal, as the host's Logs and its Systemd Units pages read it
@@ -272,11 +416,92 @@ export function getHostCollectorCloudDetection(
 const HOST_COLLECTOR_CLOUD_DETECTION: string = getHostCollectorCloudDetection();
 
 /*
+ * HOW MUCH MEMORY THE COLLECTOR MAY HOLD (#12446).
+ *
+ * While OneUptime cannot be reached, or answers slowly, the collector keeps
+ * what it has not sent in memory. Left at the collector's defaults it held
+ * up to 1,000 requests per pipeline and retried each for five minutes, with
+ * nothing to stop it: a busy host's journal alone grew it by hundreds of
+ * megabytes during an outage, on the host it was there to watch. So:
+ *
+ *   - the exporter holds at most 32 MiB of requests per signal (metrics,
+ *     logs), counted in bytes, so the bound is the same however many lines
+ *     a request carries; sends over 4 connections rather than 10; and gives
+ *     a request up after two minutes of retries rather than five;
+ *   - memory_limiter, first in every pipeline, refuses new data while the
+ *     collector's heap is above limit_mib - spike_limit_mib, and makes the
+ *     garbage collector run when it reaches limit_mib. What it refuses is
+ *     lost, as anything is once a queue is full; the host stays healthy.
+ *
+ * Both are far above what the default holds on a busy host (its heap stays
+ * under 100 MiB), so they act only while OneUptime is away. With OneUptime
+ * down for 15 minutes and 2,500 log lines a second, the collector held
+ * about 220 MiB, against 750 MiB before. The installers' memory ceiling for
+ * the whole service (HostCollectorInstallers.test.ts) sits well above this.
+ */
+export const HOST_COLLECTOR_MEMORY_LIMIT_MIB: number = 256;
+export const HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB: number = 64;
+export const HOST_COLLECTOR_SENDING_QUEUE_MIB: number = 32;
+
+/*
+ * The memory limiter as the default's processors write it, two spaces in.
+ * A Collector Config without one is offered it as written here
+ * (HostCollectorMemoryBounds, #12486), and the Hosts guide's config.yaml
+ * writes it too (#12487).
+ */
+export const HOST_COLLECTOR_MEMORY_LIMITER: string = `  # Refuses new data while the collector's memory is near its limit, so an
+  # unreachable OneUptime costs this host a bounded amount of memory. Keep
+  # it first in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: ${HOST_COLLECTOR_MEMORY_LIMIT_MIB}
+    spike_limit_mib: ${HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB}`;
+
+/*
+ * How the default's exporter bounds what it holds while OneUptime cannot
+ * be reached, as written under the exporter, four spaces in. A Collector
+ * Config whose exporter queues without a bound is offered it as written
+ * here (HostCollectorMemoryBounds, #12486), and the Hosts guide's
+ * config.yaml writes it too (#12487).
+ */
+export const HOST_COLLECTOR_EXPORTER_BOUNDS: string = `    # While OneUptime cannot be reached, retry each request for up to two
+    # minutes and hold at most ${HOST_COLLECTOR_SENDING_QUEUE_MIB} MiB of them per signal: what arrives
+    # while that is full is dropped, rather than kept in this host's memory.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: ${HOST_COLLECTOR_SENDING_QUEUE_MIB * 1024 * 1024}`;
+
+/*
+ * The batch waits up to 5 seconds to fill a request (#12446). At the
+ * processor's own 200 ms, a host with a busy journal sent five requests a
+ * second, each one OneUptime had to take in; now it sends one every few
+ * seconds, and a line still reaches the host's Logs within seconds. There
+ * is deliberately no send_batch_max_size: it would split a scrape across
+ * requests, and OneUptime reads a host's readings - its fullest disk, its
+ * failed systemd units - from each request whole (HostReadingsScan), so
+ * half a scrape would overwrite them with half the answer. The Hosts
+ * guide's config.yaml batches the same way (#12487).
+ */
+export const HOST_COLLECTOR_BATCH: string = `  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+  # lines wait. No maximum: a scrape is never split across requests.
+  batch:
+    timeout: 5s
+    send_batch_size: 1024`;
+
+/*
  * Stamps host.name, host.id and os.type on everything the host sends: that
  * is how OneUptime files the telemetry under the host, so every config keeps
  * it.
  */
 const PROCESSORS: string = `processors:
+${HOST_COLLECTOR_MEMORY_LIMITER}
   # Stamps host.name, host.id and os.type: this is how OneUptime files the
   # telemetry under this host. Keep it in every pipeline.
   resource_detection:
@@ -301,13 +526,15 @@ const PROCESSORS: string = `processors:
         os.version:
           enabled: true
 ${HOST_COLLECTOR_CLOUD_DETECTION}
-  batch:`;
+${HOST_COLLECTOR_BATCH}`;
 
 /*
- * Every pipeline's processors: the host's identity, then its cloud's, then
- * the batch.
+ * Every pipeline's processors: the memory limit first, so it refuses data
+ * before any work is spent on it, then the host's identity, then its
+ * cloud's, then the batch.
  */
 export const HOST_COLLECTOR_PIPELINE_PROCESSORS: ReadonlyArray<string> = [
+  "memory_limiter",
   "resource_detection",
   HOST_COLLECTOR_CLOUD_DETECTION_PROCESSOR,
   "batch",
@@ -320,7 +547,8 @@ const EXPORTERS: string = `exporters:
   otlp_http/oneuptime:
     endpoint: ${HOST_COLLECTOR_EXPORTER_ENDPOINT}
     headers:
-      x-oneuptime-token: ${HOST_COLLECTOR_INGESTION_KEY_REFERENCE}`;
+      x-oneuptime-token: ${HOST_COLLECTOR_INGESTION_KEY_REFERENCE}
+${HOST_COLLECTOR_EXPORTER_BOUNDS}`;
 
 function getLinuxDefaultConfig(features: HostCollectorHostFeatures): string {
   const receivers: Array<string> = [HOST_METRICS_RECEIVER];
@@ -397,6 +625,170 @@ ${WINDOWS_SECURITY_TOOL_CHANNELS.map(
   },
 ).join("\n\n")}`;
 
+/*
+ * WHAT THE DEFAULT READS OF THE SECURITY LOG (#12454): the events Security
+ * Events reads (WindowsEventLogParser), and no others. On a domain
+ * controller, a file server or a Remote Desktop host the Security log is
+ * tens to hundreds of events a second, most of them ones nothing in
+ * OneUptime reads: network and service logons (4624's logon types 3 and 5),
+ * logoffs (4634, 4647), special privileges (4672), Kerberos tickets (4768,
+ * 4769), object access (4656, 4658, 4663, 5145) and the Windows Filtering
+ * Platform's connections (5156, 5158). The collector rendered each one on
+ * the host, and OneUptime stored it as a log.
+ *
+ * The event ids are the parser's, written out here rather than imported:
+ * this module is also the Dashboard's, and the parser would bring the date
+ * and query libraries it reads events with into every page that shows a
+ * default. The tests hold the two equal, so an event the parser learns to
+ * read fails them until the query asks for it too.
+ *
+ * Windows refuses an expression past a certain complexity
+ * (ERROR_EVT_FILTER_TOO_COMPLEX), so the ids are asked for a few to a
+ * Select, as Event Viewer writes them. A query Windows refused would stop
+ * the receiver, and the supervisor would go back to the host's last config
+ * that worked.
+ *
+ * The receiver takes a channel or a query, never both: a Collector Config
+ * that wants the whole Security log puts `channel: Security` in place of
+ * the query.
+ */
+const SECURITY_AUDITING_PROVIDER: string =
+  "Microsoft-Windows-Security-Auditing";
+
+// A successful sign-in, asked for with the logon types it was made with.
+const SIGN_IN_SUCCESS_EVENT_ID: number = 4624;
+
+/*
+ * Of the successful sign-ins, the logon types Security Events keeps, the
+ * ones a person made: interactive, network cleartext, new credentials,
+ * remote interactive (Remote Desktop) and the cached ones. Network (3),
+ * batch (4), service (5) and unlock (7) logons stay on the host.
+ */
+export const WINDOWS_SECURITY_LOG_SIGN_IN_LOGON_TYPES: ReadonlyArray<number> = [
+  2, 8, 9, 10, 11, 12, 13,
+];
+
+// Of the Security log, the other events Security Events reads, by the provider that writes them.
+export const WINDOWS_SECURITY_LOG_EVENT_IDS: ReadonlyArray<{
+  provider: string;
+  eventIds: ReadonlyArray<number>;
+}> = [
+  {
+    provider: SECURITY_AUDITING_PROVIDER,
+    eventIds: [
+      4625, // A sign-in failed.
+      4648, // A sign-in with explicit credentials.
+      4688, // A process started.
+      4697, // A service installed.
+      4698, // A scheduled task created,
+      4699, // deleted,
+      4700, // enabled,
+      4701, // disabled,
+      4702, // or changed.
+      4719, // The audit policy changed.
+      4720, // An account created,
+      4722, // enabled,
+      4723, // its password changed,
+      4724, // or reset,
+      4725, // disabled,
+      4726, // or deleted.
+      4728, // A member added to a global security group,
+      4729, // or removed from one.
+      4732, // A member added to a local security group,
+      4733, // or removed from one.
+      4740, // An account locked out.
+      4756, // A member added to a universal security group,
+      4757, // or removed from one.
+      4767, // An account unlocked.
+      4771, // A Kerberos pre-authentication failed.
+      4781, // An account renamed.
+    ],
+  },
+  /*
+   * The Security log cleared. The parser's other cleared log, 104 (the
+   * System log), is written to the System log, which the default reads
+   * whole.
+   */
+  { provider: "Microsoft-Windows-Eventlog", eventIds: [1102] },
+];
+
+// The most event ids one Select asks for, and the most logon types: 9 or 10 comparisons each.
+const EVENT_IDS_PER_SELECT: number = 8;
+const LOGON_TYPES_PER_SELECT: number = 4;
+
+// Some values, a few at a time, each few as one alternative of a Select.
+function fewAtATime(
+  values: ReadonlyArray<number>,
+  size: number,
+  alternative: (value: number) => string,
+): Array<string> {
+  const groups: Array<string> = [];
+
+  for (let start: number = 0; start < values.length; start += size) {
+    groups.push(
+      values
+        .slice(start, start + size)
+        .map(alternative)
+        .join(" or "),
+    );
+  }
+
+  return groups;
+}
+
+function getSecurityLogSelects(): Array<string> {
+  const selects: Array<string> = fewAtATime(
+    WINDOWS_SECURITY_LOG_SIGN_IN_LOGON_TYPES,
+    LOGON_TYPES_PER_SELECT,
+    (logonType: number): string => {
+      return `Data[@Name='LogonType']='${logonType}'`;
+    },
+  ).map((someLogonTypes: string): string => {
+    return `*[System[Provider[@Name='${SECURITY_AUDITING_PROVIDER}'] and EventID=${SIGN_IN_SUCCESS_EVENT_ID}] and EventData[${someLogonTypes}]]`;
+  });
+
+  for (const { provider, eventIds } of WINDOWS_SECURITY_LOG_EVENT_IDS) {
+    for (const someIds of fewAtATime(
+      eventIds,
+      EVENT_IDS_PER_SELECT,
+      (eventId: number): string => {
+        return `EventID=${eventId}`;
+      },
+    )) {
+      selects.push(`*[System[Provider[@Name='${provider}'] and (${someIds})]]`);
+    }
+  }
+
+  return selects;
+}
+
+// The Security log's query, as the windows_event_log receiver takes it (a structured XML query).
+export const WINDOWS_SECURITY_LOG_QUERY: string = [
+  "<QueryList>",
+  '  <Query Id="0" Path="Security">',
+  ...getSecurityLogSelects().map((select: string): string => {
+    return `    <Select Path="Security">${select}</Select>`;
+  }),
+  "  </Query>",
+  "</QueryList>",
+].join("\n");
+
+/*
+ * The Security log's receiver as every Windows config OneUptime writes or
+ * hands out carries it, below its own `windows_event_log/security:` line
+ * (or `windowseventlog/security:`, the manual guide's name for it).
+ */
+export const WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS: string = `    # Not the whole Security log: only the events Security Events reads.
+    # To read every event, put "channel: Security" in place of the query:
+    # the receiver takes one or the other, never both.
+    query: |
+${WINDOWS_SECURITY_LOG_QUERY.split("\n")
+  .map((line: string): string => {
+    return `      ${line}`;
+  })
+  .join("\n")}
+    start_at: end`;
+
 const WINDOWS_DEFAULT_CONFIG: string = `# OneUptime's default config for Windows hosts.
 receivers:
 ${HOST_METRICS_RECEIVER}
@@ -410,8 +802,7 @@ ${HOST_METRICS_RECEIVER}
     start_at: end
 
   windows_event_log/security:
-    channel: Security
-    start_at: end
+${WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS}
 
 ${WINDOWS_SECURITY_TOOL_RECEIVERS}
 

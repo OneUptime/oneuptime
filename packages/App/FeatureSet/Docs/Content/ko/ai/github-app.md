@@ -144,6 +144,7 @@ GitHub App의 **Permissions & events** 설정에서 다음을 구독하세요:
 
 | 이벤트 | 필요한 이유 |
 | --- | --- |
+| **Check suite** | 수정 pull request의 CI가 끝나는 즉시 그 CI 결과 읽기. GitHub는 **Checks** 권한이 있는 앱에만 이 이벤트를 제공합니다 |
 | **Issue comment** | 이슈와 풀 리퀘스트의 `@mention` 명령 |
 | **Issues** | 이슈를 앱에 할당하는 것과 트리거 레이블 |
 | **Pull request** | 앱에 요청한 리뷰, 그리고 풀 리퀘스트가 열리고 바뀔 때의 프로덕션 리뷰 |

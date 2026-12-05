@@ -160,6 +160,7 @@ import CoreAdminHealthRouter, {
   HEALTH_DASHBOARD_UNAVAILABLE_MESSAGE,
   QUERY_CONSOLE_PATHS,
 } from "App/API/AdminHealth";
+import { SUPPORT_QUEUE_NAMES } from "App/API/AdminHealthProbes";
 import { MasterAdminApis } from "App/FeatureSet/APIReference/Service/MasterAdminApis";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
@@ -451,6 +452,20 @@ const stripComments: (source: string) => string = (source: string): string => {
   return source
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+};
+
+/*
+ * The queues the dashboards read, in the order they read them: one stats
+ * read per queue.
+ */
+const queuesRead: () => Array<QueueName> = (): Array<QueueName> => {
+  return jest
+    .mocked(Queue.getQueueStats)
+    .mock.calls.map(
+      (call: Parameters<typeof Queue.getQueueStats>): QueueName => {
+        return call[0];
+      },
+    );
 };
 
 const queueStats: (overrides: Partial<QueueStats>) => QueueStats = (
@@ -815,8 +830,8 @@ describe("the live OneUptime Health dashboards are licensed", () => {
 
       expect((await get(routePath)).status).toBe(200);
       expect((await get(routePath)).status).toBe(200);
-      // One read of all 11 queues, however many requests inside the TTL.
-      expect(Queue.getQueueStats).toHaveBeenCalledTimes(11);
+      // One read of each queue, however many requests inside the TTL.
+      expect(queuesRead()).toEqual(SUPPORT_QUEUE_NAMES);
 
       fake.setSnapshot(createLicenseSnapshotWithStatus("expired"));
       const locked: HttpResult = await get(routePath);
@@ -827,7 +842,7 @@ describe("the live OneUptime Health dashboards are licensed", () => {
 
       fake.setSnapshot(createLicenseSnapshot());
       expect((await get(routePath)).status).toBe(200);
-      expect(Queue.getQueueStats).toHaveBeenCalledTimes(11);
+      expect(queuesRead()).toEqual(SUPPORT_QUEUE_NAMES);
     },
   );
 
@@ -918,16 +933,8 @@ describe("failed jobs for one queue", () => {
     );
   });
 
-  test.each([
-    QueueName.WorkerCritical,
-    QueueName.WorkerNotifications,
-    QueueName.MonitorIngest,
-    QueueName.TelemetryMonitorEvaluation,
-    QueueName.SessionReplay,
-    QueueName.MarketingEvent,
-    QueueName.AIInvestigation,
-  ])(
-    "accepts newly monitored queue %s in the failed-jobs inspector",
+  test.each(SUPPORT_QUEUE_NAMES)(
+    "accepts %s, a queue the dashboards show, in the failed-jobs inspector",
     async (queueName: QueueName) => {
       jest
         .spyOn(Queue, "getQueueStats")
@@ -943,6 +950,33 @@ describe("failed jobs for one queue", () => {
 });
 
 describe("the overview roll-up", () => {
+  /*
+   * The queues the dashboards show: every queue the instance runs, by name
+   * (SUPPORT_QUEUE_NAMES), the follow-up of new incidents and alerts
+   * (#12323) and the audit log writes (#12230) among them.
+   */
+  test("GET /queues answers a row for every queue the instance runs, by name", async () => {
+    installFakeEnterpriseModule();
+
+    const result: HttpResult = await get("/queues");
+
+    expect(result.status).toBe(200);
+    expect(
+      (result.body["queues"] as JSONArray).map((row: unknown): unknown => {
+        return (row as JSONObject)["name"];
+      }),
+    ).toEqual(SUPPORT_QUEUE_NAMES);
+    expect([...SUPPORT_QUEUE_NAMES].sort()).toEqual(
+      Object.values(QueueName).sort(),
+    );
+    expect(SUPPORT_QUEUE_NAMES).toEqual(
+      expect.arrayContaining([
+        QueueName.RecordCreatedFollowUp,
+        QueueName.AuditLogWrite,
+      ]),
+    );
+  });
+
   test("rolls up the datastores and every queue", async () => {
     usePostgres((): Array<Record<string, unknown>> => {
       return [{ size: "2048" }];
@@ -971,6 +1005,17 @@ describe("the overview roll-up", () => {
         return queueStats({ delayed: 2 });
       });
 
+    // Every queue but the three above: healthy, with two delayed jobs each.
+    const otherQueues: Array<QueueName> = SUPPORT_QUEUE_NAMES.filter(
+      (queueName: QueueName): boolean => {
+        return ![
+          QueueName.Workflow,
+          QueueName.Worker,
+          QueueName.Telemetry,
+        ].includes(queueName);
+      },
+    );
+
     expect(await getHealthSummary()).toEqual({
       postgres: { connected: true, databaseSizeInBytes: 2048 },
       clickhouse: { connected: true },
@@ -980,15 +1025,17 @@ describe("the overview roll-up", () => {
         maxMemoryInBytes: 1000,
       },
       queues: {
-        totalQueues: 11,
-        healthyQueues: 9,
+        totalQueues: SUPPORT_QUEUE_NAMES.length,
+        // Workflow and the others; Worker fails, Telemetry is unavailable.
+        healthyQueues: 1 + otherQueues.length,
         failingQueues: 1,
         unavailableQueues: 1,
         failedJobs: 2,
         waitingJobs: 8,
-        delayedJobs: 17,
+        delayedJobs: 1 + 2 * otherQueues.length,
       },
     });
+    expect(queuesRead()).toEqual(SUPPORT_QUEUE_NAMES);
   });
 
   test("one unreachable datastore never blanks the others", async () => {
@@ -1003,10 +1050,10 @@ describe("the overview roll-up", () => {
         maxMemoryInBytes: null,
       },
       queues: {
-        totalQueues: 11,
+        totalQueues: SUPPORT_QUEUE_NAMES.length,
         healthyQueues: 0,
         failingQueues: 0,
-        unavailableQueues: 11,
+        unavailableQueues: SUPPORT_QUEUE_NAMES.length,
         failedJobs: 0,
         waitingJobs: 0,
         delayedJobs: 0,
@@ -1070,7 +1117,9 @@ describe("the overview roll-up", () => {
     expect(Object.keys(summary).sort()).toEqual(
       ["clickhouse", "postgres", "queues", "redis"].sort(),
     );
-    expect((summary["queues"] as JSONObject)["totalQueues"]).toBe(11);
+    expect((summary["queues"] as JSONObject)["totalQueues"]).toBe(
+      SUPPORT_QUEUE_NAMES.length,
+    );
   });
 });
 

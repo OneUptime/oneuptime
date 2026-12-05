@@ -63,6 +63,16 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @Entity({
   name: "RunbookExecution",
 })
+/*
+ * The Running executions by when they are stuck, as
+ * Runbook:TimeoutStuckExecutions reads them every minute, the one stuck
+ * longest first (#12157, #12214). Only Running live rows are indexed: an
+ * execution leaves the index when it stops running, so the table's history
+ * adds nothing to it.
+ */
+@Index(["stuckAfter"], {
+  where: `"status" = 'Running' AND "deletedAt" IS NULL`,
+})
 @TableMetadata({
   tableName: "RunbookExecution",
   singularName: "Runbook Execution",
@@ -599,8 +609,7 @@ export default class RunbookExecution extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "triggeredByUserId" })
@@ -824,4 +833,42 @@ export default class RunbookExecution extends BaseModel {
     length: ColumnLength.LongText,
   })
   public failureReason?: string = undefined;
+
+  /*
+   * The stuck-execution sweep's own (#12157): when this execution, while
+   * Running, has outlived the window of the step it is running and the
+   * grace period - written by every write that leaves it Running
+   * (RunRunbook), and taken away by one that leaves it waiting on a
+   * person. Runbook:TimeoutStuckExecutions reads only the executions past
+   * theirs, by the index above, where it read the newest hundred Running
+   * ones every minute, their steps' outputs with them, and worked out each
+   * one's deadline itself.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.RunbookAdmin,
+      Permission.RunbookMember,
+      Permission.RunbookViewer,
+      Permission.ReadRunbookExecution,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Date,
+    title: "Stuck After",
+    description:
+      "When this execution, while running, is failed as stuck unless it moves on: the time limit of the step it is running, and a grace period. Worked out by OneUptime as the execution runs; empty while it waits on a person, and no longer used once it has ended.",
+    serverOwned: ServerOwned.Always,
+    volatile: true,
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public stuckAfter?: Date = undefined;
 }

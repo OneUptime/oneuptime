@@ -1,4 +1,5 @@
 import Redis, { ClientType } from "../../Infrastructure/Redis";
+import JobDataRedis from "../../Infrastructure/JobDataRedis";
 import Queue, { QueueName } from "../../Infrastructure/Queue";
 import logger from "../Logger";
 import { parseRedisInfo } from "../InstanceHealth/RedisHealth";
@@ -44,6 +45,9 @@ import {
  *     for what must not stop: the probes' check results, incoming requests,
  *     the Worker and Workflow queues, the caches. Monitoring work is never
  *     refused here, and without a maxmemory there is no share to measure.
+ *     With a separate queue Valkey (Redis.isQueueValkeySeparate) it is that
+ *     one's memory: it holds the queues and the bodies their jobs read
+ *     (JobDataRedis), while the cache Valkey holds neither.
  *
  * How it knows. Every queued telemetry job id starts with its type and its
  * project: "metrics-<projectId>-...", "session-replay-<projectId>-...",
@@ -193,20 +197,27 @@ export const getTelemetryIngestSheddingSignalWords: (
  * with (TelemetryQueueService's job ids and TelemetryType values; the App's
  * TelemetryIngestShedding parity test holds the two together). Covers all
  * bulk signals including SessionReplay, ProductAnalyticsEvents, and
- * KubernetesCostIngest (#11744).
+ * KubernetesCostIngest (#11744). A staged batch's job (#12279) is named for
+ * the type it was handed in as ("fluentlogs-..."), so a release that knows
+ * no staged type counts it all the same; the staged types are here for the
+ * parity test, and for any id that ever carries one.
  */
 const SIGNAL_BY_JOB_TYPE: Dictionary<TelemetryIngestSheddingSignal> = {
   logs: ProductType.Logs,
   syslog: ProductType.Logs,
   fluentlogs: ProductType.Logs,
+  "syslog-staged": ProductType.Logs,
+  "fluentlogs-staged": ProductType.Logs,
   traces: ProductType.Traces,
   metrics: ProductType.Metrics,
   profiles: ProductType.Profiles,
   "security-events": ProductType.SecurityEvents,
+  "security-events-staged": ProductType.SecurityEvents,
   "session-replay": ProductType.SessionReplay,
   "product-analytics-events": "product-analytics-events",
   "kubernetes-cost": "kubernetes-cost",
   "kubernetes-cost-ingest": "kubernetes-cost",
+  "kubernetes-cost-ingest-staged": "kubernetes-cost",
 };
 
 export function getTelemetryIngestSheddingSignalForJobType(
@@ -378,9 +389,11 @@ export function isValkeyOverMemoryLimit(data: {
 
 /*
  * Thrown by the enqueue for a batch refused here: a TooManyRequests, so a
- * route that lets it through answers 429. The ingest routes that catch an
- * enqueue failure answer their retryable 503, which an exporter retries the
- * same way.
+ * route that lets it through answers 429. The ingest routes that catch it
+ * answer as they answer a request refused before its body is read - 429
+ * with a Retry-After, or their protocol's own retryable answer, as Splunk
+ * HEC's "Server is busy" - and log nothing of it (#12291): the flood is
+ * logged once, where it is decided.
  */
 export class TelemetryIngestShedError extends TooManyRequestsException {
   public readonly refusal: TelemetryIngestionBudgetRefusal;
@@ -542,19 +555,29 @@ export default class TelemetryIngestShedding {
         typeof Redis.getBullMqClient === "function"
           ? Redis.getBullMqClient()
           : null;
+      const isBullMqClientReady: boolean = Boolean(
+        bullMqClient &&
+          (typeof bullMqClient.status !== "string" ||
+            bullMqClient.status === "ready"),
+      );
       const isSeparateQueueValkey: boolean =
-        typeof Redis.isQueueValkeySeparate === "function" &&
-        Redis.isQueueValkeySeparate();
+        JobDataRedis.isQueueValkeySeparate();
 
       let client: ClientType | null = null;
 
-      if (
-        bullMqClient &&
-        (typeof bullMqClient.status !== "string" ||
-          bullMqClient.status === "ready")
-      ) {
+      if (isSeparateQueueValkey) {
+        /*
+         * The queue Valkey holds the telemetry queue and its batches' bodies
+         * (JobDataRedis), so its memory is the one that fills. Read through
+         * the job-data client, which has a command timeout, or else BullMQ's.
+         * Never the cache Valkey's: it fills with neither.
+         */
+        client =
+          JobDataRedis.getConnectedClient() ||
+          (isBullMqClientReady ? bullMqClient : null);
+      } else if (isBullMqClientReady) {
         client = bullMqClient;
-      } else if (!isSeparateQueueValkey && Redis.isConnected()) {
+      } else if (Redis.isConnected()) {
         client = Redis.getClient();
       }
 

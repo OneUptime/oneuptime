@@ -13,10 +13,10 @@ import { AI_RECHARGE_PERMISSIONS } from "../../../Server/API/AIBillingAPI";
 import JSONFunctions from "../../../Types/JSONFunctions";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   PermissionProps,
   UserPermission,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import {
   PROJECT_BALANCE_RECHARGE_PERMISSIONS,
   WHO_CAN_ADD_PROJECT_BALANCE,

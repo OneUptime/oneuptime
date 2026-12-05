@@ -36,6 +36,7 @@ const {
   logLinesOf,
   coreSslLogLinesOf,
   serviceFindings,
+  heapOutOfMemoryHint,
   recentErrorsOf,
   publicUrlOf,
   ingressFindings,
@@ -1169,6 +1170,33 @@ describe("the products switched off on the server", () => {
 
     expect(result.output).toContain(
       "  ✓ Products: every product is switched on.",
+    );
+  });
+});
+
+describe("a Node.js service out of heap, from the first line to the last", () => {
+  test("npm run doctor names the setting of its heap, with config.env's value", async () => {
+    const result = await runDoctor({
+      config: healthyConfig(["GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384"]),
+      docker: {
+        containers: SERVICES.map((service) => {
+          return running(
+            service,
+            service === "global-runner" ? { State: "restarting" } : {},
+          );
+        }),
+        logs: {
+          "global-runner":
+            "global-runner-1  | FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\n",
+        },
+      },
+    });
+
+    expect(result.output).toContain(
+      "The global-runner service keeps restarting, so it never stays up.",
+    );
+    expect(result.output).toContain(
+      "raise GLOBAL_RUNNER_NODE_MAX_HEAP_MB in config.env (GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384 now), then run npm start.",
     );
   });
 });
@@ -3161,6 +3189,115 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     expect(collision[0].level).toBe("fix");
     expect(collision[0].fix).toContain("PROBE_SYSLOG_RECEIVER_ENABLED=false");
     expect(collision[0].fix).toContain("PROBE_NETFLOW_RECEIVER_ENABLED=false");
+  });
+
+  /*
+   * What node prints as it stops on a full heap. Under a memory limit of
+   * its own (#12131), a Node.js service that needs more stops this way
+   * rather than run the server out of memory, and restarts.
+   */
+  const HEAP_OUT_OF_MEMORY = [
+    "<--- Last few GCs --->",
+    "[7:0x6a1b2c0]   981234 ms: Mark-Compact 1915.2 (1952.6) -> 1911.8 (1953.1) MB, 1630.21 / 0.00 ms  (average mu = 0.093, current mu = 0.012) allocation failure; scavenge might not succeed",
+    "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory",
+  ];
+
+  test("a Node.js service whose heap ran out names the setting of its heap, with what config.env has in it", () => {
+    expect(
+      heapOutOfMemoryHint(
+        "app",
+        HEAP_OUT_OF_MEMORY,
+        settingsOf(["APP_NODE_MAX_HEAP_MB=1920"]),
+      ),
+    ).toBe(
+      " Its Node.js heap ran out of memory: raise APP_NODE_MAX_HEAP_MB in config.env (APP_NODE_MAX_HEAP_MB=1920 now), then run npm start. A container memory limit, such as docker-compose.low-ram.yml's, holds the heap to three quarters of it whatever APP_NODE_MAX_HEAP_MB says.",
+    );
+    expect(
+      heapOutOfMemoryHint(
+        "probe-1",
+        [
+          "FATAL ERROR: Ineffective mark-compacts near heap limit Allocation failed - JavaScript heap out of memory",
+        ],
+        settingsOf(["GLOBAL_PROBE_1_NODE_MAX_HEAP_MB="]),
+      ),
+    ).toBe(
+      " Its Node.js heap ran out of memory: raise GLOBAL_PROBE_1_NODE_MAX_HEAP_MB in config.env (empty now: 8096 MB), then run npm start. A container memory limit, such as docker-compose.low-ram.yml's, holds the heap to three quarters of it whatever GLOBAL_PROBE_1_NODE_MAX_HEAP_MB says.",
+    );
+  });
+
+  test.each([
+    ["app", "APP_NODE_MAX_HEAP_MB"],
+    ["worker", "WORKER_NODE_MAX_HEAP_MB"],
+    ["telemetry-writer", "TELEMETRY_WRITER_NODE_MAX_HEAP_MB"],
+    ["probe-1", "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB"],
+    ["probe-2", "GLOBAL_PROBE_2_NODE_MAX_HEAP_MB"],
+    ["global-runner", "GLOBAL_RUNNER_NODE_MAX_HEAP_MB"],
+    ["ingress", "INGRESS_NODE_MAX_HEAP_MB"],
+  ])(
+    "%s's heap is %s, a setting config.example.env has",
+    (service, setting) => {
+      expect(heapOutOfMemoryHint(service, HEAP_OUT_OF_MEMORY)).toContain(
+        `raise ${setting} in config.env (empty now: 8096 MB)`,
+      );
+      expect(readSettings(TEMPLATE).has(setting)).toBe(true);
+    },
+  );
+
+  test("no hint for a service that is not Node.js, or whose heap did not run out", () => {
+    expect(
+      heapOutOfMemoryHint("clickhouse", HEAP_OUT_OF_MEMORY, settingsOf([])),
+    ).toBe("");
+    expect(
+      heapOutOfMemoryHint(
+        "app",
+        ["Error: connect ECONNREFUSED 10.0.0.5:5432"],
+        settingsOf([]),
+      ),
+    ).toBe("");
+    expect(heapOutOfMemoryHint("app", [], undefined)).toBe("");
+  });
+
+  test("serviceFindings: a service that keeps restarting, or stopped, on a full heap says which setting to raise", () => {
+    const logsOf = () => {
+      return HEAP_OUT_OF_MEMORY;
+    };
+    const settings = settingsOf(["APP_NODE_MAX_HEAP_MB=1920"]);
+    const restarting = serviceFindings(
+      ["app"],
+      [running("app", { State: "restarting" })],
+      logsOf,
+      settings,
+    );
+    const stopped = serviceFindings(
+      ["app"],
+      [running("app", { State: "exited", ExitCode: 134 })],
+      logsOf,
+      settings,
+    );
+
+    expect(restarting[0].message).toBe(
+      "The app service keeps restarting, so it never stays up. Its last lines:",
+    );
+    expect(restarting[0].fix).toBe(
+      "Read the lines above. For more, run npm run logs --services=app. Its Node.js heap ran out of memory: raise APP_NODE_MAX_HEAP_MB in config.env (APP_NODE_MAX_HEAP_MB=1920 now), then run npm start. A container memory limit, such as docker-compose.low-ram.yml's, holds the heap to three quarters of it whatever APP_NODE_MAX_HEAP_MB says.",
+    );
+    expect(restarting[0].details).toEqual(HEAP_OUT_OF_MEMORY);
+    expect(stopped[0].message).toBe(
+      "The app service stopped (exit code 134). Its last lines:",
+    );
+    expect(stopped[0].fix).toContain(
+      "Then run npm start to start it again. Its Node.js heap ran out of memory: raise APP_NODE_MAX_HEAP_MB",
+    );
+
+    // Killed by the kernel instead: the container's memory, not the heap.
+    const killed = serviceFindings(
+      ["app"],
+      [running("app", { State: "exited", ExitCode: 137, OOMKilled: true })],
+      logsOf,
+      settings,
+    );
+
+    expect(killed[0].fix).not.toContain("APP_NODE_MAX_HEAP_MB");
   });
 
   test("applySafeConfigFixes repairs placeholders, blank ACME key, CNAME records, and backup passwords while leaving DATABASE_PASSWORD and ENCRYPTION_SECRET untouched", () => {

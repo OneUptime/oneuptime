@@ -108,7 +108,7 @@ In view mode, the toolbar's time range picker sets the window that every chart, 
 
 Lists of incidents, alerts, monitors and resources show their current state, whatever the time range.
 
-Next to the time range, the auto-refresh menu reads every widget again every 5 seconds, 10 seconds, 30 seconds, 1 minute, 5 minutes or 15 minutes, with a countdown until the next refresh. Leave it off while you investigate, so the view keeps still. The dashboard opens with its default auto-refresh: off, unless an editor sets another.
+Next to the time range, the auto-refresh menu reads every widget again every 5 seconds, 10 seconds, 30 seconds, 1 minute, 5 minutes or 15 minutes, with a countdown until the next refresh. A widget scrolled out of sight is read again when you scroll back to it. If the last refresh's reads haven't all come back by the next one, as when the server is slow, the dashboard skips that refresh rather than asking for everything twice. Leave it off while you investigate, so the view keeps still. The dashboard opens with its default auto-refresh: off, unless an editor sets another.
 
 The time range picker, the variables and auto-refresh appear once the dashboard has a widget.
 

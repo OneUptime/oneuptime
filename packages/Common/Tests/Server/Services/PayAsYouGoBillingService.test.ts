@@ -1,5 +1,6 @@
 import {
   LiveUsageAuthorization,
+  MeteredReportAuthorization,
   Service,
 } from "../../../Server/Services/PayAsYouGoBillingService";
 import BillingService from "../../../Server/Services/BillingService";
@@ -51,7 +52,11 @@ jest.mock("../../../Server/Services/BillingService", () => {
 jest.mock("../../../Server/Services/ProjectService", () => {
   return {
     __esModule: true,
-    default: { findOneById: jest.fn(), findOneBy: jest.fn() },
+    default: {
+      findOneById: jest.fn(),
+      findOneBy: jest.fn(),
+      updateColumnsByIdWithoutHooks: jest.fn(),
+    },
   };
 });
 jest.mock("../../../Server/Services/PromoCodeService", () => {
@@ -68,6 +73,7 @@ describe("PayAsYouGoBillingService", () => {
   let hasPaymentMethods: jest.SpyInstance;
   let getSubscription: jest.SpyInstance;
   let getPlan: jest.SpyInstance;
+  let keepBillingStart: jest.SpyInstance;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -80,6 +86,21 @@ describe("PayAsYouGoBillingService", () => {
     findProject = getJestSpyOn(ProjectService, "findOneById").mockResolvedValue(
       project,
     );
+    /*
+     * The project row's copy of its billing start
+     * (Project.meteredBillingStartsAt), written as the real statement writes
+     * it: only while the row has none.
+     */
+    keepBillingStart = getJestSpyOn(
+      ProjectService,
+      "updateColumnsByIdWithoutHooks",
+    ).mockImplementation((async (input: {
+      data: { meteredBillingStartsAt: Date };
+    }): Promise<void> => {
+      if (!project.meteredBillingStartsAt) {
+        project.meteredBillingStartsAt = input.data.meteredBillingStartsAt;
+      }
+    }) as never);
     hasPaymentMethods = getJestSpyOn(
       BillingService,
       "hasPaymentMethods",
@@ -747,13 +768,16 @@ describe("PayAsYouGoBillingService", () => {
       expect(getSubscription).toHaveBeenCalledTimes(2);
     });
 
-    it("reads the agreement once for a billing pass that asks fourteen times", async () => {
+    it("reads the agreement and the provider's start once for a billing pass that asks fourteen times", async () => {
       // Seven product types, each asking from the report and from staging.
       for (let call: number = 0; call < 14; call++) {
-        await service.getTelemetryBillingStartDate(PROJECT_ID);
+        await expect(
+          service.getTelemetryBillingStartDate(PROJECT_ID),
+        ).resolves.toEqual(new Date("2026-09-09T00:00:00Z"));
       }
       expect(getSubscription).toHaveBeenCalledTimes(1);
-      expect(meteredBillingStart).toHaveBeenCalledTimes(14);
+      // Kept on the project the first time, and read from there after.
+      expect(meteredBillingStart).toHaveBeenCalledTimes(1);
     });
 
     it("keeps the agreement answer no longer than the positive authorization cache", async () => {
@@ -957,6 +981,334 @@ describe("PayAsYouGoBillingService", () => {
     });
   });
 
+  /*
+   * The billing start is write-once metadata on the project's Stripe
+   * customer. The daily report read it from Stripe for every product of
+   * every paying project, and once more for every day it staged (#12351). It
+   * is kept on the project row the first time, and read from there after.
+   */
+  describe("the billing start kept on the project", () => {
+    let meteredBillingStart: jest.SpyInstance;
+
+    beforeEach(() => {
+      hasPaymentMethods.mockResolvedValue(true);
+      meteredBillingStart = getJestSpyOn(
+        BillingService,
+        "getMeteredBillingStartDate",
+      ).mockResolvedValue(new Date("2026-09-08T23:59:00Z"));
+    });
+
+    it("is read from the project once kept, with no payment-provider read", async () => {
+      project.meteredBillingStartsAt = new Date("2026-10-01T12:00:00Z");
+
+      await expect(
+        service.getTelemetryBillingStartDate(PROJECT_ID),
+      ).resolves.toEqual(new Date("2026-10-02T00:00:00Z"));
+
+      expect(meteredBillingStart).not.toHaveBeenCalled();
+      expect(keepBillingStart).not.toHaveBeenCalled();
+      expect(findProject).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: PROJECT_ID,
+          select: {
+            paymentProviderCustomerId: true,
+            meteredBillingStartsAt: true,
+          },
+        }),
+      );
+    });
+
+    it("is read from the provider the first time, and kept only while the project has none", async () => {
+      await expect(
+        service.getTelemetryBillingStartDate(PROJECT_ID),
+      ).resolves.toEqual(new Date("2026-09-09T00:00:00Z"));
+
+      expect(meteredBillingStart).toHaveBeenCalledTimes(1);
+      expect(meteredBillingStart).toHaveBeenCalledWith("cus_project");
+      expect(keepBillingStart).toHaveBeenCalledTimes(1);
+      expect(keepBillingStart).toHaveBeenCalledWith({
+        id: PROJECT_ID,
+        data: { meteredBillingStartsAt: new Date("2026-09-08T23:59:00Z") },
+        // Once: a start another report kept first stays.
+        expectedData: { meteredBillingStartsAt: null },
+        skipUpdateDateColumn: true,
+      });
+
+      // Every read after that is the project's.
+      await service.getTelemetryBillingStartDate(PROJECT_ID);
+      await service.getTelemetryBillingStartDate(PROJECT_ID);
+      expect(meteredBillingStart).toHaveBeenCalledTimes(1);
+      expect(keepBillingStart).toHaveBeenCalledTimes(1);
+    });
+
+    it("still bills from the provider's start when it cannot be kept, and reads it again next time", async () => {
+      keepBillingStart.mockRejectedValue(new Error("Database unavailable"));
+
+      await expect(
+        service.getTelemetryBillingStartDate(PROJECT_ID),
+      ).resolves.toEqual(new Date("2026-09-09T00:00:00Z"));
+      await expect(
+        service.getTelemetryBillingStartDate(PROJECT_ID),
+      ).resolves.toEqual(new Date("2026-09-09T00:00:00Z"));
+
+      expect(meteredBillingStart).toHaveBeenCalledTimes(2);
+    });
+
+    it("reads a start the database hands back as text", async () => {
+      project.meteredBillingStartsAt =
+        "2026-10-01T12:00:00.000Z" as unknown as Date;
+
+      await expect(
+        service.getTelemetryBillingStartDate(PROJECT_ID),
+      ).resolves.toEqual(new Date("2026-10-02T00:00:00Z"));
+      expect(meteredBillingStart).not.toHaveBeenCalled();
+    });
+
+    it("reads the provider's when the kept one is not a date", async () => {
+      project.meteredBillingStartsAt = "not a date" as unknown as Date;
+
+      await expect(
+        service.getTelemetryBillingStartDate(PROJECT_ID),
+      ).resolves.toEqual(new Date("2026-09-09T00:00:00Z"));
+      expect(meteredBillingStart).toHaveBeenCalledTimes(1);
+    });
+
+    it("gives an invoice agreement no cutoff, whatever start was kept", async () => {
+      getPlan.mockReturnValue(GROWTH_PLAN);
+      getSubscription.mockResolvedValue(ACTIVE_INVOICE_AGREEMENT);
+      project.meteredBillingStartsAt = new Date("2026-10-01T12:00:00Z");
+
+      await expect(
+        service.getTelemetryBillingStartDate(PROJECT_ID),
+      ).resolves.toBeUndefined();
+    });
+
+    it("is never read for a project that may not incur charges", async () => {
+      hasPaymentMethods.mockResolvedValue(false);
+
+      await expect(
+        service.getTelemetryBillingStartDate(PROJECT_ID),
+      ).rejects.toBeInstanceOf(PaymentRequiredException);
+      expect(meteredBillingStart).not.toHaveBeenCalled();
+      expect(keepBillingStart).not.toHaveBeenCalled();
+    });
+  });
+
+  /*
+   * The daily report checks a project's payment setup once for all of its
+   * plans, with its billing cutoff, and hands that check to each plan. Each
+   * plan used to check on its own (#12351).
+   */
+  describe("the metered report's check of a project", () => {
+    let meteredBillingStart: jest.SpyInstance;
+    let now: jest.SpyInstance;
+
+    beforeEach(() => {
+      hasPaymentMethods.mockResolvedValue(true);
+      meteredBillingStart = getJestSpyOn(
+        BillingService,
+        "getMeteredBillingStartDate",
+      ).mockResolvedValue(new Date("2026-09-08T23:59:00Z"));
+      now = getJestSpyOn(Date, "now").mockReturnValue(100_000);
+    });
+
+    it("checks live once, and reads the cutoff with it", async () => {
+      // A fresh positive cache is no answer: the report checks live.
+      await service.canUsePayAsYouGo(PROJECT_ID);
+      hasPaymentMethods.mockClear();
+
+      await expect(service.authorizeMeteredReport(PROJECT_ID)).resolves.toEqual(
+        {
+          projectId: PROJECT_ID.toString(),
+          decidedAt: 100_000,
+          liveAuthorization: {
+            projectId: PROJECT_ID.toString(),
+            decidedAt: 100_000,
+          },
+          telemetryBillingStartsAt: new Date("2026-09-09T00:00:00Z"),
+        },
+      );
+      expect(hasPaymentMethods).toHaveBeenCalledTimes(1);
+      expect(meteredBillingStart).toHaveBeenCalledTimes(1);
+    });
+
+    it("reads no cutoff for a project that may not incur charges", async () => {
+      hasPaymentMethods.mockResolvedValue(false);
+
+      await expect(service.authorizeMeteredReport(PROJECT_ID)).resolves.toEqual(
+        {
+          projectId: PROJECT_ID.toString(),
+          decidedAt: 100_000,
+          liveAuthorization: null,
+          telemetryBillingStartsAt: undefined,
+        },
+      );
+      expect(hasPaymentMethods).toHaveBeenCalledTimes(1);
+      expect(meteredBillingStart).not.toHaveBeenCalled();
+      expect(findProject).toHaveBeenCalledTimes(1);
+    });
+
+    it("gives a reseller no cutoff and reads no start", async () => {
+      project.resellerId = ObjectID.generate();
+      project.resellerPlanId = ObjectID.generate();
+      getJestSpyOn(PromoCodeService, "findOneBy").mockResolvedValue(
+        new PromoCode(),
+      );
+
+      const authorization: MeteredReportAuthorization =
+        await service.authorizeMeteredReport(PROJECT_ID);
+
+      expect(authorization.liveAuthorization).not.toBeNull();
+      expect(authorization.telemetryBillingStartsAt).toBeUndefined();
+      expect(meteredBillingStart).not.toHaveBeenCalled();
+    });
+
+    it("hands back the check it was handed while it answers for the project, reading nothing", async () => {
+      const authorization: MeteredReportAuthorization =
+        await service.authorizeMeteredReport(PROJECT_ID);
+      hasPaymentMethods.mockClear();
+      findProject.mockClear();
+
+      now.mockReturnValue(160_000);
+      await expect(
+        service.authorizeMeteredReport(PROJECT_ID, authorization),
+      ).resolves.toBe(authorization);
+      await expect(
+        service.authorizeUsageForReport(PROJECT_ID, authorization),
+      ).resolves.toBe(authorization.liveAuthorization);
+
+      expect(hasPaymentMethods).not.toHaveBeenCalled();
+      expect(findProject).not.toHaveBeenCalled();
+      expect(meteredBillingStart).toHaveBeenCalledTimes(1);
+    });
+
+    it("checks again once the last check is older than the reuse window", async () => {
+      const authorization: MeteredReportAuthorization =
+        await service.authorizeMeteredReport(PROJECT_ID);
+
+      now.mockReturnValue(160_001);
+      const again: MeteredReportAuthorization =
+        await service.authorizeMeteredReport(PROJECT_ID, authorization);
+
+      expect(again).not.toBe(authorization);
+      expect(again.decidedAt).toBe(160_001);
+      expect(again.liveAuthorization).toEqual({
+        projectId: PROJECT_ID.toString(),
+        decidedAt: 160_001,
+      });
+      expect(hasPaymentMethods).toHaveBeenCalledTimes(2);
+    });
+
+    it("lets a refusal age out the same way, so a card added since is honoured", async () => {
+      hasPaymentMethods.mockResolvedValue(false);
+      const refusal: MeteredReportAuthorization =
+        await service.authorizeMeteredReport(PROJECT_ID);
+      expect(refusal.liveAuthorization).toBeNull();
+
+      hasPaymentMethods.mockResolvedValue(true);
+      now.mockReturnValue(130_000);
+      await expect(
+        service.authorizeMeteredReport(PROJECT_ID, refusal),
+      ).resolves.toBe(refusal);
+      await expect(
+        service.authorizeUsageForReport(PROJECT_ID, refusal),
+      ).resolves.toBeNull();
+
+      now.mockReturnValue(160_001);
+      const again: MeteredReportAuthorization =
+        await service.authorizeMeteredReport(PROJECT_ID, refusal);
+      expect(again.liveAuthorization).not.toBeNull();
+      expect(again.telemetryBillingStartsAt).toEqual(
+        new Date("2026-09-09T00:00:00Z"),
+      );
+    });
+
+    it("never hands one project's check to another", async () => {
+      const authorization: MeteredReportAuthorization =
+        await service.authorizeMeteredReport(PROJECT_ID);
+      hasPaymentMethods.mockResolvedValue(false);
+
+      const other: MeteredReportAuthorization =
+        await service.authorizeMeteredReport(OTHER_PROJECT_ID, authorization);
+
+      expect(other.projectId).toBe(OTHER_PROJECT_ID.toString());
+      expect(other.liveAuthorization).toBeNull();
+      await expect(
+        service.authorizeUsageForReport(OTHER_PROJECT_ID, authorization),
+      ).resolves.toBeNull();
+      expect(hasPaymentMethods).toHaveBeenCalledTimes(3);
+    });
+
+    it("answers for its own project, inside the reuse window, and nothing else", async () => {
+      const authorization: MeteredReportAuthorization =
+        await service.authorizeMeteredReport(PROJECT_ID);
+
+      expect(
+        service.isMeteredReportAuthorizationFor(authorization, PROJECT_ID),
+      ).toBe(true);
+      expect(
+        service.isMeteredReportAuthorizationFor(
+          authorization,
+          OTHER_PROJECT_ID,
+        ),
+      ).toBe(false);
+      expect(
+        service.isMeteredReportAuthorizationFor(undefined, PROJECT_ID),
+      ).toBe(false);
+
+      // A token made for another project is no answer, whatever it is wrapped in.
+      expect(
+        service.isMeteredReportAuthorizationFor(
+          {
+            ...authorization,
+            liveAuthorization: {
+              projectId: OTHER_PROJECT_ID.toString(),
+              decidedAt: 100_000,
+            } as LiveUsageAuthorization,
+          },
+          PROJECT_ID,
+        ),
+      ).toBe(false);
+
+      // A clock that has stepped backwards proves nothing about the answer.
+      now.mockReturnValue(99_999);
+      expect(
+        service.isMeteredReportAuthorizationFor(authorization, PROJECT_ID),
+      ).toBe(false);
+
+      now.mockReturnValue(160_001);
+      expect(
+        service.isMeteredReportAuthorizationFor(authorization, PROJECT_ID),
+      ).toBe(false);
+    });
+
+    it("checks live for a plan handed nothing, and reads no cutoff for it", async () => {
+      await expect(
+        service.authorizeUsageForReport(PROJECT_ID),
+      ).resolves.toEqual({
+        projectId: PROJECT_ID.toString(),
+        decidedAt: 100_000,
+      });
+      expect(hasPaymentMethods).toHaveBeenCalledTimes(1);
+      expect(meteredBillingStart).not.toHaveBeenCalled();
+    });
+
+    it("propagates a provider failure rather than authorizing or refusing", async () => {
+      hasPaymentMethods.mockRejectedValue(
+        new Error("Payment provider unavailable"),
+      );
+      await expect(service.authorizeMeteredReport(PROJECT_ID)).rejects.toThrow(
+        "Payment provider unavailable",
+      );
+
+      hasPaymentMethods.mockResolvedValue(true);
+      meteredBillingStart.mockRejectedValue(new Error("Stripe rate limited"));
+      await expect(service.authorizeMeteredReport(PROJECT_ID)).rejects.toThrow(
+        "Stripe rate limited",
+      );
+    });
+  });
+
   describe("single-flight deduplication on cache miss / expiry", () => {
     const flushAsyncWork: () => Promise<void> = async (): Promise<void> => {
       await new Promise<void>((resolve: () => void) => {
@@ -1126,6 +1478,14 @@ describe("PayAsYouGoBillingService", () => {
 
       const cachedCheck: Promise<boolean> =
         service.canUsePayAsYouGo(PROJECT_ID);
+
+      /*
+       * Older: its payment-method read is under way (the cached path asks
+       * the shared answer first, #12353) before the live check starts.
+       */
+      await flushAsyncWork();
+      expect(callCount).toBe(1);
+
       const freshCheck: Promise<boolean> = service.canUsePayAsYouGo(
         PROJECT_ID,
         { useCache: false },

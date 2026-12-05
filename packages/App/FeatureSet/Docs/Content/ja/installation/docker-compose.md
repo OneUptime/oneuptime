@@ -52,7 +52,7 @@ flowchart TB
 | `global-runner` | `oneuptime/runner` | すべてのプロジェクトの Runbook の JavaScript のステップと OneUptime AI のコード修正を実行する、同梱のグローバル Runner。 |
 | `postgres` | `postgres:15` | 設定と状態: モニター、インシデント、ユーザー。`postgres` ボリュームに保存されます。 |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | テレメトリ: ログ、メトリクス、トレース、例外。`clickhouse` ボリュームに保存されます。 |
-| `valkey` | `valkey/valkey:9.1-alpine` | キャッシュとキュー。ディスクには何も保存しません。 |
+| `valkey` | `valkey/valkey:9.1-alpine` | キャッシュとキュー。`VALKEY_APPEND_ONLY=yes` を設定しない限り、ディスクには何も保存しません。設定すると、キュー内のジョブと受け付けたテレメトリを `valkey` ボリュームに保存し、再起動後も保持します。 |
 
 > [!NOTE]
 > `valkey` サービスは、Redis 7.2 の BSD ライセンスのフォークである [Valkey](https://valkey.io) を実行し、`config.env` の `VALKEY_*` 設定で構成します。Redis プロトコルを話すサーバーならどれでも動作します。必要ならマネージド Redis に `VALKEY_HOST` を向けてください。これらの設定は 13.0.0 までは `REDIS_*` という名前でした。古い名前も引き続き読み込まれ、コンテナーは引き続きホスト名 `redis` にも応答し、`npm run update` はそれらを書き換えないため、古い `config.env` を編集する必要はありません。
@@ -491,31 +491,51 @@ MQTT_INGEST_ENABLED=false
 | 設定 | 役割 |
 | --- | --- |
 | `SERVER_PRODUCTS=monitoring-and-status-pages` | すべてのプロジェクトで、モニター、インシデント、オンコール、ステータスページ、定期メンテナンスを使えます。 |
-| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime は、送られてきたログ、メトリクス、トレース、プロファイルを一切保存しません。ログ、メトリクス、トレース、パフォーマンスプロファイル、例外はオフとして表示されます。 |
+| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime は、送られてきたログ、メトリクス、トレース、プロファイルを一切保存しません。プローブが転送する SNMP トラップもログとしては保存されませんが、それを待ち受けるモニターを通じて引き続きインシデントとアラートを発生させます。ログ、メトリクス、トレース、パフォーマンスプロファイル、例外はオフとして表示されます。 |
 | `GLOBAL_RUNNER_REPLICAS=0` | `global-runner` サービスは起動しません。これを使うのは Runbook と OneUptime AI のコード修正だけです。 |
 | `MQTT_INGEST_ENABLED=false` | IoT デバイスの送信先である MQTT リスナーがオフになります。 |
 
 それでも 6 つのサービスは動き続けます: `ingress`、`app`、`probe-1`、`postgres`、`clickhouse`、`valkey`。ClickHouse は残ります。モニターが結果とログをそこに保存するためです。Kubernetes では、Helm の values で `products.onThisServer: monitoring-and-status-pages`、`telemetry.disableIngestion: true`、`globalRunner.enabled: false` を設定します。
 
-**必要なもの。** リリース 15.0.0 を Docker Compose で動かし、4 コアのサーバーと同じように、各サービスを同じ 4 つの CPU コアに制限して計測しました。メモリは `docker stats` が報告する値で、30 秒間隔の 5 回の計測の平均です。
+**必要なもの。** リリース 18.3.0 を Docker Compose で動かし、4 コアのサーバーと同じように、各サービスを同じ 4 つの CPU コアに制限して計測しました。メモリは `docker stats` が報告する値で、30 秒間隔の 5 回の計測の平均です。
 
 | サービス | 待機時 | モニター 100 件 |
 | --- | --- | --- |
-| `ingress` | 304 MiB | 302 MiB |
-| `app` | 782 MiB | 849 MiB |
-| `probe-1` | 286 MiB | 231 MiB |
-| `postgres` | 228 MiB | 269 MiB |
-| `clickhouse` | 661 MiB | 818 MiB |
-| `valkey` | 13 MiB | 17 MiB |
-| 合計 | 2,274 MiB | 2,486 MiB |
+| `ingress` | 397 MiB | 389 MiB |
+| `app` | 623 MiB | 659 MiB |
+| `probe-1` | 196 MiB | 173 MiB |
+| `postgres` | 186 MiB | 198 MiB |
+| `clickhouse` | 550 MiB | 574 MiB |
+| `valkey` | 12 MiB | 13 MiB |
+| 合計 | 1,964 MiB | 2,006 MiB |
 
-待機時は、OneUptime の準備ができてから 10 分後、モニターなしの状態です。モニター 100 件は、毎分チェックする Website モニター 100 件と、それらを表示する公開ステータスページを追加してから 30 分後です。OneUptime の起動中は、1〜2 分ほどサービスがより多く使い、合計で最大 3,584 MiB になりました。待機時には、どのサービスも CPU コアの 10 分の 1 を超えて使いませんでした。
+待機時は、OneUptime の準備ができてから 10 分後、モニターなしの状態です。モニター 100 件は、毎分チェックする Website モニター 100 件と、それらを表示する公開ステータスページを追加してから 30 分後です。OneUptime の起動中は、1〜2 分ほどサービスがより多く使い、合計で最大 3,639 MiB になりました。待機時には、どのサービスも CPU コアの 10 分の 1 を超えて使いませんでした。
 
-その 30 分後、PostgreSQL のデータは 163 MiB、ClickHouse のデータは 452 MiB で、そのほとんどが ClickHouse 自身のログでした。モニターのチェック結果は 2 MiB 未満でした。
+その 30 分後、PostgreSQL のデータは 189 MiB、ClickHouse のデータは 322 MiB で、そのほとんどが ClickHouse 自身のログでした。モニターのチェック結果は 2 MiB 未満でした。
 
-したがって、このプロファイルは CPU 4 コアとメモリ 6 GB のサーバーで動き、システム、Docker、アップデートのための余裕も残ります。`ingress` の nginx はコアごとに 1 つの worker を起動するため、コア数の多いサーバーではより多く使います。32 コアでは約 510 MiB でした。
+したがって、このプロファイルは CPU 4 コアとメモリ 6 GB のサーバーで動き、システム、Docker、アップデートのための余裕も残ります。`ingress` の nginx はコアごとに 1 つの worker を起動するため、コア数の多いサーバーではより多く使います。32 コアでは約 655 MiB でした。
 
-1 つのプローブは、既定の設定では一度に最大 50 件のモニターをチェックします。worker 5 つ (`GLOBAL_PROBE_1_MONITORING_WORKERS`) がそれぞれ 10 件ずつ (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`) です。空きができるとすぐに次を求めるので、1 分あたり 50 件に限られません。毎分チェックするウェブサイト、API、ポートのモニター 252 件で計測したところ、そのすべてを毎分チェックしました。リリース 15.0.0 のプローブは 1 分に 1 回しか求めなかったため、1 分あたり最大 50 件しかチェックしませんでした。そのため上の計測では、100 件のモニターを毎分チェックするよう、`config.env` に `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20` を設定しました。遅れているプローブは、管理者ダッシュボードの OneUptime のヘルスに表示されます。`config.env` でどちらかの設定を引き上げると、一度により多くチェックします。
+1 つのプローブは、既定の設定では一度に最大 50 件のモニターをチェックします。worker 5 つ (`GLOBAL_PROBE_1_MONITORING_WORKERS`) がそれぞれ 10 件ずつ (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`) です。空きができるとすぐに次を求めるので、1 分あたり 50 件に限られません。毎分チェックするウェブサイト、API、ポートのモニター 252 件で計測したところ、そのすべてを毎分チェックしました。上の計測ではこの既定の設定のままで、プローブは 100 件のモニターのそれぞれを毎分チェックしました。遅れているプローブは、管理者ダッシュボードの OneUptime のヘルスに表示されます。`config.env` でどちらかの設定を引き上げると、一度により多くチェックします。
+
+## メモリ上限
+
+Docker のメモリが 16 GB 未満のサーバーでは、`npm start` が各サービスに専用のメモリ上限を与え、`config.env` に書き込みます。これにより、負荷が高まったときも、あるサービスがサーバー全体のメモリを使い果たすのではなく、自分の上限の中で動きます。PostgreSQL の共有バッファと合わせて、上限の合計はメモリの約 5 分の 4 になり、設定した内容は `npm start` が表示します。
+
+| 設定 | 制限するもの | メモリに占める割合 | 最小 |
+| --- | --- | --- | --- |
+| `APP_NODE_MAX_HEAP_MB` | `app` の Node.js ヒープ（MB） | 1/4 | 1536 MB |
+| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse（バイト） | 1/3 | 1024 MB |
+| `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
+| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1` の Node.js ヒープ（MB） | 1/16 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` 全体（Node.js プロセスと合成監視の実行で使うブラウザー） | — | 2048 MB |
+| `INGRESS_NODE_MAX_HEAP_MB` | `ingress` の Node.js ヒープ（MB） | 1/20 | 384 MB |
+| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | `global-runner` の Node.js ヒープ（MB） | 1/20 | 384 MB |
+
+`GLOBAL_PROBE_1_MEMORY_LIMIT` は、設定されるどのサーバーでも 2048 MB です。プローブと 1.5 GiB までの合成監視の実行 1 回分が収まる大きさなので、`probe-1` は合成監視の実行を 1 つずつ行い、起動時にそのことをログに出力します。実行のブラウザーは通常 600 から 900 MiB で、実行している間だけメモリを使うため、この上限は 5 分の 4 には含まれません。`config.env` で `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` または `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` が設定されている間は、`npm start` は `probe-1` に上限を与えず、起動のたびにそのことを表示します。リリース 18.3.0 以前の `config.env` ではこれらが `4` と `1610612736`、つまり 1 回あたり最大 1.5 GiB の実行を同時に 4 つ行う設定で、2048 MB には収まりません。上限を設定させるには、両方を空にしてください。
+
+`npm start` が埋めるのは、空または存在しない設定だけです。自分で設定した値はそのまま残り、空にした設定は次回の起動時に改めて算出されます。16 GB 以上では何も設定せず、各サービスは自身の既定値を使います。低 RAM オーバーレイを使う場合も、オーバーレイ自体が各コンテナを制限するため、何も設定しません。これらの設定より前のインストールでは `VALKEY_MAX_MEMORY=2gb` が `config.env` にあり、`npm start` はこれを残します。上限の合計がメモリに対して大きすぎると表示されたら、この設定を空にしてください。
+
+上限を超えるメモリを必要とした Node.js サービスは、ログに `JavaScript heap out of memory` を残して停止し、再起動します。再起動を繰り返す場合は、引き上げるべき設定を `npm run doctor` が示します。ClickHouse は上限を超えることになるクエリを拒否し、満杯の Valkey は書き込みを拒否します。テレメトリの送信元はそれを再試行します。スケールオーバーレイの `worker` と `telemetry-writer` サービス、および `probe-2` は、`WORKER_NODE_MAX_HEAP_MB`、`TELEMETRY_WRITER_NODE_MAX_HEAP_MB`、`GLOBAL_PROBE_2_NODE_MAX_HEAP_MB` を読み取ります。これらは `npm start` では設定されないため、必要に応じて自分で設定してください。
 
 ## 低 RAM およびスケール向けプロファイル
 
@@ -528,6 +548,8 @@ MQTT_INGEST_ENABLED=false
 ```bash
 COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 ```
+
+このオーバーレイは `ingress` を 512 MiB に、その中の nginx をコアごとに 1 つではなく 2 つの worker に制限するため、コア数の多いサーバーでも必要なメモリは増えません。別の数にするには、`config.env` で `NGINX_WORKER_PROCESSES` を設定し、上のコマンドをもう一度実行します。worker 1 つあたり約 7 MiB を使い、4 つの場合、リリース 18.3.0 で `ingress` が使ったのは 359 MiB でした。
 
 ### スケールオーバーレイと任意プロファイル（16+ GB サーバー）
 
@@ -544,6 +566,8 @@ sh ./Scripts/Install/WithConfig.sh docker compose \
 | `worker` | 専用の BullMQ キューワーカー（`WORKER_REPLICAS`、既定値 `2`）。 | `app` が API・UI・取り込みのみを担当するよう `DISABLE_QUEUE_WORKERS=true` を設定します。 |
 | `telemetry-writer` | 固定サイズの ClickHouse ファンイン書き込み層（`TELEMETRY_WRITER_REPLICAS`、既定値 `2`）。 | `TELEMETRY_WRITER_URL=http://telemetry-writer:3002` を設定します。 |
 | `pgbouncer` | 内部ポート `6432` の PgBouncer トランザクション接続プーラー。 | `DATABASE_HOST=pgbouncer` と `DATABASE_PORT=6432` を設定します。 |
+
+`worker` コンテナーはキューワーカーだけを起動し（`APP_ROLE=worker`）、`telemetry-writer` コンテナーはテレメトリのエンドポイントだけを起動します（`APP_ROLE=telemetry-writer`）。どちらも API、UI、ドキュメントを提供せず、gRPC 経由の OTLP や MQTT も待ち受けません。どちらかで API、UI、ドキュメントも起動するには、`config.env` で `WORKER_APP_ROLE=all` または `TELEMETRY_WRITER_APP_ROLE=all` を設定します。
 
 `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` および `VALKEY_MAX_MEMORY` を使って、`config.env` からデータストアの上限を直接微調整することもできます。
 

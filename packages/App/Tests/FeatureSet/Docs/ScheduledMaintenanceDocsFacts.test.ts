@@ -77,7 +77,9 @@ import RunbookRule from "Common/Models/DatabaseModels/RunbookRule";
 import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import BaseModelComponent from "Common/Types/Workflow/Components/BaseModel";
 import ComponentMetadata from "Common/Types/Workflow/Component";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
+import PermissionDescriptions from "Common/Types/PermissionDescriptions";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import NumberPrefixUtil, {
@@ -326,7 +328,7 @@ function permissionTitles(permissions: Array<Permission>): Array<string> {
 function rolesOf(permissions: Array<Permission>): Array<string> {
   return permissionTitles(
     permissions.filter((permission: Permission): boolean => {
-      return PermissionHelper.getAllPermissionProps().some(
+      return PermissionDescriptions.getAllPermissionProps().some(
         (props: { permission: Permission; isRolePermission?: boolean }) => {
           return props.permission === permission && props.isRolePermission;
         },
@@ -3323,8 +3325,9 @@ describe("recurring events", () => {
   });
 
   it("is run every minute: the job creates the event and moves a template's next time on to the schedule's next event", () => {
-    expect(recurringJob).toContain(
-      "{ schedule: EVERY_MINUTE, runOnStartup: false }",
+    // Its options go on with a time limit of its own (#12154).
+    expect(recurringJob).toMatch(
+      /\{\s*schedule: EVERY_MINUTE,\s*runOnStartup: false,/,
     );
     expect(recurringJob).toContain(RECURRING_TEMPLATES_QUERY);
     expect(
@@ -4739,7 +4742,7 @@ describe("who can change maintenance", () => {
       permission: Permission,
     ): string => {
       return (
-        PermissionHelper.getAllPermissionProps().find(
+        PermissionDescriptions.getAllPermissionProps().find(
           (props: { permission: Permission }): boolean => {
             return props.permission === permission;
           },

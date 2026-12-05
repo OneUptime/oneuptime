@@ -98,6 +98,15 @@ function toColumnTime(date: Date): string {
   return `${date.toISOString().replace("T", " ").replace("Z", "")}000000`;
 }
 
+/*
+ * A time as a DateTime column takes it (createdAt, retentionDate): whole
+ * seconds. ClickHouse 26.7 drops a fraction written there; 24.8 refuses the
+ * row (#12724).
+ */
+function toColumnSecond(date: Date): string {
+  return toColumnTime(date).slice(0, 19);
+}
+
 interface LogRecord {
   service: string;
   severityText: string;
@@ -187,7 +196,7 @@ const LOGS: Array<LogRecord> = [
 function logRowOf(record: LogRecord): JSONObject {
   return {
     _id: ObjectID.generate().toString(),
-    createdAt: toColumnTime(record.at),
+    createdAt: toColumnSecond(record.at),
     projectId: (record.project || PROJECT_ID).toString(),
     primaryEntityId: record.service,
     primaryEntityType: "Service",
@@ -205,7 +214,7 @@ function logRowOf(record: LogRecord): JSONObject {
     observedTimeUnixNano: `${record.at.getTime()}000000`,
     droppedAttributesCount: 0,
     flags: 0,
-    retentionDate: toColumnTime(minutesAgo(-30 * 24 * 60)).slice(0, 19),
+    retentionDate: toColumnSecond(minutesAgo(-30 * 24 * 60)),
   };
 }
 
@@ -260,7 +269,7 @@ function spanRowOf(record: SpanRecord, index: number): JSONObject {
 
   return {
     _id: ObjectID.generate().toString(),
-    createdAt: at,
+    createdAt: toColumnSecond(record.at),
     projectId: PROJECT_ID.toString(),
     primaryEntityId: CHECKOUT,
     primaryEntityType: "Service",
@@ -295,7 +304,7 @@ function spanRowOf(record: SpanRecord, index: number): JSONObject {
     llmCallKind: "",
     llmIssues: [],
     llmUserMessagePreview: "",
-    retentionDate: toColumnTime(minutesAgo(-30 * 24 * 60)).slice(0, 19),
+    retentionDate: toColumnSecond(minutesAgo(-30 * 24 * 60)),
   };
 }
 

@@ -275,6 +275,19 @@ describe("the feed tables", () => {
       NotificationRuleUpdateKind.Other,
     );
   });
+
+  /*
+   * A grouping rule that could not open its episode (#12125) is about the
+   * project's setup: kept to the record's feed, as a failed call is.
+   */
+  test("a grouping rule that could not open its episode is not posted either", () => {
+    expect(
+      INCIDENT_FEED_UPDATE_KINDS[IncidentFeedEventType.EpisodeNotOpened],
+    ).toBe(NotificationRuleUpdateKind.Other);
+    expect(ALERT_FEED_UPDATE_KINDS[AlertFeedEventType.EpisodeNotOpened]).toBe(
+      NotificationRuleUpdateKind.Other,
+    );
+  });
 });
 
 describe("what the customer's quiet channel hears of an incident", () => {

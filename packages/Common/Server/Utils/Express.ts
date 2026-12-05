@@ -3,6 +3,7 @@ import { resolveClientIp } from "./ClientIp";
 import type { RequestBodyLimit } from "./RequestBodyLimit";
 import GracefulShutdown, { ShutdownPriority } from "./GracefulShutdown";
 import ExpressRouterGate from "./ExpressRouterGate";
+import ExpressRouterGroup from "./ExpressRouterGroup";
 import Dictionary from "../../Types/Dictionary";
 import GenericFunction from "../../Types/GenericFunction";
 import { JSONObject, JSONObjectOrArray } from "../../Types/JSON";
@@ -97,6 +98,16 @@ export interface OneUptimeRequest extends express.Request {
    * (RequestBodyLimit): its size, and how many JSON values it may hold.
    */
   requestBodyLimit?: RequestBodyLimit;
+  /*
+   * How many bytes of the body the App's parsers read off the connection
+   * (AppBodyParsers, RequestBodyAfterAuthentication), noted by the first to
+   * read it (noteBodyBytesRead): a gzip body's as they arrived, compressed
+   * (GzipRequestBody); any other's as body-parser read them - inflated
+   * already, for a deflate or br body it undid itself. Unset while the
+   * body is unread. What OneUptime's own ingest metrics measure a body
+   * sent without a Content-Length at (IngestRequestMetrics, #12290).
+   */
+  bodyBytesRead?: number;
 }
 
 export interface OneUptimeResponse extends express.Response {
@@ -125,8 +136,13 @@ class Express {
     return ExpressRouterGate.gate(express.Router());
   }
 
+  /*
+   * The app: the routers it mounts one after another at one path are one
+   * mount, which hands a request only to those that can match it
+   * (ExpressRouterGroup, #12196).
+   */
   public static setupExpress(): void {
-    this.app = express();
+    this.app = ExpressRouterGroup.groupMounts(express());
   }
 
   public static getHttpServer(): Server {
@@ -211,6 +227,27 @@ class Express {
 }
 
 export default Express;
+
+/*
+ * Notes how many bytes of a request's body its reader read
+ * (OneUptimeRequest.bodyBytesRead). The first count stands: a gzip body's
+ * compressed bytes are not replaced by a later reader's count of what they
+ * inflated to.
+ */
+export const noteBodyBytesRead: (req: ExpressRequest, bytes: number) => void = (
+  req: ExpressRequest,
+  bytes: number,
+): void => {
+  const request: OneUptimeRequest = req as OneUptimeRequest;
+
+  if (
+    request.bodyBytesRead === undefined &&
+    Number.isFinite(bytes) &&
+    bytes >= 0
+  ) {
+    request.bodyBytesRead = bytes;
+  }
+};
 
 export const headerValueToString: (value: HeaderValue) => string | undefined = (
   value: HeaderValue,

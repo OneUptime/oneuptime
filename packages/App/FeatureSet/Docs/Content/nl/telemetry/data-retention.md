@@ -97,6 +97,20 @@ Services, hosts, Kubernetes-clusters, Docker- en Podman-hosts, Docker Swarm-, Pr
 | Monitormetrieken, en de metrieken die SLO's vastleggen | 30 dagen, tenzij gewijzigd | Op een zelfgehoste installatie, **Metriekbewaring van monitor (dagen)** in het Admin Dashboard |
 | [Telemetriegebruik](/docs/telemetry/usage), één telling per resource, signaal en dag | 120 dagen, tenzij gewijzigd | Op een zelfgehoste installatie, **Bewaring van telemetriegebruik (dagen)** in het Admin Dashboard |
 | Opgeloste incidenten en waarschuwingen, met hun tijdlijnen, notities en bestanden | Tot het project een periode kiest | **Incidenten → Instellingen → Gegevensbewaring** en **Waarschuwingen → Instellingen → Gegevensbewaring**: zie [Gegevensbewaring](/docs/incidents/settings#gegevensbewaring). Op een zelfgehoste installatie houdt **Maximaal bewaren** in het Admin Dashboard alle projecten aan een limiet |
+| Meldingslogboeken: e-mails, sms'jes, oproepen, pushmeldingen, webhooks en WhatsApp-, Telegram- en werkruimteberichten | 30 dagen, tenzij gewijzigd; 3 dagen op OneUptime Cloud | Op een zelfgehoste installatie, **Meldingslogboeken** in het Admin Dashboard |
+| Uitvoeringslogboeken: workflow-uitvoeringen, uitvoeringen van dienstbeleid en de oproepen die ze verstuurden, uitvoeringen van datapijplijnen en AI-logboeken | 90 dagen, tenzij gewijzigd; op OneUptime Cloud 30 dagen, en 90 voor uitvoeringen van datapijplijnen | Op een zelfgehoste installatie, **Uitvoeringslogboeken** in het Admin Dashboard |
+| De controle achter elk incident, elke waarschuwing en elke statuswijziging van een monitor, zoals **Logboeken bekijken** die toont | Volledig gedurende 90 dagen, tenzij gewijzigd, 90 dagen op OneUptime Cloud; daarna alleen de samenvatting: statuscode, responstijd en de criteria waaraan ze voldeed | Op een zelfgehoste installatie, **Volledige controles** in het Admin Dashboard |
+| De codetaken, onderzoeken van incidenten en waarschuwingen en chats van OneUptime AI, met elke stap die AI heeft gezet | 90 dagen, tenzij gewijzigd, 90 dagen op OneUptime Cloud, gerekend vanaf het laatste bericht van een taak of chat; wat nog loopt, blijft bewaard, net als een taak waarvan het pullverzoek open is of waarvan de samengevoegde fix nog in productie wordt gecontroleerd | Op een zelfgehoste installatie, **Taken, onderzoeken en chats** in het Admin Dashboard |
+| De statuswijzigingen van elke monitor, met de controle achter elke wijziging, en zijn feed | Alle, tenzij gewijzigd; op OneUptime Cloud feeditems 3 jaar | Op een zelfgehoste installatie, **Statuswijzigingen** in het Admin Dashboard |
+
+### Statusgeschiedenis van monitoren
+
+Looptijd, statuspagina's en SLO's worden berekend uit de statuswijzigingen van elke monitor, dus ze worden allemaal bewaard tot een beheerder een duur kiest onder **Statusgeschiedenis van monitoren** in het Admin Dashboard: 400 dagen, of 2, 3 of 5 jaar. Daarna, elke dag:
+
+- Elke statuswijziging die langer geleden eindigde, wordt verwijderd met de controle erachter, en zo ook elk ouder item in de feed van een monitor.
+- De huidige status van een monitor, en elke wijziging die een deel van de laatste 90 dagen beslaat, blijven altijd bestaan, zodat statuspagina's, monitoroverzichten en monitorgroepen nooit een dag verliezen die ze tonen.
+- Elke duur is langer dan de 366 dagen die een SLO terug kan kijken, dus een SLO meet hetzelfde.
+- Looptijd over een periode die begint vóór de oudste bewaarde wijziging telt alleen de tijd die de bewaarde wijzigingen beslaan, en de statustijdlijn van een monitor begint bij die wijziging.
 
 ## Wat bewaring kost
 
@@ -116,7 +130,7 @@ Bewaringsoverschrijvingen vragen de Enterprise Edition op een zelfgehoste instal
 :::
 
 :::details Schijfruimte komt een dag nadat gegevens verlopen terug
-Verlopen records verschijnen niet meer in zoekopdrachten, grafieken en lijsten zodra ze verlopen. Op schijf worden logboeken en metrieken bij de eerste middernacht daarna verwijderd, dus hun ruimte komt tot een dag later terug.
+Verlopen records verschijnen niet meer in zoekopdrachten, grafieken en lijsten zodra ze verlopen. Op schijf worden logboeken, metrieken, traces, uitzonderingen en profielen bij de eerste middernacht daarna verwijderd, dus hun ruimte komt tot een dag later terug.
 :::
 
 ## Volgende stappen

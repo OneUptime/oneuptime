@@ -5,6 +5,7 @@ import DeleteBy from "../Types/Database/DeleteBy";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import Query from "../Types/Database/Query";
 import QueryHelper from "../Types/Database/QueryHelper";
+import Select from "../Types/Database/Select";
 import OnCallLevelsInFlight, {
   OnCallLevelInFlight,
 } from "../Utils/OnCall/OnCallLevelsInFlight";
@@ -52,6 +53,7 @@ import OnCallDutyPolicyEscalationRuleUser from "../../Models/DatabaseModels/OnCa
 import OnCallDutyPolicyExecutionLogTimeline from "../../Models/DatabaseModels/OnCallDutyPolicyExecutionLogTimeline";
 import User from "../../Models/DatabaseModels/User";
 import logger, { LogAttributes } from "../Utils/Logger";
+import SharedReads from "../Utils/SharedReads";
 import OnCallDutyPolicyUserOverride from "../../Models/DatabaseModels/OnCallDutyPolicyUserOverride";
 import OnCallDutyPolicyUserOverrideService from "./OnCallDutyPolicyUserOverrideService";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
@@ -97,6 +99,24 @@ import { getOnCallPageMergedLine } from "../../Types/OnCallDutyPolicy/OnCallPage
  * (Types/OnCallDutyPolicy/OnCallPageLine), for whoever reads it from here.
  */
 export { NOT_A_PROJECT_MEMBER_TIMELINE_MESSAGE };
+
+/*
+ * How many people one read of the user overrides in force is made for at
+ * most (getAwayOverrides): a level that names more reads them in parts of
+ * this many.
+ */
+export const AWAY_OVERRIDE_PEOPLE_PER_READ: number = 500;
+
+// What a user override is read with to decide what happens to a page.
+const AWAY_OVERRIDE_SELECT: Select<OnCallDutyPolicyUserOverride> = {
+  _id: true,
+  overrideUserId: true,
+  routeAlertsToUserId: true,
+  onCallDutyPolicyId: true,
+  startsAt: true,
+  endsAt: true,
+  createdAt: true,
+};
 
 /*
  * One person an escalation rule pages, or one schedule of the rule with
@@ -445,27 +465,18 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       await OnCallDutyPolicyUserOverrideService.findBy({
         query: {
           overrideUserId: data.userId,
-          // The policy's own overrides and the global ones; the global ones alone without a policy.
-          onCallDutyPolicyId: data.onCallDutyPolicyId
-            ? QueryHelper.equalToOrNull(data.onCallDutyPolicyId)
-            : QueryHelper.isNull(),
-          projectId: data.projectId,
-          startsAt: QueryHelper.lessThanEqualTo(currentDate),
-          endsAt: QueryHelper.greaterThanEqualTo(currentDate),
+          ...Service.getAwayOverrideQuery({
+            onCallDutyPolicyId: data.onCallDutyPolicyId,
+            projectId: data.projectId,
+            at: currentDate,
+          }),
         },
         props: {
           isRoot: true,
         },
         limit: LIMIT_PER_PROJECT,
         skip: 0,
-        select: {
-          _id: true,
-          routeAlertsToUserId: true,
-          onCallDutyPolicyId: true,
-          startsAt: true,
-          endsAt: true,
-          createdAt: true,
-        },
+        select: AWAY_OVERRIDE_SELECT,
       });
 
     logger.debug(`Found overrides in force: ${JSON.stringify(overrides)}`, {
@@ -473,9 +484,140 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       userId: data.userId.toString(),
     } as LogAttributes);
 
+    return Service.pickAwayOverride({
+      userId: data.userId,
+      onCallDutyPolicyId: data.onCallDutyPolicyId,
+      overrides: overrides,
+    });
+  }
+
+  /*
+   * THE USER OVERRIDES THAT DECIDE, RIGHT NOW (or at `at`), WHAT HAPPENS TO
+   * THE PAGES OF EVERYBODY A LEVEL NAMES: getAwayOverride's answer for each
+   * of `userIds`, from one read for all of them (#12333) - a level paging a
+   * ten-person team read the overrides ten times, one query a person,
+   * before it paged anybody. Keyed by the person's lower-cased id; nobody
+   * who is not away is in it.
+   *
+   * Read AWAY_OVERRIDE_PEOPLE_PER_READ people at a time. A part whose
+   * overrides in force run up to the read's limit may not have been read
+   * whole: each of its people is read on their own instead, as before.
+   */
+  @CaptureSpan()
+  public async getAwayOverrides(data: {
+    userIds: Array<ObjectID>;
+    onCallDutyPolicyId?: ObjectID | undefined;
+    projectId: ObjectID;
+    at?: Date | undefined;
+  }): Promise<Map<string, AwayOverride>> {
+    const away: Map<string, AwayOverride> = new Map<string, AwayOverride>();
+    const people: Array<ObjectID> = Service.eachIdOnce(data.userIds);
+    const currentDate: Date = data.at || OneUptimeDate.getCurrentDate();
+
+    for (
+      let start: number = 0;
+      start < people.length;
+      start += AWAY_OVERRIDE_PEOPLE_PER_READ
+    ) {
+      const part: Array<ObjectID> = people.slice(
+        start,
+        start + AWAY_OVERRIDE_PEOPLE_PER_READ,
+      );
+
+      const overrides: Array<OnCallDutyPolicyUserOverride> =
+        await OnCallDutyPolicyUserOverrideService.findBy({
+          query: {
+            overrideUserId: QueryHelper.any(part),
+            ...Service.getAwayOverrideQuery({
+              onCallDutyPolicyId: data.onCallDutyPolicyId,
+              projectId: data.projectId,
+              at: currentDate,
+            }),
+          },
+          props: {
+            isRoot: true,
+          },
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          select: AWAY_OVERRIDE_SELECT,
+        });
+
+      if (overrides.length >= LIMIT_PER_PROJECT) {
+        for (const userId of part) {
+          const theirs: AwayOverride | null = await this.getAwayOverride({
+            userId: userId,
+            onCallDutyPolicyId: data.onCallDutyPolicyId,
+            projectId: data.projectId,
+            at: currentDate,
+          });
+
+          if (theirs) {
+            away.set(Service.getUserKey(userId), theirs);
+          }
+        }
+
+        continue;
+      }
+
+      const overridesOfPeople: Map<
+        string,
+        Array<OnCallDutyPolicyUserOverride>
+      > = SharedReads.byPerson(
+        overrides,
+        (override: OnCallDutyPolicyUserOverride): unknown => {
+          return override.overrideUserId;
+        },
+      );
+
+      for (const userId of part) {
+        const theirs: AwayOverride | null = Service.pickAwayOverride({
+          userId: userId,
+          onCallDutyPolicyId: data.onCallDutyPolicyId,
+          overrides: overridesOfPeople.get(Service.getUserKey(userId)) || [],
+        });
+
+        if (theirs) {
+          away.set(Service.getUserKey(userId), theirs);
+        }
+      }
+    }
+
+    return away;
+  }
+
+  /*
+   * Which user overrides may decide for a page, besides whose they are: in
+   * force at `at`, in the project - the policy's own and the global ones,
+   * or the global ones alone without a policy.
+   */
+  private static getAwayOverrideQuery(data: {
+    onCallDutyPolicyId?: ObjectID | undefined;
+    projectId: ObjectID;
+    at: Date;
+  }): Query<OnCallDutyPolicyUserOverride> {
+    return {
+      onCallDutyPolicyId: data.onCallDutyPolicyId
+        ? QueryHelper.equalToOrNull(data.onCallDutyPolicyId)
+        : QueryHelper.isNull(),
+      projectId: data.projectId,
+      startsAt: QueryHelper.lessThanEqualTo(data.at),
+      endsAt: QueryHelper.greaterThanEqualTo(data.at),
+    };
+  }
+
+  /*
+   * Of a person's user overrides in force, the one that decides
+   * (getAwayOverride): never another policy's own; then as the schedules
+   * choose (UserOverrideOverlap.compareUse). Null when none does.
+   */
+  private static pickAwayOverride(data: {
+    userId: ObjectID;
+    onCallDutyPolicyId?: ObjectID | undefined;
+    overrides: Array<OnCallDutyPolicyUserOverride>;
+  }): AwayOverride | null {
     const policyId: string | undefined = data.onCallDutyPolicyId?.toString();
 
-    const winner: OnCallDutyPolicyUserOverride | undefined = overrides
+    const winner: OnCallDutyPolicyUserOverride | undefined = data.overrides
       .filter((override: OnCallDutyPolicyUserOverride) => {
         // Another policy's own override never applies here.
         const overridePolicyId: string | undefined =
@@ -729,19 +871,26 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
     let namesAnybody: boolean;
 
     try {
+      /*
+       * Its people are paged in one pass that shares its reads
+       * (SharedReads): what their messages say alike - what the record
+       * affects - is read once for the level, not once a person (#12332).
+       */
       const read: {
         paging: PagedTargets;
         namesAnybody: boolean;
-      } = await this.readAndPageRuleTargets({
-        ruleId: ruleId,
-        options: options,
-        resumeSince: data.resumeSince,
-        onTargetPaged: async (): Promise<void> => {
-          await OnCallLevelsInFlight.keep(runId, {
-            ...data.level,
-            heartbeatAt: OneUptimeDate.getCurrentDate(),
-          });
-        },
+      } = await SharedReads.share(() => {
+        return this.readAndPageRuleTargets({
+          ruleId: ruleId,
+          options: options,
+          resumeSince: data.resumeSince,
+          onTargetPaged: async (): Promise<void> => {
+            await OnCallLevelsInFlight.keep(runId, {
+              ...data.level,
+              heartbeatAt: OneUptimeDate.getCurrentDate(),
+            });
+          },
+        });
       });
 
       paging = read.paging;
@@ -1191,20 +1340,28 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       },
     });
 
+    /*
+     * Its people are paged in one pass that shares its reads
+     * (SharedReads), as a level's are: what their messages say alike - the
+     * run, the record, what it affects - is read once for the page, not
+     * once a person (#12333).
+     */
     const outcome: OnCallPagingOutcome = (
-      await this.pageTargets({
-        context: options,
-        ruleId: null,
-        firstUserIds: [],
-        teamIds: options.targets.teamIds,
-        userIds: options.targets.userIds,
-        scheduleIds: options.targets.onCallScheduleIds,
-        // A direct page pages whoever is on call in a schedule it names.
-        nextInRotationScheduleIds: [],
-        // "Team Platform has no members" is why nobody was paged through it.
-        notesEmptyTeams: true,
-        // A direct page pages everybody once, as it starts: nobody has passed it on.
-        passedOnUserIds: [],
+      await SharedReads.share(async (): Promise<PagedTargets> => {
+        return await this.pageTargets({
+          context: options,
+          ruleId: null,
+          firstUserIds: [],
+          teamIds: options.targets.teamIds,
+          userIds: options.targets.userIds,
+          scheduleIds: options.targets.onCallScheduleIds,
+          // A direct page pages whoever is on call in a schedule it names.
+          nextInRotationScheduleIds: [],
+          // "Team Platform has no members" is why nobody was paged through it.
+          notesEmptyTeams: true,
+          // A direct page pages everybody once, as it starts: nobody has passed it on.
+          passedOnUserIds: [],
+        });
       })
     ).outcome;
 
@@ -1470,49 +1627,6 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       cover: OnCallPageCover | null,
     ) => Promise<void>;
 
-    /*
-     * Resolve the FINAL alert recipient for a team or direct-user target (the
-     * RAW roster user), applying a user override (getAwayOverride) exactly
-     * ONCE per paging decision: the person who covers them, or - when they
-     * are away with nobody named to cover - nobody (awayUntil).
-     *
-     * Schedule targets are already override-resolved:
-     * getCurrentOnCallInSchedule applies overrides via ScheduleResolution.
-     * Applying an override to them again re-substituted an
-     * already-substituted user (transitive), so the schedule paging path could
-     * page a different person than the roster, dashboard, handoff
-     * notification, and a rule that lists the same user directly — all of
-     * which apply overrides only once (audit F5). So schedule targets never
-     * come through here.
-     *
-     * A direct page has no policy: the global overrides decide for its
-     * people, as they decide for a schedule read without a policy.
-     */
-    const resolveAlertRecipient: (userId: ObjectID) => Promise<{
-      recipientUserId: ObjectID;
-      awayUntil: Date | null;
-    }> = async (
-      userId: ObjectID,
-    ): Promise<{ recipientUserId: ObjectID; awayUntil: Date | null }> => {
-      if (options.onCallPolicyId || !ruleId) {
-        const away: AwayOverride | null = await this.getAwayOverride({
-          userId,
-          onCallDutyPolicyId: options.onCallPolicyId,
-          projectId: options.projectId,
-        });
-
-        if (away?.coverUserId) {
-          return { recipientUserId: away.coverUserId, awayUntil: null };
-        }
-
-        if (away) {
-          return { recipientUserId: userId, awayUntil: away.endsAt };
-        }
-      }
-
-      return { recipientUserId: userId, awayUntil: null };
-    };
-
     const startUserNotificationRuleExecution: StartUserNotificationRuleExecutionFunction =
       async (
         originalUserId: ObjectID,
@@ -1701,6 +1815,102 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
      * still a member of the project is read ONCE for the whole set rather
      * than once per person.
      */
+    /*
+     * Each team's members, read before anybody is resolved, so that the user
+     * overrides of everybody named directly or through a team are read at
+     * once below.
+     *
+     * Accepted rows only. A pending invitation grants none of the team's
+     * permissions and puts nobody on its roster, so somebody who has not
+     * joined is not paged through the team.
+     */
+    const teams: Array<{ teamId: ObjectID; memberIds: Array<ObjectID> }> = [];
+
+    for (const teamId of data.teamIds) {
+      const usersInTeam: Array<User> = await TeamMemberService.getUsersInTeams(
+        [teamId],
+        { acceptedOnly: true },
+      );
+
+      teams.push({
+        teamId: teamId,
+        memberIds: usersInTeam
+          .filter((user: User): boolean => {
+            return Boolean(user?.id);
+          })
+          .map((user: User): ObjectID => {
+            return user.id!;
+          }),
+      });
+    }
+
+    /*
+     * The user overrides in force of everybody a team or the rule names
+     * directly: one read for all of them (getAwayOverrides, #12333), where
+     * each person was a query of their own before anybody was paged. None
+     * for a level that names only schedules, which apply their own.
+     */
+    const namedUserIds: Array<ObjectID> = [
+      ...data.firstUserIds,
+      ...teams.flatMap(
+        (team: {
+          teamId: ObjectID;
+          memberIds: Array<ObjectID>;
+        }): Array<ObjectID> => {
+          return team.memberIds;
+        },
+      ),
+      ...data.userIds,
+    ];
+
+    const awayOverrides: Map<string, AwayOverride> =
+      (options.onCallPolicyId || !ruleId) && namedUserIds.length > 0
+        ? await this.getAwayOverrides({
+            userIds: namedUserIds,
+            onCallDutyPolicyId: options.onCallPolicyId,
+            projectId: options.projectId,
+          })
+        : new Map<string, AwayOverride>();
+
+    /*
+     * Resolve the FINAL alert recipient for a team or direct-user target (the
+     * RAW roster user), applying a user override (getAwayOverride) exactly
+     * ONCE per paging decision: the person who covers them, or - when they
+     * are away with nobody named to cover - nobody (awayUntil).
+     *
+     * Schedule targets are already override-resolved:
+     * getCurrentOnCallInSchedule applies overrides via ScheduleResolution.
+     * Applying an override to them again re-substituted an
+     * already-substituted user (transitive), so the schedule paging path could
+     * page a different person than the roster, dashboard, handoff
+     * notification, and a rule that lists the same user directly — all of
+     * which apply overrides only once (audit F5). So schedule targets never
+     * come through here.
+     *
+     * A direct page has no policy: the global overrides decide for its
+     * people, as they decide for a schedule read without a policy.
+     */
+    const resolveAlertRecipient: (userId: ObjectID) => {
+      recipientUserId: ObjectID;
+      awayUntil: Date | null;
+    } = (
+      userId: ObjectID,
+    ): { recipientUserId: ObjectID; awayUntil: Date | null } => {
+      const away: AwayOverride | undefined = awayOverrides.get(
+        Service.getUserKey(userId),
+      );
+
+      if (away?.coverUserId) {
+        return { recipientUserId: away.coverUserId, awayUntil: null };
+      }
+
+      if (away) {
+        return { recipientUserId: userId, awayUntil: away.endsAt };
+      }
+
+      return { recipientUserId: userId, awayUntil: null };
+    };
+
     const targets: Array<RuleTarget> = [];
 
     /*
@@ -1710,7 +1920,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
      */
     for (const userId of data.firstUserIds) {
       const recipient: { recipientUserId: ObjectID; awayUntil: Date | null } =
-        await resolveAlertRecipient(userId);
+        resolveAlertRecipient(userId);
 
       targets.push({
         kind: RuleTargetKind.Recipient,
@@ -1723,51 +1933,33 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       });
     }
 
-    for (const teamId of data.teamIds) {
-      /*
-       * Accepted rows only. A pending invitation grants none of the team's
-       * permissions and puts nobody on its roster, so somebody who has not
-       * joined is not paged through the team.
-       */
-      const usersInTeam: Array<User> = await TeamMemberService.getUsersInTeams(
-        [teamId],
-        { acceptedOnly: true },
-      );
-
-      let membersInTeam: number = 0;
-
-      for (const user of usersInTeam) {
-        if (!user?.id) {
-          continue;
-        }
-
-        membersInTeam++;
-
+    for (const team of teams) {
+      for (const memberId of team.memberIds) {
         const recipient: { recipientUserId: ObjectID; awayUntil: Date | null } =
-          await resolveAlertRecipient(user.id);
+          resolveAlertRecipient(memberId);
 
         targets.push({
           kind: RuleTargetKind.Recipient,
-          originalUserId: user.id,
+          originalUserId: memberId,
           recipientUserId: recipient.recipientUserId,
-          teamId: teamId,
+          teamId: team.teamId,
           scheduleId: null,
           awayUntil: recipient.awayUntil,
           isNextInRotation: false,
         });
       }
 
-      if (membersInTeam === 0 && data.notesEmptyTeams) {
+      if (team.memberIds.length === 0 && data.notesEmptyTeams) {
         targets.push({
           kind: RuleTargetKind.EmptyTeam,
-          teamId: teamId,
+          teamId: team.teamId,
         });
       }
     }
 
     for (const userId of data.userIds) {
       const recipient: { recipientUserId: ObjectID; awayUntil: Date | null } =
-        await resolveAlertRecipient(userId);
+        resolveAlertRecipient(userId);
 
       targets.push({
         kind: RuleTargetKind.Recipient,

@@ -110,6 +110,8 @@ La API responde a las rutas de la API HTTP de Loki, con `GET` o `POST`, bajo `/a
 
 Los instantes son nanosegundos desde 1970, segundos Unix o RFC 3339, y un rango es la hora anterior a `end` salvo que diga otra cosa. Una consulta de registros responde con `limit` líneas, 100 por defecto, las más recientes primero salvo con `direction=forward`. Las respuestas están en el formato de Loki, y los errores son texto plano, como los escribe Loki. `/loki/api/v1/status/buildinfo` responde como un servidor Loki 3.
 
+Las respuestas de las consultas de métricas se guardan unos segundos. Una consulta de métricas cuyo instante es ahora, o cuyo rango termina ahora, se calcula como mucho una vez cada 15 segundos y la comparten todos los que la hacen y pueden leer los mismos servicios; un rango de más de una hora se calcula como mucho cada 30 segundos, uno de más de un día cada 45 y uno de una semana o más cada 60. Así, quienes ven un panel comparten una respuesta, y su punto más reciente puede tener esa cantidad de segundos. Una consulta de métricas de un instante o rango anterior responde exactamente por el instante que pide, y una consulta de registros lee sus líneas cada vez. Una consulta de métricas respondida con una respuesta guardada cuenta para las 12 000 solicitudes por minuto, pero no para las 1200.
+
 ## Límites
 
 Cada consulta está acotada, para que un panel con muchos gráficos no pueda sobrecargar OneUptime:
@@ -123,7 +125,8 @@ Cada consulta está acotada, para que un panel con muchos gráficos no pueda sob
 | Puntos en una serie de una consulta de rango | 11 000 |
 | Registros que devuelve una lectura | 64 MB |
 | Tiempo que puede tardar una lectura | 30 segundos |
-| Consultas que un proyecto puede enviar cada minuto | 1200 |
+| Solicitudes que un proyecto puede enviar cada minuto | 12 000 |
+| Solicitudes por minuto que no se responden con una respuesta guardada | 1200 |
 
 Una consulta de métricas cuyo pipeline son solo filtros de línea, como `sum(count_over_time({service_name="checkout"} |= "error" [5m]))`, se cuenta donde están los registros, así que no lee ninguna línea.
 
@@ -138,7 +141,7 @@ El selector encuentra registros sin nombrar un valor, como `{service_name=~".*"}
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Los paneles y clientes del proyecto enviaron más de 1200 consultas a la API en este minuto. Los gráficos vuelven a cargar en el minuto siguiente; actualiza los paneles con menos frecuencia para quedarte por debajo.
+Los paneles y clientes del proyecto enviaron en este minuto más de 1200 solicitudes que no se respondieron con una respuesta guardada, o más de 12 000 en total. Los gráficos vuelven a cargar en el minuto siguiente; actualiza los paneles con menos frecuencia para quedarte por debajo.
 :::
 
 ## Próximos pasos

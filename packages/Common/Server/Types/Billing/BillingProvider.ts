@@ -5,6 +5,7 @@
  */
 import type Stripe from "stripe";
 import type { LiveUsageAuthorization } from "./LiveUsageAuthorization";
+import type { MeteredReportAuthorization } from "./MeteredReportAuthorization";
 import type SubscriptionPlan from "../../../Types/Billing/SubscriptionPlan";
 import type SubscriptionStatus from "../../../Types/Billing/SubscriptionStatus";
 import type Dictionary from "../../../Types/Dictionary";
@@ -27,6 +28,48 @@ import type ObjectID from "../../../Types/ObjectID";
  */
 
 /*
+ * Awaited right before each usage write to the payment provider: never
+ * before a read, and never by a report that writes nothing. The daily usage
+ * report (MeteredPlan:ReportTelemetryMeteredPlan) spaces its writes with it;
+ * a report made for a request - a monitor created or deleted - passes none
+ * and is never held back.
+ */
+export type BeforeUsageWrite = () => Promise<void>;
+
+// What a metered plan's report is handed.
+export interface MeteredPlanReportOptions {
+  // The metered subscription to report to, when it is not the project's yet.
+  meteredPlanSubscriptionId?: string | undefined;
+  beforeUsageWrite?: BeforeUsageWrite | undefined;
+  /*
+   * The daily report's live check of the project's payment setup, made once
+   * for all of the project's plans. A plan handed one for this project, and
+   * still inside the live check's reuse window, acts on it instead of
+   * checking again (PayAsYouGoBillingService.isMeteredReportAuthorizationFor);
+   * without one, it checks live, as it always did.
+   */
+  authorization?: MeteredReportAuthorization | undefined;
+}
+
+// What a usage write to the payment provider is handed.
+export interface MeteredUsageWriteOptions {
+  /*
+   * The live authorization the reporting plan made for this usage a moment
+   * ago. requireMeteredSubscriptionPayment still ties it to the project that
+   * owns the subscription's customer, and checks live without one.
+   */
+  liveAuthorization?: LiveUsageAuthorization | undefined;
+  beforeUsageWrite?: BeforeUsageWrite | undefined;
+  /*
+   * The usage record's idempotency key at the provider: the id of the
+   * report whose usage rows it charges (TelemetryUsageBilling
+   * .billingReportId). The provider counts a record sent again under the
+   * same key once, and the key names the rows a record charged.
+   */
+  idempotencyKey?: string | undefined;
+}
+
+/*
  * A metered plan, as the payment provider is handed one: what it calls on
  * one. ServerMeteredPlan, and every plan in MeteredPlan/ that extends it,
  * implements it.
@@ -37,9 +80,7 @@ export interface BillingProviderMeteredPlan {
   hasPriceId(): boolean;
   reportQuantityToBillingProvider(
     projectId: ObjectID,
-    options: {
-      meteredPlanSubscriptionId?: string | undefined;
-    },
+    options: MeteredPlanReportOptions,
   ): Promise<void>;
 }
 
@@ -171,9 +212,7 @@ export default interface BillingProvider {
     subscriptionId: string,
     serverMeteredPlan: BillingProviderMeteredPlan,
     quantity: number,
-    options?: {
-      liveAuthorization?: LiveUsageAuthorization | undefined;
-    },
+    options?: MeteredUsageWriteOptions,
   ): Promise<void>;
 
   isPromoCodeValid(promoCode: string): Promise<boolean>;

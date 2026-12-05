@@ -71,6 +71,10 @@ import CompatibleQueryRateLimit, {
   CompatibleQueryRateLimitOutcome,
 } from "../../../Server/Middleware/CompatibleQueryRateLimit";
 import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
+import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
+import Redis from "../../../Server/Infrastructure/Redis";
+import SingleFlight from "../../../Server/Utils/SingleFlight";
+import FakeCounterRedis from "../TestingUtils/Redis/FakeCounterRedis";
 import LogService from "../../../Server/Services/LogService";
 import TelemetryAttributeService from "../../../Server/Services/TelemetryAttributeService";
 import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
@@ -526,5 +530,230 @@ describe("Loki API routes", () => {
     expect(String((next.mock.calls[0] as Array<unknown>)[0])).toContain(
       "names no project",
     );
+  });
+
+  /*
+   * WHAT A PROJECT'S MINUTE COUNTS (#12690): every request is a request,
+   * and a query only when it is worked out - a lookup and a log query each
+   * time, a metric query when its answer is not kept. Through the routes'
+   * own rate-limit middleware and handlers, with Valkey's counters and
+   * kept answers in memory.
+   */
+  describe("a project's rate counts the queries worked out, not the answers kept", () => {
+    const MINUTE_MS: number = 60 * 1000;
+    const MINUTE_START_MS: number = 29_000_000 * MINUTE_MS;
+    const NANOSECONDS_PER_MILLISECOND: bigint = BigInt(1000000);
+
+    let counters: FakeCounterRedis;
+    const kept: Map<string, string> = new Map<string, string>();
+
+    beforeEach(() => {
+      counters = new FakeCounterRedis();
+      kept.clear();
+      SingleFlight.clear();
+      jest.spyOn(Redis, "getClient").mockReturnValue(counters as never);
+      jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+      jest
+        .spyOn(GlobalCache, "getString")
+        .mockImplementation(
+          async (namespace: string, key: string): Promise<string | null> => {
+            return kept.get(`${namespace}|${key}`) ?? null;
+          },
+        );
+      jest
+        .spyOn(GlobalCache, "setString")
+        .mockImplementation(
+          async (
+            namespace: string,
+            key: string,
+            value: string,
+          ): Promise<void> => {
+            kept.set(`${namespace}|${key}`, value);
+          },
+        );
+      process.env["COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE"] = "3";
+    });
+
+    afterEach(() => {
+      delete process.env["COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE"];
+    });
+
+    interface Answered {
+      statusCode: number;
+      text: string | undefined;
+      retryAfter: string | undefined;
+    }
+
+    // One request at nowMs, through the route's rate limit, then its handler.
+    const ask: (data: {
+      path: string;
+      query: Record<string, unknown>;
+      nowMs: number;
+    }) => Promise<Answered> = async (data: {
+      path: string;
+      query: Record<string, unknown>;
+      nowMs: number;
+    }): Promise<Answered> => {
+      jest.spyOn(Date, "now").mockReturnValue(data.nowMs);
+
+      const route: RecordedRoute = findRoute(
+        "GET",
+        `${LOKI_API_PATH}${data.path}`,
+      );
+      const headers: Record<string, string> = {};
+      const req: ExpressRequest = {
+        tenantId: PROJECT_ID,
+        params: {},
+        query: data.query,
+        body: {},
+        headers: {},
+      } as unknown as ExpressRequest;
+      const res: ExpressResponse = {
+        setHeader: (name: string, value: string): void => {
+          headers[name] = value;
+        },
+      } as unknown as ExpressResponse;
+      const textsBefore: number = (Response.sendCustomResponse as jest.Mock)
+        .mock.calls.length;
+      let isHandedOn: boolean = false;
+
+      await route.handlers[route.handlers.length - 2]!(req, res, (() => {
+        isHandedOn = true;
+      }) as unknown as NextFunction);
+
+      if (isHandedOn) {
+        await route.handlers[route.handlers.length - 1]!(
+          req,
+          res,
+          jest.fn() as unknown as NextFunction,
+        );
+      }
+
+      // An error is answered as text; an answer as JSON.
+      if (
+        (Response.sendCustomResponse as jest.Mock).mock.calls.length ===
+        textsBefore
+      ) {
+        return { statusCode: 200, text: undefined, retryAfter: undefined };
+      }
+
+      return {
+        statusCode: lastText().statusCode,
+        text: lastText().text,
+        retryAfter: headers["Retry-After"],
+      };
+    };
+
+    // A query over the five minutes before nowMs, at a 15 second step.
+    const overFiveMinutes: (
+      query: string,
+      nowMs: number,
+    ) => Promise<Answered> = (
+      query: string,
+      nowMs: number,
+    ): Promise<Answered> => {
+      return ask({
+        path: "/query_range",
+        query: {
+          query,
+          start: (
+            BigInt(nowMs - 5 * MINUTE_MS) * NANOSECONDS_PER_MILLISECOND
+          ).toString(),
+          end: (BigInt(nowMs) * NANOSECONDS_PER_MILLISECOND).toString(),
+          step: "15",
+        },
+        nowMs,
+      });
+    };
+
+    const ERRORS_A_MINUTE: string =
+      'sum(count_over_time({service_name="checkout"} |= "error" [1m]))';
+    const LINES: string = '{service_name="checkout"} |= "pay"';
+
+    const TOO_MANY: Answered = {
+      statusCode: 429,
+      text: `${COMPATIBLE_QUERY_TOO_MANY_MESSAGE}\n`,
+      retryAfter: "45",
+    };
+
+    test("a metric answer kept is a request, not a query; a log query is a query every time", async () => {
+      // One metric panel, asked ten times in its slot: worked out once.
+      for (let index: number = 0; index < 10; index++) {
+        expect(
+          (
+            await overFiveMinutes(
+              ERRORS_A_MINUTE,
+              MINUTE_START_MS + index * 1000,
+            )
+          ).statusCode,
+        ).toBe(200);
+      }
+
+      const readsOfOneQuery: number = statements.length;
+
+      expect(readsOfOneQuery).toBeGreaterThan(0);
+
+      // Two log queries, never kept: the project's three queries.
+      expect(
+        (await overFiveMinutes(LINES, MINUTE_START_MS + 10_000)).statusCode,
+      ).toBe(200);
+      expect(
+        (await overFiveMinutes(LINES, MINUTE_START_MS + 11_000)).statusCode,
+      ).toBe(200);
+      expect(statements).toHaveLength(readsOfOneQuery + 2);
+
+      // A third is refused, in plain text, and reads nothing.
+      expect(await overFiveMinutes(LINES, MINUTE_START_MS + 15_000)).toEqual(
+        TOO_MANY,
+      );
+      expect(statements).toHaveLength(readsOfOneQuery + 2);
+
+      // The metric answer kept for its slot is still given.
+      expect(
+        (await overFiveMinutes(ERRORS_A_MINUTE, MINUTE_START_MS + 14_000))
+          .statusCode,
+      ).toBe(200);
+
+      // Another metric query, an instant one, and a lookup are refused.
+      expect(
+        await overFiveMinutes(
+          'sum(rate({service_name="checkout"}[1m]))',
+          MINUTE_START_MS + 15_000,
+        ),
+      ).toEqual(TOO_MANY);
+      expect(
+        await ask({
+          path: "/query",
+          query: { query: ERRORS_A_MINUTE },
+          nowMs: MINUTE_START_MS + 15_000,
+        }),
+      ).toEqual(TOO_MANY);
+      expect(
+        await ask({
+          path: "/labels",
+          query: {},
+          nowMs: MINUTE_START_MS + 15_000,
+        }),
+      ).toEqual(TOO_MANY);
+      expect(statements).toHaveLength(readsOfOneQuery + 2);
+    });
+
+    test("a project's requests are held too: past ten times its queries, a kept answer is refused", async () => {
+      const statusCodes: Array<number> = [];
+
+      for (let index: number = 0; index < 31; index++) {
+        statusCodes.push(
+          (
+            await overFiveMinutes(
+              ERRORS_A_MINUTE,
+              MINUTE_START_MS + index * 400,
+            )
+          ).statusCode,
+        );
+      }
+
+      expect(statusCodes.slice(0, 30)).toEqual(Array(30).fill(200));
+      expect(statusCodes[30]).toBe(429);
+    });
   });
 });

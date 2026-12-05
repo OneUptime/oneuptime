@@ -1,4 +1,7 @@
-import { PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED } from "../../../Config";
+import {
+  PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED,
+  PROBE_CRL_CACHE_MAX_MB,
+} from "../../../Config";
 import CertificateInfoParser, { CertificateInfo } from "./CertificateInfo";
 import Crl, { CrlVerification } from "./Crl";
 import Ocsp from "./Ocsp";
@@ -7,11 +10,17 @@ import RevocationAnswerUtil, {
   RevocationAnswer,
   SignedRevocationAnswer,
 } from "./RevocationAnswer";
-import RevocationHttpClient from "./RevocationHttpClient";
+import RevocationHttpClient, {
+  RevocationDownload,
+  RevocationFetchError,
+  RevocationValidators,
+} from "./RevocationHttpClient";
 import Signature from "./Signature";
 import CertificateRevocationCheckMethod from "Common/Types/Monitor/SSLMonitor/CertificateRevocationCheckMethod";
 import CertificateRevocationStatus from "Common/Types/Monitor/SSLMonitor/CertificateRevocationStatus";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import OldestKeyMap from "Common/Utils/OldestKeyMap";
 import { X509Certificate } from "crypto";
 
@@ -32,7 +41,8 @@ import { X509Certificate } from "crypto";
  * healthy site down. Answers are cached until the issuer's next update (an
  * hour at most) and shared by every monitor on this probe; a failed lookup
  * is tried again after five minutes, so an unreachable responder costs one
- * wait every five minutes rather than one per check.
+ * wait every five minutes rather than one per check. A CRL past its time is
+ * downloaded again only if it has changed (#12306).
  */
 
 export interface CertificateRevocationCheckInput {
@@ -80,28 +90,52 @@ export const FAILED_LOOKUP_RETRY_AFTER_IN_MS: number = 5 * 60 * 1000;
 const MAX_SOURCES_PER_KIND: number = 2;
 
 const MAX_CACHED_OCSP_ANSWERS: number = 10000;
-const MAX_CACHED_CRLS: number = 64;
 
 /*
- * What the cached CRLs may hold in all, estimated as their bytes plus about
- * 100 bytes per serial number in their lookup map. Public CAs' CRLs are
- * mostly well under a megabyte, so this keeps dozens of them; a probe that
- * watches many issuers with huge CRLs downloads the least recent again.
+ * The CRLs kept: at most 2,000, in at most PROBE_CRL_CACHE_MAX_MB (64 MB
+ * unless set), as Crl.retainedBytes counts them (#12306). Public CAs shard
+ * their CRLs - Let's Encrypt over hundreds of addresses - so a probe that
+ * watches a few hundred sites uses hundreds. When they do not fit, the one
+ * used longest ago goes first, and the probe logs a warning at most once an
+ * hour.
  */
-const MAX_CACHED_CRL_BYTES: number = 256 * 1024 * 1024;
-const ESTIMATED_BYTES_PER_CRL_ENTRY: number = 100;
+const MAX_CACHED_CRLS: number = 2000;
+const MAX_CACHED_CRL_BYTES: number = PROBE_CRL_CACHE_MAX_MB * 1024 * 1024;
+
+// What a CRL that could not be used is counted at: its problem, and the entry.
+const UNVERIFIED_CRL_BYTES: number = 1024;
+
+export const CRL_CACHE_FULL_WARNING_INTERVAL_IN_MS: number = 60 * 60 * 1000;
 
 const CRL_REDIRECTS_FOLLOWED: number = 3;
 
 /*
- * A small map whose entries expire, holding at most maxEntries: the oldest
- * entry goes when a new one would not fit.
+ * How a lookup of a revocation cache went, as the probe counts it
+ * (probe.certificate_revocation.cache.lookup.count).
+ */
+export enum RevocationCacheResult {
+  // Answered from the cache.
+  Hit = "hit",
+  // Nothing current was kept: asked the issuer.
+  Miss = "miss",
+  // A CRL past its time, unchanged at its server: kept, not downloaded again.
+  NotModified = "not_modified",
+  // Waited for a lookup already under way.
+  Joined = "joined",
+}
+
+/*
+ * A small map whose entries expire, holding at most maxEntries and, by
+ * sizeOf, at most maxTotalSize in all. Reading a current entry makes it the
+ * most recently used, and when a new entry would not fit, the entry used
+ * longest ago goes first (#12306): a probe whose CRLs do not all fit keeps
+ * those it uses most, where letting the first kept go first would let go
+ * of each just before it was needed again.
  *
  * The entries are an OldestKeyMap, which answers the oldest key in constant
- * time however many have been evicted (Common/Utils/OldestKeyMap): a probe
- * that checks many certificates fills the OCSP cache and then evicts on
- * every write, where map.keys().next() would walk past every slot evicted
- * since V8 last compacted the map. Exported for its tests only.
+ * time however many have been evicted (Common/Utils/OldestKeyMap), where
+ * map.keys().next() would walk past every slot evicted since V8 last
+ * compacted the map. Exported for its tests only.
  */
 export class ExpiringCache<T> {
   private readonly entries: OldestKeyMap<
@@ -113,7 +147,9 @@ export class ExpiringCache<T> {
 
   /*
    * sizeOf and maxTotalSize bound what the entries hold in all, as well as
-   * how many there are: a CRL can be megabytes.
+   * how many there are: a CRL can be megabytes. onLetGoEarly is told of each
+   * current value let go of to make room, and of a value too large to keep
+   * at all: what the next lookup of it will have to fetch again.
    */
   public constructor(
     private readonly maxEntries: number,
@@ -121,8 +157,10 @@ export class ExpiringCache<T> {
       return 0;
     },
     private readonly maxTotalSize: number = Number.POSITIVE_INFINITY,
+    private readonly onLetGoEarly: (value: T) => void = (): void => {},
   ) {}
 
+  // A current entry's value, now the most recently used.
   public get(key: string): T | undefined {
     const entry: { value: T; expiresAt: number; size: number } | undefined =
       this.entries.get(key);
@@ -136,13 +174,43 @@ export class ExpiringCache<T> {
       return undefined;
     }
 
+    this.touch(key, entry);
+
     return entry.value;
+  }
+
+  /*
+   * An entry whether it is current or past its time, which is kept: a CRL
+   * past its time is asked for again by what its server named it. Only a
+   * current entry is made the most recently used.
+   */
+  public lookup(key: string): { value: T; isExpired: boolean } | undefined {
+    const entry: { value: T; expiresAt: number; size: number } | undefined =
+      this.entries.get(key);
+
+    if (!entry) {
+      return undefined;
+    }
+
+    const isExpired: boolean = entry.expiresAt <= Date.now();
+
+    if (!isExpired) {
+      this.touch(key, entry);
+    }
+
+    return { value: entry.value, isExpired: isExpired };
   }
 
   public set(key: string, value: T, expiresAt: number): void {
     this.delete(key);
 
     const size: number = this.sizeOf(value);
+
+    // A value that alone is over the budget is not kept, and lets nothing go.
+    if (size > this.maxTotalSize) {
+      this.onLetGoEarly(value);
+      return;
+    }
 
     while (
       this.entries.size > 0 &&
@@ -155,12 +223,14 @@ export class ExpiringCache<T> {
         break;
       }
 
-      this.delete(oldestKey);
-    }
+      const oldest: { value: T; expiresAt: number } | undefined =
+        this.entries.get(oldestKey);
 
-    // A value that alone is over the budget is not kept at all.
-    if (size > this.maxTotalSize) {
-      return;
+      this.delete(oldestKey);
+
+      if (oldest && oldest.expiresAt > Date.now()) {
+        this.onLetGoEarly(oldest.value);
+      }
     }
 
     this.entries.set(key, { value: value, expiresAt: expiresAt, size: size });
@@ -170,6 +240,25 @@ export class ExpiringCache<T> {
   public clear(): void {
     this.entries.clear();
     this.totalSize = 0;
+  }
+
+  // How many entries are kept, current or past their time.
+  public getEntryCount(): number {
+    return this.entries.size;
+  }
+
+  // What the entries kept hold in all, as sizeOf counts them.
+  public getTotalSize(): number {
+    return this.totalSize;
+  }
+
+  // Moves an entry to the newest end, where it is let go of last.
+  private touch(
+    key: string,
+    entry: { value: T; expiresAt: number; size: number },
+  ): void {
+    this.entries.delete(key);
+    this.entries.set(key, entry);
   }
 
   private delete(key: string): void {
@@ -183,6 +272,15 @@ export class ExpiringCache<T> {
   }
 }
 
+/*
+ * A CRL kept, and what its server named the copy it sent by, to ask
+ * whether it has changed once it is past its time.
+ */
+interface KeptCrl {
+  verification: CrlVerification;
+  validators?: RevocationValidators | undefined;
+}
+
 export default class CertificateRevocationChecker {
   private static readonly ocspAnswers: ExpiringCache<RevocationAnswer> =
     new ExpiringCache<RevocationAnswer>(MAX_CACHED_OCSP_ANSWERS);
@@ -191,21 +289,28 @@ export default class CertificateRevocationChecker {
     Promise<RevocationAnswer>
   > = new Map<string, Promise<RevocationAnswer>>();
 
-  private static readonly crls: ExpiringCache<CrlVerification> =
-    new ExpiringCache<CrlVerification>(
+  private static readonly crls: ExpiringCache<KeptCrl> =
+    new ExpiringCache<KeptCrl>(
       MAX_CACHED_CRLS,
-      (verification: CrlVerification): number => {
-        return verification.isVerified
-          ? verification.crl.der.length +
-              verification.crl.entries.size * ESTIMATED_BYTES_PER_CRL_ENTRY
-          : 0;
+      (kept: KeptCrl): number => {
+        return kept.verification.isVerified
+          ? Crl.retainedBytes(kept.verification.crl)
+          : UNVERIFIED_CRL_BYTES;
       },
       MAX_CACHED_CRL_BYTES,
+      (kept: KeptCrl): void => {
+        if (kept.verification.isVerified) {
+          CertificateRevocationChecker.warnCrlCacheFull();
+        }
+      },
     );
   private static readonly crlDownloadsInFlight: Map<
     string,
     Promise<CrlVerification>
   > = new Map<string, Promise<CrlVerification>>();
+
+  private static lastCrlCacheFullWarningAt: number | undefined = undefined;
+  private static areMetricsRegistered: boolean = false;
 
   public static isEnabled(): boolean {
     return PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED;
@@ -220,6 +325,8 @@ export default class CertificateRevocationChecker {
       input.timeoutInMs ?? DEFAULT_REVOCATION_CHECK_TIMEOUT_IN_MS,
     );
     const deadline: number = Date.now() + timeoutInMs;
+
+    CertificateRevocationChecker.registerMetrics();
 
     let certificate: CertificateInfo;
     let issuer: CertificateInfo;
@@ -304,12 +411,13 @@ export default class CertificateRevocationChecker {
     return `${sentence}. Browsers refuse a revoked certificate.`;
   }
 
-  // Forgets every cached answer. For tests.
+  // Forgets every cached answer, and the last warning. For tests.
   public static clearCache(): void {
     CertificateRevocationChecker.ocspAnswers.clear();
     CertificateRevocationChecker.crls.clear();
     CertificateRevocationChecker.ocspLookupsInFlight.clear();
     CertificateRevocationChecker.crlDownloadsInFlight.clear();
+    CertificateRevocationChecker.lastCrlCacheFullWarningAt = undefined;
   }
 
   private static async askIssuer(data: {
@@ -430,6 +538,7 @@ export default class CertificateRevocationChecker {
       CertificateRevocationChecker.ocspAnswers.get(key);
 
     if (cached) {
+      CertificateRevocationChecker.count("ocsp", RevocationCacheResult.Hit);
       return cached;
     }
 
@@ -437,8 +546,11 @@ export default class CertificateRevocationChecker {
       CertificateRevocationChecker.ocspLookupsInFlight.get(key);
 
     if (inFlight) {
+      CertificateRevocationChecker.count("ocsp", RevocationCacheResult.Joined);
       return inFlight;
     }
+
+    CertificateRevocationChecker.count("ocsp", RevocationCacheResult.Miss);
 
     const lookup: Promise<RevocationAnswer> =
       (async (): Promise<RevocationAnswer> => {
@@ -503,47 +615,81 @@ export default class CertificateRevocationChecker {
   }): Promise<CrlVerification> {
     const key: string = `${data.url} ${data.issuerCertificate.fingerprint256}`;
 
-    const cached: CrlVerification | undefined =
-      CertificateRevocationChecker.crls.get(key);
+    const kept: { value: KeptCrl; isExpired: boolean } | undefined =
+      CertificateRevocationChecker.crls.lookup(key);
 
-    if (cached) {
-      return cached;
+    if (kept && !kept.isExpired) {
+      CertificateRevocationChecker.count("crl", RevocationCacheResult.Hit);
+      return kept.value.verification;
     }
 
     const inFlight: Promise<CrlVerification> | undefined =
       CertificateRevocationChecker.crlDownloadsInFlight.get(key);
 
     if (inFlight) {
+      CertificateRevocationChecker.count("crl", RevocationCacheResult.Joined);
       return inFlight;
     }
 
+    /*
+     * A verified CRL past its time is asked for again only if it has
+     * changed, by what its server named it. Unchanged, it is kept for
+     * another while, neither downloaded nor read again.
+     */
+    const toRevalidate: KeptCrl | undefined =
+      kept &&
+      kept.value.verification.isVerified &&
+      (kept.value.validators?.etag || kept.value.validators?.lastModified)
+        ? kept.value
+        : undefined;
+
     const download: Promise<CrlVerification> =
       (async (): Promise<CrlVerification> => {
-        let verification: CrlVerification;
+        let next: KeptCrl;
+        let result: RevocationCacheResult = RevocationCacheResult.Miss;
 
         try {
-          const body: Buffer = await RevocationHttpClient.fetch({
-            url: data.url,
-            method: "GET",
-            headers: {
-              Accept: "application/pkix-crl, application/x-pkcs7-crl, */*",
-            },
-            timeoutInMs: CRL_DOWNLOAD_TIMEOUT_IN_MS,
-            maxResponseBytes: MAX_CRL_BYTES,
-            maxRedirects: CRL_REDIRECTS_FOLLOWED,
-          });
+          const answer: RevocationDownload =
+            await RevocationHttpClient.download(
+              {
+                url: data.url,
+                method: "GET",
+                headers: {
+                  Accept: "application/pkix-crl, application/x-pkcs7-crl, */*",
+                },
+                timeoutInMs: CRL_DOWNLOAD_TIMEOUT_IN_MS,
+                maxResponseBytes: MAX_CRL_BYTES,
+                maxRedirects: CRL_REDIRECTS_FOLLOWED,
+              },
+              toRevalidate?.validators,
+            );
 
-          verification = Crl.verify({
-            der: Crl.toDer(body),
-            certificate: data.certificate,
-            issuerCertificate: data.issuerCertificate,
-          });
+          if (!answer.isUnchanged) {
+            next = {
+              verification: Crl.verify({
+                der: Crl.toDer(answer.body),
+                certificate: data.certificate,
+                issuerCertificate: data.issuerCertificate,
+              }),
+              validators: answer.validators,
+            };
+          } else if (toRevalidate) {
+            next = toRevalidate;
+            result = RevocationCacheResult.NotModified;
+          } else {
+            // Unchanged is only an answer to asking whether it changed.
+            throw new RevocationFetchError("answered HTTP 304");
+          }
         } catch (error) {
-          verification = {
-            isVerified: false,
-            problem: RevocationHttpClient.describeFailure(error),
+          next = {
+            verification: {
+              isVerified: false,
+              problem: RevocationHttpClient.describeFailure(error),
+            },
           };
         }
+
+        const verification: CrlVerification = next.verification;
 
         if (!verification.isVerified) {
           logger.debug(
@@ -551,9 +697,11 @@ export default class CertificateRevocationChecker {
           );
         }
 
+        CertificateRevocationChecker.count("crl", result);
+
         CertificateRevocationChecker.crls.set(
           key,
-          verification,
+          next,
           CertificateRevocationChecker.cacheUntil(
             verification.isVerified ? verification.crl.nextUpdate : undefined,
             verification.isVerified,
@@ -568,6 +716,78 @@ export default class CertificateRevocationChecker {
     CertificateRevocationChecker.crlDownloadsInFlight.set(key, download);
 
     return download;
+  }
+
+  /*
+   * Logs, at most once an hour, that the CRLs this probe's monitors use do
+   * not fit in PROBE_CRL_CACHE_MAX_MB: a CRL still current was let go of to
+   * make room, or one was too large to keep at all, so it is downloaded
+   * again before it is due.
+   */
+  private static warnCrlCacheFull(): void {
+    const now: number = Date.now();
+    const last: number | undefined =
+      CertificateRevocationChecker.lastCrlCacheFullWarningAt;
+
+    if (
+      last !== undefined &&
+      now - last < CRL_CACHE_FULL_WARNING_INTERVAL_IN_MS
+    ) {
+      return;
+    }
+
+    CertificateRevocationChecker.lastCrlCacheFullWarningAt = now;
+
+    logger.warn(
+      `Certificate revocation: the CRLs this probe's monitors use do not fit in the ${PROBE_CRL_CACHE_MAX_MB} MB it keeps them in, so some are downloaded again before they are due. Set PROBE_CRL_CACHE_MAX_MB higher to keep them all.`,
+    );
+  }
+
+  // Counts a lookup of a cache in probe.certificate_revocation.cache.lookup.count.
+  private static count(
+    cache: "ocsp" | "crl",
+    result: RevocationCacheResult,
+  ): void {
+    if (
+      typeof Telemetry.isMetricsEnabled !== "function" ||
+      !Telemetry.isMetricsEnabled() ||
+      typeof AppMetrics.getProbeCertificateRevocationCacheCounter !== "function"
+    ) {
+      return;
+    }
+
+    try {
+      AppMetrics.getProbeCertificateRevocationCacheCounter().add(1, {
+        cache: cache,
+        result: result,
+      });
+    } catch {
+      // Metrics never fail a check.
+    }
+  }
+
+  // The CRL cache's gauges, registered when the first check runs.
+  private static registerMetrics(): void {
+    if (CertificateRevocationChecker.areMetricsRegistered) {
+      return;
+    }
+
+    CertificateRevocationChecker.areMetricsRegistered = true;
+
+    if (typeof AppMetrics.registerProbeCrlCacheGauges !== "function") {
+      return;
+    }
+
+    try {
+      AppMetrics.registerProbeCrlCacheGauges(() => {
+        return {
+          entries: CertificateRevocationChecker.crls.getEntryCount(),
+          bytes: CertificateRevocationChecker.crls.getTotalSize(),
+        };
+      });
+    } catch {
+      // Metrics never fail a check.
+    }
   }
 
   private static cacheUntil(

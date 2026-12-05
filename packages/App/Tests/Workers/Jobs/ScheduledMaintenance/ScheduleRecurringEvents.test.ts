@@ -41,16 +41,24 @@ import Timezone from "Common/Types/Timezone";
  * drives one full tick.
  */
 
-type CronHandler = () => Promise<void>;
+type CronHandler = (deadline?: JobDeadline) => Promise<void>;
+
+interface CronOptions {
+  schedule: string;
+  runOnStartup: boolean;
+  timeoutInMS?: number;
+}
 
 const mockCapturedJobs: Record<string, CronHandler> = {};
+const mockCapturedOptions: Record<string, CronOptions> = {};
 
 jest.mock("../../../../FeatureSet/Workers/Utils/Cron", () => {
   return {
     __esModule: true,
     default: jest.fn(
-      (jobName: string, _options: unknown, runFunction: CronHandler): void => {
+      (jobName: string, options: unknown, runFunction: CronHandler): void => {
         mockCapturedJobs[jobName] = runFunction;
+        mockCapturedOptions[jobName] = options as CronOptions;
       },
     ),
   };
@@ -252,7 +260,15 @@ import CreatedNotificationHold, {
   OwnersAddedBy,
 } from "Common/Server/Utils/Notification/CreatedNotificationHold";
 import CreateBy from "Common/Server/Types/Database/CreateBy";
-import "../../../../FeatureSet/Workers/Jobs/ScheduledMaintenance/ScheduleRecurringEvents";
+import JobDeadline, {
+  JOB_DEADLINE_GRACE_MS,
+} from "Common/Server/Utils/JobDeadline";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import { EVERY_MINUTE } from "Common/Utils/CronTime";
+import {
+  RECURRING_TEMPLATES_PER_RUN,
+  SCHEDULE_RECURRING_EVENTS_TIME_LIMIT_MS,
+} from "../../../../FeatureSet/Workers/Jobs/ScheduledMaintenance/ScheduleRecurringEvents";
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 
 const JOB_NAME: string = "ScheduledMaintenance:ScheduleRecurringEvents";
@@ -1197,6 +1213,120 @@ describe("ScheduledMaintenance:ScheduleRecurringEvents", () => {
       expect(String((logger.error as jest.Mock).mock.calls[0]?.[0])).toContain(
         "without a complete schedule",
       );
+    });
+  });
+
+  /*
+   * The run stops at its deadline (#12154). It used to read every due
+   * template, with every resource each names, and had the 5-minute default
+   * limit and no deadline: a longer run was failed while it went on, beside
+   * the next runs, one a minute. Now it reads the longest due first, a
+   * bounded page, and starts no template once its deadline has passed:
+   * those still due are the next run's.
+   */
+  describe("stops at its deadline (#12154)", () => {
+    function dueTemplates(count: number): Array<ScheduledMaintenanceTemplate> {
+      return Array.from(
+        { length: count },
+        (_value: unknown, index: number): ScheduledMaintenanceTemplate => {
+          const template: ScheduledMaintenanceTemplate = recurringTemplate();
+          template._id = `template-${index + 1}`;
+          return template;
+        },
+      );
+    }
+
+    test("has a time limit that ends, its grace included, before the next run starts", () => {
+      expect(mockCapturedOptions[JOB_NAME]).toEqual({
+        schedule: EVERY_MINUTE,
+        runOnStartup: false,
+        timeoutInMS: SCHEDULE_RECURRING_EVENTS_TIME_LIMIT_MS,
+      });
+      expect(
+        SCHEDULE_RECURRING_EVENTS_TIME_LIMIT_MS + JOB_DEADLINE_GRACE_MS,
+      ).toBeLessThan(60 * 1000);
+    });
+
+    test("reads the due templates the longest due first, a bounded page of them", async () => {
+      await mockCapturedJobs[JOB_NAME]!(JobDeadline.none());
+
+      const read: {
+        sort?: unknown;
+        limit?: number;
+        query: { isRecurringEvent?: boolean };
+      } = (ScheduledMaintenanceTemplateService.findAllBy as jest.Mock).mock
+        .calls[0]![0] as {
+        sort?: unknown;
+        limit?: number;
+        query: { isRecurringEvent?: boolean };
+      };
+
+      expect(read.query.isRecurringEvent).toBe(true);
+      expect(read.sort).toEqual({ scheduleNextEventAt: SortOrder.Ascending });
+      expect(read.limit).toBe(RECURRING_TEMPLATES_PER_RUN);
+    });
+
+    test("starts no template once its deadline has passed", async () => {
+      (
+        ScheduledMaintenanceTemplateService.findAllBy as jest.Mock
+      ).mockResolvedValue(dueTemplates(3) as never);
+      const deadline: JobDeadline = new JobDeadline();
+      deadline.end();
+
+      await mockCapturedJobs[JOB_NAME]!(deadline);
+
+      expect(created).toHaveLength(0);
+      expect(
+        ScheduledMaintenanceTemplateService.updateOneById,
+      ).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledWith(
+        `${JOB_NAME}: started 0 of 3 due template(s) before its deadline passed; its next run carries on with the rest.`,
+      );
+    });
+
+    test("finishes the template in flight as the deadline passes, and starts no other", async () => {
+      (
+        ScheduledMaintenanceTemplateService.findAllBy as jest.Mock
+      ).mockResolvedValue(dueTemplates(3) as never);
+      const deadline: JobDeadline = new JobDeadline();
+
+      (ScheduledMaintenanceService.create as jest.Mock).mockImplementation(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        async (args: any): Promise<ScheduledMaintenance> => {
+          deadline.end();
+          const model: ScheduledMaintenance = args.data as ScheduledMaintenance;
+          model._id = `sm-${created.length + 1}`;
+          created.push(model);
+          return model;
+        },
+      );
+
+      await mockCapturedJobs[JOB_NAME]!(deadline);
+
+      // The first template's event was made, and its next time moved on.
+      expect(created).toHaveLength(1);
+      expect(
+        ScheduledMaintenanceTemplateService.updateOneById,
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        (
+          (ScheduledMaintenanceTemplateService.updateOneById as jest.Mock).mock
+            .calls[0]![0] as { id: ObjectID }
+        ).id.toString(),
+      ).toBe("template-1");
+      expect(logger.warn).toHaveBeenCalledWith(
+        `${JOB_NAME}: started 1 of 3 due template(s) before its deadline passed; its next run carries on with the rest.`,
+      );
+    });
+
+    test("with no deadline, every due template read makes its event", async () => {
+      (
+        ScheduledMaintenanceTemplateService.findAllBy as jest.Mock
+      ).mockResolvedValue(dueTemplates(3) as never);
+
+      await mockCapturedJobs[JOB_NAME]!();
+
+      expect(created).toHaveLength(3);
     });
   });
 });

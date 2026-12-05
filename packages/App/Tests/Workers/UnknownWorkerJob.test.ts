@@ -74,7 +74,7 @@ import runWorkerJob from "../../FeatureSet/Workers/Utils/RunWorkerJob";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import UnknownWorkerJob from "../../FeatureSet/Workers/Utils/UnknownWorkerJob";
 import JobDictionary from "../../FeatureSet/Workers/Utils/JobDictionary";
-import Queue, { QueueJob } from "Common/Server/Infrastructure/Queue";
+import Queue, { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
 import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
 import UnknownQueueJob from "Common/Server/Infrastructure/UnknownQueueJob";
 import logger from "Common/Server/Utils/Logger";
@@ -401,6 +401,136 @@ describe("a job this worker has", () => {
     await expect(
       runWorkerJob(queuedOnce("Failing:Job"), "lock"),
     ).rejects.toThrow("Postgres is not reachable");
+  });
+});
+
+/*
+ * #12153: a job a dispatcher runs when it has work - each owner notification
+ * job - has no schedule of its own any more. The schedule an earlier release
+ * registered for it still fires: its run runs, as a scheduled run did, and
+ * the schedule is retired once no running server claims it - while a server
+ * of that release is still up, it schedules the job as it did.
+ */
+describe("a scheduled run of a job a dispatcher runs", () => {
+  const JOB_NAME: string = "IncidentOwner:SendsNotePostedEmail";
+
+  function scheduledRun(): FakeJob {
+    return runFromTheReport(
+      JOB_NAME,
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "IncidentOwner-SendsNotePostedEmail",
+    );
+  }
+
+  test("runs, and retires the schedule once no running server claims it", async () => {
+    const handler: jest.Mock = jest.fn(async () => {});
+    JobDictionary.setJobFunction(JOB_NAME, handler);
+    JobDictionary.setDispatched(JOB_NAME);
+    retireUnclaimedSchedule.mockResolvedValue({
+      claimedBy: null,
+      removedCount: 1,
+    });
+
+    const run: FakeJob = scheduledRun();
+    await runWorkerJob(run, "lock");
+
+    expect(handler).toHaveBeenCalledWith(run, expect.any(JobDeadline));
+    expect(retireUnclaimedSchedule).toHaveBeenCalledWith("Worker", JOB_NAME);
+    expect(logger.info).toHaveBeenCalledTimes(1);
+    // Neither skipped nor handed back.
+    expect(run.moveToDelayed).not.toHaveBeenCalled();
+  });
+
+  test("runs, and keeps the schedule while a server of an earlier release claims it", async () => {
+    const handler: jest.Mock = jest.fn(async () => {});
+    JobDictionary.setJobFunction(JOB_NAME, handler);
+    JobDictionary.setDispatched(JOB_NAME);
+    retireUnclaimedSchedule.mockResolvedValue({
+      claimedBy: "14.0.96",
+      removedCount: 0,
+    });
+
+    await runWorkerJob(scheduledRun(), "lock");
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(retireUnclaimedSchedule).toHaveBeenCalledTimes(1);
+    expect(logger.info).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  test("retires the schedule when the run fails too, and the failure still fails the job", async () => {
+    JobDictionary.setJobFunction(JOB_NAME, async () => {
+      throw new Error("Postgres is not reachable");
+    });
+    JobDictionary.setDispatched(JOB_NAME);
+    retireUnclaimedSchedule.mockResolvedValue({
+      claimedBy: null,
+      removedCount: 1,
+    });
+
+    await expect(runWorkerJob(scheduledRun(), "lock")).rejects.toThrow(
+      "Postgres is not reachable",
+    );
+    expect(retireUnclaimedSchedule).toHaveBeenCalledWith("Worker", JOB_NAME);
+  });
+
+  test("keeps the run's outcome when it cannot tell whether a server claims the schedule: its next run asks again", async () => {
+    const handler: jest.Mock = jest.fn(async () => {});
+    JobDictionary.setJobFunction(JOB_NAME, handler);
+    JobDictionary.setDispatched(JOB_NAME);
+    retireUnclaimedSchedule.mockRejectedValue(new Error("Valkey is down"));
+
+    await runWorkerJob(scheduledRun(), "lock");
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  test("a run its dispatcher queued retires nothing", async () => {
+    const handler: jest.Mock = jest.fn(async () => {});
+    JobDictionary.setJobFunction(JOB_NAME, handler);
+    JobDictionary.setDispatched(JOB_NAME);
+
+    await runWorkerJob(queuedOnce(JOB_NAME), "lock");
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(retireUnclaimedSchedule).not.toHaveBeenCalled();
+  });
+
+  test("a scheduled run of a job with a schedule of its own retires nothing", async () => {
+    const handler: jest.Mock = jest.fn(async () => {});
+    JobDictionary.setJobFunction("Scheduled:Itself", handler);
+
+    await runWorkerJob(
+      runFromTheReport(
+        "Scheduled:Itself",
+        "cccccccccccccccccccccccccccccccc",
+        "Scheduled-Itself",
+      ),
+      "lock",
+    );
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(retireUnclaimedSchedule).not.toHaveBeenCalled();
+  });
+
+  test("retires the schedule on the queue the run came from", async () => {
+    JobDictionary.setJobFunction(
+      JOB_NAME,
+      jest.fn(async () => {}),
+    );
+    JobDictionary.setDispatched(JOB_NAME);
+    retireUnclaimedSchedule.mockResolvedValue({
+      claimedBy: null,
+      removedCount: 0,
+    });
+
+    await runWorkerJob(scheduledRun(), "lock", QueueName.WorkerNotifications);
+
+    expect(retireUnclaimedSchedule).toHaveBeenCalledWith(
+      QueueName.WorkerNotifications,
+      JOB_NAME,
+    );
   });
 });
 

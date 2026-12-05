@@ -12,7 +12,10 @@ import BrowserType from "Common/Types/Monitor/SyntheticMonitors/BrowserType";
 import { SYNTHETIC_RUNTIME_CONTROLLER_HOST } from "./ControllerOrigin";
 import SyntheticEgressProxy from "./SyntheticEgressProxy";
 import SyntheticRuntimeFault from "./SyntheticRuntimeFault";
-import { SyntheticMonitorWorkerConfig } from "./SyntheticMonitorWorkerTypes";
+import {
+  SyntheticMonitorWorkerConfig,
+  SyntheticMonitorWorkerScreenSize,
+} from "./SyntheticMonitorWorkerTypes";
 
 /*
  * How long a worker gives the browser to close once it has replied. The reply
@@ -22,6 +25,16 @@ import { SyntheticMonitorWorkerConfig } from "./SyntheticMonitorWorkerTypes";
  * profile on close.
  */
 export const SYNTHETIC_BROWSER_CLOSE_TIMEOUT_IN_MS: number = 5_000;
+
+/*
+ * How long a screen size's browser context and page may take to open. Both
+ * take milliseconds in a working browser; neither takes a timeout of its own
+ * in Playwright. Without this bound, a browser that stopped answering would
+ * hold up the run's other screen sizes until the supervisor killed the
+ * worker, and their results with it (#12309). The 30 seconds are what the
+ * browser launch and the sandbox start each get.
+ */
+export const SYNTHETIC_BROWSER_OPEN_PAGE_TIMEOUT_IN_MS: number = 30_000;
 
 /*
  * Preloaded into Firefox so that fsync() and fdatasync() return without
@@ -133,8 +146,6 @@ export const FIREFOX_EGRESS_PREFERENCES: Readonly<
 
 export interface SyntheticBrowserSession {
   browser: Browser;
-  browserContext: BrowserContext;
-  page: Page;
   /*
    * The check's egress proxy: the browser's only way out, and the axios
    * bridge's (WorkerController). Close it once the browser is closed.
@@ -142,10 +153,18 @@ export interface SyntheticBrowserSession {
   egress: SyntheticEgressProxy;
 }
 
+// The tenant's page at one screen size, in a browser context of its own.
+export interface SyntheticBrowserPage {
+  browserContext: BrowserContext;
+  page: Page;
+}
+
 export default class SyntheticBrowser {
   /**
-   * Starts the browser for one check: launch(), then an ephemeral
-   * browser.newContext() for the tenant's page.
+   * Starts the browser for one check: the check's egress proxy, then
+   * launch(). Each screen size the check runs at then gets an ephemeral
+   * context of its own (openPage), one after another in this one browser
+   * (#12309).
    *
    * Not launchPersistentContext() on a profile directory, which is what the
    * worker used to do. A persistent context puts a brand-new on-disk profile
@@ -218,26 +237,101 @@ export default class SyntheticBrowser {
       );
       data.onLaunched?.(browser);
 
-      const browserContext: BrowserContext = await browser.newContext({
-        acceptDownloads: false,
-        viewport: config.viewport,
-      });
-      const page: Page = await browserContext.newPage();
-
-      return { browser, browserContext, page, egress };
+      return { browser, egress };
     } catch (error: unknown) {
       await egress.close();
-      /*
-       * Nothing tenant-authored has run and the monitored site has not been
-       * contacted, so this is the probe's failure: marked as such, it is
-       * logged as ours and retried in a fresh worker instead of being handed
-       * to the tenant as a Playwright launch error.
-       */
-      throw new SyntheticRuntimeFault({
-        message: `Synthetic monitor could not start on this probe: the ${config.browserType} browser did not start. The monitored page was never opened, so this does not reflect the health of the monitored site.`,
-        internalDetail: error,
-      });
+      throw this.createStartFault(config.browserType, error);
     }
+  }
+
+  /**
+   * Opens the tenant's page for one screen size: an ephemeral context of its
+   * own in the check's browser, so no cookie, storage or cache of another
+   * screen size's run reaches it (#12309). Close it with closePage.
+   */
+  public static async openPage(data: {
+    browser: Browser;
+    browserType: BrowserType;
+    viewport: SyntheticMonitorWorkerScreenSize["viewport"];
+    timeoutInMs?: number | undefined;
+  }): Promise<SyntheticBrowserPage> {
+    const timeoutInMs: number =
+      data.timeoutInMs ?? SYNTHETIC_BROWSER_OPEN_PAGE_TIMEOUT_IN_MS;
+    const opening: Promise<SyntheticBrowserPage> =
+      this.openContextAndPage(data);
+    let timer: NodeJS.Timeout | undefined;
+    let timedOut: boolean = false;
+
+    try {
+      return await Promise.race([
+        opening,
+        new Promise<never>(
+          (
+            _resolve: (value: never) => void,
+            reject: (error: Error) => void,
+          ): void => {
+            timer = setTimeout((): void => {
+              timedOut = true;
+              reject(
+                new Error(
+                  `The browser did not open a context and a page within ${timeoutInMs} ms.`,
+                ),
+              );
+            }, timeoutInMs);
+            timer.unref?.();
+          },
+        ),
+      ]);
+    } catch (error: unknown) {
+      if (timedOut) {
+        // Whatever still opens is closed once it has.
+        opening
+          .then(async (opened: SyntheticBrowserPage): Promise<void> => {
+            await this.closePage({ browserContext: opened.browserContext });
+          })
+          .catch((): void => {
+            // The browser is closed with the run regardless.
+          });
+      }
+      throw this.createStartFault(data.browserType, error);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  // A context that opened but could not open a page is closed again.
+  private static async openContextAndPage(data: {
+    browser: Browser;
+    viewport: SyntheticMonitorWorkerScreenSize["viewport"];
+  }): Promise<SyntheticBrowserPage> {
+    const browserContext: BrowserContext = await data.browser.newContext({
+      acceptDownloads: false,
+      viewport: data.viewport,
+    });
+
+    try {
+      const page: Page = await browserContext.newPage();
+      return { browserContext, page };
+    } catch (error: unknown) {
+      await this.closePage({ browserContext });
+      throw error;
+    }
+  }
+
+  /**
+   * Closes one screen size's context, but waits at most `timeoutInMs` for
+   * it, as close() waits for the browser.
+   */
+  public static async closePage(data: {
+    browserContext: BrowserContext;
+    timeoutInMs?: number | undefined;
+  }): Promise<void> {
+    await this.withinCloseTimeout({
+      closing: data.browserContext.close(),
+      timeoutInMs: data.timeoutInMs,
+    });
   }
 
   /**
@@ -250,11 +344,41 @@ export default class SyntheticBrowser {
     egress?: SyntheticEgressProxy | undefined;
     timeoutInMs?: number | undefined;
   }): Promise<void> {
+    try {
+      await this.withinCloseTimeout({
+        closing: data.browser.close(),
+        timeoutInMs: data.timeoutInMs,
+      });
+    } finally {
+      await data.egress?.close();
+    }
+  }
+
+  /*
+   * Nothing tenant-authored has run and the monitored site has not been
+   * contacted, so this is the probe's failure: marked as such, it is logged
+   * as ours and retried in a fresh worker instead of being handed to the
+   * tenant as a Playwright launch error.
+   */
+  private static createStartFault(
+    browserType: BrowserType,
+    error: unknown,
+  ): SyntheticRuntimeFault {
+    return new SyntheticRuntimeFault({
+      message: `Synthetic monitor could not start on this probe: the ${browserType} browser did not start. The monitored page was never opened, so this does not reflect the health of the monitored site.`,
+      internalDetail: error,
+    });
+  }
+
+  private static async withinCloseTimeout(data: {
+    closing: Promise<void>;
+    timeoutInMs?: number | undefined;
+  }): Promise<void> {
     let timer: NodeJS.Timeout | undefined;
 
     try {
       await Promise.race([
-        data.browser.close().catch((): void => {
+        data.closing.catch((): void => {
           // The supervisor kills the full process group regardless.
         }),
         new Promise<void>((resolve: () => void): void => {
@@ -269,7 +393,6 @@ export default class SyntheticBrowser {
       if (timer) {
         clearTimeout(timer);
       }
-      await data.egress?.close();
     }
   }
 

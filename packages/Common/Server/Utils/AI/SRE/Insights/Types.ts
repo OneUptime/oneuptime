@@ -19,6 +19,13 @@ export interface InsightScanContext {
   projectId: ObjectID;
   // The scan tick's single clock — all windows are computed from this.
   now: Date;
+  /*
+   * When the run of the scan this project's scan belongs to began: a long run
+   * reaches its last projects minutes later. Which looks run on a scan is the
+   * scanner's to decide (InsightDetector.look); without Valkey it decides by
+   * this. Unset, `now` stands in.
+   */
+  tickStartedAt?: Date | undefined;
 }
 
 /*
@@ -42,8 +49,24 @@ export interface InsightCandidate {
   evidence: AIInsightEvidence;
 }
 
+/*
+ * A look that runs less often than every scan: once in each period of
+ * `everyMinutes`, the periods starting `offsetMinutes` after midnight UTC
+ * (InsightScanSchedule claims each period once per project).
+ */
+export interface InsightLookSchedule {
+  everyMinutes: number;
+  offsetMinutes: number;
+}
+
 // One deterministic sensor. Implementations live in ./Detectors/.
 export interface InsightDetector {
   insightType: AIInsightType;
+  /*
+   * How often it looks, when less often than every scan: the scanner runs
+   * it on the project's first scan of each period (InsightScanSchedule).
+   * Absent: on every scan.
+   */
+  look?: InsightLookSchedule | undefined;
   detect(context: InsightScanContext): Promise<Array<InsightCandidate>>;
 }

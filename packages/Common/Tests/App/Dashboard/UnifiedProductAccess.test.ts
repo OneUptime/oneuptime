@@ -18,7 +18,8 @@ import {
   UnifiedProductDefinition,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Permission/UnifiedProductAccess";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
-import Permission, { PermissionHelper } from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import ProductKey from "../../../Types/Product/ProductKey";
 import {
   PRODUCT_LEVEL_PERMISSION_VALUES,

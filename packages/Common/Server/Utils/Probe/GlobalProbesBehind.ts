@@ -2,6 +2,7 @@ import ProbeService from "../../Services/ProbeService";
 import Probe, {
   ProbeConnectionStatus,
 } from "../../../Models/DatabaseModels/Probe";
+import OneUptimeDate from "../../../Types/Date";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
 import { InstallationHealthProbeBehind } from "../../../Types/InstallationHealth/InstallationHealth";
 import ProbeBehindUtil, {
@@ -9,7 +10,19 @@ import ProbeBehindUtil, {
   ProbeBehindByUnit,
   ProbeBehindWork,
 } from "../../../Types/Probe/ProbeBehind";
+import {
+  ProbeDevicePollCapacity,
+  ProbeDevicePollCapacityVerdict,
+} from "../../../Types/Probe/ProbeDevicePollCapacity";
+import {
+  ProbeReplicaDiagnostics,
+  getProbeConfigEnvPrefix,
+} from "../../../Types/Probe/ProbeReplicaDiagnostics";
 import { ServerAlertChannel } from "../../../Types/ServerSending/ServerAlerts";
+import ProbeDevicePollCapacityReader, {
+  LIVE_COPY_WITHIN_MS,
+} from "./ProbeDevicePollCapacityReader";
+import ProbeReplicaDiagnosticsStore from "./ProbeReplicaDiagnosticsStore";
 
 /*
  * A global probe behind for this long raises the alarm in the server log
@@ -66,7 +79,21 @@ const CHANNEL_WORDS: Record<ServerAlertChannel, string> = {
  * operator turns them on, told nobody. The alarm says whether they do.
  */
 export default class GlobalProbesBehind {
-  public static async read(): Promise<Array<InstallationHealthProbeBehind>> {
+  /*
+   * With `withDevicePollCapacity`, each entry for a probe behind on its
+   * network devices carries what it needs to keep up, when OneUptime can
+   * tell (ProbeDevicePollCapacityReader, #11880): for OneUptime Health, whose
+   * finding then says what to set - a self-hosted server's own probes are
+   * global, and their page is there. With `withConfigEnvPrefix`, each entry
+   * carries whose settings in config.env its probe is set by, when Docker
+   * Compose runs it (withConfigEnvPrefixes): the finding then names that
+   * probe's own setting. The master admins' notifications read without
+   * either, each time ServerAlerts looks.
+   */
+  public static async read(options?: {
+    withDevicePollCapacity?: boolean | undefined;
+    withConfigEnvPrefix?: boolean | undefined;
+  }): Promise<Array<InstallationHealthProbeBehind>> {
     const probes: Array<Probe> = await ProbeService.findBy({
       query: {
         isGlobalProbe: true,
@@ -75,6 +102,7 @@ export default class GlobalProbesBehind {
       select: {
         _id: true,
         name: true,
+        connectionStatus: true,
         checksLateSince: true,
         checksLastLateAt: true,
         checksLastLateDueAt: true,
@@ -87,7 +115,116 @@ export default class GlobalProbesBehind {
       props: { isRoot: true },
     });
 
-    return GlobalProbesBehind.fromProbes(probes);
+    let behind: Array<InstallationHealthProbeBehind> =
+      GlobalProbesBehind.fromProbes(probes);
+    const now: Date = OneUptimeDate.getCurrentDate();
+
+    if (options?.withDevicePollCapacity) {
+      behind = await GlobalProbesBehind.withDevicePollCapacity({
+        behind: behind,
+        probes: probes,
+        now: now,
+      });
+    }
+
+    if (options?.withConfigEnvPrefix) {
+      behind = await GlobalProbesBehind.withConfigEnvPrefixes({
+        behind: behind,
+        now: now,
+      });
+    }
+
+    return behind;
+  }
+
+  /*
+   * Exported for tests: the entries, each with whose settings in config.env
+   * its probe is set by - GLOBAL_PROBE_2 for docker-compose.base.yml's
+   * probe-2 - when every copy of it heard from lately says the same one
+   * (getProbeConfigEnvPrefix, #11880). Left as they were when OneUptime
+   * cannot tell: OneUptime Health's fix then names both probes' settings,
+   * each with the name it goes with. One read a probe, however many kinds
+   * of work it is behind on; the store never throws.
+   */
+  public static async withConfigEnvPrefixes(data: {
+    behind: Array<InstallationHealthProbeBehind>;
+    now: Date;
+  }): Promise<Array<InstallationHealthProbeBehind>> {
+    const prefixes: Map<string, string | null> = new Map<
+      string,
+      string | null
+    >();
+
+    for (const entry of data.behind) {
+      if (prefixes.has(entry.id)) {
+        continue;
+      }
+
+      const replicas: Array<ProbeReplicaDiagnostics> =
+        await ProbeReplicaDiagnosticsStore.getProbeReplicaDiagnostics(
+          entry.id,
+          data.now,
+        );
+
+      prefixes.set(
+        entry.id,
+        getProbeConfigEnvPrefix({
+          replicas: replicas,
+          now: data.now,
+          withinMs: LIVE_COPY_WITHIN_MS,
+        }),
+      );
+    }
+
+    return data.behind.map(
+      (entry: InstallationHealthProbeBehind): InstallationHealthProbeBehind => {
+        const prefix: string | null = prefixes.get(entry.id) || null;
+
+        return prefix ? { ...entry, configEnvPrefix: prefix } : entry;
+      },
+    );
+  }
+
+  /*
+   * Exported for tests: the entries, each for a probe behind on its network
+   * devices with what it needs to keep up when that is known. Global probes
+   * are few, so each is read in turn; the reader never throws.
+   */
+  public static async withDevicePollCapacity(data: {
+    behind: Array<InstallationHealthProbeBehind>;
+    probes: Array<Probe>;
+    now: Date;
+  }): Promise<Array<InstallationHealthProbeBehind>> {
+    const withCapacity: Array<InstallationHealthProbeBehind> = [];
+
+    for (const entry of data.behind) {
+      const probe: Probe | undefined =
+        entry.work === ProbeBehindWork.DevicePolls
+          ? data.probes.find((candidate: Probe): boolean => {
+              return candidate.id?.toString() === entry.id;
+            })
+          : undefined;
+
+      if (!probe || !probe.id) {
+        withCapacity.push(entry);
+        continue;
+      }
+
+      const capacity: ProbeDevicePollCapacity | null =
+        await ProbeDevicePollCapacityReader.read({
+          probeId: probe.id,
+          probe: probe,
+          now: data.now,
+        });
+
+      withCapacity.push(
+        capacity && capacity.verdict !== ProbeDevicePollCapacityVerdict.Unknown
+          ? { ...entry, capacity: capacity }
+          : entry,
+      );
+    }
+
+    return withCapacity;
   }
 
   // Exported for tests: the entries for probes already read.

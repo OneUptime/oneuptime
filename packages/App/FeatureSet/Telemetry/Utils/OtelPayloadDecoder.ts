@@ -1,7 +1,5 @@
 import protobuf from "protobufjs";
 import path from "path";
-import zlib from "zlib";
-import { promisify } from "util";
 import { JSONObject } from "Common/Types/JSON";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import InventoryItem, {
@@ -9,6 +7,25 @@ import InventoryItem, {
 } from "Common/Server/Utils/Telemetry/TelemetryEntity";
 import TelemetryBodyStore from "./TelemetryBodyStore";
 import OtlpWireDecoder from "./OtlpWireDecoder";
+import {
+  IS_ZSTD_DECOMPRESSION_AVAILABLE,
+  OtelPayloadEncoding,
+  decompressOtelPayload,
+} from "./OtelPayloadDecompression";
+
+/*
+ * Undoing a body's content coding, and its ceilings, live in
+ * OtelPayloadDecompression (which the compatible endpoints' translation
+ * threads load without this module's Redis client); exported from here as
+ * they always were.
+ */
+export {
+  gunzipAsync,
+  MAX_DECOMPRESSED_OTLP_BODY_BYTES,
+  MAX_ZSTD_WINDOW_LOG,
+  TelemetryBodyLargerThanDeclaredError,
+} from "./OtelPayloadDecompression";
+export type { OtelPayloadEncoding } from "./OtelPayloadDecompression";
 
 /*
  * Shared OTel protobuf decoders. We previously decoded payloads inside
@@ -44,112 +61,6 @@ const LogsData: protobuf.Type = LogsProto.lookupType("LogsData");
 const TracesData: protobuf.Type = TracesProto.lookupType("TracesData");
 const MetricsData: protobuf.Type = MetricsProto.lookupType("MetricsData");
 const ProfilesData: protobuf.Type = ProfilesProto.lookupType("ProfilesData");
-
-/*
- * `zlib.gunzip` accepts a Node Buffer directly (Buffer IS a Uint8Array
- * subclass at runtime), so the raw payload Buffer read from Redis is passed
- * straight through — wrapping it in `new Uint8Array(raw)` first would
- * allocate and memcpy the entire payload (tens of MB for large batches)
- * per job for no behavioural difference. The `as unknown as` cast is
- * forced by TypeScript 5.7+ generic typed arrays: our pinned @types/node
- * declares `Buffer.slice()` in a way that no longer structurally matches
- * the lib `Uint8Array`, so `Buffer` fails to assign to `zlib.InputType`
- * at the type level even though it is valid at runtime (same workaround
- * as the promisified gunzip in SessionReplayIngestService).
- */
-export const gunzipAsync: (
-  buffer: Buffer | Uint8Array,
-  options?: zlib.ZlibOptions,
-) => Promise<Buffer> = promisify(zlib.gunzip) as unknown as (
-  buffer: Buffer | Uint8Array,
-  options?: zlib.ZlibOptions,
-) => Promise<Buffer>;
-
-// Same Buffer pass-through and cast as gunzipAsync above.
-const inflateAsync: (
-  buffer: Buffer | Uint8Array,
-  options?: zlib.ZlibOptions,
-) => Promise<Buffer> = promisify(zlib.inflate) as unknown as (
-  buffer: Buffer | Uint8Array,
-  options?: zlib.ZlibOptions,
-) => Promise<Buffer>;
-
-const inflateRawAsync: (
-  buffer: Buffer | Uint8Array,
-  options?: zlib.ZlibOptions,
-) => Promise<Buffer> = promisify(zlib.inflateRaw) as unknown as (
-  buffer: Buffer | Uint8Array,
-  options?: zlib.ZlibOptions,
-) => Promise<Buffer>;
-
-/*
- * zstd only exists in zlib from Node 23.8 / 22.15. The App image runs Node
- * 26, but promisify(undefined) throws at import, which would take the whole
- * telemetry worker down on an older runtime - so probe for it, and let
- * encodingFromContentEncoding refuse zstd at admission when it is missing
- * rather than accept bodies this process could never decode.
- */
-const zstdDecompressAsync:
-  | ((
-      buffer: Buffer | Uint8Array,
-      options?: zlib.ZstdOptions,
-    ) => Promise<Buffer>)
-  | null =
-  typeof zlib.zstdDecompress === "function"
-    ? (promisify(zlib.zstdDecompress) as unknown as (
-        buffer: Buffer | Uint8Array,
-        options?: zlib.ZstdOptions,
-      ) => Promise<Buffer>)
-    : null;
-
-/*
- * Decompressed-payload ceiling for ONE queued OTLP body.
- *
- * The inflate runs in the BullMQ worker, where TELEMETRY_CONCURRENCY (100
- * by default) jobs can be in flight on one pod, so an unbounded inflate is
- * unbounded a hundred times over. Only OTLP/HTTP bodies are ever compressed
- * here: nginx caps them, as sent, at 4 MiB on /otlp and /telemetry (and
- * OtelRequestMiddleware at MAX_OTLP_REQUEST_BYTES without nginx in front),
- * and gzip on OTLP protobuf runs about 5-15x, so a legitimate batch fits
- * under this. A hostile one reaches four figures of amplification and would
- * otherwise take the pod out. OTLP/gRPC exports never reach this inflate:
- * grpc-js decompresses any transport-level grpc-encoding frame itself,
- * bounded by the server's 50 MB `grpc.max_receive_message_length`, and
- * TelemetryQueueService stores the raw protobuf bytes with `bodyEncoding:
- * "none"`.
- *
- * The same ceiling bounds the OUTPUT of every content coding the decoder
- * accepts (gzip, deflate, zstd). `maxOutputLength` is honoured because these
- * are zlib's CONVENIENCE apis - `gunzip`, `inflate`, `inflateRaw` and
- * `zstdDecompress` all reject with ERR_BUFFER_TOO_LARGE past it (asserted per
- * coding in OtlpContentEncoding.test.ts). On a `createGunzip`-style stream it
- * is accepted and silently ignored. It does not bound the decoder's own
- * history window: deflate's is fixed at 32 KiB, but zstd's is whatever the
- * frame declares, so that one is capped separately by
- * MAX_ZSTD_WINDOW_LOG below.
- */
-export const MAX_DECOMPRESSED_OTLP_BODY_BYTES: number = 64 * 1024 * 1024;
-
-/*
- * Largest zstd window (2^24 = 16 MiB) the worker will allocate for one body.
- * A zstd frame names its own window size, and libzstd's default limit is
- * 2^27 = 128 MiB. The decoder fills that window alongside the output, so a
- * ~2 KB frame declaring a 128 MiB window roughly doubled what a job could
- * hold before maxOutputLength tripped, times TELEMETRY_CONCURRENCY. (With
- * ten such frames in flight, peak RSS measured 1.3 GiB, against 0.7 GiB for
- * ten gzip bombs.) Past this limit the decode fails straight away with
- * ZSTD_error_frameParameter_windowTooLarge.
- *
- * Nothing legitimate needs more. RFC 9659 says encoders MUST NOT use a
- * window over 8 MB for the "zstd" HTTP content coding. The Collector's
- * encoder (klauspost/compress, GH#3978's exporter) tops out at 8 MiB. So does
- * libzstd at levels 1-19, whether its window is declared or implied by a
- * single-segment frame's content size. That leaves 2x headroom for
- * non-conforming senders. Only an encoder deliberately configured past it
- * (zstd's --ultra levels, or --long) is refused - in the worker, after the
- * 200, like a gzip batch over the output ceiling.
- */
-export const MAX_ZSTD_WINDOW_LOG: number = 24;
 
 export interface OtelDecodedPayload {
   body: JSONObject;
@@ -191,14 +102,6 @@ export enum OtelPayloadFormat {
 }
 
 /*
- * How a queued OTLP body is compressed - the decode vocabulary shared by
- * the HTTP enqueue (TelemetryQueueService) and the worker (decodeFromQueue).
- * "deflate" covers both the zlib-wrapped (RFC 1950) and the raw (RFC 1951)
- * framing; decompress() tells them apart from the first two bytes.
- */
-export type OtelPayloadEncoding = "gzip" | "deflate" | "zstd" | "none";
-
-/*
  * HTTP content codings the OTLP/HTTP endpoints accept, keyed by the
  * lowercased coding name. GH#3978: Datadog's recommended Collector config
  * (the exporter a migrating customer re-points at us) sets
@@ -222,7 +125,7 @@ const CONTENT_CODINGS: ReadonlyMap<string, OtelPayloadEncoding> = new Map<
   ["x-gzip", "gzip"],
   ["deflate", "deflate"],
   ["zlib", "deflate"],
-  ...(zstdDecompressAsync
+  ...(IS_ZSTD_DECOMPRESSION_AVAILABLE
     ? ([["zstd", "zstd"]] as Array<[string, OtelPayloadEncoding]>)
     : []),
 ]);
@@ -235,26 +138,8 @@ const CONTENT_CODINGS: ReadonlyMap<string, OtelPayloadEncoding> = new Map<
 export const SUPPORTED_OTLP_CONTENT_ENCODINGS: ReadonlyArray<string> = [
   "gzip",
   "deflate",
-  ...(zstdDecompressAsync ? ["zstd"] : []),
+  ...(IS_ZSTD_DECOMPRESSION_AVAILABLE ? ["zstd"] : []),
 ];
-
-/*
- * RFC 1950 zlib header check: CM (low nibble of CMF) is 8 = deflate, CINFO
- * (high nibble) is a window of at most 32 KiB, and CMF*256 + FLG is a
- * multiple of 31. A raw deflate stream from a conforming encoder never
- * passes it: a low nibble of 8 there means a non-final STORED block whose
- * padding bit 3 is set, and encoders write that padding as zeros.
- */
-function isZlibWrapped(raw: Buffer): boolean {
-  if (raw.length < 2) {
-    return false;
-  }
-
-  const cmf: number = raw[0]!;
-  const flg: number = raw[1]!;
-
-  return (cmf & 0x0f) === 8 && cmf >> 4 <= 7 && (cmf * 256 + flg) % 31 === 0;
-}
 
 function protoTypeForProduct(productType: ProductType): protobuf.Type | null {
   switch (productType) {
@@ -285,12 +170,17 @@ export default class OtelPayloadDecoder {
    * the worker got to it) throws TelemetryBodyMissingError: the batch is
    * lost, and saying so is the worker's job - decoding it as an empty body
    * let the job complete as if it had been stored.
+   *
+   * `maxDecodedBytes`: the size a coded body declared, which the worker
+   * reserved its decode bytes for (#12284). The body inflates no further:
+   * past it, TelemetryBodyLargerThanDeclaredError. Absent, the ceiling.
    */
   public static async decodeFromQueue(input: {
     productType: ProductType;
     format: OtelPayloadFormat;
     encoding: OtelPayloadEncoding;
     bodyKey: string;
+    maxDecodedBytes?: number | undefined;
   }): Promise<JSONObject> {
     const decoded: OtelDecodedPayload =
       await OtelPayloadDecoder.decodeFromQueueMeasured(input);
@@ -310,7 +200,44 @@ export default class OtelPayloadDecoder {
     format: OtelPayloadFormat;
     encoding: OtelPayloadEncoding;
     bodyKey: string;
+    maxDecodedBytes?: number | undefined;
   }): Promise<OtelDecodedPayload> {
+    const raw: Buffer = await OtelPayloadDecoder.readDecompressed(input);
+
+    return {
+      body: OtelPayloadDecoder.parseDecompressed({
+        raw: raw,
+        format: input.format,
+        productType: input.productType,
+      }),
+      decodedBytes: raw.length,
+    };
+  }
+
+  /*
+   * A queued body that is JSON but no OTLP export - a staged syslog, Fluent,
+   * security events or Kubernetes cost batch (#12279) - parsed as it was
+   * stored, with its size once its coding is undone. A body that is gone
+   * throws TelemetryBodyMissingError, as decodeFromQueue does.
+   */
+  public static async decodeJsonFromQueue(input: {
+    encoding: OtelPayloadEncoding;
+    bodyKey: string;
+  }): Promise<{ body: unknown; decodedBytes: number }> {
+    const raw: Buffer = await OtelPayloadDecoder.readDecompressed(input);
+
+    return {
+      body: JSON.parse(raw.toString("utf-8")) as unknown,
+      decodedBytes: raw.length,
+    };
+  }
+
+  // A queued body read back and its content coding undone.
+  private static async readDecompressed(input: {
+    encoding: OtelPayloadEncoding;
+    bodyKey: string;
+    maxDecodedBytes?: number | undefined;
+  }): Promise<Buffer> {
     if (!input.bodyKey) {
       throw new Error("OtelPayloadDecoder: bodyKey is required");
     }
@@ -323,19 +250,11 @@ export default class OtelPayloadDecoder {
       throw new TelemetryBodyMissingError(input.bodyKey);
     }
 
-    const raw: Buffer = await OtelPayloadDecoder.decompress(
+    return await OtelPayloadDecoder.decompress(
       stored,
       input.encoding,
+      input.maxDecodedBytes,
     );
-
-    return {
-      body: OtelPayloadDecoder.parseDecompressed({
-        raw: raw,
-        format: input.format,
-        productType: input.productType,
-      }),
-      decodedBytes: raw.length,
-    };
   }
 
   // Parse a body whose content coding is undone: JSON, or the signal's protobuf.
@@ -380,44 +299,15 @@ export default class OtelPayloadDecoder {
    * instead of falling through to "none": parsing compressed bytes as
    * protobuf or JSON can only fail later with a less useful error, and
    * silently treating an unknown coding as identity is how GH#3978's zstd
-   * batches were lost.
+   * batches were lost. With `maxDecodedBytes`, capped at that instead
+   * (decompressOtelPayload, #12284).
    */
   public static async decompress(
     raw: Buffer,
     encoding: OtelPayloadEncoding,
+    maxDecodedBytes?: number | undefined,
   ): Promise<Buffer> {
-    switch (encoding) {
-      case "none":
-        return raw;
-      case "gzip":
-        return await gunzipAsync(raw, {
-          maxOutputLength: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
-        });
-      case "deflate":
-        return isZlibWrapped(raw)
-          ? await inflateAsync(raw, {
-              maxOutputLength: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
-            })
-          : await inflateRawAsync(raw, {
-              maxOutputLength: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
-            });
-      case "zstd":
-        if (!zstdDecompressAsync) {
-          throw new Error(
-            "OtelPayloadDecoder: zstd body, but this Node runtime has no zlib.zstdDecompress",
-          );
-        }
-        return await zstdDecompressAsync(raw, {
-          maxOutputLength: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
-          params: {
-            [zlib.constants.ZSTD_d_windowLogMax]: MAX_ZSTD_WINDOW_LOG,
-          },
-        });
-      default:
-        throw new Error(
-          `OtelPayloadDecoder: unknown body encoding "${String(encoding)}"`,
-        );
-    }
+    return await decompressOtelPayload(raw, encoding, maxDecodedBytes);
   }
 
   /*

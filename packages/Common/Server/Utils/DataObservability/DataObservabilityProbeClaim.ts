@@ -19,6 +19,7 @@ import {
   MAX_TABLES_PER_COLLECTION,
 } from "./TableHealthCollector";
 import { PlannedDataCheck } from "./DataCheckResults";
+import { readWatchedDataverseTables } from "../../../Types/DataObservability/DataverseWatchedTables";
 import {
   readSkippedTables,
   SkippedTables,
@@ -30,6 +31,11 @@ import {
   readSetAsideCounts,
   setAsideAfterClaim,
 } from "../Probe/ClaimSetAside";
+import {
+  getClaimNextDueParameters,
+  getClaimNextDueStatement,
+  readClaimNextDue,
+} from "../Probe/ClaimNextDue";
 
 /*
  * HANDING A PROBE THE STORES WHOSE TABLES IT COLLECTS, EACH TO ONE POLL.
@@ -237,6 +243,49 @@ export async function claimDueTableHealthStoresForProbe(data: {
 }
 
 /*
+ * When the first store whose tables this probe may be handed comes due
+ * after `after`, by the claim's own rule (getTableHealthCollectableSql);
+ * null when none of the next ones read may be (Utils/Probe/ClaimNextDue).
+ * Read after a claim that handed out nothing, so the probe's pending-work
+ * hints say when to ask again, not only its fallback poll (#12511). Reads
+ * the (scanProbeId, nextTableHealthCollectionAt) index the claim reads.
+ */
+export async function getNextTableHealthCollectionDueAt(data: {
+  probeId: ObjectID;
+  after: Date;
+}): Promise<Date | null> {
+  const rows: unknown = await DataStoreService.getRepository().manager.query(
+    getClaimNextDueStatement({
+      due: `ds."nextTableHealthCollectionAt"`,
+      sources: [
+        {
+          from: `"DataStore" ds
+            INNER JOIN "Project" p ON ds."projectId" = p."_id"
+            INNER JOIN "Probe" pr ON ds."scanProbeId" = pr."_id"`,
+          where: `ds."scanProbeId" = $1`,
+        },
+      ],
+      claimable: getTableHealthCollectableSql({
+        providerParameter: "$4",
+        kindsParameter: "$5",
+        statusesParameter: "$6",
+      }),
+    }),
+    getClaimNextDueParameters({
+      probeId: data.probeId,
+      after: data.after,
+      ruleParameters: [
+        DataStoreProvider.SelfManaged,
+        [...DATA_OBSERVABILITY_KINDS],
+        SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+      ],
+    }),
+  );
+
+  return readClaimNextDue(rows);
+}
+
+/*
  * The work of one claimed store, as the probe is handed it; null when no
  * probe could do it. Lineage is read back to the store's last collection
  * (tableHealthCollectedAt), at its first collection of each hour.
@@ -274,7 +323,23 @@ export function buildProbeCollectWork(
       now,
     ),
     ...readSkippedTablesOf(store, now),
+    ...readWatchedTablesOf(store),
   };
+}
+
+/*
+ * A Dataverse environment's tables named on its Settings page, for the
+ * probe to watch with those its connection names (#12552). An older probe
+ * reads none, and watches what its connection names.
+ */
+function readWatchedTablesOf(
+  store: DataStore,
+): Pick<DataObservabilityProbeStoreWork, "watchedTables"> {
+  const watchedTables: Array<string> = readWatchedDataverseTables(
+    store.watchedTables,
+  );
+
+  return watchedTables.length > 0 ? { watchedTables } : {};
 }
 
 // What the database refused at earlier collections, for the probe to skip until each one's next try (#9541).

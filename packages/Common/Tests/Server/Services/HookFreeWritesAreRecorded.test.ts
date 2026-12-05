@@ -126,6 +126,13 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "ee/Server/AuditLogExport/AuditLogExporter.ts": {
     "AuditLogExporter.writeBookkeeping AuditLogExport": Why.Bookkeeping,
   },
+  /*
+   * A project's subscription statuses: Stripe's, copied as its webhook
+   * reports a change and as the daily reconciliation reads them (#12352).
+   */
+  "ee/Server/Billing/SubscriptionStatusSync.ts": {
+    "(module) Project": Why.Reported,
+  },
   "packages/App/FeatureSet/Identity/Utils/SsoTeamMembership.ts": {
     "SsoTeamMembership.addToTeams TeamMember": Why.Recorded,
   },
@@ -308,6 +315,14 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
     "AlertEpisodeOnCallRuleEngineServiceClass.applyRulesToEpisode AlertEpisode":
       Why.Automation,
   },
+  /*
+   * An episode's title and description written from its template, as its
+   * count goes up with the alerts added (#12325): kept in step with the
+   * count.
+   */
+  "packages/Common/Server/Services/AlertEpisodeService.ts": {
+    "Service.countAlertsAdded AlertEpisode": Why.Derived,
+  },
   // Throttled lastUsedAt stamp written on authenticated API key requests.
   "packages/Common/Server/Services/ApiKeyService.ts": {
     "Service.markUsed ApiKey": Why.Bookkeeping,
@@ -332,6 +347,14 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   },
   "packages/Common/Server/Services/DataStoreFindingService.ts": {
     "Service.onUpdateSuccess DataStoreFinding": Why.Derived,
+  },
+  /*
+   * A store discovery or a cloud read found again as its row says (#12346,
+   * #12363): when it was seen, and read, moves on - and nothing else.
+   */
+  "packages/Common/Server/Services/DataStoreService.ts": {
+    "Service.markConfigurationRead DataStore": Why.Reported,
+    "Service.markSeen DataStore": Why.Reported,
   },
   "packages/Common/Server/Services/DatabaseServerEndpointService.ts": {
     "Service.releaseUnproducedWorkloadEndpoints DatabaseServerEndpoint":
@@ -362,6 +385,16 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
      */
     "Service.recordShares GlobalProbeSnmpTrapReport": Why.Reported,
   },
+  /*
+   * The holidays a holiday calendar's link holds (#12639), as each read of
+   * it finds them: replaced whole by what the calendar's own iCal link
+   * reports, or let go with the link - whose removal the calendar's update
+   * records. Nobody typed them; the holidays typed in are written through
+   * the hooks.
+   */
+  "packages/Common/Server/Services/HolidayService.ts": {
+    "(module) Holiday": Why.Reported,
+  },
   "packages/Common/Server/Services/HostService.ts": {
     "Service.attachLabels Host": Why.Reported,
   },
@@ -371,6 +404,14 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/Common/Server/Services/IncidentEpisodeOnCallRuleEngineService.ts": {
     "IncidentEpisodeOnCallRuleEngineServiceClass.applyRulesToEpisode IncidentEpisode":
       Why.Automation,
+  },
+  /*
+   * An episode's title and description written from its template, as its
+   * count goes up with the incidents added (#12325): kept in step with the
+   * count.
+   */
+  "packages/Common/Server/Services/IncidentEpisodeService.ts": {
+    "Service.countIncidentsAdded IncidentEpisode": Why.Derived,
   },
   "packages/Common/Server/Services/IncidentOnCallRuleEngineService.ts": {
     "IncidentOnCallRuleEngineServiceClass.attachPolicies Incident":
@@ -390,6 +431,15 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   },
   "packages/Common/Server/Services/KubernetesClusterService.ts": {
     "Service.attachLabels KubernetesCluster": Why.Reported,
+  },
+  /*
+   * What a device management read found changed on its devices (#12359):
+   * what Esper or Intune reports of each - its check-in, battery, memory,
+   * names, group and versions - one UPDATE per 500 devices. Nobody edits a
+   * device; OneUptime alone writes them.
+   */
+  "packages/Common/Server/Services/ManagedDeviceService.ts": {
+    "getDeviceColumnsUpdateSql ManagedDevice": Why.Reported,
   },
   "packages/Common/Server/Services/MessageQueueService.ts": {
     "Service.autoArchiveStaleMessageQueues MessageQueue": Why.Bookkeeping,
@@ -560,6 +610,15 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
     // MERGE_COUNTS_BY_KIND_SQL: each kind's count as a batch reports it (#11000).
     "(module) StorageArray": Why.Reported,
   },
+  /*
+   * The JSON of a service's source maps, kept once (#12293): written as a
+   * map is uploaded (the map's own create goes through the hooks) and
+   * deleted once no map names it, in step with the maps.
+   */
+  "packages/Common/Server/Services/TelemetrySourceMapContentService.ts": {
+    "Service.keep TelemetrySourceMapContent": Why.Derived,
+    "Service.forgetUnnamed TelemetrySourceMapContent": Why.Derived,
+  },
   "packages/Common/Server/Services/VMwareVCenterService.ts": {
     "Service.attachLabels VMwareVCenter": Why.Reported,
     "Service.writeConnectionServerColumns VMwareVCenter": Why.Reported,
@@ -638,7 +697,6 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/Common/Server/Utils/CloudConnection/CloudConnectionResourceSync.ts":
     {
       "CloudConnectionResourceSync.archive CloudResource": Why.Reported,
-      "CloudConnectionResourceSync.sync CloudResource": Why.Reported,
     },
   "packages/Common/Server/Utils/CustomField/CustomFieldOptionEditHooks.ts": {
     "applyCustomFieldOptionEdit *": Why.FollowOn,
@@ -681,8 +739,12 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/Common/Server/Utils/DataObservability/DataProductCheck.ts": {
     "DataProductCheck.checkProduct DataProduct": Why.Reported,
   },
+  /*
+   * What a dbt upload says of each table it matched: its node, and dbt's
+   * description where nobody wrote one - many tables a statement (#12296).
+   */
   "packages/Common/Server/Utils/DataObservability/DbtIngest.ts": {
-    "DbtIngest.recordTables DataAsset": Why.Reported,
+    "DbtIngest.writeNodes DataAsset": Why.Reported,
     "DbtIngest.upsertTestCheck DataCheck": Why.Reported,
   },
   "packages/Common/Server/Utils/DataObservability/TableHealthIngest.ts": {
@@ -811,7 +873,7 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
     "MonitorFirstMeasured.stamp Monitor": Why.Bookkeeping,
   },
   "packages/Common/Server/Utils/Monitor/MonitorResource.ts": {
-    "MonitorResourceUtil.monitorResource Monitor": Why.Reported,
+    "MonitorResourceUtil.evaluateResource Monitor": Why.Reported,
   },
   "packages/Common/Server/Utils/Monitor/MonitorStatusTimelineReconciler.ts": {
     "MonitorStatusTimelineReconciler.repairStaleOpenRowsBatch MonitorStatusTimeline":
@@ -859,6 +921,10 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/Common/Server/Utils/OnCall/FirstPagedAt.ts": {
     "(module) Alert": Why.Bookkeeping,
     "(module) Incident": Why.Bookkeeping,
+  },
+  // What the last read of a holiday calendar's link found, or why it failed (#12639).
+  "packages/Common/Server/Utils/OnCall/HolidayCalendarRefresher.ts": {
+    "HolidayCalendarRefresher.readCalendar HolidayCalendar": Why.Reported,
   },
   "packages/Common/Server/Utils/OnCall/ScheduleLayersSave.ts": {
     "ScheduleLayersSave.insertLayerUsers OnCallDutyPolicyScheduleLayerUser":

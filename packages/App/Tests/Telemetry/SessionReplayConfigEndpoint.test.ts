@@ -1,4 +1,11 @@
-import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 import {
   SessionReplayFrustrationSignalsConfig,
   getDefaultSessionReplayFrustrationSettings,
@@ -87,6 +94,21 @@ jest.mock("Common/Server/Utils/Response", () => {
       sendEmptySuccessResponse: jest.fn(),
       sendErrorResponse: jest.fn(),
       sendJsonObjectResponse: jest.fn(),
+      /*
+       * The real If-None-Match comparison: the revalidation cases below are
+       * about what a browser's conditional request gets, not a stand-in's.
+       */
+      isETagMatched: (req: unknown, etag: string): boolean => {
+        interface ResponseModule {
+          default: { isETagMatched: (req: unknown, etag: string) => boolean };
+        }
+
+        const actual: ResponseModule = jest.requireActual(
+          "Common/Server/Utils/Response",
+        ) as ResponseModule;
+
+        return actual.default.isETagMatched(req, etag);
+      },
     },
   };
 });
@@ -416,14 +438,27 @@ function buildPolicy(overrides?: Record<string, unknown>): unknown {
 
 interface FakeResponse {
   headers: Record<string, string>;
+  statusCode: number | undefined;
+  ended: boolean;
   setHeader: (name: string, value: string) => void;
+  status: (code: number) => FakeResponse;
+  end: () => void;
 }
 
 function buildResponse(): FakeResponse {
   const res: FakeResponse = {
     headers: {},
+    statusCode: undefined,
+    ended: false,
     setHeader: (name: string, value: string): void => {
       res.headers[name] = value;
+    },
+    status: (code: number): FakeResponse => {
+      res.statusCode = code;
+      return res;
+    },
+    end: (): void => {
+      res.ended = true;
     },
   };
 
@@ -440,10 +475,10 @@ function buildRequest(headers?: Record<string, string>): unknown {
   };
 }
 
-async function callConfigRoute(
+async function invokeConfigRoute(
   req: unknown,
   res: FakeResponse,
-): Promise<JSONObject> {
+): Promise<void> {
   const handlers: Array<unknown> = registeredGetHandlers[CONFIG_ROUTE] || [];
   const terminal: unknown = handlers[handlers.length - 1];
 
@@ -460,6 +495,13 @@ async function callConfigRoute(
     res as unknown as ExpressResponse,
     jest.fn() as unknown as NextFunction,
   );
+}
+
+async function callConfigRoute(
+  req: unknown,
+  res: FakeResponse,
+): Promise<JSONObject> {
+  await invokeConfigRoute(req, res);
 
   expect(sendJsonMock).toHaveBeenCalledTimes(1);
 
@@ -965,8 +1007,8 @@ describe("GET /session-replay/v1/config names the switch that is off", () => {
  * Audit finding ingest-10. Once a byte budget is spent every chunk is
  * refused, so a config that still said "enabled" made every page load run
  * rrweb, buffer, gzip and POST just to be told no. The config now answers a
- * complete disabled response with its own reason, the reset instant, and a
- * short cache so the first page load after the reset records.
+ * complete disabled response with its own reason and the reset instant, and
+ * no-store, so the first page load after the reset records.
  */
 describe("GET /session-replay/v1/config pauses on an exhausted budget", () => {
   beforeEach(() => {
@@ -1383,6 +1425,286 @@ describe("GET /session-replay/v1/config pageRules and readableEventPropertyKeys"
   });
 });
 
+/*
+ * Issue #12450. The loader asks for the policy on every full page load, and
+ * a multi-page site loads several a minute per visitor, nearly all of them
+ * answered with the policy the same browser got a moment before. A page that
+ * names no visitor may now keep its live answer for a minute and revalidate
+ * it by ETag; every other answer stays no-store.
+ */
+describe("GET /session-replay/v1/config lets a browser keep an anonymous policy", () => {
+  const BUILD: string = "AbCdEf0123456789";
+  const NEXT_BUILD: string = "ZyXwVu9876543210";
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    getRecorderVersionMock.mockImplementation((): string => {
+      return LATEST_RECORDER_VERSION;
+    });
+    getRecorderIntegrityMock.mockImplementation((): string => {
+      return RECORDER_INTEGRITY;
+    });
+    getRecorderContentHashMock.mockImplementation((): string => {
+      return BUILD;
+    });
+    consumeTargetMock.mockResolvedValue(false as never);
+    updateLastSeenMock.mockResolvedValue(undefined as never);
+    bytesUsedTodayMock.mockResolvedValue(0 as never);
+    bytesUsedThisMonthMock.mockResolvedValue(0 as never);
+    getPolicyMock.mockResolvedValue(buildPolicy() as never);
+  });
+
+  afterEach(() => {
+    /* The other suites expect no content hash, as the mock starts. */
+    getRecorderContentHashMock.mockImplementation((): null => {
+      return null;
+    });
+  });
+
+  /* One full answer: its body and the headers it went out with. */
+  async function answer(
+    headers?: Record<string, string>,
+  ): Promise<{ body: JSONObject; res: FakeResponse }> {
+    sendJsonMock.mockClear();
+
+    const res: FakeResponse = buildResponse();
+    const body: JSONObject = await callConfigRoute(buildRequest(headers), res);
+
+    return { body: body, res: res };
+  }
+
+  /* A browser's revalidation: the request, with no assertion on the answer. */
+  async function revalidate(
+    etag: string,
+    headers?: Record<string, string>,
+  ): Promise<FakeResponse> {
+    sendJsonMock.mockClear();
+
+    const res: FakeResponse = buildResponse();
+
+    await invokeConfigRoute(
+      buildRequest({ "if-none-match": etag, ...headers }),
+      res,
+    );
+
+    return res;
+  }
+
+  /*
+   * REGRESSION: every answer was no-store, so a visitor walking through
+   * five pages made five authenticated policy requests, each a round trip
+   * before the recorder could start on the page.
+   */
+  test("a live answer to a page that names no visitor may be kept for a minute", async () => {
+    const { body, res } = await answer();
+
+    expect(body["enabled"]).toBe(true);
+    expect(body["recorderArtifactHash"]).toBe(BUILD);
+    expect(res.headers["Cache-Control"]).toBe("private, max-age=60");
+    expect(res.headers["ETag"]).toMatch(/^W\/"[A-Za-z0-9_-]{43}"$/);
+    expect(res.headers["Vary"]).toBe(EXPECTED_CONFIG_VARY);
+  });
+
+  test("the same policy has the same ETag, and any change to it a new one", async () => {
+    const first: string = (await answer()).res.headers["ETag"] as string;
+    const again: string = (await answer()).res.headers["ETag"] as string;
+
+    expect(again).toBe(first);
+
+    getPolicyMock.mockResolvedValue(
+      buildPolicy({
+        maskingMode: SessionReplayMaskingMode.MaskInputsOnly,
+      }) as never,
+    );
+    const masking: string = (await answer()).res.headers["ETag"] as string;
+
+    getPolicyMock.mockResolvedValue(
+      buildPolicy({
+        pageRules: { recordOnly: [], neverRecord: ["/account"] },
+      }) as never,
+    );
+    const pageRule: string = (await answer()).res.headers["ETag"] as string;
+
+    getPolicyMock.mockResolvedValue(buildPolicy() as never);
+    getRecorderContentHashMock.mockImplementation((): string => {
+      return NEXT_BUILD;
+    });
+    const upgrade: string = (await answer()).res.headers["ETag"] as string;
+
+    expect(new Set([first, masking, pageRule, upgrade]).size).toBe(4);
+  });
+
+  test("a revalidation of an unchanged policy is a 304 with no body", async () => {
+    const etag: string = (await answer()).res.headers["ETag"] as string;
+
+    const res: FakeResponse = await revalidate(etag);
+
+    expect(res.statusCode).toBe(304);
+    expect(res.ended).toBe(true);
+    expect(sendJsonMock).not.toHaveBeenCalled();
+
+    /* A 304 carries what the 200 would have: the browser refreshes its copy. */
+    expect(res.headers["Cache-Control"]).toBe("private, max-age=60");
+    expect(res.headers["ETag"]).toBe(etag);
+    expect(res.headers["Vary"]).toBe(EXPECTED_CONFIG_VARY);
+
+    /* A revalidating recorder is a recorder loaded on the site. */
+    expect(updateLastSeenMock).toHaveBeenCalledTimes(2);
+  });
+
+  test("a revalidation names the tag the way a browser or proxy may: weak, strong, or in a list", async () => {
+    const etag: string = (await answer()).res.headers["ETag"] as string;
+    const opaque: string = etag.replace(/^W\//, "");
+
+    for (const sent of [opaque, `W/"stale", ${etag}`, "*"]) {
+      expect((await revalidate(sent)).statusCode).toBe(304);
+    }
+  });
+
+  test("a revalidation after the policy changed gets the new policy in full", async () => {
+    const etag: string = (await answer()).res.headers["ETag"] as string;
+
+    getPolicyMock.mockResolvedValue(
+      buildPolicy({
+        maskingMode: SessionReplayMaskingMode.MaskInputsOnly,
+      }) as never,
+    );
+
+    const res: FakeResponse = await revalidate(etag);
+
+    expect(res.statusCode).toBeUndefined();
+    expect(sendJsonMock).toHaveBeenCalledTimes(1);
+    expect((sendJsonMock.mock.calls[0]?.[2] as JSONObject)["maskingMode"]).toBe(
+      SessionReplayMaskingMode.MaskInputsOnly,
+    );
+    expect(res.headers["ETag"]).not.toBe(etag);
+    expect(res.headers["Cache-Control"]).toBe("private, max-age=60");
+  });
+
+  /*
+   * After an upgrade the kept answer names a build the server no longer
+   * serves; the loader's retry revalidates, and must get the new one.
+   */
+  test("a revalidation after an upgrade gets the new build's hash", async () => {
+    const etag: string = (await answer()).res.headers["ETag"] as string;
+
+    getRecorderContentHashMock.mockImplementation((): string => {
+      return NEXT_BUILD;
+    });
+
+    const res: FakeResponse = await revalidate(etag);
+
+    expect(res.statusCode).toBeUndefined();
+    expect(
+      (sendJsonMock.mock.calls[0]?.[2] as JSONObject)["recorderArtifactHash"],
+    ).toBe(NEXT_BUILD);
+  });
+
+  /*
+   * Targeting answers "record this user's NEXT session" exactly once, on a
+   * request that names the user: a kept answer would swallow the reload a
+   * support agent asks for, or record every reload instead of one.
+   */
+  test("a fetch that names a visitor is never kept, and never answered 304", async () => {
+    const etag: string = (await answer()).res.headers["ETag"] as string;
+
+    const res: FakeResponse = await revalidate(etag, {
+      [SESSION_REPLAY_USER_REF_HEADER]: "user-42",
+    });
+
+    expect(res.statusCode).toBeUndefined();
+    expect(sendJsonMock).toHaveBeenCalledTimes(1);
+    expect(res.headers["Cache-Control"]).toBe("no-store");
+    expect(res.headers["ETag"]).toBeUndefined();
+    expect(consumeTargetMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("a targeted answer is never kept", async () => {
+    consumeTargetMock.mockResolvedValue(true as never);
+
+    const { body, res } = await answer({
+      [SESSION_REPLAY_USER_REF_HEADER]: "user-42",
+    });
+
+    expect(body["isTargeted"]).toBe(true);
+    expect(res.headers["Cache-Control"]).toBe("no-store");
+    expect(res.headers["ETag"]).toBeUndefined();
+  });
+
+  /*
+   * Without a content hash the loader injects the mutable latest/recorder.js
+   * with this answer's SRI hash, which a kept answer could pair with newer
+   * bytes after an upgrade.
+   */
+  test("an answer that names no content-hashed build is never kept, and never answered 304", async () => {
+    getRecorderContentHashMock.mockImplementation((): null => {
+      return null;
+    });
+
+    const res: FakeResponse = await revalidate("*");
+
+    expect(res.statusCode).toBeUndefined();
+    expect(sendJsonMock).toHaveBeenCalledTimes(1);
+    expect(res.headers["Cache-Control"]).toBe("no-store");
+    expect(res.headers["ETag"]).toBeUndefined();
+  });
+
+  /* The mobile recorders refresh on their own clock, past any cache. */
+  test("an answer to the React Native recorder is never kept", async () => {
+    const res: FakeResponse = await revalidate("*", {
+      [SESSION_REPLAY_RECORDER_KIND_HEADER]: "rn-view-tree",
+      [SESSION_REPLAY_MOBILE_APP_IDENTIFIER_HEADER]: "com.example.checkout",
+    });
+
+    expect(res.statusCode).toBeUndefined();
+    expect((sendJsonMock.mock.calls[0]?.[2] as JSONObject)["enabled"]).toBe(
+      true,
+    );
+    expect(res.headers["Cache-Control"]).toBe("no-store");
+    expect(res.headers["ETag"]).toBeUndefined();
+  });
+
+  /*
+   * An answer that says stop must not outlive its cause: the page load
+   * after the application is switched back on, the budget resets or Redis
+   * comes back has to ask again, and record.
+   */
+  test.each<[string, () => void]>([
+    [
+      "the application is switched off",
+      (): void => {
+        getPolicyMock.mockResolvedValue(null as never);
+      },
+    ],
+    [
+      "the policy cannot be read",
+      (): void => {
+        getPolicyMock.mockRejectedValue(new Error("redis down") as never);
+      },
+    ],
+    [
+      "the daily budget is spent",
+      (): void => {
+        bytesUsedTodayMock.mockResolvedValue((1024 * 1024 * 1024) as never);
+      },
+    ],
+  ])(
+    "an answer that says stop because %s is never kept, and never answered 304",
+    async (_label: string, arrange: () => void) => {
+      arrange();
+
+      const res: FakeResponse = await revalidate("*");
+      const body: JSONObject = sendJsonMock.mock.calls[0]?.[2] as JSONObject;
+
+      expect(res.statusCode).toBeUndefined();
+      expect(body["enabled"]).toBe(false);
+      expect(body["directive"]).toBe("stop");
+      expect(res.headers["Cache-Control"]).toBe("no-store");
+      expect(res.headers["ETag"]).toBeUndefined();
+    },
+  );
+});
+
 describe("immutable content-hashed recorder artifact delivery", () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -1406,14 +1728,17 @@ describe("immutable content-hashed recorder artifact delivery", () => {
     expect(body["recorderArtifactHash"]).toBe("AbCdEf0123456789");
   });
 
-  test("serves /session-replay/latest/recorder.:hash.js with 1-year immutable caching when hash matches and 404 no-store when mismatched", () => {
+  test("serves /session-replay/latest/recorder.:hash.js with 1-year immutable caching when hash matches and 404 no-store when mismatched", async () => {
     const handlers: Array<unknown> =
       registeredGetHandlers["/session-replay/latest/recorder.:hash.js"] || [];
-    const handler: (req: ExpressRequest, res: ExpressResponse) => void =
-      handlers[handlers.length - 1] as (
-        req: ExpressRequest,
-        res: ExpressResponse,
-      ) => void;
+    // It sends the artifact after looking for the encodings beside it (#12519).
+    const handler: (
+      req: ExpressRequest,
+      res: ExpressResponse,
+    ) => void | Promise<void> = handlers[handlers.length - 1] as (
+      req: ExpressRequest,
+      res: ExpressResponse,
+    ) => void | Promise<void>;
 
     expect(typeof handler).toBe("function");
 
@@ -1434,7 +1759,7 @@ describe("immutable content-hashed recorder artifact delivery", () => {
       status: jest.fn().mockReturnThis(),
       end: jest.fn(),
     };
-    handler(
+    await handler(
       { params: { hash: "AbCdEf0123456789" } } as unknown as ExpressRequest,
       resMatch as unknown as ExpressResponse,
     );
@@ -1462,7 +1787,7 @@ describe("immutable content-hashed recorder artifact delivery", () => {
       },
       status: statusMiss,
     };
-    handler(
+    await handler(
       { params: { hash: "stalehash00000000" } } as unknown as ExpressRequest,
       resMiss as unknown as ExpressResponse,
     );

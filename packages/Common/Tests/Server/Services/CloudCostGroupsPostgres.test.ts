@@ -1178,6 +1178,208 @@ describePostgres("Cost groups against Postgres", () => {
       query.mockRestore();
     });
   });
+
+  /*
+   * #12256. Last in the suite: the hourly job reads every view of the
+   * schema, the ones the tests above made included. A view per tag value
+   * reads its tag again only after its project's costs were read (its
+   * accounts' summaries, read from real rows here) or a person changed it,
+   * and two views on one tag read it once. ClickHouse is stood in for:
+   * readTagValues answers what the costs carry.
+   */
+  describe("the hourly job, between reads of the costs", () => {
+    const TAG: string = "budget-line";
+    const HOUR: number = 60 * 60 * 1000;
+    // The runs, an hour apart and all past: a person's change is stamped now.
+    const start: number = Date.now() - 10 * HOUR;
+    const at: (hours: number) => Date = (hours: number): Date => {
+      return new Date(start + hours * HOUR);
+    };
+
+    async function setCostsReadAt(
+      accountId: string,
+      readAt: Date,
+    ): Promise<void> {
+      await database.query(
+        `UPDATE "${schema}"."CloudAccount" SET "costSummary" = $1 WHERE "_id" = $2`,
+        [
+          JSON.stringify({
+            state: "reading",
+            currency: "USD",
+            readAt: readAt.toISOString(),
+          }),
+          accountId,
+        ],
+      );
+    }
+
+    async function groupsMadeAt(
+      view: CloudCostView,
+    ): Promise<Date | undefined> {
+      return (
+        await CloudCostViewService.findOneById({
+          id: view.id!,
+          select: { groupsMadeAt: true },
+          props: { isRoot: true },
+        })
+      )?.groupsMadeAt;
+    }
+
+    async function keysOf(view: CloudCostView): Promise<Array<string>> {
+      return (
+        await CloudCostGroupService.findBy({
+          query: { cloudCostViewId: view.id! },
+          select: { automaticKey: true },
+          props: { isRoot: true },
+          skip: 0,
+          limit: 100,
+        })
+      )
+        .map((group: CloudCostGroup): string => {
+          return group.automaticKey || "";
+        })
+        .sort();
+    }
+
+    test("reads a tag after a read of the costs or a person's change, once for every view on it", async () => {
+      let values: Array<string> = ["engineering"];
+      // The reads of this project's tag, as the views asked for them.
+      let reads: number = 0;
+
+      jest
+        .spyOn(CloudCostViewSync, "readTagValues")
+        .mockImplementation(
+          async (data: {
+            projectId: ObjectID;
+            tagKey: string;
+          }): Promise<Array<string>> => {
+            if (
+              data.projectId.toString() !== PROJECT_ID.toString() ||
+              data.tagKey !== TAG
+            ) {
+              return [];
+            }
+
+            reads++;
+            return values;
+          },
+        );
+
+      // The project's costs last read well before; another project's since.
+      await setCostsReadAt(ACCOUNT, at(-4));
+      await setCostsReadAt(OTHER_PROJECT_ACCOUNT, at(5.75));
+      // A deleted account's read is no read of the project's costs.
+      const removed: string = ObjectID.generate().toString();
+      await insert("CloudAccount", {
+        _id: removed,
+        projectId: PROJECT_ID.toString(),
+        name: "Removed AWS",
+        deletedAt: at(-1),
+      });
+      await setCostsReadAt(removed, at(5.75));
+      // A second account of the project, its costs not read yet.
+      const secondAccount: string = ObjectID.generate().toString();
+      await insert("CloudAccount", {
+        _id: secondAccount,
+        projectId: PROJECT_ID.toString(),
+        name: "Second AWS",
+      });
+
+      expect(
+        await CloudCostViewSync.readCostsReadAt([PROJECT_ID, OTHER_PROJECT_ID]),
+      ).toEqual(
+        new Map([
+          [PROJECT_ID.toString().toLowerCase(), at(-4)],
+          [OTHER_PROJECT_ID.toString().toLowerCase(), at(5.75)],
+        ]),
+      );
+
+      const first: CloudCostView = await createView({
+        name: "Hourly, by budget line",
+        grouping: CloudCostViewGrouping.TagValue,
+        tagKey: TAG,
+      });
+
+      // Never made: read, and made as of the run.
+      await CloudCostViewSync.makeGroupsForAllViews(at(0));
+      expect(reads).toBe(1);
+      expect(await keysOf(first)).toEqual(["engineering"]);
+      expect(await groupsMadeAt(first)).toEqual(at(0));
+
+      // An hour on, the costs not read since: no read.
+      await CloudCostViewSync.makeGroupsForAllViews(at(1));
+      expect(reads).toBe(1);
+      expect(await groupsMadeAt(first)).toEqual(at(0));
+
+      // The costs read from 1:15 with a new value, and a second view on the tag.
+      values = ["engineering", "research"];
+      await setCostsReadAt(ACCOUNT, at(1.25));
+      const second: CloudCostView = await createView({
+        name: "Hourly, by budget line too",
+        grouping: CloudCostViewGrouping.TagValue,
+        tagKey: TAG,
+      });
+
+      await CloudCostViewSync.makeGroupsForAllViews(at(2));
+      // Both views, one read.
+      expect(reads).toBe(2);
+      expect(await keysOf(first)).toEqual(["engineering", "research"]);
+      expect(await keysOf(second)).toEqual(["engineering", "research"]);
+
+      // 3:00: that read began over half an hour before 2:00's make, which read what it kept.
+      await CloudCostViewSync.makeGroupsForAllViews(at(3));
+      expect(reads).toBe(2);
+      expect(await groupsMadeAt(second)).toEqual(at(2));
+
+      // 4:00: the account's costs read from 3:15, while the second account's read, begun at 3:50, still runs.
+      await setCostsReadAt(ACCOUNT, at(3.25));
+      await CloudCostViewSync.makeGroupsForAllViews(at(4));
+      expect(reads).toBe(3);
+
+      // It keeps its rows, a new value among them, after 4:00's make: 5:00 reads again.
+      values = ["engineering", "research", "support"];
+      await setCostsReadAt(secondAccount, at(3 + 50 / 60));
+      await CloudCostViewSync.makeGroupsForAllViews(at(5));
+      expect(reads).toBe(4);
+      expect(await keysOf(first)).toEqual([
+        "engineering",
+        "research",
+        "support",
+      ]);
+      expect(await keysOf(second)).toEqual([
+        "engineering",
+        "research",
+        "support",
+      ]);
+
+      // 6:00: nothing read since. The other project's and the removed account's reads, from 5:45, count for nothing here.
+      await CloudCostViewSync.makeGroupsForAllViews(at(6));
+      expect(reads).toBe(4);
+
+      // A person renames the first view: it reads again; the second does not.
+      await CloudCostViewService.updateOneById({
+        id: first.id!,
+        data: { name: "Hourly, budget lines" },
+        props: ADMIN,
+      });
+      values = ["engineering", "research", "support", "ops"];
+
+      await CloudCostViewSync.makeGroupsForAllViews(at(7));
+      expect(reads).toBe(5);
+      expect(await keysOf(first)).toEqual([
+        "engineering",
+        "ops",
+        "research",
+        "support",
+      ]);
+      expect(await keysOf(second)).toEqual([
+        "engineering",
+        "research",
+        "support",
+      ]);
+      expect(await groupsMadeAt(second)).toEqual(at(5));
+    });
+  });
 });
 
 describe("the cost groups' Postgres suite wiring", () => {

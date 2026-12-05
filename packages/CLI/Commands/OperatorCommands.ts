@@ -7,9 +7,11 @@ import {
 } from "../Core/ConfigManager";
 import {
   AdminDoctorResult,
+  ApiRequestError,
   executeApiRequest,
   getAdminDoctorHealth,
   getServerVersion,
+  readAnswerHeader,
 } from "../Core/ApiClient";
 import { ExitCode, handleError } from "../Core/ErrorHandler";
 import {
@@ -31,6 +33,13 @@ import { addResourceSubcommands, discoverResources } from "./ResourceCommands";
 import { getResourceSubcommands } from "../Utils/ResourceFields";
 import { createSpinner, Spinner } from "../Utils/Spinner";
 import {
+  FOLLOW_MAX_IDLE_INTERVAL_SECONDS,
+  nextFollowCursor,
+  nextFollowIntervalSeconds,
+  parseRetryAfterSeconds,
+  parseServerDate,
+} from "../Utils/LogFollow";
+import {
   CLIContext,
   OutputFormat,
   ResolvedCredentials,
@@ -38,6 +47,7 @@ import {
 } from "../Types/CLITypes";
 import Log from "Common/Models/AnalyticsModels/Log";
 import Service from "Common/Models/DatabaseModels/Service";
+import Headers from "Common/Types/API/Headers";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
 import LogSeverity, {
   normalizeLogSeverity,
@@ -48,6 +58,18 @@ import chalk from "chalk";
 export const DEFAULT_LOGS_SINCE: string = "1h";
 export const DEFAULT_LOGS_LIMIT: string = "50";
 export const DEFAULT_LOGS_INTERVAL: string = "2";
+
+// One answer to `oneuptime logs`: its rows, oldest first, and the server's time of it.
+interface LogBatch {
+  rows: Array<JSONObject>;
+  answeredAt: Date | undefined;
+}
+
+// What a follow printed of a batch: how many lines, and the newest one's time.
+interface EmittedRows {
+  printed: number;
+  newestLineTime: Date | undefined;
+}
 
 export type SupportedShell = "bash" | "zsh" | "fish" | "powershell";
 export const SUPPORTED_SHELLS: ReadonlyArray<SupportedShell> = [
@@ -1163,7 +1185,7 @@ export function registerOperatorCommands(program: Command): void {
     .option("-f, --follow", "Stream new logs continuously")
     .option(
       "--interval <seconds>",
-      "Polling interval in seconds when following",
+      "Polling interval in seconds when following; doubles after each poll that finds nothing new, up to 30 seconds",
       DEFAULT_LOGS_INTERVAL,
     )
     .addOption(createOutputOption())
@@ -1269,11 +1291,12 @@ export function registerOperatorCommands(program: Command): void {
           const logModel: Log = new Log();
           const logApiPath: string = `/${(logModel.crudApiPath?.toString() || "logs").replace(/^\/+/, "")}`;
 
-          const fetchBatch: (
+          // The rows at or after a time, oldest first, and the server's time of the answer.
+          const fetchBatch: (fromDate: Date) => Promise<LogBatch> = async (
             fromDate: Date,
-          ) => Promise<Array<JSONObject>> = async (
-            fromDate: Date,
-          ): Promise<Array<JSONObject>> => {
+          ): Promise<LogBatch> => {
+            let answeredAt: Date | undefined = undefined;
+
             const response: JSONValue = await executeApiRequest({
               apiUrl: creds.apiUrl,
               apiKey: creds.apiKey,
@@ -1284,14 +1307,18 @@ export function registerOperatorCommands(program: Command): void {
               skip: 0,
               limit,
               sort: { time: "DESC" },
+              onAnswerHeaders: (headers: Headers): void => {
+                answeredAt = parseServerDate(readAnswerHeader(headers, "date"));
+              },
             });
 
-            return extractRows(response).reverse();
+            return { rows: extractRows(response).reverse(), answeredAt };
           };
 
           const outputFormat: OutputFormat = resolveOutputFormat(cmd);
           const noColor: boolean = isColorDisabled();
-          const initialRows: Array<JSONObject> = await fetchBatch(sinceDate);
+          const initialBatch: LogBatch = await fetchBatch(sinceDate);
+          const initialRows: Array<JSONObject> = initialBatch.rows;
 
           if (!options.follow) {
             if (
@@ -1315,13 +1342,25 @@ export function registerOperatorCommands(program: Command): void {
             return;
           }
 
-          // Follow mode: stream initial batch, then poll cleanly until SIGINT/SIGTERM
+          /*
+           * Follow mode: stream initial batch, then poll cleanly until
+           * SIGINT/SIGTERM. Each poll reads from the server's time of the
+           * last answer, less an overlap, and the wait grows while polls
+           * print nothing (#12464, Utils/LogFollow).
+           */
           const seen: Set<string> = new Set();
           let cursor: Date = sinceDate;
+          let waitSeconds: number = intervalSec;
 
-          const emitRows: (rows: Array<JSONObject>) => void = (
+          // Prints the rows not printed before: how many, and the newest one's time.
+          const emitRows: (rows: Array<JSONObject>) => EmittedRows = (
             rows: Array<JSONObject>,
-          ): void => {
+          ): EmittedRows => {
+            const emitted: EmittedRows = {
+              printed: 0,
+              newestLineTime: undefined,
+            };
+
             for (const row of rows) {
               const timeStr: string = readStringField(row, "time");
               const nanoStr: string = readStringField(row, "timeUnixNano");
@@ -1345,11 +1384,14 @@ export function registerOperatorCommands(program: Command): void {
                 const parsedTime: Date = new Date(timeStr);
                 if (
                   !Number.isNaN(parsedTime.getTime()) &&
-                  parsedTime > cursor
+                  (!emitted.newestLineTime ||
+                    parsedTime > emitted.newestLineTime)
                 ) {
-                  cursor = parsedTime;
+                  emitted.newestLineTime = parsedTime;
                 }
               }
+
+              emitted.printed++;
 
               if (outputFormat === OutputFormat.JSON) {
                 // eslint-disable-next-line no-console
@@ -1359,9 +1401,25 @@ export function registerOperatorCommands(program: Command): void {
                 console.log(formatLogLine(row, serviceNameById, noColor));
               }
             }
+
+            return emitted;
           };
 
-          emitRows(initialRows);
+          const emitBatch: (batch: LogBatch) => number = (
+            batch: LogBatch,
+          ): number => {
+            const emitted: EmittedRows = emitRows(batch.rows);
+
+            cursor = nextFollowCursor({
+              cursor,
+              newestLineTime: emitted.newestLineTime,
+              answeredAt: batch.answeredAt,
+            });
+
+            return emitted.printed;
+          };
+
+          emitBatch(initialBatch);
 
           let stopped: boolean = false;
           const stop: () => void = (): void => {
@@ -1373,6 +1431,8 @@ export function registerOperatorCommands(program: Command): void {
 
           try {
             while (!stopped) {
+              const waitMs: number = Math.round(waitSeconds * 1000);
+
               await new Promise<void>((resolve: () => void) => {
                 const cleanup: () => void = (): void => {
                   process.removeListener("SIGINT", wake);
@@ -1383,13 +1443,10 @@ export function registerOperatorCommands(program: Command): void {
                   cleanup();
                   resolve();
                 };
-                const timer: ReturnType<typeof setTimeout> = setTimeout(
-                  () => {
-                    cleanup();
-                    resolve();
-                  },
-                  Math.round(intervalSec * 1000),
-                );
+                const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
+                  cleanup();
+                  resolve();
+                }, waitMs);
                 process.once("SIGINT", wake);
                 process.once("SIGTERM", wake);
               });
@@ -1398,8 +1455,32 @@ export function registerOperatorCommands(program: Command): void {
                 break;
               }
 
-              const nextRows: Array<JSONObject> = await fetchBatch(cursor);
-              emitRows(nextRows);
+              let batch: LogBatch;
+
+              try {
+                batch = await fetchBatch(cursor);
+              } catch (error) {
+                if (
+                  !(error instanceof ApiRequestError) ||
+                  error.statusCode !== 429
+                ) {
+                  throw error;
+                }
+
+                // Too many requests: wait as long as the server asks, then poll again.
+                waitSeconds = Math.max(
+                  intervalSec,
+                  parseRetryAfterSeconds(error.retryAfter, new Date()) ??
+                    FOLLOW_MAX_IDLE_INTERVAL_SECONDS,
+                );
+                continue;
+              }
+
+              waitSeconds = nextFollowIntervalSeconds({
+                lastIntervalSeconds: waitSeconds,
+                intervalSeconds: intervalSec,
+                printedLines: emitBatch(batch),
+              });
             }
           } finally {
             process.removeListener("SIGINT", stop);

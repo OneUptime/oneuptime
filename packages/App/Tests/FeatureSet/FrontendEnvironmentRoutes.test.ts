@@ -64,11 +64,19 @@ describe("all frontend env.js routes use the hardened serializer", () => {
     /*
      * With which frontend asks and, for the Dashboard and the sign-in pages,
      * where the server sends its people for help (#10864-#10866): the same
-     * serializer, handed what only the combined server can read.
+     * serializer, handed what only the combined server can read - the same
+     * whether the script goes out as env.js or written into a page (#12396).
      */
-    expect(combinedServerSource).toContain(
-      "sendFrontendEnvironmentResponse(req, res, {",
+    expect(combinedServerSource).toMatch(
+      /sendFrontendEnvironmentResponse\(\s*req,\s*res,\s*await getFrontendEnvironmentOptions\(frontend\),?\s*\)/,
     );
+    expect(combinedServerSource).toMatch(
+      /getInlineFrontendEnvironmentScript\(\s*await getFrontendEnvironmentOptions\(frontend\),?\s*\)/,
+    );
+    expect(
+      combinedServerSource.match(/getInlineFrontendEnvironmentScript\(/g)
+        ?.length,
+    ).toBe(1);
     expect(combinedServerSource).toContain("frontend: frontend,");
     expect(combinedServerSource).toContain("frontendConfig.routePrefix,");
     expect(combinedServerSource).not.toContain("getFrontendEnvVars");

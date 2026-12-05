@@ -452,7 +452,11 @@
       "schemaShowFewer": "仅显示部分属性",
       "aggregateFieldsHeading": "aggregateBy 字段",
       "responseStatusLabel": "响应状态",
-      "codeLanguageSelectAria": "选择代码语言"
+      "codeLanguageSelectAria": "选择代码语言",
+      "countByGroupHeading": "按组计数",
+      "countByGroupIntro": "此端点在一次请求中按一到三个字段的值对您的 {{title}} 计数：查询匹配的记录中，每个值各有多少条。最大的组排在最前，最多 1,000 个；还有更多组时，hasMore 为 true。您无权读取的字段会被拒绝，就像选择它的列表会被拒绝一样。",
+      "groupByDescription": "一到三个字段，每个只列一次。可以按以下字段分组：{{fields}}。",
+      "countByGroupRequestTitle": "按组计数请求"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "读取层",

@@ -570,6 +570,33 @@ const BEFORE_THE_FIXES: Array<BeforeTheFix> = [
       },
     ],
   },
+  {
+    // As #12255 wrote it; the reader now reads the constant as it reads.
+    name: "a cloud budget's cost group extras, copied from CloudCostAllocation",
+    modules: {
+      "Server/Utils/CloudCost/CloudBudgetSpendReader.ts": [
+        'import { CLOUD_COST_ALLOCATION_NO_EXTRAS, CloudCostAllocationExtras } from "./CloudCostAllocation";',
+        "const GROUP_FIGURES_ONLY: Readonly<CloudCostAllocationExtras> =",
+        "  CLOUD_COST_ALLOCATION_NO_EXTRAS;",
+        "const GROUP_TOP_SERVICES: Readonly<CloudCostAllocationExtras> = {",
+        "  ...CLOUD_COST_ALLOCATION_NO_EXTRAS,",
+        '  groupTops: ["service"],',
+        "};",
+        "export function getGroupExtras(",
+        "  topServices: boolean,",
+        "): Readonly<CloudCostAllocationExtras> {",
+        "  return topServices ? GROUP_TOP_SERVICES : GROUP_FIGURES_ONLY;",
+        "}",
+      ].join("\n"),
+    },
+    expected: [
+      {
+        file: "Server/Utils/CloudCost/CloudBudgetSpendReader.ts",
+        name: "CLOUD_COST_ALLOCATION_NO_EXTRAS",
+        kind: "captured",
+      },
+    ],
+  },
 ];
 
 describe("the guard finds each read #11566 fixed, as the module read it before", () => {

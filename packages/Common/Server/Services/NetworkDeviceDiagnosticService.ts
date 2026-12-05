@@ -1,4 +1,6 @@
 import ProjectReferencesService from "./ProjectReferencesService";
+import ProbePendingWorkHints from "../Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "../../Types/Probe/ProbePendingWork";
 import Model from "../../Models/DatabaseModels/NetworkDeviceDiagnostic";
 import NetworkDevice from "../../Models/DatabaseModels/NetworkDevice";
 import NetworkDeviceService from "./NetworkDeviceService";
@@ -339,6 +341,23 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     return { createBy, carryForward: null };
+  }
+
+  /*
+   * The probe hears of a ping or traceroute within seconds, not at its next
+   * fallback poll: its pending-work hints say there is work (#12300).
+   */
+  @CaptureSpan()
+  protected override async onCreateSuccess(
+    onCreate: OnCreate<Model>,
+    createdItem: Model,
+  ): Promise<Model> {
+    ProbePendingWorkHints.markPendingWithoutWaiting(
+      createdItem.probeId,
+      ProbePendingWorkFeature.NetworkDeviceDiagnostics,
+    );
+
+    return await super.onCreateSuccess(onCreate, createdItem);
   }
 
   /*

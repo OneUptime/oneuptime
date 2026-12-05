@@ -156,7 +156,6 @@ export default class ServerlessFunction extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -545,6 +544,7 @@ export default class ServerlessFunction extends BaseModel {
    * lastSeenAt, is Waiting for data.
    */
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     title: "OTel Collector Status",
@@ -600,6 +600,7 @@ export default class ServerlessFunction extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -795,8 +796,7 @@ export default class ServerlessFunction extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -935,8 +935,7 @@ export default class ServerlessFunction extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "archivedByUserId" })

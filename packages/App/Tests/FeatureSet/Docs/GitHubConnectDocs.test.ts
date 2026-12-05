@@ -3,7 +3,8 @@ import {
   getConnectCallbackMessageKey,
 } from "../../../FeatureSet/Dashboard/src/Utils/Workspace/ConnectCallbackMessage";
 import CodeRepository from "Common/Models/DatabaseModels/CodeRepository";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import ProductKey from "Common/Types/Product/ProductKey";
 import {
   ConnectCallbackError,

@@ -8,12 +8,15 @@ import {
   InvestigationRecording,
 } from "../../Types/AI/InvestigationRecording";
 import { toStorableJson } from "../Utils/Database/PostgresStorableValue";
+import InvestigationRecordingCompression from "../Utils/AI/SRE/InvestigationRecordingCompression";
+import logger from "../Utils/Logger";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 
 /*
  * What AI investigations saw, kept for a replay (Models/DatabaseModels/
  * AIRunRecording). Server-only: written by the investigation engine once an
- * attempt completes its run, read by the replay (npm run ai-eval).
+ * attempt completes a run the operator's sample takes
+ * (InvestigationRecordingSample), read by the replay (npm run ai-eval).
  */
 export class Service extends DatabaseService<Model> {
   public constructor() {
@@ -40,10 +43,13 @@ export class Service extends DatabaseService<Model> {
     row.aiRunId = data.aiRunId;
     /*
      * A character Postgres will not keep in JSON - a NUL a log line carried,
-     * half of an emoji a result was cut through - would refuse the whole
-     * row; each becomes U+FFFD, one character for one.
+     * half of an emoji a result was cut through - becomes U+FFFD, one
+     * character for one, as when the recording was jsonb: a replay reads
+     * what it always read. Kept compressed (#12381); "recording" stays empty.
      */
-    row.recording = toStorableJson(data.recording);
+    row.compressedRecording = await InvestigationRecordingCompression.compress(
+      toStorableJson(data.recording),
+    );
 
     await this.create({
       data: row,
@@ -53,8 +59,9 @@ export class Service extends DatabaseService<Model> {
 
   /*
    * A run's recording - the latest, should a run ever have two - or null
-   * when it kept none, it was deleted, or it is of a version this server
-   * cannot read.
+   * when it kept none, it was deleted, it cannot be read, or it is of a
+   * version this server cannot read. Read from either column: compressed
+   * (written since #12381), or jsonb (written before, for their 30 days).
    */
   @CaptureSpan()
   public async getForRun(data: {
@@ -68,6 +75,7 @@ export class Service extends DatabaseService<Model> {
       },
       select: {
         recording: true,
+        compressedRecording: true,
       },
       sort: {
         createdAt: SortOrder.Descending,
@@ -75,20 +83,38 @@ export class Service extends DatabaseService<Model> {
       props: { isRoot: true },
     });
 
-    const recording: InvestigationRecording | undefined = row?.recording;
+    let recording: unknown = row?.recording;
 
-    if (
-      !recording ||
-      typeof recording !== "object" ||
-      recording.version !== INVESTIGATION_RECORDING_VERSION ||
-      !Array.isArray(recording.toolCalls) ||
-      !recording.inputs ||
-      typeof recording.inputs.contextText !== "string"
-    ) {
-      return null;
+    if (row?.compressedRecording) {
+      try {
+        recording = await InvestigationRecordingCompression.inflate(
+          row.compressedRecording,
+        );
+      } catch (error) {
+        logger.error(
+          `AI: the recording of run ${data.aiRunId.toString()} could not be read: ${error}`,
+        );
+        return null;
+      }
     }
 
-    return recording;
+    return this.isRecording(recording) ? recording : null;
+  }
+
+  // A recording of the version this server reads.
+  private isRecording(value: unknown): value is InvestigationRecording {
+    const recording: InvestigationRecording | null =
+      value && typeof value === "object"
+        ? (value as InvestigationRecording)
+        : null;
+
+    return Boolean(
+      recording &&
+        recording.version === INVESTIGATION_RECORDING_VERSION &&
+        Array.isArray(recording.toolCalls) &&
+        recording.inputs &&
+        typeof recording.inputs.contextText === "string",
+    );
   }
 }
 

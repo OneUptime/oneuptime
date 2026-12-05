@@ -49,7 +49,7 @@ const CloudAccountCosts: FunctionComponent<
       <CloudSavingsTable
         id="cloud-account-savings-table"
         cloudAccountId={modelId}
-        currency={read.totals.costs.currency}
+        currency={read.totals.costs.billedCurrency}
       />
       <CloudCommitmentsCard accounts={read.accounts} isOneAccount={true} />
     </Fragment>

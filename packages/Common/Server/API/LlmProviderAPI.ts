@@ -45,6 +45,15 @@ const CONNECTION_TEST_TOOL: LLMToolDefinition = {
   },
 };
 
+/*
+ * One prompt of a test: with the tool above or without it, to the Model
+ * Name, or to the Fast Model Name in a prompt of its own (#12610).
+ */
+interface TestPrompt {
+  withTools: boolean;
+  fastModelName?: string | undefined;
+}
+
 export default class LlmProviderAPI extends BaseAPI<
   LlmProvider,
   LlmProviderServiceType
@@ -170,9 +179,9 @@ export default class LlmProviderAPI extends BaseAPI<
           const exchanges: Array<LLMProviderExchange> = [];
 
           const runTestCompletion: (
-            withTools: boolean,
+            prompt: TestPrompt,
           ) => Promise<LLMCompletionResponse> = async (
-            withTools: boolean,
+            prompt: TestPrompt,
           ): Promise<LLMCompletionResponse> => {
             const recorded: {
               exchanges: Array<LLMProviderExchange>;
@@ -180,7 +189,7 @@ export default class LlmProviderAPI extends BaseAPI<
               error?: unknown;
               failed: boolean;
             } = await LLMProviderExchangeRecorder.record(() => {
-              return sendTestCompletion(withTools);
+              return sendTestCompletion(prompt);
             });
 
             exchanges.push(...recorded.exchanges);
@@ -193,10 +202,12 @@ export default class LlmProviderAPI extends BaseAPI<
           };
 
           const sendTestCompletion: (
-            withTools: boolean,
+            prompt: TestPrompt,
           ) => Promise<LLMCompletionResponse> = (
-            withTools: boolean,
+            prompt: TestPrompt,
           ): Promise<LLMCompletionResponse> => {
+            const withTools: boolean = prompt.withTools;
+
             return LLMService.getCompletion({
               messages: [
                 {
@@ -235,10 +246,13 @@ export default class LlmProviderAPI extends BaseAPI<
                * The retry ladder only fires on retryable errors, so the
                * fallback attempt below costs one extra round trip rather than
                * a second ladder — except against an unreachable host, which
-               * is why the fallback takes no retries of its own.
+               * is why the fallback takes no retries of its own. The fast
+               * model's prompt is a first attempt of its own, so it gets one.
                */
-              requestRetries: withTools ? 1 : 0,
-              llmProviderConfig: llmProviderConfig,
+              requestRetries: withTools || prompt.fastModelName ? 1 : 0,
+              llmProviderConfig: prompt.fastModelName
+                ? { ...llmProviderConfig, modelName: prompt.fastModelName }
+                : llmProviderConfig,
               ...(provider.additionalParams
                 ? { additionalParams: provider.additionalParams }
                 : {}),
@@ -261,7 +275,7 @@ export default class LlmProviderAPI extends BaseAPI<
              * verdict, so it has to test the capability the product depends
              * on.
              */
-            testResponse = await runTestCompletion(true);
+            testResponse = await runTestCompletion({ withTools: true });
           } catch (err) {
             /*
              * Some OpenAI-compatible backends reject an unknown `tools` field
@@ -275,7 +289,7 @@ export default class LlmProviderAPI extends BaseAPI<
             logger.error(err);
 
             try {
-              testResponse = await runTestCompletion(false);
+              testResponse = await runTestCompletion({ withTools: false });
               toolsOfferFailed = true;
             } catch (retryErr) {
               logger.error(retryErr);
@@ -349,6 +363,43 @@ export default class LlmProviderAPI extends BaseAPI<
                 ? "the first model the server lists"
                 : "the provider's default"
             }.`;
+          }
+
+          /*
+           * The Fast Model Name, when one is set (#12610): OneUptime AI's
+           * short calls run on it (AIService.getModelNameForCall), so the
+           * test asks it too, with the same key, Base URL and Additional
+           * Parameters, in a prompt without the tool, as those calls offer
+           * none. A name the provider does not know, or a model the key may
+           * not use, fails the test here instead of every short call at run
+           * time. Its request and answer go with the others.
+           */
+          const fastModelName: string = (provider.fastModelName || "").trim();
+
+          if (fastModelName) {
+            try {
+              await runTestCompletion({
+                withTools: false,
+                fastModelName: fastModelName,
+              });
+            } catch (fastModelErr) {
+              logger.error(fastModelErr);
+
+              return Response.sendErrorResponse(
+                req,
+                res,
+                new BadDataExceptionWithDetails(
+                  LlmProviderTestFailure.describeFastModel(
+                    fastModelErr,
+                    provider.llmType as LlmType,
+                    fastModelName,
+                  ),
+                  { exchanges: exchanges as unknown as JSONArray },
+                ),
+              );
+            }
+
+            message = `${message} The Fast Model Name, ${fastModelName}, answered a test prompt too.`;
           }
 
           return Response.sendJsonObjectResponse(req, res, {

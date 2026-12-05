@@ -7,7 +7,7 @@ import { LLM_PROVIDER_MAX_ANSWER_BYTES } from "Common/Server/Utils/LLM/LLMServic
 import LlmProviderTestFailure from "Common/Server/Utils/LLM/LlmProviderTestFailure";
 import LlmType from "Common/Types/LLM/LlmType";
 import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
-import { PermissionHelper } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { drawnDashboardLabel } from "./DocsDashboardLabels";
 import { writtenPermissionTitle } from "./DocsRoleNames";
 import { boldSpans, strayMarkers } from "./DocsTranslationChecks";

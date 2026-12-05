@@ -2,6 +2,7 @@ import os from "os";
 import { DataSource, DataSourceOptions } from "typeorm";
 import logger from "../Logger";
 import { AppVersion } from "../../EnvironmentConfig";
+import SchemaMigrationList from "../../Infrastructure/Postgres/SchemaMigrationList";
 
 /*
  * Records migrations that FAILED to apply into the "MigrationFailure" table so
@@ -118,12 +119,6 @@ export async function recordMigrationFailure(
   }
 }
 
-// Trailing epoch in a migration class name — how TypeORM orders/identifies them.
-function parseMigrationTimestamp(name: string): number {
-  const match: RegExpMatchArray | null = name.match(/(\d{10,})$/);
-  return match ? Number(match[1]) : 0;
-}
-
 /*
  * The TypeORM schema runner (migrationsRun) applies migrations in ascending
  * timestamp order and halts at the first failure, so the FIRST defined
@@ -172,24 +167,17 @@ export async function recordSchemaMigrationFailureBestEffort(
      */
     await diagnosticDataSource.initialize();
 
-    const definedMigrationClasses: Array<new () => { name: string }> =
-      Array.isArray(dataSourceOptions.migrations)
-        ? (dataSourceOptions.migrations as unknown as Array<
-            new () => { name: string }
-          >)
-        : [];
-
-    const definedNames: Array<string> = Array.from(
-      new Set(
-        definedMigrationClasses.map(
-          (MigrationClass: new () => { name: string }): string => {
-            return new MigrationClass().name;
-          },
-        ),
-      ),
-    ).sort((a: string, b: string): number => {
-      return parseMigrationTimestamp(a) - parseMigrationTimestamp(b);
-    });
+    /*
+     * In the order TypeORM runs them: the migrations the options list, or,
+     * when they list none (the app's own), this code's, by name.
+     */
+    const definedNames: Array<string> = SchemaMigrationList.listsMigrations(
+      dataSourceOptions,
+    )
+      ? SchemaMigrationList.namesOfClasses(
+          SchemaMigrationList.classesListedIn(dataSourceOptions),
+        )
+      : await SchemaMigrationList.getNames();
 
     let appliedNames: Set<string> = new Set();
     try {

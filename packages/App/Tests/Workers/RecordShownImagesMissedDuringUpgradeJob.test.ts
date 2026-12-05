@@ -99,6 +99,7 @@ jest.mock("Common/Server/Utils/Logger", () => {
  */
 import logger from "Common/Server/Utils/Logger";
 import JobDictionary from "../../FeatureSet/Workers/Utils/JobDictionary";
+import { startupRunOptions } from "../../FeatureSet/Workers/Utils/Cron";
 import { RECORD_MISSED_TIME_LIMIT_IN_MS } from "../../FeatureSet/Workers/Jobs/ShownImages/RecordMissedDuringUpgrade";
 
 // Snapshotted at import time; registration happens exactly once.
@@ -148,16 +149,29 @@ describe("ShownImages:RecordMissedDuringUpgrade - wired into the worker", () => 
       "ShownImages:RecordMissedDuringUpgrade",
     );
 
-    // Queue.addJob(queueName, jobId, jobName, data, options): the schedule, then the run at startup.
+    const schedule: string = IsDevelopment
+      ? EVERY_MINUTE
+      : EVERY_FIFTEEN_MINUTE;
+
+    /*
+     * Queue.addJob(queueName, jobId, jobName, data, options): the schedule,
+     * then the run at startup, once per rollout (#12151).
+     */
     expect(registrationAddJobCalls).toEqual([
       [
         "Worker",
         RECORD_MISSED_JOB_NAME,
         RECORD_MISSED_JOB_NAME,
         {},
-        { scheduleAt: IsDevelopment ? EVERY_MINUTE : EVERY_FIFTEEN_MINUTE },
+        { scheduleAt: schedule },
       ],
-      ["Worker", RECORD_MISSED_JOB_NAME, RECORD_MISSED_JOB_NAME, {}, {}],
+      [
+        "Worker",
+        RECORD_MISSED_JOB_NAME,
+        RECORD_MISSED_JOB_NAME,
+        {},
+        startupRunOptions(RECORD_MISSED_JOB_NAME, schedule),
+      ],
     ]);
   });
 

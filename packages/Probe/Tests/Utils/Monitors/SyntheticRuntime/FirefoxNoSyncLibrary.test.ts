@@ -7,6 +7,7 @@ import BrowserType from "Common/Types/Monitor/SyntheticMonitors/BrowserType";
 import ScreenSizeType from "Common/Types/Monitor/SyntheticMonitors/ScreenSizeType";
 import SyntheticBrowser, {
   FIREFOX_NO_SYNC_LIBRARY_PATH,
+  SyntheticBrowserPage,
   SyntheticBrowserSession,
 } from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticBrowser";
 import { SyntheticMonitorWorkerConfig } from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticMonitorWorkerTypes";
@@ -246,9 +247,13 @@ function createConfig(executablePath: string): SyntheticMonitorWorkerConfig {
   return {
     code: "return { data: true };",
     browserType: BrowserType.Firefox,
-    screenSizeType: ScreenSizeType.Desktop,
+    screenSizes: [
+      {
+        screenSizeType: ScreenSizeType.Desktop,
+        viewport: { width: 800, height: 600 },
+      },
+    ],
     executablePath,
-    viewport: { width: 800, height: 600 },
     timeoutInMs: 30_000,
     chromiumSandboxEnabled: false,
     args: {},
@@ -394,19 +399,21 @@ describeWithTools(
       } finally {
         existsSync.mockRestore();
       }
+      const opened: SyntheticBrowserPage = await SyntheticBrowser.openPage({
+        browser: session.browser,
+        browserType: BrowserType.Firefox,
+        viewport: { width: 800, height: 600 },
+      });
 
-      await session.page.route(
-        PAGE_URL,
-        async (route: Route): Promise<void> => {
-          await route.fulfill({
-            status: 200,
-            contentType: "text/html",
-            body: `<!doctype html><title>${PAGE_TITLE}</title><p>ok</p>`,
-          });
-        },
-      );
-      await session.page.goto(PAGE_URL, { waitUntil: "load" });
-      const title: string = await session.page.title();
+      await opened.page.route(PAGE_URL, async (route: Route): Promise<void> => {
+        await route.fulfill({
+          status: 200,
+          contentType: "text/html",
+          body: `<!doctype html><title>${PAGE_TITLE}</title><p>ok</p>`,
+        });
+      });
+      await opened.page.goto(PAGE_URL, { waitUntil: "load" });
+      const title: string = await opened.page.title();
 
       /*
        * A full close, not SyntheticBrowser.close()'s bounded one: Firefox

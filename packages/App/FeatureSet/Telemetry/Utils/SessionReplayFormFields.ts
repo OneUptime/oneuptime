@@ -167,6 +167,19 @@ function readNodeId(raw: string): number | null {
   return Number.isSafeInteger(id) && id >= 0 && String(id) === raw ? id : null;
 }
 
+// An HGETALL read in a pipeline, as the HGETALL answered: the hash, or the error it threw.
+function heldHash(reply: [Error | null, unknown]): Record<string, string> {
+  if (reply[0]) {
+    throw reply[0];
+  }
+
+  const hash: unknown = reply[1];
+
+  return hash && typeof hash === "object" && !Array.isArray(hash)
+    ? (hash as Record<string, string>)
+    : {};
+}
+
 export default class SessionReplayFormFields {
   // This process's sessions, the one read last at the end, and how many fields they hold in all.
   private static readonly inProcess: Map<
@@ -233,6 +246,14 @@ export default class SessionReplayFormFields {
     }
   }
 
+  // The Valkey key a session's fields are held under: a hash of node id to names.
+  public static keyFor(
+    projectId: ObjectID | string,
+    sessionId: string,
+  ): string {
+    return keyOf(projectId, sessionId);
+  }
+
   /*
    * A session's fields as it is read: what Valkey holds of it, and what
    * this process holds that Valkey did not answer with - a moment it could
@@ -244,17 +265,27 @@ export default class SessionReplayFormFields {
     sessionId: string;
     // Stands in for the shared client in a test; null for none.
     client?: ClientType | null | undefined;
+    /*
+     * HGETALL(keyFor(projectId, sessionId))'s reply, when the caller read
+     * it with other reads in one pipeline (the ingest worker, #12294):
+     * [error, answer], read in its place.
+     */
+    held?: [Error | null, unknown] | undefined;
   }): Promise<SessionReplayFormFieldNames> {
     const key: string = keyOf(data.projectId, data.sessionId);
     const fields: Map<number, ReadonlyArray<string>> = new Map<
       number,
       ReadonlyArray<string>
     >(this.readInProcess(key) || []);
-    const client: ClientType | null = this.usableClient(data.client);
+    const client: ClientType | null = data.held
+      ? null
+      : this.usableClient(data.client);
 
-    if (client) {
+    if (data.held || client) {
       try {
-        const held: Record<string, string> = await client.hgetall(key);
+        const held: Record<string, string> = data.held
+          ? heldHash(data.held)
+          : await client!.hgetall(key);
 
         for (const field of Object.keys(held)) {
           const id: number | null = readNodeId(field);

@@ -61,6 +61,11 @@ import {
   readSetAsideCounts,
   setAsideAfterClaim,
 } from "../Probe/ClaimSetAside";
+import {
+  getClaimNextDueParameters,
+  getClaimNextDueStatement,
+  readClaimNextDue,
+} from "../Probe/ClaimNextDue";
 import crypto from "crypto";
 
 /*
@@ -975,6 +980,74 @@ export default class OpenStackCheckStore {
     );
 
     return readSetAsideCounts(rows);
+  }
+
+  /*
+   * When the first check of either kind this probe may run comes due after `after`, by the
+   * claim's own rule (getClaimableSql) and read as the claim reads them - the checks that name
+   * this probe, and those that name none, of the clouds it collects; null when none of the next
+   * ones read may run (Utils/Probe/ClaimNextDue). Read after a claim that handed out nothing, so
+   * the probe's pending-work hints can say when to ask again (#12300).
+   */
+  public static async getNextCheckDueAt(
+    service: OpenStackCheckService,
+    data: {
+      probeId: ObjectID;
+      after: Date;
+    },
+  ): Promise<Date | null> {
+    let nextDueAt: Date | null = null;
+
+    for (const kind of ["api", "lifecycle"] as Array<OpenStackCheckKind>) {
+      const due: string = `ck."${OpenStackCheckStore.getDueColumn(kind)}"`;
+
+      const rows: unknown = await service.getRepository().manager.query(
+        getClaimNextDueStatement({
+          due: due,
+          sources: [
+            {
+              from: `"OpenStackCloudCheck" ck
+              INNER JOIN "OpenStackCloud" c ON ck."openStackCloudId" = c."_id"
+              INNER JOIN "Project" p ON ck."projectId" = p."_id"
+              INNER JOIN "Probe" pr ON pr."_id" = ck."probeId"`,
+              where: `ck."probeId" = $1`,
+            },
+            {
+              from: `"OpenStackCloud" c
+              INNER JOIN "OpenStackCloudCheck" ck ON ck."openStackCloudId" = c."_id"
+              INNER JOIN "Project" p ON ck."projectId" = p."_id"
+              INNER JOIN "Probe" pr ON pr."_id" = c."collectionProbeId"`,
+              where: `c."collectionProbeId" = $1
+              AND ck."probeId" IS NULL`,
+            },
+          ],
+          claimable: OpenStackCheckStore.getClaimableSql({
+            kind: kind,
+            statusesParameter: "$4",
+            isBillingEnabledParameter: "$5",
+          }),
+        }),
+        getClaimNextDueParameters({
+          probeId: data.probeId,
+          after: data.after,
+          ruleParameters: [
+            SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+            IsBillingEnabled,
+          ],
+        }),
+      );
+
+      const kindDueAt: Date | null = readClaimNextDue(rows);
+
+      if (
+        kindDueAt &&
+        (!nextDueAt || kindDueAt.getTime() < nextDueAt.getTime())
+      ) {
+        nextDueAt = kindDueAt;
+      }
+    }
+
+    return nextDueAt;
   }
 
   /*

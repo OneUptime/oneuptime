@@ -22,10 +22,11 @@ import ObjectID from "../../../Types/ObjectID";
 import ReminderStopState from "../../../Types/Reminder/ReminderStopState";
 import Permission, {
   PermissionGroup,
-  PermissionHelper,
-  PermissionProps,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 import UserType from "../../../Types/UserType";
 import UserAttribution from "../../../Types/Database/UserAttribution";
 import { getFeedEventTypeLabel } from "../../../UI/Components/Feed/FeedOptions";
@@ -49,8 +50,8 @@ import type { RelationMetadataArgs } from "typeorm/metadata-args/RelationMetadat
 type ModelType = { new (): BaseModel };
 
 const MODEL_TYPES: Array<ModelType> = Models as Array<ModelType>;
-const PERMISSION_PROPS: Array<PermissionProps> =
-  PermissionHelper.getAllPermissionProps();
+const PERMISSION_PROPS: Array<DescribedPermissionProps> =
+  PermissionDescriptions.getAllPermissionProps();
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "0194d4ba-0000-4000-8000-000000000001",
@@ -210,8 +211,8 @@ describe("IncidentAlert table permissions", () => {
   test.each(GRANULAR_PERMISSIONS)(
     "%s is a tenant-assignable Incident permission, not a label permission",
     (permission: Permission) => {
-      const props: PermissionProps | undefined = PERMISSION_PROPS.find(
-        (candidate: PermissionProps) => {
+      const props: DescribedPermissionProps | undefined = PERMISSION_PROPS.find(
+        (candidate: DescribedPermissionProps) => {
           return candidate.permission === permission;
         },
       );
@@ -248,9 +249,11 @@ describe("IncidentAlert table permissions", () => {
     for (const permission of named) {
       expect({
         permission,
-        catalogued: PERMISSION_PROPS.some((candidate: PermissionProps) => {
-          return candidate.permission === permission;
-        }),
+        catalogued: PERMISSION_PROPS.some(
+          (candidate: DescribedPermissionProps) => {
+            return candidate.permission === permission;
+          },
+        ),
       }).toEqual({ permission, catalogued: true });
     }
   });
@@ -389,12 +392,6 @@ describe("IncidentAlert columns", () => {
       modelType: Alert,
       onDelete: "CASCADE",
     },
-    {
-      relation: "createdByUser",
-      idColumn: "createdByUserId",
-      modelType: User,
-      onDelete: "SET NULL",
-    },
   ] as Array<RelationCase>)(
     "$relation points at its model through $idColumn, and is $onDelete on delete",
     ({ relation, idColumn, modelType, onDelete }: RelationCase) => {
@@ -419,6 +416,29 @@ describe("IncidentAlert columns", () => {
       expect(relationArgs?.options.onDelete).toBe(onDelete);
     },
   );
+
+  test("createdByUser points at the user through createdByUserId, and keeps no key: the link keeps naming them when their account goes (#12212)", () => {
+    const metadata: TableColumnMetadata =
+      model().getTableColumnMetadata("createdByUser");
+
+    expect(metadata.type).toBe(TableColumnType.Entity);
+    expect(metadata.modelType).toBe(User);
+    expect(metadata.manyToOneRelationColumn).toBe("createdByUserId");
+
+    const relationArgs: RelationMetadataArgs | undefined =
+      getMetadataArgsStorage().relations.find(
+        (candidate: RelationMetadataArgs) => {
+          return (
+            candidate.target === IncidentAlert &&
+            candidate.propertyName === "createdByUser"
+          );
+        },
+      );
+
+    expect(relationArgs?.relationType).toBe("many-to-one");
+    expect(relationArgs?.options.createForeignKeyConstraints).toBe(false);
+    expect(relationArgs?.options.onDelete).toBeUndefined();
+  });
 
   test("says nothing of who deleted a link: it is deleted outright", () => {
     expect(model().hasColumn("deletedByUser")).toBe(false);

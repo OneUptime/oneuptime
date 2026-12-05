@@ -487,6 +487,50 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
     const [formFields, setFormFields] = useState<Fields<T>>([]);
 
     /*
+     * The records picks named, with their names, by field (#12413). A record
+     * a dropdown's search found is past the first page the form read, and the
+     * summary step and a folded section name a pick from its field's options:
+     * so each is added to them, now and whenever the fields are worked out
+     * again.
+     */
+    const pickedDropdownOptions: React.MutableRefObject<
+      Dictionary<Array<DropdownOption>>
+    > = useRef<Dictionary<Array<DropdownOption>>>({});
+
+    const addPickedDropdownOptions: (
+      fieldName: string,
+      options: Array<DropdownOption>,
+    ) => void = (fieldName: string, options: Array<DropdownOption>): void => {
+      pickedDropdownOptions.current[fieldName] = DropdownUtil.withMoreOptions(
+        pickedDropdownOptions.current[fieldName],
+        options,
+      ) as Array<DropdownOption>;
+
+      setFormFields((fields: Fields<T>): Fields<T> => {
+        let isChanged: boolean = false;
+
+        const withPicks: Fields<T> = fields.map((field: Field<T>): Field<T> => {
+          if (getFieldName(field) !== fieldName) {
+            return field;
+          }
+
+          const dropdownOptions: Array<DropdownOption | DropdownOptionGroup> =
+            DropdownUtil.withMoreOptions(field.dropdownOptions, options);
+
+          if (dropdownOptions === field.dropdownOptions) {
+            return field;
+          }
+
+          isChanged = true;
+
+          return { ...field, dropdownOptions: dropdownOptions };
+        });
+
+        return isChanged ? withPicks : fields;
+      });
+    };
+
+    /*
      * Next on every step but the last; the form's action - its one primary
      * button - on the last step only (Utils/SteppedFormFooter.ts).
      */
@@ -605,6 +649,19 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
           } catch (err) {
             setFormError(API.getFriendlyMessage(err));
           }
+        }
+      }
+
+      // The records picked past the list the form read stay named (#12413).
+      for (const item of fields) {
+        const picked: Array<DropdownOption> | undefined =
+          pickedDropdownOptions.current[getFieldName(item)];
+
+        if (picked && item.dropdownModal) {
+          item.dropdownOptions = DropdownUtil.withMoreOptions(
+            item.dropdownOptions,
+            picked,
+          );
         }
       }
 
@@ -1721,6 +1778,11 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                       });
                     const activeColumns: number =
                       currentStep?.columns || props.showAsColumns || 1;
+                    /*
+                     * Put together from the form's column count, so the
+                     * stylesheet is built with each (Common/UI/esbuild-tailwind.js):
+                     * tailwind-runtime-classes: md:col-span-{1..12} md:grid-cols-{1..12}
+                     */
                     const fullRowSpan: string = `md:col-span-${activeColumns}`;
                     const visibleFields: Fields<T> = formFields.filter(
                       (field: Field<T>): boolean => {
@@ -1822,6 +1884,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                               submitForm={submitForm}
                               disableAutofocus={props.disableAutofocus || false}
                               modelAPI={props.modelAPI}
+                              onDropdownOptionsPicked={addPickedDropdownOptions}
                               setFormValues={(values: FormValues<T>) => {
                                 refCurrentValue.current = values;
                                 setCurrentValue(refCurrentValue.current);

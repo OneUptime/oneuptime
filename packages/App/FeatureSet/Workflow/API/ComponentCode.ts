@@ -1,4 +1,5 @@
 import QueueWorkflow from "../Services/QueueWorkflow";
+import WorkflowScheduleReconciler from "../Services/WorkflowScheduleReconciler";
 import ObjectID from "Common/Types/ObjectID";
 import ComponentCode from "Common/Server/Types/Workflow/ComponentCode";
 import Components from "Common/Server/Types/Workflow/Components/Index";
@@ -39,19 +40,14 @@ export default class ComponentCodeAPI {
       }
     }
 
-    // A schedule the database no longer wants is never re-added on reconnect.
-    Queue.setReconnectGuard(
-      QueueName.Workflow,
-      async (workflowId: string, cronPattern?: string): Promise<boolean> => {
-        return await QueueWorkflow.isScheduleCurrent(
-          new ObjectID(workflowId),
-          cronPattern,
-        );
-      },
-    );
-
-    QueueWorkflow.reconcileAllSchedules().catch((err: Error) => {
-      logger.error(err);
+    /*
+     * When Valkey comes back, the schedules are put back from the Workflow
+     * rows by one process (WorkflowScheduleReconciler), not replayed by every
+     * process that registered one. The reconciler itself is started where
+     * the Workflow queue is worked (Workflow/Index.ts).
+     */
+    Queue.setReconnectHandler(QueueName.Workflow, async (): Promise<void> => {
+      await WorkflowScheduleReconciler.onQueueReconnected();
     });
   }
 

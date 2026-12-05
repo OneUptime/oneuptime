@@ -10,7 +10,8 @@ import path from "path";
 
 /*
  * Every frontend's page says what is wrong when its app cannot start - its
- * entry bundle (dist/Index.js, or a file it imports) does not load - instead
+ * entry bundle (dist/Index.js, or the Index-<HASH>.js a production build
+ * names for its content, or a file it imports) does not load - instead
  * of a blank page and, on a reload with the server down, the browser's own
  * error page (Common/Server/Views/Partials/EntryLoadFailure.ejs, whose
  * behaviour Common/Tests/Server/Views/EntryLoadFailure.test.ts runs).
@@ -108,10 +109,18 @@ const keyTheAppKeeps: (i18n: string, name: string) => string | undefined = (
 
 const ROOT: string = '<div id="root"></div>';
 
-const PARTIAL_MARKER: string = 'var ENTRY_PATH_END = "/dist/Index.js";';
+const PARTIAL_MARKER: string =
+  "var ENTRY_PATH = /\\/dist\\/Index(?:-[A-Z0-9]{8,})?\\.js$/;";
 
-const renderPage: (frontend: Frontend) => string = (
+// The entry the partial listens for, as it says it.
+const ENTRY_PATH: RegExp = /\/dist\/Index(?:-[A-Z0-9]{8,})?\.js$/;
+
+const renderPage: (
   frontend: Frontend,
+  variables?: Record<string, unknown>,
+) => string = (
+  frontend: Frontend,
+  variables: Record<string, unknown> = {},
 ): string => {
   const file: string = path.join(
     FEATURE_SET_DIR,
@@ -120,7 +129,9 @@ const renderPage: (frontend: Frontend) => string = (
     "index.ejs",
   );
 
-  return ejs.render(fs.readFileSync(file, "utf8"), {}, { filename: file });
+  return ejs.render(fs.readFileSync(file, "utf8"), variables, {
+    filename: file,
+  });
 };
 
 const countOf: (text: string, part: string) => number = (
@@ -158,6 +169,23 @@ describe.each(FRONTENDS)("the $name's page", (frontend: Frontend) => {
   test("its entry is the one module script, at the address the partial listens for", () => {
     expect(countOf(page, '<script type="module"')).toBe(1);
     expect(frontend.entry.endsWith("/dist/Index.js")).toBe(true);
+    expect(ENTRY_PATH.test(frontend.entry)).toBe(true);
+  });
+
+  test("the entry a production build named for its content is the one module script too, and the partial listens for it (#12411)", () => {
+    const hashed: string = frontend.entry.replace(
+      /Index\.js$/,
+      "Index-VBWK6RSS.js",
+    );
+    const named: string = renderPage(frontend, { entryScriptSrc: hashed });
+    const hashedScript: string = `<script type="module" src="${hashed}"></script>`;
+
+    expect(countOf(named, '<script type="module"')).toBe(1);
+    expect(countOf(named, hashedScript)).toBe(1);
+    expect(named.indexOf(PARTIAL_MARKER)).toBeLessThan(
+      named.indexOf(hashedScript),
+    );
+    expect(ENTRY_PATH.test(hashed)).toBe(true);
   });
 
   test(`tells it where the reader's language is: ${frontend.why}`, () => {

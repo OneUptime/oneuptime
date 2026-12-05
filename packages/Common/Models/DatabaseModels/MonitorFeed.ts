@@ -14,6 +14,7 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
@@ -69,6 +70,7 @@ export enum MonitorFeedEventType {
 })
 @CrudApiEndpoint(new Route("/monitor-feed"))
 @OwnedThrough("monitorId", Monitor)
+@TimeOrderedIds()
 @Entity({
   name: "MonitorFeed",
 })
@@ -81,6 +83,16 @@ export enum MonitorFeedEventType {
     "Log of the entire monitor state change. This is a log of all the monitor state changes, public notes, more etc.",
 })
 @Index(["monitorId", "postedAt"]) // Monitor detail page: feed sorted by postedAt
+/*
+ * The daily purge by age (OlderRowsPurge) reads every project's items
+ * written before its cutoff - three years on OneUptime Cloud, a server's
+ * monitor status history length (#12211) - with no projectId to lead an
+ * index. Without one, each run read the whole table, twice once fewer
+ * than a batch of items were due. A BRIN index skips those pages only
+ * until purged space is written again (its ranges never narrow), so this
+ * is a B-tree: new items are appended to its last leaf (#12733).
+ */
+@Index(["createdAt"])
 export default class MonitorFeed extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -226,7 +238,6 @@ export default class MonitorFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -278,8 +289,7 @@ export default class MonitorFeed extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -502,8 +512,7 @@ export default class MonitorFeed extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "userId" })

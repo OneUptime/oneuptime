@@ -19,10 +19,8 @@ import DatabaseCommonInteractionPropsUtil, {
 import PermissionScope from "../../../../../Types/Database/AccessControl/PermissionScope";
 import { RecordOwners } from "../../../../../Types/LabelAccess/LabelAccess";
 import ObjectID from "../../../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../../../../Types/Permission";
+import Permission, { UserPermission } from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 import UserType from "../../../../../Types/UserType";
 import { ON_HIGHEST_PLAN } from "../../../TestingUtils/RequestPlan";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
@@ -193,28 +191,84 @@ describe("getOwnersOf: who owns each record asked about", () => {
     expect(userFind).not.toHaveBeenCalled();
   });
 
-  test("the scope's own narrowing reads every owned record, as before: not kept to any", async () => {
+  /*
+   * The ids a check needs in memory (a create's parent, an update's rows,
+   * the columns kept to owners) are read off the owners of the records it
+   * asks about alone (#12191): never every record the caller owns, which
+   * was read up to 10,000 a table and the rest left out.
+   */
+  test("getOwnedIds reads the owners of the records asked about alone", async () => {
     const userFind: ReturnType<typeof jest.spyOn> = jest
       .spyOn(MonitorOwnerUserService, "findBy")
       .mockResolvedValue([{ monitorId: new ObjectID(MONITOR_A) } as never]);
-    jest.spyOn(MonitorOwnerTeamService, "findBy").mockResolvedValue([]);
+    const teamFind: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(MonitorOwnerTeamService, "findBy")
+      .mockResolvedValue([
+        { monitorId: new ObjectID(MONITOR_B), teamId: TEAM_A } as never,
+      ]);
 
     const ids: Array<ObjectID> = await OwnedScopePermission.getOwnedIds(
       Monitor,
       memberWith([]),
       [TEAM_A],
+      // Each once, in any case; what is no id is not asked about.
+      [MONITOR_A, MONITOR_B.toUpperCase(), MONITOR_B, MONITOR_C, "not-an-id"],
     );
 
     expect(
-      ids.map((id: ObjectID): string => {
-        return id.toString();
-      }),
-    ).toEqual([MONITOR_A]);
-    expect(
-      (userFind.mock.calls[0]![0] as { query: Record<string, unknown> }).query[
-        "monitorId"
-      ],
-    ).toBeUndefined();
+      ids
+        .map((id: ObjectID): string => {
+          return id.toString();
+        })
+        .sort(),
+    ).toEqual([MONITOR_A, MONITOR_B].sort());
+
+    for (const find of [userFind, teamFind]) {
+      expect(find).toHaveBeenCalledTimes(1);
+
+      const query: Record<string, unknown> = (
+        find.mock.calls[0]![0] as { query: Record<string, unknown> }
+      ).query;
+
+      expect(String(query["projectId"])).toBe(PROJECT_ID.toString());
+      expect(
+        Object.values(
+          (
+            query["monitorId"] as {
+              objectLiteralParameters: Record<string, Array<unknown>>;
+            }
+          ).objectLiteralParameters,
+        )
+          .flat()
+          .map((id: unknown): string => {
+            return String(id);
+          })
+          .sort(),
+      ).toEqual([MONITOR_A, MONITOR_B, MONITOR_C].sort());
+    }
+  });
+
+  test("getOwnedIds reads no owner row when no record asked about is one", async () => {
+    const userFind: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(MonitorOwnerUserService, "findBy")
+      .mockResolvedValue([]);
+    const teamFind: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(MonitorOwnerTeamService, "findBy")
+      .mockResolvedValue([]);
+
+    for (const resourceIds of [[], ["", "  ", "not-an-id"]]) {
+      expect(
+        await OwnedScopePermission.getOwnedIds(
+          Monitor,
+          memberWith([]),
+          [TEAM_A],
+          resourceIds,
+        ),
+      ).toEqual([]);
+    }
+
+    expect(userFind).not.toHaveBeenCalled();
+    expect(teamFind).not.toHaveBeenCalled();
   });
 });
 

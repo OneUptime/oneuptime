@@ -18,6 +18,10 @@ import AlertFeedService from "./AlertFeedService";
 import AlertOwnerTeamService from "./AlertOwnerTeamService";
 import AlertOwnerUserService from "./AlertOwnerUserService";
 import AlertService from "./AlertService";
+import AlertStatesChange, {
+  AlertMovedTogether,
+  AlertStatesChangeResult,
+} from "../Utils/Alert/AlertStatesChange";
 import AlertStateService from "./AlertStateService";
 import IncidentFeedService from "./IncidentFeedService";
 import IncidentService from "./IncidentService";
@@ -67,10 +71,12 @@ import FeedMarkdown, {
   mdText,
   MarkdownText,
 } from "../../Utils/Markdown/FeedMarkdown";
+import { NotificationRuleUpdateKind } from "../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import FeedApiKeyActorUtil, {
   FeedApiKeyActor,
 } from "../Utils/Feed/FeedApiKeyActor";
 import RuleFeedMarkdown from "../Utils/Rules/RuleFeedMarkdown";
+import StateChangeFeedEmoji from "../Utils/StateChangeFeedEmoji";
 
 /*
  * The project's two linked alert switches: acknowledge linked alerts when the
@@ -377,6 +383,44 @@ interface LinkedAlertStatePlan {
   incidentStateOrderById: Map<string, number>;
 }
 
+// The linked alerts one target state takes, moved together (AlertStatesChange).
+interface LinkedAlertsMove {
+  alertState: AlertState;
+  alertStateId: ObjectID;
+  // Into the project's resolved alert state, not its acknowledged one.
+  isResolving: boolean;
+  rootCause: string;
+  alertIds: Array<ObjectID>;
+}
+
+// How many linked alerts a move took into one state, together or on their own.
+export interface LinkedAlertsMoved {
+  alertState: AlertState;
+  isResolving: boolean;
+  moved: number;
+  // Those moved together: the channels their rules name are told of them (#12717).
+  together: Array<AlertMovedTogether>;
+}
+
+/*
+ * How an incident's state change is posted to Slack, Microsoft Teams and
+ * Mattermost: the entry that counts the linked alerts it moved goes where
+ * the change goes, as the same update (#12682).
+ */
+export interface IncidentStateChangePosting {
+  sendWorkspaceNotification: boolean;
+  updateKinds: Array<NotificationRuleUpdateKind>;
+  /*
+   * Whether the channels the alerts' rules name that do not hear the
+   * incident are told of the alerts it moved (#12717): yes unless false.
+   * Not for an incident its episode moved with others (IncidentStatesChange):
+   * each incident's alerts would be told apart - one message an incident,
+   * the flood again. Those are told once for every incident the episode
+   * moved, from what the cascade returns (#12738).
+   */
+  tellAlertsSharedChannels?: boolean | undefined;
+}
+
 // A link row as the delete hooks carry it from before to after the delete.
 interface CarriedLink {
   id: string;
@@ -431,6 +475,46 @@ function withNumber(label: string, number: string): string {
   return number ? `${label} ${number}` : label;
 }
 
+/*
+ * How many linked alerts an incident's state change moved, as its feed
+ * and its channels read it (#12682), the resolve first:
+ *
+ *   ✅ **1000 linked alerts** moved to **Resolved**, and **2** to
+ *   **Acknowledged**, with **[Incident INC-42](…)**.
+ *
+ * The emoji is the first state's, as a state change's is.
+ */
+export function getLinkedAlertsMovedMarkdown(data: {
+  moved: Array<LinkedAlertsMoved>;
+  incidentLabel: string;
+  incidentLink: string;
+}): string {
+  const first: LinkedAlertsMoved | undefined = data.moved[0];
+
+  if (!first) {
+    return "";
+  }
+
+  const emoji: string = StateChangeFeedEmoji.get({
+    isResolved: first.isResolving,
+    isAcknowledged: true,
+    isCreatedState: false,
+  });
+
+  const others: Array<MarkdownText> = data.moved
+    .slice(1)
+    .map((entry: LinkedAlertsMoved): MarkdownText => {
+      return mdText`, and **${entry.moved}** to **${entry.alertState.name || ""}**`;
+    });
+
+  return mdText`${emoji} **${first.moved} ${
+    first.moved === 1 ? "linked alert" : "linked alerts"
+  }** moved to **${first.alertState.name || ""}**${FeedMarkdown.join(
+    others,
+    "",
+  )}${others.length > 0 ? "," : ""} with **[${data.incidentLabel}](${data.incidentLink})**.`.toString();
+}
+
 const NOT_VISIBLE_ALERTS_MESSAGE: string =
   "One or more of the selected alerts do not exist in this project, or you do not have access to them.";
 
@@ -443,6 +527,9 @@ export const PRIVATE_ALERTS_TO_LINK_MESSAGE: string =
   "Some of the alerts are private, and none of the teams of yours that own them may link them to an incident.";
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {
@@ -2030,19 +2117,34 @@ export class Service extends ProjectReferencesService<Model> {
    * IncidentStateTimelineService.onCreateSuccess for the incident's CURRENT
    * state only. Never throws; every failure is logged, and one alert failing
    * does not stop the others.
+   *
+   * Once they have moved, the incident's feed gets one entry that says how
+   * many moved, and to which state (#12682): posted where the incident's
+   * state change is posted, as the same update (stateChangePosting), so a
+   * channel that hears of the incident hears of its alerts once, not once
+   * an alert. Each alert's own channels are told of its own move
+   * (AlertStatesChange), and a channel the alerts' rules name that does not
+   * hear the incident is told of them in one message (#12717). Without
+   * stateChangePosting the entry is only filed, and no channel is left out.
+   *
+   * What moved, into each state, is what it returns: for the incidents an
+   * episode moved together, whose alerts are told once for them all, not
+   * here (stateChangePosting.tellAlertsSharedChannels, #12738). None when
+   * nothing moved, or nothing could be read.
    */
   @CaptureSpan()
   public async cascadeIncidentStateToLinkedAlerts(data: {
     projectId: ObjectID;
     incidentId: ObjectID;
     incidentStateId: ObjectID;
-  }): Promise<void> {
+    stateChangePosting?: IncidentStateChangePosting | undefined;
+  }): Promise<Array<LinkedAlertsMoved>> {
     try {
       const switches: LinkedAlertSwitches | null =
         await this.getLinkedAlertSwitches(data.projectId);
 
       if (!switches) {
-        return;
+        return [];
       }
 
       const plan: LinkedAlertStatePlan | null =
@@ -2053,10 +2155,22 @@ export class Service extends ProjectReferencesService<Model> {
         });
 
       if (!plan) {
-        return;
+        return [];
       }
 
-      const links: Array<Model> = await this.findBy({
+      const linkedAlertPlan: LinkedAlertStatePlan = plan;
+
+      // The incident's number, read with its first linked alerts.
+      let incidentNumber: string | null = null;
+
+      // How many moved into each state, every page of them.
+      const movedByState: Map<string, LinkedAlertsMoved> = new Map<
+        string,
+        LinkedAlertsMoved
+      >();
+
+      // Its links a page at a time, every one of them (#12329).
+      await this.forEachBatchByKeyset({
         query: {
           incidentId: data.incidentId,
           projectId: data.projectId,
@@ -2064,50 +2178,96 @@ export class Service extends ProjectReferencesService<Model> {
         select: {
           alertId: true,
         },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
         props: {
           isRoot: true,
         },
-      });
+        onBatch: async (links: Array<Model>): Promise<boolean> => {
+          const alertIds: Array<ObjectID> = [];
 
-      const alertIds: Array<ObjectID> = [];
+          for (const link of links) {
+            if (link.alertId) {
+              alertIds.push(link.alertId);
+            }
+          }
 
-      for (const link of links) {
-        if (link.alertId) {
-          alertIds.push(link.alertId);
-        }
-      }
+          if (alertIds.length === 0) {
+            return true;
+          }
 
-      if (alertIds.length === 0) {
-        return;
-      }
+          if (incidentNumber === null) {
+            const incident: Incident | null = await IncidentService.findOneById(
+              {
+                id: data.incidentId,
+                select: {
+                  incidentNumber: true,
+                  incidentNumberWithPrefix: true,
+                },
+                props: {
+                  isRoot: true,
+                },
+              },
+            );
 
-      const incident: Incident | null = await IncidentService.findOneById({
-        id: data.incidentId,
-        select: {
-          incidentNumber: true,
-          incidentNumberWithPrefix: true,
+            if (!incident) {
+              return false;
+            }
+
+            incidentNumber = formatNumber(
+              incident.incidentNumberWithPrefix,
+              incident.incidentNumber,
+            );
+          }
+
+          const numberOfIncident: string = incidentNumber;
+
+          const movedOfPage: Array<LinkedAlertsMoved> =
+            await this.applyLinkedAlertStatePlan({
+              plan: linkedAlertPlan,
+              projectId: data.projectId,
+              incidentId: data.incidentId,
+              incidentNumber: numberOfIncident,
+              alertIds: alertIds,
+            });
+
+          for (const moved of movedOfPage) {
+            const key: string = normalizeId(moved.alertState._id || "");
+            const before: LinkedAlertsMoved | undefined = movedByState.get(key);
+
+            if (before) {
+              before.moved += moved.moved;
+              before.together.push(...moved.together);
+            } else {
+              movedByState.set(key, {
+                ...moved,
+                together: [...moved.together],
+              });
+            }
+          }
+
+          return true;
         },
-        props: {
-          isRoot: true,
-        },
       });
 
-      if (!incident) {
-        return;
+      if (incidentNumber !== null) {
+        await this.createLinkedAlertsMovedFeedItem({
+          projectId: data.projectId,
+          incidentId: data.incidentId,
+          incidentNumber: incidentNumber,
+          moved: Array.from(movedByState.values()),
+          stateChangePosting: data.stateChangePosting,
+        });
+
+        // Never throws.
+        await this.tellLinkedAlertsSharedChannels({
+          projectId: data.projectId,
+          incidentId: data.incidentId,
+          incidentNumber: incidentNumber,
+          moved: Array.from(movedByState.values()),
+          stateChangePosting: data.stateChangePosting,
+        });
       }
 
-      await this.applyLinkedAlertStatePlan({
-        plan: plan,
-        projectId: data.projectId,
-        incidentId: data.incidentId,
-        incidentNumber: formatNumber(
-          incident.incidentNumberWithPrefix,
-          incident.incidentNumber,
-        ),
-        alertIds: alertIds,
-      });
+      return Array.from(movedByState.values());
     } catch (error) {
       logger.error(
         `IncidentAlertService could not carry an incident state change over to its linked alerts: ${error}`,
@@ -2116,6 +2276,8 @@ export class Service extends ProjectReferencesService<Model> {
           incidentId: data.incidentId.toString(),
         } as LogAttributes,
       );
+
+      return [];
     }
   }
 
@@ -2341,6 +2503,7 @@ export class Service extends ProjectReferencesService<Model> {
     };
   }
 
+  // How many of the alerts each target state took.
   @CaptureSpan()
   private async applyLinkedAlertStatePlan(data: {
     plan: LinkedAlertStatePlan;
@@ -2348,7 +2511,7 @@ export class Service extends ProjectReferencesService<Model> {
     incidentId: ObjectID;
     incidentNumber: string;
     alertIds: Array<ObjectID>;
-  }): Promise<void> {
+  }): Promise<Array<LinkedAlertsMoved>> {
     const { plan, projectId, incidentId } = data;
 
     const alerts: Array<Alert> = await AlertService.findBy({
@@ -2377,6 +2540,12 @@ export class Service extends ProjectReferencesService<Model> {
       : new Set();
 
     const incidentLabel: string = withNumber("Incident", data.incidentNumber);
+
+    // The alerts each target state takes, with the cause each is given.
+    const moves: Map<string, LinkedAlertsMove> = new Map<
+      string,
+      LinkedAlertsMove
+    >();
 
     for (const alert of alerts) {
       const alertId: string = alert._id?.toString() || "";
@@ -2408,36 +2577,240 @@ export class Service extends ProjectReferencesService<Model> {
         continue;
       }
 
-      const isResolving: boolean = target === plan.resolvedAlertState;
+      const targetKey: string = normalizeId(target._id);
+      let move: LinkedAlertsMove | undefined = moves.get(targetKey);
 
-      const rootCause: string = isResolving
-        ? mdText`Resolved because linked ${incidentLabel} was resolved.`.toString()
-        : mdText`Acknowledged because linked ${incidentLabel} was ${
-            plan.incidentReachedResolved ? "resolved" : "acknowledged"
-          }.`.toString();
+      if (!move) {
+        const isResolving: boolean = target === plan.resolvedAlertState;
 
-      try {
-        await AlertService.changeAlertState({
-          projectId: projectId,
-          alertId: new ObjectID(alertId),
+        const rootCause: string = isResolving
+          ? mdText`Resolved because linked ${incidentLabel} was resolved.`.toString()
+          : mdText`Acknowledged because linked ${incidentLabel} was ${
+              plan.incidentReachedResolved ? "resolved" : "acknowledged"
+            }.`.toString();
+
+        move = {
+          alertState: target,
           alertStateId: new ObjectID(target._id.toString()),
-          notifyOwners: false,
+          isResolving: isResolving,
           rootCause: rootCause,
-          stateChangeLog: undefined,
-          props: {
-            isRoot: true,
-          },
+          alertIds: [],
+        };
+        moves.set(targetKey, move);
+      }
+
+      move.alertIds.push(new ObjectID(alertId));
+    }
+
+    /*
+     * Moved together, as OneUptime - credited to nobody, telling no owner -
+     * each with a row of its timeline and an entry in its feed, and its move
+     * posted to its own channels only (AlertStatesChange, #12329, #12682).
+     * A set that cannot be moved is logged, and the other goes on.
+     */
+    const moved: Array<LinkedAlertsMoved> = [];
+
+    for (const move of moves.values()) {
+      try {
+        const result: AlertStatesChangeResult = await AlertStatesChange.change({
+          projectId: projectId,
+          alertStateId: move.alertStateId,
+          alertIds: move.alertIds,
+          rootCause: move.rootCause,
+        });
+
+        moved.push({
+          alertState: move.alertState,
+          isResolving: move.isResolving,
+          moved: result.movedAlertIds.length + result.movedAloneAlertIds.length,
+          together: result.movedAlerts,
         });
       } catch (error) {
         logger.error(
-          `IncidentAlertService could not change the state of linked alert ${alertId}: ${error}`,
+          `IncidentAlertService could not change the state of ${move.alertIds.length} linked alerts: ${error}`,
           {
             projectId: projectId.toString(),
             incidentId: incidentId.toString(),
-            alertId: alertId,
           } as LogAttributes,
         );
       }
+    }
+
+    return moved;
+  }
+
+  /*
+   * The channels the linked alerts' rules name that do not hear the
+   * incident's entry counting them - #alerts, with no incident rule - told
+   * once of the alerts each state took (AlertStatesChange.tellSharedChannels,
+   * #12717), once every link has moved. Those moved on their own told them
+   * themselves. Not for an incident its episode moved with others
+   * (stateChangePosting.tellAlertsSharedChannels). Never throws.
+   */
+  private async tellLinkedAlertsSharedChannels(data: {
+    projectId: ObjectID;
+    incidentId: ObjectID;
+    incidentNumber: string;
+    moved: Array<LinkedAlertsMoved>;
+    stateChangePosting: IncidentStateChangePosting | undefined;
+  }): Promise<void> {
+    if (data.stateChangePosting?.tellAlertsSharedChannels === false) {
+      return;
+    }
+
+    const toTell: Array<LinkedAlertsMoved> = data.moved.filter(
+      (entry: LinkedAlertsMoved): boolean => {
+        return entry.together.length > 0 && Boolean(entry.alertState._id);
+      },
+    );
+
+    if (toTell.length === 0) {
+      return;
+    }
+
+    try {
+      const incidentLink: string = (
+        await IncidentService.getIncidentLinkInDashboard(
+          data.projectId,
+          data.incidentId,
+        )
+      ).toString();
+
+      for (const entry of toTell) {
+        await AlertStatesChange.tellSharedChannels({
+          projectId: data.projectId,
+          alertStateId: new ObjectID(entry.alertState._id!.toString()),
+          alerts: entry.together,
+          movedWith: {
+            notificationFor: { incidentId: data.incidentId },
+            displayName: withNumber("Incident", data.incidentNumber),
+            link: incidentLink,
+            // Where its entry counting them goes, as its change is posted.
+            postedAs: data.stateChangePosting?.sendWorkspaceNotification
+              ? { updateKinds: data.stateChangePosting.updateKinds }
+              : null,
+          },
+        });
+      }
+    } catch (error) {
+      logger.error(
+        `IncidentAlertService could not tell the channels that hear of the linked alerts an incident state change moved: ${error}`,
+        {
+          projectId: data.projectId.toString(),
+          incidentId: data.incidentId.toString(),
+        } as LogAttributes,
+      );
+    }
+  }
+
+  /*
+   * The incident's entry that counts the linked alerts its state change
+   * moved (#12682): "✅ 1000 linked alerts moved to Resolved with Incident
+   * INC-42", and the state each other set moved into - an alert another
+   * open incident holds is acknowledged, not resolved. Posted where the
+   * incident's state change is (stateChangePosting); only filed without it.
+   * Nothing when no alert moved. Never throws.
+   */
+  private async createLinkedAlertsMovedFeedItem(data: {
+    projectId: ObjectID;
+    incidentId: ObjectID;
+    incidentNumber: string;
+    moved: Array<LinkedAlertsMoved>;
+    stateChangePosting: IncidentStateChangePosting | undefined;
+  }): Promise<void> {
+    // The resolve first: it is what the incident's change did to most of them.
+    const counted: Array<LinkedAlertsMoved> = data.moved
+      .filter((entry: LinkedAlertsMoved): boolean => {
+        return entry.moved > 0;
+      })
+      .sort((a: LinkedAlertsMoved, b: LinkedAlertsMoved): number => {
+        return Number(b.isResolving) - Number(a.isResolving);
+      });
+
+    if (counted.length === 0) {
+      return;
+    }
+
+    try {
+      /*
+       * The states' names and colours, which the project's list of states
+       * does not keep (AlertStateService.getAllAlertStates): one read.
+       */
+      const states: Array<AlertState> = await AlertStateService.findBy({
+        query: {
+          _id: QueryHelper.any(
+            counted.map((entry: LinkedAlertsMoved): string => {
+              return normalizeId(entry.alertState._id || "");
+            }),
+          ),
+          projectId: data.projectId,
+        },
+        select: {
+          _id: true,
+          name: true,
+          color: true,
+        },
+        limit: counted.length,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      const moved: Array<LinkedAlertsMoved> = counted.map(
+        (entry: LinkedAlertsMoved): LinkedAlertsMoved => {
+          const state: AlertState | undefined = states.find(
+            (read: AlertState): boolean => {
+              return (
+                normalizeId(read._id || "") ===
+                normalizeId(entry.alertState._id || "")
+              );
+            },
+          );
+
+          return state ? { ...entry, alertState: state } : entry;
+        },
+      );
+
+      const incidentLink: string = (
+        await IncidentService.getIncidentLinkInDashboard(
+          data.projectId,
+          data.incidentId,
+        )
+      ).toString();
+
+      await IncidentFeedService.createIncidentFeedItem({
+        incidentId: data.incidentId,
+        projectId: data.projectId,
+        incidentFeedEventType: IncidentFeedEventType.IncidentStateChanged,
+        /*
+         * OneUptime's own entry, as the moves it counts are: credited to
+         * nobody - no person, and no API key, whoever changed the incident.
+         */
+        apiKeyActor: undefined,
+        displayColor: moved[0]!.alertState.color,
+        feedInfoInMarkdown: getLinkedAlertsMovedMarkdown({
+          moved: moved,
+          incidentLabel: withNumber("Incident", data.incidentNumber),
+          incidentLink: incidentLink,
+        }),
+        workspaceNotification: {
+          sendWorkspaceNotification: Boolean(
+            data.stateChangePosting?.sendWorkspaceNotification,
+          ),
+          ...(data.stateChangePosting
+            ? { updateKinds: data.stateChangePosting.updateKinds }
+            : {}),
+        },
+      });
+    } catch (error) {
+      logger.error(
+        `IncidentAlertService could not file the entry that counts the linked alerts an incident state change moved: ${error}`,
+        {
+          projectId: data.projectId.toString(),
+          incidentId: data.incidentId.toString(),
+        } as LogAttributes,
+      );
     }
   }
 

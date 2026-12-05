@@ -91,7 +91,7 @@ Houd de geselecteerde **Sondes** of kies andere. Een monitor zonder sondes wordt
 
 ### Kiezen hoe vaak er gecontroleerd wordt
 
-Kies een **Bewakingsinterval**, van **Elke minuut** tot **Elke week**. Monitoren van het type Synthetische monitor, Aangepaste JavaScript-code en SSL-certificaat krijgen intervallen van 5 minuten of langer aangeboden.
+Kies een **Bewakingsinterval**, van **Elke minuut** tot **Elke week**. Monitoren van het type Synthetische monitor, Aangepaste JavaScript-code en SSL-certificaat krijgen intervallen van 5 minuten of langer aangeboden. Een sonde geeft elke controle 90% van het interval: een mislukte poging wordt alleen herhaald als er nog tijd is voor een even lange, en een poging van een controle van het type Website, API, Ping, IP, Poort of SSL-certificaat krijgt alleen de resterende tijd als haar time-out langer is. Een sonde controleert een monitor nooit twee keer tegelijk: loopt een controle langer dan het interval, dan begint de volgende zodra ze klaar is.
 
 ### De monitor maken
 

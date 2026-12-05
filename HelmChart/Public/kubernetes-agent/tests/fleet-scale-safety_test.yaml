@@ -13,6 +13,10 @@ set:
 tests:
   - it: scopes DaemonSet k8s_attributes to NODE_NAME, sets 1s memory_limiter, caps batch size, and compresses exports
     template: templates/configmap-daemonset.yaml
+    # Both off by default (#12452): on, for the guardrails they carry.
+    set:
+      cadvisor.enabled: true
+      hostMetrics.enabled: true
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
@@ -29,9 +33,10 @@ tests:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
           pattern: "source_labels: \\[container\\]\\n\\s+regex: \"\\^\\$\"\\n\\s+action: drop\\n"
+      # The pods' interfaces stay out (host-metrics-exclusions_test.yaml has the whole list).
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "network:\\n\\s+exclude:\\n\\s+interfaces:\\n\\s+- \"\\^veth\\.\\*\""
+          pattern: "network:\\n\\s+exclude:\\n\\s+interfaces:\\n\\s+- \"\\^\\(lo\\[0-9\\]\\*\\|cbr0\\|\\[0-9a-f\\]\\{15\\}\\)\\$\"\\n\\s+- \"\\^\\(veth\\|"
 
   - it: configures livenessProbe and readinessProbe on port 13133 on the DaemonSet collector
     template: templates/daemonset.yaml

@@ -575,12 +575,15 @@ const MIN_SWEEP_CONCURRENCY: number = 32;
  * The ICMP ceiling is lower than the SNMP one, and the asymmetry is about
  * what a worker actually holds.
  *
- * An ICMP probe FORKS the OS `ping` binary (isHostAliveByPing), so N workers
- * means N live child processes —
+ * On a probe without fping, an ICMP probe FORKS the OS `ping` binary
+ * (isHostAliveByPing), so N workers means N live child processes —
  * each with its own PID, file descriptors and ~1MB of RSS. An SNMP probe is a
  * UDP socket inside this process, which costs a file descriptor and a buffer.
  * A probe container is small, and 256 concurrent `ping` processes on one is a
  * different proposition from 256 sockets.
+ *
+ * With fping (ICMP_BATCH_SIZE), the pass runs one process, and this ceiling
+ * sets how fast it sends instead (getIcmpBatchIntervalInMs).
  */
 const MAX_ICMP_SWEEP_CONCURRENCY: number = 128;
 const MAX_SNMP_SWEEP_CONCURRENCY: number = 256;
@@ -631,6 +634,33 @@ const SEGMENT_WAVES: number = 8;
  * before anything is SNMP-probed.
  */
 const MIN_SEGMENT_SIZE: number = 512;
+
+/*
+ * How many addresses one fping process pings (OneUptime issue #12314).
+ *
+ * The ICMP pass used to fork the OS `ping` once per address: 32,768 times
+ * for the largest sweep, 128 at once, each a fork, an exec and ping's own
+ * start-up. Measured on the probe's image, 4,096 silent addresses cost 16
+ * CPU-seconds that way, so about two CPU-minutes for the largest sweep, and
+ * under one second from fping, which pings a list from one process
+ * (DiscoveryPing.probeMany).
+ *
+ * A batch is the segment whose turn it is and the whole segments after it
+ * that fit in this many addresses; each of them takes its answers when its
+ * own turn comes, so every segment still finishes its ICMP pass before its
+ * SNMP pass, and reports progress at its end as it always has. The largest
+ * sweep's 2,048-address segments go two to a batch: 8 fping processes in
+ * all. Within a batch, no address is counted as pinged until fping is done
+ * with all of them.
+ */
+const ICMP_BATCH_SIZE: number = 4096;
+
+/*
+ * fping's own gap between two echoes, which a small sweep keeps
+ * (getIcmpBatchIntervalInMs).
+ */
+const FPING_DEFAULT_INTERVAL_IN_MS: number = 10;
+
 /*
  * How much of an SNMP error message is kept for the scan's status summary.
  * See describeSnmpError — the summary lands in a varchar(500) column, so the
@@ -739,6 +769,26 @@ export default class SubnetScanner {
     let pingFailureReason: string = "";
     const pingAliveHosts: Set<string> = new Set<string>();
 
+    /*
+     * The batch pinger (fping, ICMP_BATCH_SIZE). It is only a faster way to
+     * ask the same question: when it cannot answer — the probe has no fping,
+     * or fping failed — this segment and every later one ping each address
+     * with isHostAliveByPing, exactly as before fping, and that per-address
+     * ping stays the one that decides whether ICMP works on this probe at
+     * all (isPingSweepAvailable).
+     *
+     * `hosts` up to batchPingedHostCount have been pinged; batchAnsweredHosts
+     * are the ones of the last batch that replied, for the segments of that
+     * batch still to take their answers.
+     */
+    let isBatchPingAvailable: boolean = true;
+    let batchPingedHostCount: number = 0;
+    let batchAnsweredHosts: Set<string> = new Set<string>();
+    const icmpBatchHostCount: number =
+      segmentSize * Math.max(1, Math.floor(ICMP_BATCH_SIZE / segmentSize));
+    const icmpBatchIntervalInMs: number =
+      SubnetScanner.getIcmpBatchIntervalInMs(icmpConcurrency);
+
     const discoveredHosts: Array<DiscoveredHost> = [];
     const probedHosts: Set<string> = new Set<string>();
     const snmpErrorCounts: Map<string, number> = new Map<string, number>();
@@ -775,6 +825,23 @@ export default class SubnetScanner {
       sweptHostCount = sweptHosts.size;
     };
 
+    // One address's ICMP answer, however it was pinged.
+    const recordPingAnswer: (host: string, alive: boolean) => void = (
+      host: string,
+      alive: boolean,
+    ): void => {
+      if (alive) {
+        pingAliveHosts.add(host);
+        if (!isSnmpEnabled) {
+          discoveredHosts.push({ ipAddress: host, snmpReachable: false });
+          markSwept(host);
+        }
+      } else {
+        markSwept(host);
+      }
+      phaseCompletedHostCount++;
+    };
+
     const pingHost: (host: string) => Promise<void> = async (
       host: string,
     ): Promise<void> => {
@@ -789,16 +856,7 @@ export default class SubnetScanner {
           config.signal,
         );
         config.signal?.throwIfAborted();
-        if (alive) {
-          pingAliveHosts.add(host);
-          if (!isSnmpEnabled) {
-            discoveredHosts.push({ ipAddress: host, snmpReachable: false });
-            markSwept(host);
-          }
-        } else {
-          markSwept(host);
-        }
-        phaseCompletedHostCount++;
+        recordPingAnswer(host, alive);
       } catch (pingErr) {
         config.signal?.throwIfAborted();
         if (!isPingSweepAvailable) {
@@ -822,6 +880,66 @@ export default class SubnetScanner {
               : "This scan checks ICMP only, so it has nothing to fall back to and will be reported as failed."),
         );
       }
+    };
+
+    /*
+     * Pings the segment that starts at `segmentStart` with fping. Its turn
+     * starts a batch unless the last batch covered it already. Answers
+     * false, having recorded nothing, when fping cannot answer: the caller
+     * then pings each address, and so does every later segment. A batch's
+     * answers are taken whole or not at all, so a batch that fails partway
+     * through leaves no address counted twice.
+     */
+    const pingSegmentInBatch: (
+      segmentStart: number,
+      segment: Array<string>,
+    ) => Promise<boolean> = async (
+      segmentStart: number,
+      segment: Array<string>,
+    ): Promise<boolean> => {
+      if (segmentStart >= batchPingedHostCount) {
+        const batchEnd: number = Math.min(
+          hosts.length,
+          segmentStart + icmpBatchHostCount,
+        );
+        let answered: Set<string> | null;
+
+        try {
+          answered = await SubnetScanner.pingHostsInBatch({
+            hosts: hosts.slice(segmentStart, batchEnd),
+            intervalInMs: icmpBatchIntervalInMs,
+            signal: config.signal,
+          });
+
+          if (!answered) {
+            logger.debug(
+              "Discovery: this probe has no fping, so the ICMP pass pings each address with ping.",
+            );
+          }
+        } catch (batchErr) {
+          config.signal?.throwIfAborted();
+          logger.warn(
+            `Discovery: fping could not ping this scan's addresses (${batchErr}). Pinging each address with ping instead.`,
+          );
+          answered = null;
+        }
+
+        config.signal?.throwIfAborted();
+
+        if (!answered) {
+          isBatchPingAvailable = false;
+          return false;
+        }
+
+        batchAnsweredHosts = answered;
+        batchPingedHostCount = batchEnd;
+      }
+
+      for (const host of segment) {
+        recordPingAnswer(host, batchAnsweredHosts.has(host));
+      }
+
+      return true;
     };
 
     const probeHost: (host: string) => Promise<void> = async (
@@ -1028,12 +1146,18 @@ export default class SubnetScanner {
         phaseCompletedHostCount = 0;
         phaseTotalHostCount = segment.length;
         if (isPingSweepAvailable) {
-          await SubnetScanner.runConcurrently(
-            segment,
-            icmpConcurrency,
-            pingHost,
-            config.signal,
-          );
+          const isPingedInBatch: boolean =
+            isBatchPingAvailable &&
+            (await pingSegmentInBatch(segmentStart, segment));
+
+          if (!isPingedInBatch) {
+            await SubnetScanner.runConcurrently(
+              segment,
+              icmpConcurrency,
+              pingHost,
+              config.signal,
+            );
+          }
         }
 
         if (isSnmpEnabled) {
@@ -1253,6 +1377,32 @@ export default class SubnetScanner {
    */
   public static getSegmentSize(concurrency: number): number {
     return Math.max(MIN_SEGMENT_SIZE, concurrency * SEGMENT_WAVES);
+  }
+
+  /*
+   * How far apart, in milliseconds, fping sends its echoes for an ICMP pass
+   * sized for `icmpConcurrency` workers.
+   *
+   * Pinging each address, a worker sent a silent address ping's two echoes
+   * in two seconds: one echo a second. fping gives each silent address the
+   * same two echoes and sends at the workers' rate: 8 ms apart for the 128
+   * workers of a large sweep. So the pass takes about as long as it did,
+   * and puts no more on the wire, nor more unanswered ARP lookups into a
+   * local range's neighbour table at once. A smaller sweep keeps fping's own
+   * 10 ms: about six seconds for a silent /24, where its 32 workers took
+   * sixteen.
+   */
+  public static getIcmpBatchIntervalInMs(icmpConcurrency: number): number {
+    const oneSecondInMs: number = 1000;
+    const workers: number = Math.max(1, Math.floor(icmpConcurrency));
+
+    return Math.max(
+      1,
+      Math.min(
+        FPING_DEFAULT_INTERVAL_IN_MS,
+        Math.ceil(oneSecondInMs / workers),
+      ),
+    );
   }
 
   /*
@@ -1595,6 +1745,20 @@ export default class SubnetScanner {
     signal?: AbortSignal,
   ): Promise<boolean> {
     return await DiscoveryPing.probe(host, signal);
+  }
+
+  /*
+   * Pings `hosts` from one fping process and answers which of them replied,
+   * or null when this probe has no fping (DiscoveryPing.probeMany). Public
+   * and static for the reason isHostAliveByPing is: it is the ICMP pass's
+   * network, and a test stands in for it.
+   */
+  public static async pingHostsInBatch(data: {
+    hosts: Array<string>;
+    intervalInMs: number;
+    signal?: AbortSignal | undefined;
+  }): Promise<Set<string> | null> {
+    return await DiscoveryPing.probeMany(data);
   }
 
   /*

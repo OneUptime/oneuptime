@@ -185,7 +185,7 @@ Det finner kjeden slik en ekte hendelse eller et ekte varsel gjør: med prosjekt
 | **Vaktpolicy** | Hver policy disse reglene kjører: hvem den første eskaleringsregelen når akkurat nå og hvordan, og hvem den ikke når, og hvorfor. |
 | **Statussider** | Statussidene som viser den, hver med monitorgruppen siden viser monitoren gjennom. |
 | **Chatkanaler** | Samsvarende varslingsregler for Slack, Microsoft Teams og Mattermost som sender meldinger ved statusendringer, hendelser eller varsler. |
-| **Grupperingsregel** | Varsel- eller hendelsesgrupperingsregelen som samsvarer, og eventuelle episodevaktpolicyer den ruter til. |
+| **Grupperingsregel** | Varsel- eller hendelsesgrupperingsregelen som grupperer den i en episode, og hvem episoden tilkaller: episodevaktreglene som samsvarer med den, episodeetikettreglene der etikettene får dem til å samsvare, og hver policy den tilkaller gjennom, med hvem policyen når akkurat nå. En regel som først åpner episoden når flere samsvarende hendelser eller varsler pågår, sier hvor mange. |
 | **Hendelsesregel** | For et varsel: hendelsesregelen for varsler som oppretter en hendelse fra det, straks eller når varselet har vært åpent en stund, og den hendelsen, beskrevet som enhver hendelse. |
 | **Arbeidsflyter** | Aktiverte arbeidsflyter som utløses når denne monitoren oppdaterer status eller åpner en offentlig hendelse eller et varsel. |
 | **Avhengigheter** | Overordnede monitorer denne monitoren avhenger av, med merknad når en for øyeblikket undertrykker varsler. |
@@ -207,7 +207,7 @@ Det finner kjeden slik en ekte hendelse eller et ekte varsel gjør: med prosjekt
 | Prosjektet har ingen saldo igjen til SMS og anrop (OneUptime Cloud). | **Åpne fakturering** |
 | Serveren kan ikke sende e-post eller SMS eller ringe ennå. | **Åpne Admin-dashbordet**, for serverens administratorer |
 
-Et varsel som en hendelsesregel for varsler gjør om til en hendelse som tilkaller noen, er ikke et brudd: Da kontrolleres hendelsens egne policyer i stedet.
+Et varsel som en hendelsesregel for varsler gjør om til en hendelse som tilkaller noen, er ikke et brudd: Da kontrolleres hendelsens egne policyer i stedet. Det er heller ikke en hendelse eller et varsel der bare episoden som grupperingsregelen åpner, tilkaller noen: Da kontrolleres episodens policyer i stedet.
 
 Eiere som ikke får e-post, står etter bruddene, hver med årsaken og stedet der de er oppgitt: noen som ikke er medlem av prosjektet, et team der ingen er medlem (**Åpne team**), eller et team fra et annet prosjekt, oppgitt i kriteriene (**Åpne kriterier**), på nettverksenheten monitoren overvåker (**Åpne nettverksenhet**) eller av en eierregel (**Åpne eierregler**). E-posten sendes likevel, til eierne den når eller til Prosjekteierne, så de er ikke brudd. Oppsettets helse viser dem også, som noe som er verdt å rette.
 

@@ -34,6 +34,10 @@ import { TimeRangeZoomScope } from "Common/UI/Components/Charts/TimeRangeZoom/Ti
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { chartWordsInReadersLanguage } from "../../../Components/Metrics/Utils/ChartWordsInReadersLanguage";
+import {
+  PROXMOX_ID_SERIES_KEYS,
+  getSeriesNamedBy,
+} from "../../../Utils/MetricSeriesKeys";
 
 /*
  * Curated MetricView presets sharing one time-range state — explicitly
@@ -84,10 +88,15 @@ function buildQuery(
         aggegationType: spec.aggregation,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      /*
+       * A line each node, guest or job, named by its `id`, and MetricView's
+       * top 10 of them by default - "broken down per node" as each chart
+       * says (#12723). Grouped by each series' whole map with no getSeries,
+       * the chart drew every one as one zig-zag line.
+       */
+      groupByAttributeKeys: PROXMOX_ID_SERIES_KEYS,
     },
+    getSeries: getSeriesNamedBy(PROXMOX_ID_SERIES_KEYS, spec.legend),
     yAxisValueFormatter: spec.yAxisFormatter,
     transformValue: spec.transformValue,
   };

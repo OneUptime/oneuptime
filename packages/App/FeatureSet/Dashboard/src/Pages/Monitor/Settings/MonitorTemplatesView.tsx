@@ -68,6 +68,7 @@ import React, {
   useState,
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import {
   ComposedValue,
   composedValue,
@@ -368,26 +369,20 @@ const MonitorTemplatesView: FunctionComponent<
 
   /*
    * A change running while its dialog is closed: the line about it is read
-   * again every few seconds, so its count moves, and it goes - the page
+   * again every ten seconds, so its count moves, and it goes - the page
    * reading its monitors again - once the change is done. The dialog, when
-   * open, follows the change itself.
+   * open, follows the change itself. Paused while the tab is hidden, once on
+   * coming back, and never on top of a read still running (#12692).
    */
   const activeChangeId: string | null = activeChange?.id || null;
   const isTemplateChangeDialogOpen: boolean = Boolean(templateChangeDialog);
 
-  useEffect(() => {
-    if (!activeChangeId || isTemplateChangeDialogOpen) {
-      return;
-    }
-
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      void fetchActiveChange();
-    }, ACTIVE_CHANGE_REFRESH_MS);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [activeChangeId, isTemplateChangeDialogOpen]);
+  useVisibilityAwareInterval(
+    fetchActiveChange,
+    activeChangeId && !isTemplateChangeDialogOpen
+      ? ACTIVE_CHANGE_REFRESH_MS
+      : null,
+  );
 
   useEffect(() => {
     fetchLinkedMonitorCount();

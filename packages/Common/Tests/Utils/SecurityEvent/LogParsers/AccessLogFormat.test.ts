@@ -215,9 +215,65 @@ describe("what is refused, and why", () => {
     });
   });
 
+  /*
+   * #11387: someone running HAProxy who finds a Log Format to give pastes
+   * theirs. HAProxy's own lines are read with none, so they are told so,
+   * not that it names no nginx field.
+   */
+  const HAPROXY_FORMATS: Array<[string, string]> = [
+    [
+      "option httplog's format, as haproxy.cfg writes it",
+      'log-format "%ci:%cp [%tr] %ft %b/%s %TR/%Tw/%Tc/%Tr/%Ta %ST %B %CC %CS %tsc %ac/%fc/%bc/%sc/%rc %sq/%bq %hr %hs %{+Q}r"',
+    ],
+    [
+      "the format alone, unquoted",
+      "%ci:%cp [%tr] %ft %b/%s %TR/%Tw/%Tc/%Tr/%Ta %ST %B %CC %CS %tsc %ac/%fc/%bc/%sc/%rc %sq/%bq %hr %hs %{+Q}r",
+    ],
+    ["the option alone", "option httplog"],
+    ["the option for HTTPS", "  option httpslog"],
+    [
+      "a format of one's own, with sample fetches",
+      'log-format "%[src]:%[src_port] %[capture.req.hdr(0)] %{+Q}r"',
+    ],
+    [
+      "a format with a quote that never closes",
+      'log-format "%ci:%cp %ST %{+Q}r',
+    ],
+  ];
+
+  test.each(HAPROXY_FORMATS)("HAProxy's: %s", (_name: string, text: string) => {
+    expect(readAccessLogFormat(text)).toEqual({
+      format: null,
+      problem: { kind: AccessLogFormatProblemKind.HaproxyFormat },
+    });
+  });
+
+  test("nginx's formats, and Apache's, are never taken for HAProxy's", () => {
+    for (const known of KNOWN_ACCESS_LOG_FORMATS) {
+      expect(readAccessLogFormat(known.text).problem).toBeNull();
+    }
+
+    // A $variable is nginx's, whatever else the text holds.
+    expect(
+      readAccessLogFormat('$remote_addr "$request" %ST "$http_user_agent"')
+        .problem,
+    ).toBeNull();
+    // ingress-nginx's key for its format is no HAProxy keyword.
+    expect(
+      readAccessLogFormat("log-format-upstream: combined").problem,
+    ).toEqual({ kind: AccessLogFormatProblemKind.NoField });
+    expect(
+      readAccessLogFormat('LogFormat "%h %l %u %t \\"%r\\" %>s %b" common')
+        .problem,
+    ).toEqual({ kind: AccessLogFormatProblemKind.NoField });
+  });
+
   test("each says why in English, for the server's refusal", () => {
     expect(getAccessLogFormatError(NGINX_MAIN)).toBeNull();
     expect(getAccessLogFormatError("")).toBeNull();
+    expect(getAccessLogFormatError("option httplog")).toBe(
+      "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.",
+    );
     expect(getAccessLogFormatError("combined")).toBe(
       "This is no nginx log format: it names no field, such as $remote_addr.",
     );

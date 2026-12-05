@@ -1,15 +1,16 @@
+{{- define "oneuptime.valkey.servicesFor" }}
 {{- $valkey := include "oneuptime.valkey" . | fromYaml }}
 {{- if $valkey.enabled }}
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ .Release.Name }}-valkey-master
+  name: {{ $.ValkeyBase }}-master
   namespace: {{ .Release.Namespace }}
   labels:
-    app: {{ .Release.Name }}-valkey
+    app: {{ $.ValkeyBase }}
     app.kubernetes.io/part-of: oneuptime
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: valkey
+    app.kubernetes.io/component: {{ $.ValkeyComponent }}
     appname: oneuptime
 spec:
   type: {{ $valkey.master.service.type | default "ClusterIP" }}
@@ -22,20 +23,20 @@ spec:
     targetPort: valkey
     protocol: TCP
   selector:
-    app: {{ .Release.Name }}-valkey
-    app.kubernetes.io/component: valkey
+    app: {{ $.ValkeyBase }}
+    app.kubernetes.io/component: {{ $.ValkeyComponent }}
 
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ .Release.Name }}-valkey-headless
+  name: {{ $.ValkeyBase }}-headless
   namespace: {{ .Release.Namespace }}
   labels:
-    app: {{ .Release.Name }}-valkey
+    app: {{ $.ValkeyBase }}
     app.kubernetes.io/part-of: oneuptime
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: valkey
+    app.kubernetes.io/component: {{ $.ValkeyComponent }}
     appname: oneuptime
 spec:
   type: ClusterIP
@@ -46,8 +47,8 @@ spec:
     targetPort: valkey
     protocol: TCP
   selector:
-    app: {{ .Release.Name }}-valkey
-    app.kubernetes.io/component: valkey
+    app: {{ $.ValkeyBase }}
+    app.kubernetes.io/component: {{ $.ValkeyComponent }}
 
 {{- if $valkey.legacyServiceAlias }}
 ---
@@ -78,13 +79,13 @@ metadata:
   name: {{ .Release.Name }}-redis-master
   namespace: {{ .Release.Namespace }}
   labels:
-    app: {{ .Release.Name }}-valkey
+    app: {{ $.ValkeyBase }}
     app.kubernetes.io/part-of: oneuptime
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: valkey
+    app.kubernetes.io/component: {{ $.ValkeyComponent }}
     appname: oneuptime
   annotations:
-    oneuptime.com/deprecated: "Renamed to {{ .Release.Name }}-valkey-master. Set valkey.legacyServiceAlias=false to remove."
+    oneuptime.com/deprecated: "Renamed to {{ $.ValkeyBase }}-master. Set valkey.legacyServiceAlias=false to remove."
 spec:
   type: ClusterIP
   ports:
@@ -93,7 +94,23 @@ spec:
     targetPort: valkey
     protocol: TCP
   selector:
-    app: {{ .Release.Name }}-valkey
-    app.kubernetes.io/component: valkey
+    app: {{ $.ValkeyBase }}
+    app.kubernetes.io/component: {{ $.ValkeyComponent }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- /*
+  The cache Valkey, then the dedicated queue Valkey (valkey.queue), from one
+  definition: the queue's root carries oneuptime.valkeyQueue as .Values.valkey,
+  so every helper reads its settings, and its objects are named
+  <release>-valkey-queue.
+*/}}
+{{- include "oneuptime.valkey.servicesFor" (dict "Values" .Values "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "RealRoot" . "ValkeyBase" (printf "%s-valkey" .Release.Name) "ValkeyComponent" "valkey" "ValkeyVolume" "valkey") }}
+{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml }}
+{{- if $queueValkey.enabled }}
+{{- $queueValues := deepCopy .Values }}
+{{- $_ := set $queueValues "valkey" $queueValkey }}
+{{- $_ := set $queueValues "redis" dict }}
+---
+{{- include "oneuptime.valkey.servicesFor" (dict "Values" $queueValues "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "RealRoot" . "ValkeyBase" (printf "%s-valkey-queue" .Release.Name) "ValkeyComponent" "valkey-queue" "ValkeyVolume" "valkey-queue") }}
 {{- end }}

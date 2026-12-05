@@ -1,0 +1,281 @@
+# openTelemetryExporter.tracesSampleRatio and ingestTracesSampleRatio: which
+# of OneUptime's own traces are sent (#12167), as
+# OPENTELEMETRY_TRACES_SAMPLE_RATIO and OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO,
+# which Telemetry.init reads (TraceSampling).
+#
+# Empty, the default, sets nothing, so the code keeps its defaults: every
+# request, job and cron run, and one telemetry ingest request in ten. 0 is a
+# value - it sends none - so the chart renders it rather than taking it for
+# unset.
+#
+# Every workload that sends OneUptime's own telemetry gets them: the ones
+# whose env is oneuptime.env.common, and the probes and the global Runner,
+# which write their exporter settings themselves.
+# Tests/Ops/HelmEnvValuesQuoted.test.js renders the whole chart and holds that
+# set of workloads.
+suite: OneUptime's own trace sampling
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  # -------------------------------------------------------------------------
+  # Set, both ratios reach every workload that exports OneUptime's own traces
+  # -------------------------------------------------------------------------
+  - it: hands the app both ratios, as strings
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter.tracesSampleRatio: 0.25
+      openTelemetryExporter.ingestTracesSampleRatio: 0.01
+    asserts: &bothRatiosInContainer
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_TRACES_SAMPLE_RATIO
+            value: "0.25"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO
+            value: "0.01"
+
+  - it: hands the worker both ratios
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      openTelemetryExporter.tracesSampleRatio: 0.25
+      openTelemetryExporter.ingestTracesSampleRatio: 0.01
+    asserts: *bothRatiosInContainer
+
+  - it: hands a probe both ratios
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter.tracesSampleRatio: 0.25
+      openTelemetryExporter.ingestTracesSampleRatio: 0.01
+    asserts: *bothRatiosInContainer
+
+  - it: hands the global Runner both ratios
+    templates:
+      - templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter.tracesSampleRatio: 0.25
+      openTelemetryExporter.ingestTracesSampleRatio: 0.01
+    asserts: *bothRatiosInContainer
+
+  - it: hands the telemetry writer both ratios
+    templates:
+      - templates/telemetry-writer.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      telemetryWriter.enabled: true
+      openTelemetryExporter.tracesSampleRatio: 0.25
+      openTelemetryExporter.ingestTracesSampleRatio: 0.01
+    asserts: *bothRatiosInContainer
+
+  - it: hands the migrate Job both ratios
+    templates:
+      - templates/migrate-job.yaml
+    set:
+      openTelemetryExporter.tracesSampleRatio: 0.25
+      openTelemetryExporter.ingestTracesSampleRatio: 0.01
+    asserts: *bothRatiosInContainer
+
+  - it: renders 0, which sends none, rather than taking it for unset
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter.tracesSampleRatio: 0
+      openTelemetryExporter.ingestTracesSampleRatio: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_TRACES_SAMPLE_RATIO
+            value: "0"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO
+            value: "0"
+
+  - it: renders 0 in a probe too
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter.ingestTracesSampleRatio: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO
+            value: "0"
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_TRACES_SAMPLE_RATIO
+          any: true
+
+  # helm install --set openTelemetryExporter.tracesSampleRatio=0.25 passes
+  # the share as a string: Helm's --set reads whole numbers only.
+  - it: takes a share written as a string, as --set passes it
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter.tracesSampleRatio: "0.25"
+      openTelemetryExporter.ingestTracesSampleRatio: "1.0"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_TRACES_SAMPLE_RATIO
+            value: "0.25"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO
+            value: "1.0"
+
+  - it: hands one ratio over on its own, leaving the other to the code's default
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter.tracesSampleRatio: 1
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_TRACES_SAMPLE_RATIO
+            value: "1"
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO
+          any: true
+
+  # -------------------------------------------------------------------------
+  # Unset, the code keeps its defaults: nothing is rendered
+  # -------------------------------------------------------------------------
+  - it: renders nothing in the app by default
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts: &noRatios
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_TRACES_SAMPLE_RATIO
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO
+          any: true
+
+  - it: renders nothing in a probe by default
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts: *noRatios
+
+  - it: renders nothing in the global Runner by default
+    templates:
+      - templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts: *noRatios
+
+  # -------------------------------------------------------------------------
+  # The schema takes a share from 0 to 1, and nothing else
+  # -------------------------------------------------------------------------
+  - it: refuses a ratio above 1, such as a percentage
+    templates:
+      - templates/app.yaml
+    set:
+      openTelemetryExporter.tracesSampleRatio: 10
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/openTelemetryExporter/tracesSampleRatio': maximum: got 10, want 1
+
+  - it: refuses a negative ratio
+    templates:
+      - templates/app.yaml
+    set:
+      openTelemetryExporter.ingestTracesSampleRatio: -0.5
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/openTelemetryExporter/ingestTracesSampleRatio': minimum: got -0.5, want 0
+
+  - it: refuses words
+    templates:
+      - templates/app.yaml
+    set:
+      openTelemetryExporter.tracesSampleRatio: ten percent
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/openTelemetryExporter/tracesSampleRatio': 'ten percent' does not match pattern '^(0(\\.[0-9]*)?|1(\\.0*)?|\\.[0-9]+)?$'
+
+  - it: refuses a percentage written as a string, as --set passes it
+    templates:
+      - templates/app.yaml
+    set:
+      openTelemetryExporter.ingestTracesSampleRatio: "10"
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/openTelemetryExporter/ingestTracesSampleRatio': '10' does not match pattern '^(0(\\.[0-9]*)?|1(\\.0*)?|\\.[0-9]+)?$'
+
+  - it: refuses a negative share written as a string
+    templates:
+      - templates/app.yaml
+    set:
+      openTelemetryExporter.tracesSampleRatio: "-0.5"
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/openTelemetryExporter/tracesSampleRatio': '-0.5' does not match pattern '^(0(\\.[0-9]*)?|1(\\.0*)?|\\.[0-9]+)?$'

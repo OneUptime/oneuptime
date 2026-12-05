@@ -73,6 +73,8 @@ const HANDED_TO_A_READER: Readonly<Record<string, string>> = {
   // computeRetryDelayInMs, through parseRetryAfter.
   "packages/Probe/Utils/OpenStack/OpenStackServiceClient.ts":
     "packages/Probe/Utils/OpenStack/OpenStackBackoff.ts",
+  // ApiRequestError.retryAfter, read by parseRetryAfterSeconds (logs --follow).
+  "packages/CLI/Core/ApiClient.ts": "packages/CLI/Utils/LogFollow.ts",
 };
 
 const HEADER_NAME: RegExp = /retry-after/i;

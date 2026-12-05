@@ -1,4 +1,5 @@
 import { normalizeWatchedPaths } from "../../Types/DataObservability/StoragePaths";
+import { normalizeWatchedDataverseTables } from "../../Types/DataObservability/DataverseWatchedTables";
 import ProjectReferencesService from "./ProjectReferencesService";
 import Model from "../../Models/DatabaseModels/DataStore";
 import DataStoreFeedService from "./DataStoreFeedService";
@@ -51,6 +52,7 @@ import {
   getDataStoreExposure,
 } from "../../Types/DataSecurity/DataStorePosture";
 import { DATA_OBSERVABILITY_KINDS } from "../Utils/DataObservability/DataObservabilityEngines";
+import ProjectCatalogs from "../Utils/DataObservability/ProjectCatalogCache";
 import {
   readSearchConnection,
   SEARCH_CONNECTION_EXAMPLE,
@@ -61,7 +63,10 @@ import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import {
   getMakeDueNowParameters,
   getMakeDueNowStatement,
+  readMadeDueProbeIds,
 } from "../Utils/Probe/ClaimSetAside";
+import ProbePendingWorkHints from "../Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "../../Types/Probe/ProbePendingWork";
 
 /*
  * Data stores: most are discovered and written by OneUptime alone
@@ -122,6 +127,26 @@ export const PROBE_STORE_DUE_COLUMNS: ReadonlyArray<string> = [
   "nextTableHealthCollectionAt",
   "nextContentScanAt",
 ];
+
+// The probe work each of those comes due for (#12511).
+export const PROBE_STORE_DUE_COLUMN_FEATURES: Readonly<
+  Record<string, ProbePendingWorkFeature>
+> = {
+  nextTableHealthCollectionAt: ProbePendingWorkFeature.DataObservability,
+  nextContentScanAt: ProbePendingWorkFeature.DataSecurity,
+};
+
+// The most rows one of the bulk statements (markSeen, markConfigurationRead) writes.
+export const STORE_BULK_WRITE_BATCH_SIZE: number = 1000;
+
+// One statement's share of the ids, from `start`, as text for its uuid[].
+function idsOf(ids: Array<ObjectID>, start: number): Array<string> {
+  return ids
+    .slice(start, start + STORE_BULK_WRITE_BATCH_SIZE)
+    .map((id: ObjectID): string => {
+      return id.toString();
+    });
+}
 
 // What a person may set about a store that changes what its checks say.
 const PEOPLE_SET_COLUMNS_THAT_DECIDE_CHECKS: ReadonlyArray<string> = [
@@ -293,6 +318,14 @@ export class Service extends ProjectReferencesService<Model> {
       );
     }
 
+    // A Dataverse environment's tables named to watch (#12552): logical names, each once, or none.
+    if (createBy.data.watchedTables !== undefined) {
+      createBy.data.setColumnValue(
+        "watchedTables",
+        normalizeWatchedDataverseTables(createBy.data.watchedTables),
+      );
+    }
+
     if (createBy.props.isRoot) {
       return { createBy: createBy, carryForward: undefined };
     }
@@ -432,8 +465,8 @@ export class Service extends ProjectReferencesService<Model> {
    * scan it (Utils/Probe/ClaimSetAside), and turning it back on must not
    * wait for that. Table health watched again, content scanning turned back
    * on, the store unarchived, or given a probe or the variable its probe
-   * reads. A project served again is picked up when its stores next come
-   * due.
+   * reads. A project served again has its stores made due by
+   * ProjectsServedAgain (#12697).
    */
   public static getDueColumnsMadeClaimable(data: unknown): Array<string> {
     if (!data || typeof data !== "object") {
@@ -520,15 +553,114 @@ export class Service extends ProjectReferencesService<Model> {
       return;
     }
 
-    await this.getRepository().manager.query(
+    const rows: unknown = await this.getRepository().manager.query(
       getMakeDueNowStatement({
         table: "DataStore",
         dueColumns: dueColumns,
         idColumn: data.idColumn,
         where: `"scanProbeId" IS NOT NULL`,
+        probeColumn: "scanProbeId",
       }),
       parameters,
     );
+
+    /*
+     * Each probe they are on is told within seconds, for each of the two
+     * made due, not at its fallback poll: a store added, or whose scan was
+     * turned on, waited up to five minutes for its first (#12511).
+     */
+    await ProbePendingWorkHints.markProbesPending({
+      features: dueColumns.map((column: string): ProbePendingWorkFeature => {
+        return PROBE_STORE_DUE_COLUMN_FEATURES[column]!;
+      }),
+      readProbeIds: async (): Promise<Array<string>> => {
+        return readMadeDueProbeIds(rows);
+      },
+    });
+  }
+
+  /*
+   * Stores a discovery sweep found again exactly as their rows say: only
+   * marked seen, and only those not marked since `notSeenSince` - so a store
+   * found every quarter of an hour is written once an hour rather than on
+   * every sweep (DataSecurityDiscovery, #12346) - in one statement per
+   * thousand rows, pinned to the project. lastSeenAt never moves back, and
+   * updatedAt stays: a sighting changes nothing anybody set. Raw SQL on
+   * purpose: a sighting is a reading, not an edit, and writes no feed item.
+   */
+  @CaptureSpan()
+  public async markSeen(data: {
+    projectId: ObjectID;
+    dataStoreIds: Array<ObjectID>;
+    seenAt: Date;
+    notSeenSince: Date;
+  }): Promise<void> {
+    for (
+      let start: number = 0;
+      start < data.dataStoreIds.length;
+      start += STORE_BULK_WRITE_BATCH_SIZE
+    ) {
+      await this.getRepository().manager.query(
+        `UPDATE "DataStore"
+          SET "lastSeenAt" = $3
+          WHERE "projectId" = $1
+            AND "_id" = ANY($2::uuid[])
+            AND "deletedAt" IS NULL
+            AND ("lastSeenAt" IS NULL OR "lastSeenAt" < $4)`,
+        [
+          data.projectId.toString(),
+          idsOf(data.dataStoreIds, start),
+          data.seenAt,
+          data.notSeenSince,
+        ],
+      );
+    }
+  }
+
+  /*
+   * Stores a cloud data-security read found exactly as it found them last
+   * time: only when their configuration was read moves on -
+   * configurationReadAt, and the readAt of the posture the read gave, whose
+   * facts are those the row holds already - and they are marked seen, in
+   * one statement per thousand rows, pinned to the project
+   * (DataSecurityDiscovery.recordCloudReads, #12363). A posture that is not
+   * a JSON object is left as it is; lastSeenAt never moves back, and
+   * updatedAt stays: a read that found nothing new changes nothing anybody
+   * set. Raw SQL on purpose, as markSeen.
+   */
+  @CaptureSpan()
+  public async markConfigurationRead(data: {
+    projectId: ObjectID;
+    dataStoreIds: Array<ObjectID>;
+    readAt: Date;
+    // The posture's own readAt, as the read gave it.
+    postureReadAt: string;
+  }): Promise<void> {
+    for (
+      let start: number = 0;
+      start < data.dataStoreIds.length;
+      start += STORE_BULK_WRITE_BATCH_SIZE
+    ) {
+      await this.getRepository().manager.query(
+        `UPDATE "DataStore"
+          SET "configurationReadAt" = $3,
+            "lastSeenAt" = GREATEST(COALESCE("lastSeenAt", $3), $3),
+            "posture" = CASE
+              WHEN jsonb_typeof("posture") = 'object'
+                THEN jsonb_set("posture", '{readAt}', to_jsonb($4::text))
+              ELSE "posture"
+            END
+          WHERE "projectId" = $1
+            AND "_id" = ANY($2::uuid[])
+            AND "deletedAt" IS NULL`,
+        [
+          data.projectId.toString(),
+          idsOf(data.dataStoreIds, start),
+          data.readAt,
+          data.postureReadAt,
+        ],
+      );
+    }
   }
 
   @CaptureSpan()
@@ -589,6 +721,12 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (data["watchedPaths"] !== undefined) {
       data["watchedPaths"] = normalizeWatchedPaths(data["watchedPaths"]);
+    }
+
+    if (data["watchedTables"] !== undefined) {
+      data["watchedTables"] = normalizeWatchedDataverseTables(
+        data["watchedTables"],
+      );
     }
 
     if (data["name"] !== undefined) {
@@ -666,16 +804,27 @@ export class Service extends ProjectReferencesService<Model> {
     const carried: DeletedStores | undefined = onDelete.carryForward as
       | DeletedStores
       | undefined;
+    const deletedStores: Array<Model> = Service.getRowsDeleted<Model>({
+      rows: carried?.stores || [],
+      deletedIds: deletedIds,
+    });
+
+    /*
+     * Their tables went with them: no server matches an event against them
+     * again (ProjectCatalogCache).
+     */
+    await ProjectCatalogs.forgetProjects(
+      deletedStores.map((store: Model): ObjectID | undefined => {
+        return store.projectId;
+      }),
+    );
 
     if (!carried || carried.openIssues.length === 0) {
       return onDelete;
     }
 
     const deletedStoreIds: Set<string> = new Set(
-      Service.getRowsDeleted<Model>({
-        rows: carried.stores,
-        deletedIds: deletedIds,
-      }).map((store: Model): string => {
+      deletedStores.map((store: Model): string => {
         return store.id!.toString().toLowerCase();
       }),
     );

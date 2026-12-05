@@ -3,9 +3,11 @@ import {
   getUnreadableProbeReport,
 } from "Common/Types/Probe/ProbeConnectionRefusals";
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
+import { readProbeBatchBody } from "../../Middleware/ProbeBatchBody";
 import { ProbeExpressRequest } from "../../Types/Request";
 import ProbeRequest from "../../Utils/ProbeRequest";
 import ProbeSyslogIngestService from "../../Services/ProbeSyslogIngestService";
+import { isScrubRulesUnreadable } from "../../Utils/ScrubRulesUnreadable";
 import { ingestMetricsMiddleware } from "../../Middleware/IngestRequestMetrics";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ServiceUnavailableException from "Common/Types/Exception/ServiceUnavailableException";
@@ -20,6 +22,7 @@ import Express, {
 } from "Common/Server/Utils/Express";
 import Response from "Common/Server/Utils/Response";
 import logger from "Common/Server/Utils/Logger";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 
 const router: ExpressRouter = Express.getRouter();
 
@@ -32,7 +35,9 @@ export const PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE: string =
  * the probe's syslog receiver retries (Probe/Services/SyslogReceiver.ts).
  * Nothing of the batch was written - ProbeSyslogIngestService writes a
  * batch to ClickHouse in one insert - so sending it again cannot duplicate
- * any of it.
+ * any of it. The same answer when a project in it has scrub rules this
+ * server could not read (#12550): it is not stored without them, and was
+ * not counted against any budget.
  */
 function sendStorageUnavailableResponse(
   req: ExpressRequest,
@@ -49,6 +54,19 @@ function sendStorageUnavailableResponse(
   );
 }
 
+// A batch refused for scrub rules that could not be read (#12550).
+function countScrubRulesUnreadable(): void {
+  try {
+    AppMetrics.getIngestRejectedCounter().add(1, {
+      "telemetry.signal": "logs",
+      "telemetry.surface": "probe-syslog",
+      reason: "scrub_rules_unreadable",
+    });
+  } catch {
+    // A metric that fails must not change the answer.
+  }
+}
+
 /*
  * The syslog a probe's receiver heard, a batch at a time. The probe is
  * answered once the batch is written; what happens to each message - whose
@@ -59,6 +77,7 @@ router.post(
   "/probe/syslog",
   TelemetryIngestionDisabled.middleware,
   ingestMetricsMiddleware("logs", "probe-syslog"),
+  readProbeBatchBody,
   ProbeAuthorization.isAuthorizedServiceMiddleware,
   async (
     req: ProbeExpressRequest,
@@ -105,6 +124,15 @@ router.post(
           rawMessages as Array<JSONObject>,
         );
       } catch (err) {
+        /*
+         * A project's scrub rules could not be read: logged where they
+         * failed to load, once a minute, and counted here (#12550).
+         */
+        if (isScrubRulesUnreadable(err)) {
+          countScrubRulesUnreadable();
+          return sendStorageUnavailableResponse(req, res);
+        }
+
         logger.error(
           `Probe syslog ingest: could not write a batch of ${rawMessages.length} message(s) from probe ${probeId.toString()}; answering 503 so the probe sends it again.`,
         );

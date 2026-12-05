@@ -22,6 +22,7 @@ import {
   contentHashEventUid,
   flattenPayload,
   parseEventTime,
+  sourceTimeOrNow,
 } from "../NormalizerHelpers";
 
 /*
@@ -375,7 +376,7 @@ export default class SplunkNormalizer {
     );
 
     return {
-      time: time || new Date(),
+      ...sourceTimeOrNow(time),
       eventUid: eventUid(payload),
       categoryUid,
       categoryName,

@@ -1369,7 +1369,9 @@ describe("creating an alert by hand", () => {
 // ---- What a new alert sets off ----------------------------------------------
 
 /*
- * Where each step of AlertService.onCreateSuccess sits in its source: the
+ * Where each step of an alert's create sits in its source: the first ones
+ * in AlertService.onCreateSuccess, the rest in followUpCreated, which runs
+ * them in the same server or in the alert's follow-up job (#12323). The
  * steps run one after another, in the order they are written.
  */
 function onCreateSuccessSteps(service: string): string {
@@ -1379,7 +1381,14 @@ function onCreateSuccessSteps(service: string): string {
 
   expect(start).toBeGreaterThan(0);
 
-  return service.slice(start, service.indexOf("\n  }\n", start));
+  const followUp: number = service.indexOf(
+    "public async followUpCreated(",
+    start,
+  );
+
+  expect(followUp).toBeGreaterThan(start);
+
+  return service.slice(start, service.indexOf("\n  }\n", followUp));
 }
 
 function positionsIn(source: string, markers: Array<string>): Array<number> {
@@ -1414,13 +1423,13 @@ describe("what happens when an alert is created", () => {
           "AlertPrivacyRuleEngineService.applyRulesToAlert",
           "AlertOwnerRuleEngineService.applyRulesToAlert",
           "AlertLabelRuleEngineService.applyRulesToAlert",
-          "this.handleAlertWorkspaceOperationsAsync",
-          "this.createAlertFeedAsync",
           "AlertOnCallRuleEngineService.applyRulesToAlert",
           "RunbookRuleEngineService.applyRulesToAlert",
           "this.executeAlertOnCallDutyPoliciesAsync",
           "AlertIncidentRuleEngineService.applyRulesToAlert",
           "AlertGroupingEngineService.processAlert",
+          "this.handleAlertWorkspaceOperationsAsync",
+          "this.createAlertFeedAsync",
           "this.refreshReminderSchedule",
           "AIAlertInvestigationRunner.investigateNewAlert",
           "AutoRemediationRuleEngineService.onAlertCreated",
@@ -1433,10 +1442,10 @@ describe("what happens when an alert is created", () => {
         positionsIn(list, [
           "**Privacy rules run first**",
           "**Owners and labels are added**",
-          "**The feed and your chat tools hear of it.**",
           "**On-call rules add their policies**, then runbook rules",
           "**On-call policies run.**",
           "**Grouping rules put it into an episode**",
+          "**The feed and your chat tools hear of it.**",
           "**Reminders are scheduled**",
         ]),
       ),
@@ -1458,9 +1467,8 @@ describe("what happens when an alert is created", () => {
           "AlertLabelRuleEngineService.applyRulesToAlert",
           "WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate",
           "this.handleAlertWorkspaceOperationsAsync",
-          "this.createAlertFeedAsync(createdItem.id!, feedStartsAt)",
+          "this.createAlertFeedAsync(createdItem.id!, data.feedStartsAt)",
           "await WorkspaceCreatedMessageFirst.postHeld",
-          "this.executeAlertOnCallDutyPoliciesAsync",
         ]),
       ),
     ).toBe(true);
@@ -1473,7 +1481,36 @@ describe("what happens when an alert is created", () => {
       "The rules see the owners and labels the alert was created with, so a rule that asks who owns an alert, or how it is labelled, posts it too.",
     );
     expect(list).toContain(
-      "Whatever was said about the alert meanwhile, such as the owners just added, follows **Alert Created** in those channels.",
+      "Whatever was said about the alert meanwhile, such as the owners just added and who was paged, follows **Alert Created** in those channels.",
+    );
+  });
+
+  /*
+   * #12324: paging needs neither the alert's channels nor its Alert Created
+   * message, so a slow Slack or Microsoft Teams never holds up a page - nor
+   * the incident an incident rule declares, nor the episode grouping opens,
+   * which page too. What the pages say waits for Alert Created all the same.
+   */
+  it("pages before its channels open and Alert Created is posted", () => {
+    expect(
+      inOrder(
+        positionsIn(steps, [
+          "AlertLabelRuleEngineService.applyRulesToAlert",
+          "AlertOnCallRulesOnOwnerChange.waitForOwnersOfCreate",
+          "AlertOnCallRuleEngineService.applyRulesToAlert",
+          "this.executeAlertOnCallDutyPoliciesAsync",
+          "AlertIncidentRuleEngineService.applyRulesToAlert",
+          "AlertGroupingEngineService.processAlert",
+          "WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate",
+          "this.handleAlertWorkspaceOperationsAsync",
+          "this.createAlertFeedAsync(createdItem.id!, data.feedStartsAt)",
+          "await WorkspaceCreatedMessageFirst.postHeld",
+        ]),
+      ),
+    ).toBe(true);
+
+    expect(list).toContain(
+      "Paging never waits for Slack or Microsoft Teams: when they are slow, only these messages are late, and a channel created for the alert adds the people already paged when its rule adds on-call responders.",
     );
   });
 
@@ -1482,16 +1519,25 @@ describe("what happens when an alert is created", () => {
     expect(readDashboardSource("Components/Alert/AlertFeed.tsx")).toContain(
       'title={"Alert Feed"}',
     );
-    expect(service).toContain("await Promise.allSettled(policyPromises);");
+    expect(service).toContain(
+      "results: await Promise.allSettled(policyPromises),",
+    );
+    // The one that failed is logged with the alert and the policy, and counted.
+    expect(service).toContain("OnCallPolicyStartFailures.reportSettled({");
     expect(list).toContain(
       "Every policy on the alert pages its people in parallel; one failing does not stop the others.",
     );
   });
 
   it("has the first incident rule that matches declare an incident once the alert's policies have run", () => {
+    /*
+     * In a project with a rule, the owners the incident takes are waited
+     * for first (#12324).
+     */
     expect(steps).toContain(
-      "await AlertIncidentRuleEngineService.applyRulesToAlert(createdItem);",
+      "await AlertIncidentRuleEngineService.applyRulesToAlert(createdItem, {",
     );
+    expect(steps).toContain("this.waitForOwnersAnIncidentTakes({");
     expect(list).toContain(
       "Then the first incident rule that matches declares an incident from the alert, right away or once its wait is up.",
     );
@@ -2468,8 +2514,12 @@ describe("alert episodes and grouping rules", () => {
       "Server/Services/AlertEpisodeService.ts",
     );
 
+    // A new episode starts from planNewEpisode, which takes the alert's severity (#12124).
     expect(engine).toContain(
-      "newEpisode.alertSeverityId = alert.alertSeverityId;",
+      "const newEpisode: AlertEpisode = this.planNewEpisode({",
+    );
+    expect(engine).toContain(
+      "episode.alertSeverityId = data.alert.alertSeverityId;",
     );
     expect(engine).toContain("onlyIfHigher: true,");
     expect(episodeService).toContain("// Lower order = higher severity");
@@ -2493,6 +2543,45 @@ describe("alert episodes and grouping rules", () => {
     expect(page).toContain(
       "every alert in it moves too, except an alert already in that state or past it.",
     );
+
+    // Together, each move in the alert's own feed (#12329)...
+    expect(episodeService).toContain("await AlertStatesChange.change({");
+    expect(page).toContain(
+      "Each alert's move is recorded in its own timeline and feed.",
+    );
+
+    // ...the episode's own change counting them, in one message (#12682)...
+    expect(episodeService).toContain(
+      "count: result.movedAlertIds.length + result.movedAloneAlertIds.length,",
+    );
+    expect(timeline).toContain(
+      "alertsMoved = await AlertEpisodeService.cascadeStateToMemberAlerts({",
+    );
+    expect(timeline).toContain("}** in it moved to **${data.stateName}** too.");
+    expect(page).toContain(
+      "In Slack and Microsoft Teams, the episode's own state change says how many of its alerts moved with it: one message, not one per alert.",
+    );
+
+    // ...each alert's move told in its own channel...
+    const statesChange: string = readCommonSource(
+      "Server/Utils/Alert/AlertStatesChange.ts",
+    );
+    expect(statesChange).toContain("onlyRecordChannels: true,");
+    expect(page).toContain(
+      "An alert with a channel of its own is also told of its move there, as when it moves on its own.",
+    );
+
+    /*
+     * ...and a channel the alerts' rules name that does not hear the
+     * episode told once of them all, once every page has moved (#12717).
+     */
+    expect(statesChange).toContain("sharedChannelsOnly: true,");
+    expect(statesChange).toContain("exceptWhereHeard: {");
+    expect(timeline).toContain("this.tellAlertsSharedChannelsInBackground({");
+    expect(page).toContain(
+      "A channel your alert rules post to that does not hear of the episode is told once of the alerts it moved, in one message that names them.",
+    );
+    expect(page).not.toContain("needs an episode rule too");
   });
 
   it("resolves an episode once all its alerts are, after the rule's wait, every minute - without moving the alerts", () => {
@@ -3133,11 +3222,16 @@ describe("alert rules and settings", () => {
   });
 
   it("names the roles and the permissions the rules take, as the permissions describe them", () => {
-    const permissions: string = readCommonSource("Types/Permission.ts");
+    // The permission table's rows (Types/PermissionHelper since #12645).
+    const permissions: string = readCommonSource("Types/PermissionHelper.ts");
+    // What each permission lets its holder do, apart from its row (#12424).
+    const descriptions: string = readCommonSource(
+      "Types/PermissionDescriptions.ts",
+    );
     const who: string = section(page, "## Who can change these");
 
     expect(permissions).toContain('title: "Alert Admin",');
-    expect(permissions).toContain(
+    expect(descriptions).toContain(
       "Does everything Alert Member does, and also creates, changes and deletes alert severities and states. Alert rules, custom fields and measurements take Project Admin.",
     );
     expect(permissions).toContain('title: "Alert Member",');

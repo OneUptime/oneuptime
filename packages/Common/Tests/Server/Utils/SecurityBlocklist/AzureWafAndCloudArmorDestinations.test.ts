@@ -50,6 +50,7 @@ import {
   readSecurityBlockReason,
 } from "../../../../Types/SecurityBlocklist/SecurityBlockReason";
 import InMemoryLocks from "../../TestingUtils/InMemoryLocks";
+import { confirmSecurityBlockRowsInMemory } from "../../TestingUtils/SecurityBlockConfirmationsInMemory";
 import {
   FAKE_AZURE_CLIENT,
   FAKE_AZURE_SECRET,
@@ -374,6 +375,9 @@ beforeEach(() => {
         Object.assign(row, data.data);
       }
     }) as never);
+
+  // A pass's confirmations, written many rows at once (#12366).
+  confirmSecurityBlockRowsInMemory(rows);
 
   jest
     .spyOn(SecurityBlockCloudWafService, "updateColumnsByIdWithoutHooks")

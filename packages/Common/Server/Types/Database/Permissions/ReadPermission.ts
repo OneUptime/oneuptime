@@ -24,7 +24,6 @@ import AllModelTypes from "../../../../Models/DatabaseModels/Index";
 import { UserPermission } from "../../../../Types/Permission";
 import HeldPermissionsUtil from "../../../../Types/HeldPermissions";
 import LabelAccess from "../../../../Types/LabelAccess/LabelAccess";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 import { combineWithPrivacyClause } from "../../../Utils/PrivacyFilterUtil";
 import { FindWhereProperty } from "../../../../Types/BaseDatabase/Query";
 import { FindOperator } from "typeorm";
@@ -62,8 +61,10 @@ export interface LabelledReferences {
  * alert severity an on-call test page runs the On-Call Rules of
  * (severities carry no labels), the monitor's fire drill an on-call
  * test page was part of (a drill has no record of its own: it is kept as
- * its tests alone), and the security case priority OneUptime AI responds
- * first below (case priorities carry no labels).
+ * its tests alone), the security case priority OneUptime AI responds
+ * first below (case priorities carry no labels), and the usage report to
+ * the billing provider a telemetry usage row was claimed for (a report has
+ * no row of its own).
  */
 export const PLAIN_COLUMNS_NAMING_UNLABELLED_RECORDS: ReadonlySet<string> =
   new Set<string>([
@@ -94,6 +95,14 @@ export const PLAIN_COLUMNS_NAMING_UNLABELLED_RECORDS: ReadonlySet<string> =
     "OnCallDutyPolicyExecutionLog.testPageFireDrillId",
     // The case priority OneUptime AI responds first below (#10353): a SecurityCasePriority.
     "Project.securityCaseAiHoldBelowPriorityId",
+    /*
+     * The usage report to the billing provider a telemetry usage row was
+     * claimed for (#12373): one id, generated as the report claims its rows,
+     * and the idempotency key of the usage record written to the provider.
+     * A report has no row of its own, so the id names no labelled record to
+     * weigh the usage by.
+     */
+    "TelemetryUsageBilling.billingReportId",
   ]);
 
 /*
@@ -199,7 +208,6 @@ export default class ReadPermission {
    * `sort`: the order the read asked for, held to the caller's read (#8839).
    * `options`: how the record rule treats the select (RecordScopeOptions).
    */
-  @CaptureSpan()
   public static async checkReadPermission<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,
@@ -268,7 +276,6 @@ export default class ReadPermission {
    * path applies the same rule where it narrows its rows
    * (BasePermission.addRecordScopeToQuery).
    */
-  @CaptureSpan()
   public static async checkReadBlockPermission<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,

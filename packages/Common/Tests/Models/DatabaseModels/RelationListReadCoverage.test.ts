@@ -342,6 +342,8 @@ const REFERENCED_AS_A_WHOLE_TABLE: Record<string, string> = {
     "Every Security role reads the project's watchlists, and a value names the list it is on; the reference check refuses another project's list.",
   HostCollectorConfig:
     "Every member reads the project's Collector Configs, and a host names the one picked for it; the reference check refuses another project's config.",
+  // The holiday calendar a schedule layer is off on, or a rule's working hours leave out (#12639).
+  HolidayCalendar: PROJECT_SETTING,
   UserCall: NOTIFICATION_METHOD,
   UserEmail: NOTIFICATION_METHOD,
   UserMattermost: NOTIFICATION_METHOD,
@@ -428,6 +430,8 @@ const CREDENTIAL_REFERENCES: Array<[string, string, string]> = [
  * encrypted (10d8be1b50c).
  */
 const SECRETS_NAMED_WITHOUT_A_READ: Record<string, string> = {
+  HolidayCalendar:
+    "A project's holiday calendar (#12639), which a schedule layer is off on and an on-call rule's working hours leave out: its link can be a calendar's private address, so it is encrypted and write-only - never read back by anyone, through the calendar or through the layer or rule that names it (read: [], canReadOnRelationQuery: false) - and a layer or rule that names a calendar takes its holidays, never its link.",
   User: "People are held to membership of the project; their password is never read back by anyone.",
   UserWebhook:
     "A person's own webhook: a notification rule names only methods of the person it belongs to (UserNotificationRuleService's method-ownership check), so its signing secret signs only their own notifications, and no caller reads it through the rule.",

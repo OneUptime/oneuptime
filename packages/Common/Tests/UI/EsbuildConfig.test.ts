@@ -382,6 +382,8 @@ describe("the frontend build config's production output settings", () => {
         "treeShaking",
         "splitting",
         "publicPath",
+        // Where a production build writes an imported image (#12421).
+        "assetNames",
         "define",
         "external",
         "alias",
@@ -409,7 +411,7 @@ describe("the frontend build config's production output settings", () => {
           config.splitting,
           config.treeShaking,
           config.bundle,
-        ]).toEqual([nodeEnv, "esm", "browser", "es2017", true, true, true]);
+        ]).toEqual([nodeEnv, "esm", "browser", "es2020", true, true, true]);
       }
     });
 
@@ -447,15 +449,19 @@ describe("the frontend build config's production output settings", () => {
       expect(config.external).toEqual(["react-native-sqlite-storage"]);
     });
 
-    test("keeps all five plugins wired, in order", () => {
+    test("keeps all six plugins wired, in order", () => {
       /*
        * Minified output still has to go through the mermaid guard, the
-       * refractor shim, the single-copy resolver and the CSS/asset loaders.
-       * None of them fails loudly when dropped: without the guard a prebuilt
-       * mermaid bundle, with its own copies of mermaid's dependencies, can
-       * come back unnoticed, without the resolver a public dashboard bundles
+       * refractor shim, the time zone data, the single-copy resolver and
+       * the CSS/asset loaders. None of them fails loudly when dropped:
+       * without the guard a prebuilt mermaid bundle, with its own copies of
+       * mermaid's dependencies, can come back unnoticed, without the time
+       * zone data every page loads moment-timezone's whole history again
+       * (issue #12417), without the resolver a public dashboard bundles
        * recharts twice again (issue #9335), and without the CSS loader the
-       * page is silently unstyled.
+       * page is silently unstyled. The time zone data comes before the
+       * resolver, which would otherwise answer a frontend's own import of
+       * moment-timezone first.
        */
       for (const nodeEnv of ["production", null]) {
         expect([nodeEnv, readConfig(nodeEnv).pluginNames]).toEqual([
@@ -463,6 +469,7 @@ describe("the frontend build config's production output settings", () => {
           [
             "mermaid-from-source",
             "refractor-compatibility",
+            "oneuptime-timezone-data",
             "single-copy-packages",
             "css",
             "file-loader",
@@ -471,7 +478,7 @@ describe("the frontend build config's production output settings", () => {
       }
     });
 
-    test("runs a frontend's additionalPlugins after the shared five, without new config keys", () => {
+    test("runs a frontend's additionalPlugins after the shared six, without new config keys", () => {
       // The Dashboard passes its runtime-locales plugin this way.
       const output: string = runNode(
         `
@@ -500,6 +507,7 @@ describe("the frontend build config's production output settings", () => {
       expect(withExtras.pluginNames).toEqual([
         "mermaid-from-source",
         "refractor-compatibility",
+        "oneuptime-timezone-data",
         "single-copy-packages",
         "css",
         "file-loader",

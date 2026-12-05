@@ -345,6 +345,11 @@ describe("GracefulShutdown", () => {
         record("buffers"),
       );
       GracefulShutdown.registerHandler(
+        "create-chains",
+        ShutdownPriority.BackgroundWork,
+        record("create-chains"),
+      );
+      GracefulShutdown.registerHandler(
         "workers",
         ShutdownPriority.Workers,
         record("workers"),
@@ -360,10 +365,73 @@ describe("GracefulShutdown", () => {
       expect(order).toEqual([
         "http",
         "workers",
+        "create-chains",
         "buffers",
         "datastores",
         "telemetry",
       ]);
+    });
+
+    /*
+     * A queue job that finishes as the workers drain can set off the
+     * process's first incident create chain, which registers the wait for it
+     * (CreateChainsInFlight) only then. The tiers are read as they come, so
+     * that handler still runs in its own tier - after the workers, before
+     * the data stores - rather than being skipped because the shutdown
+     * listed its tiers before it existed.
+     */
+    test("a handler registered while an earlier tier drains still runs, in its own tier", async () => {
+      const order: Array<string> = [];
+
+      GracefulShutdown.registerHandler(
+        "workers",
+        ShutdownPriority.Workers,
+        (): void => {
+          order.push("workers");
+          GracefulShutdown.registerHandler(
+            "create-chains",
+            ShutdownPriority.BackgroundWork,
+            (): void => {
+              order.push("create-chains");
+            },
+          );
+        },
+      );
+      GracefulShutdown.registerHandler(
+        "postgres",
+        ShutdownPriority.DataStores,
+        (): void => {
+          order.push("postgres");
+        },
+      );
+
+      await GracefulShutdown.shutdown("SIGTERM");
+
+      expect(order).toEqual(["workers", "create-chains", "postgres"]);
+      expect(exitSpy).toHaveBeenCalledWith(0);
+    });
+
+    test("a handler registered for a tier already past is not run, and runs no tier twice", async () => {
+      const order: Array<string> = [];
+
+      GracefulShutdown.registerHandler(
+        "buffers",
+        ShutdownPriority.Buffers,
+        (): void => {
+          order.push("buffers");
+          GracefulShutdown.registerHandler(
+            "late-workers",
+            ShutdownPriority.Workers,
+            (): void => {
+              order.push("late-workers");
+            },
+          );
+        },
+      );
+
+      await GracefulShutdown.shutdown("SIGTERM");
+
+      expect(order).toEqual(["buffers"]);
     });
 
     test("a later tier does not start until every handler in the previous tier has settled", async () => {
@@ -607,6 +675,17 @@ describe("GracefulShutdown", () => {
        */
       expect(ShutdownPriority.HttpServer).toBeLessThan(
         ShutdownPriority.Workers,
+      );
+      /*
+       * What requests and jobs set off and did not wait for - a new
+       * incident's create chain, its pages among it - is waited for once
+       * they have finished, and before what it writes through is closed.
+       */
+      expect(ShutdownPriority.Workers).toBeLessThan(
+        ShutdownPriority.BackgroundWork,
+      );
+      expect(ShutdownPriority.BackgroundWork).toBeLessThan(
+        ShutdownPriority.Buffers,
       );
       expect(ShutdownPriority.Workers).toBeLessThan(ShutdownPriority.Buffers);
       expect(ShutdownPriority.Buffers).toBeLessThan(

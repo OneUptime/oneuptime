@@ -315,12 +315,18 @@ function stubUserNotificationRuleStore(): void {
 
   jest.spyOn(UserNotificationRuleService, "findBy").mockImplementation(((data: {
     query: Record<string, unknown>;
+    select?: Record<string, unknown> | undefined;
   }): Promise<Array<UserNotificationRule>> => {
     return Promise.resolve(
       matchingRules(data.query).map(
         (stored: StoredRule): UserNotificationRule => {
           const model: UserNotificationRule = new UserNotificationRule();
           model._id = stored.id.toString();
+
+          // What the read selects, as a read of the table returns it.
+          if (data.select?.["notifyAfterMinutes"]) {
+            model.notifyAfterMinutes = stored.notifyAfterMinutes as number;
+          }
 
           return model;
         },
@@ -1275,15 +1281,20 @@ describe("GAP A CLOSED - a severity added after the fact still pages, via the fa
 
   test("the runtime lookup keys on ruleType AND the incident's severity", async () => {
     stubIncident(SEV_C);
-    const countBySpy: jest.SpyInstance = jest.spyOn(
+    const findBySpy: jest.SpyInstance = jest.spyOn(
       UserNotificationRuleService,
-      "countBy",
+      "findBy",
     );
 
     await driveOnCreateSuccess(incidentOnCallLog());
 
+    /*
+     * The person's rules are read once for the page (#12333) - whether
+     * they have any, and which send now - where they were counted first.
+     */
+    expect(findBySpy).toHaveBeenCalledTimes(1);
     const query: Record<string, unknown> = (
-      countBySpy.mock.calls[0]![0] as { query: Record<string, unknown> }
+      findBySpy.mock.calls[0]![0] as { query: Record<string, unknown> }
     ).query;
 
     expectUserIdWhileMember(query["userId"], {
@@ -1466,16 +1477,23 @@ describe("GAP A CLOSED - a severity added after the fact still pages, via the fa
 
     await driveOnCreateSuccess(incidentOnCallLog());
 
+    /*
+     * The one rules read is the immediate-rule lookup too: the rules that
+     * send now are the ones of it that wait for nothing - of the incident's
+     * severity, like the rest.
+     */
+    expect(findBySpy).toHaveBeenCalledTimes(1);
     const query: Record<string, unknown> = (
       findBySpy.mock.calls[0]![0] as { query: Record<string, unknown> }
     ).query;
 
-    expect(query["notifyAfterMinutes"]).toBe(0);
+    expect(query["notifyAfterMinutes"]).toBeUndefined();
     expect(query["ruleType"]).toBe(
       NotificationRuleType.ON_CALL_EXECUTED_INCIDENT,
     );
     expect(toIdString(query["incidentSeverityId"])).toBe(SEV_A.toString());
     expect(query["alertSeverityId"]).toBeUndefined();
+    expect(executeRuleSpy).toHaveBeenCalledTimes(1);
   });
 
   /*

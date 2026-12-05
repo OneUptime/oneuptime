@@ -9,6 +9,8 @@ import {
 import { withPostgresAdvisoryLock } from "Common/Server/Utils/Database/PostgresAdvisoryLock";
 import logger from "Common/Server/Utils/Logger";
 import DataMigration from "Common/Models/DatabaseModels/DataMigration";
+import { LIMIT_INFINITY } from "Common/Types/Database/LimitMax";
+import DataMigrationBase from "../DataMigrations/DataMigrationBase";
 import PostgresDatabase, {
   DatabaseSource,
 } from "Common/Server/Infrastructure/PostgresDatabase";
@@ -24,6 +26,38 @@ export const DATA_MIGRATION_ADVISORY_LOCK_ID: string = "8029466109966647297";
 
 const DATA_MIGRATION_LOCK_NAME: string = "oneuptime:data-migration-runner";
 
+/*
+ * The names of the data migrations that ran (#12164): one read, where a boot
+ * asked about each migration in turn under the lock - one round trip per
+ * migration, 248 in all when this was written - to learn that none was
+ * pending.
+ */
+export async function getExecutedDataMigrationNames(): Promise<Set<string>> {
+  const executed: Array<DataMigration> = await DataMigrationService.findBy({
+    query: {
+      executed: true,
+    },
+    select: {
+      name: true,
+    },
+    limit: LIMIT_INFINITY,
+    skip: 0,
+    props: {
+      isRoot: true,
+    },
+  });
+
+  return new Set<string>(
+    executed
+      .map((migration: DataMigration): string => {
+        return migration.name || "";
+      })
+      .filter((name: string): boolean => {
+        return name.length > 0;
+      }),
+  );
+}
+
 const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
   const dataSource: DatabaseSource | null = PostgresDatabase.getDataSource();
 
@@ -31,6 +65,34 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
     logger.error(
       "Skipping data migrations: Postgres DataSource is not connected.",
     );
+    return;
+  }
+
+  /*
+   * What has not run yet, from one read (#12164). Nearly every boot finds
+   * nothing: it then takes no lock and holds no connection for one. Should
+   * the read fail, every migration is asked about in turn, as before.
+   */
+  let executedNames: Set<string> | null = null;
+
+  try {
+    executedNames = await getExecutedDataMigrationNames();
+  } catch (err) {
+    logger.error(
+      "Could not read which data migrations have run; asking about each in turn.",
+      { service: "workers" },
+    );
+    logger.error(err, { service: "workers" });
+  }
+
+  const pendingMigrations: Array<DataMigrationBase> = DataMigrations.filter(
+    (migration: DataMigrationBase): boolean => {
+      return !executedNames || !executedNames.has(migration.name);
+    },
+  );
+
+  if (pendingMigrations.length === 0) {
+    logger.debug("No data migration is pending.", { service: "workers" });
     return;
   }
 
@@ -50,9 +112,12 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
       lockName: DATA_MIGRATION_LOCK_NAME,
     },
     async (): Promise<void> => {
-      for (const migration of DataMigrations) {
+      for (const migration of pendingMigrations) {
         try {
-          // check if this migration has already been run
+          /*
+           * Asked again under the lock: another process may have run it
+           * while this one waited for the lock.
+           */
           const existingMigration: DataMigration | null =
             await DataMigrationService.findOneBy({
               query: {

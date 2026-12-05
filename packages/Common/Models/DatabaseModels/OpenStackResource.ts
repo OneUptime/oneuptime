@@ -117,7 +117,6 @@ export default class OpenStackResource extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -631,7 +630,16 @@ export default class OpenStackResource extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
+  /*
+   * In no index: a scrape touches every part it still sees at least every
+   * five minutes, and only a touch that changes no indexed column can be a
+   * HOT update. The age-out of the parts a scrape stopped listing
+   * (OpenStackResourceService.deleteStaleForCloud) reads a cloud's parts of
+   * each service's kinds by the indexes that lead with ("projectId",
+   * "openStackCloudId", "kind"), and checks this on the row (#12217). The
+   * table keeps half of each page free for the touches' new versions
+   * (SetOpenStackResourceFillfactor1809189430000).
+   */
   @TableColumn({
     required: true,
     type: TableColumnType.Date,
@@ -666,8 +674,7 @@ export default class OpenStackResource extends BaseModel {
       cascade: false,
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

@@ -131,6 +131,12 @@ export interface CloudMonitoredResourceFindOrCreateResult {
   // The row, or null when it does not exist and may not be created now.
   cloudResource: Model | null;
   created: boolean;
+  /*
+   * It does not exist, and the project holds as many resources as
+   * discovery creates (CLOUD_RESOURCE_AUTO_CREATE_BUDGET): none is created
+   * until some are archived.
+   */
+  isOverBudget?: boolean | undefined;
 }
 
 /*
@@ -566,7 +572,7 @@ export class Service extends ProjectReferencesService<Model> {
       ))
     ) {
       this.warnMonitoredResourceBudgetReached(data.projectId);
-      return { cloudResource: null, created: false };
+      return { cloudResource: null, created: false, isOverBudget: true };
     }
 
     const candidates: Array<string> = getCloudMonitoredResourceNameCandidates(

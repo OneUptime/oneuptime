@@ -14,12 +14,8 @@ import {
   PromQLSample,
 } from "./PromQLEngineTypes";
 import PromQLError, { PromQLErrorType } from "./PromQLError";
-import {
-  PromQLLabels,
-  dropMetricName,
-  promQLLabelValue,
-  promQLLabelsKey,
-} from "./PromQLLabels";
+import { PromQLLabels, promQLLabelValue } from "./PromQLLabels";
+import PromQLLabelSets from "./PromQLLabelSets";
 import {
   HistogramBucket,
   KahanSum,
@@ -52,6 +48,12 @@ export interface PromQLFunctionContext {
   timestampMs: number;
   // Evaluates one of the call's arguments at this step.
   evaluate: (expression: PromQLExpression) => PromQLEvalValue;
+  /*
+   * What the evaluation has worked out from its label sets (#12708), so a
+   * function makes a series' labels once, not at every step. A call with
+   * none works out its own.
+   */
+  labelSets?: PromQLLabelSets | undefined;
 }
 
 type RangeVectorValue = Extract<
@@ -123,19 +125,28 @@ const readString: (value: PromQLEvalValue) => string = (
   return value.value;
 };
 
+// A bucket series of a histogram: its bound, and its histogram's labels and their key.
+interface HistogramBucketSeries {
+  upperBound: number;
+  labels: PromQLLabels;
+  key: string;
+}
+
 // Applies `transform` to each value, dropping the metric name.
 const mapValues: (
   samples: Array<PromQLSample>,
   timestampMs: number,
   transform: (value: number) => number,
+  labelSets: PromQLLabelSets,
 ) => Array<PromQLSample> = (
   samples: Array<PromQLSample>,
   timestampMs: number,
   transform: (value: number) => number,
+  labelSets: PromQLLabelSets,
 ): Array<PromQLSample> => {
   return samples.map((sample: PromQLSample): PromQLSample => {
     return {
-      labels: dropMetricName(sample.labels),
+      labels: labelSets.withoutMetricName(sample.labels),
       value: transform(sample.value),
       timestampMs,
     };
@@ -797,6 +808,7 @@ export const evaluatePromQLFunction: (
 ): PromQLEvalValue => {
   const name: string = call.functionName;
   const now: number = context.timestampMs;
+  const labelSets: PromQLLabelSets = context.labelSets || new PromQLLabelSets();
   const arg: (index: number) => PromQLEvalValue = (
     index: number,
   ): PromQLEvalValue => {
@@ -806,7 +818,7 @@ export const evaluatePromQLFunction: (
   const simple: MathFunction | undefined = SIMPLE_FUNCTIONS.get(name);
 
   if (simple) {
-    return vectorValue(mapValues(readSamples(arg(0)), now, simple));
+    return vectorValue(mapValues(readSamples(arg(0)), now, simple, labelSets));
   }
 
   const overTime: OverTimeFunction | undefined = OVER_TIME.get(name);
@@ -826,7 +838,7 @@ export const evaluatePromQLFunction: (
         samples.push({
           labels: KEEPS_METRIC_NAME.has(name)
             ? series.labels
-            : dropMetricName(series.labels),
+            : labelSets.withoutMetricName(series.labels),
           value,
           timestampMs: now,
         });
@@ -845,13 +857,18 @@ export const evaluatePromQLFunction: (
         : readSamples(arg(0));
 
     return vectorValue(
-      mapValues(samples, now, (value: number): number => {
-        if (!Number.isFinite(value)) {
-          return NaN;
-        }
+      mapValues(
+        samples,
+        now,
+        (value: number): number => {
+          if (!Number.isFinite(value)) {
+            return NaN;
+          }
 
-        return dateFunction(new Date(value * 1000));
-      }),
+          return dateFunction(new Date(value * 1000));
+        },
+        labelSets,
+      ),
     );
   }
 
@@ -872,7 +889,7 @@ export const evaluatePromQLFunction: (
       return vectorValue(
         readSamples(arg(0)).map((sample: PromQLSample): PromQLSample => {
           return {
-            labels: dropMetricName(sample.labels),
+            labels: labelSets.withoutMetricName(sample.labels),
             value: sample.timestampMs / 1000,
             timestampMs: now,
           };
@@ -916,25 +933,40 @@ export const evaluatePromQLFunction: (
       }
 
       return vectorValue(
-        mapValues(samples, now, (value: number): number => {
-          return Math.max(min, Math.min(max, value));
-        }),
+        mapValues(
+          samples,
+          now,
+          (value: number): number => {
+            return Math.max(min, Math.min(max, value));
+          },
+          labelSets,
+        ),
       );
     }
     case "clamp_max": {
       const max: number = readScalar(arg(1));
       return vectorValue(
-        mapValues(readSamples(arg(0)), now, (value: number): number => {
-          return Math.min(max, value);
-        }),
+        mapValues(
+          readSamples(arg(0)),
+          now,
+          (value: number): number => {
+            return Math.min(max, value);
+          },
+          labelSets,
+        ),
       );
     }
     case "clamp_min": {
       const min: number = readScalar(arg(1));
       return vectorValue(
-        mapValues(readSamples(arg(0)), now, (value: number): number => {
-          return Math.max(min, value);
-        }),
+        mapValues(
+          readSamples(arg(0)),
+          now,
+          (value: number): number => {
+            return Math.max(min, value);
+          },
+          labelSets,
+        ),
       );
     }
     case "round": {
@@ -942,9 +974,14 @@ export const evaluatePromQLFunction: (
       // Dividing by the inverse keeps 0.1-steps exact, as in Prometheus.
       const inverse: number = 1 / toNearest;
       return vectorValue(
-        mapValues(readSamples(arg(0)), now, (value: number): number => {
-          return Math.floor(value * inverse + 0.5) / inverse;
-        }),
+        mapValues(
+          readSamples(arg(0)),
+          now,
+          (value: number): number => {
+            return Math.floor(value * inverse + 0.5) / inverse;
+          },
+          labelSets,
+        ),
       );
     }
     case "quantile_over_time": {
@@ -958,7 +995,7 @@ export const evaluatePromQLFunction: (
         }
 
         samples.push({
-          labels: dropMetricName(series.labels),
+          labels: labelSets.withoutMetricName(series.labels),
           value: promQLQuantile(phi, valuesOf(series)),
           timestampMs: now,
         });
@@ -983,7 +1020,7 @@ export const evaluatePromQLFunction: (
         );
 
         samples.push({
-          labels: dropMetricName(series.labels),
+          labels: labelSets.withoutMetricName(series.labels),
           value: line.slope * seconds + line.intercept,
           timestampMs: now,
         });
@@ -1039,7 +1076,7 @@ export const evaluatePromQLFunction: (
         }
 
         samples.push({
-          labels: dropMetricName(series.labels),
+          labels: labelSets.withoutMetricName(series.labels),
           value: smoothed,
           timestampMs: now,
         });
@@ -1053,35 +1090,59 @@ export const evaluatePromQLFunction: (
         string,
         { labels: PromQLLabels; buckets: Array<HistogramBucket> }
       > = new Map();
+      // A bucket series' bound, and its histogram's labels and their key, or null when it is no bucket.
+      const bucketOf: (labels: PromQLLabels) => HistogramBucketSeries | null =
+        labelSets.madeBy(
+          call,
+          "bucket",
+          (labels: PromQLLabels): HistogramBucketSeries | null => {
+            const le: string | undefined = labels["le"];
+
+            if (le === undefined) {
+              return null;
+            }
+
+            const upperBound: number =
+              le === "+Inf" || le === "Inf" || le === "inf"
+                ? Infinity
+                : Number(le);
+
+            if (Number.isNaN(upperBound)) {
+              return null;
+            }
+
+            const groupLabels: PromQLLabels = copyOwnValues(labels);
+            delete groupLabels["le"];
+            delete groupLabels[PROMQL_METRIC_NAME_LABEL];
+
+            return {
+              upperBound,
+              labels: groupLabels,
+              key: labelSets.keyOf(groupLabels),
+            };
+          },
+        );
 
       for (const sample of readSamples(arg(1))) {
-        const le: string | undefined = sample.labels["le"];
+        const bucket: HistogramBucketSeries | null = bucketOf(sample.labels);
 
-        if (le === undefined) {
+        if (!bucket) {
           continue;
         }
 
-        const upperBound: number =
-          le === "+Inf" || le === "Inf" || le === "inf" ? Infinity : Number(le);
-
-        if (Number.isNaN(upperBound)) {
-          continue;
-        }
-
-        const groupLabels: PromQLLabels = copyOwnValues(sample.labels);
-        delete groupLabels["le"];
-        delete groupLabels[PROMQL_METRIC_NAME_LABEL];
-        const key: string = promQLLabelsKey(groupLabels);
         let group:
           | { labels: PromQLLabels; buckets: Array<HistogramBucket> }
-          | undefined = groups.get(key);
+          | undefined = groups.get(bucket.key);
 
         if (!group) {
-          group = { labels: groupLabels, buckets: [] };
-          groups.set(key, group);
+          group = { labels: bucket.labels, buckets: [] };
+          groups.set(bucket.key, group);
         }
 
-        group.buckets.push({ upperBound, count: sample.value });
+        group.buckets.push({
+          upperBound: bucket.upperBound,
+          count: sample.value,
+        });
       }
 
       const samples: Array<PromQLSample> = [];
@@ -1131,12 +1192,18 @@ export const evaluatePromQLFunction: (
         );
       }
 
-      return vectorValue(
-        samples.map((sample: PromQLSample): PromQLSample => {
+      /*
+       * A series' labels after the replacement: its own labels when the
+       * pattern does not match. Made once a series, for these arguments.
+       */
+      const replaced: (labels: PromQLLabels) => PromQLLabels = labelSets.madeBy(
+        call,
+        JSON.stringify(["replace", destination, replacement, source, pattern]),
+        (labels: PromQLLabels): PromQLLabels => {
           let match: PromQLRegexMatch | null;
 
           try {
-            match = compiled.exec(promQLLabelValue(sample.labels, source));
+            match = compiled.exec(promQLLabelValue(labels, source));
           } catch (error: unknown) {
             if (error instanceof PatternWorkLimitError) {
               throw new PromQLError(
@@ -1150,11 +1217,11 @@ export const evaluatePromQLFunction: (
           }
 
           if (!match) {
-            return sample;
+            return labels;
           }
 
           // Own keys, a destination named __proto__ included (PromQLLabels).
-          const labels: PromQLLabels = copyOwnValues(sample.labels);
+          const copy: PromQLLabels = copyOwnValues(labels);
           const value: string = expandTemplate(
             replacement,
             match,
@@ -1162,12 +1229,20 @@ export const evaluatePromQLFunction: (
           );
 
           if (value.length === 0) {
-            delete labels[destination];
+            delete copy[destination];
           } else {
-            writeOwnValue(labels, destination, value);
+            writeOwnValue(copy, destination, value);
           }
 
-          return { ...sample, labels };
+          return copy;
+        },
+      );
+
+      return vectorValue(
+        samples.map((sample: PromQLSample): PromQLSample => {
+          const labels: PromQLLabels = replaced(sample.labels);
+
+          return labels === sample.labels ? sample : { ...sample, labels };
         }),
       );
     }
@@ -1189,23 +1264,32 @@ export const evaluatePromQLFunction: (
         );
       }
 
-      return vectorValue(
-        samples.map((sample: PromQLSample): PromQLSample => {
+      // A series' labels with the joined label: made once a series, for these arguments.
+      const joined: (labels: PromQLLabels) => PromQLLabels = labelSets.madeBy(
+        call,
+        JSON.stringify(["join", destination, separator, ...sources]),
+        (labels: PromQLLabels): PromQLLabels => {
           const value: string = sources
             .map((source: string): string => {
-              return promQLLabelValue(sample.labels, source);
+              return promQLLabelValue(labels, source);
             })
             .join(separator);
           // Own keys, a destination named __proto__ included (PromQLLabels).
-          const labels: PromQLLabels = copyOwnValues(sample.labels);
+          const copy: PromQLLabels = copyOwnValues(labels);
 
           if (value.length === 0) {
-            delete labels[destination];
+            delete copy[destination];
           } else {
-            writeOwnValue(labels, destination, value);
+            writeOwnValue(copy, destination, value);
           }
 
-          return { ...sample, labels };
+          return copy;
+        },
+      );
+
+      return vectorValue(
+        samples.map((sample: PromQLSample): PromQLSample => {
+          return { ...sample, labels: joined(sample.labels) };
         }),
       );
     }

@@ -21,10 +21,14 @@ import SubscriptionStatus, {
 } from "../../Types/Billing/SubscriptionStatus";
 import ObjectID from "../../Types/ObjectID";
 import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
+import GlobalCache from "../Infrastructure/GlobalCache";
+import QueryHelper from "../Types/Database/QueryHelper";
 import logger, { LogAttributes } from "../Utils/Logger";
+import ProjectsServedAgain from "../Utils/Probe/ProjectsServedAgain";
 import OneUptimeDate from "../../Types/Date";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import TablePermission from "../Types/Database/Permissions/TablePermission";
+import QueryDeepPartialEntity from "../../Types/Database/PartialEntity";
 
 /*
  * What OneUptime staff are told when the payment provider has no invoice by
@@ -39,6 +43,21 @@ export const ADMIN_INVOICE_OF_ANOTHER_PROJECT_MESSAGE: string =
 
 export const BILLING_DISABLED_NO_INVOICES_MESSAGE: string =
   "Billing is not enabled on this server, so projects have no invoices.";
+
+/*
+ * How long the project's invoices, once read from the payment provider, are
+ * served as they were stored (#12385): the reads of the list in that time -
+ * a page view, a sort, the next page - ask the provider nothing and write
+ * nothing. A payment or a void forgets it (forgetInvoiceListRead).
+ */
+export const INVOICE_LIST_FRESH_FOR_SECONDS: number = 5 * 60;
+
+// Where it is kept that a project's invoices were just read (GlobalCache).
+export const INVOICE_LIST_READ_NAMESPACE: string = "billing-invoice-list-read";
+
+// The lock one read of a project's invoice list at a time holds.
+export const INVOICE_LIST_LOCK_NAMESPACE: string =
+  "BillingInvoiceService.readInvoiceList";
 
 export class Service extends DatabaseService<Model> {
   public constructor() {
@@ -245,6 +264,8 @@ export class Service extends DatabaseService<Model> {
         projectId: data.projectId.toString(),
       } as LogAttributes);
     }
+
+    await this.forgetInvoiceListRead(data.projectId);
   }
 
   @CaptureSpan()
@@ -328,16 +349,30 @@ export class Service extends DatabaseService<Model> {
 
       // update the project.
 
+      const statuses: QueryDeepPartialEntity<Project> = {
+        paymentProviderSubscriptionStatus: subscriptionState,
+        paymentProviderMeteredSubscriptionStatus: meteredSubscriptionState,
+      };
+
+      /*
+       * Paid: a project whose subscriptions are active again is served
+       * again, and its probe work is made due now (#12697).
+       */
+      const servedBefore: Set<string> | null =
+        await ProjectsServedAgain.readServedBefore([project.id!], statuses);
+
       await ProjectService.updateOneById({
         id: project.id!,
-        data: {
-          paymentProviderSubscriptionStatus: subscriptionState,
-          paymentProviderMeteredSubscriptionStatus: meteredSubscriptionState,
-        },
+        data: statuses,
         props: {
           isRoot: true,
           ignoreHooks: true,
         },
+      });
+
+      await ProjectsServedAgain.resume({
+        projectIds: [project.id!],
+        servedBefore: servedBefore,
       });
 
       if (
@@ -380,17 +415,29 @@ export class Service extends DatabaseService<Model> {
            * first payment confirms, which would otherwise surface a misleading
            * "invoices are unpaid" banner.
            */
+          const activeStatuses: QueryDeepPartialEntity<Project> = {
+            paymentProviderSubscriptionStatus: SubscriptionStatus.Active,
+            paymentProviderMeteredSubscriptionStatus: SubscriptionStatus.Active,
+          };
+
+          const servedBeforeActive: Set<string> | null =
+            await ProjectsServedAgain.readServedBefore(
+              [project.id!],
+              activeStatuses,
+            );
+
           await ProjectService.updateOneById({
             id: project.id!,
-            data: {
-              paymentProviderSubscriptionStatus: SubscriptionStatus.Active,
-              paymentProviderMeteredSubscriptionStatus:
-                SubscriptionStatus.Active,
-            },
+            data: activeStatuses,
             props: {
               isRoot: true,
               ignoreHooks: true,
             },
+          });
+
+          await ProjectsServedAgain.resume({
+            projectIds: [project.id!],
+            servedBefore: servedBeforeActive,
           });
         }
       }
@@ -424,6 +471,18 @@ export class Service extends DatabaseService<Model> {
     }
   }
 
+  /*
+   * A list of the project's invoices: its Invoices page, each sort and each
+   * next page. The first read in INVOICE_LIST_FRESH_FOR_SECONDS refreshes
+   * the project's subscription statuses, asks the payment provider for its
+   * invoices and brings the stored copy to what it says (keepInvoices). A
+   * read after it, within that time, is served the stored copy as it is:
+   * no call to the provider, no write (#12385). It used to do all of that
+   * on every read, deleting every stored invoice and inserting each again.
+   *
+   * One read of a project's list at a time asks the provider: a read that
+   * waited for another finds the list just read, and is served it.
+   */
   @CaptureSpan()
   protected override async onBeforeFind(
     findBy: FindBy<Model>,
@@ -435,46 +494,121 @@ export class Service extends DatabaseService<Model> {
     /*
      * Only someone who may read the project's invoices makes OneUptime
      * refresh its subscription, ask the payment provider for its invoices
-     * and write them all again: anyone else is refused here, before any of
-     * it, as the read would refuse them after.
+     * and write them: anyone else is refused here, before any of it, as the
+     * read would refuse them after.
      */
     TablePermission.assertCallerMayReadTable(Model, findBy.props);
 
-    const project: Project | null = await ProjectService.findOneById({
-      id: findBy.props.tenantId!,
-      props: {
-        ...findBy.props,
-        isRoot: true,
-        ignoreHooks: true,
+    const projectId: ObjectID = findBy.props.tenantId;
+
+    if (await this.wasInvoiceListReadRecently(projectId)) {
+      return { findBy, carryForward: null };
+    }
+
+    let mutex: SemaphoreMutex | null = null;
+
+    try {
+      mutex = await Semaphore.lock({
+        key: projectId.toString(),
+        namespace: INVOICE_LIST_LOCK_NAMESPACE,
+        lockTimeout: 30000,
+        acquireTimeout: 20000,
+      });
+    } catch (err) {
+      /*
+       * Read on without it, as before: a read beside this one may store an
+       * invoice new to both twice, and the next read keeps one.
+       */
+      logger.warn(
+        `Could not lock the invoice list of project ${projectId.toString()}; reading it from the payment provider without the lock.`,
+        { projectId: projectId.toString() } as LogAttributes,
+      );
+      logger.warn(err, { projectId: projectId.toString() } as LogAttributes);
+    }
+
+    try {
+      // Read by the read this one waited for.
+      if (mutex && (await this.wasInvoiceListReadRecently(projectId))) {
+        return { findBy, carryForward: null };
+      }
+
+      const project: Project | null = await ProjectService.findOneById({
+        id: projectId,
+        props: {
+          ...findBy.props,
+          isRoot: true,
+          ignoreHooks: true,
+        },
+        select: {
+          _id: true,
+          paymentProviderCustomerId: true,
+        },
+      });
+
+      /*
+       * The subscription statuses, and a subscription to bring back once
+       * every invoice is paid: Stripe's webhooks keep the statuses in step
+       * (#12352), and this catches what they missed, once a read.
+       */
+      await this.refreshSubscriptionStatus({ projectId: projectId });
+
+      if (!project) {
+        throw new BadDataException("Project not found");
+      }
+
+      if (!project.paymentProviderCustomerId) {
+        throw new BadDataException("Payment provider customer id not found.");
+      }
+
+      const invoices: Array<Invoice> = await BillingService.getInvoices(
+        project.paymentProviderCustomerId,
+      );
+
+      await this.keepInvoices({ projectId: project.id!, invoices: invoices });
+
+      await this.rememberInvoiceListRead(projectId);
+
+      return { findBy, carryForward: invoices };
+    } finally {
+      if (mutex) {
+        try {
+          await Semaphore.release(mutex);
+        } catch (err) {
+          logger.error(err, {
+            projectId: projectId.toString(),
+          } as LogAttributes);
+        }
+      }
+    }
+  }
+
+  /*
+   * Brings the stored copy of a project's invoices to the list the payment
+   * provider gave (#12385): an invoice not stored yet is added, one whose
+   * amount, status, link, number or date changed is updated in place, and
+   * one the provider no longer lists is removed - as is a second copy of an
+   * invoice stored twice. An invoice that did not change is not written.
+   */
+  @CaptureSpan()
+  public async keepInvoices(data: {
+    projectId: ObjectID;
+    invoices: Array<Invoice>;
+  }): Promise<void> {
+    const stored: Array<Model> = await this.findBy({
+      query: {
+        projectId: data.projectId,
       },
       select: {
         _id: true,
+        amount: true,
+        currencyCode: true,
+        downloadableLink: true,
+        status: true,
         paymentProviderCustomerId: true,
-      },
-    });
-
-    /*
-     * refresh the subscription status. This is a hack to ensure that the subscription status is always up to date.
-     * This is because the subscription status can change at any time and we need to ensure that the subscription status is always up to date.
-     */
-
-    await this.refreshSubscriptionStatus({ projectId: findBy.props.tenantId! });
-
-    if (!project) {
-      throw new BadDataException("Project not found");
-    }
-
-    if (!project.paymentProviderCustomerId) {
-      throw new BadDataException("Payment provider customer id not found.");
-    }
-
-    const invoices: Array<Invoice> = await BillingService.getInvoices(
-      project.paymentProviderCustomerId,
-    );
-
-    await this.deleteBy({
-      query: {
-        projectId: findBy.props.tenantId!,
+        paymentProviderSubscriptionId: true,
+        paymentProviderInvoiceId: true,
+        invoiceDate: true,
+        invoiceNumber: true,
       },
       limit: LIMIT_PER_PROJECT,
       skip: 0,
@@ -484,34 +618,210 @@ export class Service extends DatabaseService<Model> {
       },
     });
 
-    for (const invoice of invoices) {
-      const billingInvoice: Model = new Model();
+    const storedByInvoiceId: Map<string, Model> = new Map<string, Model>();
+    const toRemove: Array<ObjectID> = [];
 
-      billingInvoice.projectId = project.id!;
+    for (const row of stored) {
+      const invoiceId: string = row.paymentProviderInvoiceId || "";
 
-      billingInvoice.amount = invoice.amount;
-      billingInvoice.downloadableLink = URL.fromString(
-        invoice.downloadableLink,
-      );
-      billingInvoice.currencyCode = invoice.currencyCode;
-      billingInvoice.paymentProviderCustomerId = invoice.customerId || "";
-      billingInvoice.paymentProviderSubscriptionId =
-        invoice.subscriptionId || "";
-      billingInvoice.status =
-        (invoice.status as InvoiceStatus) || InvoiceStatus.Undefined;
-      billingInvoice.paymentProviderInvoiceId = invoice.id;
-      billingInvoice.invoiceDate = invoice.invoiceDate;
-      billingInvoice.invoiceNumber = invoice.invoiceNumber || "Unknown";
+      if (!invoiceId || storedByInvoiceId.has(invoiceId)) {
+        toRemove.push(row.id!);
+        continue;
+      }
 
-      await this.create({
-        data: billingInvoice,
+      storedByInvoiceId.set(invoiceId, row);
+    }
+
+    const listed: Set<string> = new Set<string>();
+
+    for (const invoice of data.invoices) {
+      if (listed.has(invoice.id)) {
+        continue;
+      }
+
+      listed.add(invoice.id);
+
+      const wanted: Model = this.getStoredInvoice({
+        projectId: data.projectId,
+        invoice: invoice,
+      });
+      const row: Model | undefined = storedByInvoiceId.get(invoice.id);
+
+      if (!row) {
+        await this.create({
+          data: wanted,
+          props: {
+            isRoot: true,
+          },
+        });
+        continue;
+      }
+
+      const changes: Record<string, unknown> = this.getChangedInvoiceColumns({
+        stored: row,
+        wanted: wanted,
+      });
+
+      if (Object.keys(changes).length > 0) {
+        await this.updateOneById({
+          id: row.id!,
+          data: changes as never,
+          props: {
+            isRoot: true,
+            ignoreHooks: true,
+          },
+        });
+      }
+    }
+
+    for (const [invoiceId, row] of storedByInvoiceId) {
+      if (!listed.has(invoiceId)) {
+        toRemove.push(row.id!);
+      }
+    }
+
+    if (toRemove.length > 0) {
+      await this.deleteBy({
+        query: {
+          projectId: data.projectId,
+          _id: QueryHelper.any(toRemove),
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
         props: {
           isRoot: true,
+          ignoreHooks: true,
         },
       });
     }
+  }
 
-    return { findBy, carryForward: invoices };
+  // An invoice of the payment provider's list, as it is stored.
+  private getStoredInvoice(data: {
+    projectId: ObjectID;
+    invoice: Invoice;
+  }): Model {
+    const invoice: Invoice = data.invoice;
+    const billingInvoice: Model = new Model();
+
+    billingInvoice.projectId = data.projectId;
+    billingInvoice.amount = invoice.amount;
+    billingInvoice.downloadableLink = URL.fromString(invoice.downloadableLink);
+    billingInvoice.currencyCode = invoice.currencyCode;
+    billingInvoice.paymentProviderCustomerId = invoice.customerId || "";
+    billingInvoice.paymentProviderSubscriptionId = invoice.subscriptionId || "";
+    billingInvoice.status =
+      (invoice.status as InvoiceStatus) || InvoiceStatus.Undefined;
+    billingInvoice.paymentProviderInvoiceId = invoice.id;
+    billingInvoice.invoiceDate = invoice.invoiceDate;
+    billingInvoice.invoiceNumber = invoice.invoiceNumber || "Unknown";
+
+    return billingInvoice;
+  }
+
+  // The columns of a stored invoice that differ from what is to be stored.
+  private getChangedInvoiceColumns(data: {
+    stored: Model;
+    wanted: Model;
+  }): Record<string, unknown> {
+    const stored: Model = data.stored;
+    const wanted: Model = data.wanted;
+    const changes: Record<string, unknown> = {};
+
+    if (stored.amount !== wanted.amount) {
+      changes["amount"] = wanted.amount;
+    }
+
+    if (stored.currencyCode !== wanted.currencyCode) {
+      changes["currencyCode"] = wanted.currencyCode;
+    }
+
+    if (
+      (stored.downloadableLink?.toString() || "") !==
+      (wanted.downloadableLink?.toString() || "")
+    ) {
+      changes["downloadableLink"] = wanted.downloadableLink;
+    }
+
+    if (stored.status !== wanted.status) {
+      changes["status"] = wanted.status;
+    }
+
+    if (stored.paymentProviderCustomerId !== wanted.paymentProviderCustomerId) {
+      changes["paymentProviderCustomerId"] = wanted.paymentProviderCustomerId;
+    }
+
+    if (
+      stored.paymentProviderSubscriptionId !==
+      wanted.paymentProviderSubscriptionId
+    ) {
+      changes["paymentProviderSubscriptionId"] =
+        wanted.paymentProviderSubscriptionId;
+    }
+
+    if (
+      (stored.invoiceDate ? new Date(stored.invoiceDate).getTime() : null) !==
+      (wanted.invoiceDate ? new Date(wanted.invoiceDate).getTime() : null)
+    ) {
+      changes["invoiceDate"] = wanted.invoiceDate;
+    }
+
+    if (stored.invoiceNumber !== wanted.invoiceNumber) {
+      changes["invoiceNumber"] = wanted.invoiceNumber;
+    }
+
+    return changes;
+  }
+
+  /*
+   * Whether the project's invoices were read from the payment provider in
+   * the last INVOICE_LIST_FRESH_FOR_SECONDS. Kept in Valkey, so every server
+   * knows it; with Valkey out of reach, no: the list is read from the
+   * provider, as it always was.
+   */
+  private async wasInvoiceListReadRecently(
+    projectId: ObjectID,
+  ): Promise<boolean> {
+    try {
+      return Boolean(
+        await GlobalCache.getString(
+          INVOICE_LIST_READ_NAMESPACE,
+          projectId.toString(),
+        ),
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private async rememberInvoiceListRead(projectId: ObjectID): Promise<void> {
+    try {
+      await GlobalCache.setString(
+        INVOICE_LIST_READ_NAMESPACE,
+        projectId.toString(),
+        OneUptimeDate.getCurrentDate().toISOString(),
+        { expiresInSeconds: INVOICE_LIST_FRESH_FOR_SECONDS },
+      );
+    } catch (err) {
+      logger.warn(err, { projectId: projectId.toString() } as LogAttributes);
+    }
+  }
+
+  /*
+   * Forgets that the project's invoices were read a moment ago, so the next
+   * read asks the payment provider: after a payment or a void, whose outcome
+   * the provider's list shows. Never throws.
+   */
+  @CaptureSpan()
+  public async forgetInvoiceListRead(projectId: ObjectID): Promise<void> {
+    try {
+      await GlobalCache.deleteKey(
+        INVOICE_LIST_READ_NAMESPACE,
+        projectId.toString(),
+      );
+    } catch (err) {
+      logger.warn(err, { projectId: projectId.toString() } as LogAttributes);
+    }
   }
 }
 

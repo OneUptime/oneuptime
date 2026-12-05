@@ -107,6 +107,9 @@ jest.mock("../../FeatureSet/Telemetry/Config", () => {
     MQTT_INGEST_ENABLED: true,
     MQTT_INGEST_PORT: 1883,
     MQTT_WEBSOCKET_PATH: "/mqtt",
+    // How the broker batches publishes (#12280): the defaults.
+    MQTT_BATCH_MAX_WAIT_MS: 20,
+    MQTT_BATCH_MAX_PENDING_MIB: 64,
   };
 });
 

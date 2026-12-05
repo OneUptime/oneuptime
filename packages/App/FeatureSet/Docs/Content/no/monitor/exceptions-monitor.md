@@ -170,7 +170,7 @@ I tillegg til hvor mange unntak som skjedde, kan en unntaksmonitor varsle ved de
 | --- | --- |
 | **Nye unntak** | Samsvarende unntak som ses for første gang og verken er løst eller arkivert. |
 | **Unntak med regresjon** | Samsvarende unntak du har løst, som kom tilbake og fortsatt er åpne. |
-| **Økning i unntak (i %)** | Hvor langt antallet samsvarende unntak ligger over det vanlige: dagen før vinduet, per vindu av samme lengde, minst ett. Ti unntak etter en rolig dag gir 900 %. |
+| **Økning i unntak (i %)** | Hvor langt antallet samsvarende unntak ligger over det vanlige: dagen før vinduet, per vindu av samme lengde, minst ett. Ti unntak etter en rolig dag gir 900 %. Et unntak som når OneUptime mer enn ti minutter etter at det skjedde, for eksempel et krasj en app sender neste gang den åpnes, telles med i det vanlige innen en time. |
 
 Nye og tilbakevendte unntak filtreres etter tjeneste, unntakstype, miljø og melding, og også etter infrastrukturenhet: et unntak telles når en av forekomstene i vinduet kom fra en av de valgte enhetene.
 

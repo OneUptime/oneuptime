@@ -1,4 +1,6 @@
-import NetworkSiteService from "../../../Server/Services/NetworkSiteService";
+import NetworkSiteService, {
+  SiteRollupRun,
+} from "../../../Server/Services/NetworkSiteService";
 import DatabaseService from "../../../Server/Services/DatabaseService";
 import NetworkSiteTypeService from "../../../Server/Services/NetworkSiteTypeService";
 import NetworkSiteStatusTimelineService from "../../../Server/Services/NetworkSiteStatusTimelineService";
@@ -7,6 +9,9 @@ import NetworkSiteMaintenanceSuppression from "../../../Server/Utils/NetworkSite
 import NetworkSiteHierarchyLock, {
   NETWORK_SITE_HIERARCHY_ROOT_SCOPE_ERROR_MESSAGE,
 } from "../../../Server/Utils/NetworkSite/NetworkSiteHierarchyLock";
+import NetworkSiteRollupQueue from "../../../Server/Utils/NetworkSite/NetworkSiteRollupQueue";
+import { nextSafetyNetAt } from "../../../Server/Utils/NetworkSite/NetworkSiteRollupDue";
+import JobDeadline from "../../../Server/Utils/JobDeadline";
 import MonitorService from "../../../Server/Services/MonitorService";
 import MonitorStatusService from "../../../Server/Services/MonitorStatusService";
 import NetworkSite from "../../../Models/DatabaseModels/NetworkSite";
@@ -19,6 +24,7 @@ import NetworkDeviceMonitoringMethod from "../../../Types/NetworkDevice/NetworkD
 import logger from "../../../Server/Utils/Logger";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import ObjectID from "../../../Types/ObjectID";
+import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import DeleteBy from "../../../Server/Types/Database/DeleteBy";
 import { OnDelete, OnUpdate } from "../../../Server/Types/Database/Hooks";
@@ -72,8 +78,10 @@ afterEach(() => {
  *     closes the open NetworkSiteStatusTimeline row and opens a new one on a
  *     change, and only stamps lastRollupAt when nothing changed (or no
  *     device contributes),
- *   - onMonitorStatusChanged stamps the referenced devices and recomputes
- *     each affected site chain exactly once, and NEVER throws,
+ *   - onMonitorStatusChanged stamps the referenced devices and marks each
+ *     affected site due for the project's rollup job once (without Valkey,
+ *     rolls up each affected site and the sites above them, once), and
+ *     NEVER throws,
  *   - onBeforeUpdate rejects cycles (a site under itself or one of its own
  *     descendants) with BadDataException,
  *   - onUpdateSuccess rebases the entire subtree's materialized paths on a
@@ -222,6 +230,15 @@ describe("NetworkSiteService.recomputeRollupForSite", () => {
           device.pollingIntervalInMinutes,
         );
 
+      const isOnFallbackBranch: boolean =
+        (device.isReachable === undefined || device.isReachable === null) &&
+        Boolean(device.lastSeenAt) &&
+        lastContactAt !== null;
+      const goesStaleAt: number | null =
+        lastContactAt === null
+          ? null
+          : lastContactAt + staleWindowInMinutes * 60 * 1000;
+
       return {
         siteId: null,
         monitorStatusId: device.currentMonitorStatusId?.toString() ?? null,
@@ -234,14 +251,15 @@ describe("NetworkSiteService.recomputeRollupForSite", () => {
          * Guarded exactly as the SQL is: staleness is only computed for the
          * one branch of the reachability rule that can read it.
          */
-        isStale:
-          (device.isReachable === undefined || device.isReachable === null) &&
-          Boolean(device.lastSeenAt) &&
-          lastContactAt !== null &&
-          lastContactAt < now - staleWindowInMinutes * 60 * 1000,
+        isStale: isOnFallbackBranch && goesStaleAt! < now,
         hasDownInterfaces: (device.interfacesDown || 0) > 0,
         deviceCount: 1,
         interfacesDownTotal: device.interfacesDown || 0,
+        // As DEVICE_FRESH_UNTIL_AGGREGATE has it: only on that branch, until it is stale (#12374).
+        freshUntil:
+          isOnFallbackBranch && goesStaleAt! >= now
+            ? new Date(goesStaleAt!)
+            : null,
       };
     });
   }
@@ -324,6 +342,11 @@ describe("NetworkSiteService.recomputeRollupForSite", () => {
       OFFLINE_STATUS_ID.toString(),
     );
     expect(updateArgs.data.lastRollupAt).toBeInstanceOf(Date);
+    // Its poll verdict holds however old it gets: due again at the site's safety net (#12374).
+    expect(updateArgs.data.nextRollupDueAt).toBeInstanceOf(Date);
+    expect(updateArgs.data.nextRollupDueAt).toEqual(
+      nextSafetyNetAt({ siteId: SITE_ID, now: updateArgs.data.lastRollupAt }),
+    );
 
     // The open row is closed...
     expect(spies.timelineUpdateBy).toHaveBeenCalledTimes(1);
@@ -369,12 +392,15 @@ describe("NetworkSiteService.recomputeRollupForSite", () => {
 
     expect(spies.updateColumns).toHaveBeenCalledTimes(1);
     const updateArgs: any = spies.updateColumns.mock.calls[0]![0];
-    expect(Object.keys(updateArgs.data)).toEqual(["lastRollupAt"]);
+    expect(Object.keys(updateArgs.data)).toEqual([
+      "lastRollupAt",
+      "nextRollupDueAt",
+    ]);
     expect(spies.timelineUpdateBy).not.toHaveBeenCalled();
     expect(spies.timelineCreate).not.toHaveBeenCalled();
   });
 
-  it("an empty device subtree is a no-op on status (lastRollupAt only)", async () => {
+  it("an empty device subtree is a no-op on status (lastRollupAt and the next rollup only)", async () => {
     const spies: RollupSpies = setupRollup({
       site: fakeSite({ currentMonitorStatusId: OPERATIONAL_STATUS_ID }),
       devices: [],
@@ -383,7 +409,10 @@ describe("NetworkSiteService.recomputeRollupForSite", () => {
     await NetworkSiteService.recomputeRollupForSite(SITE_ID);
 
     const updateArgs: any = spies.updateColumns.mock.calls[0]![0];
-    expect(Object.keys(updateArgs.data)).toEqual(["lastRollupAt"]);
+    expect(Object.keys(updateArgs.data)).toEqual([
+      "lastRollupAt",
+      "nextRollupDueAt",
+    ]);
     expect(spies.timelineUpdateBy).not.toHaveBeenCalled();
     expect(spies.timelineCreate).not.toHaveBeenCalled();
   });
@@ -657,6 +686,185 @@ describe("NetworkSiteService.recomputeRollupForSite", () => {
     expect(calledSiteId.toString()).toBe(SITE_ID.toString());
     expect(calledProjectId.toString()).toBe(PROJECT_ID.toString());
   });
+
+  /*
+   * WHEN THE SITE IS NEXT DUE WITH NOTHING TO MARK IT (#12374). The
+   * stale-rollup sweep used to roll every site up again ten minutes after
+   * its last rollup. Each rollup now writes when its answer can next change
+   * with no event: when its first device on the freshness fallback goes
+   * stale, or the safety net.
+   */
+  describe("the next rollup it sets", () => {
+    const MINUTE: number = 60 * 1000;
+
+    // The site's own safety net after the rollup that set it (nextSafetyNetAt).
+    function safetyNetAfter(rolledUpAt: Date): number {
+      return nextSafetyNetAt({ siteId: SITE_ID, now: rolledUpAt }).getTime();
+    }
+
+    // A probe-polled device with no recorded poll outcome, last seen `minutesAgo` ago.
+    function onTheFallback(
+      minutesAgo: number,
+      extra: Record<string, unknown> = {},
+    ): NetworkDevice {
+      return {
+        id: DEVICE_ID,
+        lastSeenAt: new Date(Date.now() - minutesAgo * MINUTE),
+        pollingIntervalInMinutes: 5,
+        ...extra,
+      } as unknown as NetworkDevice;
+    }
+
+    function writtenDueAt(spies: RollupSpies): {
+      dueAt: Date;
+      rolledUpAt: Date;
+    } {
+      const data: { nextRollupDueAt: Date; lastRollupAt: Date } =
+        spies.updateColumns.mock.calls[0]![0].data;
+
+      return { dueAt: data.nextRollupDueAt, rolledUpAt: data.lastRollupAt };
+    }
+
+    it("asks the device read when each bucket next goes stale", async () => {
+      const spies: RollupSpies = setupRollup({
+        site: fakeSite({ currentMonitorStatusId: OPERATIONAL_STATUS_ID }),
+        devices: [],
+      });
+
+      await NetworkSiteService.recomputeRollupForSite(SITE_ID);
+
+      expect(spies.deviceHealthGroups.mock.calls[0]![0].withFreshUntil).toBe(
+        true,
+      );
+    });
+
+    it("is when its first device on the freshness fallback goes stale", async () => {
+      // Windows of 15 minutes (5 x 3): stale 13 and 11 minutes from now.
+      const seenTwoMinutesAgo: NetworkDevice = onTheFallback(2);
+      const seenFourMinutesAgo: NetworkDevice = onTheFallback(4);
+      const spies: RollupSpies = setupRollup({
+        site: fakeSite({ currentMonitorStatusId: OPERATIONAL_STATUS_ID }),
+        devices: [seenTwoMinutesAgo, seenFourMinutesAgo],
+      });
+
+      await NetworkSiteService.recomputeRollupForSite(SITE_ID);
+
+      // Both still read as up: nothing changed but when it can.
+      expect(Object.keys(spies.updateColumns.mock.calls[0]![0].data)).toEqual([
+        "lastRollupAt",
+        "nextRollupDueAt",
+      ]);
+      expect(writtenDueAt(spies).dueAt.getTime()).toBe(
+        new Date(seenFourMinutesAgo.lastSeenAt!).getTime() + 15 * MINUTE,
+      );
+    });
+
+    it("is the safety net when every device has a poll verdict, however old", async () => {
+      const spies: RollupSpies = setupRollup({
+        site: fakeSite({ currentMonitorStatusId: OPERATIONAL_STATUS_ID }),
+        devices: [
+          {
+            id: DEVICE_ID,
+            isReachable: true,
+            lastPolledAt: new Date(Date.now() - 90 * MINUTE),
+            lastSeenAt: new Date(Date.now() - 90 * MINUTE),
+            pollingIntervalInMinutes: 5,
+          },
+        ] as unknown as Array<NetworkDevice>,
+      });
+
+      await NetworkSiteService.recomputeRollupForSite(SITE_ID);
+
+      const { dueAt, rolledUpAt } = writtenDueAt(spies);
+      expect(dueAt.getTime()).toBe(safetyNetAfter(rolledUpAt));
+    });
+
+    it("is the safety net when the device on the fallback is stale already: it reads as down until something is written", async () => {
+      const spies: RollupSpies = setupRollup({
+        site: fakeSite({ currentMonitorStatusId: OPERATIONAL_STATUS_ID }),
+        devices: [onTheFallback(60)],
+      });
+
+      await NetworkSiteService.recomputeRollupForSite(SITE_ID);
+
+      const data: any = spies.updateColumns.mock.calls[0]![0].data;
+      expect(data.currentMonitorStatusId.toString()).toBe(
+        OFFLINE_STATUS_ID.toString(),
+      );
+      expect(data.nextRollupDueAt.getTime()).toBe(
+        safetyNetAfter(data.lastRollupAt),
+      );
+    });
+
+    it("is the safety net for a monitor-backed device, whatever its old poll facts say", async () => {
+      const spies: RollupSpies = setupRollup({
+        site: fakeSite({ currentMonitorStatusId: OPERATIONAL_STATUS_ID }),
+        devices: [
+          onTheFallback(2, {
+            monitoringMethod: NetworkDeviceMonitoringMethod.Monitor,
+            currentMonitorStatusId: OPERATIONAL_STATUS_ID,
+          }),
+        ],
+      });
+
+      await NetworkSiteService.recomputeRollupForSite(SITE_ID);
+
+      const { dueAt, rolledUpAt } = writtenDueAt(spies);
+      expect(dueAt.getTime()).toBe(safetyNetAfter(rolledUpAt));
+    });
+
+    it("is the safety net for a site with no devices", async () => {
+      const spies: RollupSpies = setupRollup({
+        site: fakeSite({ currentMonitorStatusId: null }),
+        devices: [],
+      });
+
+      await NetworkSiteService.recomputeRollupForSite(SITE_ID);
+
+      const { dueAt, rolledUpAt } = writtenDueAt(spies);
+      expect(dueAt.getTime()).toBe(safetyNetAfter(rolledUpAt));
+    });
+
+    it("rides on the write that changes the status", async () => {
+      // Up until 13 minutes from now, on a site that reads offline.
+      const device: NetworkDevice = onTheFallback(2);
+      const spies: RollupSpies = setupRollup({
+        site: fakeSite({ currentMonitorStatusId: OFFLINE_STATUS_ID }),
+        devices: [device],
+      });
+
+      await NetworkSiteService.recomputeRollupForSite(SITE_ID);
+
+      const data: any = spies.updateColumns.mock.calls[0]![0].data;
+      expect(data.currentMonitorStatusId.toString()).toBe(
+        OPERATIONAL_STATUS_ID.toString(),
+      );
+      expect(data.nextRollupDueAt.getTime()).toBe(
+        new Date(device.lastSeenAt!).getTime() + 15 * MINUTE,
+      );
+    });
+
+    it("rides on the write that clears a status nothing reports any more", async () => {
+      // Nothing checks it: a monitor-backed device with no stamped status reads as pending.
+      const spies: RollupSpies = setupRollup({
+        site: fakeSite({ currentMonitorStatusId: OFFLINE_STATUS_ID }),
+        devices: [
+          {
+            id: DEVICE_ID,
+            monitoringMethod: NetworkDeviceMonitoringMethod.Monitor,
+          },
+        ] as unknown as Array<NetworkDevice>,
+      });
+
+      await NetworkSiteService.recomputeRollupForSite(SITE_ID);
+
+      const data: any = spies.updateColumns.mock.calls[0]![0].data;
+      expect(data.currentMonitorStatusId).toBeNull();
+      expect(data.nextRollupDueAt.getTime()).toBe(
+        safetyNetAfter(data.lastRollupAt),
+      );
+    });
+  });
 });
 
 describe("NetworkSiteService.getDescendantSiteIds", () => {
@@ -728,34 +936,707 @@ describe("NetworkSiteService.getDescendantSiteIds", () => {
   });
 });
 
-describe("NetworkSiteService.recomputeRollupForSiteAndAncestors", () => {
+/*
+ * Every change to what a site rolls up asks here (#12526): the sites are
+ * marked due for their project's rollup job, and nothing rolls them up
+ * where the change happened - unless they cannot be marked.
+ */
+describe("NetworkSiteService.requestRollupsForSitesAndAncestors", () => {
+  let markDue: jest.SpyInstance;
+  let rollups: jest.SpyInstance;
+  let rollup: jest.SpyInstance;
+
+  beforeEach(() => {
+    markDue = jest
+      .spyOn(NetworkSiteRollupQueue, "markDue")
+      .mockResolvedValue(true as never);
+    rollups = jest
+      .spyOn(NetworkSiteService, "recomputeRollupsForSitesAndAncestors")
+      .mockResolvedValue({ rolledUp: 0, notReached: [] } as never);
+    rollup = jest.spyOn(NetworkSiteService, "recomputeRollupForSite");
+  });
+
   afterEach(() => {
     jest.restoreAllMocks();
   });
 
-  it("recomputes the site first, then each ancestor nearest-first", async () => {
-    const rootId: ObjectID = new ObjectID(
-      "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
-    );
-    const recomputeSpy: jest.SpyInstance = jest
+  function markedSites(call: number): { projectId: string; siteIds: string } {
+    const data: { projectId: ObjectID; siteIds: Array<ObjectID> } = markDue.mock
+      .calls[call]![0] as {
+      projectId: ObjectID;
+      siteIds: Array<ObjectID>;
+    };
+
+    return {
+      projectId: data.projectId.toString(),
+      siteIds: data.siteIds
+        .map((siteId: ObjectID): string => {
+          return siteId.toString();
+        })
+        .join(","),
+    };
+  }
+
+  it("marks each project's sites due, each once, and rolls none up itself", async () => {
+    await NetworkSiteService.requestRollupsForSitesAndAncestors([
+      { projectId: PROJECT_ID, siteId: SITE_ID },
+      { projectId: OTHER_PROJECT_ID, siteId: PARENT_SITE_ID },
+      { projectId: PROJECT_ID, siteId: PARENT_SITE_ID },
+      { projectId: PROJECT_ID, siteId: new ObjectID(SITE_ID.toString()) },
+    ]);
+
+    expect(markDue).toHaveBeenCalledTimes(2);
+    expect(markedSites(0)).toEqual({
+      projectId: PROJECT_ID.toString(),
+      siteIds: `${SITE_ID.toString()},${PARENT_SITE_ID.toString()}`,
+    });
+    expect(markedSites(1)).toEqual({
+      projectId: OTHER_PROJECT_ID.toString(),
+      siteIds: PARENT_SITE_ID.toString(),
+    });
+    expect(rollups).not.toHaveBeenCalled();
+    expect(rollup).not.toHaveBeenCalled();
+  });
+
+  it("rolls a project's sites and the sites above them up itself when they cannot be marked", async () => {
+    markDue.mockImplementation((async (data: {
+      projectId: ObjectID;
+    }): Promise<boolean> => {
+      return data.projectId.toString() === OTHER_PROJECT_ID.toString();
+    }) as never);
+
+    await NetworkSiteService.requestRollupsForSitesAndAncestors([
+      { projectId: PROJECT_ID, siteId: SITE_ID },
+      { projectId: OTHER_PROJECT_ID, siteId: PARENT_SITE_ID },
+      { projectId: PROJECT_ID, siteId: SITE_ID },
+    ]);
+
+    // Only the project whose sites could not be marked, each site once.
+    expect(rollups).toHaveBeenCalledTimes(1);
+    expect(rollups).toHaveBeenCalledWith({ siteIds: [SITE_ID] });
+  });
+
+  it("asks nothing for no sites", async () => {
+    await NetworkSiteService.requestRollupsForSitesAndAncestors([]);
+
+    expect(markDue).not.toHaveBeenCalled();
+    expect(rollups).not.toHaveBeenCalled();
+  });
+});
+
+describe("NetworkSiteService.recomputeRollupsForSitesAndAncestors", () => {
+  /*
+   * A root, two markets under it, and stores under them:
+   *
+   *   root
+   *     market A: store A1, store A2
+   *     market B: store B1
+   */
+  const ROOT: string = "a0000000-0000-4000-8000-000000000000";
+  const MARKET_A: string = "a0000000-0000-4000-8000-00000000000a";
+  const MARKET_B: string = "a0000000-0000-4000-8000-00000000000b";
+  const STORE_A1: string = "a0000000-0000-4000-8000-0000000000a1";
+  const STORE_A2: string = "a0000000-0000-4000-8000-0000000000a2";
+  const STORE_B1: string = "a0000000-0000-4000-8000-0000000000b1";
+
+  const ANCESTORS: Record<string, Array<string>> = {
+    [ROOT]: [],
+    [MARKET_A]: [ROOT],
+    [MARKET_B]: [ROOT],
+    [STORE_A1]: [ROOT, MARKET_A],
+    [STORE_A2]: [ROOT, MARKET_A],
+    [STORE_B1]: [ROOT, MARKET_B],
+  };
+
+  let rollupSpy: jest.SpyInstance;
+  let ancestorSpy: jest.SpyInstance;
+  let markDueNowSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    rollupSpy = jest
       .spyOn(NetworkSiteService, "recomputeRollupForSite")
       .mockResolvedValue(undefined as never);
-    jest
+    // A site whose rollup failed is marked due at once (#12374).
+    markDueNowSpy = jest
+      .spyOn(NetworkSiteService, "updateColumnsByIdWithoutHooks")
+      .mockResolvedValue(undefined as never);
+    ancestorSpy = jest
       .spyOn(NetworkSiteService, "getAncestorIds")
-      .mockResolvedValue([rootId, PARENT_SITE_ID]); // root-first
+      .mockImplementation((async (
+        siteId: ObjectID,
+      ): Promise<Array<ObjectID>> => {
+        return ANCESTORS[siteId.toString()]!.map((id: string): ObjectID => {
+          return new ObjectID(id);
+        });
+      }) as never);
+    jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+  });
 
-    await NetworkSiteService.recomputeRollupForSiteAndAncestors(SITE_ID);
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
 
-    const calledWith: Array<string> = recomputeSpy.mock.calls.map(
-      (call: Array<any>) => {
-        return call[0].toString();
-      },
-    );
-    expect(calledWith).toEqual([
-      SITE_ID.toString(),
-      PARENT_SITE_ID.toString(),
-      rootId.toString(),
+  function ids(siteIds: Array<string>): Array<ObjectID> {
+    return siteIds.map((siteId: string): ObjectID => {
+      return new ObjectID(siteId);
+    });
+  }
+
+  function rolledUp(): Array<string> {
+    return rollupSpy.mock.calls.map((call: Array<any>): string => {
+      return call[0].toString();
+    });
+  }
+
+  it("rolls each site and each site above them up once, the lowest first", async () => {
+    const run: SiteRollupRun =
+      await NetworkSiteService.recomputeRollupsForSitesAndAncestors({
+        siteIds: ids([STORE_A1, STORE_B1, STORE_A2]),
+      });
+
+    // Three chains of three were nine rollups; the root and market A are shared.
+    expect(rolledUp()).toEqual([
+      STORE_A1,
+      STORE_B1,
+      STORE_A2,
+      MARKET_A,
+      MARKET_B,
+      ROOT,
     ]);
+    expect(run).toEqual({ rolledUp: 6, notReached: [] });
+  });
+
+  it("does not look up the sites above a site that is already there as an ancestor", async () => {
+    await NetworkSiteService.recomputeRollupsForSitesAndAncestors({
+      siteIds: ids([STORE_A1, MARKET_A, ROOT, STORE_A1]),
+    });
+
+    expect(ancestorSpy).toHaveBeenCalledTimes(1);
+    expect(rolledUp()).toEqual([STORE_A1, MARKET_A, ROOT]);
+  });
+
+  it("rolls a site up first when it is deeper than one named before it", async () => {
+    await NetworkSiteService.recomputeRollupsForSitesAndAncestors({
+      siteIds: ids([MARKET_B, STORE_A1]),
+    });
+
+    expect(rolledUp()).toEqual([STORE_A1, MARKET_B, MARKET_A, ROOT]);
+  });
+
+  it("rolls the other sites up when one fails, and logs it", async () => {
+    rollupSpy.mockImplementation((async (siteId: ObjectID): Promise<void> => {
+      if (siteId.toString() === MARKET_A) {
+        throw new Error("database is down");
+      }
+    }) as never);
+
+    const run: SiteRollupRun =
+      await NetworkSiteService.recomputeRollupsForSitesAndAncestors({
+        siteIds: ids([STORE_A1]),
+      });
+
+    expect(rolledUp()).toEqual([STORE_A1, MARKET_A, ROOT]);
+    expect(run).toEqual({ rolledUp: 2, notReached: [] });
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining(`rollup failed for site ${MARKET_A}`),
+      { siteId: MARKET_A },
+    );
+  });
+
+  /*
+   * A failed rollup writes nothing, so the site would not be due again
+   * until whatever its last rollup set - the sweep that rolled every site
+   * up every ten minutes used to be the backstop (#12374).
+   */
+  it("makes a site whose rollup failed due at once, for the stale-rollup sweep to try again", async () => {
+    const before: number = Date.now();
+
+    rollupSpy.mockImplementation((async (siteId: ObjectID): Promise<void> => {
+      if (siteId.toString() === MARKET_A) {
+        throw new Error("database is down");
+      }
+    }) as never);
+
+    await NetworkSiteService.recomputeRollupsForSitesAndAncestors({
+      siteIds: ids([STORE_A1]),
+    });
+
+    expect(markDueNowSpy).toHaveBeenCalledTimes(1);
+
+    const write: { id: ObjectID; data: { nextRollupDueAt: Date } } =
+      markDueNowSpy.mock.calls[0]![0];
+    expect(write.id.toString()).toBe(MARKET_A);
+    expect(Object.keys(write.data)).toEqual(["nextRollupDueAt"]);
+    expect(write.data.nextRollupDueAt.getTime()).toBeGreaterThanOrEqual(before);
+    expect(write.data.nextRollupDueAt.getTime()).toBeLessThanOrEqual(
+      Date.now(),
+    );
+  });
+
+  it("goes on when the site whose rollup failed cannot be marked due either", async () => {
+    rollupSpy.mockImplementation((async (siteId: ObjectID): Promise<void> => {
+      if (siteId.toString() === MARKET_A) {
+        throw new Error("database is down");
+      }
+    }) as never);
+    markDueNowSpy.mockRejectedValue(new Error("still down") as never);
+
+    const run: SiteRollupRun =
+      await NetworkSiteService.recomputeRollupsForSitesAndAncestors({
+        siteIds: ids([STORE_A1]),
+      });
+
+    expect(rolledUp()).toEqual([STORE_A1, MARKET_A, ROOT]);
+    expect(run).toEqual({ rolledUp: 2, notReached: [] });
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `could not mark site ${MARKET_A} due for the stale-rollup sweep`,
+      ),
+      { siteId: MARKET_A },
+    );
+  });
+
+  it("marks no site due when every rollup succeeds", async () => {
+    await NetworkSiteService.recomputeRollupsForSitesAndAncestors({
+      siteIds: ids([STORE_A1, STORE_B1]),
+    });
+
+    expect(markDueNowSpy).not.toHaveBeenCalled();
+  });
+
+  /*
+   * The stale-rollup sweep's sites (#12374): each due by itself, as each
+   * site above it is, so each is rolled up without them.
+   */
+  it("rolls each site to roll up by itself without the sites above it, after the walk, once", async () => {
+    const run: SiteRollupRun =
+      await NetworkSiteService.recomputeRollupsForSitesAndAncestors({
+        siteIds: ids([STORE_A1]),
+        siteIdsAlone: ids([STORE_B1, MARKET_A, STORE_B1]),
+      });
+
+    // Market A is in the walk already; store B1 once, and not market B or the root again.
+    expect(rolledUp()).toEqual([STORE_A1, MARKET_A, ROOT, STORE_B1]);
+    expect(run).toEqual({ rolledUp: 4, notReached: [], notReachedAlone: [] });
+    // Only the walk's site has the sites above it looked up.
+    expect(ancestorSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads no site above the sites to roll up by themselves", async () => {
+    await NetworkSiteService.recomputeRollupsForSitesAndAncestors({
+      siteIds: [],
+      siteIdsAlone: ids([STORE_A1, STORE_B1]),
+    });
+
+    expect(rolledUp()).toEqual([STORE_A1, STORE_B1]);
+    expect(ancestorSpy).not.toHaveBeenCalled();
+  });
+
+  it("returns the sites to roll up by themselves that the deadline left, apart", async () => {
+    const deadline: JobDeadline = new JobDeadline();
+
+    rollupSpy.mockImplementation((async (siteId: ObjectID): Promise<void> => {
+      if (siteId.toString() === STORE_B1) {
+        deadline.end();
+      }
+    }) as never);
+
+    const run: SiteRollupRun =
+      await NetworkSiteService.recomputeRollupsForSitesAndAncestors({
+        siteIds: ids([STORE_A1]),
+        siteIdsAlone: ids([STORE_B1, STORE_A2]),
+        deadline: deadline,
+      });
+
+    expect(rolledUp()).toEqual([STORE_A1, MARKET_A, ROOT, STORE_B1]);
+    expect(run).toEqual({
+      rolledUp: 4,
+      notReached: [],
+      notReachedAlone: ids([STORE_A2]),
+    });
+  });
+
+  it("returns every site to roll up by itself when the deadline passes in the walk", async () => {
+    const deadline: JobDeadline = new JobDeadline();
+
+    rollupSpy.mockImplementation((async (siteId: ObjectID): Promise<void> => {
+      if (siteId.toString() === STORE_A1) {
+        deadline.end();
+      }
+    }) as never);
+
+    const run: SiteRollupRun =
+      await NetworkSiteService.recomputeRollupsForSitesAndAncestors({
+        siteIds: ids([STORE_A1]),
+        siteIdsAlone: ids([STORE_B1]),
+        deadline: deadline,
+      });
+
+    expect(rolledUp()).toEqual([STORE_A1]);
+    expect(run).toEqual({
+      rolledUp: 1,
+      notReached: ids([MARKET_A, ROOT]),
+      notReachedAlone: ids([STORE_B1]),
+    });
+  });
+
+  it("rolls a site up on its own when the sites above it cannot be read", async () => {
+    ancestorSpy.mockRejectedValue(new Error("database is down") as never);
+
+    await NetworkSiteService.recomputeRollupsForSitesAndAncestors({
+      siteIds: ids([STORE_A1]),
+    });
+
+    expect(rolledUp()).toEqual([STORE_A1]);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `could not read the sites above site ${STORE_A1}`,
+      ),
+      { siteId: STORE_A1 },
+    );
+  });
+
+  it("stops once the deadline passes, and returns the sites not reached, which hold the sites above them", async () => {
+    const deadline: JobDeadline = new JobDeadline();
+
+    rollupSpy.mockImplementation((async (siteId: ObjectID): Promise<void> => {
+      if (siteId.toString() === STORE_B1) {
+        deadline.end();
+      }
+    }) as never);
+
+    const run: SiteRollupRun =
+      await NetworkSiteService.recomputeRollupsForSitesAndAncestors({
+        siteIds: ids([STORE_A1, STORE_B1, STORE_A2]),
+        deadline: deadline,
+      });
+
+    expect(rolledUp()).toEqual([STORE_A1, STORE_B1]);
+    expect(run.rolledUp).toBe(2);
+    expect(
+      run.notReached.map((siteId: ObjectID): string => {
+        return siteId.toString();
+      }),
+    ).toEqual([STORE_A2, MARKET_A, MARKET_B, ROOT]);
+  });
+});
+
+/*
+ * The sites the stale-rollup sweep rolls up (#12374): those never rolled up
+ * first, then those whose next rollup is due, the longest due first. It
+ * used to read every site not rolled up in ten minutes.
+ */
+describe("NetworkSiteService.findSitesDueForRollup", () => {
+  const NOW: Date = new Date("2026-12-03T10:00:00.000Z");
+
+  interface FindByArgs {
+    query: Record<string, FindOperator<unknown>>;
+    select: Record<string, unknown>;
+    sort: Record<string, unknown>;
+    limit: number;
+    skip: number;
+    props: { isRoot?: boolean };
+  }
+
+  // The SQL a Raw predicate writes for a column, with its bound values.
+  function sqlOf(operator: FindOperator<unknown>, column: string): string {
+    const sql: string = (operator.getSql as (alias: string) => string)(column);
+    const parameters: Record<string, unknown> =
+      (operator.objectLiteralParameters as Record<string, unknown>) || {};
+
+    return Object.entries(parameters).reduce(
+      (text: string, [name, value]: [string, unknown]): string => {
+        return text.replace(
+          `:${name}`,
+          value instanceof Date ? value.toISOString() : String(value),
+        );
+      },
+      sql,
+    );
+  }
+
+  function site(id: string): NetworkSite {
+    return fakeSite({ id: new ObjectID(id), _id: id });
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("asks for the sites never rolled up, the oldest first, then those due, the longest due first, each with its project", async () => {
+    const neverRolledUp: NetworkSite = site(
+      "d0000000-0000-4000-8000-000000000001",
+    );
+    const due: NetworkSite = site("d0000000-0000-4000-8000-000000000002");
+    const findBy: jest.SpyInstance = jest
+      .spyOn(NetworkSiteService, "findBy")
+      .mockResolvedValueOnce([neverRolledUp] as never)
+      .mockResolvedValueOnce([due] as never);
+
+    expect(
+      await NetworkSiteService.findSitesDueForRollup({ limit: 500, now: NOW }),
+    ).toEqual([neverRolledUp, due]);
+
+    expect(findBy).toHaveBeenCalledTimes(2);
+
+    const first: FindByArgs = findBy.mock.calls[0]![0] as FindByArgs;
+    expect(Object.keys(first.query)).toEqual(["lastRollupAt"]);
+    expect(sqlOf(first.query["lastRollupAt"]!, "s")).toBe("(s IS NULL)");
+    expect(first.sort).toEqual({ createdAt: SortOrder.Ascending });
+    expect(first.limit).toBe(500);
+
+    const second: FindByArgs = findBy.mock.calls[1]![0] as FindByArgs;
+    expect(Object.keys(second.query).sort()).toEqual([
+      "lastRollupAt",
+      "nextRollupDueAt",
+    ]);
+    expect(sqlOf(second.query["nextRollupDueAt"]!, "s")).toBe(
+      `(s <= ${NOW.toISOString()})`,
+    );
+    expect(sqlOf(second.query["lastRollupAt"]!, "s")).toBe("(s IS NOT NULL)");
+    expect(second.sort).toEqual({ nextRollupDueAt: SortOrder.Ascending });
+    // What the first left of the limit.
+    expect(second.limit).toBe(499);
+
+    for (const args of [first, second]) {
+      expect(args.select).toEqual({ _id: true, projectId: true });
+      expect(args.skip).toBe(0);
+      expect(args.props.isRoot).toBe(true);
+    }
+  });
+
+  it("reads nothing more when the sites never rolled up fill the limit", async () => {
+    const sites: Array<NetworkSite> = [
+      site("d0000000-0000-4000-8000-000000000003"),
+      site("d0000000-0000-4000-8000-000000000004"),
+    ];
+    const findBy: jest.SpyInstance = jest
+      .spyOn(NetworkSiteService, "findBy")
+      .mockResolvedValueOnce(sites as never);
+
+    expect(
+      await NetworkSiteService.findSitesDueForRollup({ limit: 2, now: NOW }),
+    ).toEqual(sites);
+    expect(findBy).toHaveBeenCalledTimes(1);
+  });
+
+  it("is empty when no site is due", async () => {
+    jest.spyOn(NetworkSiteService, "findBy").mockResolvedValue([] as never);
+
+    expect(
+      await NetworkSiteService.findSitesDueForRollup({ limit: 500, now: NOW }),
+    ).toEqual([]);
+  });
+});
+
+describe("NetworkSiteService.recomputeDueRollups", () => {
+  const PROJECT: ObjectID = new ObjectID(
+    "b0000000-0000-4000-8000-000000000001",
+  );
+
+  let takeDueSitesAlone: jest.SpyInstance;
+
+  beforeEach(() => {
+    // The stale-rollup sweep's sites, each to roll up by itself (#12374): none, unless a test says.
+    takeDueSitesAlone = jest
+      .spyOn(NetworkSiteRollupQueue, "takeDueSitesAlone")
+      .mockResolvedValue([] as never);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("rolls up the sites it takes, and is done with them", async () => {
+    jest
+      .spyOn(NetworkSiteRollupQueue, "takeDueSites")
+      .mockResolvedValue([SITE_ID] as never);
+    const rollups: jest.SpyInstance = jest
+      .spyOn(NetworkSiteService, "recomputeRollupsForSitesAndAncestors")
+      .mockResolvedValue({ rolledUp: 3, notReached: [] } as never);
+    const finish: jest.SpyInstance = jest
+      .spyOn(NetworkSiteRollupQueue, "finish")
+      .mockResolvedValue(undefined as never);
+    const queueJob: jest.SpyInstance = jest.spyOn(
+      NetworkSiteRollupQueue,
+      "queueJob",
+    );
+    const deadline: JobDeadline = new JobDeadline();
+
+    expect(
+      await NetworkSiteService.recomputeDueRollups({
+        projectId: PROJECT,
+        deadline: deadline,
+      }),
+    ).toEqual({ rolledUp: 3, notReached: [] });
+
+    expect(rollups).toHaveBeenCalledWith({
+      siteIds: [SITE_ID],
+      siteIdsAlone: [],
+      deadline: deadline,
+    });
+    expect(finish).toHaveBeenCalledWith({
+      projectId: PROJECT,
+      notReached: [],
+      notReachedAlone: [],
+    });
+    expect(queueJob).not.toHaveBeenCalled();
+  });
+
+  it("rolls up the sites the stale-rollup sweep marked, each by itself, and puts back those it did not reach", async () => {
+    const OTHER_SITE_ID: ObjectID = new ObjectID(
+      "b0000000-0000-4000-8000-0000000000aa",
+    );
+    jest
+      .spyOn(NetworkSiteRollupQueue, "takeDueSites")
+      .mockResolvedValue([] as never);
+    takeDueSitesAlone.mockResolvedValue([SITE_ID, OTHER_SITE_ID] as never);
+    const rollups: jest.SpyInstance = jest
+      .spyOn(NetworkSiteService, "recomputeRollupsForSitesAndAncestors")
+      .mockResolvedValue({
+        rolledUp: 1,
+        notReached: [],
+        notReachedAlone: [OTHER_SITE_ID],
+      } as never);
+    const finish: jest.SpyInstance = jest
+      .spyOn(NetworkSiteRollupQueue, "finish")
+      .mockResolvedValue(undefined as never);
+    const queueJob: jest.SpyInstance = jest
+      .spyOn(NetworkSiteRollupQueue, "queueJob")
+      .mockResolvedValue(undefined as never);
+
+    await NetworkSiteService.recomputeDueRollups({ projectId: PROJECT });
+
+    expect(takeDueSitesAlone).toHaveBeenCalledWith(PROJECT);
+    expect(rollups).toHaveBeenCalledWith({
+      siteIds: [],
+      siteIdsAlone: [SITE_ID, OTHER_SITE_ID],
+      deadline: undefined,
+    });
+    expect(finish).toHaveBeenCalledWith({
+      projectId: PROJECT,
+      notReached: [],
+      notReachedAlone: [OTHER_SITE_ID],
+    });
+    expect(queueJob).toHaveBeenCalledWith({
+      projectId: PROJECT,
+      delayInMs: 0,
+    });
+  });
+
+  it("puts the sites it did not reach back, and queues the next job to run at once", async () => {
+    jest
+      .spyOn(NetworkSiteRollupQueue, "takeDueSites")
+      .mockResolvedValue([SITE_ID] as never);
+    jest
+      .spyOn(NetworkSiteService, "recomputeRollupsForSitesAndAncestors")
+      .mockResolvedValue({
+        rolledUp: 1,
+        notReached: [PARENT_SITE_ID],
+      } as never);
+    const finish: jest.SpyInstance = jest
+      .spyOn(NetworkSiteRollupQueue, "finish")
+      .mockResolvedValue(undefined as never);
+    const queueJob: jest.SpyInstance = jest
+      .spyOn(NetworkSiteRollupQueue, "queueJob")
+      .mockResolvedValue(undefined as never);
+
+    await NetworkSiteService.recomputeDueRollups({ projectId: PROJECT });
+
+    expect(finish).toHaveBeenCalledWith({
+      projectId: PROJECT,
+      notReached: [PARENT_SITE_ID],
+      notReachedAlone: [],
+    });
+    expect(queueJob).toHaveBeenCalledWith({
+      projectId: PROJECT,
+      delayInMs: 0,
+    });
+    // Put back before the next job is queued, so it finds them.
+    expect(finish.mock.invocationCallOrder[0]!).toBeLessThan(
+      queueJob.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("rolls nothing up and writes nothing back when nothing is due", async () => {
+    jest
+      .spyOn(NetworkSiteRollupQueue, "takeDueSites")
+      .mockResolvedValue([] as never);
+    const rollups: jest.SpyInstance = jest.spyOn(
+      NetworkSiteService,
+      "recomputeRollupsForSitesAndAncestors",
+    );
+    const finish: jest.SpyInstance = jest.spyOn(
+      NetworkSiteRollupQueue,
+      "finish",
+    );
+
+    expect(
+      await NetworkSiteService.recomputeDueRollups({ projectId: PROJECT }),
+    ).toEqual({ rolledUp: 0, notReached: [] });
+
+    expect(rollups).not.toHaveBeenCalled();
+    expect(finish).not.toHaveBeenCalled();
+  });
+
+  /*
+   * A maintenance window that just started or ended marks its sites due
+   * from the process that changed it; this worker may hold the answer from
+   * before it for up to the cache's lifetime (#12526).
+   */
+  it("reads which sites are under maintenance afresh before it rolls up", async () => {
+    jest
+      .spyOn(NetworkSiteRollupQueue, "takeDueSites")
+      .mockResolvedValue([SITE_ID] as never);
+    const invalidate: jest.SpyInstance = jest.spyOn(
+      NetworkSiteMaintenanceSuppression,
+      "invalidateCache",
+    );
+    const rollups: jest.SpyInstance = jest
+      .spyOn(NetworkSiteService, "recomputeRollupsForSitesAndAncestors")
+      .mockResolvedValue({ rolledUp: 1, notReached: [] } as never);
+    jest
+      .spyOn(NetworkSiteRollupQueue, "finish")
+      .mockResolvedValue(undefined as never);
+
+    await NetworkSiteService.recomputeDueRollups({ projectId: PROJECT });
+
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith(PROJECT);
+    expect(invalidate.mock.invocationCallOrder[0]!).toBeLessThan(
+      rollups.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("leaves the cached maintenance answer alone when nothing is due", async () => {
+    jest
+      .spyOn(NetworkSiteRollupQueue, "takeDueSites")
+      .mockResolvedValue([] as never);
+    const invalidate: jest.SpyInstance = jest.spyOn(
+      NetworkSiteMaintenanceSuppression,
+      "invalidateCache",
+    );
+
+    await NetworkSiteService.recomputeDueRollups({ projectId: PROJECT });
+
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it("throws when the due sites cannot be read, for BullMQ to run the job again", async () => {
+    jest
+      .spyOn(NetworkSiteRollupQueue, "takeDueSites")
+      .mockRejectedValue(new Error("Valkey is not connected") as never);
+    const rollups: jest.SpyInstance = jest.spyOn(
+      NetworkSiteService,
+      "recomputeRollupsForSitesAndAncestors",
+    );
+
+    await expect(
+      NetworkSiteService.recomputeDueRollups({ projectId: PROJECT }),
+    ).rejects.toThrow("Valkey is not connected");
+    expect(rollups).not.toHaveBeenCalled();
   });
 });
 
@@ -2486,8 +3367,12 @@ describe("NetworkSiteService.onUpdateSuccess (subtree rebase)", () => {
       }),
     ]);
     const rollupSpy: jest.SpyInstance = jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
+      .spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors")
       .mockResolvedValue(undefined as never);
+    const inlineRollups: jest.SpyInstance = jest.spyOn(
+      NetworkSiteService,
+      "recomputeRollupForSite",
+    );
 
     const onUpdate: OnUpdate<NetworkSite> = {
       updateBy: {
@@ -2527,14 +3412,22 @@ describe("NetworkSiteService.onUpdateSuccess (subtree rebase)", () => {
     );
     expect(childUpdate[0].data.depth).toBe(2);
 
-    // Rollups: the moved site's new chain + the old parent's chain.
-    const rollupIds: Array<string> = rollupSpy.mock.calls.map(
-      (call: Array<any>) => {
-        return call[0].toString();
-      },
+    /*
+     * Rollups: the moved site's new chain + the old parent's chain, asked of
+     * the project's rollup job once the tree is rewritten (#12526) - none
+     * rolled up here.
+     */
+    expect(rollupSpy).toHaveBeenCalledTimes(1);
+    expect(rollupSpy).toHaveBeenCalledWith([
+      { projectId: PROJECT_ID, siteId: SITE_ID },
+      { projectId: PROJECT_ID, siteId: oldParentId },
+    ]);
+    expect(rollupSpy.mock.invocationCallOrder[0]!).toBeGreaterThan(
+      updateColumnsSpy.mock.invocationCallOrder[
+        updateColumnsSpy.mock.invocationCallOrder.length - 1
+      ]!,
     );
-    expect(rollupIds).toContain(SITE_ID.toString());
-    expect(rollupIds).toContain(oldParentId.toString());
+    expect(inlineRollups).not.toHaveBeenCalled();
   });
 
   it("pages from the old prefix until a subtree larger than one batch is fully rebased", async () => {
@@ -2567,7 +3460,7 @@ describe("NetworkSiteService.onUpdateSuccess (subtree rebase)", () => {
       .spyOn(NetworkSiteService, "updateColumnsByIdWithoutHooks")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
+      .spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors")
       .mockResolvedValue(undefined as never);
 
     await (NetworkSiteService as any).onUpdateSuccess(
@@ -2612,8 +3505,8 @@ describe("NetworkSiteService.onUpdateSuccess (subtree rebase)", () => {
       .spyOn(NetworkSiteService, "updateColumnsByIdWithoutHooks")
       .mockResolvedValue(undefined as never);
     jest.spyOn(NetworkSiteService, "findBy").mockResolvedValue([]);
-    jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
+    const rollupSpy: jest.SpyInstance = jest
+      .spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors")
       .mockResolvedValue(undefined as never);
 
     await (NetworkSiteService as any).onUpdateSuccess(
@@ -2646,6 +3539,71 @@ describe("NetworkSiteService.onUpdateSuccess (subtree rebase)", () => {
     expect(updateColumnsSpy.mock.calls[1]![0].id.toString()).toBe(
       SITE_ID.toString(),
     );
+
+    /*
+     * One request for every chain the moves changed, made once both are
+     * written (#12526): the job rolls the shared sites up once, in the tree
+     * as it now is.
+     */
+    expect(rollupSpy).toHaveBeenCalledTimes(1);
+    expect(rollupSpy).toHaveBeenCalledWith([
+      { projectId: PROJECT_ID, siteId: descendantId },
+      { projectId: PROJECT_ID, siteId: SITE_ID },
+      { projectId: PROJECT_ID, siteId: SITE_ID },
+    ]);
+  });
+
+  it("logs a request for the moved sites' rollups that fails, and the move stands", async () => {
+    const newParentId: ObjectID = new ObjectID(
+      "ffffffff-ffff-4fff-8fff-ffffffffffff",
+    );
+    const updateColumnsSpy: jest.SpyInstance = jest
+      .spyOn(NetworkSiteService, "updateColumnsByIdWithoutHooks")
+      .mockResolvedValue(undefined as never);
+    jest.spyOn(NetworkSiteService, "findBy").mockResolvedValue([]);
+    jest
+      .spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors")
+      .mockRejectedValue(new Error("Valkey is down") as never);
+    const errorLog: jest.SpyInstance = jest
+      .spyOn(logger, "error")
+      .mockImplementation((): void => {
+        return undefined;
+      });
+
+    await expect(
+      (NetworkSiteService as any).onUpdateSuccess(
+        {
+          updateBy: {
+            query: { _id: SITE_ID.toString() },
+            data: { parentSiteId: newParentId },
+            props: { isRoot: true },
+          },
+          carryForward: {
+            previousItems: [
+              fakeSite({
+                materializedPath: `/${PARENT_SITE_ID.toString()}/${SITE_ID.toString()}/`,
+                parentSiteId: PARENT_SITE_ID,
+              }),
+            ],
+            newParentId,
+            newParentPath: `/${newParentId.toString()}/`,
+          },
+        },
+        [SITE_ID],
+      ),
+    ).resolves.toBeDefined();
+
+    expect(updateColumnsSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ id: SITE_ID }),
+    );
+    expect(errorLog).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "could not ask for the rollups after a site move: Error: Valkey is down",
+      ),
+      {
+        siteIds: `${SITE_ID.toString()},${PARENT_SITE_ID.toString()}`,
+      },
+    );
   });
 
   /*
@@ -2665,7 +3623,7 @@ describe("NetworkSiteService.onUpdateSuccess (subtree rebase)", () => {
     );
     const rollupSpy: jest.SpyInstance = jest.spyOn(
       NetworkSiteService,
-      "recomputeRollupForSiteAndAncestors",
+      "requestRollupsForSitesAndAncestors",
     );
 
     await (NetworkSiteService as any).onUpdateSuccess(
@@ -2744,7 +3702,25 @@ describe("NetworkSiteService.onMonitorStatusChanged", () => {
     } as unknown as Monitor;
   }
 
-  it("stamps referenced devices and recomputes each distinct site chain once", async () => {
+  // The site ids a spied call was handed, sorted.
+  function siteIdsOf(call: Array<any>): Array<string> {
+    return call[0].siteIds
+      .map((siteId: ObjectID) => {
+        return siteId.toString();
+      })
+      .sort();
+  }
+
+  /*
+   * Two devices of the monitor, at two sites. With Valkey up the sites are
+   * marked due for the project's rollup job (#12355). Valkey is not
+   * connected in this suite, so the bridge rolls them up itself unless a
+   * test stubs NetworkSiteRollupQueue.markDue.
+   */
+  function twoDevicesAtTwoSites(): {
+    stampSpy: jest.SpyInstance;
+    otherSiteId: ObjectID;
+  } {
     const secondDeviceId: ObjectID = new ObjectID(
       "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
     );
@@ -2768,9 +3744,15 @@ describe("NetworkSiteService.onMonitorStatusChanged", () => {
     const stampSpy: jest.SpyInstance = jest
       .spyOn(NetworkDeviceService, "updateColumnsByIdWithoutHooks")
       .mockResolvedValue(undefined as never);
+
+    return { stampSpy, otherSiteId };
+  }
+
+  it("stamps referenced devices, and without Valkey rolls up each distinct site and the sites above them, together", async () => {
+    const { stampSpy, otherSiteId } = twoDevicesAtTwoSites();
     const rollupSpy: jest.SpyInstance = jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
-      .mockResolvedValue(undefined as never);
+      .spyOn(NetworkSiteService, "recomputeRollupsForSitesAndAncestors")
+      .mockResolvedValue({ rolledUp: 0, notReached: [] } as never);
 
     await NetworkSiteService.onMonitorStatusChanged({
       projectId: PROJECT_ID,
@@ -2785,14 +3767,71 @@ describe("NetworkSiteService.onMonitorStatusChanged", () => {
       );
     }
 
-    const rollupIds: Array<string> = rollupSpy.mock.calls.map(
-      (call: Array<any>) => {
-        return call[0].toString();
-      },
-    );
-    expect(rollupIds.sort()).toEqual(
+    expect(rollupSpy).toHaveBeenCalledTimes(1);
+    expect(siteIdsOf(rollupSpy.mock.calls[0]!)).toEqual(
       [SITE_ID.toString(), otherSiteId.toString()].sort(),
     );
+  });
+
+  it("marks each distinct site due for the project's rollup job, and rolls none up itself (#12355)", async () => {
+    const { stampSpy, otherSiteId } = twoDevicesAtTwoSites();
+    const markDue: jest.SpyInstance = jest
+      .spyOn(NetworkSiteRollupQueue, "markDue")
+      .mockResolvedValue(true as never);
+    const rollupSpy: jest.SpyInstance = jest.spyOn(
+      NetworkSiteService,
+      "recomputeRollupsForSitesAndAncestors",
+    );
+    const siteRollupSpy: jest.SpyInstance = jest.spyOn(
+      NetworkSiteService,
+      "recomputeRollupForSite",
+    );
+    const healthReadSpy: jest.SpyInstance = jest.spyOn(
+      NetworkDeviceService,
+      "getHealthGroupsForSites",
+    );
+
+    await NetworkSiteService.onMonitorStatusChanged({
+      projectId: PROJECT_ID,
+      monitorIds: [MONITOR_ID],
+      monitorStatusId: OFFLINE_STATUS_ID,
+    });
+
+    // The devices are stamped first: the job reads what they now say.
+    expect(stampSpy).toHaveBeenCalledTimes(2);
+    expect(stampSpy.mock.invocationCallOrder[1]!).toBeLessThan(
+      markDue.mock.invocationCallOrder[0]!,
+    );
+
+    expect(markDue).toHaveBeenCalledTimes(1);
+    expect(markDue.mock.calls[0]![0].projectId.toString()).toBe(
+      PROJECT_ID.toString(),
+    );
+    expect(siteIdsOf(markDue.mock.calls[0]!)).toEqual(
+      [SITE_ID.toString(), otherSiteId.toString()].sort(),
+    );
+
+    expect(rollupSpy).not.toHaveBeenCalled();
+    expect(siteRollupSpy).not.toHaveBeenCalled();
+    expect(healthReadSpy).not.toHaveBeenCalled();
+  });
+
+  it("rolls the sites up itself when they cannot be marked due", async () => {
+    twoDevicesAtTwoSites();
+    jest
+      .spyOn(NetworkSiteRollupQueue, "markDue")
+      .mockResolvedValue(false as never);
+    const rollupSpy: jest.SpyInstance = jest
+      .spyOn(NetworkSiteService, "recomputeRollupsForSitesAndAncestors")
+      .mockResolvedValue({ rolledUp: 0, notReached: [] } as never);
+
+    await NetworkSiteService.onMonitorStatusChanged({
+      projectId: PROJECT_ID,
+      monitorIds: [MONITOR_ID],
+      monitorStatusId: OFFLINE_STATUS_ID,
+    });
+
+    expect(rollupSpy).toHaveBeenCalledTimes(1);
   });
 
   it("deduplicates devices that share a site", async () => {
@@ -2816,8 +3855,8 @@ describe("NetworkSiteService.onMonitorStatusChanged", () => {
       .spyOn(NetworkDeviceService, "updateColumnsByIdWithoutHooks")
       .mockResolvedValue(undefined as never);
     const rollupSpy: jest.SpyInstance = jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
-      .mockResolvedValue(undefined as never);
+      .spyOn(NetworkSiteService, "recomputeRollupsForSitesAndAncestors")
+      .mockResolvedValue({ rolledUp: 0, notReached: [] } as never);
 
     await NetworkSiteService.onMonitorStatusChanged({
       projectId: PROJECT_ID,
@@ -2826,6 +3865,7 @@ describe("NetworkSiteService.onMonitorStatusChanged", () => {
     });
 
     expect(rollupSpy).toHaveBeenCalledTimes(1);
+    expect(siteIdsOf(rollupSpy.mock.calls[0]!)).toEqual([SITE_ID.toString()]);
   });
 
   it("still stamps devices that have no site (rollup skipped)", async () => {
@@ -2842,7 +3882,11 @@ describe("NetworkSiteService.onMonitorStatusChanged", () => {
       .mockResolvedValue(undefined as never);
     const rollupSpy: jest.SpyInstance = jest.spyOn(
       NetworkSiteService,
-      "recomputeRollupForSiteAndAncestors",
+      "recomputeRollupsForSitesAndAncestors",
+    );
+    const markDue: jest.SpyInstance = jest.spyOn(
+      NetworkSiteRollupQueue,
+      "markDue",
     );
 
     await NetworkSiteService.onMonitorStatusChanged({
@@ -2853,6 +3897,7 @@ describe("NetworkSiteService.onMonitorStatusChanged", () => {
 
     expect(stampSpy).toHaveBeenCalledTimes(1);
     expect(rollupSpy).not.toHaveBeenCalled();
+    expect(markDue).not.toHaveBeenCalled();
   });
 
   it("does nothing when the monitors are not NetworkDevice monitors", async () => {
@@ -2872,7 +3917,11 @@ describe("NetworkSiteService.onMonitorStatusChanged", () => {
     );
     const rollupSpy: jest.SpyInstance = jest.spyOn(
       NetworkSiteService,
-      "recomputeRollupForSiteAndAncestors",
+      "recomputeRollupsForSitesAndAncestors",
+    );
+    const markDue: jest.SpyInstance = jest.spyOn(
+      NetworkSiteRollupQueue,
+      "markDue",
     );
 
     await NetworkSiteService.onMonitorStatusChanged({
@@ -2884,6 +3933,7 @@ describe("NetworkSiteService.onMonitorStatusChanged", () => {
     // No device resolved, so nothing is stamped and no rollup is recomputed.
     expect(stampSpy).not.toHaveBeenCalled();
     expect(rollupSpy).not.toHaveBeenCalled();
+    expect(markDue).not.toHaveBeenCalled();
   });
 
   it("NEVER throws - a failing lookup is logged, not propagated", async () => {
@@ -2964,7 +4014,7 @@ describe("NetworkSiteService.onMonitorStatusChanged", () => {
       jest.spyOn(MonitorService, "findBy").mockResolvedValue([]);
       jest.spyOn(NetworkDeviceService, "findBy").mockResolvedValue(devices);
       jest
-        .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
+        .spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors")
         .mockResolvedValue(undefined as never);
 
       const stamp: jest.SpyInstance = jest
@@ -3653,8 +4703,12 @@ describe("NetworkSiteService delete hooks (orphan repair)", () => {
       .spyOn(NetworkSiteService, "updateColumnsByIdWithoutHooks")
       .mockResolvedValue(undefined as never);
     const rollupSpy: jest.SpyInstance = jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
+      .spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors")
       .mockResolvedValue(undefined as never);
+    const inlineRollups: jest.SpyInstance = jest.spyOn(
+      NetworkSiteService,
+      "recomputeRollupForSite",
+    );
 
     await (NetworkSiteService as any).onDeleteSuccess(
       {
@@ -3687,9 +4741,15 @@ describe("NetworkSiteService delete hooks (orphan repair)", () => {
     expect(unitWrite.data.depth).toBe(2);
     expect(unitWrite.data.parentSiteId).toBeUndefined();
 
-    // The surviving ancestor chain's rollup is refreshed.
+    /*
+     * The surviving ancestor chain's rollup is refreshed, by the project's
+     * rollup job (#12526).
+     */
     expect(rollupSpy).toHaveBeenCalledTimes(1);
-    expect(rollupSpy.mock.calls[0]![0].toString()).toBe(REGION_ID.toString());
+    expect(rollupSpy).toHaveBeenCalledWith([
+      { projectId: PROJECT_ID, siteId: REGION_ID },
+    ]);
+    expect(inlineRollups).not.toHaveBeenCalled();
   });
 
   it("pages legacy orphan repair from offset zero until every descendant is rewritten", async () => {
@@ -3719,7 +4779,7 @@ describe("NetworkSiteService delete hooks (orphan repair)", () => {
       .spyOn(NetworkSiteService, "updateColumnsByIdWithoutHooks")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
+      .spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors")
       .mockResolvedValue(undefined as never);
 
     await (NetworkSiteService as any).onDeleteSuccess(
@@ -3757,7 +4817,7 @@ describe("NetworkSiteService delete hooks (orphan repair)", () => {
       .mockResolvedValue(undefined as never);
     const rollupSpy: jest.SpyInstance = jest.spyOn(
       NetworkSiteService,
-      "recomputeRollupForSiteAndAncestors",
+      "requestRollupsForSitesAndAncestors",
     );
 
     await (NetworkSiteService as any).onDeleteSuccess(

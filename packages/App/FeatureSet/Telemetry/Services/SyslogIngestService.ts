@@ -34,6 +34,8 @@ import LogDropFilterService, {
   LoadedLogDropFilter,
 } from "./LogDropFilterService";
 import LogScrubRuleService from "./LogScrubRuleService";
+import { loadProjectConfigOrNone } from "../Utils/ProjectConfigLoad";
+import { isScrubRulesUnreadable } from "../Utils/ScrubRulesUnreadable";
 import SecurityAddressVaultWriter, {
   SecurityAddressVaultBatch,
 } from "Common/Server/Utils/SecurityEvent/AddressVault/SecurityAddressVaultWriter";
@@ -244,24 +246,46 @@ export default class SyslogIngestService extends OtelIngestBaseService {
        * configured LogPipelines / drop filters / scrub rules are silently
        * bypassed for syslog — the most common log source for many
        * deployments. A load failure is logged and swallowed so a config
-       * lookup error can never fail ingest.
+       * lookup error can never fail ingest - but for scrub rules the
+       * project is known to have: the batch is not stored without them, and
+       * is tried again (#12550).
        */
-      let loadedPipelines: Array<LoadedPipeline> = [];
-      let loadedDropFilters: Array<LoadedLogDropFilter> = [];
-      let loadedScrubRules: Awaited<
-        ReturnType<typeof LogScrubRuleService.loadScrubRules>
-      > = [];
-      try {
-        loadedPipelines = await LogPipelineService.loadPipelines(projectId);
-        loadedDropFilters =
-          await LogDropFilterService.loadDropFilters(projectId);
-        loadedScrubRules = await LogScrubRuleService.loadScrubRules(projectId);
-      } catch (loadError) {
-        logger.error(
-          "Syslog ingest: error loading pipelines/drop filters/scrub rules:",
-        );
-        logger.error(loadError);
-      }
+      // All at once, each on its own (#12281).
+      const [loadedPipelines, loadedDropFilters, loadedScrubRules]: [
+        Array<LoadedPipeline>,
+        Array<LoadedLogDropFilter>,
+        Awaited<ReturnType<typeof LogScrubRuleService.loadScrubRules>>,
+      ] = await Promise.all([
+        loadProjectConfigOrNone({
+          surface: "Syslog ingest",
+          what: "log pipelines",
+          projectId: projectId,
+          load: (): Promise<Array<LoadedPipeline>> => {
+            return LogPipelineService.loadPipelines(projectId);
+          },
+          none: [],
+        }),
+        loadProjectConfigOrNone({
+          surface: "Syslog ingest",
+          what: "log drop filters",
+          projectId: projectId,
+          load: (): Promise<Array<LoadedLogDropFilter>> => {
+            return LogDropFilterService.loadDropFilters(projectId);
+          },
+          none: [],
+        }),
+        loadProjectConfigOrNone({
+          surface: "Syslog ingest",
+          what: "log scrub rules",
+          projectId: projectId,
+          load: (): Promise<
+            Awaited<ReturnType<typeof LogScrubRuleService.loadScrubRules>>
+          > => {
+            return LogScrubRuleService.loadScrubRules(projectId);
+          },
+          none: [],
+        }),
+      ]);
 
       /*
        * The addresses this batch's IP Address Hash rules hide, kept for
@@ -552,11 +576,14 @@ export default class SyslogIngestService extends OtelIngestBaseService {
        */
       await Promise.allSettled(pendingAcks);
 
-      logger.error(
-        "Syslog ingest: critical error",
-        getLogAttributesFromRequest(req as RequestLike),
-      );
-      logger.error(error, getLogAttributesFromRequest(req as RequestLike));
+      // Logged where its scrub rules failed to load, once a minute (#12550).
+      if (!isScrubRulesUnreadable(error)) {
+        logger.error(
+          "Syslog ingest: critical error",
+          getLogAttributesFromRequest(req as RequestLike),
+        );
+        logger.error(error, getLogAttributesFromRequest(req as RequestLike));
+      }
       throw error;
     }
   }

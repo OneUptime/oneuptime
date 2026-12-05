@@ -223,6 +223,11 @@ function setUpService(data: {
       }
     }) as never);
 
+  // The verify sweep's answers, written only when they change a row.
+  jest
+    .spyOn(DashboardDomainService, "updateCnameStatusForDashboardDomain")
+    .mockResolvedValue(undefined as never);
+
   return service;
 }
 
@@ -694,11 +699,13 @@ describe("DashboardDomainService.updateSslProvisioningStatusForAllDomains", () =
     ordered: Array<string>;
     // Every isSslProvisioned write, by domain.
     written: Map<string, boolean>;
+    // Reads of one domain's row.
+    rowReads: number;
   };
 
   /*
    * served: the domains whose HTTPS probe succeeds. throwsFor: the domains
-   * whose row cannot even be read.
+   * whose CNAME check fails outright.
    */
   function setUpSweep(data: {
     rows: Array<DomainRow>;
@@ -710,6 +717,7 @@ describe("DashboardDomainService.updateSslProvisioningStatusForAllDomains", () =
       cnameChecks: [],
       ordered: [],
       written: new Map<string, boolean>(),
+      rowReads: 0,
     };
 
     const byId: Map<string, DomainRow> = new Map<string, DomainRow>(
@@ -722,16 +730,12 @@ describe("DashboardDomainService.updateSslProvisioningStatusForAllDomains", () =
       .spyOn(DashboardDomainService, "findBy")
       .mockResolvedValue(data.rows as never);
 
+    // The sweep checks each domain as it read it: no row is read again.
     jest
       .spyOn(DashboardDomainService, "findOneBy")
-      .mockImplementation((async (call: { query: { _id: string } }) => {
-        const row: DomainRow | undefined = byId.get(call.query._id);
-
-        if (row && (data.throwsFor || []).includes(row.fullDomain)) {
-          throw new Error(`could not read ${row.fullDomain}`);
-        }
-
-        return row || null;
+      .mockImplementation((async () => {
+        sweep.rowReads++;
+        return null;
       }) as never);
 
     jest
@@ -757,6 +761,11 @@ describe("DashboardDomainService.updateSslProvisioningStatusForAllDomains", () =
       .spyOn(DashboardDomainService, "isCnameValid")
       .mockImplementation((async (fullDomain: string): Promise<boolean> => {
         sweep.cnameChecks.push(fullDomain);
+
+        if ((data.throwsFor || []).includes(fullDomain)) {
+          throw new Error(`could not check ${fullDomain}`);
+        }
+
         return true;
       }) as never);
 
@@ -796,6 +805,7 @@ describe("DashboardDomainService.updateSslProvisioningStatusForAllDomains", () =
       true,
     );
     expect(sweep.cnameChecks).toEqual([]);
+    expect(sweep.rowReads).toBe(0);
   });
 
   /*
@@ -877,6 +887,12 @@ describe("DashboardDomainService.updateSslProvisioningStatusForAllDomains", () =
       isSslOrdered: true,
       isCustomCertificate: false,
     });
+    expect(call.select).toEqual({
+      _id: true,
+      fullDomain: true,
+      cnameVerificationToken: true,
+      isSslProvisioned: true,
+    });
     expect(call.props).toEqual({ isRoot: true });
   });
 });
@@ -933,6 +949,10 @@ describe("DashboardDomainService.verifyCnameWhoseCnameisNotVerified", () => {
       .spyOn(DashboardDomainService, "orderCertIfMissing")
       .mockResolvedValue(CertificateOrderOutcome.Ordered as never);
 
+    jest
+      .spyOn(DashboardDomainService, "updateCnameStatusForDashboardDomain")
+      .mockResolvedValue(undefined as never);
+
     jest.spyOn(DashboardDomainService, "findBy").mockImplementation((async (
       call: FindByCall,
     ) => {
@@ -958,7 +978,11 @@ describe("DashboardDomainService.verifyCnameWhoseCnameisNotVerified", () => {
 
     await DashboardDomainService.verifyCnameWhoseCnameisNotVerified();
 
-    expect(findByCalls[0]!.query).toEqual({ isCnameVerified: false });
+    // The domains due a check (CnameCheckSweep.test.ts holds it to the schedule).
+    expect(findByCalls[0]!.query).toEqual({
+      isCnameVerified: false,
+      updatedAt: expect.anything(),
+    });
     expect(checked.sort()).toEqual([
       "a.example.com",
       "b.example.com",
@@ -979,6 +1003,10 @@ describe("DashboardDomainService.verifyCnameWhoseCnameisNotVerified", () => {
     jest
       .spyOn(DashboardDomainService, "orderCertIfMissing")
       .mockResolvedValue(CertificateOrderOutcome.Ordered as never);
+
+    jest
+      .spyOn(DashboardDomainService, "updateCnameStatusForDashboardDomain")
+      .mockResolvedValue(undefined as never);
 
     jest.spyOn(DashboardDomainService, "findBy").mockResolvedValue(
       Array.from({ length: total }, (_value: unknown, index: number) => {
@@ -1056,17 +1084,22 @@ describe("DashboardDomainService.verifyCnameWhoseCnameisNotVerified", () => {
     expect(service.ordered).toEqual([]);
   });
 
-  test("reads whether each domain serves an upload, and whether it is recorded as ordered", async () => {
+  test("reads with each due domain its token, whether it serves an upload, and whether it is recorded as ordering or serving a certificate", async () => {
     const { service } = setUpVerifySweep({ rows: [], verified: [] });
 
     await DashboardDomainService.verifyCnameWhoseCnameisNotVerified();
 
-    expect(service.findByCalls[0]!.query).toEqual({ isCnameVerified: false });
+    expect(service.findByCalls[0]!.query).toEqual({
+      isCnameVerified: false,
+      updatedAt: expect.anything(),
+    });
     expect(service.findByCalls[0]!.select).toEqual({
       _id: true,
       fullDomain: true,
+      cnameVerificationToken: true,
       isCustomCertificate: true,
       isSslOrdered: true,
+      isSslProvisioned: true,
     });
   });
 

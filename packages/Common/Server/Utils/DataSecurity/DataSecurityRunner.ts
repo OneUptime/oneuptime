@@ -1,8 +1,10 @@
+import CloudAccount from "../../../Models/DatabaseModels/CloudAccount";
 import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
 import DataStore from "../../../Models/DatabaseModels/DataStore";
 import DataSecurityCustomDataType from "../../../Models/DatabaseModels/DataSecurityCustomDataType";
 import DataSecurityScan from "../../../Models/DatabaseModels/DataSecurityScan";
 import DataSecuritySetting from "../../../Models/DatabaseModels/DataSecuritySetting";
+import CloudAccountService from "../../Services/CloudAccountService";
 import CloudConnectionService from "../../Services/CloudConnectionService";
 import DataStoreFindingService from "../../Services/DataStoreFindingService";
 import DataStoreService from "../../Services/DataStoreService";
@@ -11,11 +13,21 @@ import DataSecurityScanService from "../../Services/DataSecurityScanService";
 import DataSecuritySettingService from "../../Services/DataSecuritySettingService";
 import ChangeEventService from "../../Services/ChangeEventService";
 import { EncryptionSecret, IsBillingEnabled } from "../../EnvironmentConfig";
-import { CloudConnectionSettings } from "../CloudConnection/CloudConnectorTypes";
+import { SubscriptionStatusUtil } from "../../../Types/Billing/SubscriptionStatus";
 import {
+  CloudConnectionSettings,
+  CloudConnectorTransport,
+} from "../CloudConnection/CloudConnectorTypes";
+import DataSourceHttpFetch, {
+  DataSourceHttpRequest,
+  DataSourceHttpResponse,
+} from "../DataSource/HttpFetch";
+import {
+  getAwsReadAccountScope,
   readAwsDataSecurity,
   createAwsObjectStoreReader,
 } from "./Cloud/Aws/AwsDataSecurityReader";
+import { isAccountId } from "./Cloud/Aws/AwsPolicyGrammar";
 import {
   createAzureBlobObjectStoreReader,
   listAzureBlobContainers,
@@ -43,7 +55,14 @@ import {
 } from "./Content/SearchStoreHttp";
 import { assertDatabaseConnectionAllowed } from "../DataObservability/DatabaseConnectionGuard";
 import DataSecurityDiscovery from "./DataSecurityDiscovery";
-import { queueDataStoreOwnerProposals } from "./DataSecurityJobs";
+import {
+  DECLARED_STORE_DISCOVERED_FROM,
+  SWEEP_STORE_SOURCES,
+} from "./DataStoreSources";
+import {
+  DataSecurityConnectionRead,
+  queueDataStoreOwnerProposals,
+} from "./DataSecurityJobs";
 import DataSecurityFindingWriter, {
   CustomDataTypeSummary,
   DataSecurityScanKind,
@@ -77,6 +96,7 @@ import {
 } from "./DataSecurityWorkerClaim";
 import {
   getTelemetryOwnersNotScanned,
+  getTelemetryProjectScannableSql,
   isProjectTelemetryScannable,
   isTelemetryOwnerNotScanned,
 } from "./DataSecurityTelemetryScanRule";
@@ -107,6 +127,7 @@ import Includes from "../../../Types/BaseDatabase/Includes";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
 import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
 import {
+  CLOUD_CONNECTION_DATA_SECURITY_LEVELS,
   CloudConnectionDataSecurityLevel,
   DATA_SECURITY_FIELD_KEY,
   getCloudConnectionDataSecurityLevel,
@@ -115,12 +136,15 @@ import OneUptimeDate from "../../../Types/Date";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import {
+  DATA_STORE_KINDS,
   DataStoreKind,
   DataStoreKindInfo,
   DataStoreProvider,
   getDataStoreKindInfo,
   isSearchEngineDataStoreKind,
+  TELEMETRY_DATA_STORE_KINDS,
 } from "../../../Types/DataSecurity/DataStoreKind";
+import EntityType from "../../../Types/Telemetry/EntityType";
 import {
   compileCustomDataType,
   customDataTypeId,
@@ -146,6 +170,11 @@ import {
   UnplacedField,
 } from "../../../Utils/DataSecurity/UnplacedFields";
 import DataTypeProving from "./DataTypeProving";
+import {
+  ChangeEventAttribute,
+  ChangeEventSource,
+  ChangeEventStatus,
+} from "../../../Utils/Telemetry/ChangeEventFields";
 import { ResponseJSON } from "@clickhouse/client";
 
 /*
@@ -169,6 +198,33 @@ export const DATA_SECURITY_TURN_TIME_LIMIT_IN_MS: number = 8 * 60 * 1000;
 
 // How often a connection's configuration is read when nothing changed.
 export const CONFIGURATION_READ_INTERVAL_IN_HOURS: number = 24;
+
+/*
+ * The least time between a connection's last read and the next one a
+ * change makes due (#12357). A change to one of its accounts' stores makes
+ * the read due once the last read is this old; one seen sooner waits for
+ * it, and is read then, as every change after the last read counts. An
+ * account whose pipelines change its buckets and databases all day is
+ * read every 3 hours at most, not every hour.
+ */
+export const POSTURE_CHANGE_READ_INTERVAL_IN_HOURS: number = 3;
+
+// The most accounts one look at the change log reads changes of.
+export const MAX_CHANGED_ACCOUNTS_READ: number = 10000;
+
+/*
+ * When each connection's last configuration read since $2 started: a row
+ * per connection, however many reads the day holds. The day's reads were
+ * listed whole and cut at LIMIT_MAX, in no order, and a connection whose
+ * reads fell past the cut looked unread, and was read again (#12357).
+ *
+ * A read of every account of the connection is its row with no accountId.
+ * A read of only some (DataSecurityScan.accountScope, #12625) is a row for
+ * each account it read, by connection and account, and no full read: the
+ * day's full read still comes due. A scope that is empty, or not a list,
+ * reads as a full read; neither is ever written.
+ */
+export const LAST_CONFIGURATION_READS_STATEMENT: string = `SELECT "scan"."cloudConnectionId", "account"."accountId", MAX("scan"."startedAt") AS "lastReadAt" FROM "DataSecurityScan" AS "scan" LEFT JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof("scan"."accountScope") = 'array' THEN "scan"."accountScope" END) AS "account"("accountId") ON TRUE WHERE "scan"."kind" = $1 AND "scan"."startedAt" >= $2 AND "scan"."cloudConnectionId" IS NOT NULL AND "scan"."deletedAt" IS NULL GROUP BY "scan"."cloudConnectionId", "account"."accountId"`;
 
 // The most containers of one Azure storage account one scan samples.
 const MAX_CONTAINERS_PER_ACCOUNT: number = 10;
@@ -224,6 +280,118 @@ export const POSTURE_CHANGING_OPERATIONS: ReadonlyArray<string> = [
   "es:UpdateDomainConfig",
 ];
 
+// One account's newest change that makes a read due (buildPostureChangesStatement).
+export interface AccountPostureChange {
+  projectId: string;
+  provider: string;
+  accountId: string;
+  changedAt: Date;
+}
+
+/*
+ * The accounts whose stores changed since `since` in a way that makes a
+ * data-security read due (#12357): a row per project, cloud and account,
+ * with its newest such change. A change counts when the cloud's own
+ * activity log recorded it, it is one of POSTURE_CHANGING_OPERATIONS and
+ * it did not fail - a refused call changes nothing - and a DynamoDB
+ * UpdateTable only when it changed what a read reads of the table
+ * (oneuptime.cloud.changes_posture is not "false"): auto scaling calls it
+ * all day to move throughput. The change log is the project's first sort
+ * key and time its second, so this reads one day of it.
+ */
+export function buildPostureChangesStatement(since: Date): Statement {
+  const text: (value: string) => { type: TableColumnType; value: string } = (
+    value: string,
+  ) => {
+    return { type: TableColumnType.Text, value };
+  };
+
+  const statement: Statement = SQL`SELECT projectId, attributes[${text(
+    ChangeEventAttribute.CloudProvider,
+  )}] AS cloudProvider, attributes[${text(
+    ChangeEventAttribute.CloudAccountId,
+  )}] AS cloudAccountId, toUnixTimestamp64Milli(max(time)) AS changedAtInMs FROM `;
+  statement.append(
+    `${getClickhouseDatabaseName()}.${AnalyticsTableName.ChangeEvent}`,
+  );
+  statement.append(
+    SQL` WHERE time >= ${{
+      type: TableColumnType.DateTime64,
+      value: since,
+    }} AND attributes[${text(ChangeEventAttribute.Source)}] = ${text(
+      ChangeEventSource.Cloud,
+    )} AND attributes[${text(ChangeEventAttribute.CloudOperation)}] IN (${{
+      type: TableColumnType.Text,
+      value: new Includes([...POSTURE_CHANGING_OPERATIONS]),
+    }}) AND attributes[${text(ChangeEventAttribute.Status)}] != ${text(
+      ChangeEventStatus.Failed,
+    )} AND attributes[${text(
+      ChangeEventAttribute.CloudChangesPosture,
+    )}] != ${text("false")} AND retentionDate >= now() GROUP BY projectId, cloudProvider, cloudAccountId LIMIT ${{
+      type: TableColumnType.Number,
+      value: MAX_CHANGED_ACCOUNTS_READ,
+    }}`,
+  );
+  statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+
+  return statement;
+}
+
+// A transport that counts what it sends (countRequests).
+export interface CountedTransport {
+  transport: CloudConnectorTransport;
+  count: () => number;
+}
+
+/*
+ * A transport that counts the requests it hands on, answered or not: what
+ * a configuration read cost the cloud account, kept on its scan
+ * (DataSecurityScan.requestsMade, #12357). Every reader sends every call
+ * through the transport it is given, its sign-in included.
+ */
+export function countRequests(send: CloudConnectorTransport): CountedTransport {
+  let sent: number = 0;
+
+  return {
+    transport: (
+      request: DataSourceHttpRequest,
+    ): Promise<DataSourceHttpResponse> => {
+      sent++;
+      return send(request);
+    },
+    count: (): number => {
+      return sent;
+    },
+  };
+}
+
+// The key an account is known by across the change log and CloudAccount.
+function accountKeyOf(data: {
+  projectId: string;
+  provider: string;
+  accountId: string;
+}): string {
+  return [data.projectId, data.provider, data.accountId.trim()]
+    .join("|")
+    .toLowerCase();
+}
+
+// The key a connection's account is known by across its reads and its changes.
+function connectionAccountKeyOf(
+  cloudConnectionId: string,
+  accountId: string,
+): string {
+  return `${cloudConnectionId}|${accountId.trim()}`.toLowerCase();
+}
+
+// Each connection's configuration reads since a time (LAST_CONFIGURATION_READS_STATEMENT).
+interface ConnectionReads {
+  // When its last read of every account started, by connection id.
+  fullReadAt: Map<string, Date>;
+  // When each account's last read of only some accounts started, by connectionAccountKeyOf.
+  accountReadAt: Map<string, Date>;
+}
+
 // What the connection's setup granted Data Security: off until someone opts in.
 export function getConnectionDataSecurityLevel(
   config: JSONObject | undefined,
@@ -252,35 +420,360 @@ interface ScanSetup {
   customTypes: Map<string, CustomDataTypeSummary>;
 }
 
+/*
+ * The most projects one statement of a schedule's project list returns:
+ * discovery's (#12346), and the telemetry scan's, the evaluation's and
+ * OneUptime AI's runs' (#12149).
+ */
+export const DISCOVERY_PROJECTS_PAGE_SIZE: number = 1000;
+
+// Before every id: where a schedule's project list, and the due read's connections, start.
+const FIRST_PROJECT_ID: string = "00000000-0000-0000-0000-000000000000";
+
+/*
+ * The most cloud connections one statement of the due read returns
+ * (#12626).
+ */
+export const DATA_SECURITY_CONNECTIONS_PAGE_SIZE: number = 1000;
+
+// The levels a connection reads data stores at: every one but off.
+const DATA_SECURITY_ON_LEVELS: Array<string> =
+  CLOUD_CONNECTION_DATA_SECURITY_LEVELS.filter(
+    (level: CloudConnectionDataSecurityLevel): boolean => {
+      return level !== "off";
+    },
+  );
+
+/*
+ * The enabled cloud connections Data Security is on for, after
+ * `afterConnectionId`, in id order (#12626). Their level is read in the
+ * statement, as getConnectionDataSecurityLevel reads it - the `dataSecurity`
+ * key of their config, off unless it is one of the levels - so one with
+ * Data Security off, which is every connection nobody opted in, takes no
+ * place in a page, and no connection's config is loaded to tell.
+ */
+export function buildDataSecurityConnectionsStatement(data: {
+  afterConnectionId: string;
+  limit: number;
+}): { sql: string; params: Array<unknown> } {
+  return {
+    sql: `SELECT c."_id"::text AS "cloudConnectionId", c."projectId"::text AS "projectId", c."provider" AS "provider"
+FROM "CloudConnection" c
+WHERE c."deletedAt" IS NULL
+  AND c."isEnabled" = true
+  AND c."projectId" IS NOT NULL
+  AND c."config" ->> $3 = ANY($4::text[])
+  AND c."_id" > $1::uuid
+ORDER BY c."_id" ASC
+LIMIT $2`,
+    params: [
+      data.afterConnectionId,
+      Math.max(1, Math.floor(data.limit)),
+      DATA_SECURITY_FIELD_KEY,
+      DATA_SECURITY_ON_LEVELS,
+    ],
+  };
+}
+
+// The cloud inventory types discovery reads as stores.
+const DISCOVERY_CLOUD_RESOURCE_TYPES: Array<string> = DATA_STORE_KINDS.map(
+  (info: DataStoreKindInfo): string | undefined => {
+    return info.cloudResourceType;
+  },
+).filter((type: string | undefined): type is string => {
+  return Boolean(type);
+});
+
+// The kinds of every store but a service's telemetry, which no sweep keeps.
+const DISCOVERY_STORE_KINDS: Array<string> = DATA_STORE_KINDS.map(
+  (info: DataStoreKindInfo): string => {
+    return info.kind;
+  },
+).filter((kind: string): boolean => {
+  return !TELEMETRY_DATA_STORE_KINDS.includes(kind as DataStoreKind);
+});
+
+/*
+ * Where a store discovery keeps comes from: a sweep, which archives it once
+ * its source no longer lists it, or OneUptime, which archives it once the
+ * project holds no such data (DataStoreSources).
+ */
+const DISCOVERY_KEPT_STORE_SOURCES: Array<string> = [
+  ...SWEEP_STORE_SOURCES,
+  DECLARED_STORE_DISCOVERED_FROM,
+];
+
+/*
+ * The projects discovery has something to do for, after `afterProjectId`,
+ * in id order (#12346):
+ *
+ *  - one with a store source: a cloud connection, a data-store resource in
+ *    its cloud inventory, a database server, a database on its service map;
+ *  - one with a store a sweep keeps, or OneUptime declares, still listed:
+ *    it is archived once its source, or its data, is gone;
+ *  - one whose Security Events reads something - a connection, a log or
+ *    telemetry source, a cloud connection's audit trail, or a detection
+ *    rule, which Security Events' setup tests with events of its own - or
+ *    whose devices report network flows, so the stores OneUptime keeps for
+ *    its security are declared without anyone opening Data Security first
+ *    (#10398).
+ *
+ * A project that only sends telemetry is not one: the telemetry scan makes
+ * its stores. Each EXISTS is one probe of an index that leads with the
+ * project, cheapest first.
+ */
+export function buildDiscoveryProjectsStatement(data: {
+  afterProjectId: string;
+  limit: number;
+}): { sql: string; params: Array<unknown> } {
+  const isLive: string = `"projectId" = p."_id" AND "deletedAt" IS NULL`;
+
+  return {
+    sql: `SELECT p."_id"::text AS "projectId"
+FROM "Project" p
+WHERE p."deletedAt" IS NULL
+  AND p."_id" > $1::uuid
+  AND (
+    EXISTS (SELECT 1 FROM "CloudConnection" WHERE ${isLive})
+    OR EXISTS (SELECT 1 FROM "DatabaseServer" WHERE ${isLive})
+    OR EXISTS (SELECT 1 FROM "SecurityEventConnection" WHERE ${isLive})
+    OR EXISTS (SELECT 1 FROM "SecurityLogSource" WHERE ${isLive})
+    OR EXISTS (SELECT 1 FROM "SecurityTelemetrySource" WHERE ${isLive})
+    OR EXISTS (SELECT 1 FROM "DetectionRule" WHERE ${isLive})
+    OR EXISTS (SELECT 1 FROM "NetworkDevice" WHERE ${isLive})
+    OR EXISTS (
+      SELECT 1 FROM "InventoryItem"
+      WHERE ${isLive} AND "entityType" = $3 AND "isArchived" = false
+    )
+    OR EXISTS (
+      SELECT 1 FROM "DataStore"
+      WHERE ${isLive} AND "kind" = ANY($4::text[]) AND "isArchived" = false
+        AND "discoveredFrom" = ANY($5::text[])
+    )
+    OR EXISTS (
+      SELECT 1 FROM "CloudResource"
+      WHERE ${isLive} AND "isArchived" = false
+        AND "cloudResourceType" = ANY($6::text[])
+    )
+  )
+ORDER BY p."_id" ASC
+LIMIT $2`,
+    params: [
+      data.afterProjectId,
+      Math.max(1, Math.floor(data.limit)),
+      EntityType.Database,
+      DISCOVERY_STORE_KINDS,
+      DISCOVERY_KEPT_STORE_SOURCES,
+      DISCOVERY_CLOUD_RESOURCE_TYPES,
+    ],
+  };
+}
+
+// One page of a schedule's project list: the projects after `afterProjectId`, in id order.
+export interface ProjectsPage {
+  afterProjectId: string;
+  limit: number;
+}
+
+export interface ProjectsStatement {
+  sql: string;
+  params: Array<unknown>;
+}
+
+/*
+ * How recently a project must have sent telemetry for the hourly telemetry
+ * scan to be queued for it (#12149). The scan reads the last hour, and a
+ * service's or a RUM application's last seen time is written while its
+ * telemetry arrives - a service's about once a minute
+ * (ServiceService.updateLastSeen), a RUM application's at most about five
+ * minutes behind - so the hour, and ten minutes to spare.
+ */
+export const TELEMETRY_SCAN_SEEN_WITHIN_IN_MINUTES: number = 70;
+
+/*
+ * The projects the hourly telemetry scan is queued for, after
+ * `afterProjectId`, in id order (#12149): served and scanning telemetry -
+ * on unless their Data Security settings say otherwise - as the scan
+ * itself asks (DataSecurityTelemetryScanRule), with a service or a RUM
+ * application seen since $4. A project that sent nothing in the hour the
+ * scan reads has nothing for it to read. $3 the served subscription
+ * statuses.
+ */
+export function buildTelemetryScanProjectsStatement(
+  data: ProjectsPage & { seenSince: Date },
+): ProjectsStatement {
+  const isSeen: string = `"projectId" = p."_id" AND "deletedAt" IS NULL AND "lastSeenAt" >= $4::timestamptz`;
+
+  return {
+    sql: `SELECT p."_id"::text AS "projectId"
+FROM "Project" p
+LEFT JOIN "DataSecuritySetting" s
+  ON s."projectId" = p."_id" AND s."deletedAt" IS NULL
+WHERE p."_id" > $1::uuid
+  AND ${getTelemetryProjectScannableSql({ statusesParameter: "$3" })}
+  AND (
+    EXISTS (SELECT 1 FROM "Service" WHERE ${isSeen})
+    OR EXISTS (SELECT 1 FROM "RumApplication" WHERE ${isSeen})
+  )
+ORDER BY p."_id" ASC
+LIMIT $2`,
+    params: [
+      data.afterProjectId,
+      Math.max(1, Math.floor(data.limit)),
+      SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+      data.seenSince,
+    ],
+  };
+}
+
+/*
+ * The projects the daily evaluation is queued for, after `afterProjectId`,
+ * in id order (#12149): with a store it evaluates - not archived, as
+ * DataSecurityEvaluator reads them - and checks not switched off in their
+ * Data Security settings. The evaluation does nothing else for a project.
+ */
+export function buildEvaluationProjectsStatement(
+  data: ProjectsPage,
+): ProjectsStatement {
+  return {
+    sql: `SELECT p."_id"::text AS "projectId"
+FROM "Project" p
+LEFT JOIN "DataSecuritySetting" s
+  ON s."projectId" = p."_id" AND s."deletedAt" IS NULL
+WHERE p."deletedAt" IS NULL
+  AND p."_id" > $1::uuid
+  AND COALESCE(s."isConfigurationScanEnabled", true) = true
+  AND EXISTS (
+    SELECT 1 FROM "DataStore"
+    WHERE "projectId" = p."_id" AND "deletedAt" IS NULL AND "isArchived" = false
+  )
+ORDER BY p."_id" ASC
+LIMIT $2`,
+    params: [data.afterProjectId, Math.max(1, Math.floor(data.limit))],
+  };
+}
+
+/*
+ * The projects OneUptime AI's daily owner proposals and record of
+ * processing drafts are queued for, after `afterProjectId`, in id order
+ * (#12149): OneUptime AI not turned off, and automatic Data Security AI on.
+ * Each run reads the project and stops without both
+ * (DataStoreOwnerProposalRun, RecordOfProcessingDraftRun).
+ */
+export function buildAutomaticAiProjectsStatement(
+  data: ProjectsPage,
+): ProjectsStatement {
+  return {
+    sql: `SELECT p."_id"::text AS "projectId"
+FROM "Project" p
+WHERE p."deletedAt" IS NULL
+  AND p."_id" > $1::uuid
+  AND COALESCE(p."enableAi", true) = true
+  AND p."enableAutomaticDataSecurityAi" = true
+ORDER BY p."_id" ASC
+LIMIT $2`,
+    params: [data.afterProjectId, Math.max(1, Math.floor(data.limit))],
+  };
+}
+
 export default class DataSecurityRunner {
   /*
-   * Every project with something Data Security may watch - and, so the
-   * stores OneUptime keeps for a project's security are declared without
-   * anyone opening Data Security first (DeclaredDataStores, #10398), every
-   * project whose Security Events reads something or whose devices report
-   * network flows.
+   * The projects the quarter-hourly discovery is queued for (#12346), every
+   * one of them, a page at a time (buildDiscoveryProjectsStatement): never
+   * the projects that only sent telemetry, whose stores the telemetry scan
+   * makes.
    */
-  public static async listProjectIds(): Promise<Array<ObjectID>> {
-    const rows: Array<{ projectId: string }> =
-      await DataStoreService.getRepository().manager.query(
-        `SELECT DISTINCT "projectId" FROM "DataStore" WHERE "deletedAt" IS NULL
-         UNION SELECT DISTINCT "projectId" FROM "CloudConnection" WHERE "deletedAt" IS NULL
-         UNION SELECT DISTINCT "projectId" FROM "DatabaseServer" WHERE "deletedAt" IS NULL
-         UNION SELECT DISTINCT "projectId" FROM "Service" WHERE "deletedAt" IS NULL AND "lastSeenAt" > now() - interval '1 day'
-         UNION SELECT DISTINCT "projectId" FROM "SecurityEventConnection" WHERE "deletedAt" IS NULL
-         UNION SELECT DISTINCT "projectId" FROM "SecurityLogSource" WHERE "deletedAt" IS NULL
-         UNION SELECT DISTINCT "projectId" FROM "SecurityTelemetrySource" WHERE "deletedAt" IS NULL
-         UNION SELECT DISTINCT "projectId" FROM "NetworkDevice" WHERE "deletedAt" IS NULL
-         LIMIT 20000`,
-      );
+  public static async listDiscoveryProjectIds(): Promise<Array<ObjectID>> {
+    return await this.listProjectIdsByPages(buildDiscoveryProjectsStatement);
+  }
 
-    return rows
-      .filter((row: { projectId: string }) => {
-        return ObjectID.isValidUUID(row.projectId);
-      })
-      .map((row: { projectId: string }) => {
-        return new ObjectID(row.projectId);
+  /*
+   * The other schedules' projects (#12149), each list built from the work
+   * its schedule does, every project on it, a page at a time. They shared
+   * one list of every project with anything Data Security might watch -
+   * every active tenant - which stopped at 20,000 projects, whichever
+   * Postgres returned first.
+   *
+   * The hourly telemetry scan's: the projects that sent telemetry in the
+   * hour it reads, and scan it (buildTelemetryScanProjectsStatement).
+   */
+  public static async listTelemetryScanProjectIds(): Promise<Array<ObjectID>> {
+    const seenSince: Date = OneUptimeDate.addRemoveMinutes(
+      OneUptimeDate.getCurrentDate(),
+      -TELEMETRY_SCAN_SEEN_WITHIN_IN_MINUTES,
+    );
+
+    return await this.listProjectIdsByPages(
+      (page: ProjectsPage): ProjectsStatement => {
+        return buildTelemetryScanProjectsStatement({ ...page, seenSince });
+      },
+    );
+  }
+
+  // The daily evaluation's: the projects with a store to evaluate (buildEvaluationProjectsStatement).
+  public static async listEvaluationProjectIds(): Promise<Array<ObjectID>> {
+    return await this.listProjectIdsByPages(buildEvaluationProjectsStatement);
+  }
+
+  /*
+   * OneUptime AI's daily owner proposals' and record of processing drafts':
+   * the projects with automatic Data Security AI on, and OneUptime AI not
+   * turned off (buildAutomaticAiProjectsStatement).
+   */
+  public static async listAutomaticAiProjectIds(): Promise<Array<ObjectID>> {
+    return await this.listProjectIdsByPages(buildAutomaticAiProjectsStatement);
+  }
+
+  // Every project a statement lists, DISCOVERY_PROJECTS_PAGE_SIZE at a time, each page after the last.
+  private static async listProjectIdsByPages(
+    buildStatement: (page: ProjectsPage) => ProjectsStatement,
+  ): Promise<Array<ObjectID>> {
+    const projectIds: Array<ObjectID> = [];
+    const listed: Set<string> = new Set();
+    let afterProjectId: string = FIRST_PROJECT_ID;
+
+    while (true) {
+      const statement: ProjectsStatement = buildStatement({
+        afterProjectId,
+        limit: DISCOVERY_PROJECTS_PAGE_SIZE,
       });
+      const rows: unknown =
+        await DataStoreService.getRepository().manager.query(
+          statement.sql,
+          statement.params,
+        );
+      const page: Array<string> = (Array.isArray(rows) ? rows : [])
+        .map((row: { projectId?: unknown }): string => {
+          return String(row?.projectId || "");
+        })
+        .filter((projectId: string): boolean => {
+          return ObjectID.isValidUUID(projectId);
+        });
+      let added: number = 0;
+
+      for (const projectId of page) {
+        if (!listed.has(projectId)) {
+          listed.add(projectId);
+          projectIds.push(new ObjectID(projectId));
+          added++;
+        }
+      }
+
+      const last: string | undefined = page[page.length - 1];
+
+      // A short page is the last; one that lists nothing new never loops.
+      if (
+        !Array.isArray(rows) ||
+        rows.length < DISCOVERY_PROJECTS_PAGE_SIZE ||
+        added === 0 ||
+        !last ||
+        last === afterProjectId
+      ) {
+        return projectIds;
+      }
+
+      afterProjectId = last;
+    }
   }
 
   /*
@@ -401,65 +894,109 @@ export default class DataSecurityRunner {
 
   /*
    * Connections whose data-security read is due: on for configuration or
-   * content, enabled, and not read for a day - or changed since, by a
-   * cloud audit event that touches a store's exposure.
+   * content, enabled, and either not read for a day, or changed since
+   * their last read - by a cloud audit event that touches a store's
+   * exposure, in one of the connection's own accounts - when that read is
+   * POSTURE_CHANGE_READ_INTERVAL_IN_HOURS old (#12357). Each change counts
+   * once the read before it is old enough, so a change seen sooner is read
+   * then. A change is the connection's that reads its account
+   * (CloudAccount.cloudConnectionId); one in an account no data-security
+   * connection reads is every data-security connection's of its project
+   * and cloud, as every change of a project was before. When the change
+   * log cannot be read, connections are judged by their last read alone.
+   * Every connection Data Security is on for is judged, however many
+   * (listDataSecurityConnections, #12626).
+   *
+   * A change is judged by its account's own last read (#12625): the
+   * connection's last read of every account, or a later read of only some
+   * that read it. An AWS connection whose changes are all in accounts it
+   * can name is read for those accounts alone (accountIds): of an
+   * organization, a change in one member account reads that account, not
+   * all of them. Only a read of every account counts as the day's, so each
+   * account is still read in full once a day.
    */
   public static async dueConnections(): Promise<
-    Array<{ projectId: ObjectID; cloudConnectionId: ObjectID }>
+    Array<DataSecurityConnectionRead>
   > {
+    const now: Date = OneUptimeDate.getCurrentDate();
     const connections: Array<CloudConnection> =
-      await CloudConnectionService.findBy({
-        query: { isEnabled: true },
-        select: { _id: true, projectId: true, config: true },
-        skip: 0,
-        limit: 5000,
-        props: { isRoot: true },
-      });
-    const due: Array<{ projectId: ObjectID; cloudConnectionId: ObjectID }> = [];
-    const since: Date = OneUptimeDate.addRemoveHours(
-      OneUptimeDate.getCurrentDate(),
-      -CONFIGURATION_READ_INTERVAL_IN_HOURS,
-    );
-    const changedProjects: Set<string> = await this.projectsWithPostureChanges(
-      OneUptimeDate.addRemoveHours(OneUptimeDate.getCurrentDate(), -1),
-    );
+      await this.listDataSecurityConnections();
 
-    // The connections read in the last day, in one query.
-    const recentReads: Array<DataSecurityScan> =
-      await DataSecurityScanService.findBy({
-        query: {
-          kind: DataSecurityScanKind.Configuration,
-          startedAt: QueryHelper.greaterThanEqualTo(since),
-        },
-        select: { cloudConnectionId: true },
-        skip: 0,
-        limit: LIMIT_MAX,
-        props: { isRoot: true },
-      });
-    const readRecently: Set<string> = new Set();
-
-    for (const read of recentReads) {
-      if (read.cloudConnectionId) {
-        readRecently.add(read.cloudConnectionId.toString());
-      }
+    if (connections.length === 0) {
+      return [];
     }
 
+    const since: Date = OneUptimeDate.addRemoveHours(
+      now,
+      -CONFIGURATION_READ_INTERVAL_IN_HOURS,
+    );
+    const reads: ConnectionReads = await this.lastReadsSince(since);
+    const changedAt: Map<
+      string,
+      Map<string, Date>
+    > = await this.postureChangesByConnection({
+      connections,
+      since,
+    });
+    const settledAt: number = OneUptimeDate.addRemoveHours(
+      now,
+      -POSTURE_CHANGE_READ_INTERVAL_IN_HOURS,
+    ).getTime();
+    const due: Array<DataSecurityConnectionRead> = [];
+
     for (const connection of connections) {
-      if (
-        !connection.id ||
-        !connection.projectId ||
-        getConnectionDataSecurityLevel(connection.config) === "off"
-      ) {
+      const id: string = connection.id!.toString();
+      const fullReadAt: Date | undefined = reads.fullReadAt.get(id);
+
+      if (!fullReadAt) {
+        due.push({
+          projectId: connection.projectId!,
+          cloudConnectionId: connection.id!,
+        });
         continue;
       }
 
-      if (
-        !readRecently.has(connection.id.toString()) ||
-        changedProjects.has(connection.projectId.toString())
-      ) {
+      // Of an AWS connection, the accounts its changes name; of any other, none: it is read whole.
+      const isAws: boolean =
+        String(connection.provider || "").toLowerCase() ===
+        CloudProvider.AWS.toLowerCase();
+      const changes: Map<string, Date> = changedAt.get(id) || new Map();
+      const accountIds: Array<string> = [];
+      let isEveryAccountDue: boolean = false;
+
+      for (const [accountId, changed] of changes) {
+        const accountReadAt: Date | undefined = reads.accountReadAt.get(
+          connectionAccountKeyOf(id, accountId),
+        );
+        const readAt: Date =
+          accountReadAt && accountReadAt.getTime() > fullReadAt.getTime()
+            ? accountReadAt
+            : fullReadAt;
+
+        if (
+          changed.getTime() <= readAt.getTime() ||
+          readAt.getTime() > settledAt
+        ) {
+          continue;
+        }
+
+        if (isAws && isAccountId(accountId)) {
+          accountIds.push(accountId);
+        } else {
+          isEveryAccountDue = true;
+        }
+      }
+
+      if (isEveryAccountDue) {
         due.push({
-          projectId: connection.projectId,
-          cloudConnectionId: connection.id,
+          projectId: connection.projectId!,
+          cloudConnectionId: connection.id!,
+        });
+      } else if (accountIds.length > 0) {
+        due.push({
+          projectId: connection.projectId!,
+          cloudConnectionId: connection.id!,
+          accountIds: accountIds.sort(),
         });
       }
     }
@@ -467,45 +1004,297 @@ export default class DataSecurityRunner {
     return due;
   }
 
-  private static async projectsWithPostureChanges(
-    since: Date,
-  ): Promise<Set<string>> {
-    try {
-      const statement: Statement = SQL`SELECT DISTINCT projectId FROM `;
-      statement.append(
-        `${getClickhouseDatabaseName()}.${AnalyticsTableName.ChangeEvent}`,
-      );
-      statement.append(
-        SQL` WHERE time >= ${{
-          type: TableColumnType.Date,
-          value: since,
-        }} AND attributes['oneuptime.change.source'] = 'cloud' AND attributes['oneuptime.cloud.operation'] IN (${{
-          type: TableColumnType.Text,
-          value: new Includes([...POSTURE_CHANGING_OPERATIONS]),
-        }}) AND retentionDate >= now() LIMIT 10000`,
-      );
-      statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+  /*
+   * Every enabled cloud connection Data Security is on for, its project and
+   * cloud, a page of `pageSize` at a time
+   * (buildDataSecurityConnectionsStatement, #12626). The due read took the
+   * 5,000 newest enabled connections, Data Security on or off, and never
+   * judged the rest: their stores were never read.
+   */
+  public static async listDataSecurityConnections(
+    pageSize: number = DATA_SECURITY_CONNECTIONS_PAGE_SIZE,
+  ): Promise<Array<CloudConnection>> {
+    const limit: number = Math.max(1, Math.floor(pageSize));
+    const connections: Array<CloudConnection> = [];
+    const listed: Set<string> = new Set();
+    let afterConnectionId: string = FIRST_PROJECT_ID;
 
-      const result: Results = await ChangeEventService.executeQuery(statement);
-      const response: ResponseJSON<JSONObject> =
-        await result.json<JSONObject>();
+    while (true) {
+      const statement: { sql: string; params: Array<unknown> } =
+        buildDataSecurityConnectionsStatement({ afterConnectionId, limit });
+      const rows: unknown =
+        await CloudConnectionService.getRepository().manager.query(
+          statement.sql,
+          statement.params,
+        );
+      const page: Array<{
+        cloudConnectionId?: unknown;
+        projectId?: unknown;
+        provider?: unknown;
+      }> = Array.isArray(rows) ? rows : [];
+      let last: string = "";
 
-      return new Set(
-        ((response.data || []) as Array<JSONObject>).map((row: JSONObject) => {
-          return String(row["projectId"] || "");
-        }),
-      );
-    } catch (error) {
-      logger.error("DataSecurity: could not read cloud changes:");
-      logger.error(error);
-      return new Set();
+      for (const row of page) {
+        const id: string = String(row?.cloudConnectionId || "");
+        const projectId: string = String(row?.projectId || "");
+
+        if (!ObjectID.isValidUUID(id)) {
+          continue;
+        }
+
+        last = id;
+
+        if (listed.has(id) || !ObjectID.isValidUUID(projectId)) {
+          continue;
+        }
+
+        listed.add(id);
+
+        const connection: CloudConnection = new CloudConnection(
+          new ObjectID(id),
+        );
+        connection.projectId = new ObjectID(projectId);
+        connection.provider = String(row.provider || "") as CloudProvider;
+        connections.push(connection);
+      }
+
+      // A short page is the last; one that moves on to no later id never loops.
+      if (page.length < limit || !last || last <= afterConnectionId) {
+        return connections;
+      }
+
+      afterConnectionId = last;
     }
   }
 
-  // Reads one connection's stores' configuration and access, and records it.
+  /*
+   * When each connection's last configuration read since `since` started,
+   * in one statement: its last read of every account, and each account's
+   * last read of only some (#12625).
+   */
+  private static async lastReadsSince(since: Date): Promise<ConnectionReads> {
+    const rows: Array<{
+      cloudConnectionId: string | null;
+      accountId?: string | null | undefined;
+      lastReadAt: Date | string | null;
+    }> = await DataSecurityScanService.getRepository().manager.query(
+      LAST_CONFIGURATION_READS_STATEMENT,
+      [DataSecurityScanKind.Configuration, since],
+    );
+    const reads: ConnectionReads = {
+      fullReadAt: new Map(),
+      accountReadAt: new Map(),
+    };
+
+    for (const row of rows) {
+      const readAt: Date | null = row.lastReadAt
+        ? new Date(row.lastReadAt)
+        : null;
+
+      if (!row.cloudConnectionId || !readAt || Number.isNaN(readAt.getTime())) {
+        continue;
+      }
+
+      const id: string = String(row.cloudConnectionId);
+      // No account: a read of every one. An account: a read of only some, which read it.
+      const isFullRead: boolean =
+        row.accountId === null || row.accountId === undefined;
+      const accountId: string = isFullRead ? "" : String(row.accountId).trim();
+
+      if (!isFullRead && !accountId) {
+        continue;
+      }
+
+      const readsOf: Map<string, Date> = isFullRead
+        ? reads.fullReadAt
+        : reads.accountReadAt;
+      const key: string = isFullRead
+        ? id
+        : connectionAccountKeyOf(id, accountId);
+      const known: Date | undefined = readsOf.get(key);
+
+      if (!known || readAt.getTime() > known.getTime()) {
+        readsOf.set(key, readAt);
+      }
+    }
+
+    return reads;
+  }
+
+  /*
+   * The newest change since `since` of each account, by the id of the
+   * connection whose read it makes due, then by account (trimmed, in small
+   * letters; "" when the log names none): each account's newest change goes
+   * to the connection that reads the account, or, when no data-security
+   * connection does, to every one of its project and cloud. Empty when the
+   * change log cannot be read.
+   */
+  private static async postureChangesByConnection(data: {
+    connections: Array<CloudConnection>;
+    since: Date;
+  }): Promise<Map<string, Map<string, Date>>> {
+    const changedAt: Map<string, Map<string, Date>> = new Map();
+    const changes: Array<AccountPostureChange> =
+      await this.postureChangesByAccount(data.since);
+
+    if (changes.length === 0) {
+      return changedAt;
+    }
+
+    const readers: Map<string, string> = await this.accountReaders(changes);
+    const byId: Map<string, CloudConnection> = new Map();
+
+    for (const connection of data.connections) {
+      byId.set(connection.id!.toString(), connection);
+    }
+
+    for (const change of changes) {
+      const reader: CloudConnection | undefined = byId.get(
+        readers.get(accountKeyOf(change)) || "",
+      );
+      const targets: Array<CloudConnection> = reader
+        ? [reader]
+        : data.connections.filter((connection: CloudConnection): boolean => {
+            return (
+              connection.projectId!.toString().toLowerCase() ===
+                change.projectId.toLowerCase() &&
+              String(connection.provider || "").toLowerCase() ===
+                change.provider.toLowerCase()
+            );
+          });
+
+      const accountId: string = change.accountId.trim().toLowerCase();
+
+      for (const target of targets) {
+        const id: string = target.id!.toString();
+        const byAccount: Map<string, Date> = changedAt.get(id) || new Map();
+        const known: Date | undefined = byAccount.get(accountId);
+
+        if (!known || change.changedAt.getTime() > known.getTime()) {
+          byAccount.set(accountId, change.changedAt);
+        }
+
+        changedAt.set(id, byAccount);
+      }
+    }
+
+    return changedAt;
+  }
+
+  /*
+   * Each account's newest change since `since` that makes its reader's
+   * read due (buildPostureChangesStatement); none when the change log
+   * cannot be read.
+   */
+  private static async postureChangesByAccount(
+    since: Date,
+  ): Promise<Array<AccountPostureChange>> {
+    try {
+      const result: Results = await ChangeEventService.executeQuery(
+        buildPostureChangesStatement(since),
+      );
+      const response: ResponseJSON<JSONObject> =
+        await result.json<JSONObject>();
+      const changes: Array<AccountPostureChange> = [];
+
+      for (const row of (response.data || []) as Array<JSONObject>) {
+        const projectId: string = String(row["projectId"] || "");
+        const changedAt: Date = new Date(Number(row["changedAtInMs"]));
+
+        if (!projectId || Number.isNaN(changedAt.getTime())) {
+          continue;
+        }
+
+        changes.push({
+          projectId,
+          provider: String(row["cloudProvider"] || ""),
+          accountId: String(row["cloudAccountId"] || ""),
+          changedAt,
+        });
+      }
+
+      return changes;
+    } catch (error) {
+      logger.error("DataSecurity: could not read cloud changes:");
+      logger.error(error);
+      return [];
+    }
+  }
+
+  /*
+   * The connection that reads each account the changes name
+   * (CloudAccount.cloudConnectionId), by accountKeyOf. An account no
+   * connection reads, or one the change log names in other letters, is
+   * not in it.
+   */
+  private static async accountReaders(
+    changes: Array<AccountPostureChange>,
+  ): Promise<Map<string, string>> {
+    const readers: Map<string, string> = new Map();
+    const accountIds: Array<string> = Array.from(
+      new Set(
+        changes
+          .map((change: AccountPostureChange): string => {
+            return change.accountId.trim();
+          })
+          .filter(Boolean),
+      ),
+    );
+
+    if (accountIds.length === 0) {
+      return readers;
+    }
+
+    const accounts: Array<CloudAccount> = await CloudAccountService.findBy({
+      query: {
+        projectId: QueryHelper.any(
+          Array.from(
+            new Set(
+              changes.map((change: AccountPostureChange): string => {
+                return change.projectId;
+              }),
+            ),
+          ),
+        ),
+        accountId: QueryHelper.any(accountIds),
+      },
+      select: {
+        projectId: true,
+        provider: true,
+        accountId: true,
+        cloudConnectionId: true,
+      },
+      skip: 0,
+      limit: LIMIT_MAX,
+      props: { isRoot: true },
+    });
+
+    for (const account of accounts) {
+      if (account.projectId && account.accountId && account.cloudConnectionId) {
+        readers.set(
+          accountKeyOf({
+            projectId: account.projectId.toString(),
+            provider: account.provider || "",
+            accountId: account.accountId,
+          }),
+          account.cloudConnectionId.toString(),
+        );
+      }
+    }
+
+    return readers;
+  }
+
+  /*
+   * Reads one connection's stores' configuration and access, and records
+   * it. Of an AWS organization connection, only `accountIds` when it names
+   * any (#12625): the scan says which (DataSecurityScan.accountScope), and
+   * the other accounts' stores keep what their last read found.
+   */
   public static async readConnection(
     projectId: ObjectID,
     cloudConnectionId: ObjectID,
+    options?: { accountIds?: Array<string> | undefined } | undefined,
   ): Promise<void> {
     const startedAt: Date = OneUptimeDate.getCurrentDate();
     const connection: CloudConnection | null =
@@ -530,6 +1319,13 @@ export default class DataSecurityRunner {
       return;
     }
 
+    // Every request the read sends its cloud, counted for its scan (#12357).
+    const requests: CountedTransport = countRequests(
+      DataSourceHttpFetch.fetch.bind(DataSourceHttpFetch),
+    );
+    // The only accounts read, when only some are: a read that fails counts for them alone too.
+    let accountScope: Array<string> | undefined = undefined;
+
     try {
       const settings: CloudConnectionSettings =
         await CloudConnectionService.getConnectorSettings(connection);
@@ -542,10 +1338,13 @@ export default class DataSecurityRunner {
 
       if (connection.provider === CloudProvider.AWS) {
         provider = DataStoreProvider.Aws;
+        accountScope = getAwsReadAccountScope(settings, options?.accountIds);
         result = await readAwsDataSecurity(settings, {
           projectId,
           connectionId: cloudConnectionId,
           connectedAccountIds: accounts,
+          ...(accountScope ? { accountIds: accountScope } : {}),
+          transport: requests.transport,
         });
       } else if (connection.provider === CloudProvider.Azure) {
         provider = DataStoreProvider.Azure;
@@ -553,6 +1352,7 @@ export default class DataSecurityRunner {
           projectId: projectId.toString(),
           connectionId: cloudConnectionId.toString(),
           connectedSubscriptionIds: accounts,
+          transport: requests.transport,
         });
       } else {
         provider = DataStoreProvider.Gcp;
@@ -560,6 +1360,7 @@ export default class DataSecurityRunner {
           projectId: projectId.toString(),
           connectionId: cloudConnectionId.toString(),
           connectedProjectIds: accounts,
+          transport: requests.transport,
         });
       }
 
@@ -581,6 +1382,12 @@ export default class DataSecurityRunner {
       scan.finishedAt = OneUptimeDate.getCurrentDate();
       scan.durationInMs = scan.finishedAt.getTime() - startedAt.getTime();
       scan.storesRead = recorded;
+      scan.requestsMade = requests.count();
+
+      if (accountScope) {
+        scan.accountScope = accountScope;
+      }
+
       scan.findingsFound = 0;
       scan.readLog = result.stores
         .slice(0, 200)
@@ -605,6 +1412,8 @@ export default class DataSecurityRunner {
         startedAt,
         errorMessage:
           error instanceof Error ? error.message : "The read failed.",
+        requestsMade: requests.count(),
+        ...(accountScope ? { accountScope } : {}),
       });
     }
   }

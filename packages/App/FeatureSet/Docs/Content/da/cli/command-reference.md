@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident, monitor<br/>og hver ressource"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -104,7 +104,7 @@ oneuptime context delete <name>
 
 ## Ressourcekommandoer
 
-`<resource>` er kommandoen til en slags post fra tabellen under [Ressourcer](#ressourcer), for eksempel `incident` eller `monitor`. En ressource har de operationer, som API'et tager for den, de fleste alle seks, og `oneuptime <resource> --help` viser dens egne. Se [Ressourceoperationer](/docs/cli/resource-operations) for eksempler.
+`<resource>` er kommandoen til en slags post fra tabellen under [Ressourcer](#ressourcer), for eksempel `incident` eller `monitor`. En ressource har de operationer, som API'et tager for den, de fleste alle syv, og `oneuptime <resource> --help` viser dens egne. Se [Ressourceoperationer](/docs/cli/resource-operations) for eksempler.
 
 ### `oneuptime <resource> list`
 
@@ -193,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | Indstilling | Påkrævet | Hvad det er |
 | --- | --- | --- |
+| `--query <json>` | Nej | Et filter som JSON. Uden et filter hver post, nøglen må læse |
+
+### `oneuptime <resource> count-by-group`
+
+Tæller poster efter værdierne i et til tre felter og udskriver en række for hver værdi med dens antal, de største først, op til 1.000 rækker.
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| Indstilling | Påkrævet | Hvad det er |
+| --- | --- | --- |
+| `--group-by <fields>` | Ja | Et til tre felter adskilt af kommaer, for eksempel `currentIncidentStateId`. `oneuptime <resource> count-by-group --help` viser de felter, en ressource grupperer efter |
 | `--query <json>` | Nej | Et filter som JSON. Uden et filter hver post, nøglen må læse |
 
 ### `oneuptime <resource> fields`
@@ -323,6 +336,7 @@ Hver operation er én anmodning til API'et med nøglen i headeren `APIKey`. `<pa
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | Ingen, eller `miscDataProps` med `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query` og `groupBy` |
 
 En handling læser dit projekts tilstande og posten og opretter så en række i postens tilstandstidslinje, som knappen i dashboardet gør: `acknowledge` på en hændelse opretter en `incident-state-timeline`. `add-note` opretter en `incident-internal-note`, eller med `--public` en `incident-public-note`. Et e-mailflag viser først projektets teammedlemmer med den adresse. Når OneUptime afviser et felt, som nøglen ikke må læse, spørger en liste eller en læsning igen uden feltet.
 
@@ -371,7 +385,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-Sender en iOS-apps dSYMs efter et build, fra CI eller en byggefase i Xcode, så stakrammerne i dens nedbrud og hængninger under **Undtagelser** navngives efter deres funktioner og grupperes efter dem fra den ene udgivelse til den næste. Den læser hver dSYM på din maskine: en `.dSYM`-pakke, en mappe med dem, såsom et arkivs `dSYMs`-mappe, en zip med dem, som App Store Connect leverer dem, eller en dSYM's DWARF-fil. Den sender kun hver binærfils UUID, arkitektur og funktionsnavne og skriver med en telemetri-indtagelsesnøgle, ikke en API-nøgle. En binærfil, hvis funktionssymboler er fjernet, udelades med en advarsel. Se [Upload dine dSYM'er](/docs/rum/mobile-setup#upload-dine-dsymer).
+Sender en iOS-apps dSYMs efter et build, fra CI eller en byggefase i Xcode, så stakrammerne i dens nedbrud og hængninger under **Undtagelser** navngives efter deres funktioner og grupperes efter dem fra den ene udgivelse til den næste. Den læser hver dSYM på din maskine: en `.dSYM`-pakke, en mappe med dem, såsom et arkivs `dSYMs`-mappe, en zip med dem, som App Store Connect leverer dem, eller en dSYM's DWARF-fil. Den sender kun hver binærfils UUID, arkitektur og funktionsnavne og skriver med en telemetri-indtagelsesnøgle, ikke en API-nøgle. En binærfil, hvis funktionssymboler er fjernet, udelades med en advarsel. Når OneUptime har travlt og beder den vente, venter den så længe, som den bliver bedt om, højst et minut, og sender dem igen; efter femte forsøg fejler den. Se [Upload dine dSYM'er](/docs/rum/mobile-setup#upload-dine-dsymer).
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
@@ -444,7 +458,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | Nej | Filtrer logtekster, der matcher denne tekst | |
 | `--limit <n>` | Nej | Maksimalt antal logposter pr. forespørgsel | `50` |
 | `-f, --follow` | Nej | Fortsæt med at hente nye logfiler indtil afbrydelse | |
-| `--interval <seconds>` | Nej | Forespørgselsinterval i sekunder, når `--follow` er aktiveret | `2` |
+| `--interval <seconds>` | Nej | Forespørgselsinterval i sekunder, når `--follow` er aktiveret. Efter hver forespørgsel uden nye logfiler fordobles ventetiden, op til 30 sekunder, og den går tilbage til dette interval, når der kommer nye logfiler | `2` |
 
 ### `oneuptime completion`
 

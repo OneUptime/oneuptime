@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 71263,
-    "untranslated": 8308
+    "keys": 68861,
+    "untranslated": 7373
   },
   "sameAsEnglish": [
     "\"GET\"",
@@ -177,6 +177,7 @@
     "KeyDB",
     "Keystone",
     "Kilohertz",
+    "Kiosk",
     "Kolla-Ansible",
     "Kubelet",
     "LUN",
@@ -213,6 +214,7 @@
     "Mirantis MOSK",
     "Mississippi",
     "Missouri",
+    "Modem",
     "MongoDB",
     "Monitor",
     "Mons",
@@ -328,6 +330,7 @@
     "Send test",
     "Send {{command}}",
     "Sensitive data",
+    "Sensor",
     "Server",
     "Server / VM",
     "Server: {{server}}",
@@ -374,6 +377,7 @@
     "Type",
     "Type: {{type}}",
     "UID",
+    "UPS",
     "USD",
     "UTC",
     "Unisphere",

@@ -1820,6 +1820,8 @@ export const OnCallDutyRoutePath: Dictionary<string> = {
   [PageMap.ON_CALL_DUTY_READINESS]: "readiness",
   [PageMap.ON_CALL_DUTY_GUIDED_SETUP]: "setup",
   [PageMap.ON_CALL_DUTY_CALENDAR_FEEDS]: "calendar-feeds",
+  [PageMap.ON_CALL_DUTY_HOLIDAY_CALENDARS]: "holiday-calendars",
+  [PageMap.ON_CALL_DUTY_HOLIDAY_CALENDAR_VIEW]: `holiday-calendars/${RouteParams.ModelID}`,
   [PageMap.ON_CALL_DUTY_SCHEDULE_TIMELINE]: "schedule-timeline",
   [PageMap.ON_CALL_DUTY_POLICY_VIEW]: `policies/${RouteParams.ModelID}`,
   [PageMap.ON_CALL_DUTY_POLICY_VIEW_DELETE]: `policies/${RouteParams.ModelID}/delete`,
@@ -8720,6 +8722,18 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.ON_CALL_DUTY_HOLIDAY_CALENDARS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/on-call-duty/${
+      OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_HOLIDAY_CALENDARS]
+    }`,
+  ),
+
+  [PageMap.ON_CALL_DUTY_HOLIDAY_CALENDAR_VIEW]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/on-call-duty/${
+      OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_HOLIDAY_CALENDAR_VIEW]
+    }`,
+  ),
+
   [PageMap.ON_CALL_DUTY_SCHEDULE_TIMELINE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/on-call-duty/${
       OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_SCHEDULE_TIMELINE]
@@ -11440,16 +11454,23 @@ export class RouteUtil {
     props?: {
       modelId?: ObjectID | string | undefined;
       subModelId?: ObjectID | string | undefined;
+      /*
+       * The project the record is in, when it need not be the open one: a
+       * list across projects (Active Incidents) links each row into its
+       * own project. Left out, the open project.
+       */
+      projectId?: ObjectID | string | undefined;
     },
   ): Route {
     // populate projectid
-    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+    const projectId: ObjectID | string | null =
+      props?.projectId || ProjectUtil.getCurrentProjectId();
     const tempRoute: Route = new Route(route.toString());
 
     if (projectId) {
       route = tempRoute.addRouteParam(
         RouteParams.ProjectID,
-        projectId?.toString(),
+        projectId.toString(),
       );
     }
 

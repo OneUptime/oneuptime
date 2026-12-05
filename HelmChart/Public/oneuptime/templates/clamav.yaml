@@ -83,7 +83,8 @@ spec:
           initialDelaySeconds: 300
           periodSeconds: 30
           failureThreshold: 5
-        {{- with .Values.clamav.resources }}
+        {{- /* What clamav.resources set, or the stock request and limit (oneuptime.stockResources, #12530). */}}
+        {{- with (include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "clamav" "Configured" .Values.clamav.resources) | fromYaml) }}
         resources:
           {{- toYaml . | nindent 10 }}
         {{- end }}

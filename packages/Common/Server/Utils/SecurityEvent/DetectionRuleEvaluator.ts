@@ -2,7 +2,6 @@ import DetectionRule from "../../../Models/DatabaseModels/DetectionRule";
 import SecurityEvent from "../../../Models/AnalyticsModels/SecurityEvent";
 import GreaterThanOrEqual from "../../../Types/BaseDatabase/GreaterThanOrEqual";
 import Includes from "../../../Types/BaseDatabase/Includes";
-import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
 import { JSONObject } from "../../../Types/JSON";
@@ -114,6 +113,14 @@ import SecurityProjectWork, {
   SecurityProjectWorkLease,
   UNLIMITED_SECURITY_PROJECT_WORK_LEASE,
 } from "./SecurityProjectWork";
+import {
+  SecurityDueRule,
+  SecurityProjectsStatement,
+  buildDueRuleProjectsStatement,
+  buildDueRulesOfProjectStatement,
+  readDueRules,
+  readProjectIds,
+} from "./SecurityProjectReads";
 import SecurityCaseIngest, {
   SecurityCaseIngestResult,
   SecurityDetectionSignal,
@@ -254,7 +261,8 @@ export function getDetectionRetryAt(rule: {
  * last run (0 for a rule that never ran) - and, while its last run failed,
  * no sooner than its retry (getDetectionRetryAt), which is said on the
  * wall clock its failure was: a failing rule backs off instead of being
- * tried every minute (#10490).
+ * tried every minute (#10490). The cron and a project's turn ask the same
+ * in SQL (SecurityProjectReads' getDueRuleCondition): change both together.
  */
 export function getDetectionRuleDueTime(rule: {
   lastEvaluatedAt?: Date | null | undefined;
@@ -647,7 +655,7 @@ export const DETECTION_RULES_PROJECT_WORK: SecurityProjectWorkDefinition = {
   maxConcurrentProjects: 16,
 };
 
-// What a turn reads of each rule: everything evaluateRule needs.
+// What a run reads of its rule: everything evaluateRule needs.
 const DETECTION_RULE_EVALUATION_SELECT: Select<DetectionRule> = {
   _id: true,
   projectId: true,
@@ -832,45 +840,71 @@ export default class DetectionRuleEvaluator {
   }
 
   /*
-   * The cron's half: every enabled rule in the instance, page by page, and
-   * one turn queued for each project with a rule due. Returns how many
-   * projects were queued.
+   * The cron's half: the projects with an enabled scheduled rule due, the
+   * due check in the one read (#12148) - a real-time rule checks events as
+   * they arrive, on no interval - put in line. Returns how many projects
+   * were put in line.
    */
   @CaptureSpan()
   public static async enqueueProjectsWithDueRules(): Promise<number> {
-    const rules: Array<DetectionRule> = await DetectionRuleService.findAllBy({
-      query: {
-        isEnabled: true,
-        // A real-time rule checks events as they arrive, on no interval.
-        isRealTime: false,
-      },
-      select: {
-        _id: true,
-        projectId: true,
-        evaluationIntervalInMinutes: true,
-        lastEvaluatedAt: true,
-        lastFailedAt: true,
-      },
-      sort: {
-        _id: SortOrder.Ascending,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    const now: Date = this.evaluationClock();
+    const statement: SecurityProjectsStatement = buildDueRuleProjectsStatement(
+      this.evaluationClock(),
+    );
 
     return SecurityProjectWork.enqueueProjects(
       DETECTION_RULES_PROJECT_WORK,
-      rules
-        .filter((rule: DetectionRule): boolean => {
-          return this.isDue(rule, now);
-        })
-        .map((rule: DetectionRule): ObjectID | undefined => {
-          return rule.projectId;
-        }),
+      readProjectIds(
+        await DetectionRuleService.getRepository().manager.query(
+          statement.sql,
+          statement.params,
+        ),
+      ),
     );
+  }
+
+  /*
+   * A project's enabled scheduled rules due at `now`, in one statement with
+   * the due check in SQL, as the cron's (#12382): of each, what a turn
+   * needs to put them in order and read their exceptions. A turn used to
+   * read every enabled rule of the project, its YAML and description with
+   * it, to run the few that were due; each due rule's run reads the rest
+   * again under its lock anyway (evaluateScheduledRule).
+   */
+  public static async readDueRulesOfProject(
+    projectId: ObjectID,
+    now: Date,
+  ): Promise<Array<DetectionRule>> {
+    const statement: SecurityProjectsStatement =
+      buildDueRulesOfProjectStatement(projectId, now);
+
+    return readDueRules(
+      await DetectionRuleService.getRepository().manager.query(
+        statement.sql,
+        statement.params,
+      ),
+    ).map((due: SecurityDueRule): DetectionRule => {
+      const rule: DetectionRule = new DetectionRule(new ObjectID(due.id));
+
+      rule.projectId = projectId;
+
+      if (due.evaluationIntervalInMinutes !== null) {
+        rule.evaluationIntervalInMinutes = due.evaluationIntervalInMinutes;
+      }
+
+      if (due.lastEvaluatedAt) {
+        rule.lastEvaluatedAt = due.lastEvaluatedAt;
+      }
+
+      if (due.evaluatingUntil) {
+        rule.evaluatingUntil = due.evaluatingUntil;
+      }
+
+      if (due.lastFailedAt) {
+        rule.lastFailedAt = due.lastFailedAt;
+      }
+
+      return rule;
+    });
   }
 
   /*
@@ -883,24 +917,12 @@ export default class DetectionRuleEvaluator {
     projectId: ObjectID,
     lease: SecurityProjectWorkLease = UNLIMITED_SECURITY_PROJECT_WORK_LEASE,
   ): Promise<void> {
-    const rules: Array<DetectionRule> = await DetectionRuleService.findAllBy({
-      query: {
-        projectId,
-        isEnabled: true,
-        isRealTime: false,
-      },
-      select: DETECTION_RULE_EVALUATION_SELECT,
-      sort: {
-        _id: SortOrder.Ascending,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
     const now: Date = this.evaluationClock();
 
-    const dueRules: Array<DetectionRule> = rules
+    // Due by the statement, and by getDetectionRuleDueTime, the check it mirrors.
+    const dueRules: Array<DetectionRule> = (
+      await this.readDueRulesOfProject(projectId, now)
+    )
       .filter((rule: DetectionRule): boolean => {
         return this.isDue(rule, now);
       })
@@ -1099,7 +1121,9 @@ export default class DetectionRuleEvaluator {
       }
 
       const countWindows: Array<DetectionRuleCountWindow> | null =
-        this.readCountWindows(rule, run);
+        run.countWindow
+          ? null
+          : this.getRealTimeCountWindows(rule, run.candidates);
 
       // A rule that fires on each event: one run.
       if (!countWindows) {
@@ -1240,14 +1264,15 @@ export default class DetectionRuleEvaluator {
 
   /*
    * The windows a real-time run reads, for a rule that counts in windows
-   * and was handed a write's events; null for a rule that fires on each
-   * event.
+   * and was handed a write's events, in the order they come; null for a
+   * rule that fires on each event. The confirming job reads at most so
+   * many of them at once (RealTimeDetectionJob, #12268).
    */
-  private static readCountWindows(
+  public static getRealTimeCountWindows(
     rule: DetectionRule,
-    run: DetectionRuleRealTimeRun,
+    candidates: Array<RealTimeCandidate> | undefined,
   ): Array<DetectionRuleCountWindow> | null {
-    if (run.countWindow || !run.candidates || run.candidates.length === 0) {
+    if (!candidates || candidates.length === 0) {
       return null;
     }
 
@@ -1262,7 +1287,7 @@ export default class DetectionRuleEvaluator {
     }
 
     return getDetectionRuleCountWindows({
-      candidates: run.candidates,
+      candidates,
       evaluationIntervalInMinutes: rule.evaluationIntervalInMinutes,
     });
   }

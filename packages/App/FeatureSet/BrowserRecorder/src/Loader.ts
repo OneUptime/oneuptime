@@ -136,10 +136,36 @@ export async function load(): Promise<void> {
    */
   const earlyErrors: EarlyErrorBuffer = installEarlyErrorBuffer();
 
-  const config: LoaderConfig | null = await Config.fetchConfig(options);
+  await loadWithPolicy(options, earlyErrors, "");
+}
 
-  if (!config) {
-    /* fetchConfig has already logged which of the five reasons it was. */
+/*
+ * The policy, every gate that reads it, then the artifact.
+ *
+ * Run a second time, at most, with the content hash of an artifact that
+ * would not load (failedHash). The browser may have answered the policy
+ * from its cache, which the server allows for a minute when the page names
+ * no visitor; after a OneUptime upgrade in that minute, the policy names a
+ * build the server no longer serves, and the artifact is a 404. The second
+ * run asks the server past the cache, and so replaces the kept copy for
+ * the pages after this one. A policy naming the same build again means the
+ * cause was something else - most often a CSP - and nothing more is tried.
+ */
+async function loadWithPolicy(
+  options: RecorderInitOptions,
+  earlyErrors: EarlyErrorBuffer,
+  failedHash: string,
+): Promise<void> {
+  const config: LoaderConfig | null = await Config.fetchConfig(
+    options,
+    Boolean(failedHash),
+  );
+
+  if (!config || (failedHash && config.recorderArtifactHash === failedHash)) {
+    /*
+     * fetchConfig has already logged which of the five reasons it was; the
+     * same build again follows the artifact-load-failed line that says why.
+     */
     earlyErrors.discard();
     return;
   }
@@ -201,7 +227,7 @@ export async function load(): Promise<void> {
 
   globalRecord[LOADER_FLAG_GLOBAL] = true;
 
-  loadArtifact(options, config, earlyErrors);
+  loadArtifact(options, config, earlyErrors, !failedHash);
 }
 
 const LOADER_SESSION_STORAGE_KEY: string = "oneuptime.replay.session";
@@ -342,6 +368,7 @@ function loadArtifact(
   options: RecorderInitOptions,
   config: LoaderConfig,
   earlyErrors: EarlyErrorBuffer,
+  mayRetry: boolean,
 ): void {
   const url: string | null = getArtifactUrl(
     options,
@@ -428,6 +455,19 @@ function loadArtifact(
       { url: url, hasIntegrity: Boolean(config.recorderIntegrity) },
     );
 
+    /*
+     * A content-hashed build that is gone: perhaps a kept policy naming the
+     * build before an upgrade. Asked once more past the cache; see
+     * loadWithPolicy. The early-error buffer goes on to that run.
+     */
+    if (mayRetry && config.recorderArtifactHash) {
+      script.remove();
+      loadWithPolicy(options, earlyErrors, config.recorderArtifactHash).catch(
+        reportLoaderThrew,
+      );
+      return;
+    }
+
     earlyErrors.discard();
   };
 
@@ -472,21 +512,20 @@ function readArtifactApi(): ArtifactApi | null {
 }
 
 /*
- * Self-starting: the stub is a side effect, not a library. The rejection
- * handler exists so a failure inside our own loading path can never surface
- * as an unhandled rejection on the customer's page.
+ * The rejection handler of every run of the loading path, the artifact's
+ * retry included. Still silent for everyone else - an exception in our own
+ * loading path must not surface as an unhandled rejection on the customer's
+ * page - but no longer silent for someone who asked. This catch used to
+ * swallow every failure in the whole loader, so a genuine bug in here was
+ * indistinguishable from a deliberate stand-down.
  */
-void load().catch((error: unknown): void => {
-  /*
-   * Still silent for everyone else - an exception in our own loading path
-   * must not surface as an unhandled rejection on the customer's page - but
-   * no longer silent for someone who asked. This catch used to swallow every
-   * failure in the whole loader, so a genuine bug in here was
-   * indistinguishable from a deliberate stand-down.
-   */
+function reportLoaderThrew(error: unknown): void {
   debugWarn(
     "loader-threw",
     "The loader threw. This is a recorder bug; please report it.",
     { error: String(error) },
   );
-});
+}
+
+/* Self-starting: the stub is a side effect, not a library. */
+void load().catch(reportLoaderThrew);

@@ -18,6 +18,9 @@ import {
   useState,
 } from "react";
 import { canAddOwners, OwnersTarget } from "../Owners/AddOwners";
+import useOwnersFollowChanges, {
+  toOwnerRowKey,
+} from "../Owners/UseOwnersFollowChanges";
 import { ResourceOwnerEntry } from "../ResourceOwners/OwnerEntry";
 import { orderEventOwners } from "../../Utils/EventPeople";
 
@@ -105,6 +108,15 @@ const useEventOwners: (options: UseEventOwnersOptions) => EventOwnersState = (
    * the reader left, or overtaken by a newer read - is dropped.
    */
   const latestReadRef: MutableRefObject<number> = useRef<number>(0);
+  // How many reads are on their way, for a change heard meanwhile.
+  const readsOutRef: MutableRefObject<number> = useRef<number>(0);
+  /*
+   * The ids of the owner rows on show, as a change names them: an owner
+   * taken off is read for only when it is one of them (#12715).
+   */
+  const ownerRowIdsRef: MutableRefObject<ReadonlySet<string>> = useRef<
+    ReadonlySet<string>
+  >(new Set<string>());
 
   const read: (isRefresh: boolean) => Promise<void> = useCallback(
     async (isRefresh: boolean): Promise<void> => {
@@ -116,6 +128,7 @@ const useEventOwners: (options: UseEventOwnersOptions) => EventOwnersState = (
 
       latestReadRef.current += 1;
       const readNumber: number = latestReadRef.current;
+      readsOutRef.current += 1;
 
       const query: Record<string, unknown> = {
         [options.resourceIdField]: new ObjectID(resourceIdString),
@@ -146,10 +159,14 @@ const useEventOwners: (options: UseEventOwnersOptions) => EventOwnersState = (
         ]);
 
         const owners: Array<ResourceOwnerEntry> = [];
+        const rowIds: Set<string> = new Set<string>();
 
         for (const row of userRows.data as Array<OwnerRow>) {
           if (row.user) {
             owners.push({ kind: "user", user: row.user });
+          }
+          if (row._id) {
+            rowIds.add(toOwnerRowKey(row._id.toString()));
           }
         }
 
@@ -157,9 +174,13 @@ const useEventOwners: (options: UseEventOwnersOptions) => EventOwnersState = (
           if (row.team) {
             owners.push({ kind: "team", team: row.team });
           }
+          if (row._id) {
+            rowIds.add(toOwnerRowKey(row._id.toString()));
+          }
         }
 
         if (readNumber === latestReadRef.current) {
+          ownerRowIdsRef.current = rowIds;
           setLoaded({
             resourceId: resourceIdString,
             owners: orderEventOwners(owners),
@@ -175,6 +196,8 @@ const useEventOwners: (options: UseEventOwnersOptions) => EventOwnersState = (
             error: API.getFriendlyMessage(err),
           });
         }
+      } finally {
+        readsOutRef.current -= 1;
       }
     },
     [
@@ -197,6 +220,23 @@ const useEventOwners: (options: UseEventOwnersOptions) => EventOwnersState = (
   const refresh: () => Promise<void> = useCallback((): Promise<void> => {
     return read(true);
   }, [read]);
+
+  /*
+   * An owner someone else adds or takes off shows in the header without a
+   * reload (#12715), quietly: a read that fails keeps the owners on show.
+   */
+  useOwnersFollowChanges({
+    ownerUserModelType: options.ownerUserModelType,
+    ownerTeamModelType: options.ownerTeamModelType,
+    isEnabled: true,
+    getOwnerRowIdsOnShow: (): ReadonlySet<string> => {
+      return ownerRowIdsRef.current;
+    },
+    isReadInFlight: (): boolean => {
+      return readsOutRef.current > 0;
+    },
+    refresh: refresh,
+  });
 
   const target: OwnersTarget = useMemo((): OwnersTarget => {
     return {

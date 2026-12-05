@@ -4,6 +4,7 @@ import {
 } from "../../EnvironmentConfig";
 import { scrubMigrationErrorText } from "../../Utils/Database/MigrationFailureLog";
 import logger from "../../Utils/Logger";
+import SchemaMigrationList from "./SchemaMigrationList";
 import Sleep from "../../../Types/Sleep";
 import {
   DataSource,
@@ -213,14 +214,24 @@ export default class SchemaMigrationRunner {
   /*
    * Applies every pending migration of `options` on a connection of its own
    * (getDataSourceOptions), retrying a migration that cannot get its locks,
-   * and closes that connection again.
+   * and closes that connection again. Options that list no migrations - the
+   * app's own (DataSourceOptions.ts) - get this code's: they are loaded here,
+   * in the process that applies them, and in no other (SchemaMigrationList).
    */
   public static async runPendingMigrations(
     options: DataSourceOptions,
     policy: SchemaMigrationLockPolicy = SCHEMA_MIGRATION_LOCK_POLICY,
   ): Promise<Array<string>> {
+    const migrating: DataSourceOptions = SchemaMigrationList.listsMigrations(
+      options,
+    )
+      ? options
+      : ({
+          ...options,
+          migrations: await SchemaMigrationList.loadClasses(),
+        } as DataSourceOptions);
     const dataSource: DataSource = new DataSource(
-      this.getDataSourceOptions(options, policy),
+      this.getDataSourceOptions(migrating, policy),
     );
 
     await dataSource.initialize();

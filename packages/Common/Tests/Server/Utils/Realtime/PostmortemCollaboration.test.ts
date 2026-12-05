@@ -14,6 +14,7 @@ import {
 import {
   PostmortemDocumentAccess,
   PostmortemDocumentDelivery,
+  PostmortemDocumentKnownState,
   PostmortemDocumentMembership,
   PostmortemDocumentOpening,
   PostmortemDocumentOutgoingEvent,
@@ -29,6 +30,7 @@ import {
 import ModelPermission from "../../../../Server/Types/Database/Permissions/Index";
 import IncidentPostmortemDocumentService, {
   ClosedPostmortemEditingSession,
+  isKnownToDocument,
   POSTMORTEM_EDITING_SESSION_IDLE_MS,
   POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
   POSTMORTEM_WRITE_BACK_QUIET_MS,
@@ -1211,11 +1213,311 @@ describe("what leaves for a room", () => {
   });
 });
 
+describe("one delivery at a time per room (#12169)", () => {
+  /*
+   * Deliveries that take as long as a test says: each waits until the test
+   * finishes it, and the most on their way at once is counted.
+   */
+  let finishes: Array<() => void>;
+  let onTheirWay: number;
+  let mostAtOnce: number;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: NOW, doNotFake: ["nextTick", "setImmediate"] });
+    finishes = [];
+    onTheirWay = 0;
+    mostAtOnce = 0;
+
+    jest
+      .spyOn(Realtime, "deliverPostmortemDocumentEvents")
+      .mockImplementation((async (delivery: PostmortemDocumentDelivery) => {
+        deliveries.push(delivery);
+        onTheirWay++;
+        mostAtOnce = Math.max(mostAtOnce, onTheirWay);
+
+        await new Promise<void>((resolve: () => void): void => {
+          finishes.push(resolve);
+        });
+
+        onTheirWay--;
+      }) as never);
+  });
+
+  const typeInto: (
+    page: PageDocument,
+    text: string,
+    incidentId?: string,
+  ) => void = (
+    page: PageDocument,
+    text: string,
+    incidentId: string = INCIDENT_ID,
+  ): void => {
+    PostmortemCollaboration.queueEvent({
+      tenantId: TENANT_ID,
+      incidentId: incidentId,
+      event: {
+        kind: PostmortemDocumentEventKind.Update,
+        update: page.type(text),
+        exceptSocketId: "socket-1",
+      },
+    });
+  };
+
+  const finishNext: () => Promise<void> = async (): Promise<void> => {
+    finishes.shift()!();
+    await settlePromises();
+  };
+
+  // Every edit the room was sent, applied in the order the deliveries left.
+  const deliveredText: () => string = (): string => {
+    return textOf(
+      deliveries.flatMap(
+        (delivery: PostmortemDocumentDelivery): Array<Uint8Array> => {
+          return delivery.events.map(
+            (event: PostmortemDocumentOutgoingEvent): Uint8Array => {
+              return event.update;
+            },
+          );
+        },
+      ),
+    );
+  };
+
+  test("what arrives while one is on its way waits for it, however long it takes, then leaves at once, merged", async () => {
+    const page: PageDocument = new PageDocument(1);
+
+    typeInto(page, "One. ");
+    jest.advanceTimersByTime(PostmortemCollaboration.DELIVERY_DELAY_MS);
+    expect(deliveries).toHaveLength(1);
+
+    // Typed while the first is on its way: seconds, as a slow App server answers.
+    typeInto(page, "Two. ");
+    jest.advanceTimersByTime(PostmortemCollaboration.DELIVERY_DELAY_MS * 10);
+    typeInto(page, "Three.");
+    jest.advanceTimersByTime(5000);
+    await settlePromises();
+
+    expect(deliveries).toHaveLength(1);
+
+    await finishNext();
+
+    // The next left as the first was done - no wait of its own - with both edits.
+    expect(deliveries).toHaveLength(2);
+    expect(deliveries[1]!.roomId).toBe(ROOM_ID);
+    expect(deliveries[1]!.events).toHaveLength(1);
+    expect(deliveredText()).toBe("One. Two. Three.");
+
+    await finishNext();
+
+    expect(mostAtOnce).toBe(1);
+    expect(finishes).toEqual([]);
+  });
+
+  test("once the room has sent everything, what comes next waits its 40 ms again", async () => {
+    const page: PageDocument = new PageDocument(1);
+
+    typeInto(page, "One.");
+    jest.advanceTimersByTime(PostmortemCollaboration.DELIVERY_DELAY_MS);
+    await finishNext();
+
+    typeInto(page, " Two.");
+    jest.advanceTimersByTime(PostmortemCollaboration.DELIVERY_DELAY_MS - 1);
+    expect(deliveries).toHaveLength(1);
+
+    jest.advanceTimersByTime(1);
+    expect(deliveries).toHaveLength(2);
+
+    await finishNext();
+    expect(deliveredText()).toBe("One. Two.");
+  });
+
+  test("a room whose delivery takes long holds back only its own next, never another room's", async () => {
+    const page: PageDocument = new PageDocument(1);
+    const other: PageDocument = new PageDocument(2);
+
+    typeInto(page, "Slow.");
+    jest.advanceTimersByTime(PostmortemCollaboration.DELIVERY_DELAY_MS);
+
+    typeInto(other, "Quick.", OTHER_INCIDENT_ID);
+    jest.advanceTimersByTime(PostmortemCollaboration.DELIVERY_DELAY_MS);
+
+    // The other room's first is on its way beside the slow one: two rooms, one each.
+    expect(
+      deliveries.map((delivery: PostmortemDocumentDelivery): string => {
+        return delivery.incidentId;
+      }),
+    ).toEqual([INCIDENT_ID, OTHER_INCIDENT_ID]);
+
+    // The other room's is done; its next goes, while the slow room's next waits.
+    finishes.splice(1, 1)[0]!();
+    await settlePromises();
+    typeInto(other, " Again.", OTHER_INCIDENT_ID);
+    typeInto(page, " Waits.");
+    jest.advanceTimersByTime(PostmortemCollaboration.DELIVERY_DELAY_MS);
+
+    expect(
+      deliveries.map((delivery: PostmortemDocumentDelivery): string => {
+        return delivery.incidentId;
+      }),
+    ).toEqual([INCIDENT_ID, OTHER_INCIDENT_ID, OTHER_INCIDENT_ID]);
+
+    // The slow one done, its room's next leaves.
+    await finishNext();
+    expect(deliveries[3]!.incidentId).toBe(INCIDENT_ID);
+
+    await finishNext();
+    await finishNext();
+  });
+
+  test("flushing a room waits for the delivery on its way, and for what the room was handed meanwhile", async () => {
+    const page: PageDocument = new PageDocument(1);
+
+    typeInto(page, "One.");
+    jest.advanceTimersByTime(PostmortemCollaboration.DELIVERY_DELAY_MS);
+    typeInto(page, " Two.");
+
+    let isFlushed: boolean = false;
+    const flushed: Promise<void> = PostmortemCollaboration.flushAll().then(
+      (): void => {
+        isFlushed = true;
+      },
+    );
+
+    await settlePromises();
+    expect(isFlushed).toBe(false);
+    expect(deliveries).toHaveLength(1);
+
+    await finishNext();
+    expect(deliveries).toHaveLength(2);
+    expect(isFlushed).toBe(false);
+
+    await finishNext();
+    await flushed;
+
+    expect(isFlushed).toBe(true);
+    expect(deliveredText()).toBe("One. Two.");
+  });
+
+  test("a delivery that fails is logged, and what waited for it still leaves", async () => {
+    const page: PageDocument = new PageDocument(1);
+
+    jest
+      .spyOn(Realtime, "deliverPostmortemDocumentEvents")
+      .mockImplementationOnce((async (delivery: PostmortemDocumentDelivery) => {
+        deliveries.push(delivery);
+
+        await new Promise<void>(
+          (_resolve: () => void, reject: (error: Error) => void): void => {
+            finishes.push((): void => {
+              reject(new Error("The cluster went away."));
+            });
+          },
+        );
+      }) as never);
+
+    typeInto(page, "One.");
+    jest.advanceTimersByTime(PostmortemCollaboration.DELIVERY_DELAY_MS);
+    typeInto(page, " Two.");
+
+    await finishNext();
+
+    expect(logger.error).toHaveBeenCalledWith(expect.any(Error), {
+      projectId: TENANT_ID,
+    });
+    expect(deliveries).toHaveLength(2);
+
+    await finishNext();
+  });
+
+  test("five people typing for ten seconds, each delivery taking 300 ms: never two on their way at once, and every edit reaches the room", async () => {
+    const pages: Array<PageDocument> = [1, 2, 3, 4, 5].map(
+      (clientId: number): PageDocument => {
+        return new PageDocument(clientId);
+      },
+    );
+    const typed: Array<string> = pages.map((): string => {
+      return "";
+    });
+
+    // A delivery answers 300 ms after it leaves, as an App server far away does.
+    jest
+      .spyOn(Realtime, "deliverPostmortemDocumentEvents")
+      .mockImplementation((async (delivery: PostmortemDocumentDelivery) => {
+        deliveries.push(delivery);
+        onTheirWay++;
+        mostAtOnce = Math.max(mostAtOnce, onTheirWay);
+
+        await new Promise<void>((resolve: () => void): void => {
+          setTimeout(resolve, 300);
+        });
+
+        onTheirWay--;
+      }) as never);
+
+    // Each of the five types a letter every 100 ms: 50 edits a second in all.
+    for (let tick: number = 0; tick < 100; tick++) {
+      pages.forEach((page: PageDocument, index: number): void => {
+        const letter: string = String.fromCharCode(97 + ((tick + index) % 26));
+        typed[index] += letter;
+
+        PostmortemCollaboration.queueEvent({
+          tenantId: TENANT_ID,
+          incidentId: INCIDENT_ID,
+          event: {
+            kind: PostmortemDocumentEventKind.Update,
+            update: page.type(letter),
+            exceptSocketId: `socket-${index}`,
+          },
+        });
+      });
+
+      for (let step: number = 0; step < 10; step++) {
+        jest.advanceTimersByTime(10);
+        await settlePromises();
+      }
+    }
+
+    // The last edits leave once the delivery on its way is done.
+    for (let step: number = 0; step < 100; step++) {
+      jest.advanceTimersByTime(10);
+      await settlePromises();
+    }
+
+    expect(mostAtOnce).toBe(1);
+    expect(onTheirWay).toBe(0);
+
+    // Far fewer deliveries than edits: one every 300 ms or so, not 25 a second.
+    expect(deliveries.length).toBeGreaterThan(10);
+    expect(deliveries.length).toBeLessThanOrEqual(40);
+
+    // Every page's edits, all of them, in what the room was sent.
+    const room: Y.Doc = new Y.Doc();
+
+    for (const delivery of deliveries) {
+      for (const event of delivery.events) {
+        Y.applyUpdate(room, event.update);
+      }
+    }
+
+    const clocks: Map<number, number> = Y.decodeStateVector(
+      Y.encodeStateVector(room),
+    );
+
+    pages.forEach((page: PageDocument, index: number): void => {
+      // A page's clock is one per letter it typed: all of them arrived.
+      expect(clocks.get(page.document.clientID)).toBe(typed[index]!.length);
+    });
+
+    expect(room.getText("t").toString()).toHaveLength(500);
+  });
+});
+
 describe("an edit a page made", () => {
   let applied: Array<{
     incidentId: ObjectID;
     update: Uint8Array;
     userId: ObjectID | null;
+    known?: PostmortemDocumentKnownState | undefined;
   }>;
   let writeBacks: Array<string>;
 
@@ -1230,10 +1532,11 @@ describe("an edit a page made", () => {
         incidentId: ObjectID;
         update: Uint8Array;
         userId: ObjectID | null;
+        known?: PostmortemDocumentKnownState | undefined;
       }) => {
         applied.push(data);
         // The document held something new: an edit.
-        return true;
+        return { isChanged: true, isFoldDue: false };
       }) as never);
 
     jest.spyOn(PostmortemCollaboration, "writeBack").mockImplementation((async (
@@ -1318,7 +1621,7 @@ describe("an edit a page made", () => {
   test("one that changes nothing the document holds is sent to nobody, and nothing is written back", async () => {
     jest
       .spyOn(IncidentPostmortemDocumentService, "applyUpdate")
-      .mockResolvedValue(false as never);
+      .mockResolvedValue({ isChanged: false, isFoldDue: false } as never);
 
     const page: PageDocument = new PageDocument(1);
 
@@ -1333,6 +1636,167 @@ describe("an edit a page made", () => {
 
     expect(deliveries).toEqual([]);
     expect(writeBacks).toEqual([]);
+  });
+
+  /*
+   * What the server held as the page joined tells the page's first edit
+   * since - what it sends back as it joins - from no edit; the edits after
+   * it, it made (#12174).
+   */
+  test("the first since the page joined is told from no edit by what the server held then, the rest are not", async () => {
+    const known: PostmortemDocumentKnownState = {
+      stateVector: Y.encodeStateVector(new Y.Doc()),
+      deleted: new Map<number, Array<number>>([[7, [0, 4]]]),
+    };
+    const membership: PostmortemDocumentMembership = {
+      ...membershipOf(),
+      known: known,
+    };
+    const page: PageDocument = new PageDocument(1);
+
+    await PostmortemCollaboration.applyEdit({
+      socketId: "socket-1",
+      membership: membership,
+      update: page.type("Hello."),
+      userId: ALICE,
+    });
+    await PostmortemCollaboration.applyEdit({
+      socketId: "socket-1",
+      membership: membership,
+      update: page.type(" Again."),
+      userId: ALICE,
+    });
+
+    expect(applied).toHaveLength(2);
+    expect(applied[0]!.known).toBe(known);
+    expect(applied[1]!.known).toBeUndefined();
+    expect(membership.known).toBeUndefined();
+  });
+
+  test("a first edit since the page joined that is refused is still the first", async () => {
+    jest
+      .spyOn(IncidentPostmortemDocumentService, "applyUpdate")
+      .mockRejectedValueOnce(
+        new PostmortemDocumentRefusedException(
+          PostmortemDocumentRefusal.TooLarge,
+          "This postmortem is too large to keep editing.",
+        ) as never,
+      );
+
+    const known: PostmortemDocumentKnownState = {
+      stateVector: Y.encodeStateVector(new Y.Doc()),
+      deleted: new Map<number, Array<number>>(),
+    };
+    const membership: PostmortemDocumentMembership = {
+      ...membershipOf(),
+      known: known,
+    };
+
+    await expect(
+      PostmortemCollaboration.applyEdit({
+        socketId: "socket-1",
+        membership: membership,
+        update: new PageDocument(1).type("x"),
+        userId: ALICE,
+      }),
+    ).rejects.toThrow(PostmortemDocumentRefusedException);
+
+    expect(membership.known).toBe(known);
+  });
+
+  test("one that finds the edit log long has it folded, once at a time, without waiting for it", async () => {
+    let finishFold: (() => void) | null = null;
+    const folds: Array<string> = [];
+
+    jest
+      .spyOn(IncidentPostmortemDocumentService, "applyUpdate")
+      .mockResolvedValue({ isChanged: true, isFoldDue: true } as never);
+    jest
+      .spyOn(IncidentPostmortemDocumentService, "compact")
+      .mockImplementation((async (data: { incidentId: ObjectID }) => {
+        folds.push(data.incidentId.toString());
+        await new Promise<void>((resolve: () => void): void => {
+          finishFold = resolve;
+        });
+        return true;
+      }) as never);
+
+    const page: PageDocument = new PageDocument(1);
+
+    // The edit is answered while the fold is still on its way.
+    await PostmortemCollaboration.applyEdit({
+      socketId: "socket-1",
+      membership: membershipOf(),
+      update: page.type("a"),
+      userId: ALICE,
+    });
+    await PostmortemCollaboration.applyEdit({
+      socketId: "socket-1",
+      membership: membershipOf(),
+      update: page.type("b"),
+      userId: ALICE,
+    });
+
+    expect(folds).toEqual([INCIDENT_ID]);
+
+    // Done, the next long log is folded again.
+    finishFold!();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    await PostmortemCollaboration.applyEdit({
+      socketId: "socket-1",
+      membership: membershipOf(),
+      update: page.type("c"),
+      userId: ALICE,
+    });
+
+    expect(folds).toEqual([INCIDENT_ID, INCIDENT_ID]);
+
+    // The edits still leave for the room, and are written back.
+    jest.advanceTimersByTime(PostmortemCollaboration.DELIVERY_DELAY_MS);
+    expect(deliveries).toHaveLength(1);
+    finishFold!();
+  });
+
+  test("a fold that fails is logged, and the next long log is folded again", async () => {
+    jest
+      .spyOn(IncidentPostmortemDocumentService, "applyUpdate")
+      .mockResolvedValue({ isChanged: true, isFoldDue: true } as never);
+    const fold: SpyInstance<typeof IncidentPostmortemDocumentService.compact> =
+      jest
+        .spyOn(IncidentPostmortemDocumentService, "compact")
+        .mockRejectedValue(new Error("The database went away.") as never);
+    const logged: SpyInstance<typeof logger.error> = jest
+      .spyOn(logger, "error")
+      .mockImplementation((() => {
+        return undefined;
+      }) as never);
+
+    const page: PageDocument = new PageDocument(1);
+
+    await PostmortemCollaboration.applyEdit({
+      socketId: "socket-1",
+      membership: membershipOf(),
+      update: page.type("a"),
+      userId: ALICE,
+    });
+
+    // The failure is caught on its own turn, after the edit was answered.
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(logged).toHaveBeenCalledTimes(1);
+
+    await PostmortemCollaboration.applyEdit({
+      socketId: "socket-1",
+      membership: membershipOf(),
+      update: page.type("b"),
+      userId: ALICE,
+    });
+
+    expect(fold).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -1639,6 +2103,51 @@ describe("opening the document for a page", () => {
       });
 
     expect(opening!.update).toBe(STATE);
+  });
+
+  // For the page's edits: one that only sends back what it was given is no edit (#12174).
+  test("says what the server held: its clocks, and what was deleted", async () => {
+    const server: Y.Doc = new Y.Doc();
+    Y.applyUpdate(server, STATE);
+    server.getXmlFragment("default").delete(0, 1);
+    const held: Uint8Array = Y.encodeStateAsUpdate(server);
+
+    jest
+      .spyOn(IncidentPostmortemDocumentService, "openDocument")
+      .mockResolvedValue({
+        projectId: new ObjectID(TENANT_ID),
+        state: held,
+        mergedUpdate: null,
+      } as never);
+
+    const page: Y.Doc = new Y.Doc();
+    const opening: PostmortemDocumentOpening | null =
+      await PostmortemCollaboration.openForPage({
+        incidentId: INCIDENT_ID,
+        stateVector: Y.encodeStateVector(page),
+      });
+
+    expect(Array.from(opening!.known.stateVector)).toEqual(
+      Array.from(Y.encodeStateVectorFromUpdate(held)),
+    );
+    expect(opening!.known.deleted.size).toBeGreaterThan(0);
+
+    // The page joins, and sends back everything it was given: no edit.
+    Y.applyUpdate(page, opening!.update);
+    expect(
+      isKnownToDocument(
+        Y.encodeStateAsUpdate(page, opening!.stateVector),
+        opening!.known,
+      ),
+    ).toBe(true);
+
+    // What it deletes then is an edit.
+    const deletion: Array<Uint8Array> = [];
+    page.on("update", (update: Uint8Array): void => {
+      deletion.push(update);
+    });
+    page.getXmlFragment("default").delete(0, 1);
+    expect(isKnownToDocument(deletion[0]!, opening!.known)).toBe(false);
   });
 
   test("the incident is gone: nothing to open", async () => {

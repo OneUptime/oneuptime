@@ -41,7 +41,7 @@ Open **Cloud → Spend → Cost Groups**. A project without a view yet is offere
 | **By a tag** | A group for each value of a tag your costs carry, such as `team` or `cost-center`. |
 | **Your own groups** | An empty view. You write each group's rules. |
 
-OneUptime makes the groups of a view by tag or by owner team when you save it, then every hour as new tag values and owners appear. You can rename those groups, link them to a team or share them. Their rules stay OneUptime's. To make the missing groups now, open the view and press **Make Groups Now**.
+OneUptime makes the groups of a view by tag or by owner team when you save it. After that, a view by owner team gets a group within the hour for each new owner. A view by tag gets one for each new tag value within the hour after your costs are read, which is when new values arrive. You can rename those groups, link them to a team or share them. Their rules stay OneUptime's. To make the missing groups now, open the view and press **Make Groups Now**.
 
 ## Write a group's rules
 
@@ -155,11 +155,11 @@ A cost keeps the tags it had when it was read: a Google Cloud billing export's l
 :::
 
 :::details A view by tag or by owner team misses a group
-OneUptime makes the missing groups every hour: one for each tag value of the last 400 days' costs, or each team that owns cloud resources, up to 500 groups. Press **Make Groups Now** on the view's page to make them at once.
+OneUptime makes the missing groups on its own, up to 500. A view by owner team gets one for each team that owns cloud resources, every hour. A view by tag gets one for each tag value of the last 400 days' costs, within the hour after your costs are read. Press **Make Groups Now** on the view's page to make them at once.
 :::
 
 :::details The figures leave an account out
-A view's figures are in the currency most of your accounts are billed in. An account billed in another is left out of them, and so is a line item in another currency.
+A view's figures are in the currency most of your accounts are billed in, or in US dollars where their clouds convert enough of them. An account that cannot be counted in it is left out of them, and so is a line item in another currency.
 :::
 
 ## Next steps

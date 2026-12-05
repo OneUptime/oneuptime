@@ -12,13 +12,13 @@ La liste de blocage de votre projet peut être appliquée dans les stratégies d
 
 ```mermaid title="D'un blocage à Cloud Armor"
 flowchart TB
-    Block["Un blocage de la liste<br/>de blocage"] --> Pass["Le passage de OneUptime,<br/>chaque minute"]
+    Block["Un blocage de la liste<br/>de blocage"] --> Pass["Le passage de OneUptime,<br/>quand un blocage change"]
     Pass --> Rules["Règles de OneUptime,<br/>ou ses groupes d'adresses"]
     Rules --> Requests["Les requêtes de l'adresse<br/>sont refusées"]
     Pass -->|relit la stratégie| Enforced["Appliqué sur :<br/>Cloud Armor (prod-lb)"]
 ```
 
-OneUptime tient ses propres règles dans chaque stratégie de sécurité que vous choisissez, et y place les adresses que la liste de blocage bloque. Chaque minute, il modifie ce qui a changé, une règle à la fois, puis relit la stratégie. Sur la page **Liste de blocage**, la colonne **Appliqué sur** d'un blocage ne nomme Cloud Armor (prod-lb) qu'une fois que la stratégie contient le blocage ; jusque-là, le blocage n'est pas appliqué.
+OneUptime tient ses propres règles dans chaque stratégie de sécurité que vous choisissez, et y place les adresses que la liste de blocage bloque. Dans la minute qui suit la création, la levée ou la modification d'un blocage, OneUptime modifie ce qui a changé, une règle à la fois, puis relit la stratégie. Il relit en outre la stratégie toutes les quelques minutes, si bien qu'un blocage qui en est retiré dans Google Cloud y est remis. Sur la page **Liste de blocage**, la colonne **Appliqué sur** d'un blocage ne nomme Cloud Armor (prod-lb) qu'une fois que la stratégie contient le blocage ; jusque-là, le blocage n'est pas appliqué.
 
 ## Avant de commencer
 

@@ -1,8 +1,17 @@
+import { MigrationExecuteOptions } from "Common/Server/Services/AnalyticsDatabaseService";
 import MetricService from "Common/Server/Services/MetricService";
 
 export interface ClickHouseJsonResult {
   data?: Array<Record<string, unknown>>;
 }
+
+/*
+ * What getProjectionNamesOfDefinition reads a table's definition as: a
+ * quoted string ('...'), a quoted name ("..." or `...`), or a projection
+ * and its name (captured), bare or backquoted.
+ */
+const DEFINITION_TOKENS: RegExp =
+  /'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|`(?:[^`\\]|\\.|``)*`|\bPROJECTION\s+(`(?:[^`\\]|\\.|``)*`|[A-Za-z_][A-Za-z0-9_]*)\s*\(/g;
 
 /**
  * Shared read-only helpers for hand-written ClickHouse DataMigrations:
@@ -37,6 +46,99 @@ export default class ClickHouseMigrationUtil {
     return (json.data ?? []).map((r: Record<string, unknown>) => {
       return String(r["name"]);
     });
+  }
+
+  /**
+   * Names of the projections `table` has, sorted; none if it has none or
+   * does not exist. Read through the migration connection, from the server
+   * the migration's DDL goes to, never a read replica that may lag it.
+   *
+   * From system.projections where the server has it. ClickHouse 24.8 has
+   * not, and a migration that asked it would fail there at every run and
+   * hold back every migration after it: there the names are read from the
+   * table's definition instead.
+   */
+  public static async getProjectionNames(
+    table: string,
+  ): Promise<Array<string>> {
+    const escapedTable: string = table.replace(/'/g, "''");
+
+    if (!(await ClickHouseMigrationUtil.serverListsProjections())) {
+      const definitions: { json: () => Promise<unknown> } =
+        await MetricService.executeQuery(
+          `SELECT create_table_query FROM system.tables WHERE database = currentDatabase() AND name = '${escapedTable}'`,
+          MigrationExecuteOptions,
+        );
+      const definition: unknown = (
+        (await definitions.json()) as ClickHouseJsonResult
+      ).data?.[0]?.["create_table_query"];
+
+      return definition === undefined
+        ? []
+        : ClickHouseMigrationUtil.getProjectionNamesOfDefinition(
+            String(definition),
+          );
+    }
+
+    const result: { json: () => Promise<unknown> } =
+      await MetricService.executeQuery(
+        `SELECT name FROM system.projections WHERE database = currentDatabase() AND table = '${escapedTable}' ORDER BY name`,
+        MigrationExecuteOptions,
+      );
+    const json: ClickHouseJsonResult =
+      (await result.json()) as ClickHouseJsonResult;
+    return (json.data ?? []).map((r: Record<string, unknown>) => {
+      return String(r["name"]);
+    });
+  }
+
+  // Whether the server has system.projections: ClickHouse 24.8 has not.
+  public static async serverListsProjections(): Promise<boolean> {
+    const result: { json: () => Promise<unknown> } =
+      await MetricService.executeQuery(
+        "SELECT count() AS found FROM system.tables WHERE database = 'system' AND name = 'projections'",
+        MigrationExecuteOptions,
+      );
+    const json: ClickHouseJsonResult =
+      (await result.json()) as ClickHouseJsonResult;
+
+    return Number(json.data?.[0]?.["found"] ?? 0) > 0;
+  }
+
+  /**
+   * The projections a table's definition, as system.tables holds it,
+   * declares, sorted: each `PROJECTION <name> (` outside a quoted string or
+   * name, since a column's COMMENT may say anything. ClickHouse 24.8 and
+   * 26.7 write the name bare, or backquoted where it needs to be.
+   */
+  public static getProjectionNamesOfDefinition(
+    definition: string,
+  ): Array<string> {
+    const names: Array<string> = [];
+
+    for (const token of definition.matchAll(DEFINITION_TOKENS)) {
+      const name: string | undefined = token[1];
+
+      // A quoted string or name, read whole so nothing in it is matched.
+      if (name === undefined) {
+        continue;
+      }
+
+      names.push(
+        name.startsWith("`")
+          ? name
+              .slice(1, -1)
+              .replace(
+                /\\(.)|``/g,
+                (_quoted: string, escaped: string | undefined): string => {
+                  return escaped ?? "`";
+                },
+              )
+          : name,
+      );
+    }
+
+    return names.sort();
   }
 
   /**

@@ -1,4 +1,5 @@
 import { KubernetesAiAgentExpressRequest } from "../Types/Request";
+import InflatedJsonBody from "./InflatedJsonBody";
 import KubernetesAiAgent from "Common/Models/DatabaseModels/KubernetesAiAgent";
 import KubernetesAiAgentService from "Common/Server/Services/KubernetesAiAgentService";
 import { ExpressResponse, NextFunction } from "Common/Server/Utils/Express";
@@ -29,6 +30,14 @@ export default class KubernetesAiAgentAuthorization {
     res: ExpressResponse,
     next: NextFunction,
   ): Promise<void> {
+    /*
+     * A gzipped body - a job's result over 1 KB (#12466) - read first: its
+     * id and key are in it.
+     */
+    if (!InflatedJsonBody.read(req, res)) {
+      return;
+    }
+
     const body: JSONObject = (req.body as JSONObject) || {};
 
     const agentId: unknown = body["agentId"] ?? req.headers["x-agent-id"];

@@ -195,8 +195,27 @@ describe("a security case's workspace rules match", () => {
 
   test("a case that no longer exists is refused, as for every other record", async () => {
     jest.spyOn(SecurityCaseService, "findOneById").mockResolvedValue(null);
+    // A rule to match it against: with none, the case is not read (#12322).
+    rules = [
+      rule({
+        checkOn: NotificationRuleConditionCheckOn.SecurityCaseTitle,
+        conditionType: ConditionType.Contains,
+        value: "Brute force",
+        channel: "by-title",
+      }),
+    ];
 
     await expect(matching()).rejects.toThrow("Security Case ID not found");
+  });
+
+  test("with no rule of its workspace, nothing is matched and the case is not read", async () => {
+    const readCase: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      SecurityCaseService,
+      "findOneById",
+    );
+
+    expect(await matching()).toEqual([]);
+    expect(readCase).not.toHaveBeenCalled();
   });
 });
 

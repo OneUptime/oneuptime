@@ -1,4 +1,11 @@
-import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 import { DataSource, QueryRunner, Repository } from "typeorm";
 import EmailVerificationToken from "../../../Models/DatabaseModels/EmailVerificationToken";
 import File from "../../../Models/DatabaseModels/File";
@@ -6,6 +13,7 @@ import Monitor from "../../../Models/DatabaseModels/Monitor";
 import User from "../../../Models/DatabaseModels/User";
 import WhatsAppLog from "../../../Models/DatabaseModels/WhatsAppLog";
 import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase";
+import ReadReplicaRouting from "../../../Server/Infrastructure/Postgres/ReadReplicaRouting";
 import DatabaseService from "../../../Server/Services/DatabaseService";
 import { AggregateRow } from "../../../Server/Types/Database/AggregateBy";
 import OlderRowsPurge from "../../../Server/Utils/Retention/OlderRowsPurge";
@@ -42,11 +50,19 @@ describe("DatabaseService read-replica routing (useReadReplica)", () => {
     countResult?: number;
     rawResult?: Array<Record<string, unknown>>;
     throwOnQuery?: Error;
+    /*
+     * What the replica answers to how far behind it is (#12186's
+     * ReadReplicaRouting.LAG_QUERY, on the slave runner before the read):
+     * caught up unless a test says otherwise.
+     */
+    lagRows?: Array<Record<string, unknown>>;
+    throwOnLagQuery?: Error;
   }): {
     primaryRepo: Record<string, ReturnType<typeof jest.fn>>;
     slaveRepo: Record<string, ReturnType<typeof jest.fn>>;
     createQueryRunner: ReturnType<typeof jest.fn>;
     release: ReturnType<typeof jest.fn>;
+    lagQuery: ReturnType<typeof jest.fn>;
   } {
     const createQueryBuilderMock: (
       rawResult: Array<Record<string, unknown>>,
@@ -133,12 +149,21 @@ describe("DatabaseService read-replica routing (useReadReplica)", () => {
       return undefined;
     });
 
+    const lagQuery: ReturnType<typeof jest.fn> = jest.fn(async () => {
+      if (options.throwOnLagQuery) {
+        throw options.throwOnLagQuery;
+      }
+
+      return options.lagRows ?? [{ lagInMs: 0 }];
+    });
+
     const queryRunner: QueryRunner = {
       manager: {
         getRepository: jest.fn(() => {
           return slaveRepo as unknown as Repository<WhatsAppLog>;
         }),
       },
+      query: lagQuery,
       release: release,
     } as unknown as QueryRunner;
 
@@ -164,7 +189,7 @@ describe("DatabaseService read-replica routing (useReadReplica)", () => {
       .spyOn(PostgresAppInstance, "hasReadReplica")
       .mockReturnValue(options.hasReplica);
 
-    return { primaryRepo, slaveRepo, createQueryRunner, release };
+    return { primaryRepo, slaveRepo, createQueryRunner, release, lagQuery };
   }
 
   test("routes findBy, findOneBy, findOneById, countBy, and aggregateBy to slave QueryRunner when useReadReplica=true and replica exists", async () => {
@@ -332,6 +357,206 @@ describe("DatabaseService read-replica routing (useReadReplica)", () => {
 
     expect(mocks.createQueryRunner).toHaveBeenCalledWith("slave");
     expect(mocks.release).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * #12186: the replica serves a read only while it is close behind the
+   * primary, asked on the slave runner that would serve it - and a read it
+   * does not serve is the primary's, its runner released.
+   */
+  describe("asks the replica how far behind it is first (#12186)", () => {
+    beforeEach(() => {
+      ReadReplicaRouting.resetForTests();
+      PostgresAppInstance.resetReadReplicaFallbackStats();
+    });
+
+    test("asks on the slave runner, once a read, before the read", async () => {
+      const mocks: ReturnType<typeof setupMockReplica> = setupMockReplica({
+        hasReplica: true,
+        countResult: 4,
+        lagRows: [{ lagInMs: "250" }],
+      });
+
+      const service: DatabaseService<WhatsAppLog> =
+        new DatabaseService<WhatsAppLog>(WhatsAppLog);
+
+      const count: PositiveNumber = await service.countBy({
+        query: {},
+        props: { isRoot: true },
+        useReadReplica: true,
+      });
+
+      expect(count.toNumber()).toBe(4);
+      expect(mocks.lagQuery).toHaveBeenCalledTimes(1);
+      expect(mocks.lagQuery).toHaveBeenCalledWith(ReadReplicaRouting.LAG_QUERY);
+      expect(mocks.slaveRepo["count"]).toHaveBeenCalledTimes(1);
+      expect(mocks.lagQuery.mock.invocationCallOrder[0]!).toBeLessThan(
+        mocks.slaveRepo["count"]!.mock.invocationCallOrder[0]!,
+      );
+      expect(mocks.primaryRepo["count"]).not.toHaveBeenCalled();
+      expect(mocks.release).toHaveBeenCalledTimes(1);
+      expect(ReadReplicaRouting.getStats().servedByReplica).toBe(1);
+      expect(ReadReplicaRouting.getStats().keptOnPrimaryForLag).toBe(0);
+    });
+
+    test.each([
+      ["further behind than MAX_LAG_IN_MS", [{ lagInMs: "1001" }]],
+      ["far behind", [{ lagInMs: 3_600_000 }]],
+      ["cut off from the primary (NULL)", [{ lagInMs: null }]],
+      ["answering nothing", []],
+      ["answering something that is no number", [{ lagInMs: "soon" }]],
+    ])(
+      "a replica %s leaves the read to the primary",
+      async (_name: string, lagRows: Array<Record<string, unknown>>) => {
+        const mocks: ReturnType<typeof setupMockReplica> = setupMockReplica({
+          hasReplica: true,
+          findResult: [],
+          countResult: 6,
+          lagRows: lagRows,
+        });
+
+        const service: DatabaseService<WhatsAppLog> =
+          new DatabaseService<WhatsAppLog>(WhatsAppLog);
+
+        const count: PositiveNumber = await service.countBy({
+          query: {},
+          props: { isRoot: true },
+          useReadReplica: true,
+        });
+
+        await service.findBy({
+          query: {},
+          limit: 10,
+          skip: 0,
+          select: { _id: true },
+          props: { isRoot: true },
+          useReadReplica: true,
+        });
+
+        expect(count.toNumber()).toBe(6);
+        expect(mocks.slaveRepo["count"]).not.toHaveBeenCalled();
+        expect(mocks.slaveRepo["find"]).not.toHaveBeenCalled();
+        expect(mocks.primaryRepo["count"]).toHaveBeenCalledTimes(1);
+        expect(mocks.primaryRepo["find"]).toHaveBeenCalledTimes(1);
+        // Each slave runner asked, then given back.
+        expect(mocks.lagQuery).toHaveBeenCalledTimes(2);
+        expect(mocks.release).toHaveBeenCalledTimes(2);
+        expect(ReadReplicaRouting.getStats().keptOnPrimaryForLag).toBe(2);
+        expect(ReadReplicaRouting.getStats().servedByReplica).toBe(0);
+        // Not a failure of the replica: Admin Health is not told of one.
+        expect(
+          PostgresAppInstance.getReadReplicaFallbackStats().fallbackCount,
+        ).toBe(0);
+      },
+    );
+
+    test("exactly MAX_LAG_IN_MS behind still serves", async () => {
+      const mocks: ReturnType<typeof setupMockReplica> = setupMockReplica({
+        hasReplica: true,
+        countResult: 2,
+        lagRows: [{ lagInMs: ReadReplicaRouting.MAX_LAG_IN_MS }],
+      });
+
+      const service: DatabaseService<WhatsAppLog> =
+        new DatabaseService<WhatsAppLog>(WhatsAppLog);
+
+      await service.countBy({
+        query: {},
+        props: { isRoot: true },
+        useReadReplica: true,
+      });
+
+      expect(mocks.slaveRepo["count"]).toHaveBeenCalledTimes(1);
+      expect(mocks.primaryRepo["count"]).not.toHaveBeenCalled();
+    });
+
+    test("a replica that cannot say (no such function) leaves the read to the primary, without a fallback", async () => {
+      const mocks: ReturnType<typeof setupMockReplica> = setupMockReplica({
+        hasReplica: true,
+        countResult: 3,
+        throwOnLagQuery: Object.assign(
+          new Error("function pg_last_wal_receive_lsn() does not exist"),
+          { code: "42883" },
+        ),
+      });
+
+      const service: DatabaseService<WhatsAppLog> =
+        new DatabaseService<WhatsAppLog>(WhatsAppLog);
+
+      const count: PositiveNumber = await service.countBy({
+        query: {},
+        props: { isRoot: true },
+        useReadReplica: true,
+      });
+
+      expect(count.toNumber()).toBe(3);
+      expect(mocks.slaveRepo["count"]).not.toHaveBeenCalled();
+      expect(mocks.primaryRepo["count"]).toHaveBeenCalledTimes(1);
+      expect(mocks.release).toHaveBeenCalledTimes(1);
+      expect(ReadReplicaRouting.getStats().keptOnPrimaryForLag).toBe(1);
+      expect(
+        PostgresAppInstance.getReadReplicaFallbackStats().fallbackCount,
+      ).toBe(0);
+    });
+
+    test("a replica that cannot be reached falls back to the primary and is counted as a fallback", async () => {
+      const mocks: ReturnType<typeof setupMockReplica> = setupMockReplica({
+        hasReplica: true,
+        countResult: 8,
+        throwOnLagQuery: Object.assign(new Error("connect ECONNREFUSED"), {
+          code: "ECONNREFUSED",
+        }),
+      });
+
+      const service: DatabaseService<WhatsAppLog> =
+        new DatabaseService<WhatsAppLog>(WhatsAppLog);
+
+      const count: PositiveNumber = await service.countBy({
+        query: {},
+        props: { isRoot: true },
+        useReadReplica: true,
+      });
+
+      expect(count.toNumber()).toBe(8);
+      expect(mocks.slaveRepo["count"]).not.toHaveBeenCalled();
+      expect(mocks.primaryRepo["count"]).toHaveBeenCalledTimes(1);
+      expect(mocks.release).toHaveBeenCalledTimes(1);
+      expect(
+        PostgresAppInstance.getReadReplicaFallbackStats().fallbackCount,
+      ).toBe(1);
+    });
+
+    test("without useReadReplica, or without a replica, nothing is asked", async () => {
+      const withReplica: ReturnType<typeof setupMockReplica> = setupMockReplica(
+        { hasReplica: true, countResult: 1 },
+      );
+
+      const service: DatabaseService<WhatsAppLog> =
+        new DatabaseService<WhatsAppLog>(WhatsAppLog);
+
+      await service.countBy({ query: {}, props: { isRoot: true } });
+      expect(withReplica.lagQuery).not.toHaveBeenCalled();
+      expect(withReplica.createQueryRunner).not.toHaveBeenCalled();
+
+      jest.restoreAllMocks();
+
+      const withoutReplica: ReturnType<typeof setupMockReplica> =
+        setupMockReplica({ hasReplica: false, countResult: 1 });
+
+      await service.countBy({
+        query: {},
+        props: { isRoot: true },
+        useReadReplica: true,
+      });
+      expect(withoutReplica.lagQuery).not.toHaveBeenCalled();
+      expect(withoutReplica.createQueryRunner).not.toHaveBeenCalled();
+      expect(ReadReplicaRouting.getStats()).toEqual({
+        servedByReplica: 0,
+        keptOnPrimaryForWrites: 0,
+        keptOnPrimaryForLag: 0,
+        keptOnPrimaryForMarks: 0,
+      });
+    });
   });
 });
 

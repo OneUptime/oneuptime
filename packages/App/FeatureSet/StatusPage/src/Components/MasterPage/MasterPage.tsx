@@ -7,6 +7,10 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import RouteParams from "../../Utils/RouteParams";
 import StatusPageUtil from "../../Utils/StatusPage";
+import {
+  getStatusPageImageUrl,
+  StatusPageImageRoute,
+} from "../../Utils/StatusPageImages";
 import UserUtil from "../../Utils/User";
 import {
   canRenderStatusPageCustomHtml,
@@ -15,6 +19,15 @@ import {
   releaseCredentialsBeforeCustomCode,
 } from "../../Utils/StatusPageCustomizations";
 import StatusPageSubscriberUnsubscribe from "Common/Types/StatusPage/StatusPageSubscriberUnsubscribe";
+import {
+  BootstrappedStatusPage,
+  getBootstrappedStatusPage,
+  STATUS_PAGE_BOOTSTRAP_GLOBAL,
+} from "Common/Types/StatusPage/StatusPageBootstrap";
+import {
+  isOverviewAddress,
+  startOverviewReadAhead,
+} from "../../Utils/OverviewRead";
 import {
   AddressNotSetUpError,
   AddressNotSetUpFacts,
@@ -279,6 +292,21 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
     };
   }, [canRenderCustomizations, customCss]);
 
+  /*
+   * The page this address is, as the server that rendered the page's HTML
+   * found it a moment before (StatusPageBootstrap, #12396), and whether
+   * anyone may read it. Only at the address it was found by.
+   */
+  const getBootstrappedPage: () => BootstrappedStatusPage | null =
+    (): BootstrappedStatusPage | null => {
+      return getBootstrappedStatusPage({
+        bootstrap: (window as unknown as Record<string, unknown>)[
+          STATUS_PAGE_BOOTSTRAP_GLOBAL
+        ],
+        hostname: Navigation.getHostname().toString(),
+      });
+    };
+
   type GetIdFunction = () => Promise<ObjectID>;
 
   const getId: GetIdFunction = async (): Promise<ObjectID> => {
@@ -291,6 +319,19 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
         return new ObjectID(id);
       }
     }
+
+    /*
+     * The page this address is, as its HTML names it: the page's settings
+     * are asked for at once, with no round trip to the API first. Anywhere
+     * but the address it was found by, the API is asked.
+     */
+    const bootstrappedPage: BootstrappedStatusPage | null =
+      getBootstrappedPage();
+
+    if (bootstrappedPage) {
+      return new ObjectID(bootstrappedPage.statusPageId);
+    }
+
     // get status page id by hostname.
     const response: HTTPResponse<JSONObject> = await API.post<JSONObject>({
       url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(`/domain`),
@@ -329,13 +370,46 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
 
       StatusPageUtil.setStatusPageId(id);
 
-      const response: HTTPResponse<JSONObject> = await API.post<JSONObject>({
+      /*
+       * The overview, asked for now, beside the page's settings, rather than
+       * once they have answered and the router has drawn the page
+       * (Utils/OverviewRead, #12396): where the page's HTML says anyone may
+       * read it, the page was opened at its overview, and no sign-in code
+       * waits to be exchanged first. Any other page reads it as before,
+       * once the page knows whether the visitor must sign in.
+       */
+      const bootstrappedPage: BootstrappedStatusPage | null =
+        getBootstrappedPage();
+
+      if (
+        bootstrappedPage?.isOpenToEveryone &&
+        bootstrappedPage.statusPageId === id.toString() &&
+        !props.isPreview &&
+        !loginCode &&
+        isOverviewAddress(Navigation.getCurrentRoute().toString())
+      ) {
+        startOverviewReadAhead(id);
+      }
+
+      /*
+       * The page's settings, read with GET (#12390). They name the page's
+       * images and never carry their bytes - the header and the cover read
+       * each from its own route (Utils/StatusPageImages) - and a page that
+       * is for everyone sends them with an ETag that the browser, and any
+       * cache in front of OneUptime, keeps for a few seconds. The POST this
+       * sent before answered with every image's bytes as arrays of numbers,
+       * several times the images' size, on every view, kept by nothing.
+       */
+      const response: HTTPResponse<JSONObject> = await API.get<JSONObject>({
         url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
           `/master-page/${id.toString()}`,
         ),
-        data: {},
-        headers: {},
       });
+
+      // A page that could not be read says why, rather than drawing nothing.
+      if (response.isFailure()) {
+        throw response;
+      }
 
       const serverAllowsStatusPageCustomizations: boolean =
         response.data["allowStatusPageCustomizations"] === true;
@@ -457,18 +531,40 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
     return <div className="flex min-h-screen flex-col">{props.children}</div>;
   }
 
-  const logo: BaseModel =
-    (JSONFunctions.getJSONValueInPath(
-      masterPageData || {},
-      "statusPage.logoFile",
-    ) as BaseModel) || undefined;
+  /*
+   * Where each of the page's images is read from, by the file the page's
+   * settings name: nothing for an image the page does not have.
+   */
+  const imageUrlOf: (
+    route: StatusPageImageRoute,
+    fileId: ObjectID | undefined,
+  ) => string | undefined = (
+    route: StatusPageImageRoute,
+    fileId: ObjectID | undefined,
+  ): string | undefined => {
+    const fileIdText: string = fileId?.toString() || "";
+
+    if (!statusPageId || !fileIdText) {
+      return undefined;
+    }
+
+    return getStatusPageImageUrl({
+      route: route,
+      statusPageId: statusPageId.toString(),
+      fileId: fileIdText,
+    });
+  };
+
+  const logoUrl: string | undefined = imageUrlOf(
+    "logo",
+    statusPage?.logoFileId,
+  );
 
   // The logo made for the dark theme, if the page has one.
-  const darkLogo: BaseModel =
-    (JSONFunctions.getJSONValueInPath(
-      masterPageData || {},
-      "statusPage.darkThemeLogoFile",
-    ) as BaseModel) || undefined;
+  const darkLogoUrl: string | undefined = imageUrlOf(
+    "dark-theme-logo",
+    statusPage?.darkThemeLogoFileId,
+  );
 
   // This page's overview, its id filled in on the preview.
   const overviewRoute: Route = RouteUtil.populateRouteParams(
@@ -496,11 +592,10 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
     };
   });
 
-  const coverImageFile: BaseModel =
-    (JSONFunctions.getJSONValueInPath(
-      masterPageData || {},
-      "statusPage.coverImageFile",
-    ) as BaseModel) || undefined;
+  const coverImageUrl: string | undefined = imageUrlOf(
+    "cover-image",
+    statusPage?.coverImageFileId,
+  );
 
   let subscribeRoute: Route | undefined = undefined;
   let isOnSubscribePage: boolean = false;
@@ -560,8 +655,8 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
         <div className="mx-auto w-full max-w-5xl px-4 sm:px-6">
           {!canRenderCustomHtml || !headerHtml ? (
             <Header
-              logo={logo}
-              darkLogo={darkLogo}
+              logoUrl={logoUrl}
+              darkLogoUrl={darkLogoUrl}
               logoAltText={
                 statusPage?.logoAltText || publicName || t("common.statusPage")
               }
@@ -618,7 +713,7 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
         <>
           <div className="mx-auto flex w-full max-w-5xl grow flex-col px-4 sm:px-6">
             <Banner
-              file={coverImageFile}
+              imageUrl={coverImageUrl}
               alt={statusPage?.coverImageAltText || ""}
             />
             <main

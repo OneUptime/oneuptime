@@ -96,6 +96,7 @@ jest.mock(
         addProbeIngestJob: jest.fn(),
         addProbeIngestBatchJob: jest.fn(),
         addSnmpTrapIngestJob: jest.fn(),
+        addSnmpTrapIngestJobs: jest.fn(),
         getQueueStats: jest.fn(),
         getQueueSize: jest.fn(),
         getFailedJobs: jest.fn(),
@@ -124,6 +125,7 @@ jest.mock("Common/Server/Utils/Monitor/MonitorResource", () => {
 
 import {
   MAX_PROBE_RESPONSE_BATCH_SIZE,
+  MAX_PROBE_SNMP_TRAP_BATCH_SIZE,
   PROBE_INGEST_RETRY_AFTER_SECONDS,
 } from "../../FeatureSet/Telemetry/API/ProbeIngest/Probe";
 import TelemetryQueueService, {
@@ -165,6 +167,7 @@ const POST_HANDLERS: Record<string, RouteHandler> = {
     "/probe/response/ingest-batch",
   ),
   "/probe/snmp-trap": getPostHandler("/probe/snmp-trap"),
+  "/probe/snmp-trap/batch": getPostHandler("/probe/snmp-trap/batch"),
   "/probe/response/monitor-test-ingest/:testId": getPostHandler(
     "/probe/response/monitor-test-ingest/:testId",
   ),
@@ -211,6 +214,11 @@ const addSnmpTrapIngestJobMock: Mock<
 > = TelemetryQueueService.addSnmpTrapIngestJob as unknown as Mock<
   (...args: Array<unknown>) => Promise<void>
 >;
+const addSnmpTrapIngestJobsMock: Mock<
+  (...args: Array<unknown>) => Promise<void>
+> = TelemetryQueueService.addSnmpTrapIngestJobs as unknown as Mock<
+  (...args: Array<unknown>) => Promise<void>
+>;
 const sendJsonMock: Mock<(...args: Array<unknown>) => void> =
   Response.sendJsonObjectResponse as unknown as Mock<
     (...args: Array<unknown>) => void
@@ -233,6 +241,7 @@ beforeEach(() => {
   addProbeIngestJobMock.mockResolvedValue(undefined);
   addProbeIngestBatchJobMock.mockResolvedValue(undefined);
   addSnmpTrapIngestJobMock.mockResolvedValue(undefined);
+  addSnmpTrapIngestJobsMock.mockResolvedValue(undefined);
   monitorResourceMock.mockResolvedValue(undefined);
 });
 
@@ -385,6 +394,131 @@ describe("POST /probe/response/ingest-batch", () => {
   });
 });
 
+describe("POST /probe/snmp-trap/batch", () => {
+  const handler: RouteHandler = POST_HANDLERS["/probe/snmp-trap/batch"]!;
+
+  function trap(sequence: number): JSONObject {
+    return {
+      sourceIpAddress: "10.0.0.7",
+      trapOid: `1.3.6.1.6.3.1.1.5.${sequence}`,
+    };
+  }
+
+  async function post(body: JSONObject): Promise<void> {
+    await handler(
+      makeProbeRequest(body),
+      makeResponse() as unknown as ExpressResponse,
+      jest.fn(),
+    );
+  }
+
+  function expectRefusedAs(problem: string): void {
+    expect(addSnmpTrapIngestJobsMock).not.toHaveBeenCalled();
+    expect(sendJsonMock).not.toHaveBeenCalled();
+    expect(sendErrorMock).toHaveBeenCalledTimes(1);
+
+    const err: BadDataException = sendErrorMock.mock
+      .calls[0]![2] as BadDataException;
+    expect(err).toBeInstanceOf(BadDataException);
+    expect(err.message).toContain(
+      `This probe sent a batch of SNMP traps this OneUptime server cannot read (${problem}).`,
+    );
+  }
+
+  test("queues every trap, in the order sent, as the authenticated probe's, and says how many", async () => {
+    const traps: Array<JSONObject> = [trap(1), trap(2), trap(3)];
+
+    await post({
+      probeId: OTHER_PROBE_ID.toString(),
+      probeKey: "secret-probe-key",
+      snmpTraps: traps,
+    });
+
+    expect(addSnmpTrapIngestJobsMock).toHaveBeenCalledTimes(1);
+    const queued: Record<string, unknown> = addSnmpTrapIngestJobsMock.mock
+      .calls[0]![0] as Record<string, unknown>;
+    expect((queued["probeId"] as ObjectID).toString()).toBe(
+      AUTH_PROBE_ID.toString(),
+    );
+    expect(queued["snmpTraps"]).toEqual(traps);
+    expect(queued["receivedAt"]).toBeInstanceOf(Date);
+    expect(JSON.stringify(queued)).not.toContain("secret-probe-key");
+
+    expect(sendJsonMock.mock.calls[0]![2]).toEqual({
+      result: "processing",
+      accepted: 3,
+    });
+    expect(sendErrorMock).not.toHaveBeenCalled();
+  });
+
+  test(`takes ${MAX_PROBE_SNMP_TRAP_BATCH_SIZE} traps`, async () => {
+    await post({
+      snmpTraps: Array.from(
+        { length: MAX_PROBE_SNMP_TRAP_BATCH_SIZE },
+        (_value: unknown, index: number): JSONObject => {
+          return trap(index);
+        },
+      ),
+    });
+
+    expect(addSnmpTrapIngestJobsMock).toHaveBeenCalledTimes(1);
+    expect(sendErrorMock).not.toHaveBeenCalled();
+  });
+
+  test(`refuses a batch of more than ${MAX_PROBE_SNMP_TRAP_BATCH_SIZE} traps, whole, with 400`, async () => {
+    await post({
+      snmpTraps: Array.from(
+        { length: MAX_PROBE_SNMP_TRAP_BATCH_SIZE + 1 },
+        (_value: unknown, index: number): JSONObject => {
+          return trap(index);
+        },
+      ),
+    });
+
+    expectRefusedAs(
+      `snmpTraps holds ${MAX_PROBE_SNMP_TRAP_BATCH_SIZE + 1} traps, and a batch holds at most ${MAX_PROBE_SNMP_TRAP_BATCH_SIZE}`,
+    );
+  });
+
+  test.each([
+    { name: "no traps", body: {} },
+    { name: "an empty list", body: { snmpTraps: [] } },
+    { name: "a trap where a list goes", body: { snmpTraps: trap(1) } },
+  ])("refuses $name with 400", async ({ body }: { body: JSONObject }) => {
+    await post(body);
+
+    expectRefusedAs("snmpTraps is missing or empty");
+  });
+
+  test.each([
+    { name: "a string", item: "1.3.6.1.6.3.1.1.5.3" },
+    { name: "null", item: null },
+    { name: "a list", item: [trap(2)] },
+  ])(
+    "refuses the whole batch with 400 when one of its traps is $name",
+    async ({ item }: { item: unknown }) => {
+      await post({ snmpTraps: [trap(1), item as JSONObject, trap(3)] });
+
+      expectRefusedAs("a trap in snmpTraps is not an object");
+    },
+  );
+
+  test("refuses a request no probe authenticated, and queues nothing", async () => {
+    await handler(
+      {
+        body: { snmpTraps: [trap(1)] },
+        params: {},
+      } as unknown as ExpressRequest,
+      makeResponse() as unknown as ExpressResponse,
+      jest.fn(),
+    );
+
+    expect(addSnmpTrapIngestJobsMock).not.toHaveBeenCalled();
+    expect(sendErrorMock).toHaveBeenCalledTimes(1);
+    expect(sendErrorMock.mock.calls[0]![2]).toBeInstanceOf(BadDataException);
+  });
+});
+
 describe("backpressure before HTTP 200 on probe ingest routes", () => {
   test.each([
     {
@@ -418,6 +552,18 @@ describe("backpressure before HTTP 200 on probe ingest routes", () => {
       params: {},
       mockFn: (): Mock<(...args: Array<unknown>) => Promise<void>> => {
         return addSnmpTrapIngestJobMock;
+      },
+      successMock: (): Mock<(...args: Array<unknown>) => void> => {
+        return sendJsonMock;
+      },
+    },
+    {
+      name: "POST /probe/snmp-trap/batch",
+      route: "/probe/snmp-trap/batch",
+      body: { snmpTraps: [{ trapOid: "1.3.6.1.6.3.1.1.5.3" }] },
+      params: {},
+      mockFn: (): Mock<(...args: Array<unknown>) => Promise<void>> => {
+        return addSnmpTrapIngestJobsMock;
       },
       successMock: (): Mock<(...args: Array<unknown>) => void> => {
         return sendJsonMock;
@@ -506,6 +652,15 @@ describe("backpressure before HTTP 200 on probe ingest routes", () => {
       params: {},
       mockFn: (): Mock<(...args: Array<unknown>) => Promise<void>> => {
         return addSnmpTrapIngestJobMock;
+      },
+    },
+    {
+      name: "POST /probe/snmp-trap/batch",
+      route: "/probe/snmp-trap/batch",
+      body: { snmpTraps: [{ trapOid: "1.3.6.1.6.3.1.1.5.3" }] },
+      params: {},
+      mockFn: (): Mock<(...args: Array<unknown>) => Promise<void>> => {
+        return addSnmpTrapIngestJobsMock;
       },
     },
     {

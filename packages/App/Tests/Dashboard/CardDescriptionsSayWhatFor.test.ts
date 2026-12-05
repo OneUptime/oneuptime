@@ -89,6 +89,11 @@ const LIST_DESCRIPTIONS: Array<[string, string]> = [
     "Components/AlertEpisode/AlertEpisodesTable.tsx",
     "Episodes group related alerts so you can respond to them together. Grouping rules open episodes for you, or you can create one yourself.",
   ],
+  // Active Incidents' two views (#12604): All, then Not acknowledged.
+  [
+    "Pages/Global/ActiveIncidents.tsx",
+    "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.",
+  ],
   [
     "Pages/Global/ActiveIncidents.tsx",
     "Incidents nobody has acknowledged yet, from every project you belong to. Open one to acknowledge it.",

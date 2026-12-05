@@ -6,7 +6,9 @@
 {{- $testServerExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.testServer.extraEnv) | fromYamlArray -}}
 {{- $testServerExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.testServer.extraVolumes) | fromYamlArray -}}
 {{- $testServerExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.testServer.extraVolumeMounts) | fromYamlArray -}}
-{{- $testServerDeploymentArgs :=dict "IsUI" true "ExportsTelemetry" true "ServiceName" "test-server" "Ports" $testServerPorts "Release" $.Release "Values" $.Values "Env" $testServerEnv "Resources" $.Values.testServer.resources "NodeSelector" $.Values.testServer.nodeSelector "Affinity" $.Values.testServer.affinity "TopologySpreadConstraints" $.Values.testServer.topologySpreadConstraints "Capabilities" $.Capabilities "PodSecurityContext" $.Values.testServer.podSecurityContext "ContainerSecurityContext" $.Values.testServer.containerSecurityContext "DisableAutoscaler" $.Values.testServer.disableAutoscaler "AutoscalingOverride" $.Values.testServer.autoscaling "ReplicaCount" $.Values.testServer.replicaCount "ExtraEnv" $testServerExtraEnv "ExtraVolumes" $testServerExtraVolumes "ExtraVolumeMounts" $testServerExtraVolumeMounts -}}
+{{- /* What testServer.resources set, or the stock request and limit (oneuptime.stockResources, #12530). */}}
+{{- $testServerEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "testServer" "Configured" $.Values.testServer.resources) | fromYaml -}}
+{{- $testServerDeploymentArgs :=dict "IsUI" true "ExportsTelemetry" true "ServiceName" "test-server" "Ports" $testServerPorts "Release" $.Release "Values" $.Values "Env" $testServerEnv "Resources" $testServerEffResources "NodeSelector" $.Values.testServer.nodeSelector "Affinity" $.Values.testServer.affinity "TopologySpreadConstraints" $.Values.testServer.topologySpreadConstraints "Capabilities" $.Capabilities "PodSecurityContext" $.Values.testServer.podSecurityContext "ContainerSecurityContext" $.Values.testServer.containerSecurityContext "DisableAutoscaler" $.Values.testServer.disableAutoscaler "AutoscalingOverride" $.Values.testServer.autoscaling "ReplicaCount" $.Values.testServer.replicaCount "ExtraEnv" $testServerExtraEnv "ExtraVolumes" $testServerExtraVolumes "ExtraVolumeMounts" $testServerExtraVolumeMounts -}}
 {{- include "oneuptime.deployment" $testServerDeploymentArgs }}
 ---
 
@@ -15,10 +17,12 @@
 {{- include "oneuptime.autoscaler" $testServerAutoScalerArgs }}
 ---
 
-{{- end }}
-
 # OneUptime test-server Service
-{{- $testServerPorts := $.Values.testServer.ports -}}
+{{- /* Only beside the Deployment it routes to, as every optional service's
+Service is: outside this condition every install got one, with no pod behind
+it (#12529). */}}
 {{- $testServerServiceArgs := dict "ServiceName" "test-server" "Ports" $testServerPorts "Release" $.Release "Values" $.Values -}}
 {{- include "oneuptime.service" $testServerServiceArgs }}
 ---
+
+{{- end }}

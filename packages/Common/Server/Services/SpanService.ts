@@ -173,10 +173,11 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
 
   /**
    * Override the count statement to route eligible queries through the
-   * proj_hist_by_minute projection. The projection is keyed on
+   * proj_hist_by_minute_v2 projection. The projection is keyed on
    * (projectId, toStartOfMinute(startTime), primaryEntityId, statusCode,
-   * isRootSpan) so its WHERE clause must reference the projection's exact
-   * expressions — filtering on raw `startTime` won't trigger projection use.
+   * isRootSpan, isEntrySpan, hasException) so its WHERE clause must
+   * reference the projection's exact expressions — filtering on raw
+   * `startTime` won't trigger projection use.
    *
    * Trade-off: time bounds get rounded to the minute, so the count can be
    * inflated by spans that started in the same minute as the boundary, and
@@ -478,8 +479,9 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
    * (proj_agg_by_service), 9/2136 granules for a full-day window).
    *
    * Count queries may additionally filter on statusCode / isRootSpan: the
-   * optimizer then serves them from proj_hist_by_minute, whose key is
-   * (projectId, minute, primaryEntityId, statusCode, isRootSpan). This is
+   * optimizer then serves them from proj_hist_by_minute_v2, whose key is
+   * (projectId, minute, primaryEntityId, statusCode, isRootSpan,
+   * isEntrySpan, hasException). This is
    * the error-rate series on the Service / RUM / Serverless overview
    * pages. Those filters stay rejected for Avg/P99 — proj_agg_by_service
    * cannot evaluate them, and quantile states for different levels do not

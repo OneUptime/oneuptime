@@ -1,4 +1,7 @@
 import PyroscopeAPI from "../../FeatureSet/Telemetry/API/Pyroscope";
+import CompatibleTranslator, {
+  CompatibleTranslationPool,
+} from "../../FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationPool";
 import TelemetryBodyStore from "../../FeatureSet/Telemetry/Utils/TelemetryBodyStore";
 import Queue from "Common/Server/Infrastructure/Queue";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
@@ -113,6 +116,7 @@ const MULTIPART_PROFILE: Buffer = multipart([
 const RIGHT_KEY: Record<string, string> = { authorization: `Bearer ${KEY}` };
 
 let server: BodyServer;
+let previousPool: CompatibleTranslationPool;
 let queued: number = 0;
 
 type MockCalls = { mock: { calls: Array<Array<unknown>> } };
@@ -171,11 +175,22 @@ beforeAll(async () => {
   app.use(["/telemetry", "/"], PyroscopeAPI);
   app.use(expressErrorHandler);
 
+  /*
+   * Pyroscope's profiles are translated on the request thread here, as a
+   * pool of no threads does (#12286): the translation a thread runs
+   * (PyroscopeTranslationThreads.test.ts holds the two to the same answers
+   * and jobs).
+   */
+  previousPool = CompatibleTranslator.usePool(
+    new CompatibleTranslationPool({ threads: 0 }),
+  );
+
   server = await startBodyServer(app);
 });
 
 afterAll(async () => {
   await server.close();
+  CompatibleTranslator.usePool(previousPool);
   jest.restoreAllMocks();
 });
 

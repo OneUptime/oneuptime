@@ -83,7 +83,7 @@ De **Tijdlijn** van een opslag zegt wat ermee gebeurde, en wie het deed: wanneer
 | Wat | Wanneer |
 | --- | --- |
 | Nieuwe opslagen vinden | Elke 15 minuten |
-| De configuratie van een cloudkoppeling lezen | Eenmaal per dag, en binnen het uur nadat CloudTrail een wijziging registreert aan de toegang, de versleuteling, de back-ups of het delen van een AWS-opslag |
+| De configuratie van een cloudkoppeling lezen | Eenmaal per dag, en binnen het uur nadat CloudTrail een wijziging registreert aan de toegang, de versleuteling, de back-ups of het delen van een opslag in een van haar AWS-accounts, maar niet eerder dan 3 uur na de laatste leesbeurt van dat account. In een AWS-organisatie omvat die leesbeurt alleen de accounts met zo'n wijziging |
 | De inhoud van een opslag bemonsteren | Elke 24 uur, of zo vaak als **Scannen elke (uur)** aangeeft |
 | De telemetrie van elke service bemonsteren | Elk uur, over het laatste uur |
 | Een zoekcluster die je zelf beheert vragen of hij zonder inloggegevens antwoordt | Bij elke inhoudsscan ervan |

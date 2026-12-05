@@ -14,12 +14,18 @@
  *     -> add(add-exception-severity)             an exception's header: ERROR
  *     -> add(add-warning-severity)               a Python/Node warning: WARN
  *     -> regex_parser(parse-numeric-severity)    pino/bunyan's "level":30
- *     -> regex_parser(parse-severity-from-body)  a level word where one sits
- *     -> add(add-fallback-severity)              nothing read, stdout: INFO
- *     default -> noop(severity-unspecified)      nothing read, stderr: none
+ *     -> ...                                     each anchored on its format
+ *     default, each a regex_parser that matches every line, and a router
+ *     that checks what it lifted (attributes["severity_text"] != ""):
+ *     -> regex_parser(parse-severity-from-body)  a level word in the preamble
+ *     -> regex_parser(parse-severity-field)      ...or as a level field's value
+ *     -> regex_parser(parse-slog-severity)       slog's levels between names
+ *     then, with nothing read:
+ *     -> add(add-fallback-severity)              on stdout: INFO
+ *     -> remove(remove-unread-severity)          on stderr: no severity
  *   then -> severity_parser(severity-parser)  text -> LogRecord severity number
  *        -> remove(remove-severity-attr)      drop the scratch attribute
- *        -> noop(severity-unspecified)        where the default joins them
+ *        -> noop(severity-unspecified)        where the stderr line joins them
  *
  * Everything in here is derived from opentelemetry-collector-contrib v0.165.0,
  * which is the collector the three agent images are built FROM (see
@@ -464,6 +470,14 @@ const STDOUT_ROUTE_EXPR = 'attributes["log.iostream"] != "stderr"';
 const USER_LEVEL_ROUTE_EXPR = 'attributes["severity_text"] != nil';
 
 /**
+ * The check after each reader that searches the whole line (issue #12463):
+ * its pattern matches every line and writes severity_text, empty where it
+ * found no level, so a router hands the line to the severity parser when it
+ * found one, and on to the next reader when not.
+ */
+const READ_CHECK_EXPR = 'attributes["severity_text"] != ""';
+
+/**
  * The fallback the chain had until issue #10972: an `add` whose value was an
  * expression of the stream. The only expression the chain ever computed a
  * level with, so `classify` can walk a config from before the fix and show
@@ -475,9 +489,9 @@ const STREAM_GUESS_EXPR =
 /**
  * Whether a router route sends this record its way, decided as stanza does:
  * a route is one expr-lang boolean over the entry. The chain uses exactly
- * three forms, `body matches "<RE2>"`, the stdout test and the test for a
- * level the user's operators wrote, so anything else throws rather than
- * being evaluated wrongly.
+ * four forms, `body matches "<RE2>"`, the stdout test, the test for a level
+ * the user's operators wrote and the check after a whole-line reader, so
+ * anything else throws rather than being evaluated wrongly.
  */
 function routeMatches(expr, body, stream, attributes) {
   if (expr === STDOUT_ROUTE_EXPR) {
@@ -491,100 +505,225 @@ function routeMatches(expr, body, stream, attributes) {
     );
   }
 
+  if (expr === READ_CHECK_EXPR) {
+    // expr-lang: nil != "" holds, as does any text but the empty one.
+    return attributes.severity_text !== "";
+  }
+
   return compileRe2AsJs(extractMatchesPattern(expr)).test(body);
 }
 
 /** Whether a route's expression is a `body matches` pattern. */
 function isBodyRoute(expr) {
-  return expr !== STDOUT_ROUTE_EXPR && expr !== USER_LEVEL_ROUTE_EXPR;
+  return (
+    expr !== STDOUT_ROUTE_EXPR &&
+    expr !== USER_LEVEL_ROUTE_EXPR &&
+    expr !== READ_CHECK_EXPR
+  );
+}
+
+/**
+ * Whether a pattern matches every line, as a reader that searches the whole
+ * line is written (issue #12463): `^(?:...)?`, case-insensitive or not. Its
+ * regex_parser never fails, and leaves its groups empty where the group
+ * inside found nothing.
+ */
+function matchesEveryLine(pattern) {
+  const source = String(pattern).replace(/^\(\?i\)/, "");
+
+  if (!source.startsWith("^(?:")) {
+    return false;
+  }
+
+  return source === `^(${balancedGroupBody(source, 1)})?`;
+}
+
+/** The attribute an operator's `field` names, as `attributes.<name>`. */
+function attributeOf(operator) {
+  const match = /^attributes\.([A-Za-z_][A-Za-z0-9_]*)$/.exec(
+    String(operator.field),
+  );
+
+  if (!match) {
+    throw new Error(
+      `${operator.id} works on ${operator.field}, which is no attribute this walks`,
+    );
+  }
+
+  return match[1];
+}
+
+/**
+ * The operator a record goes to next: its `output`, or with none the next
+ * operator in the list, as stanza wires them.
+ */
+function nextOperatorId(operators, operator) {
+  if (operator.output) {
+    return operator.output;
+  }
+
+  const next = operators[operators.indexOf(operator) + 1];
+
+  return next ? next.id : undefined;
 }
 
 /**
  * What the chain does with one record, walked operator by operator the way
- * stanza runs it: the router hands it to the FIRST route whose expression
- * holds (or to its default), that operator lifts or adds the level text, and
- * the severity parser turns the text into a number.
+ * stanza runs it, from the severity router: a router hands it to the FIRST
+ * route whose expression holds (or to its default), a regex_parser writes
+ * its groups to the attributes ("" for one that took no part, as stanza
+ * does), an add writes its value, a remove deletes its field, and each hands
+ * it on to its output, until the severity parser turns the text into a
+ * number, or the record ends at a noop with none.
  *
  * `attributes` are the record's attributes as the user's own operators left
  * them (logs.extraOperators, ONEUPTIME_LOG_OPERATOR_n): a severity_text there
  * takes the chain's first route, straight to the severity parser.
  *
- * Returns the operator that read it (`reader`), the text, the OTel severity
- * number and the LogSeverity OneUptime stores. A route whose parser cannot
- * parse what the route admitted throws: in the collector that record would
+ * Returns the operator that wrote the text the severity parser read
+ * (`reader`; the severity parser itself for a text the user's operators
+ * wrote, and the noop for a record that leaves with none), the text, the
+ * OTel severity number and the LogSeverity OneUptime stores. A regex_parser
+ * whose pattern does not match throws: in the collector that record would
  * leave Unspecified with an error logged, which is the router/parser drift
- * the escaping tests exist to catch.
+ * the escaping tests exist to catch. So does a remove of an attribute the
+ * record does not have, which the collector logs as an error too.
  */
 function classify(operators, body, stream, attributes = {}) {
   const byId = indexOperatorsById(operators);
-  const router = byId.get("severity-router");
+  const record = { ...attributes };
+  let reader = null;
+  let id = "severity-router";
 
-  if (!router) {
+  if (!byId.has(id)) {
     throw new Error("no severity-router operator");
   }
 
-  const route = (router.routes || []).find((candidate) => {
-    return routeMatches(candidate.expr, body, stream, attributes);
-  });
-  const reader = route ? route.output : router.default;
-  const operator = byId.get(reader);
+  for (let step = 0; step <= operators.length; step++) {
+    const operator = byId.get(id);
 
-  if (!operator) {
-    throw new Error(
-      `the router sends records to ${reader}, which is no operator`,
-    );
-  }
-
-  if (operator.type === "noop") {
-    return { reader, text: null, number: 0, severity: "Unspecified" };
-  }
-
-  if (operator.type === "severity_parser") {
-    const number = resolveSeverityNumber(attributes.severity_text, operator);
-
-    return {
-      reader,
-      text: String(attributes.severity_text),
-      number,
-      severity: oneUptimeLogSeverity(number),
-    };
-  }
-
-  let text;
-
-  if (operator.type === "regex_parser") {
-    const match = compileRe2AsJs(operator.regex).exec(body);
-
-    if (!match) {
-      throw new Error(
-        `${reader} cannot parse a body its route admitted: ${JSON.stringify(body)}`,
-      );
+    if (!operator) {
+      throw new Error(`the chain sends records to ${id}, which is no operator`);
     }
 
-    text = match.groups.severity_text;
-  } else if (operator.type === "add") {
-    if (operator.value === STREAM_GUESS_EXPR) {
-      text = stream === "stderr" ? "ERROR" : "INFO";
-    } else if (String(operator.value).startsWith("EXPR(")) {
-      throw new Error(
-        `${reader} adds an expression, not a level: ${operator.value}`,
-      );
+    if (operator.type === "noop") {
+      return { reader: id, text: null, number: 0, severity: "Unspecified" };
+    }
+
+    if (operator.type === "severity_parser") {
+      const number = resolveSeverityNumber(record.severity_text, operator);
+
+      return {
+        reader: reader || id,
+        text: String(record.severity_text),
+        number,
+        severity: oneUptimeLogSeverity(number),
+      };
+    }
+
+    if (operator.type === "router") {
+      const route = (operator.routes || []).find((candidate) => {
+        return routeMatches(candidate.expr, body, stream, record);
+      });
+
+      id = route ? route.output : operator.default;
+
+      if (!id) {
+        throw new Error(
+          `${operator.id} drops a record none of its routes take`,
+        );
+      }
+
+      continue;
+    }
+
+    if (operator.type === "regex_parser") {
+      const match = compileRe2AsJs(operator.regex).exec(body);
+
+      if (!match) {
+        throw new Error(
+          `${operator.id} cannot parse a body its route admitted: ${JSON.stringify(body)}`,
+        );
+      }
+
+      for (const [name, value] of Object.entries(match.groups || {})) {
+        record[name] = value === undefined ? "" : value;
+      }
+
+      reader = operator.id;
+    } else if (operator.type === "add") {
+      if (operator.value === STREAM_GUESS_EXPR) {
+        record[attributeOf(operator)] = stream === "stderr" ? "ERROR" : "INFO";
+      } else if (String(operator.value).startsWith("EXPR(")) {
+        throw new Error(
+          `${operator.id} adds an expression, not a level: ${operator.value}`,
+        );
+      } else {
+        record[attributeOf(operator)] = String(operator.value);
+      }
+
+      reader = operator.id;
+    } else if (operator.type === "remove") {
+      const name = attributeOf(operator);
+
+      if (!Object.prototype.hasOwnProperty.call(record, name)) {
+        throw new Error(
+          `${operator.id} removes ${operator.field}, which the record does not have`,
+        );
+      }
+
+      delete record[name];
     } else {
-      text = String(operator.value);
+      throw new Error(
+        `${operator.id} is a ${operator.type}, which reads no level`,
+      );
     }
-  } else {
-    throw new Error(`${reader} is a ${operator.type}, which reads no level`);
+
+    id = nextOperatorId(operators, operator);
   }
 
-  const severityParser = byId.get(operator.output);
+  throw new Error("the chain hands records round in a loop");
+}
 
-  if (!severityParser || severityParser.type !== "severity_parser") {
-    throw new Error(`${reader} does not hand its text to the severity parser`);
-  }
+/**
+ * The chain's readers, in the order a line is offered to them: the
+ * regex_parser and add operators reached from the severity router, through
+ * its routes in order and then its default, and on through the check after
+ * each whole-line reader. The severity parser, and what comes after it, read
+ * no level.
+ */
+function chainReaders(operators) {
+  const byId = indexOperatorsById(operators);
+  const readers = [];
+  const seen = new Set();
+  const visit = (id) => {
+    if (!id || seen.has(id)) {
+      return;
+    }
 
-  const number = resolveSeverityNumber(text, severityParser);
+    seen.add(id);
 
-  return { reader, text, number, severity: oneUptimeLogSeverity(number) };
+    const operator = byId.get(id);
+
+    if (!operator) {
+      throw new Error(`the chain sends records to ${id}, which is no operator`);
+    }
+
+    if (operator.type === "router") {
+      for (const route of operator.routes || []) {
+        visit(route.output);
+      }
+
+      visit(operator.default);
+    } else if (operator.type === "regex_parser" || operator.type === "add") {
+      readers.push(operator);
+      visit(nextOperatorId(operators, operator));
+    }
+  };
+
+  visit("severity-router");
+
+  return readers;
 }
 
 /**
@@ -636,16 +775,19 @@ function outputTargets(operator) {
 
 module.exports = {
   OTEL_COLLECTOR_VERSION,
+  READ_CHECK_EXPR,
   SEVERITY_NUMBER,
   STDOUT_ROUTE_EXPR,
   STREAM_GUESS_EXPR,
   USER_LEVEL_ROUTE_EXPR,
   buildBuiltinDefaultPreset,
+  chainReaders,
   classify,
   compileRe2AsJs,
   extractMatchesPattern,
   indexOperatorsById,
   isBodyRoute,
+  matchesEveryLine,
   oneUptimeLogSeverity,
   outputTargets,
   resolveSeverityNumber,

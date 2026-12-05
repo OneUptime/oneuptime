@@ -186,4 +186,91 @@ describe("SessionReplayErasureTombstone", () => {
       await expect(promise).rejects.toThrow(/connection reset/);
     });
   });
+
+  /*
+   * The ingest worker reads the SISMEMBER with a job's other reads, in one
+   * pipeline (#12294), and hands its reply over. The reply is read by the
+   * same fail-closed rules as the lookup made here.
+   */
+  describe("isSessionErased, with the lookup already answered", () => {
+    test("a 1 is erased, and nothing else is sent", async () => {
+      const client: FakeClient = connectedClient();
+
+      await expect(
+        isSessionErased({
+          projectId: "p1",
+          sessionId: "s1",
+          answered: [null, 1],
+        }),
+      ).resolves.toBe(true);
+      expect(client.sismember).not.toHaveBeenCalled();
+    });
+
+    test("a 0 is not erased", async () => {
+      connectedClient();
+
+      await expect(
+        isSessionErased({
+          projectId: "p1",
+          sessionId: "s1",
+          answered: [null, 0],
+        }),
+      ).resolves.toBe(false);
+    });
+
+    test("a lookup that failed is ErasureTombstoneUnavailableError, never a boolean", async () => {
+      const client: FakeClient = connectedClient();
+
+      const promise: Promise<boolean> = isSessionErased({
+        projectId: "p1",
+        sessionId: "s1",
+        answered: [new Error("LOADING Valkey is loading"), null],
+      });
+
+      await expect(promise).rejects.toBeInstanceOf(
+        ErasureTombstoneUnavailableError,
+      );
+      await expect(promise).rejects.toThrow(/LOADING/);
+      expect(client.sismember).not.toHaveBeenCalled();
+    });
+
+    test("is used even once Redis has gone away since it was read", async () => {
+      disconnected();
+
+      await expect(
+        isSessionErased({
+          projectId: "p1",
+          sessionId: "s1",
+          answered: [null, 1],
+        }),
+      ).resolves.toBe(true);
+    });
+
+    test("an empty session id is still not erased, whatever was answered", async () => {
+      connectedClient();
+
+      await expect(
+        isSessionErased({
+          projectId: "p1",
+          sessionId: "",
+          answered: [null, 1],
+        }),
+      ).resolves.toBe(false);
+    });
+
+    test("no answer is the lookup made here, as before", async () => {
+      const client: FakeClient = connectedClient({
+        sismember: jest.fn().mockResolvedValue(1),
+      });
+
+      await expect(
+        isSessionErased({
+          projectId: "p1",
+          sessionId: "s1",
+          answered: undefined,
+        }),
+      ).resolves.toBe(true);
+      expect(client.sismember).toHaveBeenCalledWith("replay:erased:p1", "s1");
+    });
+  });
 });

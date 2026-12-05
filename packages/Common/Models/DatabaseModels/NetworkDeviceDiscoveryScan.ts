@@ -1362,6 +1362,7 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     title: "Scanned Host Count",
@@ -1389,6 +1390,7 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     title: "Responded Host Count",
@@ -1556,6 +1558,7 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Next Scan At",
@@ -1674,8 +1677,7 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "runRequestedByUserId" })
@@ -1744,8 +1746,7 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

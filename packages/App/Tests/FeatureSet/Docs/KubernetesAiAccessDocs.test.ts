@@ -52,7 +52,7 @@ import {
   PROTECTED_KUBERNETES_NAMESPACES,
 } from "Common/Types/Kubernetes/KubernetesClusterAiAccess";
 import { KUBERNETES_AI_ACCESS_ADMIN_PERMISSIONS } from "Common/Types/Kubernetes/KubernetesClusterAiAccessPermissions";
-import { PermissionHelper } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { describe, expect, it } from "@jest/globals";
 import path from "path";
 
@@ -78,8 +78,9 @@ function getKubernetesInstallationMarkdown(data: {
  * The Kubernetes AI agent docs against the chart and the product.
  *
  * The kubernetes-agent chart runs the Kubernetes AI agent (image
- * oneuptime/kubernetes-ai-agent, pod label component=ai-agent) by default,
- * read-only; one chart flag grants it write access, and the cluster's AI
+ * oneuptime/kubernetes-ai-agent, pod label component=ai-agent) when
+ * aiAgent.enabled is set, as every documented install command sets it, and
+ * read-only (#12576); one chart flag grants it write access, and the cluster's AI
  * agent page (AI → Agent) picks how fixes run. Three pages tell an operator
  * how — the AI SRE page, the Kubernetes agent page and the chart README —
  * and the upgrade notes, NOTES.txt and values.yaml repeat the essentials.
@@ -558,13 +559,16 @@ describe("Kubernetes AI agent RBAC copy", () => {
 describe("the AI SRE page's cluster-access section", () => {
   const section: string = getClusterAccessSection();
 
-  it("says the Kubernetes AI agent is on by default and read-only, and names its pod and image", () => {
+  it("says the Kubernetes AI agent is off unless aiAgent.enabled is set, and read-only, and names its pod and image", () => {
     const agent: string = getSection(
       section,
-      "### The Kubernetes AI agent — on by default, read-only",
+      "### The Kubernetes AI agent — off by default, read-only",
     );
 
-    expect(agent).toContain("runs the Kubernetes AI agent by default");
+    expect(agent).toContain(
+      "runs the Kubernetes AI agent when `aiAgent.enabled` is true",
+    );
+    expect(agent).not.toContain("runs the Kubernetes AI agent by default");
     expect(agent).toContain("**read-only** ServiceAccount");
     expect(agent).toContain(`\`component=${KUBERNETES_AI_AGENT_COMPONENT}\``);
     expect(agent).toContain(`\`${KUBERNETES_AI_AGENT_IMAGE_REPOSITORY}\``);

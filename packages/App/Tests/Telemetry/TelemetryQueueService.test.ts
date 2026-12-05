@@ -12,7 +12,9 @@ import TelemetryQueueService, {
   TelemetryIngestJobData,
   IncomingRequestIngestJobData,
 } from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
-import { OtelPayloadFormat } from "../../FeatureSet/Telemetry/Utils/OtelPayloadDecoder";
+import OtelPayloadDecoder, {
+  OtelPayloadFormat,
+} from "../../FeatureSet/Telemetry/Utils/OtelPayloadDecoder";
 import { createHash } from "crypto";
 
 /*
@@ -271,7 +273,7 @@ describe("TelemetryQueueService.addTelemetryIngestJob", () => {
     );
   });
 
-  test("syslog parsed body keeps the requestBody path and never touches the body store", async () => {
+  test("a syslog batch is staged out of its job (#12279): stored as the JSON its job's data held, the job carrying its key", async () => {
     const syslogBody: JSONObject = {
       message: "<134>1 2026-06-11T00:00:00Z host app - - - hello",
       severity: 6,
@@ -290,15 +292,29 @@ describe("TelemetryQueueService.addTelemetryIngestJob", () => {
       TelemetryType.Syslog,
     );
 
-    expect(getStoreBodyMock()).not.toHaveBeenCalled();
+    expect(getStoreBodyMock()).toHaveBeenCalledTimes(1);
     expect(getAddJobMock()).toHaveBeenCalledTimes(1);
 
     const jobData: TelemetryIngestJobData = getEnqueuedJobData();
+    const storedKey: string = await getStoredBodyKey();
+    const stored: Buffer = getStoreBodyMock().mock.calls[0]![0] as Buffer;
 
-    expect(jobData.type).toBe(TelemetryType.Syslog);
-    expect(jobData.requestBody).toBe(syslogBody);
-    expect(jobData.bodyKey).toBeUndefined();
-    expect(jobData.bodyFormat).toBeUndefined();
+    expect(jobData.type).toBe(TelemetryType.SyslogStaged);
+    expect(jobData.bodyKey).toBe(storedKey);
+    expect(jobData.bodyFormat).toBe(OtelPayloadFormat.Json);
+    expect(jobData.bodyEncoding).toBe("zstd");
+    expect(jobData.stagedBodyBytes).toBe(
+      Buffer.byteLength(JSON.stringify(syslogBody)),
+    );
+    expect(Object.prototype.hasOwnProperty.call(jobData, "requestBody")).toBe(
+      false,
+    );
+    // Not an OTLP body: no product type to decode it as.
+    expect(jobData.productType).toBeUndefined();
+    expect(
+      (await OtelPayloadDecoder.decompress(stored, "zstd")).toString("utf-8"),
+    ).toBe(JSON.stringify(syslogBody));
+    // Named for the type it was handed in as: the sampler counts it so.
     expect(getEnqueuedJobId()).toContain(`syslog-${projectId.toString()}-`);
   });
 

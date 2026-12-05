@@ -57,6 +57,7 @@ jest.mock("Common/Server/Services/IncidentSlaService", () => {
   return {
     __esModule: true,
     default: {
+      findIdsDueForNoteReminder: jest.fn(),
       getIncidentsNeedingInternalNoteReminder: jest.fn(),
       getIncidentsNeedingPublicNoteReminder: jest.fn(),
       updateOneById: jest.fn(),
@@ -135,6 +136,10 @@ async function runTick(title: string): Promise<Array<string>> {
   (
     IncidentSlaService.getIncidentsNeedingPublicNoteReminder as jest.Mock
   ).mockResolvedValue([sla]);
+  // The SLA is due for both: the job reads a page of its id for each kind.
+  (IncidentSlaService.findIdsDueForNoteReminder as jest.Mock).mockResolvedValue(
+    [sla.id],
+  );
   (IncidentSlaService.updateOneById as jest.Mock).mockResolvedValue(1);
   (IncidentService.findOneById as jest.Mock).mockResolvedValue(
     incidentTitled(title),
@@ -227,6 +232,9 @@ describe("IncidentSla:SendNoteReminders - a private incident", () => {
     (
       IncidentSlaService.getIncidentsNeedingPublicNoteReminder as jest.Mock
     ).mockResolvedValue([sla]);
+    (
+      IncidentSlaService.findIdsDueForNoteReminder as jest.Mock
+    ).mockResolvedValue([sla.id]);
     (IncidentSlaService.updateOneById as jest.Mock).mockResolvedValue(1);
     (IncidentService.findOneById as jest.Mock).mockResolvedValue(
       incident(isPrivate),

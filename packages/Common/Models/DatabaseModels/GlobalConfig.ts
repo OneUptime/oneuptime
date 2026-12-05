@@ -2376,6 +2376,139 @@ export default class GlobalConfig extends GlobalConfigModel {
   })
   public defaultTelemetryRetentionInDays?: number = undefined;
 
+  /*
+   * How long a self-hosted server keeps its notification logs and its run
+   * logs (issue #12202, Admin Dashboard > Settings > Data Retention; Types/
+   * Retention/LogRetention): one of each kind's choices, or empty to keep
+   * every log of the kind. A server starts at 30 and 90 days, an upgraded one
+   * too (the columns' defaults). The daily purge by age deletes the older ones
+   * where billing is off (OlderRowsPurge, ServerLogRetention). Written only by
+   * master admins, checked by GlobalConfigService.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Notification Log Retention (Days)",
+    description:
+      "How long this self-hosted server keeps every email, SMS, call, push notification, WhatsApp, Telegram, webhook and workspace message log: 7, 14, 30, 60, 90, 180 or 365 days. Empty keeps every one. Default is 30 days.",
+    example: 30,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+    default: 30,
+  })
+  public notificationLogRetentionInDays?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Run Log Retention (Days)",
+    description:
+      "How long this self-hosted server keeps workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs: 90, 180, 365, 730 or 1095 days. Empty keeps every one. Default is 90 days.",
+    example: 90,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+    default: 90,
+  })
+  public runLogRetentionInDays?: number = undefined;
+
+  /*
+   * How long a self-hosted server keeps OneUptime AI's history (issue
+   * #12205, Admin Dashboard > Settings > Data Retention; Types/Retention/
+   * LogRetention): its Code tasks, investigations and chats, with every step
+   * AI took. One of the choices, or empty to keep all of it. A server starts
+   * at 90 days, an upgraded one too (the column's default). The daily purge
+   * by age deletes the older history where billing is off (OlderRowsPurge,
+   * ServerLogRetention). Written only by master admins, checked by
+   * GlobalConfigService.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "AI History Retention (Days)",
+    description:
+      "How long this self-hosted server keeps OneUptime AI's Code tasks, investigations and chats, with every step AI took: 30, 90, 180, 365, 730 or 1095 days. A task or a chat that is still going, and a task whose pull request is open, stays. Empty keeps every one. Default is 90 days.",
+    example: 90,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+    default: 90,
+  })
+  public aiHistoryRetentionInDays?: number = undefined;
+
+  /*
+   * How long a self-hosted server's incidents, alerts and monitor status
+   * changes keep their check in full (issue #12203, Admin Dashboard >
+   * Settings > Data Retention; Types/Retention/StoredCheckRetention): one of
+   * the choices, or empty to keep every check in full. A server starts at 90
+   * days, an upgraded one too (the column's default). After it, a check keeps
+   * only its summary (AgedStoredChecks), where billing is off. Written only by
+   * master admins, checked by GlobalConfigService.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Full Check Retention (Days)",
+    description:
+      "How long this self-hosted server's incidents, alerts and monitor status changes keep the check behind them in full: 30, 90, 180, 365 or 730 days. Then each keeps the check's summary only. Empty keeps every check in full. Default is 90 days.",
+    example: 90,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+    default: 90,
+  })
+  public fullCheckRetentionInDays?: number = undefined;
+
+  /*
+   * How long every monitor's status changes and feed are kept (issue
+   * #12211, Admin Dashboard > Settings > Data Retention; Types/Retention/
+   * MonitorStatusHistoryRetention): one of the choices, or empty to keep
+   * all of them, where every server starts and stays until its master admin
+   * picks one. Uptime, status pages and SLOs are worked out from these rows,
+   * so the shortest choice is longer than any SLO looks back. The daily
+   * purge by age (OlderRowsPurge) applies it on every installation,
+   * OneUptime Cloud included. Written only by master admins, checked by
+   * GlobalConfigService.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Monitor Status History Retention (Days)",
+    description:
+      "How long every monitor's status changes and feed are kept: 400, 730, 1095 or 1825 days. A monitor's current status and its changes of the last 90 days always stay. Empty (the default) keeps every one.",
+    example: 730,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public monitorStatusHistoryRetentionInDays?: number = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],

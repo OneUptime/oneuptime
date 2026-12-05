@@ -28,7 +28,33 @@ import { CloudEndpointSuggestion } from "../../Types/Cloud/CloudEndpointMatch";
 import { JSONObject } from "../../Types/JSON";
 import CloudEndpointSuggestions from "../Utils/CloudConnection/CloudEndpointSuggestions";
 import MonitorLatestArrivals from "../Utils/Monitor/MonitorLatestArrivals";
+import MonitorListTelemetryQuery from "../Utils/Monitor/MonitorListTelemetryQuery";
 import MonitorRecommendationCoverageQuery from "../Utils/Monitor/MonitorRecommendationCoverageQuery";
+import KubernetesWarningEventsMonitorsQuery, {
+  KubernetesWarningEventsMonitor,
+} from "../Utils/Monitor/KubernetesWarningEventsMonitorsQuery";
+import {
+  KUBERNETES_WARNING_EVENTS_MONITORS_PATH,
+  KubernetesWarningEventsMonitorJSON,
+  KubernetesWarningEventsMonitorsAnswerJSON,
+  KubernetesWarningEventsMonitorsRequest,
+  readKubernetesWarningEventsMonitorsRequest,
+} from "../../Types/Monitor/KubernetesWarningEventsMonitors";
+import HostServiceMonitorsQuery from "../Utils/Monitor/HostServiceMonitorsQuery";
+import {
+  HOST_SERVICE_MONITORS_PATH,
+  HostServiceMonitorMatchJSON,
+  HostServiceMonitorSubject,
+  HostServiceMonitorsAnswerJSON,
+  readHostServiceMonitorsRequest,
+} from "../../Types/Monitor/HostServiceMonitors";
+import { HostServiceMonitorMatch } from "../../Utils/Monitor/HostServiceMonitorMatch";
+import MonitorProbe from "../../Models/DatabaseModels/MonitorProbe";
+import {
+  MONITOR_LIST_TELEMETRY_PATH,
+  MonitorRowTelemetry,
+} from "../../Types/Monitor/MonitorListTelemetry";
+import MonitorListTelemetryUtil from "../../Utils/Monitor/MonitorListTelemetryUtil";
 import {
   MONITOR_RECOMMENDATION_COVERAGE_PATH,
   MonitorRecommendationCoverageAnswerJSON,
@@ -43,6 +69,15 @@ import ImportQueryConversion, {
   ImportQueryConversionResult,
   readImportQueryConversionRequest,
 } from "../Utils/AI/ObservabilityImport/ImportQueryConversion";
+import Alert from "../../Models/DatabaseModels/Alert";
+import Incident from "../../Models/DatabaseModels/Incident";
+import MonitorSeriesOpenRecordsQuery from "../Utils/Monitor/MonitorSeriesOpenRecordsQuery";
+import {
+  MONITOR_SERIES_OPEN_RECORDS_PATH,
+  MonitorSeriesOpenRecordsAnswerJSON,
+  MonitorSeriesOpenRecordsRequest,
+  readMonitorSeriesOpenRecordsRequest,
+} from "../../Types/Monitor/MonitorSeriesOpenRecords";
 
 /*
  * Where Import Alerts asks OneUptime AI to convert one query of an alert
@@ -167,6 +202,272 @@ export default class MonitorAPI extends BaseAPI<Monitor, MonitorServiceType> {
             req,
             res,
             answer as unknown as JSONObject,
+          );
+        } catch (e) {
+          next(e);
+        }
+      },
+    );
+
+    /*
+     * POST /monitor/kubernetes-warning-events-monitors
+     *
+     * The Logs monitors that raise alerts on a cluster's Warning events, by
+     * name (#12433): the cluster's k8s.cluster.name in, each monitor's id
+     * and name out (KubernetesWarningEventsMonitorsQuery). A cluster's
+     * Events page read every Logs monitor of the project, with all of its
+     * steps, to find them.
+     *
+     * For a member of the project who may read its monitors; only the
+     * monitors they may read are weighed, as their list was.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}${KUBERNETES_WARNING_EVENTS_MONITORS_PATH}`,
+      UserMiddleware.getUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+
+          CommonAPI.assertCanReadTable({
+            modelType: Monitor,
+            props,
+            errorMessage:
+              "You do not have permission to read this project's monitors.",
+          });
+
+          const request: KubernetesWarningEventsMonitorsRequest =
+            readKubernetesWarningEventsMonitorsRequest(req.body);
+
+          const monitors: Array<KubernetesWarningEventsMonitor> =
+            await KubernetesWarningEventsMonitorsQuery.findMonitors({
+              projectId,
+              props,
+              clusterIdentifier: request.clusterIdentifier,
+            });
+
+          const answer: KubernetesWarningEventsMonitorsAnswerJSON = {
+            monitors: monitors.map(
+              (
+                monitor: KubernetesWarningEventsMonitor,
+              ): KubernetesWarningEventsMonitorJSON => {
+                return { _id: monitor.id.toString(), name: monitor.name };
+              },
+            ),
+          };
+
+          // A monitor made, changed or deleted a moment later changes the answer.
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            answer as unknown as JSONObject,
+          );
+        } catch (e) {
+          next(e);
+        }
+      },
+    );
+
+    /*
+     * POST /monitor/host-service-monitors
+     *
+     * The monitors that watch a service on a host, by name (#12433): the
+     * service and its host in, each monitor that watches it out - what its
+     * page links and shows the status of, without its steps - with whether
+     * it names the service and what the page cannot check
+     * (HostServiceMonitorsQuery). A Windows service's or a systemd unit's
+     * page read every Host and Metrics monitor of the project, with all of
+     * its steps, to find them.
+     *
+     * For a member of the project who may read its monitors; only the
+     * monitors they may read are weighed, as their list was.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}${HOST_SERVICE_MONITORS_PATH}`,
+      UserMiddleware.getUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+
+          CommonAPI.assertCanReadTable({
+            modelType: Monitor,
+            props,
+            errorMessage:
+              "You do not have permission to read this project's monitors.",
+          });
+
+          const subject: HostServiceMonitorSubject =
+            readHostServiceMonitorsRequest(req.body);
+
+          const matches: Array<HostServiceMonitorMatch> =
+            await HostServiceMonitorsQuery.findMonitors({
+              projectId,
+              props,
+              subject,
+            });
+
+          const answer: HostServiceMonitorsAnswerJSON = {
+            matches: matches.map(
+              (match: HostServiceMonitorMatch): HostServiceMonitorMatchJSON => {
+                const monitor: JSONObject = BaseModel.toJSON(
+                  match.monitor,
+                  Monitor,
+                );
+
+                // The steps were read to match; the page needs none of them.
+                delete monitor["monitorSteps"];
+
+                return {
+                  monitor: monitor,
+                  isForThisService: match.isForThisService,
+                  ...(match.doubt
+                    ? {
+                        doubt: {
+                          uncertainLabels: match.doubt.uncertainLabels,
+                        },
+                      }
+                    : {}),
+                };
+              },
+            ),
+          };
+
+          // A monitor made, changed or deleted a moment later changes the answer.
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            answer as unknown as JSONObject,
+          );
+        } catch (e) {
+          next(e);
+        }
+      },
+    );
+
+    /*
+     * POST /monitor/series-open-records
+     *
+     * The open incidents or alerts of the series a grouped monitor's Series
+     * card lists (#12680): the monitor, the kind and the series'
+     * fingerprints in, each open record out with the listed series it is
+     * open for (MonitorSeriesOpenRecordsQuery) - its own, or those of them
+     * a record standing for many holds (MonitorSeriesRollup). The card read
+     * the records by their own series alone, so a series that such a record
+     * stood for showed none.
+     *
+     * For a member of the project who may read that kind, or a server
+     * admin, as the card's list read was. The records are read with the
+     * caller's own props: only those they may read are answered.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}${MONITOR_SERIES_OPEN_RECORDS_PATH}`,
+      UserMiddleware.getUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+          const projectId: ObjectID =
+            props.isMasterAdmin && props.tenantId
+              ? props.tenantId
+              : CommonAPI.assertAuthenticatedProjectMember(props);
+
+          const request: MonitorSeriesOpenRecordsRequest =
+            readMonitorSeriesOpenRecordsRequest(req.body);
+
+          CommonAPI.assertCanReadTable({
+            modelType: request.kind === "Incident" ? Incident : Alert,
+            props,
+            errorMessage:
+              request.kind === "Incident"
+                ? "You do not have permission to read this project's incidents."
+                : "You do not have permission to read this project's alerts.",
+          });
+
+          const answer: MonitorSeriesOpenRecordsAnswerJSON = {
+            records: await MonitorSeriesOpenRecordsQuery.findOpenRecords({
+              projectId,
+              props,
+              request,
+            }),
+          };
+
+          // A record opened or resolved a moment later changes the answer.
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            answer as unknown as JSONObject,
+          );
+        } catch (e) {
+          next(e);
+        }
+      },
+    );
+
+    /*
+     * POST /monitor/list-telemetry
+     *
+     * The monitor list's "Last checked" and "Response time" for a page of
+     * its probe-based monitors (#12427): their ids in, each one's two values
+     * out (MonitorListTelemetryQuery). The list read every probe row of the
+     * page whole, with each step's response headers and body, to use two
+     * fields of each step.
+     *
+     * For a member of the project who may read its monitor probes, or a
+     * server admin, as the list's read was. The rows are read with the
+     * caller's own props, so a monitor whose probes the caller cannot see
+     * gets nothing back.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}${MONITOR_LIST_TELEMETRY_PATH}`,
+      UserMiddleware.getUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+          const projectId: ObjectID =
+            props.isMasterAdmin && props.tenantId
+              ? props.tenantId
+              : CommonAPI.assertAuthenticatedProjectMember(props);
+
+          CommonAPI.assertCanReadTable({
+            modelType: MonitorProbe,
+            props,
+            errorMessage:
+              "You do not have permission to read this project's monitor probes.",
+          });
+
+          const monitorIds: Array<ObjectID> =
+            MonitorListTelemetryUtil.readRequest(req.body);
+
+          const telemetry: Map<string, MonitorRowTelemetry> =
+            await MonitorListTelemetryQuery.getTelemetry({
+              projectId,
+              monitorIds,
+              props,
+            });
+
+          // The next check changes the answer.
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            MonitorListTelemetryUtil.toJSON(telemetry) as unknown as JSONObject,
           );
         } catch (e) {
           next(e);

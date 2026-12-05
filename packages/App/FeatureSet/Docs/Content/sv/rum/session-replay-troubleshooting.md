@@ -192,7 +192,7 @@ Varje rad bär en stabil `code`. Slå upp din här.
 | code | vad det betyder |
 | --- | --- |
 | `artifact-requested` | Det senaste inspelarpaketet injiceras. `url` är den exakta. |
-| `artifact-load-failed` | Det laddades inte. I ordning efter sannolikhet: en `script-src` i CSP:n som inte tillåter ditt OneUptime-ursprung, en SRI-avvikelse (en proxy som skriver om paketet) eller en 404 eftersom den här driftsättningen inte byggde inspelaren. |
+| `artifact-load-failed` | Det laddades inte. I ordning efter sannolikhet: en `script-src` i CSP:n som inte tillåter ditt OneUptime-ursprung, en SRI-avvikelse (en proxy som skriver om paketet) eller en 404 eftersom den här driftsättningen inte byggde inspelaren. Direkt efter en uppgradering av OneUptime kan det också vara den förra versionen, angiven av en policy som webbläsaren sparat: laddaren hämtar då policyn en gång till och laddar versionen den anger, så en andra `artifact-requested` följer. |
 | `artifact-url-invalid` | Policyn nämnde inte exakt `latest` med gemener, så ingen URL byggdes. Ett manipulerat eller proxyändrat konfigurationssvar. |
 | `artifact-api-missing` | Paketet laddades men publicerade inte `window.OneUptimeReplay` — ett annat skript på sidan skrev över det. |
 | `bootstrap` | Inspelarens artefakt startar. |
@@ -272,7 +272,7 @@ Vad intagningsslutpunkten svarar på en chunks `POST`, som du skulle se det på 
 | `401` | Intagningsnyckeln är fel, återkallad, har gått ut eller kommer från ett annat projekt. |
 | `403` | Sidans ursprung finns inte på intagningsnyckelns eller applikationens lista över tillåtna ursprung. Slutgiltigt — inspelaren försöker inte igen. En 403 vars body är en HTML-sida, eller tom, kom inte från OneUptime: en brandvägg för webbapplikationer avvisade förfrågan — se [En brandvägg framför OneUptime avvisar chunkarna](#en-brandvägg-framför-oneuptime-avvisar-chunkarna). |
 | `413` | Bodyn var över gränsen per förfrågan. Inspelaren delar chunkar långt under den, så det är en proxy som har packat upp en komprimerad body igen. Den chunken kastas; sessionen fortsätter. |
-| `422` | `snapshot-too-large`: en ram angav en nyttolast över gränsen — en odelbar ögonblicksbild av en hel sida som inte får plats. Per chunk, inte slutgiltigt: sessionen överlever med ett återgivningsmeddelande om att den ögonblicksbilden saknas, och uppspelningen fortsätter vid nästa. Gör DOM:et lättare, eller räkna med en lucka vid den sidladdningen. |
+| `422` | `snapshot-too-large`: en ram angav en nyttolast över gränsen — en odelbar ögonblicksbild av en hel sida som inte får plats. Per chunk, inte slutgiltigt: sessionen överlever med ett återgivningsmeddelande om att den ögonblicksbilden saknas, och uppspelningen fortsätter vid nästa. Gör DOM:et lättare, eller räkna med en lucka vid den sidladdningen. `chunk-offset-out-of-bounds`, också per chunk: chunken säger att den börjar eller slutar mer än 3 dagar och 4 timmar efter att dess session började, längre än någon session pågår — oftast en enhetsklocka som hoppade medan sidan var öppen. Hade samma begäran med sig andra chunkar besvaras den i stället med `202`: de lagras, och den här syns på sidan **Hälsa** som en kastad chunk med orsaken `chunk-offset-out-of-bounds`. |
 | `429` | Hastighetsbegränsad. `Retry-After` säger hur länge; uppladdningar pausar och återupptas av sig själva. |
 | `503` | Chunklagret gick inte att nå. Inspelaren försöker igen. |
 

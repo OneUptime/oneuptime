@@ -1,4 +1,7 @@
-import { MAX_DECOMPRESSED_OTLP_BODY_BYTES } from "./OtelPayloadDecoder";
+import {
+  MAX_DECOMPRESSED_OTLP_BODY_BYTES,
+  OtelPayloadFormat,
+} from "./OtelPayloadDecoder";
 import { TelemetryIngestJobData } from "../Services/Queue/TelemetryQueueService";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 
@@ -12,10 +15,13 @@ import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
  * buffers and decoded object trees simultaneously and OOM-kill the worker pod.
  *
  * This FIFO byte-weighted semaphore caps concurrent in-flight decoded bytes
- * across Logs, Traces, Metrics and Profiles jobs:
- * - Before decoding, each job reserves its estimated footprint (exact
+ * across Logs, Traces, Metrics and Profiles jobs, and the syslog, Fluent,
+ * security events and Kubernetes cost jobs whose bodies are staged as
+ * theirs are (#12279):
+ * - Before decoding, each job reserves its estimated footprint: the size
+ *   its body declared at enqueue (decodeSizeHint, #12284), else exact
  *   ingestBytes / budget estimate when available, or a conservative upper
- *   bound for unknown-size compressed bodies).
+ *   bound for unknown-size compressed bodies.
  * - Immediately after decode, the lease is adjusted down (or up) to the actual
  *   decoded byte size via `lease.adjust(actualBytes)`, waking waiting jobs as
  *   soon as small payloads release their unused headroom while keeping large
@@ -32,6 +38,16 @@ export const DEFAULT_UNCOMPRESSED_DECODE_ESTIMATE_BYTES: number =
 
 export const DEFAULT_COMPRESSED_DECODE_ESTIMATE_BYTES: number =
   MAX_DECOMPRESSED_OTLP_BODY_BYTES;
+
+/*
+ * What a protobuf body's decoded tree is held at, for each byte of the
+ * body (#12284). Once decoded, a lease is held to the tree's estimated size
+ * (estimateDecodedPayloadBytes): measured on OTLP traces, logs and metrics,
+ * that is 2.2 to 3.6 times the protobuf's bytes, and about the JSON's own
+ * size for a JSON body. A body reserves that before it is read, so a burst
+ * of jobs is admitted at the bytes it goes on to hold.
+ */
+export const PROTOBUF_DECODED_BYTES_PER_BODY_BYTE: number = 3;
 
 export function readTelemetryDecodeMaxInflightBytesFromEnv(): number {
   const raw: string | undefined =
@@ -260,9 +276,55 @@ export class TelemetryDecodeByteBudget {
 export function estimateInitialDecodeBytes(
   jobData: Pick<
     TelemetryIngestJobData,
-    "ingestBytes" | "ingestionBudgetCharge" | "bodyEncoding"
+    | "ingestBytes"
+    | "ingestionBudgetCharge"
+    | "bodyEncoding"
+    | "stagedBodyBytes"
+    | "decodeSizeHint"
+    | "bodyFormat"
   >,
 ): number {
+  /*
+   * A staged syslog, Fluent, security events or Kubernetes cost body
+   * (#12279): its size once inflated, known exactly when it was staged. It
+   * may pass the OTLP ceiling - JSON past it is stored as it is - so it is
+   * held to what it is.
+   */
+  if (
+    typeof jobData.stagedBodyBytes === "number" &&
+    Number.isFinite(jobData.stagedBodyBytes) &&
+    jobData.stagedBodyBytes > 0
+  ) {
+    return Math.floor(jobData.stagedBodyBytes);
+  }
+
+  /*
+   * The size the body declared at enqueue (#12284): its own length when it
+   * is not coded, gzip's ISIZE or a zstd frame's content size - in place of
+   * the 64 MiB ceiling every gzipped OTLP/HTTP export used to reserve. A
+   * coded body that declared less than it holds inflates no further than
+   * it said (getDeclaredDecodeLimit), and is read again under the ceiling.
+   * It comes before ingestBytes, which is the size a budget counts: for a
+   * compatible endpoint's job, the request it came from, not the OTLP JSON
+   * the worker decodes.
+   */
+  const declaredBytes: number | undefined = jobData.decodeSizeHint;
+  if (
+    typeof declaredBytes === "number" &&
+    Number.isFinite(declaredBytes) &&
+    declaredBytes >= 0
+  ) {
+    const decodedBytesPerBodyByte: number =
+      jobData.bodyFormat === OtelPayloadFormat.Protobuf
+        ? PROTOBUF_DECODED_BYTES_PER_BODY_BYTE
+        : 1;
+
+    return Math.min(
+      Math.floor(declaredBytes) * decodedBytesPerBodyByte,
+      MAX_DECOMPRESSED_OTLP_BODY_BYTES,
+    );
+  }
+
   if (
     typeof jobData.ingestBytes === "number" &&
     Number.isFinite(jobData.ingestBytes) &&
@@ -285,6 +347,38 @@ export function estimateInitialDecodeBytes(
   }
 
   return DEFAULT_UNCOMPRESSED_DECODE_ESTIMATE_BYTES;
+}
+
+/*
+ * How far a coded body may inflate on its first read: the size it declared
+ * (decodeSizeHint), which its lease was sized from (#12284). A body that
+ * would pass it is not what it said - a gzip body of several members
+ * declares only its last, a zstd body of several frames only its first,
+ * and a hostile one whatever it likes - and is stopped there, so its lease
+ * stays true, then read again under the ceiling (ProcessTelemetry).
+ * undefined when the body is not coded, declared nothing, or declared the
+ * ceiling or more: the ceiling applies, as it always did.
+ */
+export function getDeclaredDecodeLimit(
+  jobData: Pick<TelemetryIngestJobData, "decodeSizeHint" | "bodyEncoding">,
+): number | undefined {
+  if (jobData.bodyEncoding !== "gzip" && jobData.bodyEncoding !== "zstd") {
+    return undefined;
+  }
+
+  const declaredBytes: number | undefined = jobData.decodeSizeHint;
+  if (
+    typeof declaredBytes !== "number" ||
+    !Number.isFinite(declaredBytes) ||
+    declaredBytes < 0
+  ) {
+    return undefined;
+  }
+
+  // zlib takes no cap under 1 byte; an empty body inflates to nothing.
+  const limit: number = Math.max(1, Math.floor(declaredBytes));
+
+  return limit < MAX_DECOMPRESSED_OTLP_BODY_BYTES ? limit : undefined;
 }
 
 /*

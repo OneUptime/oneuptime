@@ -518,6 +518,17 @@ export default class SyntheticEgressProxy {
   }
 
   /*
+   * Forgets the browser's refusals recorded so far, for a check that runs
+   * its script at another screen size next in the same browser (#12309):
+   * each screen size's log names the requests of its own page that were
+   * refused, as many as one run's log ever held, as when each had an egress
+   * proxy of its own.
+   */
+  public resetBrowserRefusals(): void {
+    this.browserRefusals.length = 0;
+  }
+
+  /*
    * Where the record of the browser's requests this proxy did not send
    * stands now: what a navigation started after can be told apart by.
    */

@@ -660,7 +660,7 @@ export const PageSEOConfig: Record<string, PageSEOData> = {
   "/product/host": {
     title: "Host & Server Monitoring | Metrics & Processes | OneUptime",
     description:
-      "Auto-discover hosts from any OpenTelemetry collector. Live CPU, memory, disk, filesystem, network, and per-process telemetry — plus logs and traces correlated to the same host. Open source.",
+      "Monitor Linux, Windows and macOS servers with one command that installs the OpenTelemetry Collector. Live CPU, memory, disk, network, and per-process telemetry, with correlated logs. Open source.",
     canonicalPath: "/product/host",
     twitterCard: "summary_large_image",
     pageType: "product",
@@ -674,8 +674,10 @@ export const PageSEOConfig: Record<string, PageSEOData> = {
       applicationCategory: "DeveloperApplication",
       operatingSystem: "Web, Cloud",
       description:
-        "Auto-discover and monitor every host that emits OpenTelemetry telemetry. Real-time CPU, memory, disk, filesystem, and network metrics with per-process detail and correlated logs.",
+        "Monitor every Linux, Windows and macOS host with one command: it installs the OpenTelemetry Collector, and OneUptime keeps its config up to date. Real-time CPU, memory, disk, filesystem, and network metrics with per-process detail and correlated logs.",
       features: [
+        "One-command install on Linux, Windows and macOS",
+        "Collector configs managed from OneUptime",
         "OTel-native auto-discovery",
         "system.* metric visualization",
         "Per-process CPU and memory",
@@ -684,7 +686,7 @@ export const PageSEOConfig: Record<string, PageSEOData> = {
         "Linked Docker host view",
         "Linked Kubernetes node view",
         "Correlated host logs",
-        "Last-seen + connection status",
+        "Connection status and last report",
         "OS, architecture, host.id capture",
         "Open source",
       ],

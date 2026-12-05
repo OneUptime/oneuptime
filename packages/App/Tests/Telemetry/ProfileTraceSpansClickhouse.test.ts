@@ -4,6 +4,7 @@ import { JSONObject } from "Common/Types/JSON";
 import AnalyticsBaseModel from "Common/Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import Span from "Common/Models/AnalyticsModels/Span";
 import ProfileSample from "Common/Models/AnalyticsModels/ProfileSample";
+import ProfileStack from "Common/Models/AnalyticsModels/ProfileStack";
 import { ClickHouseClientConfigOptions } from "Common/Server/Infrastructure/ClickhouseConfig";
 import ClickhouseDatabase, {
   ClickhouseClient,
@@ -286,6 +287,8 @@ integration("A trace's Profile tab against ClickHouse", () => {
 
     await createTable(client, clickhouse, Span);
     await createTable(client, clickhouse, ProfileSample);
+    // The stored stacks the reads join (#12234): none, every sample carries its frames.
+    await createTable(client, clickhouse, ProfileStack);
 
     original = {
       database: ProfileSampleService.database,
