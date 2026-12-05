@@ -19,8 +19,9 @@ const { CONFIG_FILE } = require("./Preflight");
  * LOG_LEVEL is read as the server reads it (Common/Server/Types/
  * ConfigLogLevel): without the spaces around it, in any case, and WARNING
  * for WARN; empty is INFO. A value the server does not know logs at INFO,
- * and the server's own answer names it under Environment configuration, so
- * the doctor says nothing more of it.
+ * and the server's own answer names it under Environment configuration;
+ * the doctor names it with every other value it cannot read
+ * (SettingValues.js, #12879), so this says nothing more of it.
  *
  * CommonJS with no dependencies and no syntax newer than Node.js 12, as the
  * other install scripts.

@@ -22,6 +22,11 @@ const {
 } = require("./MemoryBudget");
 const { startFindings } = require("./ScaleTiers");
 const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
+// What OneUptime makes of each value in config.env (#12879).
+const {
+  readSettingRegistry,
+  settingValueFindings,
+} = require("./SettingValues");
 const {
   makePrivate,
   sharedFindingOf,
@@ -644,6 +649,9 @@ const cleanedHost = (host) => {
 
   return text.replace(/\s+/g, "");
 };
+
+// The settings hostFindings says each value of in its own words (#12879: never twice).
+const HOST_SETTING_NAMES = ["HOST", "HTTP_PROTOCOL", "PROVISION_SSL"];
 
 /*
  * Pure: config.env's settings in, what to say about HOST, HTTP_PROTOCOL and
@@ -1947,6 +1955,19 @@ const run = async (options) => {
         },
       ),
     );
+    // A value OneUptime cannot read, which leaves its default (SettingValues.js).
+    report(
+      settingValueFindings(settings, readSettingRegistry())
+        .filter((finding) => {
+          return (
+            finding.level === "warn" &&
+            HOST_SETTING_NAMES.indexOf(finding.name) === -1
+          );
+        })
+        .map((finding) => {
+          return { level: finding.level, message: finding.message };
+        }),
+    );
     report(await dnsFindings(settings, given.lookupHost));
   }
 
@@ -2015,6 +2036,7 @@ module.exports = {
   asciiNameOf,
   hostShapeFinding,
   exampleAddress,
+  HOST_SETTING_NAMES,
   hostFindings,
   isValidLetsEncryptEmail,
   sslFindings,

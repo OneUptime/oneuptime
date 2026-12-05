@@ -53,6 +53,7 @@
         "status-check": "bash ./Tests/Scripts/status-check.sh",
         "start": "node ./Scripts/Install/Preflight.js && node ./Scripts/Install/GenerateDatabasePassword.js && node ./Scripts/Install/ReplacePlaceholderSecrets.js && node ./Scripts/Install/FollowIngressPort.js && node ./Scripts/Install/PointCnameRecordsAtHost.js && node ./Scripts/Install/CheckIngressPorts.js && sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d $npm_config_services && node ./Scripts/Install/RunningVersion.js --record && sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check && node ./Scripts/Install/Doctor.js --after-start",
         "doctor": "node ./Scripts/Install/Doctor.js",
+        "config": "node ./Scripts/Install/Config.js",
         "ps": "sh ./Scripts/Install/WithConfig.sh docker compose ps",
         "save-logs": "sh ./Scripts/Install/WithConfig.sh docker compose logs --timestamps --tail=100000 $npm_config_services > logs.txt",
         "logs": "sh ./Scripts/Install/WithConfig.sh docker compose logs --tail=100 $npm_config_services",
