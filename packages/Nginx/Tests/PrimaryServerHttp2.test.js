@@ -52,6 +52,7 @@ const {
   readNginxConf,
   readTemplate,
   stripComments,
+  withoutOtlpGrpcPort,
 } = require("./NginxConfigParser");
 const { defaultConfInPrefix } = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
@@ -367,7 +368,7 @@ function renderModelled(setting, { certificate, key, overrides = {} }) {
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: `    ssl_certificate_key ${key};`,
   };
   // The script's own removals, for the settings left unset here.
-  const source = template
+  const source = withoutOtlpGrpcPort(template)
     .replace(/^[ \t]*server_names_hash_(bucket|max)_size[ \t].*\n/gm, "")
     .replace(
       /^[ \t]*# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/gm,
@@ -514,7 +515,7 @@ const NGINX_COMPLAINT = /\[(warn|error|crit|alert|emerg)\]/;
 // The template
 // ---------------------------------------------------------------------------
 
-test("both HTTPS servers' http2 directives read NGINX_HTTP2", () => {
+test("both HTTPS servers' http2 directives read NGINX_HTTP2, and the OTLP over gRPC port's", () => {
   assert.deepEqual(
     getDirectives(primaryServerBlockOf(template).body, "http2"),
     [PRIMARY_HTTP2_DIRECTIVE],
@@ -530,8 +531,19 @@ test("both HTTPS servers' http2 directives read NGINX_HTTP2", () => {
     PRIMARY_HTTP2_DIRECTIVE,
   ]);
 
+  // gRPC without TLS, on a port of its own (#12977): HTTP/2 off stops it too.
+  const otlpGrpcPort = getServerBlocks(template).find((block) => {
+    return /listen\s+\$\{NGINX_LISTEN_ADDRESS\}4317\s+default_server/.test(
+      block.body,
+    );
+  });
+  assert.ok(otlpGrpcPort, "expected the OTLP over gRPC port's server block");
+  assert.deepEqual(getDirectives(otlpGrpcPort.body, "http2"), [
+    PRIMARY_HTTP2_DIRECTIVE,
+  ]);
+
   // ...and the template reads the setting nowhere else.
-  assert.equal(stripComments(template).split(PLACEHOLDER).length - 1, 2);
+  assert.equal(stripComments(template).split(PLACEHOLDER).length - 1, 3);
 });
 
 test("plaintext server, listen directives, and http{} never turn HTTP/2 on", () => {

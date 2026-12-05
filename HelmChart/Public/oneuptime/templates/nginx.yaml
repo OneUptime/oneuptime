@@ -230,6 +230,11 @@ spec:
             # off, so values without the key keep it on, as it always was.
             - name: NGINX_HTTP2
               value: {{ ternary "off" "on" (eq (toString $.Values.nginx.http2) "false") | quote }}
+            # OTLP over gRPC without TLS on 4317 (#12977): the gateway's
+            # script keeps the server for it only for "true", while
+            # nginx.ports.otlpGrpc names a port.
+            - name: NGINX_OTLP_GRPC
+              value: {{ ternary "true" "false" (not (empty $.Values.nginx.ports.otlpGrpc)) | quote }}
             # Ingest access logging. `default "on"` is deliberately fail-safe:
             # an empty override -- or a YAML-boolean `off` written unquoted,
             # which Helm sees as empty -- keeps the ingest logs rather than
@@ -291,6 +296,12 @@ spec:
             - containerPort: 7850
               protocol: TCP
               name: statuspage-ssl
+            {{- if $.Values.nginx.ports.otlpGrpc }}
+            # OTLP over gRPC without TLS (nginx.ports.otlpGrpc, #12977).
+            - containerPort: 4317
+              protocol: TCP
+              name: otlp-grpc
+            {{- end }}
           {{- if $nginxEffResources }}
           resources:
             {{- toYaml $nginxEffResources | nindent 12 }}
@@ -387,6 +398,11 @@ spec:
     - port: {{ $.Values.nginx.ports.https }}
       targetPort: 7850
       name: statuspage-ssl
+    {{- if $.Values.nginx.ports.otlpGrpc }}
+    - port: {{ $.Values.nginx.ports.otlpGrpc }}
+      targetPort: 4317
+      name: otlp-grpc
+    {{- end }}
   selector:
       app: {{ printf "%s-%s" $.Release.Name "nginx"  }}
   type: {{ $gatewayService.type }}

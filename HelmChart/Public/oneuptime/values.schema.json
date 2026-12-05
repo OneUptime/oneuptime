@@ -546,6 +546,22 @@
                         "null"
                     ],
                     "minimum": 0
+                },
+                "otlpGrpc": {
+                    "type": "object",
+                    "description": "A second Ingress, for OTLP over gRPC alone, to the Service that serves it (the ingest tier's or the app's), on the names and with the tls of the Ingress for OneUptime.",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "annotations": {
+                            "type": [
+                                "object",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -948,6 +964,15 @@
                         "https": {
                             "type": "integer",
                             "description": "Port the gateway's Service serves HTTPS on: status pages on custom domains, and OneUptime itself with ssl.provision."
+                        },
+                        "otlpGrpc": {
+                            "type": [
+                                "integer",
+                                "null"
+                            ],
+                            "minimum": 0,
+                            "maximum": 65535,
+                            "description": "Port the gateway's Service takes OTLP over gRPC on, without TLS (the gateway listens on 4317 in its pod). null or 0 closes it."
                         }
                     },
                     "additionalProperties": false

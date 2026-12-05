@@ -466,11 +466,11 @@ nginx:
   listenAddress: ""
   listenOptions: ""
   # HTTP/2 for host on the gateway's HTTPS port, which the gateway serves itself
-  # only with ssl.provision: true. OTLP over gRPC to host needs it. false turns
-  # it off there, and changes nothing else: OTLP over gRPC to host stops, while
-  # OTLP over HTTP and browsers keep working over HTTP/1.1. Turn it off when
-  # nginx fixes a vulnerability in HTTP/2 and you cannot upgrade OneUptime yet;
-  # upgrading is the fix. See /docs/self-hosted/hardening.
+  # only with ssl.provision: true, and on ports.otlpGrpc. OTLP over gRPC needs
+  # it. false turns it off there, and changes nothing else: OTLP over gRPC
+  # stops, while OTLP over HTTP and browsers keep working over HTTP/1.1. Turn
+  # it off when nginx fixes a vulnerability in HTTP/2 and you cannot upgrade
+  # OneUptime yet; upgrading is the fix. See /docs/self-hosted/hardening.
   http2: true
   # Per-request access logging for the high-volume ingest locations (/otlp,
   # /telemetry, /session-replay, /kubernetes-cost, /pyroscope). "on" keeps every
@@ -511,6 +511,13 @@ nginx:
   ports:
     http: 80
     https: 443
+    # OTLP over gRPC without TLS (#12977): the gateway listens on 4317 in its
+    # pod, and its Service on this port, 4317 by default, the OpenTelemetry
+    # default. Exporters with TLS off send to host on it, and a proxy that
+    # ends TLS passes gRPC on to it without TLS. null closes it; OTLP over
+    # HTTP keeps working on ports.http. See "Send OTLP over gRPC" in
+    # docs/configuration.md.
+    otlpGrpc: 4317
   service:
     loadBalancerIP:
     loadBalancerClass:
@@ -658,6 +665,19 @@ ingress:
   # such as a CDN or WAF (Cloudflare, CloudFront): the chart adds them to the
   # trustedProxyHops it sets from className. trustedProxyHops, set, wins.
   extraProxyHops: 0
+  # OTLP over gRPC from OpenTelemetry exporters, through your ingress
+  # controller (#12977): a second Ingress, <release>-ingress-otlp-grpc, for
+  # the OTLP gRPC services alone, with ingress.enabled. It sends them to the
+  # Service that serves them, the ingest tier's or the app's, as
+  # gatewayApi.grpcRoute does, on the names and with the tls of the Ingress
+  # above. Exporters send to host on your controller's HTTPS port, over TLS.
+  # For className nginx it carries what ingress-nginx and F5's NGINX Ingress
+  # Controller need for gRPC; for other controllers, put what yours needs for
+  # gRPC to a backend without TLS in annotations, which win. It does not take
+  # ingress.annotations.
+  otlpGrpc:
+    enabled: false
+    annotations: {}
 
 # Gateway API routes (gateway.networking.k8s.io/v1) to OneUptime's gateway,
 # for a Gateway you already run: Envoy Gateway, Istio, Cilium, NGINX Gateway

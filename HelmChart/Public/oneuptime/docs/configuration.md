@@ -357,12 +357,13 @@ Secret. The pods start without it.
 |------------------------------|----------------------------------------------------------------------|----------------|
 | `nginx.ports.http`           | Port the gateway's Service serves OneUptime on. On a port other than 80, put it in `host` as well. See [Serve OneUptime on another port](installation.md#serve-oneuptime-on-another-port). | `80` |
 | `nginx.ports.https`          | Port the gateway's Service serves HTTPS on: status pages on custom domains, and OneUptime itself with `ssl.provision`. | `443` |
+| `nginx.ports.otlpGrpc`       | Port the gateway's Service takes OTLP over gRPC on, without TLS; the gateway listens on 4317 in its pod. `null` closes it. See [Send OTLP over gRPC](#send-otlp-over-grpc). | `4317` |
 | `nginx.service.type`         | The gateway's Service type: `LoadBalancer`, `NodePort` or `ClusterIP`. Empty: `LoadBalancer`, or `ClusterIP` on a new install with `ingress.enabled` or `gatewayApi.enabled`; an upgrade keeps the type the Service has. See [Use your own ingress controller](#use-your-own-ingress-controller). | `""` |
 | `nginx.service.loadBalancerIP` | Load balancer IP for the nginx service.                            | `nil`          |
 | `nginx.service.externalTrafficPolicy` | `Local` keeps each visitor's own address on the way to the gateway. Empty keeps Kubernetes' default, `Cluster`. See [Visitor addresses](#visitor-addresses). | `""` |
 | `nginx.listenAddress`        | The one address the gateway listens on inside its pod, such as `0.0.0.0:` (IPv4 only). Empty: every IPv4 and IPv6 address it has. | `""` |
 | `nginx.listenOptions`        | Options of the gateway's listening socket, such as `backlog=4096`.  | `""`           |
-| `nginx.http2`                | HTTP/2 for `host` on the gateway's HTTPS port, which it serves itself only with `ssl.provision: true`. `false` turns it off there: OTLP over gRPC to `host` stops, and OTLP over HTTP and browsers keep working over HTTP/1.1. For an nginx vulnerability in HTTP/2 that you cannot upgrade past yet; upgrading is the fix. See [Turn HTTP/2 off until you can upgrade](https://oneuptime.com/docs/self-hosted/hardening#turn-http2-off-until-you-can-upgrade). | `true` |
+| `nginx.http2`                | HTTP/2 for `host` on the gateway's HTTPS port, which it serves itself only with `ssl.provision: true`, and on `nginx.ports.otlpGrpc`. `false` turns it off there: OTLP over gRPC to the gateway stops, and OTLP over HTTP and browsers keep working over HTTP/1.1. For an nginx vulnerability in HTTP/2 that you cannot upgrade past yet; upgrading is the fix. See [Turn HTTP/2 off until you can upgrade](https://oneuptime.com/docs/self-hosted/hardening#turn-http2-off-until-you-can-upgrade). | `true` |
 | `nginx.statusPageProxyCache.enabled` | The status page micro-cache: the gateway keeps what the app answers about a status page that is open to everyone, answers the next visitors itself, and serves what it kept while the app restarts or fails. See [Status page micro-cache](#status-page-micro-cache). | `true` |
 | `nginx.edgeRateLimit.enabled` | Rate limits the public status page and dashboard APIs at the gateway, per visitor address, and answers `429` past the limit. Turn it on only where the gateway sees each visitor's own address: see [Visitor addresses](#visitor-addresses). | `false` |
 | `nginx.edgeRateLimit.requestsPerSecond` | Requests a second each visitor address may send, from 1 to 999999. | `60` |
@@ -375,6 +376,8 @@ Secret. The pods start without it.
 | `ingress.serviceName`        | The Service the Ingress forwards to. Empty: the gateway, `<release>-nginx`, or the app, `<release>-app`, with `nginx.enabled: false`. A Service of yours needs `trustedProxyHops`. | `""` |
 | `ingress.servicePort`        | That Service's port. Empty: `nginx.ports.http`, or `app.ports.http` with `nginx.enabled: false`. | `nil` |
 | `ingress.extraProxyHops`     | Proxies in front of your controller that add to `X-Forwarded-For`, such as a CDN or WAF: added to the `trustedProxyHops` the chart sets. | `0` |
+| `ingress.otlpGrpc.enabled`   | A second Ingress, `<release>-ingress-otlp-grpc`, for OTLP over gRPC through your controller, to the ingest tier or the app. See [Send OTLP over gRPC](#send-otlp-over-grpc). | `false` |
+| `ingress.otlpGrpc.annotations` | Annotations of that Ingress. They win over the ones the chart adds for `nginx`; it does not take `ingress.annotations`. | `{}` |
 | `gatewayApi.enabled`         | Gateway API routes to the gateway, for a Gateway you already run. It also makes a new install's gateway Service internal and sets `trustedProxyHops` to `2`. See [Use Gateway API](#use-gateway-api). | `false` |
 | `gatewayApi.parentRefs`      | The Gateway the routes attach to, as a route's `parentRefs`: its `name`, and its `namespace`, `sectionName` or `port` as needed. Required. | `[]` |
 | `gatewayApi.hostnames`       | The names the HTTPRoute answers. Empty: `host` without its port, or every name when `host` is an IP address. | `[]` |
@@ -536,6 +539,58 @@ sees. To switch:
 live Service, so they render as a new install does: there, set
 `nginx.service.type: LoadBalancer` to keep the gateway's address.
 
+## Send OTLP over gRPC
+
+The gateway takes OTLP over gRPC without TLS on port 4317 of its Service
+(`nginx.ports.otlpGrpc`, the OpenTelemetry default). Where people reach the
+gateway's own Service (a `LoadBalancer`, the default without `ingress.enabled`),
+point an exporter at `oneuptime.example.com:4317` with TLS off, and send your
+ingestion key in the `x-oneuptime-token` header:
+
+```yaml
+exporters:
+  otlp:
+    endpoint: oneuptime.example.com:4317
+    tls:
+      insecure: true
+    headers:
+      x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+```
+
+Without TLS, anyone on the network between the exporter and OneUptime can read
+the key and the telemetry. With `ssl.provision: true`, exporters can send over
+TLS to `host` on `nginx.ports.https` instead.
+
+**Through your ingress controller.** `ingress.otlpGrpc.enabled` adds a second
+Ingress, `<release>-ingress-otlp-grpc`, for the OTLP gRPC services alone, on
+the names and with the `tls` of the chart's Ingress. It sends them to the ingest
+tier when it runs, or to the app, as HTTP/2 without TLS. With
+`className: nginx` it carries `nginx.ingress.kubernetes.io/backend-protocol:
+GRPC` for ingress-nginx and `nginx.org/grpc-services` for F5's controller,
+with the gateway's own limits for gRPC: 4 MB requests, 120 seconds to read and
+send. Exporters then send to `oneuptime.example.com:443` over TLS, which
+ingress-nginx needs for HTTP/2:
+
+```yaml
+ingress:
+  enabled: true
+  className: nginx
+  tls:
+    - secretName: oneuptime-tls
+      hosts:
+        - oneuptime.example.com
+  otlpGrpc:
+    enabled: true
+```
+
+For another controller, put what it needs to pass gRPC on to a backend without
+TLS in `ingress.otlpGrpc.annotations`. For a Gateway of Gateway API, see
+`gatewayApi.grpcRoute` in [Use Gateway API](#use-gateway-api).
+
+**Close the port.** `nginx.ports.otlpGrpc: null` takes port 4317 off the
+gateway and its Service; OTLP over HTTP keeps working on `nginx.ports.http`.
+`nginx.http2: false` turns gRPC off on the port too.
+
 ## Use Gateway API
 
 To bring people in through a Gateway you already run (Envoy Gateway, Istio,
@@ -593,12 +648,11 @@ sets one.
 
 **OTLP over gRPC.** OpenTelemetry exporters that send OTLP over gRPC come in by
 a GRPCRoute, `<release>-otlp-grpc`, to the ingest tier when it runs, or to the
-app: the gateway takes gRPC only over HTTPS it serves itself, which a Gateway
-that ends HTTPS does not reach. A Gateway may refuse one of an HTTPRoute and a
-GRPCRoute that share a name on a listener, keeping the older, and that can be
-the HTTPRoute people reach OneUptime through. So the GRPCRoute needs a name of
-its own, pointed at your Gateway (exporters then send to
-`https://otlp.example.com`):
+app, the Services that serve it, around the gateway. A Gateway may refuse one
+of an HTTPRoute and a GRPCRoute that share a name on a listener, keeping the
+older, and that can be the HTTPRoute people reach OneUptime through. So the
+GRPCRoute needs a name of its own, pointed at your Gateway (exporters then
+send to `https://otlp.example.com`):
 
 ```yaml
 gatewayApi:

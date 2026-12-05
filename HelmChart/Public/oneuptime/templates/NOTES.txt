@@ -625,14 +625,15 @@ To keep things as they are, set nginx.service.externalTrafficPolicy=Cluster.
   install and upgrade while it is off (#9973): the upgrade that brings a
   fixed nginx is the time to set it back. Only where it changes anything: a
   gateway this chart runs, which serves host over HTTPS itself
-  (ssl.provision, with a host to name the certificate by); otherwise it
+  (ssl.provision, with a host to name the certificate by) or takes OTLP over
+  gRPC on a port of its own (nginx.ports.otlpGrpc, #12977); otherwise it
   speaks HTTP/1.1 alone. false is read as templates/nginx.yaml reads it, and
   host without its port as the gateway names it
   (tests/notes-nginx-http2_test.yaml).
 */}}
 {{- $http2Host := trim (toString (default "" .Values.host)) }}
 {{- $gatewayProvisionsSsl := and (kindIs "map" .Values.ssl) .Values.ssl.provision }}
-{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) $gatewayProvisionsSsl $http2Host (eq (toString .Values.nginx.http2) "false") }}
+{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) (or $gatewayProvisionsSsl .Values.nginx.ports.otlpGrpc) $http2Host (eq (toString .Values.nginx.http2) "false") }}
 {{- if hasPrefix "[" $http2Host }}
 {{- $http2Host = regexReplaceAll `^(\[[^\]]*\]).*$` $http2Host "${1}" }}
 {{- else }}

@@ -12,6 +12,7 @@
 #   LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@example.com
 #   ONEUPTIME_HTTP_PORT=80
 #   STATUS_PAGE_HTTPS_PORT=443
+#   ONEUPTIME_OTLP_GRPC_PORT=4317   # OTLP over gRPC without TLS; unset: closed
 #   APP_TAG=release            # or enterprise-release
 #
 # On a server with less than 16 GB of memory, give each service a memory
@@ -425,6 +426,9 @@ services:
       NGINX_LISTEN_ADDRESS: ${NGINX_LISTEN_ADDRESS:-}
       NGINX_LISTEN_OPTIONS: ${NGINX_LISTEN_OPTIONS:-}
       NGINX_HTTP2: ${NGINX_HTTP2:-on}
+      # OTLP over gRPC without TLS on 4317 while ONEUPTIME_OTLP_GRPC_PORT
+      # publishes it (#12977), as docker-compose.base.yml has it.
+      NGINX_OTLP_GRPC: ${ONEUPTIME_OTLP_GRPC_PORT:+true}
       NGINX_INGEST_ACCESS_LOG: ${NGINX_INGEST_ACCESS_LOG:-on}
       NGINX_STATUS_PAGE_PROXY_CACHE: ${NGINX_STATUS_PAGE_PROXY_CACHE:-true}
       NGINX_EDGE_RATE_LIMIT: ${NGINX_EDGE_RATE_LIMIT:-false}
@@ -434,9 +438,13 @@ services:
       NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS: ${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS:-16}
       DATABASE_MAX_OPEN_CONNECTIONS: ${INGRESS_DATABASE_MAX_OPEN_CONNECTIONS:-5}
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
+    # Unset or empty, ONEUPTIME_OTLP_GRPC_PORT leaves OTLP over gRPC closed:
+    # the ingress does not listen on 4317, and Docker publishes it on a port
+    # of the loopback address that it picks, where nothing answers.
     ports:
       - "${ONEUPTIME_HTTP_PORT:-80}:7849"
       - "${STATUS_PAGE_HTTPS_PORT:-443}:7850"
+      - "${ONEUPTIME_OTLP_GRPC_PORT:-127.0.0.1:}:4317"
     volumes:
       - server-secrets:/run/oneuptime-secrets:ro
     command:

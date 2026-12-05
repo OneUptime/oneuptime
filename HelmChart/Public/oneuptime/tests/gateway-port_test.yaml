@@ -29,6 +29,10 @@ tests:
             - port: 443
               targetPort: 7850
               name: statuspage-ssl
+            # OTLP over gRPC without TLS (nginx.ports.otlpGrpc, #12977).
+            - port: 4317
+              targetPort: 4317
+              name: otlp-grpc
 
   - it: moves the Service to nginx.ports and keeps the gateway's own ports
     templates:
@@ -47,6 +51,9 @@ tests:
             - port: 8443
               targetPort: 7850
               name: statuspage-ssl
+            - port: 4317
+              targetPort: 4317
+              name: otlp-grpc
         documentSelector:
           path: kind
           value: Service

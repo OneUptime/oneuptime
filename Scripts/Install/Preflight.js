@@ -144,6 +144,21 @@ const PUBLISHED_PORTS = [
     example: "8443",
     purpose: "OneUptime's ingress serves HTTPS on it",
   },
+  /*
+   * OTLP over gRPC without TLS (#12977). Port 4317 is the OpenTelemetry
+   * default, so an OpenTelemetry Collector on this server most likely has
+   * it: closing OneUptime's is a fix too, where exporters send OTLP over
+   * HTTP.
+   */
+  {
+    service: "ingress",
+    target: 4317,
+    setting: "ONEUPTIME_OTLP_GRPC_PORT",
+    example: "14317",
+    purpose: "OneUptime's ingress takes OTLP over gRPC on it",
+    orElse:
+      "Or leave ONEUPTIME_OTLP_GRPC_PORT empty to close OneUptime's, if your exporters send OTLP over HTTP.",
+  },
   {
     service: "postgres",
     target: 5432,
@@ -851,6 +866,13 @@ const PICKED_PORT_SETTINGS = [
     defaultPort: 443,
     what: "OneUptime's HTTPS",
   },
+  // Empty closes this one rather than take a default (#12977).
+  {
+    setting: "ONEUPTIME_OTLP_GRPC_PORT",
+    defaultPort: 4317,
+    what: "OneUptime's OTLP over gRPC",
+    orElse: ", or leave it empty to close it",
+  },
 ];
 
 /*
@@ -882,7 +904,7 @@ const pickedPortFindings = (settings) => {
 
     findings.push({
       level: "stop",
-      message: `${entry.setting} in config.env is ${value}, which leaves the port to Docker: it would publish ${entry.what} on a port it picks as it starts, and nothing on this server would know which. Name the port, such as ${entry.setting}=${address}${entry.defaultPort}.`,
+      message: `${entry.setting} in config.env is ${value}, which leaves the port to Docker: it would publish ${entry.what} on a port it picks as it starts, and nothing on this server would know which. Name the port, such as ${entry.setting}=${address}${entry.defaultPort}${entry.orElse || ""}.`,
     });
   }
 
@@ -1297,7 +1319,7 @@ const portInUseMessage = (published, holders) => {
         : "those containers";
   const entry = published.entry;
   const fix = entry.setting
-    ? `Stop ${that}, or set ${entry.setting} in config.env to a free port, such as ${entry.setting}=${entry.example}.`
+    ? `Stop ${that}, or set ${entry.setting} in config.env to a free port, such as ${entry.setting}=${entry.example}.${entry.orElse ? ` ${entry.orElse}` : ""}`
     : `Stop ${that}, then run npm start again.`;
 
   return `${where} is already in use by ${holder}, and ${entry.purpose}. ${fix}`;

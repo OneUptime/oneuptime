@@ -78,12 +78,13 @@ You also need:
 - **Docker** with the **Docker Compose v2** plugin (the `docker compose` command).
 - **Git**, to fetch OneUptime.
 - **Node.js and npm**, which run the `npm start` and `npm run update` scripts that wrap Docker Compose.
-- **Ports 80 and 443** free on the server. The table below lists every port OneUptime uses on the host.
+- **Ports 80, 443 and 4317** free on the server. The table below lists every port OneUptime uses on the host.
 
 | Host port | Used by | Setting | What it is for |
 | --- | --- | --- | --- |
 | 80 | `ingress` | `ONEUPTIME_HTTP_PORT` | The dashboard, the API, telemetry ingest and Let's Encrypt validation. |
 | 443 | `ingress` | `STATUS_PAGE_HTTPS_PORT` | HTTPS for your instance when OneUptime manages the certificate, and for status pages and dashboards on custom domains. |
+| 4317 | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | OTLP over gRPC without TLS, from OpenTelemetry exporters and from your own proxy. Leave the setting empty to close it. See [Send OTLP over gRPC](#send-otlp-over-grpc). |
 | 5400 | `postgres` | `DATABASE_PUBLISHED_PORT` | Lets `npm run backup` and `restore.sh` reach PostgreSQL from the server itself. It is published on `127.0.0.1` only. |
 | 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | The probe's own server. Nothing outside the server needs it. |
 | 5140, UDP and TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | Syslog from your network devices. See [Network Events](/docs/monitor/network-events). |
@@ -275,7 +276,10 @@ The proxy needs ports 80 and 443, so move the ingress to other ports, published 
 ```ini title="config.env"
 ONEUPTIME_HTTP_PORT=127.0.0.1:8080
 STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
+ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
 ```
+
+The last line keeps OTLP over gRPC on the loopback address too. [Through your own proxy](#through-your-own-proxy) passes it on from your proxy.
 
 The probe uses the host's network and reaches OneUptime through `http://localhost`. `npm start` moves it to the ingress's new port, `http://localhost:8080`, and says so.
 
@@ -366,7 +370,91 @@ Open `https://oneuptime.example.com`. You should see the OneUptime sign-in page,
 :::
 
 > [!NOTE]
-> Behind your own proxy, send telemetry over OTLP/HTTP (`/otlp`). OTLP over gRPC reaches OneUptime only when its own ingress ends TLS (`PROVISION_SSL=true`).
+> OTLP over HTTP (`/otlp`) reaches OneUptime through your proxy as it is. For OTLP over gRPC, have your proxy pass it on to port 4317: see [Through your own proxy](#through-your-own-proxy).
+
+## Send OTLP over gRPC
+
+The ingress takes OTLP over gRPC without TLS on port 4317 of the server, the OpenTelemetry default, where `ONEUPTIME_OTLP_GRPC_PORT` in `config.env` publishes it. Point an exporter at `oneuptime.example.com:4317` with TLS off, and send your ingestion key in the `x-oneuptime-token` header. In an OpenTelemetry Collector:
+
+```yaml title="otel-collector-config.yaml"
+exporters:
+  otlp:
+    endpoint: oneuptime.example.com:4317
+    tls:
+      insecure: true
+    headers:
+      x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+```
+
+Without TLS, anyone on the network between the exporter and OneUptime can read the ingestion key and the telemetry, so use port 4317 on a network you trust. Over the internet, send gRPC over TLS: to port 443 when OneUptime gets its own certificate (`PROVISION_SSL=true`), or through your own proxy.
+
+### Through your own proxy
+
+Your proxy ends TLS and passes gRPC on to port 4317 as HTTP/2 without TLS. With the proxy on this server, publish the port on the loopback address only, as [Use your own reverse proxy](#use-your-own-reverse-proxy) does:
+
+```ini title="config.env"
+ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
+```
+
+Then have the proxy send the OTLP gRPC services there, next to what it sends to OneUptime already:
+
+:::tabs
+@tab Caddy
+```text title="Caddyfile"
+oneuptime.example.com {
+	@otlpGrpc path /opentelemetry.proto.collector.*
+	reverse_proxy @otlpGrpc h2c://localhost:4317
+	reverse_proxy localhost:8080
+}
+```
+@tab Nginx
+```nginx title="/etc/nginx/conf.d/oneuptime.conf"
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name oneuptime.example.com;
+
+    location /opentelemetry.proto.collector. {
+        grpc_pass grpc://127.0.0.1:4317;
+        # The limit OneUptime's own ingress uses for gRPC.
+        client_max_body_size 4M;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+    }
+}
+```
+Add the `location` and `http2 on;` to the server you already have, and keep its certificate and `proxy_set_header` lines. Nginx before 1.25.1 takes `listen 443 ssl http2;` instead of `http2 on;`.
+@tab Traefik
+```yaml title="traefik-dynamic.yaml"
+http:
+  routers:
+    oneuptime-otlp-grpc:
+      rule: Host(`oneuptime.example.com`) && PathPrefix(`/opentelemetry.proto.collector.`)
+      service: oneuptime-otlp-grpc
+      tls: {}
+  services:
+    oneuptime-otlp-grpc:
+      loadBalancer:
+        servers:
+          - url: h2c://127.0.0.1:4317
+```
+:::
+
+Exporters then send to `oneuptime.example.com:443` over TLS, without `insecure: true`. With the proxy on another machine, point it at port 4317 of this server rather than `127.0.0.1:4317`, and let only the proxy reach that port.
+
+### Close the port
+
+Leave the setting empty in `config.env`, and run `npm start`:
+
+```ini title="config.env"
+ONEUPTIME_OTLP_GRPC_PORT=
+```
+
+OTLP over HTTP keeps working on `ONEUPTIME_HTTP_PORT`. A `config.env` from before this setting has no line for it, so the port stays closed until `npm run update` adds the line. `NGINX_HTTP2=off` turns gRPC off on this port too.
+
+`npm run doctor` sends the port a call with no key, as an exporter would, and says whether OneUptime answers it.
 
 ## Visitor addresses
 

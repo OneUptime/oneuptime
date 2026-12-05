@@ -28,6 +28,7 @@ const {
   primaryServerNameEnvironment,
   readTemplate,
   readNginxConf,
+  withoutOtlpGrpcPort,
 } = require("./NginxConfigParser");
 const { readDemoAddresses } = require("./HomeShortAddresses");
 const { defaultConfInPrefix } = require("./RealNginx");
@@ -153,6 +154,10 @@ function render(environment) {
       /^[ \t]*# BEGIN edge-rate-limit[\s\S]*?# END edge-rate-limit\n/gm,
       "",
     );
+  }
+
+  if (env.NGINX_OTLP_GRPC !== "true") {
+    source = withoutOtlpGrpcPort(source);
   }
 
   const shellFormat = Object.keys(env)

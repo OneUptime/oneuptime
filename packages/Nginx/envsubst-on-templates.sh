@@ -86,19 +86,22 @@ if [ -z "${NGINX_LISTEN_ADDRESS}" ] && [ -f "${NGINX_IPV6_SUPPORT_FILE}" ]; then
   export NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE="    listen [::]:7850 ssl default_server;"
   export NGINX_IPV6_LISTEN_DIRECTIVE="    listen [::]:7849;"
   NGINX_IPV6_LISTEN_SSL_DIRECTIVE="    listen [::]:7850 ssl;"
+  # OTLP over gRPC without TLS (#12977), where NGINX_OTLP_GRPC keeps its server.
+  export NGINX_IPV6_LISTEN_OTLP_GRPC_DIRECTIVE="    listen [::]:4317 default_server;"
 else
   export NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE=""
   export NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE=""
   export NGINX_IPV6_LISTEN_DIRECTIVE=""
   NGINX_IPV6_LISTEN_SSL_DIRECTIVE=""
+  export NGINX_IPV6_LISTEN_OTLP_GRPC_DIRECTIVE=""
 fi
 
 # Prepare conditional SSL directives for templates that need them.
 #
 # NGINX_LISTEN_OPTIONS are options of the listening socket, which nginx takes
 # once for each address and port: the template writes them on the
-# default_server listen of 7849 and of 7850, so the primary's own listen on
-# 7850 below carries none.
+# default_server listen of 7849, of 7850 and of the OTLP over gRPC port, 4317
+# (#12977), so the primary's own listen on 7850 below carries none.
 if [ -n "${PROVISION_SSL}" ]; then
   if [ -n "${SERVER_CERT_PATH}" ] && [ -n "${SERVER_CERT_KEY_PATH}" ]; then
     if ensure_placeholder_certificate "${SERVER_CERT_PATH}" "${SERVER_CERT_KEY_PATH}" "${PRIMARY_DOMAIN_LOWER}"; then
@@ -178,6 +181,13 @@ auto_envsubst() {
     # Opt-in edge rate limiting for public status-page/dashboard traffic.
     if [ "${NGINX_EDGE_RATE_LIMIT}" != "true" ]; then
       sed -i '/# BEGIN edge-rate-limit/,/# END edge-rate-limit/d' "$tmpfile"
+    fi
+
+    # OTLP over gRPC without TLS, on 4317 (#12977). Kept only for "true",
+    # which Docker Compose passes while ONEUPTIME_OTLP_GRPC_PORT publishes a
+    # port, and the Helm chart while nginx.ports.otlpGrpc names one.
+    if [ "${NGINX_OTLP_GRPC}" != "true" ]; then
+      sed -i '/# BEGIN otlp-grpc/,/# END otlp-grpc/d' "$tmpfile"
     fi
 
     echo "$ME: Running envsubst on $template to $output_path"
@@ -317,8 +327,12 @@ esac
 if [ "${NGINX_HTTP2}" = "off" ]; then
   if [ -n "${PROVISION_SSL_LISTEN_DIRECTIVE}" ]; then
     echo "$ME: HTTP/2 is off for ${HOST_WITHOUT_PORT} (NGINX_HTTP2=off): OTLP over gRPC to it stops, and OTLP over HTTP and browsers keep working over HTTP/1.1."
-  else
+  elif [ "${NGINX_OTLP_GRPC}" != "true" ]; then
     echo "$ME: NGINX_HTTP2 is off, which changes nothing here: the ingress serves no HTTPS for HOST, and so speaks only HTTP/1.1 to it."
+  fi
+  # The OTLP over gRPC port speaks HTTP/2 under the same switch (#12977).
+  if [ "${NGINX_OTLP_GRPC}" = "true" ]; then
+    echo "$ME: HTTP/2 is off on the OTLP over gRPC port too (NGINX_HTTP2=off): OTLP over gRPC without TLS stops there, and OTLP over HTTP keeps working."
   fi
 fi
 

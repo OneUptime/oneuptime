@@ -102,7 +102,12 @@ describe("the compose files publish an empty or unset setting on its default por
     expect(base.services.ingress.ports).toEqual([
       "${ONEUPTIME_HTTP_PORT:-80}:7849",
       "${STATUS_PAGE_HTTPS_PORT:-443}:7850",
+      // OTLP over gRPC (#12977): empty or unset closes it, so no default port.
+      "${ONEUPTIME_OTLP_GRPC_PORT:-127.0.0.1:}:4317",
     ]);
+    expect(base.services.ingress.environment.NGINX_OTLP_GRPC).toBe(
+      "${ONEUPTIME_OTLP_GRPC_PORT:+true}",
+    );
     // The setting it hands the ingress takes the same default.
     expect(base.services.ingress.environment.ONEUPTIME_HTTP_PORT).toBe(
       "${ONEUPTIME_HTTP_PORT:-80}",

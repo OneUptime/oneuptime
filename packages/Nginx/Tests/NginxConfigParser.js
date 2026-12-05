@@ -217,6 +217,20 @@ function readTemplate() {
 }
 
 /**
+ * The template, or a render of it, without the OTLP over gRPC port's server
+ * (#12977), as envsubst-on-templates.sh renders it while NGINX_OTLP_GRPC is
+ * not "true". That server takes gRPC alone, on 4317, and answers everything
+ * else with a 404, so it holds to none of the rules OneUptime's own server
+ * blocks hold to: OtlpGrpcPort.test.js holds it to its own.
+ */
+function withoutOtlpGrpcPort(source) {
+  return source.replace(
+    /^[ \t]*# BEGIN otlp-grpc[\s\S]*?# END otlp-grpc\n/gm,
+    "",
+  );
+}
+
+/**
  * The listen directives envsubst-on-templates.sh exports for a container, so
  * a test's render listens where the container's would.
  *
@@ -324,6 +338,7 @@ module.exports = {
   TEMPLATE_PATH,
   NGINX_CONF_PATH,
   readTemplate,
+  withoutOtlpGrpcPort,
   readNginxConf,
   ingressListenEnvironment,
   PRIMARY_SERVER_FIXED_NAMES,

@@ -524,6 +524,13 @@ const runDoctor = async (options) => {
           },
       fileSystem: given.fileSystem,
       request: network.request,
+      // The ingest's answer to a call without a key, unless the test gives
+      // its own: no test calls this machine's own port 4317 (#12977).
+      askOtlpGrpc:
+        given.askOtlpGrpc ||
+        (() => {
+          return Promise.resolve({ httpStatus: 200, grpcStatus: "16" });
+        }),
       certificate: (hostname, port) => {
         certificates.push(`${hostname}:${port}`);
 
@@ -6935,5 +6942,83 @@ describe("a name in config.env that reaches no part of OneUptime (#12878)", () =
     const result = await runDoctor({ files: CHECKOUT });
 
     expect(result.output).not.toContain("is not a setting OneUptime reads");
+  });
+});
+
+/*
+ * OTLP over gRPC without TLS, on the port ONEUPTIME_OTLP_GRPC_PORT publishes
+ * (#12977): asked once the ingress answers, as an exporter with TLS off
+ * asks it (OtlpGrpcCheck.test.js has the call itself).
+ */
+describe("OTLP over gRPC", () => {
+  const asking = (answer) => {
+    const asked = [];
+
+    return {
+      asked: asked,
+      askOtlpGrpc: (target) => {
+        asked.push(`${target.address}:${target.port}`);
+        return Promise.resolve(answer);
+      },
+    };
+  };
+
+  test("the port config.env publishes is asked, and an answer with a grpc-status is ok", async () => {
+    const grpc = asking({ httpStatus: 200, grpcStatus: "16" });
+    const result = await runDoctor({
+      config: healthyConfig(["ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317"]),
+      askOtlpGrpc: grpc.askOtlpGrpc,
+      argv: ["--all"],
+    });
+
+    expect(grpc.asked).toEqual(["127.0.0.1:4317"]);
+    expect(result.output).toContain(
+      "OneUptime takes OTLP over gRPC without TLS at 127.0.0.1:4317 (ONEUPTIME_OTLP_GRPC_PORT): its telemetry ingest answered a call there with grpc-status 16 UNAUTHENTICATED.",
+    );
+    expect(result.code).toBe(0);
+  });
+
+  test("nothing answering there is a warning, with the fix", async () => {
+    const grpc = asking({ error: "ECONNREFUSED" });
+    const result = await runDoctor({
+      config: healthyConfig(["ONEUPTIME_OTLP_GRPC_PORT=4317"]),
+      askOtlpGrpc: grpc.askOtlpGrpc,
+    });
+
+    expect(result.output).toContain(
+      "Nothing answers OTLP over gRPC at 127.0.0.1:4317, which ONEUPTIME_OTLP_GRPC_PORT publishes (ECONNREFUSED)",
+    );
+    expect(result.output).toContain(
+      "To close the port instead, leave ONEUPTIME_OTLP_GRPC_PORT empty in config.env.",
+    );
+  });
+
+  test("a closed port, and a config.env from before the setting, are not asked", async () => {
+    for (const config of [
+      healthyConfig(["ONEUPTIME_OTLP_GRPC_PORT="]),
+      healthyConfig(),
+    ]) {
+      const grpc = asking({ error: "ECONNREFUSED" });
+      const result = await runDoctor({
+        config: config,
+        askOtlpGrpc: grpc.askOtlpGrpc,
+        argv: ["--all"],
+      });
+
+      expect(grpc.asked).toEqual([]);
+      expect(result.output).not.toContain("OTLP over gRPC");
+    }
+  });
+
+  test("nor is it asked while the ingress does not answer: that is said first", async () => {
+    const grpc = asking({ error: "ECONNREFUSED" });
+
+    await runDoctor({
+      config: healthyConfig(["ONEUPTIME_OTLP_GRPC_PORT=4317"]),
+      askOtlpGrpc: grpc.askOtlpGrpc,
+      network: { ready: { error: "ECONNREFUSED" } },
+    });
+
+    expect(grpc.asked).toEqual([]);
   });
 });

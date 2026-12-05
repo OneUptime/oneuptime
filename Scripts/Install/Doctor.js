@@ -19,6 +19,11 @@ const {
 } = require("./ReplacePlaceholderSecrets");
 const { ingressRequestOf } = require("./FollowIngressPort");
 const {
+  askOtlpGrpc: defaultAskOtlpGrpc,
+  otlpGrpcFindings,
+  otlpGrpcTargetOf,
+} = require("./OtlpGrpcCheck");
+const {
   APP_SERVICE,
   FREE_DISK_FIX,
   askTheApp,
@@ -2357,10 +2362,11 @@ const succeeded = (result) => {
  * input), streamCommand(command, args, options, onLine) for the logs
  * (runCommand's output, a line at a time, when not given),
  * request(url, { method, headers }), certificate(hostname, port),
- * interfaces, now, backupSchedule (BackupSchedule.js's scheduleBackups'
- * signature), offsiteCheck (BackupOffsiteCheck.js's checkOffsite's), and
- * for --fix: ask(question) (resolves the answer, or null when no one can
- * answer), fileSystem (config.env's writes).
+ * askOtlpGrpc(target) (OtlpGrpcCheck.js's), interfaces, now, backupSchedule
+ * (BackupSchedule.js's scheduleBackups' signature), offsiteCheck
+ * (BackupOffsiteCheck.js's checkOffsite's), and for --fix: ask(question)
+ * (resolves the answer, or null when no one can answer), fileSystem
+ * (config.env's writes).
  */
 const run = async (options) => {
   const given = options || {};
@@ -2370,6 +2376,7 @@ const run = async (options) => {
   const argv = given.argv || process.argv.slice(2);
   const request = given.request || defaultRequest;
   const certificate = given.certificate || defaultCertificate;
+  const askOtlpGrpc = given.askOtlpGrpc || defaultAskOtlpGrpc;
   const now = given.now || new Date();
   const interfaces =
     given.interfaces === undefined ? os.networkInterfaces() : given.interfaces;
@@ -2801,6 +2808,17 @@ const run = async (options) => {
     headers: { Host: ingressHost },
   });
   add(ingressFindings(ingressUrl, ready));
+
+  /*
+   * OTLP over gRPC without TLS, where ONEUPTIME_OTLP_GRPC_PORT publishes it
+   * (#12977), asked as an exporter with TLS off asks it, once the ingress
+   * answers: until then, the line above says what is wrong.
+   */
+  const otlpGrpcTarget = otlpGrpcTargetOf(settings);
+
+  if (otlpGrpcTarget && ready && ready.status === 200) {
+    add(otlpGrpcFindings(settings, await askOtlpGrpc(otlpGrpcTarget)));
+  }
 
   /*
    * No address is built from a HOST the configuration check above stops on
