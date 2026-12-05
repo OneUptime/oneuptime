@@ -38,9 +38,15 @@ export const SELF_MONITORING_PROJECT_NAME: string = "OneUptime (this instance)";
 export const SELF_MONITORING_INGESTION_KEY_NAME: string =
   "OneUptime (this instance)";
 
-// Admin Dashboard > Settings > Monitor This OneUptime, over HTTP: GET and POST.
-export const SELF_MONITORING_SETTINGS_ROUTE: string =
-  "/global-config/self-monitoring";
+// The dashboard made from the OneUptime template in that project.
+export const SELF_MONITORING_DASHBOARD_NAME: string = "OneUptime";
+
+/*
+ * Admin Dashboard > Settings > Monitor This OneUptime, over HTTP, under
+ * the App's API (/api): GET what it is now, POST { enabled } to turn it on
+ * or off. Master admins signed in only (App/API/AdminSelfMonitoring).
+ */
+export const SELF_MONITORING_SETTINGS_ROUTE: string = "/admin/self-monitoring";
 
 // The resource attribute every metric, span and log OneUptime sends about itself carries, true.
 export const SELF_TELEMETRY_RESOURCE_ATTRIBUTE: string = "oneuptime.self";
@@ -177,4 +183,139 @@ export const readSelfMonitoringFromAnswer: (
   }
 
   return readText((field as JSONObject)["ingestionKey"]);
+};
+
+// A record OneUptime made for it, as the page links to it.
+export interface SelfMonitoringRecord {
+  id: string;
+  name: string;
+}
+
+// A service of OneUptime's that sent telemetry to the project, and when it last did.
+export interface SelfMonitoringService {
+  name: string;
+  lastSeenAt: string | null;
+}
+
+/*
+ * The heartbeat OneUptime sends someone outside it (SELF_HEARTBEAT_URL,
+ * #12784): what the page recommends beside watching itself, since a
+ * OneUptime that stops cannot say so itself.
+ */
+export interface SelfMonitoringOutsideHeartbeat {
+  // The host it calls; null when SELF_HEARTBEAT_URL is not set.
+  host: string | null;
+  // When the last one was sent; null when none was, or it could not be read.
+  lastSentAt: string | null;
+  // Whether that one was answered with a 2xx; null when none was sent.
+  lastAnswered: boolean | null;
+}
+
+/*
+ * What Admin Dashboard > Settings > Monitor This OneUptime shows, as the
+ * App answers GET SELF_MONITORING_SETTINGS_ROUTE, and the POST that turns
+ * it on or off.
+ */
+export interface SelfMonitoringStatus {
+  // False on OneUptime Cloud, which its own team watches.
+  isAvailable: boolean;
+  enabled: boolean;
+  changedAt: string | null;
+  // The master admin who last turned it on or off: their name, or email.
+  changedBy: string | null;
+  // What it made, while they are there: null, or none, once deleted.
+  project: SelfMonitoringRecord | null;
+  dashboard: SelfMonitoringRecord | null;
+  monitors: Array<SelfMonitoringRecord>;
+  ingestionKey: SelfMonitoringRecord | null;
+  // Whether that key can be sent with: there, turned on, and not expired.
+  isIngestionKeyUsable: boolean;
+  services: Array<SelfMonitoringService>;
+  // Whether the App's environment names an OTLP endpoint, which it sends to instead.
+  isEnvironmentEndpointSet: boolean;
+  // DISABLE_TELEMETRY_INGESTION: the server takes in no telemetry, its own included.
+  isTelemetryIngestionDisabled: boolean;
+  heartbeat: SelfMonitoringOutsideHeartbeat;
+}
+
+const readRecord: (value: unknown) => SelfMonitoringRecord | null = (
+  value: unknown,
+): SelfMonitoringRecord | null => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+
+  const id: string | null = readText((value as JSONObject)["id"]);
+
+  if (!id) {
+    return null;
+  }
+
+  return { id, name: readText((value as JSONObject)["name"]) || id };
+};
+
+const readArray: (value: unknown) => Array<unknown> = (
+  value: unknown,
+): Array<unknown> => {
+  return Array.isArray(value) ? value : [];
+};
+
+// The status from the App's answer, read defensively: what is missing reads as off, or none.
+export const readSelfMonitoringStatus: (
+  answer: unknown,
+) => SelfMonitoringStatus = (answer: unknown): SelfMonitoringStatus => {
+  const json: JSONObject =
+    answer && typeof answer === "object" && !Array.isArray(answer)
+      ? (answer as JSONObject)
+      : {};
+  const heartbeat: JSONObject =
+    json["heartbeat"] &&
+    typeof json["heartbeat"] === "object" &&
+    !Array.isArray(json["heartbeat"])
+      ? (json["heartbeat"] as JSONObject)
+      : {};
+
+  return {
+    isAvailable: json["isAvailable"] === true,
+    enabled: json["enabled"] === true,
+    changedAt: readText(json["changedAt"]),
+    changedBy: readText(json["changedBy"]),
+    project: readRecord(json["project"]),
+    dashboard: readRecord(json["dashboard"]),
+    monitors: readArray(json["monitors"])
+      .map(readRecord)
+      .filter((record: SelfMonitoringRecord | null): boolean => {
+        return record !== null;
+      }) as Array<SelfMonitoringRecord>,
+    ingestionKey: readRecord(json["ingestionKey"]),
+    isIngestionKeyUsable: json["isIngestionKeyUsable"] === true,
+    services: readArray(json["services"])
+      .map((value: unknown): SelfMonitoringService | null => {
+        if (!value || typeof value !== "object" || Array.isArray(value)) {
+          return null;
+        }
+
+        const name: string | null = readText((value as JSONObject)["name"]);
+
+        return name
+          ? {
+              name,
+              lastSeenAt: readText((value as JSONObject)["lastSeenAt"]),
+            }
+          : null;
+      })
+      .filter((service: SelfMonitoringService | null): boolean => {
+        return service !== null;
+      }) as Array<SelfMonitoringService>,
+    isEnvironmentEndpointSet: json["isEnvironmentEndpointSet"] === true,
+    isTelemetryIngestionDisabled: json["isTelemetryIngestionDisabled"] === true,
+    heartbeat: {
+      host: readText(heartbeat["host"]),
+      lastSentAt: readText(heartbeat["lastSentAt"]),
+      lastAnswered:
+        typeof heartbeat["lastAnswered"] === "boolean"
+          ? (heartbeat["lastAnswered"] as boolean)
+          : null,
+    },
+  };
 };

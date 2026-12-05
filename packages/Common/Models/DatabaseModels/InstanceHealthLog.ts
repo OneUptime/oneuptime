@@ -45,6 +45,12 @@ export enum InstanceHealthLogEventType {
   LogLevelRaised = "LogLevelRaised",
   LogLevelRaiseEnded = "LogLevelRaiseEnded",
   LogLevelRaiseRanOut = "LogLevelRaiseRanOut",
+  /*
+   * A master admin turned Monitor This OneUptime on or off in Admin
+   * Dashboard > Settings (#12833, Server/Utils/SelfMonitoring).
+   */
+  SelfMonitoringTurnedOn = "SelfMonitoringTurnedOn",
+  SelfMonitoringTurnedOff = "SelfMonitoringTurnedOff",
 }
 
 export enum InstanceHealthLogStatus {

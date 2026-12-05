@@ -1476,6 +1476,11 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/Common/Server/API/OpenSourceDeploymentAPI.ts": 2,
         // #12778: a master admin running the Network check from the Health page.
         "packages/App/API/AdminHealth.ts": 4,
+        /*
+         * #12833: Monitor This OneUptime, a master admin turning on or off
+         * the project that watches this OneUptime (Settings).
+         */
+        "packages/App/API/AdminSelfMonitoring.ts": 1,
         "packages/App/FeatureSet/Notification/API/BroadcastEmail.ts": 2,
         /*
          * #7380: Notification/API/ServerAwsIdentity.ts, beside it, registers
