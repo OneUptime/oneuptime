@@ -1347,6 +1347,7 @@ import { AddProjectSenderSendingHealth1809311000000 } from "./1809311000000-AddP
 import { AddWorkspaceBrokenState1809311010000 } from "./1809311010000-AddWorkspaceBrokenState";
 import { AddCustomChannelDeliveryHealth1809311020000 } from "./1809311020000-AddCustomChannelDeliveryHealth";
 import { AddWorkspaceAppHealth1809311030000 } from "./1809311030000-AddWorkspaceAppHealth";
+import { AddNotificationLogAttempts1809312000000 } from "./1809312000000-AddNotificationLogAttempts";
 import { AddRunnerMarkedOfflineAt1809323000000 } from "./1809323000000-AddRunnerMarkedOfflineAt";
 import { AddCustomCertificateExpiresAt1809330000000 } from "./1809330000000-AddCustomCertificateExpiresAt";
 import { AddCustomDomainCertificateNotice1809330010000 } from "./1809330010000-AddCustomDomainCertificateNotice";
@@ -2701,6 +2702,7 @@ export default [
   AddWorkspaceBrokenState1809311010000,
   AddCustomChannelDeliveryHealth1809311020000,
   AddWorkspaceAppHealth1809311030000,
+  AddNotificationLogAttempts1809312000000,
   AddRunnerMarkedOfflineAt1809323000000,
   AddCustomCertificateExpiresAt1809330000000,
   AddCustomDomainCertificateNotice1809330010000,

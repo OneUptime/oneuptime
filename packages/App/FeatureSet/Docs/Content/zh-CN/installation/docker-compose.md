@@ -537,9 +537,17 @@ services:
 ClickHouse 把遥测数据保存在 Docker 卷 `oneuptime_clickhouse` 中。如需随 PostgreSQL 一并备份 ClickHouse：
 
 - **小型实例**：传入 `--with-clickhouse`（运行 `npm run backup -- --with-clickhouse`，或在 `config.env` 中设置 `BACKUP_CLICKHOUSE=true`），将每个 ClickHouse 表导出到 `Backups/clickhouse-<date>T<time>Z-v<version>/`。
-- **大流量遥测（原生 `BACKUP DATABASE`）**：在 `config.env` 中将 `CLICKHOUSE_BACKUP_DESTINATION` 设为 ClickHouse 备份目标，例如 `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` 或 `Disk('backups', 'clickhouse-{DAY}')`，然后运行 `npm run backup -- --clickhouse-native-backup`（或设置 `CLICKHOUSE_NATIVE_BACKUP=true`）。ClickHouse 会直接写入对象存储或备份磁盘，而不会经由 stdout 流式传输数据行；`{DAY}` 和 `{TIMESTAMP}` 占位符会自动展开。
+- **大流量遥测（原生 `BACKUP DATABASE`）**：在 `config.env` 中将 `CLICKHOUSE_BACKUP_DESTINATION` 设为 ClickHouse 写入备份的位置，然后运行 `npm run backup -- --clickhouse-native-backup`（或设置 `CLICKHOUSE_NATIVE_BACKUP=true`）。`File('clickhouse-{BACKUP}/')` 无需任何设置，把备份保存在 `oneuptime_clickhouse` 卷中；`S3('https://my-bucket.s3.amazonaws.com/oneuptime/clickhouse-{BACKUP}', 'ACCESS_KEY', 'SECRET_KEY')` 把备份保存在服务器之外。ClickHouse 以压缩形式写入备份，数据行不经过脚本。
+
+`--with-clickhouse` 只把每个存有数据行的表保存一次，不保存建在其上的表和视图，这些由 OneUptime 自己重新创建。数据行以未压缩的形式写入，文件夹空间不足时会拒绝运行。两种方式都不会保存 Security Events 的地址保管库和用户保管库，它们只在 30 天内记录某个地址或用户是谁。
+
+在原生备份的目标中，`{BACKUP}` 会替换为转储的名称，因此每个备份都有自己的位置：ClickHouse 不会覆盖任何备份，所以含有 `{DAY}` 的目标会在一个月后、当天的备份已经存在时失败。`File(...)` 备份需要 ClickHouse 磁盘上有空闲空间，空间不足时会拒绝运行；它会随转储一起删除。S3 中的备份会一直保留，直到存储桶自身的生命周期规则将其删除。密钥绝不会出现在命令行上，也不会出现在备份的输出中。
 
 When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.
+
+如需随 PostgreSQL 一并恢复 ClickHouse，请运行 `npm run restore -- --with-clickhouse`。它会先把导出内容恢复到一个新的 ClickHouse 数据库中，然后才用它替换 OneUptime 的数据库，原数据库会以 `oneuptime_old_<time>` 的名称保留，但不含其物化视图。如果某一步失败，ClickHouse 的数据库会保持原样。确认恢复后的数据无误后，使用恢复结束时打印的命令删除旧数据库。
+
+要改为恢复原生备份，请运行 `npm run restore -- --clickhouse-native-restore`：它会以同样的方式恢复。备份会把存放位置（不含密钥）写在转储旁边的 `Backups/clickhouse-<date>T<time>Z-v<version>/native-backup.txt` 中，因此 S3 中的备份会使用 `CLICKHOUSE_BACKUP_DESTINATION` 中的密钥恢复。当备份没有导出时，`--with-clickhouse` 也会恢复它。要从其他位置恢复，请指定该位置：`npm run restore -- --clickhouse-native-restore="File('clickhouse-2026-12-01T0215Z-v18.3.0/')"`。
 
 To restore PostgreSQL, keep PostgreSQL running and set `DATABASE_RESTORE_*` in `config.env` (leaving `DATABASE_RESTORE_PASSWORD` empty reuses `DATABASE_PASSWORD`). Then run `npm run restore` (or `bash restore.sh`): it restores the newest backup in the `Backups` folder, and before it asks, it shows when that backup was made, how old it is, its size and the version that made it, and lists the five newest. To restore another one, name it: `npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`, or set `DATABASE_RESTORE_FILENAME` to its name. Backups an older release named `db-<day of the month>.backup` restore the same way. Before it asks, it also checks that `ENCRYPTION_SECRET` is the key the backup was encrypted with, and stops when it is not: set `ENCRYPTION_SECRET` to the value it had on the installation that made the backup, then run it again.
 

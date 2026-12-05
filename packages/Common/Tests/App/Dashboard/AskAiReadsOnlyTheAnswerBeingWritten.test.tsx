@@ -496,6 +496,24 @@ describe("Ask AI while an answer is being written", () => {
     expect(threadReads()).toHaveLength(opened + 2);
   });
 
+  test("a wall clock held still never stops them: how long since a read is timed on the monotonic clock", async () => {
+    await openTheThread();
+    const opened: number = threadReads().length;
+
+    // The time of day stands still, as a browser's pinned clock holds it.
+    jest.spyOn(Date, "now").mockReturnValue(Date.now());
+
+    for (let second: number = 0; second < 60; second++) {
+      await advance(1_000);
+    }
+
+    /*
+     * Timed on the wall clock, every tick after the first read looked just
+     * after it: the answer was read once in the minute, and never again.
+     */
+    expect(threadReads().length - opened).toBeGreaterThanOrEqual(10);
+  });
+
   test("a minute of an answer, its run's news every two seconds: 30 reads of it, not 80", async () => {
     await openTheThread();
     const opened: number = threadReads().length;
