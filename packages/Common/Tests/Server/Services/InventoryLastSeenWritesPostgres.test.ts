@@ -335,11 +335,56 @@ describePostgres(
       return stored[0]!;
     }
 
+    /*
+     * A round's touches are HOT only where their pages have room for the
+     * new versions, and a page has that room once the rounds before have
+     * had their old versions pruned from it - which no snapshot or
+     * transaction older than those versions may still need. Any backend of
+     * the database can hold one: autovacuum's analyze of another of its
+     * tables does, now and then, and a round that met it moved its rows (in
+     * CI, the OpenStack case's last three scrapes: 26, 276 and 54 HOT of
+     * 301). So a round first waits for every snapshot and transaction older
+     * than the rounds before it to end, and measures the table's room.
+     */
+    async function untilNothingOlderIsHeld(): Promise<void> {
+      const now: Array<{ next: string }> = await database.query(
+        `SELECT (pg_snapshot_xmax(pg_current_snapshot())::text::numeric % 4294967296)::text AS "next"`,
+      );
+      const deadline: number = Date.now() + 2 * 60 * 1000;
+      for (;;) {
+        const holders: Array<{
+          pid: number;
+          backend_type: string;
+          query: string;
+        }> = await database.query(
+          `SELECT pid, backend_type, left(query, 200) AS query
+             FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND pid <> pg_backend_pid()
+              AND (age(backend_xmin) > age($1::xid)
+                   OR age(backend_xid) > age($1::xid))`,
+          [now[0]!.next],
+        );
+        if (holders.length === 0) {
+          return;
+        }
+        if (Date.now() > deadline) {
+          throw new Error(
+            `Still held two minutes on, older than the rounds before: ${JSON.stringify(holders)}`,
+          );
+        }
+        await new Promise<void>((resolve: () => void) => {
+          setTimeout(resolve, 50);
+        });
+      }
+    }
+
     // What a round of writes cost each table.
     async function writesOf(
       tables: Array<string>,
       write: () => Promise<void>,
     ): Promise<Record<string, TableCounts>> {
+      await untilNothingOlderIsHeld();
       const before: Record<string, TableCounts> = {};
       for (const table of tables) {
         before[table] = await countsOf(table);
@@ -783,10 +828,11 @@ describePostgres(
 
         /*
          * A page the inserts filled moves a row or two in the first rounds,
-         * and has room from then on, as long as no snapshot older than a
-         * bump's old version keeps the page from being pruned: autovacuum's
-         * analyze of a table of the database takes one, so a round that
-         * meets it moves some rows (28 of 320 relationships, once, here).
+         * and has room from then on: no snapshot older than a bump's old
+         * version keeps the page from being pruned, as each round waits for
+         * any to end (writesOf). One that autovacuum's analyze of a table of
+         * the database took had a round move some rows (28 of 320
+         * relationships, once, here).
          */
         expect(
           totalOf(migrated, table).hot / (12 * rows),
@@ -852,8 +898,7 @@ describePostgres(
        * short of the day, and the two rounds after the step (but 7 of 320
        * relationships right after it, measured: like the first bumps after
        * the inserts, each takes a new line pointer on its page, and a page
-       * with little room left moves a row). The share leaves room for a
-       * round that meets autovacuum's snapshot, as above.
+       * with little room left moves a row).
        */
       for (const [table, rows] of [
         [ITEMS, ROWS],
@@ -1318,9 +1363,8 @@ describePostgres(
         /*
          * Each page has room for a second version of every part on it, so a
          * touch stays on its page from the first scrape (300 of 301, then
-         * all, measured), as long as the page has been pruned of the last
-         * scrape's old versions: a scrape that meets autovacuum's snapshot
-         * is the one that moves its parts.
+         * all, measured), the page pruned of the last scrape's old versions
+         * as no older snapshot is held (writesOf).
          */
         expect(
           sum(migrated).hot / sum(migrated).updates,
