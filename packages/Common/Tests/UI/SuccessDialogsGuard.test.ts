@@ -77,6 +77,9 @@ const NOTICES: Record<string, NoticeEntry> = {
     count: 1,
     why: WHY.details,
   },
+  // Add to Existing Monitors with no monitor left to add the probe to (#12954).
+  "packages/App/FeatureSet/AdminDashboard/src/Components/Probe/AddGlobalProbeToMonitors.tsx":
+    { count: 1, why: WHY.nothingHappened },
   // Move Monitors with no other global probe to move them to (#12952).
   "packages/App/FeatureSet/AdminDashboard/src/Components/Probe/MoveGlobalProbeMonitors.tsx":
     { count: 1, why: WHY.nothingHappened },

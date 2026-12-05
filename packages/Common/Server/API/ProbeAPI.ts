@@ -43,6 +43,12 @@ import GlobalProbeMonitorMoveUtil, {
   GLOBAL_PROBE_MOVE_MONITORS_TO_FIELD,
   GlobalProbeMonitorMoveResult,
 } from "../../Types/Probe/GlobalProbeMonitorMove";
+import GlobalProbeAddToMonitors from "../Utils/Probe/GlobalProbeAddToMonitors";
+import GlobalProbeAddToMonitorsUtil, {
+  GLOBAL_PROBE_ADD_TO_MONITORS_ROUTE,
+  GlobalProbeAddToMonitorsPreview,
+  GlobalProbeAddToMonitorsResult,
+} from "../../Types/Probe/GlobalProbeAddToMonitors";
 import ProbeDevicePollCapacityUtil, {
   ProbeDevicePollCapacity,
   UNKNOWN_DEVICE_POLL_CAPACITY,
@@ -505,6 +511,74 @@ export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
             req,
             res,
             GlobalProbeMonitorMoveUtil.toJSON(result),
+          );
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    /*
+     * Add to Existing Monitors (#12954, Types/Probe/GlobalProbeAddToMonitors):
+     * how many monitors a global probe would be added to, for the question
+     * the dialog on Settings > Global Probes asks first, then the adding.
+     * A master admin's session only, as Move Monitors: it changes the
+     * monitors of every project.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/:id${GLOBAL_PROBE_ADD_TO_MONITORS_ROUTE}`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const probeId: string = String(req.params["id"] || "").trim();
+
+          if (!ObjectID.isValidUUID(probeId)) {
+            throw new BadDataException("Probe ID is not valid.");
+          }
+
+          const preview: GlobalProbeAddToMonitorsPreview =
+            await GlobalProbeAddToMonitors.count({
+              probeId: new ObjectID(probeId),
+            });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            GlobalProbeAddToMonitorsUtil.previewToJSON(preview),
+          );
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/:id${GLOBAL_PROBE_ADD_TO_MONITORS_ROUTE}`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const probeId: string = String(req.params["id"] || "").trim();
+
+          if (!ObjectID.isValidUUID(probeId)) {
+            throw new BadDataException("Probe ID is not valid.");
+          }
+
+          const session: RequestSession =
+            await UserMiddleware.readRequestSession(req);
+
+          const result: GlobalProbeAddToMonitorsResult =
+            await GlobalProbeAddToMonitors.add({
+              probeId: new ObjectID(probeId),
+              addedByUserId:
+                session.kind === "user" && session.session.userId
+                  ? new ObjectID(session.session.userId.toString())
+                  : undefined,
+            });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            GlobalProbeAddToMonitorsUtil.resultToJSON(result),
           );
         } catch (err) {
           next(err);

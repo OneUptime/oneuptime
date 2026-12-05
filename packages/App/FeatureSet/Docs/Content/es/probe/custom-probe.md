@@ -40,6 +40,8 @@ sequenceDiagram
 
 Abra **Monitores → Ajustes → Sondas** y haga clic en **Crear Sonda**. Dele un **Nombre** y una **Descripción**: ambos son obligatorios. **Más campos** contiene el **Logotipo de la sonda**, **Añadir a los monitores nuevos**, que hace que cada monitor nuevo empiece con esta sonda seleccionada, y las **Etiquetas**.
 
+On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page. To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.
+
 ### Copiar su ID y su clave
 
 La sonda necesita su ID y su clave para conectarse. Para copiarlos, abra el menú de la sonda en la tabla **Sondas personalizadas** y elija **Mostrar ID y clave**. Cualquiera que vea la tabla puede copiar el ID de una sonda; su clave solo se muestra a los Propietarios del proyecto y Administradores del proyecto, que ven **Mostrar ID y clave** donde los demás ven **Mostrar ID**.

@@ -40,6 +40,8 @@ sequenceDiagram
 
 **モニター → 設定 → プローブ** を開き、 **プローブを作成** をクリックします。 **名前** と **説明** を入力します。どちらも必須です。 **その他の項目** には **プローブロゴ** 、すべての新しいモニターでこのプローブが最初から選択されるようにする **新しいモニターに追加** 、そして **ラベル** があります。
 
+On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page. To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.
+
 ### ID とキーをコピーする
 
 プローブの接続には ID とキーが必要です。コピーするには、 **カスタムプローブ** テーブルでプローブのメニューを開き、 **ID とキーを表示** を選びます。テーブルを見られる人は誰でもプローブの ID をコピーできますが、キーが表示されるのはプロジェクト所有者とプロジェクト管理者だけです。彼らには **ID とキーを表示** が表示され、他の人には **ID を表示** が表示されます。

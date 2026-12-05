@@ -40,6 +40,8 @@ sequenceDiagram
 
 **مانیتورها** > **تنظیمات** > **پراب‌ها** را باز کنید و روی **ساخت پراب** کلیک کنید. به آن یک **نام** و یک **توضیحات** بدهید: هر دو الزامی‌اند. **فیلدهای بیشتر** شامل **لوگوی پراب**، **افزودن به مانیتورهای جدید**، که هر مانیتور تازه را با این پراب انتخاب‌شده شروع می‌کند، و **برچسب‌ها** است.
 
+On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page. To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.
+
 ### کپی کردن شناسه و کلید
 
 پراب برای وصل شدن به شناسه و کلیدش نیاز دارد. برای کپی کردن آن‌ها، منوی پراب را در جدول **پراب‌های سفارشی** باز کنید و **نمایش شناسه و کلید** را برگزینید. هر کسی که جدول را می‌بیند می‌تواند شناسهٔ پراب را کپی کند؛ کلید آن فقط به مالکان پروژه و مدیران پروژه نشان داده می‌شود، که **نمایش شناسه و کلید** را می‌بینند، در حالی که دیگران **نمایش شناسه** را می‌بینند.

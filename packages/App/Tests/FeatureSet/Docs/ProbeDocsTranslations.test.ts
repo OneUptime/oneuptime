@@ -149,9 +149,11 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "The probe's network is fine",
     /*
      * The Admin Dashboard's words, not the project Dashboard's (#12952):
-     * its Global Probes page and the Move Monitors action on it.
+     * its Global Probes page and the Move Monitors action on it, and Add to
+     * Existing Monitors beside it (#12954).
      */
     "Settings > Global Probes",
+    "Add to Existing Monitors",
     "Move Monitors",
   ],
   [INGRESS]: [
