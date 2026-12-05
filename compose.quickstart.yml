@@ -1068,7 +1068,13 @@ services:
       interval: 15s
       timeout: 10s
       retries: 10
-      start_period: 120s
+      # As long as an upgrade's database migrations may take, as in
+      # docker-compose.base.yml (#12924): marked unhealthy first, the app
+      # stopped an upgrade's `docker compose up` half way, with ingress,
+      # probe-1 and global-runner, which start once it is healthy, already
+      # removed. The first check that passes ends the start period, so the
+      # app still turns healthy within 15 s of being ready.
+      start_period: 20m
     logging: *default-logging
 
   ingress:

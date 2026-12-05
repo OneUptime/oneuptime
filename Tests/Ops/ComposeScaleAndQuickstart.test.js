@@ -31,6 +31,20 @@ function unescapeComposeDollars(str) {
   return str.split("$$").join("$");
 }
 
+// "15s", "20m", "1m30s" in seconds, the way Compose reads a duration.
+function durationSeconds(duration) {
+  const units = { h: 3600, m: 60, s: 1 };
+  const parts = String(duration).match(/\d+[hms]/g);
+
+  if (!parts || parts.join("") !== String(duration)) {
+    throw new Error(`Cannot read the duration ${duration}`);
+  }
+
+  return parts.reduce((total, part) => {
+    return total + Number(part.slice(0, -1)) * units[part.slice(-1)];
+  }, 0);
+}
+
 function renderWithProfiles(files, profiles, extraEnv) {
   const env = Object.assign(
     { PATH: process.env.PATH, HOME: process.env.HOME || "" },
@@ -358,6 +372,59 @@ describe("3 & 4. stop_grace_period, healthchecks, and depends_on ordering", () =
     );
     expect(base.services["global-runner"].healthcheck.test.join(" ")).toContain(
       "/status/live",
+    );
+  });
+
+  /*
+   * #12924: an upgrade's schema migrations run as the app starts, before it
+   * is ready, and one may retry its lock for
+   * DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS. Marked unhealthy 4.5 minutes
+   * after it started, the app stopped npm run update half way: Compose had
+   * already removed ingress, probe-1 and global-runner, which it starts only
+   * once the app is healthy.
+   */
+  test("the app's health check waits as long as an upgrade's migrations may take, and still turns healthy within 15 s of being ready", () => {
+    const quickstart = readCompose("compose.quickstart.yml");
+    const lockRetryDefault = readText(
+      "packages/Common/Server/EnvironmentConfig.ts",
+    ).match(/"DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS",\s*([\d\s*]+),/);
+
+    expect(lockRetryDefault).not.toBeNull();
+
+    const lockRetrySeconds =
+      lockRetryDefault[1].split("*").reduce((product, factor) => {
+        return product * Number(factor.trim());
+      }, 1) / 1000;
+
+    for (const [label, check] of [
+      ["docker-compose.base.yml", base.services.app.healthcheck],
+      ["compose.quickstart.yml", quickstart.services.app.healthcheck],
+    ]) {
+      expect({
+        label,
+        startPeriod: check.start_period,
+        // Room for the rest of the run after one migration's whole lock wait.
+        outlastsALockWait:
+          durationSeconds(check.start_period) >= 2 * lockRetrySeconds,
+        // The first check that passes ends the start period.
+        healthyWithin15sOfReady: durationSeconds(check.interval) <= 15,
+        // Docker Engine 25 and later only: OneUptime runs on 20.10 and later.
+        startInterval: check.start_interval,
+        // An app never ready still turns unhealthy after these.
+        retries: check.retries,
+      }).toEqual({
+        label,
+        startPeriod: "20m",
+        outlastsALockWait: true,
+        healthyWithin15sOfReady: true,
+        startInterval: undefined,
+        retries: 10,
+      });
+    }
+
+    // The quickstart's health checks are written by hand: the same there.
+    expect(quickstart.services.app.healthcheck).toEqual(
+      base.services.app.healthcheck,
     );
   });
 
