@@ -109,6 +109,7 @@ const RouteMap: Dictionary<Route> = {
   ),
   [PageMap.SETTINGS_SSO]: new Route(`/admin/settings/sso`),
   [PageMap.SETTINGS_PRODUCTS]: new Route(`/admin/settings/products`),
+  [PageMap.SETTINGS_CONFIGURATION]: new Route(`/admin/settings/configuration`),
   // Where the server sends its people for help (#10864-#10866).
   [PageMap.SETTINGS_HELP_AND_SUPPORT]: new Route(
     `/admin/settings/help-and-support`,

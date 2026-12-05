@@ -247,6 +247,20 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
           }}
           icon={IconProp.Code}
         />
+        {/*
+         * Every setting the server runs with, where each value comes from
+         * and the line that changes it (#12880).
+         */}
+        <SideMenuItem
+          link={{
+            title: t("sideMenu.settingsConfiguration"),
+            isTitleTranslated: true,
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_CONFIGURATION] as Route,
+            ),
+          }}
+          icon={IconProp.Settings}
+        />
         {EnterpriseServerSettingsItems ? (
           <EnterpriseServerSettingsItems />
         ) : (

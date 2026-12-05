@@ -18,6 +18,8 @@ import AppMetricsAPI from "./API/Metrics";
 import AdminHealthAPI from "./API/AdminHealth";
 import StatusHealthAPI from "./API/StatusHealth";
 import AdminLogLevelAPI from "./API/AdminLogLevel";
+// Settings > Configuration: every setting and the value it runs with (#12880).
+import AdminConfigurationAPI from "./API/AdminConfiguration";
 import RaisedLogLevelStore, {
   raisedLogLevelServicesOf,
 } from "Common/Server/Utils/RaisedLogLevelStore";
@@ -565,6 +567,13 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * OneUptime Health > Diagnostic Logs (App/API/AdminLogLevel.ts, #12835).
      */
     expressApp.use("/api/admin/log-level", AdminLogLevelAPI);
+
+    /*
+     * Every setting and the value it runs with, where it comes from and the
+     * line that changes it: master admins, in Settings > Configuration
+     * (App/API/AdminConfiguration.ts, #12880).
+     */
+    expressApp.use("/api/admin/configuration", AdminConfigurationAPI);
 
     /*
      * The TLS certificates nginx serves, for the ingress's certificate fetch

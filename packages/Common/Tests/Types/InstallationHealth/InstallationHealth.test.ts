@@ -4173,6 +4173,14 @@ describe("the runtime checks, in every process (#12772)", () => {
     expect(finding.sentence).toBe(
       "Invalid environment variable values fell back to defaults: DATABASE_MAX_OPEN_CONNECTIONS (worker).",
     );
+    // Each links its row in Settings > Configuration (#12880).
+    expect(finding.links).toEqual([
+      {
+        text: "DATABASE_MAX_OPEN_CONNECTIONS",
+        adminPath:
+          "/admin/settings/configuration#DATABASE_MAX_OPEN_CONNECTIONS",
+      },
+    ]);
   });
 
   test("a check that applies to every process names none, and the answering process's own still counts without them", () => {

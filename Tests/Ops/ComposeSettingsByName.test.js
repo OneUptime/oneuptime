@@ -71,6 +71,9 @@ const BUILT_AT_RUN_TIME = {
   // What each setting of the list runs with, for the support bundle and the Configuration page (#12879).
   "SettingValues.ts":
     "every setting of the list (Common/Server/Config/Settings.ts), each read by name elsewhere: what it runs with, and where that comes from",
+  // The value OneUptime could not read, as Settings > Configuration says it (#12880).
+  "ConfigurationPage.ts":
+    "every setting of the list (Common/Server/Config/Settings.ts), each read by name elsewhere: the value it was set to, when OneUptime cannot read it",
 };
 
 /*
