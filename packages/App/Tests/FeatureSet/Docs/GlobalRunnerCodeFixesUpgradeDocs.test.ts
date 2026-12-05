@@ -622,7 +622,7 @@ describe("the shared Runner is gone from Docker Compose", () => {
 });
 
 describe("the shared Runner is gone from the Helm chart", () => {
-  it("no template deploys it, and only NOTES.txt reads its values, to say they are ignored", () => {
+  it("no template deploys it, and only NOTES.txt and the chart's findings read its values, to say they are ignored", () => {
     const templates: Map<string, string> = chartTemplates();
 
     expect(templates.has("runner.yaml")).toBe(false);
@@ -635,9 +635,19 @@ describe("the shared Runner is gone from the Helm chart", () => {
         return name;
       });
 
-    expect(readers).toEqual(["NOTES.txt"]);
+    /*
+     * The chart's findings (#12860) say the same as NOTES.txt, for the
+     * Health page and the doctor: the runner values are ignored.
+     */
+    expect(readers).toEqual(["NOTES.txt", "_chart-findings.tpl"]);
     expect(templates.get("NOTES.txt")).toContain("{{- if .Values.runner }}");
     expect(templates.get("NOTES.txt")).toContain("IGNORED VALUES: runner");
+    expect(templates.get("_chart-findings.tpl")).toContain(
+      "{{- if .Values.runner -}}",
+    );
+    expect(templates.get("_chart-findings.tpl")).toContain(
+      '"id" "runner-values-ignored"',
+    );
   });
 
   it("the global Runner is the one Runner the chart deploys", () => {

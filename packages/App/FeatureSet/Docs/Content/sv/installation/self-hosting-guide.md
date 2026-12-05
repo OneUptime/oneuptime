@@ -106,7 +106,7 @@ Open the sign-up link that holds your server's setup token, and sign up. Det fö
 
 ## Gör klart servern
 
-Sidan **Serverkonfiguration** i Admin Dashboard, på `/admin/setup`, listar vad en ny server behöver, det viktigaste först. E-post, HTTPS och vem som kan registrera sig krävs. Sms och samtal, en global sond, säkerhetskopior och uppdateringskontroller rekommenderas. Varje punkt har en knapp som öppnar platsen där den ställs in, och `npm start` slutar med att skriva ut sidans adress.
+Sidan **Serverkonfiguration** i Admin Dashboard, på `/admin/setup`, listar vad en ny server behöver, det viktigaste först. E-post, HTTPS och vem som kan registrera sig krävs. Tvåfaktorsautentisering för varje huvudadministratör, sms och samtal, en global sond, säkerhetskopior och uppdateringskontroller rekommenderas: varje huvudadministratör aktiverar tvåfaktorsautentisering i sin egen profil i Dashboard, och till dess nämner checklistan och sidan OneUptime-hälsa dem som inte har gjort det än. Varje punkt har en knapp som öppnar platsen där den ställs in, och `npm start` slutar med att skriva ut sidans adress.
 
 :::steps
 ### Ställ in e-post

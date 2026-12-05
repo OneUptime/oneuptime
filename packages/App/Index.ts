@@ -46,6 +46,7 @@ import InstanceTokenSigningKeyService from "Common/Server/Services/InstanceToken
 import Queue from "Common/Server/Infrastructure/Queue";
 import QueueHandover from "Common/Server/Infrastructure/QueueHandover";
 import Redis from "Common/Server/Infrastructure/Redis";
+import ProcessRegistry from "Common/Server/Utils/InstanceHealth/ProcessRegistry";
 import { QUEUE_JOB_DATA_KEY_PREFIXES } from "./Utils/QueueJobDataKeyPrefixes";
 import InfrastructureStatus from "Common/Server/Infrastructure/Status";
 import logger from "Common/Server/Utils/Logger";
@@ -72,6 +73,7 @@ import Profiling from "Common/Server/Utils/Profiling";
 import StartupGate from "Common/Server/Utils/StartupGate";
 import InstanceChangeRecorder from "Common/Server/Utils/InstanceHealth/InstanceChangeRecorder";
 import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
+import WorkerQueues from "Common/Server/Infrastructure/WorkerQueues";
 import InstanceReceivingHeartbeat from "Common/Server/Utils/Telemetry/InstanceReceivingHeartbeat";
 import WorkspaceCreatedMessageFirst from "Common/Server/Utils/Workspace/WorkspaceCreatedMessageFirst";
 import WorkspaceNotificationRuleService from "Common/Server/Services/WorkspaceNotificationRuleService";
@@ -116,8 +118,8 @@ if (isTelemetryWriterForwardingEnabled()) {
 
 /*
  * Which feature sets this process starts: its APP_ROLE (all, ingest,
- * telemetry-writer, status-page or worker), or the ones ENABLED_FEATURES
- * names. Utils/AppRole.ts says what each role starts.
+ * telemetry-writer, status-page, worker or critical-worker), or the ones
+ * ENABLED_FEATURES names. Utils/AppRole.ts says what each role starts.
  */
 const APP_ROLE_SETTINGS: AppRoleSettings = AppRole.read(process.env);
 const APP_ROLE: string = APP_ROLE_SETTINGS.role;
@@ -379,6 +381,14 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     await Redis.connect();
 
     /*
+     * This process's version, memory and event loop, and how each of its
+     * boots ended, for OneUptime Health > Processes and its restart
+     * findings (#12763): written to Valkey every 10 seconds, in the
+     * background, never holding the boot up.
+     */
+    ProcessRegistry.start({ role: APP_ROLE_SETTINGS.role });
+
+    /*
      * Reset stale completed/failed job counts left over from prior runs. Run
      * on worker-enabled pods so API and TelemetryWriter pods do not eagerly
      * open every BullMQ queue on startup.
@@ -400,6 +410,25 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       QueueHandover.start({
         jobDataKeyPrefixes: QUEUE_JOB_DATA_KEY_PREFIXES,
       });
+
+      /*
+       * The queues this process takes jobs from, when WORKER_QUEUES or its
+       * role leaves some to other processes - the critical workers, or the
+       * workers beside them (#12914) - and what WORKER_QUEUES names that is
+       * no queue.
+       */
+      const workerQueuesWords: {
+        info: string | null;
+        warning: string | null;
+      } = WorkerQueues.getStartupWords();
+
+      if (workerQueuesWords.info) {
+        logger.info(workerQueuesWords.info);
+      }
+
+      if (workerQueuesWords.warning) {
+        logger.warn(workerQueuesWords.warning);
+      }
     }
 
     /*
@@ -700,6 +729,18 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
         "./FeatureSet/Runbook/Index"
       );
       await RunbookRoutes.init();
+    } else if (AppRole.needsRunbookHooks(APP_ROLE_SETTINGS)) {
+      /*
+       * A critical worker, without the Runbook feature set (#12914): its
+       * jobs create incidents and alerts, which start the runbooks their
+       * rules name, and those runs are queued only through these hooks,
+       * which that feature set's init would install
+       * (Runbook/ProcessHooks.ts).
+       */
+      const { default: RunbookProcessHooks } = await import(
+        "./FeatureSet/Runbook/ProcessHooks"
+      );
+      RunbookProcessHooks.start();
     }
 
     // Add default routes to the app
@@ -784,8 +825,19 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
 };
 
 // Call the initialization function and handle errors
-init().catch((err: Error) => {
+init().catch(async (err: Error) => {
   logger.error(err, { service: "api" });
+
+  /*
+   * The failed boot, with its error's first line, for OneUptime Health
+   * (#12763): once the cause is fixed, the Processes page still shows why
+   * the boots before failed. At most two seconds; it never throws.
+   */
+  await ProcessRegistry.recordFailedStart({
+    role: APP_ROLE_SETTINGS.role,
+    error: err,
+  });
+
   logger.error("Exiting node process", { service: "api" });
   process.exit(1);
 });

@@ -28,6 +28,11 @@ import ServerSetupChecklistUtil, {
   ServerSetupChoiceKind,
   ServerSetupStatus,
 } from "Common/Types/ServerSetup/ServerSetupChecklist";
+import {
+  MASTER_ADMIN_TWO_FACTOR_PROFILE_PATH,
+  SERVER_SETUP_MASTER_ADMINS_WITHOUT_TWO_FACTOR_WORDS,
+} from "Common/Types/ServerSetup/MasterAdminTwoFactor";
+import { SERVER_SETUP_CREDENTIALS_WORDS } from "Common/Types/ServerSetup/ServerSetupCredentialsWords";
 import { ServerTestSendAnswer } from "Common/Types/ServerSetup/ServerTestSend";
 import ServerSetUpProblem from "Common/Types/ServerSending/ServerSetUpProblem";
 import WorkspaceAppHealthUtil, {
@@ -102,6 +107,7 @@ export const SERVER_SETUP_COPY: {
     openSettings: string;
     chooseWhoCanSignUp: string;
     keepSignupsOpen: string;
+    turnOnTwoFactor: string;
     setUpSmsAndCalls: string;
     useEmailAndPushOnly: string;
     seeGlobalProbes: string;
@@ -147,6 +153,8 @@ export const SERVER_SETUP_COPY: {
     openSettings: "Open settings",
     chooseWhoCanSignUp: "Choose who can sign up",
     keepSignupsOpen: "Keep sign-ups open",
+    // Each master admin turns it on on their own profile (#12782).
+    turnOnTwoFactor: "Turn it on in your profile",
     setUpSmsAndCalls: "Set up SMS and calls",
     useEmailAndPushOnly: "Use email and push only",
     seeGlobalProbes: "See global probes",
@@ -406,7 +414,16 @@ export const getServerSetupRow: (data: {
 
   let status: ServerSetupRow["status"] = {
     template: ServerSetupChecklistUtil.getStatusWords(check),
-    values: { time: time },
+    values: {
+      time: time,
+      // Who refused the credentials when they were checked (#12949).
+      ...(check.isCredentialsRefused
+        ? {
+            sentThrough:
+              check.sentThrough || (translateText("The provider") as string),
+          }
+        : {}),
+    },
   };
   let isFinished: boolean = check.isFinished;
 
@@ -422,6 +439,52 @@ export const getServerSetupRow: (data: {
           reason: reason,
         },
       });
+    }
+  };
+
+  /*
+   * When a channel's credentials were last checked, without sending
+   * (#12949): taken, or why the check could not tell. A refusal is said by
+   * the status line, and what the provider said under it. SMS and calls
+   * share their Twilio account, and so one check: said once.
+   */
+  const credentialsChecked: (
+    channel: ServerSetupCheckResult["channels"][number],
+  ) => void = (channel: ServerSetupCheckResult["channels"][number]): void => {
+    if (
+      !channel.credentialsCheckedAt ||
+      channel.isCredentialsRefused ||
+      channel.state === ServerSendingState.NotSetUp
+    ) {
+      return;
+    }
+
+    const checkedAt: string = data.formatTime(channel.credentialsCheckedAt);
+    const line: ServerSetupRow["checked"][number] = channel.credentialsUnchecked
+      ? {
+          template: SERVER_SETUP_CREDENTIALS_WORDS.unchecked,
+          values: { time: checkedAt, reason: channel.credentialsUnchecked },
+        }
+      : {
+          template: SERVER_SETUP_CREDENTIALS_WORDS.accepted,
+          values: {
+            sentThrough:
+              channel.sentThrough || (translateText("The provider") as string),
+            time: checkedAt,
+          },
+        };
+
+    const isSaid: boolean = checked.some(
+      (said: ServerSetupRow["checked"][number]): boolean => {
+        return (
+          said.template === line.template &&
+          JSON.stringify(said.values) === JSON.stringify(line.values)
+        );
+      },
+    );
+
+    if (!isSaid) {
+      checked.push(line);
     }
   };
 
@@ -452,6 +515,10 @@ export const getServerSetupRow: (data: {
               }
             : { template: check.reason, values: {} },
         );
+      }
+
+      for (const channel of check.channels) {
+        credentialsChecked(channel);
       }
 
       if (check.status === ServerSetupStatus.NotSetUp) {
@@ -529,6 +596,28 @@ export const getServerSetupRow: (data: {
       }
       break;
 
+    // Who has it off, by email, and where each turns it on (#12782).
+    case ServerSetupCheckId.MasterAdminTwoFactor:
+      if (
+        check.status === ServerSetupStatus.NotSetUp &&
+        check.masterAdminsWithoutTwoFactor &&
+        check.masterAdminsWithoutTwoFactor.length > 0
+      ) {
+        checked.push({
+          template: SERVER_SETUP_MASTER_ADMINS_WITHOUT_TWO_FACTOR_WORDS,
+          values: { emails: check.masterAdminsWithoutTwoFactor.join(", ") },
+        });
+      }
+
+      if (check.status === ServerSetupStatus.NotSetUp) {
+        actions.push({
+          kind: "guide",
+          title: SERVER_SETUP_COPY.actions.turnOnTwoFactor,
+          url: MASTER_ADMIN_TWO_FACTOR_PROFILE_PATH,
+        });
+      }
+      break;
+
     case ServerSetupCheckId.SmsAndCalls:
       for (const channel of check.channels) {
         if (
@@ -550,6 +639,10 @@ export const getServerSetupRow: (data: {
 
       if (check.status === ServerSetupStatus.Failing) {
         providerSaid(check.sentThrough, check.reason);
+      }
+
+      for (const channel of check.channels) {
+        credentialsChecked(channel);
       }
 
       /*

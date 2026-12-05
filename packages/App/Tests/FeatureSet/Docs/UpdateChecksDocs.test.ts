@@ -204,8 +204,9 @@ describe("Update and Security Checks, in English", () => {
   });
 
   test("turns it off with the settings the server, Docker Compose and the chart read", () => {
+    // Read by the shared parser since #12876: true, in any case, turns it off.
     expect(environmentConfig).toContain(
-      'process.env["DISABLE_UPDATE_CHECK"] === "true"',
+      'export const DisableUpdateCheck: boolean = parseBooleanEnvVar(\n  "DISABLE_UPDATE_CHECK",\n  false,\n);',
     );
     expect(job).toContain("if (DisableUpdateCheck) {");
     expect(repositoryFile("config.example.env")).toContain(

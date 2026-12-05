@@ -195,6 +195,7 @@ import Name from "Common/Types/Name";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import MonitorType from "Common/Types/Monitor/MonitorType";
+import { MONITOR_LIST_TELEMETRY_PATH } from "Common/Types/Monitor/MonitorListTelemetry";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import MultiSearch from "Common/Types/BaseDatabase/MultiSearch";
@@ -214,6 +215,7 @@ import PermissionUtil from "Common/UI/Utils/Permission";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 import { answerSharedNames } from "../../SuiteHelpers/SharedNameAnswers";
+import { countByGroupOf } from "../../SuiteHelpers/CountByGroupAnswers";
 
 const PROJECT_ID = "10000000-0000-4000-8000-000000000001";
 const USER_ID = "80000000-0000-4000-8000-000000000001";
@@ -1605,6 +1607,36 @@ ModelAPI.count = async (options) => {
   return ModelAPI.getCount(options);
 };
 
+/*
+ * A strip of tiles over a list reads its numbers in one grouped count
+ * (#12436): the Monitors list's, its monitors by status and by whether
+ * monitoring is off, where it asked one count a tile. Answered from the
+ * records a count reads, as the server groups them.
+ */
+ModelAPI.countByGroup = async (options) => {
+  const tableName = new options.modelType().tableName;
+  window.__fixture.countRequests.push({
+    tableName,
+    query: serialize(options.query),
+    groupBy: [...options.groupBy],
+  });
+
+  if (failsFor(tableName)) {
+    throw new Error(`Could not reach the server to count ${tableName}.`);
+  }
+
+  if (!RECORDS[tableName] && !EMPTY_TABLES.includes(tableName)) {
+    window.__fixture.unmodelled.push(`countByGroup ${tableName}`);
+  }
+
+  return countByGroupOf({
+    records: (RECORDS[tableName] || []).filter((record) => {
+      return matchesQuery(record, options.query);
+    }),
+    groupBy: options.groupBy,
+  });
+};
+
 ModelAPI.getItem = async (options) => {
   const tableName = new options.modelType().tableName;
   const id = idOf(options.id);
@@ -1931,6 +1963,17 @@ API.post = async (options) => {
    */
   if (address.endsWith(DATA_OBSERVABILITY_API_ROUTES.attentionCount)) {
     return { data: { count: 0 } };
+  }
+
+  /*
+   * The Monitors list's Last checked and Response time (#12427): the page's
+   * monitor ids, sent to POST /monitor/list-telemetry, which the server
+   * answers with an entry for each monitor that has a probe row. These
+   * monitors have none (MonitorProbe is empty), so the answer holds no
+   * entry and the cells show dashes.
+   */
+  if (address.endsWith(`/monitor${MONITOR_LIST_TELEMETRY_PATH}`)) {
+    return { data: { monitors: [] } };
   }
 
   window.__fixture.unmodelled.push(

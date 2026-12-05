@@ -72,6 +72,8 @@ Een vloot van **10 clusters**, elk met zo'n 10 nodes en 100 pods die op INFO-niv
 
 De opslag groeit **lineair met de bewaartermijn**: een venster van 90 dagen kost ongeveer drie keer zoveel als een van 30.
 
+Once the server runs, **Admin Dashboard → OneUptime-gezondheid → Capaciteit** shows how full ClickHouse's disk is, its last 30 days and when it fills, and the master admins get an email at 80%, or once it is forecast to fill within 14 days, and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+
 ### Geheugen en schijftype
 
 - **Gebruik NVMe of SSD.** Telemetrie is schrijfintensief, met pieken van aggregatielezingen; ClickHouse heeft het zwaar op draaiende schijven.

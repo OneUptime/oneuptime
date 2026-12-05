@@ -15,6 +15,7 @@ const {
   isConfigValueUnused,
   readSettings,
 } = require("./ReplacePlaceholderSecrets");
+const { composeEnvOf } = require("./ComposeFiles");
 
 /*
  * WHY
@@ -466,15 +467,18 @@ const bundledDatabaseVolumeState = (runDocker, options) => {
 /*
  * Whether the bundled PostgreSQL has created its database. Compose gets
  * config.env's settings the way `npm start` exports them, so it picks the
- * same project (COMPOSE_PROJECT_NAME) and the same volume. No volume answers
- * NOT_CREATED without the image; otherwise the image looks in the volume.
+ * same project (COMPOSE_PROJECT_NAME) and the same volume, and the files
+ * WithConfig.sh hands it (ComposeFiles.js): an override that moves
+ * PostgreSQL's data to a folder of its own is read here too, even with
+ * COMPOSE_FILE set, so this never asks a volume npm start does not use.
+ * No volume answers NOT_CREATED without the image; otherwise the image
+ * looks in the volume.
  */
 const bundledDatabaseState = (settings, options = {}) => {
   const runDocker = options.runDocker || runDockerCommand;
-  const env = Object.assign(
-    {},
-    options.env || process.env,
-    Object.fromEntries(settings),
+  const env = composeEnvOf(
+    Object.assign({}, options.env || process.env, Object.fromEntries(settings)),
+    options.cwd || process.cwd(),
   );
 
   try {

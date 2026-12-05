@@ -38,7 +38,7 @@
 {{> ButtonBlock buttonUrl=healthPageLink buttonText=healthPageButtonText }}
 {{/if}}
 
-{{> InfoBlock info=(concat "You are receiving this email because you are a master admin on this " (brandNameHtml) " server. It is sent once when a limit is near, and not again until that limit is healthy.") }}
+{{> InfoBlock info=(concat "You are receiving this email because you are a master admin on this " (brandNameHtml) " server. It is sent once when a limit is near, once more if it turns critical, and not again until that limit is healthy.") }}
 
 {{> Footer this}}
 

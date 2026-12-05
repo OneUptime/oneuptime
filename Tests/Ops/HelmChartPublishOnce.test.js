@@ -457,6 +457,32 @@ describe("helm-chart-deploy, for a version OneUptime/helm-chart lacks", () => {
     }
   });
 
+  /*
+   * cp only adds, so the VM installer an earlier release published would
+   * stay served at https://helm-chart.oneuptime.com/install.sh after
+   * HelmChart/Public lost it (#12869). The step takes it down by name, and
+   * keeps the scripts HelmChart/Public still has.
+   */
+  test("takes down install.sh, the retired VM installer, and keeps diagnose.sh", () => {
+    const world = makeWorld();
+    world.publishByHand({
+      "install.sh": "sudo rm /etc/apt/sources.list\n",
+      "diagnose.sh": "an earlier diagnose.sh\n",
+    });
+
+    const result = world.runStep();
+
+    expect(result.status).toBe(0);
+    const published = world.checkout();
+    expect(fs.existsSync(path.join(published, "install.sh"))).toBe(false);
+    expect(fs.readFileSync(path.join(published, "diagnose.sh"), "utf8")).toBe(
+      fs.readFileSync(
+        path.join(REPO_ROOT, "HelmChart", "Public", "diagnose.sh"),
+        "utf8",
+      ),
+    );
+  });
+
   const realHelmTest = REAL_HELM ? test : test.skip;
   realHelmTest(
     "with real helm on PATH, merges only the newly packaged charts so earlier entries keep their created time",

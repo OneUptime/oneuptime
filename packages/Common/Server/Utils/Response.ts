@@ -29,6 +29,7 @@ import { isEmptyErrorPhrase } from "../../Types/Exception/ErrorMessageRule";
 import { getErrorDetails } from "../../Types/Exception/BadDataExceptionWithDetails";
 import Exception from "../../Types/Exception/Exception";
 import ServiceUnavailableException from "../../Types/Exception/ServiceUnavailableException";
+import { RETRY_AFTER_HEADER } from "../../Utils/RetryAfter";
 import { JSONArray, JSONObject } from "../../Types/JSON";
 import ListData from "../../Types/ListData";
 import MimeType from "../../Types/File/MimeType";
@@ -644,7 +645,7 @@ export default class Response {
 
     if (
       typeof res.getHeader === "function" &&
-      res.getHeader("Retry-After") !== undefined
+      res.getHeader(RETRY_AFTER_HEADER) !== undefined
     ) {
       return;
     }

@@ -1477,6 +1477,12 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         // #12778: a master admin running the Network check from the Health page.
         "packages/App/API/AdminHealth.ts": 4,
         /*
+         * #12835: a master admin raising one kind of service's log level
+         * for a while, and ending the raise early (OneUptime Health >
+         * Diagnostic Logs): the server's own logging, of no one product.
+         */
+        "packages/App/API/AdminLogLevel.ts": 2,
+        /*
          * #12833: Monitor This OneUptime, a master admin turning on or off
          * the project that watches this OneUptime (Settings).
          */

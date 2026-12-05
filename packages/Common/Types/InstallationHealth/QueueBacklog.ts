@@ -2,6 +2,7 @@ import {
   QUEUE_WAIT_FIX_AFTER_MS,
   QueueJobsRunBy,
   QueueJobsSetting,
+  getQueueJobsRunByOf,
   getQueueJobsSetting,
   getQueueWaitShareOfLimit,
   isQueueWaitNearLimit,
@@ -24,7 +25,8 @@ import { INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX as QUEUE_WORKERS_BACKLOG_FIX } fr
  * furthest past its limit first, with how many jobs wait as context.
  *
  * Its fix is this install's setting for more room, the Capacity check's
- * own (getQueueJobsSetting). Unless the jobs wait on something more
+ * own (getQueueJobsSetting): the critical workers' for a critical queue
+ * the install leaves to them (#12914). Unless the jobs wait on something more
  * workers would make worse: PostgreSQL near its connection limit, or, for
  * the Telemetry queue, ClickHouse refusing inserts. Its fix then points to
  * that finding.
@@ -150,6 +152,8 @@ export function getQueueBacklogFix(data: {
   isClickhouseRefusingInserts: boolean;
   // The workers hand the telemetry to telemetry writers (TELEMETRY_WRITER_URL, #12927).
   hasTelemetryWriters?: boolean | undefined;
+  // The critical queues the install leaves to critical workers of their own (WORKER_QUEUES, #12914).
+  criticalWorkerQueues?: ReadonlyArray<string> | undefined;
 }): { fix: string; values: Record<string, string> } | null {
   if (data.isPostgresNearConnectionLimit) {
     return {
@@ -175,7 +179,11 @@ export function getQueueBacklogFix(data: {
 
   const setting: QueueJobsSetting | null = getQueueJobsSetting({
     installKind: data.installKind,
-    runBy: data.runBy,
+    runBy: getQueueJobsRunByOf({
+      queue: data.queue,
+      runBy: data.runBy,
+      criticalWorkerQueues: data.criticalWorkerQueues,
+    }),
   });
 
   return setting

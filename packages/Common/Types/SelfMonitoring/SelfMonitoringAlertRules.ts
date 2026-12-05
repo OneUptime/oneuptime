@@ -55,7 +55,7 @@ export const SELF_MONITORING_ALERT_RULES: ReadonlyArray<SelfMonitoringAlertRule>
       annotations: {
         summary: "A job that on-call paging depends on keeps failing.",
         description:
-          "{{ $labels.messaging_operation_name }}, on the WorkerCritical queue that runs on-call paging, escalations, heartbeat, online-status and SLA checks, failed or timed out {{ $value | humanize }} times in 15 minutes. Pages and incidents it handles may not go out. Its errors are in the worker's logs.",
+          "{{ $labels.messaging_operation_name }}, on the WorkerCritical queue that runs on-call paging, escalations, heartbeat, online-status and SLA checks, failed or timed out {{ $value | humanize }} times in 15 minutes. Pages and incidents it handles may not go out. Its errors are in the worker's logs, or in the critical workers' logs where they take the queue.",
         runbook_url:
           "https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimecriticaljobfailing",
       },

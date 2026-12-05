@@ -58,7 +58,6 @@ const { rewriteConfig } = require("./WriteConfig");
 const {
   CONFIG_FILE,
   dockerFindings,
-  freeDiskBytes,
   hostFindings,
   isIpAddress,
   isValidLetsEncryptEmail,
@@ -69,11 +68,14 @@ const {
 } = require("./Preflight");
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
+const { diskAt } = require("./DataDisk");
 const {
   datastoreWaitFindingOf,
   linesSinceDatastoreWait,
 } = require("./DatastoreWaitLine");
-const { runningFindings, hasOverrideFileIn } = require("./ScaleTiers");
+const { runningFindings } = require("./ScaleTiers");
+const { composeEnvOf } = require("./ComposeFiles");
+const { outOfMemoryAdvice } = require("./LowRamProfile");
 const {
   changedDefaultFindings,
   readTemplateSettings,
@@ -91,6 +93,7 @@ const {
   migrationInProgressOf,
   migrationInProgressFinding,
 } = require("./MigrationProgress");
+const { containerRunFindings } = require("./ContainerRuns");
 const {
   uncheckedCountOf,
   uncheckedNotesOf,
@@ -130,6 +133,10 @@ const { checkOffsite } = require("./BackupOffsiteCheck");
  *   - A service starting, or failing its health check, while it applies a
  *     database migration: which one, and to let it finish
  *     (MigrationProgress.js, #12884).
+ *   - A running service that restarted in the last day and how its last
+ *     run ended, one close to its memory limit, and OneUptime's services
+ *     on different releases, or on another image than Compose would start
+ *     them on now (ContainerRuns.js, #12815, #12822).
  *   - The scale overlay's tiers config.env hands work to (a worker for
  *     DISABLE_QUEUE_WORKERS=true, ...): in the Compose project COMPOSE_FILE
  *     and COMPOSE_PROFILES make, or at least running (ScaleTiers.js).
@@ -364,7 +371,12 @@ const http2Findings = (settings) => {
   return [];
 };
 
-const FROM_PREFLIGHT_LEVEL = { stop: "fix", warn: "warn", ok: "ok" };
+const FROM_PREFLIGHT_LEVEL = {
+  stop: "fix",
+  warn: "warn",
+  ok: "ok",
+  note: "note",
+};
 
 const fromPreflight = (list) => {
   return list.map((entry) => {
@@ -676,8 +688,9 @@ const configFindings = (settings, interfaces) => {
 
   // What npm start gives a value of its own on any start.
   const placeholders = GENERATED_SECRETS.filter(isPlaceholder);
+  const decisions = datastorePasswordDecisions(settings);
 
-  for (const decision of datastorePasswordDecisions(settings)) {
+  for (const decision of decisions) {
     if (decision.decision === "generate") {
       for (const name of decision.entry.passwordSettings) {
         if (isPlaceholder(name) && placeholders.indexOf(name) === -1) {
@@ -687,12 +700,50 @@ const configFindings = (settings, interfaces) => {
     }
   }
 
+  /*
+   * The OneUptime Health findings the server says of the same settings
+   * (#12774), said here in place of them (withoutFindingsSaid): the
+   * datastore passwords' only while every one the server names is said
+   * here, which a password for a datastore OneUptime does not run is not.
+   */
+  const covers = [];
+  /*
+   * The server's finding of each of these secrets. A name here is a key
+   * alone: the doctor reads ONEUPTIME_SECRET's value once, where it presents
+   * it (ClusterKeyGuard).
+   */
+  const findingOfSecret = {
+    REGISTER_PROBE_KEY: "shipped-probe-key",
+    ONEUPTIME_SECRET: "shipped-cluster-key",
+  };
+
+  for (const name of Object.keys(findingOfSecret)) {
+    if (placeholders.indexOf(name) !== -1) {
+      covers.push(findingOfSecret[name]);
+    }
+  }
+
+  if (
+    (isPlaceholder("DATABASE_PASSWORD") ||
+      decisions.some((decision) => {
+        return decision.decision === "generate";
+      })) &&
+    !decisions.some((decision) => {
+      return decision.decision === "external";
+    })
+  ) {
+    covers.push("shipped-datastore-password");
+  }
+
   if (placeholders.length > 0) {
     findings.push(
-      finding(
-        "fix",
-        `${placeholders.join(", ")} in ${CONFIG_FILE} ${placeholders.length === 1 ? "is" : "are"} still the placeholder config.example.env ships, which everybody knows.`,
-        "Run npm start: it gives each its own random value and restarts OneUptime with it.",
+      Object.assign(
+        finding(
+          "fix",
+          `${placeholders.join(", ")} in ${CONFIG_FILE} ${placeholders.length === 1 ? "is" : "are"} still the placeholder config.example.env ships, which everybody knows.`,
+          "Run npm start: it gives each its own random value and restarts OneUptime with it.",
+        ),
+        { covers: covers },
       ),
     );
   }
@@ -704,10 +755,13 @@ const configFindings = (settings, interfaces) => {
    */
   if (isPlaceholder("DATABASE_PASSWORD")) {
     findings.push(
-      finding(
-        "warn",
-        `DATABASE_PASSWORD in ${CONFIG_FILE} is still the placeholder config.example.env ships, which everybody knows.`,
-        `Change it in PostgreSQL and in ${CONFIG_FILE} together: ${DOCS_URL}#change-the-database-password`,
+      Object.assign(
+        finding(
+          "warn",
+          `DATABASE_PASSWORD in ${CONFIG_FILE} is still the placeholder config.example.env ships, which everybody knows.`,
+          `Change it in PostgreSQL and in ${CONFIG_FILE} together: ${DOCS_URL}#change-the-database-password`,
+        ),
+        { covers: covers },
       ),
     );
   }
@@ -1167,7 +1221,7 @@ const serviceFindings = (services, containers, logsOf, settings) => {
         finding(
           "fix",
           `The ${service} service was killed by the out-of-memory killer (OOMKilled). Its last lines:`,
-          `Give Docker more RAM, or run OneUptime with the low-RAM override (COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start) or set SERVER_PRODUCTS=monitoring-and-status-pages in ${CONFIG_FILE}.`,
+          outOfMemoryAdvice(settings),
           serviceLogs,
         ),
       );
@@ -1724,6 +1778,20 @@ const serverFindings = (response, publicUrl) => {
     ];
   }
 
+  /*
+   * Asked inside the app's container: it runs with a key it refuses from
+   * every caller, which the script there held back (DoctorInAppContainer.js).
+   */
+  if (response.skipped) {
+    return [
+      finding(
+        "warn",
+        "OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.",
+        `Set ONEUPTIME_SECRET in ${CONFIG_FILE} to a long random value (openssl rand -hex 32) and run npm start, so OneUptime runs with it.`,
+      ),
+    ];
+  }
+
   if (response.status !== 200 || !response.json) {
     return [
       finding(
@@ -2118,8 +2186,8 @@ const certificateFindings = (hostname, certificate, now, sslLog) => {
   ];
 };
 
-// Pure: free disk where Docker keeps its images and volumes.
-const diskFindings = (freeBytes, rootDirectory) => {
+// Pure: free disk where Docker keeps its images and volumes, of a disk of `totalBytes` when df said its size.
+const diskFindings = (freeBytes, rootDirectory, totalBytes) => {
   if (
     freeBytes !== null &&
     freeBytes !== undefined &&
@@ -2134,7 +2202,9 @@ const diskFindings = (freeBytes, rootDirectory) => {
     ];
   }
 
-  return fromPreflight(resourceFindings(0, freeBytes, rootDirectory));
+  return fromPreflight(
+    resourceFindings(0, freeBytes, rootDirectory, null, totalBytes),
+  );
 };
 
 // "1 thing to fix.", "3 things to fix, and 2 worth a look.", "Everything looks right."
@@ -2354,7 +2424,8 @@ const succeeded = (result) => {
  * interfaces, now, backupSchedule (BackupSchedule.js's scheduleBackups'
  * signature), offsiteCheck (BackupOffsiteCheck.js's checkOffsite's), and
  * for --fix: ask(question) (resolves the answer, or null when no one can
- * answer), fileSystem (config.env's writes).
+ * answer), fileSystem (config.env's writes), host (this machine, as
+ * Preflight.js's dockerBootFindings takes it).
  */
 const run = async (options) => {
   const given = options || {};
@@ -2515,11 +2586,13 @@ const run = async (options) => {
   const settings = readSettings(rawConfig);
   // Compose gets config.env's settings over the shell's, as npm start exports them.
   const composeEnv = Object.assign({}, env, Object.fromEntries(settings));
+  // ...and the files WithConfig.sh hands it (ComposeFiles.js).
+  const filesEnv = composeEnvOf(composeEnv, cwd);
   const runInCwd = (command, args, extra) => {
     return (given.runCommand || defaultRunCommand)(
       command,
       args,
-      Object.assign({ cwd: cwd, env: composeEnv }, extra || {}),
+      Object.assign({ cwd: cwd, env: filesEnv }, extra || {}),
     );
   };
   // A command's output a line at a time, for --logs.
@@ -2530,7 +2603,7 @@ const run = async (options) => {
         ? streamOverRunCommand(given.runCommand)
         : defaultStreamCommand);
 
-    return stream(command, args, { cwd: cwd, env: composeEnv }, onLine);
+    return stream(command, args, { cwd: cwd, env: filesEnv }, onLine);
   };
   // What a finding shows of a service's log (logDetailsOf).
   const logsOf = (service, lines) => {
@@ -2586,7 +2659,7 @@ const run = async (options) => {
    */
   const docker = afterStart
     ? { findings: [], docker: null }
-    : dockerFindings(runInCwd);
+    : dockerFindings(runInCwd, Object.assign({ untold: true }, given.host));
   add(fromPreflight(docker.findings));
 
   const dockerWorks =
@@ -2712,6 +2785,32 @@ const run = async (options) => {
         ),
       );
 
+      /*
+       * A running service that restarted in the last day, how its last run
+       * ended, and one close to its memory limit: its state now does not
+       * say (ContainerRuns.js, #12815). And OneUptime's services on
+       * different releases, or on another image than Compose would start
+       * them on now (#12822).
+       */
+      add(
+        containerRunFindings({
+          runCommand: runInCwd,
+          services: serviceNames.filter(notWaiting),
+          containers: parsedContainers,
+          settings: settings,
+          now: now,
+          composeFile: composeEnv.COMPOSE_FILE,
+          composePathSeparator: composeEnv.COMPOSE_PATH_SEPARATOR,
+          heapHint: heapOutOfMemoryHint,
+          linesOf: (output) => {
+            return logDetailsOf(logLinesOf(output, ERROR_SEARCH_LINES));
+          },
+          appTag: composeEnv.APP_TAG,
+        }).map((entry) => {
+          return finding(entry.level, entry.message, entry.fix, entry.details);
+        }),
+      );
+
       // The scale overlay's tiers config.env hands work to (ScaleTiers.js).
       add(
         runningFindings({
@@ -2720,7 +2819,6 @@ const run = async (options) => {
           containers: parsedContainers,
           runCommand: runInCwd,
           cwd: cwd,
-          hasOverrideFile: hasOverrideFileIn(cwd, fs),
         }).map((entry) => {
           return finding(entry.level, entry.message, entry.fix);
         }),
@@ -2746,9 +2844,11 @@ const run = async (options) => {
       add(probeUrlFindings(rawConfig, parsedContainers, finding));
     }
 
+    const rootDiskSpace = diskAt(runInCwd, docker.docker.rootDirectory);
     const rootDisk = diskFindings(
-      freeDiskBytes(runInCwd, docker.docker.rootDirectory),
+      rootDiskSpace ? rootDiskSpace.freeBytes : null,
       docker.docker.rootDirectory,
+      rootDiskSpace ? rootDiskSpace.totalBytes : null,
     );
 
     add(rootDisk);
@@ -2825,14 +2925,13 @@ const run = async (options) => {
      * Not ready at the ingress, or no ingress to answer: the app's own
      * diagnosis, asked inside its container with the key it runs with,
      * which never leaves it; and each datastore's, asked inside theirs,
-     * when the app cannot give it (DoctorInContainers.js, #12808).
+     * when the app cannot give it (DoctorInContainers.js, #12808). The
+     * script in the container holds back a key the app refuses from every
+     * caller itself: config.env's key is for the request above alone
+     * (ClusterKeyGuard).
      */
     const inside =
-      runningServices.indexOf(APP_SERVICE) !== -1 &&
-      secret &&
-      !isPlaceholderValue(secret)
-        ? askTheApp(runInCwd, DOCTOR_PATH)
-        : null;
+      runningServices.indexOf(APP_SERVICE) !== -1 ? askTheApp(runInCwd) : null;
 
     if (inside && inside.status === 200 && inside.json) {
       add(serverFindings(inside, publicUrl));
@@ -2840,9 +2939,7 @@ const run = async (options) => {
     } else {
       if (inside && (inside.skipped || inside.status === 404)) {
         // It runs with a key it refuses from everyone, or has no doctor's endpoint.
-        add(
-          serverFindings(inside.skipped ? { status: 401 } : inside, publicUrl),
-        );
+        add(serverFindings(inside, publicUrl));
       }
 
       add(
