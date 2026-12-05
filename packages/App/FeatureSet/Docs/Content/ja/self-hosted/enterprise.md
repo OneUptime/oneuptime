@@ -54,6 +54,7 @@ flowchart TB
 | [カスタム通知チャネル](/docs/self-hosted/custom-notification-channels): 自社のアプリなど、独自のサービスを通じて人を呼び出す | なし | あり | 該当なし |
 | [セッションの長さ](/docs/self-hosted/session-length): サインインしたままでいられる時間と、OneUptime を使わずにいられる時間 | なし | あり | 該当なし |
 | ClickHouse の容量ビュー、容量アラート、ディスクの自動整理 | あり | あり | 該当なし |
+| OneUptime Health: what needs attention, capacity with email alerts, outage notifications and the Health log | あり | あり | 該当なし |
 | Migration status, support bundle, global probes, what needed attention and when, and what changed on the server, in the Admin Dashboard | あり | あり | 該当なし |
 | Enterprise ライセンス、シート、インスタンスの管理 | なし | あり | 該当なし |
 

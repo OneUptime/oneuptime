@@ -238,15 +238,20 @@ Når e-posten fra serveren slutter å virke, ingen globale sonder rapporterer le
 
 - **Push til hovedadministratorenes enheter** sender en push-varsling til hver enhet der en hovedadministrator er logget inn i OneUptime-appen. Den er på til du slår den av.
 - **Send SMS til dette nummeret** sender en SMS gjennom serverens egne SMS-innstillinger.
-- **E-post for administratorvarslinger** får også beskjed om sondene.
+- The **Admin Notification Email** hears about everything but email itself.
+- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
 
-En melding går aldri gjennom kanalen som stoppet, så en melding om e-post sendes aldri som e-post, og aldri gjennom en kanal serveren ikke kan sende gjennom akkurat nå. Bare en endring meldes, høyst én gang i timen for hver, og prosjektmedlemmer får aldri beskjed.
+A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
 
 En melding om App-replikaene nevner dem, sier hvor lenge de har avvist sondenes arbeid, og hvor mange sonder. At de deler ut arbeidet igjen, meldes først når ingen har avvist på en halvtime, så en replika som stadig stopper og starter, meldes bare én gang. OneUptime-tilstand i Admin-dashbordet viser dem under **Arbeidsfordeling til sonder**, med når det begynte, i tidssonen din og i tidsformatet ditt.
 
 A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **E-post for administratorvarslinger** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
 
-A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again. Under its choices, the card lists everything it tells, when it last did, and where its next message goes.
+The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+
+A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+
+Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
 
 ## Feilsøking
 

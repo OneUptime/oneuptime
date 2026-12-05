@@ -34,15 +34,18 @@ import ServerSendingStatusUtil, {
 } from "./ServerSendingStatus";
 
 /*
- * TELLING MASTER ADMINS, THROUGH ANOTHER CHANNEL, WHEN THE SERVER'S EMAIL OR
- * ITS GLOBAL PROBES STOP WORKING (#6879).
+ * TELLING MASTER ADMINS, THROUGH ANOTHER CHANNEL, WHEN SOMETHING ON THE
+ * SERVER STOPS WORKING: ITS EMAIL, ITS GLOBAL PROBES, AND EACH OF THE
+ * THINGS BELOW (#6879, #12788).
  *
  * The banner says "Email is failing" or "No global probe is reporting" to a
  * master admin who opens the product. Nobody was told while nobody looked:
  * the server's notices to its admins go by email, so they stop exactly when
  * email does. So a worker job (Workers/Jobs/ServerAlerts) reads where the
  * server stands (ServerSendingStatus) every few minutes, and tells the
- * master admins when one of four things changes:
+ * master admins when one of these things changes - each a subject
+ * (ServerAlertSubject) with a sentence of its own on the card where master
+ * admins choose where they go (ServerAlertsCard, #12804):
  *
  *   - email:          working -> failing, and failing -> working again;
  *   - global probes:  some reporting -> none, and none -> some again;
@@ -85,8 +88,9 @@ import ServerSendingStatusUtil, {
  *     clears (FindingAlerts, read by the job from the findings' record).
  *
  * Through what, as master admins chose on Settings > Emails: a push to the
- * master admins' own devices, an SMS to the number they gave, and - for the
- * probes and their work only - the Admin Notification Email. Never through the channel it
+ * master admins' own devices, an SMS to the number they gave, the Admin
+ * Notification Email, and - only when none of those took it - each master
+ * admin's own email (#12787). Never through the channel it
  * is about (email is never told by email, SMS never by SMS, push never by
  * push), never through one the server
  * cannot send through right now, and never to anyone but the master admins:

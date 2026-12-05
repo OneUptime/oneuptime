@@ -419,47 +419,92 @@ describe("what master admins are told", () => {
     await renderIn();
 
     const list: HTMLElement = screen.getByTestId(SERVER_ALERTS_TOLD_TEST_ID);
-    const items: Array<HTMLElement> = within(list).getAllByRole("listitem");
+    const itemOf: (subject: ServerAlertSubject) => HTMLElement = (
+      subject: ServerAlertSubject,
+    ): HTMLElement => {
+      return list.querySelector(`[data-subject="${subject}"]`) as HTMLElement;
+    };
 
     expect(list).toHaveTextContent(SERVER_ALERTS_COPY.toldTitle);
-    expect(
-      items.map((item: HTMLElement): string | null => {
-        return item.getAttribute("data-subject");
-      }),
-    ).toEqual([
-      ServerAlertSubject.Email,
-      ServerAlertSubject.Backups,
-      ServerAlertSubject.HealthFindings,
-    ]);
 
-    expect(items[0]).toHaveTextContent(
+    expect(itemOf(ServerAlertSubject.Email)).toHaveTextContent(
       SERVER_ALERTS_COPY.subjects[ServerAlertSubject.Email],
     );
-    expect(items[0]).toHaveTextContent(
+    expect(itemOf(ServerAlertSubject.Email)).toHaveTextContent(
       `Last told ${writeReaderMoment(new Date(OVER_AT))}, that it was over. Goes to: Push, SMS.`,
     );
 
-    expect(items[1]).toHaveTextContent(
+    expect(itemOf(ServerAlertSubject.Backups)).toHaveTextContent(
       SERVER_ALERTS_COPY.subjects[ServerAlertSubject.Backups],
     );
-    expect(items[1]).toHaveTextContent(
+    expect(itemOf(ServerAlertSubject.Backups)).toHaveTextContent(
       `Last told ${writeReaderMoment(new Date(STOPPED_AT))}, that it stopped. Goes to: Push, Master admins' own email.`,
     );
 
-    expect(items[2]).toHaveTextContent(
+    expect(itemOf(ServerAlertSubject.HealthFindings)).toHaveTextContent(
       SERVER_ALERTS_COPY.subjects[ServerAlertSubject.HealthFindings],
     );
-    expect(items[2]).toHaveTextContent(
+    expect(itemOf(ServerAlertSubject.HealthFindings)).toHaveTextContent(
       `${SERVER_ALERTS_COPY.toldNever} ${SERVER_ALERTS_COPY.goesNowhere}`,
+    );
+
+    // A subject the server did not answer: its sentence, and nothing of when.
+    expect(itemOf(ServerAlertSubject.GlobalProbes)).toHaveTextContent(
+      SERVER_ALERTS_COPY.subjects[ServerAlertSubject.GlobalProbes],
+    );
+    expect(itemOf(ServerAlertSubject.GlobalProbes)).not.toHaveTextContent(
+      SERVER_ALERTS_COPY.toldNever,
     );
   });
 
-  test("what was told, unread, shows no list", async () => {
+  test("what was told, unread, still names every subject, without when", async () => {
     reach = reachOf({ devices: 1 });
     await renderIn();
 
+    const list: HTMLElement = screen.getByTestId(SERVER_ALERTS_TOLD_TEST_ID);
+
     expect(screen.getByTestId(SERVER_ALERTS_REACH_TEST_ID)).toBeTruthy();
-    expect(screen.queryByTestId(SERVER_ALERTS_TOLD_TEST_ID)).toBeNull();
+    expect(within(list).getAllByRole("listitem")).toHaveLength(
+      Object.values(ServerAlertSubject).length,
+    );
+    expect(list).not.toHaveTextContent(SERVER_ALERTS_COPY.toldNever);
+  });
+
+  /*
+   * #12804: the card named email and the probes alone while the job told of
+   * Valkey, PostgreSQL and ClickHouse too. Every subject the job can send
+   * has a sentence of its own, drawn in the job's order, so a subject added
+   * without one fails here.
+   */
+  test("every subject the job can send has a sentence of its own on the card", async () => {
+    reach = reachOf({ devices: 1 });
+    await renderIn();
+
+    const list: HTMLElement = screen.getByTestId(SERVER_ALERTS_TOLD_TEST_ID);
+    const sentences: Array<string> = [];
+
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((item: HTMLElement): string | null => {
+          return item.getAttribute("data-subject");
+        }),
+    ).toEqual(Object.values(ServerAlertSubject));
+
+    for (const subject of Object.values(ServerAlertSubject)) {
+      const sentence: string | undefined = SERVER_ALERTS_COPY.subjects[subject];
+
+      expect({ subject, sentence: (sentence || "").trim().length > 0 }).toEqual(
+        { subject, sentence: true },
+      );
+      expect(
+        list.querySelector(`[data-subject="${subject}"]`),
+      ).toHaveTextContent(sentence || "");
+      sentences.push(sentence || "");
+    }
+
+    // One sentence each: no two subjects said alike.
+    expect(new Set(sentences).size).toBe(sentences.length);
   });
 });
 

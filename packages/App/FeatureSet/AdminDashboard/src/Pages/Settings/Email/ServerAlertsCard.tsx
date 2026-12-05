@@ -43,16 +43,17 @@ import React, {
 } from "react";
 
 /*
- * WHERE MASTER ADMINS ARE TOLD WHEN THE SERVER'S EMAIL OR GLOBAL PROBES STOP
- * (#6879, Types/ServerSending/ServerAlerts), OR A GLOBAL PROBE FALLS BEHIND
- * (#9500).
+ * WHERE MASTER ADMINS ARE TOLD WHEN SOMETHING ON THE SERVER STOPS WORKING
+ * (#6879, #12788, Types/ServerSending/ServerAlerts): EACH SUBJECT, NAMED ON
+ * THE CARD (#12804).
  *
  * The banner says "Email is failing" to whoever opens the product; this is
- * for when nobody does. A worker job tells master admins when the server's
- * email stops working, every global probe stops reporting or one falls
- * behind, and once more when it is right again - by a push to their own
- * devices, by an SMS to the number given here and, for the probes, by the
- * Admin Notification Email above. Never through the channel that stopped, never to a project
+ * for when nobody does. A worker job tells master admins when one of the
+ * things listed under the choices stops working, once a day while it
+ * stays so, and once more when it is right again - by a push to their own
+ * devices, by an SMS to the number given here, by the Admin Notification
+ * Email above and, when none of those took it, by each master admin's own
+ * email. Never through the channel that stopped, never to a project
  * member, at most once an hour. Push is on until turned off on a
  * self-hosted server; OneUptime Cloud sends nothing until its operator
  * chooses.
@@ -104,8 +105,9 @@ export const SERVER_ALERTS_COPY: {
   goesToChannels: Record<ServerAlertChannel, string>;
 } = {
   title: translationKey("Outage Notifications"),
+  // Every subject has a sentence in the list below (#12804): this names none.
   description: translationKey(
-    "Master admins are told when this server's email stops working, every global probe stops reporting or one falls behind, and again once it is right: never through the channel that stopped, at most once an hour.",
+    "Master admins are told when anything listed below stops working on this server, once a day while it lasts, and once it works again: never through the channel that stopped, at most once an hour.",
   ),
   editButton: translationKey("Edit Outage Notifications"),
   phoneTitle: translationKey("Text This Number"),
@@ -254,13 +256,54 @@ export const readServerAlertReach: () => Promise<ServerAlertReach | null> =
 
 export const SERVER_ALERTS_TOLD_TEST_ID: string = "server-alerts-told";
 
+// When a subject was last told, and where a message about it goes now (#12788).
+const ServerAlertToldDetails: FunctionComponent<{
+  row: ServerAlertToldRow;
+}> = (props: { row: ServerAlertToldRow }): ReactElement => {
+  const translator: Translator = useTranslator();
+  const row: ServerAlertToldRow = props.row;
+  const toldAt: Date | null = row.toldAt ? new Date(row.toldAt) : null;
+  const lastTold: string | undefined =
+    row.told && toldAt
+      ? translator.translateTemplate(
+          row.told === ServerAlertCondition.Failing
+            ? SERVER_ALERTS_COPY.toldStopped
+            : SERVER_ALERTS_COPY.toldOver,
+          { time: writeReaderMoment(toldAt) },
+        )
+      : translator.translateText(SERVER_ALERTS_COPY.toldNever);
+  const goesTo: string | undefined =
+    row.channels.length > 0
+      ? translator.translateTemplate(SERVER_ALERTS_COPY.goesTo, {
+          channels: row.channels
+            .map((channel: ServerAlertChannel): string => {
+              return (
+                translator.translateText(
+                  SERVER_ALERTS_COPY.goesToChannels[channel],
+                ) || ""
+              );
+            })
+            .join(", "),
+        })
+      : translator.translateText(SERVER_ALERTS_COPY.goesNowhere);
+
+  return (
+    <p className="text-sm text-gray-500">
+      {lastTold} {goesTo}
+    </p>
+  );
+};
+
 /*
- * Every subject (#12788): what it tells, when it last told it, and where a
- * message about it goes now. A list, read top to bottom.
+ * Every subject the job tells of (#12788, #12804): what it tells, in a
+ * sentence of its own, so the card can never leave one out - and, where
+ * the server answered it, when it last told it and where a message about
+ * it goes now. A list, read top to bottom, in the job's order.
  */
 export const ServerAlertsToldList: FunctionComponent<{
-  told: Array<ServerAlertToldRow>;
-}> = (props: { told: Array<ServerAlertToldRow> }): ReactElement => {
+  // What the server answered; null: not read, and the sentences alone show.
+  told: Array<ServerAlertToldRow> | null;
+}> = (props: { told: Array<ServerAlertToldRow> | null }): ReactElement => {
   const translator: Translator = useTranslator();
 
   return (
@@ -269,45 +312,26 @@ export const ServerAlertsToldList: FunctionComponent<{
         {translator.translateText(SERVER_ALERTS_COPY.toldTitle)}
       </h3>
       <ul className="mt-2 divide-y divide-gray-100">
-        {props.told.map((row: ServerAlertToldRow) => {
-          const toldAt: Date | null = row.toldAt ? new Date(row.toldAt) : null;
-          const lastTold: string | undefined =
-            row.told && toldAt
-              ? translator.translateTemplate(
-                  row.told === ServerAlertCondition.Failing
-                    ? SERVER_ALERTS_COPY.toldStopped
-                    : SERVER_ALERTS_COPY.toldOver,
-                  { time: writeReaderMoment(toldAt) },
-                )
-              : translator.translateText(SERVER_ALERTS_COPY.toldNever);
-          const goesTo: string | undefined =
-            row.channels.length > 0
-              ? translator.translateTemplate(SERVER_ALERTS_COPY.goesTo, {
-                  channels: row.channels
-                    .map((channel: ServerAlertChannel): string => {
-                      return (
-                        translator.translateText(
-                          SERVER_ALERTS_COPY.goesToChannels[channel],
-                        ) || ""
-                      );
-                    })
-                    .join(", "),
-                })
-              : translator.translateText(SERVER_ALERTS_COPY.goesNowhere);
+        {Object.values(ServerAlertSubject).map(
+          (subject: ServerAlertSubject) => {
+            const row: ServerAlertToldRow | undefined = props.told?.find(
+              (candidate: ServerAlertToldRow): boolean => {
+                return candidate.subject === subject;
+              },
+            );
 
-          return (
-            <li key={row.subject} className="py-2" data-subject={row.subject}>
-              <p className="text-sm text-gray-900">
-                {translator.translateText(
-                  SERVER_ALERTS_COPY.subjects[row.subject],
-                )}
-              </p>
-              <p className="text-sm text-gray-500">
-                {lastTold} {goesTo}
-              </p>
-            </li>
-          );
-        })}
+            return (
+              <li key={subject} className="py-2" data-subject={subject}>
+                <p className="text-sm text-gray-900">
+                  {translator.translateText(
+                    SERVER_ALERTS_COPY.subjects[subject],
+                  )}
+                </p>
+                {row ? <ServerAlertToldDetails row={row} /> : <></>}
+              </li>
+            );
+          },
+        )}
       </ul>
     </div>
   );
@@ -516,11 +540,7 @@ const ServerAlertsCard: FunctionComponent = (): ReactElement => {
           ) : (
             <></>
           )}
-          {told && told.length > 0 ? (
-            <ServerAlertsToldList told={told} />
-          ) : (
-            <></>
-          )}
+          <ServerAlertsToldList told={told} />
         </>
       </CardModelDetail>
 

@@ -72,21 +72,22 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import { FindingsTold, tellFindings } from "./TellFindings";
 
 /*
- * TELLING MASTER ADMINS WHEN THE SERVER'S EMAIL OR GLOBAL PROBES STOP
- * WORKING, A GLOBAL PROBE FALLS BEHIND, OR APP REPLICAS STOP HANDING THE
- * PROBES THEIR WORK, AND WHEN IT IS RIGHT AGAIN (#6879, #9500, #11323).
+ * TELLING MASTER ADMINS WHEN SOMETHING ON THE SERVER STOPS WORKING - EACH
+ * SUBJECT OF Types/ServerSending/ServerAlerts, FROM ITS EMAIL AND GLOBAL
+ * PROBES TO ITS BACKUPS - AND WHEN IT IS RIGHT AGAIN (#6879, #9500,
+ * #11323, #12788).
  *
  * Every five minutes, under the instance-health lease so two replicas never
  * tell twice: where the server stands (ServerSendingStatus) against what was
  * last told (GlobalConfig.serverAlertState), by the rules in
- * Types/ServerSending/ServerAlerts - only a change, at most one message
- * about a thing an hour, never through the channel it is about, never to
- * anyone but the master admins. Each message goes through every channel
- * master admins chose that the server can send through now: a push to each
- * master admin's own devices, an SMS to the number they gave, and - for
- * the probes - the Admin Notification Email. A channel that refuses is
- * logged and the others go on; nothing is thrown. The state is written
- * only when it changes.
+ * Types/ServerSending/ServerAlerts - only a change, and a day on a thing
+ * that fails still, at most one message about a thing an hour, never
+ * through the channel it is about, never to anyone but the master admins.
+ * Each message goes through every channel master admins chose that the
+ * server can send through now: a push to each master admin's own devices,
+ * an SMS to the number they gave, and the Admin Notification Email. A
+ * channel that refuses is logged and the others go on; nothing is thrown.
+ * The state is written only when it changes.
  *
  * Which global probes are behind - their monitors checked, or their
  * network devices polled, later than their interval - is read as OneUptime
