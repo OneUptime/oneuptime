@@ -18,6 +18,7 @@ import ProbeKeyRefusalElement, {
   PROBE_KEY_REFUSAL_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Probe/ProbeKeyRefusal";
 import API from "../../../UI/Utils/API/API";
+import { DEFAULT_POLL_JITTER_RATIO } from "../../../UI/Hooks/useVisibilityAwareInterval";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
@@ -218,7 +219,15 @@ describe("a custom probe refused for its key, on its page", () => {
       answer = new HTTPResponse<JSONObject>(200, { refusal: refusal() }, {});
 
       await act(async () => {
-        jest.advanceTimersByTime(PROBE_KEY_REFUSAL_REFRESH_MS);
+        /*
+         * One interval, and the most its jitter adds: the page asks through
+         * useVisibilityAwareInterval, which spreads open tabs' reads apart.
+         */
+        jest.advanceTimersByTime(
+          Math.ceil(
+            PROBE_KEY_REFUSAL_REFRESH_MS * (1 + DEFAULT_POLL_JITTER_RATIO),
+          ),
+        );
 
         for (let i: number = 0; i < 5; i++) {
           await Promise.resolve();

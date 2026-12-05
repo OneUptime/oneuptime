@@ -28,6 +28,9 @@ import { AddressInfo } from "net";
  *   - the jobs come as counted, each reason with its secrets out, never a
  *     job's data;
  *   - counts that could not be read say so, never that none failed;
+ *   - each job says how many failed jobs of it its queue keeps, to retry
+ *     or discard (#12933): none for a job that removes itself when done,
+ *     unknown when they could not be counted;
  *   - the queue stats carry each queue's failures, read once for every
  *     queue, and the doctor names a queue failing now from them.
  */
@@ -36,6 +39,13 @@ jest.mock("Common/Server/Utils/InstanceHealth/QueueJobFailures", () => {
   return {
     __esModule: true,
     default: { read: jest.fn(), readQueues: jest.fn() },
+  };
+});
+
+jest.mock("Common/Server/Infrastructure/QueueFailedJobs", () => {
+  return {
+    __esModule: true,
+    default: { countKeptByName: jest.fn() },
   };
 });
 
@@ -51,6 +61,7 @@ import Queue, {
   QueueName,
   QueueStats,
 } from "Common/Server/Infrastructure/Queue";
+import QueueFailedJobs from "Common/Server/Infrastructure/QueueFailedJobs";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import UserMiddleware, {
   RequestSession,
@@ -91,6 +102,8 @@ const readJobs: MockedFunction<typeof QueueJobFailures.read> = jest.mocked(
 );
 const readQueues: MockedFunction<typeof QueueJobFailures.readQueues> =
   jest.mocked(QueueJobFailures.readQueues);
+const countKept: MockedFunction<typeof QueueFailedJobs.countKeptByName> =
+  jest.mocked(QueueFailedJobs.countKeptByName);
 
 const SECRET_REASON: string =
   "webhook refused: Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789";
@@ -187,6 +200,8 @@ afterAll(async () => {
 beforeEach(() => {
   readJobs.mockReset();
   readQueues.mockReset();
+  countKept.mockReset();
+  countKept.mockResolvedValue(new Map<string, number>());
   jest.spyOn(logger, "error").mockImplementation((): void => {
     return undefined;
   });
@@ -263,12 +278,76 @@ describe("the background jobs that failed in the last hour", () => {
     expect(Object.keys(jobs[0] || {}).sort()).toEqual([
       "firstAt",
       "job",
+      "kept",
       "lastAt",
       "lastFifteenMinutes",
       "lastHour",
       "queue",
       "reason",
     ]);
+  });
+
+  test("each says how many failed jobs of it its queue keeps: none for a job that removes itself when done", async () => {
+    readJobs.mockResolvedValue([
+      failed(),
+      failed({ job: "Incident:SendNotificationToOnCall" }),
+      failed({
+        queue: "RecordCreatedFollowUp",
+        job: "RecordStateChangeFollowUp",
+      }),
+    ]);
+    countKept.mockImplementation(
+      async (queueName: QueueName): Promise<Map<string, number>> => {
+        return queueName === QueueName.WorkerNotifications
+          ? new Map<string, number>([
+              ["Incident:SendNotificationToSubscribers", 3],
+            ])
+          : new Map<string, number>();
+      },
+    );
+    signInAs(masterAdmin(true));
+
+    const result: { status: number; body: JSONObject } = await get();
+    const jobs: Array<JSONObject> = result.body[
+      "jobs"
+    ] as unknown as Array<JSONObject>;
+
+    expect(
+      jobs.map((job: JSONObject): unknown => {
+        return [job["job"], job["kept"]];
+      }),
+    ).toEqual([
+      ["Incident:SendNotificationToSubscribers", 3],
+      ["Incident:SendNotificationToOnCall", 0],
+      ["RecordStateChangeFollowUp", 0],
+    ]);
+    // Once for each queue listed, and for no other.
+    expect(
+      countKept.mock.calls
+        .map((call: [QueueName]): string => {
+          return call[0];
+        })
+        .sort(),
+    ).toEqual([QueueName.RecordCreatedFollowUp, QueueName.WorkerNotifications]);
+  });
+
+  test("whose kept failed jobs could not be counted are listed, with how many unknown", async () => {
+    readJobs.mockResolvedValue([failed()]);
+    countKept.mockRejectedValue(new Error("Connection is closed."));
+    jest.spyOn(logger, "warn").mockImplementation((): void => {
+      return undefined;
+    });
+    signInAs(masterAdmin(true));
+
+    const result: { status: number; body: JSONObject } = await get();
+    const jobs: Array<JSONObject> = result.body[
+      "jobs"
+    ] as unknown as Array<JSONObject>;
+
+    expect(result.status).toBe(200);
+    expect(result.body["isChecked"]).toBe(true);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]?.["kept"]).toBeNull();
   });
 
   test("that could not be counted say so, never that none failed", async () => {
@@ -455,6 +534,45 @@ describe("the doctor", () => {
         },
       )?.adminPath,
     ).toBe("/admin/health/queues");
+  });
+
+  test("names the audit log entries ClickHouse could not store, from the failed jobs the audit log's queue keeps (#12933)", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers(
+        [
+          { name: "Worker", waiting: 0, workers: 2, overdue: 0, failed: 40 },
+          {
+            name: "AuditLogWrite",
+            waiting: 0,
+            workers: 2,
+            overdue: 0,
+            failed: 7,
+          },
+          // A queue whose stats could not be read: no count.
+          { name: "Telemetry", workers: 2, overdue: 0, error: true },
+        ],
+        false,
+      ),
+    );
+
+    expect(facts.queues[0]?.failed).toBe(40);
+    expect(facts.queues[1]?.failed).toBe(7);
+    expect(facts.queues[2]).not.toHaveProperty("failed");
+
+    const notStored: InstallationHealthFinding | undefined =
+      InstallationHealthUtil.evaluate(facts).find(
+        (finding: InstallationHealthFinding): boolean => {
+          return (
+            finding.id === InstallationHealthFindingId.AuditLogEntriesNotStored
+          );
+        },
+      );
+
+    expect(notStored?.sentence).toBe(
+      "At least 7 audit log entries could not be stored in ClickHouse. Each is kept until it is retried or discarded.",
+    );
+    // The overview, whose finding offers Retry and Discard.
+    expect(notStored?.adminPath).toBe("/admin/health");
   });
 
   test("leaves the failures out of a row that does not carry them, and says nothing of failures not read", async () => {

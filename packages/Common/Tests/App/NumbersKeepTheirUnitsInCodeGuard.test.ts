@@ -131,6 +131,8 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
   "packages/Common/Server/Utils/Workspace/WorkspaceRuleOwnersOnCreate.ts":
     SERVER_LOG,
   "packages/Common/Server/Utils/Telemetry/SpanExportQueue.ts": SERVER_LOG,
+  // Why OneUptime could not send its own metrics to the project that watches it, said at most once every 10 minutes (#12833).
+  "packages/Common/Server/Utils/Telemetry/SelfMonitoringExport.ts": SERVER_LOG,
   // The alarm an App replica logs while it refuses most probe work, grepped as written.
   "packages/Common/Server/Utils/Probe/ProbeSchedulingRefusalAlarm.ts":
     SERVER_LOG,

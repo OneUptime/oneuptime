@@ -121,6 +121,8 @@ const COUNTERS_NOT_KEYED_ON_A_CLIENT: Record<string, string> = {
     "network devices a probe claims to poll per minute, every copy of it together, for what a behind probe's page says to set (#11880): what a probe polls, never who sent it",
   "packages/Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker.ts":
     "ingested telemetry rows and bytes per signal, project, UTC day and entity (#11741)",
+  "packages/Common/Server/Utils/TwilioCallbackHealth.ts":
+    "the Twilio callbacks OneUptime refused, per kind of callback and hour, for OneUptime Health (#12940): what Twilio sent and why it was refused, never who sent it",
 };
 
 /*

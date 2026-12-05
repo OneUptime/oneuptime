@@ -58,6 +58,8 @@ import {
 import { InstallationHealthScheduledJobs } from "Common/Types/InstallationHealth/ScheduledJobsHealth";
 import { getJobFailuresAnswer } from "./AdminHealthJobFailures";
 import QueueJobFailuresHealthUtil from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
+import { answerFailedJobsAction } from "./AdminHealthFailedJobs";
+import { QueueFailedJobsAction } from "Common/Types/InstallationHealth/QueueFailedJobsHealth";
 import { readQueueWorkersContext } from "Common/Server/Utils/InstanceHealth/QueueWorkersContext";
 import SelfHeartbeat from "Common/Server/Utils/InstanceHealth/SelfHeartbeat";
 import ProcessRegistry from "Common/Server/Utils/InstanceHealth/ProcessRegistry";
@@ -1382,6 +1384,62 @@ router.get(
         JSON.parse(
           JSON.stringify(await getJobFailuresAnswer(SUPPORT_QUEUE_NAMES)),
         ) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * Retry or discard the failed jobs a queue keeps, every one or those of
+ * the job named in the body ({ job }), and say how many (#12933,
+ * AdminHealthFailedJobs). Every edition: the audit log's failed jobs are
+ * entries ClickHouse never stored, and Bull Board, off by default, was the
+ * only way to retry them. A master admin's session only, as
+ * /job-failures, whose card offers them; each use is recorded in
+ * OneUptime Health > Instance Logs. The Enterprise router answers only GETs
+ * under /queues, so these reach this router on every edition.
+ */
+router.post(
+  "/queues/:queueName/failed-jobs/retry",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        (await answerFailedJobsAction({
+          action: QueueFailedJobsAction.Retry,
+          req: req,
+        })) as unknown as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/queues/:queueName/failed-jobs/discard",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        (await answerFailedJobsAction({
+          action: QueueFailedJobsAction.Discard,
+          req: req,
+        })) as unknown as JSONObject,
       );
     } catch (err) {
       return next(err);
@@ -3477,6 +3535,10 @@ export async function getInstallationHealthFacts(
                   row["recentFailures"],
                 ),
               }
+            : {}),
+          // The failed jobs it keeps (#12933): the audit log's are entries ClickHouse never stored.
+          ...(row["failed"] !== undefined
+            ? { failed: toNumberOrNull(row["failed"]) }
             : {}),
         };
       })

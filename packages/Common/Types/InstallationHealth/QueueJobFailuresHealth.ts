@@ -50,6 +50,12 @@ export interface QueueJobFailureGroup {
   lastAt: string;
   // Why the last failed: its first line, secrets taken out.
   reason: string;
+  /*
+   * How many failed jobs of it the queue keeps, however old, to retry or
+   * discard (#12933): none for a job that removes itself when done. Null
+   * when they could not be counted; left out by a server older than that.
+   */
+  kept?: number | null | undefined;
 }
 
 // What GET /admin/health/job-failures answers: never a job's body.
