@@ -177,6 +177,10 @@ exit after a time instead, set `DATASTORE_BOOT_WAIT_TIMEOUT_MS` to that time in
 milliseconds in `extraEnv`. An error that waiting cannot fix, such as a failed
 database migration, still ends the pod after three more tries.
 
+While a pod applies the database migrations itself, with
+`migrate.enabled: false`, `/status/ready` answers 503 with the migration it
+applies and since when, and its log says so every 30 seconds.
+
 The ingest pods (`ingest.enabled`, on with the `large` and `petabyte` scale
 profiles) do not wait for ClickHouse: they start without it, as they queue
 what they receive in Valkey. They try ClickHouse again every 10 seconds and

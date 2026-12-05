@@ -798,6 +798,8 @@ The new settings go at the end of `config.env`, under a line that names the rele
 
 Docker gives the app a minute to stop as it restarts. The app uses it to finish the background jobs it is running and to save the data it holds. A job still running near the end of that minute is stopped, and the queue starts it again after a few minutes.
 
+The new release's database migrations run as the app starts, before it answers. Most take seconds. One that builds an index on a large table, or waits for a lock, can take many minutes. Docker gives the app 20 minutes to be ready, and starts `ingress`, `probe-1` and `global-runner` once it is. Meanwhile `npm run doctor` names the migration that runs, with the app's last lines, and the app's `/status/ready` answers `503` with its name and since when. Let it finish: restarting the app rolls the migration back, and the next start runs it again. If the migrations take longer than 20 minutes, `npm run update` stops with `dependency failed to start`, and the doctor says which one still runs. When it is done, run `npm start` to start the rest.
+
 Moving to a new major version (13 to 14, for example) can need more: read [Upgrading OneUptime](/docs/installation/upgrading) before you start.
 
 `APP_TAG=release` in `config.env` always pulls the latest release of the Community Edition. To stay on one version, set `APP_TAG` to its number, such as `14.0.22`. For the Enterprise Edition, the tags are `enterprise-release` and `enterprise-14.0.22`.
@@ -840,6 +842,8 @@ docker compose -f compose.quickstart.yml up -d
 ```
 
 Download the file each time: it carries each release's settings and their defaults, which the new images need. Before you move to a new major version, read [Upgrading OneUptime](/docs/installation/upgrading).
+
+As with `npm run update`, the new release's database migrations run as the app starts: `up -d` waits up to 20 minutes for them, and starts `ingress`, `probe-1` and `global-runner` once the app is ready. If it stops with `dependency failed to start` while `docker compose -f compose.quickstart.yml logs app` still says `Still applying`, let the migration finish, then run `docker compose -f compose.quickstart.yml up -d` again.
 
 ### Back up the quickstart
 
