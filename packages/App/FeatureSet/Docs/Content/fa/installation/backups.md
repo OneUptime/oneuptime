@@ -205,15 +205,15 @@ Amazon S3 هر فایلی را که نگه می‌دارد رمزنگاری می
 OneUptime تا لحظهٔ جابه‌جایی با داده‌های فعلی کار می‌کند و پیش از آن هیچ چیزی که استفاده می‌کند تغییر نمی‌کند. بازیابی‌ای که پیش از جابه‌جایی ناموفق شود یا لغو شود همه چیز را همان‌طور که بود باقی می‌گذارد، و بازیابی‌ای که در حین جابه‌جایی ناموفق شود آنچه را کنار گذاشته بود سر جایش برمی‌گرداند. تله‌متری‌ای که در طول بازیابی ClickHouse می‌رسد ذخیره نمی‌شود. پس از بازیابی PostgreSQL ممکن است از حساب خارج شوید: با حسابی وارد شوید که در نسخهٔ پشتیبان وجود دارد.
 
 :::details بازیابی می‌گوید نسخهٔ پشتیبان با ENCRYPTION_SECRET دیگری ساخته شده است
-اطلاعات ورودی که OneUptime ذخیره می‌کند، مانند کلید یک مقصد، با `ENCRYPTION_SECRET` رمزنگاری شده‌اند. پیش از بازیابی، همان `ENCRYPTION_SECRET` را که نسخهٔ پشتیبان با آن ساخته شده تنظیم کنید، وگرنه آن اطلاعات ورود بعداً قابل خواندن نیستند.
+اطلاعات ورودی که OneUptime ذخیره می‌کند، مانند کلید یک مقصد، با `ENCRYPTION_SECRET` رمزنگاری شده‌اند. پیش از بازیابی، همان `ENCRYPTION_SECRET` را که نسخهٔ پشتیبان با آن ساخته شده تنظیم کنید، وگرنه آن اطلاعات ورود بعداً قابل خواندن نیستند، ورود با رمز عبور ناموفق می‌شود، و ممکن است OneUptime تا وقتی این کار را نکنید دوباره راه نیفتد. برای اینکه با این حال بازیابی‌اش کنید، در پنجرهٔ بازیابی کادری را که همین را می‌گوید تیک بزنید.
 :::
 
 ## انتقال به سرور جدید
 
 :::steps
-### Set ENCRYPTION_SECRET first
+### اول ENCRYPTION_SECRET را تنظیم کنید
 
-Before the new server starts for the first time, give it the old installation's `ENCRYPTION_SECRET` and its other keys: in `config.env` on Docker Compose, in the chart's values on Kubernetes, as [Move OneUptime](/docs/installation/move) says. A backup restores on either, so this also moves an installation from Docker Compose to the Helm chart. Without the old `ENCRYPTION_SECRET`, the credentials the backup holds cannot be read, password sign-ins fail, and OneUptime may not start on the restored data.
+پیش از آنکه سرور جدید برای نخستین بار راه بیفتد، `ENCRYPTION_SECRET` و کلیدهای دیگر نصب قدیمی را به آن بدهید: در Docker Compose در `config.env`، در Kubernetes در مقادیر چارت، همان‌طور که [انتقال OneUptime](/docs/installation/move) می‌گوید. یک نسخهٔ پشتیبان روی هر دو بازیابی می‌شود، پس این کار یک نصب را از Docker Compose به چارت Helm هم منتقل می‌کند. بدون `ENCRYPTION_SECRET` قدیمی، اطلاعات ورودی که نسخهٔ پشتیبان در خود دارد قابل خواندن نیستند، ورود با رمز عبور ناموفق می‌شود، و ممکن است OneUptime روی داده‌های بازیابی‌شده راه نیفتد.
 
 ### OneUptime را روی سرور جدید نصب کنید
 
@@ -260,5 +260,5 @@ ALTER USER oneuptime CREATEDB;
 - [نسخه سازمانی](/docs/self-hosted/enterprise): پروانه‌ها، و آنچه نسخه سازمانی اضافه می‌کند.
 - [ارتقا](/docs/installation/upgrading): پیش از هر ارتقا پشتیبان بگیرید.
 - [Docker Compose](/docs/installation/docker-compose): OneUptime را روی یک سرور اجرا کنید.
-- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
+- [بازیابی از فاجعه](/docs/installation/disaster-recovery): هر نسخهٔ پشتیبان چه چیزی را ممکن است از دست بدهد، و چگونه یک بازیابی را تمرین کنید.
 :::
