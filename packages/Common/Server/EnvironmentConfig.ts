@@ -1845,8 +1845,10 @@ export const ClickHouseIsHostHttps: boolean = parseBooleanEnvVar(
  * public CAs Node.js trusts, which sign ClickHouse Cloud's certificate. The
  * Helm chart sets it from externalClickhouse.tls.enabled.
  */
-export const ClickhouseTlsEnabled: boolean =
-  process.env["CLICKHOUSE_TLS_ENABLED"] === "true";
+export const ClickhouseTlsEnabled: boolean = parseBooleanEnvVar(
+  "CLICKHOUSE_TLS_ENABLED",
+  false,
+);
 
 export const ShouldClickhouseSslEnable: boolean = Boolean(
   ClickhouseTlsEnabled ||
