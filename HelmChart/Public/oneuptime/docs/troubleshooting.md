@@ -216,7 +216,7 @@ queue: `Queue worker for <queue> stopped taking jobs`.
 ## Run it
 
 ```console
-curl -sLO https://raw.githubusercontent.com/OneUptime/oneuptime/main/HelmChart/Public/diagnose.sh
+curl -fsSL https://oneuptime.example.com/install/diagnose -o diagnose.sh
 chmod +x diagnose.sh
 
 # Auto-detects namespace and helm release name
@@ -225,6 +225,13 @@ chmod +x diagnose.sh
 # Or specify them explicitly
 ./diagnose.sh --namespace my-namespace --release my-oneuptime
 ```
+
+Every OneUptime serves the `diagnose.sh` of its own release at
+`/install/diagnose`: put the address you open OneUptime at in place of
+`https://oneuptime.example.com`. `helm install` and `helm upgrade` print the
+commands for your release. While OneUptime does not answer, download it from
+`https://oneuptime.com/install/diagnose` instead, the latest release's, which
+checks earlier releases too.
 
 It needs `kubectl`, with access to the cluster, and bash 3.2 or later: the
 `/bin/bash` that comes with macOS runs it, and so does the bash of CentOS 7
