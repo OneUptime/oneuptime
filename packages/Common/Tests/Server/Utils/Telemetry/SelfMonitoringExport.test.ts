@@ -29,6 +29,7 @@ import SelfMonitoringExport, {
   markAsSelfTelemetry,
   MinimumSeverityLogRecordProcessor,
   SELF_MONITORING_FAILURE_REPORT_INTERVAL_MS,
+  SELF_MONITORING_FIRST_EXPORT_DELAY_MS,
   selectSelfMonitoringTemporality,
   SelfMonitoringFailureReporter,
   SelfMonitoringMetricReader,
@@ -45,6 +46,7 @@ import {
   SELF_TELEMETRY_HEADER,
   SELF_TELEMETRY_RESOURCE_ATTRIBUTE,
 } from "../../../../Types/SelfMonitoring/SelfMonitoring";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * HOW A ONEUPTIME PROCESS SENDS ITS OWN TELEMETRY TO THE PROJECT THAT
@@ -146,13 +148,28 @@ const valueOf: (
   return undefined;
 };
 
+// Waits, in real time, until `condition` holds, for a second at most.
+const waitUntil: (condition: () => boolean) => Promise<void> = async (
+  condition: () => boolean,
+): Promise<void> => {
+  for (let waited: number = 0; waited < 1000 && !condition(); waited += 10) {
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 10);
+    });
+  }
+};
+
 const providers: Array<MeterProvider> = [];
 
-const readerWithProvider: (onExportFailure?: (reason: string) => void) => {
+const readerWithProvider: (
+  onExportFailure?: (reason: string) => void,
+  firstExportDelayMillis?: number,
+) => {
   reader: SelfMonitoringMetricReader;
   provider: MeterProvider;
 } = (
   onExportFailure?: (reason: string) => void,
+  firstExportDelayMillis?: number,
 ): { reader: SelfMonitoringMetricReader; provider: MeterProvider } => {
   const reader: SelfMonitoringMetricReader = new SelfMonitoringMetricReader({
     exportIntervalMillis: 600_000,
@@ -162,6 +179,7 @@ const readerWithProvider: (onExportFailure?: (reason: string) => void) => {
       ((): void => {
         return undefined;
       }),
+    firstExportDelayMillis: firstExportDelayMillis,
   });
 
   const provider: MeterProvider = new MeterProvider({
@@ -360,6 +378,57 @@ describe("the metric reader, there from the start", () => {
     expect(
       valueOf(exporter.exported[1]!, "requests")?.dataPoints[0]?.value,
     ).toBe(3);
+  });
+
+  /*
+   * A process reads the switch within a minute, and the interval is a
+   * minute: without a first export soon after, the project would get its
+   * first metrics up to two minutes after the switch.
+   */
+  test("turned on, sends a first time within seconds, not a whole interval later", async () => {
+    const { reader, provider } = readerWithProvider(undefined, 20);
+    const exporter: KeptMetrics = new KeptMetrics();
+
+    await reader.exportTo(exporter);
+    provider.getMeter("test").createCounter("requests").add(1);
+
+    await waitUntil((): boolean => {
+      return exporter.exported.length > 0;
+    });
+
+    expect(exporter.exported).toHaveLength(1);
+    expect(
+      valueOf(exporter.exported[0]!, "requests")?.dataPoints[0]?.value,
+    ).toBe(1);
+  });
+
+  test("the first export is SELF_MONITORING_FIRST_EXPORT_DELAY_MS after it is turned on, unless told otherwise", async () => {
+    const timeouts: SpyInstance<
+      (...args: Parameters<typeof setTimeout>) => ReturnType<typeof setTimeout>
+    > = jest.spyOn(global, "setTimeout");
+    const { reader } = readerWithProvider();
+
+    await reader.exportTo(new KeptMetrics());
+
+    expect(SELF_MONITORING_FIRST_EXPORT_DELAY_MS).toBeLessThan(60_000);
+    expect(timeouts).toHaveBeenCalledWith(
+      expect.any(Function),
+      SELF_MONITORING_FIRST_EXPORT_DELAY_MS,
+    );
+  });
+
+  test("turned off before its first export, sends nothing", async () => {
+    const { reader, provider } = readerWithProvider(undefined, 20);
+    const exporter: KeptMetrics = new KeptMetrics();
+
+    await reader.exportTo(exporter);
+    provider.getMeter("test").createCounter("requests").add(1);
+    await reader.exportTo(null);
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 100);
+    });
+
+    expect(exporter.exported).toHaveLength(0);
   });
 
   test("turned off, it stops and closes the exporter it used", async () => {

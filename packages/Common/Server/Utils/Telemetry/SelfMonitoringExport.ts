@@ -415,10 +415,20 @@ export class MinimumSeverityLogRecordProcessor implements LogRecordProcessor {
   }
 }
 
+/*
+ * How soon after it is turned on the metric reader sends for the first
+ * time, rather than a whole interval (a minute) later: with the minute a
+ * process may take to read the switch, the project would otherwise get its
+ * first metrics up to two minutes after the switch, or later.
+ */
+export const SELF_MONITORING_FIRST_EXPORT_DELAY_MS: number = 10 * 1000;
+
 export interface SelfMonitoringMetricReaderOptions {
   exportIntervalMillis: number;
   exportTimeoutMillis: number;
   onExportFailure: (reason: string) => void;
+  // SELF_MONITORING_FIRST_EXPORT_DELAY_MS unless given (tests give less).
+  firstExportDelayMillis?: number | undefined;
 }
 
 /*
@@ -433,18 +443,24 @@ export interface SelfMonitoringMetricReaderOptions {
  * Each reader of a provider keeps a copy of its own of every metric, so
  * what it holds while it sends nothing is bounded by the metrics' series.
  * Turned on, it first collects once and lets that go: what was counted
- * before is not the project's to read.
+ * before is not the project's to read. It then sends a first time a few
+ * seconds later (SELF_MONITORING_FIRST_EXPORT_DELAY_MS), and every interval
+ * from then on.
  */
 export class SelfMonitoringMetricReader extends MetricReader {
   private exporter: PushMetricExporter | null = null;
 
   private exportTimer: ReturnType<typeof setInterval> | null = null;
 
+  private firstExportTimer: ReturnType<typeof setTimeout> | null = null;
+
   private ongoingExport: Promise<void> | null = null;
 
   private readonly exportIntervalMillis: number;
 
   private readonly exportTimeoutMillis: number;
+
+  private readonly firstExportDelayMillis: number;
 
   private readonly onExportFailure: (reason: string) => void;
 
@@ -461,6 +477,8 @@ export class SelfMonitoringMetricReader extends MetricReader {
       options.exportTimeoutMillis,
       options.exportIntervalMillis,
     );
+    this.firstExportDelayMillis =
+      options.firstExportDelayMillis ?? SELF_MONITORING_FIRST_EXPORT_DELAY_MS;
     this.onExportFailure = options.onExportFailure;
   }
 
@@ -490,11 +508,13 @@ export class SelfMonitoringMetricReader extends MetricReader {
         void this.exportOnce();
       }, this.exportIntervalMillis);
       this.exportTimer.unref?.();
+      this.startFirstExport();
     }
 
     if (!exporter && this.exportTimer) {
       clearInterval(this.exportTimer);
       this.exportTimer = null;
+      this.stopFirstExport();
     }
 
     if (previous) {
@@ -571,6 +591,26 @@ export class SelfMonitoringMetricReader extends MetricReader {
     });
   }
 
+  // Once, a few seconds after it is turned on; the interval sends after it.
+  private startFirstExport(): void {
+    if (this.firstExportDelayMillis >= this.exportIntervalMillis) {
+      return;
+    }
+
+    this.firstExportTimer = setTimeout(() => {
+      this.firstExportTimer = null;
+      void this.exportOnce();
+    }, this.firstExportDelayMillis);
+    this.firstExportTimer.unref?.();
+  }
+
+  private stopFirstExport(): void {
+    if (this.firstExportTimer) {
+      clearTimeout(this.firstExportTimer);
+      this.firstExportTimer = null;
+    }
+  }
+
   // Collects and lets it go: the next export starts from now.
   private async discard(): Promise<void> {
     try {
@@ -610,6 +650,8 @@ export class SelfMonitoringMetricReader extends MetricReader {
       clearInterval(this.exportTimer);
       this.exportTimer = null;
     }
+
+    this.stopFirstExport();
 
     const exporter: PushMetricExporter | null = this.exporter;
 
