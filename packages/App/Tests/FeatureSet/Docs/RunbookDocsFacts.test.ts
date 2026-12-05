@@ -2507,10 +2507,10 @@ describe("runbook variables", () => {
 
 describe("the runbook pages' configuration reference", () => {
   it("say how many executions a Worker runs at once", () => {
+    // Read by the shared parser since #12876: a whole number of 1 or more, else 25.
     expect(RUNBOOK_FEATURE_INDEX).toContain(
-      'parseInt(process.env["RUNBOOK_CONCURRENCY"] || "", 10)',
+      'parseIntEnvVar("RUNBOOK_CONCURRENCY", 25)',
     );
-    expect(RUNBOOK_FEATURE_INDEX).toContain("? parsed : 25;");
     expect(RUNBOOK_FEATURE_INDEX).toContain(
       "concurrency: RUNBOOK_CONCURRENCY,",
     );

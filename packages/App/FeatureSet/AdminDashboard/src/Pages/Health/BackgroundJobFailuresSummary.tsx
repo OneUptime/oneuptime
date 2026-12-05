@@ -11,6 +11,7 @@ import {
 } from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Card from "Common/UI/Components/Card/Card";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import Table from "Common/UI/Components/Table/Table";
 import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
@@ -249,11 +250,10 @@ const BackgroundJobFailuresSummary: FunctionComponent = (): ReactElement => {
               className="break-words text-xs text-red-700"
               data-testid="admin-health-job-failure-reason"
             >
-              {translator.translateTemplate(
-                "Last error: {{error}}",
-                { error: job.reason },
-                { setsValuesApart: true },
-              )}
+              <ErrorSentence
+                template="Last error: {{error}}"
+                error={job.reason}
+              />
             </p>
           );
         }}

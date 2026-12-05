@@ -70,7 +70,9 @@ import {
  * - Data migrations (Workers/DataMigrations). The Job runs them after the
  *   schema migrations and they can be long backfills, so code must work on
  *   data they have not reached yet.
- * - The ClickHouse schema, which the Job also syncs.
+ * - The ClickHouse schema, which the Job syncs next. ClickhouseSchemaSyncWait
+ *   waits for that after this, within what is left of the same timeout,
+ *   and never fails the start (#12891).
  */
 
 export interface SchemaMigrationWaitPolicy {

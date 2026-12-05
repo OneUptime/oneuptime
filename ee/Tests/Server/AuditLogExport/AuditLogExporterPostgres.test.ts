@@ -289,11 +289,20 @@ describePostgres("the audit log exporter against a migrated Postgres", () => {
     );
 
     /*
-     * The migration made the table: no clone without it. Its keys are to
-     * its project and its creator; the one to who deleted it went with that
+     * The migration made the table: no clone without it. Its one key is to
+     * its project. The one to its creator went with every key to who did
+     * something (#12212), as the one to who deleted it went with that
      * column, from every table (#10469).
      */
-    expect(foreignKeys.length).toBe(2);
+    expect(
+      foreignKeys.map((foreignKey: { definition: string }): string => {
+        return foreignKey.definition;
+      }),
+    ).toEqual([
+      expect.stringMatching(
+        /^FOREIGN KEY \("projectId"\) REFERENCES .*"Project"/,
+      ),
+    ]);
 
     await database.query(`CREATE SCHEMA "${schema}"`);
 

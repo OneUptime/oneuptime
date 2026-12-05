@@ -168,6 +168,7 @@ spec:
       serviceAccountName: {{ $name }}
       restartPolicy: Never
       terminationGracePeriodSeconds: 60
+      {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "User" "kubectl" "Indent" 6) }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" (dict) | nindent 8 }}
       {{- if .Values.imagePullSecrets }}
@@ -176,8 +177,11 @@ spec:
       {{- end }}
       containers:
         - name: move
-          image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "kubectl" "Default" "bitnami/kubectl:latest") | quote }}
+          image: {{ include "oneuptime.kubectlImage" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Indent" 10) }}
+          resources:
+            {{- include "oneuptime.kubectlResources" . | nindent 12 }}
           env:
             - name: MODE
               value: {{ ternary "cutover" "prepare" (eq $cutover "true") | quote }}

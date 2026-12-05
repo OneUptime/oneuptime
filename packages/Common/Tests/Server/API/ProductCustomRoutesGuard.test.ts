@@ -1480,6 +1480,12 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * failed jobs from it.
          */
         "packages/App/API/AdminHealth.ts": 6,
+        /*
+         * #12835: a master admin raising one kind of service's log level
+         * for a while, and ending the raise early (OneUptime Health >
+         * Diagnostic Logs): the server's own logging, of no one product.
+         */
+        "packages/App/API/AdminLogLevel.ts": 2,
         "packages/App/FeatureSet/Notification/API/BroadcastEmail.ts": 2,
         /*
          * #7380: Notification/API/ServerAwsIdentity.ts, beside it, registers

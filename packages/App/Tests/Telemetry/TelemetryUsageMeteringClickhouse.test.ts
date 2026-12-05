@@ -42,8 +42,9 @@ import {
  * holds: per resource, of the one project, of the one UTC day, with
  * OneUptime's own monitor telemetry left out, at no cost.
  *
- * Postgres is not used: the usage rows are kept in memory, and the
- * resources' retention is stubbed.
+ * Postgres is not used: the usage rows are kept in memory, staging's lock
+ * and statements answered from them (#12373), and the resources'
+ * retention is stubbed.
  *
  * Opt in locally by pointing TEST_CLICKHOUSE_URL at a disposable server:
  *
@@ -88,6 +89,10 @@ import ExceptionInstanceService from "Common/Server/Services/ExceptionInstanceSe
 import TelemetryUsageBillingService, {
   TelemetryResourceUsage,
 } from "Common/Server/Services/TelemetryUsageBillingService";
+import {
+  StagedDayKey,
+  installUsageStagingFakes,
+} from "Common/Tests/Server/Services/TelemetryUsageStagingFakes";
 
 const endpoint: string | undefined = process.env["TEST_CLICKHOUSE_URL"];
 
@@ -292,6 +297,7 @@ async function bytesByEntity(
 }
 
 interface StagedRow {
+  projectId: string;
   productType: ProductType;
   day: string;
   primaryEntityId: string;
@@ -501,34 +507,48 @@ integration("Metering without billing against ClickHouse", () => {
       .mockImplementation((async (): Promise<Array<TelemetryUsageBilling>> => {
         return [];
       }) as never);
-    jest
-      .spyOn(TelemetryUsageBillingService, "findOneBy")
-      .mockResolvedValue(null as never);
-    jest
-      .spyOn(TelemetryUsageBillingService, "create")
-      .mockImplementation((async (args: {
-        data: TelemetryUsageBilling;
-      }): Promise<TelemetryUsageBilling> => {
-        staged.push({
-          productType: args.data.productType!,
-          day: args.data.day!,
-          primaryEntityId: args.data.primaryEntityId!.toString(),
-          primaryEntityType: args.data.primaryEntityType,
-          dataIngestedInGB: Number(
-            (args.data.dataIngestedInGB as Decimal).value,
-          ),
-          exceptionDataIngestedInGB:
-            args.data.exceptionDataIngestedInGB instanceof Decimal
-              ? Number(args.data.exceptionDataIngestedInGB.value)
-              : null,
-          totalCostInUSD: Number((args.data.totalCostInUSD as Decimal).value),
-          isReportedToBillingProvider: Boolean(
-            args.data.isReportedToBillingProvider,
-          ),
-        });
 
-        return args.data;
-      }) as never);
+    /*
+     * A day's rows are staged together (#12373): in one transaction holding
+     * the project's staging lock for the product, the resources the day
+     * has rows for are read, and the others written with createMany. Both
+     * are answered from the rows in memory, as Common's staging suites do.
+     */
+    installUsageStagingFakes({
+      stagedResourceIdsOf: (key: StagedDayKey): Array<string> => {
+        return staged
+          .filter((row: StagedRow): boolean => {
+            return (
+              row.projectId === key.projectId &&
+              row.productType === key.productType &&
+              row.day === key.day
+            );
+          })
+          .map((row: StagedRow): string => {
+            return row.primaryEntityId;
+          });
+      },
+      addRows: (rows: Array<TelemetryUsageBilling>): void => {
+        for (const data of rows) {
+          staged.push({
+            projectId: data.projectId!.toString(),
+            productType: data.productType!,
+            day: data.day!,
+            primaryEntityId: data.primaryEntityId!.toString(),
+            primaryEntityType: data.primaryEntityType,
+            dataIngestedInGB: Number((data.dataIngestedInGB as Decimal).value),
+            exceptionDataIngestedInGB:
+              data.exceptionDataIngestedInGB instanceof Decimal
+                ? Number(data.exceptionDataIngestedInGB.value)
+                : null,
+            totalCostInUSD: Number((data.totalCostInUSD as Decimal).value),
+            isReportedToBillingProvider: Boolean(
+              data.isReportedToBillingProvider,
+            ),
+          });
+        }
+      },
+    });
 
     jest
       .spyOn(

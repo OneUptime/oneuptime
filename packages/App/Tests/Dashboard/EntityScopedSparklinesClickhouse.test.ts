@@ -506,6 +506,21 @@ function pointsOf(result: AggregatedResult | undefined): Array<Point> {
     });
 }
 
+// The stored minutes that lie wholly in `window`, oldest first.
+function storedMinutesWhollyIn(window: InBetween<Date>): Array<string> {
+  const minutes: Array<string> = [];
+  for (let minute: number = STORED_MINUTES - 1; minute >= 0; minute--) {
+    const startMs: number = NEWEST_MINUTE_IN_MS - minute * MINUTE_IN_MS;
+    if (
+      startMs >= window.startValue.getTime() &&
+      startMs + MINUTE_IN_MS <= window.endValue.getTime()
+    ) {
+      minutes.push(new Date(startMs).toISOString());
+    }
+  }
+  return minutes;
+}
+
 // The last hour, as the list's default range reads it.
 function pastHour(): InBetween<Date> {
   const now: Date = new Date();
@@ -760,9 +775,34 @@ integration("an entity's Metrics tab reads its sparklines together", () => {
         });
       }
 
-      test("a page with a histogram among its rows reads each row as its own request did", async () => {
+      /*
+       * A page with a histogram among its rows is read from the raw rows as
+       * a whole (#12432), where a row's own read came from its tab's rollup
+       * (a host's, a cluster's). The two hold the same whole minutes and
+       * part on the minute the window starts in: a rollup reads its buckets
+       * from the window's start on, so leaves that minute out, where the raw
+       * rows hold its points from the window's start. A row read with the
+       * histogram had a point more whenever the window started before that
+       * minute's points, ten seconds in here: by the clock, a run in six.
+       * So each row is held to its own read over the minutes wholly in the
+       * window, every one of them stored.
+       */
+      test("a page with a histogram among its rows reads each row's whole minutes as its own request did", async () => {
         const names: Array<string> = [HISTOGRAM_NAME, ...PAGE_OF_NAMES];
         const window: InBetween<Date> = pastHour();
+        const wholeMinutes: Array<string> = storedMinutesWhollyIn(window);
+        /*
+         * All of the hour's but the one it starts in, and but the one this
+         * runs in when that is the minute after the rows were stored.
+         */
+        expect(wholeMinutes.length).toBeGreaterThanOrEqual(58);
+        const ofWholeMinutes: (points: Array<Point>) => Array<Point> = (
+          points: Array<Point>,
+        ): Array<Point> => {
+          return points.filter((point: Point): boolean => {
+            return wholeMinutes.includes(point.time);
+          });
+        };
 
         const eachOnItsOwn: Map<string, AggregatedResult> =
           await readEachRowOnItsOwn({ names, scope: tabCase.scope, window });
@@ -770,9 +810,17 @@ integration("an entity's Metrics tab reads its sparklines together", () => {
           await readThePageTogether({ names, scope: tabCase.scope, window });
 
         for (const name of names) {
-          const expected: Array<Point> = pointsOf(eachOnItsOwn.get(name));
-          expect(expected.length).toBeGreaterThanOrEqual(59);
-          expect(pointsOf(together.get(name))).toEqual(expected);
+          const expected: Array<Point> = ofWholeMinutes(
+            pointsOf(eachOnItsOwn.get(name)),
+          );
+          expect(
+            expected.map((point: Point): string => {
+              return point.time;
+            }),
+          ).toEqual(wholeMinutes);
+          expect(ofWholeMinutes(pointsOf(together.get(name)))).toEqual(
+            expected,
+          );
         }
       });
     },

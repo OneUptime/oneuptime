@@ -122,11 +122,15 @@ jobs:
       # into Common, and the bundle reaches its Enterprise screens
       # (ee/AdminDashboard) through the Enterprise plugin only where ee/ is
       # checked out, so only this run holds the shared files those screens
-      # draw to the Admin Dashboard's locales.
+      # draw to the Admin Dashboard's locales. ViewPagePollsPauseWhileHidden
+      # joined them on 2026-12-04: the Admin Dashboard's backups
+      # (ee/AdminDashboard/Backups/BackupsView.tsx) are among the screens it
+      # holds to reading again only while their tab is shown (#12441), so
+      # only this run reads that one.
       - name: Run App's UI source guards with ee/ present
         if: ${{ !cancelled() && steps.install-common.outcome == 'success' && steps.install-app.outcome == 'success' }}
         working-directory: packages/App
-        run: node node_modules/.bin/jest Tests/MoreMenuItemIconsGuard.test.ts Tests/RecordIdLineGuard.test.ts Tests/ShowIdDialogGuard.test.ts Tests/Dashboard/ListDeletePolicy.test.ts Tests/Dashboard/BulkActionsAudit.test.ts Tests/Dashboard/RowActionsAudit.test.ts Tests/Dashboard/ShortDescriptionsGuard.test.ts Tests/Dashboard/FormColumnDescriptionsInLocales.test.ts Tests/AdminDashboard/AdminImportedCommonStringsLocales.test.ts --forceExit
+        run: node node_modules/.bin/jest Tests/MoreMenuItemIconsGuard.test.ts Tests/RecordIdLineGuard.test.ts Tests/ShowIdDialogGuard.test.ts Tests/Dashboard/ListDeletePolicy.test.ts Tests/Dashboard/BulkActionsAudit.test.ts Tests/Dashboard/RowActionsAudit.test.ts Tests/Dashboard/ShortDescriptionsGuard.test.ts Tests/Dashboard/FormColumnDescriptionsInLocales.test.ts Tests/AdminDashboard/AdminImportedCommonStringsLocales.test.ts Tests/Dashboard/ViewPagePollsPauseWhileHidden.test.ts --forceExit
       # App's guards that every menu path a text writes ("User Settings >
       # Notification Settings", "Project Settings > Billing and Invoices >
       # Billing", "On-Call Duty > Advanced > User Overrides") is one a reader
@@ -162,6 +166,16 @@ jobs:
         if: ${{ !cancelled() && steps.install-common.outcome == 'success' && steps.install-app.outcome == 'success' }}
         working-directory: packages/App
         run: node node_modules/.bin/jest Tests/Dashboard/AuditLogScreensWordsExtracted.test.ts Tests/Dashboard/EnterpriseScreensWordsExtracted.test.ts --forceExit
+      # App's check that every sentence of the English locale is one the code
+      # spells whole, or one kept on purpose (#12562), over every code file
+      # of the repository, ee/'s included: the Enterprise screens spell some.
+      # The App Test job deletes ee/ first, and the check reads a directory
+      # that is not there as no code, so only this run holds every sentence
+      # to it. It only reads files.
+      - name: Run App's check of the English locale's sentences against the code with ee/ present
+        if: ${{ !cancelled() && steps.install-common.outcome == 'success' && steps.install-app.outcome == 'success' }}
+        working-directory: packages/App
+        run: node node_modules/.bin/jest Tests/Dashboard/I18nUnspelledSentences.test.ts --forceExit
       # App's docs facts that hold a page to code in ee/ as well as in core:
       # the identity pages to the SCIM server and its pages, the SCIM guide's
       # rule for who joins at once to the SCIM account policy, the SLO pages to
@@ -271,6 +285,15 @@ jobs:
         if: ${{ !cancelled() && steps.install-common.outcome == 'success' && steps.install-app.outcome == 'success' }}
         working-directory: packages/Common
         run: node node_modules/.bin/jest Tests/Server/Utils/ExpressRoutersAreGatedGuard.test.ts --forceExit
+      # Common's check that the permissions' descriptions load only on the
+      # pages that list them (#12424) walks ee/ too: the Enterprise pages are
+      # built into the dashboards, so one of them importing the descriptions
+      # would put them back in a first load. The Common Test job deletes ee/
+      # first, so only this run holds ee/ to it. It only reads files.
+      - name: Run Common's permission descriptions check with ee/ present
+        if: ${{ !cancelled() && steps.install-common.outcome == 'success' && steps.install-app.outcome == 'success' }}
+        working-directory: packages/Common
+        run: node node_modules/.bin/jest Tests/Types/PermissionDescriptions.test.ts --forceExit
       - name: Install ee
         id: install-ee
         if: ${{ !cancelled() && steps.install-common.outcome == 'success' && steps.install-app.outcome == 'success' }}

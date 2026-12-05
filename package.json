@@ -71,6 +71,7 @@
         "backup": "bash backup.sh",
         "restore": "bash ./restore.sh",
         "rotate-encryption-secret": "node ./Scripts/Install/RotateEncryptionSecret.js",
+        "export-helm-values": "node ./Scripts/Install/ExportHelmValues.js",
         "pull": "sh ./Scripts/Install/WithConfig.sh docker compose pull",
         "update": "node ./Scripts/Install/Update.js && sh ./Scripts/Install/WithConfig.sh docker compose pull && npm run start",
         "rollback": "node ./Scripts/Install/Rollback.js && sh ./Scripts/Install/WithConfig.sh docker compose pull && npm run start",

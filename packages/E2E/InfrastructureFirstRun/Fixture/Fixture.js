@@ -175,6 +175,12 @@ const store = {
   // The Owners column of Cloud > Resources, once a resource is there.
   CloudResourceOwnerUser: [],
   CloudResourceOwnerTeam: [],
+  /*
+   * Cloud's side menu counts the changes for a saving that wait for an
+   * owner's approval, beside Savings (#12602): a project with nothing on it
+   * has none, so the menu shows no count.
+   */
+  CloudSavingsAction: [],
   Label: [],
   TableView: [],
   TelemetryIngestionKey: [],

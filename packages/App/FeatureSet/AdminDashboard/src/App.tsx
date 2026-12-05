@@ -9,6 +9,8 @@ import Health from "./Pages/Health/Index";
 import HealthHistory from "./Pages/Health/History";
 import HealthCapacity from "./Pages/Health/Capacity";
 import HealthQueues from "./Pages/Health/Queues";
+import HealthProcesses from "./Pages/Health/Processes";
+import HealthVersions from "./Pages/Health/Versions";
 import HealthScheduledJobs from "./Pages/Health/ScheduledJobs";
 import HealthInstanceLogs from "./Pages/Health/InstanceLogs";
 import HealthPostgres from "./Pages/Health/Postgres";
@@ -159,6 +161,16 @@ const App: () => JSX.Element = () => {
         <PageRoute
           path={RouteMap[PageMap.HEALTH_QUEUES]?.toString() || ""}
           element={<HealthQueues />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.HEALTH_PROCESSES]?.toString() || ""}
+          element={<HealthProcesses />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.HEALTH_VERSIONS]?.toString() || ""}
+          element={<HealthVersions />}
         />
 
         <PageRoute
