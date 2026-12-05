@@ -298,6 +298,12 @@ const ADMIN_PATHS: Record<string, Record<string, Array<string | null>>> = {
       "OneUptime Health",
       "Versions",
     ],
+    // Every global probe and global Runner on one page (#12966).
+    "Admin Dashboard > OneUptime Health > Fleet": [
+      null,
+      "OneUptime Health",
+      "Fleet",
+    ],
     // Each scheduled job's last run, on every edition (#12929).
     "Admin Dashboard > OneUptime Health > Scheduled Jobs": [
       null,

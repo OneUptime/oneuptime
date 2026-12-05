@@ -138,6 +138,8 @@ With Valkey down, the page cannot list the processes, and OneUptime Health lists
 
 After an upgrade, a part of OneUptime that did not follow it keeps running the old release: a new pod that cannot pull its image leaves the old one serving, a worker pinned to an older tag, a container that was not recreated, a global probe or Runner you started yourself. **Admin Dashboard > OneUptime Health > Versions** lists, on every edition, this server's release, build and edition, every server process, every global probe and its replicas, every global Runner, and the version PostgreSQL, ClickHouse and Valkey each report. A part on another release than the server is marked, with how to update it.
 
+**Admin Dashboard > OneUptime Health > Fleet** lists the global probes and global Runners together, on every edition: whether each is connected, its release against the server's, and when it was last seen. A global probe's row also says when it is behind, how many of its replicas report, how many of those are in trouble, how busy they are, how many results they dropped, and the autoscaler that runs them. The findings of OneUptime Health that name a probe or a Runner are on its row, each opening the overview, where its fix is. While Runbooks and Code are both switched off, no work runs on a Runner, so none is listed.
+
 Each server process also reports what it reads of its own settings. The top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` say when:
 
 - server processes have run different versions side by side for more than 10 minutes, naming the roles and hosts on each version. A rolling upgrade replaces its pods within minutes and is not reported;

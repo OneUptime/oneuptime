@@ -218,13 +218,16 @@ const ENTERPRISE_ROUTES: Array<string> = [
  * receiving, and the telemetry it lost, #12761) takes a master admin's
  * session only, as /capacity does. /network (what the last Network check
  * found, #12778) takes a master admin's session only too, and answers a
- * POST that runs one (AdminHealthNetwork.test.ts).
+ * POST that runs one (AdminHealthNetwork.test.ts). /fleet (every global
+ * probe and global Runner, #12966) takes a master admin's session only,
+ * as /versions does (FleetHealthRoute.test.ts).
  */
 const COMMUNITY_ROUTES: Array<string> = [
   "/capacity",
   "/clickhouse-capacity",
   "/doctor",
   "/findings-history",
+  "/fleet",
   "/instance-health-logs",
   "/job-failures",
   "/migrations",

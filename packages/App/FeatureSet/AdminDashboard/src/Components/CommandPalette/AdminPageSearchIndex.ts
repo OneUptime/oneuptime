@@ -309,6 +309,23 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     keywords: ["probe health", "global probes", "probes", "monitoring"],
   },
   {
+    id: "admin-health-fleet",
+    page: PageMap.HEALTH_FLEET,
+    title: "Fleet",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.ServerStack,
+    iconColor: "emerald",
+    keywords: [
+      "fleet",
+      "global probes",
+      "global runners",
+      "replicas",
+      "probe load",
+      "autoscaler",
+    ],
+  },
+  {
     id: "admin-health-migrations",
     page: PageMap.HEALTH_MIGRATIONS,
     title: "Migrations",

@@ -60,6 +60,11 @@ import {
   ComponentRunnerVersion,
   InstallationVersions,
 } from "Common/Types/InstallationHealth/ComponentVersions";
+import InstallationFleetUtil, {
+  FleetGlobalProbe,
+  FleetGlobalRunner,
+  InstallationFleet,
+} from "Common/Types/InstallationHealth/InstallationFleet";
 import RunnerService from "Common/Server/Services/RunnerService";
 import Runner, {
   RunnerConnectionStatus,
@@ -1463,6 +1468,35 @@ router.get(
 );
 
 /*
+ * Every global probe and global Runner on one page (#12966): each one's
+ * status, its release, when it was last seen, and a global probe's
+ * replicas that report and how busy they are. OneUptime Health > Fleet
+ * reads it, on every edition. What could not be read is null, never empty.
+ * A master admin's session only, as /versions.
+ */
+router.get(
+  "/fleet",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const fleet: InstallationFleet = await readInstallationFleet();
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(JSON.stringify(fleet)) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
  * ---------------------------------------------------------------------------
  * What is wrong with this installation (#6826)
  *
@@ -2051,6 +2085,166 @@ export async function readInstallationVersions(): Promise<InstallationVersions> 
     globalProbes: globalProbes,
     globalRunners: globalRunners,
     datastores: datastores,
+  };
+}
+
+/*
+ * Every global probe, connected or not, as Health > Fleet lists it
+ * (#12966): what its status is read from, the release it last reported,
+ * and - for the connected ones - its replicas that report, how busy they
+ * are and the autoscaler the Helm chart runs them with
+ * (InstallationFleetUtil.getProbeReplicas). Null without PostgreSQL.
+ */
+async function readGlobalProbeFleet(): Promise<Array<FleetGlobalProbe> | null> {
+  if (!PostgresAppInstance.getDataSource()) {
+    return null;
+  }
+
+  const probes: Array<Probe> = await ProbeService.findBy({
+    query: {
+      isGlobalProbe: true,
+    },
+    select: {
+      _id: true,
+      name: true,
+      reportedVersion: true,
+      probeVersion: true,
+      connectionStatus: true,
+      lastAlive: true,
+      checksLateSince: true,
+      checksLastLateAt: true,
+      checksLastLateDueAt: true,
+      devicePollsLateSince: true,
+      devicePollsLastLateAt: true,
+      devicePollsLastLateDueAt: true,
+    },
+    limit: MAX_FLEET_PROBES_FOR_DIAGNOSTICS,
+    skip: 0,
+    props: {
+      isRoot: true,
+    },
+  });
+  const connected: Array<Probe> = probes.filter((probe: Probe): boolean => {
+    return (
+      Boolean(probe.id) &&
+      probe.connectionStatus === ProbeConnectionStatus.Connected
+    );
+  });
+  const diagnostics: ProbeFleetDiagnosticsSummary | null =
+    Redis.isConnected() && connected.length > 0
+      ? await readOr<ProbeFleetDiagnosticsSummary | null>(
+          (): Promise<ProbeFleetDiagnosticsSummary> => {
+            return ProbeReplicaDiagnosticsStore.getFleetReplicaDiagnostics(
+              connected.map(
+                (probe: Probe): { id: ObjectID; name?: string | undefined } => {
+                  return { id: probe.id!, name: probe.name };
+                },
+              ),
+            );
+          },
+          null,
+          "the global probes' replicas for the fleet",
+        )
+      : null;
+  const replicasOf: Map<string, Array<ProbeReplicaDiagnostics>> = new Map<
+    string,
+    Array<ProbeReplicaDiagnostics>
+  >();
+
+  for (const probe of diagnostics?.probes || []) {
+    replicasOf.set(probe.probeId, probe.replicas);
+  }
+
+  const now: Date = OneUptimeDate.getCurrentDate();
+
+  return probes
+    .filter((probe: Probe): boolean => {
+      return Boolean(probe.id);
+    })
+    .map((probe: Probe): FleetGlobalProbe => {
+      const id: string = probe.id!.toString();
+
+      return {
+        id: id,
+        name: probe.name?.trim() || id,
+        lastAlive: toIsoOrNull(probe.lastAlive),
+        checksLateSince: toIsoOrNull(probe.checksLateSince),
+        checksLastLateAt: toIsoOrNull(probe.checksLastLateAt),
+        checksLastLateDueAt: toIsoOrNull(probe.checksLastLateDueAt),
+        devicePollsLateSince: toIsoOrNull(probe.devicePollsLateSince),
+        devicePollsLastLateAt: toIsoOrNull(probe.devicePollsLastLateAt),
+        devicePollsLastLateDueAt: toIsoOrNull(probe.devicePollsLastLateDueAt),
+        version: getProbeRelease(probe),
+        ...InstallationFleetUtil.getProbeReplicas(
+          replicasOf.get(id) || [],
+          now,
+        ),
+      };
+    })
+    .sort((a: FleetGlobalProbe, b: FleetGlobalProbe): number => {
+      return a.name.localeCompare(b.name);
+    });
+}
+
+/*
+ * Every global Runner as Health > Fleet lists it (#12966): its last
+ * heartbeat as OneUptime Health's finding reads it
+ * (GlobalRunnerHeartbeatsReader: none while Runbooks and Code are both
+ * switched off, as no work runs on one), and its release as Health >
+ * Versions reads it. Null without PostgreSQL.
+ */
+async function readGlobalRunnerFleet(): Promise<Array<FleetGlobalRunner> | null> {
+  if (!PostgresAppInstance.getDataSource()) {
+    return null;
+  }
+
+  const [heartbeats, versions]: [
+    GlobalRunnerHeartbeats,
+    Array<ComponentRunnerVersion> | null,
+  ] = await Promise.all([
+    GlobalRunnerHeartbeatsReader.read(),
+    // A release that cannot be read leaves the Runner listed, with none.
+    readOr<Array<ComponentRunnerVersion> | null>(
+      readGlobalRunnerVersions,
+      null,
+      "the global Runners' releases for the fleet",
+    ),
+  ]);
+
+  return InstallationFleetUtil.getGlobalRunners({
+    heartbeats: heartbeats,
+    versions: versions,
+  });
+}
+
+/*
+ * What OneUptime Health > Fleet shows (#12966): every global probe and
+ * global Runner, each read on its own, so one that cannot be read leaves
+ * the other listed.
+ */
+export async function readInstallationFleet(): Promise<InstallationFleet> {
+  const [globalProbes, globalRunners]: [
+    Array<FleetGlobalProbe> | null,
+    Array<FleetGlobalRunner> | null,
+  ] = await Promise.all([
+    readOr<Array<FleetGlobalProbe> | null>(
+      readGlobalProbeFleet,
+      null,
+      "the global probes for the fleet",
+    ),
+    readOr<Array<FleetGlobalRunner> | null>(
+      readGlobalRunnerFleet,
+      null,
+      "the global Runners for the fleet",
+    ),
+  ]);
+
+  return {
+    checkedAt: OneUptimeDate.getCurrentDate().toISOString(),
+    installKind: getServerInstallKind(process.env).toString(),
+    serverVersion: AppVersion,
+    globalProbes: globalProbes,
+    globalRunners: globalRunners,
   };
 }
 
