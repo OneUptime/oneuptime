@@ -238,22 +238,22 @@ OneUptime은 시작할 때 변수를 읽습니다. 숫자가 아닌 포트나 �
 
 - **마스터 관리자 기기로 푸시** 는 마스터 관리자가 OneUptime 앱에 로그인한 모든 기기로 푸시 알림을 보냅니다. 끄기 전까지 켜져 있습니다.
 - **이 번호로 SMS 보내기** 는 서버 자체 SMS 설정으로 SMS를 보냅니다.
-- The **Admin Notification Email** hears about everything but email itself.
-- When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
+- **관리자 알림 이메일**은 이메일 자체에 관한 것을 제외한 모든 것을 받습니다.
+- 이 중 어느 것도 메시지를 받지 않으면(예: 푸시가 아직 어떤 기기에도 닿지 않는 새 서버), 이메일에 관한 것이 아닌 한 각 마스터 관리자 자신의 이메일 주소로 보냅니다.
 
-A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
+메시지는 멈춘 채널로는 절대 보내지 않으므로, 이메일에 관한 메시지는 이메일로 보내지 않으며 서버가 지금 보낼 수 없는 채널로도 보내지 않습니다. 변경은 각각 한 시간에 한 번까지 알리고, 계속 고장 난 상태인 것은 얼마나 오래되었는지와 함께 하루에 한 번 알립니다. 프로젝트 멤버에게는 절대 알리지 않습니다.
 
 App 레플리카에 대한 알림은 레플리카의 이름, 프로브에 작업을 넘기지 않은 지 얼마나 되었는지, 몇 개의 프로브에 넘기지 않았는지를 알려 줍니다. 다시 작업을 나눠 준다는 알림은 30분 동안 어떤 레플리카도 작업을 거절하지 않았을 때만 보내므로, 멈췄다 다시 시작하기를 되풀이하는 레플리카는 한 번만 알립니다. 관리자 대시보드의 OneUptime 상태는 그 레플리카들을 **프로브 작업 분배**에 시작된 시각과 함께, 사용자의 시간대와 시간 형식으로 보여 줍니다.
 
-A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **관리자 알림 이메일** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+켜져 있는 [사용자 지정 알림 채널](/docs/self-hosted/custom-notification-channels#채널이-전달을-멈추면)이 호출 전달을 멈출 때도 **관리자 알림 이메일**을 포함해 알리며, 채널이 다시 전달하면 한 번 더 알립니다. 메시지에는 채널과 그 이유(예: HTTP 503)가 나오며, URL은 절대 나오지 않습니다.
 
-OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+글로벌 Runner가 하트비트를 멈출 때도 OneUptime은 같은 방식으로 알립니다. 메시지에는 오프라인이 된 Runner의 이름이나 오프라인이 된 Runner의 수, 그리고 런북 단계가 다른 글로벌 Runner에서 계속 실행되는지가 나옵니다. 글로벌 Runner는 5분 동안 하트비트가 없으면 오프라인으로 간주되며, OneUptime 자체가 중단된 시간은 세지 않습니다. 다시 하트비트를 보내면 돌아온 것으로 간주하는데, 빨라도 오프라인이 된 지 6분 뒤이므로 멈췄다 다시 시작하기를 되풀이하는 Runner는 한 번만 알립니다. [글로벌 Runner가 하트비트를 멈추면](/docs/runbooks/agents#글로벌-runner가-하트비트를-멈추면)을 참고하세요.
 
-The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
+서버 자체의 SMS, 전화, 푸시 알림, WhatsApp, Telegram이 나가지 않게 될 때도 알리며, 멈춘 채널로는 알리지 않습니다. SMS나 전화에 관한 메시지에는 Twilio의 오류 코드와 그 의미가 나옵니다.
 
-A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. What a capacity email already told every master admin is not emailed to them again.
+백업이 실패하거나 일주일 동안 백업이 만들어지지 않은 경우에도 Admin Dashboard의 **서버 설정**에 표시되는 대로 알리며, OneUptime 상태가 찾아낸 다른 수정할 항목도 알립니다. 두 번의 확인에서 발견되면 한 번, 계속되는 동안 하루에 한 번, 해결되면 얼마나 지속되었는지와 함께 한 번 알립니다. 용량 이메일이 이미 모든 마스터 관리자에게 알린 내용은 다시 이메일로 보내지 않습니다.
 
-Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
+카드의 선택 항목 아래에는 알리는 모든 것, 마지막으로 알린 시각, 다음 메시지가 갈 곳이 나열됩니다. 푸시가 닿는 기기 수를 알려 주며, 이메일이 멈췄을 때 아무도 알림을 받지 못하게 되면 경고합니다. **테스트 보내기**는 고른 모든 방법으로 테스트를 보내고 각 방법의 결과를 알려 줍니다.
 
 ## 문제 해결
 
