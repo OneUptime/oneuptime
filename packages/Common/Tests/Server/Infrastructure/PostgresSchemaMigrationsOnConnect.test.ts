@@ -4,7 +4,12 @@ import SchemaMigrationList from "../../../Server/Infrastructure/Postgres/SchemaM
 import SchemaMigrationRunner, {
   SCHEMA_MIGRATION_LOCK_POLICY,
   SchemaMigrationLockTimeoutError,
+  SchemaMigrationRunOptions,
 } from "../../../Server/Infrastructure/Postgres/SchemaMigrationRunner";
+import PreUpgradeBackup, {
+  PreUpgradeBackupError,
+  PreUpgradeBackupOutcome,
+} from "../../../Server/Infrastructure/Postgres/PreUpgradeBackup";
 import SchemaMigrationWait, {
   SCHEMA_MIGRATION_WAIT_POLICY,
   SchemaMigrationWaitPolicy,
@@ -174,13 +179,71 @@ describe("PostgresDatabase.connect() and the schema migrations", () => {
     expect(events).toEqual(["initialize", "migrate"]);
     /*
      * The pool watches the migrations' heartbeat for lock waits (#12884),
-     * and the run's row is written through it (#12883).
+     * and the run's row is written through it (#12883); the backup an
+     * upgrade takes first is had before the first migration (#12908).
      */
     expect(runner).toHaveBeenCalledWith(options, SCHEMA_MIGRATION_LOCK_POLICY, {
       observer: dataSource,
       recorder: MigrationRunRecorder,
+      beforeApplying: expect.any(Function),
     });
     expect(Database.getDataSource()).toBe(dataSource);
+  });
+
+  test("before the first migration, the backup an upgrade takes is had through the pool (#12908)", async () => {
+    useOptions(true);
+    const take: SpyInstance<typeof PreUpgradeBackup.takeBeforeMigrating> = jest
+      .spyOn(PreUpgradeBackup, "takeBeforeMigrating")
+      .mockImplementation(async () => {
+        events.push("backup");
+        return {
+          outcome: PreUpgradeBackupOutcome.Taken,
+          backupRunId: "run-1",
+        };
+      });
+    runner.mockImplementation(
+      async (
+        _options: DataSourceOptions,
+        _policy?: unknown,
+        runOptions?: SchemaMigrationRunOptions,
+      ) => {
+        await runOptions!.beforeApplying!(["AddFoo1809273000000"]);
+        events.push("migrate");
+        return ["AddFoo1809273000000"];
+      },
+    );
+
+    const dataSource: DataSource = await Database.connect();
+
+    expect(events).toEqual(["initialize", "backup", "migrate"]);
+    expect(take).toHaveBeenCalledWith({
+      database: dataSource,
+      pendingMigrations: ["AddFoo1809273000000"],
+      options: {
+        recorder: MigrationRunRecorder,
+        recorderDataSource: dataSource,
+      },
+    });
+  });
+
+  test("a backup before the upgrade that did not succeed fails the boot at once, and is no failed migration (#12908)", async () => {
+    const options: DataSourceOptions = useOptions(true);
+    const failure: PreUpgradeBackupError = new PreUpgradeBackupError(
+      "No migration ran: the backup an upgrade takes before its migrations did not succeed, as it failed: the bucket is gone.",
+    );
+    runner.mockImplementation(async () => {
+      events.push("migrate");
+      throw failure;
+    });
+
+    await expect(Database.connect()).rejects.toBe(failure);
+
+    // Not retried: a second round would queue a second backup.
+    expect(events).toEqual(["initialize", "migrate", "destroy"]);
+    expect(sleep).not.toHaveBeenCalled();
+    // The failure log records nothing for it (MigrationFailureLog.test.ts).
+    expect(record).toHaveBeenCalledWith(options, failure);
+    expect(Database.getDataSource()).toBeNull();
   });
 
   test("initialize() itself never runs them, on the app pool", async () => {

@@ -166,6 +166,8 @@ Amazon S3 會加密它儲存的每個檔案，OneUptime 也會為寫入的每個
 
 每次備份完成後，開始於 **備份保留天數** 之前的備份會從目標和清單中刪除，但最新的成功備份除外，無論它有多舊都會保留。因此，關閉備份或授權到期都不會讓你沒有可還原的備份。
 
+With scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, listed as **Before an upgrade**: see [The backup taken before an upgrade](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). The newest of these is kept too, however old it is, until the next upgrade's backup succeeds.
+
 狀態卡片選單中的 **關閉排程備份** 會停止排程。**立即備份** 仍可使用，也不會刪除任何備份。**開啟** 會重新開始排程。
 
 ## 還原備份

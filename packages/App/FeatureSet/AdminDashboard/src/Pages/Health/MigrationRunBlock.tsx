@@ -93,6 +93,7 @@ const compactAgeOf: (ms: number) => CompactDuration = (
 
 // A step's name, as the page calls it.
 const PHASE_WORDS: Record<MigrationRunPhase, string> = {
+  [MigrationRunPhase.PreUpgradeBackup]: "The backup before the upgrade",
   [MigrationRunPhase.PostgresSchema]: "PostgreSQL schema migrations",
   [MigrationRunPhase.ClickhouseSchema]: "ClickHouse tables and views",
   [MigrationRunPhase.DataMigration]: "Data migrations",

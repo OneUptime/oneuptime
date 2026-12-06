@@ -98,6 +98,9 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     SERVER_LOG,
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationRunner.ts":
     SERVER_LOG,
+  // That an upgrade's migrations wait for the backup taken before them, and how it goes (#12908).
+  "packages/Common/Server/Infrastructure/Postgres/PreUpgradeBackup.ts":
+    SERVER_LOG,
   // That a process waits for its turn at the schema migrations (#12890).
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationRunnerLock.ts":
     SERVER_LOG,

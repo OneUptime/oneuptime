@@ -364,6 +364,18 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   for at most 15 minutes. See
   [Connection pooling with PgBouncer](../../../Docs/Postgres.md#connection-pooling-with-pgbouncer-optional).
 
+- **Unreleased (after 18.3.0)** — **With the Enterprise Edition's backups set
+  up, an upgrade backs PostgreSQL up before its migrations.** When scheduled
+  backups are on and the upgrade has schema migrations to run, the migration
+  Job queues a backup, which the pods of the release that runs take, and
+  migrates nothing until it has succeeded. A backup that fails, or is not done
+  within `migrate.preUpgradeBackup.timeoutMinutes` (60), fails the Job with
+  the backup's error. With `migrate.hook: true`, `helm upgrade` waits for the
+  backup: allow for it in `--timeout`. The Job's `activeDeadlineSeconds`, when
+  set, is lengthened by the backup's timeout. `migrate.preUpgradeBackup.skip:
+  true` upgrades once without it. See
+  [Upgrading](installation.md#upgrading).
+
 - **Unreleased (after 18.3.0)** — **An upgrade that skips a major version is
   refused**, as `npm run update` refuses it under Docker Compose. `helm
   upgrade` stops before it changes anything when the app Deployment runs 16.x

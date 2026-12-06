@@ -166,6 +166,8 @@ Pour Ceph, DigitalOcean Spaces, Hetzner Object Storage et tout stockage doté d'
 
 Après chaque sauvegarde, les sauvegardes démarrées il y a plus de **Conserver les sauvegardes (jours)** sont supprimées, à la destination et de la liste, sauf la sauvegarde réussie la plus récente, qui est conservée quel que soit son âge. Désactiver les sauvegardes, ou une licence qui expire, ne vous laisse donc jamais sans sauvegarde à restaurer.
 
+With scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, listed as **Before an upgrade**: see [The backup taken before an upgrade](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). The newest of these is kept too, however old it is, until the next upgrade's backup succeeds.
+
 **Désactiver les sauvegardes planifiées**, dans le menu de la carte d'état, arrête le planning. **Sauvegarder maintenant** fonctionne toujours, et aucune sauvegarde n'est supprimée. **Activer** relance le planning.
 
 ## Restaurer une sauvegarde

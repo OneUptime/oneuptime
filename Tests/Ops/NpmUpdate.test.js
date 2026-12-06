@@ -37,6 +37,7 @@ const {
 const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const PreUpgradeBackup = require("../../Scripts/Install/PreUpgradeBackup");
 const { gitEnvironment } = require("./Utils/DockerfileTemplate");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -222,6 +223,11 @@ async function runUpdate(directory, options) {
       backups.push(git.calls.length);
       return { status: given.backupFails ? 1 : 0 };
     },
+    // The Enterprise Edition's backup and npm run backup's schedule (#12908): a test's own, given git.
+    preUpgradeBackup:
+      typeof given.preUpgradeBackup === "function"
+        ? given.preUpgradeBackup(git)
+        : given.preUpgradeBackup,
     argv: given.argv || [],
     env: given.env || {},
   });
@@ -1200,6 +1206,319 @@ describe("run: the release that runs, not the checkout, is where an update start
 
     expect(source).toContain('} = require("./RunningVersion");');
     expect(source).toContain(": await readRunningVersion({");
+  });
+});
+
+/*
+ * The backup before an update (#12908): with the Enterprise Edition's backups
+ * on, theirs, taken while the app still runs and only when the release
+ * updated to has migrations to run; else backup.sh, which npm run backup's
+ * nightly schedule (#12897) makes the default when no one answers.
+ */
+describe("the backup before an update: the Enterprise Edition's, or npm run backup's (#12908)", () => {
+  const ENTERPRISE =
+    "APP_TAG=enterprise-release\nIS_ENTERPRISE_EDITION=true\nHOST=oneuptime.example.com\n";
+  const MARK = PreUpgradeBackup.MARK;
+  const RUN_ID = "6f1c3c4e-1d2b-4c3a-9a8b-7c6d5e4f3a2b";
+
+  /*
+   * The app that runs and its database, as the update sees them: whether
+   * its backups are on, the migrations it ran, and what its worker does
+   * with the run queued (`outcome`: succeeded, failed, or queued for ever).
+   * Each statement is written down, and how many git calls came first.
+   */
+  const server = (options) => {
+    const given = Object.assign(
+      {
+        on: true,
+        applied: [1700000000000],
+        target: [1700000000000, 1700000000001],
+        outcome: "succeeded",
+        error: null,
+        nightly: false,
+      },
+      options,
+    );
+    const seen = { asked: 0, statements: [], queuedAfter: null };
+    let nowMs = Date.UTC(2026, 11, 6, 9, 0, 0);
+    let run = null;
+
+    const effects = (git) => {
+      return {
+        areScheduledBackupsOn: () => {
+          seen.asked += 1;
+          return given.on;
+        },
+        targetMigrations: () => {
+          return given.target;
+        },
+        backupSchedule: () => {
+          return {
+            findings: given.nightly ? [{ id: "backup-scheduled" }] : [],
+          };
+        },
+        now: () => {
+          return nowMs;
+        },
+        sleep: (ms) => {
+          nowMs += ms;
+          return Promise.resolve();
+        },
+        runSql: (sql) => {
+          if (sql === PreUpgradeBackup.READ_FACTS_SQL) {
+            seen.statements.push("read");
+            return {
+              ok: true,
+              output: [
+                `${MARK}now:${nowMs}`,
+                `${MARK}applied:${given.applied.join(",")}`,
+                `${MARK}newest:AddFoo1700000000000`,
+                `${MARK}setting:{"isEnabled":true}`,
+              ].join("\n"),
+            };
+          }
+
+          if (sql.indexOf("WITH queued AS") === 0) {
+            seen.statements.push("queue");
+            seen.queuedAfter = git.calls.length;
+            run = {
+              id: RUN_ID,
+              status: given.outcome,
+              error: given.error,
+              createdAtMs: nowMs,
+              startedAtMs: nowMs,
+              finishedAtMs: given.outcome === "queued" ? null : nowMs + 1000,
+            };
+            return { ok: true, output: `${MARK}queued:${RUN_ID}\n` };
+          }
+
+          if (sql.indexOf("WITH withdrawn AS") === 0) {
+            seen.statements.push("withdraw");
+            return { ok: true, output: `${MARK}withdrawn:1\n` };
+          }
+
+          seen.statements.push("poll");
+          return {
+            ok: true,
+            output: `${MARK}run:${JSON.stringify(
+              Object.assign({}, run, {
+                nowMs: run.status === "queued" ? nowMs : nowMs + 1000,
+              }),
+            )}\n`,
+          };
+        },
+      };
+    };
+
+    return { seen: seen, effects: effects };
+  };
+
+  test("with the Enterprise Edition's backups on and migrations to run, theirs is taken before the checkout moves, and backup.sh is not run", () => {
+    return inWorkspace("18.2.1", ENTERPRISE, async (directory) => {
+      const app = server({});
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: app.effects,
+      });
+      const commands = result.git.commands();
+
+      expect(result.code).toBe(0);
+      expect(app.seen.statements).toEqual(["read", "queue", "poll"]);
+      // Every git call before the backup only looks; the fast-forward is after it.
+      expect(app.seen.queuedAfter).toBe(commands.length - 1);
+      expect(commands[commands.length - 1]).toBe(
+        `merge --ff-only --quiet ${LATEST}`,
+      );
+      expect(result.backups).toEqual([]);
+      expect(result.out.lines).toContain(
+        `  ✓ Backed up PostgreSQL before this update in 1 s: backup ${RUN_ID}, in Settings > Backups in the Admin Dashboard, which the upgrade guide's way back restores. The new release finds it as it starts.`,
+      );
+    });
+  });
+
+  test("with no migration to run, no backup is taken at all: not theirs, not backup.sh", () => {
+    return inWorkspace("18.2.1", ENTERPRISE, async (directory) => {
+      const app = server({ applied: [1700000000000, 1700000000001] });
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: app.effects,
+      });
+
+      expect(result.code).toBe(0);
+      expect(app.seen.statements).toEqual(["read"]);
+      expect(result.backups).toEqual([]);
+      expect(result.out.lines).toContain(
+        "  ✓ The release updated to has no schema migration to run, so no backup is needed before this update.",
+      );
+      expect(moved(result.git)).toEqual([`merge --ff-only --quiet ${LATEST}`]);
+    });
+  });
+
+  test("theirs failing stops the update with its error: the checkout stays where it was, config.env as it was", () => {
+    return inWorkspace("18.2.1", ENTERPRISE, async (directory) => {
+      const app = server({
+        outcome: "failed",
+        error: "The bucket oneuptime-backups does not exist (NoSuchBucket).",
+      });
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: app.effects,
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines.slice(-1)).toEqual([
+        "  ✗ Pre-update backup failed, so nothing new was pulled or started. The backup taken before the new release's migrations did not succeed, as it failed: The bucket oneuptime-backups does not exist (NoSuchBucket). Settings > Backups in the Admin Dashboard shows it. Fix what stopped it and run npm run update again, or skip that backup for this one update: SKIP_PRE_UPGRADE_BACKUP=true npm run update",
+      ]);
+      expect(moved(result.git)).toEqual([]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        ENTERPRISE,
+      );
+      expect(result.backups).toEqual([]);
+    });
+  });
+
+  test("taken by no worker of the app that runs, it is withdrawn and said, and the update goes on to backup.sh's reminder", () => {
+    return inWorkspace("18.2.1", ENTERPRISE, async (directory) => {
+      const app = server({ outcome: "queued" });
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: app.effects,
+      });
+
+      expect(result.code).toBe(0);
+      expect(app.seen.statements.slice(-1)).toEqual(["withdraw"]);
+      expect(result.out.lines).toContain(
+        "  ! No worker of the app that runs took the backup queued before this update in 3 min, so it was withdrawn, and the Enterprise Edition's backup was not taken.",
+      );
+      expect(result.out.text()).toContain("Reminder: back up PostgreSQL");
+    });
+  });
+
+  test.each([
+    [
+      "SKIP_PRE_UPGRADE_BACKUP=true in the shell",
+      ENTERPRISE,
+      { SKIP_PRE_UPGRADE_BACKUP: "true" },
+    ],
+    [
+      "SKIP_PRE_UPGRADE_BACKUP=true in config.env",
+      `${ENTERPRISE}SKIP_PRE_UPGRADE_BACKUP=true\n`,
+      {},
+    ],
+    ["a Community Edition install", "HOST=oneuptime.example.com\n", {}],
+  ])(
+    "%s: the app is not asked, and backup.sh's reminder is as before",
+    (_name, config, env) => {
+      return inWorkspace("18.2.1", config, async (directory) => {
+        const app = server({});
+        const result = await runUpdate(directory, {
+          running: "18.2.1",
+          rules: behindUpstream("18.3.0"),
+          preUpgradeBackup: app.effects,
+          env: env,
+        });
+
+        expect(result.code).toBe(0);
+        expect(app.seen.asked).toBe(0);
+        expect(app.seen.statements).toEqual([]);
+        expect(result.out.text()).toContain("Reminder: back up PostgreSQL");
+      });
+    },
+  );
+
+  test("with the Enterprise Edition's backups off, nothing is queued: backup.sh's reminder, as before", () => {
+    return inWorkspace("18.2.1", ENTERPRISE, async (directory) => {
+      const app = server({ on: false });
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: app.effects,
+      });
+
+      expect(result.code).toBe(0);
+      expect(app.seen.asked).toBe(1);
+      expect(app.seen.statements).toEqual([]);
+      expect(result.out.text()).toContain("Reminder: back up PostgreSQL");
+    });
+  });
+
+  test("ONEUPTIME_SKIP_BACKUP=true skips every backup: the app is not asked", () => {
+    return inWorkspace("18.2.1", ENTERPRISE, async (directory) => {
+      const app = server({});
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: app.effects,
+        env: { ONEUPTIME_SKIP_BACKUP: "true" },
+      });
+
+      expect(result.code).toBe(0);
+      expect(app.seen.asked).toBe(0);
+      expect(result.out.text()).not.toContain("Reminder");
+    });
+  });
+
+  test("no one to answer, with npm run backup scheduled every night: the update backs up first", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const app = server({ nightly: true });
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: app.effects,
+      });
+      const commands = result.git.commands();
+
+      expect(result.code).toBe(0);
+      expect(result.backups).toEqual([commands.length - 1]);
+      expect(result.out.lines).toContain(
+        "  ✓ npm run backup runs every night here, so this update backs up first. ONEUPTIME_SKIP_BACKUP=true skips it.",
+      );
+      expect(result.out.text()).not.toContain("Reminder");
+    });
+  });
+
+  test("no one to answer, scheduled every night, and no migration to run: no backup", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const app = server({
+        nightly: true,
+        applied: [1700000000000, 1700000000001],
+      });
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: app.effects,
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.backups).toEqual([]);
+      expect(result.out.lines).toContain(
+        "  ✓ The release updated to has no schema migration to run, so no backup is needed before this update: npm run backup runs every night here.",
+      );
+    });
+  });
+
+  test("someone to answer, scheduled every night: the question, as before", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const asked = [];
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: server({ nightly: true }).effects,
+        isInteractive: true,
+        prompt: (question) => {
+          asked.push(question);
+          return "n";
+        },
+      });
+
+      expect(result.code).toBe(0);
+      expect(asked.length).toBe(1);
+      expect(result.backups).toEqual([]);
+    });
   });
 });
 

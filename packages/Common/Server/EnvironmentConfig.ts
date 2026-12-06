@@ -743,6 +743,27 @@ export const PostgresMigrationWaitTimeoutMs: number =
   );
 
 /*
+ * With the Enterprise Edition's backups set up, a process that applies
+ * schema migrations has a backup taken first (Postgres/PreUpgradeBackup.ts,
+ * #12908). This is how long (minutes) it waits for that backup: then it
+ * asks for the backup to be cancelled, and exits without migrating.
+ */
+export const PreUpgradeBackupTimeoutMinutes: number = parseIntEnvVar(
+  "DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES",
+  60,
+);
+
+/*
+ * true: migrate without that backup, for an upgrade whose backup cannot be
+ * taken (a destination that is down) and whose database is backed up some
+ * other way. Set it back to false afterwards.
+ */
+export const SkipPreUpgradeBackup: boolean = parseBooleanEnvVar(
+  "SKIP_PRE_UPGRADE_BACKUP",
+  false,
+);
+
+/*
  * The app's client-side query timeout (ms). Belt-and-braces for the
  * server-side statement_timeout - fires even if the connection has gone
  * silent or the server-side timeout doesn't kick in (behind a pooler that

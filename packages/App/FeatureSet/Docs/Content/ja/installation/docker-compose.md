@@ -808,6 +808,8 @@ npm run update
 
 `npm run update` はイメージを取得する前に、Docker がイメージを置くディスクに新しいイメージのための空きがあるかを確認します。目安は、いま動いている OneUptime のイメージと同じくらいの容量に、データベース用の 2 GB を足した分です。足りない場合は何も変更する前に停止し、どれだけ空ければよいかを表示します。`ONEUPTIME_SKIP_DISK_CHECK=true npm run update` を使うと、それでも更新します。新しいリリースが起動したら、どのコンテナーも使っていない以前のリリースのイメージを削除するので、更新のたびにディスクが埋まっていくことはありません。削除するのは OneUptime のイメージと、このインストールが実行したイメージだけで、コンテナーが使っているイメージやボリュームは決して削除しません。残しておくには、`npm run update -- --keep-old-images` を実行するか、`config.env` に `ONEUPTIME_KEEP_OLD_IMAGES=true` を設定します。`npm run cleanup` は、実行するたびにそれらを削除します。
 
+Before it changes anything, `npm run update` asks whether to run `npm run backup`. With the Enterprise Edition's backups set up and scheduled backups on, it has the app that runs back PostgreSQL up instead, when the new release has database migrations to run, and waits for that backup: when it fails, the update stops with its error and changes nothing. With `npm run backup` scheduled every night and nobody at the terminal to answer, as in a cron job, it runs `npm run backup` first, unless the new release has no migration to run. `ONEUPTIME_SKIP_BACKUP=true npm run update` takes no backup at all, and `SKIP_PRE_UPGRADE_BACKUP=true npm run update` none of the Enterprise Edition's.
+
 新しいメジャーバージョンへの移行 (たとえば 13 から 14) では、さらに作業が必要な場合があります。始める前に [OneUptime のアップグレード](/docs/installation/upgrading) を読んでください。
 
 `config.env` の `APP_TAG=release` は、常に Community Edition の最新リリースを取得します。特定のバージョンにとどまるには、`APP_TAG` にその番号 (例: `14.0.22`) を設定します。Enterprise Edition のタグは `enterprise-release` と `enterprise-14.0.22` です。

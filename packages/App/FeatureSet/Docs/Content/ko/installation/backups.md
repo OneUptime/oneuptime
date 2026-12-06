@@ -166,6 +166,8 @@ Ceph, DigitalOcean Spaces, Hetzner Object Storage 등 S3 API가 있는 스토리
 
 각 백업이 끝나면 **백업 보관 기간(일)** 값보다 오래전에 시작된 백업이 대상과 목록에서 삭제됩니다. 단, 성공한 최신 백업은 아무리 오래되어도 남습니다. 따라서 백업을 끄거나 라이선스가 만료되어도 복원할 백업이 없어지는 일은 없습니다.
 
+With scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, listed as **Before an upgrade**: see [The backup taken before an upgrade](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). The newest of these is kept too, however old it is, until the next upgrade's backup succeeds.
+
 상태 카드 메뉴의 **예약된 백업 끄기**는 일정을 멈춥니다. **지금 백업**은 계속 사용할 수 있으며 백업은 삭제되지 않습니다. **켜기**로 일정을 다시 시작합니다.
 
 ## 백업 복원

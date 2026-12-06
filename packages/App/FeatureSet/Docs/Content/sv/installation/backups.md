@@ -166,6 +166,8 @@ För Ceph, DigitalOcean Spaces, Hetzner Object Storage och all lagring med ett S
 
 Efter varje säkerhetskopia tas de säkerhetskopior bort som startade för mer än **Spara säkerhetskopior i (dagar)** sedan, i målet och från listan, utom den senaste lyckade säkerhetskopian, som sparas hur gammal den än är. Att stänga av säkerhetskopior, eller en licens som löper ut, lämnar dig därför aldrig utan en säkerhetskopia att återställa.
 
+With scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, listed as **Before an upgrade**: see [The backup taken before an upgrade](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). The newest of these is kept too, however old it is, until the next upgrade's backup succeeds.
+
 **Stäng av schemalagda säkerhetskopior** i statuskortets meny stoppar schemat. **Säkerhetskopiera nu** fungerar fortfarande, och ingen säkerhetskopia tas bort. **Slå på** startar schemat igen.
 
 ## Återställ en säkerhetskopia

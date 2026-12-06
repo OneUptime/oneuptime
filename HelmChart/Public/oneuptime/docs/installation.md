@@ -289,6 +289,19 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml --version <latest 1
 To skip one anyway, with a backup you have checked, set
 `migrate.allowMajorSkip: true` for that upgrade, and back to `false` after it.
 
+With the Enterprise Edition's backups set up and scheduled backups on, the
+migration Job has PostgreSQL backed up before it migrates anything, and
+migrates nothing until that backup has succeeded; an upgrade with no
+migration to run takes none. The pods of the release that runs take the
+backup, so OneUptime keeps serving meanwhile. With `migrate.hook: true`,
+`helm upgrade` waits for the backup too: give it a `--timeout` that allows
+for it. `migrate.preUpgradeBackup.timeoutMinutes` (60) bounds the wait, and
+lengthens the Job's `activeDeadlineSeconds` when you set one. A backup that
+fails, or is not done in time, fails the Job with the backup's error, and the
+old pods keep serving. `migrate.preUpgradeBackup.skip: true` upgrades once
+without it. The backup is the one to restore if you have to go back:
+[The backup taken before an upgrade](https://oneuptime.com/docs/installation/upgrading#the-backup-taken-before-an-upgrade).
+
 We release frequently — often several times a day — and upgrades within a
 major version are usually safe. Always read the
 [release notes](https://github.com/OneUptime/oneuptime/releases) and the
