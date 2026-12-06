@@ -2106,8 +2106,9 @@ describe("Docker Compose, against the compose files and scripts", () => {
       'parseNumberEnvVar(\n  "TRUSTED_PROXY_HOPS",\n  1,\n  { min: 0, isInteger: true },\n);',
     );
 
+    // Let OneUptime get a certificate, your own certificate (#12971), your own proxy.
     expect(page).toContain(
-      "| **Settings** | `PROVISION_SSL=true`, `HTTP_PROTOCOL=https` | `PROVISION_SSL=false`, `HTTP_PROTOCOL=https`, `TRUSTED_PROXY_HOPS=2` |",
+      "| **Settings** | `PROVISION_SSL=true`, `HTTP_PROTOCOL=https` | `SSL_CERTIFICATE_FILE`, `SSL_CERTIFICATE_KEY_FILE`, `HTTP_PROTOCOL=https` | `PROVISION_SSL=false`, `HTTP_PROTOCOL=https`, `TRUSTED_PROXY_HOPS=2` |",
     );
     expect(page).toContain(
       "`TRUSTED_PROXY_HOPS=2` counts your proxy and OneUptime's ingress",

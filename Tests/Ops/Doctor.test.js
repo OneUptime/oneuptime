@@ -78,7 +78,10 @@ const {
   CHANGE_PASSWORD_DOCS_URL,
   FREE_DISK_FIX,
 } = require("../../Scripts/Install/DoctorInContainers");
-const { installModulesRequiredBy } = require("./Utils/InstallModules");
+const {
+  installModulesRequiredBy,
+  copyInstallModule,
+} = require("./Utils/InstallModules");
 const { reportProblemsOf } = require("./Utils/DoctorReportSchema");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
@@ -5397,10 +5400,7 @@ describe("when a step of npm start fails (#12806)", () => {
       for (const file of installModulesRequiredBy(
         fs.readdirSync(path.join(directory, "Scripts", "Install")),
       )) {
-        fs.copyFileSync(
-          path.join(REPO_ROOT, "Scripts", "Install", file),
-          path.join(directory, "Scripts", "Install", file),
-        );
+        copyInstallModule(directory, file);
       }
       fs.writeFileSync(path.join(directory, "config.env"), TEMPLATE);
       fs.writeFileSync(

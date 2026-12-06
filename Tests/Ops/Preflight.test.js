@@ -76,7 +76,10 @@ const {
   hasDockerCompose,
   renderCompose,
 } = require("./Utils/ComposePorts");
-const { installModulesRequiredBy } = require("./Utils/InstallModules");
+const {
+  installModulesRequiredBy,
+  copyInstallModule,
+} = require("./Utils/InstallModules");
 
 const SCRIPT_PATH = "./Scripts/Install/Preflight.js";
 const TEMPLATE = fs.readFileSync(
@@ -3714,6 +3717,15 @@ describe("run as a script", () => {
         path.join(directory, "Scripts", "Install", file),
       );
     }
+    /*
+     * And the modules those require besides (Utils/InstallModules.js):
+     * OwnCertificate.js and the gateway's HostCertificate.js (#12971).
+     */
+    for (const file of installModulesRequiredBy(
+      fs.readdirSync(path.join(directory, "Scripts", "Install")),
+    )) {
+      copyInstallModule(directory, file);
+    }
   }
 
   test("a healthy Docker: exit 0, and config.env made", async () => {
@@ -3833,10 +3845,7 @@ describe("npm start", () => {
       for (const file of installModulesRequiredBy(
         fs.readdirSync(path.join(directory, "Scripts", "Install")),
       )) {
-        fs.copyFileSync(
-          path.join(REPO_ROOT, "Scripts", "Install", file),
-          path.join(directory, "Scripts", "Install", file),
-        );
+        copyInstallModule(directory, file);
       }
       fs.writeFileSync(
         path.join(directory, "package.json"),
