@@ -1,4 +1,5 @@
 import PostgresAppInstance from "../../Infrastructure/PostgresDatabase";
+import MonitorService from "../../Services/MonitorService";
 import logger from "../Logger";
 import { readCapacityPlanInstall } from "./CapacityPlanInstall";
 import { withReadTimeout } from "./InstanceCapacity";
@@ -17,6 +18,7 @@ import {
   InstanceCapacityClickhouseDiskReading,
   InstanceCapacityResult,
 } from "../../../Types/InstanceCapacity/InstanceCapacity";
+import PositiveNumber from "../../../Types/PositiveNumber";
 
 /*
  * THE CAPACITY PLAN, AS GET /api/admin/health/capacity/plan ANSWERS IT
@@ -57,9 +59,12 @@ FROM (
   GROUP BY "projectId", "productType", "primaryEntityId"
 ) AS "resources"`;
 
-// The monitors with active monitoring (as the Monitor table's index on them reads), and the probes.
-const COUNTS_SQL: string = `SELECT
-  (SELECT count(*) FROM "Monitor" WHERE "isArchived" = false AND "disableActiveMonitoring" = false AND "disableActiveMonitoringBecauseOfManualIncident" = false AND "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false AND "deletedAt" IS NULL)::int AS "monitors",
+/*
+ * The probes, and those connected. The monitors with active monitoring are
+ * counted by the one rule for them, MonitorService.getEnabledMonitorQuery,
+ * which leaves archived and paused monitors out.
+ */
+const PROBE_COUNTS_SQL: string = `SELECT
   (SELECT count(*) FROM "Probe" WHERE "deletedAt" IS NULL)::int AS "probes",
   (SELECT count(*) FROM "Probe" WHERE "deletedAt" IS NULL AND "connectionStatus" = 'connected')::int AS "connectedProbes"`;
 
@@ -193,12 +198,20 @@ export async function readCapacityPlanCounts(): Promise<{
   }
 
   try {
-    const row: Record<string, unknown> | null = firstRow(
-      await withReadTimeout("PostgreSQL", (): Promise<unknown> => {
-        return dataSource.query(COUNTS_SQL);
-      }),
-    );
-    const monitors: number | null = toNumber(row?.["monitors"]);
+    const [monitorCount, probeRows]: [PositiveNumber, unknown] =
+      await Promise.all([
+        withReadTimeout("PostgreSQL", (): Promise<PositiveNumber> => {
+          return MonitorService.countBy({
+            query: MonitorService.getEnabledMonitorQuery(),
+            props: { isRoot: true },
+          });
+        }),
+        withReadTimeout("PostgreSQL", (): Promise<unknown> => {
+          return dataSource.query(PROBE_COUNTS_SQL);
+        }),
+      ]);
+    const row: Record<string, unknown> | null = firstRow(probeRows);
+    const monitors: number | null = toNumber(monitorCount.toNumber());
     const total: number | null = toNumber(row?.["probes"]);
     const connected: number | null = toNumber(row?.["connectedProbes"]);
 

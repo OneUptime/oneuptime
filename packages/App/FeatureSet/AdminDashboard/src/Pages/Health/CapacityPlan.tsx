@@ -102,10 +102,10 @@ export const readCapacityPlan: () => Promise<CapacityPlanState> =
 
 // A UTC day (YYYY-MM-DD) as the reader reads a date: "Nov 6, 2026".
 const formatDay: (day: string) => string = (day: string): string => {
-  return OneUptimeDate.getDateAsCustomFormattedStringInTimezone({
+  return OneUptimeDate.getDateAsFormattedStringInTimezone({
     date: `${day}T00:00:00.000Z`,
-    format: "MMM D, YYYY",
     timezone: "UTC",
+    onlyShowDate: true,
   });
 };
 
@@ -258,9 +258,10 @@ export const CapacityPlanCard: FunctionComponent = (): ReactElement => {
                           <p className="font-semibold text-gray-900">
                             {translator.translateText(row.title) || row.title}
                           </p>
-                          {/* The fit's English name, which the pill looks up in the reader's language. */}
+                          {/* The fit's English name, OneUptime's own word: the pill looks it up in the reader's language. */}
                           <Pill
                             text={row.fitName}
+                            isUserContent={false}
                             tone={FIT_TONES[row.fit]}
                             size={PillSize.Small}
                             isDotHidden={true}

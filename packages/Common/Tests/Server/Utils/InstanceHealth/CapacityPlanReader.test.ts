@@ -6,8 +6,9 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import type { Mock } from "jest-mock";
+import type { Mock, SpyInstance } from "jest-mock";
 import PostgresAppInstance from "../../../../Server/Infrastructure/PostgresDatabase";
+import MonitorService from "../../../../Server/Services/MonitorService";
 import {
   getCapacityPlan,
   readCapacityPlanCounts,
@@ -26,6 +27,7 @@ import {
   getCapacityPlanWindow,
 } from "../../../../Types/Capacity/CapacityPlan";
 import { ScaleProfileName } from "../../../../Types/Capacity/ScaleProfiles";
+import PositiveNumber from "../../../../Types/PositiveNumber";
 import { ServerInstallKind } from "../../../../Types/ServerSetup/ServerSetupChecklist";
 
 /*
@@ -60,6 +62,15 @@ const postgresAnswering: (answer: (sql: string) => unknown) => Mock<Query> = (
   } as never);
 
   return query;
+};
+
+// MonitorService counting `monitors` with active monitoring.
+const monitorsCounted: (monitors: number) => SpyInstance = (
+  monitors: number,
+): SpyInstance => {
+  return jest
+    .spyOn(MonitorService, "countBy")
+    .mockResolvedValue(new PositiveNumber(monitors)) as unknown as SpyInstance;
 };
 
 beforeEach(() => {
@@ -155,20 +166,36 @@ describe("the telemetry counted", () => {
 });
 
 describe("the monitors and probes", () => {
-  test("are counted in one read", async () => {
+  test("the monitors by the one rule for active monitoring, which leaves archived and paused ones out, and the probes in one read", async () => {
+    const countBy: SpyInstance = monitorsCounted(120);
+
     postgresAnswering((): unknown => {
-      return [{ monitors: 120, probes: 3, connectedProbes: 2 }];
+      return [{ probes: 3, connectedProbes: 2 }];
     });
 
     expect(await readCapacityPlanCounts()).toEqual({
       monitors: 120,
       probes: { total: 3, connected: 2 },
     });
+    expect(countBy).toHaveBeenCalledWith({
+      query: MonitorService.getEnabledMonitorQuery(),
+      props: { isRoot: true },
+    });
   });
 
   test("are null when they cannot be counted", async () => {
+    monitorsCounted(120);
     postgresAnswering((): unknown => {
       return [];
+    });
+
+    expect(await readCapacityPlanCounts()).toBeNull();
+
+    jest
+      .spyOn(MonitorService, "countBy")
+      .mockRejectedValue(new Error("relation does not exist"));
+    postgresAnswering((): unknown => {
+      return [{ probes: 3, connectedProbes: 2 }];
     });
 
     expect(await readCapacityPlanCounts()).toBeNull();
@@ -177,9 +204,10 @@ describe("the monitors and probes", () => {
 
 describe("the plan", () => {
   test("from the reads, with the install the server's settings tell", async () => {
+    monitorsCounted(40);
     postgresAnswering((sql: string): unknown => {
-      if (sql.includes('"monitors"')) {
-        return [{ monitors: 40, probes: 1, connectedProbes: 1 }];
+      if (sql.includes('"connectedProbes"')) {
+        return [{ probes: 1, connectedProbes: 1 }];
       }
 
       if (sql.includes('"gbDays"')) {
