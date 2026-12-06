@@ -22,6 +22,7 @@ import {
   getNextRestoreDrillAt,
 } from "Common/Types/Backup/BackupSchedule";
 import {
+  BACKUP_LICENSE_REQUIRED_MESSAGE as LICENSE_REQUIRED_MESSAGE,
   BackupRunKind,
   BackupRunStatus,
   BackupRunTrigger,
@@ -79,8 +80,8 @@ export const BACKUP_SHUTDOWN_HANDLER_NAME: string = "Backups";
 // How long shutdown waits for a run to stop.
 export const BACKUP_SHUTDOWN_WAIT_IN_MS: number = 8000;
 
-export const BACKUP_LICENSE_REQUIRED_MESSAGE: string =
-  "Backups need an Enterprise license that includes backups. Restoring and deleting backups still work.";
+// Common's: the backup an upgrade takes first reads it in a run's error (#12908).
+export const BACKUP_LICENSE_REQUIRED_MESSAGE: string = LICENSE_REQUIRED_MESSAGE;
 
 // Marks, in a scheduled backup's runnerState, the retry of one a restart cut short.
 export const SCHEDULED_RETRY_STATE_KEY: string = "isScheduledRetry";

@@ -6,6 +6,7 @@ import {
 } from "../../../../Server/Utils/Database/MigrationFailureLog";
 import SchemaMigrationList from "../../../../Server/Infrastructure/Postgres/SchemaMigrationList";
 import { SchemaMigrationRunnerLockTimeoutError } from "../../../../Server/Infrastructure/Postgres/SchemaMigrationRunnerLock";
+import { PreUpgradeBackupError } from "../../../../Server/Infrastructure/Postgres/PreUpgradeBackup";
 import { DataSource, DataSourceOptions } from "typeorm";
 import {
   afterEach,
@@ -584,6 +585,29 @@ describe("recordSchemaMigrationFailureBestEffort", () => {
     );
 
     // No migration failed: none is named, and no connection is opened.
+    expect(initialize).not.toHaveBeenCalled();
+    expect(names).not.toHaveBeenCalled();
+    expect(queries).toEqual([]);
+  });
+
+  it("records nothing when the backup an upgrade takes first did not succeed (#12908)", async () => {
+    const names: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      SchemaMigrationList,
+      "getNames",
+    );
+    const initialize: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      DataSource.prototype,
+      "initialize",
+    );
+
+    await recordSchemaMigrationFailureBestEffort(
+      { type: "postgres", migrationsRun: true } as DataSourceOptions,
+      new PreUpgradeBackupError(
+        "No migration ran: the backup an upgrade takes before its migrations did not succeed, as it failed: Disk full.",
+      ),
+    );
+
+    // No migration ran: none is named, and no connection is opened.
     expect(initialize).not.toHaveBeenCalled();
     expect(names).not.toHaveBeenCalled();
     expect(queries).toEqual([]);

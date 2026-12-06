@@ -166,6 +166,8 @@ For Ceph, DigitalOcean Spaces, Hetzner Object Storage and any storage with an S3
 
 After each backup, the backups that started more than **Keep backups for (days)** ago are deleted, at the destination and from the list, except the newest backup that succeeded, which is kept however old it is. Turning backups off, or a license that lapses, never leaves you without a backup to restore.
 
+With scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, listed as **Before an upgrade**: see [The backup taken before an upgrade](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). The newest of these is kept too, however old it is, until the next upgrade's backup succeeds.
+
 **Turn off scheduled backups**, in the status card's menu, stops the schedule. **Back up now** still works, and no backup is deleted. **Turn on** starts the schedule again.
 
 ## Restore a backup

@@ -182,6 +182,16 @@ export interface SchemaMigrationRunOptions {
    * is written.
    */
   recorder?: MigrationRunRecorder | null | undefined;
+  /*
+   * Runs in this process's turn, once migrations are found pending (null:
+   * they could not be read) and before the first is applied: the backup an
+   * upgrade takes first (PreUpgradeBackup, #12908). What it throws stops
+   * the run, with nothing applied.
+   */
+  beforeApplying?:
+    | ((pendingMigrations: Array<string> | null) => Promise<void>)
+    | null
+    | undefined;
 }
 
 export default class SchemaMigrationRunner {
@@ -320,6 +330,10 @@ export default class SchemaMigrationRunner {
 
     if (pendingAtStart && pendingAtStart.length === 0) {
       return [];
+    }
+
+    if (runOptions.beforeApplying) {
+      await runOptions.beforeApplying(pendingAtStart);
     }
 
     const startedAt: number = Date.now();

@@ -751,6 +751,15 @@ const DatastoresSettings: SettingGroupDefinition = {
       isAnyNumberForm: true,
     },
     {
+      name: "DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES",
+      type: SettingType.Integer,
+      description:
+        "How long the migrations of an upgrade wait for the backup taken before them, in minutes, with the Enterprise Edition's backups set up.",
+      defaultValue: "60",
+      min: 1,
+      helm: "migrate.preUpgradeBackup.timeoutMinutes",
+    },
+    {
       name: "DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS",
       type: SettingType.Duration,
       defaultValue: "600000",

@@ -166,6 +166,8 @@ Ceph, DigitalOcean Spaces, Hetzner Object Storage और S3 API वाले क
 
 हर बैकअप के बाद, जो बैकअप **बैकअप इतने दिन रखें** से पहले शुरू हुए थे, वे गंतव्य से और सूची से हटा दिए जाते हैं, सिवाय सफल हुए सबसे नए बैकअप के, जो कितना भी पुराना हो, रखा जाता है। इसलिए बैकअप बंद करना, या किसी लाइसेंस का समाप्त होना, आपको कभी बिना रीस्टोर करने लायक बैकअप के नहीं छोड़ता।
 
+With scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, listed as **Before an upgrade**: see [The backup taken before an upgrade](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). The newest of these is kept too, however old it is, until the next upgrade's backup succeeds.
+
 स्टेटस कार्ड के मेनू में **शेड्यूल किए गए बैकअप बंद करें** शेड्यूल रोक देता है। **अभी बैकअप लें** अब भी काम करता है, और कोई बैकअप नहीं हटाया जाता। **चालू करें** शेड्यूल फिर से शुरू करता है।
 
 ## बैकअप रीस्टोर करें

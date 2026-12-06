@@ -28,6 +28,12 @@ export enum MigrationRunStatus {
 
 // The step a run is on, in the order the migrate Job takes them.
 export enum MigrationRunPhase {
+  /*
+   * The backup an upgrade takes before its schema migrations, with the
+   * Enterprise Edition's backups set up (#12908). Read as no step by a
+   * build before it.
+   */
+  PreUpgradeBackup = "PreUpgradeBackup",
   PostgresSchema = "PostgresSchema",
   ClickhouseSchema = "ClickhouseSchema",
   DataMigration = "DataMigration",

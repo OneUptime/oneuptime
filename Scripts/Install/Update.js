@@ -20,6 +20,7 @@ const {
   readRunningVersion,
   previousVersion,
   writeRunningVersion,
+  composeEnvOf,
 } = require("./RunningVersion");
 const { setSetting } = require("./EditConfig");
 const { readSettings } = require("./ReplacePlaceholderSecrets");
@@ -35,6 +36,9 @@ const { readLedgerAt, reviewBreakingChanges } = require("./BreakingChanges");
 const { postgresGoingBackRefusal } = require("./PostgresDataVersion");
 const { PRIVATE_MODE } = require("./ConfigFileAccess");
 const { checkBeforeUpdate } = require("./OldImages");
+const { scheduleBackups } = require("./BackupSchedule");
+const { askTheApp } = require("./DoctorInContainers");
+const PreUpgradeBackup = require("./PreUpgradeBackup");
 const {
   AIR_GAPPED_COMPOSE_URL,
   BUNDLE_COMMAND,
@@ -110,7 +114,11 @@ const {
  *      remove once the new release is up (OldImages.js, #12845).
  *   4. A pre-update backup prompt/reminder, so operators do not pull new
  *      images and run their migrations without a PostgreSQL + config.env
- *      backup.
+ *      backup. With the Enterprise Edition's backups on, the backup is
+ *      theirs, taken while the app still runs - when the release updated to
+ *      has schema migrations to run - and the update stops if it fails
+ *      (PreUpgradeBackup.js, #12908). With npm run backup scheduled every
+ *      night (#12897), an update no one answers backs up first.
  *   5. Only then does the checkout move: `git merge --ff-only` to the
  *      upstream (what `git pull --ff-only` did), or `git checkout <tag>`
  *      with APP_TAG set to it. A guard or a backup that stops the update
@@ -197,6 +205,8 @@ const parseUpdateFlags = (argv, env) => {
     runBackup:
       args.indexOf("--run-backup") !== -1 ||
       isTruthy(environment.ONEUPTIME_RUN_BACKUP),
+    // Not the Enterprise Edition's backup before the migrations (#12908); the app reads it too.
+    skipPreUpgradeBackup: isTruthy(environment.SKIP_PRE_UPGRADE_BACKUP),
     /*
      * The settings to keep at an old default this time (ChangedDefaults.js):
      * "true" for all of them, or their names.
@@ -1349,7 +1359,11 @@ const mergeConfig = (options) => {
  *     aborts the update if the backup fails.
  *   - Interactive TTY: prompts to run `npm run backup` now (`y`), continue
  *     without taking a backup (`n`), or abort (`q`).
- *   - Non-interactive (CI/cron): prints a clear backup reminder and continues.
+ *   - Non-interactive (CI/cron), with npm run backup scheduled every night
+ *     (`isNightlyOn`, #12897): runs it, as the operator backs up this server
+ *     with it already - unless the release updated to has no schema
+ *     migration to run (`pendingMigrations`, #12908).
+ *   - Non-interactive otherwise: prints a clear backup reminder and continues.
  */
 const handlePreUpdateBackup = (options) => {
   const given = options || {};
@@ -1423,12 +1437,273 @@ const handlePreUpdateBackup = (options) => {
     return { ok: false, action: "aborted" };
   }
 
+  if (typeof given.isNightlyOn === "function" && given.isNightlyOn()) {
+    const pending =
+      typeof given.pendingMigrations === "function"
+        ? given.pendingMigrations()
+        : null;
+
+    if (pending === 0) {
+      log(
+        ok(
+          "The release updated to has no schema migration to run, so no backup is needed before this update: npm run backup runs every night here.",
+        ),
+      );
+      return { ok: true, action: "not-needed" };
+    }
+
+    log(
+      ok(
+        "npm run backup runs every night here, so this update backs up first. ONEUPTIME_SKIP_BACKUP=true skips it.",
+      ),
+    );
+    return executeBackup();
+  }
+
   log(
     warn(
       "Reminder: back up PostgreSQL (npm run backup) and config.env (ENCRYPTION_SECRET) before upgrading. Set ONEUPTIME_RUN_BACKUP=true to back up automatically, or ONEUPTIME_SKIP_BACKUP=true to silence this reminder.",
     ),
   );
   return { ok: true, action: "warned" };
+};
+
+// What npm run backup's schedule check finds while it runs every night (BackupSchedule.js, #12897).
+const NIGHTLY_BACKUP_FINDINGS = [
+  "backup-scheduled",
+  "backup-schedule-out-of-date",
+  "backup-schedule-not-running",
+  "backup-schedule-own-cron",
+];
+
+/*
+ * The backup before this update (#12908). With the Enterprise Edition's
+ * backups on - the app that runs says so in its answer to the doctor
+ * (areScheduledBackupsOn) - it is theirs, had taken while the app still runs
+ * and only when the release updated to has schema migrations to run
+ * (PreUpgradeBackup.js): the new app finds it as it starts and migrates at
+ * once, and one that fails stops the update with its error. Otherwise, and
+ * when theirs cannot be had, it is handlePreUpdateBackup's backup.sh.
+ *
+ * Options: handlePreUpdateBackup's, and isEnterprise, targetVersion,
+ * timeoutMinutes, and effects (preUpgradeEffectsOf's): areScheduledBackupsOn(),
+ * targetMigrations(), runSql(sql), backupSchedule(options), and for the
+ * tests now, sleep, pollIntervalInMs and logIntervalInMs.
+ */
+const backUpBeforeUpdate = async (options) => {
+  const given = options || {};
+  const log = given.log || console.log;
+  const flags = given.flags || {};
+  const effects = given.effects || {};
+
+  if (flags.skipBackup) {
+    return { ok: true, action: "skipped" };
+  }
+
+  // Undefined when the app was not asked, or did not say.
+  let areScheduledBackupsOn;
+
+  if (given.isEnterprise && !flags.skipPreUpgradeBackup) {
+    areScheduledBackupsOn = effects.areScheduledBackupsOn();
+  }
+
+  if (areScheduledBackupsOn === true) {
+    const taken = await PreUpgradeBackup.takeBackupBeforeUpdate({
+      log: log,
+      runSql: effects.runSql,
+      targetMigrations: effects.targetMigrations(),
+      force: flags.runBackup,
+      toVersion: given.targetVersion,
+      timeoutMinutes: given.timeoutMinutes,
+      now: effects.now,
+      sleep: effects.sleep,
+      pollIntervalInMs: effects.pollIntervalInMs,
+      logIntervalInMs: effects.logIntervalInMs,
+    });
+    const id = taken.backupRunId;
+    const took = PreUpgradeBackup.durationOf(taken.ms || 0);
+
+    switch (taken.outcome) {
+      case "not-needed":
+        log(
+          ok(
+            "The release updated to has no schema migration to run, so no backup is needed before this update.",
+          ),
+        );
+        return { ok: true, action: "not-needed" };
+      case "already-taken":
+        log(
+          ok(
+            `Backup ${id}, taken ${took} ago before an upgrade, covers the database: no other is needed before this update.`,
+          ),
+        );
+        return { ok: true, action: "already-backed-up", backupRunId: id };
+      case "taken":
+        log(
+          ok(
+            `Backed up PostgreSQL before this update in ${took}: backup ${id}, in Settings > Backups in the Admin Dashboard, which the upgrade guide's way back restores. The new release finds it as it starts.`,
+          ),
+        );
+        return { ok: true, action: "backed-up", backupRunId: id };
+      case "failed":
+        log(
+          stop(
+            `Pre-update backup failed, so nothing new was pulled or started. ${taken.error}`,
+          ),
+        );
+        return { ok: false, action: "backup-failed", backupRunId: id };
+      case "not-licensed":
+        log(
+          warn(
+            "The Enterprise license does not include backups, so the Enterprise Edition's backup was not taken before this update.",
+          ),
+        );
+        break;
+      case "no-worker":
+        log(
+          warn(
+            `No worker of the app that runs took the backup queued before this update in ${took}, so it was withdrawn, and the Enterprise Edition's backup was not taken.`,
+          ),
+        );
+        break;
+      case "unreachable":
+        log(
+          warn(
+            `PostgreSQL could not be asked for the Enterprise Edition's backup before this update: ${taken.error}.`,
+          ),
+        );
+        break;
+      default:
+        // Not set up, or off, since the app answered.
+        break;
+    }
+  }
+
+  return handlePreUpdateBackup({
+    cwd: given.cwd,
+    log: log,
+    flags: flags,
+    isInteractive: given.isInteractive,
+    prompt: given.prompt,
+    runBackup: given.runBackup,
+    isNightlyOn: () => {
+      const schedule = effects.backupSchedule
+        ? effects.backupSchedule({
+            apply: false,
+            areScheduledBackupsOn: areScheduledBackupsOn,
+          })
+        : null;
+
+      return ((schedule && schedule.findings) || []).some((found) => {
+        return NIGHTLY_BACKUP_FINDINGS.indexOf(found.id) !== -1;
+      });
+    },
+    pendingMigrations: () => {
+      return pendingMigrationsOf(effects);
+    },
+  });
+};
+
+/*
+ * How many of the release updated to's migrations the database has not run,
+ * read with preUpgradeEffectsOf's effects: null when it could not be read.
+ * The backup before an update asks it, and npm run upgrade says it (#12894).
+ */
+const pendingMigrationsOf = (effects) => {
+  const read = effects.runSql
+    ? effects.runSql(PreUpgradeBackup.READ_FACTS_SQL)
+    : null;
+
+  return read && read.ok
+    ? PreUpgradeBackup.pendingCountOf(
+        effects.targetMigrations(),
+        PreUpgradeBackup.factsOf(read.output).applied,
+      )
+    : null;
+};
+
+// How long a docker command of the backup before an update may take.
+const DOCKER_COMMAND_TIMEOUT_MS = 60 * 1000;
+
+const runComposeCommand = (command, args, options) => {
+  const input = options.input;
+
+  return spawnSync(command, args, {
+    cwd: options.cwd,
+    env: options.env,
+    encoding: "utf8",
+    input: input,
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+    timeout: options.timeout || DOCKER_COMMAND_TIMEOUT_MS,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+};
+
+/*
+ * What the backup before an update does to the server (#12908): asks the
+ * app that runs, reads the release updated to, runs psql in the postgres
+ * container and reads npm run backup's schedule, each with Compose's
+ * settings as npm start has them. A test gives its own as preUpgradeBackup.
+ */
+const preUpgradeEffectsOf = (given, context) => {
+  let settings;
+
+  try {
+    settings = readSettings(
+      context.fileSystem.readFileSync(
+        path.join(context.cwd, "config.env"),
+        "utf8",
+      ),
+    );
+  } catch (_error) {
+    settings = new Map();
+  }
+
+  const composeEnv = composeEnvOf(
+    context.env,
+    settings,
+    context.cwd,
+    context.fileSystem,
+  );
+  const runInCompose = (command, args, extra) => {
+    return (given.runCommand || runComposeCommand)(
+      command,
+      args,
+      Object.assign({ cwd: context.cwd, env: composeEnv }, extra || {}),
+    );
+  };
+
+  return Object.assign(
+    {
+      settings: settings,
+      areScheduledBackupsOn: () => {
+        const answer = askTheApp(runInCompose);
+        const json = answer && answer.status === 200 ? answer.json : null;
+
+        return json && typeof json.areScheduledBackupsOn === "boolean"
+          ? json.areScheduledBackupsOn
+          : undefined;
+      },
+      targetMigrations: () => {
+        return PreUpgradeBackup.targetMigrationsOf({
+          cwd: context.cwd,
+          runGit: context.runGit,
+          commit: context.plan.move,
+          fileSystem: context.fileSystem,
+        });
+      },
+      runSql: PreUpgradeBackup.runSqlWith(runInCompose, settings),
+      backupSchedule: (extra) => {
+        return scheduleBackups(
+          Object.assign(
+            { folder: context.cwd, settings: settings, env: composeEnv },
+            extra,
+          ),
+        );
+      },
+    },
+    given.preUpgradeBackup || {},
+  );
 };
 
 /*
@@ -1670,6 +1945,12 @@ const goingBack = (options) => {
  * itself: { backup, restore }. restore() puts the backup that `backup` names
  * in the database's place once every check has passed, and returns false,
  * having said why, when it did not.
+ *
+ * `heading: false` and `beforeChanges(facts)`, from npm run upgrade
+ * (Upgrade.js, #12894): it says its own heading, and runs its checks after
+ * the disk check and before the backup. facts: { from, runs, targetVersion,
+ * pendingMigrations() }. beforeChanges resolves to false to stop the update,
+ * having said why.
  */
 const run = async (options) => {
   const given = options || {};
@@ -1694,7 +1975,8 @@ const run = async (options) => {
   const rollback = given.rollback || null;
   const restoring = rollback && rollback.restore ? rollback.backup : null;
 
-  if (!rollback) {
+  // npm run upgrade says its own (Upgrade.js, #12894).
+  if (!rollback && given.heading !== false) {
     log("Updating OneUptime:");
   }
 
@@ -1917,14 +2199,72 @@ const run = async (options) => {
     }
   }
 
-  const backupResult = handlePreUpdateBackup({
+  // What the backup before an update reads, and npm run upgrade's checks too.
+  const effects = rollback
+    ? null
+    : preUpgradeEffectsOf(given, {
+        cwd: cwd,
+        env: env,
+        fileSystem: fileSystem,
+        runGit: runGit,
+        plan: plan,
+      });
+
+  /*
+   * npm run upgrade's own checks (Upgrade.js, #12894), the last before
+   * anything changes: what npm run doctor finds, and how many migrations
+   * the release updated to applies. false stops the update, once they have
+   * said why.
+   */
+  if (
+    effects &&
+    typeof given.beforeChanges === "function" &&
+    !(await given.beforeChanges({
+      from: from.version,
+      runs: from.runs,
+      targetVersion: targetVersion,
+      pendingMigrations: () => {
+        return pendingMigrationsOf(effects);
+      },
+    }))
+  ) {
+    return 1;
+  }
+
+  /*
+   * Going back runs no migration: the backup is the one it goes back on, or
+   * the operator's (#12887). Going forward, the Enterprise Edition's backup
+   * when it is on, else backup.sh's (#12908).
+   */
+  const backupOptions = {
     cwd: cwd,
     log: log,
     flags: flags,
     isInteractive: given.isInteractive,
     prompt: given.prompt,
     runBackup: given.runBackup,
-  });
+  };
+  let backupResult;
+
+  if (rollback) {
+    backupResult = handlePreUpdateBackup(backupOptions);
+  } else {
+    const settings = effects.settings || new Map();
+
+    backupResult = await backUpBeforeUpdate(
+      Object.assign(backupOptions, {
+        flags: Object.assign({}, flags, {
+          skipPreUpgradeBackup:
+            flags.skipPreUpgradeBackup ||
+            isTruthy(settings.get(PreUpgradeBackup.SKIP_SETTING)),
+        }),
+        isEnterprise: tagPrefix === ENTERPRISE_TAG_PREFIX,
+        targetVersion: targetVersion,
+        timeoutMinutes: PreUpgradeBackup.timeoutMinutesOf(settings, env),
+        effects: effects,
+      }),
+    );
+  }
 
   if (!backupResult.ok) {
     return 1;
@@ -2029,6 +2369,7 @@ module.exports = {
   upgradeSteps,
   describeUpgradeSteps,
   handlePreUpdateBackup,
+  backUpBeforeUpdate,
   newestReleaseOf,
   runningVersionOf,
   planCheckout,
