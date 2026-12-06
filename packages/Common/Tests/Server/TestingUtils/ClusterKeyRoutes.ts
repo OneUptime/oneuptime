@@ -356,7 +356,12 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       checkDeclaration:
         'const isShippedSecretValue = (value) => { const trimmed = String(value || "").trim(); return ( trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1 ); };',
     },
-    // `npm run doctor`: the ingress on this host, with the key in its config.env.
+    /*
+     * `npm run doctor`: the ingress on this host, with the key in its
+     * config.env. `npm run finish-setup` (FinishSetup.js, #12847) asks with
+     * this same request, Doctor.js's askTheServer, and does not name the
+     * key's header itself.
+     */
     {
       route: DOCTOR_ROUTE,
       tool: "Scripts/Install/Doctor.js",

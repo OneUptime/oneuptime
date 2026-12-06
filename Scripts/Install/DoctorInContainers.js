@@ -672,13 +672,14 @@ const DATA_DIRECTORIES = {
 };
 
 /*
- * How to free space on a nearly full disk: the images no container uses,
- * earlier OneUptime versions' among them, which `docker system prune`
- * without -a leaves (it removes only the images no tag names). Never a
- * volume: OneUptime's data is in its volumes.
+ * How to free space on a nearly full disk: the images of earlier OneUptime
+ * releases no container uses (OldImages.js, #12845), which every update
+ * left behind until npm run update removed them itself. Only this install's:
+ * docker system prune and docker image prune act on every project on the
+ * server. Never a volume: OneUptime's data is in its volumes.
  */
 const FREE_DISK_FIX =
-  "Free up space: docker image prune -a --filter until=168h removes the images no container uses that are more than a week old, such as those of earlier OneUptime versions, and docker system prune -a removes every image, stopped container and network no container uses. Neither removes a volume, where OneUptime keeps its data: never add --volumes.";
+  "Free up space: npm run cleanup removes the images of earlier OneUptime releases that no container uses, and nothing of another project on this server. Never remove a volume: OneUptime keeps its data in its volumes.";
 
 /*
  * Pure: the disk `df -Pk <path>` (POSIX output, 1024-byte blocks) names:

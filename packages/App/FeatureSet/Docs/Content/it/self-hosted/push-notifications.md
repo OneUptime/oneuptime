@@ -39,7 +39,7 @@ Le notifiche Web Push continuano a usare le chiavi VAPID e il protocollo Web Pus
 
 ## Configurazione self-hosted
 
-Con l'app mobile ufficiale e il relay predefinito, sul server non servono credenziali Expo. Per la consegna diretta tramite Expo, configura `EXPO_ACCESS_TOKEN` con credenziali adatte al progetto Expo della tua app. Il Web Push richiede `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` e `VAPID_SUBJECT`.
+Con l'app mobile ufficiale e il relay predefinito, sul server non servono credenziali Expo. Per la consegna diretta tramite Expo, configura `EXPO_ACCESS_TOKEN` con credenziali adatte al progetto Expo della tua app. Il Web Push richiede una coppia di chiavi VAPID, e OneUptime ne crea una propria.
 
 | Variabile | Valore Helm | Predefinito | Che cosa fa |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Con l'app mobile ufficiale e il relay predefinito, sul server non servono creden
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | Vuoto | Inoltra i push mobili di altri server OneUptime, con l'`EXPO_ACCESS_TOKEN` di questo server. Vuoto significa disattivato, a meno che `BILLING_ENABLED` sia `true`. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | Vuoto | La metà pubblica della coppia di chiavi con cui si iscrivono i browser. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | Vuoto | La metà privata, che firma ogni Web Push. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | Un indirizzo di contatto a cui i servizi push dei browser possono raggiungerti. |
+| `VAPID_SUBJECT` | `vapid.subject` | Vuoto | Un indirizzo di contatto a cui i servizi push dei browser possono raggiungerti: un indirizzo `https://`, oppure `mailto:` e un indirizzo email. Vuoto significa `https://` e il tuo `HOST`. |
 
-Genera una coppia di chiavi VAPID una sola volta con `npx web-push generate-vapid-keys` e conservala: i browser che si sono iscritti con una coppia di chiavi smettono di ricevere push quando cambia.
+Finché entrambe le chiavi sono vuote, OneUptime crea la coppia da sé: `npm start` ne scrive una in `config.env`, e in qualsiasi altro caso, come su Kubernetes, OneUptime ne crea una al primo avvio e la conserva nel suo database, con la chiave privata cifrata. Per usare una coppia tua, imposta entrambe le chiavi. Conserva la coppia: i browser che si sono iscritti con una coppia di chiavi smettono di ricevere push quando cambia.
 
 :::tabs
 @tab Docker Compose

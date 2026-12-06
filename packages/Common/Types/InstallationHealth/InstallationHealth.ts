@@ -1044,6 +1044,9 @@ export const CLICKHOUSE_DISK_WARN_FREE_PERCENT: number = 20;
  * ClickHouse's disk's fix on a server that says how it was installed
  * (#12783): the Helm value that sizes its volume, or the Docker Compose
  * server's own disk. A server that cannot tell keeps the catalogue's fix.
+ * On Docker Compose the images of earlier releases, which each update used
+ * to leave behind, usually fill the same disk: removing them comes first
+ * (#12845).
  */
 export const INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX: Readonly<{
   kubernetes: string;
@@ -1053,7 +1056,7 @@ export const INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX: Readonly<{
     "Raise clickhouse.persistence.size in the Helm values (clickhouseOperator.altinity.persistence.size with the Altinity operator) and run helm upgrade. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
   ),
   dockerCompose: translationKey(
-    "Grow the disk of the server Docker Compose runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
+    "Run npm run cleanup on the server first: it removes the images of earlier OneUptime releases that no container uses, and Docker usually keeps its images on ClickHouse's disk. If that frees too little, grow the disk of the server Docker Compose runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
   ),
 };
 
@@ -1481,7 +1484,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "ClickHouse's disk {{disk}} has {{free}} free of {{total}}. When it fills, ClickHouse stops saving telemetry.",
     ),
     fix: translationKey(
-      "Give the disk more space, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
+      "On Docker Compose, run npm run cleanup on the server first: it removes the images of earlier OneUptime releases that no container uses, and Docker usually keeps its images on ClickHouse's disk. If that frees too little, or on Kubernetes, give the disk more space, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
     ),
   },
   [InstallationHealthFindingId.ClickhouseDiskForecast]: {
