@@ -184,7 +184,7 @@ scrape_configs:
         port: 9464
 ```
 
-The probes share the server's own network, so each serves its metrics on `127.0.0.1` only, on a port of its own: set `GLOBAL_PROBE_1_PROMETHEUS_PORT`, and `GLOBAL_PROBE_2_PROMETHEUS_PORT` for a second probe, and turn on `DISABLE_TELEMETRY_FOR_PROBE=false`. A Prometheus on the same server scrapes `127.0.0.1` on those ports.
+The probes share the server's own network, so each serves its metrics on `127.0.0.1` only, on a port of its own: set `GLOBAL_PROBE_1_PROMETHEUS_PORT`, and `GLOBAL_PROBE_2_PROMETHEUS_PORT` for a second probe, and set `DISABLE_TELEMETRY_FOR_PROBE=false` to turn their telemetry on. A Prometheus on the same server scrapes `127.0.0.1` on those ports.
 
 #### The Grafana dashboard
 
@@ -399,7 +399,7 @@ OneUptime's own PostgreSQL, ClickHouse and Valkey. `db.system.name` names the da
 
 | Metric | Type | Unit | Attributes | What it measures |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Counter | `1` | `redis.client` | Reconnections to Valkey, by `redis.client`: `primary`, `bullmq` for the queues', `bullmq-fail-fast` for jobs added outside a queue job, which are refused while the queue Valkey is away, or `job-data` for the data queued jobs read from a separate queue Valkey |
+| `oneuptime.redis.reconnect.count` | Counter | `1` | `redis.client` | Reconnections to Valkey, by `redis.client`: `primary`, `bullmq` for the queues, `bullmq-fail-fast` for jobs added outside a queue job, which are refused while the queue Valkey is away, or `job-data` for the data queued jobs read from a separate queue Valkey |
 | `oneuptime.redis.connected` | Gauge | `1` | `redis.client` | `1` while the client is connected to Valkey, `0` while it is not |
 | `oneuptime.cache.request.count` | Counter | `1` | `cache.tier`, `outcome` | Cache lookups, by `cache.tier` and `outcome`: `hit`, `miss` or `error` |
 | `oneuptime.cache.eviction.count` | Counter | `1` | `cache.tier`, `reason` | Entries an in-memory cache dropped or refused, by `reason` |
@@ -529,7 +529,7 @@ The probes record these, but for the `probe.scheduling.*`, `probe.dispatch.lag` 
 | `probe.scheduling.running` | Gauge | `1` | `lane` | Probe requests for work running now on this `app` server |
 | `probe.scheduling.slot_wait` | Histogram | `ms` | `lane` | How long each probe request waited for a slot |
 | `probe.scheduling.refused.count` | Counter | `1` | `lane`, `reason` | Probe requests answered busy, by `reason`: `queue-full` or `waited-too-long` |
-| `probe.scheduling.reconnect.count` | Counter | `1` | `lane` | Answers that asked a probe to reconnect, requests waiting for a slot |
+| `probe.scheduling.reconnect.count` | Counter | `1` | `lane` | Answers that asked a probe to reconnect because requests were waiting for a slot on this `app` server, so that its next requests can reach one with room, by `lane` |
 | `probe.dispatch.lag` | Histogram | `ms` | — | How late each monitor was handed to its probe, past when it was due: a whole interval or more is a check skipped |
 | `probe.monitor_test.wait` | Histogram | `ms` | — | How long each Test Monitor run waited for a probe |
 
