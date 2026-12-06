@@ -138,6 +138,9 @@ spec:
             # migrate Job again: its label is app: <release>-migrate (#12889).
             - name: HELM_RELEASE_NAME
               value: {{ $.Release.Name | quote }}
+            # The scale profile that runs, and ClickHouse's volume, for
+            # OneUptime Health > Capacity > Plan (#12915).
+            {{- include "oneuptime.env.capacityPlan" $ | nindent 12 }}
             - name: PORT
               value: {{ $.Values.app.ports.http | quote }}
             {{- if and $.Values.app.role (ne (toString $.Values.app.role) "all") }}
