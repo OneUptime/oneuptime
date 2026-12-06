@@ -38,6 +38,16 @@ on a status page. This Helm chart runs all of OneUptime on Kubernetes.
    cluster's default storage class; set `global.storageClass` only when it
    has none (`kubectl get storageclass` lists them).
 
+   Or have `configure.sh` write the file: it reads your cluster, asks how
+   people reach OneUptime, where HTTPS ends and the size, and writes a
+   commented `values.yaml` the chart takes
+   ([Or have configure.sh write it](docs/installation.md#or-have-configuresh-write-it)):
+
+   ```console
+   curl -fsSLO https://helm-chart.oneuptime.com/configure.sh
+   bash configure.sh
+   ```
+
 2. **Install the chart:**
 
    ```console
