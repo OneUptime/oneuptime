@@ -3697,7 +3697,7 @@
   "No error code": "Нет кода ошибки",
   "The provider gave no code, or the message failed before it was sent: the app and worker logs say why.": "Провайдер не вернул код, или сообщение не удалось ещё до отправки: причина есть в журналах app и worker.",
   "What {{code}} means": "Что означает {{code}}",
-  "SMS": "SMS",
+  "SMS": "SMS-сообщения",
   "Phone call": "Телефонный звонок",
   "Push notification": "Push-уведомление",
   "Mattermost": "Mattermost",
