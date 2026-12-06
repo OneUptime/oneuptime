@@ -23,6 +23,11 @@ import {
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
 import {
+  addValkeyCounterWindow,
+  ValkeyInfoReading,
+  ValkeyInstance,
+} from "Common/Server/Utils/InstanceHealth/ValkeyCounterHistory";
+import {
   PostgresConnectionCounts,
   readPostgresConnectionCounts,
 } from "Common/Server/Utils/InstanceHealth/PostgresReadings";
@@ -449,12 +454,23 @@ const readBackgroundWork: () => Promise<ServerAlertBackgroundWorkSignal | null> 
 const readValkeyPressure: () => Promise<ServerAlertValkeySignal | null> =
   async (): Promise<ServerAlertValkeySignal | null> => {
     try {
-      const [primary, queue]: [
+      const [primarySnapshot, queueSnapshot]: [
         RedisInfoSnapshot | null,
         RedisInfoSnapshot | null,
       ] = await Promise.all([
         getRedisInfoSnapshot(),
         getQueueRedisInfoSnapshot(),
+      ]);
+      /*
+       * With what their counters grew by lately, so keys evicted a month
+       * ago no longer keep the alert failing (#12769).
+       */
+      const [primary, queue]: [
+        ValkeyInfoReading | null,
+        ValkeyInfoReading | null,
+      ] = await Promise.all([
+        addValkeyCounterWindow(primarySnapshot, ValkeyInstance.Primary),
+        addValkeyCounterWindow(queueSnapshot, ValkeyInstance.Queue),
       ]);
 
       return ServerAlertsUtil.evaluateValkeyPressure({

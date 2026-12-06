@@ -2328,10 +2328,31 @@ check_valkey() {
     fi
   fi
   if [ -n "$evicted" ] && [ "$evicted" -gt 0 ] 2>/dev/null; then
-    crit "Valkey has evicted ${evicted} keys — cache or queue data is being lost"
-    add_finding "CRIT" "valkey-evictions" "valkey" \
-      "Valkey has evicted ${evicted} keys" \
-      "Increase Valkey memory immediately (values.yaml: valkey.master.resources.limits.memory). If used as a queue (BullMQ), eviction loses jobs — switch maxmemory-policy to 'noeviction' so the app fails fast instead, then size up."
+    # evicted_keys counts from Valkey's start (#12769). This keeps no
+    # earlier reading, so it goes by how long Valkey has run: a count on
+    # one up for less than an hour is recent. On one up for longer it
+    # cannot tell when; OneUptime's own valkey-evictions finding, above
+    # when it answered, says how many in the last 30 minutes.
+    local valkey_uptime since=""
+    valkey_uptime=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} INFO server 2>/dev/null | grep -E "^uptime_in_seconds:" | tr -d '\r' | cut -d: -f2)
+    if [ -n "$valkey_uptime" ] && [ "$valkey_uptime" -ge 3600 ] 2>/dev/null; then
+      if [ "$SERVER_FINDINGS_ANSWERED" = "true" ]; then
+        info "Valkey has evicted ${evicted} keys since it started $(span_words "$valkey_uptime") ago; OneUptime's own checks above say whether any in the last 30 minutes."
+      else
+        warn "Valkey has evicted ${evicted} keys since it started $(span_words "$valkey_uptime") ago"
+        add_finding "WARN" "valkey-evictions" "valkey" \
+          "Valkey has evicted ${evicted} keys since it started $(span_words "$valkey_uptime") ago, and this cannot tell when" \
+          "Read evicted_keys again in a few minutes ($cli INFO stats in $pod): if it grew, raise Valkey memory (values.yaml: valkey.master.resources.limits.memory) and set maxmemory-policy to 'noeviction'."
+      fi
+    else
+      if [ -n "$valkey_uptime" ] && [ "$valkey_uptime" -ge 0 ] 2>/dev/null; then
+        since=" since it started $(span_words "$valkey_uptime") ago"
+      fi
+      crit "Valkey has evicted ${evicted} keys${since} — cache or queue data is being lost"
+      add_finding "CRIT" "valkey-evictions" "valkey" \
+        "Valkey has evicted ${evicted} keys${since}" \
+        "Increase Valkey memory immediately (values.yaml: valkey.master.resources.limits.memory). If used as a queue (BullMQ), eviction loses jobs — switch maxmemory-policy to 'noeviction' so the app fails fast instead, then size up."
+    fi
   fi
 
   # Queue backlog (BullMQ uses bull:* keys). When split Queue Valkey is enabled,

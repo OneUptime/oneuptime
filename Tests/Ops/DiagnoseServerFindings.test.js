@@ -1334,6 +1334,87 @@ describeWithBash("diagnose.sh reads them", () => {
   test("check_valkey leaves Valkey's memory to OneUptime's own checks when they answered (#12768)", () => {
     expect(valkeyMemoryFindings(86, true)).toEqual([]);
   });
+
+  /*
+   * Keys Valkey evicted, counted from its start (#12769). diagnose.sh keeps
+   * no earlier reading, so it goes by how long Valkey has run (INFO server,
+   * uptime_in_seconds; null: not answered): a count on a Valkey up for
+   * less than an hour is recent, one on a Valkey up for longer cannot be
+   * placed, and OneUptime's own checks, when they answered, say how many
+   * in the last 30 minutes.
+   */
+  const valkeyEvictionRun = (uptimeInSeconds, serverAnswered) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-vke-"));
+
+    try {
+      const script = [
+        `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
+        "NAMESPACE=oneuptime",
+        "RELEASE=oneuptime",
+        `SERVER_FINDINGS_ANSWERED=${serverAnswered ? "true" : "false"}`,
+        "first_ready_pod() {",
+        '  case "$1" in',
+        '    "app=oneuptime-valkey") printf "%s" "oneuptime-valkey-0" ;;',
+        '    *) printf "" ;;',
+        "  esac",
+        "}",
+        'secret_value() { printf ""; }',
+        "kc_exec() {",
+        '  local pod="$1"; shift',
+        '  case "$*" in',
+        '    *"--version") return 0 ;;',
+        '    *"INFO memory") printf "used_memory_human:100M\\nused_memory:104857600\\nmaxmemory:1073741824\\n" ;;',
+        '    *"INFO stats") printf "evicted_keys:42\\n" ;;',
+        uptimeInSeconds === null
+          ? '    *"INFO server") return 1 ;;'
+          : `    *"INFO server") printf "run_id:abc\\nuptime_in_seconds:${uptimeInSeconds}\\n" ;;`,
+        "  esac",
+        "}",
+        "check_valkey",
+        'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
+      ].join("\n");
+
+      const result = spawnSync("bash", ["--norc", "-c", script], {
+        cwd: directory,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, HOME: directory },
+      });
+
+      expect(result.status).toBe(0);
+
+      return { stdout: result.stdout, findings: findingsOf(result.stdout) };
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  };
+
+  const EVICTIONS_FIX =
+    "Increase Valkey memory immediately (values.yaml: valkey.master.resources.limits.memory). If used as a queue (BullMQ), eviction loses jobs — switch maxmemory-policy to 'noeviction' so the app fails fast instead, then size up.";
+
+  test("check_valkey: keys evicted on a Valkey up for less than an hour are recent (#12769)", () => {
+    expect(valkeyEvictionRun(1500, true).findings).toEqual([
+      `CRIT|valkey|Valkey has evicted 42 keys since it started 25 minutes ago|${EVICTIONS_FIX}`,
+    ]);
+
+    // Its uptime not read: as before.
+    expect(valkeyEvictionRun(null, false).findings).toEqual([
+      `CRIT|valkey|Valkey has evicted 42 keys|${EVICTIONS_FIX}`,
+    ]);
+  });
+
+  test("check_valkey: keys evicted on a Valkey up for longer cannot be placed (#12769)", () => {
+    // OneUptime's own checks answered: they say the last 30 minutes.
+    const answered = valkeyEvictionRun(3 * 86400, true);
+
+    expect(answered.findings).toEqual([]);
+    expect(answered.stdout).toContain(
+      "Valkey has evicted 42 keys since it started 3 days ago; OneUptime's own checks above say whether any in the last 30 minutes.",
+    );
+
+    expect(valkeyEvictionRun(3 * 86400, false).findings).toEqual([
+      "WARN|valkey|Valkey has evicted 42 keys since it started 3 days ago, and this cannot tell when|Read evicted_keys again in a few minutes (valkey-cli INFO stats in oneuptime-valkey-0): if it grew, raise Valkey memory (values.yaml: valkey.master.resources.limits.memory) and set maxmemory-policy to 'noeviction'.",
+    ]);
+  });
 });
 
 /*

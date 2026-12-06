@@ -255,7 +255,14 @@ import {
   isValkeyMemoryAtFixLine,
   isValkeyRefusingTelemetry,
 } from "../InstanceHealth/HealthThresholds";
-import { INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT } from "./ValkeyFindings";
+import {
+  INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS,
+  INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT,
+} from "./ValkeyFindings";
+import ValkeyCountersUtil, {
+  ValkeyCounterWindow,
+  ValkeyRecentCount,
+} from "../InstanceHealth/ValkeyCounters";
 import { InstallationHealthAddressMismatch } from "./OpenedAddress";
 import DatastoreErrorsUtil, {
   INSTALLATION_HEALTH_POSTGRES_POOL_FIX,
@@ -3170,6 +3177,17 @@ export interface InstallationHealthValkeySnapshot {
   maxMemoryPolicy?: string | null | undefined;
   evictedKeys?: number | null | undefined;
   rejectedConnections?: number | null | undefined;
+  /*
+   * How long it has run (uptime_in_seconds), which run it is (run_id), and
+   * what evictedKeys and rejectedConnections grew by lately, from the
+   * readings each Valkey keeps (ValkeyCounterHistory, #12769): null with no
+   * earlier reading of this run. Its findings speak of those, not of the
+   * totals since it started. Left out by an older reader, whose totals are
+   * judged as before.
+   */
+  uptimeInSeconds?: number | null | undefined;
+  runId?: string | null | undefined;
+  counterWindow?: ValkeyCounterWindow | null | undefined;
   rdbLastBgsaveStatus?: string | null | undefined;
   isAofEnabled?: boolean | null | undefined;
   aofLastWriteStatus?: string | null | undefined;
@@ -4260,6 +4278,48 @@ export default class InstallationHealthUtil {
       );
   }
 
+  /*
+   * The words of a Valkey count told as recent (#12769): over its window,
+   * with its total since Valkey started, or its catalogue's words of the
+   * total for a reader that says no uptime.
+   */
+  private static valkeyCountedWords(data: {
+    instance: string;
+    counted: ValkeyRecentCount;
+    words: string;
+    lately: string;
+  }): {
+    words: string;
+    values: Record<string, string>;
+    plurals?: Record<string, InstallationHealthPlural> | undefined;
+  } {
+    if (data.counted.seconds === null) {
+      return {
+        words: data.words,
+        values: { instance: data.instance, count: String(data.counted.count) },
+      };
+    }
+
+    const window: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(
+      data.counted.seconds * 1000,
+    );
+
+    return {
+      words: data.lately,
+      values: {
+        instance: data.instance,
+        count: String(data.counted.count),
+        total: String(data.counted.total),
+      },
+      plurals: {
+        window: {
+          count: window.count,
+          ...INSTALLATION_HEALTH_BEHIND_BY[window.unit],
+        },
+      },
+    };
+  }
+
   private static evaluateOneValkeySnapshot(data: {
     snapshot: InstallationHealthValkeySnapshot | null | undefined;
     instance: string;
@@ -4400,11 +4460,19 @@ export default class InstallationHealthUtil {
       );
     }
 
-    if (
-      typeof snapshot.evictedKeys === "number" &&
-      Number.isFinite(snapshot.evictedKeys) &&
-      snapshot.evictedKeys > 0
-    ) {
+    /*
+     * What it evicted and refused lately, not since it started
+     * (ValkeyCounters, #12769): these clear once it stops, with no restart
+     * of Valkey.
+     */
+    const evicted: ValkeyRecentCount | null = ValkeyCountersUtil.getRecent({
+      total: snapshot.evictedKeys,
+      inWindow: snapshot.counterWindow?.evictedKeys,
+      windowSeconds: snapshot.counterWindow?.seconds,
+      uptimeInSeconds: snapshot.uptimeInSeconds,
+    });
+
+    if (evicted && evicted.count > 0) {
       const words: { title: string; words: string; fix: string } =
         INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyEvictions];
 
@@ -4413,23 +4481,26 @@ export default class InstallationHealthUtil {
           id: findingId(InstallationHealthFindingId.ValkeyEvictions),
           level: InstallationHealthLevel.Fix,
           title: words.title,
-          words: words.words,
-          fix: words.fix,
-          values: {
+          ...InstallationHealthUtil.valkeyCountedWords({
             instance: data.instance,
-            count: String(Math.floor(snapshot.evictedKeys)),
-          },
+            counted: evicted,
+            words: words.words,
+            lately: INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS.evicted,
+          }),
+          fix: words.fix,
           adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
         }),
       );
     }
 
-    if (
-      typeof snapshot.rejectedConnections === "number" &&
-      Number.isFinite(snapshot.rejectedConnections) &&
-      snapshot.rejectedConnections > 0
-    ) {
-      const count: number = Math.floor(snapshot.rejectedConnections);
+    const refused: ValkeyRecentCount | null = ValkeyCountersUtil.getRecent({
+      total: snapshot.rejectedConnections,
+      inWindow: snapshot.counterWindow?.rejectedConnections,
+      windowSeconds: snapshot.counterWindow?.seconds,
+      uptimeInSeconds: snapshot.uptimeInSeconds,
+    });
+
+    if (refused && refused.count > 0) {
       const words: { title: string; words: string; fix: string } =
         INSTALLATION_HEALTH_WORDS[
           InstallationHealthFindingId.ValkeyRejectedConnections
@@ -4439,13 +4510,17 @@ export default class InstallationHealthUtil {
         InstallationHealthUtil.finding({
           id: findingId(InstallationHealthFindingId.ValkeyRejectedConnections),
           level:
-            count >= VALKEY_REJECTED_CONNECTIONS_FIX_COUNT
+            refused.count >= VALKEY_REJECTED_CONNECTIONS_FIX_COUNT
               ? InstallationHealthLevel.Fix
               : InstallationHealthLevel.Warn,
           title: words.title,
-          words: words.words,
+          ...InstallationHealthUtil.valkeyCountedWords({
+            instance: data.instance,
+            counted: refused,
+            words: words.words,
+            lately: INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS.refused,
+          }),
           fix: words.fix,
-          values: { instance: data.instance, count: String(count) },
           adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
         }),
       );

@@ -51,7 +51,14 @@ import InstallationHealthUtil, {
   VALKEY_REJECTED_CONNECTIONS_FIX_COUNT,
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import { ONEUPTIME_HEALTH_GUIDES } from "../../../Types/InstallationHealth/InstallationHealthGuides";
-import { INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT } from "../../../Types/InstallationHealth/ValkeyFindings";
+import {
+  INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS,
+  INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT,
+} from "../../../Types/InstallationHealth/ValkeyFindings";
+import ValkeyCountersUtil, {
+  ValkeyCounterHistory,
+  ValkeyCounterWindow,
+} from "../../../Types/InstanceHealth/ValkeyCounters";
 import {
   ClickhouseInsertRefusalCode,
   ClickhouseReplicasState,
@@ -2903,6 +2910,180 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
           }),
         ),
       ).toEqual([]);
+    });
+
+    /*
+     * What Valkey evicted and refused lately, not since it started
+     * (ValkeyCounters, #12769): told over the window the readings it keeps
+     * give, and gone half an hour after it stops, with no restart.
+     */
+    test("Valkey's evictions and refused connections are told over the last half hour", () => {
+      const DAY: number = 24 * 60 * 60;
+      const halfHour: (
+        evictedKeys: number,
+        rejectedConnections: number,
+      ) => ValkeyCounterWindow = (
+        evictedKeys: number,
+        rejectedConnections: number,
+      ): ValkeyCounterWindow => {
+        return { seconds: 30 * 60, evictedKeys, rejectedConnections };
+      };
+
+      const evicted: InstallationHealthFinding = only(
+        healthyFacts({
+          valkeyHealth: {
+            evictedKeys: 8410,
+            uptimeInSeconds: 40 * DAY,
+            runId: "run-1",
+            counterWindow: halfHour(1240, 0),
+          },
+        }),
+      );
+
+      expect(evicted.id).toBe(InstallationHealthFindingId.ValkeyEvictions);
+      expect(evicted.level).toBe(InstallationHealthLevel.Fix);
+      expect(evicted.words).toBe(
+        INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS.evicted,
+      );
+      expect(evicted.sentence).toBe(
+        "Valkey evicted 1240 keys in the last 30 minutes, dropping BullMQ jobs, rate-limit counters or distributed locks (8410 since it started).",
+      );
+      expect(evicted.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.redis);
+
+      // None in the window: nothing, however many since it started.
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            valkeyHealth: {
+              evictedKeys: 8410,
+              rejectedConnections: 900,
+              uptimeInSeconds: 40 * DAY,
+              counterWindow: halfHour(0, 0),
+            },
+          }),
+        ),
+      ).toEqual([]);
+
+      // No earlier reading: on a Valkey up for days, they cannot be placed.
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            valkeyHealth: {
+              evictedKeys: 8410,
+              uptimeInSeconds: 40 * DAY,
+              counterWindow: null,
+            },
+          }),
+        ),
+      ).toEqual([]);
+
+      // On one up for less than an hour, they are recent.
+      expect(
+        only(
+          healthyFacts({
+            valkeyHealth: {
+              evictedKeys: 42,
+              uptimeInSeconds: 50 * 60,
+              counterWindow: null,
+            },
+          }),
+        ).sentence,
+      ).toBe(
+        "Valkey evicted 42 keys in the last 50 minutes, dropping BullMQ jobs, rate-limit counters or distributed locks (42 since it started).",
+      );
+
+      // Refused connections: the same rule, something to fix from 100.
+      const refused: (inWindow: number) => InstallationHealthFinding = (
+        inWindow: number,
+      ): InstallationHealthFinding => {
+        return only(
+          healthyFacts({
+            queueValkeyHealth: {
+              rejectedConnections: 5000,
+              uptimeInSeconds: 40 * DAY,
+              counterWindow: halfHour(0, inWindow),
+            },
+          }),
+        );
+      };
+
+      expect(refused(3).id).toBe(
+        `${InstallationHealthFindingId.ValkeyRejectedConnections}-queue`,
+      );
+      expect(refused(3).level).toBe(InstallationHealthLevel.Warn);
+      expect(refused(3).sentence).toBe(
+        "Queue Valkey rejected 3 client connections in the last 30 minutes because it reached its client limit (5000 since it started).",
+      );
+      expect(refused(VALKEY_REJECTED_CONNECTIONS_FIX_COUNT).level).toBe(
+        InstallationHealthLevel.Fix,
+      );
+    });
+
+    /*
+     * The acceptance of #12769, through the readings themselves: keys
+     * evicted until a minute, then none. Read every five minutes, as the
+     * Workers do, the finding stays while they are in the last half hour,
+     * and is gone 30 minutes after the last one.
+     */
+    test("half an hour after Valkey stops evicting, its finding is gone, with no restart", () => {
+      const DAY: number = 24 * 60 * 60;
+      const stoppedAt: number = DAY + 20 * 60;
+      let history: ValkeyCounterHistory | null = null;
+      const findingsAt: Array<{ minutes: number; told: number | null }> = [];
+
+      for (let minutes: number = 0; minutes <= 60; minutes += 5) {
+        const uptime: number = DAY + minutes * 60;
+        // 10 keys a minute until it stopped.
+        const evictedKeys: number =
+          10 * Math.floor(Math.min(uptime, stoppedAt) / 60);
+        const advanced: ReturnType<typeof ValkeyCountersUtil.advance> =
+          ValkeyCountersUtil.advance({
+            history,
+            runId: "run-1",
+            now: {
+              uptimeInSeconds: uptime,
+              evictedKeys,
+              rejectedConnections: 0,
+            },
+          });
+
+        history = advanced.history;
+
+        const found: Array<InstallationHealthFinding> =
+          InstallationHealthUtil.evaluate(
+            healthyFacts({
+              valkeyHealth: {
+                evictedKeys,
+                uptimeInSeconds: uptime,
+                runId: "run-1",
+                counterWindow: advanced.window,
+              },
+            }),
+          );
+
+        findingsAt.push({
+          minutes,
+          told: found.length > 0 ? Number(found[0]!.values["count"]) : null,
+        });
+      }
+
+      expect(findingsAt).toEqual([
+        // The first reading has nothing to measure from: up for a day, it is not told.
+        { minutes: 0, told: null },
+        { minutes: 5, told: 50 },
+        { minutes: 10, told: 100 },
+        { minutes: 15, told: 150 },
+        { minutes: 20, told: 200 },
+        { minutes: 25, told: 200 },
+        { minutes: 30, told: 200 },
+        { minutes: 35, told: 150 },
+        { minutes: 40, told: 100 },
+        { minutes: 45, told: 50 },
+        // 30 minutes after the last eviction.
+        { minutes: 50, told: null },
+        { minutes: 55, told: null },
+        { minutes: 60, told: null },
+      ]);
     });
 
     test("Valkey key evictions, rejected connections, and persistence failures", () => {

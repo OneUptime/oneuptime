@@ -12,6 +12,9 @@ import {
   VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
   isValkeyMemoryShareAtFixLine,
 } from "../InstanceHealth/HealthThresholds";
+import ValkeyCountersUtil, {
+  ValkeyRecentCount,
+} from "../InstanceHealth/ValkeyCounters";
 import InstanceCapacityUtil, {
   CLICKHOUSE_DISK_HEALTHY_GAP_PERCENT,
   InstanceCapacityClickhouseDiskReading,
@@ -520,7 +523,9 @@ export default class ServerAlertsUtil {
    * OneUptime Health calls it something to fix (HealthThresholds, #12768:
    * VALKEY_MEMORY_FIX_PERCENT of maxmemory, or the line ingest refuses
    * telemetry at, on the Valkey that holds the queue, when lower), or
-   * evicted keys > 0. Working again only once every Valkey is below
+   * keys evicted lately: in the last half hour, not since Valkey started
+   * (ValkeyCounters, #12769), so it recovers by itself once evictions
+   * stop. Working again only once every Valkey is below
    * VALKEY_MEMORY_NEAR_LIMIT_PERCENT, and null in between, so a Valkey that
    * hovers at the line is told of once. Returns null when neither Valkey
    * snapshot was read.
@@ -603,13 +608,22 @@ export default class ServerAlertsUtil {
         isNearLimit = true;
       }
 
-      const evictedKeys: number = entry.snapshot.evictedKeys ?? 0;
+      const evicted: ValkeyRecentCount | null = ValkeyCountersUtil.getRecent({
+        total: entry.snapshot.evictedKeys,
+        inWindow: entry.snapshot.counterWindow?.evictedKeys,
+        windowSeconds: entry.snapshot.counterWindow?.seconds,
+        uptimeInSeconds: entry.snapshot.uptimeInSeconds,
+      });
 
-      if (evictedKeys > 0) {
+      if (evicted && evicted.count > 0) {
         return {
           isFailing: true,
           instance: entry.instance,
-          reason: `${evictedKeys} keys have been evicted`,
+          reason: ValkeyCountersUtil.describe({
+            counted: evicted,
+            things: "keys",
+            happened: "evicted",
+          }),
         };
       }
     }

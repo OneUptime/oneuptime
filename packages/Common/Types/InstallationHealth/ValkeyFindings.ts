@@ -11,7 +11,9 @@ import { translationKey } from "../Translator";
  *
  *   - its memory, by OneUptime Health's one rule (HealthThresholds,
  *     #12768), and a Valkey with no maxmemory, which Health > Capacity
- *     calls near its limit too.
+ *     calls near its limit too;
+ *   - the keys it evicted and the connections it refused lately, not
+ *     since it started (ValkeyCounters, #12769).
  *
  * Pure, with no Node or browser APIs.
  */
@@ -30,5 +32,23 @@ export const INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT: Readonly<{
   ),
   fix: translationKey(
     "Give {{instance}} a memory limit, so a full Valkey refuses writes instead of being killed: set VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory or valkey.maxmemory on Kubernetes (valkey.queue.master.resources.limits.memory for a separate queue Valkey), or the maxmemory of an external Valkey.",
+  ),
+};
+
+/*
+ * What Valkey evicted and refused lately (#12769): valkey-evictions and
+ * valkey-rejected-connections over the window ValkeyCounters reads
+ * ({{window}}: "30 minutes"), with the total since Valkey started. A
+ * reader that says no uptime keeps their catalogue's words, of the total.
+ */
+export const INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS: Readonly<{
+  evicted: string;
+  refused: string;
+}> = {
+  evicted: translationKey(
+    "{{instance}} evicted {{count}} keys in the last {{window}}, dropping BullMQ jobs, rate-limit counters or distributed locks ({{total}} since it started).",
+  ),
+  refused: translationKey(
+    "{{instance}} rejected {{count}} client connections in the last {{window}} because it reached its client limit ({{total}} since it started).",
   ),
 };

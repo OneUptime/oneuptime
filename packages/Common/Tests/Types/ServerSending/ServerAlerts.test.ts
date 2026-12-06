@@ -1148,6 +1148,73 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
     ).toMatchObject({ isFailing: true, instance: "Queue Valkey" });
   });
 
+  /*
+   * Keys evicted lately, not since Valkey started (ValkeyCounters,
+   * #12769): one burst a month ago no longer keeps the alert failing, and
+   * it recovers by itself half an hour after the last eviction.
+   */
+  test("evaluateValkeyPressure fails on keys evicted in the last half hour, and recovers once none are", () => {
+    const DAY: number = 24 * 60 * 60;
+    const valkeyEvicting: (
+      inWindow: number | null,
+    ) => ServerAlertValkeySnapshot = (
+      inWindow: number | null,
+    ): ServerAlertValkeySnapshot => {
+      return {
+        maxMemoryPolicy: "noeviction",
+        usedMemoryInBytes: 40,
+        maxMemoryInBytes: 100,
+        evictedKeys: 8410,
+        uptimeInSeconds: 40 * DAY,
+        runId: "run-1",
+        counterWindow:
+          inWindow === null
+            ? null
+            : {
+                seconds: 30 * 60,
+                evictedKeys: inWindow,
+                rejectedConnections: 0,
+              },
+      };
+    };
+
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({
+        primary: valkeyEvicting(1240),
+      }),
+    ).toEqual({
+      isFailing: true,
+      instance: "Valkey",
+      reason: "1240 keys were evicted in the last 30 minutes",
+    });
+
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({ primary: valkeyEvicting(0) }),
+    ).toEqual({ isFailing: false });
+
+    // No earlier reading, on a Valkey up for days: they cannot be placed.
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({
+        primary: valkeyEvicting(null),
+      }),
+    ).toEqual({ isFailing: false });
+
+    // On a Valkey up for less than an hour, they are recent.
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({
+        queue: {
+          ...valkeyEvicting(null),
+          evictedKeys: 42,
+          uptimeInSeconds: 20 * 60,
+        },
+      }),
+    ).toEqual({
+      isFailing: true,
+      instance: "Queue Valkey",
+      reason: "42 keys were evicted in the last 20 minutes",
+    });
+  });
+
   test("evaluatePostgresConnections flags >=90% of max_connections and returns null when unreadable", () => {
     expect(ServerAlertsUtil.evaluatePostgresConnections(null)).toBe(null);
     expect(
