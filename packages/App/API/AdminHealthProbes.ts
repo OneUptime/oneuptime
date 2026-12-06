@@ -28,6 +28,30 @@ import {
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
 import { getTelemetryIngestionBySignal } from "Common/Server/Utils/InstanceHealth/TelemetryIngestion";
 import {
+  PostgresConnectionCounts,
+  PostgresQuery,
+  PostgresWraparoundAges,
+  readPostgresBloatedTable,
+  readPostgresConnectionCounts,
+  readPostgresDatabasesSize,
+  readPostgresIdleSlot,
+  readPostgresLockWaits,
+  readPostgresVacuumHolders,
+  readPostgresWalSize,
+  readPostgresWraparoundAges,
+} from "Common/Server/Utils/InstanceHealth/PostgresReadings";
+import {
+  InstallationHealthPostgresBloatedTable,
+  InstallationHealthPostgresLockWaits,
+  InstallationHealthPostgresVacuumHolders,
+} from "Common/Types/InstallationHealth/PostgresFindings";
+import {
+  InstallationHealthPostgresDisk,
+  InstallationHealthPostgresIdleSlot,
+  InstallationHealthPostgresVolume,
+  readPostgresVolume,
+} from "Common/Types/InstallationHealth/PostgresDisk";
+import {
   ClickhouseReplicationReading,
   readClickhouseReplicationHealth,
 } from "Common/Server/Utils/AnalyticsDatabase/ClickhouseReplicationReader";
@@ -1902,12 +1926,26 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
 }
 
 export interface PostgresDoctorHealthSnapshot {
+  // Every role's backends (pg_stat_database.numbackends, #12770).
   totalConnections: number | null;
-  activeConnections: number | null;
   maxConnections: number | null;
-  blockedQueries: number | null;
-  waitingOnLock: number | null;
+  // max_connections less the slots reserved for superusers (#12770).
+  usableConnections: number | null;
+  // The lock waits that last, and who they wait for (#12780).
+  lockWaits: InstallationHealthPostgresLockWaits | null;
+  // What holds vacuum back, and the table it has not cleaned (#12771).
+  vacuumHolders: InstallationHealthPostgresVacuumHolders | null;
+  bloatedTable: InstallationHealthPostgresBloatedTable | null;
   maxXidAge: number | null;
+  // The largest multixact ID age (#12770).
+  maxMultiXactIdAge: number | null;
+  /*
+   * PostgreSQL's volume and what fills it (#12766): null where the install
+   * does not tell the size of the volume.
+   */
+  disk: InstallationHealthPostgresDisk | null;
+  // The replication slot nothing uses that keeps the most WAL (#12766).
+  idleSlot: InstallationHealthPostgresIdleSlot | null;
   /*
    * The queries that failed, each with why: the checks they feed did not
    * run, and the doctor says so (#12759).
@@ -1917,80 +1955,134 @@ export interface PostgresDoctorHealthSnapshot {
 
 /*
  * Lightweight, bounded PostgreSQL health snapshot for /api/admin/health/doctor:
- * connection saturation, blocked lock waits, and transaction-ID wraparound age
- * in two fast aggregate queries (no query text or table-size scans).
+ * connection saturation, the lock waits that last (#12780), what holds
+ * vacuum back and the table it has not cleaned (#12771), and
+ * transaction-ID wraparound age in fast queries (no query text or
+ * table-size scans). Connections and wraparound are read as Capacity, the
+ * master admins' alerts and the Enterprise check read them
+ * (PostgresReadings, #12770). And what fills PostgreSQL's volume, where the
+ * install tells its size - its databases and its WAL - and the replication
+ * slot nothing uses that keeps the most WAL (#12766).
  */
-export async function getPostgresDoctorHealth(): Promise<PostgresDoctorHealthSnapshot | null> {
+export async function getPostgresDoctorHealth(
+  // The doctor's own connection, while OneUptime's pool is full (#12767).
+  outsidePool?: PostgresQuery,
+): Promise<PostgresDoctorHealthSnapshot | null> {
   const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
     PostgresAppInstance.getDataSource();
+  const query: PostgresQuery | null =
+    outsidePool ||
+    (dataSource
+      ? (sql: string): Promise<unknown> => {
+          return dataSource.query(sql);
+        }
+      : null);
 
-  if (!dataSource) {
+  if (!query) {
     return null;
   }
 
   const snapshot: PostgresDoctorHealthSnapshot = {
     totalConnections: null,
-    activeConnections: null,
     maxConnections: null,
-    blockedQueries: null,
-    waitingOnLock: null,
+    usableConnections: null,
+    lockWaits: null,
+    vacuumHolders: null,
+    bloatedTable: null,
     maxXidAge: null,
+    maxMultiXactIdAge: null,
+    disk: null,
+    idleSlot: null,
     failures: [],
   };
 
-  try {
-    const connectionRows: Array<{
-      max_connections: string;
-      total: string;
-      active: string;
-      waiting_on_lock: string;
-      blocked: string;
-    }> = await dataSource.query(
-      `SELECT
-         (SELECT setting::int FROM pg_settings WHERE name = 'max_connections') AS max_connections,
-         count(*) FILTER (WHERE backend_type = 'client backend') AS total,
-         count(*) FILTER (WHERE backend_type = 'client backend' AND state = 'active') AS active,
-         count(*) FILTER (WHERE wait_event_type = 'Lock') AS waiting_on_lock,
-         count(*) FILTER (WHERE cardinality(pg_blocking_pids(pid)) > 0) AS blocked
-       FROM pg_stat_activity`,
-    );
-
-    const conn: (typeof connectionRows)[number] | undefined =
-      connectionRows?.[0];
-
-    if (conn) {
-      snapshot.maxConnections = toNumberOrNull(conn.max_connections);
-      snapshot.totalConnections = toNumberOrNull(conn.total);
-      snapshot.activeConnections = toNumberOrNull(conn.active);
-      snapshot.waitingOnLock = toNumberOrNull(conn.waiting_on_lock);
-      snapshot.blockedQueries = toNumberOrNull(conn.blocked);
-    }
-  } catch (err) {
-    logger.debug("AdminHealth: postgres doctor connection probe failed");
+  // A query that failed: the checks it feeds did not run, and the doctor says why (#12759).
+  const failed: (what: string, err: unknown) => void = (
+    what: string,
+    err: unknown,
+  ): void => {
+    logger.debug(`AdminHealth: postgres doctor could not read ${what}`);
     logger.debug(err);
     snapshot.failures.push(
-      `the connections and lock waits: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
+      `${what}: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
     );
+  };
+
+  try {
+    const counts: PostgresConnectionCounts =
+      await readPostgresConnectionCounts(query);
+
+    snapshot.maxConnections = counts.maxConnections;
+    snapshot.usableConnections = counts.usableConnections;
+    snapshot.totalConnections = counts.backends;
+  } catch (err) {
+    failed("the connections", err);
   }
 
   try {
-    const wraparoundRows: Array<{ max_xid_age: string | null }> =
-      await dataSource.query(
-        "SELECT max(age(datfrozenxid)) AS max_xid_age FROM pg_database",
-      );
-
-    const wrap: (typeof wraparoundRows)[number] | undefined =
-      wraparoundRows?.[0];
-
-    if (wrap) {
-      snapshot.maxXidAge = toNumberOrNull(wrap.max_xid_age);
-    }
+    snapshot.lockWaits = await readPostgresLockWaits(query);
   } catch (err) {
-    logger.debug("AdminHealth: postgres doctor wraparound probe failed");
-    logger.debug(err);
-    snapshot.failures.push(
-      `the transaction ID age: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
-    );
+    failed("the lock waits", err);
+  }
+
+  try {
+    snapshot.vacuumHolders = await readPostgresVacuumHolders(query);
+  } catch (err) {
+    failed("the open transactions", err);
+  }
+
+  try {
+    snapshot.bloatedTable = await readPostgresBloatedTable(query);
+  } catch (err) {
+    failed("the dead rows", err);
+  }
+
+  try {
+    const ages: PostgresWraparoundAges =
+      await readPostgresWraparoundAges(query);
+
+    snapshot.maxXidAge = ages.transactionIdAge;
+    snapshot.maxMultiXactIdAge = ages.multiXactIdAge;
+  } catch (err) {
+    failed("the transaction ID age", err);
+  }
+
+  /*
+   * What fills PostgreSQL's volume, where the install tells its size
+   * (#12766): its databases, and its WAL, which a role without pg_monitor
+   * may not read - said as not checked (#12759), and counted as none.
+   */
+  const volume: InstallationHealthPostgresVolume | null = readPostgresVolume(
+    process.env,
+  );
+
+  if (volume) {
+    const disk: InstallationHealthPostgresDisk = {
+      ...volume,
+      databasesBytes: null,
+      walBytes: null,
+    };
+
+    try {
+      disk.databasesBytes = await readPostgresDatabasesSize(query);
+    } catch (err) {
+      failed("the databases' size", err);
+    }
+
+    try {
+      disk.walBytes = await readPostgresWalSize(query);
+    } catch (err) {
+      failed("the WAL", err);
+    }
+
+    snapshot.disk = disk;
+  }
+
+  // On any install: a slot nothing uses keeps WAL until the disk fills.
+  try {
+    snapshot.idleSlot = await readPostgresIdleSlot(query);
+  } catch (err) {
+    failed("the replication slots", err);
   }
 
   return snapshot;

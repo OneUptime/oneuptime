@@ -248,6 +248,149 @@ A queue worker that stops taking jobs while nothing stopped it makes
 `/status/live` fail, so Kubernetes restarts that pod too. Its log says which
 queue: `Queue worker for <queue> stopped taking jobs`.
 
+## PostgreSQL queries that wait for a lock
+
+**OneUptime Health** counts the queries that have waited more than 30 seconds
+for a lock, and names the session holding it, at the head of the chain: its
+process ID, application, user, address and state, such as
+`pid 4123 (psql, postgres@10.0.0.5, idle in transaction)`. Five such waits are
+something to fix, and one that has waited more than 5 minutes is worth a look.
+A wait for one of OneUptime's own advisory locks never counts: a replica waits
+for one while another runs the migrations, and writes held to a project's
+limits take turns on purpose.
+
+The usual cause is a session left in a transaction, such as a `psql` left open
+after `BEGIN`. End it with the process ID the finding names. Its open
+transaction is rolled back:
+
+```console
+kubectl -n <namespace> exec <release>-postgresql-0 -- psql -U postgres -d oneuptimedb -c "SELECT pg_terminate_backend(4123)"
+```
+
+With a PostgreSQL of your own, run the same statement as a superuser or as the
+session's own user. Never end a session that runs a migration: the finding says
+when the session holding the lock runs one of OneUptime's, and the queries
+carry on once it is done.
+
+## A PostgreSQL transaction held open, and tables vacuum has not cleaned
+
+OneUptime's own sessions cannot hold a transaction open for long. Another client
+of its database can: a `psql` left open after `BEGIN`, a long `pg_dump`, a
+reporting tool, a prepared transaction nobody committed, or a replication slot
+whose standby or consumer fell behind. Vacuum cannot remove a row such a
+transaction may still see, so tables and their indexes grow and queries slow
+down.
+
+**OneUptime Health** names what has held a transaction open for more than an
+hour: the session, with its process ID, application, user, address and state;
+the prepared transaction, with its gid; or the replication slot. Past 6 hours,
+or once it holds vacuum back by more than 100 million transaction IDs, it is
+something to fix. A backup or a restore is said to be one: let it finish
+unless it is stuck. Never end a session that runs a OneUptime migration.
+
+End a session with the process ID the finding names. Its open transaction is
+rolled back:
+
+```console
+kubectl -n <namespace> exec <release>-postgresql-0 -- psql -U postgres -d oneuptimedb -c "SELECT pg_terminate_backend(4123)"
+```
+
+OneUptime Health also names a table with more than a million dead rows, over a
+fifth of its live rows, that vacuum has not cleaned for a day. Once nothing
+holds vacuum back, vacuum the table the finding names:
+
+```console
+kubectl -n <namespace> exec <release>-postgresql-0 -- psql -U postgres -d oneuptimedb -c 'VACUUM (VERBOSE, ANALYZE) public."MonitorProbe"'
+```
+
+If it happens again, check that autovacuum is on, for PostgreSQL and for that
+table.
+
+## A datastore that does not answer, or OneUptime's PostgreSQL pool full
+
+When PostgreSQL, ClickHouse or Valkey does not answer, **OneUptime Health**
+says why, with the first line of the error: the connection was refused, the
+host name does not resolve, TLS failed, authentication failed, the database
+does not exist, the datastore has all the clients it allows, it is still
+starting, or it cannot write to its disk. The fix names the values to set,
+such as `externalPostgres.password` for a wrong PostgreSQL password, then
+`helm upgrade`. A password or a connection string in the error is never shown.
+
+PostgreSQL can answer while OneUptime's queries fail: every connection of the
+pod's own pool is held, by slow or blocked queries, so each query waits for one
+and fails. OneUptime Health then opens one connection of its own, outside the
+pool, and says the pool is full while PostgreSQL answers. Its PostgreSQL lock
+waits and long transactions name the sessions in the way: end those first. A
+pool that was full as the check began and as it ended, with queries waiting, is
+worth a look even while its queries still get through.
+
+Each pod's pool holds `deployment.databaseMaxOpenConnections` connections, or
+its component's own `databaseMaxOpenConnections`: 50 by default, fewer with a
+scale profile. If OneUptime needs more, raise it within PostgreSQL's
+`max_connections` (500 by default, in `postgresql.primary.configuration`), with
+room for every pod's pool, then run `helm upgrade`:
+
+```yaml
+deployment:
+  databaseMaxOpenConnections: 80
+```
+
+## Statements waiting in PgBouncer
+
+With PgBouncer on (`pgbouncer.enabled`, or a scale profile from `medium` up),
+PostgreSQL sees only the connections PgBouncer's pool opens: on each PgBouncer,
+at most `pgbouncer.defaultPoolSize`, capped by `pgbouncer.maxDbConnections`.
+Once they are all in use, statements wait in PgBouncer and, after
+`pgbouncer.queryWaitTimeoutSeconds` (30 by default), are refused, while
+PostgreSQL's own count stays well below its `max_connections`.
+
+**Health > Capacity** reads PgBouncer's pool for this: **PostgreSQL
+connections** is near its limit once a statement has waited a second in
+PgBouncer, or statements wait at two reads a second apart, and the master
+admins get an email. A pool that is full with nothing waiting is healthy.
+Raise `pgbouncer.defaultPoolSize` and `pgbouncer.maxDbConnections` together
+with PostgreSQL's `max_connections`, keeping `pgbouncer.replicaCount` x
+`pgbouncer.maxDbConnections` below it, then run `helm upgrade`. Or give
+PostgreSQL more CPU, so each statement holds its connection for less time.
+
+Behind PgBouncer, **OneUptime Health** calls PostgreSQL's connections
+something to fix only from 90% of what OneUptime's role can open: below that,
+the pools are where they are meant to be.
+
+## PostgreSQL's disk filling up
+
+Every incident, alert, monitor status change and on-call event is saved in
+PostgreSQL. When its volume fills, PostgreSQL refuses every write, and stops
+once it cannot write its WAL: OneUptime stops with it.
+
+The chart tells OneUptime the size of PostgreSQL's volume: the bundled
+PostgreSQL's claim (`postgresql.primary.persistence.size`, 25Gi by default),
+or CloudNativePG's (`postgresOperator.cnpg.persistence.size`). For a
+PostgreSQL you run yourself, set `externalPostgres.volumeSize` to the size of
+its disk. **OneUptime Health** then says how full the volume is, counting
+every database and the WAL: worth a look from 80% used, something to fix from
+90%. **Health > Capacity** emails the master admins too. Raise the size and
+run `helm upgrade`: the volume grows in place when its StorageClass allows
+volume expansion.
+
+```console
+kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion
+```
+
+A replication slot that nothing uses - a standby that was removed, a backup
+or change-data-capture tool that stopped - keeps every WAL segment since it
+was last used. OneUptime Health names one that keeps more than 1 GB, with the
+command that drops it, and calls it something to fix past 10 GB or a fifth of
+the volume. Drop it only when nothing needs it any more:
+
+```console
+kubectl -n <namespace> exec <release>-postgresql-0 -- psql -U postgres -c "SELECT pg_drop_replication_slot('old_standby')"
+```
+
+When PostgreSQL refuses a write because its disk is full, OneUptime Health
+says so for 10 minutes after the last one, on any install, and, once
+PostgreSQL no longer answers, says that its disk stopped it.
+
 ## Run it
 
 ```console

@@ -341,9 +341,39 @@ function releaseRepository(env, version) {
 }
 
 /*
+ * <image> with each ${NAME:-default} in it as installs run it: the default,
+ * and each value config.example.env gives NAME, set or in a comment -
+ * postgres:15 and postgres:17 for postgres:${POSTGRES_VERSION:-15} (#12893).
+ */
+function withDefaults(image) {
+  const found = /\$\{([A-Za-z_][A-Za-z0-9_]*):-([^}]*)\}/.exec(image);
+
+  if (!found) {
+    return [image];
+  }
+
+  const template = fs.readFileSync(
+    path.join(REPO_ROOT, "config.example.env"),
+    "utf8",
+  );
+  const given = Array.from(
+    template.matchAll(
+      new RegExp(`^#?[ \\t]*${found[1]}=([A-Za-z0-9._-]+)[ \\t]*$`, "gm"),
+    ),
+  ).map((match) => {
+    return match[1];
+  });
+
+  return [found[2]].concat(given).flatMap((value) => {
+    return withDefaults(image.replace(found[0], value));
+  });
+}
+
+/*
  * Every image today's compose files name, as js-yaml reads them, without
- * the ${IMAGE_REGISTRY:+...} in front and with APP_TAG at <tag>, and the
- * off-site backup copy's: what save --compose saves, sorted, once each.
+ * the ${IMAGE_REGISTRY:+...} in front, with APP_TAG at <tag> and each other
+ * ${NAME:-default} as installs run it, and the off-site backup copy's: what
+ * save --compose saves, sorted, once each.
  */
 function composeImages(tag) {
   const named = COMPOSE_FILES.flatMap((file) => {
@@ -369,7 +399,7 @@ function composeImages(tag) {
       return line.split('"')[1];
     });
 
-  return [...new Set(named.concat(offsite))].sort();
+  return [...new Set(named.concat(offsite).flatMap(withDefaults))].sort();
 }
 
 // The bundle's files, as SHA256SUMS lists them.
@@ -888,6 +918,13 @@ describe("--compose: what a Docker Compose install runs (#12978)", () => {
     expect(result.stdout.trim().split("\n")).toEqual(composeImages("14.0.102"));
     expect(result.stdout).toContain("oneuptime/app:14.0.102\n");
     expect(result.stdout).toContain("postgres:15\n");
+    /*
+     * postgres:${POSTGRES_VERSION:-15}: 15 for an install made before it,
+     * and 17, which npm start sets for a new one and npm run
+     * upgrade-postgres moves an older one to (#12893).
+     */
+    expect(result.stdout).toContain("postgres:17\n");
+    expect(result.stdout).not.toContain("$");
     expect(result.stdout).not.toContain("IMAGE_REGISTRY");
     // The compose files name every image: no chart is read.
     expect(callsOf(result, "helm")).toEqual([]);

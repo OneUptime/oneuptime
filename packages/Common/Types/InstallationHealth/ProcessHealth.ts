@@ -110,6 +110,9 @@ const HOSTS_NAMED_AT_MOST: number = 5;
 
 // The most invalid settings a process's view keeps.
 const INVALID_ENV_VARS_KEPT: number = 50;
+// The most settings, and the longest value, read of what a process runs with (#12880).
+const PROCESS_SETTINGS_READ_AT_MOST: number = 400;
+const PROCESS_SETTING_LENGTH_READ_AT_MOST: number = 300;
 
 // A fingerprint as ProcessRegistry makes one: 64 bits of an HMAC, in hex.
 const FINGERPRINT_PATTERN: RegExp = /^[0-9a-f]{16}$/;
@@ -179,6 +182,14 @@ export interface ProcessConfig {
   invalidEnvVars: Array<string>;
   // By setting name (PROCESS_COMPARED_SETTINGS).
   fingerprints: Record<string, string>;
+  /*
+   * The settings of OneUptime's own it runs with at another value than
+   * their default, by name, never a secret (EffectiveSettings'
+   * getProcessSettings): Settings > Configuration shows a setting whose
+   * value differs between roles or pods (#12880). Absent from a process
+   * from before.
+   */
+  settings?: Record<string, string> | undefined;
 }
 
 // What a process says of itself, every PROCESS_REPORT_EVERY_MS.
@@ -719,12 +730,34 @@ export default class ProcessHealthUtil {
       }
     }
 
+    // What it runs with (#12880): names of environment variables and short texts only.
+    const settings: Record<string, string> = {};
+    const storedSettings: unknown = value["settings"];
+
+    if (isObject(storedSettings)) {
+      for (const name of Object.keys(storedSettings).slice(
+        0,
+        PROCESS_SETTINGS_READ_AT_MOST,
+      )) {
+        const setting: unknown = storedSettings[name];
+
+        if (
+          ENV_VAR_NAME_PATTERN.test(name) &&
+          typeof setting === "string" &&
+          setting.length <= PROCESS_SETTING_LENGTH_READ_AT_MOST
+        ) {
+          settings[name] = setting;
+        }
+      }
+    }
+
     return {
       isTlsVerifyDisabled: value["isTlsVerifyDisabled"] === true,
       isEncryptionSecretShipped: value["isEncryptionSecretShipped"] === true,
       isDevelopment: value["isDevelopment"] === true,
       invalidEnvVars: invalidEnvVars,
       fingerprints: fingerprints,
+      settings: isObject(storedSettings) ? settings : undefined,
     };
   }
 

@@ -1,0 +1,6 @@
+# The certificate authorities TRUSTED_CA_CERTIFICATES_FILE in config.env names
+# stay on this server: git ignores every file here but this one and the README
+# Docker Compose mounts when the setting names none (certs/README.md).
+*
+!.gitignore
+!README.md

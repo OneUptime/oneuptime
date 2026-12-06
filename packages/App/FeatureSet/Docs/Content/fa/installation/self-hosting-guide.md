@@ -93,14 +93,14 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
+برای اینکه به‌جای آن TLS را در ingress controller خودتان خاتمه دهید، `ssl.provision` را خاموش نگه دارید، `httpProtocol: https` را تنظیم کنید، و `ingress.enabled: true` را با `ingress.className` کنترلر خود تنظیم کنید. آنگاه چارت Service دروازهٔ خود را داخلی می‌کند و `trustedProxyHops` را تنظیم می‌کند، تا OneUptime نشانی خود هر بازدیدکننده را ببیند.
 :::
 
-**درست کار کرده وقتی** `https://oneuptime.example.com` بدون هشدار گواهی باز شود. نخستین گواهی معمولاً در چند دقیقه می‌رسد. OneUptime را روی `localhost` امتحان می‌کنید؟ از این گام بگذرید: گواهی به نام دامنه نیاز دارد.
+**درست کار کرده وقتی** `https://oneuptime.example.com` بدون هشدار گواهی باز شود. نخستین گواهی معمولاً در چند دقیقه می‌رسد. OneUptime را روی `localhost` امتحان می‌کنید؟ از این گام بگذرید: گواهی به نام دامنه نیاز دارد. از آن پس، سلامت OneUptime در داشبورد مدیریت گواهی‌ای را که مردم در این نشانی دریافت می‌کنند، هر که آن را ارائه کند، بررسی می‌کند و وقتی مرورگرها آن را رد کنند یا نزدیک به انقضا باشد، به مدیران ارشد ایمیل می‌زند. سروری که نمی‌تواند نشانی خودش را باز کند، پشت hairpin NAT یا split DNS، می‌گوید که نتوانست بررسی کند: یک مانیتور گواهی SSL روی این نشانی، در هر پروژه‌ای، به‌جای آن گواهی را از بیرون می‌پاید.
 
 ## حساب مدیر را بسازید
 
-Open the sign-up link that holds your server's setup token, and sign up. نخستین حساب روی یک سرور تازه مدیر اصلی آن می‌شود و می‌تواند Admin Dashboard را در `/admin` باز کند. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
+پیوند ثبت‌نامی را که توکن راه‌اندازی سرور شما را در خود دارد باز کنید و ثبت‌نام کنید. نخستین حساب روی یک سرور تازه مدیر ارشد آن می‌شود و می‌تواند داشبورد مدیریت را در `/admin` باز کند. فقط همان پیوند می‌تواند آن را بسازد: ثبت‌نامی بدون توکن رد می‌شود. با Docker Compose، `npm start` پیوند را وقتی OneUptime بالا آمد چاپ می‌کند، و `npm run status-check` آن را دوباره چاپ می‌کند. با چارت Helm، `helm install` دستوری را چاپ می‌کند که آن را می‌خواند. برای اینکه به‌جای آن OneUptime هنگام راه‌اندازی حساب را بسازد، [Docker Compose](/docs/installation/docker-compose) یا [Kubernetes و Helm](/docs/installation/kubernetes) را ببینید.
 
 **درست کار کرده وقتی** `/admin` صفحهٔ Admin Dashboard را باز کند. تا وقتی ایمیل، HTTPS یا تصمیم دربارهٔ ثبت‌نام باز مانده است، روی **راه‌اندازی این سرور را تمام کنید** باز می‌شود.
 
@@ -145,7 +145,7 @@ npm run doctor
 اسکریپت عیب‌یابی چارت را، همان‌طور که [راهنمای عیب‌یابی چارت](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) نشان می‌دهد، روی خوشهٔ خود اجرا کنید. فقط می‌خواند، و با خلاصه‌ای از آنچه پیدا کرد تمام می‌شود، بدترین اول.
 :::
 
-**درست کار کرده وقتی** doctor با **Everything looks right.** تمام شود و با `0` خارج شود. وقتی چیزی باید درست شود با `1`، و وقتی نتواند بررسی‌هایش را اجرا کند با `2` خارج می‌شود. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
+**درست کار کرده وقتی** doctor با **Everything looks right.** تمام شود و با `0` خارج شود. وقتی چیزی باید درست شود با `1`، و وقتی نتواند بررسی‌هایش را اجرا کند با `2` خارج می‌شود. در Kubernetes، اسکریپت عیب‌یابی هم به همین شکل خارج می‌شود: با `0` وقتی خلاصه‌اش هیچ یافتهٔ `CRITICAL` ندارد و همهٔ بررسی‌ها اجرا شدند، با `1` وقتی چیزی باید درست شود، و با `2` وقتی نتوانست بررسی‌ای را اجرا کند، که خلاصه‌اش آن را زیر `COULD NOT CHECK` فهرست می‌کند.
 
 ## چیزی را پایش کنید و هشدار بگیرید
 

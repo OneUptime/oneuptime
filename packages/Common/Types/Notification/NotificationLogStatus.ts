@@ -175,6 +175,9 @@ const WARNING: string = translationKey("Warning");
 const DELETED: string = translationKey("Deleted");
 const NOT_VERIFIED: string = translationKey("Not Verified");
 const UNKNOWN: string = translationKey("Unknown");
+// An email the mail service said bounced for good, and one marked as spam (#12950).
+const BOUNCED: string = translationKey("Bounced");
+const MARKED_AS_SPAM: string = translationKey("Marked as Spam");
 
 // THE SENTENCES SEVERAL STATUSES SAY.
 const VIEW_STATUS_MESSAGE_SAYS_WHY: string = translationKey(
@@ -543,12 +546,41 @@ function getTelegramStatusWords(
 function getEmailStatusWords(status: MailStatus): NotificationLogStatusWords {
   switch (status) {
     case MailStatus.Success:
+      /*
+       * The last status, unless the server reads its mail service's events
+       * (#12950): then the mail service says later how it ended.
+       */
       return words(
         SUCCESS,
         M.Done,
         translationKey("The mail server accepted the email."),
         translationKey(
-          "OneUptime does not track it further, so this is its last status.",
+          "Where the server reads its mail service's events, it moves to Delivered, Bounced or Marked as Spam; otherwise this is its last status.",
+        ),
+      );
+    case MailStatus.Delivered:
+      return words(
+        DELIVERED,
+        M.Reached,
+        translationKey(
+          "The mail service reported that the recipient's mail server accepted the email.",
+        ),
+      );
+    case MailStatus.Complained:
+      return words(
+        MARKED_AS_SPAM,
+        M.NeedsALook,
+        translationKey(
+          "The email arrived, and the recipient marked it as spam.",
+        ),
+      );
+    case MailStatus.Bounced:
+      return wordsWithLogSentence(
+        BOUNCED,
+        M.NotSent,
+        VIEW_STATUS_MESSAGE_SAYS_WHY,
+        translationKey(
+          "The mail service reported that the recipient's mail server refused the email for good.",
         ),
       );
     case MailStatus.Error:
@@ -770,7 +802,9 @@ function getReportedDeliveryStatus(
  *   - an email, a push notification, a Telegram message, a Slack, Microsoft
  *     Teams or Mattermost message and a webhook: their providers say
  *     nothing after they take a message, so a sent notification's log
- *     holds its last status - the email's Success, Telegram's Sent;
+ *     holds its last status - the email's Success, Telegram's Sent. (A
+ *     mail service whose events the server reads says later whether an
+ *     email bounced, #12950: that is on the email's own log row only.);
  *   - an SMS or a call the server's own gateway took, and a call Twilio
  *     said was answered: the notification keeps the line its log keeps
  *     (the call's status callback writes it on both);
@@ -896,6 +930,9 @@ export const NOTIFICATION_LOG_STATUS_FILTER_OPTIONS: Readonly<
 > = {
   [NotificationLogKind.Email]: [
     { value: MailStatus.Success, label: SUCCESS },
+    { value: MailStatus.Delivered, label: DELIVERED },
+    { value: MailStatus.Complained, label: MARKED_AS_SPAM },
+    { value: MailStatus.Bounced, label: BOUNCED },
     { value: MailStatus.Error, label: ERROR },
   ],
   [NotificationLogKind.SMS]: [

@@ -346,7 +346,7 @@ OneUptime فقط به چیزی پاسخ می‌دهد که خطاب به آن ب
 
 - **قطع اتصال** فقط پیوند حساب Slack خودتان را برمی‌دارد و روش اعلان Slack شما را هم همراه آن حذف می‌کند.
 - **حذف نصب OneUptime از Slack** در **تنظیمات پروژه** > **فضای کاری** > **Slack** اتصال پروژه را قطع می‌کند. OneUptime دیگر در Slack منتشر نمی‌کند، و منوهای **فضای کاری** دیگر آن را فهرست نمی‌کنند. قواعد اعلان و خلاصه‌ها برای زمانی که دوباره وصل می‌شوید نگه داشته می‌شوند.
-- When a Slack admin uninstalls OneUptime from the workspace or revokes its access, nothing is disconnected in OneUptime. The project's Slack card says **کار نمی‌کند** at once, and the مالک پروژه and مدیر پروژه are emailed. Press **Connect Again** on the card to install it again: the notification rules and summaries are kept.
+- وقتی یک مدیر Slack، OneUptime را از فضای کاری حذف نصب کند یا دسترسی آن را لغو کند، چیزی در OneUptime قطع نمی‌شود. کارت Slack پروژه بی‌درنگ **کار نمی‌کند** را نشان می‌دهد و به مالکان پروژه و مدیران پروژه ایمیل فرستاده می‌شود. برای نصب دوباره، روی کارت **اتصال دوباره** را بزنید: قواعد اعلان و خلاصه‌ها نگه داشته می‌شوند.
 
 > [!WARNING]
 > حذف نصب، پیوند حساب Slack خود هر عضو پروژه را هم برمی‌دارد، و روش‌های اعلان Slack و قواعد آنکالی را که از آن‌ها استفاده می‌کردند حذف می‌کند. کسانی که در Slack فراخوانده می‌شدند، تا وقتی Slack را دوباره بیفزایند، از راه روش‌های اعلان دیگرشان فراخوانده می‌شوند.
@@ -369,10 +369,10 @@ OneUptime از Slack فقط چیزی را می‌خواند که این قابل
 شرط‌های قاعده را با **آزمایش قاعده** بررسی کنید: اگر آزمون می‌رسد، شرط‌های قاعده با آن رویداد جور نبوده‌اند. اگر نمی‌رسد، **آزمایش ناموفق بود** دلیل را می‌گوید. برای یک کانال خصوصی، نخست اپ OneUptime را در Slack به آن دعوت کنید. هر پیامی که OneUptime منتشر کرده، و هر پیامی که Slack رد کرده، در **تنظیمات پروژه** > **اعلان‌ها** > **گزارش‌های اعلان** در زبانهٔ **فضای کاری** فهرست می‌شود. برای پیامی که Slack نپذیرفت، **دلیل** می‌گوید چرا و چه باید کرد.
 :::
 
-:::details The Slack card or a rule says Not working
-The project's Slack card says **کار نمی‌کند**, since when and what Slack said, when Slack refuses every post OneUptime makes for the project: the app was uninstalled (`app_uninstalled`), its token was revoked (`token_revoked`), or the workspace was deactivated (`account_inactive`). The مالک پروژه and مدیر پروژه are emailed once each time it happens, and **سلامت پیکربندی** lists it. Press **Connect Again** on the card: the notification rules are kept, and post again once Slack is connected.
+:::details کارت Slack یا یک قاعده می‌گوید کار نمی‌کند
+وقتی Slack هر انتشاری را که OneUptime برای پروژه انجام می‌دهد رد کند، کارت Slack پروژه **کار نمی‌کند** را نشان می‌دهد، همراه اینکه از کی و Slack چه گفته است: اپ حذف نصب شده (`app_uninstalled`)، توکن آن باطل شده (`token_revoked`)، یا فضای کاری غیرفعال شده است (`account_inactive`). هر بار که این اتفاق بیفتد، یک بار به مالکان پروژه و مدیران پروژه ایمیل فرستاده می‌شود، و **سلامت پیکربندی** آن را فهرست می‌کند. روی کارت **اتصال دوباره** را بزنید: قواعد اعلان نگه داشته می‌شوند و وقتی Slack وصل شد دوباره منتشر می‌کنند.
 
-A rule whose channel refuses its posts says **کار نمی‌کند** on its card and in **قواعد اعلان**, with the channel and what Slack said: `is_archived`, `channel_not_found` or `not_in_channel`, or `team_access_not_granted` for a workspace of your organization OneUptime was removed from. Unarchive the channel, invite the OneUptime app to it again, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Slack being busy (`ratelimited`, `service_unavailable`) marks nothing.
+قاعده‌ای که کانالش انتشارهای آن را رد می‌کند، روی کارتش و در **قواعد اعلان**، **کار نمی‌کند** را نشان می‌دهد، همراه کانال و آنچه Slack گفته است: `is_archived`، `channel_not_found` یا `not_in_channel`، یا `team_access_not_granted` برای فضای کاری‌ای از سازمان شما که OneUptime از آن حذف شده است. کانال را از بایگانی خارج کنید، اپ OneUptime را دوباره به آن دعوت کنید، یا کانال دیگری را روی قاعده برگزینید. انتشار بعدی که به آن کانال برود این وضعیت را پاک می‌کند، و ویرایش قاعده هم همین‌طور. شلوغ بودن Slack (`ratelimited`، `service_unavailable`) چیزی را علامت‌گذاری نمی‌کند.
 :::
 
 :::details کسی در کانال یک قاعده نیست

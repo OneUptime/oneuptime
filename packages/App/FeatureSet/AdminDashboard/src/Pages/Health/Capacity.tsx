@@ -121,6 +121,7 @@ const formatCapacityValue: (
 ): string => {
   switch (check) {
     case InstanceCapacityCheck.ValkeyMemory:
+    case InstanceCapacityCheck.PostgresDisk:
     case InstanceCapacityCheck.ClickhouseDisk:
       return InstanceCapacityUtil.formatBytes(value, translator);
     case InstanceCapacityCheck.QueueBacklog:
@@ -331,11 +332,21 @@ export const CapacityChecks: FunctionComponent = (): ReactElement => {
         ) : (
           <div className="space-y-3">
             <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
-              {state.answer.results.map(
-                (result: InstanceCapacityResult): ReactElement => {
+              {state.answer.results
+                .filter((result: InstanceCapacityResult): boolean => {
+                  /*
+                   * PostgreSQL's disk where the install does not tell its
+                   * size (#12766): nothing to measure, and its disk is
+                   * ClickHouse's on a stock Docker Compose install.
+                   */
+                  return !(
+                    result.check === InstanceCapacityCheck.PostgresDisk &&
+                    result.isNotApplicable
+                  );
+                })
+                .map((result: InstanceCapacityResult): ReactElement => {
                   return <CapacityRow key={result.check} result={result} />;
-                },
-              )}
+                })}
             </ul>
             {checkedAtText ? (
               <p

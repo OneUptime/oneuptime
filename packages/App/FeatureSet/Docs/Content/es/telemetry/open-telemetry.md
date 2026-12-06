@@ -390,7 +390,7 @@ OneUptime responde a una exportación en cuanto los datos están en cola, y los 
 | `415` | — | `Content-Encoding` no admitido. | Usa `gzip`, `deflate` o `zstd`, o ninguna compresión. |
 | `422` | `PERMISSION_DENIED` | La clave está deshabilitada, o es una clave de navegador usada fuera de sus orígenes permitidos. | Vuelve a habilitar la clave, o envía con una clave de servidor. |
 | `429` | `RESOURCE_EXHAUSTED` | Se alcanzó el **Límite de solicitudes por minuto** de la clave. | Nada al principio: los exportadores reintentan tras el tiempo de `Retry-After`. Sube el límite si sigue pasando. |
-| `503` | `UNAVAILABLE` | OneUptime se está iniciando, o la cola de ingesta no está disponible. | Nada: los exportadores OTLP reintentan un `503` por sí mismos. |
+| `503` | `UNAVAILABLE` | OneUptime se está iniciando, o la cola de ingesta no está disponible. | Nada: los exportadores OTLP reintentan un `503` por sí mismos, pasado el tiempo de `Retry-After` (5 segundos). |
 
 `401`, `402`, `413`, `415` y `422` son errores permanentes para los exportadores OTLP: el exportador descarta el lote y registra el error en lugar de reintentarlo.
 

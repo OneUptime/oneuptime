@@ -365,6 +365,11 @@ const parseMethod: (json: JSONObject) => ReadinessMethodWire = (
     ...(json["isUsableUnverified"] === true
       ? { isUsableUnverified: true }
       : {}),
+    /*
+     * The last pages sent to it were not delivered (#12946): still paged,
+     * and counted as reaching nobody. Sent only when it is so.
+     */
+    ...(json["isUndelivered"] === true ? { isUndelivered: true } : {}),
   };
 };
 
@@ -709,6 +714,50 @@ export const isPagedUnverifiedMethod: (
 };
 
 /*
+ * The methods whose last pages were not delivered, for a reason that is the
+ * recipient's (#12946): verified, on a channel that is on, and paged still -
+ * but the server counts them as reaching nobody until a page to one is
+ * delivered.
+ */
+export const getUndeliveredMethods: (
+  user: UserReadinessWire,
+) => Array<ReadinessMethodWire> = (
+  user: UserReadinessWire,
+): Array<ReadinessMethodWire> => {
+  return user.methods.filter((method: ReadinessMethodWire): boolean => {
+    return method.isUndelivered === true;
+  });
+};
+
+// The methods a page reaches that still get the responder's pages.
+export const getDeliveredMethods: (
+  user: UserReadinessWire,
+) => Array<ReadinessMethodWire> = (
+  user: UserReadinessWire,
+): Array<ReadinessMethodWire> => {
+  return getPagedMethods(user).filter(
+    (method: ReadinessMethodWire): boolean => {
+      return method.isUndelivered !== true;
+    },
+  );
+};
+
+/*
+ * Needs setup only because the last pages sent to one of their methods were
+ * not delivered (#12946): reachable, with a rule for every severity, so no
+ * sentence about gaps is true of them.
+ */
+export const isNotDeliveredOnly: (user: UserReadinessWire) => boolean = (
+  user: UserReadinessWire,
+): boolean => {
+  return (
+    user.status === READINESS_STATUS_PARTIALLY_READY &&
+    getCoverageGaps(user).length === 0 &&
+    getUndeliveredMethods(user).length > 0
+  );
+};
+
+/*
  * How far a method goes toward a page reaching the responder: verified,
  * paged before it is verified, or neither - added and never verified, or a
  * push device that stopped receiving.
@@ -848,6 +897,11 @@ export const getStatusShortLabel: (user: UserReadinessWire) => string = (
   }
 
   if (user.status === READINESS_STATUS_PARTIALLY_READY) {
+    // Reachable with no gap: a method's last pages were not delivered (#12946).
+    if (isNotDeliveredOnly(user)) {
+      return translateTemplate("Not delivered");
+    }
+
     return translatePlural(
       { one: "{{count}} gap", other: "{{count}} gaps" },
       getCoverageGaps(user).length,
@@ -900,7 +954,9 @@ const hasChannelsSwitchedOff: (user: UserReadinessWire) => boolean = (
 ): boolean => {
   return (
     user.status === READINESS_STATUS_NOT_REACHABLE &&
-    getPagedMethods(user).length > 0
+    getPagedMethods(user).length > 0 &&
+    // Else it is their last pages that were not delivered (#12946).
+    getUndeliveredMethods(user).length === 0
   );
 };
 
@@ -925,12 +981,12 @@ const canFallbackDeliver: (
  * the sentence's own language (the reader's where it is translated,
  * English where it is not yet) and cased as the middle of a sentence is.
  */
-const getMethodNames: (user: UserReadinessWire) => ComposedValue = (
-  user: UserReadinessWire,
+const getNamesOf: (methods: Array<ReadinessMethodWire>) => ComposedValue = (
+  methods: Array<ReadinessMethodWire>,
 ): ComposedValue => {
   return composedValue((translator: Translator): string => {
     return joinList(
-      getPagedMethods(user).map((method: ReadinessMethodWire): string => {
+      methods.map((method: ReadinessMethodWire): string => {
         return toSentenceTerm(
           NotificationMethodUtil.getMethodName(translator, method.methodType),
           translator.language,
@@ -938,6 +994,13 @@ const getMethodNames: (user: UserReadinessWire) => ComposedValue = (
       }),
     );
   });
+};
+
+// Never one whose last pages were not delivered (#12946): pages do not reach them there.
+const getMethodNames: (user: UserReadinessWire) => ComposedValue = (
+  user: UserReadinessWire,
+): ComposedValue => {
+  return getNamesOf(getDeliveredMethods(user));
 };
 
 /*
@@ -971,7 +1034,18 @@ export const getStatusConsequence: (
     user.userEmail ||
     translateTemplate("This responder");
 
+  const undeliveredMethods: Array<ReadinessMethodWire> =
+    getUndeliveredMethods(user);
+
   if (user.status === READINESS_STATUS_NOT_REACHABLE) {
+    // Their methods are verified; the last pages sent to them were not delivered (#12946).
+    if (undeliveredMethods.length > 0) {
+      return translateTemplate(
+        "The last pages sent to {{name}} on {{methods}} were not delivered, so pages routed to them may never arrive.",
+        { name: name, methods: getNamesOf(undeliveredMethods) },
+      );
+    }
+
     if (hasChannelsSwitchedOff(user)) {
       return translateTemplate(
         "{{name}} can only be reached on {{methods}}, and this project has those channels switched off, so every page routed to them is dropped.",
@@ -987,6 +1061,18 @@ export const getStatusConsequence: (
 
   if (user.status === READINESS_STATUS_PARTIALLY_READY) {
     const gapCount: number = getCoverageGaps(user).length;
+
+    // Reachable with no gap: the last pages to one of their methods were not delivered (#12946).
+    if (isNotDeliveredOnly(user)) {
+      return translateTemplate(
+        "The last pages sent to {{name}} on {{methods}} were not delivered. Pages still reach them on {{others}}.",
+        {
+          name: name,
+          methods: getNamesOf(undeliveredMethods),
+          others: getMethodNames(user),
+        },
+      );
+    }
 
     if (!delivery.isFallbackEnabled) {
       return translatePlural(
@@ -1044,7 +1130,18 @@ export const getSelfAddressedConsequence: (
   user: UserReadinessWire,
   delivery: ReadinessDeliveryContext,
 ): string => {
+  const undeliveredMethods: Array<ReadinessMethodWire> =
+    getUndeliveredMethods(user);
+
   if (user.status === READINESS_STATUS_NOT_REACHABLE) {
+    // Their methods are verified; the last pages sent to them were not delivered (#12946).
+    if (undeliveredMethods.length > 0) {
+      return translateTemplate(
+        "the last pages sent to you on {{methods}} were not delivered, so pages routed to you may never arrive.",
+        { methods: getNamesOf(undeliveredMethods) },
+      );
+    }
+
     if (hasChannelsSwitchedOff(user)) {
       return translateTemplate(
         "every notification method on your account is on a channel this project has switched off ({{methods}}), so pages routed to you are being dropped.",
@@ -1058,6 +1155,17 @@ export const getSelfAddressedConsequence: (
   }
 
   const gapCount: number = getCoverageGaps(user).length;
+
+  // Reachable with no gap: the last pages to one of their methods were not delivered (#12946).
+  if (isNotDeliveredOnly(user)) {
+    return translateTemplate(
+      "the last pages sent to you on {{methods}} were not delivered. Pages still reach you on {{others}}.",
+      {
+        methods: getNamesOf(undeliveredMethods),
+        others: getMethodNames(user),
+      },
+    );
+  }
 
   if (!delivery.isFallbackEnabled) {
     return translatePlural(

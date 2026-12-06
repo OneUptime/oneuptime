@@ -22,9 +22,10 @@ flowchart TB
 
 - **Coherente.** PostgreSQL se vuelca en una sola transacción, así que el volcado es la base de datos tal como estaba en un momento dado, mientras OneUptime sigue funcionando. ClickHouse copia cada tabla tal como estaba cuando leyó sus partes.
 - **Directo al destino.** La salida de `pg_dump` se envía al almacenamiento a medida que se escribe, y ClickHouse escribe su propia copia en el almacenamiento. No se escribe nada en el disco del servidor, sea cual sea el tamaño de los datos.
-- **Comprobada.** Antes de que la copia cuente, `pg_restore` vuelve a leer el volcado desde el destino, y allí se encuentra el registro que ClickHouse guarda de su copia. El SHA-256 del volcado se guarda con la copia, y una restauración lo comprueba antes de reemplazar nada. Una copia que falla o se cancela elimina lo que escribió, así que el destino solo contiene copias completas.
+- **Comprobada.** Antes de que una copia cuente, el volcado en el destino debe tener el tamaño que se escribió, `pg_restore` debe poder leer de nuevo desde el destino el índice del volcado, y el registro de ClickHouse de su copia debe estar ahí. Esto demuestra que el volcado es un archivo de `pg_dump` completo, no que sus datos se restauren: eso lo demuestra un [simulacro de restauración](#simulacros-de-restauración). El SHA-256 del volcado se guarda con la copia, y una restauración lo comprueba antes de reemplazar nada. Una copia que falla o se cancela elimina lo que escribió, así que el destino solo contiene copias completas.
 - **Cifrada.** Las copias llegan al almacenamiento por HTTPS, salvo que introduzcas un endpoint `http://`. Amazon S3, Google Cloud Storage, Azure Blob Storage y Cloudflare R2 cifran todo lo que guardan; en otro almacenamiento, activa el cifrado en reposo del bucket. Las credenciales del destino se guardan cifradas y no se vuelven a mostrar.
-- **De una en una.** En toda la instalación se ejecuta una sola copia o restauración a la vez. Las demás esperan su turno.
+- **De una en una.** En toda la instalación se ejecuta una sola copia, restauración o simulacro de restauración a la vez. Las demás esperan su turno: una copia programada a la que le toca mientras otra se ejecuta empieza en cuanto esa termina.
+- **Repetida tras un reinicio.** Cuando OneUptime se reinicia durante una copia programada, como ocurre en una actualización, lo que la copia había escrito se elimina y la copia se vuelve a ejecutar 10 minutos después. Se repite una sola vez: si esa ejecución también se interrumpe, la siguiente copia se hace según la programación.
 
 Cada copia de seguridad es una carpeta propia dentro de la carpeta del destino (`oneuptime/backups/` salvo que elijas otra), con el nombre de la hora en que empezó, en UTC:
 
@@ -161,6 +162,7 @@ Para Ceph, DigitalOcean Spaces, Hetzner Object Storage y cualquier almacenamient
 | **Día de la semana** | El día en que se hacen las copias semanales. |
 | **Conservar las copias de seguridad (días)** | De 1 a 3650 días. 30 salvo que lo cambies. |
 | **Hacer copia también de ClickHouse** | Activado salvo que lo desactives. Siempre se hace copia de PostgreSQL. |
+| **Simulacro de restauración semanal** | En **Más campos**. Desactivado salvo que lo actives. Consulta [Simulacros de restauración](#simulacros-de-restauración). |
 
 Después de cada copia se eliminan, en el destino y de la lista, las copias que empezaron hace más de **Conservar las copias de seguridad (días)**, salvo la copia correcta más reciente, que se conserva por antigua que sea. Así, desactivar las copias o una licencia que caduca nunca te deja sin una copia que restaurar.
 
@@ -205,15 +207,34 @@ Una restauración se ejecuta paso a paso, y la página muestra cada uno:
 OneUptime sigue funcionando con los datos actuales hasta el cambio, y nada de lo que usa cambia antes. Una restauración que falla o se cancela antes del cambio deja todo como estaba, y una que falla durante el cambio vuelve a poner lo que había apartado. La telemetría que llega mientras se restaura ClickHouse no se almacena. Después de restaurar PostgreSQL, es posible que se cierre tu sesión: inicia sesión con una cuenta que esté en la copia.
 
 :::details La restauración dice que la copia se hizo con otro ENCRYPTION_SECRET
-Las credenciales que guarda OneUptime, como la clave de un destino, están cifradas con `ENCRYPTION_SECRET`. Configura el `ENCRYPTION_SECRET` con el que se hizo la copia antes de restaurar, o esas credenciales no se podrán leer después.
+Las credenciales que guarda OneUptime, como la clave de un destino, están cifradas con `ENCRYPTION_SECRET`. Configura el `ENCRYPTION_SECRET` con el que se hizo la copia antes de restaurar, o esas credenciales no se podrán leer después, los inicios de sesión con contraseña fallarán y puede que OneUptime no vuelva a arrancar hasta que lo hagas. Para restaurarla de todos modos, marca la casilla que lo indica en el diálogo de restauración.
 :::
+
+## Simulacros de restauración
+
+Una copia que se escribió todavía no es una copia que se restaure. Activa **Simulacro de restauración semanal**, en **Más campos**, donde eliges cuándo se hacen las copias, y una vez a la semana OneUptime restaura la copia correcta más reciente, como lo haría una restauración, pero en bases de datos temporales junto a las activas. No cambia nada de lo que usa OneUptime, y las bases de datos temporales se eliminan tanto si el simulacro sale bien como si falla.
+
+| Paso | Qué ocurre |
+| --- | --- |
+| **Comprobar la copia de seguridad** | La copia correcta más reciente está en el destino, sin cambios, y esta instalación puede restaurarla. |
+| **Restaurar PostgreSQL** | El volcado se restaura en una base de datos temporal, se comprueba su SHA-256, y sus proyectos, usuarios, monitores y páginas de estado se cuentan y se comparan con los de la copia. |
+| **Restaurar ClickHouse** | La telemetría se restaura en una base de datos temporal, y se cuentan sus tablas y filas. |
+| **Limpiar** | Se eliminan las bases de datos temporales. |
+
+El simulacro se ejecuta a la hora de las copias el **Día de la semana** de estas, el domingo salvo que pongas las copias semanales otro día. Espera a la copia que se hace entonces, así que restaura esa copia. La página Copias de seguridad muestra cuándo se ejecuta el simulacro, junto a la programación.
+
+Un simulacro necesita espacio para una segunda copia de los datos. La base de datos temporal de PostgreSQL ocupa en el servidor de PostgreSQL tanto disco como la propia base de datos. ClickHouse solo se restaura cuando su disco tiene libre aproximadamente 1.25 veces el tamaño de la copia. Si no, el paso dice por qué, y el simulacro restaura y comprueba solo PostgreSQL.
+
+La tarjeta de estado muestra cómo fue el último simulacro, **Simulacros de restauración** lista todos los simulacros y **Ver pasos** muestra lo que encontró cada paso. Un simulacro que falla se envía por correo a todos los administradores maestros. Configuración del servidor, en el Admin Dashboard, muestra cuándo salió bien un simulacro por última vez y cuánto tardó la restauración. Con los simulacros activados y ninguno correcto en 30 días, dice que no está demostrado que las copias se puedan restaurar, y Estado de OneUptime lo advierte.
+
+Un simulacro necesita una licencia que incluya las copias de seguridad, como una copia nueva. Cuando OneUptime se reinicia durante un simulacro, sus bases de datos temporales se eliminan, y el siguiente simulacro se ejecuta una semana después. Ese simulacro dice que no se pudo ejecutar, igual que uno que no encontró ninguna copia que restaurar o no pudo crear su base de datos temporal: no dice nada de la copia, y Configuración del servidor no lo cuenta como una restauración fallida.
 
 ## Mudarse a un servidor nuevo
 
 :::steps
-### Set ENCRYPTION_SECRET first
+### Definir primero ENCRYPTION_SECRET
 
-Before the new server starts for the first time, give it the old installation's `ENCRYPTION_SECRET` and its other keys: in `config.env` on Docker Compose, in the chart's values on Kubernetes, as [Move OneUptime](/docs/installation/move) says. A backup restores on either, so this also moves an installation from Docker Compose to the Helm chart. Without the old `ENCRYPTION_SECRET`, the credentials the backup holds cannot be read, password sign-ins fail, and OneUptime may not start on the restored data.
+Antes de que el servidor nuevo arranque por primera vez, dale el `ENCRYPTION_SECRET` de la instalación antigua y sus demás claves: en `config.env` en Docker Compose, en los valores del chart en Kubernetes, como explica [Trasladar OneUptime](/docs/installation/move). Una copia se restaura en cualquiera de los dos, así que esto también traslada una instalación de Docker Compose al chart de Helm. Sin el `ENCRYPTION_SECRET` antiguo, las credenciales que contiene la copia no se pueden leer, los inicios de sesión con contraseña fallan y puede que OneUptime no arranque con los datos restaurados.
 
 ### Instalar OneUptime en el servidor nuevo
 
@@ -230,7 +251,7 @@ Restáurala como se explica arriba. Una copia hecha por una versión anterior de
 
 ## Cuando falla una copia
 
-La tarjeta de estado indica **La última copia de seguridad falló**, con el error, y **Ver pasos** muestra el paso en que se detuvo y por qué. Cada administrador principal recibe además un correo, como mucho una vez cada 12 horas mientras las copias sigan fallando. Una restauración fallida siempre se notifica por correo.
+La tarjeta de estado dice **La última copia de seguridad falló**, con el error, y **Ver pasos** muestra el paso en el que se detuvo y por qué. Todos los administradores maestros reciben además un correo, como mucho una vez cada 12 horas mientras las copias sigan fallando. Una restauración o un simulacro de restauración que falla siempre se notifica por correo.
 
 ## Solución de problemas
 
@@ -243,7 +264,7 @@ La imagen Enterprise incluye `pg_dump` y `pg_restore` 16, 17 y 18, que copian Po
 :::
 
 :::details Restaurar PostgreSQL requiere un cambio
-Una restauración crea una base de datos, y el usuario de base de datos de OneUptime debe tener permiso para hacerlo. Ejecuta esto en PostgreSQL como superusuario, con tu `DATABASE_USERNAME` en lugar de `oneuptime`, y vuelve a restaurar:
+Una restauración, y también un simulacro de restauración, crea una base de datos, algo que el usuario de base de datos de OneUptime debe tener permitido. Ejecuta esto en PostgreSQL como superusuario, con tu `DATABASE_USERNAME` en lugar de `oneuptime`, y vuelve a restaurar:
 
 ```sql
 ALTER USER oneuptime CREATEDB;
@@ -260,5 +281,5 @@ Después de cambiar de destino, las copias hechas en el anterior siguen en la li
 - [Edición Enterprise](/docs/self-hosted/enterprise): Licencias y lo que añade la Edición Enterprise.
 - [Actualización](/docs/installation/upgrading): Haz una copia antes de cada actualización.
 - [Docker Compose](/docs/installation/docker-compose): Ejecuta OneUptime en un solo servidor.
-- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
+- [Recuperación ante desastres](/docs/installation/disaster-recovery): Lo que puede perder cada copia, y cómo ensayar una restauración.
 :::

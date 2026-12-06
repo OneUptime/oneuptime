@@ -3,7 +3,11 @@
 const fs = require("fs");
 const http = require("http");
 const https = require("https");
-const { ingressRequestOf } = require("./FollowIngressPort");
+const {
+  PROXY_PROTOCOL_SETTING,
+  ingressRequestOf,
+  readsProxyProtocol,
+} = require("./FollowIngressPort");
 const { isPlaceholderValue } = require("./ReplacePlaceholderSecrets");
 
 /*
@@ -24,8 +28,12 @@ const { isPlaceholderValue } = require("./ReplacePlaceholderSecrets");
  * not asked for (#12910) - why a run that made no dump was refused:
  * no-room, the backup folder had no room for it (#12897) - and how its copy
  * off the server went: ok, failed, or skipped when BACKUP_OFFSITE_DESTINATION
- * is empty or there was no dump to copy (#12899):
- * { succeeded, sizeInBytes, clickhouse, refused, offsite }. `succeeded`
+ * is empty or there was no dump to copy (#12899) - and how its restore
+ * check went, when one ran (#12907): ok, failed when the dump did not
+ * restore, unchecked when the check could not run, with how long the restore
+ * took, and whether checks run weekly (BACKUP_VERIFY=weekly):
+ * { succeeded, sizeInBytes, clickhouse, refused, offsite, verified,
+ * verifySeconds, verifyWeekly }. `succeeded`
  * stays PostgreSQL's alone, so a copy that failed is no failed backup, and
  * an older server, which reads `succeeded` and `sizeInBytes` and nothing
  * else, takes it as it did. Never a path, a host, a destination or a
@@ -33,7 +41,8 @@ const { isPlaceholderValue } = require("./ReplacePlaceholderSecrets");
  *
  * It asks the ingress on this server (ONEUPTIME_HTTP_PORT, as `npm run
  * doctor` does, under the name localhost whatever address it is published
- * on), never HOST, with the cluster key from config.env
+ * on, or 127.0.0.1:7848 while INGRESS_PROXY_PROTOCOL=true, #12980), never
+ * HOST, with the cluster key from config.env
  * (ONEUPTIME_SECRET) in the clusterkey header, URI-encoded, as every request
  * that presents the key does: POST /api/admin/health/backup-run. Only the
  * server's operator holds that key, so nobody else can mark the server as
@@ -47,7 +56,7 @@ const { isPlaceholderValue } = require("./ReplacePlaceholderSecrets");
  * answers 404, a key it does not take - is said in one line, and the backup
  * stays in its folder.
  *
- *   node Scripts/Install/BackupScriptRun.js <pg_dump's exit status> <the dump> [--clickhouse=ok|failed|skipped] [--refused=no-room] [--offsite=ok|failed|skipped]
+ *   node Scripts/Install/BackupScriptRun.js <pg_dump's exit status> <the dump> [--clickhouse=ok|failed|skipped] [--refused=no-room] [--offsite=ok|failed|skipped] [--verified=ok|failed|unchecked] [--verify-seconds=<seconds>] [--verify-weekly=true]
  *
  * Anything after the dump is an option, --name=value, so what a later run
  * reports (the offsite copy, #12899) is one more option rather than one more
@@ -73,6 +82,9 @@ const REFUSALS = ["no-room"];
 // How the copy off the server went: Common/Types/Backup/BackupScriptRun's BackupScriptOffsiteOutcome.
 const OFFSITE_OUTCOMES = ["ok", "failed", "skipped"];
 
+// How the restore check went: Common/Types/Backup/BackupRestoreChecks' BackupRestoreCheckOutcome.
+const VERIFY_OUTCOMES = ["ok", "failed", "unchecked"];
+
 /*
  * Pure: the --name=value options after the dump, as { name: value }. An
  * argument that is not one is ignored.
@@ -94,10 +106,13 @@ const optionsOf = (args) => {
 /*
  * Pure: how the run went, from pg_dump's exit status, the dump's size (null
  * when there is no dump to measure), how the ClickHouse part went, why the
- * run was refused, and how its copy off the server went. A ClickHouse or
- * offsite outcome that is not ok, failed or skipped is left out, as a
- * backup.sh from before it said one leaves it out, and so is a refusal that
- * is not one, or of a run that made its dump.
+ * run was refused, how its copy off the server went, and how its restore
+ * check went ({ verified, verifySeconds, verifyWeekly }, as the options say
+ * them). A ClickHouse or offsite outcome that is not ok, failed or skipped
+ * is left out, as a backup.sh from before it said one leaves it out, and so
+ * is a refusal that is not one, or of a run that made its dump. So is a
+ * restore check that is not ok, failed or unchecked, or of a run that made
+ * no dump, and a time that is not whole seconds.
  */
 const backupOutcomeOf = (
   exitStatus,
@@ -105,6 +120,7 @@ const backupOutcomeOf = (
   clickhouse,
   refused,
   offsite,
+  verify,
 ) => {
   const succeeded =
     String(exitStatus).trim() === "0" &&
@@ -125,6 +141,23 @@ const backupOutcomeOf = (
 
   if (OFFSITE_OUTCOMES.indexOf(offsite) !== -1) {
     outcome.offsite = offsite;
+  }
+
+  const check = verify || {};
+
+  if (succeeded && VERIFY_OUTCOMES.indexOf(check.verified) !== -1) {
+    outcome.verified = check.verified;
+
+    if (
+      check.verified !== "unchecked" &&
+      /^[0-9]{1,9}$/.test(String(check.verifySeconds))
+    ) {
+      outcome.verifySeconds = parseInt(check.verifySeconds, 10);
+    }
+  }
+
+  if (String(check.verifyWeekly) === "true") {
+    outcome.verifyWeekly = true;
   }
 
   return outcome;
@@ -164,9 +197,18 @@ const describeAnswer = (answer, outcome, ingressUrl) => {
     } else if (outcome.clickhouse === "failed") {
       line =
         "OneUptime was told that the ClickHouse part of this backup failed: Server Setup in the Admin Dashboard says so until a backup succeeds.";
+    } else if (outcome.verified === "failed") {
+      line =
+        "OneUptime was told that this backup does not restore: Server Setup in the Admin Dashboard says so until a restore check passes.";
     } else if (outcome.offsite === "failed") {
       line =
         "OneUptime was told that this backup succeeded, and that copying it off the server failed: Server Setup in the Admin Dashboard says so until a backup is copied.";
+    } else if (outcome.verified === "unchecked") {
+      line =
+        "OneUptime was told about this backup, and that its restore check could not run: Server Setup in the Admin Dashboard says so until a check passes.";
+    } else if (outcome.verified === "ok") {
+      line =
+        "OneUptime was told about this backup, and that it restores: Server Setup in the Admin Dashboard shows when it was checked.";
     }
 
     return { told: true, line: line };
@@ -283,9 +325,17 @@ const run = async (given) => {
     options.clickhouse,
     options.refused,
     options.offsite,
+    {
+      verified: options.verified,
+      verifySeconds: options["verify-seconds"],
+      verifyWeekly: options["verify-weekly"],
+    },
   );
   const secret = String(env.ONEUPTIME_SECRET || "").trim();
-  const ingress = ingressRequestOf(env.ONEUPTIME_HTTP_PORT);
+  const ingress = ingressRequestOf(
+    env.ONEUPTIME_HTTP_PORT,
+    readsProxyProtocol(env[PROXY_PROTOCOL_SETTING]),
+  );
   const ingressUrl = ingress ? ingress.url : "http://localhost";
   const ingressHost = ingress ? ingress.host : "localhost";
 
@@ -321,6 +371,7 @@ module.exports = {
   CLICKHOUSE_OUTCOMES,
   OFFSITE_OUTCOMES,
   REFUSALS,
+  VERIFY_OUTCOMES,
   backupOutcomeOf,
   defaultRequest,
   describeAnswer,

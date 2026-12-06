@@ -32,6 +32,7 @@ import QueryHelper from "../Types/Database/QueryHelper";
 import Select from "../Types/Database/Select";
 import Sort from "../Types/Database/Sort";
 import logger from "../Utils/Logger";
+import OnCallMethodDeliveries from "../Utils/OnCall/OnCallMethodDeliveries";
 import ProjectMembership, {
   ProjectMembershipStandings,
 } from "../Utils/TeamMember/ProjectMembership";
@@ -40,6 +41,11 @@ import PendingInviteeProfiles, {
 } from "../Utils/TeamMember/PendingInviteeProfiles";
 import { getWhoCanTurnOnClause } from "../../Utils/Project/NotificationChannels";
 import { isMissingRequiredPhoneMethod } from "../../Types/NotificationRule/PagingLadderDefault";
+import {
+  getOnCallMethodsByDelivery,
+  ON_CALL_METHODS_UNDELIVERED_READINESS_REASON,
+  OnCallMethodUndelivered,
+} from "../../Types/OnCallDutyPolicy/OnCallMethodDelivery";
 import Includes from "../../Types/BaseDatabase/Includes";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
@@ -524,6 +530,11 @@ interface ReadinessInputs {
   incidentSeverities: Array<SeverityRef>;
   alertSeverities: Array<SeverityRef>;
   projectSettings: ProjectNotificationSettings;
+  /*
+   * The methods whose last pages were all not delivered, by the method row's id in lower
+   * case (OnCallMethodDeliveries, #12946). None read, and every method gets its pages.
+   */
+  undeliveredByMethodId?: Map<string, OnCallMethodUndelivered> | undefined;
 }
 
 /**
@@ -2036,6 +2047,17 @@ export default class OnCallReadinessService {
         data.completeness,
       );
 
+    /*
+     * Which of those methods no longer get their pages: the last ones sent to them were
+     * all reported undelivered, for a reason that is the recipient's (#12946). Bounded,
+     * and never in the way - a read that fails leaves every method getting them.
+     */
+    const undeliveredByMethodId: Map<string, OnCallMethodUndelivered> =
+      await OnCallMethodDeliveries.readUndelivered({
+        projectId: data.projectId,
+        methods: Array.from(methodsByUserId.values()).flat(),
+      });
+
     const incidentSeverityModels: Array<IncidentSeverity> = [];
 
     await this.readEveryPage<IncidentSeverity>({
@@ -2087,6 +2109,7 @@ export default class OnCallReadinessService {
       incidentSeverities: this.toSeverityRefs(incidentSeverityModels),
       alertSeverities: this.toSeverityRefs(alertSeverityModels),
       projectSettings: data.projectSettings,
+      undeliveredByMethodId: undeliveredByMethodId,
     };
   }
 
@@ -2840,11 +2863,32 @@ export default class OnCallReadinessService {
       },
     );
 
+    /*
+     * A usable method whose last pages were all reported undelivered, for a reason that is
+     * the recipient's - a number ported to somebody else, a phone off for days, a STOP sent
+     * back (OnCallMethodDelivery, #12946). The runtime still sends to it, and nothing says
+     * the next page arrives: it reaches nobody here. Somebody whose every usable method is
+     * such is reached by nothing; somebody with another still getting their pages is
+     * reachable, and told about the one that is not. The next page delivered to it makes
+     * it count again.
+     */
+    const delivery: {
+      reachingMethods: Array<ReadinessMethod>;
+      undeliveredMethods: Array<ReadinessMethod>;
+      undeliveredReasons: Array<string>;
+    } = getOnCallMethodsByDelivery({
+      usableMethods: usableMethods,
+      undeliveredByMethodId: inputs.undeliveredByMethodId,
+    });
+
     let status: ReadinessStatus = ReadinessStatus.Ready;
 
-    if (!isProjectMember || usableMethods.length === 0) {
+    if (!isProjectMember || delivery.reachingMethods.length === 0) {
       status = ReadinessStatus.NotReachable;
-    } else if (uncoveredCells.length > 0) {
+    } else if (
+      uncoveredCells.length > 0 ||
+      delivery.undeliveredMethods.length > 0
+    ) {
       status = ReadinessStatus.PartiallyReady;
     }
 
@@ -2865,6 +2909,7 @@ export default class OnCallReadinessService {
         disabledChannels: disabledChannels,
         uncoveredCells: uncoveredCells,
         projectSettings: inputs.projectSettings,
+        undeliveredReasons: delivery.undeliveredReasons,
       });
     } else if (hasPendingInvitation) {
       reasons = [...INVITATION_NOT_ACCEPTED_READINESS_REASONS];
@@ -2902,7 +2947,12 @@ export default class OnCallReadinessService {
       userEmail: user.email?.toString() || "",
       userProfilePictureId: user.profilePictureId,
       status: status,
-      methods: methods,
+      // A method whose last pages were not delivered says so (#12946); every other reads as it did.
+      methods: methods.map((method: ReadinessMethod): ReadinessMethod => {
+        return delivery.undeliveredMethods.includes(method)
+          ? { ...method, isUndelivered: true }
+          : method;
+      }),
       coverage: coverage,
       reasons: reasons,
       reachedVia: RESPONDER_SOURCE_ORDER.filter(
@@ -3009,8 +3059,11 @@ export default class OnCallReadinessService {
     disabledChannels: Array<string>;
     uncoveredCells: Array<ReadinessCoverageCell>;
     projectSettings: ProjectNotificationSettings;
+    // A sentence for each usable method whose last pages were not delivered (#12946).
+    undeliveredReasons?: Array<string> | undefined;
   }): Array<string> {
     const reasons: Array<string> = [];
+    const undeliveredReasons: Array<string> = data.undeliveredReasons || [];
 
     if (data.status === ReadinessStatus.NotReachable) {
       /*
@@ -3022,7 +3075,30 @@ export default class OnCallReadinessService {
        * wrong place, so the third names exactly who can, and where.
        */
       if (data.verifiedMethods.length > 0) {
-        reasons.push("No usable notification method - cannot be paged");
+        /*
+         * A fourth way, fixed by the person: every method a page would use is one whose
+         * last pages were not delivered (#12946). What reads first says so - Setup health
+         * tells them apart by it - then a sentence for each, with its mask and the
+         * provider's code; then, if their other verified methods are on channels that are
+         * switched off, that too.
+         */
+        if (undeliveredReasons.length > 0) {
+          reasons.push(
+            ON_CALL_METHODS_UNDELIVERED_READINESS_REASON,
+            ...undeliveredReasons,
+          );
+
+          if (data.disabledChannels.length === 0) {
+            return reasons;
+          }
+        } else {
+          reasons.push("No usable notification method - cannot be paged");
+        }
+
+        const everyMethod: string =
+          undeliveredReasons.length > 0
+            ? "Every other method they have verified"
+            : "Every method they have verified";
 
         /*
          * Push is turned off by the server rather than the project, and a
@@ -3043,15 +3119,15 @@ export default class OnCallReadinessService {
 
         if (!isPushTurnedOff) {
           reasons.push(
-            `Every method they have verified is on ${data.disabledChannels.join(", ")}, and this project has ${isOneChannel ? "that channel" : "those channels"} switched off - ${getWhoCanTurnOnClause(isOneChannel ? "it" : "them")}`,
+            `${everyMethod} is on ${data.disabledChannels.join(", ")}, and this project has ${isOneChannel ? "that channel" : "those channels"} switched off - ${getWhoCanTurnOnClause(isOneChannel ? "it" : "them")}`,
           );
         } else if (projectChannels.length === 0) {
           reasons.push(
-            `Every method they have verified is on ${ReadinessMethodType.Push}, and ${PUSH_TURNED_OFF_READINESS_CLAUSE}`,
+            `${everyMethod} is on ${ReadinessMethodType.Push}, and ${PUSH_TURNED_OFF_READINESS_CLAUSE}`,
           );
         } else {
           reasons.push(
-            `Every method they have verified is on ${data.disabledChannels.join(", ")}. This project has ${projectChannels.join(", ")} switched off - ${getWhoCanTurnOnClause(isOneChannel ? "it" : "them")} - and ${PUSH_TURNED_OFF_READINESS_CLAUSE}`,
+            `${everyMethod} is on ${data.disabledChannels.join(", ")}. This project has ${projectChannels.join(", ")} switched off - ${getWhoCanTurnOnClause(isOneChannel ? "it" : "them")} - and ${PUSH_TURNED_OFF_READINESS_CLAUSE}`,
           );
         }
 
@@ -3129,7 +3205,12 @@ export default class OnCallReadinessService {
      * who have nothing wrong with them, which is how a readiness surface teaches admins
      * to stop reading it. The stranded channel matters only when it is the reason nobody
      * can be reached, and that case is handled above.
+     *
+     * A usable method whose last pages were not delivered is said, first (#12946): unlike a
+     * switched-off channel it is theirs to fix, and it is why they are not Ready.
      */
+    reasons.push(...undeliveredReasons);
+
     if (data.uncoveredCells.length === 0) {
       return reasons;
     }

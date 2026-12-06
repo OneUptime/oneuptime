@@ -176,9 +176,9 @@ spec:
       {{- end }}
       {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "User" "node" "Indent" 6) }}
       {{- $migrateEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "migrate" "Configured" $.Values.migrate.resources) | fromYaml }}
-      {{- $migrateExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.migrate.extraVolumes) }}
-      {{- $migrateExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.migrate.extraVolumeMounts) }}
-      {{- $migrateExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.migrate.extraEnv) }}
+      {{- $migrateExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.migrate.extraVolumes "Root" $) }}
+      {{- $migrateExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.migrate.extraVolumeMounts "Root" $) }}
+      {{- $migrateExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.migrate.extraEnv "Root" $) }}
       {{- $migrateSecurityContext := .Values.migrate.containerSecurityContext | default .Values.containerSecurityContext }}
       {{- if $migrateExtraVolumes }}
       volumes:
@@ -271,6 +271,7 @@ spec:
               value: "true"
             {{- end }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "Resources" $migrateEffResources) | nindent 12 }}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $migrateExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $migrateExtraEnv }}
             {{- $migrateExtraEnv | nindent 12 }}
             {{- end }}

@@ -81,6 +81,7 @@ export const VISITOR_ADDRESSES_COPY: {
   composeProxy: string;
   kubernetes: string;
   kubernetesIngress: string;
+  loadBalancer: string;
   nothingToChange: string;
   people: { one: string; other: string };
   more: { one: string; other: string };
@@ -99,6 +100,9 @@ export const VISITOR_ADDRESSES_COPY: {
   kubernetes: "Kubernetes: set {{setting}} in the Helm chart's values.",
   kubernetesIngress:
     "Kubernetes behind your own ingress controller: set {{setting}} on the controller's own Service instead.",
+  // Where the shared address is a load balancer's that ends the connection (#12980).
+  loadBalancer:
+    "Behind a load balancer that ends the connection itself (DigitalOcean, Hetzner, Linode, an AWS Classic Load Balancer): have it send the PROXY protocol, and set {{compose}} on Docker Compose or {{helm}} in the Helm chart's values.",
   nothingToChange:
     "Nothing needs to change if these people share one computer or one VPN.",
   people: { one: "{{count}} person", other: "{{count}} people" },
@@ -283,6 +287,15 @@ export const VisitorAddressesAdvice: FunctionComponent<{
               template={VISITOR_ADDRESSES_COPY.kubernetesIngress}
               slots={{
                 setting: <Setting text="externalTrafficPolicy: Local" />,
+              }}
+            />
+          </li>
+          <li>
+            <TranslatedSentence
+              template={VISITOR_ADDRESSES_COPY.loadBalancer}
+              slots={{
+                compose: <Setting text="INGRESS_PROXY_PROTOCOL=true" />,
+                helm: <Setting text="nginx.proxyProtocol.enabled: true" />,
               }}
             />
           </li>

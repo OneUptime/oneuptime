@@ -36,6 +36,7 @@ import ProcessHealthUtil, {
   ProcessSample,
   ProcessView,
 } from "../../../Types/InstallationHealth/ProcessHealth";
+import { getProcessSettings } from "../../Config/EffectiveSettings";
 
 /*
  * EVERY SERVER PROCESS WRITES WHO IT IS AND HOW IT IS, AND HOW EACH OF ITS
@@ -448,6 +449,8 @@ export default class ProcessRegistry {
         nodeEnv === "test",
       invalidEnvVars: invalidEnvVars,
       fingerprints: getSettingsFingerprints(env),
+      // What it runs with, for Settings > Configuration (#12880).
+      settings: getProcessSettings(env),
     };
   }
 

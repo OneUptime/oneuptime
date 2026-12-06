@@ -251,5 +251,7 @@ tests:
     asserts:
       - matchRegexRaw:
           pattern: 'ACTION REQUIRED -- extraEnv overrides no longer reach the cache: REDIS_HOST, REDIS_PASSWORD'
+      # SOME_OTHER is no old name of the cache's. It is named on its own line,
+      # as a name OneUptime does not read (#12879), never on this one.
       - notMatchRegexRaw:
-          pattern: 'SOME_OTHER'
+          pattern: 'reach the cache: [^\n]*SOME_OTHER'

@@ -329,6 +329,8 @@ describe("diagnose.sh --json (#12821)", () => {
         // The chart's findings: chart-configuration-<the chart's id>.
         "$id",
         "$id",
+        // OneUptime's own info, a note (#12885).
+        "$id",
       ]);
       /*
        * No add_finding without its id: each line that calls it gives three

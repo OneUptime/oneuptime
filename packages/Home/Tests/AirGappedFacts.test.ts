@@ -1817,7 +1817,7 @@ describe("the questions buyers ask", () => {
     );
     expectFileToSay(
       "docker-compose.base.yml",
-      "image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:15",
+      "image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:${POSTGRES_VERSION:-15}",
     );
     expectFileToSay("config.example.env", "\nIMAGE_REGISTRY=\n");
 

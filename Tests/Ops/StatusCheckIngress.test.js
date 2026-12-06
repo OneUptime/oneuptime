@@ -697,7 +697,8 @@ describeRuntime("npm start's status check, against the real ingress", () => {
         "-e",
         "SERVER_HOME_HOSTNAME=home",
         "-e",
-        `BILLING_ENABLED=${settings.get("BILLING_ENABLED")}`,
+        // Docker Compose's default: config.example.env leaves it out (#12851).
+        `BILLING_ENABLED=${settings.get("BILLING_ENABLED") || "false"}`,
         "-e",
         "NGINX_RESOLVER=127.0.0.11",
         "-e",

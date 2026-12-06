@@ -8,9 +8,9 @@
 {{- $probePort = $val.ports.http }}
 {{- end }}
 {{- $probeEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "probe" "Configured" $val.resources) | fromYaml }}
-{{- $probeExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $val.extraVolumes) }}
-{{- $probeExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $val.extraVolumeMounts) }}
-{{- $probeExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $val.extraEnv) }}
+{{- $probeExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $val.extraVolumes "Root" $) }}
+{{- $probeExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $val.extraVolumeMounts "Root" $) }}
+{{- $probeExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $val.extraEnv "Root" $) }}
 {{- $probeHpaActive := and (not $val.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $val.autoscaling)) "true") }}
 {{- $probeKedaActive := and (not $val.disableAutoscaler) $.Values.keda.enabled (and $val.keda $val.keda.enabled) }}
 {{- /* Under platform.preset, the preset's in place of the root supervisor's (_security-context.tpl). */}}
@@ -332,6 +332,10 @@ spec:
             {{- if and $val.proxy $val.proxy.noProxy }}
             - name: NO_PROXY
               value: {{ $val.proxy.noProxy | squote }}
+            {{- end }}
+            {{- /* The chart's outbound proxy, for a probe that sets no proxy of its own (#12973). */}}
+            {{- if not (and $val.proxy (or $val.proxy.httpProxyUrl $val.proxy.httpsProxyUrl $val.proxy.noProxy)) }}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $probeExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- end }}
             {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $val.nodeMaxHeapMb "Resources" $probeEffResources) | nindent 12 }}

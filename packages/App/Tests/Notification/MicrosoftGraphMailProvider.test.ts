@@ -324,9 +324,12 @@ describe("MicrosoftGraphMailProvider", () => {
     const server: EmailServer = makeEmailServer("blast@contoso.com");
 
     // Fire many sends through the SAME mailbox at once.
-    const sends: Array<Promise<void>> = Array.from({ length: 6 }, () => {
-      return provider.send(makeMail(), server);
-    });
+    const sends: Array<Promise<string | null>> = Array.from(
+      { length: 6 },
+      () => {
+        return provider.send(makeMail(), server);
+      },
+    );
 
     await Promise.all(sends);
 
@@ -394,9 +397,15 @@ describe("MicrosoftGraphMailProvider", () => {
     const requestedDelays: number[] = installInstantTimersRecordingDelays();
     /*
      * Nine seconds ahead, to the second the date can name: the wait is
-     * rounded up to whole seconds, so it is exactly 9000ms.
+     * rounded up to whole seconds, so it is exactly 9000ms. The clock stands
+     * still on a whole second for that. A date names whole seconds only, so
+     * had the clock passed into the next second between writing the header
+     * and the provider reading it, under 8 seconds would be left, and a wait
+     * of 8000ms would be the right one.
      */
-    const retryAt: string = new Date(Date.now() + 9000).toUTCString();
+    const now: number = Math.floor(Date.now() / 1000) * 1000;
+    jest.spyOn(Date, "now").mockReturnValue(now);
+    const retryAt: string = new Date(now + 9000).toUTCString();
 
     fetchMock
       .mockResolvedValueOnce(makeResponse(429, { retryAfter: retryAt }))
@@ -554,7 +563,7 @@ describe("MicrosoftGraphMailProvider", () => {
     const serverB: EmailServer = makeEmailServer("b@contoso.com");
 
     // 3 through each of two distinct mailboxes — neither gate blocks the other.
-    const sends: Array<Promise<void>> = [
+    const sends: Array<Promise<string | null>> = [
       ...Array.from({ length: 3 }, () => {
         return provider.send(makeMail(), serverA);
       }),

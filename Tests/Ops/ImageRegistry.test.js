@@ -148,22 +148,46 @@ describe("every image the compose files name", () => {
 describe("the images the scripts run themselves", () => {
   test("backup.sh and restore.sh run PostgreSQL's tools from the registry too", () => {
     for (const script of ["backup.sh", "restore.sh"]) {
-      const runs = read(script)
-        .split("\n")
-        .filter((line) => {
-          return /^\s*"?\$\{IMAGE_REGISTRY|^\s+postgres:15 /.test(line);
-        });
+      const code = read(script);
+      // Each line that runs psql, pg_dump or pg_restore, which names the image.
+      const runs = code.split("\n").filter((line) => {
+        return (
+          /\/usr\/bin\/(?:psql|pg_dump|pg_restore)\b/.test(line) &&
+          !/^\s*#/.test(line)
+        );
+      });
 
+      // The image of the PostgreSQL docker-compose.base.yml runs (#12893), under the registry.
+      expect(code).toContain(
+        'POSTGRES_IMAGE="${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:${POSTGRES_VERSION:-15}"',
+      );
       expect({ script, count: runs.length > 0 }).toEqual({
         script,
         count: true,
       });
 
       for (const line of runs) {
-        expect(line.trim()).toMatch(
-          /^"\$\{IMAGE_REGISTRY:\+\$\{IMAGE_REGISTRY\}\/\}postgres:15" \/usr\/bin\//,
-        );
+        expect({ script, line: line.trim() }).toEqual({
+          script,
+          line: expect.stringMatching(/^"\$POSTGRES_IMAGE" \/usr\/bin\//),
+        });
       }
+    }
+  });
+
+  test("the restore check starts its scratch PostgreSQL from the registry too", () => {
+    const uses = read("Scripts/Install/BackupVerify.sh")
+      .split("\n")
+      .filter((line) => {
+        return line.includes("$BACKUP_VERIFY_IMAGE") && !/^\s*#/.test(line);
+      });
+
+    expect(uses.length).toBeGreaterThan(1);
+
+    for (const line of uses) {
+      expect(line).toContain(
+        "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}$BACKUP_VERIFY_IMAGE",
+      );
     }
   });
 
@@ -192,10 +216,10 @@ describeWithCompose("docker compose config --images", () => {
         ]
           .flatMap(imagesWritten)
           .map(({ image }) => {
-            return withoutRegistryPrefix(image).replace(
-              "${APP_TAG}",
-              "release",
-            );
+            // PostgreSQL's default: config.example.env sets no POSTGRES_VERSION (#12893).
+            return withoutRegistryPrefix(image)
+              .replace("${APP_TAG}", "release")
+              .replace("${POSTGRES_VERSION:-15}", "15");
           }),
       ),
     ].sort();

@@ -164,6 +164,13 @@ DATABASE_RESTORE_PORT="${DATABASE_RESTORE_PORT:-${DATABASE_PUBLISHED_PORT:-5400}
 DATABASE_RESTORE_HOST="${DATABASE_RESTORE_HOST:-host.docker.internal}"
 DATABASE_RESTORE_NAME="${DATABASE_RESTORE_NAME:-oneuptimedb}"
 DATABASE_RESTORE_USERNAME="${DATABASE_RESTORE_USERNAME:-postgres}"
+
+# The image pg_restore, pg_dump and psql run from: the PostgreSQL
+# docker-compose.base.yml runs (POSTGRES_VERSION in config.env, 15 on an
+# install made before it), as pg_restore cannot read a dump a newer major
+# version made (#12893), and from IMAGE_REGISTRY when config.env names one,
+# as Compose's (#12978).
+POSTGRES_IMAGE="${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:${POSTGRES_VERSION:-15}"
 DATABASE_RESTORE_FILENAME="${DATABASE_RESTORE_FILENAME:-}"
 
 # Resolve DATABASE_RESTORE_PASSWORD: empty or an unexpanded literal
@@ -329,7 +336,7 @@ fi
 echo ""
 list_backups
 
-# psql on <database> as DATABASE_RESTORE_USERNAME, from the postgres:15 image
+# psql on <database> as DATABASE_RESTORE_USERNAME, from POSTGRES_IMAGE
 # (the server's own version): runs each statement given in turn, stops at the
 # first error, and prints the rows, a line each, their fields joined by |.
 #
@@ -353,7 +360,7 @@ restore_psql() {
     PGPASSWORD="$DATABASE_RESTORE_PASSWORD" docker run --net=host --rm \
         -e PGPASSWORD \
         --add-host=host.docker.internal:127.0.0.1 \
-        "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:15" /usr/bin/psql --no-psqlrc --quiet --tuples-only --no-align --set=ON_ERROR_STOP=1 \
+        "$POSTGRES_IMAGE" /usr/bin/psql --no-psqlrc --quiet --tuples-only --no-align --set=ON_ERROR_STOP=1 \
         --dbname="postgresql://$DATABASE_RESTORE_USERNAME@$DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT/$database" \
         "${commands[@]}"
 }
@@ -533,7 +540,7 @@ restore_step "Checking the backup"
 
 if ! docker run --rm \
     --volume="$RESTORE_FOLDER:/var/lib/postgresql/data" \
-    "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:15" /usr/bin/pg_restore --list "/var/lib/postgresql/data/$DUMP_NAME" > /dev/null; then
+    "$POSTGRES_IMAGE" /usr/bin/pg_restore --list "/var/lib/postgresql/data/$DUMP_NAME" > /dev/null; then
     restore_fail "pg_restore cannot read $DUMP_PATH: it is no dump backup.sh made (pg_dump --format=custom), or it is damaged."
 fi
 
@@ -569,7 +576,7 @@ if command -v node >/dev/null 2>&1; then
         set +o pipefail
         docker run --rm \
             --volume="$RESTORE_FOLDER:/var/lib/postgresql/data" \
-            "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:15" /usr/bin/pg_restore --data-only \
+            "$POSTGRES_IMAGE" /usr/bin/pg_restore --data-only \
             --table=InstanceEncryptionKeyCheck \
             --table=GlobalConfig \
             --table=ProjectSMTPConfig \
@@ -830,7 +837,7 @@ if [ "$SAFETY_BACKUP" = "true" ]; then
         -e PGPASSWORD \
         --add-host=host.docker.internal:127.0.0.1 \
         --volume="$BACKUPS_FOLDER:/var/lib/postgresql/data" \
-        "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:15" /usr/bin/pg_dump --format=custom --dbname="postgresql://$DATABASE_RESTORE_USERNAME@$DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT/$DATABASE_RESTORE_NAME" --file="/var/lib/postgresql/data/$SAFETY_NAME.partial" || SAFETY_STATUS=$?
+        "$POSTGRES_IMAGE" /usr/bin/pg_dump --format=custom --dbname="postgresql://$DATABASE_RESTORE_USERNAME@$DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT/$DATABASE_RESTORE_NAME" --file="/var/lib/postgresql/data/$SAFETY_NAME.partial" || SAFETY_STATUS=$?
 
     if [ "$SAFETY_STATUS" -ne 0 ] || [ ! -s "$BACKUPS_FOLDER/$SAFETY_NAME.partial" ] || ! mv -f "$BACKUPS_FOLDER/$SAFETY_NAME.partial" "$BACKUPS_FOLDER/$SAFETY_NAME"; then
         restore_fail "pg_dump did not save the current database (it exited with $SAFETY_STATUS)."
@@ -851,14 +858,14 @@ RESTORE_CREATED_DATABASE="$RESTORED_DATABASE"
 # database, where no table of a newer release is in the way; with no owner,
 # privileges or comments of the backup's own, so what is restored belongs to
 # the user OneUptime connects as; and stopping at the first error, so
-# nothing is left half restored. The postgres:15 image matches
-# docker-compose.base.yml's PostgreSQL 15 server.
+# nothing is left half restored. POSTGRES_IMAGE is the image of
+# docker-compose.base.yml's PostgreSQL server.
 RESTORE_STATUS=0
 PGPASSWORD="$DATABASE_RESTORE_PASSWORD" docker run --net=host --rm \
     -e PGPASSWORD \
     --add-host=host.docker.internal:127.0.0.1 \
     --volume="$RESTORE_FOLDER:/var/lib/postgresql/data" \
-    "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:15" /usr/bin/pg_restore --no-owner --no-acl --no-comments --no-publications --no-subscriptions --no-security-labels --exit-on-error ${RESTORE_OWNER:+"--role=$RESTORE_OWNER"} --dbname="postgresql://$DATABASE_RESTORE_USERNAME@$DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT/$RESTORED_DATABASE" "/var/lib/postgresql/data/$DUMP_NAME" || RESTORE_STATUS=$?
+    "$POSTGRES_IMAGE" /usr/bin/pg_restore --no-owner --no-acl --no-comments --no-publications --no-subscriptions --no-security-labels --exit-on-error ${RESTORE_OWNER:+"--role=$RESTORE_OWNER"} --dbname="postgresql://$DATABASE_RESTORE_USERNAME@$DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT/$RESTORED_DATABASE" "/var/lib/postgresql/data/$DUMP_NAME" || RESTORE_STATUS=$?
 
 if [ "$RESTORE_STATUS" -ne 0 ]; then
     restore_fail "pg_restore exited with $RESTORE_STATUS: its error is above." "$RESTORE_STATUS"

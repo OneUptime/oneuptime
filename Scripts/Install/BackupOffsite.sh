@@ -73,7 +73,7 @@ BACKUP_OFFSITE_IMAGE="rclone/rclone:1.68.2"
 
 # What encrypts config.env: openssl, in the image backup.sh dumps PostgreSQL
 # with, which a server that backs up already has.
-BACKUP_OFFSITE_OPENSSL_IMAGE="postgres:15"
+BACKUP_OFFSITE_OPENSSL_IMAGE="postgres:${POSTGRES_VERSION:-15}"
 
 # How config.env is encrypted: AES-256, with a key made from the passphrase
 # by PBKDF2 (SHA-256, 600,000 rounds) and a salt of its own.

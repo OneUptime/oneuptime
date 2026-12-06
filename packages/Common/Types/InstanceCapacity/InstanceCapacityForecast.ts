@@ -67,6 +67,9 @@ export function getClickhouseDiskScope(host: string, diskName: string): string {
 
 export const POSTGRES_CONNECTIONS_SCOPE: string = "postgres";
 
+// PostgreSQL's volume (#12766): one a server.
+export const POSTGRES_DISK_SCOPE: string = "postgres-volume";
+
 // One point of a limit's trend: the last sample of its stretch.
 export interface InstanceCapacityTrendPoint {
   // Milliseconds since 1970.

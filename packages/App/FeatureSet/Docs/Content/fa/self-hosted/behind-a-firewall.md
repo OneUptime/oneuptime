@@ -79,6 +79,10 @@
 
 هشدارها و تأییدها به هیچ دسترسی ورودی‌ای نیاز ندارند. Meta رسیدهای تحویل و خواندن را به `/api/notification/whatsapp/webhook` می‌فرستد؛ بدون آن‌ها، گزارش WhatsApp در OneUptime نمی‌تواند نشان دهد که پیامی پس از پذیرفته شدن از سوی Meta تحویل داده شد، خوانده شد یا ناموفق ماند. Meta هر درخواست را امضا می‌کند و هیچ نشانی ثابتی منتشر نمی‌کند.
 
+### Email
+
+Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+
 ### Slack و Microsoft Teams
 
 دکمه‌ها، منوها و فرمان‌های پیام‌های آن‌ها از نشانی‌هایی که هیچ‌کدام منتشر نمی‌کند سرور شما را فرا می‌خوانند. مسیرها و شیوهٔ منتشر کردنشان در [یکپارچه‌سازی Slack](/docs/self-hosted/slack-integration) و [یکپارچه‌سازی Microsoft Teams](/docs/self-hosted/microsoft-teams-integration) آمده است.

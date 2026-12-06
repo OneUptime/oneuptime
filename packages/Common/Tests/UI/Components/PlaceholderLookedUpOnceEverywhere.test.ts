@@ -1448,8 +1448,9 @@ describe("every page heading, side menu title, tooltip and metric card title wri
     expect(states(keyed)).toEqual(allLookedUpAndSaid(keyed));
 
     /*
-     * Settings' menu: its 15 entries (Push Notifications too, #9134, and
-     * Help and Support, #10887). StatusPage's Subscribe menu no longer uses
+     * Settings' menu: its 17 entries (Push Notifications too, #9134, Help
+     * and Support, #10887, Monitor This OneUptime, #12833, and
+     * Configuration, #12880). StatusPage's Subscribe menu no longer uses
      * SideMenuItem since #11859 replaced it with a responsive channel nav of
      * UILink items drawing <span>{item.title}</span> directly.
      */
@@ -1459,7 +1460,7 @@ describe("every page heading, side menu title, tooltip and metric card title wri
       ).filter((site: PlaceholderSite): boolean => {
         return site.handedTo === MENU_LINK_TITLE && site.isSaidTranslated;
       }).length,
-    ).toBe(15);
+    ).toBe(17);
     expect(handedIn(STATUS_PAGE, [MENU_LINK_TITLE])).toEqual([]);
   });
 

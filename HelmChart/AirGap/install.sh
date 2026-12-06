@@ -535,12 +535,56 @@ fetch_release_files() {
     rm -f "$repository/FETCH_HEAD"
 }
 
+# <images>, one a line, with each ${NAME:-default} in them as the installs of
+# the release run it: the default, which an install whose config.env sets no
+# NAME runs, and each value the release's config.example.env (<settings>)
+# gives NAME, set or in a comment. postgres:${POSTGRES_VERSION:-15} is
+# postgres:15 and postgres:17, which npm start sets for a new install and npm
+# run upgrade-postgres moves an older one to (#12893).
+with_image_defaults() {
+    local images="$1" settings="$2" line name default value values pattern replaced expanded
+    # An image with two such names takes a pass for each.
+    for _ in 1 2 3; do
+        expanded=""
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            name="$(printf '%s\n' "$line" | sed -n -E 's/^[^$]*\$\{([A-Za-z_][A-Za-z0-9_]*):-[^}]*\}.*$/\1/p')"
+            if [ -z "$name" ]; then
+                expanded="${expanded}${line}
+"
+                continue
+            fi
+            default="$(printf '%s\n' "$line" | sed -n -E 's/^[^$]*\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}]*)\}.*$/\1/p')"
+            values="$(
+                printf '%s\n' "$default"
+                printf '%s\n' "$settings" | sed -n -E "s/^#?[[:space:]]*${name}=([A-Za-z0-9._-]+)[[:space:]]*\$/\\1/p"
+            )"
+            if [ -z "$(printf '%s' "$values" | tr -d '[:space:]')" ]; then
+                # Nothing to put in its place: the check after this names it.
+                expanded="${expanded}${line}
+"
+                continue
+            fi
+            pattern="\${${name}:-${default}}"
+            while IFS= read -r value; do
+                [ -n "$value" ] || continue
+                replaced=${line/"$pattern"/$value}
+                expanded="${expanded}${replaced}
+"
+            done <<<"$values"
+        done <<<"$images"
+        images="$expanded"
+    done
+    printf '%s' "$images"
+}
+
 # Every image the release's Docker Compose install runs, once each: what its
 # compose files name, without the ${IMAGE_REGISTRY:+...} in front of each
-# (load and push put a registry back) and with APP_TAG at the release, and
-# the images the off-site backup copy runs (Scripts/Install/BackupOffsite.sh).
+# (load and push put a registry back), with APP_TAG at the release and each
+# other ${NAME:-default} as installs of the release run it, and the images
+# the off-site backup copy runs (Scripts/Install/BackupOffsite.sh).
 list_compose_images() {
-    local repository="$1" app_tag="$2" file text listed="" image
+    local repository="$1" app_tag="$2" file text listed="" image settings
     for file in docker-compose.base.yml docker-compose.yml docker-compose.scale.yml docker-compose.low-ram.yml; do
         text="$(git --git-dir="$repository" show "refs/tags/${VERSION}:${file}" 2>/dev/null)" || continue
         listed="${listed}$(printf '%s\n' "$text" | sed -n -E 's/^[[:space:]]+image:[[:space:]]*//p')
@@ -555,8 +599,9 @@ list_compose_images() {
         sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//' |
         sed -E 's/\$\{IMAGE_REGISTRY:\+\$\{IMAGE_REGISTRY\}\/\}//' |
         sed -E "s/\\\$\{APP_TAG(:-[^}]*)?\}/${app_tag}/g" |
-        sed -E '/^$/d' |
-        sort -u)"
+        sed -E '/^$/d')"
+    settings="$(git --git-dir="$repository" show "refs/tags/${VERSION}:config.example.env" 2>/dev/null)" || settings=""
+    listed="$(with_image_defaults "$listed" "$settings" | sort -u)"
 
     while IFS= read -r image; do
         [ -n "$image" ] || continue

@@ -187,13 +187,13 @@ Una solicitud cuenta como entregada cuando tu servicio responde con un estado 2x
 
 El resultado de cada intento queda en el registro de guardia de la persona, con el nombre del canal y el estado con el que respondió tu servicio, nunca la URL. Un aviso que no se entrega no detiene la política de guardia: si nadie lo reconoce, se escala como siempre. Mantén una regla de correo o SMS más adelante en tus reglas si tu servicio es la única forma de llegar a las personas.
 
-### When a Channel Stops Delivering
+### Cuando un canal deja de entregar
 
-On the **Canales personalizados** page, each channel's **Estado** says how its pages go. **Fallando** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+En la página **Canales personalizados**, el **Estado** de cada canal dice cómo van sus avisos. **Fallando** dice desde cuándo no llegan, y por qué: el estado que respondió tu servicio, como HTTP 503, o que no respondió a tiempo, que rechazó la conexión, que tiene un nombre de host que no se encuentra o un certificado TLS que OneUptime rechaza. **Funciona** dice cuándo llegó el último aviso, y **Sin probar**, que todavía no ha pasado por él ningún aviso ni ninguna prueba. Nunca muestra la URL.
 
-While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#recibir-un-aviso-cuando-el-correo-o-las-sondas-se-detienen), and once more when the channels deliver again.
+Mientras un canal activado falla, Estado de OneUptime, en el Admin Dashboard, lo enumera como algo que arreglar cuando avisa a todo el mundo. Los administradores maestros reciben un aviso por sus [Avisos de caídas](/docs/emails/email-providers#recibir-un-aviso-cuando-el-correo-o-las-sondas-se-detienen), y otro más cuando los canales vuelven a entregar.
 
-The next page or **Enviar prueba** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+El siguiente aviso o **Enviar prueba** que llegue lo resuelve. Guardar otra URL u otro secreto de firma vuelve a dejar el canal **Sin probar**.
 
 ## Solicitudes de prueba
 
