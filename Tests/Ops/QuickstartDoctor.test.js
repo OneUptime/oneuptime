@@ -1561,6 +1561,8 @@ describe("the App image carries it", () => {
         [path.join(root, entrypoint[1]), "--json"],
         {
           encoding: "utf8",
+          // Each of its checks gives up within 5 seconds.
+          timeout: 60000,
           env: {
             PATH: process.env.PATH || "",
             SERVER_APP_HOSTNAME: "127.0.0.1",
