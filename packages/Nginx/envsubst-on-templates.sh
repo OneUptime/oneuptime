@@ -86,19 +86,135 @@ if [ -z "${NGINX_LISTEN_ADDRESS}" ] && [ -f "${NGINX_IPV6_SUPPORT_FILE}" ]; then
   export NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE="    listen [::]:7850 ssl default_server;"
   export NGINX_IPV6_LISTEN_DIRECTIVE="    listen [::]:7849;"
   NGINX_IPV6_LISTEN_SSL_DIRECTIVE="    listen [::]:7850 ssl;"
+  # OTLP over gRPC without TLS (#12977), where NGINX_OTLP_GRPC keeps its server.
+  export NGINX_IPV6_LISTEN_OTLP_GRPC_DIRECTIVE="    listen [::]:4317 default_server;"
 else
   export NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE=""
   export NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE=""
   export NGINX_IPV6_LISTEN_DIRECTIVE=""
   NGINX_IPV6_LISTEN_SSL_DIRECTIVE=""
+  export NGINX_IPV6_LISTEN_OTLP_GRPC_DIRECTIVE=""
 fi
+
+# THE PROXY PROTOCOL (#12980)
+#
+# A load balancer that ends each connection itself (DigitalOcean's,
+# Hetzner's, Linode's, an AWS Classic Load Balancer, HAProxy) hands the
+# ingress every visitor from its own address. Most can send the PROXY
+# protocol, which names the visitor at the start of each connection. With
+# NGINX_PROXY_PROTOCOL "true", the ports people reach the ingress on - 7849,
+# 7850 and the OTLP over gRPC port, 4317 - take only connections that open
+# with it, and nginx drops any other: proxy_protocol joins
+# NGINX_LISTEN_OPTIONS, which the template writes on each port's
+# default_server listen (nginx takes it once per address and port), and the
+# IPv6 twins of those listens. For a connection from
+# NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES - IP addresses and CIDR ranges,
+# separated by commas or spaces: the load balancer's - the visitor it names
+# becomes the connection's address ($remote_addr, and so X-Forwarded-For and
+# the edge rate limit's key); a connection from anywhere else keeps its own.
+# The primary server takes this server's own requests on 7848 without it
+# (the bundled probes, npm start's check, npm run doctor); Kubernetes'
+# probes ask the sidecar on 7851, which is not nginx's. Anything but "true"
+# leaves the rendered configuration as it is without the setting.
+
+# Whether $1 is an IP address or a CIDR range, as set_real_ip_from takes
+# it: four numbers from 0 to 255 separated by dots, or eight groups of up to
+# four hex digits separated by colons (fewer around one "::"), either with a
+# prefix length of up to 32 or 128 after a slash. npm start reads the
+# setting the same way (Scripts/Install/ProxyProtocolCheck.js), and stops on
+# an entry that is neither.
+is_address_or_range() {
+  local entry="$1"
+  local address="${1%%/*}"
+  local prefix=""
+  local maximum=32
+  local separators octet
+
+  case "${entry}" in
+    */*/*) return 1 ;;
+    */*)
+      prefix="${entry#*/}"
+      case "${prefix}" in
+        "" | *[!0-9]*) return 1 ;;
+      esac
+      ;;
+  esac
+
+  case "${address}" in
+    *:*)
+      maximum=128
+      case "${address}" in
+        *[!0-9A-Fa-f:]* | *:::* | *::*::* | :[!:]* | *[!:]:) return 1 ;;
+        *[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]*) return 1 ;;
+      esac
+      # Eight groups have seven colons; "::" stands for one group or more,
+      # and at either end it brings a colon of its own.
+      separators=$(printf '%s' "${address}" | tr -cd ':')
+      case "${address}" in
+        ::* | *::) [ "${#separators}" -le 8 ] || return 1 ;;
+        *::*) [ "${#separators}" -le 7 ] || return 1 ;;
+        *) [ "${#separators}" -eq 7 ] || return 1 ;;
+      esac
+      ;;
+    *)
+      case "${address}" in
+        "" | *[!0-9.]* | .* | *. | *..*) return 1 ;;
+      esac
+      separators=$(printf '%s' "${address}" | tr -cd '.')
+      [ "${#separators}" -eq 3 ] || return 1
+      for octet in $(printf '%s' "${address}" | tr '.' ' '); do
+        if [ "${#octet}" -gt 3 ] || [ "${octet}" -gt 255 ]; then
+          return 1
+        fi
+      done
+      ;;
+  esac
+
+  if [ -n "${prefix}" ]; then
+    if [ "${#prefix}" -gt 3 ] || [ "${prefix}" -gt "${maximum}" ]; then
+      return 1
+    fi
+  fi
+
+  return 0
+}
+
+NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES=""
+
+if [ "${NGINX_PROXY_PROTOCOL}" = "true" ]; then
+  # No file name expansion of what the setting holds.
+  set -f
+  for trusted_address in $(printf '%s' "${NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES}" | tr ',' ' '); do
+    if is_address_or_range "${trusted_address}"; then
+      NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES="${NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES}set_real_ip_from ${trusted_address}; "
+    else
+      echo "$ME: WARNING: NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES names \"${trusted_address}\", which is no IP address or CIDR range, so it is left out." >&2
+    fi
+  done
+  set +f
+
+  if [ -z "${NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES}" ]; then
+    echo "$ME: WARNING: NGINX_PROXY_PROTOCOL is true, but NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES names no address to take visitors' addresses from, so every visitor keeps the load balancer's." >&2
+  fi
+
+  export NGINX_LISTEN_OPTIONS="${NGINX_LISTEN_OPTIONS:+${NGINX_LISTEN_OPTIONS} }proxy_protocol"
+
+  if [ -n "${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}" ]; then
+    export NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE="${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE%;} proxy_protocol;"
+    export NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE="${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE%;} proxy_protocol;"
+    export NGINX_IPV6_LISTEN_OTLP_GRPC_DIRECTIVE="${NGINX_IPV6_LISTEN_OTLP_GRPC_DIRECTIVE%;} proxy_protocol;"
+  fi
+fi
+
+# One line: set_real_ip_from for each trusted address.
+export NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES="${NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES% }"
 
 # Prepare conditional SSL directives for templates that need them.
 #
 # NGINX_LISTEN_OPTIONS are options of the listening socket, which nginx takes
 # once for each address and port: the template writes them on the
-# default_server listen of 7849 and of 7850, so the primary's own listen on
-# 7850 below carries none.
+# default_server listen of 7849, of 7850 and of the OTLP over gRPC port, 4317
+# (#12977), so the primary's own listen on 7850 below carries none.
 if [ -n "${PROVISION_SSL}" ]; then
   if [ -n "${SERVER_CERT_PATH}" ] && [ -n "${SERVER_CERT_KEY_PATH}" ]; then
     if ensure_placeholder_certificate "${SERVER_CERT_PATH}" "${SERVER_CERT_KEY_PATH}" "${PRIMARY_DOMAIN_LOWER}"; then
@@ -178,6 +294,21 @@ auto_envsubst() {
     # Opt-in edge rate limiting for public status-page/dashboard traffic.
     if [ "${NGINX_EDGE_RATE_LIMIT}" != "true" ]; then
       sed -i '/# BEGIN edge-rate-limit/,/# END edge-rate-limit/d' "$tmpfile"
+    fi
+
+    # OTLP over gRPC without TLS, on 4317 (#12977). Kept only for "true",
+    # which Docker Compose passes while ONEUPTIME_OTLP_GRPC_PORT publishes a
+    # port, and the Helm chart while nginx.ports.otlpGrpc names one.
+    if [ "${NGINX_OTLP_GRPC}" != "true" ]; then
+      sed -i '/# BEGIN otlp-grpc/,/# END otlp-grpc/d' "$tmpfile"
+    fi
+
+    # The PROXY protocol (#12980): the local port and the visitor's address
+    # are kept only for "true", the address only with one to trust.
+    if [ "${NGINX_PROXY_PROTOCOL}" != "true" ]; then
+      sed -i '/# BEGIN proxy-protocol-/,/# END proxy-protocol-/d' "$tmpfile"
+    elif [ -z "${NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES}" ]; then
+      sed -i '/# BEGIN proxy-protocol-realip/,/# END proxy-protocol-realip/d' "$tmpfile"
     fi
 
     echo "$ME: Running envsubst on $template to $output_path"
@@ -317,8 +448,12 @@ esac
 if [ "${NGINX_HTTP2}" = "off" ]; then
   if [ -n "${PROVISION_SSL_LISTEN_DIRECTIVE}" ]; then
     echo "$ME: HTTP/2 is off for ${HOST_WITHOUT_PORT} (NGINX_HTTP2=off): OTLP over gRPC to it stops, and OTLP over HTTP and browsers keep working over HTTP/1.1."
-  else
+  elif [ "${NGINX_OTLP_GRPC}" != "true" ]; then
     echo "$ME: NGINX_HTTP2 is off, which changes nothing here: the ingress serves no HTTPS for HOST, and so speaks only HTTP/1.1 to it."
+  fi
+  # The OTLP over gRPC port speaks HTTP/2 under the same switch (#12977).
+  if [ "${NGINX_OTLP_GRPC}" = "true" ]; then
+    echo "$ME: HTTP/2 is off on the OTLP over gRPC port too (NGINX_HTTP2=off): OTLP over gRPC without TLS stops there, and OTLP over HTTP keeps working."
   fi
 fi
 

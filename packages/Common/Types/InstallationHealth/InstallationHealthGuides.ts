@@ -62,10 +62,12 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   probeClock: string;
   probeInternetAccess: string;
   probeAgreement: string;
+  globalProbeDisconnected: string;
   sharedVisitorAddress: string;
   liveUpdates: string;
   tlsCertificate: string;
   tlsCertificateVerification: string;
+  ownCertificateAuthority: string;
   customDomainCertificates: string;
   environmentConfiguration: string;
   masterAdminTwoFactor: string;
@@ -123,11 +125,15 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   probeClock: sectionOf("probe-clock"),
   probeInternetAccess: sectionOf("probe-internet-access"),
   probeAgreement: sectionOf("probe-agreement"),
+  // A global probe that stopped reporting while another still reports (#12953).
+  globalProbeDisconnected: sectionOf("a-global-probe-stopped-reporting"),
   sharedVisitorAddress: sectionOf("shared-visitor-address"),
   // Both installs' proxies; each install has its own guide too (below).
   liveUpdates: sectionOf("live-updates"),
   tlsCertificate: sectionOf("tls-certificate"),
   tlsCertificateVerification: sectionOf("tls-certificate-verification"),
+  // A file of your own certificate authorities, and one that expires (#12974).
+  ownCertificateAuthority: sectionOf("your-own-certificate-authority"),
   // The projects' custom domains: the certificates OneUptime orders, and those uploaded (#12969, #12972).
   customDomainCertificates: sectionOf("custom-domain-certificates"),
   environmentConfiguration: sectionOf("environment-configuration"),

@@ -29,6 +29,10 @@ import GlobalRunnerHeartbeatsUtil, {
   GlobalRunnerHeartbeat,
   GlobalRunnerHeartbeats,
 } from "../Runner/GlobalRunnerHeartbeats";
+import GlobalProbesDisconnectedUtil, {
+  DisconnectedGlobalProbe,
+  GlobalProbesDisconnected,
+} from "../Probe/GlobalProbesDisconnected";
 import {
   ProbeFleetDiagnosticsSummary,
   ProbeFleetProbeDiagnostics,
@@ -189,6 +193,13 @@ import {
   ServedCertificateFact,
   ServedCertificateState,
 } from "./ServedCertificate";
+import TrustedCaCertificatesHealthUtil, {
+  INSTALLATION_HEALTH_TRUSTED_CA_EXPIRING_WORDS,
+  INSTALLATION_HEALTH_TRUSTED_CA_NO_CERTIFICATES_WORDS,
+  InstallationHealthTrustedCaCertificates,
+  TrustedCaCertificateNotice,
+  TrustedCaCertificateNoticeKind,
+} from "./TrustedCaCertificatesHealth";
 import WorkspaceAppHealthUtil, {
   WORKSPACE_APP_PROBLEM_WORDS,
   WORKSPACE_APPS_TITLE,
@@ -292,6 +303,25 @@ import NetworkCheckUtil, {
   NetworkCheckService,
 } from "./NetworkCheck";
 import InstallationHealthSetupReason from "./InstallationHealthSetupReason";
+import {
+  InstallationHealthAction,
+  parseInstallationHealthAction,
+} from "./InstallationHealthActions";
+import UpdateAvailableHealthUtil, {
+  INSTALLATION_HEALTH_BREAKING_CHANGES,
+  INSTALLATION_HEALTH_UPDATE_WORDS,
+  InstallationHealthUpdate,
+  UpdateAvailableReason,
+} from "./UpdateAvailableHealth";
+import DatastoreVersionHealthUtil, {
+  DATASTORE_VERSIONS_GUIDE,
+  DATASTORE_VERSION_TITLE,
+  DATASTORE_VERSION_WORDS,
+  DatastoreVersionReading,
+  DatastoreVersionVerdict,
+  InstallationHealthDatastoreVersions,
+} from "./DatastoreVersionHealth";
+import { Datastore } from "../Datastore/SupportedVersions";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -301,6 +331,8 @@ import InstallationHealthSetupReason from "./InstallationHealthSetupReason";
  * (/api/admin/health/doctor, App/API/AdminHealth.ts):
  *
  *   - PostgreSQL, ClickHouse and Valkey answer;
+ *   - each runs a version OneUptime runs on, short of its end of life
+ *     (#12893, DatastoreVersionHealth);
  *   - the database migrations have all run, and none failed;
  *   - ClickHouse's disks have room;
  *   - the background queues are moving: a server takes jobs from each, its
@@ -329,6 +361,9 @@ import InstallationHealthSetupReason from "./InstallationHealthSetupReason";
  *     its network devices polled later than their interval (#9488, #9499,
  *     Types/Probe/ProbeBehind), with how far behind (#11543) - and, for one
  *     behind on its devices, what to set to keep up (#11880);
+ *   - the global probes report: none stopped while another still reports,
+ *     leaving monitors checked by no other probe, or from fewer probes
+ *     than set (#12953, Types/Probe/GlobalProbesDisconnected);
  *   - the App replicas hand the probes their work: none answers most probe
  *     requests for it busy (#11323, Types/Probe/ProbeWorkRefusals). While
  *     one does, a probe that is behind is not told to be resized;
@@ -367,6 +402,9 @@ import InstallationHealthSetupReason from "./InstallationHealthSetupReason";
  *
  *   - fix:  something required fails. `npm run doctor` exits 1.
  *   - warn: worth a look; OneUptime works without it.
+ *   - info: worth knowing, nothing to do yet: a newer release with nothing
+ *     to read before taking it (#12885, UpdateAvailableHealth). Listed
+ *     last, never counted, and the overall status stays all right.
  *
  * Pure, with no Node or browser APIs.
  */
@@ -374,6 +412,8 @@ import InstallationHealthSetupReason from "./InstallationHealthSetupReason";
 export enum InstallationHealthLevel {
   Fix = "fix",
   Warn = "warn",
+  // Worth knowing, nothing to fix (#12885): a reader from before it skips it.
+  Info = "info",
 }
 
 export enum InstallationHealthFindingId {
@@ -381,6 +421,14 @@ export enum InstallationHealthFindingId {
   Clickhouse = "clickhouse",
   Valkey = "valkey",
   QueueValkey = "queue-valkey",
+  /*
+   * A datastore's version against those OneUptime runs on (#12893,
+   * DatastoreVersionHealth): its finding's id is this and the datastore's
+   * ("datastore-version-end-of-life-postgresql"), one finding a datastore.
+   */
+  DatastoreVersionUnsupported = "datastore-version-unsupported",
+  DatastoreVersionEndOfLife = "datastore-version-end-of-life",
+  DatastoreVersionUntested = "datastore-version-untested",
   ValkeyEvictionPolicy = "valkey-eviction-policy",
   ValkeyMemory = "valkey-memory",
   ValkeyEvictions = "valkey-evictions",
@@ -524,6 +572,12 @@ export enum InstallationHealthFindingId {
    */
   GlobalProbeDevicesBehind = "global-probe-devices-behind",
   /*
+   * A global probe that stopped reporting while another still reports
+   * (#12953, GlobalProbesDisconnected): "global-probe-disconnected-<id>",
+   * one finding a probe.
+   */
+  GlobalProbeDisconnected = "global-probe-disconnected",
+  /*
    * A global Runner that has not heartbeated for the alive window (#12963):
    * "global-runner-silent-<id>", one finding a Runner.
    */
@@ -588,6 +642,14 @@ export enum InstallationHealthFindingId {
   NetworkTlsFailed = "network-tls-failed",
   NetworkProxyFailed = "network-proxy-failed",
   InsecureTlsBypass = "insecure-tls-bypass",
+  /*
+   * The certificate authorities of your own OneUptime trusts (#12974,
+   * TrustedCaCertificatesHealth): the file NODE_EXTRA_CA_CERTS names cannot
+   * be read or holds no certificate, or one of them expires soon or has. A
+   * certificate's own carries `-<its fingerprint>`.
+   */
+  TrustedCaCertificatesUnreadable = "trusted-ca-certificates-unreadable",
+  TrustedCaCertificateExpiry = "trusted-ca-certificate-expiry",
   // PostgreSQL reached over TLS without checking its certificate (#12856).
   DatabaseTlsUnverified = "database-tls-unverified",
   ShippedEncryptionSecret = "shipped-encryption-secret",
@@ -955,6 +1017,7 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   delivery: string;
   migrations: string;
   probes: string;
+  globalProbes: string;
   globalRunners: string;
   configuration: string;
   projects: string;
@@ -985,6 +1048,8 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   delivery: "/admin/health/delivery",
   migrations: "/admin/health/migrations",
   probes: "/admin/health/probes",
+  // Where a global probe is moved off of, or deleted (#12953).
+  globalProbes: "/admin/settings/probes",
   globalRunners: "/admin/settings/global-runners",
   /*
    * Every setting and the value it runs with (#12880); a setting's own row
@@ -1031,6 +1096,7 @@ export const INSTALLATION_HEALTH_GUIDES: {
   probeBehind: string;
   globalRunners: string;
   upgrading: string;
+  datastoreVersions: string;
   tlsCertificates: string;
   clickhouseRetention: string;
   clickhouseRefusesTelemetry: string;
@@ -1061,6 +1127,8 @@ export const INSTALLATION_HEALTH_GUIDES: {
   globalRunners:
     "/docs/runbooks/agents#when-a-global-runner-stops-heartbeating",
   upgrading: "/docs/installation/upgrading",
+  // The versions OneUptime runs its datastores on, and moving them (#12893).
+  datastoreVersions: "/docs/installation/upgrading#datastore-versions",
   // HTTPS, by Let's Encrypt or at a proxy of one's own (#12970).
   tlsCertificates: "/docs/installation/self-hosting-guide#turn-on-https",
   // Telemetry ClickHouse keeps past its retention (#12779).
@@ -1290,6 +1358,31 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Check that the Valkey configured by VALKEY_QUEUE_HOST is running and reachable, and read its log for the reason.",
     ),
+  },
+  // A datastore's version (#12893): DatastoreVersionHealth has the words.
+  [InstallationHealthFindingId.DatastoreVersionUnsupported]: {
+    title: DATASTORE_VERSION_TITLE,
+    guide: INSTALLATION_HEALTH_GUIDES.datastoreVersions,
+    words: DATASTORE_VERSION_WORDS.unsupported.words,
+    fix: DATASTORE_VERSION_WORDS.unsupported.fix,
+  },
+  [InstallationHealthFindingId.DatastoreVersionEndOfLife]: {
+    title: DATASTORE_VERSION_TITLE,
+    guide: INSTALLATION_HEALTH_GUIDES.datastoreVersions,
+    words: DATASTORE_VERSION_WORDS.endOfLife.words,
+    fix: DATASTORE_VERSION_WORDS.endOfLife.fix,
+    fixOn: {
+      [ServerInstallKind.DockerCompose]:
+        DATASTORE_VERSION_WORDS.endOfLife.fixOnDockerCompose,
+      [ServerInstallKind.Kubernetes]:
+        DATASTORE_VERSION_WORDS.endOfLife.fixOnKubernetes,
+    },
+  },
+  [InstallationHealthFindingId.DatastoreVersionUntested]: {
+    title: DATASTORE_VERSION_TITLE,
+    guide: INSTALLATION_HEALTH_GUIDES.datastoreVersions,
+    words: DATASTORE_VERSION_WORDS.untested.words,
+    fix: DATASTORE_VERSION_WORDS.untested.fix,
   },
   [InstallationHealthFindingId.ValkeyEvictionPolicy]: {
     title: translationKey("Valkey eviction policy"),
@@ -1959,6 +2052,23 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       ),
     },
   },
+  /*
+   * A global probe that stopped reporting while another still reports
+   * (#12953): these words while it leaves monitors that no other probe
+   * checks and monitors checked from fewer probes than set; the others in
+   * INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS. One that no
+   * monitor uses has INSTALLATION_HEALTH_UNUSED_GLOBAL_PROBE_FIX.
+   */
+  [InstallationHealthFindingId.GlobalProbeDisconnected]: {
+    title: translationKey("Global probes"),
+    guide: ONEUPTIME_HEALTH_GUIDES.globalProbeDisconnected,
+    words: translationKey(
+      "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}, and {{fewer}}.",
+    ),
+    fix: translationKey(
+      "Start the probe again (its log says why it stopped), or move its monitors to another probe with Move Monitors under Settings > Global Probes, and delete it.",
+    ),
+  },
   [InstallationHealthFindingId.ProbeWorkRefused]: {
     title: translationKey("Probe scheduling"),
     guide: INSTALLATION_HEALTH_GUIDES.probeBehind,
@@ -2086,11 +2196,16 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Docker Compose behind a proxy of your own: make the proxy the only way in to OneUptime first (with the proxy on this server, publish OneUptime's ports on 127.0.0.1 only), then set TRUSTED_PROXY_HOPS=2 in config.env. Docker Compose without one: turn IPv6 on for OneUptime's network. Kubernetes: set nginx.service.externalTrafficPolicy: Local in your Helm values, or, behind your own ingress controller, externalTrafficPolicy: Local on the controller's own Service.",
     ),
     fixOn: {
+      /*
+       * A load balancer that ends the connection itself (DigitalOcean's,
+       * Hetzner's, an AWS Classic Load Balancer) is every visitor whatever
+       * the hops say; the PROXY protocol hands the ingress each one (#12980).
+       */
       [ServerInstallKind.DockerCompose]: translationKey(
-        "Behind a proxy of your own, make the proxy the only way in to OneUptime first: with the proxy on this server, publish OneUptime's ports on 127.0.0.1 only. Then set TRUSTED_PROXY_HOPS=2 in config.env, one more for each further proxy such as a CDN, and run npm start. Without a proxy of your own, turn IPv6 on for OneUptime's network instead.",
+        "Behind a proxy of your own, make the proxy the only way in to OneUptime first: with the proxy on this server, publish OneUptime's ports on 127.0.0.1 only. Then set TRUSTED_PROXY_HOPS=2 in config.env, one more for each further proxy such as a CDN, and run npm start. Without a proxy of your own, turn IPv6 on for OneUptime's network instead. Behind a load balancer that ends the connection itself, have it send the PROXY protocol, then set INGRESS_PROXY_PROTOCOL=true and INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES in config.env and run npm start.",
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
-        "Set nginx.service.externalTrafficPolicy: Local in your Helm values, then run helm upgrade. Behind your own ingress controller, set externalTrafficPolicy: Local on the controller's own Service instead.",
+        "Set nginx.service.externalTrafficPolicy: Local in your Helm values, then run helm upgrade. Behind your own ingress controller, set externalTrafficPolicy: Local on the controller's own Service instead. Behind a load balancer that ends the connection itself, have it send the PROXY protocol, then set nginx.proxyProtocol.enabled and nginx.proxyProtocol.trustedAddresses and run helm upgrade.",
       ),
     },
   },
@@ -2200,8 +2315,17 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "OneUptime reached {{host}}, but does not trust the certificate it was shown, issued by {{issuer}}: something on this network, such as a proxy, may be intercepting TLS.",
     ),
     fix: translationKey(
-      "If this network inspects TLS, have OneUptime trust its certificate authority with NODE_EXTRA_CA_CERTS; otherwise check that {{host}} is the right address.",
+      "If this network inspects TLS, have OneUptime trust its certificate authority: TRUSTED_CA_CERTIFICATES_FILE in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes. Otherwise check that {{host}} is the right address.",
     ),
+    // The one setting each install trusts a certificate authority with (#12974).
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "If this network inspects TLS, name its certificate authority's PEM file in TRUSTED_CA_CERTIFICATES_FILE in config.env and run npm start. Otherwise check that {{host}} is the right address.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "If this network inspects TLS, give its certificate authority in ssl.trustedCaBundle and run helm upgrade. Otherwise check that {{host}} is the right address.",
+      ),
+    },
   },
   [InstallationHealthFindingId.NetworkProxyFailed]: {
     title: translationKey("Network"),
@@ -2220,8 +2344,57 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS certificate verification for all outbound HTTPS connections.",
     ),
     fix: translationKey(
-      "Remove NODE_TLS_REJECT_UNAUTHORIZED=0 and configure your custom CA certificate via NODE_EXTRA_CA_CERTS instead.",
+      "Remove NODE_TLS_REJECT_UNAUTHORIZED=0, and have OneUptime trust your own certificate authority instead: TRUSTED_CA_CERTIFICATES_FILE in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes.",
     ),
+    /*
+     * The setting that works on each install (#12974): on Docker Compose,
+     * config.env passes neither NODE_TLS_REJECT_UNAUTHORIZED nor
+     * NODE_EXTRA_CA_CERTS to a container.
+     */
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Remove NODE_TLS_REJECT_UNAUTHORIZED=0 from the Docker Compose override file that sets it: config.env passes it to no container. To trust your own certificate authority, name its PEM file in TRUSTED_CA_CERTIFICATES_FILE in config.env, then run npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Set ssl.skipVerification to false and remove any NODE_TLS_REJECT_UNAUTHORIZED from extraEnv. To trust your own certificate authority, give it in ssl.trustedCaBundle, then run helm upgrade.",
+      ),
+    },
+  },
+  [InstallationHealthFindingId.TrustedCaCertificatesUnreadable]: {
+    title: translationKey("Your own certificate authority"),
+    guide: ONEUPTIME_HEALTH_GUIDES.ownCertificateAuthority,
+    words: translationKey(
+      "OneUptime could not read the file of certificate authorities it was given to trust ({{reason}}), so it refuses the servers your own certificate authority signed.",
+    ),
+    fix: translationKey(
+      "Point the setting at a readable PEM file of your certificate authorities, then restart OneUptime: TRUSTED_CA_CERTIFICATES_FILE in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Put your certificate authorities' certificates, as PEM, in the file TRUSTED_CA_CERTIFICATES_FILE names in config.env, and let everyone read it (chmod 644). Then restart OneUptime: npm stop, then npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Check that ssl.trustedCaBundle names a ConfigMap or Secret that holds your certificate authorities under its key, then run helm upgrade and restart OneUptime's pods.",
+      ),
+    },
+  },
+  [InstallationHealthFindingId.TrustedCaCertificateExpiry]: {
+    title: translationKey("Your own certificate authority"),
+    guide: ONEUPTIME_HEALTH_GUIDES.ownCertificateAuthority,
+    words: translationKey(
+      "{{subject}}, a certificate authority OneUptime trusts as your own, expired on {{expiresAt}}, so OneUptime refuses the servers it signed.",
+    ),
+    fix: translationKey(
+      "Put its renewed certificate in the bundle OneUptime trusts, then restart OneUptime: the file TRUSTED_CA_CERTIFICATES_FILE names in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Put its renewed certificate in the file TRUSTED_CA_CERTIFICATES_FILE names in config.env, then restart OneUptime: npm stop, then npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Put its renewed certificate in ssl.trustedCaBundle and run helm upgrade. With an existing ConfigMap or Secret, restart OneUptime's pods afterwards: they read it when they start.",
+      ),
+    },
   },
   [InstallationHealthFindingId.DatabaseTlsUnverified]: {
     title: translationKey("PostgreSQL TLS certificate"),
@@ -2714,6 +2887,52 @@ export const INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_OTHERS_WORDS: string 
   );
 
 /*
+ * A global probe's words that stopped reporting while another still
+ * reports (#12953), by what it leaves: monitors that no other probe checks
+ * only, monitors checked from fewer probes than set only, or no monitor.
+ * While it leaves both, the catalogue's.
+ */
+export const INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS: {
+  unchecked: string;
+  fewer: string;
+  unused: string;
+} = {
+  unchecked: translationKey(
+    "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}.",
+  ),
+  fewer: translationKey(
+    "Global probe {{probe}} has not reported since {{time}}. {{fewer}}.",
+  ),
+  unused: translationKey(
+    "Global probe {{probe}} has not reported since {{time}}, and no monitor uses it.",
+  ),
+};
+
+// The fix of a global probe that stopped while no monitor uses it (#12953).
+export const INSTALLATION_HEALTH_UNUSED_GLOBAL_PROBE_FIX: string =
+  translationKey(
+    "Start the probe again if you still need it (its log says why it stopped), or delete it under Settings > Global Probes: no monitor uses it.",
+  );
+
+// The monitors a global probe that stopped leaves checked by no other probe (#12953).
+export const INSTALLATION_HEALTH_MONITORS_CHECKED_BY_NO_OTHER_PROBE: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} monitor is checked by no other probe"),
+    other: translationKey("{{count}} monitors are checked by no other probe"),
+  };
+
+// And those another probe checks too (#12953).
+export const INSTALLATION_HEALTH_MONITORS_CHECKED_FROM_FEWER_PROBES: InstallationHealthPluralWords =
+  {
+    one: translationKey(
+      "{{count}} monitor is checked from fewer probes than set",
+    ),
+    other: translationKey(
+      "{{count}} monitors are checked from fewer probes than set",
+    ),
+  };
+
+/*
  * The fix of the global Runner the install runs itself (#12963,
  * BundledGlobalRunner): Docker Compose's service, or the Helm chart's
  * deployment, and how to run without it.
@@ -3174,6 +3393,12 @@ export interface InstallationHealthFinding {
    */
   plurals?: Record<string, InstallationHealthPlural> | undefined;
   times?: Record<string, string> | undefined;
+  /*
+   * Lines under the words, as written elsewhere and never translated: the
+   * breaking changes of the releases in between (#12885). Left out when
+   * there are none, and by a server from before them.
+   */
+  details?: Array<string> | undefined;
   // Where it is fixed: an Admin Dashboard page, a guide in the docs.
   adminPath: string | null;
   guidePath: string | null;
@@ -3183,6 +3408,12 @@ export interface InstallationHealthFinding {
    * from before them.
    */
   links?: Array<InstallationHealthLink> | undefined;
+  /*
+   * The fix OneUptime applies itself, when a master admin presses it
+   * (#12802, InstallationHealthActions): offered by the server that serves
+   * the Admin Dashboard, where it can run it. Left out when there is none.
+   */
+  action?: InstallationHealthAction | undefined;
   // `words` and `fix` filled, for a terminal.
   sentence: string;
   fixSentence: string | null;
@@ -3378,6 +3609,12 @@ export interface InstallationHealthSharedVisitorAddress {
 export interface InstallationHealthRuntimeConfig {
   isTlsVerifyDisabled?: boolean | undefined;
   /*
+   * The file of certificate authorities NODE_EXTRA_CA_CERTS names (#12974):
+   * each one's subject and expiry. Left out where none is named, and by a
+   * server from before it.
+   */
+  trustedCaCertificates?: InstallationHealthTrustedCaCertificates | undefined;
+  /*
    * PostgreSQL reached over TLS without checking its certificate
    * (DATABASE_SSL_REJECT_UNAUTHORIZED not true, #12856). Left out by a
    * server from before it.
@@ -3488,6 +3725,11 @@ export interface InstallationHealthFacts {
   queueValkeyHealth?: InstallationHealthValkeySnapshot | null | undefined;
   postgresHealth?: InstallationHealthPostgresSnapshot | null | undefined;
   clickhouseHealth?: InstallationHealthClickhouseSnapshot | null | undefined;
+  /*
+   * The version each datastore that answers says it runs (#12893,
+   * DatastoreVersionHealth). Left out by a reader that does not ask.
+   */
+  datastoreVersions?: InstallationHealthDatastoreVersions | null | undefined;
   // Null when PostgreSQL does not answer: nothing can be said.
   migrations: {
     pending: number;
@@ -3606,6 +3848,13 @@ export interface InstallationHealthFacts {
    */
   globalProbesBehind?: Array<InstallationHealthProbeBehind> | null | undefined;
   /*
+   * The global probes that stopped reporting, with what each leaves of its
+   * monitors, and those that report (#12953, GlobalProbesDisconnected).
+   * Null when they could not be read; left out by a reader that does not
+   * ask.
+   */
+  globalProbesDisconnected?: GlobalProbesDisconnected | null | undefined;
+  /*
    * The App replicas in an episode of refusing the probes their work
    * (#11323, ProbeSchedulingFleetMetrics.readWorkRefusals). Null when they
    * could not be read; left out by a reader that does not ask.
@@ -3701,6 +3950,14 @@ export interface InstallationHealthFacts {
     isUpdateAvailable: boolean;
     isUpdateCheckDisabled: boolean;
   };
+  /*
+   * What lies between this version and the latest (#12885), as the update
+   * status says it: the breaking changes, a security advisory, how long a
+   * newer release has been out. Null when there is nothing to say - the
+   * check is off, or it could not be read - and left out by a reader that
+   * does not ask: an update is then a warning, as before.
+   */
+  update?: InstallationHealthUpdate | null | undefined;
   // Null when it could not be read (PostgreSQL does not answer).
   serverSetup: ServerSetupChecklistAnswer | null;
   /*
@@ -3858,6 +4115,10 @@ export interface InstallationHealthAnswer {
 
 const GIGABYTE: number = 1000 * 1000 * 1000;
 
+// A finding's lines under its words, read back at most, and each one's length.
+const MAX_FINDING_DETAILS: number = 50;
+const MAX_FINDING_DETAIL_LENGTH: number = 600;
+
 const COUNT_PLACEHOLDER: RegExp = /\{\{count\}\}/g;
 
 // A count's English words: "11 hours", "1 probe".
@@ -3938,9 +4199,11 @@ export default class InstallationHealthUtil {
     values?: Record<string, string> | undefined;
     plurals?: Record<string, InstallationHealthPlural> | undefined;
     times?: Record<string, string> | undefined;
+    details?: Array<string> | undefined;
     adminPath?: string | null | undefined;
     guidePath?: string | null | undefined;
     links?: Array<InstallationHealthLink> | undefined;
+    action?: InstallationHealthAction | undefined;
   }): InstallationHealthFinding {
     const values: Record<string, string> = { ...(data.values || {}) };
 
@@ -3977,8 +4240,16 @@ export default class InstallationHealthUtil {
       finding.times = data.times;
     }
 
+    if (data.details && data.details.length > 0) {
+      finding.details = data.details;
+    }
+
     if (data.links && data.links.length > 0) {
       finding.links = data.links;
+    }
+
+    if (data.action) {
+      finding.action = data.action;
     }
 
     return finding;
@@ -4923,6 +5194,58 @@ export default class InstallationHealthUtil {
     });
   }
 
+  /*
+   * The datastores' versions against those OneUptime runs on (#12893,
+   * DatastoreVersionHealth), one finding a datastore: older than the
+   * oldest is something to fix; at its end of life, or within
+   * END_OF_LIFE_WARNING_MONTHS of it, worth a look; newer than the newest
+   * tested, worth knowing.
+   */
+  public static datastoreVersionFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    return DatastoreVersionHealthUtil.getReadings(facts.datastoreVersions).map(
+      (reading: DatastoreVersionReading): InstallationHealthFinding => {
+        let id: InstallationHealthFindingId =
+          InstallationHealthFindingId.DatastoreVersionUntested;
+        let level: InstallationHealthLevel = InstallationHealthLevel.Info;
+
+        if (reading.verdict === DatastoreVersionVerdict.Unsupported) {
+          id = InstallationHealthFindingId.DatastoreVersionUnsupported;
+          level = InstallationHealthLevel.Fix;
+        } else if (reading.verdict === DatastoreVersionVerdict.EndOfLife) {
+          id = InstallationHealthFindingId.DatastoreVersionEndOfLife;
+          level = InstallationHealthLevel.Warn;
+        }
+
+        const catalogue: { title: string; words: string } =
+          INSTALLATION_HEALTH_WORDS[id];
+
+        /*
+         * The end of life's own fix names PostgreSQL's ways to move; another
+         * datastore's is moved as the upgrade guide says.
+         */
+        const fix: string =
+          id === InstallationHealthFindingId.DatastoreVersionEndOfLife &&
+          reading.name !== Datastore.PostgreSQL
+            ? DATASTORE_VERSION_WORDS.unsupported.fix
+            : InstallationHealthUtil.getFix(id, facts.installKind);
+
+        return InstallationHealthUtil.finding({
+          id: `${id}-${reading.name.toLowerCase()}`,
+          level: level,
+          title: catalogue.title,
+          words: reading.isPastEndOfLife
+            ? DATASTORE_VERSION_WORDS.endOfLife.wordsAfter
+            : catalogue.words,
+          fix: fix,
+          values: DatastoreVersionHealthUtil.getValues(reading),
+          guidePath: DATASTORE_VERSIONS_GUIDE,
+        });
+      },
+    );
+  }
+
   public static clickhouseHealthFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
@@ -5495,6 +5818,17 @@ export default class InstallationHealthUtil {
       InstallationHealthUtil.getInvalidEnvVars(facts);
 
     if (config) {
+      /*
+       * The certificate authorities of your own OneUptime trusts: a file it
+       * cannot read, or one of them that expires soon or has (#12974).
+       */
+      findings.push(
+        ...InstallationHealthUtil.trustedCaCertificateFindings(
+          config.trustedCaCertificates,
+          facts.installKind,
+        ),
+      );
+
       findings.push(
         ...InstallationHealthUtil.bootWarningFindings(config, facts),
       );
@@ -6082,7 +6416,8 @@ export default class InstallationHealthUtil {
       const catalogue: { title: string; words: string; fix: string } =
         INSTALLATION_HEALTH_WORDS[id];
       let words: string = catalogue.words;
-      let fix: string = catalogue.fix;
+      // In the words of this install where it has its own (#12974).
+      let fix: string = InstallationHealthUtil.getFix(id, facts.installKind);
 
       if (id === InstallationHealthFindingId.NetworkUnreachable) {
         words =
@@ -6131,6 +6466,73 @@ export default class InstallationHealthUtil {
     }
 
     return findings;
+  }
+
+  /*
+   * The certificate authorities of your own OneUptime trusts (#12974): the
+   * file that cannot be read or holds none is to fix; each certificate that
+   * expires within TRUSTED_CA_CERTIFICATE_EXPIRY_WARN_DAYS is worth a look,
+   * one that has expired is to fix (TrustedCaCertificatesHealth).
+   */
+  public static trustedCaCertificateFindings(
+    trusted: InstallationHealthTrustedCaCertificates | null | undefined,
+    installKind: ServerInstallKind | null | undefined,
+  ): Array<InstallationHealthFinding> {
+    return TrustedCaCertificatesHealthUtil.getNotices(trusted).map(
+      (notice: TrustedCaCertificateNotice): InstallationHealthFinding => {
+        const id: InstallationHealthFindingId = notice.certificate
+          ? InstallationHealthFindingId.TrustedCaCertificateExpiry
+          : InstallationHealthFindingId.TrustedCaCertificatesUnreadable;
+        const catalogue: { title: string; words: string; fix: string } =
+          INSTALLATION_HEALTH_WORDS[id];
+
+        if (!notice.certificate) {
+          return InstallationHealthUtil.finding({
+            id: id,
+            level: InstallationHealthLevel.Fix,
+            title: catalogue.title,
+            words:
+              notice.kind === TrustedCaCertificateNoticeKind.NoCertificates
+                ? INSTALLATION_HEALTH_TRUSTED_CA_NO_CERTIFICATES_WORDS
+                : catalogue.words,
+            fix: InstallationHealthUtil.getFix(id, installKind),
+            values: { reason: (trusted && trusted.reason) || "-" },
+            // No page sets it: its guide says how (#12791).
+            adminPath: null,
+          });
+        }
+
+        const isExpired: boolean =
+          notice.kind === TrustedCaCertificateNoticeKind.Expired;
+
+        return InstallationHealthUtil.finding({
+          id: `${id}-${TrustedCaCertificatesHealthUtil.getIdSuffix(notice.certificate)}`,
+          level: isExpired
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: isExpired
+            ? catalogue.words
+            : INSTALLATION_HEALTH_TRUSTED_CA_EXPIRING_WORDS,
+          fix: InstallationHealthUtil.getFix(id, installKind),
+          values: { subject: notice.certificate.subject },
+          plurals: isExpired
+            ? undefined
+            : {
+                expiresIn: {
+                  count: Math.max(
+                    1,
+                    Math.floor(notice.certificate.daysUntilExpiry),
+                  ),
+                  ...INSTALLATION_HEALTH_BEHIND_BY.day,
+                },
+              },
+          times: { expiresAt: notice.certificate.expiresAt },
+          // No page sets it: its guide says how (#12791).
+          adminPath: null,
+        });
+      },
+    );
   }
 
   public static tlsCertificateFindings(
@@ -8519,7 +8921,9 @@ export default class InstallationHealthUtil {
    * Each global probe that is behind, the one behind longest first: worth
    * a look, since its monitors are checked, if less often than set (#9488),
    * and the same of its network devices (#9499), each with its own fix. A
-   * probe that does not report at all is the server setup checklist's.
+   * probe that does not report at all is globalProbeDisconnectedFindings'
+   * while another reports (#12953), and the server setup checklist's while
+   * none does.
    *
    * Each says how far behind it is once that is known ("behind by 11
    * hours", #11543), and since when, in the reader's zone and on their
@@ -8637,6 +9041,75 @@ export default class InstallationHealthUtil {
         });
       },
     );
+  }
+
+  /*
+   * Each global probe that stopped reporting while another still reports
+   * (#12953, GlobalProbesDisconnected), the one stopped longest first, with
+   * when it last reported and what it leaves of its monitors: something to
+   * fix while a monitor of its is checked by no other probe, worth a look
+   * otherwise. While none reports, the server setup checklist says so, as
+   * it always did.
+   */
+  public static globalProbeDisconnectedFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.GlobalProbeDisconnected
+      ];
+
+    return GlobalProbesDisconnectedUtil.getStopped(
+      facts.globalProbesDisconnected,
+    ).map((probe: DisconnectedGlobalProbe): InstallationHealthFinding => {
+      const unchecked: number = Math.max(0, probe.unchecked);
+      const fewer: number =
+        GlobalProbesDisconnectedUtil.getCheckedFromFewer(probe);
+      const plurals: Record<string, InstallationHealthPlural> = {
+        ...(unchecked > 0
+          ? {
+              unchecked: {
+                count: unchecked,
+                ...INSTALLATION_HEALTH_MONITORS_CHECKED_BY_NO_OTHER_PROBE,
+              },
+            }
+          : {}),
+        ...(fewer > 0
+          ? {
+              fewer: {
+                count: fewer,
+                ...INSTALLATION_HEALTH_MONITORS_CHECKED_FROM_FEWER_PROBES,
+              },
+            }
+          : {}),
+      };
+
+      return InstallationHealthUtil.finding({
+        id: `${InstallationHealthFindingId.GlobalProbeDisconnected}-${probe.id}`,
+        level:
+          unchecked > 0
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words:
+          unchecked > 0 && fewer > 0
+            ? catalogue.words
+            : unchecked > 0
+              ? INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS.unchecked
+              : fewer > 0
+                ? INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS.fewer
+                : INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS.unused,
+        fix:
+          unchecked > 0 || fewer > 0
+            ? catalogue.fix
+            : INSTALLATION_HEALTH_UNUSED_GLOBAL_PROBE_FIX,
+        values: { probe: GlobalProbesDisconnectedUtil.getName(probe) },
+        plurals: Object.keys(plurals).length > 0 ? plurals : undefined,
+        // getStopped keeps only a probe whose last report reads.
+        times: { time: probe.lastAlive },
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.globalProbes,
+      });
+    });
   }
 
   /*
@@ -8829,6 +9302,13 @@ export default class InstallationHealthUtil {
     );
   }
 
+  /*
+   * A newer release (#12885, UpdateAvailableHealth): info when there is
+   * nothing to read before taking it. A warning when the releases in
+   * between list breaking changes - each one under the words - when a
+   * security advisory affects this version, when a newer release has been
+   * out for more than 30 days, or when what lies in between is not known.
+   */
   public static versionFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
@@ -8844,16 +9324,57 @@ export default class InstallationHealthUtil {
       return [];
     }
 
+    const update: InstallationHealthUpdate | null | undefined = facts.update;
+    const reason: UpdateAvailableReason =
+      UpdateAvailableHealthUtil.getReason(update);
+    const catalogue: { title: string; words: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.UpdateAvailable];
+    const changes: InstallationHealthPlural | null =
+      update && update.breakingChangeCount > 0
+        ? {
+            count: update.breakingChangeCount,
+            ...INSTALLATION_HEALTH_BREAKING_CHANGES,
+          }
+        : null;
+
+    let words: string = catalogue.words;
+
+    if (reason === UpdateAvailableReason.Routine) {
+      words = INSTALLATION_HEALTH_UPDATE_WORDS.routine;
+    } else if (reason === UpdateAvailableReason.BreakingChanges) {
+      words = INSTALLATION_HEALTH_UPDATE_WORDS.breakingChanges;
+    } else if (reason === UpdateAvailableReason.SecurityAdvisory) {
+      words = changes
+        ? INSTALLATION_HEALTH_UPDATE_WORDS.securityAdvisoryAndBreakingChanges
+        : INSTALLATION_HEALTH_UPDATE_WORDS.securityAdvisory;
+    } else if (reason === UpdateAvailableReason.Behind) {
+      words = INSTALLATION_HEALTH_UPDATE_WORDS.behind;
+    }
+
     return [
-      InstallationHealthUtil.ofCatalogue({
+      InstallationHealthUtil.finding({
         id: InstallationHealthFindingId.UpdateAvailable,
-        level: InstallationHealthLevel.Warn,
+        level:
+          reason === UpdateAvailableReason.Routine
+            ? InstallationHealthLevel.Info
+            : InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: words,
+        fix: InstallationHealthUtil.getFix(
+          InstallationHealthFindingId.UpdateAvailable,
+          facts.installKind,
+        ),
         values: {
           current: facts.version.current,
           latest: facts.version.latest,
         },
+        plurals: changes ? { changes: changes } : undefined,
+        times:
+          reason === UpdateAvailableReason.Behind && update?.newerSince
+            ? { time: update.newerSince }
+            : undefined,
+        details: UpdateAvailableHealthUtil.getDetails(update),
         guidePath: INSTALLATION_HEALTH_GUIDES.upgrading,
-        installKind: facts.installKind,
       }),
     ];
   }
@@ -9019,6 +9540,7 @@ export default class InstallationHealthUtil {
       // PostgreSQL's disk, and a slot keeping WAL on it (#12766).
       ...InstallationHealthUtil.postgresDiskFindings(facts),
       ...InstallationHealthUtil.clickhouseHealthFindings(facts),
+      ...InstallationHealthUtil.datastoreVersionFindings(facts),
       ...InstallationHealthUtil.migrationFindings(facts),
       ...InstallationHealthUtil.upgradeFindings(facts),
       ...InstallationHealthUtil.clickhouseSchemaFindings(facts),
@@ -9052,6 +9574,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.clockFindings(facts),
       ...InstallationHealthUtil.probeWorkFindings(facts),
       ...InstallationHealthUtil.probeFindings(facts),
+      ...InstallationHealthUtil.globalProbeDisconnectedFindings(facts),
       ...InstallationHealthUtil.probeFleetFindings(facts),
       ...InstallationHealthUtil.globalRunnerFindings(facts),
       ...InstallationHealthUtil.globalProbeReleaseFindings(facts),
@@ -9061,7 +9584,7 @@ export default class InstallationHealthUtil {
     return InstallationHealthUtil.worstFirst(findings);
   }
 
-  // Fix before warn, keeping each level's order.
+  // Fix before warn, and info last, keeping each level's order.
   public static worstFirst(
     findings: Array<InstallationHealthFinding>,
   ): Array<InstallationHealthFinding> {
@@ -9070,9 +9593,20 @@ export default class InstallationHealthUtil {
         return finding.level === InstallationHealthLevel.Fix;
       }),
       ...findings.filter((finding: InstallationHealthFinding): boolean => {
-        return finding.level !== InstallationHealthLevel.Fix;
+        return (
+          finding.level !== InstallationHealthLevel.Fix &&
+          finding.level !== InstallationHealthLevel.Info
+        );
+      }),
+      ...findings.filter((finding: InstallationHealthFinding): boolean => {
+        return finding.level === InstallationHealthLevel.Info;
       }),
     ];
+  }
+
+  // Whether a finding asks for something to be done: a fix or a warning, not info.
+  public static needsAttention(finding: InstallationHealthFinding): boolean {
+    return finding.level !== InstallationHealthLevel.Info;
   }
 
   /*
@@ -9464,9 +9998,11 @@ export default class InstallationHealthUtil {
           values: values,
           plurals: InstallationHealthUtil.readPlurals(row["plurals"]),
           times: InstallationHealthUtil.readTimes(row["times"]),
+          details: InstallationHealthUtil.readDetails(row["details"]),
           adminPath: InstallationHealthUtil.readPath(row["adminPath"]),
           guidePath: InstallationHealthUtil.readPath(row["guidePath"]),
           links: InstallationHealthUtil.readLinks(row["links"]),
+          action: parseInstallationHealthAction(row["action"]),
         }),
       );
     }
@@ -9609,6 +10145,25 @@ export default class InstallationHealthUtil {
     }
 
     return Object.keys(times).length > 0 ? times : undefined;
+  }
+
+  // A finding's lines under its words, read strictly: text, and not many.
+  private static readDetails(value: unknown): Array<string> | undefined {
+    if (!Array.isArray(value)) {
+      return undefined;
+    }
+
+    const details: Array<string> = [];
+
+    for (const entry of value.slice(0, MAX_FINDING_DETAILS)) {
+      const line: string | null = readText(entry, MAX_FINDING_DETAIL_LENGTH);
+
+      if (line) {
+        details.push(line);
+      }
+    }
+
+    return details.length > 0 ? details : undefined;
   }
 
   // A finding's own links, each to a path on this server.

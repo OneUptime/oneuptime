@@ -79,6 +79,10 @@ När en jourhavande trycker 1 för att bekräfta ett samtal postar Twilio knappt
 
 Larm och bekräftelser behöver ingenting inkommande. Meta postar leverans- och läskvitton till `/api/notification/whatsapp/webhook`; utan dem kan OneUptimes WhatsApp-logg inte visa om ett meddelande levererades, lästes eller misslyckades efter att Meta tagit emot det. Meta signerar varje begäran och publicerar inga fasta adresser.
 
+### Email
+
+Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+
 ### Slack och Microsoft Teams
 
 Knappar, menyer och kommandon i deras meddelanden anropar din server, från adresser som ingen av dem publicerar. Sökvägarna, och hur du publicerar dem, finns i [Slack-integration](/docs/self-hosted/slack-integration) och [Microsoft Teams-integration](/docs/self-hosted/microsoft-teams-integration).

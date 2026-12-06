@@ -61,6 +61,9 @@ import ProbeReadiness from "./Utils/ProbeReadiness";
 import ProxyConfig from "./Utils/ProxyConfig";
 import PrivateNetworkMonitorPolicy from "./Utils/PrivateNetworkMonitorPolicy";
 import ProcessTreeMemory from "./Utils/Monitors/SyntheticRuntime/ProcessTreeMemory";
+import SyntheticBrowserTrust, {
+  SyntheticBrowserTrustResult,
+} from "./Utils/Monitors/SyntheticRuntime/SyntheticBrowserTrust";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import logger from "Common/Server/Utils/Logger";
 import { describeThreadpoolSizing } from "Common/Server/Utils/LibuvThreadpool";
@@ -160,6 +163,23 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
 
     for (const warning of PROBE_PACKET_CAPTURE_SETTINGS.warnings) {
       logger.warn(warning);
+    }
+
+    /*
+     * The certificate authorities of your own in NODE_EXTRA_CA_CERTS, for
+     * the synthetic monitors' browsers too, before any check runs (#12974).
+     */
+    const browserTrust: SyntheticBrowserTrustResult =
+      SyntheticBrowserTrust.install();
+    const browserTrustLine: string | null =
+      SyntheticBrowserTrust.describe(browserTrust);
+
+    if (browserTrustLine) {
+      logger.info(browserTrustLine);
+    }
+
+    for (const problem of browserTrust.problems) {
+      logger.warn(problem);
     }
 
     /*

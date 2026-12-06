@@ -79,6 +79,10 @@ Når en vagthavende trykker 1 for at kvittere under et opkald, sender Twilio tas
 
 At sende alarmer og kvittere for tilkald kræver intet indgående. Meta sender leverings- og læsekvitteringer til `/api/notification/whatsapp/webhook`; uden dem kan OneUptimes WhatsApp-log ikke vise, om en besked blev leveret, læst eller mislykkedes, efter at Meta havde taget imod den. Meta signerer hver forespørgsel og offentliggør ingen faste adresser.
 
+### Email
+
+Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+
 ### Slack og Microsoft Teams
 
 Knapper, menuer og kommandoer i deres beskeder kalder din server fra adresser, som ingen af dem offentliggør. Stierne, og hvordan du udgiver dem, står i [Slack-integration](/docs/self-hosted/slack-integration) og [Microsoft Teams-integration](/docs/self-hosted/microsoft-teams-integration).

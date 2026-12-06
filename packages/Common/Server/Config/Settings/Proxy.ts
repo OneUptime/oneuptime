@@ -1,6 +1,7 @@
 import {
   SettingDefinition,
   SettingGroupDefinition,
+  SettingReader,
   SettingTemplatePart,
   SettingType,
 } from "../../../Types/Configuration/Setting";
@@ -20,6 +21,28 @@ const ProxySettings: SettingGroupDefinition = {
       min: 0,
       template: {
         value: "1",
+      },
+    },
+    {
+      name: "INGRESS_PROXY_PROTOCOL",
+      type: SettingType.Boolean,
+      description:
+        "Whether the ingress takes the PROXY protocol from a load balancer that ends each connection itself, for each visitor's address.",
+      // Docker Compose hands the ingress exactly what it holds, as NGINX_PROXY_PROTOCOL.
+      isExact: true,
+      readBy: [SettingReader.Compose, SettingReader.Scripts],
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES",
+      type: SettingType.String,
+      description:
+        "The addresses and CIDR ranges the load balancer connects from, comma-separated: the visitor's address is taken from their connections alone.",
+      readBy: [SettingReader.Compose, SettingReader.Scripts],
+      template: {
+        value: "",
       },
     },
     {

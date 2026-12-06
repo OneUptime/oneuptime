@@ -10,7 +10,7 @@ OneUptime controleert zichzelf elke 5 minuten: zijn databases, zijn achtergrondt
 - [ClickHouse-status](#clickhouse-status): Geweigerde inserts, mutaties, parts, de schijf en het schema.
 - [Telemetrie en klokken](#telemetrie-en-klokken): Geweigerde telemetrie, en klokken die van elkaar afwijken.
 - [Sondes](#sondes): Batching, pings, de synthetische browser en replica's.
-- [Adres en certificaten](#adres-en-certificaten): Bezoekersadressen, live-updates, TLS en de certificaten van aangepaste domeinen.
+- [Address and certificates](#address-and-certificates): Visitor addresses, live updates, TLS, your own certificate authority and custom domains' certificates.
 - [Instellingen, licentie en berichten](#instellingen-licentie-en-berichten): Omgevingsvariabelen, opstartmigraties, tweefactorauthenticatie voor hoofdbeheerders, de Enterprise-licentie, berichtenkanalen en aangepaste kanalen, en Slack en Microsoft Teams.
 - [Controles die niet konden worden uitgevoerd](#controles-die-niet-konden-worden-uitgevoerd): Wanneer OneUptime niet kon lezen wat het controleert.
 - [Bevindingen met een eigen handleiding](#bevindingen-met-een-eigen-handleiding): Migraties en upgrades, achtergrondtaken en geplande taken, processen en versies, de geweigerde inserts en de bewaartermijn van ClickHouse, de geheimen, de heartbeat, het netwerk, de callbacks van Twilio en updates.
@@ -878,6 +878,31 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 :::
 
+### A global probe stopped reporting
+
+A global probe has not reported since the time the finding names, while another global probe still reports. Its monitors are checked by their other probes only, and a monitor no other probe checks is not checked at all: the finding says how many of each. The usual causes: its container or pod stopped or keeps restarting, it cannot reach OneUptime's address, or the server no longer knows its key. If you no longer run it, move its monitors to another global probe with **Move Monitors** under **Settings > Global Probes**, then delete it there.
+
+:::tabs
+@tab Docker Compose
+See whether it runs, and read why it stopped:
+
+```bash
+npm run ps
+npm run logs --services=probe-1
+```
+
+Then run `npm start` to start it again. For the second probe, use `probe-2`.
+@tab Kubernetes
+See whether it runs, and read why it stopped:
+
+```bash
+kubectl get pods | grep probe
+kubectl logs deploy/my-oneuptime-probe-one --tail=200
+```
+
+Then start it again with `kubectl rollout restart deploy/my-oneuptime-probe-one`. Each probe of the Helm values' `probes` runs as `my-oneuptime-probe-<key>`.
+:::
+
 ## Adres en certificaten
 
 ### Gedeeld bezoekersadres
@@ -898,7 +923,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 TRUSTED_PROXY_HOPS=2
 ```
 
-`TRUSTED_PROXY_HOPS=2` telt uw proxy en de ingress van OneUptime: tel er één bij voor elke verdere proxy die iets toevoegt aan `X-Forwarded-For`, zoals een CDN. Voer daarna `npm start` uit. Staat de proxy op een andere machine, laat dan met uw firewall alleen de proxy de poorten 80 en 443 bereiken. [Uw eigen reverse proxy gebruiken](/docs/installation/docker-compose#uw-eigen-reverse-proxy-gebruiken) beschrijft elke stap.
+`TRUSTED_PROXY_HOPS=2` counts your proxy and OneUptime's ingress: add one for each further proxy that appends to `X-Forwarded-For`, such as a CDN. Then run `npm start`. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your firewall. [Use your own reverse proxy](/docs/installation/docker-compose#use-your-own-reverse-proxy) has each step. A load balancer that ends each connection itself, such as DigitalOcean's or Hetzner's, adds no `X-Forwarded-For`: have it send the PROXY protocol, and set `INGRESS_PROXY_PROTOCOL=true` with its addresses in `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES`, as [Behind a load balancer that sends the PROXY protocol](/docs/installation/docker-compose#behind-a-load-balancer-that-sends-the-proxy-protocol) shows.
 @tab Kubernetes
 Is de gateway-Service van de chart een `LoadBalancer` of `NodePort`, behoud dan het adres van elke bezoeker op weg naar de gateway. Stel dit in uw Helm-waarden in en voer daarna `helm upgrade` uit:
 
@@ -910,7 +935,7 @@ nginx:
 
 Achter uw eigen ingress controller (`ingress.enabled`) stelt u `externalTrafficPolicy: Local` in plaats daarvan in op de eigen Service van de controller. De chart maakt de Service van de gateway intern, zodat de controller de enige toegangsweg is, en stelt `trustedProxyHops` in voor de class van de controller.
 
-Een load balancer die de verbinding zelf beëindigt, zoals een AWS Classic Load Balancer, toont zijn eigen adres, welk beleid er ook geldt: zet een ingress controller die het PROXY-protocol leest vóór OneUptime, en laat mensen binnenkomen via de Ingress van de chart. Verhoog `trustedProxyHops` niet om een gedeeld adres te compenseren: voorbij de proxy's waar een bezoeker echt doorheen gaat, leest OneUptime een vermelding die de bezoeker zelf schrijft.
+A load balancer that ends the connection itself, such as an AWS Classic Load Balancer, shows its own address whatever the policy: have it send the PROXY protocol, and set `nginx.proxyProtocol.enabled: true` with its addresses in `nginx.proxyProtocol.trustedAddresses`, as [Behind a load balancer that sends the PROXY protocol](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) in the chart's guide shows; or put an ingress controller that reads the PROXY protocol in front, and bring people in through the chart's Ingress. Do not raise `trustedProxyHops` to make up for a shared address: past the proxies a visitor really passes through, it reads an entry the visitor writes.
 :::
 
 ### Live-updates
@@ -947,14 +972,38 @@ Laat het DNS-record van het domein naar de load balancer van het cluster wijzen,
 
 ### TLS-certificaatverificatie
 
-`NODE_TLS_REJECT_UNAUTHORIZED=0` zet de certificaatcontroles uit voor elke HTTPS-verbinding die OneUptime maakt, dus iedereen op het netwerk kan lezen en wijzigen wat het verstuurt. Vertrouw in plaats daarvan de certificaatautoriteit die uw netwerk gebruikt.
+`NODE_TLS_REJECT_UNAUTHORIZED=0` turns off certificate checks for every HTTPS connection OneUptime makes, so anyone on the network can read and change what it sends. Trust the certificate authority your network uses instead, with one setting: [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
 
 :::tabs
 @tab Docker Compose
-Verwijder `NODE_TLS_REJECT_UNAUTHORIZED` uit `config.env`. Zet het certificaat van uw certificaatautoriteit in een bestand, en geef dat op met `NODE_EXTRA_CA_CERTS`. Voer daarna `npm start` uit.
+Remove `NODE_TLS_REJECT_UNAUTHORIZED` from the `docker-compose.override.yml` that sets it: `config.env` passes it, and `NODE_EXTRA_CA_CERTS`, to no container. Put your certificate authority's certificate in a PEM file on the server, and name it with `TRUSTED_CA_CERTIFICATES_FILE` in `config.env`. Then run `npm start`.
 @tab Kubernetes
-Verwijder `NODE_TLS_REJECT_UNAUTHORIZED` uit uw Helm-waarden en uit elke `extraEnv`. Koppel het certificaat van uw certificaatautoriteit in de pods en geef het op met `NODE_EXTRA_CA_CERTS`. Voer daarna `helm upgrade` uit.
+Set `ssl.skipVerification` to `false`, and remove `NODE_TLS_REJECT_UNAUTHORIZED` from any `extraEnv`. Give your certificate authority's certificate in `ssl.trustedCaBundle`, which mounts it in every pod that runs OneUptime's code. Then run `helm upgrade`.
 :::
+
+### Your own certificate authority
+
+OneUptime trusts the certificate authorities of your own it is given, besides the public ones: for an SMTP relay, an SSO provider, a webhook, a monitored site or a proxy that inspects TLS. The finding says that the file of them could not be read or holds no certificate, so OneUptime refuses the servers they signed, or that one of them expires soon or has expired.
+
+:::tabs
+@tab Docker Compose
+```bash
+grep TRUSTED_CA_CERTIFICATES_FILE config.env
+openssl crl2pkcs7 -nocrl -certfile <that file> | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
+```
+
+The second command lists the certificates in the file `TRUSTED_CA_CERTIFICATES_FILE` names: each one's expiry, then its subject. Put your certificate authorities' certificates in that file as PEM, renewed ones included, and let everyone read it (`chmod 644`). Then restart OneUptime: `npm stop`, then `npm start`. `npm run doctor` checks the file too.
+@tab Kubernetes
+```bash
+helm get values my-oneuptime --all | grep -A 4 trustedCaBundle
+kubectl get configmap <its existingConfigMap> -o jsonpath='{.data.ca\.crt}' > ca.pem
+openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
+```
+
+The last command lists the certificates in the bundle: each one's expiry, then its subject; with `ssl.trustedCaBundle.pem`, put them in `ca.pem` yourself; with a key other than `ca.crt`, name it in place of `ca\.crt`. Put your certificate authorities' certificates in the bundle as PEM, renewed ones included. Then run `helm upgrade`, and restart OneUptime's pods when the bundle is a ConfigMap or Secret of yours: they read it as they start.
+:::
+
+[Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
 
 ### Certificaten van aangepaste domeinen
 
@@ -1246,3 +1295,4 @@ Deze bevindingen linken naar de handleiding die ze behandelt, voor Docker Compos
 | Helm-chart, op Kubernetes | [Waarvoor de chart waarschuwt](/docs/installation/kubernetes#waarvoor-de-chart-waarschuwt) |
 | Schrijfacties van telemetrie | [Instellingen waarvan de standaardwaarde is gewijzigd](/docs/installation/upgrading#instellingen-waarvan-de-standaardwaarde-is-gewijzigd) |
 | Versie, een upgrade die bezig is, en een database die een nieuwere versie migreerde | [Upgraden](/docs/installation/upgrading) |
+| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#datastore-versions) |

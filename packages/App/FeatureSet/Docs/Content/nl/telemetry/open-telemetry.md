@@ -373,7 +373,7 @@ Voor continue profilering sturen de meeste profilers naar het Pyroscope-compatib
 
 OneUptime biedt OTLP/gRPC aan op dezelfde host als de webapp, op poort 443 via TLS. Stel `OTEL_EXPORTER_OTLP_PROTOCOL` in op `grpc` en `OTEL_EXPORTER_OTLP_ENDPOINT` op `https://oneuptime.com:443`, en stuur dezelfde header `x-oneuptime-token`. Gebruik in een collector de exporter `otlp` met `endpoint: oneuptime.com:443` en dezelfde `headers`.
 
-Bij een zelf gehoste installatie bereikt gRPC OneUptime alleen via HTTPS: een onversleutelde HTTP-verbinding (h2c) wordt geweigerd. Wordt je instantie via gewoon HTTP aangeboden, gebruik dan OTLP/HTTP.
+A self-hosted installation takes OTLP/gRPC over TLS on port 443 when it serves HTTPS itself, and without TLS on port 4317, the OpenTelemetry default: set `OTEL_EXPORTER_OTLP_ENDPOINT` to `http://your-oneuptime-host:4317`, whose `http://` turns TLS off, or in a collector's `otlp` exporter set `tls.insecure: true`. On port 443 a plain-HTTP (h2c) connection is refused. On Docker Compose, `ONEUPTIME_OTLP_GRPC_PORT` publishes port 4317 (see [Send OTLP over gRPC](/docs/installation/docker-compose#send-otlp-over-grpc)), and on Kubernetes, the Helm chart's `nginx.ports.otlpGrpc`.
 
 Twee instellingen van een sleutel gelden alleen voor OTLP/HTTP: de **Limiet voor verzoeken per minuut** en de **Vastgezette servicenaam**. Via gRPC verstuurde gegevens houden de `service.name` waarmee ze zijn verstuurd, en tellen niet mee voor de limiet.
 

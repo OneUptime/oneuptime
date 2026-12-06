@@ -204,6 +204,8 @@ Omdat de bewaartermijn de opslag van ClickHouse vermenigvuldigt, bepaalt u die v
 
 Het telemetrievolume varieert enorm met de uitgebreidheid van applicatielogs, het aantal namespaces, het scrape-interval en of er ergens DEBUG-logging aanstaat. Zie de niveaus hierboven als vertrekpunten: **verzamel minstens vier weken gegevens uit uw omgeving**, meet de werkelijke GB per dag voor elk signaal, en dimensioneer daarna bewaartermijn en opslag op basis van echte gegevens.
 
+Once OneUptime runs, **Admin Dashboard → OneUptime Health → Capacity** measures this for you, under **Plan**. It adds up the telemetry each of the last 30 days took, works out what ClickHouse's disk settles at, and holds both, with the capacity checks, to the starting tiers above. It names the `scale` profile that fits, says what it measured and over which days, and prints the change: on Kubernetes, a `helm upgrade` that sets `scale` and, when ClickHouse's volume has no room for half again as much as its data settles at, the volume's size; on Docker Compose, the `config.env` lines to add before `npm start`.
+
 ## Volgende stappen
 
 :::cards

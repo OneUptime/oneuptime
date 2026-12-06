@@ -10,7 +10,7 @@ OneUptime checks itself every 5 minutes: its databases, its background jobs, its
 - [ClickHouse health](#clickhouse-health): Refused inserts, mutations, parts, its disk and its schema.
 - [Telemetry and clocks](#telemetry-and-clocks): Refused telemetry, and clocks that disagree.
 - [Probes](#probes): Batching, pings, the synthetic browser and replicas.
-- [Address and certificates](#address-and-certificates): Visitor addresses, live updates, TLS and custom domains' certificates.
+- [Address and certificates](#address-and-certificates): Visitor addresses, live updates, TLS, your own certificate authority and custom domains' certificates.
 - [Settings, license and messaging](#settings-license-and-messaging): Environment variables, startup migrations, master admins' two-factor authentication, the Enterprise license, messaging and custom channels, and Slack and Microsoft Teams.
 - [Checks that could not run](#checks-that-could-not-run): When OneUptime could not read what it checks.
 - [Findings with a guide of their own](#findings-with-a-guide-of-their-own): Migrations and upgrades, background and scheduled jobs, processes and releases, ClickHouse's refused inserts and retention, the secrets, the heartbeat, the network, Twilio's callbacks and updates.
@@ -878,6 +878,31 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 :::
 
+### A global probe stopped reporting
+
+A global probe has not reported since the time the finding names, while another global probe still reports. Its monitors are checked by their other probes only, and a monitor no other probe checks is not checked at all: the finding says how many of each. The usual causes: its container or pod stopped or keeps restarting, it cannot reach OneUptime's address, or the server no longer knows its key. If you no longer run it, move its monitors to another global probe with **Move Monitors** under **Settings > Global Probes**, then delete it there.
+
+:::tabs
+@tab Docker Compose
+See whether it runs, and read why it stopped:
+
+```bash
+npm run ps
+npm run logs --services=probe-1
+```
+
+Then run `npm start` to start it again. For the second probe, use `probe-2`.
+@tab Kubernetes
+See whether it runs, and read why it stopped:
+
+```bash
+kubectl get pods | grep probe
+kubectl logs deploy/my-oneuptime-probe-one --tail=200
+```
+
+Then start it again with `kubectl rollout restart deploy/my-oneuptime-probe-one`. Each probe of the Helm values' `probes` runs as `my-oneuptime-probe-<key>`.
+:::
+
 ## Address and certificates
 
 ### Shared visitor address
@@ -898,7 +923,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 TRUSTED_PROXY_HOPS=2
 ```
 
-`TRUSTED_PROXY_HOPS=2` counts your proxy and OneUptime's ingress: add one for each further proxy that appends to `X-Forwarded-For`, such as a CDN. Then run `npm start`. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your firewall. [Use your own reverse proxy](/docs/installation/docker-compose#use-your-own-reverse-proxy) has each step.
+`TRUSTED_PROXY_HOPS=2` counts your proxy and OneUptime's ingress: add one for each further proxy that appends to `X-Forwarded-For`, such as a CDN. Then run `npm start`. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your firewall. [Use your own reverse proxy](/docs/installation/docker-compose#use-your-own-reverse-proxy) has each step. A load balancer that ends each connection itself, such as DigitalOcean's or Hetzner's, adds no `X-Forwarded-For`: have it send the PROXY protocol, and set `INGRESS_PROXY_PROTOCOL=true` with its addresses in `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES`, as [Behind a load balancer that sends the PROXY protocol](/docs/installation/docker-compose#behind-a-load-balancer-that-sends-the-proxy-protocol) shows.
 @tab Kubernetes
 With the chart's gateway Service as a `LoadBalancer` or `NodePort`, keep each visitor's address on the way to the gateway. Set this in your Helm values, then run `helm upgrade`:
 
@@ -910,7 +935,7 @@ nginx:
 
 Behind your own ingress controller (`ingress.enabled`), set `externalTrafficPolicy: Local` on the controller's own Service instead. The chart makes the gateway's Service internal, so that the controller is the only way in, and sets `trustedProxyHops` for the controller's class.
 
-A load balancer that ends the connection itself, such as an AWS Classic Load Balancer, shows its own address whatever the policy: put an ingress controller that reads the PROXY protocol in front, and bring people in through the chart's Ingress. Do not raise `trustedProxyHops` to make up for a shared address: past the proxies a visitor really passes through, it reads an entry the visitor writes.
+A load balancer that ends the connection itself, such as an AWS Classic Load Balancer, shows its own address whatever the policy: have it send the PROXY protocol, and set `nginx.proxyProtocol.enabled: true` with its addresses in `nginx.proxyProtocol.trustedAddresses`, as [Behind a load balancer that sends the PROXY protocol](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) in the chart's guide shows; or put an ingress controller that reads the PROXY protocol in front, and bring people in through the chart's Ingress. Do not raise `trustedProxyHops` to make up for a shared address: past the proxies a visitor really passes through, it reads an entry the visitor writes.
 :::
 
 ### Live updates
@@ -947,14 +972,38 @@ Point the domain's DNS record at the cluster's load balancer, and let Let's Encr
 
 ### TLS certificate verification
 
-`NODE_TLS_REJECT_UNAUTHORIZED=0` turns off certificate checks for every HTTPS connection OneUptime makes, so anyone on the network can read and change what it sends. Trust the certificate authority your network uses instead.
+`NODE_TLS_REJECT_UNAUTHORIZED=0` turns off certificate checks for every HTTPS connection OneUptime makes, so anyone on the network can read and change what it sends. Trust the certificate authority your network uses instead, with one setting: [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
 
 :::tabs
 @tab Docker Compose
-Remove `NODE_TLS_REJECT_UNAUTHORIZED` from `config.env`. Put your certificate authority's certificate in a file, and name it with `NODE_EXTRA_CA_CERTS`. Then run `npm start`.
+Remove `NODE_TLS_REJECT_UNAUTHORIZED` from the `docker-compose.override.yml` that sets it: `config.env` passes it, and `NODE_EXTRA_CA_CERTS`, to no container. Put your certificate authority's certificate in a PEM file on the server, and name it with `TRUSTED_CA_CERTIFICATES_FILE` in `config.env`. Then run `npm start`.
 @tab Kubernetes
-Remove `NODE_TLS_REJECT_UNAUTHORIZED` from your Helm values and any `extraEnv`. Mount your certificate authority's certificate in the pods and name it with `NODE_EXTRA_CA_CERTS`. Then run `helm upgrade`.
+Set `ssl.skipVerification` to `false`, and remove `NODE_TLS_REJECT_UNAUTHORIZED` from any `extraEnv`. Give your certificate authority's certificate in `ssl.trustedCaBundle`, which mounts it in every pod that runs OneUptime's code. Then run `helm upgrade`.
 :::
+
+### Your own certificate authority
+
+OneUptime trusts the certificate authorities of your own it is given, besides the public ones: for an SMTP relay, an SSO provider, a webhook, a monitored site or a proxy that inspects TLS. The finding says that the file of them could not be read or holds no certificate, so OneUptime refuses the servers they signed, or that one of them expires soon or has expired.
+
+:::tabs
+@tab Docker Compose
+```bash
+grep TRUSTED_CA_CERTIFICATES_FILE config.env
+openssl crl2pkcs7 -nocrl -certfile <that file> | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
+```
+
+The second command lists the certificates in the file `TRUSTED_CA_CERTIFICATES_FILE` names: each one's expiry, then its subject. Put your certificate authorities' certificates in that file as PEM, renewed ones included, and let everyone read it (`chmod 644`). Then restart OneUptime: `npm stop`, then `npm start`. `npm run doctor` checks the file too.
+@tab Kubernetes
+```bash
+helm get values my-oneuptime --all | grep -A 4 trustedCaBundle
+kubectl get configmap <its existingConfigMap> -o jsonpath='{.data.ca\.crt}' > ca.pem
+openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
+```
+
+The last command lists the certificates in the bundle: each one's expiry, then its subject; with `ssl.trustedCaBundle.pem`, put them in `ca.pem` yourself; with a key other than `ca.crt`, name it in place of `ca\.crt`. Put your certificate authorities' certificates in the bundle as PEM, renewed ones included. Then run `helm upgrade`, and restart OneUptime's pods when the bundle is a ConfigMap or Secret of yours: they read it as they start.
+:::
+
+[Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
 
 ### Custom domain certificates
 
@@ -1246,3 +1295,4 @@ These findings link to the guide that covers them, for Docker Compose and Kubern
 | Helm chart, on Kubernetes | [What the chart warns about](/docs/installation/kubernetes#what-the-chart-warns-about) |
 | Telemetry writes | [Settings whose default changed](/docs/installation/upgrading#settings-whose-default-changed) |
 | Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading) |
+| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#datastore-versions) |

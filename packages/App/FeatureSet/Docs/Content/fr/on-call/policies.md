@@ -160,7 +160,7 @@ Vous trouvez les journaux d'exécution à trois endroits :
 - dans **Astreinte → Avancé → Journaux d'exécution**, pour toutes les politiques, où les appels directs venus des flux de travail et du chat apparaissent comme **Appel direct** ;
 - sur la page **Exécutions d'astreinte** d'un incident ou d'une alerte.
 
-Chaque ligne montre ce qui a déclenché l'exécution, quand, son **Statut** et qui l'a prise en compte. **Voir la chronologie** ouvre sa **Chronologie d'exécution** : chaque règle d'escalade, qui elle a alerté, par quel planning, et comment chaque alerte s'est terminée. **Notifié via** indique comment chaque alerte a atteint la personne : appel téléphonique, SMS, e-mail, notification push, etc. Un planning où personne n'est d'astreinte affiche **Personne n'était d'astreinte** au lieu d'une personne. Un niveau qui n'a alerté personne dit pourquoi, avec **Poursuivi sans attendre** en dessous : la politique ne l'a pas attendu. Une personne qu'une autre politique, ou une alerte qui lui a été envoyée directement, alertait déjà affiche **Déjà appelé** : voir [Quand plusieurs politiques alertent](#quand-plusieurs-politiques-alertent). Sur OneUptime Cloud, les journaux d'exécution nécessitent l'offre **Growth**.
+Chaque ligne montre ce qui a déclenché l'exécution, quand, son **Statut** et qui l'a prise en compte. **Voir la chronologie** ouvre sa **Chronologie d'exécution** : chaque règle d'escalade, qui elle a alerté, par quel planning, et comment chaque alerte s'est terminée. **Notifié via** indique comment chaque alerte a atteint la personne : appel téléphonique, SMS, e-mail, notification push, etc. Un planning où personne n'est d'astreinte affiche **Personne n'était d'astreinte** au lieu d'une personne. Un niveau qui n'a alerté personne dit pourquoi, avec **Poursuivi sans attendre** en dessous : la politique ne l'a pas attendu. De même pour un niveau dont aucune alerte n'a été livrée, qui affiche **Aucune alerte n'a été livrée à ce niveau**. Une personne qu'une autre politique, ou une alerte qui lui a été envoyée directement, alertait déjà affiche **Déjà appelé** : voir [Quand plusieurs politiques alertent](#quand-plusieurs-politiques-alertent). Sur OneUptime Cloud, les journaux d'exécution nécessitent l'offre **Growth**.
 
 ## Archiver ou supprimer une politique
 
@@ -209,6 +209,8 @@ OneUptime fait avancer les politiques en cours une fois par minute, donc un nive
 
 :::details Le niveau suivant a été alerté immédiatement, sans attendre
 Le niveau précédent n'avait personne à alerter : aucun intervenant, personne d'astreinte dans ses plannings ou personne de joignable. Un niveau qui n'alerte personne n'a pas de délai, donc le niveau suivant est alerté dès que la politique l'atteint. **Voir la chronologie** montre pourquoi ce niveau n'a alerté personne.
+
+Ou bien chaque alerte envoyée par le niveau précédent a été signalée comme non livrée, comme un SMS que l'opérateur n'a pas pu livrer, et ses personnes n'avaient plus rien à envoyer : personne ne pouvait voir l'alerte pour la prendre en compte. Le fil d'activité de l'incident ou de l'alerte l'indique, après une ligne pour chaque alerte qui a échoué, et **Qui a été prévenu** sur l'incident ou l'alerte indique pourquoi chacune a échoué. Voir [Comment les niveaux alertent les personnes](/docs/on-call/escalation-rules#comment-les-niveaux-alertent-les-personnes).
 :::
 
 :::details Un incident affiche une politique qui n'a alerté personne

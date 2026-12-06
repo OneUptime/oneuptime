@@ -43,6 +43,7 @@ import {
 } from "./DocsContentSupport";
 import { tables } from "./DocsPageShape";
 import { PROBE_ON_NEW_MONITORS_COPY } from "../../../FeatureSet/Dashboard/src/Components/Probe/ProbeOnNewMonitorsCopy";
+import GlobalProbesOnNewMonitorsCopy from "../../../FeatureSet/Dashboard/src/Components/Probe/GlobalProbesOnNewMonitorsCopy";
 import { PROBE_ADDRESSES_COPY } from "../../../FeatureSet/Dashboard/src/Components/Probe/ProbeAddressesCopy";
 import { PROBE_INTERFACE_ADDRESSES_FIELD } from "Common/Types/Probe/ProbeInterfaceAddresses";
 import {
@@ -130,6 +131,13 @@ const PROBE_SETUP_CARD: string =
   "App/FeatureSet/Dashboard/src/Components/Probe/CustomProbeDocumentation.tsx";
 const MONITORS_SIDE_MENU: string =
   "App/FeatureSet/Dashboard/src/Pages/Monitor/SideMenu.tsx";
+// A master admin's global probes (#12952, #12954).
+const GLOBAL_PROBES_PAGE: string =
+  "App/FeatureSet/AdminDashboard/src/Pages/Settings/Probes/Index.tsx";
+const ADMIN_LOCALE: string =
+  "App/FeatureSet/AdminDashboard/src/Locales/en.json";
+const GLOBAL_PROBE_ADD_TO_MONITORS: string =
+  "Common/Server/Utils/Probe/GlobalProbeAddToMonitors.ts";
 const NOTIFY_MAJOR_RELEASE_JOB: string =
   "App/FeatureSet/Workers/Jobs/Probe/NotifyMajorReleaseBehind.ts";
 const NOTIFICATION_SETTINGS_PAGE: string =
@@ -1079,6 +1087,49 @@ describe("the Custom Probes page: creating and installing a probe", () => {
     expect(form).toContain('title: "Custom Probes",');
     expect(install).toContain(
       "Give it a **Name** and a **Description**: both are required. **More fields** holds the **Probe Logo**, **Add to new monitors**, which starts every new monitor with this probe selected, and **Labels**.",
+    );
+  });
+
+  /*
+   * A master admin's global probe goes on new monitors unless they turn it
+   * off, as one that registers itself does, and Add to Existing Monitors
+   * puts it on the ones there are (#12954): both leave out a project that
+   * turned global probes off, and the second the monitors made for a
+   * network device.
+   */
+  it("says a global probe created in the Admin Dashboard goes on new monitors, and how it goes on the others", () => {
+    const admin: string = readSource(GLOBAL_PROBES_PAGE);
+    const locale: {
+      pages: { settings: { probes: Record<string, string> } };
+    } = JSON.parse(readSource(ADMIN_LOCALE));
+    const statements: string = readSource(GLOBAL_PROBE_ADD_TO_MONITORS);
+    const toggle: string = admin.slice(
+      admin.indexOf("title: GLOBAL_PROBE_ON_NEW_MONITORS_COPY.switchTitle,"),
+      admin.indexOf("},", admin.indexOf("defaultValue: true,")),
+    );
+
+    expect(admin).toContain('name="Settings > Global Probes"');
+    expect(admin).toContain('switchTitle: "Add to new monitors",');
+    expect(toggle).toContain("collapsibleSection: MORE_FIELDS,");
+    expect(toggle).toContain("defaultValue: true,");
+    expect(admin).toContain("item.shouldAutoEnableProbeOnNewMonitors = true;");
+    expect(GlobalProbesOnNewMonitorsCopy.switchTitle).toBe(
+      "Add global probes to new monitors",
+    );
+    expect(locale.pages.settings.probes["addToExistingMonitors"]).toBe(
+      "Add to Existing Monitors",
+    );
+    expect(statements).toContain(
+      'p."doNotAddGlobalProbesByDefaultOnNewMonitors" = false',
+    );
+    expect(statements).toContain('m."autoProvisionedNetworkDeviceId" IS NULL');
+    expect(statements).toContain('AND mp."deletedAt" IS NULL');
+
+    expect(install).toContain(
+      "On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page.",
+    );
+    expect(install).toContain(
+      "To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.",
     );
   });
 

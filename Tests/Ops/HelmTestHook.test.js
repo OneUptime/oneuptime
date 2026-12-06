@@ -20,6 +20,7 @@
 
 const fs = require("fs");
 const http = require("http");
+const net = require("net");
 const os = require("os");
 const path = require("path");
 const { spawn, spawnSync } = require("child_process");
@@ -184,6 +185,70 @@ function gateway(host, status) {
       return { status: status || 200, text: "ready" };
     }
     return { status: 404, text: "a status page's custom domain" };
+  });
+}
+
+/*
+ * The gateway with nginx.proxyProtocol.enabled (#12980): as nginx then, it
+ * takes only connections that open with a PROXY protocol header, and drops
+ * any other unanswered; then it answers as gateway() does. `received` keeps
+ * each connection: its header ("" for none), and the request after it.
+ */
+function proxyProtocolGateway(host) {
+  const received = [];
+  const server = net.createServer((socket) => {
+    let buffered = "";
+
+    socket.setEncoding("latin1");
+    socket.on("error", () => {});
+    socket.on("data", (chunk) => {
+      buffered += chunk;
+
+      if (buffered.length >= 6 && !buffered.startsWith("PROXY ")) {
+        received.push({ header: "" });
+        socket.destroy();
+        return;
+      }
+
+      const lineEnd = buffered.indexOf("\r\n");
+      const headEnd =
+        lineEnd === -1 ? -1 : buffered.indexOf("\r\n\r\n", lineEnd + 2);
+
+      if (headEnd === -1) {
+        return;
+      }
+
+      const lines = buffered.slice(lineEnd + 2, headEnd).split("\r\n");
+      const hostLine = lines.find((line) => {
+        return /^host:/i.test(line);
+      });
+      const asked = {
+        header: buffered.slice(0, lineEnd),
+        url: lines[0].split(" ")[1],
+        host: hostLine ? hostLine.slice(5).trim() : "",
+      };
+      const isReady = asked.url === "/status/ready" && asked.host === host;
+      const body = isReady ? "ready" : "a status page's custom domain";
+
+      received.push(asked);
+      socket.end(
+        `HTTP/1.1 ${isReady ? "200 OK" : "404 Not Found"}\r\nContent-Type: text/plain\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+      );
+    });
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      resolve({
+        url: `http://127.0.0.1:${server.address().port}`,
+        received,
+        close: () => {
+          return new Promise((done) => {
+            server.close(done);
+          });
+        },
+      });
+    });
   });
 }
 
@@ -724,6 +789,51 @@ describeWithHelm("helm test checks OneUptime from inside the cluster", () => {
     expect(output).toContain(
       `kubectl get pods -l app=${RELEASE}-nginx --namespace ${NAMESPACE}`,
     );
+  });
+
+  test("with nginx.proxyProtocol, the gateway is asked over the PROXY protocol, with a header that names no address", async () => {
+    const { pod } = renderTestHook({
+      host: "oneuptime.example.com",
+      nginx: {
+        proxyProtocol: { enabled: true, trustedAddresses: ["10.0.0.0/8"] },
+      },
+    });
+    expect(envOf(pod).ONEUPTIME_TEST_GATEWAY_PROXY_PROTOCOL).toBe("true");
+    const app = await started(appPod(NEW_SERVER));
+    const nginx = await started(proxyProtocolGateway("oneuptime.example.com"));
+
+    const { code, output } = await runPod(pod, {
+      ONEUPTIME_TEST_APP_URL: app.url,
+      ONEUPTIME_TEST_GATEWAY_URL: nginx.url,
+    });
+
+    expect(code).toBe(0);
+    expect(output).toContain(
+      `✓ The ingress gateway ${RELEASE}-nginx serves OneUptime for oneuptime.example.com.`,
+    );
+    expect(nginx.received[0]).toEqual({
+      header: "PROXY UNKNOWN",
+      url: "/status/ready",
+      host: "oneuptime.example.com",
+    });
+  });
+
+  test("without it, the gateway is asked as it always was: a gateway that wants the PROXY protocol drops the request", async () => {
+    const { pod } = renderTestHook({ host: "oneuptime.example.com" });
+    expect(envOf(pod).ONEUPTIME_TEST_GATEWAY_PROXY_PROTOCOL).toBeUndefined();
+    const app = await started(appPod(NEW_SERVER));
+    const nginx = await started(proxyProtocolGateway("oneuptime.example.com"));
+
+    const { code, output } = await runPod(pod, {
+      ONEUPTIME_TEST_APP_URL: app.url,
+      ONEUPTIME_TEST_GATEWAY_URL: nginx.url,
+    });
+
+    expect(code).toBe(1);
+    expect(output).toContain(
+      `✗ The ingress gateway ${RELEASE}-nginx does not serve OneUptime for oneuptime.example.com`,
+    );
+    expect(nginx.received[0]).toEqual({ header: "" });
   });
 
   test("with nginx off, the gateway is said not to be checked", async () => {

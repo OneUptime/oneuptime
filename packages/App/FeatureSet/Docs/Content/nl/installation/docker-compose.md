@@ -50,9 +50,11 @@ flowchart TB
 | `app` | `oneuptime/app` | Het dashboard, de API, statuspagina's, de opname van telemetrie en de achtergrondworkers. |
 | `probe-1` | `oneuptime/probe` | Een globale sonde die de controles van uw monitors uitvoert. Hij gebruikt het netwerk van de host. |
 | `global-runner` | `oneuptime/runner` | De meegeleverde globale Runner, die de JavaScript-stappen van runbooks en de codecorrecties van OneUptime AI voor elk project uitvoert. |
-| `postgres` | `postgres:15` | Configuratie en status: monitors, incidenten, gebruikers. Opgeslagen in het volume `postgres`. |
+| `postgres` | `postgres:17` | Configuration and state: monitors, incidents, users. Stored in the `postgres` volume. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetrie: logs, metrics, traces en exceptions. Opgeslagen in het volume `clickhouse`. |
 | `valkey` | `valkey/valkey:9.1-alpine` | Cache en wachtrijen. Hij bewaart niets op schijf, tenzij u `VALKEY_APPEND_ONLY=yes` instelt: dan bewaart hij wachtende jobs en ontvangen telemetrie bij een herstart in het volume `valkey`. |
+
+A new install runs `postgres:17`: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts. An install whose `config.env` has no `POSTGRES_VERSION` runs `postgres:15` until `npm run upgrade-postgres` moves it to PostgreSQL 17 and the `postgres-17` volume, as [Move PostgreSQL to a newer major version](#move-postgresql-to-a-newer-major-version) describes. The standalone quickstart runs `postgres:15`.
 
 > [!NOTE]
 > De service `valkey` draait [Valkey](https://valkey.io), de BSD-gelicentieerde fork van Redis 7.2, geconfigureerd via de instellingen `VALKEY_*` in `config.env`. Elke server die het Redis-protocol spreekt, werkt — wijs `VALKEY_HOST` naar een beheerde Redis als u dat liever hebt. Tot 13.0.0 heetten deze instellingen `REDIS_*`; de oude namen worden nog steeds gelezen, de container luistert nog steeds naar de hostnaam `redis`, en `npm run update` herschrijft ze niet, dus een oudere `config.env` hoeft niet te worden aangepast.
@@ -80,14 +82,22 @@ U hebt ook nodig:
 - **Docker** met de plugin **Docker Compose v2** (het commando `docker compose`).
 - **Git**, om OneUptime op te halen.
 - **Node.js en npm**, die de scripts `npm start` en `npm run update` uitvoeren die om Docker Compose heen zijn gebouwd.
-- **Poorten 80 en 443** vrij op de server. De tabel hieronder toont elke poort die OneUptime op de host gebruikt.
+- **Ports 80, 443 and 4317** free on the server. The table below lists every port OneUptime uses on the host.
 
 | Hostpoort | Gebruikt door | Instelling | Waarvoor |
 | --- | --- | --- | --- |
 | 80 | `ingress` | `ONEUPTIME_HTTP_PORT` | Het dashboard, de API, de opname van telemetrie en de validatie door Let's Encrypt. |
 | 443 | `ingress` | `STATUS_PAGE_HTTPS_PORT` | HTTPS voor uw instantie als OneUptime het certificaat beheert, en voor statuspagina's en dashboards op eigen domeinen. |
+| 4317 | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | OTLP over gRPC without TLS, from OpenTelemetry exporters and from your own proxy. Leave the setting empty to close it. See [Send OTLP over gRPC](#send-otlp-over-grpc). |
 | 5400 | `postgres` | `DATABASE_PUBLISHED_PORT` | Laat `npm run backup` en `restore.sh` PostgreSQL bereiken vanaf de server zelf. Hij is alleen op `127.0.0.1` gepubliceerd. |
 | 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | De eigen server van de sonde. Niets buiten de server heeft hem nodig. |
+| 5140, UDP and TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | Syslog from your network devices. See [Network Events](/docs/monitor/network-events). |
+| 2055, 4739 and 6343, UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`, `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | NetFlow, IPFIX and sFlow from your network devices. See [Network Traffic](/docs/monitor/network-traffic). |
+| 162, UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP traps. The probe has no privilege for a port below 1024, so on most servers it cannot open this one: set a port above 1024, such as `1162`, and send your devices' traps there. See [Network Device Monitor](/docs/monitor/network-device-monitor). |
+
+`probe-1` uses the host's network, so it listens for syslog, flow records and SNMP traps on every address of the server. Let only your network devices reach those ports through your firewall. To close a receiver, set its setting to `false` in `config.env` and run `npm start`: `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` (all three flow ports) or `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`. A flow port set to `0` closes that port alone. The low-RAM override, `docker-compose.low-ram.yml`, keeps the syslog receiver and the flow collector off.
+
+These ports do not have to be free. When another program holds one, that receiver stays off and the rest of OneUptime runs. The probe's log says which port it could not open, and `npm run doctor` names the setting that moves it.
 
 Er is ook een [video-uitleg](https://youtu.be/j1SWmMW2oL4) van de installatie.
 
@@ -129,6 +139,8 @@ De snelstart draait OneUptime vanuit één bestand, om het uit te proberen: gebr
 - `npm run doctor`, en de controles die `npm start` doet voor en nadat het OneUptime start: de snelstart heeft hieronder een eigen doctor.
 - Geheugenlimieten afgestemd op de server: stel ze bij minder dan 16 GB geheugen zelf in `.env` in, zoals de kop van het bestand laat zien.
 - De overlay voor weinig RAM en de schaal-overlay, de meegeleverde ClamAV en het append-only-bestand van Valkey (`VALKEY_APPEND_ONLY`).
+- OTLP over gRPC on port 4317, which the full install opens: the quickstart opens it only while `.env` sets `ONEUPTIME_OTLP_GRPC_PORT`, as the file's header shows.
+- A certificate authority of your own (`TRUSTED_CA_CERTIFICATES_FILE`): the quickstart mounts no file of them.
 
 Als u Docker met de Compose v2-plugin al hebt en OneUptime wilt starten zonder de repository te klonen of Node.js op de host te installeren, downloadt u het zelfstandige bestand `compose.quickstart.yml`, met het seccomp-profiel van de sonde ernaast, en start u het in die map:
 
@@ -182,6 +194,8 @@ cp config.example.env config.env
 `config.env` gaat elk wachtwoord en elke sleutel van uw installatie bevatten. `npm start` maakt het bestand alleen voor u leesbaar en schrijfbaar (modus `600`) voordat het ze erin schrijft, en waarschuwt voor een `config.env` die andere gebruikers van de server kunnen lezen. Zie [Geheimen in uw geheimenopslag bewaren](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store).
 
 `config.example.env` somt de instellingen op die de meeste installaties wijzigen. Elke andere instelling die de server van OneUptime leest, werkt ook in `config.env`, zoals `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50` voor de limiet op aanmeldpogingen: `npm start` geeft die door aan OneUptime, en een instelling die u niet instelt, houdt haar standaardwaarde.
+
+The [Settings Reference](/docs/self-hosted/settings-reference) lists every setting, with its default and the Helm chart's value that sets it.
 
 `npm start` waarschuwt voor een naam in `config.env` die geen enkel deel van OneUptime leest, en noemt de instelling die u waarschijnlijk bedoelde:
 
@@ -313,7 +327,10 @@ De proxy heeft poort 80 en 443 nodig, dus verplaats de ingress naar andere poort
 ```ini title="config.env"
 ONEUPTIME_HTTP_PORT=127.0.0.1:8080
 STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
+ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
 ```
+
+The last line keeps OTLP over gRPC on the loopback address too. [Through your own proxy](#through-your-own-proxy) passes it on from your proxy.
 
 De sonde gebruikt het netwerk van de host en bereikt OneUptime via `http://localhost`. `npm start` verplaatst hem naar de nieuwe poort van de ingress, `http://localhost:8080`, en meldt dat.
 
@@ -404,16 +421,101 @@ Open `https://oneuptime.example.com`. U zou de aanmeldpagina van OneUptime moete
 :::
 
 > [!NOTE]
-> Stuur telemetrie achter uw eigen proxy via OTLP/HTTP (`/otlp`). OTLP via gRPC bereikt OneUptime alleen als zijn eigen ingress TLS afhandelt (`PROVISION_SSL=true`).
+> OTLP over HTTP (`/otlp`) reaches OneUptime through your proxy as it is. For OTLP over gRPC, have your proxy pass it on to port 4317: see [Through your own proxy](#through-your-own-proxy).
+
+## Send OTLP over gRPC
+
+The ingress takes OTLP over gRPC without TLS on port 4317 of the server, the OpenTelemetry default, where `ONEUPTIME_OTLP_GRPC_PORT` in `config.env` publishes it. Point an exporter at `oneuptime.example.com:4317` with TLS off, and send your ingestion key in the `x-oneuptime-token` header. In an OpenTelemetry Collector:
+
+```yaml title="otel-collector-config.yaml"
+exporters:
+  otlp:
+    endpoint: oneuptime.example.com:4317
+    tls:
+      insecure: true
+    headers:
+      x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+```
+
+Without TLS, anyone on the network between the exporter and OneUptime can read the ingestion key and the telemetry, so use port 4317 on a network you trust. Over the internet, send gRPC over TLS: to port 443 when OneUptime gets its own certificate (`PROVISION_SSL=true`), or through your own proxy.
+
+### Through your own proxy
+
+Your proxy ends TLS and passes gRPC on to port 4317 as HTTP/2 without TLS. With the proxy on this server, publish the port on the loopback address only, as [Use your own reverse proxy](#use-your-own-reverse-proxy) does:
+
+```ini title="config.env"
+ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
+```
+
+Then have the proxy send the OTLP gRPC services there, next to what it sends to OneUptime already:
+
+:::tabs
+@tab Caddy
+```text title="Caddyfile"
+oneuptime.example.com {
+	@otlpGrpc path /opentelemetry.proto.collector.*
+	reverse_proxy @otlpGrpc h2c://localhost:4317
+	reverse_proxy localhost:8080
+}
+```
+@tab Nginx
+```nginx title="/etc/nginx/conf.d/oneuptime.conf"
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name oneuptime.example.com;
+
+    location /opentelemetry.proto.collector. {
+        grpc_pass grpc://127.0.0.1:4317;
+        # The limit OneUptime's own ingress uses for gRPC.
+        client_max_body_size 4M;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+    }
+}
+```
+Add the `location` and `http2 on;` to the server you already have, and keep its certificate and `proxy_set_header` lines. Nginx before 1.25.1 takes `listen 443 ssl http2;` instead of `http2 on;`.
+@tab Traefik
+```yaml title="traefik-dynamic.yaml"
+http:
+  routers:
+    oneuptime-otlp-grpc:
+      rule: Host(`oneuptime.example.com`) && PathPrefix(`/opentelemetry.proto.collector.`)
+      service: oneuptime-otlp-grpc
+      tls: {}
+  services:
+    oneuptime-otlp-grpc:
+      loadBalancer:
+        servers:
+          - url: h2c://127.0.0.1:4317
+```
+:::
+
+Exporters then send to `oneuptime.example.com:443` over TLS, without `insecure: true`. With the proxy on another machine, point it at port 4317 of this server rather than `127.0.0.1:4317`, and let only the proxy reach that port.
+
+### Close the port
+
+Leave the setting empty in `config.env`, and run `npm start`:
+
+```ini title="config.env"
+ONEUPTIME_OTLP_GRPC_PORT=
+```
+
+OTLP over HTTP keeps working on `ONEUPTIME_HTTP_PORT`. A `config.env` from before this setting has no line for it, so the port stays closed until `npm run update` adds the line. `NGINX_HTTP2=off` turns gRPC off on this port too.
+
+`npm run doctor` sends the port a call with no key, as an exporter would, and says whether OneUptime answers it.
 
 ## Adressen van bezoekers
 
-OneUptime telt elke bezoeker op het adres waarvandaan hij verbinding maakt: de aanmeldlimieten, de andere limieten per adres en de IP-allowlists van statuspagina's en dashboards lezen het allemaal. Twee opstellingen hebben een instelling nodig om dat adres het eigen adres van de bezoeker te laten zijn:
+OneUptime counts each visitor by the address they connect from: the sign-in limits, the other limits per address, and the IP allowlists of status pages and dashboards all read it. Three setups need a setting for that address to be the visitor's own:
 
 | Opstelling | Instelling |
 | --- | --- |
 | Mensen bereiken OneUptime via IPv6, bijvoorbeeld via een `AAAA`-record | IPv6 op het netwerk van OneUptime, in `docker-compose.override.yml` |
 | Uw eigen reverse proxy staat voor OneUptime | `TRUSTED_PROXY_HOPS=2`, met de ingress gepubliceerd op `127.0.0.1` (zie [Uw eigen reverse proxy gebruiken](#uw-eigen-reverse-proxy-gebruiken)) |
+| A load balancer that ends each connection itself is in front: DigitalOcean's, Hetzner's, a Linode NodeBalancer, an AWS Classic Load Balancer, HAProxy | `INGRESS_PROXY_PROTOCOL=true`, with the load balancer's addresses (see [Behind a load balancer that sends the PROXY protocol](#behind-a-load-balancer-that-sends-the-proxy-protocol)) |
 
 Zonder IPv6 op het netwerk van OneUptime geeft Docker elke bezoeker die via IPv6 komt vanaf een eigen adres door aan OneUptime, en OneUptime telt hen allemaal als één bezoeker: de mislukte aanmeldingen van één persoon kunnen de anderen buitensluiten. IPv6 aanzetten vraagt Docker Engine 27 of nieuwer (`docker version` toont de uwe).
 
@@ -446,7 +548,137 @@ docker network ls --quiet --filter name=_oneuptime | xargs docker network inspec
 Het toont `"EnableIPv6": true,`.
 :::
 
+### Behind a load balancer that sends the PROXY protocol
+
+A load balancer that ends each connection itself passes every visitor on to OneUptime from its own address, so OneUptime counts all of them as one visitor. Most such load balancers can send the PROXY protocol, which names the visitor at the start of each connection: in DigitalOcean's and Hetzner's load balancer settings it is a switch called **Proxy Protocol**, and on a Linode NodeBalancer the **Proxy Protocol** of each port's configuration.
+
+Turn it on at the load balancer and in `config.env` at the same time. With it on, the ingress takes only connections that open with the PROXY protocol where `ONEUPTIME_HTTP_PORT`, `STATUS_PAGE_HTTPS_PORT` and `ONEUPTIME_OTLP_GRPC_PORT` publish it, and drops any other:
+
+```ini title="config.env"
+INGRESS_PROXY_PROTOCOL=true
+INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=10.0.0.0/8
+```
+
+`INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES` are the addresses the load balancer connects to this server from, separated by commas: the range of its private network, or its own addresses. OneUptime takes the visitor's address from the PROXY protocol only on connections from them, and a connection from anywhere else keeps its own. Then run `npm start`, which stops if the switch is on without an address.
+
+Let nothing but the load balancer reach those ports, with your cloud provider's firewall: whoever reaches them from an address you trust can name any address as theirs.
+
+This server's own requests, from the bundled probes, the check that ends `npm start` and `npm run doctor`, go to `127.0.0.1:7848`, where the ingress takes them without the PROXY protocol while it is on; `npm start` points the probes there, and says so. Keep `TRUSTED_PROXY_HOPS` as it is: a load balancer that sends the PROXY protocol adds no `X-Forwarded-For`.
+
+The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) takes both settings in its `.env`. Its probe reaches the ingress by its name on the quickstart's own network, so point it at the port that takes requests without the PROXY protocol there too, with `GLOBAL_PROBE_1_ONEUPTIME_URL=http://ingress:7848` in the same `.env`: otherwise it shows Disconnected and runs no monitor.
+
+To turn it off, empty `INGRESS_PROXY_PROTOCOL` in `config.env`, turn it off at the load balancer, and run `npm start`.
+
 Als meerdere mensen zich aanmelden vanaf één privénetwerkadres, meldt de pagina **OneUptime-gezondheid** van het Admin Dashboard dat, met de instelling die het verandert.
+
+## Behind an outbound proxy
+
+When this server reaches the internet only through a proxy, three parts of OneUptime need it. Each takes it from a place of its own:
+
+| What reaches the internet | Where its proxy is set |
+| --- | --- |
+| OneUptime's app and global Runner, and the worker, critical worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, AI providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
+| The probe, for the sites it monitors | `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL` and `GLOBAL_PROBE_1_NO_PROXY` in `config.env` |
+| Docker, as it pulls OneUptime's images | The Docker daemon's own proxy |
+
+Before it pulls anything, `npm start` warns when a proxy is set but the Docker daemon has none, and when your shell has a proxy that `config.env` does not name.
+
+:::steps
+### Set the proxy in config.env
+
+```bash title="config.env"
+HTTPS_PROXY=http://proxy.corp.example:3128
+HTTP_PROXY=http://proxy.corp.example:3128
+NO_PROXY=.corp.example,10.0.0.0/8
+```
+
+A user name and password go in the URL, percent-encoded: `http://user:p%40ss@proxy.corp.example:3128` for the password `p@ss`. Name the proxy by an address the containers reach. Inside a container, `127.0.0.1` and `localhost` are the container itself, not this server.
+
+OneUptime's own services are always reached directly. `NO_PROXY` names the other hosts to reach directly, separated by commas: a name, a suffix such as `.corp.example`, or a range such as `10.0.0.0/8`. A `config.env` from before these lines does not have them: `npm run update` adds them.
+
+### Give the Docker daemon the proxy
+
+On Linux, open a drop-in for Docker's service:
+
+```bash
+sudo systemctl edit docker
+```
+
+Add these lines and save:
+
+```ini
+[Service]
+Environment="HTTPS_PROXY=http://proxy.corp.example:3128"
+Environment="HTTP_PROXY=http://proxy.corp.example:3128"
+Environment="NO_PROXY=localhost,127.0.0.1"
+```
+
+Restart Docker. OneUptime's containers stop while it restarts:
+
+```bash
+sudo systemctl restart docker
+```
+
+`docker info` now shows the proxy as `HTTP Proxy` and `HTTPS Proxy`. On Docker Desktop, set it in Docker Desktop's own settings instead, under Resources, then Proxies.
+
+### Start OneUptime with the proxy
+
+```bash
+npm start
+```
+
+The containers are created again with the proxy. `docker compose restart` does not read `config.env` again.
+:::
+
+To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says. See [Private Network Access](/docs/self-hosted/private-network-access#behind-an-outbound-proxy) for which connections use the proxy.
+
+## Trust your own certificate authority
+
+OneUptime trusts the public certificate authorities. A server whose certificate your own certificate authority signed is refused until OneUptime trusts that authority too: an SMTP relay, an SSO provider, a webhook, a site you monitor, or a proxy that inspects TLS. One setting makes every part of OneUptime trust it.
+
+:::steps
+### Put the certificates on the server
+
+Copy the certificate of your certificate authority into the `certs` folder of the OneUptime folder, and let every user of the server read it:
+
+```bash
+cp /path/to/corp-root-ca.pem certs/ca-certificates.pem
+chmod 644 certs/ca-certificates.pem
+```
+
+The file is in PEM form: it starts with `-----BEGIN CERTIFICATE-----`. To trust several authorities, put their certificates one after another in the file. A certificate in DER form converts with `openssl x509 -inform der -in ca.crt -out ca.pem`. Git leaves your files in the `certs` folder alone.
+
+### Name the file in config.env
+
+```bash title="config.env"
+TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
+```
+
+A path that does not start with `/` is read from the OneUptime folder. A `config.env` from before this setting does not have the line: `npm run update` adds it.
+
+### Start OneUptime with your certificate authority
+
+```bash
+npm start
+```
+
+`npm start` checks the file first. It stops when the file is missing or holds no certificate, and says how many certificate authorities OneUptime trusts.
+:::
+
+Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, AI providers, Let's Encrypt and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
+
+Each container reads the file as it starts. After you change what the file holds, restart OneUptime:
+
+```bash
+npm stop
+npm start
+```
+
+`NODE_EXTRA_CA_CERTS` and `NODE_TLS_REJECT_UNAUTHORIZED` in `config.env` reach no container, so they change nothing: `npm run doctor` says so when it finds them. Do not turn certificate checks off to reach such a server. Anyone on the network could then read and change what OneUptime sends.
+
+`TWILIO_CA_BUNDLE`, when set, names the only certificate authorities that OneUptime's requests to Twilio trust: not the public ones, and not yours. Leave it empty, and those requests trust both.
+
+**OneUptime Health** in the Admin Dashboard warns 30 days before one of your certificate authorities expires, and says when one has expired or the file cannot be read. The Support Bundle lists them in `trustedCaCertificates`: the name, issuer, expiry date and fingerprint of each one, never the file itself.
 
 ## Checklist voor productie
 
@@ -747,6 +979,8 @@ Met het profiel `pgbouncer` ziet PostgreSQL alleen de verbindingen die de pool v
 
 Om de overlay en zijn profielen aan te houden bij `npm start` en `npm run update`, stelt u ze in `config.env` in: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`, en `COMPOSE_PROFILES` met de profielen die u draait, zoals `worker,pgbouncer`. `config.example.env` somt elke instelling op die de overlay leest.
 
+To know whether a server needs the overlay, open **Admin Dashboard → OneUptime Health → Capacity**. Under **Plan**, it holds the telemetry the server took over the last 30 days to the [starting tiers](/docs/installation/sizing#starting-tiers), and prints the `config.env` lines that run the `medium` profile's tiers, merged with the files and profiles `config.env` already names, then `npm start`.
+
 ## De gegevens van OneUptime op een eigen schijf zetten
 
 PostgreSQL, ClickHouse, Valkey en ClamAV bewaren hun gegevens in Docker-volumes, onder de data-root van Docker: `/var/lib/docker`, tenzij u die hebt verplaatst. Op de meeste cloudservers staat die op de kleine systeemschijf, ook als er een grotere schijf voor gegevens is gekoppeld, zodat OneUptime de systeemschijf vult en de grotere leeg laat. `npm start` waarschuwt als de data-root van Docker op een schijf van minder dan 100 GB staat terwijl er een grotere is gekoppeld, en `npm start` en `npm run doctor` waarschuwen als minder dan een vijfde van zijn schijf vrij is. Zo ziet u waar Docker zijn gegevens bewaart, en hoeveel ruimte die schijf heeft:
@@ -849,9 +1083,34 @@ Overstappen op een nieuwe hoofdversie (van 13 naar 14, bijvoorbeeld) kan meer ve
 
 `APP_TAG=release` in `config.env` haalt altijd de nieuwste release van de Community Edition op. Om op één versie te blijven, stelt u `APP_TAG` in op het nummer ervan, zoals `14.0.22`. Voor de Enterprise Edition zijn de tags `enterprise-release` en `enterprise-14.0.22`.
 
+To follow the stable channel instead, set `APP_TAG=stable` (`enterprise-stable` for the Enterprise Edition) and run `npm run update`: this folder then follows the `stable` branch, which holds the newest release that has been out for a week with no fix release. [Release channels](/docs/installation/upgrading#release-channels) says more.
+
 Om naar één release te gaan en daarop te blijven, voert u `ONEUPTIME_UPDATE_TO=18.3.0 npm run update` uit: het checkt de bestanden van die release uit en zet `APP_TAG` erop, zodat de images van de release met haar eigen bestanden draaien. `npm run update` stopt voordat het iets verandert als de update een hoofdversie zou overslaan, en toont dit commando voor elke hoofdversie op volgorde.
 
+On a server with no internet access, `npm run update` takes the release from a bundle that `air-gap.sh` saved on a machine that reaches GitHub and Docker Hub: `ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.103 npm run update` checks it, loads its images and moves the files to it, with no `docker compose pull`. When `npm run update` cannot reach GitHub and has no bundle, it says so and changes nothing. `IMAGE_REGISTRY` in `config.env` pulls every image from your own registry instead of Docker Hub. See [Docker Compose without internet access](/docs/installation/air-gapped#docker-compose).
+
 Een instelling die nog op een standaardwaarde staat die een latere release met opzet veranderde, is geen waarde van u: `npm run update` stelt de nieuwe standaardwaarde in, of zegt wat er veranderde waar de nieuwe standaardwaarde verandert wat OneUptime doet, zoals [Instellingen waarvan de standaardwaarde is gewijzigd](/docs/installation/upgrading#instellingen-waarvan-de-standaardwaarde-is-gewijzigd) opsomt. `ONEUPTIME_KEEP_OLD_DEFAULTS` in `config.env` behoudt de instellingen die het noemt.
+
+Before it backs anything up or pulls an image, `npm run update` lists the breaking changes between the release that runs and the one it moves to, with the title each release's notes give them, and at a terminal asks whether to go on, as [Breaking changes between releases](/docs/installation/upgrading#breaking-changes-between-releases) says.
+
+### Move PostgreSQL to a newer major version
+
+A new install runs PostgreSQL 17: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts. An install whose `config.env` has no `POSTGRES_VERSION`, as every install made before it, runs PostgreSQL 15, which reaches its end of life on 11 November 2027: OneUptime Health warns from six months before that day. PostgreSQL does not start on data another major version made, so a new image is not enough: the data moves with a dump and a restore, which `npm run upgrade-postgres` does. Back up first, then run it in the `oneuptime` folder:
+
+```bash
+npm run backup
+npm run upgrade-postgres
+```
+
+It stops OneUptime, dumps the database with PostgreSQL 15 into the backups folder, starts PostgreSQL 17 on a new volume, `oneuptime_postgres-17`, restores the dump into it and counts the rows of every table on both sides. When they match, it sets `POSTGRES_VERSION=17` and `POSTGRES_VOLUME=postgres-17` in `config.env` and starts OneUptime on PostgreSQL 17. When a step fails, it removes the new volume and starts OneUptime again on PostgreSQL 15 and the `oneuptime_postgres` volume, which hold your data as they did.
+
+- OneUptime is down while it runs, for as long as the dump and the restore take.
+- The disk needs room for the dump and for a second copy of the database.
+- On a server with no way to Docker Hub, load the `postgres:17` image with `docker load` first.
+- With a PostgreSQL of your own (`DATABASE_HOST`), it changes nothing: upgrade yours as its provider describes.
+- The standalone quickstart has no `npm run upgrade-postgres`: `compose.quickstart.yml` runs PostgreSQL 15.
+
+The `oneuptime_postgres` volume and the dump stay. Once OneUptime works on PostgreSQL 17, remove the volume with `docker volume rm oneuptime_postgres`. After the move, going back to a release from before `POSTGRES_VERSION`, with `npm run rollback` or `ONEUPTIME_UPDATE_TO`, stops with nothing changed: that release would start PostgreSQL 15 on the old volume, without what was written since.
 
 ## OneUptime verwijderen
 
@@ -871,6 +1130,8 @@ Verwijder daarna de map `oneuptime`.
 
 > [!CAUTION]
 > `--volumes` verwijdert elke monitor, elk incident, elke gebruiker en alle telemetrie definitief. Maak eerst een back-up als u er nog iets van nodig zou kunnen hebben.
+
+After `npm run upgrade-postgres`, PostgreSQL's data is in the `oneuptime_postgres-17` volume, and `oneuptime_postgres` keeps the data from before the move until you remove it.
 
 ## De zelfstandige snelstart beheren
 
@@ -993,7 +1254,7 @@ Voor een cronjob die alleen moet mailen als er iets mis is:
 npm run --silent doctor -- --quiet
 ```
 
-Hij toont niets als alles goed is, en anders wat aandacht nodig heeft, het ernstigste eerst, elk met de oplossing. `--fix` draait niet met `--json` of `--quiet`, omdat het vóór elke oplossing iets vraagt. Op Kubernetes doen `diagnose.sh --json` en `diagnose.sh --quiet` hetzelfde, en op de zelfstandige snelstart doet de doctor ervan dat ook, met `-T` zodat Docker Compose hem geen terminal geeft: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
+It prints nothing when all is well, and otherwise what needs attention, worst first, each with its fix. `--fix` does not run with `--json` or `--quiet`, as it asks before each fix, nor does `--bundle`, whose archive holds the report they do not print. On Kubernetes, `diagnose.sh --json` and `diagnose.sh --quiet` do the same, and on the standalone quickstart its doctor does, with `-T` so Docker Compose gives it no terminal: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
 
 ## OneUptime van buitenaf bewaken
 
@@ -1047,6 +1308,8 @@ Een fout die de code van de app niet opvangt, stopt de app, en Docker start hem 
 ## Probleemoplossing
 
 Begin met `npm run doctor`: het noemt de meeste van de problemen hieronder, met hun oplossing.
+
+When you ask for help, in a GitHub issue or at [oneuptime.com/support](https://oneuptime.com/support), attach the one archive `npm run doctor -- --bundle` writes in the `oneuptime` folder, `oneuptime-support-<host>-<UTC time>.tar.gz`. It holds what the doctor says, `docker compose ps`, each container's state from `docker inspect`, the last 1,000 lines of each service's log, `config.env` with each secret's value replaced by `[redacted]`, and the versions of OneUptime, Docker and the images; when OneUptime answers, its own support bundle and checks too. It is written while OneUptime is down as well, only you can read it, and it is sent nowhere: you attach it yourself. The logs can still name your users and what they monitor, so read it before you share it.
 
 :::details npm start stopt voordat het OneUptime start
 `npm start` controleert eerst de server en stopt bij alles wat OneUptime zou verhinderen te werken: Docker of de Compose-plugin ontbreekt, Docker draait niet of is voor uw gebruiker niet bereikbaar, een ander programma houdt een poort bezet, of `HOST` is een adres dat geen browser kan openen. Elke regel met ✗ zegt wat u moet wijzigen. Wijzig het en voer daarna `npm start` opnieuw uit. Vergist een controle zich in uw server, start dan zonder de controles:

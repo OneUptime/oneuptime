@@ -18,7 +18,10 @@ flowchart TB
     member -->|"Non"| unreachable["Unreachable"]
     member -->|"Oui"| usable{"Une méthode vérifiée<br/>sur un canal activé ?"}
     usable -->|"Non"| unreachable
-    usable -->|"Oui"| rules{"Une règle pour<br/>chaque gravité ?"}
+    usable -->|"Oui"| delivered{"Leurs dernières alertes<br/>ont-elles été livrées ?"}
+    delivered -->|"Sur aucune méthode"| unreachable
+    delivered -->|"Pas sur une méthode"| setup
+    delivered -->|"Oui"| rules{"Une règle pour<br/>chaque gravité ?"}
     rules -->|"Non"| setup["À configurer"]
     rules -->|"Oui"| ready["Prêt"]
 ```
@@ -28,10 +31,12 @@ Un intervenant est toute personne qu'une politique d'astreinte peut alerter : un
 | Statut | Ce qu'il signifie |
 | --- | --- |
 | **Prêt** | La personne a une méthode vérifiée sur un canal que le projet a activé, et une règle pour chaque gravité, sur chaque onglet de ses règles d'astreinte. |
-| **À configurer** | La personne est joignable, mais certaines gravités n'ont pas de règle. La ligne compte ces lacunes. |
-| **Injoignable** | Rien ne la joint : aucune méthode vérifiée, chaque méthode vérifiée est sur un canal que le projet a désactivé, ou elle n'est pas membre du projet. |
+| **À configurer** | La personne est joignable, mais certaines gravités n'ont pas de règle, ou les dernières alertes envoyées à l'une de ses méthodes n'ont pas été livrées. La ligne compte ces lacunes, ou indique **Non livré**. |
+| **Injoignable** | Rien ne la joint : aucune méthode vérifiée, chaque méthode vérifiée est sur un canal que le projet a désactivé ou ses dernières alertes n'ont pas été livrées, ou elle n'est pas membre du projet. |
 
 Une lacune est une gravité sans règle, sur l'onglet des incidents, des épisodes d'incidents, des alertes ou des épisodes d'alertes. Une règle qui désactive volontairement une gravité n'est pas une lacune. Une alerte qui tombe sur une lacune joint quand même la personne sur ses méthodes vérifiées, sauf si le projet a désactivé ce repli : voir [Quand aucune règle ne correspond](/docs/notifications/index#quand-aucune-règle-ne-correspond).
+
+La disponibilité regarde aussi ce que sont devenues les dernières alertes envoyées à chaque numéro SMS et WhatsApp. Quand les 3 dernières des 30 derniers jours ont toutes échoué pour une raison qui tient au numéro, comme l'erreur Twilio 30003 (le téléphone est éteint ou hors de portée), 30005 (le numéro est inconnu) ou 21610 (la personne a répondu STOP), ce numéro ne compte plus comme un moyen de la joindre. **Couverture** sur sa ligne le marque **Non livré**, et indique pourquoi, avec le code d'erreur. Les alertes lui sont toujours envoyées, et la prochaine qui est livrée le fait de nouveau compter. Un échec qui ne tient pas au numéro, comme un échec de votre compte Twilio, ne compte pas. Les appels, les e-mails et les notifications push ne sont pas jugés de cette façon.
 
 Quand le projet demande un moyen téléphonique à toutes les personnes d'astreinte, sous **Téléphone des personnes d'astreinte**, un intervenant sans numéro vérifié pour les SMS, les appels téléphoniques ou WhatsApp est aussi marqué **Aucun moyen téléphonique**, quel que soit son statut, et Santé de la configuration le nomme. Personne n'est bloqué : une alerte le joint toujours sur les méthodes qu'il a.
 
@@ -46,7 +51,7 @@ Au-dessus de la liste, les tuiles comptent **Intervenants**, **Prêt**, **À con
 | Colonne | Ce qu'elle montre |
 | --- | --- |
 | **Intervenant** | La personne, avec son adresse e-mail. |
-| **Statut** | **Prêt**, **Injoignable**, ou le nombre de lacunes de la personne. |
+| **Statut** | **Prêt**, **Injoignable**, le nombre de lacunes de la personne, ou **Non livré**. |
 | **Canaux** | Un segment par canal : plein pour une méthode vérifiée, creux pour une méthode pas encore vérifiée. |
 | **Couverture** | Combien de gravités ont une règle, sur chaque onglet, sur le total. |
 | **Joint via** | Comment les politiques la joignent : chaque équipe qui l'alerte par une règle d'escalade, par son nom, ou **Direct**, **Planification** ou **Remplacement**. |
@@ -87,7 +92,7 @@ Un moyen qu'une personne n'a pas vérifié est laissé de côté, et elle garde 
 
 ## L'e-mail hebdomadaire de disponibilité
 
-Une fois par semaine, OneUptime vérifie chaque projet qui a une politique d'astreinte. Quand quelqu'un y est **Injoignable** ou **À configurer**, les Propriétaires du projet reçoivent un e-mail qui liste ces personnes en deux groupes, celles qui ne peuvent pas du tout être alertées et celles joignables avec des lacunes, jusqu'à 20 noms chacun, avec un lien vers la page Disponibilité.
+Une fois par semaine, OneUptime vérifie chaque projet qui a une politique d'astreinte. Quand quelqu'un y est **Injoignable** ou **À configurer**, les Propriétaires du projet reçoivent un e-mail qui liste ces personnes par groupes, celles qui ne peuvent pas du tout être alertées, celles joignables avec des lacunes, et celles joignables mais dont les dernières alertes vers une méthode n'ont pas été livrées, jusqu'à 20 noms chacun, avec un lien vers la page Disponibilité.
 
 Une semaine où tout le monde est prêt n'envoie rien : l'e-mail signifie donc toujours qu'il y a quelque chose à corriger. Quand quelqu'un ne peut pas du tout être alerté, son objet commence par `[Action Required]`.
 
@@ -111,6 +116,8 @@ La **Chronologie des astreintes** et les flux de calendrier montrent les permane
 
 :::details Quelqu'un est injoignable, mais a un numéro de téléphone vérifié
 Ses méthodes sont peut-être toutes sur des canaux que le projet a désactivés : SMS, appels, WhatsApp et Telegram sont désactivés dans un nouveau projet. Voir [Activer un canal pour votre projet](/docs/notifications/notification-methods#activer-un-canal-pour-votre-projet).
+
+Ou bien les dernières alertes envoyées au numéro n'ont pas été livrées : **Couverture** sur sa ligne l'indique alors, avec le code d'erreur. Le numéro a peut-être changé de titulaire, le téléphone est peut-être éteint, ou la personne a peut-être répondu STOP. Demandez-lui de le vérifier sous **Paramètres utilisateur → Méthodes de notification**, ou d'ajouter une autre méthode. La prochaine alerte livrée à ce numéro le fait de nouveau compter.
 :::
 
 :::details Quelqu'un manque dans la liste

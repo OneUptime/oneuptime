@@ -286,6 +286,7 @@ Where FIPS 140-validated cryptography is required:
 | Session limits | Session Length |
 | Tamper-proof audit trail, kept centrally | Audit Logs and Audit Log Export |
 | Software from a known source | Image and chart signatures, SBOMs, vulnerability reports |
+| Secrets kept out of readable files | `config.env` readable by its owner alone; `NAME_FILE` settings with Docker secrets or a CSI secrets volume |
 | FIPS 140-validated cryptography | Your load balancer, ingress and storage, as above |
 
 ## Next steps

@@ -8,8 +8,8 @@ import React, { FunctionComponent, ReactElement } from "react";
 
 /*
  * Diagnostic logs: raising one kind of service's log level for a while
- * (#12835), and the recent log lines of this instance and its datastores,
- * both on every edition (#12830).
+ * (#12835), and every OneUptime process's recent warnings and errors
+ * (#12827) with its datastores' log lines, both on every edition (#12830).
  */
 const HealthLogs: FunctionComponent = (): ReactElement => {
   return (

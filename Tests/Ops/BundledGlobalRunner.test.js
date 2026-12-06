@@ -109,7 +109,8 @@ describe("the bundled global Runner in Docker Compose", () => {
     expect(service).toBeDefined();
     expect(top.services["global-runner"]).toEqual(
       expect.objectContaining({
-        image: "oneuptime/runner:${APP_TAG}",
+        image:
+          "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/runner:${APP_TAG}",
         extends: {
           file: "./docker-compose.base.yml",
           service: "global-runner",
@@ -132,10 +133,18 @@ describe("the bundled global Runner in Docker Compose", () => {
         // Its shutdown ends before Docker kills it: stop_grace_period less 5
         // seconds (#12921).
         "GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS",
+        // The app's outbound proxy, for what it reaches on the internet, and
+        // the hosts it reaches directly: the app among them (#12973).
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "NO_PROXY",
         "LOG_LEVEL",
         // What its lines look like: text or json (#12829).
         "LOG_FORMAT",
         "NODE_ENV",
+        // Your own certificate authorities, as the app takes them, for its
+        // JavaScript steps' requests and its code fixes (#12974).
+        "NODE_EXTRA_CA_CERTS",
         // Its heap's ceiling, which npm start sizes under 16 GB (#12131).
         "NODE_MAX_HEAP_MB",
         "ONEUPTIME_RUNNER_CONCURRENCY",

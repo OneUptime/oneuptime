@@ -247,6 +247,17 @@ side, and OneUptime emails its master admins when one crosses its threshold:
 - **Pods sit at their limits.** A service at its most pods with its CPU near
   its target, or pods restarted for running out of memory.
 
+Health > Capacity also says which profile fits, under Plan. It holds the
+telemetry of the last 30 days and what ClickHouse's disk settles at to the
+[starting tiers](#starting-tiers), with the limits above, and prints the
+`helm upgrade` that moves to that profile: your release, namespace and chart
+version, `--reset-then-reuse-values`, `--set scale=<profile>`, and, when
+ClickHouse's volume has no room for half again as much as its data settles
+at, `--set clickhouse.persistence.size=<size>`
+(`clickhouseOperator.altinity.persistence.size` on the Altinity operator).
+The chart tells the app which profile runs and the size of ClickHouse's
+volume ([templates/_capacity-plan.tpl](../templates/_capacity-plan.tpl)).
+
 Moving up changes no data: pods, autoscaling and pool sizes follow the new
 profile on the next `helm upgrade`. Two things deliberately do not:
 

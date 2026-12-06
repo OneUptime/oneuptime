@@ -52,6 +52,8 @@ const BUILT_AT_RUN_TIME = {
     "every name, for OneUptime Cloud's SUBSCRIPTION_PLAN_... settings",
   "EgressGuard.ts": "the system's outbound proxy variables",
   "OutboundProxy.ts": "the system's outbound proxy variables",
+  // What the support bundle says of them (#12973).
+  "OutboundProxySummary.ts": "the system's outbound proxy variables",
   "AwsDefaultCredentialChain.ts": "the AWS SDK's own variables",
   "PostgresTools.ts": "the backup tools' PATH",
   "LogExportQueue.ts": "OpenTelemetry's OTEL_BLRP_... variables",
