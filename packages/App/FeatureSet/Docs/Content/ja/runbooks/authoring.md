@@ -121,7 +121,7 @@ OneUptime Worker が行う送信 HTTP 呼び出しです。Runner は不要で�
 多くのステップが自社の CA が署名したサービスを呼び出す場合は、その証明書を [Runbook の変数](/docs/runbooks/variables) に保存し、**CA 証明書** には `{{global.variables.INTERNAL_CA}}` だけを書きます。ステップは実行のたびに変数を読むので、CA が変わったときは変数を一度変えるだけで済みます。証明書はシークレットではないので通常の変数で十分です。シークレットの変数でも動作し、ステップの記録では隠されます。存在しない変数や証明書を含まない変数は、何かが送信される前にステップを失敗させ、エラーにはその変数の名前が示されます。**自己署名証明書を許可する** がオンの間、ステップは変数を読みません。
 
 > [!TIP]
-> 代わりに自社の CA をモニターも含むすべてのリクエストで一度に信頼するには、セルフホストのインストールでそのコンテナーに `NODE_EXTRA_CA_CERTS` を設定します。
+> 代わりに自社の CA をモニターも含むすべてのリクエストで一度に信頼するには、セルフホストのインストールで、Docker Compose では `TRUSTED_CA_CERTIFICATES_FILE` を、Kubernetes では `ssl.trustedCaBundle` を設定します。[独自の認証局を信頼する](/docs/self-hosted/private-network-access#独自の認証局を信頼する) を参照してください。
 
 API と Terraform では、スイッチはステップの設定の `allowSelfSignedCertificates`（`true` または `false`）、CA 証明書はその `caCertificate`（テキストの PEM、または単独の変数参照 1 つ）です。`caCertificate` がそのどちらでもないか、秘密鍵を含む場合、保存は拒否されます。
 

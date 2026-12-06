@@ -1,54 +1,54 @@
-# Settings Reference
+# 設定リファレンス
 
-Every setting OneUptime reads: what it is for, the values it takes, its default, the Helm chart's value that sets it, and what a change to it needs. On Docker Compose a setting goes in `config.env`. On Kubernetes it goes in the Helm chart's value named here, or in `extraEnv` where the chart has no value of its own for it.
+OneUptime が読み取るすべての設定を、その用途、取る値、既定値、それを設定する Helm チャートの値、変更に必要なこととともに示します。Docker Compose では、設定は `config.env` に入れます。Kubernetes では、ここに示す Helm チャートの値に入れるか、チャートにその設定専用の値がない場合は `extraEnv` に入れます。
 
-The settings of the groups **OneUptime Cloud only** and **Development and tests only** are for OneUptime Cloud and for developing and testing OneUptime. A self-hosted server needs none of them, so `config.example.env` leaves them out: they are in `config.cloud.example.env`.
+**OneUptime Cloud only** と **Development and tests only** のグループの設定は、OneUptime Cloud 用と、OneUptime の開発とテスト用です。セルフホストのサーバーにはどれも必要ないため、`config.example.env` には含まれません: それらは `config.cloud.example.env` にあります。
 
 :::cards
-- [Check your settings](#check-your-settings): Find a misspelt name, a value OneUptime cannot read, and a secret still at its placeholder.
-- [What a change needs](#what-a-change-needs): Most settings apply when you run `npm start` or `helm upgrade`.
-- [See what your server runs with](#see-what-your-server-runs-with): Each setting's value, and where it came from.
+- [設定を確認する](#設定を確認する): 綴りを間違えた名前、OneUptime が読み取れない値、プレースホルダーのままのシークレットを見つけます。
+- [変更に必要なこと](#変更に必要なこと): ほとんどの設定は、`npm start` または `helm upgrade` を実行すると適用されます。
+- [サーバーが実際に使っている設定を見る](#サーバーが実際に使っている設定を見る): 各設定の値と、その出どころです。
 :::
 
-## Check your settings
+## 設定を確認する
 
-On Docker Compose, run this in the folder `config.env` is in:
+Docker Compose では、`config.env` があるフォルダーで次を実行します:
 
 ```bash
 npm run config -- check
 ```
 
-It reads `config.env` as OneUptime reads it, and names:
+`config.env` を OneUptime と同じように読み取り、次のものを示します:
 
-- a name OneUptime does not read, with the setting you probably meant: `PORT` is `ONEUPTIME_HTTP_PORT`;
-- a value OneUptime cannot read, and the value it uses instead: `DISABLE_INSTANCE_CHECK_IN=yes` is neither `true` nor `false`;
-- a value OneUptime reads, but spells another way: `LOG_LEVEL=debug` works, and is written `DEBUG`;
-- settings that do not agree, such as `HTTP_PROTOCOL=https` without a certificate;
-- a password or key still at the placeholder `config.example.env` ships.
+- OneUptime が読み取らない名前と、おそらく意図した設定: `PORT` は `ONEUPTIME_HTTP_PORT` です
+- OneUptime が読み取れない値と、代わりに使う値: `DISABLE_INSTANCE_CHECK_IN=yes` は `true` でも `false` でもありません
+- OneUptime は読み取れるが、別の書き方をする値: `LOG_LEVEL=debug` は動作しますが、`DEBUG` と書きます
+- 証明書のない `HTTP_PROTOCOL=https` のように、互いに合わない設定
+- `config.example.env` に入っているプレースホルダーのままのパスワードやキー。
 
-It changes nothing, and exits with 1 only when `npm start` would refuse to start. `npm start` and `npm run doctor` say the same.
+何も変更せず、`npm start` が起動を拒否する場合にだけ 1 で終了します。`npm start` と `npm run doctor` も同じことを伝えます。
 
-On Kubernetes, run it where `kubectl` reaches your cluster. It reads what the Helm chart gives each OneUptime container, `extraEnv` included:
+Kubernetes では、`kubectl` がクラスターに到達できる場所で実行します。`extraEnv` を含め、Helm チャートが OneUptime の各コンテナーに与えるものを読み取ります:
 
 ```bash
 npm run config -- check --kubernetes --namespace oneuptime
 ```
 
-`helm install` and `helm upgrade` also name each `extraEnv` entry that is not a setting OneUptime reads, and so does OneUptime Health in the Admin Dashboard.
+`helm install` と `helm upgrade` も、OneUptime が読み取る設定ではない `extraEnv` のエントリーをそれぞれ示し、Admin Dashboard の OneUptime のヘルスも同様に示します。
 
-## What a change needs
+## 変更に必要なこと
 
-| A change needs | What to do |
+| 変更に必要なこと | 行うこと |
 | --- | --- |
-| npm start / helm upgrade | Change it, then run `npm start` on Docker Compose, or `helm upgrade` on Kubernetes. Each container or pod that reads it starts again with the new value. |
-| applies live | It is a starting value. Once its page in the Admin Dashboard is saved, change it there: the page holds it from then on. |
-| more than a restart | What it set up keeps the old value, such as a database's password. Its guide says how to change it. |
+| npm start / helm upgrade | 変更してから、Docker Compose では `npm start`、Kubernetes では `helm upgrade` を実行します。それを読み取る各コンテナーまたはポッドが、新しい値でもう一度起動します。 |
+| applies live | 初期値です。Admin Dashboard でそのページを保存したら、以後はそこで変更します: それ以降はページがその値を保持します。 |
+| more than a restart | データベースのパスワードのように、それが設定したものは古い値のままです。変更方法はそのガイドに書かれています。 |
 
-## See what your server runs with
+## サーバーが実際に使っている設定を見る
 
-In the Admin Dashboard, **Settings** > **Configuration** lists each setting with the value OneUptime runs with, where it came from, and whether it is valid. A secret is shown only as set, placeholder or unset. The support bundle lists the same, without the secrets.
+Admin Dashboard では、**設定** > **構成** に、各設定が、OneUptime が実際に使っている値、その出どころ、有効かどうかとともに一覧表示されます。シークレットは、設定済み、プレースホルダー、未設定としてだけ表示されます。サポートバンドルにも、シークレットを除いて同じものが一覧表示されます。
 
-On Kubernetes, a setting set differently for different parts of OneUptime, such as a log level for the workers only, is shown for each part.
+Kubernetes では、ワーカーだけのログレベルのように、OneUptime の部分ごとに異なる値が設定された設定は、部分ごとに表示されます。
 
 <!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
 
@@ -75,17 +75,17 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | --- | --- | --- | --- | --- | --- |
 | `ONEUPTIME_SECRET` | Signs what OneUptime's services send each other: the same in every one of them. | a secret |  | `oneuptimeSecret` | npm start / helm upgrade |
 | `REGISTER_PROBE_KEY` | The key a probe of your own registers with. | a secret |  | `registerProbeKey` | npm start / helm upgrade |
-| `DATABASE_PASSWORD` | PostgreSQL's password. | a secret |  | `externalPostgres.password`, `postgresql.auth.postgresPassword` | more than a restart: see [its guide](/docs/installation/docker-compose#change-the-database-password) |
+| `DATABASE_PASSWORD` | PostgreSQL's password. | a secret |  | `externalPostgres.password`, `postgresql.auth.postgresPassword` | more than a restart: see [its guide](/docs/installation/docker-compose#データベースのパスワードを変更する) |
 | `CLICKHOUSE_PASSWORD` | ClickHouse's password. | a secret |  | `externalClickhouse.password`, `clickhouse.auth.password` | npm start / helm upgrade |
 | `VALKEY_PASSWORD` | Valkey's password. | a secret |  | `externalValkey.password`, `valkey.auth.password` | npm start / helm upgrade |
-| `ENCRYPTION_SECRET` | Encrypts the credentials OneUptime stores: keep it, and back it up with the database. | a secret |  | `encryptionSecret` | more than a restart: see [its guide](/docs/self-hosted/secrets#rotate-encryption_secret) |
+| `ENCRYPTION_SECRET` | Encrypts the credentials OneUptime stores: keep it, and back it up with the database. | a secret |  | `encryptionSecret` | more than a restart: see [its guide](/docs/self-hosted/secrets#encryption_secret-をローテーションする) |
 | `GLOBAL_PROBE_1_KEY` | The key of the first probe Docker Compose runs. | a secret |  | `probes.one.key` | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_KEY` | The key of the second probe Docker Compose runs. | a secret |  |  | npm start / helm upgrade |
 | `ONEUPTIME_SETUP_TOKEN` | Only a sign-up link that holds it creates a new server's first account. | a secret |  |  | npm start / helm upgrade |
 | `ALLOW_ENCRYPTION_SECRET_MISMATCH` | Starts OneUptime even when ENCRYPTION_SECRET does not match the one the data was written with. | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_PASSWORD_FILE` | A file that holds CLICKHOUSE_PASSWORD, read in its place. | text |  |  | npm start / helm upgrade |
-| `DATABASE_PASSWORD_FILE` | A file that holds DATABASE_PASSWORD, read in its place. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#change-the-database-password) |
-| `ENCRYPTION_SECRET_FILE` | A file that holds ENCRYPTION_SECRET, read in its place. | text |  |  | more than a restart: see [its guide](/docs/self-hosted/secrets#rotate-encryption_secret) |
+| `DATABASE_PASSWORD_FILE` | A file that holds DATABASE_PASSWORD, read in its place. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#データベースのパスワードを変更する) |
+| `ENCRYPTION_SECRET_FILE` | A file that holds ENCRYPTION_SECRET, read in its place. | text |  |  | more than a restart: see [its guide](/docs/self-hosted/secrets#encryption_secret-をローテーションする) |
 | `ENCRYPTION_SECRET_PREVIOUS` | The ENCRYPTION_SECRET before a rotation, read while the rotation runs. | a secret |  |  | npm start / helm upgrade |
 | `ONEUPTIME_SECRET_FILE` | A file that holds ONEUPTIME_SECRET, read in its place. | text |  |  | npm start / helm upgrade |
 | `REGISTER_PROBE_KEY_FILE` | A file that holds REGISTER_PROBE_KEY, read in its place. | text |  |  | npm start / helm upgrade |
@@ -264,8 +264,8 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `DATABASE_USERNAME` |  | a secret |  | `externalPostgres.username` | npm start / helm upgrade |
 | `DATABASE_NAME` |  | text | `oneuptimedb` | `externalPostgres.database`, `postgresql.auth.database` | npm start / helm upgrade |
 | `DATABASE_HOST` |  | text | `postgres` | `externalPostgres.host` | npm start / helm upgrade |
-| `POSTGRES_VERSION` | The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
-| `POSTGRES_VOLUME` | The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
+| `POSTGRES_VERSION` | The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#postgresql-を新しいメジャーバージョンに移す) |
+| `POSTGRES_VOLUME` | The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#postgresql-を新しいメジャーバージョンに移す) |
 | `POSTGRES_SHM_SIZE` | Bundled PostgreSQL memory, shared-memory, and connection tuning. | text |  | `postgresql.primary.shmVolume.sizeLimit` | npm start / helm upgrade |
 | `POSTGRES_MAX_CONNECTIONS` |  | text |  |  | npm start / helm upgrade |
 | `POSTGRES_SHARED_BUFFERS` |  | text |  |  | npm start / helm upgrade |

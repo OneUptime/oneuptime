@@ -87,19 +87,19 @@ OneUptime Cloud では OneUptime がグローバル Runner を動かします。
 
 同梱のグローバル Runner をオフにするには、Docker Compose の `config.env` で `GLOBAL_RUNNER_REPLICAS=0` を設定するか、Helm チャートで `globalRunner.enabled` を `false` にします。グローバル Runner がまったくない場合、 **Runbook → Runner** には自社の Runner だけが表示され、各 JavaScript のステップと各コードリポジトリはそのいずれかを選びます。
 
-### When a global Runner stops heartbeating
+### グローバル Runner のハートビートが止まったとき
 
-A global Runner has no owners to tell, so OneUptime tells the master admins when one stops heartbeating:
+グローバル Runner には知らせる所有者がいないため、ハートビートが止まると OneUptime はマスター管理者に知らせます。
 
-- **OneUptime Health**, in the Admin Dashboard, names each global Runner that has not heartbeated for 5 minutes, and since when. While no other global Runner heartbeats, it is something to fix, since runbook steps that use global Runners wait and then fail. It is gone as soon as the Runner heartbeats again.
-- The **Outage Notifications** say when a global Runner goes offline, and once more when none is, as they do when email or the global probes stop. See [Be told when email or the probes stop](/docs/emails/email-providers#メールやプローブが止まったときに知らせを受ける).
-- The checklist at `/admin/setup` says whether a global Runner heartbeats, while there is one.
+- Admin Dashboard の **OneUptime のヘルス** に、5 分間ハートビートのない各グローバル Runner が、いつからかとともに表示されます。ハートビートしているグローバル Runner がほかにない間は、グローバル Runner を使う Runbook のステップが待機した後に失敗するため、直すべきものとして表示されます。Runner のハートビートが戻るとすぐに消えます。
+- **停止の通知** は、グローバル Runner がオフラインになったときと、オフラインのものがなくなったときにもう一度、メールやグローバルプローブが止まったときと同じように知らせます。 [メールやプローブが止まったときに知らせを受ける](/docs/emails/email-providers#メールやプローブが止まったときに知らせを受ける) を参照してください。
+- `/admin/setup` のチェックリストには、グローバル Runner がある間は、そのハートビートがあるかどうかが表示されます。
 
-A global Runner that never heartbeated is not said to be offline, since nobody has started it yet, and the minutes OneUptime itself was down are not counted. While Runbooks and Code are both switched off on the server, nothing is said of global Runners.
+一度もハートビートしたことのないグローバル Runner は、まだ誰も起動していないため、オフラインとは表示されません。OneUptime 自体が停止していた時間も数えません。サーバーで Runbook とコードの両方がオフになっている間は、グローバル Runner について何も表示されません。
 
-To bring one back, start its container again on its host, and read its log for the reason. For the install's own, check the `global-runner` service in Docker Compose, or the `globalRunner` deployment in the Helm chart. Delete a global Runner you added that is gone for good on the **Global Runners** page.
+復旧するには、そのホストでコンテナをもう一度起動し、ログで理由を確認します。インストール自身のものは、Docker Compose の `global-runner` サービス、または Helm チャートの `globalRunner` デプロイメントを確認します。追加したグローバル Runner がもう戻らない場合は、 **グローバル Runner** ページで削除します。
 
-The **Global Runners** page also says each one's release under its status, and when it is older than the server's: pull its image again and restart it.
+**グローバル Runner** ページには、各 Runner のリリースもステータスの下に表示され、サーバーより古い場合はそう表示されます。そのときはイメージをもう一度プルして再起動してください。
 
 ## 始める前に
 
@@ -258,7 +258,7 @@ Runbook の実行は最初から最後まで 1 つの Worker で動くため、�
 
 ステップの実行時に選んだ Runner がオフラインだと、ジョブは取得のタイムアウトが過ぎるまで `Pending` で待ち、その後ステップは「No runbook agent picked up this step before the wait window expired.」で失敗します。本番で Runbook を実行する前に、 **Runner** ページで対応範囲を確認してください。 グローバル Runner のステップは、代わりに「No global Runner picked up this step before the wait window expired.」で失敗します。
 
-So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+Runbook より先に気づけるよう、Runner のページで設定した所有者には、ハートビートが 5 分途絶えてオフラインになったときに 1 回、復帰したときに 1 回知らせます。所有者のいない Runner は、プロジェクト所有者に知らせます。知らせの受け取り方は、各自が **ユーザー設定 → 通知設定** の **Runner のステータスが変更されました** で選びます。最初はメールでオンになっています。
 
 ### 出力の上限
 

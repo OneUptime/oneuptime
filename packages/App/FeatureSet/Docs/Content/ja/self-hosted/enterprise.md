@@ -47,15 +47,15 @@ flowchart TB
 | ステータスページ、公開ダッシュボード、フォームの IP 許可リスト | なし | あり | Scale プラン以上 |
 | ステータスページのアクセス制御: プライベートなステータスページの閲覧者がサインインしたままでいられる時間と、購読できる人 | なし | あり | Scale プラン以上 |
 | ステータスページの「Powered by OneUptime」を非表示にする | なし | あり | Scale プラン以上 |
-| 管理画面の **Health** ダッシュボード: インスタンスの概要、バックグラウンドキュー、PostgreSQL、Valkey、ClickHouse クラスター、診断ログ、テレメトリの取り込み | なし | あり | 該当なし |
+| 管理画面の **Health** ダッシュボード: インスタンスの概要、バックグラウンドキュー、PostgreSQL、Valkey、ClickHouse クラスター、テレメトリの取り込み | なし | あり | 該当なし |
 | 管理画面の **Query Console** | なし | あり | 利用不可 |
 | PostgreSQL と Valkey (Redis) のヘルスアラート | なし | あり | 該当なし |
 | PostgreSQL と ClickHouse の自分のストレージへのスケジュール[バックアップ](/docs/installation/backups)と復元 | なし | あり | 該当なし |
 | [カスタム通知チャネル](/docs/self-hosted/custom-notification-channels): 自社のアプリなど、独自のサービスを通じて人を呼び出す | なし | あり | 該当なし |
 | [セッションの長さ](/docs/self-hosted/session-length): サインインしたままでいられる時間と、OneUptime を使わずにいられる時間 | なし | あり | 該当なし |
 | ClickHouse の容量ビュー、容量アラート、ディスクの自動整理 | あり | あり | 該当なし |
-| OneUptime Health: what needs attention, capacity with email alerts, outage notifications and the Health log | あり | あり | 該当なし |
-| Migration status, support bundle, diagnostic logs, global probes, PostgreSQL lock waits, why background jobs failed, what needed attention and when, and what changed on the server, in the Admin Dashboard | あり | あり | 該当なし |
+| OneUptime のヘルス: 対応が必要なもの、メールアラート付きの容量、停止の通知、ヘルスログ | あり | あり | 該当なし |
+| 管理画面での、マイグレーションのステータス、サポートバンドル、診断ログ、グローバルプローブ、PostgreSQL のロック待ち、バックグラウンドジョブが失敗した理由、いつ何に対応が必要だったか、サーバーで何が変わったか | あり | あり | 該当なし |
 | Enterprise ライセンス、シート、インスタンスの管理 | なし | あり | 該当なし |
 
 どちらのエディションでも、シングルサインオンにはプロジェクト、プライベートなステータスページ、インスタンス全体の「Require SSO to sign in」が含まれます。

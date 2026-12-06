@@ -187,13 +187,13 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 各試行の結果は、チャネル名とサービスが応答したステータスとともに、その人のオンコールログに記録されます。URL は記録されません。配信されなかった呼び出しでもオンコールポリシーは止まらず、誰も確認しなければ通常どおりエスカレーションされます。サービスが人に連絡する唯一の手段である場合は、ルールの後ろのほうにメールまたは SMS のルールを残しておいてください。
 
-### When a Channel Stops Delivering
+### チャネルが配信しなくなったとき
 
-On the **カスタムチャネル** page, each channel's **ステータス** says how its pages go. **失敗中** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+**カスタムチャネル** ページでは、各チャネルの **ステータス** に呼び出しの配信状況が表示されます。 **失敗中** には、いつから届いていないかと、その理由が表示されます: HTTP 503 などサービスが応答したステータス、または時間内に応答しなかった、接続を拒否した、ホスト名が見つからない、OneUptime が拒否する TLS 証明書を使っている、のいずれかです。 **正常** には最後に呼び出しが届いた日時が、 **未テスト** にはまだ呼び出しもテストも通っていないことが表示されます。URL が表示されることはありません。
 
-While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#メールやプローブが止まったときに知らせを受ける), and once more when the channels deliver again.
+オンになっているチャネルが失敗している間は、Admin Dashboard の OneUptime のヘルスにそのチャネルが表示され、全員に通知するチャネルであれば修正すべき項目になります。マスター管理者には [停止の通知](/docs/emails/email-providers#メールやプローブが止まったときに知らせを受ける) で知らされ、チャネルが再び配信したときにももう一度知らされます。
 
-The next page or **テストを送信** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+次に呼び出しまたは **テストを送信** が届くと、この表示は消えます。別の URL や署名シークレットを保存すると、チャネルは再び **未テスト** になります。
 
 ## テストリクエスト
 

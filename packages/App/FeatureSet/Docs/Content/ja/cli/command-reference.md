@@ -436,11 +436,15 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-CLI 認証情報、サーバー到達性、CLI とサーバーのバージョン一致、認証、および管理者キー使用時の `/api/admin/health/doctor` を診断します。
+CLI 認証情報、サーバー到達性、CLI とサーバーのバージョン一致、認証を診断します。マスター API キーを使う場合は、サーバー自身のチェックが見つけたもの、つまり Admin Dashboard の OneUptime のヘルスに一覧表示される検出事項も、`/api/admin/health/doctor` から取得します。
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
 ```
+
+`server-health` チェックは、PostgreSQL が応答しないなど、直すべき検出事項をサーバーが一覧表示すると失敗し、コマンドは終了コード 1 で終了します。確認をおすすめする程度の検出事項があるときや、サーバーのチェックのどれかを実行できなかったときは警告し、サーバーが何も問題を見つけなかったときだけ成功します。各検出事項は、直し方とともにチェックの下に表示されます。ほかの API キーでは、このチェックはスキップされます。
+
+`--json` では、`server-health` チェックに `findings` リストが含まれ、それぞれにサーバーの安定した `id`（`postgres` や `setup-email` など）、`level`（`fix` または `warn`）、`title`、`sentence`、`fix`、`link`（それを直す Admin Dashboard のページまたはガイド）があります。また、実行できなかったチェックの `unchecked` リストもあり、それぞれに `check`、`title`、`sentence` があります。
 
 ### `oneuptime logs`
 
