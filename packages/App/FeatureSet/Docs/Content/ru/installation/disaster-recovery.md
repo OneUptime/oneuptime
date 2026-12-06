@@ -83,7 +83,7 @@ Docker Compose держит каждое хранилище данных в то
 
 ### Проверочное восстановление в Docker Compose
 
-`npm run restore` восстанавливает в базу данных с другим именем, пока OneUptime продолжает работать со своей. Запускайте его без `--with-clickhouse`, который заменил бы таблицы ClickHouse. Между вашими проверками `npm run backup -- --verify` или `BACKUP_VERIFY=weekly` в `config.env` восстанавливает дамп во временный PostgreSQL и сообщает, восстанавливается ли он: см. [Проверьте, что резервная копия восстанавливается](/docs/installation/docker-compose#check-that-a-backup-restores).
+`npm run restore` восстанавливает в базу данных с другим именем, пока OneUptime продолжает работать со своей. Запускайте его без `--with-clickhouse`, который заменил бы таблицы ClickHouse. Между вашими проверками `npm run backup -- --verify` или `BACKUP_VERIFY=weekly` в `config.env` восстанавливает дамп во временный PostgreSQL и сообщает, восстанавливается ли он: см. [Проверьте, что резервная копия восстанавливается](/docs/installation/docker-compose#проверьте-что-резервная-копия-восстанавливается).
 
 :::steps
 #### Направьте восстановление во временную базу данных
