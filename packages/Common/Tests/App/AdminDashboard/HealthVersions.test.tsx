@@ -460,7 +460,6 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
   fr: ["Versions", "Datastores"],
   pt: ["Datastores"],
   nl: ["Datastores"],
-  da: ["Datastores"],
 };
 
 describe("in every language the Admin Dashboard speaks", () => {
