@@ -40,7 +40,7 @@ sequenceDiagram
 
 **모니터 → 설정 → 프로브** 를 열고 **프로브 만들기** 를 클릭합니다. **이름** 과 **설명** 을 입력하세요. 둘 다 필수입니다. **추가 필드** 에는 **프로브 로고** , 새 모니터마다 이 프로브가 선택된 상태로 시작하게 하는 **새 모니터에 추가** , 그리고 **레이블** 이 있습니다.
 
-On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page. To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.
+자체 호스팅 OneUptime에서는 마스터 관리자가 대신 모든 프로젝트가 쓸 수 있는 글로벌 프로브를 Admin Dashboard의 **설정 > 글로벌 프로브** 에서 만들 수 있습니다. 그곳에서는 **추가 필드** 아래의 **새 모니터에 추가** 가 켜진 상태로 시작합니다. 이 페이지에서 **새 모니터에 글로벌 프로브 추가** 를 끈 프로젝트를 빼고는 새 모니터가 이 프로브가 선택된 상태로 시작합니다. 이미 있는 모니터에 프로브를 넣으려면 프로브 메뉴에서 **기존 모니터에 추가** 를 고르세요. 프로브를 추가하기 전에 그 모니터가 몇 개인지 알려 줍니다. 프로브가 검사하는 모든 모니터에 추가하지만, 그런 프로젝트의 모니터와 네트워크 장치용으로 만든 모니터에는 추가하지 않습니다. 네트워크 장치용 모니터는 장치의 프로브를 그대로 씁니다. 누군가 프로브를 뺀 모니터에도 다시 추가됩니다.
 
 ### ID와 키 복사
 
@@ -180,7 +180,7 @@ Kubernetes Deployment는 `enableServiceLinks: false`도 설정합니다. 그렇�
 
 프로브는 시작할 때 사용한 이미지의 릴리스를 실행합니다. 업데이트하려면 같은 프로브 ID와 키로, OneUptime이 실행하는 릴리스의 이미지 `oneuptime/probe:{{PROBE_IMAGE_TAG}}`에서 다시 시작하세요. `oneuptime/probe:release` 이미지는 항상 최신 릴리스이며, 자체 호스팅 OneUptime보다 새로울 수 있습니다.
 
-A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+안정 채널을 따르는 서버의 프로브는 대신 최신 안정 릴리스인 `oneuptime/probe:stable`을 실행할 수 있습니다. [릴리스 채널](/docs/installation/upgrading#릴리스-채널)을 참고하세요.
 
 :::tabs
 @tab Docker
