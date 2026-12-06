@@ -6,6 +6,7 @@ OneUptime را با چارت Helm روی خوشهٔ Kubernetes خودتان اج
 - [چارت را نصب کنید](#چارت-را-نصب-کنید): یک فایل مقادیر و دو فرمان.
 - [از داده‌هایتان پشتیبان بگیرید](#از-دادههایتان-پشتیبان-بگیرید): PostgreSQL و ClickHouse، در فضای ذخیره‌سازی بیرون از خوشه.
 - [کلیدهایتان را نگه دارید](#کلیدهایتان-را-نگه-دارید): آنچه نسخه‌های پشتیبان بدون آن خواندنی نیستند.
+- [OneUptime را از بیرون زیر نظر بگیرید](#oneuptime-را-از-بیرون-زیر-نظر-بگیرید): وقتی از کار می‌افتد، از جای دیگری باخبر شوید.
 :::
 
 ## چارت را نصب کنید
@@ -25,17 +26,17 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 
 **درست کار کرده وقتی** `kubectl get pods` هر پاد را `Running` نشان دهد و آن نشانی OneUptime را باز کند. [راهنمای خودمیزبانی](/docs/installation/self-hosting-guide) از همین جا ادامه می‌دهد: HTTPS، حساب مدیر، و ایمیل، پیامک و تماس.
 
-To check it from inside the cluster, run `helm test my-oneuptime --logs`. It asks OneUptime what is wrong with itself, such as a database it cannot reach or a migration that failed, and prints each problem with its fix. The setup steps a new server still has open, such as email and HTTPS, are listed and do not fail it.
+برای بررسی آن از درون خوشه، `helm test my-oneuptime --logs` را اجرا کنید. این فرمان از OneUptime می‌پرسد چه مشکلی در خودش هست، مانند پایگاه داده‌ای که به آن نمی‌رسد یا مهاجرتی که ناموفق شده است، و هر مشکل را با راه‌حلش چاپ می‌کند. گام‌های راه‌اندازی‌ای که روی یک سرور تازه هنوز مانده‌اند، مانند ایمیل و HTTPS، فهرست می‌شوند و آزمون را ناموفق نمی‌کنند.
 
-### Create the admin account
+### حساب مدیر را بسازید
 
-The first account on a new server becomes its master admin, and only the sign-up link that holds the server's setup token can create it. The chart keeps the token in the `my-oneuptime-secrets` Secret, and `helm install` prints the command that prints the link:
+نخستین حساب روی یک سرور تازه مدیر ارشد آن می‌شود، و فقط پیوند ثبت‌نامی که توکن راه‌اندازی سرور را در خود دارد می‌تواند آن را بسازد. چارت این توکن را در Secret `my-oneuptime-secrets` نگه می‌دارد، و `helm install` فرمانی را چاپ می‌کند که این پیوند را چاپ می‌کند:
 
 ```bash
 echo "http://oneuptime.example.com/accounts/register?setup=$(kubectl get secret my-oneuptime-secrets -o jsonpath='{.data.setup-token}' | base64 -d)"
 ```
 
-To have OneUptime create the account as it starts, with no browser, put its password in a Secret and name it in `values.yaml`:
+برای اینکه OneUptime این حساب را هنگام راه‌اندازی، بدون مرورگر، بسازد، رمز عبور آن را در یک Secret بگذارید و نام این Secret را در `values.yaml` بیاورید:
 
 ```bash
 kubectl create secret generic oneuptime-first-admin --from-literal=password='<15 to 100 characters>'
@@ -48,7 +49,7 @@ firstAdmin:
     name: oneuptime-first-admin
 ```
 
-Once the server has an account, neither is used, and you can delete that Secret. To have sign-up off from the first start, so that only people invited to a project can create an account, also set `disableSignup: true`. OneUptime reads it once, while the server is new: from then on, **Let people sign up** under **Settings > Authentication** in the Admin Dashboard decides.
+وقتی سرور حسابی داشته باشد، هیچ‌کدام به کار نمی‌روند و می‌توانید آن Secret را حذف کنید. برای اینکه ثبت‌نام از نخستین راه‌اندازی خاموش باشد، تا فقط کسانی که به یک پروژه دعوت شده‌اند بتوانند حساب بسازند، `disableSignup: true` را هم تنظیم کنید. OneUptime آن را فقط یک بار، تا وقتی سرور تازه است، می‌خواند: از آن پس **اجازه ثبت‌نام** در **تنظیمات ← احراز هویت** در داشبورد مدیریت تصمیم می‌گیرد.
 
 ## از داده‌هایتان پشتیبان بگیرید
 
@@ -73,7 +74,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 با این زمان‌بندی، هر روز ساعت 03:00 از PostgreSQL پشتیبان گرفته می‌شود. CloudNativePG اسنپ‌شات‌های قدیمی حجم را پاک نمی‌کند، پس آن‌هایی را که دیگر لازم ندارید خودتان پاک کنید.
 
-OneUptime پشتیبان‌هایی را که بیرون از آن گرفته می‌شوند نمی‌بیند. وقتی پشتیبان‌گیری شما راه افتاد، در صفحهٔ **راه‌اندازی سرور** در Admin Dashboard، روی **از این سرور پشتیبان گرفته می‌شود** در بخش پشتیبان‌گیری کلیک کنید. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
+OneUptime پشتیبان‌هایی را که بیرون از آن گرفته می‌شوند نمی‌بیند. وقتی پشتیبان‌گیری شما راه افتاد، در صفحهٔ **راه‌اندازی سرور** در داشبورد مدیریت، روی **از این سرور پشتیبان گرفته می‌شود** در بخش پشتیبان‌گیری کلیک کنید. [بازیابی از فاجعه](/docs/installation/disaster-recovery) می‌گوید هر یک از این روش‌ها چقدر داده ممکن است از دست بدهد، و بازیابی را چگونه تمرین کنید.
 
 ## کلیدهایتان را نگه دارید
 
@@ -84,11 +85,30 @@ oneuptimeSecret: <random string>
 encryptionSecret: <random string>
 ```
 
+## OneUptime را از بیرون زیر نظر بگیرید
+
+OneUptime وقتی ایمیل، پراب‌ها یا پایگاه‌های داده‌اش از کار بیفتند به مدیران ارشدش خبر می‌دهد، اما این خبر را از درون می‌دهد. وقتی خوشه، PostgreSQL، Valkey یا پادهای کارگر متوقف شوند، هیچ چیز در درون آن نمی‌تواند به کسی خبر دهد. پس آن را از جای دیگری هم زیر نظر بگیرید: از OneUptime Cloud، از یک OneUptime دوم، یا از هر سرویس پایش آپ‌تایم.
+
+یک ضربان بفرستید: درخواستی که OneUptime تا وقتی سالم است هر دقیقه می‌فرستد، یعنی تا وقتی PostgreSQL، ClickHouse و Valkey پاسخ می‌دهند و سروری کارهای پس‌زمینه‌اش را برمی‌دارد. در OneUptime Cloud یا OneUptime دیگری، [یک مانیتور درخواست ورودی بسازید](/docs/monitor/incoming-request-monitor#ساخت-مانیتور-درخواست-ورودی) که وقتی درخواستی نرسد آفلاین شود، مانند [هشدار وقتی پینگ‌ها قطع می‌شوند](/docs/monitor/incoming-request-monitor#اگر-۱۰-دقیقه-ضربان-قلبی-نرسید-آفلاین-علامت-بزن-یک-کلید-مرد-مرده). نشانی ضربان آن را در `values.yaml` بگذارید، سپس تغییر را اعمال کنید:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  heartbeatUrl: https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+```
+
+```bash
+helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
+```
+
+هر درخواست یک POST است که نسخهٔ OneUptime را می‌فرستد و هیچ چیز دیگری را. بالای **سلامت OneUptime** در داشبورد مدیریت نشان می‌دهد آخرین درخواست کی فرستاده شد و آن نشانی چه پاسخی داد.
+
+هدف یک مانیتور HTTP را هم `https://<host>/status/health` بگذارید. تا وقتی در **سلامت OneUptime** چیزی به رفع نیاز ندارد `200` پاسخ می‌دهد، و تا وقتی چیزی نیاز دارد، یا OneUptime نمی‌تواند تشخیص دهد، `503`. به ورود نیازی ندارد، پس چیزی بیش از `ok`، `degraded` یا `unknown` نمی‌گوید. `/status/database`، `/status/global-cache` و `/status/analytics-database` تا وقتی PostgreSQL، Valkey و ClickHouse پاسخ می‌دهند `200` پاسخ می‌دهند.
+
 ## گام‌های بعدی
 
 :::cards
 - [راهنمای خودمیزبانی](/docs/installation/self-hosting-guide): از یک خوشهٔ خالی تا سروری که شما را فرا می‌خواند.
 - [ارتقا](/docs/installation/upgrading): پیش از هر ارتقا پشتیبان بگیرید.
 - [پشتیبان‌گیری](/docs/installation/backups): پشتیبان‌گیری زمان‌بندی‌شدهٔ نسخه سازمانی.
-- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
+- [انتقال OneUptime](/docs/installation/move): از Docker Compose یا خوشه‌ای دیگر، همراه با داده‌ها و کلیدهایتان.
 :::
