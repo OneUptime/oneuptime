@@ -102,7 +102,7 @@ Incoming Webhook や Teams のワークフロー URL は、このボットのメ
 > [!IMPORTANT]
 > コピーするのはシークレットの **Value** で、**Secret ID** ではありません。値のほうが長い文字列です。
 
-Note when the secret expires, and create the next one before then: an expired secret stops the bot posting in every project. OneUptime Health says so within a day, see [When OneUptime Health says the Microsoft Teams app does not work](#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work).
+シークレットの有効期限を書き留めておき、期限が切れる前に次のシークレットを作成してください。期限切れのシークレットでは、すべてのプロジェクトでボットが投稿できなくなります。OneUptime のヘルスは 1 日以内にそれを表示します。 [OneUptime のヘルスに Microsoft Teams アプリが動作しないと表示されるとき](#oneuptime-のヘルスに-microsoft-teams-アプリが動作しないと表示されるとき) を参照してください。
 
 ### ステップ 4: Bot Service を作成する
 
@@ -393,21 +393,21 @@ WHERE "workspaceType" = 'MicrosoftTeams';
 
 `MICROSOFT_TEAMS_APP_CLIENT_ID` が GUID でない場合、**アプリマニフェストの Zip をダウンロード** はパッケージの作成を拒否します。Teams はアプリとボットの ID に GUID を求めるためです。アプリ登録の概要ページから **Application (client) ID** をコピーし直して設定し、構成を反映してください。
 
-### When OneUptime Health says the Microsoft Teams app does not work
+### OneUptime のヘルスに Microsoft Teams アプリが動作しないと表示されるとき
 
-Before it posts for any project, the bot signs in to Microsoft Entra ID with `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` and `MICROSOFT_TEAMS_APP_TENANT_ID`. When Entra refuses that sign-in, every project's Teams posts fail at once. OneUptime notices at the first post that fails, and checks the app itself once a day, and once an hour while it fails, so **OneUptime のヘルス** and **サーバーの設定** in the Admin Dashboard say so within a day even when nothing is posted. `npm run doctor` prints the same finding, with Entra's code.
+ボットは、どのプロジェクトのために投稿する前にも、`MICROSOFT_TEAMS_APP_CLIENT_ID`、`MICROSOFT_TEAMS_APP_CLIENT_SECRET`、`MICROSOFT_TEAMS_APP_TENANT_ID` で Microsoft Entra ID にサインインします。Entra がこのサインインを拒否すると、すべてのプロジェクトの Teams への投稿が一斉に失敗します。OneUptime は最初に失敗した投稿で気づき、さらにアプリ自体を 1 日に 1 回（失敗している間は 1 時間に 1 回）確認するため、何も投稿されていなくても、Admin Dashboard の **OneUptime のヘルス** と **サーバーの設定** に 1 日以内に表示されます。`npm run doctor` も Entra のコード付きで同じ検出事項を表示します。
 
-| Entra's code | What it means | What to do |
+| Entra のコード | 意味 | 対処法 |
 | --- | --- | --- |
-| `AADSTS7000222` | The client secret has expired. | In the app registration, open **Certificates & secrets** and create a new client secret, as in [Step 3](#ステップ-3-クライアントシークレットを作成する). Set `MICROSOFT_TEAMS_APP_CLIENT_SECRET` to its **Value** and apply the configuration, as in [Step 6](#ステップ-6-oneuptime-の環境変数を設定する). |
-| `AADSTS7000215` | The secret is not one of the app's: often its **Secret ID** was copied instead of its **Value**. | Set `MICROSOFT_TEAMS_APP_CLIENT_SECRET` to the secret's **Value**. |
-| `AADSTS700016` | The tenant has no app with this client ID. | Set `MICROSOFT_TEAMS_APP_CLIENT_ID` to the **Application (client) ID** and `MICROSOFT_TEAMS_APP_TENANT_ID` to the **Directory (tenant) ID**, both from the app's **Overview**. |
-| `AADSTS90002` or `AADSTS900023` | Entra knows no tenant by that ID. | Set `MICROSOFT_TEAMS_APP_TENANT_ID` to the **Directory (tenant) ID** on the app's **Overview**. |
-| `AADSTS7000112` | The app is disabled. | Under **Enterprise applications**, open the app's **Properties** and set **Enabled for users to sign-in?** to Yes. |
+| `AADSTS7000222` | クライアントシークレットの有効期限が切れています。 | アプリ登録で **Certificates & secrets** を開き、 [ステップ 3](#ステップ-3-クライアントシークレットを作成する) のように新しいクライアントシークレットを作成します。`MICROSOFT_TEAMS_APP_CLIENT_SECRET` をその **Value** に設定し、 [ステップ 6](#ステップ-6-oneuptime-の環境変数を設定する) のように設定を適用します。 |
+| `AADSTS7000215` | シークレットがアプリのものではありません。よくあるのは、 **Value** ではなく **Secret ID** をコピーした場合です。 | `MICROSOFT_TEAMS_APP_CLIENT_SECRET` をシークレットの **Value** に設定します。 |
+| `AADSTS700016` | テナントに、このクライアント ID のアプリがありません。 | `MICROSOFT_TEAMS_APP_CLIENT_ID` を **Application (client) ID** に、`MICROSOFT_TEAMS_APP_TENANT_ID` を **Directory (tenant) ID** に設定します。どちらもアプリの **Overview** にあります。 |
+| `AADSTS90002` または `AADSTS900023` | Entra はその ID のテナントを知りません。 | `MICROSOFT_TEAMS_APP_TENANT_ID` を、アプリの **Overview** にある **Directory (tenant) ID** に設定します。 |
+| `AADSTS7000112` | アプリが無効になっています。 | **Enterprise applications** でアプリの **Properties** を開き、 **Enabled for users to sign-in?** を Yes にします。 |
 
-Any other code is shown with Entra's own first sentence. The finding clears at the next sign-in that works: the next post, or the next hourly check.
+そのほかのコードは、Entra 自身の説明の最初の文とともに表示されます。この検出事項は、次にサインインが成功したとき（次の投稿か、次の 1 時間ごとの確認）に消えます。
 
-When Server Setup says OneUptime could not check the Microsoft Teams app, no answer came from Entra: the outbound proxy or the network refused the request, or Entra was unavailable. That says nothing about the credentials. Check that the server can reach `login.microsoftonline.com` (`login.microsoftonline.us` in a US Government cloud), through the outbound proxy when it has one: the bot asks for its tokens on the proxy's route.
+OneUptime が Microsoft Teams アプリを確認できなかったとサーバーの設定に表示される場合は、Entra から応答がありませんでした。送信プロキシやネットワークがリクエストを拒否したか、Entra が利用できなかったということで、認証情報については何もわかりません。サーバーが `login.microsoftonline.com`（米国政府向けクラウドでは `login.microsoftonline.us`）に、送信プロキシがある場合はそれを経由して到達できることを確認してください。ボットはプロキシの経路でトークンを要求します。
 
 ### 接続が完了しなかった
 
