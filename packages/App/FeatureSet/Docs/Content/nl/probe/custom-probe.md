@@ -40,7 +40,7 @@ sequenceDiagram
 
 Open **Monitoren → Instellingen → Sondes** en klik op **Sonde aanmaken**. Geef hem een **Naam** en een **Beschrijving**: beide zijn verplicht. **Meer velden** bevat het **Sondelogo**, **Toevoegen aan nieuwe monitoren**, waarmee elke nieuwe monitor begint met deze sonde geselecteerd, en **Labels**.
 
-On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page. To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.
+Op een zelf gehoste OneUptime kan een hoofdbeheerder in plaats daarvan een globale sonde aanmaken, die elk project kan gebruiken, in het Admin Dashboard onder **Instellingen > Globale sondes**. Daar staat **Toevoegen aan nieuwe monitoren**, onder **Meer velden**, standaard aan: nieuwe monitoren beginnen met de sonde geselecteerd, behalve in een project dat **Globale sondes toevoegen aan nieuwe monitoren** op deze pagina heeft uitgezet. Om de sonde op de monitoren te zetten die er al zijn, kiest u **Toevoegen aan bestaande monitoren** in haar menu, dat zegt om hoeveel monitoren het gaat voordat het de sonde toevoegt. Het voegt haar toe aan elke monitor die een sonde controleert, maar niet in die projecten, en niet aan een monitor die voor een netwerkapparaat is gemaakt, die de sonde van zijn apparaat houdt. Een monitor waar iemand de sonde van af heeft gehaald, krijgt haar terug.
 
 ### De ID en sleutel kopiëren
 
@@ -180,7 +180,7 @@ Monitors die sondes niet controleren (Handmatig, Inkomend verzoek, Inkomende e-m
 
 Een sonde draait de versie van de image waarmee ze is gestart. Om haar bij te werken, start u haar opnieuw met dezelfde sonde-ID en sleutel vanaf de image van de versie die OneUptime draait, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. De image `oneuptime/probe:release` is altijd de nieuwste versie, en die kan nieuwer zijn dan een zelf gehoste OneUptime.
 
-A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+Een sonde van een server die het stabiele kanaal volgt, kan in plaats daarvan `oneuptime/probe:stable` draaien, de nieuwste stabiele release: zie [Releasekanalen](/docs/installation/upgrading#releasekanalen).
 
 :::tabs
 @tab Docker

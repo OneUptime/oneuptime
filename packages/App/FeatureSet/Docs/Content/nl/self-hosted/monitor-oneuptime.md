@@ -184,7 +184,7 @@ scrape_configs:
         port: 9464
 ```
 
-The probes share the server's own network, so each serves its metrics on `127.0.0.1` only, on a port of its own: set `GLOBAL_PROBE_1_PROMETHEUS_PORT`, and `GLOBAL_PROBE_2_PROMETHEUS_PORT` for a second probe, and set `DISABLE_TELEMETRY_FOR_PROBE=false` to turn their telemetry on. A Prometheus on the same server scrapes `127.0.0.1` on those ports.
+De sondes delen het eigen netwerk van de server, dus elke sonde biedt haar metrics alleen aan op `127.0.0.1`, op een eigen poort: stel `GLOBAL_PROBE_1_PROMETHEUS_PORT` in, en `GLOBAL_PROBE_2_PROMETHEUS_PORT` voor een tweede sonde, en stel `DISABLE_TELEMETRY_FOR_PROBE=false` in om hun telemetrie aan te zetten. Een Prometheus op dezelfde server scrapet `127.0.0.1` op die poorten.
 
 #### Het Grafana-dashboard
 
@@ -399,7 +399,7 @@ De eigen PostgreSQL, ClickHouse en Valkey van OneUptime. `db.system.name` noemt 
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Counter | `1` | `redis.client` | Reconnections to Valkey, by `redis.client`: `primary`, `bullmq` for the queues, `bullmq-fail-fast` for jobs added outside a queue job, which are refused while the queue Valkey is away, or `job-data` for the data queued jobs read from a separate queue Valkey |
+| `oneuptime.redis.reconnect.count` | Teller | `1` | `redis.client` | Herverbindingen met Valkey, per `redis.client`: `primary`, `bullmq` voor die van de wachtrijen, `bullmq-fail-fast` voor taken die buiten een wachtrijtaak worden toegevoegd en die worden geweigerd terwijl de Valkey van de wachtrijen onbereikbaar is, of `job-data` voor de gegevens die taken in de wachtrij lezen uit een aparte Valkey voor de wachtrijen |
 | `oneuptime.redis.connected` | Gauge | `1` | `redis.client` | `1` zolang de client met Valkey verbonden is, `0` zolang dat niet zo is |
 | `oneuptime.cache.request.count` | Teller | `1` | `cache.tier`, `outcome` | Opzoekingen in de cache, per `cache.tier` en `outcome`: `hit`, `miss` of `error` |
 | `oneuptime.cache.eviction.count` | Teller | `1` | `cache.tier`, `reason` | Vermeldingen die een cache in het geheugen liet vallen of weigerde, per `reason` |
@@ -529,7 +529,7 @@ De sondes leggen deze vast, behalve de metrics `probe.scheduling.*`, `probe.disp
 | `probe.scheduling.running` | Gauge | `1` | `lane` | Verzoeken om werk van sondes die nu op deze `app`-server draaien |
 | `probe.scheduling.slot_wait` | Histogram | `ms` | `lane` | Hoe lang elk verzoek van een sonde op een slot wachtte |
 | `probe.scheduling.refused.count` | Teller | `1` | `lane`, `reason` | Verzoeken van sondes die met bezet werden beantwoord, per `reason`: `queue-full` of `waited-too-long` |
-| `probe.scheduling.reconnect.count` | Counter | `1` | `lane` | Answers that asked a probe to reconnect because requests were waiting for a slot on this `app` server, so that its next requests can reach one with room, by `lane` |
+| `probe.scheduling.reconnect.count` | Teller | `1` | `lane` | Antwoorden die een sonde vroegen opnieuw te verbinden omdat er verzoeken op een slot op deze `app`-server wachtten, zodat haar volgende verzoeken er een met ruimte kunnen bereiken, per `lane` |
 | `probe.dispatch.lag` | Histogram | `ms` | — | Hoe laat elke monitor aan zijn sonde werd gegeven, na het moment waarop hij aan de beurt was: een heel interval of meer is een overgeslagen controle |
 | `probe.monitor_test.wait` | Histogram | `ms` | — | Hoe lang elke uitvoering van Monitor testen op een sonde wachtte |
 

@@ -122,7 +122,7 @@ De syslog-ontvanger staat standaard aan. De instellingen zijn omgevingsvariabele
 | `PROBE_SYSLOG_RECEIVER_PORT` | De poort, voor UDP en TCP | `5140` |
 | `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` | Doorgestuurde berichten per minuut, over alle apparaten samen | `600` |
 
-On `probe-1`, the probe a self-hosted OneUptime runs with Docker Compose, set the first two in `config.env` as `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` and `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT`, then run `npm start`. It uses the server's own network and has no privilege for a port below 1024, such as 514.
+Stel op `probe-1`, de sonde die een zelf gehoste OneUptime met Docker Compose draait, de eerste twee in `config.env` in als `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` en `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT`, en voer daarna `npm start` uit. Ze gebruikt het eigen netwerk van de server en heeft geen rechten voor een poort onder 1024, zoals 514.
 
 Voorbij de limiet stuurt de sonde nog steeds de berichten door die hij als netwerkgebeurtenis leest, tot nog eens zoveel, zodat een vloed van routineregels niet die ene kan verdringen die zegt dat een link uitviel. Een sonde die ouder is dan deze functie luistert alleen als hij met `PROBE_SYSLOG_RECEIVER_ENABLED=true` wordt gestart, en alleen via UDP: werk hem bij.
 

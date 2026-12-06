@@ -986,7 +986,7 @@ docker run ... -p 162:162/udp oneuptime/probe
 
 Buiten Docker heeft een poort onder 1024 verhoogde rechten nodig: draai de sonde daarmee, of zet `PROBE_SNMP_TRAP_RECEIVER_PORT` op een poort boven 1024 en stuur de traps van je apparaten daarheen. Een mislukte bind wordt gelogd en heeft nooit invloed op het pollen.
 
-`probe-1`, the probe a self-hosted OneUptime runs with Docker Compose, uses the server's own network and has no privilege for port 162. Set `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` in `config.env`, run `npm start`, and send your devices' traps to port 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` turns its trap receiver off.
+`probe-1`, de sonde die een zelf gehoste OneUptime met Docker Compose draait, gebruikt het eigen netwerk van de server en heeft geen rechten voor poort 162. Stel `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` in `config.env` in, voer `npm start` uit, en stuur de traps van je apparaten naar poort 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` zet haar trap-ontvanger uit.
 
 Richt daarna de trapbestemming van je apparaten op de sonde; op Cisco IOS bijvoorbeeld:
 
