@@ -487,7 +487,8 @@ const PAGE_WORDS: Array<string> = [
 /*
  * The words a language says as English does, as the Admin Dashboard's guard
  * lets it (AdminOwnPagesStringsLocales): "Heap" is a loanword in these
- * languages, and German and French write "Version" as English does.
+ * languages, and German, French, Danish and Swedish write "Version" as
+ * English does.
  */
 const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
   de: ["Heap", "Version"],
@@ -496,9 +497,9 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
   it: ["Heap"],
   pt: ["Heap"],
   nl: ["Heap"],
-  da: ["Heap"],
+  da: ["Heap", "Version"],
   no: ["Heap"],
-  sv: ["Heap"],
+  sv: ["Heap", "Version"],
 };
 
 describe("in every language the Admin Dashboard speaks", () => {
