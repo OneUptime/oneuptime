@@ -69154,5 +69154,16 @@
   "No page at this level was delivered, so the policy moved on at once.": "No page at this level was delivered, so the policy moved on at once.",
   "Runs of the database migrations: the release, the step and the migration each is on, its heartbeat, and how it ended.": "Runs of the database migrations: the release, the step and the migration each is on, its heartbeat, and how it ended.",
   "Sampled At": "Sampled At",
-  "Syncs of ClickHouse's schema with the models: what each could not do, and whether it got through.": "Syncs of ClickHouse's schema with the models: what each could not do, and whether it got through."
+  "Syncs of ClickHouse's schema with the models: what each could not do, and whether it got through.": "Syncs of ClickHouse's schema with the models: what each could not do, and whether it got through.",
+  "Check the methods your pages did not reach": "Check the methods your pages did not reach",
+  "Check your methods": "Check your methods",
+  "Not delivered": "Not delivered",
+  "Pages are still sent there, but the last ones were not delivered. Check that the number is yours and can get messages, or add another method.": "Pages are still sent there, but the last ones were not delivered. Check that the number is yours and can get messages, or add another method.",
+  "The last pages sent to {{methods}} were not delivered.": "The last pages sent to {{methods}} were not delivered.",
+  "The last pages sent to {{name}} on {{methods}} were not delivered, so pages routed to them may never arrive.": "The last pages sent to {{name}} on {{methods}} were not delivered, so pages routed to them may never arrive.",
+  "The last pages sent to {{name}} on {{methods}} were not delivered. Pages still reach them on {{others}}.": "The last pages sent to {{name}} on {{methods}} were not delivered. Pages still reach them on {{others}}.",
+  "The last pages sent to {{name}} were not delivered, so pages don't reach them.": "The last pages sent to {{name}} were not delivered, so pages don't reach them.",
+  "Your last pages were not delivered.": "Your last pages were not delivered.",
+  "the last pages sent to you on {{methods}} were not delivered, so pages routed to you may never arrive.": "the last pages sent to you on {{methods}} were not delivered, so pages routed to you may never arrive.",
+  "the last pages sent to you on {{methods}} were not delivered. Pages still reach you on {{others}}.": "the last pages sent to you on {{methods}} were not delivered. Pages still reach you on {{others}}."
 }

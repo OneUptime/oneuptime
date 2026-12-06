@@ -109,6 +109,7 @@ import MonitorType, {
   MonitorTypeHelper,
 } from "../../Types/Monitor/MonitorType";
 import ObjectID from "../../Types/ObjectID";
+import { ON_CALL_METHODS_UNDELIVERED_READINESS_REASON } from "../../Types/OnCallDutyPolicy/OnCallMethodDelivery";
 import ScheduleOnCallHours, {
   ON_CALL_HOURS_LOOKAHEAD_DAYS,
 } from "../../Types/OnCallDutyPolicy/ScheduleOnCallHours";
@@ -404,6 +405,9 @@ export function toResponderFact(user: UserReadiness): SetupHealthResponderFact {
     reason = SetupHealthResponderReason.NotAMember;
   } else if (firstReason === INVITATION_NOT_ACCEPTED_READINESS_REASONS[0]) {
     reason = SetupHealthResponderReason.InvitationNotAccepted;
+  } else if (firstReason === ON_CALL_METHODS_UNDELIVERED_READINESS_REASON) {
+    // Their methods are verified; the last pages sent to them were not delivered (#12946).
+    reason = SetupHealthResponderReason.PagesNotDelivered;
   }
 
   const fact: SetupHealthResponderFact = {
