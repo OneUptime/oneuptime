@@ -69276,5 +69276,7 @@
   "Instance VAPID Keys": "인스턴스 VAPID 키",
   "Internal: the key pair this installation pushes to browsers with when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set.": "내부용: VAPID_PUBLIC_KEY와 VAPID_PRIVATE_KEY가 설정되지 않았을 때 이 설치가 브라우저에 푸시를 보낼 때 사용하는 키 쌍입니다.",
   "Message Template": "메시지 템플릿",
-  "Message Values": "메시지 값"
+  "Message Values": "메시지 값",
+  "Host Checks": "Host Checks",
+  "Lost Queues": "Lost Queues"
 }

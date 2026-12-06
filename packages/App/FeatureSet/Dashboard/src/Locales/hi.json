@@ -69276,5 +69276,7 @@
   "Instance VAPID Keys": "इंस्टेंस VAPID कुंजियाँ",
   "Internal: the key pair this installation pushes to browsers with when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set.": "आंतरिक: वह कुंजी जोड़ी जिससे यह इंस्टॉलेशन ब्राउज़र को पुश भेजता है, जब VAPID_PUBLIC_KEY और VAPID_PRIVATE_KEY सेट न हों।",
   "Message Template": "Message Template",
-  "Message Values": "Message Values"
+  "Message Values": "Message Values",
+  "Host Checks": "Host Checks",
+  "Lost Queues": "Lost Queues"
 }

@@ -69276,5 +69276,7 @@
   "Instance VAPID Keys": "Instansens VAPID-nøgler",
   "Internal: the key pair this installation pushes to browsers with when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set.": "Intern: det nøglepar, som denne installation sender push-beskeder til browsere med, når VAPID_PUBLIC_KEY og VAPID_PRIVATE_KEY ikke er sat.",
   "Message Template": "Message Template",
-  "Message Values": "Message Values"
+  "Message Values": "Message Values",
+  "Host Checks": "Host Checks",
+  "Lost Queues": "Lost Queues"
 }

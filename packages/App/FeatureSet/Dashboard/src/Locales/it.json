@@ -69276,5 +69276,7 @@
   "Instance VAPID Keys": "Chiavi VAPID dell'istanza",
   "Internal: the key pair this installation pushes to browsers with when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set.": "Interno: la coppia di chiavi con cui questa installazione invia le notifiche push ai browser quando VAPID_PUBLIC_KEY e VAPID_PRIVATE_KEY non sono impostate.",
   "Message Template": "Message Template",
-  "Message Values": "Message Values"
+  "Message Values": "Message Values",
+  "Host Checks": "Host Checks",
+  "Lost Queues": "Lost Queues"
 }
