@@ -36,7 +36,7 @@
 
 OneUptime 會顯示：
 
-> ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.
+> ENCRYPTION_SECRET 不是加密此資料庫時所用的金鑰：已儲存的憑證會讀取為空值，密碼登入會失敗，API、探測器和擷取金鑰也會不符。
 
 當 `ENCRYPTION_SECRET` 在資料寫入之後被變更時，就會發生這種情況：搬移到使用新 `config.env` 的新伺服器、把備份還原到另一個安裝上、重新安裝 Helm 而建立了新的 `<release>-secrets` Secret，或是打錯字。
 
