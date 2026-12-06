@@ -3,17 +3,17 @@
 OneUptime prüft sich alle 5 Minuten selbst: seine Datenbanken, seine Hintergrundjobs, seine Sonden, seine Adresse und seine Einstellungen. Was Aufmerksamkeit braucht, steht oben auf **OneUptime-Zustand** im Admin-Dashboard, das Schlimmste zuerst. Auf dem Server geben `npm run doctor` mit Docker Compose sowie `helm test` und `diagnose.sh` auf Kubernetes dieselben Befunde aus. Jeder Befund verlinkt auf seinen Abschnitt auf dieser Seite oder auf die Anleitung, die ihn vollständig behandelt.
 
 :::cards
-- [Bevor Sie beginnen](#before-you-start): Wo die Befunde aufgelistet sind, und die Befehle, die diese Seite verwendet.
-- [Datenspeicher, die nicht antworten](#datastores-that-do-not-answer): PostgreSQL, ClickHouse und Valkey.
-- [Zustand von PostgreSQL](#postgresql-health): Verbindungen, Warten auf Sperren, Alter der Transaktions-IDs, das Lesereplikat, ein Pooler und das TLS-Zertifikat von PostgreSQL.
-- [Zustand von Valkey](#valkey-health): Seine Verdrängungsrichtlinie, sein Arbeitsspeicher, seine Verbindungen und das Speichern auf dem Datenträger.
-- [Zustand von ClickHouse](#clickhouse-health): Abgewiesene Einfügungen, Mutationen, Parts, sein Datenträger und sein Schema.
-- [Telemetrie und Uhren](#telemetry-and-clocks): Abgewiesene Telemetrie und Uhren, die nicht übereinstimmen.
-- [Sonden](#probes): Batching, Pings, der synthetische Browser und Replikate.
-- [Adresse und Zertifikate](#address-and-certificates): Besucheradressen, Live-Aktualisierungen, TLS und die Zertifikate benutzerdefinierter Domains.
-- [Einstellungen, Lizenz und Nachrichten](#settings-license-and-messaging): Umgebungsvariablen, Migrationen beim Start, die Zwei-Faktor-Authentifizierung der Master-Admins, die Enterprise-Lizenz, Nachrichtenversand und benutzerdefinierte Kanäle sowie Slack und Microsoft Teams.
-- [Prüfungen, die nicht laufen konnten](#checks-that-could-not-run): Wenn OneUptime nicht lesen konnte, was es prüft.
-- [Befunde mit eigener Anleitung](#findings-with-a-guide-of-their-own): Migrationen und Upgrades, Hintergrundjobs und geplante Jobs, Prozesse und Releases, die abgewiesenen Einfügungen und die Aufbewahrung von ClickHouse, die Geheimnisse, der Heartbeat, das Netzwerk, die Callbacks von Twilio und Updates.
+- [Bevor Sie beginnen](#bevor-sie-beginnen): Wo die Befunde aufgelistet sind, und die Befehle, die diese Seite verwendet.
+- [Datenspeicher, die nicht antworten](#datenspeicher-die-nicht-antworten): PostgreSQL, ClickHouse und Valkey.
+- [Zustand von PostgreSQL](#zustand-von-postgresql): Verbindungen, Warten auf Sperren, Alter der Transaktions-IDs, das Lesereplikat, ein Pooler und das TLS-Zertifikat von PostgreSQL.
+- [Zustand von Valkey](#zustand-von-valkey): Seine Verdrängungsrichtlinie, sein Arbeitsspeicher, seine Verbindungen und das Speichern auf dem Datenträger.
+- [Zustand von ClickHouse](#zustand-von-clickhouse): Abgewiesene Einfügungen, Mutationen, Parts, sein Datenträger und sein Schema.
+- [Telemetrie und Uhren](#telemetrie-und-uhren): Abgewiesene Telemetrie und Uhren, die nicht übereinstimmen.
+- [Sonden](#sonden): Batching, Pings, der synthetische Browser und Replikate.
+- [Adresse und Zertifikate](#adresse-und-zertifikate): Besucheradressen, Live-Aktualisierungen, TLS und die Zertifikate benutzerdefinierter Domains.
+- [Einstellungen, Lizenz und Nachrichten](#einstellungen-lizenz-und-nachrichten): Umgebungsvariablen, Migrationen beim Start, die Zwei-Faktor-Authentifizierung der Master-Admins, die Enterprise-Lizenz, Nachrichtenversand und benutzerdefinierte Kanäle sowie Slack und Microsoft Teams.
+- [Prüfungen, die nicht laufen konnten](#prüfungen-die-nicht-laufen-konnten): Wenn OneUptime nicht lesen konnte, was es prüft.
+- [Befunde mit eigener Anleitung](#befunde-mit-eigener-anleitung): Migrationen und Upgrades, Hintergrundjobs und geplante Jobs, Prozesse und Releases, die abgewiesenen Einfügungen und die Aufbewahrung von ClickHouse, die Geheimnisse, der Heartbeat, das Netzwerk, die Callbacks von Twilio und Updates.
 :::
 
 ## Bevor Sie beginnen
@@ -331,7 +331,7 @@ Erhöhen Sie `valkey.master.resources.limits.memory` (`maxmemory` von Valkey ist
 
 ### Von Valkey verdrängte Schlüssel
 
-Valkey hat Schlüssel verworfen, um Platz zu schaffen, und mit ihnen Hintergrundjobs, Zähler von Ratenbegrenzungen oder Sperren. Das passiert, wenn die Verdrängungsrichtlinie nicht `noeviction` ist und der Arbeitsspeicher voll ist. Beheben Sie beides, wie in [Verdrängungsrichtlinie von Valkey](#valkey-eviction-policy) und [Arbeitsspeicher von Valkey](#valkey-memory).
+Valkey hat Schlüssel verworfen, um Platz zu schaffen, und mit ihnen Hintergrundjobs, Zähler von Ratenbegrenzungen oder Sperren. Das passiert, wenn die Verdrängungsrichtlinie nicht `noeviction` ist und der Arbeitsspeicher voll ist. Beheben Sie beides, wie in [Verdrängungsrichtlinie von Valkey](#verdrängungsrichtlinie-von-valkey) und [Arbeitsspeicher von Valkey](#arbeitsspeicher-von-valkey).
 
 :::tabs
 @tab Docker Compose
@@ -391,7 +391,7 @@ Ein volles Volume: Erhöhen Sie `valkey.master.persistence.size` und führen Sie
 
 ### Gegendruck bei Einfügungen in ClickHouse
 
-ClickHouse weist Einfügungen ab, daher hält OneUptime Telemetrie zurück, und seine Worker warten. Die üblichen Ursachen: Sein Datenträger ist fast voll, die Merges sind im Rückstand ([Aktive Parts von ClickHouse](#clickhouse-active-parts)), oder zu viele Einfügungen laufen gleichzeitig.
+ClickHouse weist Einfügungen ab, daher hält OneUptime Telemetrie zurück, und seine Worker warten. Die üblichen Ursachen: Sein Datenträger ist fast voll, die Merges sind im Rückstand ([Aktive Parts von ClickHouse](#aktive-parts-von-clickhouse)), oder zu viele Einfügungen laufen gleichzeitig.
 
 :::tabs
 @tab Docker Compose

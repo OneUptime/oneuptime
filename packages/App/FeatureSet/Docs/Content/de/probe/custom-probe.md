@@ -31,7 +31,7 @@ sequenceDiagram
 
 - **Der Growth-Plan, in OneUptime Cloud.** Das Anlegen einer Sonde setzt ihn voraus. Eine selbst gehostete Installation hat keine Plangrenzen.
 - **Die Berechtigung, Sonden anzulegen.** Projektinhaber, Projektadministratoren und Projektmitglieder haben sie, ebenso alle, deren Rolle das Anlegen von Sonden erlaubt.
-- **Ein Rechner in dem Netzwerk, das Sie überwachen möchten.** Er braucht Docker, Docker Compose oder Kubernetes, eine Route zu den Diensten, die die Sonde prüfen soll, und ausgehendes HTTPS zu `ONEUPTIME_URL`. Ausgehendes HTTPS ins Internet ist optional: siehe [Wenn eine Sonde ihren Internetzugang verliert](#when-a-probe-loses-its-internet-access).
+- **Ein Rechner in dem Netzwerk, das Sie überwachen möchten.** Er braucht Docker, Docker Compose oder Kubernetes, eine Route zu den Diensten, die die Sonde prüfen soll, und ausgehendes HTTPS zu `ONEUPTIME_URL`. Ausgehendes HTTPS ins Internet ist optional: siehe [Wenn eine Sonde ihren Internetzugang verliert](#wenn-eine-sonde-ihren-internetzugang-verliert).
 
 ## Eine Sonde installieren
 
@@ -426,7 +426,7 @@ Die Sonde liest ihre Einstellungen beim Start aus ihrer Umgebung: Ändern Sie ei
 | `PROBE_CRL_CACHE_MAX_MB` | `64` | Arbeitsspeicher in Megabyte, in dem diese Sonde Zertifikatssperrlisten (CRLs) aufbewahrt, mindestens 1. Jede CRL wird bis zur nächsten Aktualisierung ihrer ausstellenden Stelle aufbewahrt, höchstens eine Stunde, und danach nur dann erneut heruntergeladen, wenn sie sich geändert hat. Passen die CRLs, die Ihre Monitore verwenden, nicht hinein, lädt die Sonde einige davon herunter, bevor sie fällig sind, und schreibt höchstens einmal pro Stunde eine Warnung ins Log. |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Wie viele Netzwerkgeräte die Sonde gleichzeitig abfragt. Erhöhen Sie den Wert für eine Sonde, die viele Geräte abfragt. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Maximale Anzahl gleichzeitiger Traceroutes, die die Sonde nach fehlgeschlagenen Netzwerkmonitor-Prüfungen ausführt, von 1 bis 64. |
-| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Auf `false` setzen, um jede fehlgeschlagene Prüfung einer öffentlichen Adresse zu melden, während die Sonde den Internetzugang verloren hat, den sie hatte, statt ihr Ergebnis zurückzuhalten, bis die Sonde wieder online ist. Siehe [Wenn eine Sonde ihren Internetzugang verliert](#when-a-probe-loses-its-internet-access). |
+| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Auf `false` setzen, um jede fehlgeschlagene Prüfung einer öffentlichen Adresse zu melden, während die Sonde den Internetzugang verloren hat, den sie hatte, statt ihr Ergebnis zurückzuhalten, bis die Sonde wieder online ist. Siehe [Wenn eine Sonde ihren Internetzugang verliert](#wenn-eine-sonde-ihren-internetzugang-verliert). |
 
 Die Grenzen, in denen ein synthetischer Monitor läuft (wie viele gleichzeitig laufen, ihr Speicher und ihr Plattenplatz), stehen auf der Seite [Synthetische Überwachung](/docs/monitor/synthetic-monitor).
 
