@@ -271,6 +271,8 @@ import Permission from "Common/Types/Permission";
 import { SCIM_SAVE_ACCESS_NOTICE_TEST_ID } from "../../../Dashboard/Identity/Components/ScimSaveAccessNotice";
 import {
   SHOWN_ONCE_SECRET_COPY,
+  SHOWN_ONCE_SNIPPETS_TEST_ID,
+  SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID,
   SHOWN_ONCE_UNCOPIED_WARNING_TEST_ID,
 } from "Common/UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -750,6 +752,18 @@ describe.each(SCIM_CASES)("Reset Bearer Token: $name", (scimCase: ScimCase) => {
     expect(
       within(modal).getByTestId("modal-footer-submit-button"),
     ).toHaveTextContent(ScimBearerTokenCopy.done);
+
+    // Quick-copy snippets show Authorization: Bearer <token>, never API-key snippets (#12123).
+    fireEvent.click(
+      within(modal).getByTestId(SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID),
+    );
+    const snippets: HTMLElement = within(modal).getByTestId(
+      SHOWN_ONCE_SNIPPETS_TEST_ID,
+    );
+    expect(snippets).toHaveTextContent(`Authorization: Bearer ${token}`);
+    expect(snippets.textContent).not.toContain("ApiKey:");
+    expect(snippets.textContent).not.toContain("ONEUPTIME_API_KEY");
+    expect(within(snippets).queryByTestId("shown-once-snippet-env")).toBeNull();
 
     // And the table reloads what the server now holds.
     expect(mockTableLoads[scimCase.table] || 0).toBeGreaterThan(loadsBefore);

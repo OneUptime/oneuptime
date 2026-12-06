@@ -171,7 +171,12 @@ import ObjectID from "../../../Types/ObjectID";
 import Permission, { UserPermission } from "../../../Types/Permission";
 import { ButtonStyleType } from "../../../UI/Components/Button/Button";
 import { EMPTY_VALUE_TEST_ID } from "../../../UI/Components/Detail/EmptyValue";
+import {
+  SHOWN_ONCE_SNIPPETS_TEST_ID,
+  SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID,
+} from "../../../UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import API from "../../../UI/Utils/API/API";
+import Clipboard from "../../../UI/Utils/Clipboard";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import TableFilterUrlState from "../../../UI/Utils/TableFilterUrlState";
@@ -499,6 +504,40 @@ describe("Reset API Key", () => {
     ).toHaveAttribute("dir", "ltr");
     // Only the dialog that shows it is open.
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  });
+
+  test("offers API-key quick-copy snippets and copies them via Clipboard (#12123)", async () => {
+    const copySpy: jest.SpyInstance = getJestSpyOn(
+      Clipboard,
+      "copyToClipboard",
+    ).mockResolvedValue(true);
+
+    await renderPage();
+    await resetAndConfirm();
+
+    const shown: HTMLElement = screen.getByRole("dialog");
+
+    fireEvent.click(
+      within(shown).getByTestId(SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID),
+    );
+
+    const snippets: HTMLElement = within(shown).getByTestId(
+      SHOWN_ONCE_SNIPPETS_TEST_ID,
+    );
+    expect(snippets).toHaveTextContent(`ApiKey: ${NEW_KEY}`);
+    expect(snippets).toHaveTextContent(`export ONEUPTIME_API_KEY="${NEW_KEY}"`);
+
+    await act(async () => {
+      fireEvent.click(within(snippets).getByTestId("shown-once-copy-header"));
+    });
+    expect(copySpy).toHaveBeenCalledWith(`ApiKey: ${NEW_KEY}`);
+
+    await act(async () => {
+      fireEvent.click(within(snippets).getByTestId("shown-once-copy-env"));
+    });
+    expect(copySpy).toHaveBeenCalledWith(
+      `export ONEUPTIME_API_KEY="${NEW_KEY}"`,
+    );
   });
 
   test("the dialog's only way out is Done: no Cancel, no close button, no Escape", async () => {

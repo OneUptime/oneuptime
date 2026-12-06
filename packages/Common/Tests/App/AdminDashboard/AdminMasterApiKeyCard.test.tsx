@@ -117,7 +117,12 @@ import { JSONObject } from "../../../Types/JSON";
 import { MASTER_API_KEY_ROUTE } from "../../../Types/MasterApiKey/MasterApiKeyAnswer";
 import ObjectID from "../../../Types/ObjectID";
 import { ButtonStyleType } from "../../../UI/Components/Button/Button";
+import {
+  SHOWN_ONCE_SNIPPETS_TEST_ID,
+  SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID,
+} from "../../../UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import API from "../../../UI/Utils/API/API";
+import Clipboard from "../../../UI/Utils/Clipboard";
 import UserUtil from "../../../UI/Utils/User";
 
 const LOCALES_DIR: string = path.join(
@@ -502,6 +507,41 @@ describe("Settings > API Key", () => {
       expect(screen.getByTestId(MASTER_API_KEY_SWITCH_TEST_ID)).toHaveAttribute(
         "aria-checked",
         "true",
+      );
+    });
+
+    test("offers API-key quick-copy snippets and copies them via Clipboard (#12123)", async () => {
+      const copySpy: jest.SpyInstance = getJestSpyOn(
+        Clipboard,
+        "copyToClipboard",
+      ).mockResolvedValue(true);
+
+      await makeKey();
+
+      const shown: HTMLElement = dialog();
+
+      fireEvent.click(
+        within(shown).getByTestId(SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID),
+      );
+
+      const snippets: HTMLElement = within(shown).getByTestId(
+        SHOWN_ONCE_SNIPPETS_TEST_ID,
+      );
+      expect(snippets).toHaveTextContent(`ApiKey: ${NEW_KEY}`);
+      expect(snippets).toHaveTextContent(
+        `export ONEUPTIME_API_KEY="${NEW_KEY}"`,
+      );
+
+      await act(async () => {
+        fireEvent.click(within(snippets).getByTestId("shown-once-copy-header"));
+      });
+      expect(copySpy).toHaveBeenCalledWith(`ApiKey: ${NEW_KEY}`);
+
+      await act(async () => {
+        fireEvent.click(within(snippets).getByTestId("shown-once-copy-env"));
+      });
+      expect(copySpy).toHaveBeenCalledWith(
+        `export ONEUPTIME_API_KEY="${NEW_KEY}"`,
       );
     });
   });
