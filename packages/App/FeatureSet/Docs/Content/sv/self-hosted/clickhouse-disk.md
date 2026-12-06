@@ -1,79 +1,80 @@
 # ClickHouse-disk
 
-ClickHouse keeps all of a server's telemetry: its logs, metrics, traces, exceptions and profiles. When one of its disks fills, ClickHouse stops saving telemetry. OneUptime checks every ClickHouse disk every five minutes, and tells the master admins before one fills.
+ClickHouse sparar all telemetri på en server: dess loggar, mätvärden, spår, undantag och profiler. När en av dess diskar blir full slutar ClickHouse att spara telemetri. OneUptime kontrollerar varje ClickHouse-disk var femte minut och meddelar huvudadministratörerna innan en blir full.
 
 :::cards
-- [What you are told](#what-you-are-told): An email, then an outage notification.
-- [When it fills](#when-it-fills): The forecast, and each disk's last 30 days.
-- [Change or turn off the notification](#change-or-turn-off-the-notification): One switch on the ClickHouse page.
-- [Give ClickHouse more room](#give-clickhouse-more-room): A bigger disk, or less telemetry.
-- [Automatic pruning](#automatic-pruning): Delete the oldest telemetry to make room.
-- [Set them from your configuration](#set-them-from-your-configuration): Helm values or `config.env`, for a new server.
-- [When ClickHouse refuses telemetry](#when-clickhouse-refuses-telemetry): Read-only tables, and Keeper.
-- [Telemetry past its retention](#telemetry-past-its-retention): What ClickHouse should have deleted, and how to free it.
+- [Vad du får veta](#vad-du-får-veta): Ett e-postmeddelande, sedan en avisering om avbrott.
+- [När den blir full](#när-den-blir-full): Prognosen, och varje disks senaste 30 dagar.
+- [Ändra eller stäng av meddelandet](#ändra-eller-stäng-av-meddelandet): En brytare på ClickHouse-sidan.
+- [Ge ClickHouse mer utrymme](#ge-clickhouse-mer-utrymme): En större disk, eller mindre telemetri.
+- [Automatisk rensning](#automatisk-rensning): Ta bort den äldsta telemetrin för att få plats.
+- [Ange dem från din konfiguration](#ange-dem-från-din-konfiguration): Helm-värden eller `config.env`, för en ny server.
+- [När ClickHouse avvisar telemetri](#när-clickhouse-avvisar-telemetri): Skrivskyddade tabeller, och Keeper.
+- [Telemetri som passerat sin lagringstid](#telemetri-som-passerat-sin-lagringstid): Det som ClickHouse borde ha tagit bort, och hur du frigör det.
 :::
 
-## What You Are Told
+## Vad du får veta
 
-The fullest disk counts: on a cluster, that is the fullest disk of any shard or replica. So does a disk forecast to fill within 14 days, however full it is: see [When it fills](#when-it-fills).
+Den fullaste disken räknas: i ett kluster är det den fullaste disken av alla shards och repliker. Det gör också en disk som beräknas bli full inom 14 dagar, hur full den än är: se [När den blir full](#när-den-blir-full).
 
-| Disk used | What happens |
+| Använd disk | Vad som händer |
 | --- | --- |
-| 80%, the notification threshold | **OneUptime Health > Capacity** shows **ClickHouse disk** as near its limit, with the setting that gives it more room. Every master admin gets an email. |
-| Forecast to fill within 14 days | The same as at the threshold. The email says when the disk fills. |
-| Forecast to fill within 3 days | Every master admin gets the second email, marked critical. |
-| 90% | Every master admin gets a second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
-| 5 points under the threshold (75%) | Healthy again. The next time the disk fills, you are told again. |
-| Under 85% after an outage notification | An outage notification says the disk has room again. |
+| 80 %, tröskeln för meddelande | **OneUptime-hälsa > Kapacitet** visar **ClickHouse-disk** som nära sin gräns, med inställningen som ger den mer utrymme. Varje huvudadministratör får ett e-postmeddelande. |
+| Beräknas bli full inom 14 dagar | Samma som vid tröskeln. E-postmeddelandet säger när disken blir full. |
+| Beräknas bli full inom 3 dagar | Varje huvudadministratör får det andra e-postmeddelandet, markerat som kritiskt. |
+| 90 % | Varje huvudadministratör får ett andra e-postmeddelande, markerat som kritiskt, och en avisering om avbrott via push och SMS, genom kanalerna som valts under **Inställningar > Notifieringar > E-post** i administratörspanelen. |
+| 5 procentenheter under tröskeln (75 %) | Felfri igen. Nästa gång disken blir full får du veta det igen. |
+| Under 85 % efter en avisering om avbrott | En avisering om avbrott säger att disken har utrymme igen. |
 
-Each email goes out once. An outage notification goes out at most once an hour.
+Varje e-postmeddelande skickas en gång. En avisering om avbrott skickas högst en gång i timmen.
 
-This is on for every server, new or upgraded. A server upgraded from a release that had it off turns it on: see [Upgrading](/docs/installation/upgrading#andra-ändringar-i-18).
+Det här är på för varje server, ny eller uppgraderad. När en server uppgraderas från en version där det var avstängt slås det på: se [Uppgradering](/docs/installation/upgrading#andra-ändringar-i-18).
 
-## When It Fills
+## När den blir full
 
-OneUptime forecasts when each ClickHouse disk fills from what ClickHouse already knows: what a day of telemetry takes on the disk, over the last seven complete days, and how long a day of it stays before its retention deletes it. So a disk still filling up to what its retention keeps is not said to fill: telemetry kept 15 days stops growing the disk once its first day is deleted.
+OneUptime beräknar när varje ClickHouse-disk blir full utifrån det som ClickHouse redan vet: hur mycket en dags telemetri tar på disken, under de senaste sju hela dagarna, och hur länge en dag av den sparas innan dess lagringstid tar bort den. En disk som fortfarande fylls upp till det som dess lagringstid behåller sägs därför inte bli full: telemetri som sparas i 15 dagar slutar att få disken att växa när dess första dag tas bort.
 
-- **OneUptime Health > Capacity** and **OneUptime Health > ClickHouse** show each disk's last 30 days, and say when it fills, such as "At 40 GB a day, it fills in about 5 days", or what its retention holds it at, such as "At its retention, it settles at about 480 GB of 500 GB".
-- A disk forecast to fill within 14 days is near its limit, however full it is: every master admin gets the email, which says when it fills, and OneUptime Health shows a **ClickHouse disk** finding with the day. Within 3 days, they get the second email, marked critical, and the finding is one to fix. The outage notification by push and SMS still goes out at 90% used.
-- A new server says there is not enough history yet: the forecast needs three days of telemetry on the disk.
-- Where ClickHouse's parts cannot be read, such as on a node that does not answer, the forecast reads the disk's own samples instead: the median of its changes from one day to the next over the last two weeks.
-- A table that holds telemetry ClickHouse should have deleted is forecast to keep all of it, since its retention is not being applied: see [Telemetry past its retention](#telemetry-past-its-retention).
+- **OneUptime-hälsa > Kapacitet** och **OneUptime-hälsa > ClickHouse** visar varje disks senaste 30 dagar och säger när den blir full, till exempel ”Med 40 GB per dag blir den full om ungefär 5 dagar”, eller var dess lagringstid håller den, till exempel ”Med sin lagringstid planar den ut vid ungefär 480 GB av 500 GB”.
+- **OneUptime-hälsa > Kapacitet** säger under **Plan** om disken har plats för en och en halv gånger så mycket som dess data planar ut vid, och den storlek som räcker: med det `helm upgrade` som anger den på Kubernetes, eller som den storlek serverns disk ska utökas till på Docker Compose.
+- En disk som beräknas bli full inom 14 dagar är nära sin gräns, hur full den än är: varje huvudadministratör får e-postmeddelandet, som säger när den blir full, och OneUptime-hälsa visar ett fynd **ClickHouse-disk** med dagen. Inom 3 dagar får de det andra e-postmeddelandet, markerat som kritiskt, och fyndet är ett som ska åtgärdas. Aviseringen om avbrott via push och SMS skickas fortfarande vid 90 % använt.
+- En ny server säger att det inte finns tillräckligt med historik ännu: prognosen behöver tre dagars telemetri på disken.
+- Där ClickHouses parts inte kan läsas, till exempel på en nod som inte svarar, läser prognosen i stället diskens egna mätningar: medianen av dess förändringar från en dag till nästa under de senaste två veckorna.
+- En tabell som innehåller telemetri som ClickHouse borde ha tagit bort beräknas behålla allt, eftersom dess lagringstid inte tillämpas: se [Telemetri som passerat sin lagringstid](#telemetri-som-passerat-sin-lagringstid).
 
-OneUptime keeps a sample of each disk, and of each other limit on the Capacity page, once an hour, for 400 days. The Workers delete older ones.
+OneUptime sparar en mätning av varje disk, och av varje annan gräns på sidan Kapacitet, en gång i timmen, i 400 dagar. Arbetarna tar bort äldre.
 
-To give a disk that fills more room, on Kubernetes raise `clickhouse.persistence.size` (`clickhouseOperator.altinity.persistence.size` with the Altinity operator) and run `helm upgrade`. On Docker Compose, grow the disk of the server it runs on. Or keep less telemetry: see [Give ClickHouse more room](#give-clickhouse-more-room).
+För att ge en disk som blir full mer utrymme höjer du på Kubernetes `clickhouse.persistence.size` (`clickhouseOperator.altinity.persistence.size` med Altinity-operatorn) och kör `helm upgrade`. På Docker Compose utökar du disken på servern som den körs på. Eller spara mindre telemetri: se [Ge ClickHouse mer utrymme](#ge-clickhouse-mer-utrymme).
 
-## Change or Turn Off the Notification
+## Ändra eller stäng av meddelandet
 
 :::steps
-### Open the ClickHouse page
-In the Admin Dashboard, open **OneUptime Health**, then **ClickHouse**.
+### Öppna ClickHouse-sidan
+Öppna **OneUptime-hälsa** i administratörspanelen och sedan **ClickHouse**.
 
-### Edit the capacity policy
-Select **Edit capacity policy**. Turn **Notify on high capacity** off, or change **Notification threshold (%)**, then save.
+### Redigera kapacitetspolicyn
+Välj **Redigera kapacitetspolicy**. Stäng av **Meddela vid hög kapacitet**, eller ändra **Tröskel för meddelande (%)**, och spara sedan.
 :::
 
-- Turned off, no email and no outage notification is sent about ClickHouse's disk. **OneUptime Health > Capacity** still shows how full it is.
-- With a threshold above 90%, the second email and the outage notification go out at the threshold instead.
+- När det är avstängt skickas inget e-postmeddelande och ingen avisering om avbrott om ClickHouses disk. **OneUptime-hälsa > Kapacitet** visar fortfarande hur full den är.
+- Med en tröskel över 90 % skickas det andra e-postmeddelandet och aviseringen om avbrott i stället vid tröskeln.
 
-## Give ClickHouse More Room
+## Ge ClickHouse mer utrymme
 
-| Install | What to do |
+| Installation | Vad du ska göra |
 | --- | --- |
-| Kubernetes (Helm) | Raise `clickhouse.persistence.size`, or `clickhouseOperator.altinity.persistence.size` with the Altinity operator, and run `helm upgrade`. The chart grows the volume in place when its storage class allows it. |
-| Docker Compose | Grow the disk of the server Docker Compose runs on. ClickHouse keeps its data in the `clickhouse` volume, on that disk. |
-| Any | Keep less telemetry: lower its retention under **Project Settings > Telemetry & APM > Data Retention**. See [Data Retention](/docs/telemetry/data-retention). |
+| Kubernetes (Helm) | Höj `clickhouse.persistence.size`, eller `clickhouseOperator.altinity.persistence.size` med Altinity-operatorn, och kör `helm upgrade`. Chartet utökar volymen på plats när dess lagringsklass tillåter det. |
+| Docker Compose | Utöka disken på servern som Docker Compose körs på. ClickHouse sparar sina data i volymen `clickhouse`, på den disken. |
+| Alla | Spara mindre telemetri: sänk dess lagringstid under **Projektinställningar > Telemetri och APM > Datalagring**. Se [Datalagring](/docs/telemetry/data-retention). |
 
-## Automatic Pruning
+## Automatisk rensning
 
-Automatic pruning is off unless you turn it on, on the ClickHouse page.
+Automatisk rensning är avstängd om du inte slår på den, på ClickHouse-sidan.
 
-When it is on, OneUptime permanently deletes the oldest telemetry partitions across the cluster once a disk reaches the pruning trigger (90% unless changed), until every disk is back to the pruning target (80% unless changed). Deleted telemetry cannot be brought back unless you have a backup.
+När den är på tar OneUptime permanent bort de äldsta telemetripartitionerna i hela klustret när en disk når utlösaren för rensning (90 % om den inte ändrats), tills varje disk är tillbaka på målet för rensning (80 % om det inte ändrats). Borttagen telemetri kan inte återställas om du inte har en säkerhetskopia.
 
-## Set Them From Your Configuration
+## Ange dem från din konfiguration
 
-A server installed from Helm or Docker Compose can start with these settings already made. Set them in the Helm chart's `clickhouseCapacity` values, or in `config.env` for Docker Compose:
+En server som installerats med Helm eller Docker Compose kan starta med de här inställningarna redan gjorda. Ange dem i Helm-chartets `clickhouseCapacity`-värden, eller i `config.env` för Docker Compose:
 
 ```yaml
 clickhouseCapacity:
@@ -85,31 +86,31 @@ clickhouseCapacity:
     targetPercent: 80
 ```
 
-| Helm value | `config.env` | What it takes |
+| Helm-värde | `config.env` | Tillåtna värden |
 | --- | --- | --- |
-| `notifications.enabled` | `CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED` | `true` or `false`. On unless `false` |
-| `notifications.thresholdPercent` | `CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT` | A whole percent from 1 to 100. 80 unless set |
-| `pruning.enabled` | `CLICKHOUSE_DATA_PRUNING_ENABLED` | `true` or `false`. Off unless `true` |
-| `pruning.thresholdPercent` | `CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT` | A whole percent from 1 to 100. 90 unless set |
-| `pruning.targetPercent` | `CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT` | A whole percent from 1 to 100, lower than the trigger. 80 unless set |
+| `notifications.enabled` | `CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED` | `true` eller `false`. På om inte `false` |
+| `notifications.thresholdPercent` | `CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT` | En hel procentsats från 1 till 100. 80 om inget annat anges |
+| `pruning.enabled` | `CLICKHOUSE_DATA_PRUNING_ENABLED` | `true` eller `false`. Av om inte `true` |
+| `pruning.thresholdPercent` | `CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT` | En hel procentsats från 1 till 100. 90 om inget annat anges |
+| `pruning.targetPercent` | `CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT` | En hel procentsats från 1 till 100, lägre än utlösaren. 80 om inget annat anges |
 
-- They are read once, when the server is new. From then on the ClickHouse page holds the settings and shows the ones in force.
-- A value changed in the configuration later is not applied. Change it on the page.
-- Each value is checked as the page checks it. One that would be refused, such as a target above the trigger, is left out, and the server's log says why. The others are still set.
-- Leave a value empty to keep OneUptime's default.
+- De läses en gång, när servern är ny. Därefter är det ClickHouse-sidan som håller inställningarna och visar de som gäller.
+- Ett värde som ändras i konfigurationen senare tillämpas inte. Ändra det på sidan.
+- Varje värde kontrolleras som sidan kontrollerar det. Ett som skulle avvisas, till exempel ett mål över utlösaren, utelämnas, och serverns logg säger varför. De andra anges ändå.
+- Lämna ett värde tomt för att behålla OneUptimes standardvärde.
 
-## When ClickHouse Refuses Telemetry
+## När ClickHouse avvisar telemetri
 
-Every ClickHouse table OneUptime keeps telemetry in is replicated, and ClickHouse Keeper coordinates it, on a single server too. There, Keeper runs inside ClickHouse and keeps its log on ClickHouse's disk, so a full disk can stop Keeper. A table whose Keeper session is lost turns read-only, and ClickHouse refuses every insert into it while it still answers. OneUptime Health's overview, and `npm run doctor`, say so:
+Varje ClickHouse-tabell som OneUptime sparar telemetri i är replikerad, och ClickHouse Keeper samordnar den, även på en enskild server. Där körs Keeper inuti ClickHouse och har sin logg på ClickHouses disk, så en full disk kan stoppa Keeper. En tabell vars Keeper-session går förlorad blir skrivskyddad, och ClickHouse avvisar varje insättning i den medan ClickHouse fortfarande svarar. Översikten i OneUptime-hälsa, och `npm run doctor`, säger det:
 
-| Finding | What it means |
+| Fynd | Vad det betyder |
 | --- | --- |
-| **ClickHouse refused inserts** | In the last 10 minutes ClickHouse refused telemetry, and says why: `NOT_ENOUGH_SPACE` (a full disk), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` or `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (it no longer takes OneUptime's ClickHouse password). That telemetry was not saved. |
-| **ClickHouse read-only tables** | The tables ClickHouse holds read-only, by name. |
-| **ClickHouse Keeper** | ClickHouse cannot reach Keeper. |
-| **ClickHouse distributed inserts** | Telemetry ClickHouse holds for its shards and could not send on, with the table. |
+| **ClickHouse avvisade insättningar** | Under de senaste 10 minuterna avvisade ClickHouse telemetri, och säger varför: `NOT_ENOUGH_SPACE` (en full disk), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` eller `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (den godtar inte längre OneUptimes ClickHouse-lösenord). Den telemetrin sparades inte. |
+| **Skrivskyddade ClickHouse-tabeller** | Tabellerna som ClickHouse håller skrivskyddade, med namn. |
+| **Keeper för ClickHouse** | ClickHouse når inte Keeper. |
+| **Distribuerade insättningar i ClickHouse** | Telemetri som ClickHouse håller för sina shards och inte kunde skicka vidare, med tabellen. |
 
-Run the statements below in `clickhouse-client`, and read ClickHouse's log for the error, on your install:
+Kör satserna nedan i `clickhouse-client`, och läs felet i ClickHouses logg, på din installation:
 
 :::tabs
 @tab Docker Compose
@@ -123,47 +124,47 @@ kubectl exec -it my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickh
 kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --tail=200
 ```
 
-Use your release's name for `my-oneuptime`. With the Altinity operator, `kubectl get pods` lists its ClickHouse and Keeper pods.
+Använd namnet på din release i stället för `my-oneuptime`. Med Altinity-operatorn listar `kubectl get pods` dess ClickHouse- och Keeper-poddar.
 :::
 
-To bring read-only tables back:
+Så får du tillbaka skrivskyddade tabeller:
 
 :::steps
-### Give ClickHouse room
-If a disk is full, [give ClickHouse more room](#give-clickhouse-more-room) first.
+### Ge ClickHouse utrymme
+Om en disk är full [ger du ClickHouse mer utrymme](#ge-clickhouse-mer-utrymme) först.
 
-### Check Keeper
-On a single server, Keeper is ClickHouse itself: read ClickHouse's log for the Keeper error. With the Altinity operator, check the `<release>-clickhouse-keeper` pods.
+### Kontrollera Keeper
+På en enskild server är Keeper ClickHouse självt: läs Keeper-felet i ClickHouses logg. Med Altinity-operatorn kontrollerar du `<release>-clickhouse-keeper`-poddarna.
 
-### Restart the read-only tables
-In `clickhouse-client`, list them, then restart each one:
+### Starta om de skrivskyddade tabellerna
+Lista dem i `clickhouse-client` och starta sedan om var och en:
 
 ```sql
 SELECT database, table FROM system.replicas WHERE is_readonly;
 SYSTEM RESTART REPLICA oneuptime.LogItemV3Local;
 ```
 
-If ClickHouse says a table's metadata in Keeper is lost, run `SYSTEM RESTORE REPLICA` on it instead.
+Om ClickHouse säger att en tabells metadata i Keeper har gått förlorad kör du `SYSTEM RESTORE REPLICA` på den i stället.
 :::
 
-For telemetry held for the shards, read why it could not be sent on:
+För telemetri som hålls för shards läser du varför den inte kunde skickas vidare:
 
 ```sql
 SELECT database, table, error_count, data_files, last_exception FROM system.distribution_queue WHERE data_files > 0;
 ```
 
-Fix what `last_exception` names, such as a shard that is down, a read-only table or a full disk. ClickHouse then sends the files by itself; `SYSTEM FLUSH DISTRIBUTED` on the table sends them at once.
+Åtgärda det som `last_exception` nämner, till exempel en shard som ligger nere, en skrivskyddad tabell eller en full disk. ClickHouse skickar sedan filerna av sig självt; `SYSTEM FLUSH DISTRIBUTED` på tabellen skickar dem direkt.
 
-## Telemetry Past Its Retention
+## Telemetri som passerat sin lagringstid
 
-ClickHouse deletes telemetry past its retention in its background merges: a day's rows of one retention go together, at the first midnight after their retention ends. Merges cannot run on a nearly full disk, and a failed mutation can hold them up. Then the telemetry stays, and the disk fills faster than the retention settings allow.
+ClickHouse tar bort telemetri som passerat sin lagringstid i sina bakgrundssammanslagningar: en dags rader med samma lagringstid försvinner tillsammans, vid första midnatt efter att deras lagringstid har gått ut. Sammanslagningar kan inte köras på en nästan full disk, och en misslyckad mutation kan hålla tillbaka dem. Då ligger telemetrin kvar, och disken fylls snabbare än lagringstidsinställningarna tillåter.
 
-OneUptime Health says so when ClickHouse still keeps telemetry it should have deleted at least two days ago, with the tables, their partitions and the size. **OneUptime Health > ClickHouse** shows how much of ClickHouse's disks it takes, every replica's copy counted, as **Past retention**.
+OneUptime-hälsa säger till när ClickHouse fortfarande har kvar telemetri som borde ha tagits bort för minst två dagar sedan, med tabellerna, deras partitioner och storleken. **OneUptime-hälsa > ClickHouse** visar hur mycket av ClickHouses diskar den tar, med varje repliks kopia räknad, som **Utanför lagringstiden**.
 
-- A partition counts only when all of it is past its retention, on every node. A day that still holds telemetry within its retention, on any shard, does not.
-- It is read from ClickHouse's parts, on every node. While a node does not answer, **Past retention** shows a dash: it cannot be told.
+- En partition räknas bara när hela den har passerat sin lagringstid, på varje nod. En dag som fortfarande innehåller telemetri inom sin lagringstid, på någon shard, räknas inte.
+- Det läses från ClickHouses parts, på varje nod. Medan en nod inte svarar visar **Utanför lagringstiden** ett streck: det går inte att avgöra.
 
-Run the statements below in `clickhouse-client`, on your install:
+Kör satserna nedan i `clickhouse-client`, på din installation:
 
 :::tabs
 @tab Docker Compose
@@ -177,43 +178,43 @@ kubectl exec -it my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickh
 kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --tail=200
 ```
 
-Use your release's name for `my-oneuptime`. With the Altinity operator, `kubectl get pods` lists its ClickHouse and Keeper pods.
+Använd namnet på din release i stället för `my-oneuptime`. Med Altinity-operatorn listar `kubectl get pods` dess ClickHouse- och Keeper-poddar.
 :::
 
-To free that room:
+Så frigör du det utrymmet:
 
 :::steps
-### Let ClickHouse merge
-If a disk is nearly full, [give ClickHouse more room](#give-clickhouse-more-room). Then, in `clickhouse-client`, look for a mutation that failed, and fix or kill it:
+### Låt ClickHouse slå samman
+Om en disk är nästan full [ger du ClickHouse mer utrymme](#ge-clickhouse-mer-utrymme). Leta sedan i `clickhouse-client` efter en mutation som misslyckades, och åtgärda eller döda den:
 
 ```sql
 SELECT database, table, mutation_id, latest_fail_reason FROM system.mutations WHERE latest_fail_reason != '';
 ```
 
-### Apply the retention
-Have ClickHouse apply the retention to each partition OneUptime Health names, oldest first. It shows the command for the oldest, with your database and cluster, such as:
+### Tillämpa lagringstiden
+Låt ClickHouse tillämpa lagringstiden på varje partition som OneUptime-hälsa nämner, den äldsta först. Den visar kommandot för den äldsta, med din databas och ditt kluster, till exempel:
 
 ```sql
 ALTER TABLE oneuptime.LogItemV3Local ON CLUSTER 'oneuptime' MATERIALIZE TTL IN PARTITION ID '20261112';
 ```
 
-It deletes only the rows past their retention. Follow it in `system.mutations` until it is done:
+Det tar bara bort raderna som passerat sin lagringstid. Följ det i `system.mutations` tills det är klart:
 
 ```sql
 SELECT database, table, mutation_id, parts_to_do, latest_fail_reason FROM system.mutations WHERE NOT is_done;
 ```
 
-### Or drop the partition
-To free the room at once, drop the partition instead, on every node. `max_partition_size_to_drop = 0` lifts ClickHouse's guard against dropping a partition over 50 GB, for this statement only:
+### Eller ta bort partitionen
+För att frigöra utrymmet direkt tar du i stället bort partitionen, på varje nod. `max_partition_size_to_drop = 0` häver ClickHouses skydd mot att ta bort en partition över 50 GB, bara för den här satsen:
 
 ```sql
 ALTER TABLE oneuptime.LogItemV3Local ON CLUSTER 'oneuptime' DROP PARTITION ID '20261112' SETTINGS max_partition_size_to_drop = 0;
 ```
 :::
 
-## Next Steps
+## Nästa steg
 
 :::cards
-- [Sizing](/docs/installation/sizing): How much disk ClickHouse needs.
-- [Data Retention](/docs/telemetry/data-retention): How long telemetry is kept.
+- [Dimensionering](/docs/installation/sizing): Hur mycket disk ClickHouse behöver.
+- [Datalagring](/docs/telemetry/data-retention): Hur länge telemetri sparas.
 :::
