@@ -66,7 +66,7 @@ sudo パスワードを尋ねたあと、イメージをビルドしてコンテ
 
 ### OneUptime を開く
 
-Open the sign-up link the App writes to its log as it starts, on the line that begins with `Create the admin account at`, and sign up. Only a link that holds the setup token in `config.env` can create the first account. 最初のアカウントがマスター管理者になり、`http://localhost/admin` で Admin Dashboard を開けます。
+App が起動時にログに書き出すサインアップリンク（`Create the admin account at` で始まる行にあります）を開いてサインアップします。最初のアカウントを作成できるのは、`config.env` のセットアップトークンを含むリンクだけです。最初のアカウントがマスター管理者になり、`http://localhost/admin` で Admin Dashboard を開けます。
 :::
 
 ## コードに取り組む
