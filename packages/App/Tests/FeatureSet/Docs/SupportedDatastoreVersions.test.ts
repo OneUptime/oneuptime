@@ -150,8 +150,9 @@ describe("what Docker Compose runs", () => {
   it("PostgreSQL: the oldest OneUptime runs on for an install without POSTGRES_VERSION, which config.example.env names in a comment only", () => {
     const postgres: DatastoreSupport = support(Datastore.PostgreSQL);
 
+    // Under IMAGE_REGISTRY when config.env names one (#12978).
     expect(services["postgres"]!["image"]).toBe(
-      `postgres:\${POSTGRES_VERSION:-${upgradePostgresScript.DEFAULT_VERSION}}`,
+      `\${IMAGE_REGISTRY:+\${IMAGE_REGISTRY}/}postgres:\${POSTGRES_VERSION:-${upgradePostgresScript.DEFAULT_VERSION}}`,
     );
     expect(services["postgres"]!["volumes"]).toContain(
       `\${POSTGRES_VOLUME:-${upgradePostgresScript.DEFAULT_VOLUME}}:/var/lib/postgresql/data`,
