@@ -1260,6 +1260,8 @@ An error that the app's code does not catch stops the app, and Docker starts it 
 
 `npm run doctor` से शुरू करें: यह नीचे की ज़्यादातर समस्याएँ उनके सुधार के साथ बताता है।
 
+When you ask for help, in a GitHub issue or at [oneuptime.com/support](https://oneuptime.com/support), attach the one archive `npm run doctor -- --bundle` writes in the `oneuptime` folder, `oneuptime-support-<host>-<UTC time>.tar.gz`. It holds what the doctor says, `docker compose ps`, each container's state from `docker inspect`, the last 1,000 lines of each service's log, `config.env` with each secret's value replaced by `[redacted]`, and the versions of OneUptime, Docker and the images; when OneUptime answers, its own support bundle and checks too. It is written while OneUptime is down as well, only you can read it, and it is sent nowhere: you attach it yourself. The logs can still name your users and what they monitor, so read it before you share it.
+
 :::details npm start, OneUptime शुरू करने से पहले रुक जाता है
 `npm start` पहले सर्वर जाँचता है और हर उस चीज़ पर रुक जाता है जो OneUptime को काम करने से रोकेगी: Docker या उसका Compose प्लगइन नहीं है, Docker चल नहीं रहा या आपका यूज़र उस तक नहीं पहुँच सकता, कोई दूसरा प्रोग्राम कोई पोर्ट पकड़े हुए है, या `HOST` ऐसा पता है जिसे कोई ब्राउज़र नहीं खोल सकता। ✗ से चिह्नित हर लाइन बताती है कि क्या बदलना है। उसे ठीक करें, फिर `npm start` दोबारा चलाएँ। अगर कोई जाँच आपके सर्वर के बारे में ग़लत है, तो जाँचों के बिना शुरू करें:
 

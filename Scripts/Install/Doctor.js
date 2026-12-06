@@ -41,6 +41,7 @@ const {
   volumeDiskFindings,
   volumeDisksOf,
 } = require("./DoctorInContainers");
+const { keepWhatIsSaid, writeSupportBundle } = require("./SupportBundle");
 const {
   DEFAULT_REFERENCE_SINCE,
   DEFAULT_SINCE,
@@ -220,6 +221,14 @@ const { doctorReportOf, quietLinesOf } = require("./DoctorReport");
  *                                it whole or not at all), then offers each
  *                                fix it can make, made on a yes: --yes says
  *                                yes to all (DoctorFixes.js, #12826)
+ *   npm run doctor -- --bundle   and writes what it said, the containers,
+ *                                their logs, config.env without its secrets,
+ *                                the versions and OneUptime's own support
+ *                                bundle into oneuptime-support-<host>-<UTC
+ *                                time>.tar.gz, here, to attach to a support
+ *                                request; it sends nothing anywhere, and
+ *                                does not run with --json or --quiet
+ *                                (SupportBundle.js, #12797)
  *   npm run --silent doctor -- --json
  *                                the run as one JSON document, each finding
  *                                with its stable id, for scripts and
@@ -2661,7 +2670,9 @@ const run = async (options) => {
   const asJson = argv.indexOf("--json") !== -1;
   const quiet = !asJson && argv.indexOf("--quiet") !== -1;
   const say = given.log || console.log;
-  const log = asJson || quiet ? () => {} : say;
+  // What it says, kept for --bundle's report.txt (SupportBundle.js, #12797).
+  const said = [];
+  const log = asJson || quiet ? () => {} : keepWhatIsSaid(say, said);
   const request = given.request || defaultRequest;
   const certificate = given.certificate || defaultCertificate;
   const askOtlpGrpc = given.askOtlpGrpc || defaultAskOtlpGrpc;
@@ -2676,6 +2687,8 @@ const run = async (options) => {
   const shouldFix = argv.indexOf("--fix") !== -1;
   // Yes to every fix --fix offers, without asking: for scripts (#12826).
   const answerYes = argv.indexOf("--yes") !== -1;
+  // Everything support asks for, in one archive to attach (#12797).
+  const writeBundle = argv.indexOf("--bundle") !== -1;
   // --since and --reference read the logs too, as --logs does (#12824).
   const givenSince = optionValueOf(argv, "--since");
   const givenReference = optionValueOf(argv, "--reference");
@@ -2768,6 +2781,23 @@ const run = async (options) => {
         "fix",
         `--fix asks before each fix it makes, and says what it changed, so it does not run with ${asJson ? "--json" : "--quiet"}.`,
         "Run npm run doctor -- --fix on its own, then check again.",
+      ),
+    );
+  }
+
+  /*
+   * --bundle puts the report it prints in its archive, as report.txt, and
+   * --json and --quiet print no report: refused, as --fix is, rather than
+   * an archive without it (#12797).
+   */
+  if (writeBundle && (asJson || quiet)) {
+    return stop(
+      2,
+      finding(
+        "doctor-option-invalid",
+        "fix",
+        `--bundle puts the report it prints in the archive it writes, so it does not run with ${asJson ? "--json" : "--quiet"}.`,
+        "Run npm run doctor -- --bundle on its own, and attach the archive it writes.",
       ),
     );
   }
@@ -3237,6 +3267,8 @@ const run = async (options) => {
   });
   const publicUrl = hostIsAnAddress ? publicUrlOf(settings) : null;
   let addressProof = null;
+  // The app's answer to its checks, whole - its status and JSON - for --bundle's doctor.json.
+  let bundleAnswer = null;
   // Whether the Enterprise Edition's scheduled backups are on (#12897); undefined when not asked.
   let areScheduledBackupsOn;
   // What the server says of itself, with config.env's key: null when it was not asked (askTheServer).
@@ -3244,6 +3276,7 @@ const run = async (options) => {
 
   if (answer !== null) {
     add(serverFindings(withoutFindingsSaid(answer, findings), publicUrl));
+    bundleAnswer = answer;
 
     if (answer && answer.status === 200 && answer.json) {
       serverAnswer = answer.json;
@@ -3264,6 +3297,8 @@ const run = async (options) => {
      */
     const inside =
       runningServices.indexOf(APP_SERVICE) !== -1 ? askTheApp(runInCwd) : null;
+
+    bundleAnswer = inside;
 
     if (inside && inside.status === 200 && inside.json) {
       serverAnswer = inside.json;
@@ -3487,6 +3522,27 @@ const run = async (options) => {
         log: log,
       },
     );
+  }
+
+  // --bundle: what it said, and what support asks for next, in one archive (SupportBundle.js).
+  if (
+    writeBundle &&
+    !(await writeSupportBundle({
+      cwd: cwd,
+      settings: settings,
+      rawConfig: rawConfig,
+      run: runInCwd,
+      request: given.request,
+      dockerWorks: dockerWorks,
+      serviceNames: serviceNames,
+      runningServices: runningServices,
+      serverAnswer: bundleAnswer,
+      said: said,
+      now: now,
+      log: log,
+    }))
+  ) {
+    return 2;
   }
 
   return problems.some((entry) => {

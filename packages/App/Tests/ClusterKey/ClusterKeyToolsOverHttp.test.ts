@@ -18,7 +18,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { execFile } from "child_process";
+import { execFile, ExecFileException } from "child_process";
 import fs from "fs";
 import { createServer, IncomingMessage, Server, ServerResponse } from "http";
 import { AddressInfo } from "net";
@@ -45,9 +45,12 @@ jest.mock("Common/Server/Utils/Logger", () => {
  * `npm run doctor` (Scripts/Install/Doctor.js, and its script inside the
  * app's container), HelmChart/Public/diagnose.sh and `helm test` read
  * ONEUPTIME_SECRET from the installation's own configuration and present it
- * to the doctor's POST, `npm run backup`'s report and a Kubernetes install's
- * backup check-in (packages/App/scripts/backup-check-in.js, #12904) to the
- * backup run's, and the ingress's certificate fetch
+ * to the doctor's POST, and with --bundle to the support bundle's
+ * (Scripts/Install/SupportBundle.js and its script inside the app's
+ * container, and diagnose.sh's second pod script, #12797), `npm run
+ * backup`'s report and a Kubernetes install's backup check-in
+ * (packages/App/scripts/backup-check-in.js, #12904) to the backup run's,
+ * and the ingress's certificate fetch
  * (packages/Nginx/CertificateFetch.js, #12140) to the certificates'
  * (CLUSTER_KEY_ROUTE_TOOL_CALLERS), as the quickstart's doctor presents its
  * server-secrets volume's to the doctor's (#12818); ClusterKeyGuard holds
@@ -76,11 +79,19 @@ function require_(modulePath: string): AnyModule {
 // <repo>/packages/App/Tests/ClusterKey -> <repo>
 const REPOSITORY_ROOT: string = path.resolve(__dirname, "../../../..");
 
+// Each tool caller by its tool, and the script of it that presents the key when it has several.
 const DOCTOR_TOOL: string = "Scripts/Install/Doctor.js";
 // `npm run doctor`'s question inside the app's container (#12808).
 const APP_CONTAINER_DOCTOR_TOOL: string =
   "Scripts/Install/DoctorInAppContainer.js";
-const DIAGNOSE_TOOL: string = "HelmChart/Public/diagnose.sh";
+const DIAGNOSE_FILE: string = "HelmChart/Public/diagnose.sh";
+const DIAGNOSE_TOOL: string = `${DIAGNOSE_FILE} SERVER_FINDINGS_SCRIPT`;
+// The support bundle diagnose.sh --bundle and npm run doctor -- --bundle put in their archive (#12797).
+const DIAGNOSE_BUNDLE_TOOL: string = `${DIAGNOSE_FILE} SUPPORT_BUNDLE_SCRIPT`;
+const SUPPORT_BUNDLE_TOOL: string = "Scripts/Install/SupportBundle.js";
+// ...and asked inside the app's container when the ingress does not answer.
+const APP_CONTAINER_BUNDLE_TOOL: string =
+  "Scripts/Install/SupportBundleInAppContainer.js";
 // `helm test`'s pod (#12858).
 const HELM_TEST_TOOL: string = "HelmChart/Public/oneuptime/files/helm-test.js";
 // `npm run backup`'s report of how the run went (#7026).
@@ -98,6 +109,9 @@ const TOOL_PATHS: Record<string, string> = {
   [APP_CONTAINER_DOCTOR_TOOL]: "/api/admin/health/doctor",
   [QUICKSTART_DOCTOR_TOOL]: "/api/admin/health/doctor",
   [DIAGNOSE_TOOL]: "/api/admin/health/doctor",
+  [DIAGNOSE_BUNDLE_TOOL]: "/api/admin/health/support-bundle",
+  [SUPPORT_BUNDLE_TOOL]: "/api/admin/health/support-bundle",
+  [APP_CONTAINER_BUNDLE_TOOL]: "/api/admin/health/support-bundle",
   [HELM_TEST_TOOL]: "/api/admin/health/doctor",
   [BACKUP_TOOL]: "/api/admin/health/backup-run",
   [INGRESS_TOOL]: "/api/ingress/certificates",
@@ -128,6 +142,12 @@ const ANSWER: JSONObject = {
     },
   ],
   version: { current: "14.0.109" },
+};
+
+// The app's support bundle: its version, and its answer to the doctor's checks.
+const BUNDLE_ANSWER: JSONObject = {
+  version: { current: "14.0.109" },
+  doctor: ANSWER,
 };
 
 /*
@@ -167,11 +187,16 @@ function appAccepting(configured: string): (presented: unknown) => boolean {
   return accepts!;
 }
 
+// A tool caller's name here: its tool, and its script when it has one.
+function nameOfToolCaller(entry: ClusterKeyRouteToolCaller): string {
+  return entry.script ? `${entry.tool} ${entry.script}` : entry.tool;
+}
+
 function toolCaller(tool: string): ClusterKeyRouteToolCaller {
   const entry: ClusterKeyRouteToolCaller | undefined =
     CLUSTER_KEY_ROUTE_TOOL_CALLERS.find(
       (caller: ClusterKeyRouteToolCaller): boolean => {
-        return caller.tool === tool;
+        return nameOfToolCaller(caller) === tool;
       },
     );
 
@@ -182,26 +207,33 @@ function toolCaller(tool: string): ClusterKeyRouteToolCaller {
   return entry;
 }
 
-// The node script diagnose.sh hands the app pod: its single quotes hold it whole.
-function podScript(): string {
-  const name: string = toolCaller(DIAGNOSE_TOOL).script || "";
+// A node script diagnose.sh hands the app pod: its single quotes hold it whole.
+function podScript(tool: string): string {
+  const name: string = toolCaller(tool).script || "";
   const match: RegExpExecArray | null = new RegExp(
     `^${name}='([^']*)'$`,
     "m",
-  ).exec(fs.readFileSync(path.join(REPOSITORY_ROOT, DIAGNOSE_TOOL), "utf8"));
+  ).exec(fs.readFileSync(path.join(REPOSITORY_ROOT, DIAGNOSE_FILE), "utf8"));
 
   if (!name || !match) {
-    throw new Error(`${DIAGNOSE_TOOL} holds no ${name || "script"}`);
+    throw new Error(`${DIAGNOSE_FILE} holds no ${name || "script"}`);
   }
 
   return match[1]!;
 }
 
-// Runs a program with only this environment besides PATH: what it printed.
+/*
+ * Runs a program with only this environment besides PATH: what it printed,
+ * when it ends with 0 or one of the exit codes given.
+ */
 function runProgram(
   file: string,
   args: Array<string>,
-  options: { cwd?: string; env?: Record<string, string> },
+  options: {
+    cwd?: string;
+    env?: Record<string, string>;
+    exitCodes?: Array<number>;
+  },
 ): Promise<string> {
   return new Promise<string>(
     (resolve: (output: string) => void, reject: (error: Error) => void) => {
@@ -214,8 +246,14 @@ function runProgram(
           env: { PATH: process.env["PATH"] || "", ...(options.env || {}) },
           timeout: 30000,
         },
-        (error: Error | null, stdout: string) => {
-          if (error) {
+        (error: ExecFileException | null, stdout: string) => {
+          if (
+            error &&
+            !(
+              typeof error.code === "number" &&
+              (options.exitCodes || []).includes(error.code)
+            )
+          ) {
             reject(error);
             return;
           }
@@ -249,8 +287,75 @@ interface ToolRun {
     key: string,
     startApp: (configured: string) => void,
   ) => Promise<string>;
-  // What it prints of ANSWER.
+  // What it prints of the app's answer.
   printed: string;
+  // The paths it asks the app at, in order: its route's, after the doctor's when it is run by the doctor.
+  asks: Array<string>;
+}
+
+/*
+ * The doctor, with these arguments, where config.env is, with this key,
+ * which npm start hands the app too. Its docker answers nothing, as where
+ * Docker is stopped, when `withoutDocker`: so it reads none of this
+ * machine's containers.
+ */
+async function runDoctor(
+  port: number,
+  key: string,
+  startApp: (configured: string) => void,
+  args: Array<string>,
+  withoutDocker: boolean,
+): Promise<string> {
+  const directory: string = fs.mkdtempSync(
+    path.join(os.tmpdir(), "doctor-key-"),
+  );
+  const bin: string = path.join(directory, "bin");
+
+  try {
+    fs.writeFileSync(
+      path.join(directory, "config.env"),
+      doctorConfig(port, key),
+    );
+    fs.mkdirSync(bin);
+    fs.writeFileSync(
+      path.join(bin, "docker"),
+      "#!/bin/sh\necho 'Cannot connect to the Docker daemon. Is the docker daemon running?' >&2\nexit 1\n",
+      { mode: 0o755 },
+    );
+
+    /*
+     * config.env's, as npm start hands it to the app: WithConfig.sh
+     * exports it, and docker-compose.base.yml passes ONEUPTIME_SECRET on
+     * as it is.
+     */
+    startApp(
+      await runProgram(
+        "sh",
+        [
+          WITH_CONFIG,
+          process.execPath,
+          "-e",
+          'process.stdout.write(process.env.ONEUPTIME_SECRET || "")',
+        ],
+        { cwd: directory },
+      ),
+    );
+
+    // It ends with 1 when it found something to fix, as ANSWER is.
+    return await runProgram(
+      process.execPath,
+      [path.join(REPOSITORY_ROOT, DOCTOR_TOOL), ...args],
+      {
+        cwd: directory,
+        env: withoutDocker
+          ? { PATH: `${bin}:${process.env["PATH"] || ""}` }
+          : {},
+        exitCodes: [1],
+      },
+    );
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 const TOOL_RUNS: Record<string, ToolRun> = {
@@ -263,12 +368,35 @@ const TOOL_RUNS: Record<string, ToolRun> = {
       // Inside the app pod: the app's own environment.
       startApp(key);
 
-      return await runProgram(process.execPath, ["-e", podScript()], {
-        env: { PORT: String(port), ONEUPTIME_SECRET: key },
-      });
+      return await runProgram(
+        process.execPath,
+        ["-e", podScript(DIAGNOSE_TOOL)],
+        {
+          env: { PORT: String(port), ONEUPTIME_SECRET: key },
+        },
+      );
     },
     printed:
       "fix|Email|Not set up yet: OneUptime cannot send invitations.|Finish it on the Server Setup page.",
+    asks: ["/api/admin/health/doctor"],
+  },
+  // diagnose.sh --bundle, inside the app pod too (#12797).
+  [DIAGNOSE_BUNDLE_TOOL]: {
+    run: async (
+      port: number,
+      key: string,
+      startApp: (configured: string) => void,
+    ): Promise<string> => {
+      startApp(key);
+
+      return await runProgram(
+        process.execPath,
+        ["-e", podScript(DIAGNOSE_BUNDLE_TOOL)],
+        { env: { PORT: String(port), ONEUPTIME_SECRET: key } },
+      );
+    },
+    printed: `BUNDLE\n${JSON.stringify(BUNDLE_ANSWER, null, 2)}`,
+    asks: ["/api/admin/health/support-bundle"],
   },
   [HELM_TEST_TOOL]: {
     run: async (
@@ -295,6 +423,7 @@ const TOOL_RUNS: Record<string, ToolRun> = {
       );
     },
     printed: "Still to set up on this server: Email.",
+    asks: ["/api/admin/health/doctor"],
   },
   [APP_CONTAINER_DOCTOR_TOOL]: {
     run: async (
@@ -319,6 +448,35 @@ const TOOL_RUNS: Record<string, ToolRun> = {
       );
     },
     printed: 'oneuptime-doctor-answer:{"status":200,',
+    asks: ["/api/admin/health/doctor"],
+  },
+  // npm run doctor -- --bundle's question inside the app's container (#12797).
+  [APP_CONTAINER_BUNDLE_TOOL]: {
+    run: async (
+      port: number,
+      key: string,
+      startApp: (configured: string) => void,
+    ): Promise<string> => {
+      startApp(key);
+
+      // As SupportBundle.js runs it there: `node -e`, with the file's text.
+      return await runProgram(
+        process.execPath,
+        [
+          "-e",
+          fs.readFileSync(
+            path.join(REPOSITORY_ROOT, APP_CONTAINER_BUNDLE_TOOL),
+            "utf8",
+          ),
+        ],
+        { env: { PORT: String(port), ONEUPTIME_SECRET: key } },
+      );
+    },
+    printed: `oneuptime-doctor-answer:${JSON.stringify({
+      status: 200,
+      body: JSON.stringify(BUNDLE_ANSWER),
+    })}`,
+    asks: ["/api/admin/health/support-bundle"],
   },
   [DOCTOR_TOOL]: {
     run: async (
@@ -326,45 +484,24 @@ const TOOL_RUNS: Record<string, ToolRun> = {
       key: string,
       startApp: (configured: string) => void,
     ): Promise<string> => {
-      const directory: string = fs.mkdtempSync(
-        path.join(os.tmpdir(), "doctor-key-"),
-      );
-
-      try {
-        fs.writeFileSync(
-          path.join(directory, "config.env"),
-          doctorConfig(port, key),
-        );
-
-        /*
-         * config.env's, as npm start hands it to the app: WithConfig.sh
-         * exports it, and docker-compose.base.yml passes ONEUPTIME_SECRET on
-         * as it is.
-         */
-        startApp(
-          await runProgram(
-            "sh",
-            [
-              WITH_CONFIG,
-              process.execPath,
-              "-e",
-              'process.stdout.write(process.env.ONEUPTIME_SECRET || "")',
-            ],
-            { cwd: directory },
-          ),
-        );
-
-        // As npm start ends: node ./Scripts/Install/Doctor.js --after-start, where config.env is.
-        return await runProgram(
-          process.execPath,
-          [path.join(REPOSITORY_ROOT, DOCTOR_TOOL), "--after-start"],
-          { cwd: directory },
-        );
-      } finally {
-        fs.rmSync(directory, { recursive: true, force: true });
-      }
+      // As npm start ends: node ./Scripts/Install/Doctor.js --after-start.
+      return await runDoctor(port, key, startApp, ["--after-start"], false);
     },
     printed: "✗ Email: Not set up yet: OneUptime cannot send invitations.",
+    asks: ["/api/admin/health/doctor"],
+  },
+  // npm run doctor -- --bundle: its archive holds the bundle the app answered (#12797).
+  [SUPPORT_BUNDLE_TOOL]: {
+    run: async (
+      port: number,
+      key: string,
+      startApp: (configured: string) => void,
+    ): Promise<string> => {
+      // As npm run doctor -- --bundle runs it, where Docker is stopped: the archive the app's answer still goes in.
+      return await runDoctor(port, key, startApp, ["--bundle"], true);
+    },
+    printed: `  ${"bundle.json".padEnd(18)} OneUptime's support bundle`,
+    asks: ["/api/admin/health/doctor", "/api/admin/health/support-bundle"],
   },
   [QUICKSTART_DOCTOR_TOOL]: {
     run: async (
@@ -412,6 +549,7 @@ const TOOL_RUNS: Record<string, ToolRun> = {
       }
     },
     printed: "✗ Email: Not set up yet: OneUptime cannot send invitations.",
+    asks: ["/api/admin/health/doctor"],
   },
   [BACKUP_TOOL]: {
     run: async (
@@ -460,6 +598,7 @@ const TOOL_RUNS: Record<string, ToolRun> = {
       }
     },
     printed: "OneUptime was told about this backup",
+    asks: ["/api/admin/health/backup-run"],
   },
   [INGRESS_TOOL]: {
     run: async (
@@ -489,6 +628,7 @@ const TOOL_RUNS: Record<string, ToolRun> = {
     },
     printed:
       "Copied the custom domains' certificates from the app: 0 certificates, 0 files written.",
+    asks: ["/api/ingress/certificates"],
   },
   [CHECK_IN_TOOL]: {
     run: async (
@@ -512,6 +652,7 @@ const TOOL_RUNS: Record<string, ToolRun> = {
       );
     },
     printed: "OneUptime was told that a backup succeeded.",
+    asks: ["/api/admin/health/backup-run"],
   },
 };
 
@@ -521,15 +662,15 @@ describe("the key the installation's own tools present is the key the app accept
   let accepts: (presented: unknown) => boolean = (): boolean => {
     return false;
   };
-  // Whether the app accepted each key presented to a tool's route.
-  const answered: Array<boolean> = [];
+  // Whether the app accepted each key presented to a tool's route, and at which path.
+  const answered: Array<{ path: string; accepted: boolean }> = [];
 
   beforeAll(async () => {
     server = createServer((req: IncomingMessage, res: ServerResponse) => {
       if (req.method === "POST" && req.url === toolCaller(INGRESS_TOOL).path) {
         const isAccepted: boolean = accepts(req.headers["clusterkey"]);
 
-        answered.push(isAccepted);
+        answered.push({ path: req.url || "", accepted: isAccepted });
 
         // As IngressCertificates answers: its lines, then the last one, or the check's refusal.
         res.writeHead(
@@ -549,13 +690,16 @@ describe("the key the installation's own tools present is the key the app accept
       if (
         req.method === "POST" &&
         (req.url === toolCaller(DOCTOR_TOOL).path ||
+          req.url === toolCaller(SUPPORT_BUNDLE_TOOL).path ||
           req.url === toolCaller(BACKUP_TOOL).path ||
           req.url === toolCaller(CHECK_IN_TOOL).path)
       ) {
         const isAccepted: boolean = accepts(req.headers["clusterkey"]);
         const isBackupRun: boolean = req.url === toolCaller(BACKUP_TOOL).path;
+        const isSupportBundle: boolean =
+          req.url === toolCaller(SUPPORT_BUNDLE_TOOL).path;
 
-        answered.push(isAccepted);
+        answered.push({ path: req.url || "", accepted: isAccepted });
         res.writeHead(isAccepted ? 200 : 400, {
           "content-type": "application/json",
         });
@@ -565,7 +709,9 @@ describe("the key the installation's own tools present is the key the app accept
               ? { message: "Invalid cluster key provided" }
               : isBackupRun
                 ? { recorded: true, at: new Date().toISOString() }
-                : ANSWER,
+                : isSupportBundle
+                  ? BUNDLE_ANSWER
+                  : ANSWER,
           ),
         );
         return;
@@ -592,17 +738,19 @@ describe("the key the installation's own tools present is the key the app accept
 
   test("every tool that presents the key is run here, at its route's path", () => {
     expect(Object.keys(TOOL_RUNS).sort()).toEqual(
-      CLUSTER_KEY_ROUTE_TOOL_CALLERS.map(
-        (entry: ClusterKeyRouteToolCaller): string => {
-          return entry.tool;
-        },
-      ).sort(),
+      CLUSTER_KEY_ROUTE_TOOL_CALLERS.map(nameOfToolCaller).sort(),
     );
 
     for (const entry of CLUSTER_KEY_ROUTE_TOOL_CALLERS) {
-      expect({ tool: entry.tool, path: entry.path }).toEqual({
-        tool: entry.tool,
-        path: TOOL_PATHS[entry.tool],
+      const tool: string = nameOfToolCaller(entry);
+
+      expect({ tool, path: entry.path }).toEqual({
+        tool,
+        path: TOOL_PATHS[tool],
+      });
+      expect({ tool, asks: TOOL_RUNS[tool]!.asks.slice(-1) }).toEqual({
+        tool,
+        asks: [entry.path],
       });
     }
   });
@@ -625,7 +773,14 @@ describe("the key the installation's own tools present is the key the app accept
             },
           );
 
-          expect({ tool, answered }).toEqual({ tool, answered: [true] });
+          expect({ tool, answered }).toEqual({
+            tool,
+            answered: TOOL_RUNS[tool]!.asks.map(
+              (asked: string): { path: string; accepted: boolean } => {
+                return { path: asked, accepted: true };
+              },
+            ),
+          });
           expect(output).toContain(TOOL_RUNS[tool]!.printed);
         },
       );

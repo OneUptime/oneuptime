@@ -66,8 +66,9 @@ import vm from "vm";
  *     install's backup check-in and the ingress's certificate fetch, with
  *     the ONEUPTIME_SECRET of the installation's own configuration,
  *     URI-encoded as the app presents and compares its own - to the
- *     doctor's POST, the backup run's and the ingress's certificates alone,
- *     at an address of the installation itself, never to HOST
+ *     doctor's POST, the support bundle's (their --bundle, #12797), the
+ *     backup run's and the ingress's certificates alone, at an address of
+ *     the installation itself, never to HOST
  *     (CLUSTER_KEY_ROUTE_TOOL_CALLERS); nothing else there names the key's
  *     header but tests, documentation and a KEDA parameter nothing uses;
  *   - the check counts the different wrong keys a client sends
@@ -941,6 +942,10 @@ const NODE_HTTP_REQUEST: Record<string, string> = {
 const DOCTOR_ROUTE_KEY: string =
   'POST packages/App/API/AdminHealth.ts "/doctor"';
 
+// The support bundle the doctor's and diagnose.sh's --bundle put in their archive (#12797), beside the doctor's POST.
+const SUPPORT_BUNDLE_ROUTE_KEY: string =
+  'POST packages/App/API/AdminHealth.ts "/support-bundle"';
+
 // `npm run backup` saying it ran (#7026): the other route a tool may call.
 const BACKUP_RUN_ROUTE_KEY: string =
   'POST packages/App/API/AdminHealth.ts "/backup-run"';
@@ -952,6 +957,7 @@ const INGRESS_CERTIFICATES_ROUTE_KEY: string =
 // The routes the installation's own tools call, and no others.
 const TOOL_ROUTE_KEYS: Array<string> = [
   DOCTOR_ROUTE_KEY,
+  SUPPORT_BUNDLE_ROUTE_KEY,
   BACKUP_RUN_ROUTE_KEY,
   INGRESS_CERTIFICATES_ROUTE_KEY,
 ];
@@ -1099,8 +1105,9 @@ function namesTheHeaderAsAKedaParameterAlone(
 
 /*
  * A tool's script - its file, or what one of its shell variables holds
- * (NAME='...') - and the shell around it. The tool's file as it is, unless
- * a test hands it another text.
+ * (NAME='...') - and the shell around it: the tool's text without any of
+ * the scripts listed for it, each of which is held to the rules on its own.
+ * The tool's file as it is, unless a test hands it another text.
  */
 function scriptOfTool(
   entry: ClusterKeyRouteToolCaller,
@@ -1114,15 +1121,34 @@ function scriptOfTool(
   }
 
   // The shell's single quotes hold it whole: it has none of its own (Tests/Ops/DiagnoseServerFindings).
-  const assignment: RegExpExecArray | null = new RegExp(
-    `^${escapeRegExp(entry.script)}='([^']*)'$`,
-    "m",
-  ).exec(text);
+  const assignmentOf: (script: string) => RegExpExecArray | null = (
+    script: string,
+  ): RegExpExecArray | null => {
+    return new RegExp(`^${escapeRegExp(script)}='([^']*)'$`, "m").exec(text);
+  };
+  const assignment: RegExpExecArray | null = assignmentOf(entry.script);
+  let shell: string = text;
+
+  for (const listed of CLUSTER_KEY_ROUTE_TOOL_CALLERS) {
+    const listedAssignment: RegExpExecArray | null =
+      listed.tool === entry.tool && listed.script
+        ? assignmentOf(listed.script)
+        : null;
+
+    if (listedAssignment) {
+      shell = shell.replace(listedAssignment[0], "");
+    }
+  }
 
   return {
     script: assignment ? assignment[1]! : "",
-    shell: assignment ? text.replace(assignment[0], "") : text,
+    shell: assignment ? shell : text,
   };
+}
+
+// A listed tool caller as the tests name it: its tool, and the script of it that presents the key.
+function nameOfToolCaller(entry: ClusterKeyRouteToolCaller): string {
+  return entry.script ? `${entry.tool} ${entry.script}` : entry.tool;
 }
 
 // A property's name as written, when it is a name or a string; what it is otherwise.
@@ -1989,8 +2015,8 @@ describe("the installation's own tools present the key to their own routes alone
     const expected: Record<string, Array<string>> = {};
 
     for (const entry of CLUSTER_KEY_ROUTE_TOOL_CALLERS) {
-      problems[entry.tool] = problemsOfTool(entry);
-      expected[entry.tool] = [];
+      problems[nameOfToolCaller(entry)] = problemsOfTool(entry);
+      expected[nameOfToolCaller(entry)] = [];
     }
 
     expect(tools.length).toBeGreaterThan(0);
@@ -2010,17 +2036,18 @@ describe("the installation's own tools present the key to their own routes alone
   });
 
   /*
-   * #7588: diagnose.sh's pod script asks the app nothing when the pod's key
+   * #7588: diagnose.sh's pod scripts ask the app nothing when the pod's key
    * is one the app refuses from every caller, nor do `helm test` and the
-   * doctor's script inside the app's container, nor does the ingress's
-   * certificate fetch, which copies the certificates from the database
-   * instead (#12140), nor the quickstart's doctor (#12818), nor a
-   * Kubernetes install's backup check-in (#12904). None can import
-   * EnvironmentConfig, so each keeps a copy of isShippedSecretValue: run
-   * here beside the original, over the values this repository ships and
-   * keys an operator chooses, so the copies never drift apart from it.
+   * doctor's scripts inside the app's container - for its checks and for
+   * the support bundle (#12797) - nor does the ingress's certificate fetch,
+   * which copies the certificates from the database instead (#12140), nor
+   * the quickstart's doctor (#12818), nor a Kubernetes install's backup
+   * check-in (#12904). None can import EnvironmentConfig, so each keeps a
+   * copy of isShippedSecretValue: run here beside the original, over the
+   * values this repository ships and keys an operator chooses, so the
+   * copies never drift apart from it.
    */
-  test("diagnose.sh's pod script, helm test, the doctor's script in the app's container, the quickstart's doctor, the ingress's certificate fetch and the backup check-in hold back exactly the keys the app refuses, by EnvironmentConfig's own rule", () => {
+  test("diagnose.sh's pod scripts, helm test, the doctor's scripts in the app's container, the quickstart's doctor, the ingress's certificate fetch and the backup check-in hold back exactly the keys the app refuses, by EnvironmentConfig's own rule", () => {
     const placeholders: Array<string> = textOf("config.example.env")
       .split("\n")
       .filter((line: string): boolean => {
@@ -2063,14 +2090,12 @@ describe("the installation's own tools present the key to their own routes alone
         },
       );
 
-    expect(
-      copies.map((entry: ClusterKeyRouteToolCaller): string => {
-        return entry.tool;
-      }),
-    ).toEqual([
-      "HelmChart/Public/diagnose.sh",
+    expect(copies.map(nameOfToolCaller)).toEqual([
+      "HelmChart/Public/diagnose.sh SERVER_FINDINGS_SCRIPT",
+      "HelmChart/Public/diagnose.sh SUPPORT_BUNDLE_SCRIPT",
       "HelmChart/Public/oneuptime/files/helm-test.js",
       "Scripts/Install/DoctorInAppContainer.js",
+      "Scripts/Install/SupportBundleInAppContainer.js",
       "Scripts/Install/QuickstartDoctor.js",
       "packages/Nginx/CertificateFetch.js",
       "packages/App/scripts/backup-check-in.js",
@@ -2080,8 +2105,11 @@ describe("the installation's own tools present the key to their own routes alone
       const check: ((value: unknown) => boolean) | null =
         shippedValueCheckOfTool(entry);
 
-      expect({ tool: entry.tool, declares: check !== null }).toEqual({
-        tool: entry.tool,
+      expect({
+        tool: nameOfToolCaller(entry),
+        declares: check !== null,
+      }).toEqual({
+        tool: nameOfToolCaller(entry),
         declares: true,
       });
 
@@ -2100,6 +2128,19 @@ describe("the installation's own tools present the key to their own routes alone
       CLUSTER_KEY_ROUTE_TOOL_CALLERS.find(
         (entry: ClusterKeyRouteToolCaller): boolean => {
           return entry.tool === "HelmChart/Public/diagnose.sh";
+        },
+      )!;
+    // diagnose.sh's other pod script, which asks for the support bundle (#12797).
+    const diagnoseBundle: ClusterKeyRouteToolCaller =
+      CLUSTER_KEY_ROUTE_TOOL_CALLERS.find(
+        (entry: ClusterKeyRouteToolCaller): boolean => {
+          return entry.script === "SUPPORT_BUNDLE_SCRIPT";
+        },
+      )!;
+    const supportBundle: ClusterKeyRouteToolCaller =
+      CLUSTER_KEY_ROUTE_TOOL_CALLERS.find(
+        (entry: ClusterKeyRouteToolCaller): boolean => {
+          return entry.tool === "Scripts/Install/SupportBundle.js";
         },
       )!;
     const doctor: ClusterKeyRouteToolCaller =
@@ -2133,8 +2174,11 @@ describe("the installation's own tools present the key to their own routes alone
     };
 
     test("as they are, they break none", () => {
+      expect(diagnose.script).toBe("SERVER_FINDINGS_SCRIPT");
       expect(problemsOfTool(diagnose)).toEqual([]);
+      expect(problemsOfTool(diagnoseBundle)).toEqual([]);
       expect(problemsOfTool(doctor)).toEqual([]);
+      expect(problemsOfTool(supportBundle)).toEqual([]);
       expect(problemsOfTool(ingress)).toEqual([]);
     });
 
@@ -2335,6 +2379,34 @@ describe("the installation's own tools present the key to their own routes alone
       ).toContain("it presents the key without asking isShippedSecretValue");
     });
 
+    test("diagnose.sh's bundle script presenting the key without asking whether the app refuses it", () => {
+      expect(
+        problemsOfTool(
+          diagnoseBundle,
+          changed(diagnoseBundle, "if (!isShippedSecretValue(key)) {", "{"),
+        ),
+      ).toEqual(
+        expect.arrayContaining([
+          "it presents the key without asking isShippedSecretValue first: its request is not in the branch of an if whose condition holds !isShippedSecretValue(key)",
+        ]),
+      );
+    });
+
+    test("diagnose.sh's bundle script using the key besides its header and the check", () => {
+      expect(
+        problemsOfTool(
+          diagnoseBundle,
+          changed(
+            diagnoseBundle,
+            "console.log(JSON.stringify(bundle, null, 2));",
+            "console.log(JSON.stringify(bundle, null, 2) + key);",
+          ),
+        ).join("\n"),
+      ).toContain(
+        "the key is used besides its header and the check before the request",
+      );
+    });
+
     test("diagnose.sh naming the key in the shell around its script", () => {
       expect(
         problemsOfTool(
@@ -2384,6 +2456,23 @@ describe("the installation's own tools present the key to their own routes alone
       );
     });
 
+    test("npm run doctor -- --bundle presenting the key without asking whether it is a placeholder", () => {
+      expect(
+        problemsOfTool(
+          supportBundle,
+          changed(
+            supportBundle,
+            "if (secret && !isPlaceholderValue(secret)) {",
+            "if (secret) {",
+          ),
+        ),
+      ).toEqual(
+        expect.arrayContaining([
+          "it presents the key without asking isPlaceholderValue first: its request is not in the branch of an if whose condition holds !isPlaceholderValue(secret)",
+        ]),
+      );
+    });
+
     test("npm run doctor asking a check of its own instead of ReplacePlaceholderSecrets'", () => {
       expect(
         problemsOfTool(
@@ -2403,7 +2492,7 @@ describe("the installation's own tools present the key to their own routes alone
     });
   });
 
-  test("the tools call the doctor's POST, the backup run's or the ingress's certificates, and no other route that takes the key", () => {
+  test("the tools call the doctor's POST, the support bundle's, the backup run's or the ingress's certificates, and no other route that takes the key", () => {
     // The tools' routes, which the route finder finds, and nothing else.
     for (const entry of CLUSTER_KEY_ROUTE_TOOL_CALLERS) {
       expect({
@@ -2420,6 +2509,26 @@ describe("the installation's own tools present the key to their own routes alone
         ),
       });
     }
+
+    /*
+     * Only the doctor's and diagnose.sh's --bundle ask for the support
+     * bundle (#12797): inside the app pod, at the ingress, and inside the
+     * app's container when the ingress does not answer.
+     */
+    expect(
+      CLUSTER_KEY_ROUTE_TOOL_CALLERS.filter(
+        (entry: ClusterKeyRouteToolCaller): boolean => {
+          return (
+            `${entry.route.method} ${entry.route.file} ${entry.route.path}` ===
+            SUPPORT_BUNDLE_ROUTE_KEY
+          );
+        },
+      ).map(nameOfToolCaller),
+    ).toEqual([
+      "HelmChart/Public/diagnose.sh SUPPORT_BUNDLE_SCRIPT",
+      "Scripts/Install/SupportBundle.js",
+      "Scripts/Install/SupportBundleInAppContainer.js",
+    ]);
 
     /*
      * Only the backup script, and a Kubernetes install's backup check-in

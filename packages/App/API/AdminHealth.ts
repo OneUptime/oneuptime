@@ -192,6 +192,10 @@ import Express, {
 import logger from "Common/Server/Utils/Logger";
 import ProcessFaults from "Common/Server/Utils/ProcessFaults";
 import Response from "Common/Server/Utils/Response";
+import {
+  SECRET_SETTING_NAME_EXCEPTIONS,
+  SECRET_SETTING_NAME_PATTERN,
+} from "Common/Server/Utils/SecretPatterns";
 import OneUptimeDate from "Common/Types/Date";
 import PaymentRequiredException from "Common/Types/Exception/PaymentRequiredException";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
@@ -283,6 +287,12 @@ import NetworkCheckStore from "Common/Server/Utils/Network/NetworkCheckStore";
 import { NetworkCheckResult } from "Common/Types/InstallationHealth/NetworkCheck";
 import OutboundProxySummary from "Common/Server/Utils/OutboundProxySummary";
 import TrustedCaCertificates from "Common/Server/Utils/TrustedCaCertificates";
+import {
+  DEFAULT_FLEET_LOG_QUERY,
+  FleetLogQuery,
+  readFleetLogQuery,
+  SUPPORT_BUNDLE_LOG_LINES_PER_ROLE,
+} from "Common/Types/Fleet/FleetLog";
 import { readTwilioCallbacks } from "Common/Server/Utils/TwilioCallbackHealthReader";
 import {
   InstallationHealthTwilioCallbacks,
@@ -291,10 +301,16 @@ import {
 import { answerNetworkCheck } from "./AdminHealthNetwork";
 // Every setting, with the value it runs with and where that comes from (#12879).
 import { getSupportBundleSettings } from "Common/Server/Config/EffectiveSettings";
+import { getFleetProcesses } from "./AdminHealthProcesses";
+import { getSupportBundleHistory } from "./SupportBundleHistory";
+// The Admin Dashboard's settings, as switches, kinds and numbers (#12796).
+import { getSupportBundleSettings as getAdminDashboardSettings } from "./SupportBundleSettings";
+import { sendSupportBundle } from "./SupportBundleResponse";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import {
   ClickhouseDoctorHealthSnapshot,
   ClickhouseJsonResult,
+  getApplicationLogs,
   getClickhouseDiagnostics,
   getClickhouseDoctorHealth,
   getClickhouseStats,
@@ -1047,9 +1063,10 @@ export const SUPPORT_CONFIG_ALLOW_LIST: Array<string> = [
  * Defence-in-depth: even though the allow-list above is curated, drop any key
  * that looks like a credential. This guarantees the "no secrets" promise holds
  * even if a sensitive key is mistakenly added to the allow-list in the future.
+ * The rule, and the carve-out below, are Common/Server/Utils/SecretPatterns.json's,
+ * which the command-line support bundles read too (#12797).
  */
-const SECRET_KEY_PATTERN: RegExp =
-  /PASSWORD|SECRET|TOKEN|PRIVATE|CREDENTIAL|APIKEY|_KEY|HEADERS|CERT|_CA$|_SSL|AUTH/i;
+const SECRET_KEY_PATTERN: RegExp = SECRET_SETTING_NAME_PATTERN;
 
 /*
  * Allow-listed keys that trip SECRET_KEY_PATTERN on a substring but are not
@@ -1058,14 +1075,12 @@ const SECRET_KEY_PATTERN: RegExp =
  * is a small integer (requests per window), never a token. The two
  * DISABLE_MCP_OAUTH switches match "AUTH" inside "OAUTH"; each is a boolean
  * that says whether MCP clients can sign in at all, which is the first thing
- * support needs to read when they cannot. Add a key here only when its VALUE
- * is provably non-secret.
+ * support needs to read when they cannot. Add a key to the exceptions of
+ * SecretPatterns.json only when its VALUE is provably non-secret.
  */
-export const SECRET_KEY_PATTERN_EXCEPTIONS: Set<string> = new Set<string>([
-  "ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW",
-  "DISABLE_MCP_OAUTH",
-  "DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS",
-]);
+export const SECRET_KEY_PATTERN_EXCEPTIONS: Set<string> = new Set<string>(
+  SECRET_SETTING_NAME_EXCEPTIONS,
+);
 
 export function getRedactedConfig(): JSONObject {
   const config: JSONObject = {};
@@ -1490,14 +1505,18 @@ router.get(
 );
 
 /*
- * Diagnostic logs (#12830): this app instance's own recent log lines, and
- * what it can read of the datastores' - the PostgreSQL log tail when it is
- * collected, ClickHouse's errors and logs from its system tables, Valkey's
- * SLOWLOG and counters. Every edition: the support bundle, which every
- * edition downloads, carries the same, and an admin asking why something
- * fails reads it here rather than in a JSON file. Master admins and the
- * master API key only, as before; scrubbed of credentials, but a log can
- * hold customer data.
+ * Diagnostic logs (#12830): every OneUptime process's warnings and errors
+ * of the last day (#12827), filtered by the query's level, role, replica,
+ * minutes, search (an error reference, or words) and limit
+ * (readFleetLogQuery), and what it can read of the datastores' - the
+ * PostgreSQL log tail when it is collected, ClickHouse's errors and logs
+ * from its system tables, Valkey's SLOWLOG and counters. `part=application`
+ * answers the processes' lines alone, for a filter that changed, without
+ * reading the datastores again. Every edition: the support bundle, which
+ * every edition downloads, carries the same, and an admin asking why
+ * something fails reads it here rather than in a JSON file. Master admins
+ * and the master API key only, as before; scrubbed of credentials, but a
+ * log can hold customer data.
  */
 router.get(
   "/logs",
@@ -1508,7 +1527,17 @@ router.get(
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const data: JSONObject = await getDiagnosticLogs();
+      const query: FleetLogQuery = readFleetLogQuery(
+        req.query as Record<string, unknown>,
+      );
+
+      if (req.query["part"] === "application") {
+        return Response.sendJsonObjectResponse(req, res, {
+          application: await getApplicationLogs(query),
+        });
+      }
+
+      const data: JSONObject = await getDiagnosticLogs(query);
       return Response.sendJsonObjectResponse(req, res, data);
     } catch (err) {
       return next(err);
@@ -4467,6 +4496,35 @@ router.post(
 );
 
 /*
+ * Every running OneUptime process (#12796): each process of the App image,
+ * the global probes and the global Runner, with its role, its host and the
+ * release it runs, whether they all run one, and Valkey's release
+ * (AdminHealthProcesses). OneUptime Health > Support Bundle lists them; the
+ * bundle's `runningProcesses` is the same answer. A path of its own: GET
+ * /processes answers the server's processes and their boots (#12763). A
+ * master admin's session only, as the page's other reads.
+ */
+router.get(
+  "/running-processes",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        await getFleetProcesses(),
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
  * Support bundle: a single JSON document with the instance version & runtime,
  * redacted (non-secret) configuration, component health, migration status,
  * Postgres + ClickHouse runtime diagnostics, full schema, deep failed-job
@@ -4477,11 +4535,20 @@ router.post(
  * longer guaranteed free of customer data: it should be reviewed before being
  * shared externally. Like the migration status above, it is available on every
  * edition for master admins.
+ *
+ * It also lists every running OneUptime process and Valkey's release
+ * (`runningProcesses`), the Admin Dashboard's settings as switches, kinds and
+ * numbers only (`settings`, SupportBundleSettings) and the last 30 days of
+ * health history (`history`, SupportBundleHistory) (#12796), and goes out
+ * gzipped, never cached (SupportBundleResponse). OneUptime Health > Support
+ * Bundle lists each of its sections (SupportBundleContents).
+ *
+ * The command-line bundles - `npm run doctor -- --bundle` and
+ * `./diagnose.sh --bundle` - put it in their archive beside what only the
+ * host sees, asked with the cluster key, as the doctor's POST (#12797).
  */
-router.get(
-  "/support-bundle",
-  MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
-  async (
+function answerSupportBundle(): InstallationHealthHandler {
+  return async (
     req: ExpressRequest,
     res: ExpressResponse,
     next: NextFunction,
@@ -4506,6 +4573,32 @@ router.get(
           null,
           "notification delivery for support bundle",
         );
+      /*
+       * Every running OneUptime process and Valkey's release, the Admin
+       * Dashboard's settings and the last 30 days of health history
+       * (#12796): each read on its own, so one that fails is null.
+       */
+      const processesRead: Promise<JSONObject | null> =
+        readOr<JSONObject | null>(
+          getFleetProcesses,
+          null,
+          "the running processes for support bundle",
+        );
+      const adminDashboardSettingsRead: Promise<JSONObject | null> =
+        PostgresAppInstance.getDataSource()
+          ? readOr<JSONObject | null>(
+              getAdminDashboardSettings,
+              null,
+              "the Admin Dashboard's settings for support bundle",
+            )
+          : Promise.resolve(null);
+      const historyRead: Promise<JSONObject | null> = readOr<JSONObject | null>(
+        (): Promise<JSONObject> => {
+          return getSupportBundleHistory();
+        },
+        null,
+        "the health history for support bundle",
+      );
       // Twilio's callbacks refused in the last day, by kind, and those never arriving (#12940).
       const twilioCallbacksRead: Promise<InstallationHealthTwilioCallbacks | null> =
         readOr<InstallationHealthTwilioCallbacks | null>(
@@ -4572,7 +4665,10 @@ router.get(
           null,
           "when OneUptime was not receiving and lost telemetry for support bundle",
         ),
-        getDiagnosticLogs(),
+        // Every process's warnings and errors of the last day, each role's (#12827).
+        getDiagnosticLogs(DEFAULT_FLEET_LOG_QUERY, {
+          limitPerRole: SUPPORT_BUNDLE_LOG_LINES_PER_ROLE,
+        }),
         getSupportBundleLicense(),
         readOr<InstallationHealthAnswer | null>(
           async (): Promise<InstallationHealthAnswer> => {
@@ -4698,11 +4794,14 @@ router.get(
           host: Host,
           nodeVersion: process.version,
         },
+        // Beside `processes` below, the server's processes and their boots (#12763).
+        runningProcesses: await processesRead,
         runtime: getRuntimeInfo(),
         config: getRedactedConfig(),
         configWarnings: getRedactedConfigWarnings(),
         // Every setting of the list, each with where its value comes from; a secret only as set, placeholder or unset (#12879).
         settings: getSupportBundleSettings() as JSONArray,
+        adminDashboardSettings: await adminDashboardSettingsRead,
         doctor: doctorAnswer
           ? (JSON.parse(JSON.stringify(doctorAnswer)) as JSONObject)
           : null,
@@ -4785,15 +4884,35 @@ router.get(
         // When OneUptime was not receiving, and the telemetry it lost, over the last month (#12761).
         receivingHistory,
         logs,
+        history: await historyRead,
         postgres: postgresSchema,
         clickhouse: clickhouseSchema,
       };
 
-      return Response.sendJsonObjectResponse(req, res, bundle);
+      return await sendSupportBundle(req, res, bundle);
     } catch (err) {
       return next(err);
     }
-  },
+  };
+}
+
+// The Admin Dashboard's download: a master admin's session, or the master API key.
+router.get(
+  "/support-bundle",
+  MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
+  answerSupportBundle(),
+);
+
+/*
+ * `npm run doctor -- --bundle` and `./diagnose.sh --bundle`, with the
+ * cluster key, as the doctor's POST takes it: the same bundle, asked on the
+ * server itself, so it comes when no one can sign in - PostgreSQL down, or
+ * no master admin at hand (#12797).
+ */
+router.post(
+  "/support-bundle",
+  ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
+  answerSupportBundle(),
 );
 
 /*
