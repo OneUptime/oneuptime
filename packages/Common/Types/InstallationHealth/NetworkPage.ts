@@ -300,8 +300,13 @@ export const NETWORK_PAGE_WORDS: Readonly<{
   certificateOverHttp: translationKey(
     "Not checked: HTTP_PROTOCOL is http, so no certificate is served.",
   ),
+  /*
+   * The step that makes the setting safe comes first, as wherever OneUptime
+   * names it (#12792): what a proxy writes in X-Forwarded-For is the
+   * visitor's address only while nobody reaches OneUptime around it.
+   */
   trustedProxyHops: translationKey(
-    "TRUSTED_PROXY_HOPS is {{hops}}: OneUptime reads each visitor's address that many addresses from the end of X-Forwarded-For, OneUptime's own ingress included.",
+    "Behind a proxy of your own, make it the only way in to OneUptime: TRUSTED_PROXY_HOPS is {{hops}}, so OneUptime reads each visitor's address that many addresses from the end of X-Forwarded-For, OneUptime's own ingress included.",
   ),
   forwardedForMatches: translationKey(
     "The address check's request arrived with {{count}} in X-Forwarded-For, as many as OneUptime trusts.",
