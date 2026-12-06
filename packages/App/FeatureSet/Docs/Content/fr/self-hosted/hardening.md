@@ -77,7 +77,7 @@ A status page draws its biggest crowd while something is down, when the app is b
 
 ## Keep secrets in your secret store
 
-Donnez au chart les mots de passe et les clés dont il a besoin sous forme de secrets Kubernetes que vous créez, au moyen des valeurs `existingSecret` du chart et de `externalSecrets`, plutôt que dans `values.yaml`. [Secrets](/docs/self-hosted/secrets) liste chacun d'eux, ce que sa modification casse, et comment en faire la rotation. Ne faites la rotation de `encryptionSecret` qu'avec le Job de rotation que cette page décrit : une nouvelle valeur seule rend illisible chaque identifiant stocké. Conservez une copie de `ENCRYPTION_SECRET` avec vos sauvegardes : une sauvegarde restaurée sans elle lit comme vide chaque identifiant qu'elle contient.
+Give the chart the passwords and keys it needs as Kubernetes secrets you create, through the chart's `existingSecret` values and `externalSecrets`, rather than in `values.yaml`. [Secrets](/docs/self-hosted/secrets) lists each of them, what changing it breaks, and how to rotate it. Rotate `encryptionSecret` only with the rotation Job it describes: a new value alone makes every stored credential unreadable. Keep a copy of `ENCRYPTION_SECRET` with your backups: a backup restored without it reads every credential it holds as empty.
 
 ### Read secrets from files
 
