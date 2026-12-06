@@ -555,10 +555,16 @@ const TOOL_RUNS: Record<string, ToolRun> = {
       // The CronJob's pod and the app run with the key the chart gives every pod.
       startApp(key);
 
-      // As the CronJob's pod runs it: node, with its environment, at the app's address.
+      // As the CronJob's pod runs it (`node -e`), with its environment, at the app's address.
       return await runProgram(
         process.execPath,
-        [path.join(REPOSITORY_ROOT, SCHEDULED_DOCTOR_TOOL)],
+        [
+          "-e",
+          fs.readFileSync(
+            path.join(REPOSITORY_ROOT, SCHEDULED_DOCTOR_TOOL),
+            "utf8",
+          ),
+        ],
         {
           env: {
             ONEUPTIME_DOCTOR_APP_URL: `http://127.0.0.1:${port}`,
