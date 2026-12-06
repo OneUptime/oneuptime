@@ -22,10 +22,10 @@ flowchart TB
 
 - **Согласованность.** PostgreSQL выгружается в одной транзакции, поэтому дамп — это база данных в том виде, в каком она была в один момент, пока OneUptime продолжает работать. ClickHouse копирует каждую таблицу в том виде, в каком она была, когда он прочитал её части.
 - **Сразу в место назначения.** Вывод `pg_dump` передаётся в хранилище потоком по мере записи, а ClickHouse сам записывает свою резервную копию в хранилище. На диск сервера ничего не записывается, каким бы ни был объём данных.
-- **Checked.** Before a backup counts, the dump at the destination must be the size that was written, `pg_restore` must read the dump's table of contents back from the destination, and ClickHouse's record of its backup must be there. This shows the dump is a whole `pg_dump` archive, not that its data restores: a [restore drill](#restore-drills) shows that. The dump's SHA-256 is kept with the backup, and a restore checks it before it replaces anything. A backup that fails or is cancelled deletes what it wrote, so the destination only holds whole backups.
+- **Проверка.** Прежде чем копия будет засчитана, дамп в месте назначения должен иметь тот размер, который был записан, `pg_restore` должен прочитать оглавление дампа обратно из места назначения, а запись ClickHouse о его копии должна находиться там же. Это показывает, что дамп — целый архив `pg_dump`, но не то, что его данные восстанавливаются: это показывает [проверочное восстановление](#проверочные-восстановления). SHA-256 дампа хранится вместе с копией, и восстановление проверяет его, прежде чем что-либо заменить. Резервная копия, которая завершилась ошибкой или была отменена, удаляет то, что записала, поэтому в месте назначения хранятся только целые копии.
 - **Шифрование.** Резервные копии передаются в хранилище по HTTPS, если вы не указали эндпоинт `http://`. Amazon S3, Google Cloud Storage, Azure Blob Storage и Cloudflare R2 шифруют всё, что хранят; в другом хранилище включите шифрование бакета в состоянии покоя. Учётные данные места назначения хранятся в зашифрованном виде и больше никогда не показываются.
-- **One at a time.** One backup, restore or restore drill runs on the whole installation at a time. The others wait their turn: a scheduled backup that falls due while another runs starts once that one finishes.
-- **Run again after a restart.** When OneUptime restarts during a scheduled backup, as an upgrade does, what the backup had written is deleted and the backup runs again 10 minutes later. It runs again once: if that run is cut short too, the next backup runs on the schedule.
+- **По одной.** Во всей установке одновременно выполняется только одно резервное копирование, восстановление или проверочное восстановление. Остальные ждут своей очереди: копирование по расписанию, срок которого наступает, пока выполняется другое, начинается, как только то завершится.
+- **Повтор после перезапуска.** Если OneUptime перезапускается во время резервного копирования по расписанию, как это происходит при обновлении, то, что успела записать копия, удаляется, и копирование выполняется снова через 10 минут. Повтор бывает только один: если прервётся и он, следующее копирование выполняется по расписанию.
 
 Каждая резервная копия — это отдельная папка в папке места назначения (`oneuptime/backups/`, если вы не выберете другую), названная по времени начала в UTC:
 
@@ -162,7 +162,7 @@ Amazon S3 шифрует каждый хранимый файл, и OneUptime з
 | **День недели** | День, в который создаются еженедельные копии. |
 | **Хранить резервные копии (дней)** | От 1 до 3650 дней. 30, если вы не измените. |
 | **Также копировать ClickHouse** | Включено, если вы его не выключите. PostgreSQL копируется всегда. |
-| **Weekly restore drill** | Under **Дополнительные поля**. Off unless you turn it on. See [Restore drills](#restore-drills). |
+| **Еженедельное проверочное восстановление** | В разделе **Дополнительные поля**. Выключено, если вы его не включите. См. [Проверочные восстановления](#проверочные-восстановления). |
 
 После каждого резервного копирования копии, начатые более **Хранить резервные копии (дней)** назад, удаляются — в месте назначения и из списка, — кроме самой новой успешной копии, которая сохраняется, каким бы ни был её возраст. Поэтому выключенное резервное копирование или истёкшая лицензия никогда не оставят вас без копии для восстановления.
 
@@ -207,34 +207,34 @@ Amazon S3 шифрует каждый хранимый файл, и OneUptime з
 До переключения OneUptime продолжает работать на текущих данных, и ничего из того, что он использует, до этого момента не меняется. Восстановление, которое завершилось ошибкой или было отменено до переключения, оставляет всё как было, а восстановление, завершившееся ошибкой во время переключения, возвращает отложенное на место. Телеметрия, поступающая во время восстановления ClickHouse, не сохраняется. После восстановления PostgreSQL может потребоваться снова войти: используйте учётную запись, которая есть в резервной копии.
 
 :::details Восстановление сообщает, что копия создана с другим ENCRYPTION_SECRET
-Учётные данные, которые хранит OneUptime, например ключ места назначения, зашифрованы с помощью `ENCRYPTION_SECRET`. Перед восстановлением задайте `ENCRYPTION_SECRET`, с которым была создана копия, иначе эти учётные данные потом не удастся прочитать.
+Учётные данные, которые хранит OneUptime, например ключ места назначения, зашифрованы с помощью `ENCRYPTION_SECRET`. Перед восстановлением задайте `ENCRYPTION_SECRET`, с которым была создана копия, иначе эти учётные данные потом не удастся прочитать, вход по паролю не сработает, а OneUptime может не запуститься снова, пока вы этого не сделаете. Чтобы всё равно восстановить копию, отметьте соответствующий флажок в диалоге восстановления.
 :::
 
-## Restore drills
+## Проверочные восстановления
 
-A backup that was written is not yet a backup that restores. Turn on **Weekly restore drill**, under **Дополнительные поля** where you choose when backups run, and once a week OneUptime restores the newest backup that succeeded, as a restore would, but into scratch databases beside the live ones. Nothing OneUptime uses changes, and the scratch databases are dropped whether the drill passes or fails.
+Записанная резервная копия — ещё не копия, которая восстанавливается. Включите **Еженедельное проверочное восстановление** в разделе **Дополнительные поля** там, где вы выбираете, когда выполняется резервное копирование, и раз в неделю OneUptime будет восстанавливать самую новую успешную копию так же, как это сделало бы восстановление, но во временные базы данных рядом с рабочими. Ничего из того, что использует OneUptime, не меняется, а временные базы данных удаляются, пройдёт проверочное восстановление или нет.
 
-| Step | What happens |
+| Шаг | Что происходит |
 | --- | --- |
-| **Проверка резервной копии** | The newest backup that succeeded is at the destination, unchanged, and this installation can restore it. |
-| **Восстановление PostgreSQL** | The dump is restored into a scratch database, its SHA-256 is checked, and its projects, users, monitors and status pages are counted against the backup's. |
-| **Восстановление ClickHouse** | The telemetry is restored into a scratch database, and its tables and rows are counted. |
-| **Очистка** | The scratch databases are dropped. |
+| **Проверка резервной копии** | Самая новая успешная копия находится в месте назначения, не изменена, и эта установка может её восстановить. |
+| **Восстановление PostgreSQL** | Дамп восстанавливается во временную базу данных, его SHA-256 проверяется, а его проекты, пользователи, мониторы и страницы статуса пересчитываются и сверяются с данными копии. |
+| **Восстановление ClickHouse** | Телеметрия восстанавливается во временную базу данных, а её таблицы и строки пересчитываются. |
+| **Очистка** | Временные базы данных удаляются. |
 
-The drill runs at the backups' time on their **День недели**, Sunday unless you set weekly backups to another day. It waits for the backup that runs then, so it restores that backup. The Backups page shows when the drill runs, beside the schedule.
+Проверочное восстановление выполняется во время резервного копирования в его **День недели** — в воскресенье, если вы не задали для еженедельных копий другой день. Оно ждёт копию, которая создаётся в это время, и восстанавливает именно её. Страница «Резервные копии» показывает рядом с расписанием, когда выполняется проверочное восстановление.
 
-A drill needs room for a second copy of the data. PostgreSQL's scratch database takes as much disk on the PostgreSQL server as the database does. ClickHouse is restored only when its disk has about 1.25 times the backup's size free. Otherwise the step says why, and the drill restores and checks PostgreSQL alone.
+Проверочному восстановлению нужно место для второй копии данных. Временная база данных PostgreSQL занимает на сервере PostgreSQL столько же диска, сколько и сама база данных. ClickHouse восстанавливается, только если на его диске свободно примерно в 1.25 раза больше размера копии. Иначе шаг объясняет причину, и проверочное восстановление восстанавливает и проверяет только PostgreSQL.
 
-The status card shows how the last drill went, **Restore Drills** lists every drill, and **Показать шаги** shows what each step found. A drill that fails is emailed to every master admin. Server Setup, in the Admin Dashboard, shows when a drill last passed and how long the restore took. With drills on and none passed in 30 days, it says the backups are not proven restorable, and OneUptime Health warns.
+Карточка состояния показывает, как прошло последнее проверочное восстановление, **Проверочные восстановления** перечисляет все проверочные восстановления, а **Показать шаги** показывает, что нашёл каждый шаг. О неудачном проверочном восстановлении письмо получает каждый главный администратор. «Настройка сервера» в Admin Dashboard показывает, когда проверочное восстановление в последний раз прошло успешно и сколько длилось восстановление. Если проверочные восстановления включены, но за 30 дней ни одно не прошло, она сообщает, что возможность восстановления копий не доказана, и «Состояние OneUptime» выдаёт предупреждение.
 
-A drill needs a license that includes backups, as a new backup does. When OneUptime restarts during a drill, its scratch databases are dropped, and the next drill runs a week later. Such a drill says it could not run, as one does that found no backup to restore or could not make its scratch database: it says nothing about the backup, and Server Setup does not count it as a failed restore.
+Проверочному восстановлению нужна лицензия, которая включает резервное копирование, как и новой резервной копии. Если OneUptime перезапускается во время проверочного восстановления, его временные базы данных удаляются, а следующее выполняется через неделю. Такое проверочное восстановление сообщает, что не смогло выполниться, как и то, которое не нашло копию для восстановления или не смогло создать свою временную базу данных: оно ничего не говорит о копии, и «Настройка сервера» не считает его неудачным восстановлением.
 
 ## Переехать на новый сервер
 
 :::steps
-### Set ENCRYPTION_SECRET first
+### Сначала задайте ENCRYPTION_SECRET
 
-Before the new server starts for the first time, give it the old installation's `ENCRYPTION_SECRET` and its other keys: in `config.env` on Docker Compose, in the chart's values on Kubernetes, as [Move OneUptime](/docs/installation/move) says. A backup restores on either, so this also moves an installation from Docker Compose to the Helm chart. Without the old `ENCRYPTION_SECRET`, the credentials the backup holds cannot be read, password sign-ins fail, and OneUptime may not start on the restored data.
+Перед первым запуском нового сервера передайте ему `ENCRYPTION_SECRET` старой установки и её остальные ключи: в `config.env` в Docker Compose, в значениях чарта в Kubernetes, как описано на странице [Перенос OneUptime](/docs/installation/move). Резервная копия восстанавливается на любом из них, поэтому так можно перенести установку и с Docker Compose на Helm-чарт. Без старого `ENCRYPTION_SECRET` учётные данные, которые хранит копия, не удастся прочитать, вход по паролю не сработает, а OneUptime может не запуститься на восстановленных данных.
 
 ### Установите OneUptime на новый сервер
 
@@ -251,7 +251,7 @@ Before the new server starts for the first time, give it the old installation's 
 
 ## Когда резервное копирование не удаётся
 
-The status card says **Последнее резервное копирование не удалось**, with the error, and **Показать шаги** shows the step it stopped on and why. Every master admin also receives an email, at most once every 12 hours while backups keep failing. A failed restore or restore drill is always emailed.
+Карточка состояния показывает **Последнее резервное копирование не удалось** с ошибкой, а **Показать шаги** показывает шаг, на котором копирование остановилось, и причину. Кроме того, каждый главный администратор получает письмо — не чаще одного раза в 12 часов, пока резервное копирование продолжает завершаться ошибкой. О неудачном восстановлении или проверочном восстановлении письмо приходит всегда.
 
 ## Устранение неполадок
 
@@ -264,7 +264,7 @@ ClickHouse подключается к хранилищу сам. Откройт
 :::
 
 :::details Для восстановления PostgreSQL нужно одно изменение
-A restore, and a restore drill, creates a database, which OneUptime's database user must be allowed to do. Run this on PostgreSQL as a superuser, with your `DATABASE_USERNAME` in place of `oneuptime`, then restore again:
+Восстановление, как и проверочное восстановление, создаёт базу данных, и пользователю базы данных OneUptime должно быть это разрешено. Выполните на PostgreSQL от имени суперпользователя следующую команду, подставив свой `DATABASE_USERNAME` вместо `oneuptime`, затем снова запустите восстановление:
 
 ```sql
 ALTER USER oneuptime CREATEDB;
@@ -281,5 +281,5 @@ ALTER USER oneuptime CREATEDB;
 - [Редакция Enterprise](/docs/self-hosted/enterprise): Лицензии и возможности Редакции Enterprise.
 - [Обновление](/docs/installation/upgrading): Создавайте резервную копию перед каждым обновлением.
 - [Docker Compose](/docs/installation/docker-compose): Запустите OneUptime на одном сервере.
-- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
+- [Аварийное восстановление](/docs/installation/disaster-recovery): Что может потерять каждая резервная копия и как провести проверочное восстановление.
 :::
