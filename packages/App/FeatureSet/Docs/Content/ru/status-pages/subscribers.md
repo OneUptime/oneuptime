@@ -118,7 +118,7 @@ flowchart TB
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Приглашения из одного проекта на один адрес за окно, на его приватные страницы статуса и в его команды вместе. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Приглашения на один адрес за окно, из всех проектов вместе. |
 
-Ни `config.env`, ни значения Helm-чарта их не передают: добавьте их сами в окружение контейнера `app` через `app.extraEnv` или общий для чарта `extraEnv` в Helm-чарте либо в `docker-compose.override.yml` для Docker Compose. `TRUSTED_PROXY_HOPS` определяет, какой адрес учитывают ограничения на сеть.
+В Docker Compose задайте их в `config.env` и снова выполните `npm start`. Значения Helm-чарта их не передают: добавьте их сами в окружение контейнера `app` через `app.extraEnv` или общий для чарта `extraEnv`. `TRUSTED_PROXY_HOPS` определяет, какой адрес учитывают ограничения на сеть.
 
 ## Как дать подписчикам выбирать ресурсы и типы событий
 
