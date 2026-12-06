@@ -253,6 +253,15 @@ const ADMIN_LABELS: Record<string, Record<string, string>> = {
   [ARCHITECTURE_PAGE]: {
     "OneUptime Health": "OneUptime Health",
     "Queue workers": "Queue workers",
+    /*
+     * Where a master admin retries or discards a queue's failed jobs on
+     * the Enterprise Edition (#12933), flat English keys of the Admin
+     * locales.
+     */
+    "Background Queues": "Background Queues",
+    "View failures": "View failures",
+    "Retry All": "Retry All",
+    "Discard All": "Discard All",
   },
 };
 
@@ -286,11 +295,29 @@ const ADMIN_PATHS: Record<string, Record<string, Array<string | null>>> = {
       "OneUptime Health",
       "Background Queues",
     ],
+    // Every server process and its restarts (#12763), flat keys of the Admin locales.
+    "Admin Dashboard > OneUptime Health > Processes": [
+      null,
+      "OneUptime Health",
+      "Processes",
+    ],
+    // The release each part of OneUptime runs (#12772).
+    "Admin Dashboard > OneUptime Health > Versions": [
+      null,
+      "OneUptime Health",
+      "Versions",
+    ],
     // Each scheduled job's last run, on every edition (#12929).
     "Admin Dashboard > OneUptime Health > Scheduled Jobs": [
       null,
       "OneUptime Health",
       "Scheduled Jobs",
+    ],
+    // Where each retry or discard of failed jobs is recorded (#12933).
+    "Admin Dashboard > OneUptime Health > Instance Logs": [
+      null,
+      "OneUptime Health",
+      "Instance Logs",
     ],
   },
 };
@@ -414,7 +441,14 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Scope by probe rather than instance-wide where you can.",
   ],
   // "**Docker Compose:**" and "**Kubernetes:**" lead the steps of each install (#12927).
-  [ARCHITECTURE_PAGE]: ["ingress", "app", "Docker Compose:", "Kubernetes:"],
+  [ARCHITECTURE_PAGE]: [
+    "ingress",
+    "app",
+    "Docker Compose:",
+    "Kubernetes:",
+    // And the step for the probes and Runners started by hand (#12772).
+    "A probe or Runner you started yourself:",
+  ],
   [ENTERPRISE_PAGE]: [
     "Single sign-on is in every edition.",
     "and",

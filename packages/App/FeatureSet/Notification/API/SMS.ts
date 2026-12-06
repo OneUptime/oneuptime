@@ -10,6 +10,7 @@ import {
 import TwilioCallbackRefusalLog, {
   TwilioCallbackKind,
 } from "Common/Server/Utils/TwilioCallbackRefusalLog";
+import TwilioCallbackHealth from "Common/Server/Utils/TwilioCallbackHealth";
 import { WebhookRequest } from "Common/Types/Call/CallProvider";
 import { recordProviderReport } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import Select from "Common/Server/Types/Database/Select";
@@ -233,6 +234,9 @@ router.post(
         res.status(403).send("Forbidden");
         return;
       }
+
+      // Twilio's callbacks reach this server, for OneUptime Health (#12940).
+      TwilioCallbackHealth.recordAccepted(TwilioCallbackKind.SmsStatus);
 
       const providerStatus: string =
         (req.body["MessageStatus"] as string) ||

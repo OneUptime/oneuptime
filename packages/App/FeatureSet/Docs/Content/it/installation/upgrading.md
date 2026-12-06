@@ -73,6 +73,8 @@ kubectl get pods -n <namespace>
 ```
 
 Poi verificate di nuovo la vostra versione, come nel primo passaggio. Se non avete ancora raggiunto la versione di destinazione, tornate a [Fate il backup dei vostri dati](#fate-il-backup-dei-vostri-dati) e passate alla versione principale successiva.
+
+Se più avanti torna a girare una versione più vecchia (un rollback, o un vecchio `APP_TAG` rimasto in `config.env`), **Pannello amministratore → Integrità di OneUptime** segnala che una versione più recente ha migrato il database: quante migrazioni la versione più vecchia non conosce e, dove la versione più recente l'ha registrato, quale versione è stata eseguita e da quando. Se le note di rilascio dicono che quel rollback è sicuro, non c'è nulla da fare. Altrimenti eseguite di nuovo la versione più recente, oppure ripristinate il backup fatto prima dell'aggiornamento.
 :::
 
 ### Run the migrations again
@@ -237,7 +239,7 @@ These major versions' notes say what going back across them takes, besides the a
 | Going back | What it takes |
 | --- | --- |
 | From 16 to 15 | Going back within a day of the upgrade: after that, 15 cannot read the keys and credentials 16 encrypted. See [What you need to do for 16](#cosa-dovete-fare-per-la-16). |
-| From 14 to 13 | See [Rolling back to 13](#tornare-alla-13). The Kubernetes agent chart goes back with `helm rollback`, and within a week of the upgrade its in-cluster Runner comes back with it: see [Kubernetes agent chart: the Kubernetes AI agent](#chart-dellagente-kubernetes-lagente-ia-kubernetes). |
+| From 14 to 13 | See [Rolling back to 13](#tornare-alla-13). The Kubernetes agent chart goes back with `helm rollback`, and within a week of the upgrade its in-cluster Runner comes back with it: see [Chart dell'agente Kubernetes: l'agente IA Kubernetes](#chart-dellagente-kubernetes-lagente-ia-kubernetes). |
 | From 13 to 12 | Keeping the old cache Secrets and the `REDIS_*` settings until you know you are staying on 13. See [Rolling back to 12](#tornare-alla-12). |
 | From 12 to 11 | Restoring the backup you took before the upgrade. See [Upgrading from OneUptime 11 → 12](#aggiornamento-da-oneuptime-11-12). |
 | From 11 to 10 | Renaming the old ClickHouse tables back first, if you renamed them. See [Before upgrading, rename the old tables](#prima-di-aggiornare-rinominate-le-vecchie-tabelle). |

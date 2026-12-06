@@ -487,12 +487,28 @@ const MOVED_IN_12441: Array<string> = [
   "ee/AdminDashboard/Backups/BackupsView.tsx",
 ];
 
+/*
+ * The Admin Dashboard's backups are an Enterprise screen. The App Test job
+ * deletes ee/ before it runs (core is the Community Edition by
+ * construction), so there the screen is not there to read; the Enterprise
+ * Edition Test workflow (test.ee.yaml) runs this suite with ee/ present,
+ * where it is read as the others are.
+ */
+const ENTERPRISE_PRESENT: boolean = fs.existsSync(
+  path.join(REPOSITORY_DIR, "ee", "AdminDashboard"),
+);
+
 describe.each(MOVED_IN_12441)(
   "%s reads again only while its tab is shown",
   (file: string) => {
     const full: string = path.join(REPOSITORY_DIR, ...file.split("/"));
 
     test("through useVisibilityAwareInterval, once, with no timer of its own", () => {
+      if (file.startsWith("ee/") && !ENTERPRISE_PRESENT) {
+        expect(fs.existsSync(full)).toBe(false);
+        return;
+      }
+
       const source: string = fs.readFileSync(full, "utf8");
 
       expect(countOf(source, "useVisibilityAwareInterval(")).toBe(1);

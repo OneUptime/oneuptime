@@ -20,13 +20,33 @@ const {
   applyMemoryBudget,
   usesLowRamOverride,
 } = require("./MemoryBudget");
-const { startFindings, hasOverrideFileIn } = require("./ScaleTiers");
+const { startFindings } = require("./ScaleTiers");
 const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
 const {
   makePrivate,
   sharedFindingOf,
   unreadableFindingOf,
 } = require("./ConfigFileAccess");
+const {
+  DATA_DISK_URL,
+  LOW_FREE_SHARE,
+  dataDiskFindings,
+  diskAt,
+} = require("./DataDisk");
+const {
+  composeEnvOf,
+  composeFilesOf,
+  isFileIn,
+  overlayFindings,
+  overrideFindings,
+} = require("./ComposeFiles");
+const {
+  askOnTerminal,
+  belowMinimumAdvice,
+  isTerminal,
+  isUndecided,
+  offerLowRamProfile,
+} = require("./LowRamProfile");
 
 /*
  * WHY
@@ -42,11 +62,16 @@ const {
  *   - config.env: created from config.example.env when it is missing, so a
  *     fresh clone starts with `npm start` alone.
  *   - Docker: installed, running and usable by this user, with the Compose v2
- *     plugin (the `docker compose` command).
- *   - Memory and disk: what Docker has, against what OneUptime needs. On a
- *     server with less than 16 GB, each service's memory limit is sized to
- *     it and written into config.env where config.env has none
- *     (Scripts/Install/MemoryBudget.js says why and how).
+ *     plugin (the `docker compose` command), and started at every boot
+ *     where systemd runs it, so OneUptime comes back after a reboot.
+ *   - Memory and disk: what Docker has, against what OneUptime needs, and a
+ *     data root on a small disk while a larger one is mounted
+ *     (Scripts/Install/DataDisk.js says why). On a server with less than
+ *     16 GB, or with the scale overlay, each service's memory limit is sized
+ *     to it and written into config.env where config.env has none
+ *     (Scripts/Install/MemoryBudget.js says why and how). Below 8 GB, on a
+ *     terminal, the low-RAM profile is offered, and the answer written to
+ *     config.env (Scripts/Install/LowRamProfile.js says why).
  *   - Ports: every port the stack publishes, as Compose renders it (overrides
  *     and --services included), is free or held by this install's own
  *     containers, and the ingress's are not left to Docker to pick
@@ -55,6 +80,10 @@ const {
  *     (DISABLE_QUEUE_WORKERS=true, DATABASE_HOST=pgbouncer, ...) is a service
  *     of the Compose project, as COMPOSE_FILE and COMPOSE_PROFILES in
  *     config.env make it (Scripts/Install/ScaleTiers.js says why).
+ *   - The override files: Compose reads one, the one COMPOSE_FILE names or
+ *     else the first it finds, and WithConfig.sh adds it to a COMPOSE_FILE
+ *     that leaves it out (Scripts/Install/ComposeFiles.js says why). One it
+ *     would leave out, as when two are there, is said.
  *   - HOST, HTTP_PROTOCOL and PROVISION_SSL: the shapes that break sign-in or
  *     certificates, an IPv6 HOST without brackets, a name with a character
  *     no domain name has, and HOST's DNS.
@@ -97,9 +126,10 @@ const MINIMUM_MEMORY_BYTES = 7 * 1000 * 1000 * 1000;
  * Below the minimum, the docker-compose.low-ram.yml override runs
  * OneUptime's monitoring, status pages, incidents and on-call in 4 to 8 GB:
  * it caps every container's memory and leaves out telemetry ingestion and
- * the global Runner. Named in COMPOSE_FILE in config.env, it stays on for
- * npm start, npm run update and every other npm script that runs Compose
- * through WithConfig.sh, which exports config.env.
+ * the global Runner. ONEUPTIME_COMPOSE_OVERLAY=low-ram in config.env turns
+ * it on (LowRamProfile.js), and so does this COMPOSE_FILE, which config.env
+ * files from before it name: either stays on for npm start, npm run update
+ * and every other npm script that runs Compose through WithConfig.sh.
  */
 const LOW_RAM_COMPOSE_FILE = `docker-compose.yml:${LOW_RAM_OVERRIDE}`;
 
@@ -500,12 +530,14 @@ const hostShapeFinding = (host) => {
       }
 
       return {
+        id: "host-invalid",
         level: "stop",
         message: `${fromLine}, but ${match[2] ? `${match[2]} is not a port` : "no port follows its last colon"}. A port is a number from 1 to 65535, such as HOST=[${match[1]}]:8080; without one, write HOST=[${match[1]}].`,
       };
     }
 
     return {
+      id: "host-invalid",
       level: "stop",
       message: `${fromLine}. Brackets hold an IPv6 address and nothing else, with any port after the closing one, such as HOST=[2001:db8::1] or HOST=[2001:db8::1]:8080. A domain name or an IPv4 address goes without them.`,
     };
@@ -518,6 +550,7 @@ const hostShapeFinding = (host) => {
 
     if (readings.length === 0) {
       return {
+        id: "host-invalid",
         level: "stop",
         message: `${fromLine}, which is not an address: a domain name or an IPv4 address has one colon at most, before its port, and an IPv6 address goes in brackets, such as HOST=[2001:db8::1].`,
       };
@@ -529,6 +562,7 @@ const hostShapeFinding = (host) => {
         : "an IPv6 address without the brackets a web address needs around one";
 
     return {
+      id: "host-invalid",
       level: "stop",
       message: `${fromLine}, ${what}, so no browser can open OneUptime at it. Write ${hostLinesFor(host)}.`,
     };
@@ -541,6 +575,7 @@ const hostShapeFinding = (host) => {
 
   if (port !== null && !name) {
     return {
+      id: "host-invalid",
       level: "stop",
       message: `${fromLine}, a port with no address before it. Write the domain name or IP address people open OneUptime at before the colon, such as HOST=oneuptime.example.com:${isPort(port) ? port : "8080"}.`,
     };
@@ -548,6 +583,7 @@ const hostShapeFinding = (host) => {
 
   if (port !== null && !isPort(port)) {
     return {
+      id: "host-invalid",
       level: "stop",
       message: `${fromLine}, but ${port ? `${port} is not a port` : "no port follows its colon"}. A port is a number from 1 to 65535, such as HOST=${name}:8080; without one, write HOST=${name}.`,
     };
@@ -563,12 +599,14 @@ const hostShapeFinding = (host) => {
 
   if (ascii) {
     return {
+      id: "host-invalid",
       level: "stop",
       message: `${fromLine}, a domain name with letters beyond a to z, which OneUptime takes only in the ASCII form DNS writes it in. Write HOST=${ascii}${port === null ? "" : `:${port}`}.`,
     };
   }
 
   return {
+    id: "host-invalid",
     level: "stop",
     message: `${port === null ? `${fromLine}, which` : `${fromLine}, and ${name}`} is not a domain name: ${problem}.`,
   };
@@ -631,6 +669,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (!host) {
     findings.push({
+      id: "host-empty",
       level: "stop",
       message: `HOST in config.env is empty. Set it to the domain name or IP address people will use to reach OneUptime, without http://, such as HOST=${exampleHost}.`,
     });
@@ -644,6 +683,7 @@ const hostFindings = (settings, interfaces) => {
    */
   if (/[<>]/.test(host)) {
     findings.push({
+      id: "host-placeholder",
       level: "stop",
       message: `HOST in config.env is ${host}, which is not an address yet. Replace it with the domain name or IP address people will use to reach OneUptime, without http://, such as HOST=${exampleHost}.`,
     });
@@ -654,6 +694,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (cleaned !== host) {
     findings.push({
+      id: "host-has-scheme-or-path",
       level: "stop",
       message: `HOST in config.env is ${host}. Write the address alone, without http:// or a path: ${hostLinesFor(cleaned || exampleHost)}. HTTP_PROTOCOL says whether people use http or https.`,
     });
@@ -664,6 +705,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (EVERY_ADDRESS.indexOf(hostname) !== -1) {
     findings.push({
+      id: "host-listen-address",
       level: "stop",
       message: `HOST in config.env is ${host}, an address servers listen on rather than one people open. Set it to this server's domain name or IP address, such as HOST=${exampleHost}${port ? `:${port}` : ""}.`,
     });
@@ -679,6 +721,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (protocol !== "http" && protocol !== "https") {
     findings.push({
+      id: "http-protocol-invalid",
       level: "warn",
       message: `HTTP_PROTOCOL in config.env is ${protocol || "empty"}, which OneUptime reads as http. It takes http or https, in lowercase: set HTTP_PROTOCOL=https once people reach OneUptime over HTTPS, and HTTP_PROTOCOL=http until then.`,
     });
@@ -690,6 +733,7 @@ const hostFindings = (settings, interfaces) => {
     provisionSslValue !== "false"
   ) {
     findings.push({
+      id: "provision-ssl-invalid",
       level: "warn",
       message: `PROVISION_SSL in config.env is ${provisionSslValue}, which OneUptime reads as false, so it orders no certificate for HOST. It takes true or false, in lowercase: set PROVISION_SSL=true to have OneUptime serve HTTPS for HOST.`,
     });
@@ -697,6 +741,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (isLoopbackHost(hostname)) {
     findings.push({
+      id: "host-loopback",
       level: "warn",
       message: `HOST is ${host}, so only this computer can open OneUptime. To open it from other computers, set HOST in config.env to this server's domain name or IP address${example ? `, such as HOST=${example}` : ""}, then run npm start again.`,
     });
@@ -704,6 +749,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (provisionSsl && (isLoopbackHost(hostname) || isIpAddress(hostname))) {
     findings.push({
+      id: "provision-ssl-without-domain",
       level: "warn",
       message: `PROVISION_SSL=true, but HOST is ${host}: Let's Encrypt issues certificates for domain names only. Set HOST to a domain name that points at this server, or PROVISION_SSL=false.`,
     });
@@ -711,6 +757,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (provisionSsl && protocol === "http") {
     findings.push({
+      id: "provision-ssl-with-http",
       level: "warn",
       message:
         "PROVISION_SSL=true, but HTTP_PROTOCOL=http: set HTTP_PROTOCOL=https too, so OneUptime's links, sign-in and status pages use the certificate.",
@@ -734,6 +781,7 @@ const hostFindings = (settings, interfaces) => {
     port === null
   ) {
     findings.push({
+      id: "host-missing-ingress-port",
       level: "warn",
       message: `OneUptime's ingress is on port ${ingress.port} (ONEUPTIME_HTTP_PORT=${settings.get("ONEUPTIME_HTTP_PORT")}), but HOST has no port, so its pages call port 80 and signing in fails. If people open it at http://${hostname}:${ingress.port}, set HOST=${hostname}:${ingress.port}. If a proxy of yours on port 80 or 443 is in front of it, see ${DOCS_URL}#use-your-own-reverse-proxy.`,
     });
@@ -876,6 +924,8 @@ const pickedPortFindings = (settings) => {
     const address = isIpv6Address(bare) ? `[${bare}]:` : bare ? `${bare}:` : "";
 
     findings.push({
+      id: "port-left-to-docker",
+      component: entry.setting,
       level: "stop",
       message: `${entry.setting} in config.env is ${value}, which leaves the port to Docker: it would publish ${entry.what} on a port it picks as it starts, and nothing on this server would know which. Name the port, such as ${entry.setting}=${address}${entry.defaultPort}.`,
     });
@@ -939,26 +989,152 @@ const DOCKER_MESSAGES = {
   permission:
     "Docker is installed, but your user cannot use it. Add your user to the docker group with sudo usermod -aG docker $USER, sign out and back in, then run npm start again.",
   "not-running":
-    "Docker is installed but not running. Start it, with sudo systemctl start docker or by opening Docker Desktop, then run npm start again.",
+    "Docker is installed but not running. Start it, and have it start at every boot, with sudo systemctl enable --now docker, or open Docker Desktop, then run npm start again.",
+};
+
+/*
+ * Whether Docker starts at boot (#12846). Every service of OneUptime comes
+ * back after a reboot (restart: always) only when the Docker daemon does,
+ * and Docker's packages for RHEL, Rocky, Alma and Fedora install it without
+ * starting it at boot, as a Docker started with `systemctl start docker`
+ * is. A server that rebooted for a kernel update then had no monitoring and
+ * no pager, and nothing said so. systemd is asked, without root, about the
+ * Docker that answered, when it runs on this machine: its name is this
+ * machine's, not Docker Desktop's or a remote one's.
+ */
+const DOCKER_UNIT = "docker.service";
+// What systemd says of a unit that does not start at the next boot (UnitFileState).
+const OFF_AT_BOOT = ["disabled", "enabled-runtime", "linked", "linked-runtime"];
+const MASKED_AT_BOOT = ["masked", "masked-runtime"];
+// There only when systemd started this system (what sd_booted() looks at).
+const SYSTEMD_RUNTIME_DIRECTORY = "/run/systemd/system";
+
+/*
+ * What to say about Docker starting at boot, for the daemon `daemon`
+ * ({ name, rootless }, from docker info) on `host` ({ platform, hostname,
+ * systemd }, this machine's when not given). A warning names the command
+ * that has Docker start at every boot. Where the answer cannot be told, as
+ * where systemd does not run Docker, nothing is said (npm start), or a note
+ * says so with `host.untold` (the doctor). Nothing at all for a daemon on
+ * another machine.
+ */
+const dockerBootFindings = (runCommand, daemon, host) => {
+  const given = Object.assign(
+    {
+      platform: process.platform,
+      hostname: os.hostname(),
+      systemd: fs.existsSync(SYSTEMD_RUNTIME_DIRECTORY),
+    },
+    host || {},
+  );
+
+  if (
+    given.platform !== "linux" ||
+    !daemon.name ||
+    daemon.name !== given.hostname
+  ) {
+    return [];
+  }
+
+  const untold = (reason) => {
+    return given.untold
+      ? [
+          {
+            // The doctor's findings each have their id (#12821).
+            id: "docker-boot-unknown",
+            level: "note",
+            message: `Could not tell whether Docker starts at boot: ${reason}. OneUptime comes back after a reboot only if Docker does, so make sure it starts at every boot.`,
+          },
+        ]
+      : [];
+  };
+
+  if (!given.systemd) {
+    return untold("this server does not run systemd");
+  }
+
+  if (daemon.rootless) {
+    return untold("it runs rootless, as a user's service");
+  }
+
+  const result = runCommand("systemctl", [
+    "show",
+    DOCKER_UNIT,
+    // A flag for each property, which every systemd takes.
+    "--property=ActiveState",
+    "--property=UnitFileState",
+  ]);
+
+  if (!result || result.error || result.status !== 0) {
+    return untold(`systemctl said ${firstLineOf(result)}`);
+  }
+
+  const state = {};
+
+  String(result.stdout || "")
+    .split("\n")
+    .forEach((line) => {
+      const at = line.indexOf("=");
+
+      if (at > 0) {
+        state[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+      }
+    });
+
+  // Docker runs, but not as systemd's docker.service: from a snap, or started some other way.
+  if (state.ActiveState !== "active") {
+    return untold(`systemd does not run it as ${DOCKER_UNIT}`);
+  }
+
+  if (state.UnitFileState === "enabled") {
+    return [];
+  }
+
+  const off = `Docker does not start at boot (${DOCKER_UNIT} is ${state.UnitFileState}), so OneUptime will not come back after a reboot`;
+
+  if (OFF_AT_BOOT.indexOf(state.UnitFileState) !== -1) {
+    return [
+      {
+        id: "docker-boot-disabled",
+        level: "warn",
+        message: `${off}: run sudo systemctl enable docker.`,
+      },
+    ];
+  }
+
+  if (MASKED_AT_BOOT.indexOf(state.UnitFileState) !== -1) {
+    return [
+      {
+        id: "docker-boot-masked",
+        level: "warn",
+        message: `${off}: run sudo systemctl unmask docker, then sudo systemctl enable docker.`,
+      },
+    ];
+  }
+
+  return untold(
+    `${DOCKER_UNIT} is ${state.UnitFileState || "in no state systemd names"}`,
+  );
 };
 
 /*
  * Docker, its Compose plugin, and what Docker has: { findings, docker },
  * where docker is { version, memoryBytes, rootDirectory } once Docker
- * answers, and null when it does not.
+ * answers, and null when it does not. `host`: see dockerBootFindings.
  */
-const dockerFindings = (runCommand) => {
+const dockerFindings = (runCommand, host) => {
   const findings = [];
   const info = runCommand("docker", [
     "info",
     "--format",
-    "{{.ServerVersion}}|{{.MemTotal}}|{{.DockerRootDir}}",
+    "{{.ServerVersion}}|{{.MemTotal}}|{{.DockerRootDir}}|{{.Name}}|{{.SecurityOptions}}",
   ]);
 
   if (!info || info.error || info.status !== 0) {
     const failure = dockerFailureOf(info);
 
     findings.push({
+      id: "docker-unavailable",
       level: "stop",
       message:
         DOCKER_MESSAGES[failure] ||
@@ -986,6 +1162,7 @@ const dockerFindings = (runCommand) => {
 
   if (!composeNumbers || composeNumbers[0] < 2) {
     findings.push({
+      id: "docker-compose-missing",
       level: "stop",
       message: `Docker Compose v2 is missing: Docker cannot run the docker compose command. Install the Docker Compose plugin (${COMPOSE_INSTALL_URL}), then run npm start again. The older docker-compose command is not enough.`,
     });
@@ -996,69 +1173,82 @@ const dockerFindings = (runCommand) => {
 
   if (dockerNumbers && isOlderThan(dockerNumbers, MINIMUM_DOCKER_VERSION)) {
     findings.push({
+      id: "docker-outdated",
       level: "warn",
       message: `Docker ${docker.version} is older than OneUptime is tested with (${MINIMUM_DOCKER_VERSION.join(".")} and later). Update Docker if anything fails to start.`,
     });
   } else {
     findings.push({
+      id: "docker-ok",
       level: "ok",
       message: `Docker ${docker.version} with Docker Compose ${composeVersion.replace(/^v/, "")}.`,
     });
   }
 
-  return { findings, docker };
+  return {
+    findings: findings.concat(
+      dockerBootFindings(
+        runCommand,
+        {
+          name: (fields[3] || "").trim(),
+          rootless: /\bname=rootless\b/.test(fields[4] || ""),
+        },
+        host,
+      ),
+    ),
+    docker,
+  };
 };
 
 /*
  * The space free on the file system at `directory`, in bytes, from
  * `df -Pk` (POSIX output, 1024-byte blocks), or null when it cannot tell:
  * Docker Desktop keeps its data inside a virtual machine, at a path this
- * computer does not have.
+ * computer does not have. DataDisk.js's diskAt says the disk's size too.
  */
 const freeDiskBytes = (runCommand, directory) => {
-  if (!directory) {
-    return null;
-  }
+  const disk = diskAt(runCommand, directory);
 
-  const result = runCommand("df", ["-Pk", directory]);
+  return disk ? disk.freeBytes : null;
+};
 
-  if (!result || result.error || result.status !== 0) {
-    return null;
-  }
-
-  const lines = String(result.stdout || "")
-    .trim()
-    .split("\n");
-  const fields = (lines[lines.length - 1] || "").trim().split(/\s+/);
-  const available = Number(fields[3]);
-
-  return Number.isFinite(available) && fields.length >= 4
-    ? available * 1024
-    : null;
+// Whether Docker's memory is known, and less than OneUptime needs.
+const isBelowMinimum = (memoryBytes) => {
+  return memoryBytes > 0 && memoryBytes < MINIMUM_MEMORY_BYTES;
 };
 
 /*
  * Pure: what to say about Docker's memory and free disk space. `compose` is
- * { file, separator }, COMPOSE_FILE and COMPOSE_PATH_SEPARATOR as Compose
- * gets them: below the minimum, the low-RAM override is offered unless they
- * name it already.
+ * { file, separator, offering }, COMPOSE_FILE and COMPOSE_PATH_SEPARATOR as
+ * Compose gets them: below the minimum, the line says the low-RAM profile
+ * runs when they name it, or how to turn it on, unless `offering`, when the
+ * question that follows asks. `totalBytes`, the size of the disk at
+ * `rootDirectory` when df said it: less than a fifth of it free is said
+ * too (#12919).
  */
-const resourceFindings = (memoryBytes, freeBytes, rootDirectory, compose) => {
+const resourceFindings = (
+  memoryBytes,
+  freeBytes,
+  rootDirectory,
+  compose,
+  totalBytes,
+) => {
   const findings = [];
   const given = compose || {};
 
   if (memoryBytes > 0) {
-    if (memoryBytes < MINIMUM_MEMORY_BYTES) {
-      const lowRam = usesLowRamOverride(given.file, given.separator)
-        ? `COMPOSE_FILE names ${LOW_RAM_OVERRIDE}, so OneUptime runs monitoring, status pages, incidents and on-call within it, without telemetry.`
-        : `To run monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry, add COMPOSE_FILE=${LOW_RAM_COMPOSE_FILE} to config.env, then run npm start again.`;
+    if (isBelowMinimum(memoryBytes)) {
+      const on = usesLowRamOverride(given.file, given.separator);
+      const lowRam = given.offering && !on ? "" : ` ${belowMinimumAdvice(on)}`;
 
       findings.push({
+        id: "memory-low",
         level: "warn",
-        message: `Docker has ${gigabytes(memoryBytes)} of memory. OneUptime needs at least ${MINIMUM_MEMORY_GB} GB, and without it may run slowly or stop. ${lowRam}`,
+        message: `Docker has ${gigabytes(memoryBytes)} of memory. OneUptime needs at least ${MINIMUM_MEMORY_GB} GB, and without it may run slowly or stop.${lowRam}`,
       });
     } else {
       findings.push({
+        id: "memory-ok",
         level: "ok",
         message: `${gigabytes(memoryBytes)} of memory.`,
       });
@@ -1066,13 +1256,24 @@ const resourceFindings = (memoryBytes, freeBytes, rootDirectory, compose) => {
   }
 
   if (freeBytes !== null && freeBytes !== undefined) {
+    const freeShare = totalBytes > 0 ? freeBytes / totalBytes : null;
+    const makeRoom = `free up space or give them a larger disk (${DATA_DISK_URL}), or OneUptime may stop when the disk fills.`;
+
     if (freeBytes < MINIMUM_FREE_DISK_BYTES) {
       findings.push({
+        id: "disk-below-recommended",
         level: "warn",
-        message: `Only ${gigabytes(freeBytes)} free at ${rootDirectory}, where Docker keeps its images and data. OneUptime's images take about ${IMAGES_SIZE_GB} GB and its databases grow with your data: free up space, or OneUptime may stop when the disk fills.`,
+        message: `Only ${gigabytes(freeBytes)} free at ${rootDirectory}, where Docker keeps its images and data. OneUptime's images take about ${IMAGES_SIZE_GB} GB and its databases grow with your data: ${makeRoom}`,
+      });
+    } else if (freeShare !== null && freeShare < LOW_FREE_SHARE) {
+      findings.push({
+        id: "disk-share-low",
+        level: "warn",
+        message: `Only ${gigabytes(freeBytes)} free at ${rootDirectory}, ${Math.floor(freeShare * 100)}% of its disk, where Docker keeps its images and data. OneUptime's databases grow with your data: ${makeRoom}`,
       });
     } else {
       findings.push({
+        id: "disk-ok",
         level: "ok",
         message: `${gigabytes(freeBytes)} free for Docker's images and data.`,
       });
@@ -1588,7 +1789,9 @@ const lineOf = (finding) => {
  * exit code: 1 when something stops OneUptime from starting, 0 otherwise.
  * Every effect is passed in, so the tests run it without Docker, a network
  * or a terminal: cwd, env, log, runCommand (spawnSync's signature),
- * isPortInUse, lookupHost, interfaces.
+ * isPortInUse, lookupHost, interfaces, ask (LowRamProfile.js's
+ * askOnTerminal: without it, nothing is asked), and host (this machine, as
+ * dockerBootFindings takes it).
  */
 const run = async (options) => {
   const given = options || {};
@@ -1651,11 +1854,17 @@ const run = async (options) => {
     report([accessFindingOf(shared)]);
   }
 
-  const settings = config.settings;
+  let settings = config.settings;
   // Compose gets config.env's settings over the shell's, as npm start exports them.
-  const composeEnv = Object.assign({}, env, Object.fromEntries(settings));
+  let composeEnv = Object.assign({}, env, Object.fromEntries(settings));
+  /*
+   * ...with the files WithConfig.sh hands it: the overlay config.env turns
+   * on, and the override at the end of a COMPOSE_FILE that leaves it out
+   * (ComposeFiles.js).
+   */
+  let filesEnv = composeEnvOf(composeEnv, cwd);
 
-  const docker = dockerFindings(runInCwd);
+  const docker = dockerFindings(runInCwd, given.host);
   report(docker.findings);
 
   const dockerWorks =
@@ -1665,56 +1874,97 @@ const run = async (options) => {
     });
 
   if (docker.docker) {
+    const memoryBytes = docker.docker.memoryBytes;
+    // Below the minimum, the low-RAM profile, until config.env answers (LowRamProfile.js).
+    const offering =
+      typeof given.ask === "function" &&
+      settings.size > 0 &&
+      isBelowMinimum(memoryBytes) &&
+      isUndecided(
+        composeEnv,
+        filesEnv.COMPOSE_FILE,
+        filesEnv.COMPOSE_PATH_SEPARATOR,
+      );
+
+    report(
+      resourceFindings(memoryBytes, null, docker.docker.rootDirectory, {
+        file: filesEnv.COMPOSE_FILE,
+        separator: filesEnv.COMPOSE_PATH_SEPARATOR,
+        offering: offering,
+      }),
+    );
+
+    if (offering) {
+      const offer = await offerLowRamProfile({
+        path: path.join(cwd, CONFIG_FILE),
+        ask: given.ask,
+      });
+
+      report(offer.findings);
+
+      if (offer.settings) {
+        settings = offer.settings;
+        composeEnv = Object.assign({}, env, Object.fromEntries(settings));
+        filesEnv = composeEnvOf(composeEnv, cwd);
+      }
+    }
+
+    const disk = diskAt(runInCwd, docker.docker.rootDirectory);
+
     report(
       resourceFindings(
-        docker.docker.memoryBytes,
-        freeDiskBytes(runInCwd, docker.docker.rootDirectory),
+        0,
+        disk ? disk.freeBytes : null,
         docker.docker.rootDirectory,
-        {
-          file: composeEnv.COMPOSE_FILE,
-          separator: composeEnv.COMPOSE_PATH_SEPARATOR,
-        },
+        null,
+        disk ? disk.totalBytes : null,
       ),
     );
+    // A data root on a small disk while a larger one is mounted (#12919).
+    report(dataDiskFindings(runInCwd, disk, docker.docker.rootDirectory));
   }
 
   /*
    * Each service's memory limit, sized to the memory Docker has where
-   * config.env sets none, before Compose reads config.env to start them.
-   * Below the minimum the line above already says the server is too small
-   * for the stack, so what the limits come to is not said.
+   * config.env sets none, before Compose reads config.env to start them,
+   * for the stack COMPOSE_FILE starts (MemoryBudget.js). Below the minimum
+   * the line above already says the server is too small for the stack, so
+   * what the limits come to is not said.
    */
   if (docker.docker && settings.size > 0) {
     report(
       applyMemoryBudget({
         path: path.join(cwd, CONFIG_FILE),
         memoryBytes: docker.docker.memoryBytes,
-        composeFile: composeEnv.COMPOSE_FILE,
-        composePathSeparator: composeEnv.COMPOSE_PATH_SEPARATOR,
+        composeFile: filesEnv.COMPOSE_FILE,
+        composePathSeparator: filesEnv.COMPOSE_PATH_SEPARATOR,
+        composeProfiles: filesEnv.COMPOSE_PROFILES,
         reportTotal: docker.docker.memoryBytes >= MINIMUM_MEMORY_BYTES,
       }).findings,
     );
   }
 
+  // An overlay setting that names no overlay, and an override file Compose would leave out (ComposeFiles.js).
+  const composeFiles = composeFilesOf(composeEnv, isFileIn(cwd));
+
+  report(overlayFindings(composeFiles));
+  report(overrideFindings(composeFiles));
+
   if (dockerWorks && settings.size > 0) {
-    const composeConfig = renderedComposeConfig(runInCwd, composeEnv);
+    const composeConfig = renderedComposeConfig(runInCwd, filesEnv);
 
     report(
       await portFindings({
         runCommand: runInCwd,
         isPortInUse: given.isPortInUse,
-        env: composeEnv,
+        env: filesEnv,
         config: composeConfig,
       }),
     );
 
     // The scale overlay's tiers config.env hands work to (ScaleTiers.js).
     if (composeConfig) {
-      report(
-        startFindings(composeEnv, composeConfig, {
-          hasOverrideFile: hasOverrideFileIn(cwd, fs),
-        }),
-      );
+      report(startFindings(composeEnv, composeConfig));
     }
   }
 
@@ -1756,7 +2006,7 @@ const run = async (options) => {
  * functions. A fault of its own is said and never stops the start.
  */
 if (require.main === module) {
-  run()
+  run({ ask: isTerminal() ? askOnTerminal : undefined })
     .then((code) => {
       process.exitCode = code;
     })
@@ -1803,6 +2053,7 @@ module.exports = {
   sslFindings,
   pickedPortFindings,
   dockerFailureOf,
+  dockerBootFindings,
   dockerFindings,
   freeDiskBytes,
   resourceFindings,

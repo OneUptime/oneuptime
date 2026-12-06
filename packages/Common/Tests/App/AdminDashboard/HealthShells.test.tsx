@@ -9,6 +9,7 @@ import {
 } from "@jest/globals";
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -21,13 +22,15 @@ import React, { FunctionComponent, ReactElement } from "react";
  *
  * Every page keeps its module (App.tsx and the route wiring never change) and
  * its layout. What differs:
- *   - Enterprise content (live datastore health, queues, diagnostic logs,
- *     telemetry, the query console, ClickHouse cluster health, the live
- *     overview) comes from the enterprise plugin, or an upsell on the
- *     Community Edition - decided from the edition the server runs (env.js),
- *     never from a per-page flag;
- *   - ClickHouse capacity and its settings, the Health log, migrations and
- *     the support bundle render on every edition;
+ *   - Enterprise content (live datastore health, queues, telemetry, the
+ *     query console, ClickHouse cluster health, the live overview) comes
+ *     from the enterprise plugin, or an upsell on the Community Edition -
+ *     decided from the edition the server runs (env.js), never from a
+ *     per-page flag;
+ *   - ClickHouse capacity and its settings, ClickHouse's mutations and
+ *     merges (#12791), PostgreSQL's lock waits and why jobs failed
+ *     (#12785), the Health log, the diagnostic logs (#12830),
+ *     migrations and the support bundle render on every edition;
  *   - the landing page is useful on the Community Edition (what needs
  *     attention, capacity), with a quiet line about the Enterprise Edition at
  *     its end, not an upsell; it repeats none of the side menu (#12795);
@@ -112,6 +115,60 @@ jest.mock(
       default: (): ReactElement => {
         return react.createElement("div", {
           "data-testid": "clickhouse-capacity",
+        });
+      },
+    };
+  },
+);
+
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ClickhouseMutations",
+  () => {
+    const react: typeof import("react") = jest.requireActual(
+      "react",
+    ) as typeof import("react");
+
+    return {
+      __esModule: true,
+      default: (): ReactElement => {
+        return react.createElement("div", {
+          "data-testid": "clickhouse-mutations-card",
+        });
+      },
+    };
+  },
+);
+
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/PostgresLockWaits",
+  () => {
+    const react: typeof import("react") = jest.requireActual(
+      "react",
+    ) as typeof import("react");
+
+    return {
+      __esModule: true,
+      default: (): ReactElement => {
+        return react.createElement("div", {
+          "data-testid": "postgres-lock-waits-card",
+        });
+      },
+    };
+  },
+);
+
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/QueueFailures",
+  () => {
+    const react: typeof import("react") = jest.requireActual(
+      "react",
+    ) as typeof import("react");
+
+    return {
+      __esModule: true,
+      default: (): ReactElement => {
+        return react.createElement("div", {
+          "data-testid": "queue-failures-card",
         });
       },
     };
@@ -270,12 +327,6 @@ const GATED_PAGES: Array<GatedPage> = [
     featureName: "Valkey health",
   },
   {
-    label: "Diagnostic Logs",
-    Page: HealthLogs,
-    pluginKey: "HealthLogs",
-    featureName: "Diagnostic logs",
-  },
-  {
     label: "Telemetry",
     Page: HealthTelemetry,
     pluginKey: "HealthTelemetry",
@@ -426,6 +477,85 @@ describe.each(GATED_PAGES)("Health > $label", (page: GatedPage) => {
   });
 });
 
+/*
+ * The lock-wait and backlog findings send the admin to these pages on
+ * every edition (#12785): each draws what they need above the
+ * Enterprise Edition's dashboard, or the upsell in its place. The Valkey
+ * page draws nothing of its own, so no finding links it on the
+ * Community Edition (FindingLink).
+ */
+describe.each([
+  {
+    label: "PostgreSQL",
+    Page: HealthPostgres,
+    pluginKey: "HealthPostgres" as PagePluginKey,
+    card: "postgres-lock-waits-card",
+    featureName: "PostgreSQL cluster health",
+  },
+  {
+    label: "Background Queues",
+    Page: HealthQueues,
+    pluginKey: "HealthQueues" as PagePluginKey,
+    card: "queue-failures-card",
+    featureName: "Background queue health",
+  },
+])(
+  "Health > $label on every edition",
+  (page: {
+    label: string;
+    Page: FunctionComponent;
+    pluginKey: PagePluginKey;
+    card: string;
+    featureName: string;
+  }) => {
+    test("the Community Edition draws its card above the upsell", () => {
+      enterpriseEditionForTest = false;
+      installPlugin(page.pluginKey);
+
+      render(<page.Page />);
+
+      const card: HTMLElement = screen.getByTestId(page.card);
+      const upsell: HTMLElement = screen.getByRole("heading", {
+        name: page.featureName,
+      });
+
+      expect(
+        card.compareDocumentPosition(upsell) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    test("the Enterprise Edition draws its card above the dashboard", async () => {
+      enterpriseEditionForTest = true;
+      const testId: string = installPlugin(page.pluginKey);
+
+      render(<page.Page />);
+
+      const dashboard: HTMLElement = await screen.findByTestId(testId);
+
+      expect(
+        screen.getByTestId(page.card).compareDocumentPosition(dashboard) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+  },
+);
+
+describe("Health > Valkey", () => {
+  test("draws the dashboard or its upsell, and no card of its own", () => {
+    enterpriseEditionForTest = false;
+
+    render(<HealthRedis />);
+
+    expect(
+      screen.getByRole("heading", { name: "Valkey health" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("postgres-lock-waits-card"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("queue-failures-card")).not.toBeInTheDocument();
+  });
+});
+
 describe("Health > Query Console on OneUptime Cloud", () => {
   test("says the console is not offered on Cloud, and never renders it", () => {
     billingEnabledForTest = true;
@@ -455,13 +585,22 @@ describe("Health > Query Console on OneUptime Cloud", () => {
 });
 
 describe("Health > ClickHouse", () => {
-  test("the Community Edition gets capacity and its settings, with the cluster section as an upsell", () => {
+  test("the Community Edition gets capacity, the mutations and merges, and the settings, with the cluster section as an upsell", () => {
     enterpriseEditionForTest = false;
     const testId: string = installPlugin("HealthClickhouseCluster");
 
     render(<HealthClickhouse />);
 
-    expect(screen.getByTestId("clickhouse-capacity")).toBeInTheDocument();
+    const capacity: HTMLElement = screen.getByTestId("clickhouse-capacity");
+    // The mutation and insert findings send the admin here (#12791).
+    const mutations: HTMLElement = screen.getByTestId(
+      "clickhouse-mutations-card",
+    );
+
+    expect(
+      capacity.compareDocumentPosition(mutations) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(
       screen.getByTestId("clickhouse-capacity-settings"),
     ).toBeInTheDocument();
@@ -473,7 +612,7 @@ describe("Health > ClickHouse", () => {
     ).not.toBeInTheDocument();
   });
 
-  test("the Enterprise Edition gets capacity, the cluster plugin and the settings, in that order", async () => {
+  test("the Enterprise Edition gets capacity, the mutations and merges, the cluster plugin and the settings, in that order", async () => {
     enterpriseEditionForTest = true;
     const testId: string = installPlugin("HealthClickhouseCluster");
 
@@ -481,12 +620,19 @@ describe("Health > ClickHouse", () => {
 
     const cluster: HTMLElement = await screen.findByTestId(testId);
     const capacity: HTMLElement = screen.getByTestId("clickhouse-capacity");
+    const mutations: HTMLElement = screen.getByTestId(
+      "clickhouse-mutations-card",
+    );
     const settings: HTMLElement = screen.getByTestId(
       "clickhouse-capacity-settings",
     );
 
     expect(
-      capacity.compareDocumentPosition(cluster) &
+      capacity.compareDocumentPosition(mutations) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      mutations.compareDocumentPosition(cluster) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
@@ -520,6 +666,67 @@ describe("Health > Health log", () => {
   );
 });
 
+/*
+ * The recent log lines of this instance and its datastores are every
+ * edition's (#12830): the support bundle, which every edition downloads,
+ * carries the same. The page draws them itself, never a plugin or an upsell.
+ */
+describe("Health > Diagnostic Logs", () => {
+  const LOGS: JSONObject = {
+    application: {
+      note: "This app instance's own recent log lines.",
+      entries: [
+        {
+          time: "2026-11-10T09:30:00.000Z",
+          level: "error",
+          message: "Could not reach the mail server",
+        },
+      ],
+    },
+    clickhouse: {},
+    postgres: {},
+    redis: {},
+    containerLogsNote: "Container output is not reachable from the app.",
+  };
+
+  test.each([false, true])(
+    "loads this instance's recent log lines on either edition, in tabs for each source (Enterprise=%s)",
+    async (isEnterprise: boolean) => {
+      enterpriseEditionForTest = isEnterprise;
+      apiGet.mockImplementation(async (data: unknown): Promise<unknown> => {
+        const url: string = String(
+          (data as { url: { toString: () => string } }).url,
+        );
+
+        return { data: url.includes("/admin/health/logs") ? LOGS : CAPACITY };
+      });
+
+      render(<HealthLogs />);
+
+      expect(screen.getByTestId("page")).toHaveAttribute(
+        "data-title",
+        "Diagnostic Logs",
+      );
+      expect(
+        screen.queryByText("Learn about Enterprise Edition"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(EVERY_EDITION_HEALTH_NOTE),
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Load logs" }));
+
+      expect(
+        await screen.findByText("Could not reach the mail server"),
+      ).toBeInTheDocument();
+
+      for (const tab of ["Application", "ClickHouse", "Postgres", "Valkey"]) {
+        expect(screen.getByRole("button", { name: tab })).toBeInTheDocument();
+      }
+    },
+  );
+});
+
 describe("Health > Overview (the landing page)", () => {
   const expectCommunitySections: () => Promise<void> =
     async (): Promise<void> => {
@@ -536,6 +743,9 @@ describe("Health > Overview (the landing page)", () => {
 
       for (const page of [
         PageMap.HEALTH_CAPACITY,
+        // The processes (#12763) and the versions (#12772): the side menu's too.
+        PageMap.HEALTH_PROCESSES,
+        PageMap.HEALTH_VERSIONS,
         // Each scheduled job's last run (#12929): the side menu's too.
         PageMap.HEALTH_SCHEDULED_JOBS,
         // How every project's notifications went (#12948): the side menu's too.

@@ -1082,6 +1082,17 @@ async function handleApi(method, options) {
   }
 
   /*
+   * The Monitors list's Last checked and Response time (#12427): the page's
+   * probe-based monitors' ids, sent to POST /monitor/list-telemetry, which
+   * the server answers with an entry for each monitor that has a probe row.
+   * This project's monitors have none (MonitorProbe is empty), so the
+   * answer holds no entry and the cells show dashes.
+   */
+  if (method === "POST" && url.endsWith("/monitor/list-telemetry")) {
+    return new HTTPResponse(200, { monitors: [] }, {});
+  }
+
+  /*
    * Which monitors share a name (#11021): the Monitors list asks with every
    * read of its rows, to mark them (ModelTable's TwinMarks), answered as
    * the server finds them (SuiteHelpers/SharedNameAnswers). None here: the

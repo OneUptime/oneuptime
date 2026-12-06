@@ -363,6 +363,32 @@ export default class TelegramLog extends BaseModel {
     update: [],
   })
   @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Attempts",
+    description:
+      "How many times this message was sent to Telegram. One that never reached Telegram - its address did not resolve, or its connection was refused - is sent again, at most twice.",
+    canReadOnRelationQuery: false,
+    example: 1,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Number,
+  })
+  public attempts?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadTelegramLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
     manyToOneRelationColumn: "incidentId",
     type: TableColumnType.Entity,
     modelType: Incident,

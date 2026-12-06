@@ -5,6 +5,7 @@ import PostgresAppInstance from "../../../../Server/Infrastructure/PostgresDatab
 import Queue, { QueueName } from "../../../../Server/Infrastructure/Queue";
 import Redis from "../../../../Server/Infrastructure/Redis";
 import GlobalConfigService from "../../../../Server/Services/GlobalConfigService";
+import WorkerQueues from "../../../../Server/Infrastructure/WorkerQueues";
 import MonitorProbeService from "../../../../Server/Services/MonitorProbeService";
 import ProbeService from "../../../../Server/Services/ProbeService";
 import * as ClickhouseCapacity from "../../../../Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
@@ -736,6 +737,8 @@ describe("everything the checks read", () => {
       installKind: getServerInstallKind(process.env),
       // And who runs the background jobs, which the workers' is (#12931).
       queueJobsRunBy: readQueueJobsRunBy(process.env),
+      // And the critical queues left to critical workers, whose is theirs (#12914).
+      criticalWorkerQueues: WorkerQueues.getCriticalWorkerQueues(process.env),
     });
   });
 });

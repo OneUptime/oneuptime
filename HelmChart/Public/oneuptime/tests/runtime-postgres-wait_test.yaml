@@ -37,6 +37,18 @@ tests:
       - notExists:
           path: spec.template.spec.initContainers
 
+  - it: starts the critical worker without an init container
+    templates:
+      - templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      criticalWorker.enabled: true
+    asserts:
+      - notExists:
+          path: spec.template.spec.initContainers
+
   - it: starts the telemetry writer without an init container
     templates:
       - templates/telemetry-writer.yaml

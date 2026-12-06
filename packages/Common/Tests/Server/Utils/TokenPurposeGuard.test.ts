@@ -64,6 +64,8 @@ const READERS: Record<string, Array<string>> = {
   ],
   // Who extended a trial or adjusted a balance, behind the master-admin gate.
   "packages/Common/Server/API/ProjectAPI.ts": ["UserSession"],
+  // Who raised or ended a service's log level, behind the master-admin gate (#12835).
+  "packages/Common/Server/Middleware/MasterAdminUser.ts": ["UserSession"],
   /*
    * POST /logout: the session a sign-out's own access token names, expired
    * or not, to end it when its refresh token matches none (issue #8592).

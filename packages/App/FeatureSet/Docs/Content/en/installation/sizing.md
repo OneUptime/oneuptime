@@ -3,13 +3,13 @@
 Plan the CPU, memory and disk for a self-hosted OneUptime on Kubernetes with the [Helm chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Size the three datastores — **ClickHouse**, **PostgreSQL** and **Valkey** — and the application separately, start from one of the tiers below, and adjust once you have real numbers.
 
 > [!IMPORTANT]
-> The chart's defaults are not production sizing. Without a `scale` profile, the services it runs request **little CPU and memory**, about 2 CPUs and 4 GiB in all, and PostgreSQL and ClickHouse get no memory limit and small **25 Gi** volumes, so that the chart installs on any cluster. For anything beyond a trial, set resources and storage yourself, using the numbers on this page.
+> The chart's defaults are not production sizing. Without a `scale` profile, the services it runs request **little CPU and memory**, about 2 CPUs and 4 GiB in all, and PostgreSQL and ClickHouse get no memory limit and small **25 Gi** volumes, so that the chart installs on any cluster. For anything beyond a trial, set the `scale` profile and the volumes the [starting tiers](#starting-tiers) give for your telemetry.
 
 Running the single-server Docker Compose install instead? Its sizing is simpler: see the [requirements](/docs/installation/docker-compose#requirements) (16 GB of memory, 8 cores and 400 GB of disk recommended).
 
 :::cards
 - [What drives each datastore](#what-drives-each-datastore): Three stores that grow with three different things.
-- [Starting tiers](#starting-tiers): Small, medium and large starting points.
+- [Starting tiers](#starting-tiers): The `scale` profile and volumes for your telemetry.
 - [High availability](#high-availability): Replicas and failover for each datastore.
 - [Retention](#retention-and-how-it-affects-storage): The setting that multiplies your disk.
 :::
@@ -20,7 +20,7 @@ Running the single-server Docker Compose install instead? Its sizing is simpler:
 1. Find out how much telemetry you send: the GB of logs, metrics and traces a day. Measure it on a small installation if you can.
 2. Decide how many days to keep it. Retention multiplies ClickHouse's disk (see [Retention](#retention-and-how-it-affects-storage)).
 3. Work out ClickHouse's disk with the [storage formula](#storage-formula), then PostgreSQL's and Valkey's from their own sections.
-4. Pick the [starting tier](#starting-tiers) closest to your numbers, and set its CPU, memory and storage in your Helm values.
+4. Find your telemetry and retention in the [starting tiers](#starting-tiers), and set the `scale` profile and the volumes it gives in your Helm values.
 5. Turn on [high availability](#high-availability) for the datastores that need it, then watch real usage and adjust.
 :::
 
@@ -41,7 +41,7 @@ flowchart TB
 | **PostgreSQL** | Configuration and state — monitors, incidents, alerts, users, teams, projects, workflows, status pages, dashboards | **Entity count and history**, not telemetry volume. Grows slowly.                          |
 | **Valkey**     | Cache, work queues, and sessions                                                                                   | **Queue depth and active sessions**. Memory-bound and modest. Not a source of truth.       |
 
-OneUptime never needs object storage (S3, MinIO) to run, and it does not move older telemetry to object storage. You need object storage only if you choose object-store backups: the Barman Cloud plugin for CloudNativePG, or [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) for ClickHouse. The chart's own CloudNativePG backup (`postgresOperator.cnpg.backup`) takes volume snapshots and needs no object store. CloudNativePG never deletes old snapshots: prune them yourself, or they keep growing.
+OneUptime never needs object storage (S3, MinIO) to run. With the Helm chart, ClickHouse can keep older telemetry in an S3, GCS or Azure bucket of yours, as its cold tier: see [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering). Object-store backups need a bucket too: the Barman Cloud plugin for CloudNativePG, or [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) for ClickHouse. The chart's own CloudNativePG backup (`postgresOperator.cnpg.backup`) takes volume snapshots and needs no object store. CloudNativePG never deletes old snapshots: prune them yourself, or they keep growing.
 
 ## ClickHouse — the dominant driver
 
@@ -50,10 +50,10 @@ Almost all of your storage and a large share of your memory go to ClickHouse, be
 ### Storage formula
 
 ```text
-ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × retention days × replicas × 1.3 (headroom)
+ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × (retention days + 1) × replicas × 1.3 (headroom)
 ```
 
-Compression depends on the signal:
+The day more is on disk before each midnight's deletion (see [Retention](#retention-and-how-it-affects-storage)). Compression depends on the signal; the [starting tiers](#starting-tiers) take 3, a mix of logs and metrics:
 
 | Signal  | Typical compression | What changes it                                                                                             |
 | ------- | ------------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -106,7 +106,7 @@ Beyond the datastores, size the stateless workloads. Until you set their `resour
 
 Each runs Node.js, which sizes its heap to the memory limit of its container (`resources.limits.memory`): 75% of the limit, at least 256 MB and at most 8096 MB. Without a limit, the heap can grow to 8096 MB. The rest of the limit is for the memory Node.js uses outside its heap. To choose the heap yourself, set `NODE_OPTIONS` to `--max-old-space-size=` followed by a size in MB, in the service's `extraEnv` (with Docker Compose, in the service's `environment`, in an override file). It takes precedence over the size the limit gives.
 
-The chart bundles **KEDA**, so the app, workers, probes and the global Runner can scale on their queue backlog. Turn on `keda.enabled` together with each service's own `keda.enabled` (`app.keda.enabled`, for example). With a `scale` profile, `keda.enabled` alone is enough for the workers, the telemetry writer and the ingest tier the profile runs: their own `keda.enabled` ships unset, and `false` keeps one off KEDA. On a cluster that has no KEDA yet, the same install brings it: see the chart's [KEDA guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md). Services that KEDA does not manage can use a CPU or memory autoscaler instead (`autoscaling`).
+The chart bundles **KEDA**, so the app, workers, probes and the global Runner can scale on their queue backlog. Turn on `keda.enabled` together with each service's own `keda.enabled` (`app.keda.enabled`, for example). With a `scale` profile, `keda.enabled` alone is enough for the workers, the critical workers, the telemetry writer and the ingest tier the profile runs: their own `keda.enabled` ships unset, and `false` keeps one off KEDA. On a cluster that has no KEDA yet, the same install brings it: see the chart's [KEDA guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md). Services that KEDA does not manage can use a CPU or memory autoscaler instead (`autoscaling`).
 
 You don't have to set up sticky sessions for the app's replicas. A page opens its live updates as one WebSocket: a single request, after which the connection stays with the app pod that answered it. On a network that blocks WebSockets, the browser falls back to HTTP long-polling, whose requests all have to reach the same app pod, and the ingress gateway keeps them on one: its answer to the first sets the `oneuptime_realtime_route` cookie, which names the app pod that answered, and the page's later requests go to that pod for as long as it runs. It does so through its connection pools to the app: with `nginx.upstreamKeepalive.enabled: false`, it sends each request to any app pod, and long-polling works with one app replica only. If your own ingress controller sends requests to the app in the gateway's place (`nginx.enabled: false`), give `/realtime` cookie affinity there.
 
@@ -158,18 +158,24 @@ app:
 
 ## Starting tiers
 
-Pick the tier closest to your environment as a starting point, then watch actual usage (`kubectl top pods`, ClickHouse and PostgreSQL disk growth) and adjust.
+Find the telemetry you send a day and how long you keep it, then set the row's `scale` profile and volumes in your Helm values. A volume marked "the profile's" is the one the profile gives a new install; set the others yourself, as `clickhouse.persistence.size` and `postgresql.primary.persistence.size`. The Helm chart's [sizing page](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/sizing.md) has the same table, with everything each profile runs.
 
-- **Small / PoC** — 1–3 clusters, ≤30 nodes, ≤5 GB/day raw telemetry, 30-day retention.
-- **Medium / Production fleet** — ~10 clusters, ~100 nodes, 10–30 GB/day raw telemetry, 30–90-day retention.
-- **Large / Multi-fleet** — 50+ clusters, 500+ nodes, 100+ GB/day raw telemetry, 90-day retention.
+| Telemetry a day, before compression | Kept for | `scale` | ClickHouse volume | PostgreSQL volume | Pods request, at least | Docker Compose |
+| --- | --- | --- | --- | --- | --- | --- |
+| Up to 7 GB | 15 days | `small` | 50Gi, the profile's | 25Gi, the profile's | 1.9 CPUs, 3.9 GiB | `docker-compose.yml` |
+| Up to 7 GB | 30 days | `small` | 100Gi | 25Gi, the profile's | 1.9 CPUs, 3.9 GiB | `docker-compose.yml` |
+| Up to 30 GB | 15 days | `medium` | 200Gi, the profile's | 100Gi, the profile's | 10.2 CPUs, 20.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
+| Up to 30 GB | 30 days | `medium` | 400Gi | 100Gi, the profile's | 10.2 CPUs, 20.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
+| Up to 30 GB | 90 days | `medium` | 1200Gi | 100Gi, the profile's | 10.2 CPUs, 20.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
+| Up to 100 GB | 30 days | `large` | 1Ti on each of 2 shards, the profile's | 500Gi, the profile's | 45.3 CPUs, 147.3 GiB | None |
+| Up to 100 GB | 90 days | `large` | 2Ti on each of 2 shards | 500Gi, the profile's | 45.3 CPUs, 147.3 GiB | None |
+| Up to 400 GB | 90 days | `petabyte` | 4Ti on each of 4 shards, the profile's | 2Ti, the profile's | 121.0 CPUs, 380.0 GiB | None |
 
-|                       | Small / PoC                  | Medium / Production fleet    | Large / Multi-fleet                              |
-| --------------------- | ---------------------------- | ---------------------------- | ------------------------------------------------ |
-| **ClickHouse**        | 4 vCPU / 16 GB / 200 GB NVMe | 8 vCPU / 32 GB / 1–3 TB NVMe | 16+ vCPU / 64–128 GB / 5–15 TB NVMe, **sharded** |
-| **PostgreSQL**        | 2 vCPU / 4 GB / 50 GB SSD    | 4 vCPU / 8 GB / 100 GB SSD   | 8 vCPU / 16–32 GB / 250 GB SSD (+ PgBouncer)     |
-| **Valkey**            | 1 vCPU / 2 GB                | 2 vCPU / 4 GB                | 4 vCPU / 8–16 GB                                 |
-| **Retention assumed** | 30 days                      | 30–90 days                   | 90 days                                          |
+ClickHouse's volumes come from the [storage formula](#storage-formula), not from a measured install: watch your own disk and adjust, as [Measure before you commit](#measure-before-you-commit) says. The `large` and `petabyte` rows need `highAvailability: true` on a new install: it runs ClickHouse on the Altinity operator, with the profile's shards and two replicas of each. Their volumes are each replica's, set as `clickhouseOperator.altinity.persistence.size`, and PostgreSQL's as `postgresOperator.cnpg.persistence.size`.
+
+The requests are what OneUptime's pods and the built-in databases request at their fewest pods, before autoscaling adds any. With `highAvailability`, the operators run the databases in more pods, each requesting its own: three PostgreSQL instances, two replicas of each ClickHouse shard, and three ClickHouse Keeper nodes. Docker Compose runs everything on one server, so it goes up to `medium`, with the files the row names (see [Docker Compose](/docs/installation/docker-compose)).
+
+A profile sizes new volumes only. For an install that has its volumes, set the bigger size and run `helm upgrade`: the chart grows each volume in place, where its storage class allows.
 
 These tiers size the OneUptime backend. The agent you install on each monitored cluster is covered on the [Kubernetes Agent](/docs/telemetry/kubernetes-agent) page, which also shows how to cut the volume of data it sends.
 
@@ -192,7 +198,7 @@ Telemetry retention is a **ClickHouse TTL counted in days**. Every edition has t
 
 Logs, metrics, traces, exceptions and profiles are deleted a day at a time, at the first midnight (ClickHouse server time) after their retention ends, which saves ClickHouse rewriting each day of them every few hours while it expires. Each retention goes on its own: errors kept for 90 days do not keep the rest of their day's traces on disk. Just before midnight, up to one day more than the retention window is still on disk: size logs, metrics, traces, exceptions and profiles for **retention days + 1**.
 
-Because retention multiplies ClickHouse storage, decide it before you size disk. OneUptime does **not** archive or move old telemetry to object storage. For multi-year compliance retention, extend the retention window and size ClickHouse storage to match, or export to an external archive of your choosing.
+Because retention multiplies ClickHouse storage, decide it before you size disk. To keep older telemetry on cheaper storage, the Helm chart can move it to an S3, GCS or Azure bucket of yours as ClickHouse fills its volume: see [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering). For multi-year compliance retention, extend the retention window and size ClickHouse storage, or its bucket, to match, or export to an external archive of your choosing.
 
 ## Measure before you commit
 

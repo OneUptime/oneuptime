@@ -136,7 +136,7 @@ outboundConnections:
 
 이 설정은 프로젝트가 아니라 관리자가 구성하는 글로벌 LLM 공급자에는 적용되지 않습니다(`GLOBAL_LLM_PROVIDER_*` 변수, Helm 차트의 `vllm.globalProvider`, 또는 관리자 대시보드의 **설정** > **글로벌 LLM 공급자**에서 구성). 그러한 공급자는 여전히 프라이빗 주소에 접근할 수 있지만, 루프백과 링크 로컬은 그 공급자에게도 계속 거부됩니다.
 
-정확한 값 `true`만 이 설정을 켭니다. `BILLING_ENABLED=true`인 인스턴스에서는 무엇을 설정하든 항상 켜져 있습니다. 위의 웹후크 설정이나 아래의 프로브 설정이 어떤 대상을 허용하는지는 바뀌지 않습니다. 각 관문은 따로 구성됩니다. 다만 웹후크와 워크플로 요청을 포함해 거부 메시지가 표시되는 방식은 바뀝니다. 이 설정이 켜져 있으면 거부된 호스트 이름은 무엇으로 확인되었는지 밝히지 않고 보고됩니다([작동 확인](#작동-확인) 참조).
+`true`는 대소문자와 관계없이 이 설정을 켭니다. 그 밖의 값은 설정을 끈 채로 두며, OneUptime은 그 값을 밝히는 경고를 로그에 남깁니다. `BILLING_ENABLED=true`인 인스턴스에서는 무엇을 설정하든 항상 켜져 있습니다. 위의 웹후크 설정이나 아래의 프로브 설정이 어떤 대상을 허용하는지는 바뀌지 않습니다. 각 관문은 따로 구성됩니다. 다만 웹후크와 워크플로 요청을 포함해 거부 메시지가 표시되는 방식은 바뀝니다. 이 설정이 켜져 있으면 거부된 호스트 이름은 무엇으로 확인되었는지 밝히지 않고 보고됩니다([작동 확인](#작동-확인) 참조).
 
 Docker Compose에서는 `config.env`에 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false` 줄이 있습니다(`config.env`가 그보다 오래되었다면 추가하세요). 줄을 하나 더 추가하지 말고 그 줄을 `true`로 바꾼 다음 `npm run start`를 실행해 새 값으로 컨테이너를 다시 만드세요. `docker compose restart`는 `config.env`를 다시 읽지 않습니다. Kubernetes에서는 values 파일에 설정하고 릴리스를 업그레이드하세요. 차트가 이를 app 및 worker 파드에 전달합니다.
 
@@ -179,6 +179,8 @@ probes:
 
 > [!WARNING]
 > 다른 사람을 대신해 운영하는 프로브에서는 꺼 두세요.
+
+Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#프록시를-통해-연결).
 
 ## 작동 확인
 

@@ -10,6 +10,7 @@ import {
   UnexplainedError,
   UnexplainedErrorWords,
   WHERE_TO_LOOK_ON_INSTALL,
+  WHERE_TO_LOOK_ON_QUICKSTART,
   getUnexplainedServerErrorMessage,
 } from "../../../../Types/Exception/UnexplainedError";
 import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../../../Types/InstallationHealth/InstallKindWords";
@@ -172,6 +173,160 @@ describe("where to look, by install", () => {
       }
     }
   });
+});
+
+/*
+ * THE STANDALONE QUICKSTART (#12818): Docker Compose with neither the
+ * repository nor Node.js on the host, so with no npm run doctor and no
+ * oneuptime folder; its app says so with INSTALLED_WITH=docker-compose-
+ * quickstart (ServerInstallKind.DockerComposeQuickstart, #12839). Where to
+ * look names its own commands, run beside compose.quickstart.yml: its
+ * logs, and its doctor service.
+ */
+describe("where to look, on the standalone quickstart", () => {
+  const QUICKSTART_LOGS: string =
+    "docker compose -f compose.quickstart.yml logs --since 24h | grep <reference>";
+  const APP_LOG: string =
+    "docker compose -f compose.quickstart.yml logs app --since 1h";
+  const DOCTOR: string =
+    "docker compose -f compose.quickstart.yml run --rm doctor";
+
+  const onQuickstart: (error: UnexplainedError) => string = (
+    error: UnexplainedError,
+  ): string => {
+    return whereToLook(error, ServerInstallKind.DockerComposeQuickstart);
+  };
+
+  test.each(ERRORS)(
+    "$name: names the quickstart's own commands, never npm run or the oneuptime folder",
+    ({ error }: { error: UnexplainedError }) => {
+      const sentence: string = onQuickstart(error);
+
+      expect(Object.values(WHERE_TO_LOOK_ON_QUICKSTART)).toContain(sentence);
+      expect(sentence).not.toMatch(/npm run|oneuptime folder/);
+      expect(sentence).toContain("beside compose.quickstart.yml");
+      expect(commandsOf(sentence).length).toBeGreaterThan(0);
+
+      for (const command of commandsOf(sentence)) {
+        expect([QUICKSTART_LOGS, APP_LOG, DOCTOR]).toContain(command);
+      }
+    },
+  );
+
+  test("a reference is looked for in its logs; a failure with none, and the server down, name its doctor", () => {
+    expect(commandsOf(onQuickstart(ERRORS[0]!.error))).toEqual([
+      QUICKSTART_LOGS,
+    ]);
+    expect(commandsOf(onQuickstart(ERRORS[1]!.error))).toEqual([
+      DOCTOR,
+      APP_LOG,
+    ]);
+    expect(commandsOf(onQuickstart(ERRORS[2]!.error))).toEqual([DOCTOR]);
+  });
+
+  test("the failure's reference is put in its logs command, and only a reference", () => {
+    const sentence: string =
+      WHERE_TO_LOOK_ON_QUICKSTART.adminWhereToLookWithReference;
+
+    expect(splitAtWhereToLookCommand(sentence, "a1b2c3d4")?.command).toBe(
+      "docker compose -f compose.quickstart.yml logs --since 24h | grep a1b2c3d4",
+    );
+
+    for (const notAReference of [null, "A1B2C3D4", "a1b2c3d4; rm -rf /"]) {
+      expect(splitAtWhereToLookCommand(sentence, notAReference)?.command).toBe(
+        QUICKSTART_LOGS,
+      );
+    }
+
+    // The doctor looks for no failure: it is drawn as it is.
+    expect(
+      splitAtWhereToLookCommand(
+        WHERE_TO_LOOK_ON_QUICKSTART.serverDownWhereToLook,
+        "a1b2c3d4",
+      )?.command,
+    ).toBe(DOCTOR);
+  });
+
+  test.each(ERRORS)(
+    "$name: only on the quickstart; the full Docker Compose install, Kubernetes, and a server that cannot tell read their own words",
+    ({ error }: { error: UnexplainedError }) => {
+      for (const installKind of [
+        ServerInstallKind.DockerCompose,
+        ServerInstallKind.Kubernetes,
+        ServerInstallKind.Unknown,
+        undefined,
+      ]) {
+        expect(Object.values(WHERE_TO_LOOK_ON_QUICKSTART)).not.toContain(
+          whereToLook(error, installKind),
+        );
+      }
+    },
+  );
+
+  test("OneUptime Cloud and a visitor are told nothing of it", () => {
+    for (const { error } of ERRORS) {
+      expect(
+        getExplanationWords({
+          error,
+          isCloud: true,
+          isMasterAdmin: true,
+          installKind: ServerInstallKind.DockerComposeQuickstart,
+        }).whereToLook,
+      ).toBe(null);
+      expect(
+        getExplanationWords({
+          error,
+          isCloud: false,
+          isMasterAdmin: false,
+          isVisitor: true,
+          installKind: ServerInstallKind.DockerComposeQuickstart,
+        }).whereToLook,
+      ).toBe(null);
+    }
+  });
+
+  test("the page reads the quickstart from what env.js says, as the server writes it", () => {
+    process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] =
+      "docker-compose-quickstart";
+    expect(getPageServerInstallKind()).toBe(
+      ServerInstallKind.DockerComposeQuickstart,
+    );
+    expect(getErrorReader().installKind).toBe(
+      ServerInstallKind.DockerComposeQuickstart,
+    );
+  });
+
+  test.each(APPS)(
+    "every %s locale writes each command of the quickstart's sentences as English does, once",
+    (app: string) => {
+      const directory: string = path.join(FEATURE_SETS, app, "src", "Locales");
+
+      for (const file of fs.readdirSync(directory)) {
+        if (!file.endsWith(".json")) {
+          continue;
+        }
+
+        const words: Record<string, unknown> = JSON.parse(
+          fs.readFileSync(path.join(directory, file), "utf8"),
+        ) as Record<string, unknown>;
+
+        for (const key of Object.values(WHERE_TO_LOOK_ON_QUICKSTART)) {
+          const translated: string = String(words[key]);
+
+          expect({
+            app,
+            file,
+            key,
+            commands: commandsOf(translated),
+          }).toEqual({ app, file, key, commands: commandsOf(key) });
+
+          for (const command of commandsOf(key)) {
+            expect(translated.split(command).length - 1).toBe(1);
+          }
+        }
+      }
+    },
+  );
 });
 
 describe("the page's install", () => {

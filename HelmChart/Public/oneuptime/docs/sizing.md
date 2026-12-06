@@ -16,6 +16,7 @@ and how to tell when to move up.
 | --- | --- | --- | --- | --- |
 | For | one team, a few nodes | production: highly available stateless tiers; the databases stay single pods unless `highAvailability` is on | high-volume telemetry | very large fleets |
 | Background jobs in their own pods (`worker`) | yes | yes | yes | yes |
+| Paging and the probes' results in their own pods (`criticalWorker`) | no | yes | yes | yes |
 | ClickHouse writes in their own pods (`telemetryWriter`) | no | yes | yes | yes |
 | Telemetry intake in its own pods (`ingest`) | no | no | yes | yes |
 | Autoscaling (HPA), most pods per service | off | 20 | 50 | 100 |
@@ -35,9 +36,18 @@ telemetry writer would bound nothing and cost a pod. Set
 autoscale the workers
 ([Telemetry writer tier](configuration.md#telemetry-writer-tier)).
 
+From `medium` up, on-call paging, the probes' results, the telemetry
+monitors' evaluations and new incidents' follow-ups run on critical worker
+pods of their own, so a flood of telemetry, which the workers take, cannot
+slow them. On `small` the worker runs them with the rest. Set
+`criticalWorker.enabled: true` to split them out there too
+([Critical worker tier](configuration.md#critical-worker-tier)).
+
 Each profile also sets every pod's CPU and memory, the built-in databases'
 volume sizes, ClickHouse's mark caches and Valkey's I/O threads. Any setting
-you give yourself wins over the profile's.
+you give yourself wins over the profile's. Every number each profile sets is
+in [templates/_scale-profiles.tpl](../templates/_scale-profiles.tpl), the one
+place the chart defines them.
 
 No profile makes the databases highly available by itself: PostgreSQL,
 ClickHouse and Valkey stay single pods, and a node drain stops OneUptime until
@@ -48,8 +58,9 @@ Two parts each take one more setting, because they come from bundled
 operators that the chart installs only when told to:
 
 - **KEDA** (`keda.enabled: true`): the queue-driven tiers the profile runs
-  (worker, telemetry writer, ingest) then scale on queue backlog and shed
-  rate rather than CPU. It installs in the same `helm install`
+  (worker, critical worker, telemetry writer, ingest) then scale on queue
+  backlog and shed rate rather than CPU. It installs in the same
+  `helm install`
   ([KEDA](../../../Docs/Keda.md)).
 - **Highly available databases** (`highAvailability: true`): on a new
   install, PostgreSQL on CloudNativePG (a primary and two standbys, with
@@ -94,6 +105,75 @@ Cold storage for ClickHouse (S3, GCS or Azure) needs a bucket of yours, so no
 profile turns it on: see
 [S3 / GCS / Azure Cold Tiering](databases.md#s3--gcs--azure-cold-tiering).
 
+Without a profile, each service runs one pod with little CPU and memory, and
+nothing autoscales. `helm install` and `helm upgrade` then end with a note
+that says so, with how much telemetry a day ClickHouse's volume has room for
+and the command that chooses a profile.
+
+## Starting tiers
+
+Find the telemetry you send a day and how long you keep it, then set the
+row's `scale` profile and volumes in your values. A volume marked "the
+profile's" is the one the profile gives a new install; set the others
+yourself, as `clickhouse.persistence.size` and
+`postgresql.primary.persistence.size`. The product docs'
+[Sizing & Capacity Planning](https://oneuptime.com/docs/installation/sizing)
+page has the same table, with what makes each database grow.
+
+| Telemetry a day, before compression | Kept for | `scale` | ClickHouse volume | PostgreSQL volume | Pods request, at least | Docker Compose |
+| --- | --- | --- | --- | --- | --- | --- |
+| Up to 7 GB | 15 days | `small` | 50Gi, the profile's | 25Gi, the profile's | 1.9 CPUs, 3.9 GiB | `docker-compose.yml` |
+| Up to 7 GB | 30 days | `small` | 100Gi | 25Gi, the profile's | 1.9 CPUs, 3.9 GiB | `docker-compose.yml` |
+| Up to 30 GB | 15 days | `medium` | 200Gi, the profile's | 100Gi, the profile's | 10.2 CPUs, 20.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
+| Up to 30 GB | 30 days | `medium` | 400Gi | 100Gi, the profile's | 10.2 CPUs, 20.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
+| Up to 30 GB | 90 days | `medium` | 1200Gi | 100Gi, the profile's | 10.2 CPUs, 20.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
+| Up to 100 GB | 30 days | `large` | 1Ti on each of 2 shards, the profile's | 500Gi, the profile's | 45.3 CPUs, 147.3 GiB | None |
+| Up to 100 GB | 90 days | `large` | 2Ti on each of 2 shards | 500Gi, the profile's | 45.3 CPUs, 147.3 GiB | None |
+| Up to 400 GB | 90 days | `petabyte` | 4Ti on each of 4 shards, the profile's | 2Ti, the profile's | 121.0 CPUs, 380.0 GiB | None |
+
+ClickHouse's volume is the telemetry a day ÷ 3 (logs compress about 5:1 and
+metrics about 2:1) × (the days kept + 1, for the day on disk before each
+midnight's deletion) × 1.3, for merges and growth
+([templates/_scale-profiles.tpl](../templates/_scale-profiles.tpl),
+`oneuptime.scale.telemetryStorage`). That is a formula, not a measured
+install: watch the disk (Admin Dashboard > Health > Capacity) and adjust.
+The `large` and `petabyte` rows need `highAvailability: true` on a new
+install: it runs ClickHouse on the Altinity operator, with the profile's
+shards and two replicas of each. Their volumes are each replica's, set as
+`clickhouseOperator.altinity.persistence.size`, and PostgreSQL's as
+`postgresOperator.cnpg.persistence.size`.
+
+The requests are what OneUptime's pods and the built-in databases request at
+their fewest pods, before autoscaling adds any. With `highAvailability`, the
+operators run the databases in more pods, each requesting its own: three
+PostgreSQL instances, two replicas of each ClickHouse shard, and three
+ClickHouse Keeper nodes. Docker Compose runs everything on one server, so it
+goes up to `medium`, with the files the row names.
+
+A profile sizes new volumes only. For an install that has its volumes, set
+the bigger size and run `helm upgrade`: the chart grows each volume in place,
+where its storage class allows.
+
+## Let the chart choose: `scale: auto`
+
+With `scale: auto`, the chart chooses `small` or `medium` from your cluster's
+nodes as it installs. It adds up the CPU and memory that the nodes OneUptime
+can run on have to allocate: nodes that are Ready, not cordoned, and carry no
+`NoSchedule` or `NoExecute` taint. From 15 CPUs and 28 GiB, about what nodes
+of 16 vCPUs and 32 GiB between them have, it chooses `medium`; below that,
+`small`. The install notes say what it chose, and from what.
+
+It chooses once. The ConfigMap `<release>-scale-auto` keeps the choice, and
+every `helm upgrade` runs that profile however the cluster changes, so nodes
+coming and going never resize a running install. To have the next upgrade
+choose again, delete the ConfigMap; to choose yourself, set `scale` to a
+profile.
+
+`helm template` (Argo CD) cannot see the nodes, so there `auto` runs `small`:
+name the profile instead. Listing the nodes also takes a read of the whole
+cluster: where you may act in one namespace alone, Kubernetes refuses it and
+`helm install` fails with `nodes is forbidden`. Name the profile there too.
+
 ## What your configuration runs
 
 The chart prints a sizing report from the same numbers its templates use.
@@ -112,14 +192,15 @@ helm template oneuptime oneuptime/oneuptime -f values.yaml \
 #  nginx            3-50        500m         512Mi           2Gi
 #  app              3-50        2            6Gi             8Gi
 #  worker           1-100       2            6Gi             8Gi
+#  criticalWorker   2-20        1            2Gi             4Gi
 #  ingest           2-50        2            3Gi             4Gi
 #  telemetryWriter  2-10        2            6Gi             8Gi
 #
-#  These services request, at their least: 11 pods, 17.5 CPU, 43.5 GiB of memory.
-#  At full scale-out:                       260 pods, 445.0 CPU, 1135.0 GiB of memory.
+#  These services request, at their least: 13 pods, 19.5 CPU, 47.5 GiB of memory.
+#  At full scale-out:                       280 pods, 465.0 CPU, 1175.0 GiB of memory.
 #
-#  Postgres: CloudNativePG, 3 instance(s), a 25Gi volume each.
-#  ClickHouse: Altinity operator, 2 shard(s) x 2 replica(s) = 4 pods, a 25Gi volume each.
+#  Postgres: CloudNativePG, 3 instance(s), a 500Gi volume each.
+#  ClickHouse: Altinity operator, 2 shard(s) x 2 replica(s) = 4 pods, a 1Ti volume each.
 #  Valkey (cache): built in, 1 pod, in memory only.
 #  Valkey (queues): built in, 1 pod, persisted to a volume (valkey.queue).
 ```

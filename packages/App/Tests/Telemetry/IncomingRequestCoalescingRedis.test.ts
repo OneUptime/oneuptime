@@ -190,7 +190,7 @@ import {
 } from "@jest/globals";
 
 type BullQueue = ReturnType<typeof Queue.getQueue>;
-type BullWorker = ReturnType<typeof QueueWorker.getWorker>;
+type BullWorker = NonNullable<ReturnType<typeof QueueWorker.getWorker>>;
 
 type MonitorJobs = {
   active: Array<QueueJob>;
@@ -456,7 +456,7 @@ function startWorker(concurrency: number = 1): BullWorker {
       }
     },
     { concurrency: concurrency },
-  );
+  )!;
 
   workers.push(worker);
 

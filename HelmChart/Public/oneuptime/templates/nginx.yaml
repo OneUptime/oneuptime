@@ -43,6 +43,7 @@ spec:
         appname: oneuptime
     spec:
       terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $.Values.nginx.terminationGracePeriodSeconds "Default" ($.Values.deployment.terminationGracePeriodSeconds | default 60)) }}
+      enableServiceLinks: false
       volumes:
         - name: status-page-certs
           emptyDir:
@@ -80,13 +81,7 @@ spec:
         {{- if $nginxExtraVolumes }}
         {{- $nginxExtraVolumes | nindent 8 }}
         {{- end }}
-      {{- if $.Values.nginx.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.nginx.podSecurityContext | nindent 8 }}
-      {{- else if $.Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
-      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.nginx.podSecurityContext "User" "nginx" "Indent" 6) }}
       {{- if $.Values.nginx.hostAliases }}
       hostAliases:
         {{- toYaml $.Values.nginx.hostAliases | nindent 8 }}
@@ -205,13 +200,7 @@ spec:
             {{- if $nginxExtraVolumeMounts }}
             {{- $nginxExtraVolumeMounts | nindent 12 }}
             {{- end }}
-          {{- if $.Values.nginx.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.nginx.containerSecurityContext | nindent 12 }}
-          {{- else if $.Values.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
-          {{- end }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.nginx.containerSecurityContext "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             {{- /* WithoutIntegrations: the gateway reads none of the integrations' credentials, nor the secrets of CAPTCHA, Google Analytics, web push, Expo or the queue dashboard (#12865). */ -}}

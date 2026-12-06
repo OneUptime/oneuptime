@@ -12,6 +12,10 @@ import InstallationHealthUtil, {
   InstallationHealthFindingId,
   InstallationHealthLevel,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import {
+  LIVE_UPDATES_GUIDE_ON_KUBERNETES,
+  ONEUPTIME_HEALTH_GUIDES,
+} from "../../../Types/InstallationHealth/InstallationHealthGuides";
 import LiveUpdatesCheckUtil, {
   LiveUpdatesCheckOutcome,
   LiveUpdatesCheckResult,
@@ -19,6 +23,7 @@ import LiveUpdatesCheckUtil, {
 import RealtimeConnectionErrorsUtil, {
   RealtimeConnectionErrorCounts,
 } from "../../../Types/Realtime/RealtimeConnectionErrors";
+import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 
 /*
@@ -114,9 +119,40 @@ describe("live updates, tested from the admin's browser", () => {
     expect(finding.fixSentence).toBe(
       "Have the proxy forward the Upgrade and Connection headers for /realtime/, as the proxy guide shows.",
     );
-    expect(finding.guidePath).toBe(INSTALLATION_HEALTH_GUIDES.proxy);
+    // A page that cannot tell how the server was installed: the section on both.
+    expect(finding.guidePath).toBe(ONEUPTIME_HEALTH_GUIDES.liveUpdates);
     expect(finding.adminPath).toBeNull();
   });
+
+  /*
+   * The proxy guide of this install (#12794): the Docker Compose page's
+   * on Docker Compose, where people run their own reverse proxy, and the
+   * Kubernetes page's on Kubernetes, where it is the ingress controller.
+   * Before, every install linked Docker Compose's.
+   */
+  test.each([
+    [ServerInstallKind.DockerCompose, INSTALLATION_HEALTH_GUIDES.proxy],
+    [ServerInstallKind.Kubernetes, LIVE_UPDATES_GUIDE_ON_KUBERNETES],
+    [ServerInstallKind.Unknown, ONEUPTIME_HEALTH_GUIDES.liveUpdates],
+  ])(
+    "on %s, each finding links the guide to that install's proxy",
+    (installKind: ServerInstallKind, guide: string) => {
+      for (const outcome of [
+        LiveUpdatesCheckOutcome.WebSocketBlocked,
+        LiveUpdatesCheckOutcome.CutOff,
+        LiveUpdatesCheckOutcome.Unreachable,
+      ]) {
+        const findings: Array<InstallationHealthFinding> =
+          LiveUpdatesCheckUtil.getFindings(
+            resultOf(outcome, 30_000),
+            installKind,
+          );
+
+        expect(findings).toHaveLength(1);
+        expect(findings[0]!.guidePath).toBe(guide);
+      }
+    },
+  );
 
   test("a connection closed before the minute was out: says after how long, in the reader's plural", () => {
     const finding: InstallationHealthFinding = onlyFinding(
@@ -222,9 +258,27 @@ describe("live updates connections the App servers refused", () => {
     expect(findings[0]!.fixSentence).toBe(
       "Check the proxy in front of OneUptime against the proxy guide: it forwards the Upgrade and Connection headers for /realtime/, and keeps each page's long-polling requests on one App server.",
     );
-    expect(findings[0]!.guidePath).toBe(INSTALLATION_HEALTH_GUIDES.proxy);
+    // A server that cannot tell how it was installed: the section on both.
+    expect(findings[0]!.guidePath).toBe(ONEUPTIME_HEALTH_GUIDES.liveUpdates);
     expect(findings[0]!.plurals?.["connections"]?.count).toBe(101);
   });
+
+  test.each([
+    [ServerInstallKind.DockerCompose, INSTALLATION_HEALTH_GUIDES.proxy],
+    [ServerInstallKind.Kubernetes, LIVE_UPDATES_GUIDE_ON_KUBERNETES],
+  ])(
+    "on %s, they link the guide to that install's proxy (#12794)",
+    (installKind: ServerInstallKind, guide: string) => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.realtimeConnectionFindings({
+          ...factsWith(counted({ other: 101 })),
+          installKind: installKind,
+        });
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]!.guidePath).toBe(guide);
+    },
+  );
 
   test("most of them WebSockets without their Upgrade header: a proxy does not forward them", () => {
     const finding: InstallationHealthFinding =

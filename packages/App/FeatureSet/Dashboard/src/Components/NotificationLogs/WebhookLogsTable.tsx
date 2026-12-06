@@ -76,6 +76,16 @@ const WebhookLogsTable: FunctionComponent<WebhookLogsTableProps> = (
       title: "HTTP Status",
       type: FieldType.Number,
     },
+    {
+      field: { attempts: true },
+      title: "Attempts",
+      type: FieldType.Number,
+      isHiddenByDefault: true,
+      // A send that never reached the provider is tried again (#12947).
+      headerTooltip: translationKey(
+        "How many times it was sent. It is sent again, at most twice, when the receiver was not reached or answered 429 or 5xx.",
+      ),
+    },
     { field: { createdAt: true }, title: "Sent at", type: FieldType.DateTime },
     {
       field: { status: true },

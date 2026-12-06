@@ -22,6 +22,7 @@ import InstanceCapacityUtil, {
 } from "../../../Types/InstanceCapacity/InstanceCapacity";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { ProbeBehindWork } from "../../../Types/Probe/ProbeBehind";
+import { TwilioCallbackKey } from "../../../Types/InstallationHealth/TwilioCallbacks";
 import {
   createTranslator,
   fillTemplate,
@@ -97,6 +98,8 @@ function facts(
     sharedVisitorAddresses: [{ address: "10.0.0.1", people: 6 }],
     runtimeConfig: {
       isTlsVerifyDisabled: false,
+      // PostgreSQL's certificate not checked (#12856).
+      isDatabaseTlsUnverified: true,
       isEncryptionSecretShipped: true,
       isDevelopment: false,
       invalidEnvVars: ["POSTGRES_PORT"],
@@ -111,6 +114,26 @@ function facts(
         work: ProbeBehindWork.DevicePolls,
       },
     ],
+    // A keypad press refused, and SMS that got no status since (#12940).
+    twilioCallbacks: {
+      kinds: [
+        {
+          kind: TwilioCallbackKey.Keypad,
+          refused: 1,
+          lastRefusedAt: "2026-11-10T08:00:00.000Z",
+          lastRefusalReason: "It carries no X-Twilio-Signature header.",
+          lastAcceptedAt: null,
+        },
+      ],
+      unanswered: {
+        sms: 12,
+        calls: 0,
+        newestUnansweredAt: "2026-11-10T09:00:00.000Z",
+        newestAnsweredAt: null,
+      },
+      isOnCallCallsInUse: true,
+      readAt: EARLIER,
+    },
     ...overrides,
   };
 }
@@ -252,6 +275,11 @@ describe("OneUptime Health's fixes", () => {
         // #12889: the migrate Job on Kubernetes, a restart on Docker Compose.
         InstallationHealthFindingId.MigrationFailed,
         InstallationHealthFindingId.MigrationsPending,
+        // #12856: externalPostgres.ssl.verify, or DATABASE_SSL_REJECT_UNAUTHORIZED.
+        InstallationHealthFindingId.DatabaseTlsUnverified,
+        // #12940: HOST and HTTP_PROTOCOL in config.env, or the Helm values.
+        InstallationHealthFindingId.TwilioCallbacksRefused,
+        InstallationHealthFindingId.TwilioCallbacksNotReaching,
       ].sort(),
     );
   });
@@ -327,8 +355,9 @@ describe("OneUptime Health's fixes", () => {
     expect(fixes[InstallationHealthFindingId.UpdateAvailable]).toContain(
       "helm upgrade",
     );
+    // The chart sets trustedProxyHops: the address is kept on the way in (#12792).
     expect(fixes[InstallationHealthFindingId.SharedVisitorAddresses]).toContain(
-      "trustedProxyHops",
+      "nginx.service.externalTrafficPolicy: Local in your Helm values",
     );
     expect(
       fixes[`${InstallationHealthFindingId.GlobalProbeBehind}-probe-one`],

@@ -71,6 +71,15 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — **The bundled ClickHouse restarts once on
+  this upgrade**, and with `clickhouseOperator.altinity` its pods and
+  ClickHouse Keeper's do. Their pods now carry `appname: oneuptime`, as
+  OneUptime's other pods do, so `kubectl get pods -l appname=oneuptime`,
+  `kubectl logs -l appname=oneuptime` and `diagnose.sh` (its pod listing, CPU
+  and memory against limits, and `--logs`) include them. Only the pods'
+  labels change: the StatefulSets' selectors stay as they are. See
+  [Errors in the logs](troubleshooting.md#errors-in-the-logs).
+
 - **Unreleased (after 18.3.0)** — ClickHouse's disk tells the master admins
   when it is filling, on every install, **existing ones too**: the upgrade
   turns **Notify on high capacity** (Admin Dashboard > OneUptime Health >
@@ -87,6 +96,62 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   **new** install
   ([Configuration](configuration.md#clickhouse-disk)); on an existing one they
   change nothing: use the page.
+
+- **Unreleased (after 18.3.0)** — **`profiles/small.yaml` and
+  `profiles/production.yaml` are gone: `scale` alone sizes the chart.** The
+  two values files sized it with numbers of their own, which drifted from the
+  profiles', and `-f profiles/...` worked only from a copy of the chart's
+  files, never after `helm repo add`. An upgrade that still passes one stops
+  before it changes anything, with `open profiles/production.yaml: no such
+  file or directory`, or a 404 for the copy helm-chart.oneuptime.com served.
+  Put `scale` in your values instead:
+  - For `profiles/small.yaml`, `scale: small`. It runs the same pods at the
+    same sizes, each app and worker pod with at most 25 PostgreSQL
+    connections rather than 50, and a Valkey memory cap that follows its
+    limit (768 MiB rather than 512 MB). A new install's ClickHouse volume is
+    50Gi; an existing one keeps its size.
+  - For `profiles/production.yaml`, `scale: medium`, with two of the file's
+    settings that the profile does not make:
+
+    ```yaml
+    scale: medium
+    valkey:
+      master:
+        persistence:
+          enabled: true
+    nginx:
+      service:
+        externalTrafficPolicy: Local
+    ```
+
+    Keep Valkey's volume: an install that ran the file keeps its queues in
+    that Valkey, and an upgrade that took the volume away would fail. (A new
+    install under `medium` keeps its queues in a Valkey of their own, on a
+    volume, so its cache needs none.) Keep `externalTrafficPolicy: Local` if
+    OneUptime should see visitors' own addresses. `medium` also adds
+    HorizontalPodAutoscalers of 2 to 20 pods for nginx, the app, the workers,
+    the critical workers and the probe, which stay at 2 pods without the
+    metrics API (metrics-server), larger ClickHouse mark caches (2 GiB and
+    512 MiB), and two Valkey I/O threads.
+
+  A copy of either file in your own repository still works, as values of
+  your own, but no longer follows the chart. See [Sizing](sizing.md).
+
+- **Unreleased (after 18.3.0)** — **From `scale: medium` up, paging runs on
+  pods of its own.** The upgrade
+  adds the Deployment `<release>-critical-worker`, two pods at least, which
+  take on-call paging and escalations, the probes' results, the telemetry
+  monitors' evaluations and new incidents' and alerts' follow-ups, with a
+  PodDisruptionBudget, an HPA or, with `keda.enabled`, a KEDA `ScaledObject`
+  on those queues' own backlog. The `app` and `worker`
+  pods get `WORKER_QUEUES=-critical` and leave those queues to them, so a
+  flood of telemetry no longer delays a page. Make room for the new pods (the
+  install notes' sizing report counts them), or set
+  `criticalWorker.enabled: false` to keep everything on the workers. `small`,
+  and installs with no profile, are unchanged. The workers' KEDA trigger now
+  counts every queue they take jobs from, where it counted eight of the
+  thirteen, so KEDA may run more workers while the others' queues wait. See
+  [Critical worker tier](configuration.md#critical-worker-tier).
 
 - **Unreleased (after 18.3.0)** — **Session replay is off unless you turn it
   on.** The chart had no session replay values, so a Helm install ran with
@@ -165,6 +230,23 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   `redis`, and PgBouncer in front of your PostgreSQL without its `password`
   or `existingSecret`, whose pods waited for ever for a password no Secret
   held. See [Databases](databases.md).
+
+- **Unreleased (after 18.3.0)** — **TLS to a database of yours is on whenever
+  `enabled` says so.** With `externalPostgres.ssl.enabled`,
+  `externalClickhouse.tls.enabled` or `externalValkey.tls.enabled` and no CA,
+  OneUptime used to connect in plaintext; it now connects over TLS and checks
+  the certificate against the public CAs Node.js trusts. **If your provider's
+  CA is a private one, as Amazon RDS's and Cloud SQL's are, give it** (`ca`, or
+  the new `existingSecret`) before you upgrade, or OneUptime will not connect
+  (to PostgreSQL, `ssl.verify: false` connects without checking).
+  ClickHouse with `tls.enabled` now uses HTTPS even with `isHostHttps: false`,
+  so `externalClickhouse.port` must be its HTTPS port. With a CA, PostgreSQL's
+  certificate is still not checked unless you set the new
+  `externalPostgres.ssl.verify: true`, which PgBouncer follows with
+  `verify-full`; `helm install` and OneUptime Health warn until you do. A
+  PostgreSQL `host` that is an IP address now has its certificate checked for
+  that address, where it was checked for the name `localhost`. See
+  [TLS to a database of yours](databases.md#tls-to-a-database-of-yours).
 
 - **Unreleased (after 18.3.0)** — **With Argo CD, set `gitops: argocd`.**
   Argo CD renders the chart with `helm template`, which cannot read the keys
@@ -309,8 +391,9 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   - To run a service as before, with no requests and no limits, set its
     `resources` to `requests: {}`.
 
-- **Unreleased (after 18.3.0)** — `scale: small`, and the shipped
-  `profiles/small.yaml`, no longer run the telemetry writer tier. The upgrade
+- **Unreleased (after 18.3.0)** — `scale: small`, which replaces
+  `profiles/small.yaml` (see above), no longer runs the telemetry writer
+  tier. The upgrade
   removes its Deployment and Service, the app and the worker restart without
   `TELEMETRY_WRITER_URL`, and the worker writes telemetry to ClickHouse
   itself, as a stock install does. That frees the 512 MiB the writer pod

@@ -1,4 +1,7 @@
 import logger, { OPERATOR_NOTICE } from "./Logger";
+import TwilioCallbackHealth, {
+  TwilioCallbackKind,
+} from "./TwilioCallbackHealth";
 import { getTwilioCallbackRefusedMessage } from "./TwilioWebhookSignature";
 
 /*
@@ -20,18 +23,17 @@ import { getTwilioCallbackRefusedMessage } from "./TwilioWebhookSignature";
  * a kind each minute is logged, with how many of that kind were refused
  * since the line before; the others are counted, and logged at debug.
  * Nothing here throws, and what it holds is a count for each kind.
+ *
+ * Each refusal is also counted for OneUptime Health, by kind, with why
+ * (TwilioCallbackHealth, #12940): what the log says once a minute, Admin
+ * Health says for the last day.
  */
 
 // The least time between two lines for one kind of callback.
 export const TWILIO_CALLBACK_REFUSAL_LOG_INTERVAL_MS: number = 60 * 1000;
 
-// The callbacks Twilio makes to OneUptime, each counted on its own.
-export enum TwilioCallbackKind {
-  SmsStatus = "SMS status callback",
-  CallStatus = "call status callback",
-  CallAnsweringMachine = "call answering machine callback",
-  Keypad = "keypad callback",
-}
+// The callbacks Twilio makes to OneUptime (TwilioCallbackHealth), each counted on its own.
+export { TwilioCallbackKind };
 
 interface KindRefusals {
   // Refusals since the last line.
@@ -144,12 +146,16 @@ export default class TwilioCallbackRefusalLog {
   public static readonly counter: TwilioCallbackRefusalCounter =
     TwilioCallbackRefusals;
 
-  // Log one refused callback (see the top of the file). Never throws.
+  // Log and count one refused callback (see the top of the file). Never throws.
   public static record(data: {
     kind: TwilioCallbackKind;
     callback: string;
     reason: string;
   }): void {
     TwilioCallbackRefusals.record(data);
+    TwilioCallbackHealth.recordRefused({
+      kind: data.kind,
+      reason: data.reason,
+    });
   }
 }

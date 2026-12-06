@@ -24,7 +24,8 @@ import { InstallationHealthQueueFailures } from "./QueueJobFailuresHealth";
  *     emails - that have not run for OWN_CHECKS_LATE_AFTER_MS: something
  *     to fix, since nothing else would say so;
  *   - who works the queues on this install, for each finding's fix: the
- *     app itself, or worker containers or pods of their own.
+ *     app itself, or worker containers or pods of their own, and, for the
+ *     critical queues the install leaves to them, critical workers (#12914).
  *
  * Pure, with no Node or browser APIs. Queue names are written here as the
  * server's QueueName values, which this cannot import.
@@ -77,6 +78,12 @@ export interface InstallationHealthQueue {
    * by a reader that does not count them.
    */
   failures?: InstallationHealthQueueFailures | null | undefined;
+  /*
+   * The failed jobs it keeps, however old (#12933): the audit log's hold
+   * entries ClickHouse never stored. Null when they could not be counted,
+   * left out by a reader that does not count them.
+   */
+  failed?: number | null | undefined;
 }
 
 // Who works the queues on this install, for the fixes: read from the answering server.
@@ -90,6 +97,14 @@ export interface InstallationHealthQueueWorkers {
   queuesWorkedHere: Array<string>;
   // On Kubernetes, the worker pods' deployment, when the server can tell it (<release>-worker).
   workerDeployment?: string | null | undefined;
+  /*
+   * The critical queues the install leaves to critical workers of their
+   * own (WORKER_QUEUES=-critical, #12914), whose findings' fixes name the
+   * critical workers. Empty or left out: none.
+   */
+  criticalWorkerQueues?: Array<string> | undefined;
+  // On Kubernetes, the critical worker pods' deployment, when the server can tell it (<release>-critical-worker).
+  criticalWorkerDeployment?: string | null | undefined;
   // The workers hand telemetry inserts to a telemetry writer tier (TELEMETRY_WRITER_URL).
   hasTelemetryWriters?: boolean | undefined;
 }
@@ -129,12 +144,17 @@ export const INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS: Readonly<{
 /*
  * How to have a server work the queues again, for the install: the worker
  * containers of the scale overlay on Docker Compose, the worker pods on
- * Kubernetes, this server itself when it built a worker for one of them,
- * or, while the server cannot tell how it was installed, each way named.
+ * Kubernetes, the critical workers when the queues are the ones the
+ * install leaves to them (#12914), this server itself when it built a
+ * worker for one of them, or, while the server cannot tell how it was
+ * installed, each way named.
  */
 export const INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX: Readonly<{
   dockerCompose: string;
   kubernetes: string;
+  criticalWorkersOnDockerCompose: string;
+  criticalWorkersOnKubernetes: string;
+  criticalWorkers: string;
   worksHere: string;
   unknown: string;
 }> = {
@@ -143,6 +163,16 @@ export const INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX: Readonly<{
   ),
   kubernetes: translationKey(
     "The worker pods work the queues here (worker.enabled), and none of them takes jobs. See why with kubectl get pods -l app={{workerDeployment}} and kubectl logs deploy/{{workerDeployment}}.",
+  ),
+  // Each queue without a worker is one the critical workers take (#12914).
+  criticalWorkersOnDockerCompose: translationKey(
+    "WORKER_QUEUES in config.env leaves these queues to the critical-worker containers, and none of them takes jobs. Check that COMPOSE_PROFILES in config.env names critical-worker, run npm start, and read their log with npm run logs --services=critical-worker.",
+  ),
+  criticalWorkersOnKubernetes: translationKey(
+    "The critical worker pods work these queues here (criticalWorker.enabled), and none of them takes jobs. See why with kubectl get pods -l app={{criticalWorkerDeployment}} and kubectl logs deploy/{{criticalWorkerDeployment}}.",
+  ),
+  criticalWorkers: translationKey(
+    "WORKER_QUEUES leaves these queues to critical workers of their own, and none of them takes jobs. Start them, such as the critical-worker containers (COMPOSE_PROFILES=critical-worker) or the critical worker pods (criticalWorker.enabled in the Helm values), and read their log for why they stopped.",
   ),
   worksHere: translationKey(
     'This server works these queues itself, yet none of its workers is connected to Valkey. Restart OneUptime, and read its log for "Queue worker error".',
@@ -163,12 +193,15 @@ export const INSTALLATION_HEALTH_SCHEDULED_JOBS: Readonly<{
 
 /*
  * A backlog's fix, by who works the queue on this install: this server
- * itself, as on a stock install; the worker containers or pods; or, for
- * telemetry, the telemetry writers the workers hand its inserts to.
+ * itself, as on a stock install; the worker containers or pods; the
+ * critical workers, for a critical queue the install leaves to them
+ * (#12914); or, for telemetry, the telemetry writers the workers hand its
+ * inserts to.
  */
 export const INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX: Readonly<{
   worksHere: string;
   workerTier: string;
+  criticalWorkers: string;
   telemetryWriters: string;
 }> = {
   worksHere: translationKey(
@@ -176,6 +209,9 @@ export const INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX: Readonly<{
   ),
   workerTier: translationKey(
     "The worker containers or pods work the queue: give them more memory and CPU, or run more of them (WORKER_REPLICAS on Docker Compose, worker.replicaCount in the Helm values), and read their log for jobs that keep failing.",
+  ),
+  criticalWorkers: translationKey(
+    "The critical workers work the queue: give them more memory and CPU, or run more of them (CRITICAL_WORKER_REPLICAS on Docker Compose, criticalWorker.replicaCount in the Helm values), and read their log for jobs that keep failing.",
   ),
   telemetryWriters: translationKey(
     "The workers hand this queue's telemetry to the telemetry writers, which insert it into ClickHouse: run more of them (TELEMETRY_WRITER_REPLICAS on Docker Compose, telemetryWriter.replicaCount in the Helm values), and give the workers more memory and CPU.",
@@ -299,7 +335,9 @@ export default class QueueWorkersHealthUtil {
    * The fix, and the values it names, for this install; null while the
    * server did not say who works its queues: the catalogue's own fix then.
    * When the answering server built a worker for one of the queues, that
-   * worker is the one that is not connected.
+   * worker is the one that is not connected. When each of the queues is
+   * one the install leaves to critical workers, those are the ones that
+   * stopped (#12914).
    */
   public static getNoWorkersFix(
     queueWorkers: InstallationHealthQueueWorkers | null | undefined,
@@ -320,6 +358,18 @@ export default class QueueWorkersHealthUtil {
         fix: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.worksHere,
         values: {},
       };
+    }
+
+    if (
+      withoutWorkers.length > 0 &&
+      withoutWorkers.every((queueName: string): boolean => {
+        return QueueWorkersHealthUtil.isLeftToCriticalWorkers(
+          queueWorkers,
+          queueName,
+        );
+      })
+    ) {
+      return QueueWorkersHealthUtil.getNoCriticalWorkersFix(queueWorkers);
     }
 
     switch (queueWorkers.installKind) {
@@ -345,6 +395,41 @@ export default class QueueWorkersHealthUtil {
     }
   }
 
+  // The critical workers' fix, for the install, when none of them takes jobs (#12914).
+  private static getNoCriticalWorkersFix(
+    queueWorkers: InstallationHealthQueueWorkers,
+  ): { fix: string; values: Record<string, string> } {
+    switch (queueWorkers.installKind) {
+      case ServerInstallKind.DockerCompose:
+        return {
+          fix: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.criticalWorkersOnDockerCompose,
+          values: {},
+        };
+      case ServerInstallKind.Kubernetes:
+        return {
+          fix: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.criticalWorkersOnKubernetes,
+          values: {
+            criticalWorkerDeployment:
+              (queueWorkers.criticalWorkerDeployment || "").trim() ||
+              "<release>-critical-worker",
+          },
+        };
+      default:
+        return {
+          fix: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.criticalWorkers,
+          values: {},
+        };
+    }
+  }
+
+  // Whether the install leaves this queue to critical workers of their own (#12914).
+  public static isLeftToCriticalWorkers(
+    queueWorkers: InstallationHealthQueueWorkers | null | undefined,
+    queueName: string,
+  ): boolean {
+    return Boolean(queueWorkers?.criticalWorkerQueues?.includes(queueName));
+  }
+
   // A backlog's fix, by who works `queueName` here; null while the server did not say.
   public static getBacklogFix(
     queueWorkers: InstallationHealthQueueWorkers | null | undefined,
@@ -358,8 +443,15 @@ export default class QueueWorkersHealthUtil {
       return INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.telemetryWriters;
     }
 
-    return queueWorkers.queuesWorkedHere.includes(queueName)
-      ? INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.worksHere
+    if (queueWorkers.queuesWorkedHere.includes(queueName)) {
+      return INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.worksHere;
+    }
+
+    return QueueWorkersHealthUtil.isLeftToCriticalWorkers(
+      queueWorkers,
+      queueName,
+    )
+      ? INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.criticalWorkers
       : INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.workerTier;
   }
 

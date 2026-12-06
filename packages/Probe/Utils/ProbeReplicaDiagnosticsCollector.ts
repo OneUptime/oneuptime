@@ -24,6 +24,8 @@ import ProbeApiDiagnostics from "./ProbeApiDiagnostics";
 import ProbeCapabilityCheck, {
   ProbeCapabilitySnapshot,
 } from "./ProbeCapabilityCheck";
+import ProbeEgress from "./ProbeEgress";
+import { ProbeEgress as ProbeEgressReport } from "Common/Types/Probe/ProbeEgress";
 import { AppVersion } from "Common/Server/EnvironmentConfig";
 import { ProbeReplicaDiagnostics } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 
@@ -54,6 +56,7 @@ export function collectProbeReplicaDiagnostics(
     getNetworkDevicePollConcurrencyStatus();
   const capability: ProbeCapabilitySnapshot =
     ProbeCapabilityCheck.getSnapshot();
+  const egress: ProbeEgressReport | undefined = ProbeEgress.getReport();
 
   const devicePollSaturated: boolean =
     deviceStatus.saturatedForMs > 0 ||
@@ -101,5 +104,7 @@ export function collectProbeReplicaDiagnostics(
     playwrightReady: capability.playwrightReady,
     playwrightError: capability.playwrightError,
     devShmFreeBytes: capability.devShmFreeBytes,
+    // Whether it reaches the internet, once it has asked (#12957).
+    ...(egress ? { egress: egress } : {}),
   };
 }

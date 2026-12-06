@@ -2,6 +2,8 @@
 // is not ready at the ingress: the app's own diagnosis, then each datastore;
 // and, always, the disk each datastore's volume is on.
 
+const fs = require("fs");
+const path = require("path");
 const { CONFIG_FILE } = require("./Preflight");
 const { gigabytes, listed } = require("./StartOutput");
 
@@ -58,8 +60,6 @@ const POSTGRES_MARK = "oneuptime-postgres:";
 const VALKEY_MARK = "oneuptime-valkey:";
 const CLICKHOUSE_MARK = "oneuptime-clickhouse:";
 
-// How long the app has to answer: within the 30 seconds a command gets.
-const APP_ANSWER_TIMEOUT_MS = 20 * 1000;
 // How long psql waits for PostgreSQL to take the connection.
 const POSTGRES_CONNECT_TIMEOUT_SECONDS = 5;
 // From this share of its memory on, Valkey is full: it refuses writes.
@@ -70,66 +70,21 @@ const CHANGE_PASSWORD_DOCS_URL =
   "https://oneuptime.com/docs/installation/docker-compose#change-the-database-password";
 
 /*
- * The script the app container's own Node.js runs (`node -e`): it asks the
- * app at 127.0.0.1, on the port the container serves on (PORT), with the
- * key the container runs with (ONEUPTIME_SECRET), URI-encoded as every
- * caller sends it, and prints one line - the mark, then JSON: { status, body }
- * of the answer, { error } when none came, or { skipped: true } for a key the
- * app refuses from every caller (unset, "secret" or a please-change-this
- * placeholder, as EnvironmentConfig.isShippedSecretValue reads it). It never
- * prints the key. A string, not a function's source, so what runs in the
- * container is exactly what is written here.
+ * The script the app container's own Node.js runs (`node -e`):
+ * DoctorInAppContainer.js, as it is written. It asks the app at 127.0.0.1,
+ * on the port the container serves on (PORT), with the key the container
+ * runs with (ONEUPTIME_SECRET), URI-encoded as every caller sends it, and
+ * prints one line - the mark, then JSON: { status, body } of the answer,
+ * { error } when none came, or { skipped: true } for a key the app refuses
+ * from every caller (unset, "secret" or a please-change-this placeholder, as
+ * EnvironmentConfig.isShippedSecretValue reads it). It never prints the key.
+ * A file of its own, so Common's ClusterKeyGuard holds it as it holds every
+ * tool that presents the key; read when the app is asked.
  */
-const appDoctorScript = (doctorPath) => {
-  return [
-    'const http = require("http");',
-    "const say = (answer) => {",
-    `  process.stdout.write(${JSON.stringify(APP_ANSWER_MARK)} + JSON.stringify(answer) + "\\n");`,
-    "};",
-    'const secret = process.env.ONEUPTIME_SECRET || "";',
-    "const trimmed = secret.trim();",
-    'if (trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1) {',
-    "  say({ skipped: true });",
-    "} else {",
-    "  let settled = false;",
-    "  const finish = (answer) => {",
-    "    if (!settled) {",
-    "      settled = true;",
-    "      say(answer);",
-    "    }",
-    "  };",
-    "  const request = http.request(",
-    "    {",
-    '      host: "127.0.0.1",',
-    "      port: Number(process.env.PORT) || 3002,",
-    `      path: ${JSON.stringify(doctorPath)},`,
-    '      method: "POST",',
-    '      headers: { clusterkey: encodeURIComponent(secret), "Content-Length": "0" },',
-    `      timeout: ${APP_ANSWER_TIMEOUT_MS},`,
-    "    },",
-    "    (response) => {",
-    '      let body = "";',
-    '      response.setEncoding("utf8");',
-    '      response.on("data", (chunk) => {',
-    "        if (body.length < 4 * 1024 * 1024) {",
-    "          body += chunk;",
-    "        }",
-    "      });",
-    '      response.on("end", () => {',
-    "        finish({ status: response.statusCode, body: body });",
-    "      });",
-    "    },",
-    "  );",
-    '  request.on("timeout", () => {',
-    "    request.destroy();",
-    '    finish({ error: "ETIMEDOUT" });',
-    "  });",
-    '  request.on("error", (error) => {',
-    '    finish({ error: (error && error.code) || "ERROR" });',
-    "  });",
-    "  request.end();",
-    "}",
-  ].join("\n");
+const APP_DOCTOR_SCRIPT_FILE = path.join(__dirname, "DoctorInAppContainer.js");
+
+const appDoctorScript = () => {
+  return fs.readFileSync(APP_DOCTOR_SCRIPT_FILE, "utf8");
 };
 
 /*
@@ -286,13 +241,13 @@ const appAnswerOf = (result) => {
 
 /*
  * The app's own diagnosis, asked inside its container: as appAnswerOf. The
- * command line holds the script and the path, never the key.
+ * command line holds the script, never the key.
  */
-const askTheApp = (runCommand, doctorPath) => {
+const askTheApp = (runCommand) => {
   return appAnswerOf(
     runCommand(
       "docker",
-      execIn(APP_SERVICE, ["node", "-e", appDoctorScript(doctorPath)]),
+      execIn(APP_SERVICE, ["node", "-e", appDoctorScript()]),
     ),
   );
 };
@@ -446,6 +401,7 @@ const postgresFindings = (answer, settings, finding) => {
   if (answer.outcome === "accepted") {
     return [
       finding(
+        "postgres-password-accepted",
         "note",
         `${its} accepts the DATABASE_PASSWORD in ${CONFIG_FILE}, so the app can sign in to its database.`,
       ),
@@ -455,6 +411,7 @@ const postgresFindings = (answer, settings, finding) => {
   if (answer.outcome === "unchecked") {
     return [
       finding(
+        "postgres-password-unchecked",
         "note",
         `The doctor could not check whether PostgreSQL accepts the DATABASE_PASSWORD in ${CONFIG_FILE}: ${answer.why}.`,
       ),
@@ -463,16 +420,19 @@ const postgresFindings = (answer, settings, finding) => {
 
   const refusals = {
     password: [
+      "postgres-password-refused",
       "fix",
       `${its} refuses the DATABASE_PASSWORD in ${CONFIG_FILE}, so OneUptime cannot use its database.`,
       fixOf.password,
     ],
     "no-password": [
+      "postgres-password-empty",
       "fix",
       `DATABASE_PASSWORD in ${CONFIG_FILE} is empty, and ${bundled ? "PostgreSQL" : `the PostgreSQL at ${where}`} asks for a password, so OneUptime cannot use its database.`,
       fixOf.password,
     ],
     "too-many-clients": [
+      "postgres-too-many-connections",
       "fix",
       `${its} refuses new connections: it already has as many as it allows, so OneUptime cannot connect.`,
       bundled
@@ -481,21 +441,25 @@ const postgresFindings = (answer, settings, finding) => {
         : `Close the connections something else holds on ${database.host}, or raise its max_connections.`,
     ],
     "no-database": [
+      "postgres-database-missing",
       "fix",
       `${its} has no database ${database.name}, the DATABASE_NAME in ${CONFIG_FILE}, so OneUptime cannot use it.`,
       fixOf.database,
     ],
     "no-user": [
+      "postgres-user-missing",
       "fix",
       `${its} has no user ${database.user}, the DATABASE_USERNAME in ${CONFIG_FILE}, so OneUptime cannot sign in to it.`,
       fixOf.user,
     ],
     starting: [
+      "postgres-starting",
       "warn",
       `${its} is still starting, or recovering after it stopped, so it does not take connections yet.`,
       `Wait a minute, then run npm run doctor again.${bundled ? " npm run logs --services=postgres shows how far it is." : ""}`,
     ],
     "shutting-down": [
+      "postgres-shutting-down",
       "warn",
       `${its} is shutting down, so it does not take connections.`,
       bundled
@@ -503,29 +467,34 @@ const postgresFindings = (answer, settings, finding) => {
         : `Start the PostgreSQL at ${where} again.`,
     ],
     unresolved: [
+      "postgres-host-unresolved",
       "fix",
       `DATABASE_HOST in ${CONFIG_FILE}, ${database.host}, is a name OneUptime's containers cannot resolve, so OneUptime cannot reach its database.`,
       `Set DATABASE_HOST in ${CONFIG_FILE} to postgres for the bundled PostgreSQL, or to an address of your PostgreSQL that this server can reach, then run npm start.`,
     ],
     timeout: [
+      "postgres-not-answering",
       "fix",
       `${bundled ? "PostgreSQL" : "The PostgreSQL"} at ${where}, the DATABASE_HOST and DATABASE_PORT in ${CONFIG_FILE}, does not answer within ${POSTGRES_CONNECT_TIMEOUT_SECONDS} seconds, so OneUptime cannot use its database.`,
       fixOf.listening,
     ],
     "not-listening": [
+      "postgres-not-listening",
       "fix",
       `Nothing takes connections at ${where}, the DATABASE_HOST and DATABASE_PORT in ${CONFIG_FILE}, so OneUptime cannot reach its database.`,
       fixOf.listening,
     ],
     other: [
+      "postgres-refused",
       "warn",
       `The doctor could not tell whether PostgreSQL accepts the DATABASE_PASSWORD in ${CONFIG_FILE}: it refused the connection for another reason.`,
       readLog,
     ],
   };
+  // [id (#12821), level, message, fix]
   const said = refusals[answer.reason] || refusals.other;
 
-  return [finding(said[0], said[1], said[2], details)];
+  return [finding(said[0], said[1], said[2], said[3], details)];
 };
 
 // Pure: a field of Valkey's INFO, or null.
@@ -584,6 +553,7 @@ const valkeyFindings = (answer, finding) => {
   if (answer.outcome === "unchecked") {
     return [
       finding(
+        "valkey-unchecked",
         "note",
         `The doctor could not check Valkey from inside its container: ${answer.why}.`,
       ),
@@ -593,6 +563,7 @@ const valkeyFindings = (answer, finding) => {
   if (answer.outcome === "failed") {
     return [
       finding(
+        "valkey",
         "fix",
         "Valkey does not answer inside its container, so OneUptime cannot queue its work.",
         "Read its log with npm run logs --services=valkey.",
@@ -604,6 +575,7 @@ const valkeyFindings = (answer, finding) => {
   if (answer.max > 0 && answer.used >= answer.max * VALKEY_FULL_SHARE) {
     return [
       finding(
+        "valkey-memory",
         "fix",
         `Valkey is full: it holds ${answer.usedText} of the ${answer.maxText} it may use (VALKEY_MAX_MEMORY), so it refuses new jobs and telemetry.`,
         `If the server has memory to spare, raise VALKEY_MAX_MEMORY in ${CONFIG_FILE}, then run npm start.`,
@@ -613,6 +585,7 @@ const valkeyFindings = (answer, finding) => {
 
   return [
     finding(
+      "valkey-ok",
       "ok",
       answer.max > 0
         ? `Valkey answers, and holds ${answer.usedText} of the ${answer.maxText} it may use.`
@@ -660,6 +633,7 @@ const clickhouseFindings = (answer, finding) => {
   if (answer.outcome === "unchecked") {
     return [
       finding(
+        "clickhouse-unchecked",
         "note",
         `The doctor could not check ClickHouse from inside its container: ${answer.why}.`,
       ),
@@ -669,6 +643,7 @@ const clickhouseFindings = (answer, finding) => {
   if (answer.outcome === "failed") {
     return [
       finding(
+        "clickhouse",
         "fix",
         "ClickHouse does not answer inside its container, so OneUptime cannot store or show telemetry.",
         "Read its log with npm run logs --services=clickhouse.",
@@ -677,7 +652,7 @@ const clickhouseFindings = (answer, finding) => {
     ];
   }
 
-  return [finding("ok", "ClickHouse answers.")];
+  return [finding("clickhouse-ok", "ok", "ClickHouse answers.")];
 };
 
 /*
@@ -808,6 +783,7 @@ const volumeDiskFindings = (
   if (!rootDisk && disks.length === 0) {
     return [
       finding(
+        "disk-unchecked",
         "note",
         `Free disk could not be checked: Docker keeps its images and data at ${rootDirectory || "a path"} this computer cannot read, as Docker Desktop does inside its virtual machine, and no OneUptime database runs to read it from. On Docker Desktop, Settings > Resources shows how much disk Docker may use.`,
       ),
@@ -819,6 +795,7 @@ const volumeDiskFindings = (
 
     if (entry.disk.freeBytes < minimumFreeBytes) {
       return finding(
+        { id: "disk-low", component: entry.volumes.join(", ") },
         "fix",
         `The disk ${volumes} is nearly full: ${Math.round(entry.disk.freeBytes / (1000 * 1000))} MB free. The databases stop when it fills.`,
         rootDisk
@@ -828,6 +805,7 @@ const volumeDiskFindings = (
     }
 
     return finding(
+      { id: "disk-ok", component: entry.volumes.join(", ") },
       "ok",
       `${gigabytes(entry.disk.freeBytes)} free on the disk ${volumes}.`,
     );
@@ -853,6 +831,7 @@ const datastoreFindings = (
   } else if (services.indexOf(POSTGRES_SERVICE) === -1) {
     findings.push(
       finding(
+        "postgres-password-unchecked",
         "note",
         `The doctor could not check whether PostgreSQL accepts the DATABASE_PASSWORD in ${CONFIG_FILE}: this install runs no postgres container to check it from.`,
       ),

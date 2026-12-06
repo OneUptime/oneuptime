@@ -518,6 +518,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Outside watch",
     // Monitor OneUptime (#12832): the production checklist's row.
     "Own metrics",
+    // Docker starts at every boot (#12846): the production checklist's row.
+    "Start at boot",
   ],
   [SIZING]: [
     "little CPU and memory",
@@ -540,11 +542,6 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "off by default",
     "small requests and a memory limit",
     "KEDA",
-    "Small / PoC",
-    "Medium / Production fleet",
-    "Large / Multi-fleet",
-    "sharded",
-    "Retention assumed",
     "single instances",
     "3 instances",
     "2 or more replicas per shard",
@@ -552,7 +549,6 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "3 nodes",
     "ClickHouse TTL counted in days",
     "retention days + 1",
-    "not",
     "collect from your environment for at least four weeks",
   ],
   [SLACK]: ["Outbound", "Inbound"],

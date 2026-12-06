@@ -75,7 +75,9 @@
  *                    (issue #7067) - in the reader's language
  *   - run=hold       an answer being written stays written-so-far until
  *                    window.__askAiFixture.finish() is called (it finishes
- *                    on its own, a step a poll, by default)
+ *                    on its own, a step a poll, by default); each step and
+ *                    the end of the run are its news, which Ask AI reads
+ *                    the answer again on (#12440)
  *   - providers=two  two LLM providers to choose between (one by default)
  *   - ai=off         AI is switched off for the project; noProvider, no
  *                    LLM provider
@@ -136,6 +138,7 @@ import HTTPResponse from "Common/Types/API/HTTPResponse";
 import AIChatMessageRole from "Common/Types/AI/AIChatMessageRole";
 import AIChatMessageStatus from "Common/Types/AI/AIChatMessageStatus";
 import AIRunEventType from "Common/Types/AI/AIRunEventType";
+import ModelEventType from "Common/Types/Realtime/ModelEventType";
 import {
   AI_ACTION_CARD_FACTS,
   AI_ACTION_CARD_KINDS,
@@ -250,8 +253,25 @@ PermissionUtil.getAllPermissions = () => [Permission.ProjectOwner];
 ProjectUtil.getCurrentProjectId = () => new ObjectID(PROJECT_ID);
 ProjectUtil.getCurrentPlan = () => null;
 ModelAPI.getCommonHeaders = () => ({ tenantid: PROJECT_ID });
-Realtime.listenToModelEvent = () => {
-  return () => {};
+/*
+ * The realtime rooms the page listens in. Ask AI listens in the room of the
+ * run writing its answer while it writes it (#12440), and the fixture's
+ * run tells that room of each step and of its end (tellRunNews). No other
+ * room is ever told anything.
+ */
+const realtimeListeners = [];
+
+Realtime.listenToModelEvent = (listenOn, onEvent) => {
+  const listener = { listenOn, onEvent };
+  realtimeListeners.push(listener);
+
+  return () => {
+    const index = realtimeListeners.indexOf(listener);
+
+    if (index >= 0) {
+      realtimeListeners.splice(index, 1);
+    }
+  };
 };
 
 // ---- what the server holds ---------------------------------------------------
@@ -2000,13 +2020,41 @@ function addRunEvent(run, step) {
   );
 }
 
+/*
+ * The run's news (#12440): the runner updates its run as it takes each step
+ * and as it ends (the answer written, an approval waited on, a failure),
+ * and Ask AI, listening in that run's room (AIRun, Update, the run as
+ * modelId), reads the answer again. It reads every two seconds only while
+ * the run says nothing. The news arrives after the read that took the step
+ * has returned, as a realtime message would.
+ */
+function tellRunNews(run) {
+  const runId = run.id.toString();
+
+  setTimeout(() => {
+    for (const listener of [...realtimeListeners]) {
+      const { listenOn, onEvent } = listener;
+
+      if (
+        tableName(listenOn.modelType) === "AIRun" &&
+        listenOn.eventType === ModelEventType.Update &&
+        idString(listenOn.modelId) === runId
+      ) {
+        onEvent(new ObjectID(runId));
+      }
+    }
+  }, 0);
+}
+
 function finishLiveRun() {
   if (!liveRun) {
     return;
   }
 
-  const { message, kind, conversationId } = liveRun;
+  const { run, message, kind, conversationId } = liveRun;
   liveRun = null;
+  // Told once the message below is written, as the runner writes it first.
+  tellRunNews(run);
 
   /*
    * The setup request: its plan waits on one card, as ?thread=setup's does,
@@ -2052,6 +2100,7 @@ function advanceLiveRun() {
   if (liveRun.step < RUN_STEPS.length) {
     addRunEvent(liveRun.run, RUN_STEPS[liveRun.step]);
     liveRun.step++;
+    tellRunNews(liveRun.run);
     return;
   }
 
@@ -2071,6 +2120,8 @@ fixture.addSteps = (count) => {
     addRunEvent(liveRun.run, RUN_STEPS[liveRun.step]);
     liveRun.step++;
   }
+
+  tellRunNews(liveRun.run);
 };
 
 fixture.finish = () => {

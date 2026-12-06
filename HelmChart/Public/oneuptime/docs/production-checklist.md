@@ -354,6 +354,7 @@ Skip this part until your install shows one of these signs:
 | Sign-ins and dashboards slow down while telemetry or other background work is busy | [Run background jobs in their own pods](#run-background-jobs-in-their-own-pods) |
 | The app logs `Probe scheduling is at its limit`, or queue jobs fail with `timeout exceeded when trying to connect` | [Run background jobs in their own pods](#run-background-jobs-in-their-own-pods), then [size the Postgres connections](#size-the-postgres-connections) |
 | PostgreSQL refuses connections with `sorry, too many clients already` | [Size the Postgres connections](#size-the-postgres-connections) |
+| Pages, and the probes' results, arrive late while telemetry is busy | [Run paging in pods of its own](#run-paging-in-pods-of-its-own) |
 | You want pods to scale with the work waiting for them | [Autoscale with KEDA](#autoscale-with-keda) |
 | ClickHouse refuses queries with `TOO_MANY_SIMULTANEOUS_QUERIES` | [Keep ClickHouse inserts in budget](#keep-clickhouse-inserts-in-budget) |
 | You run tens of thousands of monitors, probes log `busy handing out monitors`, or monitors are checked later than their interval | [Running many monitors](#running-many-monitors) |
@@ -375,13 +376,30 @@ more, and give the `app` pods a CPU target
 (`app.keda.targetCPUUtilizationPercentage`, with `app.resources.requests.cpu`):
 they no longer scale on the queue.
 
+### Run paging in pods of its own
+
+The workers take every queue, so a flood of telemetry makes on-call paging,
+the probes' results and new incidents' follow-ups wait behind it. Give those
+pods of their own (the `medium`, `large` and `petabyte` profiles do):
+
+```yaml
+criticalWorker:
+  enabled: true
+```
+
+The `app` and `worker` pods then leave those queues to the critical workers,
+which run two pods at least, and KEDA scales them on their own backlog. To
+keep them scheduled ahead of other pods when the nodes run short, name a
+PriorityClass of your cluster in `criticalWorker.priorityClassName`. See
+[Critical worker tier](configuration.md#critical-worker-tier).
+
 ### Size the Postgres connections
 
-Every `app`, `worker`, `nginx` and telemetry writer pod opens up to 50
-connections to PostgreSQL (`deployment.databaseMaxOpenConnections`). Added up
-over every pod, at the most each autoscaler allows, the total has to stay below
-PostgreSQL's `max_connections`: 500 for the chart's own PostgreSQL, which ten
-pods already reach.
+Every `app`, `worker`, critical worker, `nginx` and telemetry writer pod opens
+up to 50 connections to PostgreSQL (`deployment.databaseMaxOpenConnections`).
+Added up over every pod, at the most each autoscaler allows, the total has to
+stay below PostgreSQL's `max_connections`: 500 for the chart's own PostgreSQL,
+which ten pods already reach.
 
 **The chart does this sum for you.** After every install and upgrade it adds up
 each service's most pods times its pool and compares the total with what

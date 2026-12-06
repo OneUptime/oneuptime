@@ -24,6 +24,7 @@ import {
   SERVER_SETUP_CHECKED_WORDS,
   ServerSetupCheckTier,
 } from "Common/Types/ServerSetup/ServerSetupChecklist";
+import { SERVER_SETUP_CREDENTIALS_WORDS } from "Common/Types/ServerSetup/ServerSetupCredentialsWords";
 import Card from "Common/UI/Components/Card/Card";
 import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import InlineValueSkeleton from "Common/UI/Components/Skeleton/InlineValueSkeleton";
@@ -59,12 +60,40 @@ export interface ServerMessagingChannelStatusLines {
   checked: Array<{ template: string; values: Record<string, string> }>;
 }
 
-export const getServerMessagingChannelStatusLines: (
+// What the card says of where the channel stands.
+const getChannelStateLines: (
   status: ServerMessagingChannelStatus,
 ) => ServerMessagingChannelStatusLines = (
   status: ServerMessagingChannelStatus,
 ): ServerMessagingChannelStatusLines => {
   const channel: string = SERVER_MESSAGING_CHANNEL_NAMES[status.channel];
+
+  // Refused when the credentials were checked (#12949): when that was.
+  if (
+    status.state === ServerSendingState.Failing &&
+    status.isCredentialsRefused &&
+    status.credentialsCheckedAt
+  ) {
+    return {
+      isFinished: false,
+      isFailing: true,
+      status: {
+        template: SERVER_SETUP_CREDENTIALS_WORDS.refused,
+        values: {
+          sentThrough: channel,
+          time: formatServerSetupTime(status.credentialsCheckedAt),
+        },
+      },
+      checked: status.lastFailure
+        ? [
+            {
+              template: SERVER_SETUP_CHECKED_WORDS.providerSaid,
+              values: { sentThrough: channel, reason: status.lastFailure },
+            },
+          ]
+        : [],
+    };
+  }
 
   switch (status.state) {
     case ServerSendingState.Failing:
@@ -134,6 +163,41 @@ export const getServerMessagingChannelStatusLines: (
         checked: [],
       };
   }
+};
+
+export const getServerMessagingChannelStatusLines: (
+  status: ServerMessagingChannelStatus,
+) => ServerMessagingChannelStatusLines = (
+  status: ServerMessagingChannelStatus,
+): ServerMessagingChannelStatusLines => {
+  const channel: string = SERVER_MESSAGING_CHANNEL_NAMES[status.channel];
+  const lines: ServerMessagingChannelStatusLines = getChannelStateLines(status);
+
+  /*
+   * When the credentials were last checked, without sending (#12949):
+   * taken, or why the check could not tell. A refusal is the status line.
+   */
+  if (
+    status.credentialsCheckedAt &&
+    !status.isCredentialsRefused &&
+    status.state !== ServerSendingState.NotSetUp
+  ) {
+    const time: string = formatServerSetupTime(status.credentialsCheckedAt);
+
+    lines.checked.push(
+      status.credentialsUnchecked
+        ? {
+            template: SERVER_SETUP_CREDENTIALS_WORDS.unchecked,
+            values: { time: time, reason: status.credentialsUnchecked },
+          }
+        : {
+            template: SERVER_SETUP_CREDENTIALS_WORDS.accepted,
+            values: { sentThrough: channel, time: time },
+          },
+    );
+  }
+
+  return lines;
 };
 
 // The answer, from the server.

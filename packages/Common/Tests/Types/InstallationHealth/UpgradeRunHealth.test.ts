@@ -309,7 +309,8 @@ describe("OneUptime Health, answered by the old release during the upgrade", () 
       "Upgrading to 18.4.0: migration 12 of 31 (AddFooIndex1809270000000) has run for 9 minutes. OneUptime keeps serving on 18.3.0 until it finishes.",
     );
     expect(finding.fixSentence).toBe(
-      "Nothing to do while it runs: OneUptime moves to 18.4.0 once its migrations are applied. Follow it on the Migrations page.",
+      // Where on the Migrations page to read (FixPagesShowWhatTheyName, #12791).
+      "Nothing to do while it runs: OneUptime moves to 18.4.0 once its migrations are applied. Follow it under Database migrations on the Migrations page.",
     );
   });
 

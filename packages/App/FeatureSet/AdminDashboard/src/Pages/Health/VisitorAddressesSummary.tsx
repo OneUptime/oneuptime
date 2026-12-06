@@ -3,6 +3,7 @@ import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import IconProp from "Common/Types/Icon/IconProp";
+import { VISITOR_ADDRESSES_GUIDE_ON_DOCKER_COMPOSE } from "Common/Types/InstallationHealth/InstallationHealthGuides";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
@@ -51,9 +52,9 @@ export interface VisitorAddressesSummaryData {
 export const VISITOR_ADDRESSES_API_ROUTE: string =
   "/admin/health/visitor-addresses";
 
-// Where each guide says what to set.
+// Where each guide says what to set: the finding links the same (#12792).
 export const VISITOR_ADDRESSES_COMPOSE_GUIDE: string =
-  "/docs/installation/docker-compose#visitor-addresses";
+  VISITOR_ADDRESSES_GUIDE_ON_DOCKER_COMPOSE;
 export const VISITOR_ADDRESSES_KUBERNETES_GUIDE: string =
   "https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#visitor-addresses";
 
@@ -66,6 +67,11 @@ export const VISITOR_ADDRESSES_KUBERNETES_GUIDE: string =
  * proxy is the one way in. So the card never names the setting on its own:
  * the proxy is made the only way in first (on the same server, OneUptime's
  * ports published on 127.0.0.1 alone), then the setting is changed.
+ *
+ * On Kubernetes the address is kept on the way to the gateway
+ * (nginx.service.externalTrafficPolicy). Behind an ingress controller the
+ * chart makes the gateway's Service internal, so the policy belongs on the
+ * controller's own Service instead (#12792).
  */
 export const VISITOR_ADDRESSES_COPY: {
   title: string;
@@ -74,6 +80,7 @@ export const VISITOR_ADDRESSES_COPY: {
   composeIpv6: string;
   composeProxy: string;
   kubernetes: string;
+  kubernetesIngress: string;
   nothingToChange: string;
   people: { one: string; other: string };
   more: { one: string; other: string };
@@ -90,6 +97,8 @@ export const VISITOR_ADDRESSES_COPY: {
   composeProxy:
     "Docker Compose behind a proxy of your own: make the proxy the only way in, then set {{hops}}. With the proxy on the same server, publish OneUptime's ports on {{loopback}} only.",
   kubernetes: "Kubernetes: set {{setting}} in the Helm chart's values.",
+  kubernetesIngress:
+    "Kubernetes behind your own ingress controller: set {{setting}} on the controller's own Service instead.",
   nothingToChange:
     "Nothing needs to change if these people share one computer or one VPN.",
   people: { one: "{{count}} person", other: "{{count}} people" },
@@ -266,6 +275,14 @@ export const VisitorAddressesAdvice: FunctionComponent<{
                 setting: (
                   <Setting text="nginx.service.externalTrafficPolicy: Local" />
                 ),
+              }}
+            />
+          </li>
+          <li>
+            <TranslatedSentence
+              template={VISITOR_ADDRESSES_COPY.kubernetesIngress}
+              slots={{
+                setting: <Setting text="externalTrafficPolicy: Local" />,
               }}
             />
           </li>

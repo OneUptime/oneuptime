@@ -34,8 +34,8 @@ import { JSONObject } from "../../../Types/JSON";
  * with an ETag a client can send back - now gzipped to every client that
  * accepts gzip.
  *
- * The spec here is a small stand-in; OpenAPISpecResponse.test.ts builds the
- * real one.
+ * The spec here is a small stand-in; the App's
+ * Tests/Utils/OpenAPISpecResponse.test.ts builds the real one.
  */
 
 /*
