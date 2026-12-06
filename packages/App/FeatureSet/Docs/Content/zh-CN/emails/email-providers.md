@@ -280,37 +280,37 @@ OneUptime 在启动时读取这些变量。如果其中有错误，例如不是�
 
 在选项下方，该卡片会列出它通知的所有内容、上次通知的时间，以及下一条消息发往何处。它会说明推送可送达多少台设备，并在电子邮件停止工作时无人会得到通知的情况下发出警告。**发送测试** 会通过所选的每种方式发送一次测试，并说明每种方式的结果。
 
-### A weekly summary
+### 每周摘要
 
-On Monday mornings, between 08:00 and 09:00 server time, each master admin and the **Admin Notification Email** get one email that sums up the week of OneUptime Health:
+每周一上午 08:00 到 09:00 之间（服务器时间），每位主管理员和 **管理员通知电子邮件** 都会收到一封电子邮件，汇总 OneUptime 健康状况这一周的情况：
 
-- each day's health score: the share of its checks with nothing to fix;
-- what is still open, and what opened and cleared in the week, what needs fixing first and then the longest: five of them, each with a link to the page it is fixed on, and a link to OneUptime Health for the rest;
-- what runs out within 30 days at its rate, such as a ClickHouse disk or Valkey's memory;
-- a newer release of OneUptime, when one is out.
+- 每天的健康得分：当天的检查中没有需要修复问题的检查所占的比例；
+- 仍未解决的问题，以及这一周内出现又消除的问题，需要修复的排在最前，其次是持续最久的：列出其中五项，每项都附有修复它的页面的链接，其余的则附有一个指向 OneUptime 健康状况的链接；
+- 按当前速度会在 30 天内耗尽的资源，例如 ClickHouse 磁盘或 Valkey 的内存；
+- OneUptime 的较新版本（如果已发布）。
 
-It is sent only when there is something to say: a week with nothing open, nothing that opened or cleared and nothing running out sends nothing. To stop it, turn **Weekly Health Digest** off on the **Outage Notifications** card. Until a master admin chooses, it is on for a self-hosted server and off on OneUptime Cloud.
+只有在有内容可报告时才会发送：一周内没有未解决的问题、没有出现或消除的问题、也没有将要耗尽的资源时，不会发送任何内容。要停止它，请在 **故障通知** 卡片中关闭 **每周健康摘要**。在主管理员做出选择之前，自托管服务器默认开启它，OneUptime Cloud 上默认关闭。
 
-### Send them somewhere else too
+### 同时发送到其他地方
 
-Under **Alert Destinations**, below the **Outage Notifications** card, add up to 10 places every outage notification also goes, so the people who look after OneUptime hear of it where they already work:
+在 **故障通知** 卡片下方的 **警报目标** 中，最多可添加 10 个每条故障通知也会发往的地方，让负责维护 OneUptime 的人在他们日常工作的地方得知：
 
-- **Webhook**: each event is posted as JSON to the URL, signed with a shared secret. See [A webhook's events](#a-webhooks-events).
-- **Slack** and **Microsoft Teams**: a channel's incoming webhook, or the URL of a Teams workflow that posts to one. The message says what the email says, with links to OneUptime Health and to the guide.
-- **PagerDuty**: the Events API v2 integration key of a service, in the US or EU region. Each thing opens one incident, resolved when it is over.
-- **Opsgenie**: the key of a team's API integration, in the US or EU region. Each thing opens one alert, closed when it is over.
-- **Another OneUptime or OneUptime Cloud**: its URL and an API key of the project to open alerts in.
-- **A project on this server**.
+- **Webhook**：每个事件都以 JSON 格式发布到该 URL，并用共享密钥签名。请参阅 [Webhook 的事件](#webhook-的事件)。
+- **Slack** 和 **Microsoft Teams**：频道的传入 Webhook，或向频道发帖的 Teams 工作流的 URL。消息内容与电子邮件相同，并附有指向 OneUptime 健康状况和指南的链接。
+- **PagerDuty**：某个服务的 Events API v2 集成密钥，位于 US 或 EU 区域。每件事都会创建一个事件，结束时将其解决。
+- **Opsgenie**：某个团队的 API 集成的密钥，位于 US 或 EU 区域。每件事都会创建一个警报，结束时将其关闭。
+- **另一个 OneUptime 或 OneUptime Cloud**：它的 URL，以及要在其中创建警报的项目的 API 密钥。
+- **此服务器上的项目**。
 
-Prefer another OneUptime or OneUptime Cloud to a project on this server. When this server is down, a project on it is down too, and it pages its on-call through this server's own email, SMS, calls and push. So a project on this server is never sent a message about what would stop it paging: this server's email, SMS, calls, push, WhatsApp, Telegram, custom notification channels, background work, Valkey or PostgreSQL connections.
+与此服务器上的项目相比，请优先选择另一个 OneUptime 或 OneUptime Cloud。此服务器宕机时，其上的项目也会随之宕机，而且它要通过此服务器自己的电子邮件、短信、电话和推送来呼叫值班人员。因此，凡是会让它无法呼叫的问题，都从不发消息给此服务器上的项目：此服务器的电子邮件、短信、电话、推送、WhatsApp、Telegram、自定义通知渠道、后台工作、Valkey 或 PostgreSQL 连接。
 
-A OneUptime project gets an alert for each thing, at the project's most severe alert severity, labelled `oneuptime-server`, so the project's alert on-call rules can page whoever they name for that label. Give an on-call policy's ID to page that policy too. The alert is resolved when the thing is over.
+OneUptime 项目会为每件事收到一个警报，使用该项目最严重的警报严重性，并带有 `oneuptime-server` 标签，这样项目的警报值班规则就可以呼叫它们为该标签指定的人。填写一个值班策略的 ID，即可同时呼叫该策略。这件事结束时，警报会被解决。
 
-A destination that does not take a message keeps no other from getting it. When one destination took it, the master admins' own email does not get it. A resolve that a destination does not take is sent again 5 minutes later. **Send Test** on a destination's row sends it a test, resolved at once where it opens an incident or an alert, and says whether it arrived and, if not, what the receiver answered.
+某个目标没有接收消息，不会妨碍其他目标收到它。只要有一个目标接收了消息，主管理员自己的电子邮件就不会再收到它。某个目标没有接收的解决消息会在 5 分钟后重新发送。目标所在行上的 **发送测试** 会向它发送一条测试消息（在会创建事件或警报的目标上会立即解决），并说明它是否送达，如果没有送达，接收方返回了什么。
 
-#### A webhook's events
+#### Webhook 的事件
 
-Each event is a `POST` of JSON:
+每个事件都是一次 JSON 格式的 `POST` 请求：
 
 ```json
 {
@@ -328,12 +328,12 @@ Each event is a `POST` of JSON:
 }
 ```
 
-- `event` is `opened`, `reminder` (once a day while the thing lasts), `cleared` or `test`.
-- `findingKey` names the thing: a finding of OneUptime Health, or `outage:` and what stopped, such as `outage:email`.
-- `level` is `fix` or `warn`. `fix` says what to do, and is empty when `words` says it.
-- `adminUrl` opens the page where the thing is fixed, or OneUptime Health. `guideUrl` opens its guide, or is `null`.
-- The `X-OneUptime-Event` header names the event too, such as `server-alert.opened`.
-- The `X-OneUptime-Signature` header is `sha256=` and the HMAC-SHA256 of the body, in hex, keyed with the shared secret. Check it against the body as it arrived before you act on the event:
+- `event` 为 `opened`、`reminder`（这件事持续期间每天一次）、`cleared` 或 `test`。
+- `findingKey` 指明是哪件事：OneUptime 健康状况的某个发现，或 `outage:` 加上停止工作的内容，例如 `outage:email`。
+- `level` 为 `fix` 或 `warn`。`fix` 说明要做什么，如果 `words` 已经说明，则为空。
+- `adminUrl` 打开修复这件事的页面，或打开 OneUptime 健康状况。`guideUrl` 打开它的指南，或为 `null`。
+- `X-OneUptime-Event` 标头也会指明事件，例如 `server-alert.opened`。
+- `X-OneUptime-Signature` 标头为 `sha256=` 加上以共享密钥为键、对请求体计算的 HMAC-SHA256（十六进制）。在处理事件之前，请用收到的原始请求体校验它：
 
 ```javascript
 const crypto = require("crypto");
@@ -351,7 +351,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 }
 ```
 
-Answer with a 2xx once you have the event. A receiver that answers 429 or a 5xx is sent it again, at most twice, after 1 second and then 2, or after its `Retry-After` when it gives one, up to 5 seconds.
+收到事件后，请以 2xx 响应。返回 429 或 5xx 的接收方会收到重发，最多两次，分别在 1 秒和 2 秒之后；如果它给出了 `Retry-After`，则在该时间之后重发，最长 5 秒。
 
 ## 故障排查
 
