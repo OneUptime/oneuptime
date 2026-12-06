@@ -99,9 +99,9 @@ Docker پایگاه‌های دادهٔ OneUptime را زیر ریشهٔ داد�
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
-It also asks for the admin account's email and password and for your mail server, each of which Enter skips. Once OneUptime is up, it runs `npm run finish-setup`. That checks the admin account, HTTPS, email, with a test email to the admin, the probe and backups, and waits a few minutes for what comes on its own, such as the certificate from Let's Encrypt. It ends with one summary that says what to do for each that is not done. Run `npm run finish-setup` in the `oneuptime` folder to check again.
+همچنین ایمیل و گذرواژهٔ حساب مدیر و سرور ایمیل شما را می‌پرسد؛ از هر کدام می‌توانید با Enter بگذرید. وقتی OneUptime بالا آمد، `npm run finish-setup` را اجرا می‌کند. این فرمان حساب مدیر، HTTPS، ایمیل (با یک ایمیل آزمایشی به مدیر)، پراب و پشتیبان‌ها را بررسی می‌کند و چند دقیقه برای آنچه خودبه‌خود می‌رسد، مانند گواهی Let's Encrypt، صبر می‌کند. در پایان یک خلاصه می‌آورد که برای هر موردی که هنوز انجام نشده می‌گوید چه باید کرد. برای بررسی دوباره، `npm run finish-setup` را در پوشهٔ `oneuptime` اجرا کنید.
 
-To install without questions, as from cloud-init, give the answers as environment variables. The comments at the top of the installer list them all. This command sets up HTTPS with Let's Encrypt, the admin account and email, and turns sign-up off:
+برای نصب بدون پرسش، مثلاً از cloud-init، پاسخ‌ها را به‌صورت متغیرهای محیطی بدهید. توضیحات بالای نصب‌کننده همهٔ آن‌ها را فهرست می‌کنند. این فرمان HTTPS با Let's Encrypt، حساب مدیر و ایمیل را راه‌اندازی می‌کند و ثبت‌نام را خاموش می‌کند:
 
 ```bash
 curl -fsSL https://oneuptime.com/install.sh | \
@@ -126,7 +126,7 @@ OneUptime را در محیط عملیاتی این‌گونه اجرا کنید:
 
 - `npm run update`، که تنظیمات تازه را اضافه می‌کند، پیش‌فرض‌های تغییرکرده را اعمال می‌کند و پیش از آنکه به‌روزرسانی از یک نسخهٔ اصلی بگذرد می‌ایستد: به‌جای آن [به‌روزرسانی شروع سریع](#بهروزرسانی-شروع-سریع) فایل را دوباره دانلود می‌کند.
 - `npm run backup` و `npm run restore`، و آنچه راه‌اندازی سرور در داشبورد مدیریت از پشتیبان‌های آن‌ها نشان می‌دهد: به‌جای آن [پشتیبان‌گیری از شروع سریع](#پشتیبانگیری-از-شروع-سریع) این کار را دستی انجام می‌دهد.
-- `npm run doctor`, and the checks `npm start` makes before and after it starts OneUptime: the quickstart has a doctor of its own, below.
+- `npm run doctor`، و بررسی‌هایی که `npm start` پیش و پس از راه‌اندازی OneUptime انجام می‌دهد: شروع سریع doctor مخصوص خودش را دارد که در ادامه آمده است.
 - محدودیت‌های حافظه متناسب با سرور: با حافظهٔ کمتر از ۱۶ GB، همان‌طور که سرآیند فایل نشان می‌دهد، خودتان آن‌ها را در `.env` تنظیم کنید.
 - هم‌پوشان‌های کم‌حافظه و مقیاس، ClamAV همراه، و فایل append-only مربوط به Valkey (`VALKEY_APPEND_ONLY`).
 
@@ -147,13 +147,13 @@ docker compose -f compose.quickstart.yml up -d
 docker compose -f compose.quickstart.yml logs app | grep "Create the admin account at"
 ```
 
-When something does not work, run the quickstart's doctor beside `compose.quickstart.yml`. It runs on OneUptime's own image, on the quickstart's network, so it needs neither the repository nor Node.js:
+وقتی چیزی کار نمی‌کند، doctor شروع سریع را کنار `compose.quickstart.yml` اجرا کنید. روی ایمیج خود OneUptime و در شبکهٔ شروع سریع اجرا می‌شود، پس نه به مخزن نیاز دارد و نه به Node.js:
 
 ```bash
 docker compose -f compose.quickstart.yml run --rm doctor
 ```
 
-It checks that PostgreSQL, Valkey and ClickHouse answer and that the app is ready, asks OneUptime what it sees of itself, as `npm run doctor` does, and lists what is wrong, worst first, each with its fix. It exits with `1` when something marked ✗ needs fixing, and takes `--json` and `--quiet` as `npm run doctor` does. It does not see the containers themselves, and says to run `docker compose -f compose.quickstart.yml ps` for them, unless you hand it the Docker socket, read-only, for that run:
+بررسی می‌کند که PostgreSQL، Valkey و ClickHouse پاسخ می‌دهند و برنامه آماده است، مانند `npm run doctor` از OneUptime می‌پرسد دربارهٔ خودش چه می‌بیند، و آنچه را درست نیست فهرست می‌کند، مهم‌ترین اول، هر کدام با راه‌حلش. وقتی چیزی با علامت ✗ باید درست شود، با کد `1` تمام می‌شود، و مانند `npm run doctor`، `--json` و `--quiet` را می‌پذیرد. خود کانتینرها را نمی‌بیند و برای آن‌ها می‌گوید `docker compose -f compose.quickstart.yml ps` را اجرا کنید، مگر آنکه برای همان اجرا سوکت Docker را، فقط‌خواندنی، به آن بدهید:
 
 ```bash
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
@@ -501,7 +501,7 @@ Docker را مستقیماً بدون `sudo` اجرا می‌کند و `Backups/
 
 هر اجرا به OneUptime می‌گوید چطور پیش رفت، پس راه‌اندازی سرور در Admin Dashboard نشان می‌دهد آخرین پشتیبان کی تمام شد، و وقتی پشتیبانی شکست خورده یا آخرینش بیش از یک هفته پیش است، آن را می‌گوید. اجرایی که dump آن شکست خورده، این را می‌گوید و با خطا تمام می‌شود، تا یک کار cron هم بفهمد.
 
-A backup that fails, or none made for a week, is something to fix in OneUptime Health, and master admins are told by their [Outage Notifications](/docs/emails/email-providers#be-told-when-email-or-the-probes-stop), and once more when backups work again.
+پشتیبان‌گیری‌ای که شکست بخورد، یا هفته‌ای که هیچ پشتیبانی ساخته نشود، در سلامت OneUptime مشکلی است که باید درست شود، و مدیران ارشد از راه [اعلان‌های قطعی](/docs/emails/email-providers#باخبر-شدن-وقتی-ایمیل-یا-پرابها-از-کار-میافتند) خود باخبر می‌شوند، و یک بار دیگر وقتی پشتیبان‌گیری دوباره کار کند.
 
 ### پشتیبان‌گیری شبانه را بررسی کنید
 
@@ -827,9 +827,9 @@ npm run update
 
 هنگام راه‌اندازی دوباره، Docker یک دقیقه به برنامه فرصت می‌دهد تا متوقف شود. برنامه از این زمان برای تمام کردن کارهای پس‌زمینه‌ای که در حال اجرا دارد و ذخیرهٔ داده‌هایی که نگه داشته استفاده می‌کند. کاری که نزدیک پایان آن دقیقه هنوز در حال اجرا باشد متوقف می‌شود و صف پس از چند دقیقه آن را دوباره شروع می‌کند.
 
-The new release's database migrations run as the app starts, before it answers. Most take seconds. One that builds an index on a large table, or waits for a lock, can take many minutes. Docker gives the app 20 minutes to be ready, and starts `ingress`, `probe-1` and `global-runner` once it is. Meanwhile `npm run doctor` names the migration that runs, with the app's last lines, and the app's `/status/ready` answers `503` with its name and since when. Let it finish: restarting the app rolls the migration back, and the next start runs it again. If the migrations take longer than 20 minutes, `npm run update` stops with `dependency failed to start`, and the doctor says which one still runs. When it is done, run `npm start` to start the rest.
+مهاجرت‌های پایگاه دادهٔ نسخهٔ تازه هنگام شروع برنامه، پیش از آنکه پاسخ دهد، اجرا می‌شوند. بیشترشان چند ثانیه طول می‌کشند. مهاجرتی که روی یک جدول بزرگ ایندکس می‌سازد، یا منتظر یک قفل می‌ماند، ممکن است چندین دقیقه طول بکشد. Docker به برنامه ۲۰ دقیقه فرصت می‌دهد تا آماده شود، و وقتی آماده شد `ingress`، `probe-1` و `global-runner` را اجرا می‌کند. در این میان `npm run doctor` مهاجرتی را که اجرا می‌شود، همراه با آخرین خط‌های برنامه، نام می‌برد، و `/status/ready` برنامه با `503` پاسخ می‌دهد، همراه با نام آن مهاجرت و اینکه از کی اجرا می‌شود. بگذارید تمام شود: راه‌اندازی دوبارهٔ برنامه مهاجرت را برمی‌گرداند و اجرای بعدی آن را دوباره اجرا می‌کند. اگر مهاجرت‌ها بیش از ۲۰ دقیقه طول بکشند، `npm run update` با `dependency failed to start` متوقف می‌شود و doctor می‌گوید کدام هنوز در حال اجراست. وقتی تمام شد، `npm start` را اجرا کنید تا بقیه اجرا شوند.
 
-Before it pulls, `npm run update` checks that the disk where Docker keeps its images has room for the new ones: about as much as the OneUptime images that run now take, and 2 GB for the databases besides. With less, it stops before it changes anything and says how much to free; `ONEUPTIME_SKIP_DISK_CHECK=true npm run update` updates anyway. Once the new release is up, it removes the images of earlier releases that no container uses, so they do not fill the disk update after update. It removes only OneUptime's images and the ones this installation ran, never an image a container uses, and never a volume. To keep them, run `npm run update -- --keep-old-images` or set `ONEUPTIME_KEEP_OLD_IMAGES=true` in `config.env`. `npm run cleanup` removes them whenever you run it.
+پیش از گرفتن ایمیج‌ها، `npm run update` بررسی می‌کند که دیسکی که Docker ایمیج‌هایش را روی آن نگه می‌دارد برای ایمیج‌های تازه جا داشته باشد: تقریباً به اندازهٔ ایمیج‌های OneUptime که اکنون اجرا می‌شوند، و ۲ GB بیشتر برای پایگاه‌های داده. اگر جای کمتری باشد، پیش از هر تغییری متوقف می‌شود و می‌گوید چه مقدار باید آزاد کنید؛ `ONEUPTIME_SKIP_DISK_CHECK=true npm run update` با این حال به‌روزرسانی می‌کند. وقتی نسخهٔ تازه بالا آمد، ایمیج‌های نسخه‌های پیشین را که هیچ کانتینری از آن‌ها استفاده نمی‌کند حذف می‌کند تا دیسک با هر به‌روزرسانی پرتر نشود. فقط ایمیج‌های OneUptime و ایمیج‌هایی را که این نصب اجرا کرده است حذف می‌کند؛ هرگز ایمیجی را که کانتینری از آن استفاده می‌کند حذف نمی‌کند، و هرگز یک ولوم را. برای نگه داشتن آن‌ها، `npm run update -- --keep-old-images` را اجرا کنید یا `ONEUPTIME_KEEP_OLD_IMAGES=true` را در `config.env` بگذارید. `npm run cleanup` هر بار که اجرایش کنید آن‌ها را حذف می‌کند.
 
 رفتن به یک نسخهٔ اصلی تازه (برای نمونه از ۱۳ به ۱۴) ممکن است کار بیشتری بخواهد: پیش از شروع، [ارتقای OneUptime](/docs/installation/upgrading) را بخوانید.
 
@@ -874,7 +874,7 @@ docker compose -f compose.quickstart.yml up -d
 
 فایل را هر بار دانلود کنید: تنظیمات هر نسخه و پیش‌فرض‌های آن‌ها در آن است و ایمیج‌های تازه به آن‌ها نیاز دارند. پیش از رفتن به یک نسخهٔ اصلی تازه، [ارتقای OneUptime](/docs/installation/upgrading) را بخوانید.
 
-As with `npm run update`, the new release's database migrations run as the app starts: `up -d` waits up to 20 minutes for them, and starts `ingress`, `probe-1` and `global-runner` once the app is ready. If it stops with `dependency failed to start` while `docker compose -f compose.quickstart.yml logs app` still says `Still applying`, let the migration finish, then run `docker compose -f compose.quickstart.yml up -d` again.
+مانند `npm run update`، مهاجرت‌های پایگاه دادهٔ نسخهٔ تازه هنگام شروع برنامه اجرا می‌شوند: `up -d` تا ۲۰ دقیقه منتظر آن‌ها می‌ماند، و وقتی برنامه آماده شد `ingress`، `probe-1` و `global-runner` را اجرا می‌کند. اگر با `dependency failed to start` متوقف شد در حالی که `docker compose -f compose.quickstart.yml logs app` هنوز `Still applying` می‌گوید، بگذارید مهاجرت تمام شود، سپس `docker compose -f compose.quickstart.yml up -d` را دوباره اجرا کنید.
 
 ### پشتیبان‌گیری از شروع سریع
 
@@ -914,7 +914,7 @@ npm run doctor
 
 وقتی OneUptime آماده نیست، doctor از درون کانتینر برنامه از آن می‌پرسد دربارهٔ خودش چه می‌بیند، پس پاسخ به ingress وابسته نیست. وقتی برنامه اجرا نمی‌شود، به‌جای آن هر پایگاه داده را از کانتینر خودش بررسی می‌کند: اینکه PostgreSQL مقدار `DATABASE_PASSWORD` در `config.env` را می‌پذیرد یا نه، و اگر نه چرا، اینکه Valkey پاسخ می‌دهد یا نه و چقدر پر است، و اینکه ClickHouse پاسخ می‌دهد یا نه.
 
-Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on, so a volume on another disk and Docker Desktop's virtual machine are checked too. When a disk is nearly full, the fix is `npm run cleanup`, which removes the images of earlier OneUptime releases that no container uses, and never a volume.
+فضای آزاد دیسک جایی بررسی می‌شود که Docker ایمیج‌هایش را نگه می‌دارد، و از درون کانتینر هر پایگاه داده، روی دیسکی که ولوم آن رویش است، پس ولومی روی دیسکی دیگر و ماشین مجازی Docker Desktop هم بررسی می‌شوند. وقتی دیسکی تقریباً پر است، راه‌حل `npm run cleanup` است که ایمیج‌های نسخه‌های قبلی OneUptime را که هیچ کانتینری از آن‌ها استفاده نمی‌کند پاک می‌کند، و هرگز ولومی را پاک نمی‌کند.
 
 سرویسی که اکنون اجرا می‌شود ممکن است در طول شب متوقف شده و دوباره اجرا شده باشد. وقتی کانتینری در ۲۴ ساعت گذشته دوباره راه‌اندازی شده باشد، doctor می‌گوید چند بار، آخرین بار کی اجرا شد و آخرین اجرایش چگونه تمام شد، همراه با خط‌هایی که در دقیقهٔ پیش از آن چاپ کرد. وقتی به دلیل کمبود حافظه کشته شده باشد، تنظیمی را در `config.env` نام می‌برد که حافظهٔ آن را تعیین می‌کند. سرویسی که بیش از ۹۰٪ محدودیت حافظهٔ کانتینرش را مصرف می‌کند هم ارزش نگاه کردن دارد، پیش از آنکه کشته شود.
 
@@ -949,41 +949,41 @@ npm run doctor -- --fix
 
 وقتی چیزی با علامت ✗ باید درست شود، با کد `1` تمام می‌شود تا یک اسکریپت بتواند اجرایش کند. داشبورد مدیریت آنچه را OneUptime دربارهٔ خودش می‌بیند بالای **سلامت OneUptime** نشان می‌دهد، و در Kubernetes آن را `HelmChart/Public/diagnose.sh` چاپ می‌کند و سپس نشانی‌ای را که کاربران باز می‌کنند و گواهی آن را بررسی می‌کند. هر خطی که OneUptime در لاگ‌هایش می‌نویسد با زمان نوشته شدنش، به وقت UTC، و سطح آن شروع می‌شود. خطی که هنگام پاسخ دادن به یک درخواست نوشته شود، شناسهٔ آن درخواست را هم دارد، همان شناسه‌ای که پیام خطا به کسی که درخواستش شکست خورده نشان می‌دهد: لاگ‌ها را برای آن جستجو کنید تا همهٔ خط‌های آن درخواست را پیدا کنید.
 
-### Read it from a script
+### آن را از یک اسکریپت بخوانید
 
-For a script, a scheduled check or a support ticket, the doctor prints its run as one JSON document, and exits with the code it exits with without it:
+برای یک اسکریپت، یک بررسی زمان‌بندی‌شده یا یک تیکت پشتیبانی، doctor اجرای خود را به‌صورت یک سند JSON چاپ می‌کند و با همان کدی تمام می‌شود که بدون آن تمام می‌شد:
 
 ```bash
 npm run --silent doctor -- --json
 ```
 
-`--silent` keeps npm's own first lines out of the output. The document follows `Scripts/Install/DoctorReport.schema.json` in the `oneuptime` folder:
+`--silent` نخستین خط‌های خود npm را از خروجی بیرون نگه می‌دارد. سند از `Scripts/Install/DoctorReport.schema.json` در پوشهٔ `oneuptime` پیروی می‌کند:
 
-| Field | What it holds |
+| فیلد | چه چیزی در آن است |
 | --- | --- |
 | `schemaVersion` | `1`. |
-| `tool` | `npm-run-doctor`, `diagnose-sh` for `diagnose.sh` on Kubernetes, or `quickstart-doctor` for the standalone quickstart's doctor. |
-| `version` | The version OneUptime said it runs, or `null` when it did not answer. |
-| `checkedAt` | When the doctor ran, in UTC. |
-| `target` | What it checked: `kind` (`docker-compose`, `docker-compose-quickstart` or `kubernetes`), with the folder and `HOST`, or the context, namespace, release and host. |
-| `findings` | Each finding: its `id`, its `level` (`fix`, `warn`, `note` or `ok`), its `source` (`server` for what OneUptime found of itself, `host` for the doctor's own checks), its `component`, its `title`, its `fix` (or `null`) and its `details`. |
-| `skipped` | Each check that could not run, with why: its `id`, `source`, `component`, `title` and `fix`. |
-| `summary` | The line the doctor ends with. |
-| `exitCode` | `0`, `1` or `2`: the code it exits with. |
+| `tool` | `npm-run-doctor`، `diagnose-sh` برای `diagnose.sh` در Kubernetes، یا `quickstart-doctor` برای doctor شروع سریع مستقل. |
+| `version` | نسخه‌ای که OneUptime گفت اجرا می‌کند، یا `null` وقتی پاسخ نداد. |
+| `checkedAt` | زمان اجرای doctor، به وقت UTC. |
+| `target` | آنچه بررسی کرد: `kind` (`docker-compose`، `docker-compose-quickstart` یا `kubernetes`)، همراه با پوشه و `HOST`، یا کانتکست، فضای نام، release و میزبان. |
+| `findings` | هر یافته: `id` آن، `level` آن (`fix`، `warn`، `note` یا `ok`)، `source` آن (`server` برای آنچه OneUptime دربارهٔ خودش یافت، `host` برای بررسی‌های خود doctor)، `component` آن، `title` آن، `fix` آن (یا `null`) و `details` آن. |
+| `skipped` | هر بررسی‌ای که نتوانست اجرا شود، همراه با دلیلش: `id`، `source`، `component`، `title` و `fix` آن. |
+| `summary` | خطی که doctor با آن تمام می‌شود. |
+| `exitCode` | `0`، `1` یا `2`: کدی که با آن تمام می‌شود. |
 
-Each finding's `id`, such as `disk-low` or `setup-email`, stays the same from version to version, whatever its words say, so match on it, never on `title`. OneUptime's own findings keep the id OneUptime gives them. While `schemaVersion` is `1`, fields and ids may be added, and none is renamed or removed.
+`id` هر یافته، مانند `disk-low` یا `setup-email`، از نسخه‌ای به نسخهٔ دیگر یکسان می‌ماند، متنش هر چه باشد، پس تطبیق را بر اساس آن انجام دهید، هرگز بر اساس `title`. یافته‌های خود OneUptime همان شناسه‌ای را نگه می‌دارند که OneUptime به آن‌ها می‌دهد. تا وقتی `schemaVersion` برابر `1` است، ممکن است فیلدها و شناسه‌هایی اضافه شوند، و هیچ‌کدام تغییر نام نمی‌دهد یا حذف نمی‌شود.
 
-For a cron job that should mail only when something is wrong:
+برای یک کار cron که فقط وقتی چیزی درست نیست باید ایمیل بفرستد:
 
 ```bash
 npm run --silent doctor -- --quiet
 ```
 
-It prints nothing when all is well, and otherwise what needs attention, worst first, each with its fix. `--fix` does not run with `--json` or `--quiet`, as it asks before each fix. On Kubernetes, `diagnose.sh --json` and `diagnose.sh --quiet` do the same, and on the standalone quickstart its doctor does, with `-T` so Docker Compose gives it no terminal: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
+وقتی همه چیز درست است چیزی چاپ نمی‌کند، و در غیر این صورت آنچه را رسیدگی می‌خواهد، مهم‌ترین اول، هر کدام با راه‌حلش. `--fix` با `--json` یا `--quiet` اجرا نمی‌شود، چون پیش از هر راه‌حل می‌پرسد. در Kubernetes، `diagnose.sh --json` و `diagnose.sh --quiet` همین کار را می‌کنند، و در شروع سریع مستقل doctor آن، با `-T` تا Docker Compose به آن ترمینالی ندهد: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
 
 ## OneUptime را از بیرون پایش کنید
 
-OneUptime وقتی ایمیل، پراب‌ها یا پایگاه‌های داده‌اش از کار بیفتند به مدیران اصلی‌اش خبر می‌دهد، اما این خبر را از درون می‌دهد. وقتی سرور متوقف شود، یا PostgreSQL، Valkey یا کارگرهای پس‌زمینه متوقف شوند، هیچ چیزی درون آن نمی‌تواند به کسی خبر دهد. پس آن را از جای دیگری هم پایش کنید: از OneUptime Cloud، از یک OneUptime دوم، یا از هر سرویس پایش آپتایم.
+OneUptime وقتی ایمیل، پراب‌ها یا پایگاه‌های داده‌اش از کار بیفتند به مدیران ارشدش خبر می‌دهد، اما این خبر را از درون می‌دهد. وقتی سرور متوقف شود، یا PostgreSQL، Valkey یا کارگرهای پس‌زمینه متوقف شوند، هیچ چیزی درون آن نمی‌تواند به کسی خبر دهد. پس آن را از جای دیگری هم پایش کنید: از OneUptime Cloud، از یک OneUptime دوم، یا از هر سرویس پایش آپتایم.
 
 ### ضربان بفرستید
 
