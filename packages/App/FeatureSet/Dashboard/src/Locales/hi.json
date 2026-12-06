@@ -69129,7 +69129,7 @@
   "Instance Health Check Runs": "इंस्टेंस स्वास्थ्य जाँच रन्स",
   "Instance Health Finding Period": "इंस्टेंस स्वास्थ्य निष्कर्ष अवधि",
   "Instance Health Finding Periods": "इंस्टेंस स्वास्थ्य निष्कर्ष अवधियाँ",
-  "Internal record of changes to this OneUptime server: process starts, version changes, server settings saved and schema migrations run.": "इस OneUptime सर्वर में हुए परिवर्तनों का आंतरिक रिकॉर्ड: प्रोसेस का शुरू होना, संस्करण परिवर्तन, सहेजी गई सर्वर सेटिंग्स और चलाए गए स्कीमा माइग्रेशन।",
+  "Internal record of changes to this OneUptime server: process starts, version changes, server settings saved and schema migrations run.": "इस OneUptime सर्वर में हुए परिवर्तनों का आंतरिक रिकॉर्ड: प्रक्रियाओं का शुरू होना, संस्करण परिवर्तन, सहेजी गई सर्वर सेटिंग्स और चलाए गए स्कीमा माइग्रेशन।",
   "Internal record of each check of OneUptime Health the Workers ran: when, and how many findings of each level it had.": "वर्कर द्वारा चलाई गई OneUptime स्वास्थ्य की हर जाँच का आंतरिक रिकॉर्ड: कब, और उसमें हर स्तर के कितने निष्कर्ष थे।",
   "Internal record of when each finding of OneUptime Health was there, from the first check that saw it to the first that did not.": "OneUptime स्वास्थ्य का हर निष्कर्ष कब मौजूद था, इसका आंतरिक रिकॉर्ड: उसे देखने वाली पहली जाँच से लेकर उस पहली जाँच तक जिसने उसे नहीं देखा।",
   "Last Level": "अंतिम स्तर",
