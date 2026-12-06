@@ -3,13 +3,13 @@
 Planen Sie CPU, Arbeitsspeicher und Festplatte für ein selbst gehostetes OneUptime auf Kubernetes mit dem [Helm-Chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Dimensionieren Sie die drei Datenspeicher – **ClickHouse**, **PostgreSQL** und **Valkey** – und die Anwendung getrennt, beginnen Sie mit einer der Stufen unten und passen Sie an, sobald Sie echte Zahlen haben.
 
 > [!IMPORTANT]
-> Die Standardwerte des Charts sind keine Produktionsdimensionierung. Ohne `scale`-Profil fordern die Dienste, die es ausführt, **wenig CPU und Speicher** an, insgesamt etwa 2 CPUs und 4 GiB, und PostgreSQL und ClickHouse erhalten kein Speicherlimit und kleine Volumes von **25 Gi**, damit sich das Chart auf jedem Cluster installieren lässt. Für alles, was über einen Test hinausgeht, legen Sie Ressourcen und Speicher selbst fest, mit den Zahlen auf dieser Seite.
+> Die Standardwerte des Charts sind keine Produktionsdimensionierung. Ohne `scale`-Profil fordern die Dienste, die es ausführt, **wenig CPU und Speicher** an, insgesamt etwa 2 CPUs und 4 GiB, und PostgreSQL und ClickHouse erhalten kein Speicherlimit und kleine Volumes von **25 Gi**, damit sich das Chart auf jedem Cluster installieren lässt. Für alles, was über einen Test hinausgeht, setzen Sie das `scale`-Profil und die Volumes, die die [Startstufen](#startstufen) für Ihre Telemetrie angeben.
 
 Sie nutzen stattdessen die Docker-Compose-Installation auf einem einzelnen Server? Deren Dimensionierung ist einfacher: Siehe die [Anforderungen](/docs/installation/docker-compose#anforderungen) (empfohlen sind 16 GB Arbeitsspeicher, 8 Kerne und 400 GB Festplatte).
 
 :::cards
 - [Was jeden Datenspeicher wachsen lässt](#was-jeden-datenspeicher-wachsen-lässt): Drei Speicher, die mit drei verschiedenen Dingen wachsen.
-- [Startstufen](#startstufen): Kleine, mittlere und große Ausgangspunkte.
+- [Startstufen](#startstufen): Das `scale`-Profil und die Volumes für Ihre Telemetrie.
 - [Hochverfügbarkeit](#hochverfügbarkeit): Replikate und Failover für jeden Datenspeicher.
 - [Aufbewahrung](#aufbewahrung-und-ihr-einfluss-auf-den-speicher): Die Einstellung, die Ihren Speicherbedarf vervielfacht.
 :::
@@ -20,7 +20,7 @@ Sie nutzen stattdessen die Docker-Compose-Installation auf einem einzelnen Serve
 1. Ermitteln Sie, wie viel Telemetrie Sie senden: die GB an Logs, Metriken und Traces pro Tag. Messen Sie sie nach Möglichkeit an einer kleinen Installation.
 2. Legen Sie fest, wie viele Tage Sie sie aufbewahren. Die Aufbewahrung vervielfacht den Festplattenbedarf von ClickHouse (siehe [Aufbewahrung](#aufbewahrung-und-ihr-einfluss-auf-den-speicher)).
 3. Berechnen Sie den Festplattenbedarf von ClickHouse mit der [Speicherformel](#speicherformel), dann den von PostgreSQL und Valkey aus deren eigenen Abschnitten.
-4. Wählen Sie die [Startstufe](#startstufen), die Ihren Zahlen am nächsten kommt, und legen Sie deren CPU, Arbeitsspeicher und Speicher in Ihren Helm-Values fest.
+4. Suchen Sie Ihre Telemetrie und Aufbewahrung in den [Startstufen](#startstufen), und setzen Sie das `scale`-Profil und die Volumes, die sie angeben, in Ihren Helm-Values.
 5. Schalten Sie [Hochverfügbarkeit](#hochverfügbarkeit) für die Datenspeicher ein, die sie brauchen, beobachten Sie dann die tatsächliche Nutzung und passen Sie an.
 :::
 
@@ -41,7 +41,7 @@ flowchart TB
 | **PostgreSQL** | Konfiguration und Zustand – Monitore, Vorfälle, Alerts, Benutzer, Teams, Projekte, Workflows, Statusseiten, Dashboards | **Anzahl der Objekte und Verlauf**, nicht das Telemetrievolumen. Wächst langsam. |
 | **Valkey** | Cache, Arbeitswarteschlangen und Sitzungen | **Warteschlangentiefe und aktive Sitzungen**. Speichergebunden und bescheiden. Keine maßgebliche Datenquelle. |
 
-OneUptime braucht für den Betrieb nie einen Objektspeicher (S3, MinIO), und es verschiebt keine ältere Telemetrie in einen Objektspeicher. Einen Objektspeicher brauchen Sie nur, wenn Sie sich für Backups in einen Objektspeicher entscheiden: das Barman-Cloud-Plugin für CloudNativePG oder [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) für ClickHouse. Das eigene CloudNativePG-Backup des Charts (`postgresOperator.cnpg.backup`) erstellt Volume-Snapshots und braucht keinen Objektspeicher. CloudNativePG löscht alte Snapshots nie: Bereinigen Sie sie selbst, sonst wachsen sie immer weiter.
+OneUptime braucht für den Betrieb nie einen Objektspeicher (S3, MinIO). Mit dem Helm-Chart kann ClickHouse ältere Telemetrie in einem eigenen S3-, GCS- oder Azure-Bucket aufbewahren, als seine kalte Stufe: siehe [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering). Auch Backups in einen Objektspeicher brauchen einen Bucket: das Barman-Cloud-Plugin für CloudNativePG oder [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) für ClickHouse. Das eigene CloudNativePG-Backup des Charts (`postgresOperator.cnpg.backup`) erstellt Volume-Snapshots und braucht keinen Objektspeicher. CloudNativePG löscht alte Snapshots nie: Bereinigen Sie sie selbst, sonst wachsen sie immer weiter.
 
 ## ClickHouse – der wichtigste Faktor
 
@@ -50,10 +50,10 @@ Fast Ihr gesamter Speicher und ein großer Teil Ihres Arbeitsspeichers gehen an 
 ### Speicherformel
 
 ```text
-ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × retention days × replicas × 1.3 (headroom)
+ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × (retention days + 1) × replicas × 1.3 (headroom)
 ```
 
-Die Komprimierung hängt vom Signal ab:
+Der zusätzliche Tag liegt vor der Löschung um jede Mitternacht noch auf dem Datenträger (siehe [Aufbewahrung](#aufbewahrung-und-ihr-einfluss-auf-den-speicher)). Die Komprimierung hängt vom Signal ab; die [Startstufen](#startstufen) rechnen mit 3, einer Mischung aus Logs und Metriken:
 
 | Signal | Typische Komprimierung | Was sie verändert |
 | --- | --- | --- |
@@ -158,18 +158,24 @@ app:
 
 ## Startstufen
 
-Wählen Sie die Stufe, die Ihrer Umgebung am nächsten kommt, als Ausgangspunkt, beobachten Sie dann die tatsächliche Nutzung (`kubectl top pods`, das Festplattenwachstum von ClickHouse und PostgreSQL) und passen Sie an.
+Ermitteln Sie, wie viel Telemetrie Sie pro Tag senden und wie lange Sie sie aufbewahren, und setzen Sie dann das `scale`-Profil und die Volumes der Zeile in Ihren Helm-Values. Ein Volume mit dem Vermerk „vom Profil“ ist das, das das Profil einer neuen Installation gibt; die anderen setzen Sie selbst, als `clickhouse.persistence.size` und `postgresql.primary.persistence.size`. Die [Dimensionierungsseite](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/sizing.md) des Helm-Charts hat dieselbe Tabelle, mit allem, was jedes Profil ausführt.
 
-- **Klein / PoC** – 1–3 Cluster, ≤30 Knoten, ≤5 GB/Tag Roh-Telemetrie, 30 Tage Aufbewahrung.
-- **Mittel / Produktionsflotte** – ~10 Cluster, ~100 Knoten, 10–30 GB/Tag Roh-Telemetrie, 30–90 Tage Aufbewahrung.
-- **Groß / Mehrere Flotten** – 50+ Cluster, 500+ Knoten, 100+ GB/Tag Roh-Telemetrie, 90 Tage Aufbewahrung.
+| Telemetrie pro Tag, vor der Komprimierung | Aufbewahrt für | `scale` | ClickHouse-Volume | PostgreSQL-Volume | Pods fordern mindestens an | Docker Compose |
+| --- | --- | --- | --- | --- | --- | --- |
+| Bis 7 GB | 15 Tage | `small` | 50Gi, vom Profil | 25Gi, vom Profil | 1,9 CPUs, 3,9 GiB | `docker-compose.yml` |
+| Bis 7 GB | 30 Tage | `small` | 100Gi | 25Gi, vom Profil | 1,9 CPUs, 3,9 GiB | `docker-compose.yml` |
+| Bis 30 GB | 15 Tage | `medium` | 200Gi, vom Profil | 100Gi, vom Profil | 10,2 CPUs, 20,8 GiB | `docker-compose.yml` und `docker-compose.scale.yml` |
+| Bis 30 GB | 30 Tage | `medium` | 400Gi | 100Gi, vom Profil | 10,2 CPUs, 20,8 GiB | `docker-compose.yml` und `docker-compose.scale.yml` |
+| Bis 30 GB | 90 Tage | `medium` | 1200Gi | 100Gi, vom Profil | 10,2 CPUs, 20,8 GiB | `docker-compose.yml` und `docker-compose.scale.yml` |
+| Bis 100 GB | 30 Tage | `large` | 1Ti auf jedem von 2 Shards, vom Profil | 500Gi, vom Profil | 45,3 CPUs, 147,3 GiB | Keines |
+| Bis 100 GB | 90 Tage | `large` | 2Ti auf jedem von 2 Shards | 500Gi, vom Profil | 45,3 CPUs, 147,3 GiB | Keines |
+| Bis 400 GB | 90 Tage | `petabyte` | 4Ti auf jedem von 4 Shards, vom Profil | 2Ti, vom Profil | 121,0 CPUs, 380,0 GiB | Keines |
 
-| | Klein / PoC | Mittel / Produktionsflotte | Groß / Mehrere Flotten |
-| --- | --- | --- | --- |
-| **ClickHouse** | 4 vCPU / 16 GB / 200 GB NVMe | 8 vCPU / 32 GB / 1–3 TB NVMe | 16+ vCPU / 64–128 GB / 5–15 TB NVMe, **geshardet** |
-| **PostgreSQL** | 2 vCPU / 4 GB / 50 GB SSD | 4 vCPU / 8 GB / 100 GB SSD | 8 vCPU / 16–32 GB / 250 GB SSD (+ PgBouncer) |
-| **Valkey** | 1 vCPU / 2 GB | 2 vCPU / 4 GB | 4 vCPU / 8–16 GB |
-| **Angenommene Aufbewahrung** | 30 Tage | 30–90 Tage | 90 Tage |
+Die Volumes von ClickHouse stammen aus der [Speicherformel](#speicherformel), nicht aus einer gemessenen Installation: Beobachten Sie Ihren eigenen Datenträger und passen Sie an, wie [Messen, bevor Sie sich festlegen](#messen-bevor-sie-sich-festlegen) sagt. Die Zeilen `large` und `petabyte` brauchen bei einer neuen Installation `highAvailability: true`: Damit läuft ClickHouse auf dem Altinity-Operator, mit den Shards des Profils und zwei Replikaten von jedem. Ihre Volumes gelten je Replikat, gesetzt als `clickhouseOperator.altinity.persistence.size`, und die von PostgreSQL als `postgresOperator.cnpg.persistence.size`.
+
+Die Anforderungen sind das, was die Pods von OneUptime und die eingebauten Datenbanken bei ihrer geringsten Zahl an Pods anfordern, bevor das Autoscaling welche hinzufügt. Mit `highAvailability` betreiben die Operatoren die Datenbanken in mehr Pods, von denen jeder seine eigenen Ressourcen anfordert: drei PostgreSQL-Instanzen, zwei Replikate jedes ClickHouse-Shards und drei ClickHouse-Keeper-Knoten. Docker Compose führt alles auf einem Server aus und reicht daher bis `medium`, mit den Dateien, die die Zeile nennt (siehe [Docker Compose](/docs/installation/docker-compose)).
+
+Ein Profil dimensioniert nur neue Volumes. Für eine Installation, die ihre Volumes schon hat, setzen Sie die größere Größe und führen `helm upgrade` aus: Das Chart vergrößert jedes Volume an Ort und Stelle, wo seine Storage-Klasse das erlaubt.
 
 Diese Stufen dimensionieren das OneUptime-Backend. Den Agent, den Sie auf jedem überwachten Cluster installieren, behandelt die Seite [Kubernetes-Agent](/docs/telemetry/kubernetes-agent), die auch zeigt, wie Sie die gesendete Datenmenge verringern.
 
@@ -192,7 +198,7 @@ Die Aufbewahrung von Telemetrie ist eine **ClickHouse-TTL in Tagen**. Jede Editi
 
 Logs, Metriken, Traces, Ausnahmen und Profile werden tageweise gelöscht, um die erste Mitternacht (Serverzeit von ClickHouse) nach dem Ende ihrer Aufbewahrung; so muss ClickHouse nicht jeden Tag davon alle paar Stunden neu schreiben, während er abläuft. Jede Aufbewahrung läuft für sich ab: Fehler-Traces, die 90 Tage aufbewahrt werden, halten den Rest der Traces ihres Tages nicht auf der Festplatte. Kurz vor Mitternacht liegt noch bis zu ein Tag mehr als das Aufbewahrungsfenster auf der Festplatte: Dimensionieren Sie Logs, Metriken, Traces, Ausnahmen und Profile für **Aufbewahrungstage + 1**.
 
-Weil die Aufbewahrung den Speicher von ClickHouse vervielfacht, legen Sie sie fest, bevor Sie die Festplatte dimensionieren. OneUptime archiviert alte Telemetrie **nicht** und verschiebt sie auch nicht in einen Objektspeicher. Für eine mehrjährige Aufbewahrung aus Compliance-Gründen verlängern Sie das Aufbewahrungsfenster und dimensionieren den Speicher von ClickHouse passend, oder Sie exportieren in ein externes Archiv Ihrer Wahl.
+Weil die Aufbewahrung den Speicher von ClickHouse vervielfacht, legen Sie sie fest, bevor Sie die Festplatte dimensionieren. Um ältere Telemetrie auf günstigerem Speicher aufzubewahren, kann das Helm-Chart sie in einen eigenen S3-, GCS- oder Azure-Bucket verschieben, wenn ClickHouse sein Volume füllt: siehe [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering). Für eine mehrjährige Aufbewahrung aus Compliance-Gründen verlängern Sie das Aufbewahrungsfenster und dimensionieren den Speicher von ClickHouse oder seinen Bucket passend, oder Sie exportieren in ein externes Archiv Ihrer Wahl.
 
 ## Messen, bevor Sie sich festlegen
 
