@@ -80,6 +80,40 @@ jobs:
       - name: Every action a workflow names exists on GitHub
         run: bash ./Scripts/GHA/check_action_refs.sh
 
+  # A Docker Compose install with no internet access, installed and updated
+  # from release bundles (#12978). NpmUpdateBundle.test.js saves two releases
+  # with air-gap.sh save --compose, installs the first with air-gap.sh load
+  # --install, updates it with ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update
+  # and takes it back with npm run rollback, then runs npm run update with no
+  # bundle, which must say GitHub cannot be reached and name the bundle. The
+  # test job runs the suite too, with git kept to local paths; here it runs in
+  # a network namespace of its own, with no interface up, so nothing in it
+  # reaches anything. The suite checks that first (RUN_OFFLINE_UPDATE_TESTS),
+  # and the update with no bundle then tries GitHub itself. sudo only makes
+  # the namespace: setpriv runs jest in it as the runner's own user.
+  update-without-network:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: '**/package-lock.json'
+      - name: Install Ops test dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: Tests/Ops
+      - name: Install and update Docker Compose from release bundles, with the network off
+        working-directory: Tests/Ops
+        timeout-minutes: 10
+        run: >-
+          sudo unshare --net --
+          setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups --
+          env PATH="$PATH" HOME="$HOME" RUN_OFFLINE_UPDATE_TESTS=1
+          ./node_modules/.bin/jest --config ./jest.config.json --runInBand NpmUpdateBundle
+
   test:
     runs-on: ubuntu-latest
     env:
