@@ -1076,12 +1076,12 @@ Op Kubernetes wordt een instelling die voor verschillende delen van OneUptime an
 | `NODE_NAME` |  | text |  |  | npm start / helm upgrade |
 | `NODE_OPTIONS` |  | text |  |  | npm start / helm upgrade |
 | `NODE_TLS_REJECT_UNAUTHORIZED` |  | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_CLICKHOUSE_SHARDS` | The shards ClickHouse spreads its data over, as the Helm chart tells OneUptime Health &gt; Capacity &gt; Plan. | a whole number, 1 or more | `1` |  | npm start / helm upgrade |
-| `ONEUPTIME_CLICKHOUSE_VOLUME_SETTING` | The Helm chart's value that sizes ClickHouse's volume, for the helm upgrade OneUptime Health &gt; Capacity &gt; Plan prints. | clickhouse.persistence.size or clickhouseOperator.altinity.persistence.size |  |  | npm start / helm upgrade |
-| `ONEUPTIME_CLICKHOUSE_VOLUME_SIZE` | The size the Helm chart's values give ClickHouse's volume, for OneUptime Health &gt; Capacity &gt; Plan. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_CLICKHOUSE_SHARDS` | The shards ClickHouse spreads its data over, as the Helm chart tells the capacity plan on OneUptime Health &gt; Capacity. | a whole number, 1 or more | `1` |  | npm start / helm upgrade |
+| `ONEUPTIME_CLICKHOUSE_VOLUME_SETTING` | The Helm chart's value that sizes ClickHouse's volume, for the helm upgrade the capacity plan on OneUptime Health &gt; Capacity prints. | clickhouse.persistence.size or clickhouseOperator.altinity.persistence.size |  |  | npm start / helm upgrade |
+| `ONEUPTIME_CLICKHOUSE_VOLUME_SIZE` | The size the Helm chart's values give ClickHouse's volume, for the capacity plan on OneUptime Health &gt; Capacity. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_EDITION` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_EE_DIR` |  | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_HELM_CHART_VERSION` | The Helm chart's version, for the helm upgrade OneUptime Health &gt; Capacity &gt; Plan prints. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_HELM_CHART_VERSION` | The Helm chart's version, for the helm upgrade the capacity plan on OneUptime Health &gt; Capacity prints. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_SCALE` | The Helm chart's scale value as set: empty for the chart's stock defaults, auto or a profile. | auto, small, medium, large or petabyte |  |  | npm start / helm upgrade |
 | `ONEUPTIME_SCALE_PROFILE` | The scale profile the Helm chart runs: the one set, or the one auto chose; none for the chart's stock defaults. | none, small, medium, large or petabyte |  |  | npm start / helm upgrade |
 | `OTEL_EXPORTER_OTLP_HEADERS` |  | a secret |  |  | npm start / helm upgrade |
@@ -1127,10 +1127,10 @@ Op Kubernetes wordt een instelling die voor verschillende delen van OneUptime an
 | `NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES` |  | text |  |  | npm start / helm upgrade |
 | `NODE_ENV` |  | text | `production` |  | npm start / helm upgrade |
 | `NODE_EXTRA_CA_CERTS` |  | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_COMPOSE_FILE` | The COMPOSE_FILE npm start ran Docker Compose with: docker-compose.base.yml hands it to the app, for the config.env lines OneUptime Health &gt; Capacity &gt; Plan prints. | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_COMPOSE_PATH_SEPARATOR` | The COMPOSE_PATH_SEPARATOR npm start ran Docker Compose with, for OneUptime Health &gt; Capacity &gt; Plan. | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_COMPOSE_PROFILES` | The COMPOSE_PROFILES npm start ran Docker Compose with, for OneUptime Health &gt; Capacity &gt; Plan. | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_COMPOSE_SCALE_OVERLAY` | Whether the app runs with the scale overlay, docker-compose.scale.yml, which sets it: for OneUptime Health &gt; Capacity &gt; Plan. | true or false | `false` |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_FILE` | The COMPOSE_FILE npm start ran Docker Compose with: docker-compose.base.yml hands it to the app, for the config.env lines the capacity plan on OneUptime Health &gt; Capacity prints. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_PATH_SEPARATOR` | The COMPOSE_PATH_SEPARATOR npm start ran Docker Compose with, for the capacity plan on OneUptime Health &gt; Capacity. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_PROFILES` | The COMPOSE_PROFILES npm start ran Docker Compose with, for the capacity plan on OneUptime Health &gt; Capacity. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_SCALE_OVERLAY` | Whether the app runs with the scale overlay, docker-compose.scale.yml, which sets it: for the capacity plan on OneUptime Health &gt; Capacity. | true or false | `false` |  | npm start / helm upgrade |
 | `ONEUPTIME_URL` |  | text |  |  | npm start / helm upgrade |
 | `PORT` | The port a service listens on inside its container. OneUptime sets it for each service: ONEUPTIME_HTTP_PORT is the port OneUptime is published on. | text |  |  | npm start / helm upgrade |
 | `PROBE_INGEST_URL` |  | text |  |  | npm start / helm upgrade |
