@@ -2,10 +2,16 @@
 // is not ready at the ingress: the app's own diagnosis, then each datastore;
 // and, always, the disk each datastore's volume is on.
 
-const fs = require("fs");
-const path = require("path");
 const { CONFIG_FILE } = require("./Preflight");
 const { gigabytes, listed } = require("./StartOutput");
+// The app's own diagnosis, asked inside its container, as every doctor asks it (#12819).
+const {
+  APP_ANSWER_MARK,
+  appAnswerOf,
+  appDoctorScript,
+  markedAnswerOf,
+  outputLinesOf: linesOf,
+} = require("./AppDoctorAnswer");
 
 /*
  * WHY
@@ -55,7 +61,6 @@ const VALKEY_SERVICE = "valkey";
 const CLICKHOUSE_SERVICE = "clickhouse";
 
 // The line each script below prints its answer on starts with its mark.
-const APP_ANSWER_MARK = "oneuptime-doctor-answer:";
 const POSTGRES_MARK = "oneuptime-postgres:";
 const VALKEY_MARK = "oneuptime-valkey:";
 const CLICKHOUSE_MARK = "oneuptime-clickhouse:";
@@ -68,24 +73,6 @@ const VALKEY_FULL_SHARE = 0.95;
 // The page that shows how to change the password of a database that exists.
 const CHANGE_PASSWORD_DOCS_URL =
   "https://oneuptime.com/docs/installation/docker-compose#change-the-database-password";
-
-/*
- * The script the app container's own Node.js runs (`node -e`):
- * DoctorInAppContainer.js, as it is written. It asks the app at 127.0.0.1,
- * on the port the container serves on (PORT), with the key the container
- * runs with (ONEUPTIME_SECRET), URI-encoded as every caller sends it, and
- * prints one line - the mark, then JSON: { status, body } of the answer,
- * { error } when none came, or { skipped: true } for a key the app refuses
- * from every caller (unset, "secret" or a please-change-this placeholder, as
- * EnvironmentConfig.isShippedSecretValue reads it). It never prints the key.
- * A file of its own, so Common's ClusterKeyGuard holds it as it holds every
- * tool that presents the key; read when the app is asked.
- */
-const APP_DOCTOR_SCRIPT_FILE = path.join(__dirname, "DoctorInAppContainer.js");
-
-const appDoctorScript = () => {
-  return fs.readFileSync(APP_DOCTOR_SCRIPT_FILE, "utf8");
-};
 
 /*
  * Run by sh in the postgres container. DATABASE_PASSWORD comes on standard
@@ -131,39 +118,6 @@ const execIn = (service, args) => {
   return ["compose", "exec", "-T", service].concat(args);
 };
 
-// The lines of a command's output, trimmed, without the blank ones.
-const linesOf = (output) => {
-  return String(output || "")
-    .split("\n")
-    .map((line) => {
-      return line.trim();
-    })
-    .filter(Boolean);
-};
-
-/*
- * What a check printed: the word after its mark ("accepted"), and the lines
- * after that line, the datastore's own words. Null when no line has the
- * mark: the check did not run.
- */
-const markedAnswerOf = (output, mark) => {
-  const lines = linesOf(output);
-  let at = -1;
-
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    if (lines[index].indexOf(mark) === 0) {
-      at = index;
-      break;
-    }
-  }
-
-  if (at === -1) {
-    return null;
-  }
-
-  return { word: lines[at].slice(mark.length), said: lines.slice(at + 1) };
-};
-
 // Why a check did not run, in a few words: Docker's own, as a rule.
 const whyNotRunOf = (result) => {
   if (!result) {
@@ -185,58 +139,6 @@ const whyNotRunOf = (result) => {
   }
 
   return `it ended with exit code ${result.status}`;
-};
-
-/*
- * Pure: what the app answered, from what appDoctorScript printed:
- * { status, body, json }, { error } or { skipped: true }. Null when it
- * printed no answer: the container could not run it.
- */
-const appAnswerOf = (result) => {
-  if (!result || result.error) {
-    return null;
-  }
-
-  const answered = markedAnswerOf(result.stdout, APP_ANSWER_MARK);
-
-  if (!answered) {
-    return null;
-  }
-
-  let answer;
-
-  try {
-    answer = JSON.parse(answered.word);
-  } catch (_error) {
-    return null;
-  }
-
-  if (!answer || typeof answer !== "object") {
-    return null;
-  }
-
-  if (answer.skipped === true) {
-    return { skipped: true };
-  }
-
-  if (typeof answer.error === "string") {
-    return { error: answer.error };
-  }
-
-  if (typeof answer.status !== "number") {
-    return null;
-  }
-
-  const body = String(answer.body || "");
-  let json = null;
-
-  try {
-    json = JSON.parse(body);
-  } catch (_error) {
-    json = null;
-  }
-
-  return { status: answer.status, body: body, json: json };
 };
 
 /*

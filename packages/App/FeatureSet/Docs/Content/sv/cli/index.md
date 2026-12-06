@@ -100,7 +100,7 @@ Listan visar varje sorts post som du kan arbeta med, och dess kommando, till exe
 | `oneuptime login [api-key] [instance-url]` | Verifierar och sparar en API-nyckel och en adress som en kontext | [Autentisering](/docs/cli/authentication#logga-in) |
 | `oneuptime context list`, `use`, `current`, `delete` | Listar, byter, visar och tar bort sparade kontexter | [Autentisering](/docs/cli/authentication#kontexter) |
 | `oneuptime whoami` | Visar URL:en och API-nyckeln som nästa kommando kommer att använda, och med `--check` om OneUptime godtar nyckeln | [Autentisering](/docs/cli/authentication#kontrollera-vad-clin-kommer-att-använda) |
-| `oneuptime doctor` | Kontrollerar inloggningsuppgifter, serverns nåbarhet, CLI-versionsmatchning och adminhälsa | [Kommandoreferens](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | Kontrollerar inloggningsuppgifter, serverns nåbarhet och att CLI-versionen matchar, och listar med en master-API-nyckel vad serverns egna kontroller hittade | [Kommandoreferens](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | Frågar efter eller följer applikationsloggar filtrerade efter tjänst, allvarlighetsgrad eller tid | [Kommandoreferens](/docs/cli/command-reference#oneuptime-logs) |
 | `oneuptime completion <shell>` | Skriver ut ett skalkompletteringsskript för `bash`, `zsh` eller `fish` | [Kommandoreferens](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Registrerar en driftsättning, eller en annan ändring, för diagram och OneUptime AI | [Driftsättningar och ändringar](/docs/telemetry/change-events) |

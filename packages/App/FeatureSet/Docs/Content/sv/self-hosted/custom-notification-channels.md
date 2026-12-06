@@ -187,13 +187,13 @@ En begäran räknas som levererad när din tjänst svarar med en 2xx-status inom
 
 Utfallet av varje försök finns i personens jourlogg, med kanalens namn och den status som din tjänst svarade med, aldrig URL:en. Ett larm som inte levereras stoppar inte jourpolicyn: om ingen bekräftar eskalerar den som vanligt. Behåll en e-post- eller sms-regel längre ner i dina regler om din tjänst är det enda sättet att nå personer.
 
-### When a Channel Stops Delivering
+### När en kanal slutar leverera
 
-On the **Anpassade kanaler** page, each channel's **Status** says how its pages go. **Misslyckas** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+På sidan **Anpassade kanaler** visar varje kanals **Status** hur det går med dess larm. **Misslyckas** anger sedan när de inte har kommit fram, och varför: statusen som din tjänst svarade med, till exempel HTTP 503, eller att den inte svarade i tid, nekade anslutningen, har ett värdnamn som inte hittas eller ett TLS-certifikat som OneUptime inte godtar. **Fungerar** anger när ett larm senast kom fram, och **Otestad** att inget larm eller test har gått igenom den än. URL:en nämns aldrig.
 
-While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#få-veta-när-e-post-eller-sonderna-slutar-fungera), and once more when the channels deliver again.
+Medan en påslagen kanal misslyckas listar OneUptime-hälsa i administratörspanelen den, som något att åtgärda när den larmar alla. Huvudadministratörer får veta det via sina [Aviseringar om avbrott](/docs/emails/email-providers#få-veta-när-e-post-eller-sonderna-slutar-fungera), och en gång till när kanalerna levererar igen.
 
-The next page or **Skicka test** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+Nästa larm eller **Skicka test** som går fram rensar det. Om du sparar en annan URL eller signeringshemlighet blir kanalen **Otestad** igen.
 
 ## Testbegäranden
 

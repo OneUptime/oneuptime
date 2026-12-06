@@ -68,6 +68,16 @@ bash diagnose.sh
 
 它會自行找出發行及其命名空間；找不到時，請以 `--namespace` 和 `--release` 指定它們。OneUptime 沒有回應時，請從 `https://oneuptime.com/install/diagnose` 下載最新版本的指令碼，它也能檢查較早的版本。有需要修正的問題時，它會以 `1` 結束；無法執行某項檢查時，則以 `2` 結束。
 
+### Check it without bash
+
+On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+
+```bash
+oneuptime doctor --kubernetes
+```
+
+It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+
 ## 備份你的資料
 
 OneUptime 把資料存放在叢集的持久磁碟區上：PostgreSQL 存放你的專案、監測器、事件、狀態頁面和使用者，ClickHouse 存放你的日誌、追蹤和指標。請用下列任一方式，把兩者都備份到叢集之外的儲存空間：

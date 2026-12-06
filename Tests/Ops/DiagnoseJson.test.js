@@ -334,6 +334,13 @@ describe("diagnose.sh --json (#12821)", () => {
         // Your own certificate for host, as the gateway names it (#12971).
         "$id",
         "$id",
+        // The doctor's own findings on OneUptime's answer, as every doctor makes them (#12819).
+        "$id",
+        "$id",
+        // OneUptime's address check (#12976): its fix, warn and info, with their own ids.
+        "$id",
+        "$id",
+        "$id",
       ]);
       /*
        * No add_finding without its id: each line that calls it gives three

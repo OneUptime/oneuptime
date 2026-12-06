@@ -15,6 +15,8 @@ enum PageMap {
   HEALTH_VERSIONS = "HEALTH_VERSIONS",
   // Every global probe and global Runner on one page (#12966).
   HEALTH_FLEET = "HEALTH_FLEET",
+  // Your address, visitor addresses, custom domains and outbound (#12982).
+  HEALTH_NETWORK = "HEALTH_NETWORK",
   // Every scheduled job and how its runs went, on every edition (#12929).
   HEALTH_SCHEDULED_JOBS = "HEALTH_SCHEDULED_JOBS",
   // How every project's notifications went, and why they failed (#12948).

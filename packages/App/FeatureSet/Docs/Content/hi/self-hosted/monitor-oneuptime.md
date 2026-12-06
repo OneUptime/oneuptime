@@ -563,6 +563,7 @@ OneUptime की हर प्रोसेस इन्हें दर्ज �
 | `oneuptime.realtime.rooms.active` | गेज | `1` | — | रिकॉर्ड के वे प्रकार जिन पर वे अभी नज़र रखते हैं |
 | `oneuptime.realtime.pending_events` | गेज | `1` | — | भेजे जाने की अभी प्रतीक्षा कर रहे बदलाव |
 | `oneuptime.realtime.join.count` | काउंटर | `1` | `oneuptime.realtime.outcome` | रिकॉर्ड पर नज़र रखने के अनुरोध, नतीजे के हिसाब से |
+| `oneuptime.realtime.connection.count` | Counter | `1` | `oneuptime.realtime.transport` | Live updates connections, by the transport they opened on (`websocket`, `polling`), and long-polling ones that moved to WebSocket (`upgraded`) |
 | `oneuptime.realtime.event.count` | काउंटर | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | क्यू में डाले गए, भेजे गए या छोड़े गए बदलाव, टेबल, बदलाव के प्रकार और नतीजे के हिसाब से |
 | `oneuptime.realtime.cluster.rpc.duration` | हिस्टोग्राम | `ms` | `oneuptime.realtime.outcome` | सर्वर को एक-दूसरे से यह जानने में कितना समय लगा कि किसी बदलाव पर कौन नज़र रखता है |
 | `oneuptime.realtime.cluster.rpc.timeout.count` | काउंटर | `1` | — | उनमें से वे जिनका समय समाप्त हो गया |

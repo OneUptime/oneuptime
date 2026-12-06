@@ -563,6 +563,7 @@ OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 
 | `oneuptime.realtime.rooms.active` | Gauge | `1` | — | 它們目前追蹤的記錄種類 |
 | `oneuptime.realtime.pending_events` | Gauge | `1` | — | 目前等待傳送的變更 |
 | `oneuptime.realtime.join.count` | 計數器 | `1` | `oneuptime.realtime.outcome` | 追蹤記錄的請求，依結果區分 |
+| `oneuptime.realtime.connection.count` | Counter | `1` | `oneuptime.realtime.transport` | Live updates connections, by the transport they opened on (`websocket`, `polling`), and long-polling ones that moved to WebSocket (`upgraded`) |
 | `oneuptime.realtime.event.count` | 計數器 | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | 已排入佇列、已傳送或已捨棄的變更，依資料表、變更種類和結果區分 |
 | `oneuptime.realtime.cluster.rpc.duration` | 直方圖 | `ms` | `oneuptime.realtime.outcome` | 伺服器之間互相得知誰在追蹤某項變更所花的時間 |
 | `oneuptime.realtime.cluster.rpc.timeout.count` | 計數器 | `1` | — | 其中逾時的次數 |

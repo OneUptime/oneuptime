@@ -24,6 +24,10 @@ const {
 } = require("./FollowIngressPort");
 const { proxyProtocolFindings } = require("./ProxyProtocolCheck");
 const {
+  addressCheckFindings,
+  askAddressCheck,
+} = require("./DoctorAddressCheck");
+const {
   askOtlpGrpc: defaultAskOtlpGrpc,
   otlpGrpcFindings,
   otlpGrpcTargetOf,
@@ -119,11 +123,7 @@ const {
   migrationInProgressFinding,
 } = require("./MigrationProgress");
 const { containerRunFindings } = require("./ContainerRuns");
-const {
-  uncheckedCountOf,
-  uncheckedNotesOf,
-  uncheckedSummaryOf,
-} = require("./UncheckedChecks");
+const { uncheckedCountOf } = require("./UncheckedChecks");
 const { scheduleBackups } = require("./BackupSchedule");
 const { checkOffsite } = require("./BackupOffsiteCheck");
 const { scheduleDoctor } = require("./DoctorSchedule");
@@ -136,6 +136,19 @@ const {
 } = require("./HostChecksReport");
 const { finding } = require("./DoctorFinding");
 const { doctorReportOf, quietLinesOf } = require("./DoctorReport");
+// How every doctor prints a finding, and the line it ends with (#12819).
+const { NOTE_MARK, linesOf, summaryOf } = require("./DoctorOutput");
+// Run by ./oneuptime, the commands it names are its own (#12840).
+const { operatorLogOf } = require("./OneUptimeCommand");
+// What every doctor says of the server's own answer (#12819).
+const {
+  answerOf,
+  composeWordsOf,
+  productsFindings: renderProductsFindings,
+  serverFindings: renderServerFindings,
+  serverFixOf,
+  serverGuideOf,
+} = require("./ServerFindings");
 
 /*
  * WHY
@@ -1759,28 +1772,6 @@ const isLoopbackOrEmpty = (host) => {
   );
 };
 
-// What came back, in a few words: "HTTP 502", "connection refused".
-const answerOf = (response) => {
-  if (!response) {
-    return "no answer";
-  }
-
-  if (response.error) {
-    const words = {
-      ECONNREFUSED: "connection refused",
-      ENOTFOUND: "the name does not resolve",
-      EAI_AGAIN: "the name does not resolve",
-      ETIMEDOUT: "no answer in time",
-      ECONNRESET: "the connection was closed",
-      EHOSTUNREACH: "the host cannot be reached",
-    };
-
-    return words[response.error] || response.error;
-  }
-
-  return `HTTP ${response.status}`;
-};
-
 /*
  * What the app said is not ready, from /status/ready's JSON body, which
  * names the check that failed ("Postgres is not connected", "Valkey is not
@@ -1835,319 +1826,23 @@ const ingressFindings = (ingressUrl, response) => {
   ];
 };
 
-// The fix line of a finding the server answered: its fix and where to make it.
-const serverFixOf = (entry, publicUrl) => {
-  const where = entry.adminPath
-    ? `${publicUrl || ""}${entry.adminPath}`
-    : entry.guidePath
-      ? `${GUIDES_ORIGIN}${entry.guidePath}`
-      : null;
-
-  if (String(entry.id || "").indexOf("setup-") === 0 && where) {
-    return entry.adminPath ? `Set it up at ${where}` : `See ${where}`;
-  }
-
-  if (entry.fixSentence && where) {
-    return `${entry.fixSentence} ${where}`;
-  }
-
-  return entry.fixSentence || where;
-};
-
 /*
- * Where a finding the server answered is explained, with the commands that
- * confirm and fix it (#12794): its guide, on a line of its own, unless its
- * fix line ends with it already.
+ * What to say about the server's own answer to POST
+ * /api/admin/health/doctor, and of the products it switches off, in the
+ * words of a Docker Compose host: ServerFindings.js, which every doctor
+ * calls (#12819).
  */
-const serverGuideOf = (entry, fix) => {
-  const guide = entry.guidePath ? `${GUIDES_ORIGIN}${entry.guidePath}` : null;
+const SERVER_WORDS = composeWordsOf({
+  configFile: CONFIG_FILE,
+  answerSeconds: REQUEST_TIMEOUT_MS / 1000,
+});
 
-  return guide && String(fix || "").indexOf(guide) === -1 ? guide : null;
-};
-
-/*
- * Pure: what to say about the server's own answer to POST
- * /api/admin/health/doctor: each of its findings, or why it did not answer.
- */
 const serverFindings = (response, publicUrl) => {
-  if (!response || response.error) {
-    /*
-     * Asked only once /status/ready answered 200 (#12760): OneUptime is up,
-     * but did not say how it is, as when a datastore hangs. Nothing found
-     * here is no all-clear: it would end in "Everything looks right."
-     */
-    return [
-      finding(
-        "server-not-answering",
-        "fix",
-        response && response.error === "ETIMEDOUT"
-          ? `OneUptime did not answer its own health check within ${REQUEST_TIMEOUT_MS / 1000} seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.`
-          : `OneUptime did not answer its own health check (${answerOf(response)}), so the doctor could not tell how its databases, migrations, queues and setup are.`,
-        "Read the app's log with npm run logs --services=app, then run npm run doctor again.",
-      ),
-    ];
-  }
-
-  if (response.status === 404) {
-    return [
-      finding(
-        "server-too-old",
-        "warn",
-        "This version of OneUptime cannot tell the doctor how its databases, migrations, queues and setup are.",
-        "Update OneUptime with npm run update, then run npm run doctor again.",
-      ),
-    ];
-  }
-
-  if (response.status === 400 || response.status === 401) {
-    return [
-      finding(
-        "server-key-refused",
-        "warn",
-        `OneUptime did not accept ONEUPTIME_SECRET from ${CONFIG_FILE}, so it runs with another one and the doctor cannot ask it how it is.`,
-        `Run npm start, so OneUptime runs with the settings in ${CONFIG_FILE}.`,
-      ),
-    ];
-  }
-
-  /*
-   * Asked inside the app's container: it runs with a key it refuses from
-   * every caller, which the script there held back (DoctorInAppContainer.js).
-   */
-  if (response.skipped) {
-    return [
-      // diagnose.sh's id for the same key in the app pod (#12821).
-      finding(
-        "server-key-placeholder",
-        "warn",
-        "OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.",
-        `Set ONEUPTIME_SECRET in ${CONFIG_FILE} to a long random value (openssl rand -hex 32) and run npm start, so OneUptime runs with it.`,
-      ),
-    ];
-  }
-
-  if (response.status !== 200 || !response.json) {
-    return [
-      finding(
-        "server-answer-unreadable",
-        "warn",
-        `OneUptime could not say how its databases, migrations, queues and setup are (${answerOf(response)}).`,
-        "Read the app's log with npm run logs --services=app.",
-      ),
-    ];
-  }
-
-  const answer = response.json;
-  const findings = [];
-  // Info (#12885): worth knowing, nothing to fix - a note, after the rest.
-  const notes = [];
-
-  for (const entry of Array.isArray(answer.findings) ? answer.findings : []) {
-    if (
-      !entry ||
-      !entry.sentence ||
-      (entry.level !== "fix" &&
-        entry.level !== "warn" &&
-        entry.level !== "info")
-    ) {
-      continue;
-    }
-
-    const fix = entry.level === "info" ? null : serverFixOf(entry, publicUrl);
-    const guide = serverGuideOf(entry, fix);
-    // Lines under it, as written: a newer release's breaking changes.
-    const details = (Array.isArray(entry.details) ? entry.details : [])
-      .filter((line) => {
-        return typeof line === "string" && line.trim();
-      })
-      .map((line) => {
-        return `- ${line.trim()}`;
-      });
-
-    // With the server's own id, which --json keeps (#12821), and its guide (#12794).
-    (entry.level === "info" ? notes : findings).push(
-      Object.assign(
-        finding(
-          { id: entry.id, component: entry.title },
-          entry.level === "info" ? "note" : entry.level,
-          `${entry.title ? `${entry.title}: ` : ""}${entry.sentence}`,
-          fix,
-          details,
-        ),
-        { source: "server", sentence: entry.sentence },
-        guide ? { guide: guide } : {},
-      ),
-    );
-  }
-
-  /*
-   * The checks that could not run and are no finding of their own, a note
-   * for each reason (#12759, UncheckedChecks): while one is, nothing says
-   * the server is all right.
-   */
-  for (const note of uncheckedNotesOf(answer)) {
-    findings.push(
-      Object.assign(finding("server-checks-not-run", "note", note.message), {
-        uncheckedCount: note.count,
-        serverCheckedCount: note.checkedCount,
-      }),
-    );
-  }
-
-  if (findings.length === 0) {
-    /*
-     * The queues are moving only when the server read that a server takes
-     * jobs from each of them and their scheduled jobs are on time (#12927):
-     * it lists "queue-workers" as checked. Where Valkey refuses CLIENT
-     * LIST, or from a server older than that check, nobody knows.
-     */
-    const isQueueWorkersChecked =
-      Array.isArray(answer.checked) &&
-      answer.checked.indexOf("queue-workers") !== -1;
-
-    findings.push(
-      finding(
-        "server-healthy",
-        "ok",
-        isQueueWorkersChecked
-          ? "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up."
-          : "PostgreSQL, ClickHouse and Valkey answer, migrations are complete and the server is set up.",
-      ),
-    );
-
-    if (!isQueueWorkersChecked) {
-      findings.push(
-        finding(
-          "queue-workers-unchecked",
-          "note",
-          "Whether a server takes jobs from the background queues could not be read: Valkey may not list its connections (CLIENT LIST), or OneUptime is older than this check.",
-        ),
-      );
-    }
-  }
-
-  const version = answer.version || {};
-
-  if (version.current && !version.isUpdateAvailable) {
-    findings.push(
-      finding(
-        "version-current",
-        "ok",
-        version.latest
-          ? `OneUptime ${version.current}, the latest release.`
-          : `OneUptime ${version.current}.`,
-      ),
-    );
-  }
-
-  return findings.concat(notes);
+  return renderServerFindings(response, publicUrl, SERVER_WORDS);
 };
 
-// Where the products to run are chosen, and what SERVER_PRODUCTS takes.
-const PRODUCTS_GUIDE = `${DOCS_URL}#run-only-what-you-need`;
-const PRODUCTS_ADMIN_PATH = "/admin/settings/products";
-
-// How many products a line names before "and N more".
-const PRODUCTS_NAMED = 6;
-
-// "Logs", "Logs and Traces", "Logs, Metrics and Traces", "A, B, C, D, E, F and 3 more".
-const productList = (products) => {
-  const titles = products.map((entry) => {
-    return String(entry.title || entry.product || "");
-  });
-
-  if (titles.length > PRODUCTS_NAMED) {
-    return `${titles.slice(0, PRODUCTS_NAMED).join(", ")} and ${titles.length - PRODUCTS_NAMED} more`;
-  }
-
-  return listed(titles);
-};
-
-/*
- * Pure: which products the server switches off (#7481), from the server's
- * answer (`products`, Common's InstallationHealthUtil.getProducts), so that
- * "where did Logs go?" is answered on the command line too. A product an
- * admin switched off is a choice, not a fault: notes, shown whenever there
- * are any and never counted. Only what SERVER_PRODUCTS got wrong, while it
- * is what applies, is worth a look. An older server says nothing of them.
- */
 const productsFindings = (products, publicUrl) => {
-  if (!products || typeof products !== "object") {
-    return [];
-  }
-
-  const findings = [];
-  const switchedOff = Array.isArray(products.switchedOff)
-    ? products.switchedOff
-    : [];
-  const offByIngestion = Array.isArray(products.offByIngestion)
-    ? products.offByIngestion
-    : [];
-  const unknownNames = Array.isArray(products.unknownNames)
-    ? products.unknownNames.filter((name) => {
-        return typeof name === "string" && name;
-      })
-    : [];
-  const isSaved = products.source === "saved";
-
-  if (switchedOff.length === 0) {
-    findings.push(
-      finding(
-        "products-all-on",
-        "ok",
-        "Products: every product is switched on.",
-      ),
-    );
-  } else {
-    const count = `${products.onCount} of ${products.switchableCount} on`;
-    const where = isSaved
-      ? `set in the Admin Dashboard${publicUrl ? ` at ${publicUrl}${PRODUCTS_ADMIN_PATH}` : ""}`
-      : `set by SERVER_PRODUCTS in ${CONFIG_FILE}`;
-
-    findings.push(
-      finding(
-        "products-switched-off",
-        "note",
-        products.presetTitle
-          ? `Products: ${products.presetTitle} (${count}), ${where}.`
-          : `Products: ${count}, ${where}. Switched off: ${productList(switchedOff)}.`,
-      ),
-    );
-  }
-
-  // Once an admin saved the page, SERVER_PRODUCTS no longer applies.
-  if (!isSaved && unknownNames.length > 0) {
-    findings.push(
-      finding(
-        "products-unknown-names",
-        "warn",
-        `SERVER_PRODUCTS in ${CONFIG_FILE} names what OneUptime does not know, so it left ${unknownNames.length === 1 ? "it" : "them"} out: ${unknownNames.join(", ")}.`,
-        `Use everything, monitoring-and-status-pages, incident-response, or product keys such as monitors,incidents,status-pages, then run npm start. See ${PRODUCTS_GUIDE}`,
-      ),
-    );
-  }
-
-  if (products.isTelemetryIngestionStopped && offByIngestion.length > 0) {
-    findings.push(
-      finding(
-        "telemetry-ingestion-stopped",
-        "note",
-        `Telemetry ingestion is stopped (DISABLE_TELEMETRY_INGESTION=true), so ${productList(offByIngestion)} ${offByIngestion.length === 1 ? "is" : "are"} off for every project.`,
-      ),
-    );
-  }
-
-  if (products.shouldSuggestStoppingIngestion) {
-    findings.push(
-      finding(
-        "telemetry-ingestion-unneeded",
-        "note",
-        `Every telemetry product is switched off, but telemetry ingestion still runs. You can also stop it to save memory: set DISABLE_TELEMETRY_INGESTION=true in ${CONFIG_FILE}, then run npm start.`,
-      ),
-    );
-  }
-
-  return findings;
+  return renderProductsFindings(products, publicUrl, SERVER_WORDS);
 };
 
 /*
@@ -2417,71 +2112,6 @@ const diskFindings = (freeBytes, rootDirectory, totalBytes) => {
   );
 };
 
-// "1 thing to fix.", "3 things to fix, and 2 worth a look.", "Everything looks right."
-const summaryOf = (findings) => {
-  const toFix = findings.filter((entry) => {
-    return entry.level === "fix";
-  }).length;
-  const toWarn = findings.filter((entry) => {
-    return entry.level === "warn";
-  }).length;
-  const things = (count) => {
-    return `${count} ${count === 1 ? "thing" : "things"}`;
-  };
-
-  if (toFix > 0 && toWarn > 0) {
-    return `${things(toFix)} to fix, and ${toWarn} worth a look.`;
-  }
-
-  if (toFix > 0) {
-    return `${things(toFix)} to fix.`;
-  }
-
-  if (toWarn > 0) {
-    return `Nothing to fix. ${things(toWarn)} worth a look.`;
-  }
-
-  // Never while a check of the server's could not run (#12759).
-  const unchecked = uncheckedSummaryOf(findings);
-
-  if (unchecked) {
-    return unchecked;
-  }
-
-  return "Everything looks right.";
-};
-
-// The mark of a note: neither a fault nor a pass.
-const NOTE_MARK = "•";
-
-// A finding's lines: the mark and what is wrong, then its details and its fix, indented.
-const linesOf = (entry) => {
-  const mark =
-    entry.level === "fix"
-      ? MARKS.stop
-      : entry.level === "ok"
-        ? MARKS.ok
-        : entry.level === "note"
-          ? NOTE_MARK
-          : MARKS.warn;
-  const lines = [`  ${mark} ${entry.message}`];
-
-  for (const detail of entry.details) {
-    lines.push(`        ${detail}`);
-  }
-
-  if (entry.fix) {
-    lines.push(`      Fix: ${entry.fix}`);
-  }
-
-  // Where it is explained, with the commands that confirm and fix it (#12794).
-  if (entry.guide) {
-    lines.push(`      Guide: ${entry.guide}`);
-  }
-
-  return lines;
-};
-
 /*
  * Pure: what --json prints of a run of npm run doctor in `folder`
  * (DoctorReport.js, #12821). given: { folder, host, now, findings, answer
@@ -2722,7 +2352,8 @@ const run = async (options) => {
    */
   const asJson = argv.indexOf("--json") !== -1;
   const quiet = !asJson && argv.indexOf("--quiet") !== -1;
-  const say = given.log || console.log;
+  // Its fix lines name ./oneuptime's commands when ./oneuptime runs it, npm's when npm does (#12840).
+  const say = operatorLogOf(given.log || console.log, env);
   // What it says, kept for --bundle's report.txt (SupportBundle.js, #12797).
   const said = [];
   const log = asJson || quiet ? () => {} : keepWhatIsSaid(say, said);
@@ -3477,8 +3108,45 @@ const run = async (options) => {
     );
 
     add(addressFindings(publicUrl, reached));
-    // And whether a proxy in front passed on the host name and the scheme.
-    add(proxyFindings(publicUrl, host, reached));
+
+    /*
+     * What the proxy in front lets through (#12976, DoctorAddressCheck.js):
+     * the server opens HOST as a visitor does - a WebSocket, bodies of 5
+     * and 50 MB, gRPC - and says what did not get through, with the fix of
+     * the proxy it found, in the words Admin > Health says them. Once HOST
+     * reached this OneUptime, and from a server that says how the request
+     * arrived; not after `npm start`, which does not wait on it.
+     */
+    const checked =
+      !afterStart &&
+      reached &&
+      reached.status === 200 &&
+      reached.json &&
+      typeof reached.json.request === "object"
+        ? addressCheckFindings(
+            await askAddressCheck(given, settings),
+            publicUrl,
+            {
+              fixOf: serverFixOf,
+              guideOf: serverGuideOf,
+              answerOf: answerOf,
+            },
+          )
+        : [];
+    const checkedIds = checked.map((entry) => {
+      return entry.id;
+    });
+
+    /*
+     * And whether a proxy in front passed on the host name and the scheme:
+     * said once, in the server's words when its check said it too.
+     */
+    add(
+      proxyFindings(publicUrl, host, reached).filter((entry) => {
+        return checkedIds.indexOf(entry.id) === -1;
+      }),
+    );
+    add(checked);
   }
 
   const hostname = splitHost(host).hostname;

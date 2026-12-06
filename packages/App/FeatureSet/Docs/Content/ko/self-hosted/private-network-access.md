@@ -170,6 +170,8 @@ OneUptime 자체 서비스는 `NO_PROXY`가 무엇이든 항상 직접 연결되
 
 서버가 무엇을 쓰는지 보려면 관리자 대시보드에서 지원 번들을 여세요. 그 `outboundProxy`는 프록시를 호스트와 포트로 알려 줄 뿐 사용자 이름이나 비밀번호는 절대 보여 주지 않으며, `NO_PROXY`가 무엇이든 직접 연결되는 호스트를 나열합니다.
 
+To see what gets through, open **Network & domains** under **OneUptime 상태** in the Admin Dashboard and choose **Run again**. Its **Outbound** card connects to each service your settings use, the way OneUptime's own requests do, and says for each whether it went directly or through the proxy, and what stopped it: a name that does not resolve, a firewall that refuses or drops the connection, the proxy refusing the tunnel (`407` when it did not take the user name and password), or a certificate signed by an authority the server does not trust.
+
 ## 자체 인증 기관 신뢰하기
 
 OneUptime은 자체 인증 기관이 서명한 인증서를 가진 서버를, 그 인증 기관을 신뢰하기 전까지는 거부합니다. 내부 웹후크, SMTP 릴레이, SSO 공급자, 프로브가 모니터링하는 사이트, TLS를 검사하는 프록시가 그렇습니다. 설정 하나로 인증 기관의 인증서를 PEM 형식으로 주세요:

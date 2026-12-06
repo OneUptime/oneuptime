@@ -610,7 +610,7 @@ describe("the Helm chart", () => {
     expect(plan.recommended).toBe(ScaleProfileName.Petabyte);
     expect(plan.isPastLargest).toBe(true);
     expect(wordsOf(plan).next).toContain(
-      `500${NBSP}GB of telemetry a day is past 400${NBSP}GB, what petabyte, the largest profile, is the starting tier for: size this server from the sizing guide.`,
+      `This server took 500${NBSP}GB of telemetry a day, past the 400${NBSP}GB that petabyte, the largest profile, is the starting tier for: size this server from the sizing guide.`,
     );
   });
 });

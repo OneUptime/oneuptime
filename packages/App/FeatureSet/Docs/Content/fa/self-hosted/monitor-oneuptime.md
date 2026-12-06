@@ -563,6 +563,7 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 | `oneuptime.realtime.rooms.active` | گِیج | `1` | — | انواع رکوردهایی که اکنون دنبال می‌کنند |
 | `oneuptime.realtime.pending_events` | گِیج | `1` | — | تغییراتی که اکنون منتظر فرستاده شدن‌اند |
 | `oneuptime.realtime.join.count` | شمارنده | `1` | `oneuptime.realtime.outcome` | درخواست‌ها برای دنبال کردن رکوردها، بر اساس نتیجه |
+| `oneuptime.realtime.connection.count` | Counter | `1` | `oneuptime.realtime.transport` | Live updates connections, by the transport they opened on (`websocket`, `polling`), and long-polling ones that moved to WebSocket (`upgraded`) |
 | `oneuptime.realtime.event.count` | شمارنده | `1` | `oneuptime.realtime.table`، `oneuptime.realtime.event_type`، `oneuptime.realtime.outcome` | تغییراتی که در صف گذاشته، فرستاده یا دور انداخته شدند، بر اساس جدول، نوع تغییر و نتیجه |
 | `oneuptime.realtime.cluster.rpc.duration` | هیستوگرام | `ms` | `oneuptime.realtime.outcome` | چقدر طول کشید تا سرورها از یکدیگر بفهمند چه کسی یک تغییر را دنبال می‌کند |
 | `oneuptime.realtime.cluster.rpc.timeout.count` | شمارنده | `1` | — | از میان آن‌ها، آن‌هایی که مهلتشان به پایان رسید |

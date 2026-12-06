@@ -316,6 +316,8 @@ describe("Admin Health: is this instance healthy, first", () => {
   test.each([
     [PageMap.HEALTH_PROBES, "Overview", "Global Probes"],
     [PageMap.HEALTH_FLEET, "Overview", "Fleet"],
+    // Your address, visitor addresses, custom domains and outbound (#12982).
+    [PageMap.HEALTH_NETWORK, "Overview", "Network & domains"],
     [PageMap.HEALTH_INSTANCE_LOGS, "Overview", "Health log"],
     [PageMap.HEALTH_LOGS, "Overview", "Diagnostic Logs"],
     [PageMap.HEALTH_MIGRATIONS, "Maintenance", "Migrations"],

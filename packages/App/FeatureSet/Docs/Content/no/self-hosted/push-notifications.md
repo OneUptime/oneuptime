@@ -242,7 +242,7 @@ At Expo godtar en push, betyr ikke at den nådde enheten: Apple eller Google kan
 - `DeviceNotRegistered`: Mobilappen er fjernet fra enheten, eller push-tokenet er ikke lenger gyldig. Se neste avsnitt.
 - `MessageRateExceeded`: Det ble sendt for mange varslinger til enheten på kort tid. Senere pusher til den sendes som vanlig.
 - `MessageTooBig`: Varslingen var større enn push-tjenester godtar. OneUptime forkorter varslinger så de passer, så dette bør ikke skje; si fra hvis det gjør det.
-- `InvalidCredentials` eller `MismatchSenderId`: Push-påloggingsdetaljene til Expo-prosjektet som sendte pushen, er ikke gyldige. Med `EXPO_ACCESS_TOKEN` sjekker du push-påloggingsdetaljene til Expo-prosjektet ditt; med standardreléet kontakter du støtten til OneUptime.
+- `InvalidCredentials` eller `MismatchSenderId`: Push-påloggingsdetaljene til Expo-prosjektet som sendte pushen, er ikke gyldige. Med `EXPO_ACCESS_TOKEN` sjekker du push-påloggingsdetaljene til Expo-prosjektet ditt; med standardreléet kontakter du støtten til OneUptime. Da feiler hver push til den typen telefon, så Admin Dashboard sier også at push feiler.
 
 Når Expo avviser en push med en gang, gir push-loggen årsaken umiddelbart. Gjennom push-reléet virker dette også: Reléet sender feilkoden fra Expo videre i stedet for å svare med en serverfeil.
 
@@ -258,7 +258,7 @@ Hvis ingenting av dette hjelper, kontakter du oss på [hello@oneuptime.com](mail
 
 ### Admin Dashboard sier at push feiler
 
-Admin Dashboard sier at push feiler når serverens egne push-varslinger har sluttet å gå ut: push-reléet, Expo Push eller Web Push avviste dem, eller kunne ikke nås. Det står siden når, og hva som ble svart. En push som én enhet avviste, for eksempel en til en app som er avinstallert, teller ikke. Så snart en push går ut igjen, står push som i orden. Send en test-push for å sjekke det.
+Admin Dashboard sier at push feiler når serverens egne push-varslinger har sluttet å gå ut: push-reléet, Expo Push eller Web Push avviste dem, eller kunne ikke nås. Det sier det også når en leveringskvittering sier at Apple eller Google avviste push-påloggingsdetaljene, selv om Expo fortsetter å godta pushene. Det står siden når, og hva som ble svart eller hva du skal gjøre. En push som én enhet avviste, for eksempel en til en app som er avinstallert, teller ikke. Så snart en push går ut igjen, står push som i orden; etter avviste påloggingsdetaljer først når en kvittering sier at en push til den typen telefon, iPhone eller Android, ble levert, omtrent 15 minutter etter at den ble sendt. Send en test-push for å sjekke det.
 
 ## Neste steg
 

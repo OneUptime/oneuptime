@@ -220,7 +220,7 @@ I **Domän** (platshållare `status.example.com`) skriver du hela adressen som f
 
 #### Behåll det kostnadsfria certifikatet, eller ladda upp ditt eget
 
-**Fler fält** är hopfällt, och dess rubrik säger vilket certifikat domänen kommer att använda: "Vi utfärdar ett gratis SSL-certifikat för den här domänen och förnyar det automatiskt." Öppna det bara för att använda ett eget certifikat: aktivera **Ladda upp anpassat certifikat** och klistra sedan in **Certifikat** och **Privat certifikatnyckel** i PEM-format. Båda är då obligatoriska. Nyckeln lagras krypterad och visas aldrig igen. Ett certifikat och en nyckel som inte hör ihop avvisas, med orsaken under fältet som är fel.
+**Fler fält** är hopfällt, och dess rubrik säger vilket certifikat domänen kommer att använda: "Vi utfärdar ett gratis SSL-certifikat för den här domänen och förnyar det automatiskt." Öppna det bara för att använda ett eget certifikat: aktivera **Ladda upp anpassat certifikat** och klistra sedan in **Certifikat** och **Privat certifikatnyckel** i PEM-format. Båda är då obligatoriska. Nyckeln lagras krypterad och visas aldrig igen. Ett certifikat och en nyckel som inte hör ihop avvisas, med orsaken under fältet som är fel. Detsamma gäller ett certifikat som har gått ut eller ännu inte är giltigt, och ett vars namn inte täcker domänen: ett wildcard-certifikat täcker namnen en nivå under sitt eget.
 
 #### Fortsätt
 
@@ -273,7 +273,9 @@ Om en beställning misslyckas säger domänens kolumn Status det, med orsaken p�
 
 Om du har laddat upp ett eget certifikat under **Fler fält** serverar OneUptime det i stället, inom 15 minuter efter att du sparade. Ladda upp dess ersättare innan det går ut, genom att redigera domänen.
 
-En egeninstallation utan en Let's Encrypt-kontonyckel, `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` i Helm-diagrammet), utfärdar inga gratis certifikat. Där är en domän i drift så snart dess CNAME-post är verifierad, och dess Status-kolumn säger det: leverera dess HTTPS via din egen proxy eller lastbalanserare, eller ladda upp ett certifikat under **Fler fält**.
+När en domän snart slutar öppnas över HTTPS av en orsak som bara ditt projekt kan åtgärda får Projektägarna ett e-postmeddelande som anger domänen, varför, datumet då den slutar fungera och dess sida **Anpassade domäner**, och projektets Inställningarnas hälsa säger det högst upp. Det gäller ett gratis certifikat som inte har kunnat förnyas på ett dygn med mindre än tre veckor kvar, en CNAME-post som inte längre pekar på OneUptime medan certifikatet fortfarande serveras, eller ett certifikat som du laddade upp som går ut inom 30 dagar, och igen inom 7. Varje sak meddelas en gång, i högst ett e-postmeddelande om dagen. En orsak på serverns sida, till exempel att port 80 är stängd för alla domäner, meddelas i stället till serverns administratörer. En självhostad server skickar inget sådant e-postmeddelande med `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false` (`letsEncrypt.customDomainCertificateEmails: false` i Helm-diagrammet).
+
+En självhostad installation utfärdar gratis certifikat när den har en Let's Encrypt-kontonyckel. Med `PROVISION_SSL=true` (`ssl.provision` i Helm-diagrammet) skapar OneUptime en och behåller den. Bakom en egen proxy gör `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` i Helm-diagrammet) samma sak: anpassade domäner måste då nå själva servern på portarna 80 och 443. `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` i Helm-diagrammet) anger i stället en egen nyckel. Utan något av detta utfärdar den inga gratis certifikat. Där är en domän i drift så snart dess CNAME-post är verifierad, och dess Status-kolumn säger det: leverera dess HTTPS via din egen proxy eller lastbalanserare, eller ladda upp ett certifikat under **Fler fält**.
 
 ### Utfärda ett certifikat på nytt
 
@@ -290,7 +292,7 @@ Samma knapp, med samma gräns på 24 timmar, finns på instrumentpanelernas anpa
 
 ### Läsa domänens kolumn Status
 
-Kolumnen **Status** säger hur långt varje domän har kommit på vägen mot HTTPS, i ett av åtta lägen. När en beställning misslyckades står orsaken på raden under.
+Kolumnen **Status** säger hur långt varje domän har kommit på vägen mot HTTPS, i ett av tio lägen. När en beställning misslyckades står orsaken på raden under.
 
 | Vad kolumnen Status säger | Vad det betyder |
 | --------------------------- | ------------- |
@@ -301,8 +303,8 @@ Kolumnen **Status** säger hur långt varje domän har kommit på vägen mot HTT
 | Certifikat utfärdat, förnyas automatiskt. | Klart. Domänen serverar sitt certifikat över HTTPS, och OneUptime förnyar det. |
 | Certifikat utfärdat, men förnyelsen misslyckades. Vi fortsätter att försöka. | Domänen serverar fortfarande ett giltigt certifikat, men dess senaste förnyelse misslyckades, av orsaken på raden under. OneUptime försöker igen i god tid innan certifikatet går ut. |
 | Använder ditt uppladdade certifikat. | Posten är verifierad, och domänen serveras med det certifikat som du laddade upp. |
-| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. The project's Setup health says so too. |
-| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
+| Det uppladdade certifikatet går snart ut. Ladda upp ett förnyat. | Certifikatet som du laddade upp går ut inom 30 dagar, på datumet på raden under. Redigera domänen och klistra in dess förnyade certifikat före dess. Projektets sida Inställningarnas hälsa säger det också. |
+| Det uppladdade certifikatet har gått ut. Ladda upp ett förnyat. | Certifikatet som du laddade upp gick ut på datumet på raden under, så webbläsare avvisar domänen. Redigera domänen och klistra in dess förnyade certifikat. |
 | Verifierad. Använder din egen proxys HTTPS. | På en egeninstallation utan Let's Encrypt-kontonyckel är posten verifierad och domänen i drift. Dess HTTPS sköter din egen proxy, om du inte laddar upp ett certifikat. |
 
 :::details En domän blir kvar på "Väntar på DNS" långt efter att jag lade till posten
@@ -310,7 +312,7 @@ Kolumnen **Status** säger hur långt varje domän har kommit på vägen mot HTT
 :::
 
 :::details Kolumnen Status säger att den inte kunde utfärda ett gratis certifikat
-Leta efter en CAA-post på din domän som utesluter `letsencrypt.org`, och kontrollera på en egenhostad installation att din server svarar på port 80. Åtgärda orsaken och klicka sedan på **Kontrollera nu** i **DNS-inställning** för att beställa på nytt.
+Status-kolumnen anger Let's Encrypts egen orsak och vad du kan göra åt den: ofta en CAA-post på din domän som utesluter `letsencrypt.org`, eller, på en egenhostad installation, en server som inte svarar på port 80. Åtgärda orsaken och klicka sedan på **Kontrollera nu** i **DNS-inställning** för att beställa på nytt.
 :::
 
 ### Vem som kan kontrollera och utfärda på nytt

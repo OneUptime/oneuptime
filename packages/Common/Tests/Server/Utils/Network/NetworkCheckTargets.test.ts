@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import type { Mock } from "jest-mock";
 import NetworkCheckTargets, {
+  EXPO_PUSH_API_URL,
   LETS_ENCRYPT_ACME_URL,
   NetworkCheckSettings,
 } from "../../../../Server/Utils/Network/NetworkCheckTargets";
+import { PushNotificationRelayUrl } from "../../../../Server/EnvironmentConfig";
+import { INSTANCE_CHECK_IN_URL } from "../../../../Server/Utils/InstanceCheckIn";
+import UserPushService from "../../../../Server/Services/UserPushService";
+import UserPush from "../../../../Models/DatabaseModels/UserPush";
 import ServerChannelSetup from "../../../../Server/Utils/ServerSending/ServerChannelSetup";
 import AcmeCertificateService from "../../../../Server/Services/AcmeCertificateService";
 import GlobalConfigService from "../../../../Server/Services/GlobalConfigService";
@@ -33,8 +38,9 @@ import { CallAndSmsProvider } from "../../../../Types/CallAndSMS/CallAndSmsProvi
  * nothing wrong, so each host comes from a setting: the mail server or
  * provider email is sent through, Twilio or the gateway SMS and calls go
  * through, the chat apps, Let's Encrypt while certificates are ordered,
- * the update check unless it is off, the server's LLM providers and the
- * license server.
+ * the update check unless it is off, the server's LLM providers, the
+ * license server, the daily check-in unless it is off, and Expo or the push
+ * relay while a phone is registered for pushes (#12982).
  */
 
 const NOTHING_SET_UP: NetworkCheckSettings = {
@@ -128,6 +134,20 @@ describe("only what is set up is checked", () => {
     expect(new URL(LETS_ENCRYPT_ACME_URL).hostname).toBe(
       "acme-v02.api.letsencrypt.org",
     );
+  });
+
+  test("the daily check-in with oneuptime.com, and where pushes to the mobile app go (#12982)", () => {
+    expect(
+      hostsOf({
+        checkInUrl: INSTANCE_CHECK_IN_URL,
+        pushUrl: PushNotificationRelayUrl,
+      }),
+    ).toEqual(["check-in oneuptime.com:443", "push oneuptime.com:443"]);
+    expect(hostsOf({ pushUrl: EXPO_PUSH_API_URL })).toEqual([
+      "push exp.host:443",
+    ]);
+    // Turned off, or no phone registered: neither is asked about.
+    expect(hostsOf({ checkInUrl: null, pushUrl: null })).toEqual([]);
   });
 
   test("an LLM provider's host is checked once, however many use it", () => {
@@ -288,6 +308,9 @@ describe("the settings, read", () => {
     jest
       .spyOn(LlmProviderService, "findBy")
       .mockImplementation(findLlms as never);
+    jest
+      .spyOn(UserPushService, "findOneBy")
+      .mockResolvedValue(null as unknown as UserPush);
 
     const settings: NetworkCheckSettings = await NetworkCheckTargets.read();
 
@@ -307,6 +330,10 @@ describe("the settings, read", () => {
         "https://api.github.com/repos/OneUptime/oneuptime/releases/latest",
       llmBaseUrls: ["https://api.openai.com/v1", "http://ollama:11434"],
       licenseServerUrl: null,
+      // The check-in is on unless DISABLE_INSTANCE_CHECK_IN turns it off.
+      checkInUrl: INSTANCE_CHECK_IN_URL,
+      // No phone registered for pushes.
+      pushUrl: null,
     });
   });
 
@@ -323,6 +350,9 @@ describe("the settings, read", () => {
       .spyOn(AcmeCertificateService, "findOneBy")
       .mockResolvedValue(new AcmeCertificate());
     jest.spyOn(LlmProviderService, "findBy").mockResolvedValue([]);
+    jest
+      .spyOn(UserPushService, "findOneBy")
+      .mockResolvedValue(null as unknown as UserPush);
 
     const settings: NetworkCheckSettings = await NetworkCheckTargets.read();
 
@@ -332,5 +362,38 @@ describe("the settings, read", () => {
     expect(settings.ordersCertificates).toBe(true);
     // Email is set up: the settings it is sent with.
     expect(settings.email).not.toBeNull();
+  });
+
+  test("a phone or tablet registered for pushes: they go through the push relay without EXPO_ACCESS_TOKEN; devices that cannot be read ask nothing", async () => {
+    jest
+      .spyOn(GlobalConfigService, "findOneById")
+      .mockResolvedValue(new GlobalConfig());
+    jest
+      .spyOn(AcmeCertificateService, "findOneBy")
+      .mockResolvedValue(null as unknown as AcmeCertificate);
+    jest.spyOn(LlmProviderService, "findBy").mockResolvedValue([]);
+
+    const findDevice: Mock<() => Promise<UserPush | null>> = jest.fn(
+      async (): Promise<UserPush | null> => {
+        return new UserPush();
+      },
+    );
+    jest
+      .spyOn(UserPushService, "findOneBy")
+      .mockImplementation(findDevice as never);
+
+    expect((await NetworkCheckTargets.read()).pushUrl).toBe(
+      PushNotificationRelayUrl,
+    );
+    // Phones and tablets that still receive pushes, never a browser.
+    expect(findDevice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: expect.objectContaining({ isVerified: true }),
+      }),
+    );
+
+    findDevice.mockRejectedValue(new Error("relation does not exist"));
+
+    expect((await NetworkCheckTargets.read()).pushUrl).toBeNull();
   });
 });

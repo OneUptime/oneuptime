@@ -6,7 +6,9 @@ import {
   NextFunction,
 } from "../../../Server/Utils/Express";
 import Response from "../../../Server/Utils/Response";
+import { LARGE_REQUEST_BODY_BYTES } from "../../../Server/Utils/RequestBodyLimit";
 import BadDataException from "../../../Types/Exception/BadDataException";
+import PayloadTooLargeException from "../../../Types/Exception/PayloadTooLargeException";
 import { JSONObject } from "../../../Types/JSON";
 import { mockRouter } from "./Helpers";
 import {
@@ -18,6 +20,7 @@ import {
   jest,
 } from "@jest/globals";
 import type { Mock } from "jest-mock";
+import { EventEmitter } from "events";
 
 // Avoid the unrelated PasswordHash TS5.9 Buffer/BinaryLike compile failure.
 jest.mock("../../../Server/Utils/PasswordHash", () => {
@@ -57,6 +60,65 @@ jest.mock("../../../Server/Utils/Response", () => {
  */
 
 const READINESS_ROUTE: string = "/status-page/custom-domain-readiness/:proof";
+
+/*
+ * POST to the same address: the address check's bodies (#12976), 5 MB then
+ * 50 MB through the proxy in front, counted and dropped, so a 413 is the
+ * proxy's. Only with a proof made minutes ago, checked before a byte of
+ * the body is read.
+ */
+async function send(data: {
+  proof: string;
+  chunks: Array<Buffer>;
+}): Promise<Answer & { paused: boolean }> {
+  const sendJson: Mock = Response.sendJsonObjectResponse as unknown as Mock;
+  const sendError: Mock = Response.sendErrorResponse as unknown as Mock;
+  const jsonBefore: number = sendJson.mock.calls.length;
+  const errorsBefore: number = sendError.mock.calls.length;
+  const body: EventEmitter & {
+    params: Record<string, string>;
+    headers: Record<string, string>;
+    paused: boolean;
+    pause: () => void;
+  } = Object.assign(new EventEmitter(), {
+    params: { proof: data.proof },
+    headers: { host: "oneuptime.example.com" },
+    paused: false,
+    pause: (): void => {
+      body.paused = true;
+    },
+  });
+
+  // After the route listens, as a request's body comes.
+  setTimeout(() => {
+    for (const chunk of data.chunks) {
+      body.emit("data", chunk);
+    }
+
+    body.emit("end");
+  }, 0);
+
+  await mockRouter.match("post", READINESS_ROUTE).handlerFunction(
+    body as unknown as ExpressRequest,
+    {
+      send: jest.fn(),
+      setHeader: jest.fn(),
+      status: jest.fn().mockReturnThis(),
+      headersSent: false,
+    } as unknown as ExpressResponse,
+    jest.fn() as unknown as NextFunction,
+  );
+
+  const sent: Array<unknown> | undefined = sendJson.mock.calls[jsonBefore];
+  const refused: Array<unknown> | undefined =
+    sendError.mock.calls[errorsBefore];
+
+  return {
+    sent: sent ? (sent[2] as JSONObject) : undefined,
+    refused: refused ? refused[2] : undefined,
+    paused: body.paused,
+  };
+}
 
 interface Answer {
   sent: JSONObject | undefined;
@@ -124,7 +186,13 @@ describe("the custom domain readiness route", () => {
     expect(answer.refused).toBeUndefined();
     expect(answer.sent).toEqual({
       proof: proof,
-      request: { host: "oneuptime.example.com", isHttps: true },
+      request: {
+        host: "oneuptime.example.com",
+        isHttps: true,
+        forwardedFor: 0,
+        proxyHeaders: [],
+        via: null,
+      },
     });
     expect(Response.setNoCacheHeaders).toHaveBeenCalled();
   });
@@ -141,7 +209,13 @@ describe("the custom domain readiness route", () => {
 
     expect(answer.sent).toEqual({
       proof: proof,
-      request: { host: "127.0.0.1", isHttps: false },
+      request: {
+        host: "127.0.0.1",
+        isHttps: false,
+        forwardedFor: 0,
+        proxyHeaders: ["x-forwarded-host"],
+        via: null,
+      },
     });
   });
 
@@ -162,4 +236,60 @@ describe("the custom domain readiness route", () => {
       expect(answer.refused).toEqual(new BadDataException("Invalid proof."));
     },
   );
+
+  it("counts a body sent with a proof made minutes ago, and keeps none of it", async () => {
+    const proof: string = CustomDomainServerReadiness.createProof();
+    const answer: Answer & { paused: boolean } = await send({
+      proof: proof,
+      chunks: [Buffer.alloc(64 * 1024), Buffer.alloc(1000)],
+    });
+
+    expect(answer.refused).toBeUndefined();
+    expect(answer.sent).toEqual({ proof: proof, received: 64 * 1024 + 1000 });
+    expect(Response.setNoCacheHeaders).toHaveBeenCalled();
+    expect(mockRouter.match("post", READINESS_ROUTE).middlewares).toEqual([]);
+  });
+
+  it.each([
+    [
+      "a forged proof",
+      (): string => {
+        return `${"a".repeat(32)}.${"b".repeat(64)}`;
+      },
+    ],
+    [
+      "a proof made an hour ago",
+      (): string => {
+        return CustomDomainServerReadiness.createProof(
+          new Date(Date.now() - 60 * 60 * 1000),
+        );
+      },
+    ],
+  ])(
+    "refuses a body sent with %s, unread",
+    async (_label: string, proofOf: () => string) => {
+      const answer: Answer & { paused: boolean } = await send({
+        proof: proofOf(),
+        chunks: [Buffer.alloc(1000)],
+      });
+
+      expect(answer.sent).toBeUndefined();
+      expect(answer.refused).toEqual(new BadDataException("Invalid proof."));
+      expect(answer.paused).toBe(true);
+    },
+  );
+
+  it("refuses a body past the 50 MB OneUptime takes in one request", async () => {
+    const answer: Answer & { paused: boolean } = await send({
+      proof: CustomDomainServerReadiness.createProof(),
+      chunks: [Buffer.alloc(LARGE_REQUEST_BODY_BYTES), Buffer.alloc(1)],
+    });
+
+    expect(answer.sent).toBeUndefined();
+    expect(answer.refused).toEqual(
+      new PayloadTooLargeException(
+        "What was sent is larger than the 50 MB OneUptime takes in one request.",
+      ),
+    );
+  });
 });

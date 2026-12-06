@@ -22,8 +22,13 @@
       "const": 1
     },
     "tool": {
-      "description": "The doctor that ran: npm run doctor on Docker Compose, HelmChart/Public/diagnose.sh on Kubernetes, or the doctor service of compose.quickstart.yml.",
-      "enum": ["npm-run-doctor", "diagnose-sh", "quickstart-doctor"]
+      "description": "The doctor that ran: npm run doctor on Docker Compose (and oneuptime doctor --compose, which runs it), HelmChart/Public/diagnose.sh on Kubernetes, the doctor service of compose.quickstart.yml, or the CLI's oneuptime doctor --kubernetes.",
+      "enum": [
+        "npm-run-doctor",
+        "diagnose-sh",
+        "quickstart-doctor",
+        "oneuptime-doctor"
+      ]
     },
     "version": {
       "description": "The OneUptime version the server says it runs; null when it did not say.",

@@ -563,6 +563,7 @@ De sider, folk har åbne, følger de poster, de viser, gennem liveopdateringer.
 | `oneuptime.realtime.rooms.active` | Måler | `1` | — | Typer af poster, de følger nu |
 | `oneuptime.realtime.pending_events` | Måler | `1` | — | Ændringer, der venter nu på at blive sendt |
 | `oneuptime.realtime.join.count` | Tæller | `1` | `oneuptime.realtime.outcome` | Anmodninger om at følge poster, efter udfald |
+| `oneuptime.realtime.connection.count` | Counter | `1` | `oneuptime.realtime.transport` | Live updates connections, by the transport they opened on (`websocket`, `polling`), and long-polling ones that moved to WebSocket (`upgraded`) |
 | `oneuptime.realtime.event.count` | Tæller | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | Ændringer, der blev sat i kø, sendt eller droppet, efter tabel, type ændring og udfald |
 | `oneuptime.realtime.cluster.rpc.duration` | Histogram | `ms` | `oneuptime.realtime.outcome` | Hvor lang tid serverne tog om at få at vide fra hinanden, hvem der følger en ændring |
 | `oneuptime.realtime.cluster.rpc.timeout.count` | Tæller | `1` | — | Af dem, dem der fik timeout |

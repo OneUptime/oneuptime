@@ -563,6 +563,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 | `oneuptime.realtime.rooms.active` | Gauge | `1` | — | Виды записей, за которыми они сейчас следят |
 | `oneuptime.realtime.pending_events` | Gauge | `1` | — | Изменения, которые сейчас ждут отправки |
 | `oneuptime.realtime.join.count` | Счётчик | `1` | `oneuptime.realtime.outcome` | Запросы на отслеживание записей по результату |
+| `oneuptime.realtime.connection.count` | Counter | `1` | `oneuptime.realtime.transport` | Live updates connections, by the transport they opened on (`websocket`, `polling`), and long-polling ones that moved to WebSocket (`upgraded`) |
 | `oneuptime.realtime.event.count` | Счётчик | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | Изменения, поставленные в очередь, отправленные или отброшенные, по таблице, виду изменения и результату |
 | `oneuptime.realtime.cluster.rpc.duration` | Гистограмма | `ms` | `oneuptime.realtime.outcome` | Сколько времени серверам понадобилось, чтобы узнать друг у друга, кто следит за изменением |
 | `oneuptime.realtime.cluster.rpc.timeout.count` | Счётчик | `1` | — | Из них — завершившиеся по тайм-ауту |

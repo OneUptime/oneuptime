@@ -35,8 +35,9 @@ const UNCHECKED_FINDING_PREFIX = "unchecked-";
  * finding of their own, one note for each reason - "ClickHouse disk,
  * ClickHouse health: Could not be checked, as ClickHouse does not answer."
  * - each with how many checks it names (`count`), and how many of the
- * server's checks ran (`checkedCount`). Empty when every check ran, and
- * from a server older than the list.
+ * server's checks ran (`checkedCount`); its checks' titles (`title`) and
+ * its reason (`sentence`) apart too, as diagnose.sh lists them (#12819).
+ * Empty when every check ran, and from a server older than the list.
  */
 const uncheckedNotesOf = (answer) => {
   if (!answer || !Array.isArray(answer.unchecked)) {
@@ -85,6 +86,8 @@ const uncheckedNotesOf = (answer) => {
       message: `${group.titles.join(", ")}: ${group.sentence}`,
       count: group.titles.length,
       checkedCount: checkedCount,
+      title: group.titles.join(", "),
+      sentence: group.sentence,
     };
   });
 };

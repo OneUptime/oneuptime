@@ -119,7 +119,7 @@ export const QUEUE_FAILED_JOBS_AUDIT_WORDS: Readonly<{
 }> = {
   retried: {
     one: translationKey(
-      "{{who}} retried {{count}} failed job of the {{queue}} queue: each runs once more.",
+      "{{who}} retried {{count}} failed job of the {{queue}} queue: it runs once more.",
     ),
     other: translationKey(
       "{{who}} retried {{count}} failed jobs of the {{queue}} queue: each runs once more.",
@@ -127,7 +127,7 @@ export const QUEUE_FAILED_JOBS_AUDIT_WORDS: Readonly<{
   },
   retriedOfJob: {
     one: translationKey(
-      "{{who}} retried {{count}} failed {{job}} job of the {{queue}} queue: each runs once more.",
+      "{{who}} retried {{count}} failed {{job}} job of the {{queue}} queue: it runs once more.",
     ),
     other: translationKey(
       "{{who}} retried {{count}} failed {{job}} jobs of the {{queue}} queue: each runs once more.",
@@ -135,7 +135,7 @@ export const QUEUE_FAILED_JOBS_AUDIT_WORDS: Readonly<{
   },
   discarded: {
     one: translationKey(
-      "{{who}} discarded {{count}} failed job of the {{queue}} queue: each was removed with its data.",
+      "{{who}} discarded {{count}} failed job of the {{queue}} queue: it was removed with its data.",
     ),
     other: translationKey(
       "{{who}} discarded {{count}} failed jobs of the {{queue}} queue: each was removed with its data.",
@@ -143,7 +143,7 @@ export const QUEUE_FAILED_JOBS_AUDIT_WORDS: Readonly<{
   },
   discardedOfJob: {
     one: translationKey(
-      "{{who}} discarded {{count}} failed {{job}} job of the {{queue}} queue: each was removed with its data.",
+      "{{who}} discarded {{count}} failed {{job}} job of the {{queue}} queue: it was removed with its data.",
     ),
     other: translationKey(
       "{{who}} discarded {{count}} failed {{job}} jobs of the {{queue}} queue: each was removed with its data.",

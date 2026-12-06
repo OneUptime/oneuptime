@@ -18,6 +18,8 @@ import {
   createJsonOption,
   createOutputOption,
   formatOutput,
+  isJsonOutputRequested,
+  isQuietRequested,
   isStructuredOutputRequested,
   printInfo,
   resolveOutputFormat,
@@ -39,6 +41,10 @@ import {
   serverHealthLinesOf,
   serverHealthVerdictOf,
 } from "../Utils/ServerHealth";
+import {
+  InstallationTarget,
+  runInstallationDoctor,
+} from "../Utils/InstallationDoctor";
 import {
   FOLLOW_MAX_IDLE_INTERVAL_SECONDS,
   nextFollowCursor,
@@ -97,6 +103,81 @@ export interface DoctorCheck {
   // server-health's: what the server's own checks found, and which could not run (#12810).
   findings?: Array<ServerHealthFinding> | undefined;
   unchecked?: Array<ServerHealthUnchecked> | undefined;
+}
+
+/*
+ * `oneuptime doctor`'s options that check an installation itself, on
+ * Docker Compose or on Kubernetes, rather than the server an API key
+ * reaches (#12819, Utils/InstallationDoctor).
+ */
+export interface DoctorCommandOptions {
+  compose?: string | boolean | undefined;
+  kubernetes?: boolean | undefined;
+  namespace?: string | undefined;
+  release?: string | undefined;
+  kubeContext?: string | undefined;
+  component?: string | undefined;
+  all?: boolean | undefined;
+  logs?: boolean | undefined;
+  since?: string | undefined;
+  reference?: string | undefined;
+  fix?: boolean | undefined;
+  yes?: boolean | undefined;
+  bundle?: boolean | undefined;
+}
+
+// Each of them that only --compose or --kubernetes reads, with its flag.
+const INSTALLATION_DOCTOR_FLAGS: ReadonlyArray<
+  [keyof DoctorCommandOptions, string]
+> = [
+  ["namespace", "--namespace"],
+  ["release", "--release"],
+  ["kubeContext", "--kube-context"],
+  ["component", "--component"],
+  ["all", "--all"],
+  ["logs", "--logs"],
+  ["since", "--since"],
+  ["reference", "--reference"],
+  ["fix", "--fix"],
+  ["yes", "--yes"],
+  ["bundle", "--bundle"],
+];
+
+/*
+ * The installation `oneuptime doctor` checks: Docker Compose's, the Helm
+ * release's, or null for the server the API key reaches. A sentence for a
+ * command line that names both, or an installation's option without one.
+ */
+export function doctorTargetOf(
+  options: DoctorCommandOptions,
+): { target: InstallationTarget | null } | { problem: string } {
+  const isCompose: boolean = options.compose !== undefined;
+  const isKubernetes: boolean = Boolean(options.kubernetes);
+
+  if (isCompose && isKubernetes) {
+    return {
+      problem:
+        "--compose and --kubernetes check different installations: give one of them.",
+    };
+  }
+
+  if (isCompose) {
+    return { target: "compose" };
+  }
+
+  if (isKubernetes) {
+    return { target: "kubernetes" };
+  }
+
+  for (const [key, flag] of INSTALLATION_DOCTOR_FLAGS) {
+    if (options[key] !== undefined && options[key] !== false) {
+      return {
+        problem: `${flag} is for checking an installation: give --compose (Docker Compose) or --kubernetes with it.`,
+      };
+    }
+  }
+
+  return { target: null };
 }
 
 export function parseSinceDuration(
@@ -990,11 +1071,104 @@ export function registerOperatorCommands(program: Command): void {
   program
     .command("doctor")
     .description(
-      "Diagnose CLI configuration, server reachability, authentication, and installation health",
+      "Diagnose CLI configuration, server reachability, authentication, and installation health; with --compose or --kubernetes, check an installation itself",
     )
     .addOption(createOutputOption())
     .addOption(createJsonOption())
-    .action(async (_options: unknown, cmd: Command) => {
+    .option(
+      "--compose [folder]",
+      "Check the OneUptime installed with Docker Compose in this folder (the current one when not given), with npm run doctor's checks",
+    )
+    .option(
+      "--kubernetes",
+      "Check the OneUptime Helm release kubectl reaches, with kubectl alone: no bash, jq or curl, on any OS",
+    )
+    .option(
+      "-n, --namespace <namespace>",
+      "With --kubernetes: the namespace OneUptime runs in (found when not given)",
+    )
+    .option(
+      "-r, --release <release>",
+      "With --kubernetes: the Helm release (found when not given)",
+    )
+    .option(
+      "--kube-context <context>",
+      "With --kubernetes: the kubectl context to use instead of the current one (--context names it too)",
+    )
+    .option(
+      "--component <component>",
+      "With --kubernetes: read the logs of this component only, such as app or nginx",
+    )
+    .option(
+      "--all",
+      "With --compose or --kubernetes: list the checks that passed too",
+    )
+    .option(
+      "--logs",
+      "With --compose or --kubernetes: show the errors each component logged in the last hour",
+    )
+    .option(
+      "--since <duration>",
+      "With --logs: how far back to read the logs, such as 30m, 6h or 2d",
+    )
+    .option(
+      "--reference <reference>",
+      "With --compose: show the log lines that name the reference an error message gave",
+    )
+    .option(
+      "--fix",
+      "With --compose: offer each fix it can make, and make it when you answer yes",
+    )
+    .option("--yes", "With --fix: make every fix it offers without asking")
+    .option(
+      "--bundle",
+      "With --compose: also write one archive of the report, logs and versions to attach to a support request",
+    )
+    .action(async (options: DoctorCommandOptions, cmd: Command) => {
+      const chosen:
+        | { target: InstallationTarget | null }
+        | { problem: string } = doctorTargetOf(options);
+
+      if ("problem" in chosen) {
+        return handleError(new Error(chosen.problem));
+      }
+
+      // An installation itself, as npm run doctor and diagnose.sh check it (#12819).
+      if (chosen.target) {
+        const code: number = await runInstallationDoctor(
+          chosen.target,
+          {
+            json: isJsonOutputRequested(cmd),
+            quiet: isQuietRequested(cmd),
+            all: options.all,
+            logs: options.logs,
+            since: options.since,
+            reference: options.reference,
+            fix: options.fix,
+            yes: options.yes,
+            bundle: options.bundle,
+            namespace: options.namespace,
+            release: options.release,
+            /*
+             * The global --context names a CLI context, which checking a
+             * cluster has no use for: there it names the kubectl context,
+             * as it does for kubectl and diagnose.sh.
+             */
+            kubeContext:
+              options.kubeContext ||
+              (chosen.target === "kubernetes"
+                ? getProgramOptions(program).context
+                : undefined),
+            component: options.component,
+          },
+          typeof options.compose === "string" ? options.compose : undefined,
+        );
+
+        // Set, not exited with: what it printed reaches a pipe whole.
+        process.exitCode = code;
+        return;
+      }
+
       const asStructured: boolean = isStructuredOutputRequested(cmd);
       const cliOpts: CLIOptions = getProgramOptions(program);
       const cliVersion: string = readCliVersion();

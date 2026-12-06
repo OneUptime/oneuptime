@@ -170,6 +170,8 @@ outboundProxy:
 
 Чтобы увидеть, что использует сервер, откройте пакет поддержки в Admin Dashboard. Его `outboundProxy` называет прокси по хосту и порту, но никогда не называет имя пользователя или пароль, и перечисляет хосты, к которым обращаются напрямую, что бы ни было указано в `NO_PROXY`.
 
+To see what gets through, open **Network & domains** under **Состояние OneUptime** in the Admin Dashboard and choose **Run again**. Its **Outbound** card connects to each service your settings use, the way OneUptime's own requests do, and says for each whether it went directly or through the proxy, and what stopped it: a name that does not resolve, a firewall that refuses or drops the connection, the proxy refusing the tunnel (`407` when it did not take the user name and password), or a certificate signed by an authority the server does not trust.
+
 ## Доверие собственному центру сертификации
 
 OneUptime отклоняет сервер, сертификат которого подписал ваш собственный центр сертификации, пока не начнёт доверять этому центру: внутренний вебхук, SMTP-ретранслятор, поставщика SSO, сайт, который отслеживает зонд, или прокси, который инспектирует TLS. Передайте OneUptime сертификат центра в формате PEM одной настройкой:

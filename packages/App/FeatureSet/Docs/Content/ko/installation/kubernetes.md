@@ -68,6 +68,16 @@ bash diagnose.sh
 
 릴리스와 네임스페이스는 스크립트가 스스로 찾으며, 찾지 못하면 `--namespace`와 `--release`로 지정하세요. OneUptime이 응답하지 않는 동안에는 이전 릴리스도 확인하는 최신 릴리스의 스크립트를 `https://oneuptime.com/install/diagnose`에서 내려받으세요. 고칠 것이 있으면 `1`로, 확인을 실행하지 못하면 `2`로 종료합니다.
 
+### Check it without bash
+
+On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+
+```bash
+oneuptime doctor --kubernetes
+```
+
+It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+
 ## 데이터 백업하기
 
 OneUptime은 클러스터의 영구 볼륨에 데이터를 보관합니다. PostgreSQL에는 프로젝트, 모니터, 인시던트, 상태 페이지, 사용자가, ClickHouse에는 로그, 트레이스, 메트릭이 들어 있습니다. 다음 방법 중 하나로 두 가지 모두를 클러스터 밖의 스토리지에 백업하세요:

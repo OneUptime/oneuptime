@@ -563,6 +563,7 @@ Les pages que les gens ont ouvertes suivent les enregistrements qu'elles affiche
 | `oneuptime.realtime.rooms.active` | Jauge | `1` | — | Types d'enregistrements qu'ils suivent en ce moment |
 | `oneuptime.realtime.pending_events` | Jauge | `1` | — | Modifications en attente d'envoi |
 | `oneuptime.realtime.join.count` | Compteur | `1` | `oneuptime.realtime.outcome` | Demandes de suivi d'enregistrements, par résultat |
+| `oneuptime.realtime.connection.count` | Counter | `1` | `oneuptime.realtime.transport` | Live updates connections, by the transport they opened on (`websocket`, `polling`), and long-polling ones that moved to WebSocket (`upgraded`) |
 | `oneuptime.realtime.event.count` | Compteur | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | Modifications mises en file, envoyées ou abandonnées, par table, type de modification et résultat |
 | `oneuptime.realtime.cluster.rpc.duration` | Histogramme | `ms` | `oneuptime.realtime.outcome` | Le temps que les serveurs ont mis à apprendre les uns des autres qui suit une modification |
 | `oneuptime.realtime.cluster.rpc.timeout.count` | Compteur | `1` | — | Parmi ces échanges, ceux qui ont expiré |

@@ -84,7 +84,7 @@ describe("a health-log row's words", () => {
         },
       }),
     ).toBe(
-      "A master admin discarded 1 failed Workflow:1 job of the Workflow queue: each was removed with its data.",
+      "A master admin discarded 1 failed Workflow:1 job of the Workflow queue: it was removed with its data.",
     );
   });
 

@@ -204,6 +204,13 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       announcementApiPath: PUBLIC_PAGE,
       episodesListApiPath: PUBLIC_PAGE,
       episodeApiPath: PUBLIC_PAGE,
+      /*
+       * #12976: the address check's bodies, sent to HOST through the proxy
+       * in front of OneUptime and counted, never kept: what it reads is how
+       * a request arrives, which is not a product's.
+       */
+      "`${new this.entityType() .getCrudApiPath() ?.toString()}/custom-domain-readiness/:proof`":
+        OUTSIDE,
     },
   },
   /*
@@ -1493,9 +1500,10 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * process). #12820: what the scheduled doctor saw on the server or
          * in the cluster, posted with the cluster key alone by npm run
          * doctor -- --report and the chart's doctor CronJob - the server's
-         * own health, of no one product.
+         * own health, of no one product. #12976: `npm run doctor` and
+         * diagnose.sh running the address check, with the cluster key.
          */
-        "packages/App/API/AdminHealth.ts": 9,
+        "packages/App/API/AdminHealth.ts": 10,
         /*
          * #12835: a master admin raising one kind of service's log level
          * for a while, and ending the raise early (OneUptime Health >

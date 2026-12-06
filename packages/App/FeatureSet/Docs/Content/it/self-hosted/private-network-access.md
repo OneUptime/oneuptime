@@ -170,6 +170,8 @@ I servizi di OneUptime stesso vengono sempre raggiunti direttamente, qualunque c
 
 Per vedere cosa usa il server, apri il Pacchetto di supporto nell'Admin Dashboard. Il suo `outboundProxy` indica il proxy per host e porta, mai il suo nome utente o la sua password, ed elenca gli host raggiunti direttamente qualunque cosa dica `NO_PROXY`.
 
+To see what gets through, open **Network & domains** under **Integrità di OneUptime** in the Admin Dashboard and choose **Run again**. Its **Outbound** card connects to each service your settings use, the way OneUptime's own requests do, and says for each whether it went directly or through the proxy, and what stopped it: a name that does not resolve, a firewall that refuses or drops the connection, the proxy refusing the tunnel (`407` when it did not take the user name and password), or a certificate signed by an authority the server does not trust.
+
 ## Fidarsi della tua autorità di certificazione
 
 OneUptime rifiuta un server il cui certificato è firmato dalla tua autorità di certificazione finché non si fida di quell'autorità: un webhook interno, un relay SMTP, un provider SSO, un sito monitorato da una sonda, o un proxy che ispeziona il TLS. Dagli il certificato dell'autorità, in formato PEM, con una sola impostazione:

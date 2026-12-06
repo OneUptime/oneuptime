@@ -54,6 +54,8 @@ env:
 
 OneUptime begynner å føre denne registreringen når du oppgraderer til en versjon som har den; tid før det vurderes som alltid. Så lenge ingen prosess registrerer at den mottar, behandles tiden siden den siste registreringen som et hull i høyst én time; deretter teller stillhet igjen, slik at en registrering som ikke lenger skrives, ikke lenge kan skjule et brudd hos ressursene dine. Registreringer lagres i 400 dager, og når OneUptime ikke kan lese dem, vurderer den stillhet som om den hadde mottatt hele tiden.
 
+OneUptime also records telemetry it accepted and then lost, and why: ClickHouse refused it until OneUptime gave up, it waited in the queue longer than OneUptime keeps it, the queue's Valkey lost what it held, or its project's scrub rules could not be read. That time is left out like the rest. When the queue's Valkey lost what it held, the record also names the queues that held jobs then, with how many, such as the notifications not yet sent and the workflow runs. OneUptime Health in the Admin Dashboard shows both records for the last week, each time with when it started and ended, how long it lasted and why. Its list of what needs attention, `npm run doctor` and `diagnose.sh` name each one for a day after it, and the support bundle holds the last month of both.
+
 ## Neste trinn
 
 :::cards

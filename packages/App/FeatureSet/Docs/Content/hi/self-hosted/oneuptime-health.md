@@ -10,7 +10,7 @@ OneUptime हर 5 मिनट में ख़ुद की जाँच क�
 - [ClickHouse स्वास्थ्य](#clickhouse-स्वास्थ्य): अस्वीकार किए गए इंसर्ट, म्यूटेशन, पार्ट्स, इसकी डिस्क और इसका स्कीमा।
 - [टेलीमेट्री और घड़ियाँ](#टेलीमेट्री-और-घड़ियाँ): अस्वीकार की गई टेलीमेट्री, और घड़ियाँ जो मेल नहीं खातीं।
 - [प्रोब](#प्रोब): बैचिंग, पिंग, सिंथेटिक ब्राउज़र और रेप्लिका।
-- [Address and certificates](#पता-और-प्रमाणपत्र): Visitor addresses, live updates, TLS, your own certificate authority and custom domains' certificates.
+- [Address and certificates](#पता-और-प्रमाणपत्र): Visitor addresses, live updates, the proxy in front of OneUptime, TLS, your own certificate authority and custom domains' certificates.
 - [सेटिंग्स, लाइसेंस और संदेश](#सेटिंग्स-लाइसेंस-और-संदेश): एनवायरनमेंट वेरिएबल, स्टार्टअप माइग्रेशन, मास्टर एडमिन का दो-कारक प्रमाणीकरण, Enterprise लाइसेंस, संदेश और कस्टम चैनल, और Slack और Microsoft Teams।
 - [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
 - [जो जाँचें नहीं चल सकीं](#जो-जाँचें-नहीं-चल-सकीं): जब OneUptime वह नहीं पढ़ सका जिसकी वह जाँच करता है।
@@ -128,7 +128,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 
 PostgreSQL `max_connections` के करीब है। हर कनेक्शन लिए जाने के बाद यह नए कनेक्शन अस्वीकार करता है, और अनुरोध और बैकग्राउंड जॉब विफल होते हैं।
 
-OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the Master Admin Alerts. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and a Master Admin Alert goes out. The alert says it is over once the count is back under 80%.
+OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once the count is back under 80%.
 
 :::tabs
 @tab Docker Compose
@@ -472,7 +472,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli CONFIG GET maxmemory-
 
 Valkey is close to its `maxmemory`, or has none. Once full it refuses writes: background jobs cannot be queued, and telemetry is refused.
 
-OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the Master Admin Alerts. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and a Master Admin Alert goes out. The alert says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
+OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
 
 :::tabs
 @tab Docker Compose
@@ -493,7 +493,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 
 Valkey ने जगह बनाने के लिए कुंजियाँ हटा दी हैं, और उनके साथ बैकग्राउंड जॉब, रेट लिमिट काउंटर या लॉक भी। ऐसा तब होता है जब निष्कासन नीति `noeviction` नहीं होती और मेमोरी भरी होती है। दोनों ठीक करें, जैसा [Valkey निष्कासन नीति](#valkey-निष्कासन-नीति) और [Valkey मेमोरी](#valkey-मेमोरी) में है।
 
-Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the Master Admin Alert, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
+Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the outage notification, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
 
 :::tabs
 @tab Docker Compose
@@ -941,6 +941,8 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ## पता और प्रमाणपत्र
 
+**Network & domains**, under **OneUptime Health** in the Admin Dashboard, shows on one page what this section checks, with the fix of each thing that fails: your address opened the way visitors open it (its name, the host name and HTTPS it reaches OneUptime with, WebSockets, requests of 50 MB, OTLP over gRPC, HSTS and the certificate people get), how OneUptime tells visitors' addresses apart, every project's custom domains and why their certificates fail to renew, and each service outside the server that its settings use, reached directly or through your outbound proxy. It asks only the hosts your settings name. Opening the page shows what the checks last found, and runs them when none ran in the last day; **Run again** runs them now. **Copy for support** copies all of it, and the Support Bundle carries the same in `networkAndDomains`.
+
 ### साझा आगंतुक पता
 
 कई लोगों ने एक ही निजी नेटवर्क पते से साइन इन किया। OneUptime किसी आगंतुक को उसके पते से गिनता है, इसलिए वह उन्हें एक ही गिनता है: एक व्यक्ति के विफल साइन-इन बाकी लोगों को लॉक आउट कर सकते हैं। आमतौर पर OneUptime के सामने की कोई चीज़ हर आगंतुक को अपने ही एक पते से उस तक पहुँचाती है। अगर ये लोग एक ही कंप्यूटर या एक ही VPN साझा करते हैं, तो कुछ बदलने की ज़रूरत नहीं है।
@@ -976,13 +978,40 @@ A load balancer that ends the connection itself, such as an AWS Classic Load Bal
 
 ### लाइव अपडेट
 
-पेज `/realtime/socket` से जुड़े एक कनेक्शन के ज़रिए अपने आप अपडेट होते हैं। OneUptime के आगे की जो प्रॉक्सी `Upgrade` और `Connection` हेडर आगे नहीं भेजती, वह WebSockets रोक देती है; जो खुले रहने वाले कनेक्शन बंद कर देती है, वह उन्हें काट देती है; जो किसी पेज के लॉन्ग-पोलिंग अनुरोधों को कई App सर्वरों में बाँट देती है, वह फ़ॉलबैक तोड़ देती है।
+Pages update on their own through a connection to `/realtime/socket`. A proxy in front of OneUptime that does not pass the `Upgrade` and `Connection` headers on stops WebSockets; one that closes connections that stay open cuts them; one that spreads a page's long-polling requests across App servers breaks the fallback. When none of a whole day's connections had a WebSocket, OneUptime says a proxy in front of it blocks WebSockets, with the fix for the proxy [the address check](#the-proxy-in-front-of-oneuptime) last named; one WebSocket connection clears it.
 
 :::tabs
 @tab Docker Compose
 आपकी प्रॉक्सी को `/realtime/socket` के लिए `Upgrade` और `Connection` हेडर आगे भेजने होंगे, और कनेक्शन एक मिनट से ज़्यादा समय तक खुले रखने होंगे। [प्रॉक्सी कॉन्फ़िगर करें](/docs/installation/docker-compose#प्रॉक्सी-कॉन्फ़िगर-करें) में Caddy, NGINX और Traefik की सेटिंग्स हैं।
 @tab Kubernetes
 OneUptime का गेटवे WebSockets आगे भेजता है। अपने खुद के इनग्रेस कंट्रोलर के पीछे, उसके रीड और सेंड टाइमआउट एक मिनट से ऊपर बढ़ाएँ, और उसे WebSockets आगे भेजने दें: [लाइव अपडेट ब्राउज़र तक नहीं पहुँचते](/docs/installation/kubernetes#लाइव-अपडेट-ब्राउज़र-तक-नहीं-पहुँचते) देखें।
+:::
+
+### The proxy in front of OneUptime
+
+`npm run doctor` and `diagnose.sh` have OneUptime open the address people open, through whatever stands in front of it, the way browsers and exporters do. Each thing that does not get through is a finding, with the line to change in the proxy that answered:
+
+- **The host name.** OneUptime tells its own address, status pages and custom domains apart by the `Host` header, so the proxy must pass on the one the browser sent. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
+- **HTTPS.** A proxy that ends TLS must send `X-Forwarded-Proto: https`, or OneUptime writes `http://` links and does not keep sign-in cookies on HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
+- **WebSockets.** Live updates open a WebSocket on `/realtime/`. Without one, pages fall back to long-polling, which is slower and needs each page's requests to reach the same App server. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` and `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets**, under **Network**.
+- **Requests of 50 MB.** OneUptime takes requests of up to 50 MB: attachments, probes' screenshots, telemetry batches. Nginx refuses more than 1 MB unless told otherwise: `client_max_body_size 50M;`. ingress-nginx: the annotation `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
+- **OTLP over gRPC.** Nothing to change unless exporters send OTLP over gRPC to this address. Then the proxy must speak HTTP/2 and pass `/opentelemetry.proto.collector.` on to port 4317, as [Through your own proxy](/docs/installation/docker-compose#through-your-own-proxy) shows.
+
+OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and its error pages. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare, and AWS's and Google Cloud's load balancers each get their own line; any other gets the lines of the usual ones. The check sends about 55 MB through the proxy, of which OneUptime keeps nothing. A `HOST` of the server's own, such as `localhost`, is not checked.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run doctor
+```
+
+Change the line a finding names in your proxy, reload the proxy, then run `npm run doctor` again. [Configure the proxy](/docs/installation/docker-compose#प्रॉक्सी-कॉन्फ़िगर-करें) has configurations for Caddy and Nginx that let everything through. Without a proxy of your own, OneUptime's ingress answers, and lets everything through.
+@tab Kubernetes
+```bash
+bash diagnose.sh
+```
+
+`diagnose.sh` runs the check from an app pod, through whatever fronts the release: [Check your installation](/docs/installation/kubernetes#अपने-इंस्टॉलेशन-की-जाँच-करें) says how to get it. The chart's gateway lets everything through, and so does an ingress controller of the `nginx` class (`ingress.enabled`), with the annotations the chart sets on its Ingress. For another class, add what its controller needs to `ingress.annotations` in your Helm values, then run `helm upgrade` and `diagnose.sh` again. A load balancer or CDN in front of the cluster is set up in its own console.
 :::
 
 ### TLS प्रमाणपत्र
