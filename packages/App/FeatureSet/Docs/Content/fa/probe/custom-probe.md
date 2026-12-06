@@ -178,6 +178,8 @@ Deployment در Kubernetes همچنین `enableServiceLinks: false` را تنظ�
 
 پراب نسخهٔ ایمیجی را اجرا می‌کند که از آن راه‌اندازی شده است. برای به‌روزرسانی آن، آن را با همان شناسه و کلید پراب از ایمیج نسخه‌ای که OneUptime اجرا می‌کند، یعنی `oneuptime/probe:{{PROBE_IMAGE_TAG}}`، دوباره راه‌اندازی کنید. ایمیج `oneuptime/probe:release` همیشه تازه‌ترین نسخه است، که ممکن است از یک OneUptime خودمیزبان تازه‌تر باشد.
 
+A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+
 :::tabs
 @tab Docker
 ```bash

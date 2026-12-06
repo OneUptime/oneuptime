@@ -1519,13 +1519,37 @@ describe("the datastores a release runs (#12892)", () => {
         compose.services.clickhouse.image,
         joined(chart.clickhouse.image),
         joined(chart.clickhouseOperator.altinity.image),
-        compose.services.postgres.image,
+        // What an install that sets no POSTGRES_VERSION runs (#12893).
+        compose.services.postgres.image.replace(
+          "${POSTGRES_VERSION:-15}",
+          "15",
+        ),
         joined(chart.postgresql.image),
         chart.postgresOperator.cnpg.imageName,
         compose.services.valkey.image,
         joined(chart.valkey.image),
       ]);
       expect(datastoreImagesIn(TODAY)).not.toContain(null);
+    });
+
+    // #12893: postgres:${POSTGRES_VERSION:-15} is what every install made before the setting runs.
+    test("a compose file's variables are read at their defaults", () => {
+      const compose = (image) => {
+        return {
+          compose: `services:\n  postgres:\n    image: ${image}\n`,
+          chart: TODAY.chart,
+        };
+      };
+
+      expect(
+        datastoreImagesIn(compose("postgres:${POSTGRES_VERSION:-15}"))[3],
+      ).toBe("postgres:15");
+      expect(
+        datastoreImagesIn(compose("postgres:${POSTGRES_VERSION-16}"))[3],
+      ).toBe("postgres:16");
+      expect(
+        datastoreImagesIn(compose("${REGISTRY}postgres:${TAG:-17}"))[3],
+      ).toBe("postgres:17");
     });
 
     test("are the ones the chart runs: its repository and tag, joined, and CloudNativePG's imageName", () => {

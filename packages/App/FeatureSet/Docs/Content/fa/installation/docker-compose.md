@@ -50,9 +50,11 @@ flowchart TB
 | `app` | `oneuptime/app` | داشبورد، API، صفحه‌های وضعیت، دریافت تله‌متری و کارگرهای پس‌زمینه. |
 | `probe-1` | `oneuptime/probe` | یک پراب سراسری که بررسی‌های مانیتورهای شما را اجرا می‌کند. از شبکهٔ میزبان استفاده می‌کند. |
 | `global-runner` | `oneuptime/runner` | Runner سراسری همراه، که گام‌های JavaScript رانبوک‌ها و اصلاح‌های کد OneUptime AI را برای همه پروژه‌ها اجرا می‌کند. |
-| `postgres` | `postgres:15` | پیکربندی و وضعیت: مانیتورها، رخدادها، کاربران. در ولوم `postgres` ذخیره می‌شود. |
+| `postgres` | `postgres:17` | پیکربندی و وضعیت: مانیتورها، رخدادها، کاربران. در ولوم `postgres` ذخیره می‌شود. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | تله‌متری: لاگ‌ها، متریک‌ها، تریس‌ها و استثناها. در ولوم `clickhouse` ذخیره می‌شود. |
 | `valkey` | `valkey/valkey:9.1-alpine` | حافظهٔ نهان و صف‌ها. چیزی روی دیسک نگه نمی‌دارد، مگر اینکه `VALKEY_APPEND_ONLY=yes` را تنظیم کنید؛ آن‌گاه کارهای در صف و تله‌متری پذیرفته‌شده را در ولوم `valkey` پس از راه‌اندازی دوباره نگه می‌دارد. |
+
+A new install runs `postgres:17`: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts. An install whose `config.env` has no `POSTGRES_VERSION` runs `postgres:15` until `npm run upgrade-postgres` moves it to PostgreSQL 17 and the `postgres-17` volume, as [Move PostgreSQL to a newer major version](#move-postgresql-to-a-newer-major-version) describes. The standalone quickstart runs `postgres:15`.
 
 > [!NOTE]
 > سرویس `valkey` برنامهٔ [Valkey](https://valkey.io) را اجرا می‌کند که انشعابی با پروانهٔ BSD از Redis 7.2 است و با تنظیمات `VALKEY_*` در `config.env` پیکربندی می‌شود. هر سروری که پروتکل Redis را پشتیبانی کند کار می‌کند — اگر ترجیح می‌دهید، `VALKEY_HOST` را به یک Redis مدیریت‌شده نشانه بروید. نام این تنظیمات تا نسخهٔ 13.0.0 `REDIS_*` بود؛ نام‌های قدیمی هنوز خوانده می‌شوند، کانتینر هنوز به نام میزبان `redis` پاسخ می‌دهد و `npm run update` آن‌ها را بازنویسی نمی‌کند، پس یک `config.env` قدیمی‌تر به هیچ ویرایشی نیاز ندارد.
@@ -847,9 +849,32 @@ npm run update
 
 `APP_TAG=release` در `config.env` همیشه تازه‌ترین نسخهٔ Community Edition را می‌گیرد. برای ماندن روی یک نسخه، `APP_TAG` را روی شمارهٔ آن بگذارید، مانند `14.0.22`. برای Enterprise Edition، برچسب‌ها `enterprise-release` و `enterprise-14.0.22` هستند.
 
+To follow the stable channel instead, set `APP_TAG=stable` (`enterprise-stable` for the Enterprise Edition) and run `npm run update`: this folder then follows the `stable` branch, which holds the newest release that has been out for a week with no fix release. [Release channels](/docs/installation/upgrading#release-channels) says more.
+
 برای رفتن به یک نسخه و ماندن روی آن، `ONEUPTIME_UPDATE_TO=18.3.0 npm run update` را اجرا کنید: فایل‌های آن نسخه را می‌گیرد و `APP_TAG` را روی آن می‌گذارد، تا ایمیج‌های آن نسخه با فایل‌های خود همان نسخه اجرا شوند. اگر به‌روزرسانی از یک نسخهٔ اصلی بگذرد، `npm run update` پیش از تغییر دادن هر چیزی متوقف می‌شود و این فرمان را برای هر نسخهٔ اصلی به ترتیب چاپ می‌کند.
 
 تنظیمی که هنوز روی پیش‌فرضی است که نسخه‌ای بعدی عمداً تغییرش داده، مقدار انتخابی شما نیست: `npm run update` پیش‌فرض تازه را تنظیم می‌کند، یا جایی که پیش‌فرض تازه رفتار OneUptime را تغییر می‌دهد، می‌گوید چه چیزی تغییر کرد، همان‌طور که [تنظیماتی که پیش‌فرضشان تغییر کرد](/docs/installation/upgrading#تنظیماتی-که-پیشفرضشان-تغییر-کرد) فهرست می‌کند. `ONEUPTIME_KEEP_OLD_DEFAULTS` در `config.env` تنظیماتی را که نام می‌برد نگه می‌دارد.
+
+Before it backs anything up or pulls an image, `npm run update` lists the breaking changes between the release that runs and the one it moves to, with the title each release's notes give them, and at a terminal asks whether to go on, as [Breaking changes between releases](/docs/installation/upgrading#breaking-changes-between-releases) says.
+
+### Move PostgreSQL to a newer major version
+
+A new install runs PostgreSQL 17: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts. An install whose `config.env` has no `POSTGRES_VERSION`, as every install made before it, runs PostgreSQL 15, which reaches its end of life on 11 November 2027: OneUptime Health warns from six months before that day. PostgreSQL does not start on data another major version made, so a new image is not enough: the data moves with a dump and a restore, which `npm run upgrade-postgres` does. Back up first, then run it in the `oneuptime` folder:
+
+```bash
+npm run backup
+npm run upgrade-postgres
+```
+
+It stops OneUptime, dumps the database with PostgreSQL 15 into the backups folder, starts PostgreSQL 17 on a new volume, `oneuptime_postgres-17`, restores the dump into it and counts the rows of every table on both sides. When they match, it sets `POSTGRES_VERSION=17` and `POSTGRES_VOLUME=postgres-17` in `config.env` and starts OneUptime on PostgreSQL 17. When a step fails, it removes the new volume and starts OneUptime again on PostgreSQL 15 and the `oneuptime_postgres` volume, which hold your data as they did.
+
+- OneUptime is down while it runs, for as long as the dump and the restore take.
+- The disk needs room for the dump and for a second copy of the database.
+- On a server with no way to Docker Hub, load the `postgres:17` image with `docker load` first.
+- With a PostgreSQL of your own (`DATABASE_HOST`), it changes nothing: upgrade yours as its provider describes.
+- The standalone quickstart has no `npm run upgrade-postgres`: `compose.quickstart.yml` runs PostgreSQL 15.
+
+The `oneuptime_postgres` volume and the dump stay. Once OneUptime works on PostgreSQL 17, remove the volume with `docker volume rm oneuptime_postgres`. After the move, going back to a release from before `POSTGRES_VERSION`, with `npm run rollback` or `ONEUPTIME_UPDATE_TO`, stops with nothing changed: that release would start PostgreSQL 15 on the old volume, without what was written since.
 
 ## حذف OneUptime
 
@@ -869,6 +894,8 @@ sh Scripts/Install/WithConfig.sh docker compose down --volumes --remove-orphans
 
 > [!CAUTION]
 > `--volumes` همهٔ مانیتورها، رخدادها، کاربران و کل تله‌متری را برای همیشه حذف می‌کند. اگر ممکن است به چیزی از آن‌ها نیاز پیدا کنید، ابتدا پشتیبان بگیرید.
+
+After `npm run upgrade-postgres`, PostgreSQL's data is in the `oneuptime_postgres-17` volume, and `oneuptime_postgres` keeps the data from before the move until you remove it.
 
 ## اجرای شروع سریع مستقل
 

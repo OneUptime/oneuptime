@@ -1246,3 +1246,4 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | چارت Helm، روی Kubernetes | [آنچه چارت دربارهٔ آن هشدار می‌دهد](/docs/installation/kubernetes#آنچه-چارت-دربارهٔ-آن-هشدار-میدهد) |
 | نوشتن تله‌متری | [تنظیماتی که پیش‌فرضشان تغییر کرد](/docs/installation/upgrading#تنظیماتی-که-پیشفرضشان-تغییر-کرد) |
 | نسخه، ارتقای در حال انجام، و پایگاه داده‌ای که نسخهٔ جدیدتری آن را مهاجرت داده است | [ارتقا](/docs/installation/upgrading) |
+| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#datastore-versions) |

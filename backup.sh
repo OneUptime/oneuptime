@@ -113,6 +113,11 @@ DATABASE_BACKUP_HOST="${DATABASE_BACKUP_HOST:-localhost}"
 DATABASE_BACKUP_NAME="${DATABASE_BACKUP_NAME:-oneuptimedb}"
 DATABASE_BACKUP_USERNAME="${DATABASE_BACKUP_USERNAME:-postgres}"
 
+# The image pg_dump and psql run from: the PostgreSQL docker-compose.base.yml
+# runs (POSTGRES_VERSION in config.env, 15 on an install made before it), as
+# pg_dump stops on a server of a newer major version than its own (#12893).
+POSTGRES_IMAGE="postgres:${POSTGRES_VERSION:-15}"
+
 # How many days of dumps to keep: 14 when empty, 0 keeps them all.
 BACKUP_KEEP_DAYS="${BACKUP_KEEP_DAYS:-14}"
 
@@ -217,7 +222,7 @@ echo "Starting backup...."
 # Ownership and ACLs are still dumped (no --no-owner / --no-acl); restore.sh
 # leaves them out, so what it restores belongs to the user OneUptime connects as.
 #
-# The postgres:15 image matches docker-compose.base.yml's PostgreSQL 15 server
+# POSTGRES_IMAGE is the image of docker-compose.base.yml's PostgreSQL server
 # so pg_dump never fails on a major-version mismatch. The password rides in
 # PGPASSWORD via `-e PGPASSWORD` (never in argv or --dbname) so special
 # characters work without URL-encoding and `ps` never exposes credentials.
@@ -239,7 +244,7 @@ if [ "$SCHEDULED" = "true" ]; then
     backup_database_says() {
         PGPASSWORD="$DATABASE_BACKUP_PASSWORD" docker run --net=host --rm \
             -e PGPASSWORD \
-            postgres:15 /usr/bin/psql --dbname="postgresql://$DATABASE_BACKUP_USERNAME@$DATABASE_BACKUP_HOST:$DATABASE_BACKUP_PORT/$DATABASE_BACKUP_NAME" \
+            "$POSTGRES_IMAGE" /usr/bin/psql --dbname="postgresql://$DATABASE_BACKUP_USERNAME@$DATABASE_BACKUP_HOST:$DATABASE_BACKUP_PORT/$DATABASE_BACKUP_NAME" \
             --no-align --tuples-only --command="$1" 2>/dev/null
     }
 
@@ -273,7 +278,7 @@ if [ -z "$BACKUP_REFUSED" ]; then
     PGPASSWORD="$DATABASE_BACKUP_PASSWORD" docker run --net=host --rm \
         -e PGPASSWORD \
         --volume="$BACKUP_FOLDER:/var/lib/postgresql/data" \
-        postgres:15 /usr/bin/pg_dump --format=custom --dbname="postgresql://$DATABASE_BACKUP_USERNAME@$DATABASE_BACKUP_HOST:$DATABASE_BACKUP_PORT/$DATABASE_BACKUP_NAME" --file="/var/lib/postgresql/data/$BACKUP_PARTIAL_NAME" || BACKUP_STATUS=$?
+        "$POSTGRES_IMAGE" /usr/bin/pg_dump --format=custom --dbname="postgresql://$DATABASE_BACKUP_USERNAME@$DATABASE_BACKUP_HOST:$DATABASE_BACKUP_PORT/$DATABASE_BACKUP_NAME" --file="/var/lib/postgresql/data/$BACKUP_PARTIAL_NAME" || BACKUP_STATUS=$?
 fi
 
 # After a good dump, the ones made more than BACKUP_KEEP_DAYS days before it

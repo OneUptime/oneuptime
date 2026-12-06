@@ -1246,3 +1246,4 @@ These findings link to the guide that covers them, for Docker Compose and Kubern
 | Helm chart, on Kubernetes | [What the chart warns about](/docs/installation/kubernetes#what-the-chart-warns-about) |
 | Telemetry writes | [Settings whose default changed](/docs/installation/upgrading#settings-whose-default-changed) |
 | Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading) |
+| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#datastore-versions) |

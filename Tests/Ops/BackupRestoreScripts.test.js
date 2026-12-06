@@ -1302,12 +1302,15 @@ describe("backup.sh tells OneUptime how it went", () => {
 });
 
 describe("backup.sh and restore.sh P0 self-hosting fixes (#11687)", () => {
-  test("pins postgres:15 (matching docker-compose.base.yml) and never invokes sudo", () => {
-    expect(backupCode).toContain("postgres:15");
+  // #12893: the major version docker-compose.base.yml runs, 15 on an install made before POSTGRES_VERSION.
+  test("pins the PostgreSQL docker-compose.base.yml runs and never invokes sudo", () => {
+    const image = 'POSTGRES_IMAGE="postgres:${POSTGRES_VERSION:-15}"';
+
+    expect(backupCode).toContain(image);
     expect(backupCode).not.toContain("postgres:latest");
     expect(backupCode).not.toMatch(/\bsudo\b/);
 
-    expect(restoreCode).toContain("postgres:15");
+    expect(restoreCode).toContain(image);
     expect(restoreCode).not.toContain("postgres:latest");
     expect(restoreCode).not.toMatch(/\bsudo\b/);
 

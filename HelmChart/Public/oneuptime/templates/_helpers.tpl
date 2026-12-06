@@ -4104,6 +4104,10 @@ project's owners about its custom domains' certificates (#12983).
 - name: SECURITY_ADVISORIES_CHECK_URL
   value: {{ default "" (($.Values.updateCheck).securityAdvisoriesUrl) | quote }}
 
+{{- /* The release channel the update check follows (#12895): updateCheck.channel, else the one image.tag names, as APP_TAG does for Docker Compose. */}}
+- name: UPDATE_CHANNEL
+  value: {{ default (toString (default "release" $.Values.image.tag)) (($.Values.updateCheck).channel) | quote }}
+
 - name: DISABLE_INSTANCE_CHECK_IN
   value: {{ default false (($.Values.instanceCheckIn).disabled) | squote }}
 

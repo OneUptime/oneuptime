@@ -4762,6 +4762,19 @@
                         "string",
                         "null"
                     ]
+                },
+                "channel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        "release",
+                        "stable",
+                        "",
+                        null
+                    ],
+                    "description": "The release channel the update check offers releases of: release (every release) or stable (the newest release that has been out a week with no fix release). Empty: the one image.tag names, stable for stable and enterprise-stable, else release."
                 }
             },
             "additionalProperties": false

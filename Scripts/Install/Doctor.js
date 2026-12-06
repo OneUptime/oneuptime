@@ -1904,27 +1904,40 @@ const serverFindings = (response, publicUrl) => {
 
   const answer = response.json;
   const findings = [];
+  // Info (#12885): worth knowing, nothing to fix - a note, after the rest.
+  const notes = [];
 
   for (const entry of Array.isArray(answer.findings) ? answer.findings : []) {
     if (
       !entry ||
       !entry.sentence ||
-      (entry.level !== "fix" && entry.level !== "warn")
+      (entry.level !== "fix" &&
+        entry.level !== "warn" &&
+        entry.level !== "info")
     ) {
       continue;
     }
 
-    const fix = serverFixOf(entry, publicUrl);
+    const fix = entry.level === "info" ? null : serverFixOf(entry, publicUrl);
     const guide = serverGuideOf(entry, fix);
+    // Lines under it, as written: a newer release's breaking changes.
+    const details = (Array.isArray(entry.details) ? entry.details : [])
+      .filter((line) => {
+        return typeof line === "string" && line.trim();
+      })
+      .map((line) => {
+        return `- ${line.trim()}`;
+      });
 
     // With the server's own id, which --json keeps (#12821), and its guide (#12794).
-    findings.push(
+    (entry.level === "info" ? notes : findings).push(
       Object.assign(
         finding(
           { id: entry.id, component: entry.title },
-          entry.level,
+          entry.level === "info" ? "note" : entry.level,
           `${entry.title ? `${entry.title}: ` : ""}${entry.sentence}`,
           fix,
+          details,
         ),
         { source: "server", sentence: entry.sentence },
         guide ? { guide: guide } : {},
@@ -1992,7 +2005,7 @@ const serverFindings = (response, publicUrl) => {
     );
   }
 
-  return findings;
+  return findings.concat(notes);
 };
 
 // Where the products to run are chosen, and what SERVER_PRODUCTS takes.

@@ -133,6 +133,8 @@ function facts(
         work: ProbeBehindWork.DevicePolls,
       },
     ],
+    // PostgreSQL 15, read once its end of life is near (#12893).
+    datastoreVersions: { postgres: "15.10", readOn: "2027-06-01" },
     // A keypad press refused, and SMS that got no status since (#12940).
     twilioCallbacks: {
       kinds: [
@@ -300,6 +302,8 @@ describe("OneUptime Health's fixes", () => {
         // #12889: the migrate Job on Kubernetes, a restart on Docker Compose.
         InstallationHealthFindingId.MigrationFailed,
         InstallationHealthFindingId.MigrationsPending,
+        // #12893: npm run upgrade-postgres, or the chart's CloudNativePG.
+        InstallationHealthFindingId.DatastoreVersionEndOfLife,
         // #12856: externalPostgres.ssl.verify, or DATABASE_SSL_REJECT_UNAUTHORIZED.
         InstallationHealthFindingId.DatabaseTlsUnverified,
         // #12940: HOST and HTTP_PROTOCOL in config.env, or the Helm values.

@@ -23,7 +23,11 @@ import {
   IsEncryptionSecretInsecure,
   IsTest,
   ShouldDatabaseSslEnable,
+  UpdateChannel,
 } from "Common/Server/EnvironmentConfig";
+import ReleaseChannelUtil, {
+  ReleaseChannel,
+} from "Common/Types/UpdateCheck/ReleaseChannel";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
 import { EnterpriseLicenseSnapshot } from "Common/Server/Enterprise/EnterpriseLicenseSnapshot";
@@ -90,12 +94,26 @@ import Runner, {
 } from "Common/Models/DatabaseModels/Runner";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
 import ProbeReportedVersionUtil from "Common/Types/Probe/ProbeReportedVersion";
+/*
+ * Aliased: this file's own readDatastoreVersions reads the versions
+ * OneUptime Health > Versions shows (#12772), and this one the versions its
+ * datastore version findings judge (#12893).
+ */
+import {
+  DatastoresAnswering,
+  readDatastoreVersions as readHealthDatastoreVersions,
+} from "Common/Server/Utils/InstanceHealth/DatastoreVersions";
+import { InstallationHealthDatastoreVersions } from "Common/Types/InstallationHealth/DatastoreVersionHealth";
 import {
   InstallationHealthOwnChecks,
   InstallationHealthQueue,
   InstallationHealthQueueWorkers,
 } from "Common/Types/InstallationHealth/QueueWorkersHealth";
 import { InstallationHealthSelfHeartbeat } from "Common/Types/InstallationHealth/SelfHeartbeatHealth";
+import UpdateAvailableHealthUtil, {
+  InstallationHealthUpdate,
+} from "Common/Types/InstallationHealth/UpdateAvailableHealth";
+import SecurityAdvisoryMatcher from "Common/Utils/SecurityAdvisoryMatcher";
 import UpgradeHealthUtil, {
   InstallationHealthUpgrade,
 } from "Common/Types/InstallationHealth/UpgradeHealth";
@@ -1826,6 +1844,12 @@ export interface InstallationHealthReaders
     // Aborts at the read's deadline, for its queries (#12760).
     signal?: AbortSignal,
   ) => Promise<InstallationHealthClickhouseSnapshot | null>;
+  // What each datastore that answered says it runs (#12893).
+  datastoreVersions?: (
+    answering: DatastoresAnswering,
+    // Aborts at the read's deadline, for ClickHouse's query (#12760).
+    signal?: AbortSignal,
+  ) => Promise<InstallationHealthDatastoreVersions>;
   migrations: () => Promise<JSONObject>;
   /*
    * With the replicas that did not answer, where the reader says (#12759).
@@ -1875,6 +1899,13 @@ export interface InstallationHealthReaders
   // How long each queue's oldest job has waited, every queue (#12931).
   queueWaits?: () => Promise<Array<QueueWaitReading>>;
   latestVersion: () => Promise<string | null>;
+  /*
+   * What lies between this version and the latest (#12885): the breaking
+   * changes, a security advisory, how long a newer release has been out.
+   * Null when the update check is off, on OneUptime Cloud, or there is no
+   * update.
+   */
+  update?: () => Promise<InstallationHealthUpdate | null>;
   serverSetup: () => Promise<ServerSetupChecklistAnswer>;
   // Which products the server switches off (#7481): what Settings > Products reads.
   serverProducts: () => Promise<ServerProductsAnswer>;
@@ -2548,6 +2579,14 @@ export async function readGlobalProbesBehind(): Promise<
   });
 }
 
+// The release channel the update check follows: UPDATE_CHANNEL's (#12895).
+function followedUpdateChannel(): ReleaseChannel {
+  return ReleaseChannelUtil.getFollowed({
+    setting: UpdateChannel,
+    isSelfHosted: !IsBillingEnabled,
+  });
+}
+
 /*
  * Twilio's callbacks, as Admin Health, the doctor and the support bundle
  * read them (#12940): why each kind was last refused names no token, and is
@@ -2725,6 +2764,7 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
       retention: doctorStats?.retention ?? null,
     };
   },
+  datastoreVersions: readHealthDatastoreVersions,
   migrations: (): Promise<JSONObject> => {
     return getMigrationStatus();
   },
@@ -2796,11 +2836,49 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   latestVersion: async (): Promise<string | null> => {
     const config: GlobalConfig | null = await GlobalConfigService.findOneById({
       id: ObjectID.getZeroObjectID(),
-      select: { latestReleaseVersion: true },
+      select: { latestReleaseVersion: true, latestReleaseChannel: true },
       props: { isRoot: true },
     });
 
-    return config?.latestReleaseVersion || null;
+    // The newest release of the channel this installation follows (#12895).
+    return ReleaseChannelUtil.getLatestVersion({
+      followed: followedUpdateChannel(),
+      storedChannel: config?.latestReleaseChannel,
+      storedVersion: config?.latestReleaseVersion,
+    });
+  },
+  update: async (): Promise<InstallationHealthUpdate | null> => {
+    const config: GlobalConfig | null = await GlobalConfigService.findOneById({
+      id: ObjectID.getZeroObjectID(),
+      select: {
+        latestReleaseVersion: true,
+        latestReleasePublishedAt: true,
+        latestReleaseChannel: true,
+        securityAdvisories: true,
+        newerReleases: true,
+      },
+      props: { isRoot: true },
+    });
+
+    // As the update notice reads it: nothing when the check is off.
+    return UpdateAvailableHealthUtil.fromUpdateStatus(
+      SecurityAdvisoryMatcher.buildUpdateStatus({
+        currentVersion: AppVersion,
+        isUpdateCheckDisabled: DisableUpdateCheck,
+        isSelfHosted: !IsBillingEnabled,
+        latestVersion: config?.latestReleaseVersion,
+        latestVersionPublishedAt: config?.latestReleasePublishedAt,
+        latestVersionCheckedAt: null,
+        channel: followedUpdateChannel(),
+        latestVersionChannel: config?.latestReleaseChannel,
+        advisories: config?.securityAdvisories,
+        advisoriesCheckedAt: null,
+        newerReleases: config?.newerReleases,
+        lastCheckAttemptedAt: null,
+        lastCheckFailure: null,
+      }),
+      OneUptimeDate.getCurrentDate(),
+    );
   },
   serverSetup: async (): Promise<ServerSetupChecklistAnswer> => {
     /*
@@ -3359,6 +3437,44 @@ export async function getInstallationHealthFacts(
       needs: [postgres],
     });
 
+  /*
+   * The version each datastore that answered runs (#12893), read beside the
+   * rest, within the read deadline (#12760).
+   */
+  const datastoreVersionsRead: Promise<InstallationHealthDatastoreVersions | null> =
+    readers.datastoreVersions &&
+    (isPostgresConnected || isClickhouseConnected || isValkeyConnected)
+      ? reads.fact<InstallationHealthDatastoreVersions | null>({
+          what: "the datastores' versions",
+          read: (
+            signal: AbortSignal,
+          ): Promise<InstallationHealthDatastoreVersions> => {
+            return readers.datastoreVersions!(
+              {
+                postgres: isPostgresConnected,
+                clickhouse: isClickhouseConnected,
+                valkey: isValkeyConnected,
+              },
+              signal,
+            );
+          },
+          fallback: null,
+        })
+      : Promise.resolve(null);
+
+  /*
+   * What lies between this version and the latest (#12885), for the
+   * version's finding, within the read deadline (#12760).
+   */
+  const updateRead: Promise<InstallationHealthUpdate | null> =
+    readers.update && isPostgresConnected
+      ? reads.fact<InstallationHealthUpdate | null>({
+          what: "the releases since this version",
+          read: readers.update,
+          fallback: null,
+        })
+      : Promise.resolve(null);
+
   const [
     migrations,
     clickhouseDisksRead,
@@ -3796,6 +3912,7 @@ export async function getInstallationHealthFacts(
     queueValkeyHealth: queueValkeyHealth,
     postgresHealth: postgresHealth,
     clickhouseHealth: clickhouseHealth,
+    datastoreVersions: await datastoreVersionsRead,
     migrations: migrations
       ? {
           pending: pendingOf(postgresMigrations) + pendingOf(dataMigrations),
@@ -3884,6 +4001,8 @@ export async function getInstallationHealthFacts(
       }),
       isUpdateCheckDisabled: DisableUpdateCheck,
     },
+    // Only from a reader that asks: facts without it are as before.
+    ...(readers.update ? { update: await updateRead } : {}),
     serverSetup: serverSetup,
     serverProducts: serverProducts,
     areScheduledBackupsOn: areScheduledBackupsOn,

@@ -324,6 +324,10 @@ x-common-runtime-variables: &common-runtime-variables
   DISABLE_UPDATE_CHECK: ${DISABLE_UPDATE_CHECK:-false}
   LATEST_RELEASE_CHECK_URL: ${LATEST_RELEASE_CHECK_URL:-}
   SECURITY_ADVISORIES_CHECK_URL: ${SECURITY_ADVISORIES_CHECK_URL:-}
+  # The release channel the update check offers releases of (#12895): the
+  # one APP_TAG names. stable and enterprise-stable are the stable
+  # channel's; anything else, a pinned version too, the release channel's.
+  UPDATE_CHANNEL: ${APP_TAG:-release}
   DISABLE_INSTANCE_CHECK_IN: ${DISABLE_INSTANCE_CHECK_IN:-false}
   # The heartbeat someone outside watches: empty, no call is made.
   SELF_HEARTBEAT_URL: ${SELF_HEARTBEAT_URL:-}
@@ -994,7 +998,14 @@ services:
         max-file: "3"
 
   postgres:
-    image: postgres:15
+    # The PostgreSQL major version, and the volume its data is in, from
+    # config.env. A data volume belongs to the major version that made it:
+    # PostgreSQL 17 does not start on PostgreSQL 15's. npm start sets 17 for
+    # a new install (Scripts/Install/PostgresDataVersion.js), an install
+    # without the settings runs 15 on the postgres volume, and npm run
+    # upgrade-postgres moves one to 17 on the postgres-17 volume, keeping the
+    # old (#12893). Never change either by hand on a volume that holds data.
+    image: postgres:${POSTGRES_VERSION:-15}
     restart: always
     stop_grace_period: 60s
     # Docker defaults /dev/shm to 64 MB, which causes parallel hash joins/sorts
@@ -1069,7 +1080,7 @@ services:
     networks:
       - oneuptime
     volumes:
-      - postgres:/var/lib/postgresql/data
+      - ${POSTGRES_VOLUME:-postgres}:/var/lib/postgresql/data
     healthcheck:
       # Names the role and database the container was told to create: on its
       # own pg_isready connects as root, the user Docker runs a check as, and
@@ -1652,6 +1663,8 @@ services:
 
 volumes:
   postgres:
+  # PostgreSQL 17's data, once npm run upgrade-postgres has moved it (POSTGRES_VOLUME).
+  postgres-17:
   clickhouse:
   clamav:
   valkey:

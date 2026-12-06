@@ -1344,6 +1344,8 @@ import { AddInstanceEncryptionKeyCheck1809260000000 } from "./1809260000000-AddI
 import { AddEncryptionSecretRotation1809260010000 } from "./1809260010000-AddEncryptionSecretRotation";
 import { AddMigrationRun1809270000000 } from "./1809270000000-AddMigrationRun";
 import { AddClickhouseSchemaSync1809270010000 } from "./1809270010000-AddClickhouseSchemaSync";
+import { AddNewerReleasesToGlobalConfig1809272000000 } from "./1809272000000-AddNewerReleasesToGlobalConfig";
+import { AddLatestReleaseChannelToGlobalConfig1809272010000 } from "./1809272010000-AddLatestReleaseChannelToGlobalConfig";
 import { AddBackupSettingRetryBackupAt1809283000000 } from "./1809283000000-AddBackupSettingRetryBackupAt";
 import { AddBackupSettingRestoreDrill1809283010000 } from "./1809283010000-AddBackupSettingRestoreDrill";
 import { AddRunbookExecutionRequeues1809301000000 } from "./1809301000000-AddRunbookExecutionRequeues";
@@ -2706,6 +2708,8 @@ export default [
   AddEncryptionSecretRotation1809260010000,
   AddMigrationRun1809270000000,
   AddClickhouseSchemaSync1809270010000,
+  AddNewerReleasesToGlobalConfig1809272000000,
+  AddLatestReleaseChannelToGlobalConfig1809272010000,
   AddBackupSettingRetryBackupAt1809283000000,
   AddBackupSettingRestoreDrill1809283010000,
   AddRunbookExecutionRequeues1809301000000,

@@ -2027,6 +2027,27 @@ describe("every read within its deadline", () => {
   });
 
   /*
+   * What the datastores run (#12893) and what lies between this version and
+   * the latest (#12885): facts for their findings, and no checks of their own.
+   */
+  test("the datastores' versions and the releases since this version are read within the deadline too: none, and no check is named", async () => {
+    const read: { facts?: InstallationHealthFacts } = {};
+    const asked: Promise<void> = getInstallationHealthFacts(
+      readers({ datastoreVersions: never, update: never }),
+    ).then((facts: InstallationHealthFacts): void => {
+      read.facts = facts;
+    });
+
+    await settle();
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_READ_DEADLINE_IN_MS);
+    await asked;
+
+    expect(read.facts!.datastoreVersions).toBe(null);
+    expect(read.facts!.update).toBe(null);
+    expect(read.facts!.unchecked).toEqual([]);
+  });
+
+  /*
    * When OneUptime was not receiving (#12761), the telemetry it refuses
    * (#12764) and the datastores' clocks (#12781) each say themselves when
    * their read fails, with a finding of their own: read within the read
