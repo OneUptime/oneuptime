@@ -500,7 +500,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 :::
 
 :::details OneUptime does not start: ENCRYPTION_SECRET is not the key
-The new installation has another `ENCRYPTION_SECRET` than the one your data was encrypted with. Set the old one, as [When ENCRYPTION_SECRET does not match the database](/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database) says, and start OneUptime again.
+The new installation has another `ENCRYPTION_SECRET` than the one your data was encrypted with. Set the old one, as [When ENCRYPTION_SECRET does not match the database](/docs/self-hosted/secrets#當-encryption_secret-與資料庫不符時) says, and start OneUptime again.
 :::
 
 ## Next steps

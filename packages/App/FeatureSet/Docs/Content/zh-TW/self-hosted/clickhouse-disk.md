@@ -1,79 +1,79 @@
-# ClickHouse Disk
+# ClickHouse 磁碟
 
-ClickHouse keeps all of a server's telemetry: its logs, metrics, traces, exceptions and profiles. When one of its disks fills, ClickHouse stops saving telemetry. OneUptime checks every ClickHouse disk every five minutes, and tells the master admins before one fills.
+ClickHouse 保存伺服器的所有遙測資料：日誌、指標、追蹤、例外和效能剖析。當它的某顆磁碟滿了，ClickHouse 就會停止儲存遙測資料。OneUptime 每五分鐘檢查一次每顆 ClickHouse 磁碟，並在磁碟滿之前通知主要管理員。
 
 :::cards
-- [What you are told](#what-you-are-told): An email, then an outage notification.
-- [When it fills](#when-it-fills): The forecast, and each disk's last 30 days.
-- [Change or turn off the notification](#change-or-turn-off-the-notification): One switch on the ClickHouse page.
-- [Give ClickHouse more room](#give-clickhouse-more-room): A bigger disk, or less telemetry.
-- [Automatic pruning](#automatic-pruning): Delete the oldest telemetry to make room.
-- [Set them from your configuration](#set-them-from-your-configuration): Helm values or `config.env`, for a new server.
-- [When ClickHouse refuses telemetry](#when-clickhouse-refuses-telemetry): Read-only tables, and Keeper.
-- [Telemetry past its retention](#telemetry-past-its-retention): What ClickHouse should have deleted, and how to free it.
+- [你會收到的通知](#你會收到的通知): 先是一封電子郵件，然後是一則故障通知。
+- [磁碟何時會滿](#磁碟何時會滿): 預測，以及每顆磁碟最近 30 天的狀況。
+- [變更或關閉通知](#變更或關閉通知): ClickHouse 頁面上的一個開關。
+- [給 ClickHouse 更多空間](#給-clickhouse-更多空間): 更大的磁碟，或更少的遙測資料。
+- [自動清除](#自動清除): 刪除最舊的遙測資料以騰出空間。
+- [從你的設定檔設定它們](#從你的設定檔設定它們): 為新伺服器使用 Helm values 或 `config.env`。
+- [當 ClickHouse 拒絕遙測資料時](#當-clickhouse-拒絕遙測資料時): 唯讀資料表，以及 Keeper。
+- [超過保留期的遙測資料](#超過保留期的遙測資料): ClickHouse 早該刪除的資料，以及如何釋出它占用的空間。
 :::
 
-## What You Are Told
+## 你會收到的通知
 
-The fullest disk counts: on a cluster, that is the fullest disk of any shard or replica. So does a disk forecast to fill within 14 days, however full it is: see [When it fills](#when-it-fills).
+以使用率最高的磁碟為準：在叢集上，就是任何分片或副本中使用率最高的磁碟。預測會在 14 天內滿的磁碟也算在內，無論它目前有多滿：請參閱 [磁碟何時會滿](#磁碟何時會滿)。
 
-| Disk used | What happens |
+| 磁碟使用率 | 會發生什麼 |
 | --- | --- |
-| 80%, the notification threshold | **OneUptime Health > Capacity** shows **ClickHouse disk** as near its limit, with the setting that gives it more room. Every master admin gets an email. |
-| Forecast to fill within 14 days | The same as at the threshold. The email says when the disk fills. |
-| Forecast to fill within 3 days | Every master admin gets the second email, marked critical. |
-| 90% | Every master admin gets a second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
-| 5 points under the threshold (75%) | Healthy again. The next time the disk fills, you are told again. |
-| Under 85% after an outage notification | An outage notification says the disk has room again. |
+| 80%，即通知閾值 | **OneUptime 健康狀態 > 容量** 會把 **ClickHouse 磁碟** 顯示為接近上限，並附上給它更多空間的設定。每位主要管理員都會收到一封電子郵件。 |
+| 預測會在 14 天內滿 | 與達到閾值時相同。電子郵件會說明磁碟何時會滿。 |
+| 預測會在 3 天內滿 | 每位主要管理員都會收到第二封電子郵件，標示為嚴重。 |
+| 90% | 每位主要管理員都會收到第二封電子郵件（標示為嚴重），以及一則透過推播和簡訊傳送的故障通知，使用的是在 Admin Dashboard 的 **設定 > 通知 > 電子郵件** 下選擇的管道。 |
+| 比閾值低 5 個百分點（75%） | 恢復正常。下次磁碟再滿時，你會再次收到通知。 |
+| 發出故障通知後降到 85% 以下 | 一則故障通知會說明磁碟又有空間了。 |
 
-Each email goes out once. An outage notification goes out at most once an hour.
+每封電子郵件只會寄出一次。故障通知最多每小時發出一次。
 
-This is on for every server, new or upgraded. A server upgraded from a release that had it off turns it on: see [Upgrading](/docs/installation/upgrading#18-中的其他變更).
+每台伺服器都開啟了這項功能，無論是新安裝的還是升級的。從關閉它的版本升級的伺服器會把它開啟：請參閱 [升級](/docs/installation/upgrading#18-中的其他變更)。
 
-## When It Fills
+## 磁碟何時會滿
 
-OneUptime forecasts when each ClickHouse disk fills from what ClickHouse already knows: what a day of telemetry takes on the disk, over the last seven complete days, and how long a day of it stays before its retention deletes it. So a disk still filling up to what its retention keeps is not said to fill: telemetry kept 15 days stops growing the disk once its first day is deleted.
+OneUptime 根據 ClickHouse 已知的資訊預測每顆 ClickHouse 磁碟何時會滿：最近七個完整日中，一天的遙測資料在磁碟上占用多少空間，以及一天的資料在被保留期刪除之前會留存多久。因此，一顆仍在增長、但最終會停在保留期所保留之量的磁碟，不會被說成會滿：保留 15 天的遙測資料，在第一天的資料被刪除之後，就不會再讓磁碟增長。
 
-- **OneUptime Health > Capacity** and **OneUptime Health > ClickHouse** show each disk's last 30 days, and say when it fills, such as "At 40 GB a day, it fills in about 5 days", or what its retention holds it at, such as "At its retention, it settles at about 480 GB of 500 GB".
-- A disk forecast to fill within 14 days is near its limit, however full it is: every master admin gets the email, which says when it fills, and OneUptime Health shows a **ClickHouse disk** finding with the day. Within 3 days, they get the second email, marked critical, and the finding is one to fix. The outage notification by push and SMS still goes out at 90% used.
-- A new server says there is not enough history yet: the forecast needs three days of telemetry on the disk.
-- Where ClickHouse's parts cannot be read, such as on a node that does not answer, the forecast reads the disk's own samples instead: the median of its changes from one day to the next over the last two weeks.
-- A table that holds telemetry ClickHouse should have deleted is forecast to keep all of it, since its retention is not being applied: see [Telemetry past its retention](#telemetry-past-its-retention).
+- **OneUptime 健康狀態 > 容量** 和 **OneUptime 健康狀態 > ClickHouse** 會顯示每顆磁碟最近 30 天的狀況，並說明它何時會滿，例如「以每天 40 GB 的速度，它大約 5 天後會填滿」，或它的保留期會讓它停在多少，例如「依它的保留期，它會穩定在 500 GB 中的大約 480 GB」。
+- 預測會在 14 天內滿的磁碟，無論目前有多滿，都算接近上限：每位主要管理員都會收到說明磁碟何時會滿的電子郵件，而 OneUptime 健康狀態會顯示一則附有日期的 **ClickHouse 磁碟** 發現。在 3 天內會滿時，他們會收到第二封電子郵件（標示為嚴重），而該發現會成為需要修正的問題。透過推播和簡訊傳送的故障通知仍然在使用率達到 90% 時發出。
+- 新伺服器會說明目前還沒有足夠的歷史資料：預測需要磁碟上有三天的遙測資料。
+- 無法讀取 ClickHouse 的 parts 時（例如在沒有回應的節點上），預測會改為讀取磁碟自己的樣本：最近兩週內每天之間變化量的中位數。
+- 保存著 ClickHouse 早該刪除之遙測資料的資料表，會被預測為保留全部資料，因為它的保留期沒有被套用：請參閱 [超過保留期的遙測資料](#超過保留期的遙測資料)。
 
-OneUptime keeps a sample of each disk, and of each other limit on the Capacity page, once an hour, for 400 days. The Workers delete older ones.
+OneUptime 每小時為每顆磁碟以及容量頁面上的其他每項上限保存一個樣本，保留 400 天。worker 會刪除較舊的樣本。
 
-To give a disk that fills more room, on Kubernetes raise `clickhouse.persistence.size` (`clickhouseOperator.altinity.persistence.size` with the Altinity operator) and run `helm upgrade`. On Docker Compose, grow the disk of the server it runs on. Or keep less telemetry: see [Give ClickHouse more room](#give-clickhouse-more-room).
+若要給快滿的磁碟更多空間，在 Kubernetes 上請調高 `clickhouse.persistence.size`（使用 Altinity operator 時為 `clickhouseOperator.altinity.persistence.size`），然後執行 `helm upgrade`。在 Docker Compose 上，請擴大它所執行之伺服器的磁碟。或者保留較少的遙測資料：請參閱 [給 ClickHouse 更多空間](#給-clickhouse-更多空間)。
 
-## Change or Turn Off the Notification
+## 變更或關閉通知
 
 :::steps
-### Open the ClickHouse page
-In the Admin Dashboard, open **OneUptime Health**, then **ClickHouse**.
+### 開啟 ClickHouse 頁面
+在 Admin Dashboard 中，開啟 **OneUptime 健康狀態**，然後開啟 **ClickHouse**。
 
-### Edit the capacity policy
-Select **Edit capacity policy**. Turn **Notify on high capacity** off, or change **Notification threshold (%)**, then save.
+### 編輯容量原則
+選擇 **編輯容量原則**。關閉 **容量過高時通知**，或變更 **通知閾值（%）**，然後儲存。
 :::
 
-- Turned off, no email and no outage notification is sent about ClickHouse's disk. **OneUptime Health > Capacity** still shows how full it is.
-- With a threshold above 90%, the second email and the outage notification go out at the threshold instead.
+- 關閉後，不會再寄出任何關於 ClickHouse 磁碟的電子郵件或故障通知。**OneUptime 健康狀態 > 容量** 仍會顯示它有多滿。
+- 閾值高於 90% 時，第二封電子郵件和故障通知會改為在達到閾值時發出。
 
-## Give ClickHouse More Room
+## 給 ClickHouse 更多空間
 
-| Install | What to do |
+| 安裝方式 | 該怎麼做 |
 | --- | --- |
-| Kubernetes (Helm) | Raise `clickhouse.persistence.size`, or `clickhouseOperator.altinity.persistence.size` with the Altinity operator, and run `helm upgrade`. The chart grows the volume in place when its storage class allows it. |
-| Docker Compose | Grow the disk of the server Docker Compose runs on. ClickHouse keeps its data in the `clickhouse` volume, on that disk. |
-| Any | Keep less telemetry: lower its retention under **Project Settings > Telemetry & APM > Data Retention**. See [Data Retention](/docs/telemetry/data-retention). |
+| Kubernetes（Helm） | 調高 `clickhouse.persistence.size`（使用 Altinity operator 時為 `clickhouseOperator.altinity.persistence.size`），然後執行 `helm upgrade`。當儲存類別允許時，chart 會就地擴大磁碟區。 |
+| Docker Compose | 擴大執行 Docker Compose 之伺服器的磁碟。ClickHouse 把資料保存在該磁碟上的 `clickhouse` 磁碟區中。 |
+| 任何安裝方式 | 保留較少的遙測資料：在 **專案設定 > 遙測與 APM > 資料保留** 下調低它的保留期。請參閱 [資料保留](/docs/telemetry/data-retention)。 |
 
-## Automatic Pruning
+## 自動清除
 
-Automatic pruning is off unless you turn it on, on the ClickHouse page.
+除非你在 ClickHouse 頁面上開啟，否則自動清除是關閉的。
 
-When it is on, OneUptime permanently deletes the oldest telemetry partitions across the cluster once a disk reaches the pruning trigger (90% unless changed), until every disk is back to the pruning target (80% unless changed). Deleted telemetry cannot be brought back unless you have a backup.
+開啟後，一旦某顆磁碟達到清除觸發值（除非變更，否則為 90%），OneUptime 就會永久刪除整個叢集中最舊的遙測分割區，直到每顆磁碟都回到清除目標值（除非變更，否則為 80%）。除非你有備份，否則被刪除的遙測資料無法復原。
 
-## Set Them From Your Configuration
+## 從你的設定檔設定它們
 
-A server installed from Helm or Docker Compose can start with these settings already made. Set them in the Helm chart's `clickhouseCapacity` values, or in `config.env` for Docker Compose:
+以 Helm 或 Docker Compose 安裝的伺服器，可以在啟動時就已完成這些設定。請在 Helm chart 的 `clickhouseCapacity` values 中設定它們，Docker Compose 則在 `config.env` 中設定：
 
 ```yaml
 clickhouseCapacity:
@@ -85,31 +85,31 @@ clickhouseCapacity:
     targetPercent: 80
 ```
 
-| Helm value | `config.env` | What it takes |
+| Helm 值 | `config.env` | 可接受的值 |
 | --- | --- | --- |
-| `notifications.enabled` | `CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED` | `true` or `false`. On unless `false` |
-| `notifications.thresholdPercent` | `CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT` | A whole percent from 1 to 100. 80 unless set |
-| `pruning.enabled` | `CLICKHOUSE_DATA_PRUNING_ENABLED` | `true` or `false`. Off unless `true` |
-| `pruning.thresholdPercent` | `CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT` | A whole percent from 1 to 100. 90 unless set |
-| `pruning.targetPercent` | `CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT` | A whole percent from 1 to 100, lower than the trigger. 80 unless set |
+| `notifications.enabled` | `CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED` | `true` 或 `false`。除非為 `false`，否則開啟 |
+| `notifications.thresholdPercent` | `CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT` | 1 到 100 的整數百分比。未設定時為 80 |
+| `pruning.enabled` | `CLICKHOUSE_DATA_PRUNING_ENABLED` | `true` 或 `false`。除非為 `true`，否則關閉 |
+| `pruning.thresholdPercent` | `CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT` | 1 到 100 的整數百分比。未設定時為 90 |
+| `pruning.targetPercent` | `CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT` | 1 到 100 的整數百分比，須低於觸發值。未設定時為 80 |
 
-- They are read once, when the server is new. From then on the ClickHouse page holds the settings and shows the ones in force.
-- A value changed in the configuration later is not applied. Change it on the page.
-- Each value is checked as the page checks it. One that would be refused, such as a target above the trigger, is left out, and the server's log says why. The others are still set.
-- Leave a value empty to keep OneUptime's default.
+- 它們只在伺服器是新的時候讀取一次。之後由 ClickHouse 頁面保存這些設定，並顯示目前生效的設定。
+- 之後在設定檔中變更的值不會被套用。請在頁面上變更。
+- 每個值都會像在頁面上一樣受到檢查。會被拒絕的值（例如高於觸發值的目標值）會被略過，伺服器的日誌會說明原因。其他值仍會被設定。
+- 將值留空即可保留 OneUptime 的預設值。
 
-## When ClickHouse Refuses Telemetry
+## 當 ClickHouse 拒絕遙測資料時
 
-Every ClickHouse table OneUptime keeps telemetry in is replicated, and ClickHouse Keeper coordinates it, on a single server too. There, Keeper runs inside ClickHouse and keeps its log on ClickHouse's disk, so a full disk can stop Keeper. A table whose Keeper session is lost turns read-only, and ClickHouse refuses every insert into it while it still answers. OneUptime Health's overview, and `npm run doctor`, say so:
+OneUptime 用來保存遙測資料的每個 ClickHouse 資料表都是複寫的，並由 ClickHouse Keeper 協調，在單一伺服器上也是如此。在單一伺服器上，Keeper 在 ClickHouse 內部執行，並把它的日誌保存在 ClickHouse 的磁碟上，因此磁碟滿了可能會讓 Keeper 停止。失去 Keeper 工作階段的資料表會變成唯讀，而 ClickHouse 雖然仍有回應，卻會拒絕寫入該資料表的每一筆資料。OneUptime 健康狀態的總覽和 `npm run doctor` 會說明這一點：
 
-| Finding | What it means |
+| 發現 | 代表的意思 |
 | --- | --- |
-| **ClickHouse refused inserts** | In the last 10 minutes ClickHouse refused telemetry, and says why: `NOT_ENOUGH_SPACE` (a full disk), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` or `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (it no longer takes OneUptime's ClickHouse password). That telemetry was not saved. |
-| **ClickHouse read-only tables** | The tables ClickHouse holds read-only, by name. |
-| **ClickHouse Keeper** | ClickHouse cannot reach Keeper. |
-| **ClickHouse distributed inserts** | Telemetry ClickHouse holds for its shards and could not send on, with the table. |
+| **ClickHouse 拒絕了寫入** | 在最近 10 分鐘內 ClickHouse 拒絕了遙測資料，並說明原因：`NOT_ENOUGH_SPACE`（磁碟已滿）、`TABLE_IS_READ_ONLY`、`KEEPER_EXCEPTION` 或 `NO_ZOOKEEPER`（Keeper）、`AUTHENTICATION_FAILED`（它不再接受 OneUptime 的 ClickHouse 密碼）。這些遙測資料沒有被儲存。 |
+| **ClickHouse 唯讀資料表** | ClickHouse 保持為唯讀的資料表，依名稱列出。 |
+| **ClickHouse Keeper 連線** | ClickHouse 無法連線到 Keeper。 |
+| **ClickHouse 分散式寫入** | ClickHouse 為其分片保存、但無法轉送出去的遙測資料，以及所屬的資料表。 |
 
-Run the statements below in `clickhouse-client`, and read ClickHouse's log for the error, on your install:
+依你的安裝方式，在 `clickhouse-client` 中執行下面的陳述式，並在 ClickHouse 的日誌中查看錯誤：
 
 :::tabs
 @tab Docker Compose
@@ -123,47 +123,47 @@ kubectl exec -it my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickh
 kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --tail=200
 ```
 
-Use your release's name for `my-oneuptime`. With the Altinity operator, `kubectl get pods` lists its ClickHouse and Keeper pods.
+請把 `my-oneuptime` 換成你的發行名稱。使用 Altinity operator 時，`kubectl get pods` 會列出它的 ClickHouse 和 Keeper Pod。
 :::
 
-To bring read-only tables back:
+若要讓唯讀資料表恢復：
 
 :::steps
-### Give ClickHouse room
-If a disk is full, [give ClickHouse more room](#give-clickhouse-more-room) first.
+### 給 ClickHouse 空間
+如果磁碟已滿，請先 [給 ClickHouse 更多空間](#給-clickhouse-更多空間)。
 
-### Check Keeper
-On a single server, Keeper is ClickHouse itself: read ClickHouse's log for the Keeper error. With the Altinity operator, check the `<release>-clickhouse-keeper` pods.
+### 檢查 Keeper
+在單一伺服器上，Keeper 就是 ClickHouse 本身：請在 ClickHouse 的日誌中查看 Keeper 的錯誤。使用 Altinity operator 時，請檢查 `<release>-clickhouse-keeper` Pod。
 
-### Restart the read-only tables
-In `clickhouse-client`, list them, then restart each one:
+### 重新啟動唯讀資料表
+在 `clickhouse-client` 中列出它們，然後逐一重新啟動：
 
 ```sql
 SELECT database, table FROM system.replicas WHERE is_readonly;
 SYSTEM RESTART REPLICA oneuptime.LogItemV3Local;
 ```
 
-If ClickHouse says a table's metadata in Keeper is lost, run `SYSTEM RESTORE REPLICA` on it instead.
+如果 ClickHouse 說某個資料表在 Keeper 中的中繼資料已遺失，請改為對它執行 `SYSTEM RESTORE REPLICA`。
 :::
 
-For telemetry held for the shards, read why it could not be sent on:
+對於為分片保存的遙測資料，請查看它無法轉送出去的原因：
 
 ```sql
 SELECT database, table, error_count, data_files, last_exception FROM system.distribution_queue WHERE data_files > 0;
 ```
 
-Fix what `last_exception` names, such as a shard that is down, a read-only table or a full disk. ClickHouse then sends the files by itself; `SYSTEM FLUSH DISTRIBUTED` on the table sends them at once.
+修正 `last_exception` 指出的問題，例如停機的分片、唯讀資料表或已滿的磁碟。之後 ClickHouse 會自行傳送這些檔案；對該資料表執行 `SYSTEM FLUSH DISTRIBUTED` 會立即傳送它們。
 
-## Telemetry Past Its Retention
+## 超過保留期的遙測資料
 
-ClickHouse deletes telemetry past its retention in its background merges: a day's rows of one retention go together, at the first midnight after their retention ends. Merges cannot run on a nearly full disk, and a failed mutation can hold them up. Then the telemetry stays, and the disk fills faster than the retention settings allow.
+ClickHouse 會在背景合併中刪除超過保留期的遙測資料：同一保留期中某一天的資料列，會在其保留期結束後的第一個午夜一起刪除。合併無法在快滿的磁碟上執行，而失敗的 mutation 也可能拖住合併。這時遙測資料會留下來，磁碟也會比保留期設定所允許的更快填滿。
 
-OneUptime Health says so when ClickHouse still keeps telemetry it should have deleted at least two days ago, with the tables, their partitions and the size. **OneUptime Health > ClickHouse** shows how much of ClickHouse's disks it takes, every replica's copy counted, as **Past retention**.
+當 ClickHouse 仍保留著至少兩天前就該刪除的遙測資料時，OneUptime 健康狀態會指出這一點，並附上資料表、其分割區和大小。**OneUptime 健康狀態 > ClickHouse** 會以 **超過保留期** 顯示它占用了 ClickHouse 磁碟的多少空間，每個副本的資料都計算在內。
 
-- A partition counts only when all of it is past its retention, on every node. A day that still holds telemetry within its retention, on any shard, does not.
-- It is read from ClickHouse's parts, on every node. While a node does not answer, **Past retention** shows a dash: it cannot be told.
+- 只有在每個節點上整個分割區都超過保留期時，它才會被計入。只要在任何分片上，某一天仍保存著仍在保留期內的遙測資料，那一天就不會被計入。
+- 它是從每個節點上 ClickHouse 的 parts 讀取的。當某個節點沒有回應時，**超過保留期** 會顯示破折號：此時無法得知。
 
-Run the statements below in `clickhouse-client`, on your install:
+依你的安裝方式，在 `clickhouse-client` 中執行下面的陳述式：
 
 :::tabs
 @tab Docker Compose
@@ -177,43 +177,43 @@ kubectl exec -it my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickh
 kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --tail=200
 ```
 
-Use your release's name for `my-oneuptime`. With the Altinity operator, `kubectl get pods` lists its ClickHouse and Keeper pods.
+請把 `my-oneuptime` 換成你的發行名稱。使用 Altinity operator 時，`kubectl get pods` 會列出它的 ClickHouse 和 Keeper Pod。
 :::
 
-To free that room:
+若要釋出這些空間：
 
 :::steps
-### Let ClickHouse merge
-If a disk is nearly full, [give ClickHouse more room](#give-clickhouse-more-room). Then, in `clickhouse-client`, look for a mutation that failed, and fix or kill it:
+### 讓 ClickHouse 合併
+如果磁碟快滿了，請 [給 ClickHouse 更多空間](#給-clickhouse-更多空間)。然後在 `clickhouse-client` 中尋找失敗的 mutation，並修正或終止它：
 
 ```sql
 SELECT database, table, mutation_id, latest_fail_reason FROM system.mutations WHERE latest_fail_reason != '';
 ```
 
-### Apply the retention
-Have ClickHouse apply the retention to each partition OneUptime Health names, oldest first. It shows the command for the oldest, with your database and cluster, such as:
+### 套用保留期
+讓 ClickHouse 從最舊的開始，對 OneUptime 健康狀態指出的每個分割區套用保留期。它會顯示最舊分割區的指令，並帶入你的資料庫和叢集，例如：
 
 ```sql
 ALTER TABLE oneuptime.LogItemV3Local ON CLUSTER 'oneuptime' MATERIALIZE TTL IN PARTITION ID '20261112';
 ```
 
-It deletes only the rows past their retention. Follow it in `system.mutations` until it is done:
+它只會刪除超過保留期的資料列。請在 `system.mutations` 中追蹤它，直到完成為止：
 
 ```sql
 SELECT database, table, mutation_id, parts_to_do, latest_fail_reason FROM system.mutations WHERE NOT is_done;
 ```
 
-### Or drop the partition
-To free the room at once, drop the partition instead, on every node. `max_partition_size_to_drop = 0` lifts ClickHouse's guard against dropping a partition over 50 GB, for this statement only:
+### 或捨棄分割區
+若要立即釋出空間，請改為在每個節點上捨棄該分割區。`max_partition_size_to_drop = 0` 會解除 ClickHouse 防止捨棄超過 50 GB 分割區的保護，僅對這個陳述式有效：
 
 ```sql
 ALTER TABLE oneuptime.LogItemV3Local ON CLUSTER 'oneuptime' DROP PARTITION ID '20261112' SETTINGS max_partition_size_to_drop = 0;
 ```
 :::
 
-## Next Steps
+## 後續步驟
 
 :::cards
-- [Sizing](/docs/installation/sizing): How much disk ClickHouse needs.
-- [Data Retention](/docs/telemetry/data-retention): How long telemetry is kept.
+- [規模與容量規劃](/docs/installation/sizing): ClickHouse 需要多少磁碟空間。
+- [資料保留](/docs/telemetry/data-retention): 遙測資料保留多久。
 :::
