@@ -210,7 +210,7 @@ OneUptime brengt lopend beleid één keer per minuut een stap verder, dus een ni
 :::details Het volgende niveau werd meteen opgeroepen, zonder wachttijd
 Het niveau ervoor had niemand om op te roepen: geen ontvangers, niemand met dienst in zijn schema's of niemand die bereikbaar was. Een niveau dat niemand oproept, heeft geen wachttijd, dus het volgende niveau wordt opgeroepen zodra het beleid het bereikt. **Tijdlijn bekijken** toont waarom dat niveau niemand opriep.
 
-Of elke oproep die het niveau ervoor verstuurde, is als niet afgeleverd gemeld, zoals een sms die de telecomprovider niet kon afleveren, en de mensen ervan hadden niets meer te versturen: niemand kon de oproep zien om hem te bevestigen. De feed van het incident of de waarschuwing meldt dat, na een regel voor elke mislukte oproep, en **Wie bericht kreeg** bij het incident of de waarschuwing zegt waarom elke oproep mislukte. Zie [Hoe de niveaus mensen oproepen](/docs/on-call/escalation-rules#how-the-levels-page-people).
+Of elke oproep die het niveau ervoor verstuurde, is als niet afgeleverd gemeld, zoals een sms die de telecomprovider niet kon afleveren, en de mensen ervan hadden niets meer te versturen: niemand kon de oproep zien om hem te bevestigen. De feed van het incident of de waarschuwing meldt dat, na een regel voor elke mislukte oproep, en **Wie bericht kreeg** bij het incident of de waarschuwing zegt waarom elke oproep mislukte. Zie [Hoe de niveaus mensen oproepen](/docs/on-call/escalation-rules#hoe-de-niveaus-mensen-oproepen).
 :::
 
 :::details Een incident noemt een beleid dat niemand opriep
